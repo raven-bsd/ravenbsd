@@ -89,9 +89,9 @@ syscall_entry:
 
     /* Use r10 as the canonical-rip scratch, but preserve the user's r10 across
      * the check: it is a normal callee-saved-by-ABI register for the syscall
-     * instruction and user code may keep live values in it. rdi needs the same
-     * treatment: the check's C argument must not overwrite the user rdi restored
-     * above, because the C8 `_start` takes the initial stack pointer from rdi. */
+     * instruction and user code may keep live values in it. rdi must be
+     * preserved too: the C8 `_start` takes the initial stack pointer from rdi,
+     * and the pop above already restored the user value. */
     push r10
     mov r10, rcx
     shr r10, 47
@@ -102,14 +102,6 @@ syscall_entry:
 1:
     or r11, 0x200
     pop r10
-    push rcx
-    push r11
-    push rdi
-    mov rdi, rcx
-    call sysret_target_check
-    pop rdi
-    pop r11
-    pop rcx
     mov rsp, [rsp + 24]
     swapgs
     sysretq
@@ -679,21 +671,6 @@ fn enter_signal(
     frame.rdx = mask;
     frame.rip = due.entry;
     frame.rsp = stack;
-}
-
-/// S752-4a: report a zero `sysretq` target immediately before the instruction executes.
-#[unsafe(no_mangle)]
-pub extern "C" fn sysret_target_check(target: u64) {
-    if target == 0
-        && let Some(process) = process::current()
-    {
-        crate::kprintln!(
-            "process: zero sysret target pid={} syscall={} last_pc=0x{:x}",
-            process.id,
-            process.last_syscall.load(Ordering::Acquire),
-            process.last_pc.load(Ordering::Acquire)
-        );
-    }
 }
 
 /// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
