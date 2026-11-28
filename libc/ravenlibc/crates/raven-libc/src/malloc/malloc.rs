@@ -32,9 +32,17 @@ weak_hook! {
 pub extern "C" fn malloc(size: usize) -> *mut c_void {
     #[cfg(target_arch = "x86_64")]
     {
-        let caller: usize;
-        // SAFETY: reading the return address at the top of this leaf frame has no side effects.
-        unsafe { core::arch::asm!("mov {}, [rsp]", out(reg) caller, options(nomem, nostack)) };
+        let frame: usize;
+        // SAFETY: the user build keeps a frame pointer; reading it and its saved return address
+        // is a plain stack read.
+        let caller = unsafe {
+            core::arch::asm!("mov {}, rbp", out(reg) frame, options(nomem, nostack));
+            if frame == 0 {
+                0
+            } else {
+                core::ptr::read_volatile((frame.wrapping_add(8)) as *const usize)
+            }
+        };
         crate::stdlib::exit::trace(b"malloc-caller=", caller);
     }
     __rl_malloc_impl(size) as *mut c_void
