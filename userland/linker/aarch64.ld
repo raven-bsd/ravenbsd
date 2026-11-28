@@ -51,10 +51,18 @@ SECTIONS {
         /* Rust formatting uses GOT indirections for vtables. They must be loaded. */
         *(.got .got.*)
         /* Constructors are roots: --gc-sections must not drop the init arrays, or a target
-           prelude constructor (the G1 work-directory chdir) silently never runs. */
-        KEEP(*(.init_array .init_array.*))
-        KEEP(*(.fini_array .fini_array.*))
+           prelude constructor (the G1 work-directory chdir) silently never runs. The start/end
+           symbols are what `__raven_libc_start` walks; lld's default script provides them but
+           this custom layout must define them itself. */
+        __preinit_array_start = .;
         KEEP(*(.preinit_array .preinit_array.*))
+        __preinit_array_end = .;
+        __init_array_start = .;
+        KEEP(*(.init_array .init_array.*))
+        __init_array_end = .;
+        __fini_array_start = .;
+        KEEP(*(.fini_array .fini_array.*))
+        __fini_array_end = .;
         KEEP(*(.ctors .ctors.*))
         KEEP(*(.dtors .dtors.*))
         . = ALIGN(4096);
