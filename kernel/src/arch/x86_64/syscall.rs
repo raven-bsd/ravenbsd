@@ -695,6 +695,18 @@ pub extern "C" fn sysret_target_check(target: u64) {
 /// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
+    if let Some(process) = process::current()
+        && process.last_syscall.load(Ordering::Acquire) == 0x6a
+    {
+        crate::kprintln!(
+            "process: exec-exit-check pid={} rip=0x{:x} rsp=0x{:x} rdi=0x{:x} frame=0x{:x}",
+            process.id,
+            frame.rip,
+            frame.rsp,
+            frame.rdi,
+            frame as *const _ as u64
+        );
+    }
     if frame.rip == 0
         && let Some(process) = process::current()
     {
