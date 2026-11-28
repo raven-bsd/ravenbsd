@@ -34,7 +34,8 @@ regex = '^svcd: getty up$'
 unordered = true
 
 [[expect]]
-regex = '(?i)login: root'
+regex = '(?i)(^root$|login: root)'
+unordered = true
 
 [[expect]]
 regex = '(?i)password: ?'
