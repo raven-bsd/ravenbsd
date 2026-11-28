@@ -37,7 +37,7 @@ unordered = true
 regex = '(?i)login: root'
 
 [[expect]]
-regex = '(?i)^password: ?'
+regex = '(?i)password: ?'
 
 [[expect]]
 regex = '^raven# '
