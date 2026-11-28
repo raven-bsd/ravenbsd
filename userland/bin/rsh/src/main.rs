@@ -184,6 +184,12 @@ mod program {
         // (and every `-c` pipeline stage) avoids the expensive whole-archive CRC validation.
         *INITFS.lock() = None;
         let io = io_from_args(&args);
+        raven_rt::eprintln!(
+            "rsh: fd0={:?} fd1={:?} fd2={:?}",
+            args.env_get("RSH_FD0"),
+            args.env_get("RSH_FD1"),
+            args.env_get("RSH_FD2")
+        );
         let needs_tty = interactive
             || io.stdin.is_console()
             || io.stdout.is_console()
