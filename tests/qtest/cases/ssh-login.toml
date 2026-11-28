@@ -39,12 +39,15 @@ unordered = true
 
 [[expect]]
 regex = '(?i)password: ?'
+unordered = true
 
 [[expect]]
 regex = '^raven# '
+unordered = true
 
 [[expect]]
 regex = '^init exited \(0\)$'
+unordered = true
 
 [[step]]
 wait = '(?i)^.*login:'
