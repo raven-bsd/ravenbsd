@@ -673,7 +673,9 @@ fn enter_signal(
 /// S752-4a: report a zero `sysretq` target immediately before the instruction executes.
 #[unsafe(no_mangle)]
 pub extern "C" fn sysret_target_check(target: u64) {
-    if target == 0 && let Some(process) = process::current() {
+    if target == 0
+        && let Some(process) = process::current()
+    {
         crate::kprintln!(
             "process: zero sysret target pid={} syscall={} last_pc=0x{:x}",
             process.id,
@@ -686,7 +688,9 @@ pub extern "C" fn sysret_target_check(target: u64) {
 /// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
-    if frame.rip == 0 && let Some(process) = process::current() {
+    if frame.rip == 0
+        && let Some(process) = process::current()
+    {
         crate::kprintln!(
             "process: zero user rip after syscall exit pid={} syscall={} last_pc=0x{:x} rsp=0x{:x} rcx=0x{:x}",
             process.id,
@@ -730,7 +734,9 @@ pub fn deliver_signal(frame: &mut TrapFrame) {
     // S752-4a: a user page fault at RIP 0 is a control transfer to address zero. When it happens
     // on the return from a syscall, the frame already names the bad RIP; record the process and
     // the syscall it was returning from before the assembly hands the frame back to `sysretq`.
-    if frame.rip == 0 && let Some(process) = process::current() {
+    if frame.rip == 0
+        && let Some(process) = process::current()
+    {
         crate::kprintln!(
             "process: zero user rip on syscall return pid={} syscall={} last_pc=0x{:x} rsp=0x{:x}",
             process.id,
