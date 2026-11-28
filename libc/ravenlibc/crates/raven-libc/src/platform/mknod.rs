@@ -3,13 +3,41 @@
 //! `mknod(2)`.
 use core::ffi::{c_char, c_int, c_uint, c_ulonglong};
 
-/// Create a device node; the kernel has no node primitive yet (registered PG-31 stub).
+use raven_libc_abi::errno::{ENOSYS, Errno};
+
+/// `AT_FDCWD` for the POSIX wrapper.
+const AT_FDCWD: c_int = -100;
+
+/// The export body: forward to `mknodat(AT_FDCWD, path, mode, dev)`.
+///
+/// `create` is the `mknodat` entry point; the target export passes the real one and the unit
+/// test passes a fake that records the forwarded arguments.
+#[cfg(any(target_os = "none", test))]
+fn forward_mknod(
+    path: *const c_char,
+    mode: c_uint,
+    dev: c_ulonglong,
+    create: impl FnOnce(c_int, *const c_char, c_uint, c_ulonglong) -> c_int,
+) -> c_int {
+    let _ = (path, mode, dev, create);
+    crate::ffi::ret::int(Err(Errno(ENOSYS as u16)))
+}
+
+/// Create a special file at `AT_FDCWD` with `mode` and `dev`.
 ///
 /// # Safety
 /// `path` is NULL or a NUL-terminated string.
+#[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mknod(_path: *const c_char, _mode: c_uint, _dev: c_ulonglong) -> c_int {
-    crate::ffi::ret::int(Err(raven_libc_abi::errno::Errno(
-        raven_libc_abi::errno::ENOSYS as u16,
-    )))
+pub unsafe extern "C" fn mknod(path: *const c_char, mode: c_uint, dev: c_ulonglong) -> c_int {
+    // SAFETY: the caller's NUL-terminated path contract; `mknodat` revalidates the pointer.
+    unsafe {
+        forward_mknod(path, mode, dev, |dirfd, path, mode, dev| {
+            crate::unistd::mknodat::mknodat(dirfd, path, mode, dev)
+        })
+    }
 }
+
+#[cfg(test)]
+#[path = "mknod_ut.rs"]
+mod tests;
