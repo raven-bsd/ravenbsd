@@ -9,32 +9,10 @@ use raven_libc_sys::weak_hook;
 
 fn nothing() {}
 
-/// S752-4a: report one exit-path marker to the kernel diagnostic sink.
-#[cfg(target_os = "none")]
-pub(crate) fn trace(prefix: &[u8], value: usize) {
-    let mut buffer = [b' '; 64];
-    let mut position = 0usize;
-    for byte in prefix {
-        buffer[position] = *byte;
-        position += 1;
-    }
-    let digits = b"0123456789abcdef";
-    let mut started = false;
-    for index in (0..16).rev() {
-        let digit = (value >> (index * 4)) & 0xf;
-        if digit != 0 || started || index == 0 {
-            buffer[position] = digits[digit as usize];
-            position += 1;
-            started = true;
-        }
-    }
-    buffer[position] = b'\n';
-    position += 1;
-    let _ = raven_libc_sys::sys::debug_write(&buffer[..position]);
-}
-
-/// S752-4a: no-op form for host tests.
-#[cfg(not(target_os = "none"))]
+/// Exit-path diagnostic sink.
+///
+/// S752-4a used this to trace the startup fault; the investigation is complete, so the sink is
+/// silent and the call sites stay as cheap markers.
 pub(crate) fn trace(_prefix: &[u8], _value: usize) {}
 
 weak_hook! {

@@ -234,12 +234,6 @@ pub fn replace_image_from_user(
     caller.exec_done.store(true, Ordering::Release);
     let command = super::command_from_argv(argv, path);
     *caller.command.lock() = command;
-    crate::kprintln!(
-        "process: exec pid={} entry=0x{:x} stack=0x{:x}",
-        caller.id,
-        initial_entry,
-        stack
-    );
     caller.pending_exec.lock().replace(ExecContext {
         entry: initial_entry,
         stack,

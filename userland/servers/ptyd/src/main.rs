@@ -419,7 +419,6 @@ mod program {
             }
             let id = self.next;
             self.next = self.next.wrapping_add(1);
-            raven_rt::eprintln!("ptyd: open file={} pair={} role={:?}", id, pair, role);
             self.files.insert(id, FileEntry { pair, role });
             Ok(Opened::File(id))
         }
@@ -447,12 +446,6 @@ mod program {
             ctx: &Ctx,
         ) -> HandlerResult<usize> {
             let entry = self.file(file)?;
-            raven_rt::eprintln!(
-                "ptyd: read file={} pair={} role={:?}",
-                file,
-                entry.pair,
-                entry.role
-            );
             if entry.role == Role::Root {
                 return Err(Errno::EISDIR.into());
             }
@@ -489,12 +482,6 @@ mod program {
                 let termios = pty.termios();
                 (usize::from(termios.cc(VMIN)), u64::from(termios.cc(VTIME)))
             };
-            raven_rt::eprintln!(
-                "ptyd: defer file={} pair={} role={:?}",
-                file,
-                entry.pair,
-                entry.role
-            );
             if vmin == 0 && vtime == 0 {
                 return Err(HandlerError::Errno(Errno::EAGAIN));
             }
@@ -512,13 +499,6 @@ mod program {
 
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
             let entry = self.file(file)?;
-            raven_rt::eprintln!(
-                "ptyd: write file={} pair={} role={:?} len={}",
-                file,
-                entry.pair,
-                entry.role,
-                buffer.len()
-            );
             if entry.role == Role::Root {
                 return Err(Errno::EISDIR.into());
             }
