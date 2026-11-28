@@ -12,6 +12,7 @@
 /// The strong allocator hook.
 #[unsafe(no_mangle)]
 pub fn __rl_malloc_impl_impl(size: usize) -> usize {
+    crate::stdlib::exit::trace(b"malloc-size=", size);
     crate::malloc::heap::api().malloc(size)
 }
 

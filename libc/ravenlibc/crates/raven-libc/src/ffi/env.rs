@@ -64,7 +64,9 @@ impl SysFile for ShellEnv {
     }
 
     fn fstat(&self, fd: i32) -> Result<StatLite, Errno> {
+        crate::stdlib::exit::trace(b"ffi-fstat-in=", fd as usize);
         let stat = platform::global().fstat(fd).map_err(error)?;
+        crate::stdlib::exit::trace(b"ffi-fstat-out=", stat.st_blksize as usize);
         Ok(StatLite {
             mode: u32::from(stat.st_mode),
             blksize: u32::try_from(stat.st_blksize).unwrap_or(0),
