@@ -18,7 +18,7 @@ fn forwards_to_mkfifoat_at_fdcwd() {
     });
     assert_eq!(code, 0);
     let (dirfd, got, mode) = seen.expect("mkfifoat was called");
-    assert_eq!(dirfd, AT_FDCWD);
+    assert_eq!(dirfd, raven_libc_abi::fcntl::AT_FDCWD);
     assert_eq!(got, path);
     assert_eq!(mode, 0o666);
 }
