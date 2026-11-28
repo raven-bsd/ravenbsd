@@ -16,6 +16,5 @@ use raven_libc_abi::types::mode_t;
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fchmod(fd: c_int, mode: mode_t) -> c_int {
-    crate::stdlib::exit::trace(b"c-fchmod-fd=", fd as usize);
     crate::ffi::ret::platform_int(crate::ffi::platform::global().fchmod(fd, mode).map(|()| 0))
 }

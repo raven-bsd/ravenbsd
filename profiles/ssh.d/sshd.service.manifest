@@ -17,8 +17,8 @@
 # ssh-login gate, not a restart loop, is the evidence that login works.
 
 name = "sshd"
-exec = "/bin/rsh"
-args = ["/bin/rsh", "-c", "export OPENSSL_CONF=/dev/null; export OPENSSL_MODULES=/nonexistent; /sbin/sshd -D -E /tmp/sshd.log -f /etc/ssh/sshd_config"]
+exec = "/sbin/sshd"
+args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
 # K566: do not mark the service ready at spawn. sshd logs this exact line only after
 # listen() succeeded, so svcd's first connection cannot race the listener bind. This is

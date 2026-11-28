@@ -130,8 +130,6 @@ fn cxa_entry(
 
 /// Call one consumed entry with the signature its registration kind implies.
 fn call(entry: Entry) {
-    #[cfg(target_os = "none")]
-    crate::stdlib::exit::trace(b"exit-handler=", entry.func);
     if entry.func == 0 {
         return;
     }

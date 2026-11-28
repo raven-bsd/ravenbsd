@@ -110,6 +110,12 @@ int fprintf(FILE *stream, const char *format, ...) {
     return length;
 }
 
+void exit(int status) {
+    struct timespec delay = {0, 200000000};
+    (void)nanosleep(&delay, NULL);
+    _exit(status);
+}
+
 int main(void) {
     char program[] = "sshd";
     char *argv[] = {program, "-V", NULL};

@@ -9,19 +9,6 @@ use core::ffi::c_char;
 /// `dst` has `strlen(src) + 1` writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strcpy(dst: *mut c_char, src: *const c_char) -> *mut c_char {
-    #[cfg(target_os = "none")]
-    if !src.is_null() {
-        let mut length = 0usize;
-        // SAFETY: `src` is a readable NUL-terminated string per the strcpy contract.
-        while unsafe { *src.add(length) } != 0 && length < 200 {
-            length += 1;
-        }
-        let _ = raven_libc_sys::sys::debug_write(b"strcpy-src=");
-        // SAFETY: the bytes below the NUL are readable.
-        let bytes = unsafe { core::slice::from_raw_parts(src.cast::<u8>(), length) };
-        let _ = raven_libc_sys::sys::debug_write(bytes);
-        let _ = raven_libc_sys::sys::debug_write(b"\n");
-    }
     // SAFETY: the caller's contract is the strcpy(3) contract.
     unsafe { raven_libc_str::raw::strcpy(dst.cast(), src.cast()).cast() }
 }

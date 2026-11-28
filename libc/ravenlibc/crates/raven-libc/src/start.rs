@@ -490,7 +490,6 @@ unsafe fn stage2(
     let main: extern "C" fn(c_int, *const *const u8, *const *const u8) -> c_int =
         unsafe { core::mem::transmute(entry) };
     let code = main(argc as c_int, argv, envp);
-    crate::stdlib::exit::trace(b"stage2-main=", code as usize);
     crate::stdlib::exit::exit(code)
 }
 
