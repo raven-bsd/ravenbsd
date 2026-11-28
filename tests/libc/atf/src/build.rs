@@ -783,6 +783,8 @@ fn target_shim_args(sysroot: &Path, arch: &str, source: &Path, object: &Path) ->
 }
 
 /// Arguments for the direct-lld target link (no clang driver in the path).
+// The link argument set is one cohesive command line (arch, layout, objects, libraries).
+#[allow(clippy::too_many_arguments)]
 fn target_link_args(
     sysroot: &Path,
     arch: &str,
