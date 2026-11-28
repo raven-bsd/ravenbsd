@@ -521,6 +521,13 @@ fn deliver_kernel_signal(frame: &mut TrapFrame) -> bool {
     let Some((record, action)) = process.next_kernel_signal(blocked) else {
         return false;
     };
+    crate::kprintln!(
+        "process: kernel-signal pid={} signo={} handler=0x{:x} flags=0x{:x}",
+        process.id,
+        record.signo,
+        action.handler,
+        action.flags
+    );
     deliver_signal_record(frame, record, action, None)
 }
 
