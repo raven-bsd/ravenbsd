@@ -26,7 +26,7 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
-regex = 'svcd: sshd up'
+regex = '(^svcd: sshd up$|login: svcd: sshd up)'
 unordered = true
 
 [[expect]]
