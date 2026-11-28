@@ -6,7 +6,7 @@ use core::ffi::{c_char, c_int, c_uint};
 use raven_libc_abi::errno::{EFAULT, Errno};
 
 /// `AT_FDCWD` for the POSIX wrapper.
-const AT_FDCWD: c_int = -100;
+const AT_FDCWD: c_int = 0;
 
 /// The export body: forward to `mkfifoat(AT_FDCWD, path, mode)`.
 ///
