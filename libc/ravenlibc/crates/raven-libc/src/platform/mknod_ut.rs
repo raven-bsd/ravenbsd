@@ -5,7 +5,7 @@
 use super::*;
 
 fn path() -> *const c_char {
-    b"/tmp/raven-node\0".as_ptr().cast::<c_char>()
+    c"/tmp/raven-node".as_ptr()
 }
 
 #[test]
@@ -17,11 +17,10 @@ fn forwards_to_mknodat_at_fdcwd() {
         0
     });
     assert_eq!(code, 0);
-    let (dirfd, got, mode, dev) = seen.expect("mknodat was called");
-    assert_eq!(dirfd, raven_libc_abi::fcntl::AT_FDCWD);
-    assert_eq!(got, path);
-    assert_eq!(mode, 0o020666);
-    assert_eq!(dev, 0x0103);
+    assert_eq!(
+        seen,
+        Some((raven_libc_abi::fcntl::AT_FDCWD, path, 0o020666, 0x0103))
+    );
 }
 
 #[test]
@@ -38,11 +37,14 @@ fn a_large_device_number_is_forwarded_unchanged() {
 
 #[test]
 fn a_null_path_is_efault_without_a_call() {
+    let mut called = false;
     let code = forward_mknod(core::ptr::null(), 0o020666, 0, |_, _, _, _| {
-        panic!("mknodat called for a null path")
+        called = true;
+        0
     });
     assert_eq!(code, -1);
-    assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
+    assert_eq!(crate::ffi::errno::get(), EFAULT);
+    assert!(!called, "mknodat called for a null path");
 }
 
 #[test]

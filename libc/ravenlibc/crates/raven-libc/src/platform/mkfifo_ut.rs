@@ -5,7 +5,7 @@
 use super::*;
 
 fn path() -> *const c_char {
-    b"/tmp/raven-fifo\0".as_ptr().cast::<c_char>()
+    c"/tmp/raven-fifo".as_ptr()
 }
 
 #[test]
@@ -17,19 +17,19 @@ fn forwards_to_mkfifoat_at_fdcwd() {
         0
     });
     assert_eq!(code, 0);
-    let (dirfd, got, mode) = seen.expect("mkfifoat was called");
-    assert_eq!(dirfd, raven_libc_abi::fcntl::AT_FDCWD);
-    assert_eq!(got, path);
-    assert_eq!(mode, 0o666);
+    assert_eq!(seen, Some((raven_libc_abi::fcntl::AT_FDCWD, path, 0o666)));
 }
 
 #[test]
 fn a_null_path_is_efault_without_a_call() {
+    let mut called = false;
     let code = forward_mkfifo(core::ptr::null(), 0o666, |_, _, _| {
-        panic!("mkfifoat called for a null path")
+        called = true;
+        0
     });
     assert_eq!(code, -1);
-    assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
+    assert_eq!(crate::ffi::errno::get(), EFAULT);
+    assert!(!called, "mkfifoat called for a null path");
 }
 
 #[test]
