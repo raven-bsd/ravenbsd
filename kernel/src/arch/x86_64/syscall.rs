@@ -64,6 +64,8 @@ syscall_entry:
     mov rdi, rsp
     call syscall_dispatch
     call sched_syscall_exit
+    mov rdi, rsp
+    call syscall_exit_check
 
     pop r15
     pop r14
@@ -660,6 +662,21 @@ fn enter_signal(
     frame.rdx = mask;
     frame.rip = due.entry;
     frame.rsp = stack;
+}
+
+/// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
+#[unsafe(no_mangle)]
+pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
+    if frame.rip == 0 && let Some(process) = process::current() {
+        crate::kprintln!(
+            "process: zero user rip after syscall exit pid={} syscall={} last_pc=0x{:x} rsp=0x{:x} rcx=0x{:x}",
+            process.id,
+            process.last_syscall.load(Ordering::Acquire),
+            process.last_pc.load(Ordering::Acquire),
+            frame.rsp,
+            frame.rcx
+        );
+    }
 }
 
 /// Deliver a pending `SIGRESEND` or kick to the registered user entry.
