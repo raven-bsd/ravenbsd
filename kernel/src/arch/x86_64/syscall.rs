@@ -89,7 +89,9 @@ syscall_entry:
 
     /* Use r10 as the canonical-rip scratch, but preserve the user's r10 across
      * the check: it is a normal callee-saved-by-ABI register for the syscall
-     * instruction and user code may keep live values in it. */
+     * instruction and user code may keep live values in it. rdi needs the same
+     * treatment: the check's C argument must not overwrite the user rdi restored
+     * above, because the C8 `_start` takes the initial stack pointer from rdi. */
     push r10
     mov r10, rcx
     shr r10, 47
@@ -697,18 +699,6 @@ pub extern "C" fn sysret_target_check(target: u64) {
 /// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
-    if let Some(process) = process::current()
-        && process.last_syscall.load(Ordering::Acquire) == 0x6a
-    {
-        crate::kprintln!(
-            "process: exec-exit-check pid={} rip=0x{:x} rsp=0x{:x} rdi=0x{:x} frame=0x{:x}",
-            process.id,
-            frame.rip,
-            frame.rsp,
-            frame.rdi,
-            frame as *const _ as u64
-        );
-    }
     if frame.rip == 0
         && let Some(process) = process::current()
     {

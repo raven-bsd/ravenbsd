@@ -232,7 +232,7 @@ def command_attempt(index: int) -> dict:
             child.expect(r"(?i)password:\s*")
             prompt = True
             child.sendline(PASSWORD)
-            match = child.expect([r"RavenBSD", r"(?i)permission denied", r"(?i)bin\\s*",
+            match = child.expect([r"RavenBSD", r"(?i)permission denied", r"(?i)bin/",
                                   pexpect.EOF, pexpect.TIMEOUT], timeout=12)
             if match == 0 or match == 2:
                 kind = "ok"

@@ -47,13 +47,15 @@ pub fn getrandom(buf: &mut [u8], flags: u32) -> Result<usize, Errno> {
     crate::errno::ret(raw)
 }
 
-/// Raw `PROC_EXEC` (`0x6a`): replace the caller's image from an 88-byte flat request.
+/// Raw `PROC_EXEC` (`0x6a`): replace the caller's image from a flat request.
 ///
 /// The request layout is owned by the kernel/`raven-libc-proc`; this wrapper only checks the
-/// pointer it passes. On success the kernel does not return to this code.
-pub fn proc_exec(request: &[u8; 88]) -> Result<usize, Errno> {
-    // SAFETY: `request` is a live 88-byte array and the kernel validates every pointer and
-    // length inside it through the fault-safe user-copy layer.
+/// pointer it passes. The base request is 88 bytes; the optional cwd extension follows it and
+/// the wrapper does not need to know the size. On success the kernel does not return to this
+/// code.
+pub fn proc_exec(request: &[u8]) -> Result<usize, Errno> {
+    // SAFETY: `request` is a live byte array and the kernel validates every pointer and length
+    // inside it through the fault-safe user-copy layer.
     let raw = unsafe { arch::syscall1(0x6a, request.as_ptr() as usize) };
     crate::errno::ret(raw)
 }

@@ -1985,7 +1985,15 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         entry: elf.entry(),
         phnum: elf.phnum() as u64,
     };
-    let user_stack = build_stack(&mut user_address_space, path_bytes, &argv, &[], &ids, aux)?;
+    let user_stack = build_stack(
+        &mut user_address_space,
+        path_bytes,
+        &argv,
+        &[],
+        &[],
+        &ids,
+        aux,
+    )?;
 
     note_process_created();
     let process = Arc::new(Process {
@@ -2284,6 +2292,7 @@ fn build_stack(
     path: &[u8],
     argv: &[&[u8]],
     envp: &[&[u8]],
+    cwd: &[u8],
     ids: &ProcessIds,
     aux: StackAuxv,
 ) -> Result<u64, ProcessError> {
@@ -2307,6 +2316,8 @@ fn build_stack(
     const AT_HWCAP2: u64 = 26;
     const AT_EXECFN: u64 = 31;
     const AT_MINSIGSTKSZ: u64 = 51;
+    /// The Raven cwd slot consumed by the libc start (`raven-sys` `AT_RAVEN_CWD`).
+    const AT_RAVEN_CWD: u64 = 0x7005;
     const PHENT: u64 = 56;
     const ARG_MAX: usize = 128 * 1024;
     const MAX_COUNT: usize = 4096;
@@ -2360,6 +2371,14 @@ fn build_stack(
 
     let platform_address = place_bytes(&mut buffer, &mut cursor, stack_base, platform.as_bytes())?;
     let path_address = place_bytes(&mut buffer, &mut cursor, stack_base, path)?;
+    // The caller's working directory survives `execve` (POSIX) but lives in userspace; the
+    // request carries it and it becomes the new image's `AT_RAVEN_CWD`. An empty cwd keeps the
+    // historical `0` slot, which the libc start treats as "no startup cwd".
+    let cwd_address = if cwd.is_empty() {
+        0
+    } else {
+        place_bytes(&mut buffer, &mut cursor, stack_base, cwd)?
+    };
     let mut argv_addresses = Vec::new();
     argv_addresses
         .try_reserve(argv.len())
@@ -2375,7 +2394,7 @@ fn build_stack(
         env_addresses.push(place_bytes(&mut buffer, &mut cursor, stack_base, variable)?);
     }
 
-    let auxv_pairs = 19usize;
+    let auxv_pairs = 20usize;
     let words = 1usize
         .checked_add(argv.len())
         .and_then(|total| total.checked_add(1))
@@ -2435,6 +2454,7 @@ fn build_stack(
         (AT_HWCAP2, 0),
         (AT_EXECFN, path_address),
         (AT_MINSIGSTKSZ, 8192),
+        (AT_RAVEN_CWD, cwd_address),
     ] {
         write_word(&mut buffer, &mut block_cursor, key)?;
         write_word(&mut buffer, &mut block_cursor, value)?;
