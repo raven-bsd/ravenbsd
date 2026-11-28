@@ -3,7 +3,7 @@
 //! `mknod(2)`.
 use core::ffi::{c_char, c_int, c_uint, c_ulonglong};
 
-use raven_libc_abi::errno::{ENOSYS, Errno};
+use raven_libc_abi::errno::{EFAULT, Errno};
 
 /// `AT_FDCWD` for the POSIX wrapper.
 const AT_FDCWD: c_int = -100;
@@ -19,8 +19,10 @@ fn forward_mknod(
     dev: c_ulonglong,
     create: impl FnOnce(c_int, *const c_char, c_uint, c_ulonglong) -> c_int,
 ) -> c_int {
-    let _ = (path, mode, dev, create);
-    crate::ffi::ret::int(Err(Errno(ENOSYS as u16)))
+    if path.is_null() {
+        return crate::ffi::ret::int(Err(Errno(EFAULT as u16)));
+    }
+    create(AT_FDCWD, path, mode, dev)
 }
 
 /// Create a special file at `AT_FDCWD` with `mode` and `dev`.

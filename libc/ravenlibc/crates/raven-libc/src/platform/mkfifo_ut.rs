@@ -28,7 +28,8 @@ fn a_null_path_is_efault_without_a_call() {
     let code = forward_mkfifo(core::ptr::null(), 0o666, |_, _, _| {
         panic!("mkfifoat called for a null path")
     });
-    assert_eq!(code, -14);
+    assert_eq!(code, -1);
+    assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
 }
 
 #[test]
