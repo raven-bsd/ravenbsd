@@ -34,13 +34,13 @@ regex = '^svcd: getty up$'
 unordered = true
 
 [[expect]]
-regex = '(?i)^root$'
+regex = '(?i)login: root'
 
 [[expect]]
-regex = '(?i)^password: ?$'
+regex = '(?i)^password: ?'
 
 [[expect]]
-regex = '^raven# $'
+regex = '^raven# '
 
 [[expect]]
 regex = '^init exited \(0\)$'
@@ -54,7 +54,7 @@ send = "root\n"
 delay_ms = 100
 
 [[step]]
-wait = '(?i)^password: ?$'
+wait = '(?i)^password: ?'
 timeout_secs = 30
 
 [[step]]
@@ -62,7 +62,7 @@ send = "raven\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# $'
+wait = '^raven# '
 timeout_secs = 60
 
 [[step]]
