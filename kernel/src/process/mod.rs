@@ -3546,8 +3546,11 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         // address is aligned and readable in kernel mode.
         user_rsp =
             unsafe { core::ptr::read_volatile(frame_base.saturating_add(160) as *const u64) };
+        // SAFETY: `frame_base` is the top-of-stack ISR frame; the rdi slot is inside it and the
+        // address is aligned and readable in kernel mode.
         fault_frame_rdi =
             unsafe { core::ptr::read_volatile(frame_base.saturating_add(72) as *const u64) };
+        // SAFETY: the same ISR frame holds the interrupted RIP at this fixed offset.
         fault_frame_rip =
             unsafe { core::ptr::read_volatile(frame_base.saturating_add(136) as *const u64) };
         read_base = user_rsp.saturating_sub(16);
