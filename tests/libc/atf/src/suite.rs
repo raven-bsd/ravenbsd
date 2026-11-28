@@ -604,7 +604,7 @@ fn run_tap_qemu(
     let wrapper = builder.build_target_wrapper()?;
     let tree = config.root.join("tests/libc-oracle/vendor/pjdfstest/tests");
     let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout.max(180));
-    let guest = qemu::Guest::new(&config.root);
+    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
     for program in programs {
         let work = config
             .out
@@ -785,7 +785,7 @@ fn run_atf_qemu(
 
     let work = config.out.join("work").join(&suite.suite).join("batch");
     let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
-    let guest = qemu::Guest::new(&config.root);
+    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
     let mut results = Vec::with_capacity(batch.len());
     // `raven-svc-manifest` caps a graph at 256 services; each case uses a run/read pair and the
     // bootstrap services take eight slots. Start a fresh guest at every program boundary and
@@ -873,7 +873,7 @@ fn list_target_cases(
     fs::create_dir_all(&work_root)
         .with_context(|| format!("cannot create {}", work_root.display()))?;
     let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
-    let guest = qemu::Guest::new(&config.root);
+    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
     qemu::list_atf(&qemu, &guest, binary, &work_root, config.keep)
 }
 
@@ -1188,7 +1188,7 @@ fn list_cases(
         fs::create_dir_all(&work_root)
             .with_context(|| format!("cannot create {}", work_root.display()))?;
         let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
-        let guest = qemu::Guest::new(&config.root);
+        let guest = qemu::Guest::for_arch(&config.root, &config.arch);
         return qemu::list_atf(&qemu, &guest, binary, &work_root, config.keep);
     }
     runner::list(binary, Some(source_dir), config.max_timeout)
@@ -1217,7 +1217,7 @@ fn run_case(
             RunBackend::Qemu => {
                 let qemu =
                     qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
-                let guest = qemu::Guest::new(&config.root);
+                let guest = qemu::Guest::for_arch(&config.root, &config.arch);
                 qemu::run_atf_case(&qemu, &guest, binary, case, &work_root, config.keep)
             }
             _ => Ok(runner::Observation {
@@ -1266,7 +1266,7 @@ fn run_exit(
                         config.keep,
                     )
                 } else {
-                    let guest = qemu::Guest::new(&config.root);
+                    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
                     let env = qemu::target_env();
                     let observation = qemu::run_guest(
                         &qemu,

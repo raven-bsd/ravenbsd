@@ -81,12 +81,21 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// The stable artifact directory used by the build script.
+    /// The stable x86_64 artifact directory used by the build script.
     #[must_use]
     pub fn new(root: &Path) -> Self {
-        Self {
-            bin: root.join("build/fixtures/g1/guest/bin"),
-        }
+        Self::for_arch(root, "x86_64")
+    }
+
+    /// The per-architecture artifact directory: aarch64 has its own subdirectory.
+    #[must_use]
+    pub fn for_arch(root: &Path, arch: &str) -> Self {
+        let bin = if arch == "aarch64" {
+            root.join("build/fixtures/g1/guest/aarch64/bin")
+        } else {
+            root.join("build/fixtures/g1/guest/bin")
+        };
+        Self { bin }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -224,7 +233,7 @@ pub fn run_guest(
     for stale in [&initfs, &image, &vars, &serial_path, &error_path] {
         let _ = fs::remove_file(stale);
     }
-    let image_program = strip_program(program, workdir)?;
+    let image_program = strip_program(program, workdir, &config.arch)?;
     let manifest = workdir.join("manifest");
     let service = workdir.join("g1.toml");
     let reader = workdir.join("g1-read.toml");
@@ -488,9 +497,9 @@ pub fn run_tap(config: &QemuConfig, guest: &Guest, job: &TapJob<'_>) -> Result<T
     let stage = workdir.join("stage");
     fs::create_dir_all(stage.join("tests")).with_context(|| "cannot create tap stage")?;
     let staged_helper = stage.join("pjdfstest");
-    strip_to(helper, &staged_helper)?;
+    strip_to(helper, &staged_helper, &config.arch)?;
     let staged_wrapper = stage.join("atf-wrapper");
-    strip_to(wrapper, &staged_wrapper)?;
+    strip_to(wrapper, &staged_wrapper, &config.arch)?;
 
     let wrap = workdir.join("manifest");
     fs::write(
@@ -654,7 +663,7 @@ pub fn run_atf_batch(
         };
         *count += 1;
         let destination = programs_dir.join(&unique);
-        strip_to(&case.program_path, &destination)?;
+        strip_to(&case.program_path, &destination, &config.arch)?;
         image_paths.insert(case.program_path.clone(), format!("/tests/{unique}"));
     }
 
@@ -663,7 +672,7 @@ pub fn run_atf_batch(
     specs.extend(guest_mounts(workdir)?);
     if let Some(wrapper) = wrapper {
         let destination = programs_dir.join("atf-wrapper");
-        strip_to(wrapper, &destination)?;
+        strip_to(wrapper, &destination, &config.arch)?;
         specs.push(format!("/tests/atf-wrapper={}:0755", destination.display()));
     }
     for (index, case) in cases.iter().enumerate() {
@@ -828,7 +837,17 @@ ready_timeout_ms = 60_000\nrestart = \"on-failure\"\n",
     ])
 }
 
-fn strip_to(program: &Path, destination: &Path) -> Result<()> {
+/// The host strip that understands the target ELF: GNU `strip` for x86_64, `llvm-strip` for
+/// aarch64 (the host binutils reject ARM images).
+fn strip_tool(arch: &str) -> &'static str {
+    if arch == "aarch64" {
+        "llvm-strip"
+    } else {
+        "strip"
+    }
+}
+
+fn strip_to(program: &Path, destination: &Path, arch: &str) -> Result<()> {
     fs::copy(program, destination).with_context(|| {
         format!(
             "cannot copy {} to {}",
@@ -836,7 +855,7 @@ fn strip_to(program: &Path, destination: &Path) -> Result<()> {
             destination.display()
         )
     })?;
-    let _ = Command::new("strip")
+    let _ = Command::new(strip_tool(arch))
         .arg("--strip-all")
         .arg(destination)
         .status();
@@ -1026,7 +1045,7 @@ fn guest_manifest(
 /// The kernel `PROC_EXEC` image limit is 1 MiB (`userland/rt/src/exec.rs`); the target link keeps
 /// debug info, so strip a copy before packing. A missing `strip` leaves the original for the
 /// loader to reject with its real reason.
-fn strip_program(program: &Path, workdir: &Path) -> Result<PathBuf> {
+fn strip_program(program: &Path, workdir: &Path, arch: &str) -> Result<PathBuf> {
     let stripped = workdir.join("program");
     fs::copy(program, &stripped).with_context(|| {
         format!(
@@ -1035,7 +1054,7 @@ fn strip_program(program: &Path, workdir: &Path) -> Result<PathBuf> {
             stripped.display()
         )
     })?;
-    let stripped_ok = Command::new("strip")
+    let stripped_ok = Command::new(strip_tool(arch))
         .arg("--strip-all")
         .arg(&stripped)
         .status()
