@@ -3479,7 +3479,7 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
 
 /// Terminate the current process because of a user page fault.
 pub fn page_fault(cr2: u64, rip: u64) -> ! {
-    let (path, pid, ppid, sig_entry, last_syscall, last_pc, user_entry, user_stack) =
+    let (path, command, pid, ppid, sig_entry, last_syscall, last_pc, user_entry, user_stack) =
         match current() {
             Some(process) => {
                 let ids = *process.ids.lock();
@@ -3489,6 +3489,7 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
                     .map_or(0, |thread| thread.signal_entry.load(Ordering::Acquire));
                 (
                     process.path.clone(),
+                    process.command.lock().clone(),
                     process.id,
                     ids.ppid,
                     sig_entry,
@@ -3498,7 +3499,7 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
                     thread.as_ref().map_or(0, |thread| thread.user_stack),
                 )
             }
-            None => (String::new(), 0, 0, 0, 0, 0, 0, 0),
+            None => (String::new(), String::new(), 0, 0, 0, 0, 0, 0, 0),
         };
     // K495 rev180: the fault address alone does not identify the process or the instruction that
     // caused it. The SIG_SETUP entry is the caller address the kernel would resume a delivered
@@ -3511,6 +3512,7 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
     // caller.
     let mut user_rsp = 0u64;
     let mut words = [0u64; 8];
+    let mut stack_read = Err(Errno::EFAULT);
     if let Some(thread) = crate::sched::current_thread() {
         let frame_base = thread.kernel_stack_top.saturating_sub(176);
         // SAFETY: the kernel stack is mapped and the ISR frame occupies its top 176 bytes; the
@@ -3521,12 +3523,13 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
             core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), size_of::<[u64; 8]>())
         };
         if let Ok(slice) = UserSlice::new(user_rsp, bytes.len() as u64) {
-            let _ = copy_from_user(bytes, slice);
+            stack_read = copy_from_user(bytes, slice);
         }
     }
     kprintln!(
-        "process: {} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} stack={:x?}",
+        "process: {} command={} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} stack_read={:?} stack={:x?}",
         path,
+        command,
         pid,
         ppid,
         cr2,
@@ -3537,6 +3540,7 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         user_entry,
         user_stack,
         user_rsp,
+        stack_read,
         words
     );
     exit_current(-11)
