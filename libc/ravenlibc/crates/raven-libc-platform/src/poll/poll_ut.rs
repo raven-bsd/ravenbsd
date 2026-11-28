@@ -547,3 +547,75 @@ fn user_range_rejects_an_address_that_overflows() {
 fn user_range_allows_an_empty_range_at_the_end() {
     assert_eq!(validate_user_range(USER_END, 0), Ok(()));
 }
+
+/// A tty whose `GET_READY` answers `bits`.
+fn tty_ready_platform(bits: u32) -> (Platform<FakeSys>, i32) {
+    let fake = FakeSys::new();
+    fake.tty(b"/dev/tty");
+    let flags = u32::from(raven_proto_fs::WIRE_OPEN_READ | raven_proto_fs::WIRE_OPEN_WRITE);
+    let handle = fake.open(b"file:/dev/tty", flags).expect("open");
+    fake.tty_ready(handle, bits);
+    let platform = Platform::new(fake);
+    let fd = platform
+        .install(handle, OfdKind::Tty, fcntl::O_RDWR as u32, None, false)
+        .expect("install");
+    (platform, fd)
+}
+
+#[test]
+fn a_terminal_with_no_data_is_not_reported_readable() {
+    // The kernel's scheme-file fallback claims every live scheme file is readable; the tty
+    // level must override it, or a poller issues a read that blocks in the server (S752-4a).
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(0));
+    assert_eq!(fds[0].revents, 0);
+}
+
+#[test]
+fn a_terminal_with_data_is_reported_readable() {
+    let bits = raven_proto_tty::READY_WRITABLE | raven_proto_tty::READY_READABLE;
+    let (platform, fd) = tty_ready_platform(bits);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+}
+
+#[test]
+fn a_terminal_reports_hangup_with_the_readable_level() {
+    let bits = raven_proto_tty::READY_WRITABLE
+        | raven_proto_tty::READY_READABLE
+        | raven_proto_tty::READY_HUP;
+    let (platform, fd) = tty_ready_platform(bits);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN | POLLHUP);
+}
+
+#[test]
+fn a_terminal_without_data_times_out_without_a_spurious_event() {
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 5), Ok(0));
+    assert_eq!(fds[0].revents, 0);
+    assert!(
+        !platform.backend().sleeps().is_empty(),
+        "the level was re-probed"
+    );
+}

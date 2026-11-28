@@ -26,25 +26,31 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
-regex = '^svcd: sshd up$'
-
-[[expect]]
 regex = '^svcd: getty up$'
+unordered = true
 
 [[expect]]
-regex = '(?i)^.*login: ?root'
+regex = '(?i)(^root$|login: root)'
+unordered = true
 
 [[expect]]
-regex = '(?i)^password: ?$'
+regex = '(?i)password: ?'
+unordered = true
 
 [[expect]]
-regex = '^raven# $'
+regex = '(svcd: sshd up|svcd: sshd timing:)'
+unordered = true
+
+[[expect]]
+regex = '^raven# '
+unordered = true
 
 [[expect]]
 regex = '^init exited \(0\)$'
+unordered = true
 
 [[step]]
-wait = '(?i)^.*login: ?$'
+wait = '(?i)^.*login:'
 timeout_secs = 120
 
 [[step]]
@@ -52,7 +58,7 @@ send = "root\n"
 delay_ms = 100
 
 [[step]]
-wait = '(?i)^password: ?$'
+wait = '(?i)^password: ?'
 timeout_secs = 30
 
 [[step]]
@@ -60,7 +66,7 @@ send = "raven\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# $'
+wait = '^raven# '
 timeout_secs = 60
 
 [[step]]

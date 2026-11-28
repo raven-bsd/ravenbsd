@@ -70,6 +70,7 @@ pub fn replace_image_from_user(
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
     close: &[Handle],
+    cwd: &[u8],
 ) -> Result<(), Errno> {
     if header.is_empty() || image_len == 0 || image_len > MAX_EXEC_IMAGE as u64 {
         return Err(Errno::EFBIG);
@@ -155,7 +156,7 @@ pub fn replace_image_from_user(
         .map_err(process_errno)?;
     let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
-    let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, &ids, aux)
+    let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
         .map_err(process_errno)?;
 
     // Collect the handle exits before the switch: the image and stack are now fully built, so a

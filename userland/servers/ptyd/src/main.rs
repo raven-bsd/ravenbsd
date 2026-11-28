@@ -569,6 +569,10 @@ mod program {
                     response[..body.len()].copy_from_slice(&body);
                     Ok(body.len())
                 }
+                raven_proto_tty::OP_GET_READY => {
+                    let bits = pty.readiness(entry.role == Role::Slave);
+                    write_custom(response, raven_proto_tty::OP_GET_READY, bits, 0)
+                }
                 raven_proto_tty::OP_GET_TERMIOS | raven_proto_tty::OP_SET_TERMIOS => {
                     match raven_proto_tty::decode_termios_request(request)
                         .map_err(|_| Errno::EINVAL)?
