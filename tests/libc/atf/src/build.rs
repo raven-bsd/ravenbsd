@@ -39,6 +39,8 @@ pub struct Builder {
     pub cc: String,
     /// Sysroot for target mode.
     pub sysroot: Option<PathBuf>,
+    /// Target architecture (`x86_64` or `aarch64`).
+    pub arch: String,
 }
 
 /// Outcome of building one program.
@@ -127,7 +129,7 @@ impl Builder {
             Mode::Target => {
                 let sysroot = self.sysroot()?;
                 args.extend([
-                    "--target=x86_64-unknown-ravenbsd".to_string(),
+                    format!("--target={}-unknown-ravenbsd", self.arch),
                     format!("--sysroot={}", sysroot.display()),
                     "-I".to_string(),
                     sysroot.join("usr/include").display().to_string(),
@@ -252,7 +254,7 @@ impl Builder {
                     .replace('/', "_")
             ));
             let mut args = vec![
-                "--target=x86_64-unknown-ravenbsd".to_string(),
+                format!("--target={}-unknown-ravenbsd", self.arch),
                 format!("--sysroot={}", sysroot.display()),
                 "-std=gnu11".to_string(),
                 "-O1".to_string(),
@@ -277,6 +279,9 @@ impl Builder {
                 format!("-I{}", self.vendor.join("vendor/atf/atf-c").display()),
                 "-DHAVE_CONFIG_H".to_string(),
             ];
+            if self.arch == "aarch64" {
+                args.push("-mgeneral-regs-only".to_string());
+            }
             if let Some(parent) = root.join(source).parent() {
                 args.push("-I".to_string());
                 args.push(parent.display().to_string());
@@ -305,6 +310,8 @@ impl Builder {
         object_list.push(self.target_shim()?);
         let args = target_link_args(
             sysroot,
+            &self.arch,
+            self.arch_linker_script().as_deref(),
             &binary,
             &object_list,
             framework,
@@ -343,7 +350,7 @@ impl Builder {
         let materialized = directory.join("rl_target_shim.c");
         fs::write(&materialized, fs::read(&source)?)
             .with_context(|| format!("cannot materialise {}", materialized.display()))?;
-        let args = target_shim_args(sysroot, &materialized, &object);
+        let args = target_shim_args(sysroot, &self.arch, &materialized, &object);
         let output = run(self.target_compiler(), &args, self.root())?;
         if !output.success {
             let line = output
@@ -368,7 +375,7 @@ impl Builder {
         let source = self.shim_source("atf_wrapper.c");
         let output = run(
             self.target_compiler(),
-            &target_shim_args(sysroot, &source, &object),
+            &target_shim_args(sysroot, &self.arch, &source, &object),
             self.root(),
         )?;
         if !output.success {
@@ -381,6 +388,8 @@ impl Builder {
         }
         let args = target_link_args(
             sysroot,
+            &self.arch,
+            self.arch_linker_script().as_deref(),
             &binary,
             &[object],
             Framework::ExitStatus,
@@ -429,8 +438,8 @@ impl Builder {
             .with_context(|| format!("cannot stage {}", source_text.display()))?;
         fs::copy(&config_text, include.join("config.h"))
             .with_context(|| format!("cannot stage {}", config_text.display()))?;
-        let args = vec![
-            "--target=x86_64-unknown-ravenbsd".to_string(),
+        let mut args = vec![
+            format!("--target={}-unknown-ravenbsd", self.arch),
             format!("--sysroot={}", sysroot.display()),
             "-std=gnu11".to_string(),
             "-O1".to_string(),
@@ -445,6 +454,9 @@ impl Builder {
             "-o".to_string(),
             object.display().to_string(),
         ];
+        if self.arch == "aarch64" {
+            args.push("-mgeneral-regs-only".to_string());
+        }
         let output = run(self.target_compiler(), &args, self.root())?;
         if !output.success {
             let line = output
@@ -456,18 +468,22 @@ impl Builder {
         }
         let mut args = target_link_args(
             sysroot,
+            &self.arch,
+            self.arch_linker_script().as_deref(),
             &binary,
             &[object],
             Framework::ExitStatus,
             &self.out,
             &[],
         );
-        // The kernel's exec loader requires the page-aligned test layout (PT_PHDR in the first
-        // LOAD); lld's default layout is rejected with ENOEXEC.
-        args.push(format!(
-            "--script={}",
-            self.root.join("tests/libc/target/x86_64.ld").display()
-        ));
+        if self.arch != "aarch64" {
+            // The kernel's exec loader requires the page-aligned test layout (PT_PHDR in the
+            // first LOAD); lld's default layout is rejected with ENOEXEC.
+            args.push(format!(
+                "--script={}",
+                self.root.join("tests/libc/target/x86_64.ld").display()
+            ));
+        }
         let output = run(self.linker()?, &args, self.root())?;
         if !output.success {
             let line = output
@@ -601,6 +617,15 @@ impl Builder {
             bail!("target mode needs --sysroot");
         };
         Ok(sysroot)
+    }
+
+    /// The aarch64 user link layout; x86_64 target programs keep the lld default layout.
+    fn arch_linker_script(&self) -> Option<PathBuf> {
+        if self.arch == "aarch64" {
+            Some(self.root.join("userland/linker/aarch64.ld"))
+        } else {
+            None
+        }
     }
 }
 
@@ -738,9 +763,9 @@ fn rust_lld() -> Option<PathBuf> {
 }
 
 /// Arguments that compile the weak target shim with the target headers.
-fn target_shim_args(sysroot: &Path, source: &Path, object: &Path) -> Vec<String> {
-    vec![
-        "--target=x86_64-unknown-ravenbsd".to_string(),
+fn target_shim_args(sysroot: &Path, arch: &str, source: &Path, object: &Path) -> Vec<String> {
+    let mut args = vec![
+        format!("--target={arch}-unknown-ravenbsd"),
         format!("--sysroot={}", sysroot.display()),
         "-std=gnu11".to_string(),
         "-O1".to_string(),
@@ -750,12 +775,20 @@ fn target_shim_args(sysroot: &Path, source: &Path, object: &Path) -> Vec<String>
         source.display().to_string(),
         "-o".to_string(),
         object.display().to_string(),
-    ]
+    ];
+    if arch == "aarch64" {
+        args.push("-mgeneral-regs-only".to_string());
+    }
+    args
 }
 
 /// Arguments for the direct-lld target link (no clang driver in the path).
+// The link argument set is one cohesive command line (arch, layout, objects, libraries).
+#[allow(clippy::too_many_arguments)]
 fn target_link_args(
     sysroot: &Path,
+    arch: &str,
+    script: Option<&Path>,
     binary: &Path,
     objects: &[PathBuf],
     framework: Framework,
@@ -779,6 +812,13 @@ fn target_link_args(
         sysroot.join("usr/lib/crt1.o").display().to_string(),
         sysroot.join("usr/lib/crti.o").display().to_string(),
     ];
+    if arch == "aarch64" {
+        args.push("-m".to_string());
+        args.push("aarch64linux".to_string());
+    }
+    if let Some(script) = script {
+        args.push(format!("--script={}", script.display()));
+    }
     args.extend(objects.iter().map(|path| path.display().to_string()));
     if framework == Framework::Atf {
         args.push(out.join("libatf-c/target/libatf-c.a").display().to_string());

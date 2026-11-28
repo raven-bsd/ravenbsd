@@ -83,6 +83,7 @@ fn mkinitfs_packs_the_program_as_init() {
 #[test]
 fn the_image_installs_the_kernel_and_initfs() {
     let args = image_args(
+        "x86_64",
         Path::new("/build/kernel.elf"),
         Path::new("/work/initfs.img"),
         Path::new("/work/boot.img"),
@@ -228,7 +229,7 @@ fn the_staged_image_ends_on_a_page_boundary() {
     let source = workdir.join("program");
     let destination = workdir.join("staged");
     fs::write(&source, vec![0u8; 4097]).expect("write");
-    strip_to(&source, &destination).expect("strip");
+    strip_to(&source, &destination, "x86_64").expect("strip");
     let length = fs::metadata(&destination).expect("stat").len();
     assert_eq!(length % 4096, 0);
     assert!(length >= 4097);
@@ -357,8 +358,50 @@ fn the_g1_mounts_make_dev_a_directory_and_dev_null_a_device_mount() {
 }
 
 #[test]
+fn aarch64_image_uses_the_arm_boot_cmdline() {
+    let args = image_args(
+        "aarch64",
+        Path::new("/build/kernel.elf"),
+        Path::new("/work/initfs.img"),
+        Path::new("/work/boot.img"),
+    );
+    assert!(args.windows(2).any(|pair| pair == ["--arch", "aarch64"]));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--cmdline", "console=ttyAMA0 test-exit=1"])
+    );
+}
+
+#[test]
+fn aarch64_qemu_uses_virt_and_has_no_debug_exit_device() {
+    let args = qemu_args(
+        "aarch64",
+        Path::new("/work/boot.img"),
+        Path::new("/code.fd"),
+        Path::new("/vars.fd"),
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-M", "virt,gic-version=2"])
+    );
+    assert!(!args.iter().any(|arg| arg.contains("isa-debug-exit")));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-drive", "format=raw,file=/work/boot.img"])
+    );
+}
+
+#[test]
+fn aarch64_config_points_at_the_aarch64_kernel() {
+    let config = QemuConfig::for_arch(Path::new("/repo"), "aarch64", 30);
+    assert!(config.kernel.ends_with("build/aarch64/kernel.elf"));
+    assert_eq!(config.arch, "aarch64");
+}
+
+#[test]
 fn qemu_uses_the_c5_exit_device_and_stdio_serial() {
     let args = qemu_args(
+        "x86_64",
         Path::new("/work/boot.img"),
         Path::new("/code.fd"),
         Path::new("/vars.fd"),
