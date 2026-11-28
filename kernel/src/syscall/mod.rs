@@ -481,7 +481,23 @@ pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::T
     } else {
         frame.rax = result_value(dispatch(&registers));
         if let Some(context) = process::exec::take_pending() {
+            crate::kprintln!(
+                "process: exec-apply pid={} entry=0x{:x} stack=0x{:x} before rip=0x{:x} rsp=0x{:x} rdi=0x{:x}",
+                process::current().map_or(0, |p| p.id),
+                context.entry,
+                context.stack,
+                frame.rip,
+                frame.rsp,
+                frame.rdi
+            );
             apply_exec_context(frame, context);
+            crate::kprintln!(
+                "process: exec-applied pid={} after rip=0x{:x} rsp=0x{:x} rdi=0x{:x}",
+                process::current().map_or(0, |p| p.id),
+                frame.rip,
+                frame.rsp,
+                frame.rdi
+            );
         } else {
             crate::arch::x86_64::syscall::deliver_signal(frame);
         }

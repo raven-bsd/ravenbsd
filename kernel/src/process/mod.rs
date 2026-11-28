@@ -3511,6 +3511,8 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
     // the return-address words under it so a zero-RIP control transfer can be mapped to its
     // caller.
     let mut user_rsp = 0u64;
+    let mut fault_frame_rdi = 0u64;
+    let mut fault_frame_rip = 0u64;
     let mut read_base = 0u64;
     let mut words = [0u64; 8];
     let mut stack_read = Err(Errno::EFAULT);
@@ -3524,6 +3526,10 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         // address is aligned and readable in kernel mode.
         user_rsp =
             unsafe { core::ptr::read_volatile(frame_base.saturating_add(160) as *const u64) };
+        fault_frame_rdi =
+            unsafe { core::ptr::read_volatile(frame_base.saturating_add(72) as *const u64) };
+        fault_frame_rip =
+            unsafe { core::ptr::read_volatile(frame_base.saturating_add(136) as *const u64) };
         read_base = user_rsp.saturating_sub(16);
         let bytes = unsafe {
             // SAFETY: `words` is a live array; the byte view covers exactly its size.
@@ -3534,7 +3540,7 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         }
     }
     kprintln!(
-        "process: {} command={} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} read_base=0x{:x} cr3=0x{:x} thread_cr3=0x{:x} stack_read={:?} stack={:x?}",
+        "process: {} command={} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} fault_rdi=0x{:x} fault_frame_rip=0x{:x} read_base=0x{:x} cr3=0x{:x} thread_cr3=0x{:x} stack_read={:?} stack={:x?}",
         path,
         command,
         pid,
@@ -3547,6 +3553,8 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         user_entry,
         user_stack,
         user_rsp,
+        fault_frame_rdi,
+        fault_frame_rip,
         read_base,
         running_cr3,
         thread_cr3,
