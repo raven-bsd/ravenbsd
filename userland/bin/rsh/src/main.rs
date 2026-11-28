@@ -274,6 +274,7 @@ mod program {
                 self.prompt();
                 match self.read_command() {
                     Some(text) => {
+                        raven_rt::eprintln!("rsh: line={:?}", text);
                         if text.trim().is_empty() {
                             continue;
                         }
@@ -661,6 +662,7 @@ mod program {
                 "read" => self.builtin_read(words, io),
                 "cd" => self.builtin_cd(words),
                 "pwd" => {
+                    raven_rt::eprintln!("rsh: pwd cwd={:?}", self.cwd);
                     let text = format!("{}\n", self.cwd);
                     write_status(io.stdout.write_all(self.tty, text.as_bytes()))
                 }
