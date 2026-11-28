@@ -447,6 +447,7 @@ mod program {
             ctx: &Ctx,
         ) -> HandlerResult<usize> {
             let entry = self.file(file)?;
+            raven_rt::eprintln!("ptyd: read file={} pair={} role={:?}", file, entry.pair, entry.role);
             if entry.role == Role::Root {
                 return Err(Errno::EISDIR.into());
             }
