@@ -100,6 +100,12 @@ syscall_entry:
 1:
     or r11, 0x200
     pop r10
+    push rcx
+    push r11
+    mov rdi, rcx
+    call sysret_target_check
+    pop r11
+    pop rcx
     mov rsp, [rsp + 24]
     swapgs
     sysretq
@@ -662,6 +668,19 @@ fn enter_signal(
     frame.rdx = mask;
     frame.rip = due.entry;
     frame.rsp = stack;
+}
+
+/// S752-4a: report a zero `sysretq` target immediately before the instruction executes.
+#[unsafe(no_mangle)]
+pub extern "C" fn sysret_target_check(target: u64) {
+    if target == 0 && let Some(process) = process::current() {
+        crate::kprintln!(
+            "process: zero sysret target pid={} syscall={} last_pc=0x{:x}",
+            process.id,
+            process.last_syscall.load(Ordering::Acquire),
+            process.last_pc.load(Ordering::Acquire)
+        );
+    }
 }
 
 /// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
