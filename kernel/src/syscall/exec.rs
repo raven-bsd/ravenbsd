@@ -282,7 +282,7 @@ fn header_word(bytes: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
 
-fn word(bytes: &[u8; REQUEST_BYTES], offset: usize) -> u64 {
+fn word(bytes: &[u8], offset: usize) -> u64 {
     let mut value = [0u8; 8];
     if let Some(slice) = bytes.get(offset..offset.saturating_add(8)) {
         value.copy_from_slice(slice);
