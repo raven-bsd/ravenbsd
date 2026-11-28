@@ -677,6 +677,30 @@ pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
             frame.rcx
         );
     }
+    // S752-4a probe: dump the top of the user stack on the return from FSTAT, the syscall both
+    // failing SSH processes make before the zero-RIP fault.
+    if frame.rip != 0
+        && let Some(process) = process::current()
+        && process.last_syscall.load(Ordering::Acquire) == 0x66
+        && process.last_pc.load(Ordering::Acquire) == frame.rip
+    {
+        let mut words = [0u64; 6];
+        let bytes = unsafe {
+            // SAFETY: `words` is a live array; the byte view covers exactly its size.
+            core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), size_of::<[u64; 6]>())
+        };
+        let Ok(slice) = UserSlice::new(frame.rsp, bytes.len() as u64) else {
+            return;
+        };
+        if copy_from_user(bytes, slice).is_ok() {
+            crate::kprintln!(
+                "process: fstat-return pid={} rip=0x{:x} stack={:x?}",
+                process.id,
+                frame.rip,
+                words
+            );
+        }
+    }
 }
 
 /// Deliver a pending `SIGRESEND` or kick to the registered user entry.
