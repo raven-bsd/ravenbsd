@@ -31,10 +31,16 @@ fn forward_mkfifo(
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mkfifo(path: *const c_char, mode: c_uint) -> c_int {
-    // SAFETY: the caller's NUL-terminated path contract; `mkfifoat` revalidates the pointer.
+    // The C `mkfifoat` entry point is the same platform call; calling the platform directly keeps
+    // the C export's extra frame off the ATF test's small stack (S752-9).
     unsafe {
         forward_mkfifo(path, mode, |dirfd, path, mode| {
-            crate::unistd::mkfifoat::mkfifoat(dirfd, path, mode)
+            let path = crate::ffi::cstr::slice(path);
+            crate::ffi::ret::platform_int(
+                crate::ffi::platform::global()
+                    .mkfifoat(dirfd, path, mode)
+                    .map(|()| 0),
+            )
         })
     }
 }

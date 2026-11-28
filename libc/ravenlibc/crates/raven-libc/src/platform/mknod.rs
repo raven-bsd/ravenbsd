@@ -32,10 +32,19 @@ fn forward_mknod(
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mknod(path: *const c_char, mode: c_uint, dev: c_ulonglong) -> c_int {
-    // SAFETY: the caller's NUL-terminated path contract; `mknodat` revalidates the pointer.
+    // The C `mknodat` entry point is the same platform call; calling the platform directly keeps
+    // the C export's extra frame off the ATF test's small stack (S752-9).
     unsafe {
         forward_mknod(path, mode, dev, |dirfd, path, mode, dev| {
-            crate::unistd::mknodat::mknodat(dirfd, path, mode, dev)
+            let Ok(dev) = u32::try_from(dev) else {
+                return crate::ffi::ret::int(Err(Errno(raven_libc_abi::errno::EOVERFLOW as u16)));
+            };
+            let path = crate::ffi::cstr::slice(path);
+            crate::ffi::ret::platform_int(
+                crate::ffi::platform::global()
+                    .mknodat(dirfd, path, mode, dev)
+                    .map(|()| 0),
+            )
         })
     }
 }
