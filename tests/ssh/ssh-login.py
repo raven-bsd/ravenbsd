@@ -264,7 +264,7 @@ def interactive_attempt() -> dict:
             child.sendline(PASSWORD)
             child.expect(r"[\$#] ", timeout=12)
             child.sendline("pwd")
-            child.expect(rf"^/home/{USER}\s*$", timeout=12)
+            child.expect(rf"(?m)^/home/{USER}\s*$", timeout=12)
             child.sendline("exit")
             child.expect(pexpect.EOF, timeout=12)
             kind = "ok"
