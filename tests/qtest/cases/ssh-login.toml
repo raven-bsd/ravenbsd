@@ -17,7 +17,7 @@ arch = "x86_64"
 profile = "release"
 timeout_secs = 300
 pre = ["sh tests/ssh/ssh-login.sh"]
-boot_cmdline = "console=ttyS0 test-exit=1 smp_user=off"
+boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [
     "-nic", "none",
     "-netdev", "user,id=n0",
