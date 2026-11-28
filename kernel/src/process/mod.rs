@@ -3517,7 +3517,8 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         let frame_base = thread.kernel_stack_top.saturating_sub(176);
         // SAFETY: the kernel stack is mapped and the ISR frame occupies its top 176 bytes; the
         // address is aligned and readable in kernel mode.
-        user_rsp = unsafe { core::ptr::read_volatile((frame_base + 160) as *const u64) };
+        user_rsp =
+            unsafe { core::ptr::read_volatile(frame_base.saturating_add(160) as *const u64) };
         let bytes = unsafe {
             // SAFETY: `words` is a live array; the byte view covers exactly its size.
             core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), size_of::<[u64; 8]>())
