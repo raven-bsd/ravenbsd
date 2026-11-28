@@ -3479,29 +3479,53 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
 
 /// Terminate the current process because of a user page fault.
 pub fn page_fault(cr2: u64, rip: u64) -> ! {
-    let (path, pid, ppid, sig_entry, last_syscall, last_pc) = match current() {
-        Some(process) => {
-            let ids = *process.ids.lock();
-            let sig_entry = crate::sched::current_thread()
-                .map_or(0, |thread| thread.signal_entry.load(Ordering::Acquire));
-            (
-                process.path.clone(),
-                process.id,
-                ids.ppid,
-                sig_entry,
-                process.last_syscall.load(Ordering::Acquire),
-                process.last_pc.load(Ordering::Acquire),
-            )
-        }
-        None => (String::new(), 0, 0, 0, 0, 0),
-    };
+    let (path, pid, ppid, sig_entry, last_syscall, last_pc, user_entry, user_stack) =
+        match current() {
+            Some(process) => {
+                let ids = *process.ids.lock();
+                let thread = crate::sched::current_thread();
+                let sig_entry = thread
+                    .as_ref()
+                    .map_or(0, |thread| thread.signal_entry.load(Ordering::Acquire));
+                (
+                    process.path.clone(),
+                    process.id,
+                    ids.ppid,
+                    sig_entry,
+                    process.last_syscall.load(Ordering::Acquire),
+                    process.last_pc.load(Ordering::Acquire),
+                    thread.as_ref().map_or(0, |thread| thread.user_entry),
+                    thread.as_ref().map_or(0, |thread| thread.user_stack),
+                )
+            }
+            None => (String::new(), 0, 0, 0, 0, 0, 0, 0),
+        };
     // K495 rev180: the fault address alone does not identify the process or the instruction that
     // caused it. The SIG_SETUP entry is the caller address the kernel would resume a delivered
     // signal at; printing it with the fault RIP distinguishes a bad child exit from a bad signal
     // resume (Ken's SIG_SETUP class). The last syscall number and its user PC separate a startup
     // control-transfer fault from a libc/syscall-return fault (S752-4a).
+    // S752-4a probe: the exception frame for an interrupt from ring 3 lands at the top of the
+    // current kernel stack (TSS rsp0 = kernel_stack_top). Read the interrupted user rsp and dump
+    // the return-address words under it so a zero-RIP control transfer can be mapped to its
+    // caller.
+    let mut user_rsp = 0u64;
+    let mut words = [0u64; 8];
+    if let Some(thread) = crate::sched::current_thread() {
+        let frame_base = thread.kernel_stack_top.saturating_sub(176);
+        // SAFETY: the kernel stack is mapped and the ISR frame occupies its top 176 bytes; the
+        // address is aligned and readable in kernel mode.
+        user_rsp = unsafe { core::ptr::read_volatile((frame_base + 160) as *const u64) };
+        let bytes = unsafe {
+            // SAFETY: `words` is a live array; the byte view covers exactly its size.
+            core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), size_of::<[u64; 8]>())
+        };
+        if let Ok(slice) = UserSlice::new(user_rsp, bytes.len() as u64) {
+            let _ = copy_from_user(bytes, slice);
+        }
+    }
     kprintln!(
-        "process: {} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x}",
+        "process: {} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} stack={:x?}",
         path,
         pid,
         ppid,
@@ -3509,7 +3533,11 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         rip,
         sig_entry,
         last_syscall,
-        last_pc
+        last_pc,
+        user_entry,
+        user_stack,
+        user_rsp,
+        words
     );
     exit_current(-11)
 }
