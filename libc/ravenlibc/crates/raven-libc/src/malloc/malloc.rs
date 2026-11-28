@@ -30,5 +30,12 @@ weak_hook! {
 /// Allocate `size` bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn malloc(size: usize) -> *mut c_void {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let caller: usize;
+        // SAFETY: reading the return address at the top of this leaf frame has no side effects.
+        unsafe { core::arch::asm!("mov {}, [rsp]", out(reg) caller, options(nomem, nostack)) };
+        crate::stdlib::exit::trace(b"malloc-caller=", caller);
+    }
     __rl_malloc_impl(size) as *mut c_void
 }
