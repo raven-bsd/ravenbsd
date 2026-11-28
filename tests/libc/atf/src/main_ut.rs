@@ -38,3 +38,16 @@ fn default_jobs_is_between_one_and_eight() {
     let jobs = default_jobs();
     assert!((1..=8).contains(&jobs));
 }
+
+#[test]
+fn the_arch_is_inferred_from_the_sysroot_path() {
+    assert_eq!(
+        infer_arch(Some(Path::new("build/aarch64/sysroot"))),
+        "aarch64"
+    );
+    assert_eq!(
+        infer_arch(Some(Path::new("build/x86_64/sysroot"))),
+        "x86_64"
+    );
+    assert_eq!(infer_arch(None), "x86_64");
+}
