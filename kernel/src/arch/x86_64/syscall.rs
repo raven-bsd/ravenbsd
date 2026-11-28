@@ -667,6 +667,18 @@ fn enter_signal(
 /// Called after the syscall result is in the frame and before `sysretq`, so
 /// the saved context is exactly the interrupted user state.
 pub fn deliver_signal(frame: &mut TrapFrame) {
+    // S752-4a: a user page fault at RIP 0 is a control transfer to address zero. When it happens
+    // on the return from a syscall, the frame already names the bad RIP; record the process and
+    // the syscall it was returning from before the assembly hands the frame back to `sysretq`.
+    if frame.rip == 0 && let Some(process) = process::current() {
+        crate::kprintln!(
+            "process: zero user rip on syscall return pid={} syscall={} last_pc=0x{:x} rsp=0x{:x}",
+            process.id,
+            process.last_syscall.load(Ordering::Acquire),
+            process.last_pc.load(Ordering::Acquire),
+            frame.rsp
+        );
+    }
     if deliver_kernel_signal(frame) {
         return;
     }
