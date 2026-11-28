@@ -102,8 +102,10 @@ syscall_entry:
     pop r10
     push rcx
     push r11
+    push rdi
     mov rdi, rcx
     call sysret_target_check
+    pop rdi
     pop r11
     pop rcx
     mov rsp, [rsp + 24]
