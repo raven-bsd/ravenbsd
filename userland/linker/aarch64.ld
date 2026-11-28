@@ -50,11 +50,13 @@ SECTIONS {
         *(.data.rel.ro .data.rel.ro.*)
         /* Rust formatting uses GOT indirections for vtables. They must be loaded. */
         *(.got .got.*)
-        *(.init_array .init_array.*)
-        *(.fini_array .fini_array.*)
-        *(.preinit_array .preinit_array.*)
-        *(.ctors .ctors.*)
-        *(.dtors .dtors.*)
+        /* Constructors are roots: --gc-sections must not drop the init arrays, or a target
+           prelude constructor (the G1 work-directory chdir) silently never runs. */
+        KEEP(*(.init_array .init_array.*))
+        KEEP(*(.fini_array .fini_array.*))
+        KEEP(*(.preinit_array .preinit_array.*))
+        KEEP(*(.ctors .ctors.*))
+        KEEP(*(.dtors .dtors.*))
         . = ALIGN(4096);
     } :data
 
