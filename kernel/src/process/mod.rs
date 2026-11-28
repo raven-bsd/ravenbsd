@@ -2394,7 +2394,7 @@ fn build_stack(
         env_addresses.push(place_bytes(&mut buffer, &mut cursor, stack_base, variable)?);
     }
 
-    let auxv_pairs = 20usize;
+    let auxv_pairs = 19usize;
     let words = 1usize
         .checked_add(argv.len())
         .and_then(|total| total.checked_add(1))
@@ -2454,7 +2454,6 @@ fn build_stack(
         (AT_HWCAP2, 0),
         (AT_EXECFN, path_address),
         (AT_MINSIGSTKSZ, 8192),
-        (AT_RAVEN_CWD, cwd_address),
     ] {
         write_word(&mut buffer, &mut block_cursor, key)?;
         write_word(&mut buffer, &mut block_cursor, value)?;
