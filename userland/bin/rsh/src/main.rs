@@ -185,10 +185,13 @@ mod program {
         *INITFS.lock() = None;
         let io = io_from_args(&args);
         raven_rt::eprintln!(
-            "rsh: fd0={:?} fd1={:?} fd2={:?}",
+            "rsh: fd0={:?} fd1={:?} fd2={:?} pty0={:?} pty1={:?} pty2={:?}",
             args.env_get("RSH_FD0"),
             args.env_get("RSH_FD1"),
-            args.env_get("RSH_FD2")
+            args.env_get("RSH_FD2"),
+            args.env_get("RSH_PTY0"),
+            args.env_get("RSH_PTY1"),
+            args.env_get("RSH_PTY2")
         );
         let needs_tty = interactive
             || io.stdin.is_console()

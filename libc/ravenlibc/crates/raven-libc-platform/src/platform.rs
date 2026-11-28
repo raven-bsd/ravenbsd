@@ -1944,6 +1944,15 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             row.push(b'=');
             row.extend_from_slice(alloc::format!("{}", handle.0).as_bytes());
             out.push(row);
+            let mut role = Vec::new();
+            role.extend_from_slice(match fd {
+                0 => b"RSH_PTY0".as_slice(),
+                1 => b"RSH_PTY1".as_slice(),
+                _ => b"RSH_PTY2".as_slice(),
+            });
+            role.push(b'=');
+            role.push(if ofd.is_pty_master() { b'1' } else { b'0' });
+            out.push(role);
         }
         out
     }
