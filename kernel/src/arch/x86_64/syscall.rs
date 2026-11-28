@@ -64,6 +64,8 @@ syscall_entry:
     mov rdi, rsp
     call syscall_dispatch
     call sched_syscall_exit
+    mov rdi, rsp
+    call syscall_exit_check
 
     pop r15
     pop r14
@@ -98,6 +100,12 @@ syscall_entry:
 1:
     or r11, 0x200
     pop r10
+    push rcx
+    push r11
+    mov rdi, rcx
+    call sysret_target_check
+    pop r11
+    pop rcx
     mov rsp, [rsp + 24]
     swapgs
     sysretq
@@ -513,6 +521,13 @@ fn deliver_kernel_signal(frame: &mut TrapFrame) -> bool {
     let Some((record, action)) = process.next_kernel_signal(blocked) else {
         return false;
     };
+    crate::kprintln!(
+        "process: kernel-signal pid={} signo={} handler=0x{:x} flags=0x{:x}",
+        process.id,
+        record.signo,
+        action.handler,
+        action.flags
+    );
     deliver_signal_record(frame, record, action, None)
 }
 
@@ -662,11 +677,81 @@ fn enter_signal(
     frame.rsp = stack;
 }
 
+/// S752-4a: report a zero `sysretq` target immediately before the instruction executes.
+#[unsafe(no_mangle)]
+pub extern "C" fn sysret_target_check(target: u64) {
+    if target == 0
+        && let Some(process) = process::current()
+    {
+        crate::kprintln!(
+            "process: zero sysret target pid={} syscall={} last_pc=0x{:x}",
+            process.id,
+            process.last_syscall.load(Ordering::Acquire),
+            process.last_pc.load(Ordering::Acquire)
+        );
+    }
+}
+
+/// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
+#[unsafe(no_mangle)]
+pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
+    if frame.rip == 0
+        && let Some(process) = process::current()
+    {
+        crate::kprintln!(
+            "process: zero user rip after syscall exit pid={} syscall={} last_pc=0x{:x} rsp=0x{:x} rcx=0x{:x}",
+            process.id,
+            process.last_syscall.load(Ordering::Acquire),
+            process.last_pc.load(Ordering::Acquire),
+            frame.rsp,
+            frame.rcx
+        );
+    }
+    // S752-4a probe: dump the top of the user stack on the return from FSTAT, the syscall both
+    // failing SSH processes make before the zero-RIP fault.
+    if frame.rip != 0
+        && let Some(process) = process::current()
+        && process.last_syscall.load(Ordering::Acquire) == 0x66
+        && process.last_pc.load(Ordering::Acquire) == frame.rip
+    {
+        let mut words = [0u64; 6];
+        let bytes = unsafe {
+            // SAFETY: `words` is a live array; the byte view covers exactly its size.
+            core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), size_of::<[u64; 6]>())
+        };
+        let Ok(slice) = UserSlice::new(frame.rsp, bytes.len() as u64) else {
+            return;
+        };
+        if copy_from_user(bytes, slice).is_ok() {
+            crate::kprintln!(
+                "process: fstat-return pid={} rip=0x{:x} stack={:x?}",
+                process.id,
+                frame.rip,
+                words
+            );
+        }
+    }
+}
+
 /// Deliver a pending `SIGRESEND` or kick to the registered user entry.
 ///
 /// Called after the syscall result is in the frame and before `sysretq`, so
 /// the saved context is exactly the interrupted user state.
 pub fn deliver_signal(frame: &mut TrapFrame) {
+    // S752-4a: a user page fault at RIP 0 is a control transfer to address zero. When it happens
+    // on the return from a syscall, the frame already names the bad RIP; record the process and
+    // the syscall it was returning from before the assembly hands the frame back to `sysretq`.
+    if frame.rip == 0
+        && let Some(process) = process::current()
+    {
+        crate::kprintln!(
+            "process: zero user rip on syscall return pid={} syscall={} last_pc=0x{:x} rsp=0x{:x}",
+            process.id,
+            process.last_syscall.load(Ordering::Acquire),
+            process.last_pc.load(Ordering::Acquire),
+            frame.rsp
+        );
+    }
     if deliver_kernel_signal(frame) {
         return;
     }
