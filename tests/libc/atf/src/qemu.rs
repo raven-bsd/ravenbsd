@@ -447,7 +447,7 @@ pub struct TapObservation {
 }
 
 /// Tools the pjdfstest shell bodies call. Each entry is `(guest name, host path)`.
-fn tap_tools(root: &Path) -> Vec<(String, PathBuf)> {
+fn tap_tools(root: &Path, arch: &str) -> Vec<(String, PathBuf)> {
     let mut tools = Vec::new();
     for name in [
         "basename", "cat", "chmod", "chown", "cp", "cut", "date", "df", "dirname", "echo", "env",
@@ -456,7 +456,7 @@ fn tap_tools(root: &Path) -> Vec<(String, PathBuf)> {
     ] {
         tools.push((
             name.to_string(),
-            root.join("build/x86_64/uutils").join(name),
+            root.join(format!("build/{arch}/uutils")).join(name),
         ));
     }
     for (name, package) in [
@@ -466,7 +466,7 @@ fn tap_tools(root: &Path) -> Vec<(String, PathBuf)> {
     ] {
         tools.push((
             name.to_string(),
-            root.join("build/x86_64/user").join(package),
+            root.join(format!("build/{arch}/user")).join(package),
         ));
     }
     tools
@@ -537,9 +537,12 @@ env=LANG=C.UTF-8\nenv=LC_ALL=C.UTF-8\n"
     specs.push(format!("/etc/svcd.conf={}", svcd.display()));
     specs.push(format!(
         "/bin/sh={}",
-        config.root.join("build/x86_64/brush").display()
+        config
+            .root
+            .join(format!("build/{}/brush", config.arch))
+            .display()
     ));
-    for (name, path) in tap_tools(&config.root) {
+    for (name, path) in tap_tools(&config.root, &config.arch) {
         if !path.is_file() {
             bail!(
                 "TAP tool missing: {} (build it with cargo xtask build user/uutils)",
