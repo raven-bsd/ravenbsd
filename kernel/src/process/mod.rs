@@ -3511,24 +3511,30 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
     // the return-address words under it so a zero-RIP control transfer can be mapped to its
     // caller.
     let mut user_rsp = 0u64;
+    let mut read_base = 0u64;
     let mut words = [0u64; 8];
     let mut stack_read = Err(Errno::EFAULT);
+    let mut running_cr3 = 0u64;
+    let mut thread_cr3 = 0u64;
     if let Some(thread) = crate::sched::current_thread() {
+        running_cr3 = crate::sched::context::read_cr3();
+        thread_cr3 = thread.cr3;
         let frame_base = thread.kernel_stack_top.saturating_sub(176);
         // SAFETY: the kernel stack is mapped and the ISR frame occupies its top 176 bytes; the
         // address is aligned and readable in kernel mode.
         user_rsp =
             unsafe { core::ptr::read_volatile(frame_base.saturating_add(160) as *const u64) };
+        read_base = user_rsp.saturating_sub(16);
         let bytes = unsafe {
             // SAFETY: `words` is a live array; the byte view covers exactly its size.
             core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), size_of::<[u64; 8]>())
         };
-        if let Ok(slice) = UserSlice::new(user_rsp, bytes.len() as u64) {
+        if let Ok(slice) = UserSlice::new(read_base, bytes.len() as u64) {
             stack_read = copy_from_user(bytes, slice);
         }
     }
     kprintln!(
-        "process: {} command={} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} stack_read={:?} stack={:x?}",
+        "process: {} command={} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} read_base=0x{:x} cr3=0x{:x} thread_cr3=0x{:x} stack_read={:?} stack={:x?}",
         path,
         command,
         pid,
@@ -3541,6 +3547,9 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
         user_entry,
         user_stack,
         user_rsp,
+        read_base,
+        running_cr3,
+        thread_cr3,
         stack_read,
         words
     );
