@@ -438,6 +438,7 @@ RAVEN_1.0 {
 		ioctl;
 		lstat;
 		mmap;
+		mremap;
 		mprotect;
 		munmap;
 		open;

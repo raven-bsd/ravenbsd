@@ -74,6 +74,10 @@ mod mkfifo_host;
 #[cfg(test)]
 #[path = "platform/mknod.rs"]
 mod mknod_host;
+// K655: the remap core is host-tested without the target-only platform module.
+#[cfg(test)]
+#[path = "platform/mmap.rs"]
+mod mremap_host;
 #[cfg(test)]
 #[path = "unistd/readv.rs"]
 mod readv_host;
