@@ -3,11 +3,12 @@
 //!
 //! `<regex.h>` exports over C45's `raven-libc-regex` engine (C60c).
 //!
-//! The shell owns `regex_t` (eight opaque words) and the C `regmatch_t` array; the engine owns
-//! the parser and both matchers. A `Regex` value lives in a `Box` whose address is stored in
-//! `regex_t.__opaque[0]`; word 1 is the validity mark `regfree` checks. The locale seam is
-//! [`ShellLocale`], a shell selection of C45's UTF-8 implementation (H-3; C48/C60b replaces the
-//! selection when the locale crate lands).
+//! The shell owns `regex_t` and the C `regmatch_t` array; the engine owns the parser and both
+//! matchers. `regex_t` starts with the donor fields `re_magic` and `re_nsub` and ends in six
+//! private words. A `Regex` value lives in a `Box` whose address is stored in the donor `re_g`
+//! word; `re_magic` is the validity mark `regfree` checks, and `re_nsub` is the engine's
+//! parenthesised subexpression count. The locale seam is [`ShellLocale`], a shell selection of
+//! C45's UTF-8 implementation (H-3; C48/C60b replaces the selection when the locale crate lands).
 
 pub(crate) mod regasub;
 pub(crate) mod regcomp;
@@ -133,7 +134,7 @@ pub(crate) fn error_code(code: core::ffi::c_int) -> core::ffi::c_int {
     }
 }
 
-/// The C `regex_t`: eight opaque `unsigned long` words.
+/// The C `regex_t`: the donor `re_magic` and `re_nsub` words followed by six private words.
 pub(crate) type RegexT = [usize; 8];
 
 /// The C `regmatch_t` (`regoff_t` is `i64`).
@@ -146,7 +147,16 @@ pub(crate) struct RegMatchC {
     pub rm_eo: i64,
 }
 
-/// The validity mark in `regex_t.__opaque[1]`.
+/// `regex_t.re_magic`: the donor validity mark.
+const TAG_WORD: usize = 0;
+
+/// `regex_t.re_nsub`: the parenthesised subexpression count.
+const NSUB_WORD: usize = 1;
+
+/// The donor `re_g` word; word 2 is the donor `re_endp` slot this shell does not use.
+const HANDLE_WORD: usize = 3;
+
+/// The validity mark in `regex_t.re_magic`.
 const REGEX_MARK: usize = 0x5245_4e31;
 
 /// Store a compiled expression in a caller's `regex_t`.
@@ -154,11 +164,14 @@ const REGEX_MARK: usize = 0x5245_4e31;
 /// # Safety
 /// `slot` points to the eight writable words of a `regex_t`.
 pub(crate) unsafe fn store(slot: *mut usize, re: Regex) {
+    let nsub = re.nsub();
     let raw = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(re));
-    // SAFETY: the caller's regex_t has eight words; words 0 and 1 are written.
+    // SAFETY: the caller's regex_t has eight words; the donor fields are written in the
+    // donor order and the mark last.
     unsafe {
-        *slot = raw as usize;
-        *slot.add(1) = REGEX_MARK;
+        *slot.add(NSUB_WORD) = nsub;
+        *slot.add(HANDLE_WORD) = raw as usize;
+        *slot.add(TAG_WORD) = REGEX_MARK;
     }
 }
 
@@ -171,11 +184,11 @@ pub(crate) unsafe fn load<'a>(slot: *const usize) -> Option<&'a Regex> {
         return None;
     }
     // SAFETY: the caller's regex_t has eight words.
-    if unsafe { *slot.add(1) } != REGEX_MARK {
+    if unsafe { *slot.add(TAG_WORD) } != REGEX_MARK {
         return None;
     }
-    // SAFETY: the mark means word 0 is a Box<Regex> pointer written by `store`.
-    let raw = unsafe { *slot } as *const Regex;
+    // SAFETY: the mark means the handle word is a Box<Regex> pointer written by `store`.
+    let raw = unsafe { *slot.add(HANDLE_WORD) } as *const Regex;
     if raw.is_null() {
         return None;
     }
@@ -183,7 +196,7 @@ pub(crate) unsafe fn load<'a>(slot: *const usize) -> Option<&'a Regex> {
     Some(unsafe { &*raw })
 }
 
-/// Remove the expression from a `regex_t` and clear the mark.
+/// Remove the expression from a `regex_t` and clear the donor fields.
 ///
 /// # Safety
 /// `slot` points to eight writable words of a `regex_t`.
@@ -192,15 +205,16 @@ pub(crate) unsafe fn take(slot: *mut usize) -> Option<alloc::boxed::Box<Regex>> 
         return None;
     }
     // SAFETY: the caller's regex_t has eight words.
-    if unsafe { *slot.add(1) } != REGEX_MARK {
+    if unsafe { *slot.add(TAG_WORD) } != REGEX_MARK {
         return None;
     }
-    // SAFETY: the mark means word 0 is a Box<Regex> pointer written by `store`.
-    let raw = unsafe { *slot } as *mut Regex;
+    // SAFETY: the mark means the handle word is a Box<Regex> pointer written by `store`.
+    let raw = unsafe { *slot.add(HANDLE_WORD) } as *mut Regex;
     // SAFETY: as above; the mark is cleared before the caller can call again.
     unsafe {
-        *slot = 0;
-        *slot.add(1) = 0;
+        *slot.add(TAG_WORD) = 0;
+        *slot.add(NSUB_WORD) = 0;
+        *slot.add(HANDLE_WORD) = 0;
     }
     if raw.is_null() {
         None
@@ -220,8 +234,9 @@ pub(crate) unsafe fn clear(slot: *mut usize) {
     }
     // SAFETY: the caller's regex_t has eight words.
     unsafe {
-        *slot = 0;
-        *slot.add(1) = 0;
+        *slot.add(TAG_WORD) = 0;
+        *slot.add(NSUB_WORD) = 0;
+        *slot.add(HANDLE_WORD) = 0;
     }
 }
 
