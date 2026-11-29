@@ -7,6 +7,7 @@
 //! the engine of C43. `stdin`/`stdout`/`stderr` are pointers to the `.bss` objects of the C56
 //! stdio state (R-19), not objects of this crate.
 
+pub(crate) mod asprintf;
 pub(crate) mod file;
 pub(crate) mod gets;
 pub(crate) mod open_wmemstream;

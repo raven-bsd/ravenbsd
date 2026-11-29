@@ -68,9 +68,9 @@ int posix_fallocate(int, off_t, off_t);
 #ifndef POSIX_FADV_DONTNEED
 #endif
 
-#undef SEEK_SET
-#undef SEEK_CUR
-#undef SEEK_END
+/* RavenBSD: <stdio.h> defines SEEK_SET, SEEK_CUR and SEEK_END (K601).  A
+ * previous revision undefined them here, which broke zlib's gzlib.c after it
+ * included <fcntl.h> behind <stdio.h>.  Keep the stdio definitions visible. */
 
 #ifndef S_IRUSR
 #define S_ISUID 04000

@@ -39,6 +39,7 @@
 
 #ifndef _KERNEL
 #include <sys/types.h>
+#include <stdint.h>
 #endif
 #include <sys/ioccom.h>
 
@@ -75,15 +76,15 @@
 #define NDDATA		BSD_NDRIVEDATA
 #define NSPARE		BSD_NSPARE
 
-static __inline u_int16_t dkcksum(struct disklabel *lp);
-static __inline u_int16_t
+static __inline uint16_t dkcksum(struct disklabel *lp);
+static __inline uint16_t
 dkcksum(struct disklabel *lp)
 {
-	u_int16_t *start, *end;
-	u_int16_t sum = 0;
+	uint16_t *start, *end;
+	uint16_t sum = 0;
 
-	start = (u_int16_t *)lp;
-	end = (u_int16_t *)&lp->d_partitions[lp->d_npartitions];
+	start = (uint16_t *)lp;
+	end = (uint16_t *)&lp->d_partitions[lp->d_npartitions];
 	while (start < end)
 		sum ^= *start++;
 	return (sum);
@@ -159,10 +160,10 @@ static const char *fstypenames[] = {
  * Functions for proper encoding/decoding of struct disklabel into/from
  * bytestring.
  */
-void bsd_partition_le_dec(u_char *ptr, struct partition *d);
-int bsd_disklabel_le_dec(u_char *ptr, struct disklabel *d, int maxpart);
-void bsd_partition_le_enc(u_char *ptr, struct partition *d);
-void bsd_disklabel_le_enc(u_char *ptr, struct disklabel *d);
+void bsd_partition_le_dec(unsigned char *ptr, struct partition *d);
+int bsd_disklabel_le_dec(unsigned char *ptr, struct disklabel *d, int maxpart);
+void bsd_partition_le_enc(unsigned char *ptr, struct partition *d);
+void bsd_disklabel_le_enc(unsigned char *ptr, struct disklabel *d);
 
 #ifndef _KERNEL
 __BEGIN_DECLS
