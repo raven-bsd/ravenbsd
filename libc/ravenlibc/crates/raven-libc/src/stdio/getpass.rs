@@ -135,3 +135,13 @@ pub unsafe extern "C" fn getpass(prompt: *const c_char) -> *mut c_char {
     // SAFETY: forwarded C contract.
     unsafe { getpass_with(&mut RealTty, prompt) }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::undocumented_unsafe_blocks
+)]
+#[path = "getpass_ut.rs"]
+mod tests;
