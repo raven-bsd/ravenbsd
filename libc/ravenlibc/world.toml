@@ -117,6 +117,7 @@ stresses = "300 applets: `utmp`, `syslog`, `mntent`, most of libc"
 configure = []
 flag_notes = {}
 make_args = []
+config_lines = ["# CONFIG_SETLOGCONS is not set", "# CONFIG_SETKEYCODES is not set", "# CONFIG_SHOWKEY is not set", "# CONFIG_DUMPKMAP is not set", "# CONFIG_KBD_MODE is not set", "# CONFIG_LOADKMAP is not set", "# CONFIG_BEEP is not set", "# CONFIG_DEALLOCVT is not set", "# CONFIG_FGCONSOLE is not set", "# CONFIG_OPENVT is not set", "# CONFIG_LOADFONT is not set", "# CONFIG_CONSPY is not set", "# CONFIG_SETFONT is not set", "# CONFIG_CHVT is not set", "# CONFIG_SETCONSOLE is not set", "# CONFIG_BEEP is not set"]
 jobs_make = 4
 tests = "none"
 
@@ -1345,7 +1346,7 @@ tarball = "python3.13_3.13.5.orig.tar.xz"
 needs = []
 optional = false
 stresses = "hundreds of probes: `ctypes`, `dlopen`, `locale`, `socket`, `fcntl`, `posix_spawn`, `getrandom`"
-configure = []
+configure = ["--with-build-python=/usr/bin/python3"]
 flag_notes = {}
 make_args = []
 jobs_make = 4

@@ -17,23 +17,38 @@ LOG=${RAVEN_WORLD_LOG:-}
 COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
 ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
-mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; prev=
+mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=
 case "$1" in
   -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
 esac
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then OUT=$a; fi
-  prev=$a
   if [ "$prev" = "-x" ] && [ "$a" = "assembler" ]; then is_asm=1; fi
+  if [ "$prev" = "-MF" ]; then MF=$a; fi
+  prev=$a
   case $a in
     *.s|*.S) is_asm=1 ;;
     -c|-S|-E) mode=compile ;;
     -M|-MM) mode=compile; mflag=1 ;;
     -MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;
+    -Wp,-MD,*) mflag=1; MF=${a#-Wp,-MD,} ;;
+    -Wp,-MMD,*) mflag=1; MF=${a#-Wp,-MMD,} ;;
     -shared) shared=1 ;;
     -r|-Wl,-r) partial=1 ;;
   esac
 done
+if [ "$mode" = compile ] && [ "$mflag" = 1 ]; then
+  n=$#; i=0
+  while [ $i -lt $n ]; do
+    a=$1; shift
+    case $a in
+      -Wp,-MD,*) set -- "$@" -MD -MF "${a#-Wp,-MD,}" ;;
+      -Wp,-MMD,*) set -- "$@" -MMD -MF "${a#-Wp,-MMD,}" ;;
+      *) set -- "$@" "$a" ;;
+    esac
+    i=$((i+1))
+  done
+fi
 if [ "$mode" = link ]; then
   n=$#; i=0
   while [ $i -lt $n ]; do
@@ -52,6 +67,14 @@ if [ "$mode" = compile ]; then
   if [ "$mflag" = 0 ] && [ -n "$LOG" ]; then
     mkdir -p "$LOG/deps"
     exec clang $COMMON "$@" -MD -MF "$LOG/deps/$$.d"
+  fi
+  if [ -n "$LOG" ]; then
+    if clang $COMMON "$@"; then rc=0; else rc=$?; fi
+    dep=$MF
+    if [ -z "$dep" ] && [ -n "$OUT" ]; then dep=${OUT%.o}.d; fi
+    mkdir -p "$LOG/deps"
+    if [ -n "$dep" ]; then cp "$dep" "$LOG/deps/$$.d" 2>/dev/null || true; fi
+    exit $rc
   fi
   exec clang $COMMON "$@"
 fi
@@ -334,6 +357,58 @@ fn a_static_link_drives_the_link_itself() {
             .any(|pair| pair[0] == "-o" && pair[1] == "prog")
     );
     assert!(args.contains(&"-lm".to_string()));
+}
+
+#[test]
+fn a_kbuild_preprocessor_dependency_flag_is_split_for_clang() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-wpmd");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "-Wp,-MD,applets/.a.o.d", "-o", "a.o", "a.c"]);
+    assert!(!args.iter().any(|arg| arg.starts_with("-Wp,")));
+    let mf = args.iter().position(|arg| arg == "-MF").expect("-MF");
+    assert_eq!(args[mf + 1], "applets/.a.o.d");
+    assert!(args.contains(&"-MD".to_string()));
+}
+
+#[test]
+fn a_caller_dependency_file_is_not_overridden() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-mf");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &["-c", "a.c", "-o", "a.o", "-MD", "-MF", "applets/.a.o.d"],
+    );
+    let files: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter(|(index, arg)| *index > 0 && arg.as_str() == "-MF")
+        .map(|(index, _)| args[index + 1].as_str())
+        .collect();
+    assert_eq!(files, vec!["applets/.a.o.d"]);
+    assert_eq!(args.iter().filter(|arg| *arg == "-MD").count(), 1);
+}
+
+#[test]
+fn an_x_assembler_input_without_a_suffix_is_detected() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm-x");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "-x", "assembler", "-", "-o", "a.o"]);
+    assert!(!args.contains(&"-D__ravenbsd__=1".to_string()));
 }
 
 #[test]

@@ -396,11 +396,30 @@ pub fn apply_config_lines(src: &Path, lines: &[String]) -> Result<()> {
     let path = src.join(".config");
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     for line in lines {
+        let symbol = config_symbol(line);
+        if let Some(symbol) = symbol {
+            text = text
+                .lines()
+                .filter(|existing| {
+                    !existing.starts_with(&format!("CONFIG_{symbol}="))
+                        && *existing != format!("# CONFIG_{symbol} is not set")
+                })
+                .map(|existing| format!("{existing}\n"))
+                .collect();
+        }
         text.push_str(line);
         text.push('\n');
     }
     std::fs::write(&path, text)?;
     Ok(())
+}
+
+/// The symbol a Kconfig line sets, for replacing an earlier generated value.
+fn config_symbol(line: &str) -> Option<&str> {
+    if let Some(rest) = line.strip_prefix("# CONFIG_") {
+        return rest.strip_suffix(" is not set");
+    }
+    line.strip_prefix("CONFIG_")?.split('=').next()
 }
 
 #[cfg(test)]

@@ -65,23 +65,38 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
          LINKER=-fuse-ld=lld\n\
          ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT\"\n\
-         mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; prev=\n\
+         mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=\n\
          case \"$1\" in\n\
          \x20\x20-print-multi-os-directory|-print-multiarch) printf '.\\n'; exit 0 ;;\n\
          esac\n\
          for a in \"$@\"; do\n\
          \x20\x20if [ \"$prev\" = \"-o\" ]; then OUT=$a; fi\n\
-         \x20\x20prev=$a\n\
          \x20\x20if [ \"$prev\" = \"-x\" ] && [ \"$a\" = \"assembler\" ]; then is_asm=1; fi\n\
+         \x20\x20if [ \"$prev\" = \"-MF\" ]; then MF=$a; fi\n\
+         \x20\x20prev=$a\n\
          \x20\x20case $a in\n\
          \x20\x20\x20\x20*.s|*.S) is_asm=1 ;;\n\
          \x20\x20\x20\x20-c|-S|-E) mode=compile ;;\n\
          \x20\x20\x20\x20-M|-MM) mode=compile; mflag=1 ;;\n\
          \x20\x20\x20\x20-MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;\n\
+         \x20\x20\x20\x20-Wp,-MD,*) mflag=1; MF=${{a#-Wp,-MD,}} ;;\n\
+         \x20\x20\x20\x20-Wp,-MMD,*) mflag=1; MF=${{a#-Wp,-MMD,}} ;;\n\
          \x20\x20\x20\x20-shared) shared=1 ;;\n\
          \x20\x20\x20\x20-r|-Wl,-r) partial=1 ;;\n\
          \x20\x20esac\n\
          done\n\
+         if [ \"$mode\" = compile ] && [ \"$mflag\" = 1 ]; then\n\
+         \x20\x20n=$#; i=0\n\
+         \x20\x20while [ $i -lt $n ]; do\n\
+         \x20\x20\x20\x20a=$1; shift\n\
+         \x20\x20\x20\x20case $a in\n\
+         \x20\x20\x20\x20\x20\x20-Wp,-MD,*) set -- \"$@\" -MD -MF \"${{a#-Wp,-MD,}}\" ;;\n\
+         \x20\x20\x20\x20\x20\x20-Wp,-MMD,*) set -- \"$@\" -MMD -MF \"${{a#-Wp,-MMD,}}\" ;;\n\
+         \x20\x20\x20\x20\x20\x20*) set -- \"$@\" \"$a\" ;;\n\
+         \x20\x20\x20\x20esac\n\
+         \x20\x20\x20\x20i=$((i+1))\n\
+         \x20\x20done\n\
+         fi\n\
          if [ \"$mode\" = link ]; then\n\
          \x20\x20n=$#; i=0\n\
          \x20\x20while [ $i -lt $n ]; do\n\
@@ -100,6 +115,14 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          \x20\x20if [ \"$mflag\" = 0 ] && [ -n \"$LOG\" ]; then\n\
          \x20\x20\x20\x20mkdir -p \"$LOG/deps\"\n\
          \x20\x20\x20\x20exec clang $COMMON \"$@\" -MD -MF \"$LOG/deps/$$.d\"\n\
+         \x20\x20fi\n\
+         \x20\x20if [ -n \"$LOG\" ]; then\n\
+         \x20\x20\x20\x20if clang $COMMON \"$@\"; then rc=0; else rc=$?; fi\n\
+         \x20\x20\x20\x20dep=$MF\n\
+         \x20\x20\x20\x20if [ -z \"$dep\" ] && [ -n \"$OUT\" ]; then dep=${{OUT%.o}}.d; fi\n\
+         \x20\x20\x20\x20mkdir -p \"$LOG/deps\"\n\
+         \x20\x20\x20\x20if [ -n \"$dep\" ]; then cp \"$dep\" \"$LOG/deps/$$.d\" 2>/dev/null || true; fi\n\
+         \x20\x20\x20\x20exit $rc\n\
          \x20\x20fi\n\
          \x20\x20exec clang $COMMON \"$@\"\n\
          fi\n\

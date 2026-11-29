@@ -174,6 +174,31 @@ fn the_posix_subdirectory_wins_when_two_autotools_roots_exist() {
 }
 
 #[test]
+fn a_config_line_replaces_the_generated_value() {
+    let temp = TempDir::new("builders-config-lines");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(
+        src.join(".config"),
+        "CONFIG_KBD_MODE=y\nCONFIG_OTHER=y\n# CONFIG_TUNCTL is not set\n",
+    )
+    .expect("config");
+    apply_config_lines(
+        &src,
+        &[
+            "# CONFIG_KBD_MODE is not set".to_string(),
+            "CONFIG_OTHER=1".to_string(),
+        ],
+    )
+    .expect("apply");
+    let text = std::fs::read_to_string(src.join(".config")).expect("read");
+    assert_eq!(
+        text,
+        "# CONFIG_TUNCTL is not set\n# CONFIG_KBD_MODE is not set\nCONFIG_OTHER=1\n"
+    );
+}
+
+#[test]
 fn cmake_uses_the_package_generator_override() {
     let mut package = package("cm");
     package.cmake_generator = Some("Unix Makefiles".to_string());
