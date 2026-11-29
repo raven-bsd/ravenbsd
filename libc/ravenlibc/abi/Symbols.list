@@ -845,6 +845,7 @@ llroundl
 localeconv
 localtime
 localtime_r
+localtime_rz
 lockf
 log
 log10
@@ -919,6 +920,7 @@ mkostemp
 mkstemp
 mktemp
 mktime
+mktime_z
 mlock
 mlock2
 mlockall
@@ -1644,6 +1646,8 @@ tss_set
 ttyname
 ttyname_r
 twalk
+tzalloc
+tzfree
 tzname
 tzset
 ualarm
