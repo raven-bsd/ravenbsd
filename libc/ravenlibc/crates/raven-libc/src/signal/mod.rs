@@ -26,6 +26,8 @@ mod sigaddset;
 mod sigaltstack;
 #[path = "sigandset.rs"]
 mod sigandset;
+#[path = "sigblock.rs"]
+mod sigblock;
 #[path = "sigdelset.rs"]
 mod sigdelset;
 #[path = "sigemptyset.rs"]

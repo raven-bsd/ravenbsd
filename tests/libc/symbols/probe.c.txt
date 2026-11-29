@@ -55,6 +55,7 @@ extern void mkostemp(void);
 extern void fmtcheck(void);
 extern void sigvec(void);
 extern void sigsetmask(void);
+extern void sigblock(void);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -76,6 +77,7 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)argz_next,
     (void *)mkostemp, (void *)fmtcheck,
     (void *)sigvec, (void *)sigsetmask,
+    (void *)sigblock,
 };
 
 int main(void) {

@@ -1372,6 +1372,7 @@ sigaction
 sigaddset
 sigaltstack
 sigandset
+sigblock
 sigdelset
 sigemptyset
 sigfillset

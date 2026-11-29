@@ -1500,6 +1500,7 @@ RAVEN_1.0 {
 		setjmp;
 		sigaction;
 		sigaltstack;
+		sigblock;
 		sighold;
 		sigignore;
 		siginterrupt;
