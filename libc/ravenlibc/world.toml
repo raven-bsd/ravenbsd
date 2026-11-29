@@ -908,8 +908,8 @@ tarball = "wget_1.25.0.orig.tar.gz"
 needs = ["zlib", "openssl"]
 optional = false
 stresses = "`getaddrinfo`, `iconv`, `regex`, `strptime`"
-configure = []
-flag_notes = {}
+configure = ["--with-ssl=openssl", "ac_cv_func_strerror_r_char_p=no", "gl_cv_func_strerror_r_works=yes"]
+flag_notes = { "--with-ssl=openssl" = "platform: the TLS backend is the staged OpenSSL dependency; the gate has no GnuTLS package.", "ac_cv_func_strerror_r_char_p=no" = "platform: the target cannot run configure's probe; Raven's string.h declares the XSI int form outside _GNU_SOURCE and the XSI unit tests prove the buffer contract.", "gl_cv_func_strerror_r_works=yes" = "platform: the target cannot run configure's probe; the XSI strerror_r unit tests prove the fill and error returns." }
 make_args = []
 jobs_make = 4
 tests = "none"

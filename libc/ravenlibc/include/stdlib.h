@@ -140,6 +140,7 @@ extern char *suboptarg;
 /* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause) expose the legacy XSI name
  * generator; binutils' libiberty builds against it. */
 char *mktemp (char *);
+int mkostemp (char *, int);
 void srandom (unsigned);
 char *initstate (unsigned, char *, size_t);
 char *setstate (char *);
