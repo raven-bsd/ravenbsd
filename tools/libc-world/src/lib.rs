@@ -15,6 +15,7 @@ pub mod classify;
 pub mod extract;
 pub mod gate;
 pub mod model;
+pub mod packages;
 pub mod patches;
 pub mod report;
 pub mod run;

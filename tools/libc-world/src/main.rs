@@ -16,7 +16,8 @@ use libc_world::builders::{self, BuildContext, HostAlias, PlannedStep};
 use libc_world::classify::{self, StepLog, SymbolIndex};
 use libc_world::extract;
 use libc_world::gate;
-use libc_world::model::{PackageResult, Step, elf_machine, triple};
+use libc_world::model::{IMPLEMENTED_BUILDERS, PackageResult, Step, elf_machine, triple};
+use libc_world::packages;
 use libc_world::patches;
 use libc_world::report;
 use libc_world::run::{self, RunSpec};
@@ -28,15 +29,17 @@ use libc_world::{DEFAULT_OUT, DEFAULT_RESULTS, DEFAULT_WORLD};
 const USAGE: &str = "\
 usage:
   libc-world list    [--world F] [--tier N] [--subset NAME]
-  libc-world check   [--world F] [--tarballs DIR] [--strict]
+  libc-world check   [--world F] [--tarballs DIR] [--packages DIR] [--strict]
   libc-world build   (<name>... | --subset NAME | --tier N | --all) [--arch x86_64|aarch64|riscv64]
-                     [--sysroot DIR] [--tarballs DIR] [--out build/libc-world] [--world F]
+                     [--sysroot DIR] [--tarballs DIR] [--packages DIR] [--out build/libc-world] [--world F]
                      [--jobs N] [--timeout-secs N] [--link static|dynamic]
                      [--host-alias raven|linux] [--results tools/libc-world/results]
                      [--symbols libc/ravenlibc/abi/census/symbols.toml] [--keep]
   libc-world report  [--results tools/libc-world/results] [--arch A]
   libc-world missing [--results tools/libc-world/results] [--arch A]
                      [--symbols F] [--resources DIR]
+  libc-world fetch   --packages DIR [--manifest libc/ravenlibc/world.toml] [--licenses F]
+                     [--source DIR] [--subset NAME | --all | <name>...] [--dry-run]
   libc-world gate    [--results tools/libc-world/results] [--arch A] [--phase 1|2]
                      [--min-built N] [--world F]";
 
@@ -61,6 +64,7 @@ fn run() -> Result<u8> {
         "build" => command_build(&args[1..]),
         "report" => command_report(&args[1..]),
         "missing" => command_missing(&args[1..]),
+        "fetch" => command_fetch(&args[1..]),
         "gate" => command_gate(&args[1..]),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -149,11 +153,13 @@ fn command_check(args: &[String]) -> Result<u8> {
     let mut parser = ValueParser::new(args);
     let mut world_path = root.join(DEFAULT_WORLD);
     let mut tarballs = None;
+    let mut packages_dir = None;
     let mut strict = false;
     while let Some(flag) = parser.next() {
         match flag {
             "--world" => world_path = resolve(&root, parser.value("--world")?),
             "--tarballs" => tarballs = Some(resolve(&root, parser.value("--tarballs")?)),
+            "--packages" => packages_dir = Some(resolve(&root, parser.value("--packages")?)),
             "--strict" => strict = true,
             other => bail!("unknown check flag `{other}`\n{USAGE}"),
         }
@@ -169,6 +175,27 @@ fn command_check(args: &[String]) -> Result<u8> {
             world.freeze
         );
         return Ok(1);
+    }
+    if let Some(directory) = packages_dir {
+        let mut failures = Vec::new();
+        for package in world.packages() {
+            if packages::required(package, IMPLEMENTED_BUILDERS)
+                && let Err(error) = packages::resolve(&directory, package)
+            {
+                failures.push(format!("{}: {error:#}", package.name));
+            }
+        }
+        if !failures.is_empty() {
+            for failure in &failures {
+                eprintln!("package input: {failure}");
+            }
+            eprintln!(
+                "libc-world: {} package input(s) invalid under {}",
+                failures.len(),
+                directory.display()
+            );
+            return Ok(1);
+        }
     }
     if let Some(directory) = tarballs {
         let mut missing = Vec::new();
@@ -205,6 +232,7 @@ struct BuildOptions {
     arch: String,
     sysroot: PathBuf,
     tarballs: PathBuf,
+    packages: Option<PathBuf>,
     out: PathBuf,
     results: PathBuf,
     symbols: PathBuf,
@@ -225,6 +253,7 @@ fn command_build(args: &[String]) -> Result<u8> {
     let mut arch = "x86_64".to_string();
     let mut sysroot = None;
     let mut tarballs = None;
+    let mut packages_dir = None;
     let mut out = root.join(DEFAULT_OUT);
     let mut world_path = root.join(DEFAULT_WORLD);
     let mut results = root.join(DEFAULT_RESULTS);
@@ -240,6 +269,7 @@ fn command_build(args: &[String]) -> Result<u8> {
             "--arch" => arch = parser.value("--arch")?.to_string(),
             "--sysroot" => sysroot = Some(resolve(&root, parser.value("--sysroot")?)),
             "--tarballs" => tarballs = Some(resolve(&root, parser.value("--tarballs")?)),
+            "--packages" => packages_dir = Some(resolve(&root, parser.value("--packages")?)),
             "--out" => out = resolve(&root, parser.value("--out")?),
             "--world" => world_path = resolve(&root, parser.value("--world")?),
             "--results" => results = resolve(&root, parser.value("--results")?),
@@ -290,10 +320,27 @@ fn command_build(args: &[String]) -> Result<u8> {
     } else {
         world.select(&names, tier, subset.as_deref())?
     };
+    if let Some(directory) = &packages_dir {
+        for package in &selection {
+            if package.optional || !IMPLEMENTED_BUILDERS.contains(&package.build.as_str()) {
+                continue;
+            }
+            if package.version == "PLACEHOLDER" {
+                bail!(
+                    "package `{}` is not frozen in {}",
+                    package.name,
+                    world_path.display()
+                );
+            }
+            packages::resolve(directory, package)
+                .with_context(|| format!("package input for `{}`", package.name))?;
+        }
+    }
     let options = BuildOptions {
         arch,
         sysroot,
         tarballs,
+        packages: packages_dir,
         out,
         results,
         symbols,
@@ -365,6 +412,122 @@ fn command_missing(args: &[String]) -> Result<u8> {
     print!(
         "{}",
         report::missing_backlog(&results, &arch, &index, &resources)?
+    );
+    Ok(0)
+}
+
+fn command_fetch(args: &[String]) -> Result<u8> {
+    let root = std::env::current_dir()?;
+    let mut parser = ValueParser::new(args);
+    let mut packages = None;
+    let mut world_path = root.join(DEFAULT_WORLD);
+    let mut licenses_path = root.join("tools/libc-world/licenses.toml");
+    let mut source = None;
+    let mut subset = None;
+    let mut all = false;
+    let mut dry_run = false;
+    let mut names = Vec::new();
+    while let Some(flag) = parser.next() {
+        match flag {
+            "--packages" => packages = Some(resolve(&root, parser.value("--packages")?)),
+            "--manifest" | "--world" => world_path = resolve(&root, parser.value(flag)?),
+            "--licenses" => licenses_path = resolve(&root, parser.value("--licenses")?),
+            "--source" => source = Some(resolve(&root, parser.value("--source")?)),
+            "--subset" => subset = Some(parser.value("--subset")?.to_string()),
+            "--all" => all = true,
+            "--dry-run" => dry_run = true,
+            value if value.starts_with('-') => bail!("unknown fetch flag `{value}`\n{USAGE}"),
+            value => names.push(value.to_string()),
+        }
+    }
+    let Some(packages) = packages else {
+        bail!("fetch needs --packages DIR\n{USAGE}");
+    };
+    let world = World::load(&world_path)?;
+    world.validate()?;
+    let selection: Vec<&Package> = if all || (names.is_empty() && subset.is_none()) {
+        let mut frozen: Vec<&Package> = world
+            .packages()
+            .iter()
+            .filter(|package| {
+                !package.optional && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
+            })
+            .collect();
+        frozen.sort_by_key(|package| package.n);
+        frozen
+    } else {
+        world.select(&names, None, subset.as_deref())?
+    };
+    let licences = packages::licenses(&licenses_path)?;
+    let mut fetched = 0usize;
+    for package in selection {
+        if package.optional || !IMPLEMENTED_BUILDERS.contains(&package.build.as_str()) {
+            continue;
+        }
+        if package.version == libc_world::world::PLACEHOLDER {
+            bail!(
+                "package `{}` is not frozen in {}",
+                package.name,
+                world_path.display()
+            );
+        }
+        let license = licences.get(&package.name).with_context(|| {
+            format!(
+                "no licence recorded for `{}` in {}",
+                package.name,
+                licenses_path.display()
+            )
+        })?;
+        if dry_run {
+            println!(
+                "would fetch\t{}\t{}\t{}",
+                package.name, package.version, package.url
+            );
+            continue;
+        }
+        match &source {
+            Some(directory) => {
+                packages::install_from_source(&packages, package, directory, license)?;
+            }
+            None => {
+                let temporary = std::env::temp_dir().join(format!(
+                    "k600-fetch-{}-{}",
+                    std::process::id(),
+                    package.n
+                ));
+                fs::create_dir_all(&temporary)?;
+                let status = std::process::Command::new("curl")
+                    .args([
+                        "--fail",
+                        "--silent",
+                        "--show-error",
+                        "--location",
+                        "--output",
+                    ])
+                    .arg(temporary.join(&package.tarball))
+                    .arg(&package.url)
+                    .status()
+                    .with_context(|| format!("cannot run curl for `{}`", package.name))?;
+                if !status.success() {
+                    let _ = fs::remove_dir_all(&temporary);
+                    bail!(
+                        "download failed for `{}` from {}",
+                        package.name,
+                        package.url
+                    );
+                }
+                let installed =
+                    packages::install_from_source(&packages, package, &temporary, license);
+                let _ = fs::remove_dir_all(&temporary);
+                installed?;
+            }
+        }
+        println!("fetched\t{}\t{}", package.name, package.version);
+        fetched += 1;
+    }
+    println!(
+        "libc-world fetch: {fetched} package(s) {}",
+        if dry_run { "planned" } else { "installed" }
     );
     Ok(0)
 }
@@ -661,7 +824,14 @@ fn build_one(
     fs::create_dir_all(&dest)?;
     fs::create_dir_all(&log)?;
 
-    let tarball_path = options.tarballs.join(&package.tarball);
+    let tarball_path = match &options.packages {
+        Some(directory) => {
+            packages::resolve(directory, package)
+                .with_context(|| format!("package input for `{}`", package.name))?
+                .archive
+        }
+        None => options.tarballs.join(&package.tarball),
+    };
     if !tarball_path.is_file() {
         result.status = "tarball-missing".to_string();
         result.failure = Some(libc_world::model::Failure {

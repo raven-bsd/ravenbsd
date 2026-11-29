@@ -94,6 +94,7 @@ fn options(temp: &TempDir) -> BuildOptions {
         arch: "x86_64".to_string(),
         sysroot: temp.join("sysroot"),
         tarballs: temp.join("tarballs"),
+        packages: None,
         out: temp.join("out"),
         results: temp.join("results"),
         symbols: temp.join("symbols.toml"),
