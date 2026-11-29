@@ -110,6 +110,9 @@ pub(crate) mod panic;
 // P1c's ABI-ready exports. The host build compiles the module for its unit tests too; the
 // `no_mangle` attribute is target-only.
 #[cfg(test)]
+#[path = "arc4random_buf.rs"]
+pub(crate) mod arc4random_buf_host;
+#[cfg(test)]
 #[path = "stdlib/argz.rs"]
 pub(crate) mod argz_host;
 #[cfg(test)]
