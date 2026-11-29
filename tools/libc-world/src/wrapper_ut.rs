@@ -182,6 +182,8 @@ fn the_toolchain_cmake_matches_the_golden() {
         "x86_64",
         Path::new("/w/out/x86_64/bin/raven-cc"),
         Path::new("/w/sysroot"),
+        &[],
+        LinkMode::Static,
     );
     let expected = r#"set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
@@ -189,12 +191,32 @@ set(CMAKE_C_COMPILER /w/out/x86_64/bin/raven-cc)
 set(CMAKE_C_COMPILER_TARGET x86_64-unknown-ravenbsd)
 set(CMAKE_SYSROOT /w/sysroot)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(UNIX 1)
 "#;
     assert_eq!(text, expected);
+}
+
+#[test]
+fn the_toolchain_cmake_lists_dependency_roots() {
+    let text = toolchain_cmake(
+        "x86_64",
+        Path::new("/w/out/x86_64/bin/raven-cc"),
+        Path::new("/w/sysroot"),
+        &[
+            PathBuf::from("/w/out/x86_64/openssl/dest"),
+            PathBuf::from("/w/out/x86_64/zlib/dest"),
+        ],
+        LinkMode::Static,
+    );
+    assert!(text.contains(
+        "set(CMAKE_FIND_ROOT_PATH /w/sysroot /w/out/x86_64/openssl/dest /w/out/x86_64/zlib/dest)\n"
+    ));
+    assert!(text.contains("set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n"));
 }
 
 fn fake_clang(temp: &TempDir) -> std::path::PathBuf {

@@ -4,7 +4,7 @@
 //! The generated compiler wrapper and CMake toolchain file (section 4.4).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -155,8 +155,27 @@ fn set_executable(path: &Path) -> Result<()> {
 
 /// Render the CMake toolchain file.
 #[must_use]
-pub fn toolchain_cmake(arch: &str, compiler: &Path, sysroot: &Path) -> String {
+pub fn toolchain_cmake(
+    arch: &str,
+    compiler: &Path,
+    sysroot: &Path,
+    roots: &[PathBuf],
+    mode: LinkMode,
+) -> String {
     let triple = triple(arch).unwrap_or_else(|| format!("{arch}-unknown-ravenbsd"));
+    let suffixes = match mode {
+        LinkMode::Static => {
+            "set(CMAKE_FIND_LIBRARY_SUFFIXES \".a\")\nset(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL \"\")\n"
+        }
+        LinkMode::Dynamic => "",
+    };
+    let mut find_roots = String::new();
+    if !roots.is_empty() {
+        let list: Vec<String> = std::iter::once(sysroot.display().to_string())
+            .chain(roots.iter().map(|root| root.display().to_string()))
+            .collect();
+        find_roots = format!("set(CMAKE_FIND_ROOT_PATH {})\n", list.join(" "));
+    }
     format!(
         "set(CMAKE_SYSTEM_NAME Generic)\n\
          set(CMAKE_SYSTEM_PROCESSOR {arch})\n\
@@ -164,7 +183,7 @@ pub fn toolchain_cmake(arch: &str, compiler: &Path, sysroot: &Path) -> String {
          set(CMAKE_C_COMPILER_TARGET {triple})\n\
          set(CMAKE_SYSROOT {sysroot})\n\
          set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n\
-         set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
+         {find_roots}{suffixes}set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n\
          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\n\
          set(UNIX 1)\n",
@@ -179,11 +198,13 @@ pub fn write_toolchain_cmake(
     arch: &str,
     compiler: &Path,
     sysroot: &Path,
+    roots: &[PathBuf],
+    mode: LinkMode,
 ) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, toolchain_cmake(arch, compiler, sysroot))
+    fs::write(path, toolchain_cmake(arch, compiler, sysroot, roots, mode))
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
 }

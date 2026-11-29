@@ -790,7 +790,14 @@ fn run_build(
     let wrapper = arch_dir.join("bin/raven-cc");
     wrapper::write_wrapper(&wrapper, &options.arch, &options.sysroot, options.link)?;
     let toolchain = arch_dir.join("toolchain.cmake");
-    wrapper::write_toolchain_cmake(&toolchain, &options.arch, &wrapper, &options.sysroot)?;
+    wrapper::write_toolchain_cmake(
+        &toolchain,
+        &options.arch,
+        &wrapper,
+        &options.sysroot,
+        &[],
+        options.link,
+    )?;
     let index = SymbolIndex::load(&options.symbols)?;
     let ctx = BuildContext {
         arch: options.arch.clone(),
@@ -991,6 +998,20 @@ fn build_one(
         .map(|(flag, _)| flag.clone())
         .collect();
 
+    let mut local_ctx = ctx.clone();
+    if package.build == "cm" && !deps.is_empty() {
+        let toolchain = package_dir.join("toolchain.cmake");
+        wrapper::write_toolchain_cmake(
+            &toolchain,
+            &options.arch,
+            &ctx.wrapper,
+            &options.sysroot,
+            deps,
+            options.link,
+        )?;
+        local_ctx.toolchain_cmake = toolchain;
+    }
+    let ctx = &local_ctx;
     let steps = match builders::plan(&package.build, package, ctx, &src, &build, &dest) {
         Ok(steps) => steps,
         Err(error) => {
