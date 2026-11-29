@@ -256,9 +256,11 @@ RAVEN_1.0 {
 		realloc;
 		reallocarray;
 		# --- stdio ---
+		__fmtcheck;
 		cuserid;
 		dprintf;
 		fgetln;
+		fmtcheck;
 		fgetwc;
 		fprintf;
 		getdelim;
