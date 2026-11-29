@@ -929,6 +929,7 @@ stresses = "`getpwnam`, `pty`, `utmp`, `setuid`, `getifaddrs`, `closefrom`, `res
 configure = []
 flag_notes = {}
 make_args = []
+install = false
 jobs_make = 4
 tests = "none"
 

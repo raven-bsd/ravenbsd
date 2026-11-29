@@ -41,6 +41,7 @@
 #define _PATH_BSHELL "/bin/sh"
 #define _PATH_DEFPATH "/bin:/sbin"
 #define _PATH_DEV "/dev/"
+#define _PATH_MAILDIR "/var/mail"
 #define _PATH_TMP "/tmp/"
 #define _PATH_VARTMP "/var/tmp/"
 #define _PATH_TTY "/dev/tty"
