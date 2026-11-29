@@ -3,28 +3,44 @@
 //!
 //! The `arc4random_buf` C-ABI export over the C50 state machine.
 //!
-//! The entropy comes from the platform `getentropy` (the cached `rand:` scheme until PG-52);
-//! a failure is fatal, never a weak fallback (OpenBSD `arc4random.c`).
+//! The entropy comes from the kernel `GETRANDOM` through the platform `getentropy`. A failed,
+//! unseeded or short kernel read is fatal (`no_entropy`, exit 134); a weak source is rejected
+//! even when the read "succeeded". There is no `rand:`, clock or userspace fallback
+//! (OpenBSD `arc4random.c`).
 
+#[cfg(target_os = "none")]
 use core::ffi::c_void;
 
+#[cfg(target_os = "none")]
 use raven_libc_malloc::Entropy;
+#[cfg(target_os = "none")]
 use raven_libc_rand::{Arc4Random, RandPlatform};
 
+#[cfg(target_os = "none")]
 use crate::personality_common::Global;
 
+/// A successful platform read is strong only when the platform did not mark the source weak.
+pub(crate) fn strong_entropy(read_ok: bool, weak: bool) -> bool {
+    read_ok && !weak
+}
+
 /// The platform entropy source.
+#[cfg(target_os = "none")]
 struct ShellEntropy;
 
+#[cfg(target_os = "none")]
 impl Entropy for ShellEntropy {
     fn fill(&self, buffer: &mut [u8]) -> bool {
-        crate::ffi::platform::global().getentropy(buffer).is_ok()
+        let read_ok = crate::ffi::platform::global().getentropy(buffer).is_ok();
+        strong_entropy(read_ok, raven_libc_platform::random::entropy_weak())
     }
 }
 
 /// The fatal no-entropy path.
+#[cfg(target_os = "none")]
 struct ShellRandPlatform;
 
+#[cfg(target_os = "none")]
 impl RandPlatform for ShellRandPlatform {
     fn no_entropy(&self) -> ! {
         let _ = raven_libc_sys::sys::debug_write(b"arc4random: no entropy\n");
@@ -32,12 +48,14 @@ impl RandPlatform for ShellRandPlatform {
     }
 }
 
+#[cfg(target_os = "none")]
 static STATE: Global<Arc4Random> = Global::new(Arc4Random::new());
 
 /// `arc4random_buf`.
 ///
 /// # Safety
 /// `buffer` is NULL or writable for `length` bytes.
+#[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arc4random_buf(buffer: *mut c_void, length: usize) {
     if buffer.is_null() || length == 0 {
@@ -47,3 +65,14 @@ pub unsafe extern "C" fn arc4random_buf(buffer: *mut c_void, length: usize) {
     let bytes = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), length) };
     STATE.with(|state| state.random_buf(&ShellEntropy, &ShellRandPlatform, bytes));
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+#[path = "arc4random_buf_ut.rs"]
+mod tests;
