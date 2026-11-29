@@ -153,6 +153,9 @@ pub(crate) mod regex;
 #[cfg(target_os = "none")]
 pub(crate) mod sched;
 #[cfg(test)]
+#[path = "signal/sigblock.rs"]
+pub(crate) mod sigblock_host;
+#[cfg(test)]
 #[path = "signal/sigsetmask.rs"]
 pub(crate) mod sigsetmask_host;
 #[cfg(test)]

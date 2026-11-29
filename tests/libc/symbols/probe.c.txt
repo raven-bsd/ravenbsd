@@ -55,6 +55,7 @@ extern void mkostemp(void);
 extern void fmtcheck(void);
 extern void sigvec(void);
 extern void sigsetmask(void);
+extern void sigblock(void);
 extern void ether_hostton(void);
 extern void err(void);
 extern void errc(void);
@@ -89,6 +90,7 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)argz_next,
     (void *)mkostemp, (void *)fmtcheck,
     (void *)sigvec, (void *)sigsetmask,
+    (void *)sigblock,
     (void *)ether_hostton, (void *)err, (void *)errc, (void *)errx,
     (void *)warn, (void *)warnc, (void *)warnx,
     (void *)verr, (void *)verrc, (void *)verrx,
