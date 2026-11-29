@@ -109,7 +109,7 @@ struct stat {
 #ifndef S_IRUSR
 #endif
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
 int stat(const char *__restrict, struct stat *__restrict);
 int fstat(int, struct stat *);
 int lstat(const char *__restrict, struct stat *__restrict);

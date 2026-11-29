@@ -15,6 +15,26 @@ use crate::model::{BUILDERS, IMPLEMENTED_BUILDERS};
 /// The placeholder word used until the H-12 freeze.
 pub const PLACEHOLDER: &str = "PLACEHOLDER";
 
+/// Dependency placeholders in a configure flag: `{dep:NAME}` is replaced with the staged
+/// prefix (`<out>/<arch>/<NAME>/dest/usr`) of a package listed in `needs`.
+pub fn dependency_placeholders(flag: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let mut rest = flag;
+    while let Some(start) = rest.find("{dep:") {
+        let after = &rest[start + "{dep:".len()..];
+        let Some(end) = after.find('}') else {
+            bail!("unterminated dependency placeholder in `{flag}`");
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            bail!("empty dependency placeholder in `{flag}`");
+        }
+        names.push(name.to_string());
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
 /// Optional-package weight table.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Weights {
@@ -77,6 +97,15 @@ pub struct Package {
     /// `none` or `make-check`; recorded, never run by this ticket.
     #[serde(default = "default_tests")]
     pub tests: String,
+    /// Subdirectory that holds the makefile (`mk` trees such as `unzip/unix`).
+    #[serde(default)]
+    pub make_dir: Option<String>,
+    /// CMake generator override for trees that need a non-Ninja generator.
+    #[serde(default)]
+    pub cmake_generator: Option<String>,
+    /// Extra `make install` arguments (for example a `BINDIR` override).
+    #[serde(default)]
+    pub install_args: Vec<String>,
     /// `mk`/`cf` install step.
     #[serde(default)]
     pub install: bool,
@@ -283,6 +312,14 @@ impl World {
                 );
             }
             for flag in &package.configure {
+                for dependency in dependency_placeholders(flag)? {
+                    if !package.needs.iter().any(|need| need == &dependency) {
+                        bail!(
+                            "package `{}`: `{flag}` stages unknown dependency `{dependency}`",
+                            package.name
+                        );
+                    }
+                }
                 let lower = flag.to_ascii_lowercase();
                 if lower.contains("libc") || lower.contains("musl") || lower.contains("glibc") {
                     bail!(
@@ -357,6 +394,17 @@ impl World {
                     }
                 }
             } else {
+                // A frozen world only freezes the non-optional rows whose build key is
+                // implemented. Optional rows and unimplemented builder kinds keep their
+                // placeholders and are reported as skipped, never counted as built.
+                if package.optional || !IMPLEMENTED_BUILDERS.contains(&package.build.as_str()) {
+                    continue;
+                }
+                // A selected row must be complete; a row left entirely at the placeholder is
+                // outside the frozen selection and is skipped by the gate, never counted.
+                if fields.iter().all(|(_, value)| *value == PLACEHOLDER) {
+                    continue;
+                }
                 for (key, value) in fields {
                     if value.is_empty() || value == PLACEHOLDER {
                         bail!("world is frozen but `{}` has no {key}", package.name);

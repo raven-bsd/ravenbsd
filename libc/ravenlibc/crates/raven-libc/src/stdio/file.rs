@@ -15,7 +15,7 @@ use crate::stdio::streams::streams;
 
 type ShellFile = File<crate::ffi::env::ShellEnv>;
 
-fn file(pointer: *mut c_void) -> Option<&'static ShellFile> {
+pub(crate) fn file(pointer: *mut c_void) -> Option<&'static ShellFile> {
     if pointer.is_null() {
         None
     } else {

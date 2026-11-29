@@ -21,6 +21,7 @@ _Unwind_RaiseException
 _Unwind_Resume
 _Unwind_SetGR
 _Unwind_SetIP
+__chk_fail
 __ctype_get_mb_cur_max
 __cxa_atexit
 __cxa_finalize
@@ -37,6 +38,7 @@ __progname
 __progname_full
 __res_state
 __sigsetjmp
+__stack_chk_fail
 __stack_chk_guard
 __xpg_strerror_r
 _exit
@@ -1816,6 +1818,24 @@ setxattr
 statx
 utime
 vasprintf
+_flushlbf
+__fbufsize
+__flbf
+__freadahead
+__freadable
+__freadptr
+__freadptrinc
+__freading
+__fsetlocking
+__fwritable
+__fwriting
+fpurge
+__gnu_strerror_r
+wmempcpy
+syslog_r
+adjtimex
+ntp_adjtime
+settimeofday
 # private
 __raven_init_main_thread
 __raven_libc_init

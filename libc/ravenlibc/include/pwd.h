@@ -87,6 +87,10 @@ struct passwd *fgetpwent(FILE *);
 int putpwent(const struct passwd *, FILE *);
 #endif
 
+#if __BSD_VISIBLE
+const char *user_from_uid(uid_t, int);
+#endif
+
 #if __BSD_VISIBLE || __XSI_VISIBLE
 int setpassent(int);
 #endif

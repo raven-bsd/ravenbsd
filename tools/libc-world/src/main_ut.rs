@@ -94,6 +94,7 @@ fn options(temp: &TempDir) -> BuildOptions {
         arch: "x86_64".to_string(),
         sysroot: temp.join("sysroot"),
         tarballs: temp.join("tarballs"),
+        packages: None,
         out: temp.join("out"),
         results: temp.join("results"),
         symbols: temp.join("symbols.toml"),
@@ -140,6 +141,9 @@ fn package() -> Package {
         configure: Vec::new(),
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
+        make_dir: None,
+        cmake_generator: None,
+        install_args: Vec::new(),
         jobs_make: 1,
         tests: "none".to_string(),
         install: false,
@@ -149,7 +153,34 @@ fn package() -> Package {
 }
 
 #[test]
-fn the_step_environment_has_the_fixed_variables() {
+fn a_dependency_built_in_an_earlier_invocation_is_still_staged() {
+    let temp = TempDir::new("main-dep-dest");
+    let arch = temp.join("x86_64");
+    std::fs::create_dir_all(arch.join("zlib/dest/usr/lib")).expect("dest");
+    let mut package = package();
+    package.needs = vec!["zlib".to_string(), "libmissing".to_string()];
+    let empty = std::collections::BTreeMap::new();
+    let dests = dependency_dests(&package, &arch, &empty);
+    assert_eq!(dests, vec![arch.join("zlib/dest")]);
+}
+
+#[test]
+fn a_staged_dependency_prefix_is_the_dest_usr_directory() {
+    let temp = TempDir::new("main-dep-prefix");
+    let arch = temp.join("x86_64");
+    std::fs::create_dir_all(arch.join("tcl/dest/usr/lib")).expect("dest");
+    let mut package = package();
+    package.needs = vec!["tcl".to_string(), "libmissing".to_string()];
+    let empty = std::collections::BTreeMap::new();
+    let prefixes = dependency_prefixes(&package, &arch, &empty);
+    assert_eq!(
+        prefixes,
+        vec![("tcl".to_string(), arch.join("tcl/dest/usr"))]
+    );
+}
+
+#[test]
+fn the_step_environment_stages_the_toolchain_and_dependencies() {
     let temp = TempDir::new("main-env");
     let options = options(&temp);
     let ctx = BuildContext {
@@ -165,6 +196,7 @@ fn the_step_environment_has_the_fixed_variables() {
         toolchain_cmake: temp.join("toolchain.cmake"),
         host_alias: HostAlias::Raven,
     };
+    let dep = temp.join("depdest");
     let env = step_environment(
         &package(),
         &options,
@@ -172,16 +204,45 @@ fn the_step_environment_has_the_fixed_variables() {
         &ctx,
         &temp.join("log"),
         &temp.join("dest"),
+        std::slice::from_ref(&dep),
     );
     let map: std::collections::BTreeMap<&str, &str> = env
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
     assert_eq!(map["CC"], ctx.wrapper.to_str().expect("path"));
+    assert_eq!(map["CC_FOR_BUILD"], "cc");
+    assert_eq!(map["CXX_FOR_BUILD"], "cc");
+    assert_eq!(map["HOST_CC"], "cc");
     assert_eq!(map["TZ"], "UTC");
     assert_eq!(map["LC_ALL"], "C");
+    assert_eq!(map["MAKEINFO"], "true");
+    assert_eq!(map["gt_cv_locale_ja"], "none");
+    assert_eq!(map["gt_cv_locale_tr_utf8"], "none");
+    assert_eq!(map["gt_cv_locale_en_utf8"], "none");
     assert!(map["PKG_CONFIG_LIBDIR"].ends_with("usr/lib/pkgconfig"));
-    assert_eq!(map["CFLAGS"], "");
+    let include = format!("-I{}/usr/include", dep.display());
+    let library = format!("-L{}/usr/lib -L{}/usr/lib64", dep.display(), dep.display());
+    assert_eq!(map["CPPFLAGS"], include);
+    assert_eq!(map["CFLAGS"], include);
+    assert_eq!(map["LDFLAGS"], library);
+    assert_eq!(
+        map["PKG_CONFIG_PATH"],
+        format!(
+            "{}/usr/lib/pkgconfig:{}/usr/lib64/pkgconfig",
+            dep.display(),
+            dep.display()
+        )
+    );
+    assert_eq!(map["CMAKE_PREFIX_PATH"], format!("{}/usr", dep.display()));
+    assert_eq!(
+        map["CMAKE_INCLUDE_PATH"],
+        format!("{}/usr/include", dep.display())
+    );
+    assert_eq!(
+        map["CMAKE_LIBRARY_PATH"],
+        format!("{}/usr/lib:{}/usr/lib64", dep.display(), dep.display())
+    );
 }
 
 #[test]

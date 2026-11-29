@@ -140,6 +140,7 @@ extern char *suboptarg;
 /* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause) expose the legacy XSI name
  * generator; binutils' libiberty builds against it. */
 char *mktemp (char *);
+int mkostemp (char *, int);
 void srandom (unsigned);
 char *initstate (unsigned, char *, size_t);
 char *setstate (char *);
@@ -163,6 +164,14 @@ void qsort_r (void *, size_t, size_t,
 	int (*)(const void *, const void *, void *), void *);
 #endif
 
+#if __BSD_VISIBLE
+/* The GNU/Clang builtin keeps alloca usable in a C99 build without a declaration. */
+#if defined(__GNUC__) && __GNUC__ >= 2
+#undef alloca
+#define alloca(sz) __builtin_alloca(sz)
+#endif
+#endif
+
 #if __BSD_VISIBLE || defined(_GNU_SOURCE)
 int getloadavg (double [], int);
 #endif
@@ -179,6 +188,7 @@ int clearenv (void);
 const char *getprogname (void);
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
+uint32_t arc4random (void);
 /* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
  * helper and the guaranteed wipe used by openssh, openntpd and opensmtpd.
  * OpenBSD's `__bounded__` annotation is dropped here because clang deletes

@@ -211,6 +211,7 @@ long syscall(long, ...);
 int execvpe(const char *, char *const [], char *const []);
 int issetugid(void);
 extern int optreset;
+int close_range(unsigned int, unsigned int, int);
 #endif
 
 #if __BSD_VISIBLE

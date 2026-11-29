@@ -1888,6 +1888,32 @@ RAVEN_1.0 {
 		getwd;
 		mktemp;
 		vsyslog_r;
+		# --- stack protector (K600 shared fix) ---
+		__chk_fail;
+		__stack_chk_fail;
+		# --- stdio_ext (K600 shared fix) ---
+		_flushlbf;
+		__fbufsize;
+		__flbf;
+		__freadahead;
+		__freadable;
+		__freadptr;
+		__freadptrinc;
+		__freading;
+		__fsetlocking;
+		__fwritable;
+		__fwriting;
+		fpurge;
+		# --- GNU strerror_r (K600 shared fix) ---
+		__gnu_strerror_r;
+		# --- wmempcpy (K600 shared fix) ---
+		wmempcpy;
+		# --- reentrant syslog (K600 shared fix) ---
+		syslog_r;
+		# --- unsupported clock adjustment (K600 chrony fix) ---
+		adjtimex;
+		ntp_adjtime;
+		settimeofday;
 		# --- K621 allocation/advice aliases ---
 		fallocate64;
 		posix_fadvise64;

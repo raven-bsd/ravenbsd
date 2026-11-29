@@ -237,6 +237,39 @@ fn a_configure_flag_naming_libc_is_rejected() {
 }
 
 #[test]
+fn a_dependency_placeholder_is_accepted_for_a_declared_need() {
+    let mut world = fixture();
+    world.package[1].configure = vec!["--with-zlib={dep:zlib}/lib".to_string()];
+    world.validate_with(8, 7.0).expect("declared dependency");
+}
+
+#[test]
+fn a_dependency_placeholder_for_an_undeclared_need_is_rejected() {
+    let mut world = fixture();
+    world.package[0].configure = vec!["--with-lua={dep:lua}/lib".to_string()];
+    let error = world
+        .validate_with(8, 7.0)
+        .expect_err("stages unknown dependency");
+    assert!(
+        error
+            .to_string()
+            .contains("stages unknown dependency `lua`")
+    );
+}
+
+#[test]
+fn an_unterminated_dependency_placeholder_is_rejected() {
+    let mut world = fixture();
+    world.package[1].configure = vec!["--with-zlib={dep:zlib/lib".to_string()];
+    let error = world.validate_with(8, 7.0).expect_err("unterminated");
+    assert!(
+        error
+            .to_string()
+            .contains("unterminated dependency placeholder")
+    );
+}
+
+#[test]
 fn a_disable_flag_needs_a_note() {
     let mut world = fixture();
     world.package[0].configure = vec!["--disable-nls".to_string()];
@@ -288,6 +321,43 @@ fn frozen_world_rejects_a_bad_sha256() {
     world.package[0].sha256 = "ABC".to_string();
     let error = world.validate_with(8, 7.0).expect_err("sha");
     assert!(error.to_string().contains("sha256"));
+}
+
+#[test]
+fn frozen_world_allows_placeholders_in_unimplemented_rows() {
+    let mut world = valid_frozen();
+    world.package[0].build = "me".to_string();
+    world.package[0].version = PLACEHOLDER.to_string();
+    world.package[0].url = PLACEHOLDER.to_string();
+    world.package[0].sha256 = PLACEHOLDER.to_string();
+    world.package[0].tarball = PLACEHOLDER.to_string();
+    world
+        .validate_with(8, 7.0)
+        .expect("unimplemented row may stay a placeholder");
+}
+
+#[test]
+fn frozen_world_allows_placeholders_in_optional_rows() {
+    let mut world = valid_frozen();
+    world.package[6].version = PLACEHOLDER.to_string();
+    world.package[6].url = PLACEHOLDER.to_string();
+    world.package[6].sha256 = PLACEHOLDER.to_string();
+    world.package[6].tarball = PLACEHOLDER.to_string();
+    world
+        .validate_with(8, 7.0)
+        .expect("optional row may stay a placeholder");
+}
+
+#[test]
+fn frozen_world_allows_a_row_outside_the_frozen_selection() {
+    let mut world = valid_frozen();
+    world.package[0].version = PLACEHOLDER.to_string();
+    world.package[0].url = PLACEHOLDER.to_string();
+    world.package[0].sha256 = PLACEHOLDER.to_string();
+    world.package[0].tarball = PLACEHOLDER.to_string();
+    world
+        .validate_with(8, 7.0)
+        .expect("unselected row may stay a placeholder");
 }
 
 #[test]
@@ -455,7 +525,20 @@ fn the_shipped_world_has_two_hundred_rows() {
     world.validate().expect("valid world.toml");
     assert_eq!(world.package.len(), 200);
     assert!((world.weighted_total() - 197.5).abs() < 1e-9);
-    assert_eq!(world.freeze, "pending");
+    assert_eq!(world.freeze, "frozen");
+    let frozen = world
+        .package
+        .iter()
+        .filter(|package| {
+            !package.optional
+                && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
+                && package.version != PLACEHOLDER
+        })
+        .count();
+    assert!(
+        frozen >= 100,
+        "only {frozen} non-optional implemented rows are frozen"
+    );
     assert_eq!(
         world.subset_names("smoke5").expect("smoke5"),
         vec!["zlib", "lua", "sqlite", "pcre2", "toybox"]

@@ -17,6 +17,8 @@ pub enum HostAlias {
     Raven,
     /// `x86_64-unknown-linux-gnu` (configure only; the compiler triple stays Raven).
     Linux,
+    /// `x86_64-unknown-freebsd` (configure only; matches the BSD headers Raven exports).
+    Freebsd,
 }
 
 impl HostAlias {
@@ -26,6 +28,7 @@ impl HostAlias {
         match value {
             "raven" => Some(Self::Raven),
             "linux" => Some(Self::Linux),
+            "freebsd" => Some(Self::Freebsd),
             _ => None,
         }
     }
@@ -36,6 +39,7 @@ impl HostAlias {
         match self {
             Self::Raven => "raven",
             Self::Linux => "linux",
+            Self::Freebsd => "freebsd",
         }
     }
 }
@@ -115,10 +119,14 @@ pub fn host_spec(arch: &str, alias: HostAlias) -> String {
         HostAlias::Linux => {
             linux_triple(arch).unwrap_or_else(|| format!("{arch}-unknown-linux-gnu"))
         }
+        HostAlias::Freebsd => format!("{arch}-unknown-freebsd"),
     }
 }
 
 /// Plan the steps of one package.
+///
+/// `deps` are the staged dependency prefixes (`<name>`, `<out>/<arch>/<name>/dest/usr`) that
+/// a `{dep:NAME}` configure placeholder expands to.
 pub fn plan(
     kind: &str,
     package: &Package,
@@ -126,7 +134,11 @@ pub fn plan(
     src: &Path,
     build: &Path,
     dest: &Path,
+    deps: &[(String, PathBuf)],
 ) -> Result<Vec<PlannedStep>> {
+    let mut resolved = package.clone();
+    resolved.configure = expand_configure(&package.configure, deps)?;
+    let package = &resolved;
     let jobs = package.jobs_make;
     match kind {
         "ac" => Ok(autotools(package, ctx, src, dest, jobs)),
@@ -138,6 +150,24 @@ pub fn plan(
     }
 }
 
+/// Replace every `{dep:NAME}` in a configure flag with the dependency's staged prefix.
+fn expand_configure(flags: &[String], deps: &[(String, PathBuf)]) -> Result<Vec<String>> {
+    flags
+        .iter()
+        .map(|flag| {
+            let mut expanded = flag.clone();
+            for name in crate::world::dependency_placeholders(flag)? {
+                let Some((_, prefix)) = deps.iter().find(|(dep, _)| dep == &name) else {
+                    bail!("configure flag `{flag}` needs unstaged dependency `{name}`");
+                };
+                expanded =
+                    expanded.replace(&format!("{{dep:{name}}}"), &prefix.display().to_string());
+            }
+            Ok(expanded)
+        })
+        .collect()
+}
+
 fn autotools(
     package: &Package,
     ctx: &BuildContext,
@@ -145,6 +175,7 @@ fn autotools(
     dest: &Path,
     jobs: u32,
 ) -> Vec<PlannedStep> {
+    let src = &autotools_root(src);
     let configure = src.join("configure");
     let mut args = vec![
         format!("--build={}", ctx.build_triple),
@@ -153,28 +184,150 @@ fn autotools(
         "--sysconfdir=/etc".to_string(),
         "--localstatedir=/var".to_string(),
         "--disable-dependency-tracking".to_string(),
+        "--disable-shared".to_string(),
+        "--enable-static".to_string(),
     ];
     args.extend(package.configure.iter().cloned());
-    let mut steps = vec![
-        PlannedStep::new("configure", configure.display().to_string(), args, src),
-        PlannedStep::new(
-            "make",
-            ctx.make.clone(),
-            {
-                let mut args = vec![format!("-j{jobs}")];
-                args.extend(package.make_args.iter().cloned());
-                args
-            },
+    let mut steps = Vec::new();
+    if needs_autoreconf(src) {
+        steps.push(PlannedStep::new(
+            "autoreconf",
+            "autoreconf",
+            vec!["-fi".to_string()],
             src,
-        ),
-    ];
+        ));
+    }
+    steps.push(PlannedStep::new(
+        "configure",
+        configure.display().to_string(),
+        args,
+        src,
+    ));
+    steps.push(PlannedStep::new(
+        "make",
+        ctx.make.clone(),
+        {
+            let mut args = vec![format!("-j{jobs}")];
+            args.extend(package.make_args.iter().cloned());
+            args
+        },
+        src,
+    ));
     steps.push(PlannedStep::new(
         "install",
         ctx.make.clone(),
-        vec!["install".to_string(), format!("DESTDIR={}", dest.display())],
+        {
+            let mut args = vec!["install".to_string()];
+            args.push(format!("DESTDIR={}", dest.display()));
+            args.extend(package.install_args.iter().cloned());
+            args
+        },
         src,
     ));
     steps
+}
+
+/// A pristine upstream may keep the autotools tree one level down (`tcl/unix`,
+/// `icu/source`). The root is the directory that holds `configure`, `configure.ac` or
+/// `configure.in`: the source directory itself, or the single child that has one.
+#[must_use]
+fn autotools_root(src: &Path) -> PathBuf {
+    let has_marker = |dir: &Path| {
+        dir.join("configure").is_file()
+            || dir.join("configure.ac").is_file()
+            || dir.join("configure.in").is_file()
+    };
+    if has_marker(src) {
+        return src.to_path_buf();
+    }
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(src)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir() && has_marker(path))
+                .collect()
+        })
+        .unwrap_or_default();
+    if candidates.len() == 1 {
+        return candidates.remove(0);
+    }
+    // `tcl` ships both `unix/` and `win/`; `icu` uses `source/`. The POSIX tree is the one
+    // a cross build wants, and the name is the upstream convention, not a guess.
+    for preferred in ["unix", "source"] {
+        if let Some(found) = candidates
+            .iter()
+            .find(|path| path.file_name().is_some_and(|name| name == preferred))
+        {
+            return found.clone();
+        }
+    }
+    src.to_path_buf()
+}
+
+/// An autotools tree with `configure.ac`/`configure.in` but no generated `configure` (the
+/// pristine `.orig.tar` layout) needs `autoreconf -fi` before `./configure`.
+#[must_use]
+fn needs_autoreconf(src: &Path) -> bool {
+    !src.join("configure").is_file()
+        && (src.join("configure.ac").is_file() || src.join("configure.in").is_file())
+}
+
+/// A pristine upstream may wrap the CMake project one or two levels down (`expat`).
+/// The root is the directory that holds `CMakeLists.txt`, searched breadth-first within the
+/// unpacked tree; a tree with several candidates keeps the unpacked root so the build fails
+/// loudly instead of choosing the wrong project.
+#[must_use]
+fn cmake_root(src: &Path) -> PathBuf {
+    let has_marker = |dir: &Path| dir.join("CMakeLists.txt").is_file();
+    if has_marker(src) {
+        return src.to_path_buf();
+    }
+    let mut candidates = Vec::new();
+    let children = std::fs::read_dir(src)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for child in &children {
+        if has_marker(child) {
+            candidates.push(child.clone());
+            continue;
+        }
+        let grandchildren = std::fs::read_dir(child)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir() && has_marker(path))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        candidates.extend(grandchildren);
+    }
+    if candidates.len() == 1 {
+        return candidates.remove(0);
+    }
+    src.to_path_buf()
+}
+
+/// The configure program of a source tree: OpenSSL ships `Configure`, most other `cf` trees
+/// ship `configure`.
+#[must_use]
+fn configure_program(src: &std::path::Path) -> std::path::PathBuf {
+    let lower = src.join("configure");
+    if lower.is_file() {
+        return lower;
+    }
+    let upper = src.join("Configure");
+    if upper.is_file() {
+        return upper;
+    }
+    lower
 }
 
 fn custom_configure(
@@ -184,7 +337,7 @@ fn custom_configure(
     dest: &Path,
     jobs: u32,
 ) -> Vec<PlannedStep> {
-    let configure = src.join("configure");
+    let configure = configure_program(src);
     let mut args = vec!["--prefix=/usr".to_string()];
     args.extend(package.configure.iter().cloned());
     let mut steps = vec![
@@ -224,25 +377,24 @@ fn make_only(
     dest: &Path,
     jobs: u32,
 ) -> Vec<PlannedStep> {
-    let mut args = vec![
-        format!("-j{jobs}"),
-        format!("CC={}", ctx.wrapper.display()),
-        format!("AR={}", ctx.ar),
-        format!("RANLIB={}", ctx.ranlib),
-    ];
+    let mut args = vec![format!("-j{jobs}"), format!("CC={}", ctx.wrapper.display())];
+    if let Some(dir) = &package.make_dir {
+        args.push("-C".to_string());
+        args.push(dir.clone());
+    }
     args.extend(package.make_args.iter().cloned());
     let mut steps = vec![PlannedStep::new("make", ctx.make.clone(), args, src)];
     if package.install {
-        steps.push(PlannedStep::new(
-            "install",
-            ctx.make.clone(),
-            vec![
-                "install".to_string(),
-                format!("DESTDIR={}", dest.display()),
-                "PREFIX=/usr".to_string(),
-            ],
-            src,
-        ));
+        let mut install = Vec::new();
+        if let Some(dir) = &package.make_dir {
+            install.push("-C".to_string());
+            install.push(dir.clone());
+        }
+        install.push("install".to_string());
+        install.push(format!("DESTDIR={}", dest.display()));
+        install.push("PREFIX=/usr".to_string());
+        install.extend(package.install_args.iter().cloned());
+        steps.push(PlannedStep::new("install", ctx.make.clone(), install, src));
     }
     steps
 }
@@ -254,6 +406,7 @@ fn cmake(
     build: &Path,
     dest: &Path,
 ) -> Vec<PlannedStep> {
+    let src = &cmake_root(src);
     let build = build.to_path_buf();
     let mut args = vec![
         "-S".to_string(),
@@ -261,7 +414,10 @@ fn cmake(
         "-B".to_string(),
         build.display().to_string(),
         "-G".to_string(),
-        "Ninja".to_string(),
+        package
+            .cmake_generator
+            .clone()
+            .unwrap_or_else(|| "Ninja".to_string()),
         format!("-DCMAKE_TOOLCHAIN_FILE={}", ctx.toolchain_cmake.display()),
         "-DCMAKE_INSTALL_PREFIX=/usr".to_string(),
         "-DCMAKE_BUILD_TYPE=Release".to_string(),
@@ -318,11 +474,30 @@ pub fn apply_config_lines(src: &Path, lines: &[String]) -> Result<()> {
     let path = src.join(".config");
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     for line in lines {
+        let symbol = config_symbol(line);
+        if let Some(symbol) = symbol {
+            text = text
+                .lines()
+                .filter(|existing| {
+                    !existing.starts_with(&format!("CONFIG_{symbol}="))
+                        && *existing != format!("# CONFIG_{symbol} is not set")
+                })
+                .map(|existing| format!("{existing}\n"))
+                .collect();
+        }
         text.push_str(line);
         text.push('\n');
     }
     std::fs::write(&path, text)?;
     Ok(())
+}
+
+/// The symbol a Kconfig line sets, for replacing an earlier generated value.
+fn config_symbol(line: &str) -> Option<&str> {
+    if let Some(rest) = line.strip_prefix("# CONFIG_") {
+        return rest.strip_suffix(" is not set");
+    }
+    line.strip_prefix("CONFIG_")?.split('=').next()
 }
 
 #[cfg(test)]

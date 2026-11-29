@@ -8,6 +8,7 @@
 //! stdio state (R-19), not objects of this crate.
 
 pub(crate) mod asprintf;
+pub(crate) mod ext_support;
 pub(crate) mod file;
 pub(crate) mod fmtcheck;
 pub(crate) mod getpass;
@@ -17,6 +18,10 @@ pub(crate) mod popen;
 pub(crate) mod stderr;
 pub(crate) mod stdin;
 pub(crate) mod stdout;
+pub(crate) mod stream_capability_and_buffer;
+pub(crate) mod stream_purge_and_readahead;
+pub(crate) mod stream_read_pointer;
+pub(crate) mod stream_state_and_locking;
 pub(crate) mod streams;
 pub(crate) mod tmpfile;
 pub(crate) mod trampolines;
