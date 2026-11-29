@@ -907,6 +907,7 @@ memset_s
 mergesort
 mkdir
 mkdirat
+mkdtemp
 mkfifo
 mkfifoat
 mknod
