@@ -199,6 +199,30 @@ fn a_config_line_replaces_the_generated_value() {
 }
 
 #[test]
+fn a_cmake_tree_two_levels_down_is_used_as_the_root() {
+    let temp = TempDir::new("builders-cmake-subdir-root");
+    let src = temp.join("src");
+    let root = src.join("libexpat-R_2_9_0").join("expat");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::write(root.join("CMakeLists.txt"), "project(expat)\n").expect("cmake");
+    let steps = plan(
+        "cm",
+        &package("cm"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+    )
+    .expect("plan");
+    let source = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-S")
+        .expect("-S");
+    assert_eq!(source[1], root.display().to_string());
+}
+
+#[test]
 fn cmake_uses_the_package_generator_override() {
     let mut package = package("cm");
     package.cmake_generator = Some("Unix Makefiles".to_string());

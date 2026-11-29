@@ -238,6 +238,48 @@ fn needs_autoreconf(src: &Path) -> bool {
         && (src.join("configure.ac").is_file() || src.join("configure.in").is_file())
 }
 
+/// A pristine upstream may wrap the CMake project one or two levels down (`expat`).
+/// The root is the directory that holds `CMakeLists.txt`, searched breadth-first within the
+/// unpacked tree; a tree with several candidates keeps the unpacked root so the build fails
+/// loudly instead of choosing the wrong project.
+#[must_use]
+fn cmake_root(src: &Path) -> PathBuf {
+    let has_marker = |dir: &Path| dir.join("CMakeLists.txt").is_file();
+    if has_marker(src) {
+        return src.to_path_buf();
+    }
+    let mut candidates = Vec::new();
+    let children = std::fs::read_dir(src)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for child in &children {
+        if has_marker(child) {
+            candidates.push(child.clone());
+            continue;
+        }
+        let grandchildren = std::fs::read_dir(child)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir() && has_marker(path))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        candidates.extend(grandchildren);
+    }
+    if candidates.len() == 1 {
+        return candidates.remove(0);
+    }
+    src.to_path_buf()
+}
+
 /// The configure program of a source tree: OpenSSL ships `Configure`, most other `cf` trees
 /// ship `configure`.
 #[must_use]
@@ -329,6 +371,7 @@ fn cmake(
     build: &Path,
     dest: &Path,
 ) -> Vec<PlannedStep> {
+    let src = &cmake_root(src);
     let build = build.to_path_buf();
     let mut args = vec![
         "-S".to_string(),
