@@ -120,12 +120,12 @@ pub const RLIMIT_STACK: usize = 3;
 pub const RLIMIT_CORE: usize = 4;
 /// Resident set size.
 pub const RLIMIT_RSS: usize = 5;
-/// Number of processes for this user.
-pub const RLIMIT_NPROC: usize = 6;
-/// Open file descriptors.
-pub const RLIMIT_NOFILE: usize = 7;
 /// Locked memory.
-pub const RLIMIT_MEMLOCK: usize = 8;
+pub const RLIMIT_MEMLOCK: usize = 6;
+/// Number of processes for this user.
+pub const RLIMIT_NPROC: usize = 7;
+/// Open file descriptors.
+pub const RLIMIT_NOFILE: usize = 8;
 /// Address-space size.
 pub const RLIMIT_AS: usize = 9;
 /// Infinite limit value.
@@ -166,9 +166,9 @@ pub const fn default_limits() -> [Rlimit; RLIMIT_COUNT] {
         Rlimit::new(8 * 1024 * 1024, 8 * 1024 * 1024),
         Rlimit::new(0, RLIM_INFINITY),
         INF,
-        Rlimit::new(1024, 1024),
-        Rlimit::new(256, 256),
         Rlimit::new(64 * 1024, 64 * 1024),
+        Rlimit::new(1024, 1024),
+        Rlimit::new(32 * 1024, 32 * 1024),
         INF,
         INF,
         INF,

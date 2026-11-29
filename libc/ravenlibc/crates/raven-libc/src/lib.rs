@@ -78,6 +78,9 @@ mod mknod_host;
 #[path = "unistd/readv.rs"]
 mod readv_host;
 #[cfg(test)]
+#[path = "process/setrlimit.rs"]
+mod setrlimit_host;
+#[cfg(test)]
 #[path = "unistd/writev.rs"]
 mod writev_host;
 // C64d's `realpath` path walk and the no-unwinder ABI surface are host-tested even though
