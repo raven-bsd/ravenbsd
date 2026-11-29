@@ -2,150 +2,241 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K630: build the security and archive package batch against one pinned Raven
-# sysroot with the K600 libc-world harness and record every result.
+# K630: build the eleven security and archive packages against the Raven
+# sysroot built from this exact checkout, sequentially, and print one result
+# line per package:
 #
-# Exit 0 only when every named package reports `built`. Any missing input,
-# harness failure, timeout or non-built status keeps the gate red.
+#   <package>	<status>	exit=<code>
 #
-# Inputs (read-only):
-#   libc/ravenlibc/world.toml                      K600 manifest (row order, builders)
-#   ../ravenbsd-packages/<package>/{package.toml,SHA256SUMS,<tarball>}
-#   build/x86_64/sysroot                           pinned Raven sysroot
+# The exit status is 0 only when all eleven packages are `built`. A
+# `libc-world` usage or missing-input error (exit 2) and a missing host tool
+# (exit 77) stop the run: those are infrastructure failures, not package
+# results. A package that fails to build is recorded and the batch continues.
 #
-# Outputs:
-#   $K630_WORK (default /media/bo/Rustworx/work/k630-build)  private build tree
-#   $K630_RESULTS (default tickets/evidence/artifacts/K630/results)
-#                                                  per-package JSON and revisions
-set -eu
+# Inputs (all read-only, owned by K600): `libc-world` with `--packages`, the
+# filled `libc/ravenlibc/world.toml` manifest and the owner-supplied sources
+# under `ravenbsd-packages/`. Override paths when needed:
+#
+#   K630_ARCH        target architecture (default x86_64)
+#   K630_SYSROOT     sysroot directory (default build/<arch>/sysroot)
+#   K630_PACKAGES    ravenbsd-packages directory (default: discovered upward)
+#   K630_EVIDENCE    evidence directory (default: prjmgmt tickets/evidence/artifacts/K630)
+#   K630_RESULTS     libc-world results directory (default: <evidence>/results)
+#   K630_DEPS_RESULTS results directory for the declared dependencies
+#   K630_OUT         private build tree (default: /media/bo/Rustworx/work/k630-build)
+#   K630_LIBC_WORLD  prebuilt libc-world binary to use instead of `cargo run`;
+#                    pre-integration harness input, paired with K630_HARNESS_REV
+#   K630_HARNESS_REV the harness revision recorded when K630_LIBC_WORLD is set
+#   K630_WORLD       world manifest for the harness (default: this checkout's
+#                    libc/ravenlibc/world.toml)
 
-names="libarchive libressl mbedtls libsodium gmp libgpg-error-libgcrypt wget openssh dropbear openntpd opensmtpd"
+set -u
+
+PACKAGES="libarchive libressl mbedtls libsodium gmp libgpg-error-libgcrypt wget openssh dropbear openntpd opensmtpd"
+EXPECTED=11
+# Declared `needs` of the batch rows (wget/openssh/wget zlib, wget/openssh
+# openssl). They are built first so the needs graph can stage their dest trees
+# into the dependent packages. opensmtpd's libevent dependency is missing from
+# its K600 world row and is therefore reported as a package failure, not hidden.
+DEPS="zlib openssl"
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
-workspace=${K630_WORKSPACE:-/home/bo/work/ravenos-workspace}
-packages=${K630_PACKAGES:-$workspace/ravenbsd-packages}
-sysroot=${K630_SYSROOT:-$root/build/x86_64/sysroot}
-work=${K630_WORK:-/media/bo/Rustworx/work/k630-build}
-results=${K630_RESULTS:-$workspace/ravenbsd-prjmgmt/tickets/evidence/artifacts/K630/results}
 
-fail() {
-    echo "K630: $*" >&2
+find_up() {
+    directory=$1
+    name=$2
+    while :; do
+        if [ -d "$directory/$name" ]; then
+            printf '%s\n' "$directory/$name"
+            return 0
+        fi
+        if [ "$directory" = "/" ]; then
+            return 1
+        fi
+        directory=$(dirname -- "$directory")
+    done
+}
+
+ARCH=${K630_ARCH:-x86_64}
+SYSROOT=${K630_SYSROOT:-$root/build/$ARCH/sysroot}
+PACKAGES_DIR=${K630_PACKAGES:-}
+if [ -z "$PACKAGES_DIR" ]; then
+    PACKAGES_DIR=$(find_up "$root" ravenbsd-packages) || {
+        echo "K630: ravenbsd-packages not found above $root" >&2
+        exit 2
+    }
+fi
+EVIDENCE=${K630_EVIDENCE:-}
+if [ -z "$EVIDENCE" ]; then
+    prjmgmt=$(find_up "$root" ravenbsd-prjmgmt) || {
+        echo "K630: ravenbsd-prjmgmt not found above $root" >&2
+        exit 2
+    }
+    EVIDENCE=$prjmgmt/tickets/evidence/artifacts/K630
+fi
+RESULTS=${K630_RESULTS:-$EVIDENCE/results}
+DEPS_RESULTS=${K630_DEPS_RESULTS:-$EVIDENCE/deps-results}
+OUT=${K630_OUT:-/media/bo/Rustworx/work/k630-build}
+WORLD=${K630_WORLD:-$root/libc/ravenlibc/world.toml}
+if [ ! -f "$WORLD" ]; then
+    echo "K630: missing world manifest $WORLD" >&2
+    exit 2
+fi
+HARNESS=${K630_LIBC_WORLD:-}
+HARNESS_REV=${K630_HARNESS_REV:-}
+if [ -n "$HARNESS" ]; then
+    if [ ! -x "$HARNESS" ]; then
+        echo "K630: K630_LIBC_WORLD=$HARNESS is not executable" >&2
+        exit 2
+    fi
+    if [ -z "$HARNESS_REV" ]; then
+        echo "K630: K630_HARNESS_REV is required with K630_LIBC_WORLD" >&2
+        exit 2
+    fi
+fi
+
+# The pinned toolchain ships ld.lld under <sysroot>/lib/rustlib/<host>/bin/gcc-ld.
+if ! command -v ld.lld >/dev/null 2>&1; then
+    rust_sysroot=$(rustc --print sysroot 2>/dev/null) || rust_sysroot=
+    rust_host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+    if [ -n "$rust_sysroot" ] && [ -n "$rust_host" ]; then
+        candidate=$rust_sysroot/lib/rustlib/$rust_host/bin/gcc-ld
+        if [ -x "$candidate/ld.lld" ]; then
+            PATH=$candidate:$PATH
+            export PATH
+        fi
+    fi
+fi
+
+mkdir -p "$OUT" "$RESULTS" "$DEPS_RESULTS" "$EVIDENCE/log" || exit 2
+cd "$root" || exit 2
+
+run_harness() {
+    if [ -n "$HARNESS" ]; then
+        timeout 900 "$HARNESS" "$@"
+    else
+        timeout 900 cargo run -q -p libc-world -- "$@"
+    fi
+}
+
+if [ -n "$HARNESS" ]; then
+    harness_label=$HARNESS
+else
+    harness_label="cargo run -q -p libc-world --"
+fi
+
+if [ -n "$(git status --porcelain)" ]; then
+    echo "K630: working tree is not clean; the sysroot must come from the exact commit" >&2
+    exit 2
+fi
+
+revision=$(git rev-parse HEAD) || exit 2
+printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
+printf 'path=%s\nrevision=%s\nworld=%s\n' \
+    "$harness_label" "${HARNESS_REV:-$revision}" "$WORLD" >"$EVIDENCE/harness.txt"
+
+echo "K630: sysroot from $revision ($ARCH)"
+timeout 600 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "K630: libc-pack failed (exit $rc); see log/libc-pack.log" >&2
+    exit "$rc"
+fi
+timeout 600 cargo xtask libc-link --arch "$ARCH" >"$EVIDENCE/log/libc-link.log" 2>&1
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "K630: libc-link failed (exit $rc); see log/libc-link.log" >&2
+    exit "$rc"
+fi
+if [ ! -d "$SYSROOT" ]; then
+    echo "K630: missing sysroot $SYSROOT" >&2
+    exit 2
+fi
+cat "$(dirname -- "$SYSROOT")/libc.stamp" "$(dirname -- "$SYSROOT")/libc-dso.stamp" \
+    >"$EVIDENCE/sysroot-stamp.txt" 2>/dev/null || {
+    echo "K630: missing libc stamps next to $SYSROOT" >&2
     exit 2
 }
 
-[ -f "$root/libc/ravenlibc/world.toml" ] || fail "missing world manifest"
-[ -d "$sysroot" ] || fail "missing sysroot $sysroot"
-[ -d "$packages" ] || fail "missing package inputs $packages"
-
-# Resolve ld.lld exactly as xtask's libc_pack_tools does: $LD_LLD, PATH, then
-# the pinned Rust sysroot's gcc-ld copy. The harness and the generated wrapper
-# both select lld by name, so expose the resolved linker on PATH.
-lld=${LD_LLD:-}
-if [ -z "$lld" ]; then
-    lld=$(command -v ld.lld || true)
-fi
-if [ -z "$lld" ] && command -v rustc >/dev/null 2>&1; then
-    rust_host=$(rustc -vV | sed -n 's/^host: //p')
-    candidate=$(rustc --print sysroot)/lib/rustlib/$rust_host/bin/gcc-ld/ld.lld
-    if [ -x "$candidate" ]; then
-        lld=$candidate
+printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
+: >"$EVIDENCE/commands.log"
+for package in $PACKAGES; do
+    metadata=$PACKAGES_DIR/$package/package.toml
+    if [ ! -f "$metadata" ]; then
+        echo "K630: missing package metadata $metadata" >&2
+        exit 2
     fi
-fi
-[ -n "$lld" ] || fail "ld.lld not found (set LD_LLD)"
-[ -x "$lld" ] || fail "ld.lld is not executable: $lld"
-
-mkdir -p "$work/logs" "$work/tarballs" "$work/bin" "$results/x86_64"
-ln -sf "$lld" "$work/bin/ld.lld"
-PATH=$work/bin:$PATH
-export PATH
-
-# The harness validates the canonical 200-row list, so give it a copy of that
-# list with only this batch's frozen metadata filled in from the package inputs.
-world=$work/world.toml
-values=$work/values.txt
-tarballs=$work/tarballs
-: > "$values"
-for name in $names; do
-    meta=$packages/$name/package.toml
-    sums=$packages/$name/SHA256SUMS
-    [ -f "$meta" ] || fail "missing $meta"
-    [ -f "$sums" ] || fail "missing $sums"
-    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$meta")
-    url=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$meta")
-    sha256=$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' "$meta")
-    tarball=$(awk 'NR == 1 { print $2 }' "$sums")
-    [ -n "$version" ] || fail "missing version for $name"
-    [ -n "$url" ] || fail "missing url for $name"
-    [ -n "$sha256" ] || fail "missing sha256 for $name"
-    [ -n "$tarball" ] || fail "missing tarball name for $name"
-    [ -f "$packages/$name/$tarball" ] || fail "missing tarball $packages/$name/$tarball"
-    printf '%s|%s|%s|%s|%s\n' "$name" "$version" "$url" "$sha256" "$tarball" >> "$values"
-    ln -sf "$packages/$name/$tarball" "$tarballs/$tarball"
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$metadata" | head -n 1)
+    url=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$metadata" | head -n 1)
+    license=$(sed -n 's/^license = "\(.*\)"$/\1/p' "$metadata" | head -n 1)
+    sha256=$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' "$metadata" | head -n 1)
+    build=$(sed -n 's/^build = "\(.*\)"$/\1/p' "$metadata" | head -n 1)
+    if [ -z "$version" ] || [ -z "$url" ] || [ -z "$license" ] || [ -z "$sha256" ] || [ -z "$build" ]; then
+        echo "K630: incomplete package metadata $metadata" >&2
+        exit 2
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$package" "$version" "$url" "$license" "$sha256" "$build" >>"$EVIDENCE/manifest.tsv"
 done
 
-awk -F'|' '
-    NR == FNR { version[$1] = $2; url[$1] = $3; sha256[$1] = $4; tarball[$1] = $5; next }
-    /^\[\[package\]\]/ { name = "" }
-    /^name = "/ {
-        candidate = $0
-        sub(/^name = "/, "", candidate)
-        sub(/"$/, "", candidate)
-        if (candidate in version) name = candidate
-    }
-    name != "" && /^version = / { printf "version = \"%s\"\n", version[name]; next }
-    name != "" && /^url = / { printf "url = \"%s\"\n", url[name]; next }
-    name != "" && /^sha256 = / { printf "sha256 = \"%s\"\n", sha256[name]; next }
-    name != "" && /^tarball = / { printf "tarball = \"%s\"\n", tarball[name]; next }
-    { print }
-' "$values" "$root/libc/ravenlibc/world.toml" > "$world"
+build_package() {
+    package=$1
+    results_dir=$2
+    log=$3
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $results_dir"
+    printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
+    run_harness build "$package" \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+        --out "$OUT" --results "$results_dir" >"$log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
+        echo "K630: libc-world infrastructure error for $package (exit $rc):" >&2
+        tail -n 5 "$log" >&2
+        exit "$rc"
+    fi
+    status=not-built
+    result=$results_dir/$ARCH/$package.json
+    if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
+        status=$(grep -o '"status": *"[^"]*"' "$result" | head -n 1 | cut -d '"' -f 4)
+        if [ -z "$status" ]; then
+            status=no-status
+        fi
+    elif [ "$rc" -eq 124 ]; then
+        status=timeout
+    fi
+    printf '%s\t%s\texit=%s\n' "$package" "$status" "$rc" | tee -a "$EVIDENCE/results.tsv"
+    return 0
+}
 
-revision=$(git -C "$root" rev-parse HEAD)
-stamp=$root/build/x86_64/libc.stamp
-sysroot_stamp=absent
-[ -f "$stamp" ] && sysroot_stamp=$(sha256sum "$stamp" | cut -d' ' -f1)
-{
-    echo "revision=$revision"
-    echo "sysroot=$sysroot"
-    echo "sysroot_stamp_sha256=$sysroot_stamp"
-    echo "packages=$packages"
-    echo "ld_lld=$lld"
-    echo "clang=$(clang --version | head -n 1)"
-    echo "host=$(uname -m)"
-    echo "nproc=$(nproc)"
-} > "$results/revision.txt"
-
-git -C "$root" status --porcelain > "$results/git-status.txt"
+: >"$EVIDENCE/results.tsv"
+: >"$EVIDENCE/deps.tsv"
+echo "K630: declared dependencies $DEPS"
+for package in $DEPS; do
+    build_package "$package" "$DEPS_RESULTS" "$EVIDENCE/log/build-dep-$package.log"
+    line=$(tail -n 1 "$EVIDENCE/results.tsv")
+    printf '%s\n' "$line" >>"$EVIDENCE/deps.tsv"
+done
+# The dependency lines are not part of the eleven-package result table.
+: >"$EVIDENCE/results.tsv"
 
 built=0
-total=0
-: > "$results/status.tsv"
-for name in $names; do
-    total=$((total + 1))
-    log=$work/logs/$name.log
-    code=0
-    # Three pipeline steps (configure, make, install), each capped at 300 s by
-    # --timeout-secs, plus one minute of harness overhead.
-    ( cd "$root" && timeout 960 cargo run -q -p libc-world -- build "$name" \
-        --arch x86_64 --sysroot "$sysroot" --tarballs "$tarballs" \
-        --world "$world" --out "$work" --results "$results" \
-        --jobs 1 --timeout-secs 300 --host-alias linux --link static ) > "$log" 2>&1 \
-        || code=$?
-    json=$results/x86_64/$name.json
-    status=no-result
-    if [ -f "$json" ]; then
-        status=$(sed -n 's/.*"status": *"\([^"]*\)".*/\1/p' "$json" | head -n 1)
-        [ -n "$status" ] || status=unparsed-result
-    fi
-    if [ "$code" -ne 0 ]; then
-        status="$status(command-exit=$code)"
-    fi
-    if [ "$status" = built ]; then
+failed=0
+for package in $PACKAGES; do
+    build_package "$package" "$RESULTS" "$EVIDENCE/log/build-$package.log"
+    line=$(tail -n 1 "$EVIDENCE/results.tsv")
+    status=$(printf '%s\n' "$line" | cut -f 2)
+    if [ "$status" = "built" ]; then
         built=$((built + 1))
+    else
+        failed=$((failed + 1))
     fi
-    printf '%s\t%s\n' "$name" "$status" >> "$results/status.tsv"
-    printf 'K630 %s: %s\n' "$name" "$status"
 done
 
-echo "K630: $built of $total packages built"
-[ "$built" -eq "$total" ]
+printf 'K630: %d of %d security and archive packages built, %d failed\n' \
+    "$built" "$EXPECTED" "$failed"
+if [ "$built" -eq "$EXPECTED" ] && [ "$failed" -eq 0 ]; then
+    exit 0
+fi
+exit 1
