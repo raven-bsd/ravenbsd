@@ -262,19 +262,6 @@ struct ifreq_nv_req {
 #define	IFR_CAP_NV_MAXBUFSIZE	(2 * 1024 * 1024)
 
 /*
- * RavenBSD: Linux-personality device map used by SIOCGIFMAP/SIOCSIFMAP.
- * The layout is the published Linux ABI (two longs, a short, three bytes).
- */
-struct ifmap {
-	unsigned long mem_start;
-	unsigned long mem_end;
-	unsigned short base_addr;
-	unsigned char irq;
-	unsigned char dma;
-	unsigned char port;
-};
-
-/*
  * Interface request structure used for socket ioctl's.  All interface ioctl's
  * must have parameter definitions which begin with ifr_name.
  */
@@ -297,11 +284,6 @@ struct ifreq {
 		unsigned int	ifru_fib;
 		unsigned char	ifru_vlan_pcp;
 		struct	ifreq_nv_req ifru_nv;
-		/* RavenBSD: Linux-personality members (K603). */
-		struct	sockaddr ifru_hwaddr;
-		int	ifru_ivalue;
-		struct	ifmap ifru_map;
-		char	ifru_newname[IFNAMSIZ];
 	} ifr_ifru;
 #define	ifr_addr	ifr_ifru.ifru_addr	/* address */
 #define	ifr_dstaddr	ifr_ifru.ifru_dstaddr	/* other end of p-to-p link */
@@ -322,11 +304,6 @@ struct ifreq {
 #define	ifr_vlan_pcp	ifr_ifru.ifru_vlan_pcp	/* VLAN priority */
 #define	ifr_lan_pcp	ifr_ifru.ifru_vlan_pcp	/* VLAN priority */
 #define	ifr_cap_nv	ifr_ifru.ifru_nv	/* nv-based cap interface */
-#define	ifr_hwaddr	ifr_ifru.ifru_hwaddr	/* MAC address */
-#define	ifr_ifindex	ifr_ifru.ifru_ivalue	/* interface index */
-#define	ifr_qlen	ifr_ifru.ifru_ivalue	/* queue length */
-#define	ifr_map		ifr_ifru.ifru_map	/* device map */
-#define	ifr_newname	ifr_ifru.ifru_newname	/* new interface name */
 };
 
 #define	_SIZEOF_ADDR_IFREQ(ifr) \

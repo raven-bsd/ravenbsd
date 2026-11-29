@@ -1,67 +1,49 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//! K603: compile-only probe of the Linux-visible statfs/ifreq fields,
-//! `error_t`, `crypt` and `ENOMEDIUM`.  The probe is C source fed to clang
-//! from a string; the product tree stays C-free.
+//! K603: the GNU argz header contract.  The probe uses `error_t` from
+//! `<argz.h>` and every function the libltdl fallback needs.  The probe is C
+//! source fed to clang from a string; the product tree stays C-free.  The
+//! link half of the contract is K604's `argz_*` symbols and is recorded as a
+//! separate evidence command until that ticket lands.
 
 use raven_libc_hdrcheck::clang::{self, Arch, Lang, Tu, Vis};
 
 const PROBE: &str = r#"
-#define __linux__ 1
-#define __linux 1
-#define __need_error_t 1
-#include <sys/statfs.h>
-#include <net/if.h>
-#include <crypt.h>
-#include <unistd.h>
-#include <errno.h>
+#include <argz.h>
 #include <stddef.h>
-#include <string.h>
 
-_Static_assert(offsetof(struct statfs, f_frsize) == 2344, "statfs f_frsize");
-_Static_assert(offsetof(struct statfs, f_namelen) == 2352, "statfs f_namelen");
-_Static_assert(sizeof(struct statfs) == 2360, "statfs size");
-_Static_assert(sizeof(struct ifreq) == 40, "ifreq size");
-_Static_assert(offsetof(struct ifreq, ifr_hwaddr) == 16, "ifreq ifr_hwaddr");
-_Static_assert(offsetof(struct ifreq, ifr_qlen) == 16, "ifreq ifr_qlen");
-_Static_assert(offsetof(struct ifreq, ifr_ifindex) == 16, "ifreq ifr_ifindex");
-_Static_assert(offsetof(struct ifreq, ifr_map) == 16, "ifreq ifr_map");
-_Static_assert(offsetof(struct ifreq, ifr_map.mem_start) == 16, "ifreq ifr_map.mem_start");
-_Static_assert(offsetof(struct ifreq, ifr_newname) == 16, "ifreq ifr_newname");
-
-static void probe(void)
+static error_t probe(void)
 {
-	struct statfs sf;
-	struct ifreq ifr;
-	error_t error = 0;
+	char *argz = 0;
+	size_t len = 0;
+	error_t error;
 
-	memset(&sf, 0, sizeof sf);
-	sf.f_frsize = 4096;
-	sf.f_namelen = 255;
-
-	memset(&ifr, 0, sizeof ifr);
-	ifr.ifr_hwaddr.sa_family = 0;
-	ifr.ifr_qlen = 1;
-	ifr.ifr_ifindex = 2;
-	ifr.ifr_map.irq = 3;
-	ifr.ifr_map.mem_start = 4;
-	ifr.ifr_map.base_addr = 5;
-	strncpy(ifr.ifr_newname, "x", IFNAMSIZ);
-
-	(void)error;
-	(void)crypt("x", "y");
-	(void)ENOMEDIUM;
+	error = argz_create_sep("one:two", ':', &argz, &len);
+	error = argz_append(&argz, &len, "three", 5);
+	error = argz_add(&argz, &len, "four");
+	error = argz_insert(&argz, &len, argz, "zero");
+	(void)argz_count(argz, len);
+	(void)argz_next(argz, len, (char *)0);
+	argz_stringify(argz, len, ':');
+	return error;
 }
 
 int main(void)
 {
-	probe();
-	return 0;
+	return probe() != 0;
+}
+"#;
+
+const MISSING_SYMBOL: &str = r#"
+#include <argz.h>
+int main(void)
+{
+	return argz_symbol_that_does_not_exist();
 }
 "#;
 
 #[test]
-fn k603_linux_header_probe_compiles() {
+fn k603_argz_header_compiles() {
     let toolchain =
         clang::locate_toolchain().expect("clang must be installed (RAVEN_CLANG or PATH)");
     let mut failures = 0;
@@ -86,4 +68,22 @@ fn k603_linux_header_probe_compiles() {
         }
     }
     assert_eq!(failures, 0, "K603 probe failures: {failures}");
+}
+
+#[test]
+fn k603_missing_argz_symbol_fails() {
+    let toolchain =
+        clang::locate_toolchain().expect("clang must be installed (RAVEN_CLANG or PATH)");
+    let tu = Tu {
+        arch: Arch::X86_64,
+        lang: Lang::Gnu17,
+        vis: Vis::Default,
+        source: MISSING_SYMBOL.to_string(),
+    };
+    let outcome = clang::compile(&toolchain, &tu);
+    assert!(
+        !outcome.ok,
+        "a symbol not declared by <argz.h> must not compile:\n{}",
+        outcome.stderr
+    );
 }

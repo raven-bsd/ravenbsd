@@ -1833,7 +1833,7 @@ offset = 32
 [[type]]
 name = "struct ifreq"
 headers = ["net/if.h"]
-size = 40
+size = 32
 align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
 

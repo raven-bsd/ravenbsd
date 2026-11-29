@@ -3364,8 +3364,3 @@ owner = "C38"
 name = "EVENP"
 reason = "Terminal parity flag from the legacy <sgtty.h> interface; it starts with E but is not an errno value."
 owner = "K601"
-
-[[constant]]
-name = "ENOMEDIUM"
-reason = "Linux-personality errno extension used by toybox blkid; the FreeBSD errno table has no slot for it."
-owner = "K603"
