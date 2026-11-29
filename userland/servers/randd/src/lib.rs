@@ -9,7 +9,7 @@
 //! clock, stack or userspace PRNG fallback.
 
 #![cfg_attr(not(test), no_std)]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 use raven_abi::errno::Errno;
@@ -28,8 +28,16 @@ pub struct KernelRandom;
 
 impl GetRandom for KernelRandom {
     #[cfg(target_os = "none")]
+    #[allow(unsafe_code)]
     fn getrandom(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
-        raven_libc_sys::sys::getrandom(out, 0)
+        if out.is_empty() {
+            return Ok(0);
+        }
+        // SAFETY: `out` is a live writable slice and the kernel validates the user window and
+        // copies at most `out.len()` bytes into it through the fault-safe usercopy layer.
+        let raw =
+            unsafe { raven_rt::sys::syscall3(GETRANDOM, out.as_mut_ptr() as usize, out.len(), 0) };
+        Errno::from_ret(raw)
     }
 
     #[cfg(not(target_os = "none"))]
