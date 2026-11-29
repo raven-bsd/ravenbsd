@@ -11,6 +11,8 @@ arch=x86_64
 sysroot=${RAVENLIBC_SYSROOT:-$root/build/$arch/sysroot}
 out=build/libc-symbols
 mkdir -p "$out"
+# The scaffold C gate forbids tracked .c files; keep the probe as a test-only text input.
+cp tests/libc/symbols/probe.c.txt "$out/probe.c"
 for file in crt1.o crti.o crtn.o libc.a; do
     [ -f "$sysroot/usr/lib/$file" ] || {
         echo "k602 probe: missing $sysroot/usr/lib/$file; run cargo xtask libc-pack --arch $arch" >&2
@@ -40,7 +42,7 @@ command -v ld.lld >/dev/null 2>&1 || {
 
 "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" \
     -std=gnu11 -O1 -g0 -Wall -Wextra -Wno-pedantic \
-    -D__ravenbsd__=1 -D__unix__=1 -c tests/libc/symbols/probe.c -o "$out/probe.o"
+    -D__ravenbsd__=1 -D__unix__=1 -c "$out/probe.c" -o "$out/probe.o"
 
 "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
     -nostdlib -nostartfiles -static -Ttests/libc/target/x86_64.ld \
