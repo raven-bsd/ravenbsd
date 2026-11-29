@@ -70,6 +70,8 @@ extern void verrx(void);
 extern void vwarn(void);
 extern void vwarnc(void);
 extern void vwarnx(void);
+extern unsigned long __fpending(void *);
+extern int __fpurge(void *);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -96,6 +98,7 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)warn, (void *)warnc, (void *)warnx,
     (void *)verr, (void *)verrc, (void *)verrx,
     (void *)vwarn, (void *)vwarnc, (void *)vwarnx,
+    (void *)__fpending, (void *)__fpurge,
 };
 
 int main(void) {
