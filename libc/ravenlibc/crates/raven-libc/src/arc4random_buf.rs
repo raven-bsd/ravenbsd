@@ -11,9 +11,9 @@
 #[cfg(target_os = "none")]
 use core::ffi::c_void;
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 use raven_libc_malloc::Entropy;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 use raven_libc_rand::{Arc4Random, RandPlatform};
 
 #[cfg(target_os = "none")]
@@ -30,6 +30,15 @@ pub(crate) fn strong_entropy(read_ok: bool, weak: bool) -> bool {
 /// the shared seam that the host tests exercise and the C export calls.
 fn uniform_from(upper_bound: u32, next: &mut dyn FnMut() -> u32) -> u32 {
     raven_libc_rand::uniform_with(upper_bound, next)
+}
+
+/// One 32-bit draw from the shared state.
+///
+/// This is the seam the `arc4random` export and its host tests use; the body is the existing
+/// OpenBSD `_rs_random_u32` port and nothing else.
+#[cfg(any(target_os = "none", test))]
+fn next_u32<E: Entropy, X: RandPlatform>(state: &mut Arc4Random, entropy: &E, platform: &X) -> u32 {
+    state.random_u32(entropy, platform)
 }
 
 /// The platform entropy source.
@@ -58,6 +67,17 @@ impl RandPlatform for ShellRandPlatform {
 
 #[cfg(target_os = "none")]
 static STATE: Global<Arc4Random> = Global::new(Arc4Random::new());
+
+/// `arc4random`.
+///
+/// A real 32-bit draw from the same audited CSPRNG state as `arc4random_buf`. A failed or
+/// weak entropy fill takes the established fatal `no_entropy` path; there is no seed, clock
+/// or `rand()` fallback (OpenBSD `arc4random.c`).
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub extern "C" fn arc4random() -> u32 {
+    STATE.with(|state| next_u32(state, &ShellEntropy, &ShellRandPlatform))
+}
 
 /// `arc4random_buf`.
 ///
