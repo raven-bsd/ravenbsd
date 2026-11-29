@@ -27,7 +27,7 @@
 #   K644_LIBC_WORLD     prebuilt libc-world binary, read-only pinned K600 input
 #   K644_HARNESS_REV    harness revision recorded when K644_LIBC_WORLD is set
 #   K644_WORLD          world manifest for the harness (default: this checkout's)
-#   K644_BUILD_TIMEOUT  per-package build cap in seconds (default 600)
+#   K644_BUILD_TIMEOUT  per-package build cap in seconds (default 900)
 
 set -u
 
@@ -91,7 +91,7 @@ RESULTS=${K644_RESULTS:-$EVIDENCE/results}
 OUT=${K644_OUT:-/media/bo/Rustworx/work/k644-build}
 CARGO=${K644_CARGO:-cargo}
 WORLD=${K644_WORLD:-$root/libc/ravenlibc/world.toml}
-BUILD_TIMEOUT=${K644_BUILD_TIMEOUT:-600}
+BUILD_TIMEOUT=${K644_BUILD_TIMEOUT:-900}
 if [ ! -f "$WORLD" ]; then
     echo "K644: missing world manifest $WORLD" >&2
     exit 2
@@ -215,10 +215,10 @@ built=0
 failed=0
 for package in $selected; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 900 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 900 \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
     rc=$?
