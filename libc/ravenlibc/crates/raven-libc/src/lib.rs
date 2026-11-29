@@ -119,6 +119,9 @@ pub(crate) mod argz_host;
 #[path = "platform/getwd.rs"]
 pub(crate) mod getwd_host;
 #[cfg(test)]
+#[path = "stdlib/mkstemp.rs"]
+pub(crate) mod mkstemp_host;
+#[cfg(test)]
 #[path = "stdlib/mktemp.rs"]
 pub(crate) mod mktemp_host;
 #[cfg(any(target_os = "none", test))]
