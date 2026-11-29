@@ -33,7 +33,7 @@ use crate::ffs_bitmap;
 use crate::ffs_vfsops;
 use crate::fs::{
     Csum, Csum32, FFS_MAXNAMLEN, FS_FLAGS_UPDATED, FS_ISCLEAN, Superblock, UFS_DIRBLKSIZ,
-    UFS_ROOTINO,
+    UFS_ROOTINO, UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM,
 };
 use crate::types::{FileType, Ino, Timespec};
 use crate::ufs_bmap;
@@ -1577,6 +1577,15 @@ impl<'a, D: BlockIo> Checker<'a, D> {
     // --- phase 4 -----------------------------------------------------------
 
     fn fix_links_and_clear(&mut self) -> Result<(), UfsError> {
+        // NetBSD `sbin/fsck_ffs/wapbl.c:is_journal_inode` skips the hidden in-filesystem WAPBL
+        // journal inode in the unreferenced-inode pass; it has no directory entry by design.
+        let journal_ino = if self.fs.has_journal()
+            && self.fs.journal_location == UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM
+        {
+            Some(self.fs.journals[3])
+        } else {
+            None
+        };
         // Any inode that will be reconnected needs `lost+found` to exist before the link-count
         // pass, otherwise the root directory's nlink is fixed before the new `..` entry is added.
         if self.repair
@@ -1584,6 +1593,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 let state = self.states[ino as usize];
                 (state.state == InoState::File || state.state == InoState::Dir)
                     && self.refs[ino as usize] == 0
+                    && journal_ino != Some(u64::from(ino))
             })
         {
             let _ = self.ensure_lost_found()?;
@@ -1591,6 +1601,9 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         for ino in 2..self.maxino {
             let state = self.states[ino as usize];
             if state.state == InoState::Free || state.state == InoState::Clear {
+                continue;
+            }
+            if journal_ino == Some(u64::from(ino)) {
                 continue;
             }
             if self.refs[ino as usize] == 0 {
