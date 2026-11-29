@@ -126,7 +126,7 @@ fi
 mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
-if [ -n "$(git status --porcelain)" ]; then
+if [ "${K653_ALLOW_DIRTY:-0}" != "1" ] && [ -n "$(git status --porcelain)" ]; then
     echo "K653: working tree is not clean; the sysroot must come from the exact commit" >&2
     exit 2
 fi
