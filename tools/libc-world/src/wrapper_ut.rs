@@ -14,7 +14,8 @@ set -eu
 TRIPLE=x86_64-unknown-ravenbsd
 SYSROOT=/w/sysroot
 LOG=${RAVEN_WORLD_LOG:-}
-COMMON="--target=$TRIPLE --sysroot=$SYSROOT -fuse-ld=lld -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
+COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
+LINKER=-fuse-ld=lld
 mode=link; mflag=0; shared=0; partial=0
 case "$1" in
   -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
@@ -38,11 +39,11 @@ if [ "$mode" = compile ]; then
   exec clang $COMMON "$@"
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
-if [ "$partial" = 1 ]; then exec clang $COMMON -nostdlib "$@"; fi
-if [ "$shared" = 1 ]; then exec clang $COMMON -nostdlib -nostartfiles -shared "$@" -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
+if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
+if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
 BUILTINS=
 [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ] && BUILTINS=-lclang_rt.builtins
-exec clang $COMMON -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
+exec clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
   "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS "$SYSROOT/usr/lib/crtn.o"
 "#;
 
@@ -220,6 +221,31 @@ fn a_compile_invocation_gets_md_and_mf() {
     assert!(args[mf + 1].ends_with(".d"));
     let calls = fs::read_to_string(temp.join("log/calls.log")).expect("calls");
     assert!(calls.starts_with("compile -c a.c -o a.o"));
+    assert!(!args.contains(&"-fuse-ld=lld".to_string()));
+}
+
+#[test]
+fn the_wrapper_never_defines_linux_or_freebsd() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    for forbidden in ["-D__linux__", "-D__linux", "-D__FreeBSD__", "-D__FreeBSD"] {
+        assert!(!script.contains(forbidden), "{forbidden}");
+    }
+    assert!(script.contains("-D__ravenbsd__=1"));
+}
+
+#[test]
+fn the_linker_selection_reaches_only_link_invocations() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-linker");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let link = run_wrapper(&temp, &["-o", "prog", "a.o"]);
+    assert!(link.contains(&"-fuse-ld=lld".to_string()));
+    let compile = run_wrapper(&temp, &["-c", "a.c"]);
+    assert!(!compile.contains(&"-fuse-ld=lld".to_string()));
 }
 
 #[test]

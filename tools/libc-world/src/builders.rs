@@ -145,6 +145,7 @@ fn autotools(
     dest: &Path,
     jobs: u32,
 ) -> Vec<PlannedStep> {
+    let src = &autotools_root(src);
     let configure = src.join("configure");
     let mut args = vec![
         format!("--build={}", ctx.build_triple),
@@ -187,6 +188,35 @@ fn autotools(
         src,
     ));
     steps
+}
+
+/// A pristine upstream may keep the autotools tree one level down (`tcl/unix`,
+/// `icu/source`). The root is the directory that holds `configure`, `configure.ac` or
+/// `configure.in`: the source directory itself, or the single child that has one.
+#[must_use]
+fn autotools_root(src: &Path) -> PathBuf {
+    let has_marker = |dir: &Path| {
+        dir.join("configure").is_file()
+            || dir.join("configure.ac").is_file()
+            || dir.join("configure.in").is_file()
+    };
+    if has_marker(src) {
+        return src.to_path_buf();
+    }
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(src)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir() && has_marker(path))
+                .collect()
+        })
+        .unwrap_or_default();
+    if candidates.len() == 1 {
+        candidates.remove(0)
+    } else {
+        src.to_path_buf()
+    }
 }
 
 /// An autotools tree with `configure.ac`/`configure.in` but no generated `configure` (the

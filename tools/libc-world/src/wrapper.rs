@@ -48,10 +48,10 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
     let executable = match link {
         LinkMode::Static => "BUILTINS=\n\
              [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ] && BUILTINS=-lclang_rt.builtins\n\
-             exec clang $COMMON -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
+             exec clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
              \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n"
             .to_string(),
-        LinkMode::Dynamic => "exec clang $COMMON -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n".to_string(),
+        LinkMode::Dynamic => "exec clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n".to_string(),
     };
     format!(
         "#!/bin/sh\n\
@@ -60,7 +60,8 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          TRIPLE={triple}\n\
          SYSROOT={sysroot}\n\
          LOG=${{RAVEN_WORLD_LOG:-}}\n\
-         COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -fuse-ld=lld -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
+         COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
+         LINKER=-fuse-ld=lld\n\
          mode=link; mflag=0; shared=0; partial=0\n\
          case \"$1\" in\n\
          \x20\x20-print-multi-os-directory|-print-multiarch) printf '.\\n'; exit 0 ;;\n\
@@ -84,8 +85,8 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          \x20\x20exec clang $COMMON \"$@\"\n\
          fi\n\
          [ -n \"$LOG\" ] && echo \"link $*\" >> \"$LOG/calls.log\"\n\
-         if [ \"$partial\" = 1 ]; then exec clang $COMMON -nostdlib \"$@\"; fi\n\
-         if [ \"$shared\" = 1 ]; then exec clang $COMMON -nostdlib -nostartfiles -shared \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi\n\
+         if [ \"$partial\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib \"$@\"; fi\n\
+         if [ \"$shared\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi\n\
          {executable}"
     )
 }

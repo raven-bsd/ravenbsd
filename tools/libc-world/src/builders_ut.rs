@@ -121,6 +121,31 @@ fn an_autotools_source_with_configure_does_not_run_autoreconf() {
 }
 
 #[test]
+fn an_autotools_tree_one_level_down_is_used_as_the_root() {
+    let temp = TempDir::new("builders-subdir-root");
+    let src = temp.join("src");
+    let unix = src.join("unix");
+    std::fs::create_dir_all(&unix).expect("unix");
+    std::fs::write(unix.join("configure"), "#!/bin/sh\n").expect("configure");
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+    )
+    .expect("plan");
+    assert_eq!(
+        steps[0].program,
+        unix.join("configure").display().to_string()
+    );
+    assert_eq!(steps[0].cwd, unix);
+    assert_eq!(steps[1].cwd, unix);
+    assert_eq!(steps[2].cwd, unix);
+}
+
+#[test]
 fn autotools_configure_has_the_fixed_flags() {
     let steps = plan_for("ac");
     let configure = &steps[0];

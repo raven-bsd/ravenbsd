@@ -1133,6 +1133,9 @@ fn step_environment(
     let mut env = vec![
         ("PATH".to_string(), tools.path.clone()),
         ("CC".to_string(), ctx.wrapper.display().to_string()),
+        ("CC_FOR_BUILD".to_string(), tools.host_cc.clone()),
+        ("CXX_FOR_BUILD".to_string(), tools.host_cc.clone()),
+        ("HOST_CC".to_string(), tools.host_cc.clone()),
         ("NM".to_string(), tools.nm.clone()),
         ("STRIP".to_string(), tools.strip.clone()),
         ("RAVEN_WORLD_LOG".to_string(), log.display().to_string()),

@@ -181,6 +181,9 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
     assert_eq!(map["CC"], ctx.wrapper.to_str().expect("path"));
+    assert_eq!(map["CC_FOR_BUILD"], "cc");
+    assert_eq!(map["CXX_FOR_BUILD"], "cc");
+    assert_eq!(map["HOST_CC"], "cc");
     assert_eq!(map["TZ"], "UTC");
     assert_eq!(map["LC_ALL"], "C");
     assert_eq!(map["MAKEINFO"], "true");
