@@ -13,6 +13,11 @@
 use super::*;
 
 #[test]
+fn the_stack_overflow_message_is_the_donor_text() {
+    assert_eq!(STACK_OVERFLOW_MESSAGE, b"stack overflow detected; terminated");
+}
+
+#[test]
 fn the_guard_round_trips_a_word() {
     set(0x5a5a_5a5a_5a5a_5a5a);
     assert_eq!(get(), 0x5a5a_5a5a_5a5a_5a5a);

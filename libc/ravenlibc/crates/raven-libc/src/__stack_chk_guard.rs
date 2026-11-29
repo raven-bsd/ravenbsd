@@ -1,14 +1,77 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! The `__stack_chk_guard` data symbol of the C ABI.
+//! The `__stack_chk_guard` data symbol and the `__stack_chk_fail` entry point of the C ABI.
 //!
 //! C50's `raven-libc-ssp` owns the canary logic (`compute_guard`, the failure sequence and the
-//! `*_chk` cores); the shell owns the storage the compiler reads. `__raven_libc_start` step 8
-//! writes the word once from `AT_RANDOM` and never calls an entropy syscall (`R-17`).
+//! `*_chk` cores); the shell owns the storage the compiler reads and the platform hooks of the
+//! failure path. `__raven_libc_start` step 8 writes the word once from `AT_RANDOM` and never
+//! calls an entropy syscall (`R-17`).
 //!
 //! The host test build keeps the same storage for the unit test but does not export the C name;
 //! the target archive symbol is checked by `tests/archive_exports.rs`.
+//!
+//! RavenBSD: the `__stack_chk_fail` sequence is the `__fail` body of
+//! freebsd:lib/libc/secure/libc_stack_protector.c @
+//! 133344405f532bd54ff3629a77d4c4e062f01fdb.
+
+/// The donor `__fail` message of `__stack_chk_fail`.
+pub(crate) const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow detected; terminated";
+
+#[cfg(target_os = "none")]
+mod stack_overflow {
+    use core::ffi::c_int;
+
+    use raven_libc_abi::generated::signal;
+    use raven_libc_signal::dispositions::Disposition;
+    use raven_libc_signal::kernel::SysKernel;
+    use raven_libc_signal::{SigSet, maskops, send};
+
+    use crate::signal::DISP;
+
+    use super::STACK_OVERFLOW_MESSAGE;
+
+    /// `LOG_CRIT`, the donor's `syslog(3)` priority.
+    const LOG_CRIT: c_int = 2;
+
+    /// The donor `__fail` sequence: block every signal but `SIGABRT`, log, reset
+    /// `SIGABRT` to `SIG_DFL`, raise it, then `_exit(127)` if it did not kill us.
+    fn fail(message: &[u8]) -> ! {
+        let mut mask = SigSet::empty();
+        mask.fill();
+        let _ = mask.del(signal::SIGABRT);
+        let _ = maskops::pthread_sigmask(&SysKernel, signal::SIG_BLOCK, Some(&mask), None);
+
+        // A log that is closed or full must not keep the failure from aborting.
+        let mut line = [0u8; 256];
+        if let Some(length) = crate::syslog::format_line(
+            crate::syslog::ident(),
+            crate::syslog::facility(),
+            LOG_CRIT,
+            message,
+            &mut line,
+        ) {
+            if crate::syslog::enabled(LOG_CRIT) {
+                let _ = crate::ffi::platform::global().write(2, line.get(..length).unwrap_or(&[]));
+            }
+        }
+
+        let _ = raven_libc_signal::sigaction(
+            &DISP,
+            signal::SIGABRT,
+            Some(&Disposition::DEFAULT),
+            None,
+        );
+        let _ = send::raise(&SysKernel, &DISP, signal::SIGABRT);
+        raven_libc_sys::sys::exit(127)
+    }
+
+    /// `__stack_chk_fail`: the C runtime calls this when the canary changed.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn __stack_chk_fail() -> ! {
+        fail(STACK_OVERFLOW_MESSAGE)
+    }
+}
 
 /// The process stack-protector canary word (`__stack_chk_guard`).
 #[cfg(target_os = "none")]
