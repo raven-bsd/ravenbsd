@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `<stdio_ext.h>` C exports, member 4.
+//! `<stdio_ext.h>` direct read-buffer pointer and pointer advance.
 
 use core::ffi::{c_char, c_void};
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `<stdio_ext.h>` C exports, member 3.
+//! `<stdio_ext.h>` buffer-purge alias and readahead byte count.
 
 use core::ffi::{c_int, c_void};
 

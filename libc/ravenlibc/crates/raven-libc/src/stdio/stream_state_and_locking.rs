@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `<stdio_ext.h>` C exports, member 1.
+//! `<stdio_ext.h>` flush, lock-mode and stream-direction C exports.
 
 use core::ffi::{c_int, c_void};
 
