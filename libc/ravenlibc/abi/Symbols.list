@@ -334,11 +334,15 @@ erfcf
 erfcl
 erff
 erfl
+err
+errc
+errx
 error
 error_at_line
 error_message_count
 error_one_per_line
 error_print_progname
+ether_hostton
 euidaccess
 eventfd
 eventfd_read
@@ -348,6 +352,8 @@ execle
 execlp
 execv
 execve
+execvP
+exect
 execvp
 execvpe
 exit
@@ -534,6 +540,8 @@ ftw
 ftw64
 funlockfile
 futimens
+futimes
+futimesat
 fwide
 fwprintf
 fwrite
@@ -1188,6 +1196,7 @@ putgrent
 putmsg
 putpmsg
 putpwent
+pw_dup
 puts
 putspent
 pututxline
@@ -1666,6 +1675,9 @@ uuid_hash
 uuid_is_nil
 uuid_to_string
 vdprintf
+verr
+verrc
+verrx
 versionsort
 vfork
 vfprintf
@@ -1683,6 +1695,9 @@ vswprintf
 vswscanf
 vsyslog
 vsyslog_r
+vwarn
+vwarnc
+vwarnx
 vwprintf
 vwscanf
 wait
@@ -1691,6 +1706,9 @@ wait4
 wait6
 waitid
 waitpid
+warn
+warnc
+warnx
 wcrtomb
 wcscasecmp
 wcscasecmp_l
