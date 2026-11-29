@@ -245,6 +245,7 @@ int fileno_unlocked(FILE *);
 int getw(FILE *);
 int putw(int, FILE *);
 char *fgetln(FILE *, size_t *);
+const char *fmtcheck(const char *, const char *) __format_arg(2);
 int asprintf(char **, const char *, ...) __printflike(2, 3);
 int vasprintf(char **, const char *, __isoc_va_list) __printflike(2, 0);
 int fpurge(FILE *);

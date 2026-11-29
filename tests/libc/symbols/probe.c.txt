@@ -39,6 +39,7 @@ extern void canonicalize_file_name(void);
 extern void vsyslog_r(void);
 extern void getwd(void);
 extern void mktemp(void);
+extern void mkdtemp(void);
 extern void argz_create(void);
 extern void argz_create_sep(void);
 extern void argz_count(void);
@@ -83,7 +84,7 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)flock, (void *)__fseterr, (void *)asprintf,
     (void *)vasprintf, (void *)crypt_checkpass, (void *)sysinfo,
     (void *)ctime_r, (void *)canonicalize_file_name, (void *)vsyslog_r,
-    (void *)getwd, (void *)mktemp, (void *)argz_create, (void *)argz_create_sep,
+    (void *)getwd, (void *)mktemp, (void *)mkdtemp, (void *)argz_create, (void *)argz_create_sep,
     (void *)argz_count, (void *)argz_extract, (void *)argz_stringify,
     (void *)argz_append, (void *)argz_add, (void *)argz_add_sep,
     (void *)argz_delete, (void *)argz_insert, (void *)argz_replace,
