@@ -73,6 +73,18 @@ alarm
 aligned_alloc
 alphasort
 arc4random_buf
+argz_add
+argz_add_sep
+argz_append
+argz_count
+argz_create
+argz_create_sep
+argz_delete
+argz_extract
+argz_insert
+argz_next
+argz_replace
+argz_stringify
 asctime
 asin
 asinf
@@ -126,6 +138,7 @@ cacosl
 call_once
 calloc
 canonicalize
+canonicalize_file_name
 canonicalizef
 carg
 cargf
@@ -260,6 +273,7 @@ ctanhl
 ctanl
 ctermid
 ctime
+ctime_r
 cuserid
 daemon
 daylight
@@ -642,6 +656,7 @@ getwc
 getwc_unlocked
 getwchar
 getwchar_unlocked
+getwd
 gid_from_group
 glob
 globfree
@@ -885,6 +900,7 @@ mkfifoat
 mknod
 mknodat
 mkstemp
+mktemp
 mktime
 mlock
 mlock2
@@ -1659,6 +1675,7 @@ vsscanf
 vswprintf
 vswscanf
 vsyslog
+vsyslog_r
 vwprintf
 vwscanf
 wait

@@ -34,6 +34,23 @@ extern void asprintf(void);
 extern void vasprintf(void);
 extern void crypt_checkpass(void);
 extern void sysinfo(void);
+extern void ctime_r(void);
+extern void canonicalize_file_name(void);
+extern void vsyslog_r(void);
+extern void getwd(void);
+extern void mktemp(void);
+extern void argz_create(void);
+extern void argz_create_sep(void);
+extern void argz_count(void);
+extern void argz_extract(void);
+extern void argz_stringify(void);
+extern void argz_append(void);
+extern void argz_add(void);
+extern void argz_add_sep(void);
+extern void argz_delete(void);
+extern void argz_insert(void);
+extern void argz_replace(void);
+extern void argz_next(void);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -47,6 +64,12 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)getloadavg, (void *)getrandom, (void *)pthread_mutex_destroy,
     (void *)flock, (void *)__fseterr, (void *)asprintf,
     (void *)vasprintf, (void *)crypt_checkpass, (void *)sysinfo,
+    (void *)ctime_r, (void *)canonicalize_file_name, (void *)vsyslog_r,
+    (void *)getwd, (void *)mktemp, (void *)argz_create, (void *)argz_create_sep,
+    (void *)argz_count, (void *)argz_extract, (void *)argz_stringify,
+    (void *)argz_append, (void *)argz_add, (void *)argz_add_sep,
+    (void *)argz_delete, (void *)argz_insert, (void *)argz_replace,
+    (void *)argz_next,
 };
 
 int main(void) {
