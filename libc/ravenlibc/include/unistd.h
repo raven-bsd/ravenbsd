@@ -191,6 +191,7 @@ void *sbrk(intptr_t);
 pid_t vfork(void);
 int vhangup(void);
 int chroot(const char *);
+int pledge(const char *, const char *);
 int getpagesize(void);
 int getdtablesize(void);
 int sethostname(const char *, size_t);
