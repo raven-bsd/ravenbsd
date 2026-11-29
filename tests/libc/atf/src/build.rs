@@ -279,6 +279,11 @@ impl Builder {
                 format!("-I{}", self.vendor.join("vendor/atf/atf-c").display()),
                 "-DHAVE_CONFIG_H".to_string(),
             ];
+            args.extend(
+                target_defines(suite_name)
+                    .iter()
+                    .map(|value| (*value).to_string()),
+            );
             if self.arch == "aarch64" {
                 args.push("-mgeneral-regs-only".to_string());
             }
@@ -763,6 +768,19 @@ fn rust_lld() -> Option<PathBuf> {
 }
 
 /// Arguments that compile the weak target shim with the target headers.
+/// Suite-scoped preprocessor defines for the target compile.
+///
+/// The vendored FreeBSD port bodies select their FreeBSD ABI branches with `__FreeBSD__`
+/// (`t_unlink` `EISDIR` vs `EBUSY`, `t_dup` `dup3(fd, fd) == -1` vs `!= -1`). Only the FreeBSD
+/// port suite selects them; every other suite and the host oracle keep their own defines.
+fn target_defines(suite_name: &str) -> &'static [&'static str] {
+    if suite_name == "freebsd-libc-sys" {
+        &["-D__FreeBSD__=1"]
+    } else {
+        &[]
+    }
+}
+
 fn target_shim_args(sysroot: &Path, arch: &str, source: &Path, object: &Path) -> Vec<String> {
     let mut args = vec![
         format!("--target={arch}-unknown-ravenbsd"),

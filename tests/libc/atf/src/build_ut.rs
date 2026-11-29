@@ -372,6 +372,18 @@ fn the_target_shim_compiles_with_the_target_headers() {
 }
 
 #[test]
+fn the_freebsd_port_suite_defines_freebsd() {
+    assert_eq!(target_defines("freebsd-libc-sys"), &["-D__FreeBSD__=1"]);
+}
+
+#[test]
+fn other_suites_do_not_define_freebsd() {
+    assert!(target_defines("netbsd-libc").is_empty());
+    assert!(target_defines("pjdfstest").is_empty());
+    assert!(target_defines("freebsd-msun").is_empty());
+}
+
+#[test]
 fn aarch64_link_args_use_the_arm_emulation_and_script() {
     let args = target_link_args(
         Path::new("/sysroot"),
