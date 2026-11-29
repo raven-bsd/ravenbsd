@@ -313,3 +313,15 @@ fn empty_config_lines_do_not_create_a_file() {
     apply_config_lines(&src, &[]).expect("none");
     assert!(!src.join(".config").exists());
 }
+
+#[test]
+fn custom_configure_accepts_openssl_configure() {
+    let dir = std::env::temp_dir().join(format!("k600-cfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("Configure"), b"").expect("Configure");
+    assert_eq!(configure_program(&dir), dir.join("Configure"));
+    std::fs::write(dir.join("configure"), b"").expect("configure");
+    assert_eq!(configure_program(&dir), dir.join("configure"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

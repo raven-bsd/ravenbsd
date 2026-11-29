@@ -177,6 +177,21 @@ fn autotools(
     steps
 }
 
+/// The configure program of a source tree: OpenSSL ships `Configure`, most other `cf` trees
+/// ship `configure`.
+#[must_use]
+fn configure_program(src: &std::path::Path) -> std::path::PathBuf {
+    let lower = src.join("configure");
+    if lower.is_file() {
+        return lower;
+    }
+    let upper = src.join("Configure");
+    if upper.is_file() {
+        return upper;
+    }
+    lower
+}
+
 fn custom_configure(
     package: &Package,
     ctx: &BuildContext,
@@ -184,7 +199,7 @@ fn custom_configure(
     dest: &Path,
     jobs: u32,
 ) -> Vec<PlannedStep> {
-    let configure = src.join("configure");
+    let configure = configure_program(src);
     let mut args = vec!["--prefix=/usr".to_string()];
     args.extend(package.configure.iter().cloned());
     let mut steps = vec![

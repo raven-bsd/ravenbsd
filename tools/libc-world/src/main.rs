@@ -327,11 +327,9 @@ fn command_build(args: &[String]) -> Result<u8> {
                 continue;
             }
             if package.version == "PLACEHOLDER" {
-                bail!(
-                    "package `{}` is not frozen in {}",
-                    package.name,
-                    world_path.display()
-                );
+                // A fully placeholder row is outside the frozen selection; it is skipped and
+                // never counted. A selected row with missing inputs still fails hard below.
+                continue;
             }
             packages::resolve(directory, package)
                 .with_context(|| format!("package input for `{}`", package.name))?;
@@ -846,14 +844,29 @@ fn run_build(
                                 .is_some_and(|result| result.is_built())
                     });
                     if let Some(need) = blocked {
-                        return Ok(PackageResult::new(
+                        return PackageResult::new(
                             package.n,
                             &package.name,
                             &package.version,
                             &format!("blocked-by:{need}"),
-                        ));
+                        );
                     }
-                    build_one(package, options, tools, ctx_ref, index_ref)
+                    match build_one(package, options, tools, ctx_ref, index_ref) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            let mut result = PackageResult::new(
+                                package.n,
+                                &package.name,
+                                &package.version,
+                                "failed",
+                            );
+                            result.failure = Some(libc_world::model::Failure {
+                                class: "other".to_string(),
+                                detail: format!("{error:#}"),
+                            });
+                            result
+                        }
+                    }
                 }));
             }
             handles
@@ -866,7 +879,7 @@ fn run_build(
         drop(chosen);
         pending.retain(|package| !chosen_names.contains(&package.name));
         for joined in built.drain(..) {
-            let result = joined.map_err(|_| anyhow::anyhow!("a build worker panicked"))??;
+            let result = joined.map_err(|_| anyhow::anyhow!("a build worker panicked"))?;
             report::write_result(&options.results, &options.arch, &result)?;
             results.insert(result.name.clone(), result);
         }
