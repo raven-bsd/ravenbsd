@@ -221,6 +221,7 @@ stage_dependency() {
     need=$2
     dest=$OUT/$ARCH/$need/dest
     if [ -d "$dest" ]; then
+        printf '%s\t%s\t%s\n' "$package" "$need" "already-staged" >>"$EVIDENCE/dependencies.tsv"
         return 0
     fi
     source_dest=$DEP_BUILD/$ARCH/$need/dest
