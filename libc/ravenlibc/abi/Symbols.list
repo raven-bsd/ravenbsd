@@ -901,6 +901,7 @@ mkfifo
 mkfifoat
 mknod
 mknodat
+mkostemp
 mkstemp
 mktemp
 mktime

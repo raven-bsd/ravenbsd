@@ -231,6 +231,7 @@ RAVEN_1.0 {
 		llabs;
 		lldiv;
 		mbstowcs;
+		mkostemp;
 		mkstemp;
 		quick_exit;
 		strtod;
