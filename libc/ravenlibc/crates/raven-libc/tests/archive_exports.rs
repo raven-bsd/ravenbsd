@@ -580,3 +580,17 @@ fn a13_c61_start_link_symbols_are_defined() {
         );
     }
 }
+
+#[test]
+fn a14_c60_stack_protector_failure_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["__stack_chk_fail", "__chk_fail"] {
+        assert!(
+            names.contains(name),
+            "stack-protector symbol `{name}` is not defined in libc.a"
+        );
+    }
+}

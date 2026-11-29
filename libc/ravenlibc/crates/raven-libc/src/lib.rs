@@ -175,6 +175,9 @@ pub(crate) mod unwind;
 #[path = "__stack_chk_guard.rs"]
 pub(crate) mod stack_guard;
 #[cfg(target_os = "none")]
+#[path = "stack_protector.rs"]
+pub(crate) mod stack_protector;
+#[cfg(target_os = "none")]
 pub(crate) mod start;
 #[cfg(target_os = "none")]
 pub(crate) mod stdio;

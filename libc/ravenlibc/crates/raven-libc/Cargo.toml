@@ -60,6 +60,7 @@ raven-libc-compat = { path = "../raven-libc-compat", default-features = false }
 raven-libc-ipc = { path = "../raven-libc-ipc", default-features = false }
 raven-libc-proc = { path = "../raven-libc-proc", default-features = false }
 raven-libc-rand = { path = "../raven-libc-rand", default-features = false }
+raven-libc-ssp = { path = "../raven-libc-ssp", default-features = false }
 raven-libc-pledge = { path = "../raven-libc-pledge", default-features = false }
 raven-libc-pwd = { path = "../raven-libc-pwd", default-features = false }
 raven-libc-nss = { path = "../raven-libc-nss", default-features = false }

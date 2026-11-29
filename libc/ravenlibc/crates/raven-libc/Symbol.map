@@ -1884,6 +1884,9 @@ RAVEN_1.0 {
 		getwd;
 		mktemp;
 		vsyslog_r;
+		# --- stack protector (K600 shared fix) ---
+		__chk_fail;
+		__stack_chk_fail;
 };
 
 RAVENprivate_1.0 {

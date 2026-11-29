@@ -21,6 +21,7 @@ _Unwind_RaiseException
 _Unwind_Resume
 _Unwind_SetGR
 _Unwind_SetIP
+__chk_fail
 __ctype_get_mb_cur_max
 __cxa_atexit
 __cxa_finalize
@@ -35,6 +36,7 @@ __progname
 __progname_full
 __res_state
 __sigsetjmp
+__stack_chk_fail
 __stack_chk_guard
 __xpg_strerror_r
 _exit
