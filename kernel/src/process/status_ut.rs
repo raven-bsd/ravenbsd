@@ -110,6 +110,18 @@ fn rlimits_validate_and_default() {
 }
 
 #[test]
+fn rlimit_numbers_match_the_freebsd_donor() {
+    // FreeBSD sys/sys/resource.h: MEMLOCK 6, NPROC 7, NOFILE 8.
+    assert_eq!(RLIMIT_MEMLOCK, 6);
+    assert_eq!(RLIMIT_NPROC, 7);
+    assert_eq!(RLIMIT_NOFILE, 8);
+    let limits = default_limits();
+    assert_eq!(limits[RLIMIT_MEMLOCK], Rlimit::new(64 * 1024, 64 * 1024));
+    assert_eq!(limits[RLIMIT_NPROC], Rlimit::new(1024, 1024));
+    assert_eq!(limits[RLIMIT_NOFILE], Rlimit::new(32 * 1024, 32 * 1024));
+}
+
+#[test]
 fn exit_code_range_is_the_low_byte() {
     assert!(exit_code_fits(0));
     assert!(exit_code_fits(255));
