@@ -1092,6 +1092,7 @@ RAVEN_1.0 {
 		wcscpy;
 		wcscspn;
 		wcslcat;
+		wcsdup;
 		wcslcpy;
 		wcslen;
 		wcsncasecmp;

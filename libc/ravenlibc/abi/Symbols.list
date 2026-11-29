@@ -1700,6 +1700,7 @@ wcscspn
 wcsftime
 wcsftime_l
 wcslcat
+wcsdup
 wcslcpy
 wcslen
 wcsncasecmp
