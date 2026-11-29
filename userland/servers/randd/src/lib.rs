@@ -1,58 +1,69 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Pure random-source bookkeeping for `randd`.
+//! Kernel-backed random source for the `rand:` device.
 //!
-//! The server re-seeds its ChaCha20 generator every 64 KiB from the monotonic clock. This is a
-//! testable policy module; the actual clock read and the device handler live in the target
-//! binary. The output is **not cryptographically secure** until a real entropy source exists.
+//! A read fills the caller buffer from the kernel `GETRANDOM` syscall (`0x08`, S72). The kernel
+//! owns the boot-seeded CSPRNG; this server does not seed or mix its own generator. A failed or
+//! short syscall is returned as its errno (`EAGAIN`, `ENOSYS`, `EIO`, ...), never replaced by a
+//! clock, stack or userspace PRNG fallback.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use raven_prng::{Generator, seed_from_entropy};
+use raven_abi::errno::Errno;
 
-/// Re-seed interval in bytes.
-pub const RESEED_BYTES: usize = 64 * 1024;
+/// `GETRANDOM` syscall number (`kernel/src/syscall/basic.rs`).
+pub const GETRANDOM: usize = 0x08;
 
-/// A generator plus the clock-based re-seed policy.
-pub struct Source {
-    generator: Generator,
-    salt: usize,
-    since_reseed: usize,
+/// A source that fills a byte slice from the kernel random pool.
+pub trait GetRandom {
+    /// Fill `out`; return the number of bytes the kernel supplied or its errno.
+    fn getrandom(&mut self, out: &mut [u8]) -> Result<usize, Errno>;
 }
 
-impl Source {
-    /// Seed from a clock value and a stack address.
-    pub fn new(clock_ns: u64, stack_addr: usize) -> Self {
-        Self {
-            generator: Generator::from_entropy(clock_ns, stack_addr),
-            salt: stack_addr,
-            since_reseed: 0,
+/// The production source: the kernel `GETRANDOM` syscall.
+pub struct KernelRandom;
+
+impl GetRandom for KernelRandom {
+    #[cfg(target_os = "none")]
+    fn getrandom(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
+        raven_libc_sys::sys::getrandom(out, 0)
+    }
+
+    #[cfg(not(target_os = "none"))]
+    fn getrandom(&mut self, _out: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+}
+
+/// A random source that returns exactly the bytes the kernel supplied.
+pub struct Source<S: GetRandom> {
+    source: S,
+}
+
+impl<S: GetRandom> Source<S> {
+    /// Create a source over `source`.
+    pub fn new(source: S) -> Self {
+        Self { source }
+    }
+
+    /// Fill `out` from the kernel source. A short fill is `EIO`; an empty request is a no-op.
+    pub fn fill(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
+        if out.is_empty() {
+            return Ok(0);
         }
-    }
-
-    /// Fill `out`; re-seeds first when the interval has elapsed.
-    pub fn fill(&mut self, out: &mut [u8], clock_ns: u64) -> usize {
-        if self.since_reseed >= RESEED_BYTES {
-            self.generator
-                .reseed(&seed_from_entropy(clock_ns, self.salt));
-            self.since_reseed = 0;
+        let filled = self.source.getrandom(out)?;
+        if filled != out.len() {
+            return Err(Errno::EIO);
         }
-        self.generator.fill(out);
-        self.since_reseed = self.since_reseed.saturating_add(out.len());
-        out.len()
+        Ok(filled)
     }
 
-    /// Mix written bytes into the generator state.
-    pub fn mix(&mut self, input: &[u8]) {
-        self.generator.mix(input);
-    }
-
-    /// Bytes produced since the last re-seed.
-    pub fn bytes_since_reseed(&self) -> usize {
-        self.since_reseed
+    /// The underlying source, for diagnostics and tests.
+    pub fn source(&self) -> &S {
+        &self.source
     }
 }
 

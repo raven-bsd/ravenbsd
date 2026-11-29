@@ -3302,7 +3302,7 @@ name = "raven-randd"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
- "raven-prng",
+ "raven-libc-sys",
  "raven-proto-fs",
  "raven-rt",
  "raven-scheme",

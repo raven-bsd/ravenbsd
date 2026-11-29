@@ -4,17 +4,17 @@
 [package]
 name = "raven-randd"
 version = "0.1.0"
-description = "RavenBSD pseudo-random device server (rand: scheme)."
+description = "RavenBSD kernel-backed random device server (rand: scheme)."
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-raven-prng = { path = "../../../crates/raven-prng" }
+raven-abi = { path = "../../../crates/raven-abi" }
 
 [target.'cfg(target_os = "none")'.dependencies]
-raven-abi = { path = "../../../crates/raven-abi" }
+raven-libc-sys = { path = "../../../libc/ravenlibc/crates/raven-libc-sys", default-features = false }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }
