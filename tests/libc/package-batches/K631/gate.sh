@@ -82,6 +82,11 @@ fi
 mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
+if [ -n "$(git status --porcelain)" ]; then
+    echo "K631: working tree is not clean; the sysroot must come from the exact commit" >&2
+    exit 2
+fi
+
 revision=$(git rev-parse HEAD) || exit 2
 printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
 
@@ -102,9 +107,9 @@ if [ ! -d "$SYSROOT" ]; then
     echo "K631: missing sysroot $SYSROOT" >&2
     exit 2
 fi
-cat "$root/build/$ARCH/libc.stamp" "$root/build/$ARCH/libc-dso.stamp" \
+cat "$(dirname -- "$SYSROOT")/libc.stamp" "$(dirname -- "$SYSROOT")/libc-dso.stamp" \
     >"$EVIDENCE/sysroot-stamp.txt" 2>/dev/null || {
-    echo "K631: missing libc stamps under build/$ARCH" >&2
+    echo "K631: missing libc stamps next to $SYSROOT" >&2
     exit 2
 }
 
