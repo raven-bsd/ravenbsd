@@ -17,6 +17,9 @@ extern void utime(void);
 extern void asctime_r(void);
 extern void __assert_fail(void);
 extern void fallocate(void);
+extern void fallocate64(void);
+extern void posix_fadvise64(void);
+extern void recallocarray(void);
 extern void getprogname(void);
 extern void _doprnt(void);
 extern void setfsuid(void);
@@ -95,6 +98,7 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)sigvec, (void *)sigsetmask,
     (void *)sigblock,
     (void *)ether_hostton, (void *)err, (void *)errc, (void *)errx,
+    (void *)recallocarray, (void *)fallocate64, (void *)posix_fadvise64,
     (void *)warn, (void *)warnc, (void *)warnx,
     (void *)verr, (void *)verrc, (void *)verrx,
     (void *)vwarn, (void *)vwarnc, (void *)vwarnx,

@@ -1884,6 +1884,10 @@ RAVEN_1.0 {
 		getwd;
 		mktemp;
 		vsyslog_r;
+		# --- K621 allocation/advice aliases ---
+		fallocate64;
+		posix_fadvise64;
+		recallocarray;
 		# --- K627 stdio_ext exports ---
 		__fpending;
 		__fpurge;
