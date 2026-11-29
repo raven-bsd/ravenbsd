@@ -3,13 +3,14 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Self-test for the K650 single-package lane gate. It uses a stub cargo command
-# so the gate contract is exercised without building the four real packages:
+# so the gate contract is exercised without building the real packages:
 #
 #   * a checkout without the K600 `--packages` interface fails closed (exit 2);
+#   * no package argument fails closed (exit 2): one named package per invocation;
+#   * more than one package argument fails closed (exit 2);
 #   * one built package exits 0 and invokes exactly one single-package build;
 #   * one failed package exits 1 and prints the red row;
 #   * an unknown package name fails closed (exit 2);
-#   * the default order invokes four separate single-package builds;
 #   * the libedit `needs = ["ncurses"]` prefix is staged, never rebuilt;
 #   * a missing dependency prefix fails closed (exit 2);
 #   * missing package metadata fails closed (exit 2).
@@ -158,11 +159,23 @@ run_gate() {
         >"$tmp_evidence/$label.log" 2>&1
 }
 
-run_gate no-harness 1
+run_gate no-harness 1 "" json-c
 check "missing --packages fails closed" 2 $?
 grep -q "K600 harness is not integrated" "$tmp_evidence/no-harness.log" \
     && echo "PASS: missing harness names the K600 boundary" \
     || { echo "FAIL: missing harness message"; failures=$((failures + 1)); }
+
+run_gate no-package
+check "no package argument fails closed" 2 $?
+grep -q "usage: .* <package>" "$tmp_evidence/no-package.log" \
+    && echo "PASS: no package argument names the single-package usage" \
+    || { echo "FAIL: no package argument message"; failures=$((failures + 1)); }
+
+run_gate multi-package 0 "" "libedit libxml2"
+check "more than one package argument fails closed" 2 $?
+[ ! -s "$tmp_evidence/multi-package.calls" ] \
+    && echo "PASS: no build starts for a multi-package invocation" \
+    || { echo "FAIL: multi-package invocation started a build"; failures=$((failures + 1)); }
 
 run_gate one-built 0 "" json-c
 check "one built package exits 0" 0 $?
@@ -180,22 +193,22 @@ grep -q '^libxml2	failed	exit=0$' "$tmp_evidence/one-failed.log" \
 run_gate unknown-package 0 "" not-a-package
 check "unknown package fails closed" 2 $?
 
-run_gate default-order
-check "four built packages exit 0" 0 $?
-[ "$(wc -l <"$tmp_evidence/default-order.calls")" -eq 4 ] \
-    && [ "$(tr '\n' ' ' <"$tmp_evidence/default-order.calls")" = "$lane_packages " ] \
-    && echo "PASS: four separate single-package builds in lane order" \
-    || { echo "FAIL: default order or invocation count"; failures=$((failures + 1)); }
-grep -q "^libedit	ncurses	" "$tmp_evidence/default-order/dependencies.tsv" \
-    && [ -f "$tmp_evidence/out-default-order/x86_64/ncurses/dest/usr/lib/libncurses.a" ] \
+run_gate dependency-staged 0 "" libedit
+check "dependency package builds" 0 $?
+grep -q "^libedit	ncurses	" "$tmp_evidence/dependency-staged/dependencies.tsv" \
+    && [ -f "$tmp_evidence/out-dependency-staged/x86_64/ncurses/dest/usr/lib/libncurses.a" ] \
     && echo "PASS: dependency prefix is staged, not rebuilt" \
     || { echo "FAIL: dependency staging"; failures=$((failures + 1)); }
+[ "$(wc -l <"$tmp_evidence/dependency-staged.calls")" -eq 1 ] \
+    && [ "$(cat "$tmp_evidence/dependency-staged.calls")" = "libedit" ] \
+    && echo "PASS: dependency staging does not rebuild the dependency" \
+    || { echo "FAIL: dependency rebuild"; failures=$((failures + 1)); }
 
 run_gate missing-dependency 0 "" libedit "$tmp/no-such-build-tree"
 check "missing dependency prefix fails closed" 2 $?
 
 rm -rf "$tmp/ravenbsd-packages/json-c"
-run_gate missing-metadata
+run_gate missing-metadata 0 "" json-c
 check "missing package metadata fails closed" 2 $?
 
 echo "K650 gate self-test: $failures failure(s)"

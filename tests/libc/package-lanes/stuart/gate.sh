@@ -6,11 +6,13 @@
 # sysroot built from this exact checkout. Each package gets its own
 # `libc-world build <name>` invocation; no --all, subset or multi-name call.
 #
-#   sh tests/libc/package-lanes/stuart/gate.sh [package]
+#   sh tests/libc/package-lanes/stuart/gate.sh <package>
 #
-# With no argument the four lane packages are built in the fixed order
-# libedit, libxml2, expat, json-c. With one argument only that package is
-# built. The exit status is 0 only when every selected package is `built`.
+# Exactly one named package is built per invocation, in the fixed queue order
+# libedit, libxml2, expat, json-c (one app per assignment). No argument, more
+# than one argument, an unknown name, --all and subsets all fail closed with
+# exit 2 before a build starts. The exit status is 0 only when that package is
+# `built`.
 #
 # Inputs (read-only, owned by K600): a `libc-world` with `--packages`, the
 # frozen world manifest and the owner-supplied sources in ravenbsd-packages/.
@@ -55,22 +57,18 @@ find_up() {
 }
 
 selected=
-if [ "$#" -gt 1 ]; then
-    echo "K650: usage: $0 [package]" >&2
+if [ "$#" -ne 1 ]; then
+    echo "K650: usage: $0 <package> (one of: $LANE_PACKAGES)" >&2
     exit 2
 fi
-if [ "$#" -eq 1 ]; then
-    for package in $LANE_PACKAGES; do
-        if [ "$1" = "$package" ]; then
-            selected=$1
-        fi
-    done
-    if [ -z "$selected" ]; then
-        echo "K650: unknown lane package '$1' (expected one of: $LANE_PACKAGES)" >&2
-        exit 2
+for package in $LANE_PACKAGES; do
+    if [ "$1" = "$package" ]; then
+        selected=$1
     fi
-else
-    selected=$LANE_PACKAGES
+done
+if [ -z "$selected" ]; then
+    echo "K650: unknown lane package '$1' (expected one of: $LANE_PACKAGES)" >&2
+    exit 2
 fi
 
 ARCH=${K650_ARCH:-x86_64}
