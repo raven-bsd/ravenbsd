@@ -17,6 +17,9 @@ extern void utime(void);
 extern void asctime_r(void);
 extern void __assert_fail(void);
 extern void fallocate(void);
+extern void fallocate64(void);
+extern void posix_fadvise64(void);
+extern void recallocarray(void);
 extern void getprogname(void);
 extern void _doprnt(void);
 extern void setfsuid(void);
@@ -40,6 +43,10 @@ extern void vsyslog_r(void);
 extern void getwd(void);
 extern void mktemp(void);
 extern void mkdtemp(void);
+extern void tzalloc(void);
+extern void tzfree(void);
+extern void localtime_rz(void);
+extern void mktime_z(void);
 extern void argz_create(void);
 extern void argz_create_sep(void);
 extern void argz_count(void);
@@ -70,6 +77,8 @@ extern void verrx(void);
 extern void vwarn(void);
 extern void vwarnc(void);
 extern void vwarnx(void);
+extern unsigned long __fpending(void *);
+extern int __fpurge(void *);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -93,9 +102,12 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)sigvec, (void *)sigsetmask,
     (void *)sigblock,
     (void *)ether_hostton, (void *)err, (void *)errc, (void *)errx,
+    (void *)recallocarray, (void *)fallocate64, (void *)posix_fadvise64,
     (void *)warn, (void *)warnc, (void *)warnx,
     (void *)verr, (void *)verrc, (void *)verrx,
     (void *)vwarn, (void *)vwarnc, (void *)vwarnx,
+    (void *)__fpending, (void *)__fpurge,
+    (void *)tzalloc, (void *)tzfree, (void *)localtime_rz, (void *)mktime_z,
 };
 
 int main(void) {

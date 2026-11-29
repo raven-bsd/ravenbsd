@@ -30,6 +30,8 @@ __errno_location
 __error
 __getrandom_v03_custom
 __fmtcheck
+__fpending
+__fpurge
 __gnu_basename
 __h_errno_location
 __progname
@@ -845,6 +847,7 @@ llroundl
 localeconv
 localtime
 localtime_r
+localtime_rz
 lockf
 log
 log10
@@ -919,6 +922,7 @@ mkostemp
 mkstemp
 mktemp
 mktime
+mktime_z
 mlock
 mlock2
 mlockall
@@ -1023,6 +1027,7 @@ port_getn
 port_send
 posix_close
 posix_fadvise
+posix_fadvise64
 posix_fallocate
 posix_getdents
 posix_madvise
@@ -1231,6 +1236,7 @@ readpassphrase
 readv
 realloc
 reallocarray
+recallocarray
 realpath
 recv
 recvfrom
@@ -1642,6 +1648,8 @@ tss_set
 ttyname
 ttyname_r
 twalk
+tzalloc
+tzfree
 tzname
 tzset
 ualarm
@@ -1786,6 +1794,7 @@ asctime_r
 asprintf
 crypt_checkpass
 fallocate
+fallocate64
 fgetxattr
 flistxattr
 flock
