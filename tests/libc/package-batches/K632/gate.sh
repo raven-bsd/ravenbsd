@@ -24,6 +24,11 @@
 #   K632_RESULTS   libc-world results directory (default: <evidence>/results)
 #   K632_OUT       private build tree (default: /media/bo/Rustworx/work/k632-build)
 #   K632_CARGO     cargo command (default: cargo)
+#   K632_LIBC_WORLD prebuilt libc-world binary to use instead of `cargo run`;
+#                  pre-integration harness input, paired with K632_HARNESS_REV
+#   K632_HARNESS_REV the harness revision recorded when K632_LIBC_WORLD is set
+#   K632_WORLD     world manifest for the harness (default: this checkout's
+#                  libc/ravenlibc/world.toml)
 
 set -u
 
@@ -68,6 +73,23 @@ fi
 RESULTS=${K632_RESULTS:-$EVIDENCE/results}
 OUT=${K632_OUT:-/media/bo/Rustworx/work/k632-build}
 CARGO=${K632_CARGO:-cargo}
+WORLD=${K632_WORLD:-$root/libc/ravenlibc/world.toml}
+if [ ! -f "$WORLD" ]; then
+    echo "K632: missing world manifest $WORLD" >&2
+    exit 2
+fi
+HARNESS=${K632_LIBC_WORLD:-}
+HARNESS_REV=${K632_HARNESS_REV:-}
+if [ -n "$HARNESS" ]; then
+    if [ ! -x "$HARNESS" ]; then
+        echo "K632: K632_LIBC_WORLD=$HARNESS is not executable" >&2
+        exit 2
+    fi
+    if [ -z "$HARNESS_REV" ]; then
+        echo "K632: K632_HARNESS_REV is required with K632_LIBC_WORLD" >&2
+        exit 2
+    fi
+fi
 
 # The pinned toolchain ships ld.lld under <sysroot>/lib/rustlib/<host>/bin/gcc-ld.
 if ! command -v ld.lld >/dev/null 2>&1; then
@@ -85,10 +107,28 @@ fi
 mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
+run_harness() {
+    if [ -n "$HARNESS" ]; then
+        timeout 900 "$HARNESS" "$@"
+    else
+        timeout 900 "$CARGO" run -q -p libc-world -- "$@"
+    fi
+}
+
+if [ -n "$HARNESS" ]; then
+    harness_label=$HARNESS
+else
+    harness_label="$CARGO run -q -p libc-world --"
+fi
+
 # The gate depends on the K600 harness interface: an integrated `libc-world`
 # reads the per-package layout through --packages. Fail closed when this
 # checkout has only the placeholder-era harness.
-timeout 60 "$CARGO" run -q -p libc-world -- --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
+if [ -n "$HARNESS" ]; then
+    timeout 60 "$HARNESS" --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
+else
+    timeout 60 "$CARGO" run -q -p libc-world -- --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
+fi
 rc=$?
 if [ "$rc" -ne 0 ]; then
     echo "K632: libc-world --help failed (exit $rc); see log/libc-world-help.txt" >&2
@@ -99,8 +139,14 @@ if ! grep -q -- '--packages' "$EVIDENCE/log/libc-world-help.txt"; then
     exit 2
 fi
 
+if [ -n "$(git status --porcelain)" ]; then
+    echo "K632: working tree is not clean; the sysroot must come from the exact commit" >&2
+    exit 2
+fi
+
 revision=$(git rev-parse HEAD) || exit 2
 printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
+printf 'path=%s\nrevision=%s\nworld=%s\n' "$harness_label" "${HARNESS_REV:-$revision}" "$WORLD" >"$EVIDENCE/harness.txt"
 
 echo "K632: sysroot from $revision ($ARCH)"
 timeout 600 "$CARGO" xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
@@ -151,11 +197,11 @@ built=0
 failed=0
 for package in $PACKAGES; do
     log=$EVIDENCE/log/build-$package.log
-    command="$CARGO run -q -p libc-world -- build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
-    timeout 900 "$CARGO" run -q -p libc-world -- build "$package" \
+    run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
-        --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then

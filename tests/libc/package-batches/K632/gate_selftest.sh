@@ -18,7 +18,8 @@ set -u
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 gate=$script_dir/gate.sh
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/k632-selftest.XXXXXX") || exit 2
-trap 'rm -rf "$tmp"' EXIT INT TERM
+tmp_evidence=$(mktemp -d "${TMPDIR:-/tmp}/k632-selftest-evidence.XXXXXX") || exit 2
+trap 'rm -rf "$tmp" "$tmp_evidence"' EXIT INT TERM
 
 packages="nginx haproxy mosquitto rsync python3 perl luajit ruby php-cli rustc-cargo"
 failures=0
@@ -38,16 +39,15 @@ check() {
 # Isolated product-root copy: gate resolves ../../../.. to this directory.
 mkdir -p "$tmp/tests/libc/package-batches/K632" \
     "$tmp/build/x86_64/sysroot" \
+    "$tmp/libc/ravenlibc" \
     "$tmp/ravenbsd-packages" \
     "$tmp/bin"
 cp "$gate" "$tmp/tests/libc/package-batches/K632/gate.sh" || exit 2
+: >"$tmp/libc/ravenlibc/world.toml"
 : >"$tmp/build/x86_64/libc.stamp"
 : >"$tmp/build/x86_64/libc-dso.stamp"
 : >"$tmp/bin/ld.lld"
 chmod +x "$tmp/bin/ld.lld"
-git -C "$tmp" init -q || exit 2
-git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid add -A || exit 2
-git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid commit -qm fixture || exit 2
 for package in $packages; do
     mkdir -p "$tmp/ravenbsd-packages/$package"
     cat >"$tmp/ravenbsd-packages/$package/package.toml" <<EOF
@@ -60,6 +60,9 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 build = "ac"
 EOF
 done
+git -C "$tmp" init -q || exit 2
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid add -A || exit 2
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid commit -qm fixture || exit 2
 
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/bin/sh
@@ -104,40 +107,42 @@ done
 exit 0
 EOF
 chmod +x "$tmp/bin/cargo"
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid add -A || exit 2
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid commit -qm fixture-stub || exit 2
 
 run_gate() {
     label=$1
     no_packages=${2:-0}
     fail_package=${3:-}
-    evidence=$tmp/evidence-$label
+    evidence=$tmp_evidence/$label
     env PATH=$tmp/bin:$PATH \
         K632_ARCH=x86_64 \
         K632_SYSROOT=$tmp/build/x86_64/sysroot \
         K632_PACKAGES=$tmp/ravenbsd-packages \
         K632_EVIDENCE=$evidence \
         K632_RESULTS=$evidence/results \
-        K632_OUT=$tmp/out-$label \
+        K632_OUT=$tmp_evidence/out-$label \
         K632_CARGO=$tmp/bin/cargo \
         K632_STUB_NO_PACKAGES=$no_packages \
         K632_STUB_FAIL_PACKAGE=$fail_package \
-        sh "$tmp/tests/libc/package-batches/K632/gate.sh" >"$tmp/$label.log" 2>&1
+        sh "$tmp/tests/libc/package-batches/K632/gate.sh" >"$tmp_evidence/$label.log" 2>&1
 }
 
 run_gate no-harness 1
 check "missing --packages fails closed" 2 $?
-grep -q "K600 harness is not integrated" "$tmp/no-harness.log" \
+grep -q "K600 harness is not integrated" "$tmp_evidence/no-harness.log" \
     && echo "PASS: missing harness names the K600 boundary" \
     || { echo "FAIL: missing harness message"; failures=$((failures + 1)); }
 
 run_gate green-all
 check "ten built packages exit 0" 0 $?
-[ "$(grep -c '	built	exit=0$' "$tmp/green-all.log")" -eq 10 ] \
+[ "$(grep -c '	built	exit=0$' "$tmp_evidence/green-all.log")" -eq 10 ] \
     && echo "PASS: ten per-package result lines" \
     || { echo "FAIL: per-package result lines"; failures=$((failures + 1)); }
 
 run_gate red-ruby 0 ruby
 check "one failed package exits 1" 1 $?
-grep -q '^ruby	failed	exit=0$' "$tmp/red-ruby.log" \
+grep -q '^ruby	failed	exit=0$' "$tmp_evidence/red-ruby.log" \
     && echo "PASS: failed package row is printed, not hidden" \
     || { echo "FAIL: failed package row"; failures=$((failures + 1)); }
 
