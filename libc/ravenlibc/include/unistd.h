@@ -191,7 +191,12 @@ void *sbrk(intptr_t);
 pid_t vfork(void);
 int vhangup(void);
 int chroot(const char *);
+int pledge(const char *, const char *);
 int getpagesize(void);
+/* RavenBSD: `getdtablecount` is the OpenBSD BSD-3-Clause declaration
+ * (include/unistd.h, donors.lock 4ce71f28); the pinned FreeBSD checkout
+ * 133344405 does not carry it. */
+int getdtablecount(void);
 int getdtablesize(void);
 int sethostname(const char *, size_t);
 int getdomainname(char *, size_t);

@@ -29,6 +29,8 @@ __errno_location
 __error
 __getrandom_v03_custom
 __fmtcheck
+__fpending
+__fpurge
 __gnu_basename
 __h_errno_location
 __progname
@@ -73,6 +75,7 @@ aio_write64
 alarm
 aligned_alloc
 alphasort
+arc4random
 arc4random_buf
 arc4random_uniform
 argz_add
