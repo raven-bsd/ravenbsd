@@ -47,7 +47,10 @@ int *__error(void);
 
 #if __BSD_VISIBLE
 extern char *program_invocation_short_name, *program_invocation_name;
-extern char *__progname;
+/* RavenBSD: FreeBSD declares `const char *__progname`
+ * (lib/libc/include/libc_private.h:294) and the exported data symbol is a
+ * read-only pointer (src/process/__progname.rs). */
+extern const char *__progname;
 #endif
 
 __END_DECLS

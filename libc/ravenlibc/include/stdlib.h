@@ -177,6 +177,9 @@ int clearenv (void);
 /* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause): `getprogname` reads the
  * program-name store; the runtime symbol is already in libc.a. */
 const char *getprogname (void);
+/* FreeBSD <stdlib.h>: `rpmatch` matches the reply against the active
+ * LC_MESSAGES YESEXPR/NOEXPR and returns 1, 0 or -1. */
+int rpmatch (const char *);
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
 /* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
