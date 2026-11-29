@@ -422,8 +422,8 @@ needs = []
 optional = false
 stresses = "plain stdio"
 configure = []
-flag_notes = {}
-make_args = []
+flag_notes = { all = "platform: upstream all target depends on test; target binaries cannot run in a cross build" }
+make_args = ["libbz2.a", "bzip2", "bzip2recover"]
 jobs_make = 4
 tests = "none"
 
@@ -548,8 +548,8 @@ needs = []
 optional = false
 stresses = "`fts`, `mknod`"
 configure = []
-flag_notes = {}
-make_args = []
+flag_notes = { SUBDIRS = "platform: dfsg tarball ships no cpio.texi; build lib and src only" }
+make_args = ["SUBDIRS=lib src"]
 jobs_make = 4
 tests = "none"
 

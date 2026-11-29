@@ -1169,6 +1169,12 @@ fn step_environment(
         ("TZ".to_string(), "UTC".to_string()),
         ("LC_ALL".to_string(), "C".to_string()),
         ("MAKEINFO".to_string(), "true".to_string()),
+        // The target cannot execute locale probes; these are gnulib's documented
+        // "no usable locale" answers, not a libc capability claim.
+        ("gt_cv_locale_fr".to_string(), "none".to_string()),
+        ("gt_cv_locale_fr_utf8".to_string(), "none".to_string()),
+        ("gt_cv_locale_ja".to_string(), "none".to_string()),
+        ("gt_cv_locale_zh_CN".to_string(), "none".to_string()),
         ("DESTDIR".to_string(), dest.display().to_string()),
     ];
     // Make-based source trees such as lua spell `AR` with the archive operation (`ar rcu`);

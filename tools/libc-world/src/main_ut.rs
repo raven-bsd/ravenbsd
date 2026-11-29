@@ -187,6 +187,7 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
     assert_eq!(map["TZ"], "UTC");
     assert_eq!(map["LC_ALL"], "C");
     assert_eq!(map["MAKEINFO"], "true");
+    assert_eq!(map["gt_cv_locale_ja"], "none");
     assert!(map["PKG_CONFIG_LIBDIR"].ends_with("usr/lib/pkgconfig"));
     let include = format!("-I{}/usr/include", dep.display());
     let library = format!("-L{}/usr/lib", dep.display());
