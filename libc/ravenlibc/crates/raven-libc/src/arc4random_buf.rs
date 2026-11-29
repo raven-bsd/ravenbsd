@@ -24,6 +24,14 @@ pub(crate) fn strong_entropy(read_ok: bool, weak: bool) -> bool {
     read_ok && !weak
 }
 
+/// One uniform draw in `[0, upper_bound)` from `next`.
+///
+/// The rejection loop is the existing OpenBSD port in `raven-libc-rand`; this wrapper is
+/// the shared seam that the host tests exercise and the C export calls.
+fn uniform_from(upper_bound: u32, next: &mut dyn FnMut() -> u32) -> u32 {
+    raven_libc_rand::uniform_with(upper_bound, next)
+}
+
 /// The platform entropy source.
 #[cfg(target_os = "none")]
 struct ShellEntropy;
@@ -64,6 +72,20 @@ pub unsafe extern "C" fn arc4random_buf(buffer: *mut c_void, length: usize) {
     // SAFETY: the caller granted `length` writable bytes.
     let bytes = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), length) };
     STATE.with(|state| state.random_buf(&ShellEntropy, &ShellRandPlatform, bytes));
+}
+
+/// `arc4random_uniform`.
+///
+/// `upper_bound < 2` returns 0 without a draw; otherwise the existing rejection loop
+/// returns a uniform value in `[0, upper_bound)`.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub extern "C" fn arc4random_uniform(upper_bound: u32) -> u32 {
+    STATE.with(|state| {
+        uniform_from(upper_bound, &mut || {
+            state.random_u32(&ShellEntropy, &ShellRandPlatform)
+        })
+    })
 }
 
 #[cfg(test)]

@@ -383,6 +383,7 @@ pub(crate) unsafe extern "C" fn wcswidth_impl(s: *const u32, n: usize) -> c_int 
 #[allow(dead_code)]
 const _: *const c_void = core::ptr::null();
 
+mod wcsdup;
 mod wcslcpy;
 mod wcslen;
 mod wcsncat;

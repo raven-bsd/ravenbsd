@@ -119,6 +119,9 @@ pub(crate) mod argz_host;
 #[path = "platform/getwd.rs"]
 pub(crate) mod getwd_host;
 #[cfg(test)]
+#[path = "stdlib/mkstemp.rs"]
+pub(crate) mod mkstemp_host;
+#[cfg(test)]
 #[path = "stdlib/mktemp.rs"]
 pub(crate) mod mktemp_host;
 #[cfg(any(target_os = "none", test))]
@@ -149,6 +152,12 @@ pub(crate) mod realpath;
 pub(crate) mod regex;
 #[cfg(target_os = "none")]
 pub(crate) mod sched;
+#[cfg(test)]
+#[path = "signal/sigsetmask.rs"]
+pub(crate) mod sigsetmask_host;
+#[cfg(test)]
+#[path = "signal/sigvec.rs"]
+pub(crate) mod sigvec_host;
 #[cfg(target_os = "none")]
 pub(crate) mod socket;
 #[cfg(any(target_os = "none", test))]

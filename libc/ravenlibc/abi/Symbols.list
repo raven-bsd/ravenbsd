@@ -28,6 +28,7 @@ __errno
 __errno_location
 __error
 __getrandom_v03_custom
+__fmtcheck
 __gnu_basename
 __h_errno_location
 __progname
@@ -73,6 +74,7 @@ alarm
 aligned_alloc
 alphasort
 arc4random_buf
+arc4random_uniform
 argz_add
 argz_add_sep
 argz_append
@@ -468,6 +470,7 @@ fmod
 fmodf
 fmodl
 fmt_scaled
+fmtcheck
 fmtmsg
 fnmatch
 fopen
@@ -629,6 +632,7 @@ getresuid
 getrlimit
 getrlimit64
 getrusage
+getpass
 gets
 getservbyname
 getservbyname_r
@@ -899,6 +903,7 @@ mkfifo
 mkfifoat
 mknod
 mknodat
+mkostemp
 mkstemp
 mktemp
 mktime
@@ -1391,8 +1396,10 @@ sigqueue
 sigrelse
 sigset
 sigsetjmp
+sigsetmask
 sigsuspend
 sigtimedwait
+sigvec
 sigwait
 sigwaitinfo
 sin
@@ -1697,6 +1704,7 @@ wcscspn
 wcsftime
 wcsftime_l
 wcslcat
+wcsdup
 wcslcpy
 wcslen
 wcsncasecmp

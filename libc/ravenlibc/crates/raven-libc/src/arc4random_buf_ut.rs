@@ -6,7 +6,7 @@
 //! The fatal `no_entropy` exit is in `raven-libc-rand`; these tests prove the shell only
 //! reports a strong fill when the platform read succeeded **and** the source is not weak.
 
-use super::strong_entropy;
+use super::{strong_entropy, uniform_from};
 
 #[test]
 fn a_successful_strong_read_is_accepted() {
@@ -31,4 +31,56 @@ fn the_no_weak_fallback_rule_is_a_conjunction() {
             assert_eq!(strong_entropy(read_ok, weak), read_ok && !weak);
         }
     }
+}
+
+#[test]
+fn uniform_below_two_returns_zero_without_a_draw() {
+    let mut calls = 0u32;
+    let mut next = || {
+        calls += 1;
+        7
+    };
+    assert_eq!(uniform_from(0, &mut next), 0);
+    assert_eq!(uniform_from(1, &mut next), 0);
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn uniform_two_accepts_both_values() {
+    let mut script = [0u32, 1].into_iter();
+    let mut next = || script.next().unwrap_or(0);
+    assert_eq!(uniform_from(2, &mut next), 0);
+    assert_eq!(uniform_from(2, &mut next), 1);
+}
+
+#[test]
+fn uniform_power_of_two_accepts_its_full_range() {
+    let mut script = [0u32, 3].into_iter();
+    let mut next = || script.next().unwrap_or(0);
+    assert_eq!(uniform_from(4, &mut next), 0);
+    assert_eq!(uniform_from(4, &mut next), 3);
+}
+
+#[test]
+fn uniform_rejects_values_below_the_modulo_boundary() {
+    let mut calls = 0u32;
+    let mut script = [0u32, 4].into_iter();
+    let mut next = || {
+        calls += 1;
+        script.next().unwrap_or(4)
+    };
+    assert_eq!(uniform_from(62, &mut next), 4);
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn uniform_full_range_rejects_zero() {
+    let mut calls = 0u32;
+    let mut script = [0u32, 1].into_iter();
+    let mut next = || {
+        calls += 1;
+        script.next().unwrap_or(1)
+    };
+    assert_eq!(uniform_from(u32::MAX, &mut next), 1);
+    assert_eq!(calls, 2);
 }
