@@ -36,6 +36,7 @@ __BEGIN_DECLS
 
 #define __NEED_size_t
 #define __NEED_wchar_t
+#define __NEED_uint32_t
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 #define __NEED_locale_t
 #endif
@@ -178,6 +179,12 @@ int clearenv (void);
 const char *getprogname (void);
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
+/* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
+ * helper and the guaranteed wipe used by openssh, openntpd and opensmtpd.
+ * OpenBSD's `__bounded__` annotation is dropped here because clang deletes
+ * that cdefs macro. */
+uint32_t arc4random_uniform (uint32_t);
+void freezero (void *, size_t);
 #endif
 
 /*
