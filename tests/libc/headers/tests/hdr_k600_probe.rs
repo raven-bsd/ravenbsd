@@ -71,15 +71,16 @@ int main(void)
 }
 "#;
 
-/// FreeBSD `<paths.h>`: the mail spool directory constant used by sshd.
+/// FreeBSD `<paths.h>`: the mail spool and mounted-filesystem constants.
 const PATHS: &str = r#"
 #include <paths.h>
 
 _Static_assert(sizeof(_PATH_MAILDIR) == sizeof("/var/mail"), "K600 _PATH_MAILDIR");
+_Static_assert(sizeof(_PATH_MOUNTED) == sizeof("/etc/mtab"), "K600 _PATH_MOUNTED");
 
 int main(void)
 {
-	return _PATH_MAILDIR[0] != '/';
+	return _PATH_MAILDIR[0] != '/' || _PATH_MOUNTED[0] != '/';
 }
 "#;
 
