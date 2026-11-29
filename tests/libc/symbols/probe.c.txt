@@ -53,6 +53,8 @@ extern void argz_replace(void);
 extern void argz_next(void);
 extern void mkostemp(void);
 extern void fmtcheck(void);
+extern void sigvec(void);
+extern void sigsetmask(void);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -73,6 +75,7 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)argz_delete, (void *)argz_insert, (void *)argz_replace,
     (void *)argz_next,
     (void *)mkostemp, (void *)fmtcheck,
+    (void *)sigvec, (void *)sigsetmask,
 };
 
 int main(void) {
