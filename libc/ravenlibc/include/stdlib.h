@@ -136,6 +136,9 @@ int getsubopt (char **, char *const *, char **);
 
 #if __XSI_VISIBLE || __BSD_VISIBLE
 extern char *suboptarg;
+/* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause) expose the legacy XSI name
+ * generator; binutils' libiberty builds against it. */
+char *mktemp (char *);
 void srandom (unsigned);
 char *initstate (unsigned, char *, size_t);
 char *setstate (char *);
@@ -170,6 +173,11 @@ int mergesort (void *, size_t, size_t,
 	int (*)(const void *, const void *));
 int getenv_r (const char *, char *, size_t);
 int clearenv (void);
+/* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause): `getprogname` reads the
+ * program-name store; the runtime symbol is already in libc.a. */
+const char *getprogname (void);
+/* The exported `arc4random_buf` entry point (libressl uses it directly). */
+void arc4random_buf (void *, size_t);
 #endif
 
 /*
