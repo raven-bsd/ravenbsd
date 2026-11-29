@@ -208,8 +208,8 @@ do { \
 #include <netinet/in.h>
 
 struct sockaddr_inarp {
-	uint8_t sin_family;
 	uint8_t sin_len;
+	uint8_t sin_family;
 	uint16_t sin_port;
 	struct in_addr sin_addr;
 	struct in_addr sin_srcaddr;
