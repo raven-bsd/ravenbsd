@@ -41,6 +41,7 @@ pub(crate) mod lrand48;
 pub(crate) mod lsearch;
 pub(crate) mod mbstowcs;
 pub(crate) mod mergesort;
+pub(crate) mod mkdtemp;
 pub(crate) mod mkstemp;
 pub(crate) mod mktemp;
 pub(crate) mod mrand48;
