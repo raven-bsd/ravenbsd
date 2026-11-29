@@ -672,6 +672,8 @@ mod ftell;
 mod getc;
 mod getchar;
 mod getdelim;
+#[path = "file/ext.rs"]
+mod ext;
 #[path = "file/getline.rs"]
 mod getline;
 mod getw;

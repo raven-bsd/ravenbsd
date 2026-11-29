@@ -31,6 +31,10 @@ __getrandom_v03_custom
 __fmtcheck
 __fpending
 __fpurge
+__freadahead
+__freading
+__fsetlocking
+__fwriting
 __gnu_basename
 __h_errno_location
 __progname
@@ -490,6 +494,7 @@ fparseln
 fpathconf
 fpclassify
 fprintf
+fpurge
 fputc
 fputc_unlocked
 fputs
