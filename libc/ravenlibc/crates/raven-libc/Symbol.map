@@ -267,6 +267,7 @@ RAVEN_1.0 {
 		fprintf;
 		getdelim;
 		getline;
+		getpass;
 		gets;
 		pclose;
 		popen;
