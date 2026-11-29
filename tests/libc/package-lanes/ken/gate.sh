@@ -22,6 +22,7 @@
 #   K637_EVIDENCE     evidence directory (default: prjmgmt .../K637)
 #   K637_RESULTS      libc-world results directory (default: <evidence>/results)
 #   K637_OUT          private build tree (default: /media/bo/Rustworx/work/k637-build)
+#   K637_STEP_TIMEOUT per build-step cap in seconds (default 900)
 #   K637_CARGO        cargo command (default: cargo)
 #   K637_LIBC_WORLD   prebuilt libc-world binary, read-only pinned K600 input
 #   K637_HARNESS_REV  harness revision recorded when K637_LIBC_WORLD is set
@@ -93,6 +94,7 @@ if [ ! -f "$WORLD" ]; then
     echo "K637: missing world manifest $WORLD" >&2
     exit 2
 fi
+step_timeout=${K637_STEP_TIMEOUT:-900}
 HARNESS=${K637_LIBC_WORLD:-}
 HARNESS_REV=${K637_HARNESS_REV:-}
 if [ -n "$HARNESS" ]; then
@@ -212,10 +214,10 @@ built=0
 failed=0
 for package in $selected; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $step_timeout --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$step_timeout" \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
     rc=$?
