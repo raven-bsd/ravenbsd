@@ -2824,7 +2824,7 @@ optional = false
 stresses = "`fork` + COW, `epoll`, `clock_gettime`, `backtrace`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["MALLOC=libc"]
 jobs_make = 4
 tests = "none"
 
