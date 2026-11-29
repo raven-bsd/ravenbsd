@@ -45,6 +45,18 @@ int main(void)
 
 const ARCHES: [Arch; 2] = [Arch::X86_64, Arch::Aarch64];
 
+/// FreeBSD `<stdlib.h>` maps `alloca` to the compiler builtin so a C99 build
+/// does not trip the implicit-declaration diagnostic.
+const ALLOCA: &str = r#"
+#include <stdlib.h>
+
+int main(void)
+{
+	void *p = alloca(8);
+	return p == 0;
+}
+"#;
+
 /// FreeBSD `<pwd.h>`/`<grp.h>`: the cached name lookups used by sftp.
 const UID_NAMES: &str = r#"
 #include <pwd.h>
@@ -380,4 +392,32 @@ fn k600_cached_uid_name_lookups_match_the_freebsd_contract() {
         failures, 0,
         "K600 user_from_uid/group_from_gid probe failures: {failures}"
     );
+}
+
+#[test]
+fn k600_alloca_is_the_compiler_builtin_under_gnu_c() {
+    let toolchain =
+        clang::locate_toolchain().expect("clang must be installed (RAVEN_CLANG or PATH)");
+    let mut failures = 0;
+    for arch in ARCHES {
+        for vis in [Vis::Default, Vis::Gnu] {
+            let tu = Tu {
+                arch,
+                lang: Lang::Gnu17,
+                vis,
+                source: ALLOCA.to_string(),
+            };
+            let outcome = clang::compile(&toolchain, &tu);
+            if !outcome.ok {
+                failures += 1;
+                eprintln!(
+                    "FAIL K600 alloca probe {arch} {}:\n{}\nargs: {:?}",
+                    vis.name(),
+                    outcome.stderr,
+                    clang::clang_args(&toolchain, &tu)
+                );
+            }
+        }
+    }
+    assert_eq!(failures, 0, "K600 alloca probe failures: {failures}");
 }

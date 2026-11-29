@@ -164,6 +164,14 @@ void qsort_r (void *, size_t, size_t,
 	int (*)(const void *, const void *, void *), void *);
 #endif
 
+#if __BSD_VISIBLE
+/* The GNU/Clang builtin keeps alloca usable in a C99 build without a declaration. */
+#if defined(__GNUC__) && __GNUC__ >= 2
+#undef alloca
+#define alloca(sz) __builtin_alloca(sz)
+#endif
+#endif
+
 #if __BSD_VISIBLE || defined(_GNU_SOURCE)
 int getloadavg (double [], int);
 #endif

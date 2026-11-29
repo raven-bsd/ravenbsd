@@ -33,7 +33,7 @@ usage:
   libc-world build   (<name>... | --subset NAME | --tier N | --all) [--arch x86_64|aarch64|riscv64]
                      [--sysroot DIR] [--tarballs DIR] [--packages DIR] [--out build/libc-world] [--world F]
                      [--jobs N] [--timeout-secs N] [--link static|dynamic]
-                     [--host-alias raven|linux] [--results tools/libc-world/results]
+                     [--host-alias raven|linux|freebsd] [--results tools/libc-world/results]
                      [--symbols libc/ravenlibc/abi/census/symbols.toml] [--keep]
   libc-world report  [--results tools/libc-world/results] [--arch A]
   libc-world missing [--results tools/libc-world/results] [--arch A]

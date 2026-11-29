@@ -17,6 +17,8 @@ pub enum HostAlias {
     Raven,
     /// `x86_64-unknown-linux-gnu` (configure only; the compiler triple stays Raven).
     Linux,
+    /// `x86_64-unknown-freebsd` (configure only; matches the BSD headers Raven exports).
+    Freebsd,
 }
 
 impl HostAlias {
@@ -26,6 +28,7 @@ impl HostAlias {
         match value {
             "raven" => Some(Self::Raven),
             "linux" => Some(Self::Linux),
+            "freebsd" => Some(Self::Freebsd),
             _ => None,
         }
     }
@@ -36,6 +39,7 @@ impl HostAlias {
         match self {
             Self::Raven => "raven",
             Self::Linux => "linux",
+            Self::Freebsd => "freebsd",
         }
     }
 }
@@ -115,6 +119,7 @@ pub fn host_spec(arch: &str, alias: HostAlias) -> String {
         HostAlias::Linux => {
             linux_triple(arch).unwrap_or_else(|| format!("{arch}-unknown-linux-gnu"))
         }
+        HostAlias::Freebsd => format!("{arch}-unknown-freebsd"),
     }
 }
 

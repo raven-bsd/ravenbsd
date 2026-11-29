@@ -79,8 +79,13 @@ fn host_spec_uses_the_raven_triple() {
 fn host_alias_parses_both_values() {
     assert_eq!(HostAlias::parse("raven"), Some(HostAlias::Raven));
     assert_eq!(HostAlias::parse("linux"), Some(HostAlias::Linux));
+    assert_eq!(HostAlias::parse("freebsd"), Some(HostAlias::Freebsd));
     assert_eq!(HostAlias::parse("bsd"), None);
     assert_eq!(HostAlias::Linux.as_str(), "linux");
+    assert_eq!(
+        host_spec("x86_64", HostAlias::Freebsd),
+        "x86_64-unknown-freebsd"
+    );
 }
 
 #[test]
