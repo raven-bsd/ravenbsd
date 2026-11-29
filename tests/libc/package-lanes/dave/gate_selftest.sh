@@ -165,6 +165,25 @@ check "five built packages exit 0" 0 $?
     && echo "PASS: five separate single-package builds in lane order" \
     || { echo "FAIL: default order or invocation count"; failures=$((failures + 1)); }
 
+# A declared world `needs` entry is staged as one more single named build.
+cat >"$tmp/libc/ravenlibc/world.toml" <<EOF
+name = "pigz"
+tier = 1
+build = "mk"
+needs = ["zlib"]
+optional = false
+EOF
+git -C "$tmp" -c user.name=K643 -c user.email=k643@invalid add -A || exit 2
+git -C "$tmp" -c user.name=K643 -c user.email=k643@invalid commit -qm fixture-world || exit 2
+run_gate staged-dependency 0 "" pigz
+check "package with a declared need exits 0" 0 $?
+[ "$(tr '\n' ' ' <"$tmp_evidence/staged-dependency.calls")" = "zlib pigz " ] \
+    && echo "PASS: declared dependency is staged before the named package" \
+    || { echo "FAIL: dependency staging order"; failures=$((failures + 1)); }
+
+: >"$tmp/libc/ravenlibc/world.toml"
+git -C "$tmp" -c user.name=K643 -c user.email=k643@invalid commit -qam fixture-world-clear || exit 2
+
 rm -rf "$tmp/ravenbsd-packages/mbedtls"
 run_gate missing-metadata
 check "missing package metadata fails closed" 2 $?

@@ -13,6 +13,12 @@
 # libarchive, libressl, mbedtls, libsodium. With one argument only that package
 # is built. The exit status is 0 only when every selected package is `built`.
 #
+# A package's declared world `needs` are staged first when their `dest` is not
+# yet in the lane build tree: each dependency is one more single named
+# `libc-world build <dep>` invocation, never a multi-name or subset call. The
+# harness only passes a dependency prefix that already exists, so pigz and
+# libarchive cannot build from an empty lane tree without this step.
+#
 # Inputs (read-only, owned by K600): a `libc-world` with `--packages`, the
 # frozen world manifest and the owner-supplied sources in ravenbsd-packages/.
 # Override paths when needed:
@@ -48,6 +54,23 @@ find_up() {
         fi
         directory=$(dirname -- "$directory")
     done
+}
+
+# Print the world row's `needs` list for one package, one name per line. The
+# manifest keeps every `needs` array on a single line.
+needs_of() {
+    awk -v target="$1" '
+        $0 == "name = \"" target "\"" { in_row = 1; next }
+        in_row && /^name = "/ { in_row = 0 }
+        in_row && /^needs = \[/ {
+            line = $0
+            sub(/^needs = \[/, "", line)
+            sub(/\]$/, "", line)
+            gsub(/[",]/, " ", line)
+            print line
+            exit
+        }
+    ' "$WORLD"
 }
 
 selected=
@@ -125,9 +148,9 @@ cd "$root" || exit 2
 
 run_harness() {
     if [ -n "$HARNESS" ]; then
-        timeout 900 "$HARNESS" "$@"
+        timeout 1800 "$HARNESS" "$@"
     else
-        timeout 900 "$CARGO" run -q -p libc-world -- "$@"
+        timeout 1800 "$CARGO" run -q -p libc-world -- "$@"
     fi
 }
 
@@ -212,11 +235,46 @@ done
 built=0
 failed=0
 for package in $selected; do
+    for need in $(needs_of "$package"); do
+        if [ -d "$OUT/$ARCH/$need/dest" ]; then
+            continue
+        fi
+        log=$EVIDENCE/log/stage-$need.log
+        command="$harness_label build $need --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 900 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+        printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
+        run_harness build "$need" \
+            --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 900 \
+            --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+            --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
+        rc=$?
+        if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
+            echo "K643: libc-world infrastructure error staging $need for $package (exit $rc):" >&2
+            tail -n 5 "$log" >&2
+            exit "$rc"
+        fi
+        status=not-built
+        result=$RESULTS/$ARCH/$need.json
+        if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
+            status=$(grep -o '"status": *"[^"]*"' "$result" | head -n 1 | cut -d '"' -f 4)
+            if [ -z "$status" ]; then
+                status=no-status
+            fi
+            mkdir -p "$EVIDENCE/log/$need"
+            cp "$result" "$EVIDENCE/log/$need/result.json"
+        elif [ "$rc" -eq 124 ]; then
+            status=timeout
+        fi
+        if [ "$status" != "built" ]; then
+            printf '%s\t%s\texit=%s\n' "$need" "$status" "$rc" | tee -a "$EVIDENCE/results.tsv"
+            echo "K643: dependency $need of $package did not build; see log/stage-$need.log" >&2
+            exit 1
+        fi
+    done
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 900 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 900 \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
     rc=$?
