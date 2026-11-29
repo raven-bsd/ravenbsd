@@ -73,6 +73,16 @@ struct statfs {
 	char f_fstypename[MFSNAMELEN];
 	char f_mntfromname[MNAMELEN];
 	char f_mntonname[MNAMELEN];
+
+	/*
+	 * RavenBSD: Linux-personality fields used by toybox and other ported
+	 * packages.  They are additive: the FreeBSD fields above keep their
+	 * offsets, and these two sit at 2344 and 2352 (record size 2360).
+	 * The Linux struct statfs spells them f_frsize and f_namelen; the
+	 * existing FreeBSD f_namemax is a different field.
+	 */
+	uint64_t f_frsize;
+	uint64_t f_namelen;
 };
 
 int statfs (const char *, struct statfs *);

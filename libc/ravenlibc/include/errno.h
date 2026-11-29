@@ -25,12 +25,31 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+/*
+ * RavenBSD: GNU-compatible error_t.  glibc exposes it for _GNU_SOURCE and for
+ * the internal __need_error_t used by libltdl; keep both entry points.  This
+ * block sits outside the include guard because libltdl defines
+ * __need_error_t and includes <errno.h> a second time after an earlier
+ * include already closed the guard.
+ */
+#if defined(_GNU_SOURCE) || defined(__need_error_t)
+#ifndef __error_t_defined
+#define __error_t_defined 1
+typedef int error_t;
+#endif
+#endif
+
 #ifndef	_ERRNO_H
 #define _ERRNO_H
 
 #include <sys/cdefs.h>
 
 #include <bits/errno.h>
+
+/* RavenBSD: Linux-personality errno used by toybox blkid. */
+#ifndef ENOMEDIUM
+#define ENOMEDIUM 123
+#endif
 
 __BEGIN_DECLS
 
