@@ -334,11 +334,15 @@ erfcf
 erfcl
 erff
 erfl
+err
+errc
 error
 error_at_line
 error_message_count
 error_one_per_line
 error_print_progname
+errx
+ether_hostton
 euidaccess
 eventfd
 eventfd_read
@@ -1665,6 +1669,9 @@ uuid_hash
 uuid_is_nil
 uuid_to_string
 vdprintf
+verr
+verrc
+verrx
 versionsort
 vfork
 vfprintf
@@ -1682,6 +1689,9 @@ vswprintf
 vswscanf
 vsyslog
 vsyslog_r
+vwarn
+vwarnc
+vwarnx
 vwprintf
 vwscanf
 wait
@@ -1690,6 +1700,9 @@ wait4
 wait6
 waitid
 waitpid
+warn
+warnc
+warnx
 wcrtomb
 wcscasecmp
 wcscasecmp_l
