@@ -10,7 +10,9 @@ const PROBE: &str = r#"
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
  * K614: compile the public header contract the K600 gate must classify as a
- * compile probe rather than a link symbol.
+ * compile probe rather than a link symbol. `S_ISREG` and `alloca` are macros or
+ * compiler builtins; `fileno` is the public function. `_fileno` is not public
+ * and must not be declared to satisfy the classifier.
  */
 #include <sys/stat.h>
 #include <alloca.h>
@@ -40,7 +42,17 @@ int main(void)
 	if (!S_ISREG(mode))
 		return 1;
 	probe_alloca();
-	return _fileno(file);
+	return 0;
+}
+"#;
+
+const PRIVATE_FILENO: &str = r#"
+/* `_fileno` is not a public RavenBSD symbol; this source must not compile. */
+#include <stdio.h>
+
+int main(void)
+{
+	return _fileno(stdin);
 }
 "#;
 
@@ -70,4 +82,28 @@ fn k614_public_header_probe_compiles() {
         }
     }
     assert_eq!(failures, 0, "K614 probe failures: {failures}");
+}
+
+#[test]
+fn k614_private_fileno_is_not_public() {
+    let toolchain =
+        clang::locate_toolchain().expect("clang must be installed (RAVEN_CLANG or PATH)");
+    let mut compilable = Vec::new();
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        for vis in [Vis::Default, Vis::Gnu] {
+            let tu = Tu {
+                arch,
+                lang: Lang::Gnu17,
+                vis,
+                source: PRIVATE_FILENO.to_string(),
+            };
+            if clang::compile(&toolchain, &tu).ok {
+                compilable.push(format!("{arch} {}", vis.name()));
+            }
+        }
+    }
+    assert!(
+        compilable.is_empty(),
+        "`_fileno` must not be public: {compilable:?}"
+    );
 }
