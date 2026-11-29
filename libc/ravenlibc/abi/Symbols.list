@@ -1020,6 +1020,7 @@ port_getn
 port_send
 posix_close
 posix_fadvise
+posix_fadvise64
 posix_fallocate
 posix_getdents
 posix_madvise
@@ -1228,6 +1229,7 @@ readpassphrase
 readv
 realloc
 reallocarray
+recallocarray
 realpath
 recv
 recvfrom
@@ -1783,6 +1785,7 @@ asctime_r
 asprintf
 crypt_checkpass
 fallocate
+fallocate64
 fgetxattr
 flistxattr
 flock

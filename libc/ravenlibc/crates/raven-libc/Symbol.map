@@ -1883,6 +1883,10 @@ RAVEN_1.0 {
 		getwd;
 		mktemp;
 		vsyslog_r;
+		# --- K621 allocation/advice aliases ---
+		fallocate64;
+		posix_fadvise64;
+		recallocarray;
 };
 
 RAVENprivate_1.0 {
