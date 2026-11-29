@@ -1807,6 +1807,36 @@ RAVEN_1.0 {
 		shmget;
 		shm_open;
 		shm_unlink;
+		# --- K602 package symbol surface ---
+		__assert_fail;
+		_doprnt;
+		asctime_r;
+		asprintf;
+		crypt_checkpass;
+		fallocate;
+		fgetxattr;
+		flistxattr;
+		flock;
+		fremovexattr;
+		fsetxattr;
+		__fseterr;
+		getloadavg;
+		getrandom;
+		getxattr;
+		glob64;
+		lgetxattr;
+		__libc_calloc;
+		listxattr;
+		llistxattr;
+		lremovexattr;
+		lsetxattr;
+		mincore;
+		removexattr;
+		setfsuid;
+		setxattr;
+		statx;
+		utime;
+		vasprintf;
 };
 
 RAVENprivate_1.0 {

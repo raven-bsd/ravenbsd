@@ -39,6 +39,9 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
+#[cfg(target_os = "none")]
+pub(crate) mod k602;
+
 pub(crate) const EINVAL: c_int = 22;
 pub(crate) const ENOMEM: c_int = 12;
 pub(crate) const ERANGE: c_int = 34;
