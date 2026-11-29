@@ -178,6 +178,7 @@ int clearenv (void);
  * program-name store; the runtime symbol is already in libc.a. */
 const char *getprogname (void);
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
+uint32_t arc4random (void);
 void arc4random_buf (void *, size_t);
 /* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
  * helper and the guaranteed wipe used by openssh, openntpd and opensmtpd.
