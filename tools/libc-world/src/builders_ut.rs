@@ -146,6 +146,31 @@ fn an_autotools_tree_one_level_down_is_used_as_the_root() {
 }
 
 #[test]
+fn the_posix_subdirectory_wins_when_two_autotools_roots_exist() {
+    let temp = TempDir::new("builders-two-roots");
+    let src = temp.join("src");
+    for dir in ["unix", "win"] {
+        let path = src.join(dir);
+        std::fs::create_dir_all(&path).expect("dir");
+        std::fs::write(path.join("configure"), "#!/bin/sh\n").expect("configure");
+    }
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+    )
+    .expect("plan");
+    assert_eq!(
+        steps[0].program,
+        src.join("unix/configure").display().to_string()
+    );
+    assert_eq!(steps[0].cwd, src.join("unix"));
+}
+
+#[test]
 fn autotools_configure_has_the_fixed_flags() {
     let steps = plan_for("ac");
     let configure = &steps[0];

@@ -215,10 +215,19 @@ fn autotools_root(src: &Path) -> PathBuf {
         })
         .unwrap_or_default();
     if candidates.len() == 1 {
-        candidates.remove(0)
-    } else {
-        src.to_path_buf()
+        return candidates.remove(0);
     }
+    // `tcl` ships both `unix/` and `win/`; `icu` uses `source/`. The POSIX tree is the one
+    // a cross build wants, and the name is the upstream convention, not a guess.
+    for preferred in ["unix", "source"] {
+        if let Some(found) = candidates
+            .iter()
+            .find(|path| path.file_name().is_some_and(|name| name == preferred))
+        {
+            return found.clone();
+        }
+    }
+    src.to_path_buf()
 }
 
 /// An autotools tree with `configure.ac`/`configure.in` but no generated `configure` (the
