@@ -154,6 +154,8 @@ fn autotools(
         "--sysconfdir=/etc".to_string(),
         "--localstatedir=/var".to_string(),
         "--disable-dependency-tracking".to_string(),
+        "--disable-shared".to_string(),
+        "--enable-static".to_string(),
     ];
     args.extend(package.configure.iter().cloned());
     let mut steps = Vec::new();

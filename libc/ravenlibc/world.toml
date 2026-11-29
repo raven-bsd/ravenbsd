@@ -548,8 +548,8 @@ needs = []
 optional = false
 stresses = "`fts`, `mknod`"
 configure = []
-flag_notes = { SUBDIRS = "platform: dfsg tarball ships no cpio.texi; build lib and src only" }
-make_args = ["SUBDIRS=lib src"]
+flag_notes = { SUBDIRS = "platform: dfsg tarball ships no cpio.texi; build the program directories only" }
+make_args = ["SUBDIRS=gnu lib rmt src"]
 jobs_make = 4
 tests = "none"
 

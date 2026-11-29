@@ -1175,6 +1175,8 @@ fn step_environment(
         ("gt_cv_locale_fr_utf8".to_string(), "none".to_string()),
         ("gt_cv_locale_ja".to_string(), "none".to_string()),
         ("gt_cv_locale_zh_CN".to_string(), "none".to_string()),
+        ("gt_cv_locale_tr_utf8".to_string(), "none".to_string()),
+        ("gt_cv_locale_en_utf8".to_string(), "none".to_string()),
         ("DESTDIR".to_string(), dest.display().to_string()),
     ];
     // Make-based source trees such as lua spell `AR` with the archive operation (`ar rcu`);

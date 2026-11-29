@@ -16,11 +16,13 @@ SYSROOT=/w/sysroot
 LOG=${RAVEN_WORLD_LOG:-}
 COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
-mode=link; mflag=0; shared=0; partial=0
+mode=link; mflag=0; shared=0; partial=0; OUT=a.out; prev=
 case "$1" in
   -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
 esac
 for a in "$@"; do
+  if [ "$prev" = "-o" ]; then OUT=$a; fi
+  prev=$a
   case $a in
     -c|-S|-E) mode=compile ;;
     -M|-MM) mode=compile; mflag=1 ;;
@@ -43,8 +45,9 @@ if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
 if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
 BUILTINS=
 [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ] && BUILTINS=-lclang_rt.builtins
-exec clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
+clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
   "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS "$SYSROOT/usr/lib/crtn.o"
+chmod a-x "$OUT" 2>/dev/null || true
 "#;
 
 #[test]
@@ -162,7 +165,7 @@ fn fake_clang(temp: &TempDir) -> std::path::PathBuf {
     let clang = bin.join("clang");
     write(
         &clang,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\nprev=\nfor a in \"$@\"; do if [ \"$prev\" = \"-o\" ]; then : > \"$a\"; fi; prev=$a; done\n",
     );
     use std::os::unix::fs::PermissionsExt as _;
     let mut permissions = fs::metadata(&clang).expect("meta").permissions();
@@ -316,6 +319,22 @@ fn a_static_link_drives_the_link_itself() {
             .any(|pair| pair[0] == "-o" && pair[1] == "prog")
     );
     assert!(args.contains(&"-lm".to_string()));
+}
+
+#[test]
+fn a_linked_target_binary_is_not_executable() {
+    if !require(&["sh"]) {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = TempDir::new("wrapper-sh-noexec");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let prog = temp.join("prog");
+    let _ = run_wrapper(&temp, &["-o", prog.to_str().expect("path")]);
+    let mode = fs::metadata(&prog).expect("prog").permissions().mode();
+    assert_eq!(mode & 0o111, 0, "target binary must not be executable");
 }
 
 #[test]

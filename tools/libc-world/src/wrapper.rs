@@ -48,10 +48,12 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
     let executable = match link {
         LinkMode::Static => "BUILTINS=\n\
              [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ] && BUILTINS=-lclang_rt.builtins\n\
-             exec clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
-             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n"
+             clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
+             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n\
+             chmod a-x \"$OUT\" 2>/dev/null || true\n"
             .to_string(),
-        LinkMode::Dynamic => "exec clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n".to_string(),
+        LinkMode::Dynamic => "clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
+             chmod a-x \"$OUT\" 2>/dev/null || true\n".to_string(),
     };
     format!(
         "#!/bin/sh\n\
@@ -62,11 +64,13 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          LOG=${{RAVEN_WORLD_LOG:-}}\n\
          COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
          LINKER=-fuse-ld=lld\n\
-         mode=link; mflag=0; shared=0; partial=0\n\
+         mode=link; mflag=0; shared=0; partial=0; OUT=a.out; prev=\n\
          case \"$1\" in\n\
          \x20\x20-print-multi-os-directory|-print-multiarch) printf '.\\n'; exit 0 ;;\n\
          esac\n\
          for a in \"$@\"; do\n\
+         \x20\x20if [ \"$prev\" = \"-o\" ]; then OUT=$a; fi\n\
+         \x20\x20prev=$a\n\
          \x20\x20case $a in\n\
          \x20\x20\x20\x20-c|-S|-E) mode=compile ;;\n\
          \x20\x20\x20\x20-M|-MM) mode=compile; mflag=1 ;;\n\

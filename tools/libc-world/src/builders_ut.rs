@@ -158,6 +158,8 @@ fn autotools_configure_has_the_fixed_flags() {
         "--sysconfdir=/etc",
         "--localstatedir=/var",
         "--disable-dependency-tracking",
+        "--disable-shared",
+        "--enable-static",
         "--static",
     ] {
         assert!(configure.args.iter().any(|arg| arg == flag), "{flag}");
