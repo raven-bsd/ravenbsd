@@ -9,6 +9,7 @@
 
 pub(crate) mod asprintf;
 pub(crate) mod file;
+pub(crate) mod fmtcheck;
 pub(crate) mod gets;
 pub(crate) mod open_wmemstream;
 pub(crate) mod popen;

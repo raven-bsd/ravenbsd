@@ -28,6 +28,7 @@ __errno
 __errno_location
 __error
 __getrandom_v03_custom
+__fmtcheck
 __gnu_basename
 __h_errno_location
 __progname
@@ -468,6 +469,7 @@ fmod
 fmodf
 fmodl
 fmt_scaled
+fmtcheck
 fmtmsg
 fnmatch
 fopen
