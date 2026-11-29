@@ -836,6 +836,12 @@ fn run_build(
         let mut built = std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for package in &chosen {
+                let dep_dests: Vec<PathBuf> = package
+                    .needs
+                    .iter()
+                    .filter(|need| results.contains_key(need.as_str()))
+                    .map(|need| options.out.join(&options.arch).join(need).join("dest"))
+                    .collect();
                 handles.push(scope.spawn(move || {
                     let blocked = package.needs.iter().find(|need| {
                         selected_ref.contains(need.as_str())
@@ -851,7 +857,7 @@ fn run_build(
                             &format!("blocked-by:{need}"),
                         );
                     }
-                    match build_one(package, options, tools, ctx_ref, index_ref) {
+                    match build_one(package, options, tools, ctx_ref, index_ref, &dep_dests) {
                         Ok(result) => result,
                         Err(error) => {
                             let mut result = PackageResult::new(
@@ -905,6 +911,7 @@ fn build_one(
     tools: &Tools,
     ctx: &BuildContext,
     index: &SymbolIndex,
+    deps: &[PathBuf],
 ) -> Result<PackageResult> {
     let mut result = PackageResult::new(package.n, &package.name, &package.version, "placeholder");
     result.host_alias = options.host_alias.as_str().to_string();
@@ -1002,7 +1009,7 @@ fn build_one(
     if package.build == "kc" && !package.config_lines.is_empty() {
         builders::apply_config_lines(&src, &package.config_lines)?;
     }
-    let env = step_environment(package, options, tools, ctx, &log, &dest);
+    let env = step_environment(package, options, tools, ctx, &log, &dest, deps);
     let mut logs = Vec::new();
     let mut timed_out = false;
     for planned in &steps {
@@ -1105,15 +1112,35 @@ fn step_environment(
     ctx: &BuildContext,
     log: &Path,
     dest: &Path,
+    deps: &[PathBuf],
 ) -> Vec<(String, String)> {
+    let includes: Vec<String> = deps
+        .iter()
+        .map(|dep| format!("-I{}/usr/include", dep.display()))
+        .collect();
+    let library_paths: Vec<String> = deps
+        .iter()
+        .map(|dep| format!("-L{}/usr/lib", dep.display()))
+        .collect();
+    let pkg_paths: Vec<String> = deps
+        .iter()
+        .map(|dep| format!("{}/usr/lib/pkgconfig", dep.display()))
+        .collect();
+    let prefixes: Vec<String> = deps
+        .iter()
+        .map(|dep| format!("{}/usr", dep.display()))
+        .collect();
     let mut env = vec![
         ("PATH".to_string(), tools.path.clone()),
         ("CC".to_string(), ctx.wrapper.display().to_string()),
         ("NM".to_string(), tools.nm.clone()),
         ("STRIP".to_string(), tools.strip.clone()),
         ("RAVEN_WORLD_LOG".to_string(), log.display().to_string()),
-        ("CFLAGS".to_string(), String::new()),
-        ("LDFLAGS".to_string(), String::new()),
+        ("CFLAGS".to_string(), includes.join(" ")),
+        ("CPPFLAGS".to_string(), includes.join(" ")),
+        ("LDFLAGS".to_string(), library_paths.join(" ")),
+        ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
+        ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
         (
             "PKG_CONFIG_LIBDIR".to_string(),
             options

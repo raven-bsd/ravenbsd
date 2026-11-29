@@ -150,7 +150,7 @@ fn package() -> Package {
 }
 
 #[test]
-fn the_step_environment_has_the_fixed_variables() {
+fn the_step_environment_stages_the_toolchain_and_dependencies() {
     let temp = TempDir::new("main-env");
     let options = options(&temp);
     let ctx = BuildContext {
@@ -166,6 +166,7 @@ fn the_step_environment_has_the_fixed_variables() {
         toolchain_cmake: temp.join("toolchain.cmake"),
         host_alias: HostAlias::Raven,
     };
+    let dep = temp.join("depdest");
     let env = step_environment(
         &package(),
         &options,
@@ -173,6 +174,7 @@ fn the_step_environment_has_the_fixed_variables() {
         &ctx,
         &temp.join("log"),
         &temp.join("dest"),
+        std::slice::from_ref(&dep),
     );
     let map: std::collections::BTreeMap<&str, &str> = env
         .iter()
@@ -182,7 +184,16 @@ fn the_step_environment_has_the_fixed_variables() {
     assert_eq!(map["TZ"], "UTC");
     assert_eq!(map["LC_ALL"], "C");
     assert!(map["PKG_CONFIG_LIBDIR"].ends_with("usr/lib/pkgconfig"));
-    assert_eq!(map["CFLAGS"], "");
+    let include = format!("-I{}/usr/include", dep.display());
+    let library = format!("-L{}/usr/lib", dep.display());
+    assert_eq!(map["CPPFLAGS"], include);
+    assert_eq!(map["CFLAGS"], include);
+    assert_eq!(map["LDFLAGS"], library);
+    assert_eq!(
+        map["PKG_CONFIG_PATH"],
+        format!("{}/usr/lib/pkgconfig", dep.display())
+    );
+    assert_eq!(map["CMAKE_PREFIX_PATH"], format!("{}/usr", dep.display()));
 }
 
 #[test]

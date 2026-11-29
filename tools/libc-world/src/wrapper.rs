@@ -49,7 +49,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
         LinkMode::Static => "BUILTINS=\n\
              [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ] && BUILTINS=-lclang_rt.builtins\n\
              exec clang $COMMON -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
-             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n"
+             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n"
             .to_string(),
         LinkMode::Dynamic => "exec clang $COMMON -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n".to_string(),
     };
@@ -82,7 +82,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          fi\n\
          [ -n \"$LOG\" ] && echo \"link $*\" >> \"$LOG/calls.log\"\n\
          if [ \"$partial\" = 1 ]; then exec clang $COMMON -nostdlib \"$@\"; fi\n\
-         if [ \"$shared\" = 1 ]; then exec clang $COMMON -nostdlib -nostartfiles -shared \"$@\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi\n\
+         if [ \"$shared\" = 1 ]; then exec clang $COMMON -nostdlib -nostartfiles -shared \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi\n\
          {executable}"
     )
 }
