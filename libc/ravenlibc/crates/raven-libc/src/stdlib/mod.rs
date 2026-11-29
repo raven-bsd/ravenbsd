@@ -10,6 +10,7 @@ pub(crate) mod exit;
 
 pub(crate) mod a64l;
 pub(crate) mod abs;
+pub(crate) mod argz;
 pub(crate) mod at_quick_exit;
 pub(crate) mod atof;
 pub(crate) mod atoi;
@@ -41,6 +42,7 @@ pub(crate) mod lsearch;
 pub(crate) mod mbstowcs;
 pub(crate) mod mergesort;
 pub(crate) mod mkstemp;
+pub(crate) mod mktemp;
 pub(crate) mod mrand48;
 pub(crate) mod nrand48;
 pub(crate) mod optarg;
