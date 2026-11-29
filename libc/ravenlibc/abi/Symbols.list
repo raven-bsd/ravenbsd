@@ -1398,8 +1398,10 @@ sigqueue
 sigrelse
 sigset
 sigsetjmp
+sigsetmask
 sigsuspend
 sigtimedwait
+sigvec
 sigwait
 sigwaitinfo
 sin

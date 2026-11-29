@@ -1514,8 +1514,10 @@ RAVEN_1.0 {
 		sigrelse;
 		sigset;
 		sigsetjmp;
+		sigsetmask;
 		sigsuspend;
 		sigtimedwait;
+		sigvec;
 		sigwait;
 		sigwaitinfo;
 		swapcontext;
