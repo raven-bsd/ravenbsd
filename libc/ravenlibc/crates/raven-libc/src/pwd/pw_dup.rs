@@ -9,7 +9,7 @@
 use core::ffi::{c_char, c_void};
 use core::ptr;
 
-use raven_libc_abi::errno::{Errno, EINVAL, ENOMEM};
+use raven_libc_abi::errno::{EINVAL, ENOMEM, Errno};
 use raven_libc_abi::structs::Passwd;
 
 /// Deep-copy `pw` into one allocation owned by the caller (`free(3)`).

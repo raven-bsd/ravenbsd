@@ -9,7 +9,7 @@
 
 use core::ffi::{c_char, c_int};
 
-use raven_libc_abi::errno::{Errno, ENOENT};
+use raven_libc_abi::errno::{ENOENT, Errno};
 
 /// Replace the image with `file`, searching the caller's `path` string.
 ///
@@ -25,12 +25,8 @@ pub unsafe extern "C" fn execvP(
         return crate::ffi::ret::int(Err(crate::process::exec_common::fault()));
     }
     // SAFETY: the caller's strings and argument array.
-    let (program, search) = unsafe {
-        (
-            crate::ffi::cstr::slice(file),
-            crate::ffi::cstr::slice(path),
-        )
-    };
+    let (program, search) =
+        unsafe { (crate::ffi::cstr::slice(file), crate::ffi::cstr::slice(path)) };
     if program.is_empty() {
         return crate::ffi::ret::int(Err(Errno::from_generated(ENOENT)));
     }

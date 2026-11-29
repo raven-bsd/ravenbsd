@@ -97,9 +97,6 @@ mod k616_tests {
     fn pw_dup_null_is_einval() {
         let copy = unsafe { super::pw_dup::pw_dup(core::ptr::null()) };
         assert!(copy.is_null());
-        assert_eq!(
-            crate::ffi::errno::get(),
-            i32::from(EINVAL)
-        );
+        assert_eq!(crate::ffi::errno::get(), i32::from(EINVAL));
     }
 }

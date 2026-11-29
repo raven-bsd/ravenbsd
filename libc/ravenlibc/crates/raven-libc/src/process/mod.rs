@@ -19,15 +19,15 @@ pub(crate) mod __raven_va_execlp;
 pub(crate) mod daemon;
 pub(crate) mod daemon_ops;
 pub(crate) mod exec_common;
-pub(crate) mod exect;
 pub(crate) mod execl;
 pub(crate) mod execle;
 pub(crate) mod execlp;
+pub(crate) mod exect;
 pub(crate) mod execv;
+pub(crate) mod execvP;
 pub(crate) mod execve;
 pub(crate) mod execvp;
 pub(crate) mod execvpe;
-pub(crate) mod execvP;
 pub(crate) mod fexecve;
 pub(crate) mod fork;
 pub(crate) mod getegid;
@@ -133,22 +133,20 @@ mod k616_tests {
     use core::ffi::c_char;
     use std::ffi::CString;
 
-    use raven_libc_abi::errno::{EFAULT, ENOSYS, ENOENT};
+    use raven_libc_abi::errno::{EFAULT, ENOENT, ENOSYS};
 
     #[test]
     fn execvp_rejects_null_arguments() {
         let path = CString::new("/bin").unwrap();
         let argument = CString::new("probe").unwrap();
         let argv = [argument.as_ptr(), core::ptr::null()];
-        let result = unsafe {
-            super::execvP::execvP(core::ptr::null(), path.as_ptr(), argv.as_ptr())
-        };
+        let result =
+            unsafe { super::execvP::execvP(core::ptr::null(), path.as_ptr(), argv.as_ptr()) };
         assert_eq!(result, -1);
         assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
 
-        let result = unsafe {
-            super::execvP::execvP(argument.as_ptr(), core::ptr::null(), argv.as_ptr())
-        };
+        let result =
+            unsafe { super::execvP::execvP(argument.as_ptr(), core::ptr::null(), argv.as_ptr()) };
         assert_eq!(result, -1);
         assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
     }
@@ -159,9 +157,7 @@ mod k616_tests {
         let path = CString::new("/bin").unwrap();
         let argument = CString::new("probe").unwrap();
         let argv = [argument.as_ptr(), core::ptr::null()];
-        let result = unsafe {
-            super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr())
-        };
+        let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
         assert_eq!(result, -1);
         assert_eq!(crate::ffi::errno::get(), i32::from(ENOENT));
     }
@@ -172,18 +168,15 @@ mod k616_tests {
         let path = CString::new("/nonexistent-k616").unwrap();
         let argument = CString::new("probe").unwrap();
         let argv = [argument.as_ptr() as *const c_char, core::ptr::null()];
-        let result = unsafe {
-            super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr())
-        };
+        let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
         assert_eq!(result, -1);
         assert_ne!(crate::ffi::errno::get(), 0);
     }
 
     #[test]
     fn exect_fails_closed_without_ptrace() {
-        let result = unsafe {
-            super::exect::exect(core::ptr::null(), core::ptr::null(), core::ptr::null())
-        };
+        let result =
+            unsafe { super::exect::exect(core::ptr::null(), core::ptr::null(), core::ptr::null()) };
         assert_eq!(result, -1);
         assert_eq!(crate::ffi::errno::get(), i32::from(ENOSYS));
     }

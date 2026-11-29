@@ -8,7 +8,7 @@
 
 use core::ffi::{c_char, c_int};
 
-use raven_libc_abi::errno::{Errno, ENOSYS};
+use raven_libc_abi::errno::{ENOSYS, Errno};
 
 /// Attempt a traced exec. Raven has no ptrace primitive, so this returns `-1` with `ENOSYS`.
 ///
