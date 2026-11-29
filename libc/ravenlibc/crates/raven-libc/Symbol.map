@@ -1699,6 +1699,8 @@ RAVEN_1.0 {
 		mkfifoat;
 		mknodat;
 		futimens;
+		futimes;
+		futimesat;
 		getaudit;
 		isatty;
 		link;

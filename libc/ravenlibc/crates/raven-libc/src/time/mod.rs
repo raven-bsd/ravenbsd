@@ -83,6 +83,8 @@ mod clock_getcpuclockid;
 mod clock_nanosleep;
 mod clock_settime;
 mod daylight;
+mod futimes;
+mod futimesat;
 mod getdate;
 mod localtime;
 mod nanosleep;
