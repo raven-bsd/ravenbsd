@@ -60,6 +60,7 @@ typedef struct __dirstream DIR;
 #else
 #undef d_ino
 #endif
+#define d_fileno d_ino
 
 int            closedir(DIR *);
 DIR           *fdopendir(int);
