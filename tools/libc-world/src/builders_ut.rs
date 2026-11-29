@@ -80,6 +80,47 @@ fn host_alias_parses_both_values() {
 }
 
 #[test]
+fn an_autotools_source_without_configure_runs_autoreconf_first() {
+    let temp = TempDir::new("builders-autoreconf");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("configure.ac"), "AC_INIT([t], [1])\n").expect("configure.ac");
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+    )
+    .expect("plan");
+    assert_eq!(steps[0].name, "autoreconf");
+    assert_eq!(steps[0].program, "autoreconf");
+    assert_eq!(steps[0].args, vec!["-fi"]);
+    assert_eq!(steps[0].cwd, src);
+    assert_eq!(steps[1].name, "configure");
+}
+
+#[test]
+fn an_autotools_source_with_configure_does_not_run_autoreconf() {
+    let temp = TempDir::new("builders-autoreconf-sh");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("configure"), "#!/bin/sh\n").expect("configure");
+    std::fs::write(src.join("configure.ac"), "AC_INIT([t], [1])\n").expect("configure.ac");
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+    )
+    .expect("plan");
+    assert_eq!(steps[0].name, "configure");
+}
+
+#[test]
 fn autotools_configure_has_the_fixed_flags() {
     let steps = plan_for("ac");
     let configure = &steps[0];

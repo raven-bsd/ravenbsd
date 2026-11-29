@@ -16,6 +16,9 @@ SYSROOT=/w/sysroot
 LOG=${RAVEN_WORLD_LOG:-}
 COMMON="--target=$TRIPLE --sysroot=$SYSROOT -fuse-ld=lld -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 mode=link; mflag=0; shared=0; partial=0
+case "$1" in
+  -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
+esac
 for a in "$@"; do
   case $a in
     -c|-S|-E) mode=compile ;;
@@ -231,6 +234,36 @@ fn an_mmd_compile_gets_no_extra_md() {
     let args = run_wrapper(&temp, &["-c", "a.c", "-MMD", "-MF", "deps.d"]);
     assert_eq!(args.iter().filter(|arg| *arg == "-MD").count(), 0);
     assert_eq!(args.iter().filter(|arg| *arg == "-MF").count(), 1);
+}
+
+#[test]
+fn a_multiarch_query_is_answered_without_clang() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-multiarch");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    for flag in ["-print-multi-os-directory", "-print-multiarch"] {
+        let output = Command::new("sh")
+            .arg(&path)
+            .arg(flag)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    temp.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("ARGS_FILE", temp.join("args.txt"))
+            .output()
+            .expect("wrapper");
+        assert!(output.status.success(), "{flag}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), ".");
+        assert!(!temp.join("args.txt").exists(), "{flag} invoked clang");
+    }
 }
 
 #[test]

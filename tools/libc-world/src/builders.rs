@@ -155,19 +155,31 @@ fn autotools(
         "--disable-dependency-tracking".to_string(),
     ];
     args.extend(package.configure.iter().cloned());
-    let mut steps = vec![
-        PlannedStep::new("configure", configure.display().to_string(), args, src),
-        PlannedStep::new(
-            "make",
-            ctx.make.clone(),
-            {
-                let mut args = vec![format!("-j{jobs}")];
-                args.extend(package.make_args.iter().cloned());
-                args
-            },
+    let mut steps = Vec::new();
+    if needs_autoreconf(src) {
+        steps.push(PlannedStep::new(
+            "autoreconf",
+            "autoreconf",
+            vec!["-fi".to_string()],
             src,
-        ),
-    ];
+        ));
+    }
+    steps.push(PlannedStep::new(
+        "configure",
+        configure.display().to_string(),
+        args,
+        src,
+    ));
+    steps.push(PlannedStep::new(
+        "make",
+        ctx.make.clone(),
+        {
+            let mut args = vec![format!("-j{jobs}")];
+            args.extend(package.make_args.iter().cloned());
+            args
+        },
+        src,
+    ));
     steps.push(PlannedStep::new(
         "install",
         ctx.make.clone(),
@@ -175,6 +187,14 @@ fn autotools(
         src,
     ));
     steps
+}
+
+/// An autotools tree with `configure.ac`/`configure.in` but no generated `configure` (the
+/// pristine `.orig.tar` layout) needs `autoreconf -fi` before `./configure`.
+#[must_use]
+fn needs_autoreconf(src: &Path) -> bool {
+    !src.join("configure").is_file()
+        && (src.join("configure.ac").is_file() || src.join("configure.in").is_file())
 }
 
 /// The configure program of a source tree: OpenSSL ships `Configure`, most other `cf` trees
