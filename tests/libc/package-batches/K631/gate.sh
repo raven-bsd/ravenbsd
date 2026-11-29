@@ -22,6 +22,9 @@
 #   K631_EVIDENCE  evidence directory (default: prjmgmt tickets/evidence/artifacts/K631)
 #   K631_RESULTS   libc-world results directory (default: <evidence>/results)
 #   K631_OUT       private build tree (default: /media/bo/Rustworx/work/k631-build)
+#   K631_LIBC_WORLD  prebuilt libc-world binary to use instead of `cargo run`;
+#                    pre-integration harness input, paired with K631_HARNESS_REV
+#   K631_HARNESS_REV the harness revision recorded when K631_LIBC_WORLD is set
 
 set -u
 
@@ -65,6 +68,18 @@ if [ -z "$EVIDENCE" ]; then
 fi
 RESULTS=${K631_RESULTS:-$EVIDENCE/results}
 OUT=${K631_OUT:-/media/bo/Rustworx/work/k631-build}
+HARNESS=${K631_LIBC_WORLD:-}
+HARNESS_REV=${K631_HARNESS_REV:-}
+if [ -n "$HARNESS" ]; then
+    if [ ! -x "$HARNESS" ]; then
+        echo "K631: K631_LIBC_WORLD=$HARNESS is not executable" >&2
+        exit 2
+    fi
+    if [ -z "$HARNESS_REV" ]; then
+        echo "K631: K631_HARNESS_REV is required with K631_LIBC_WORLD" >&2
+        exit 2
+    fi
+fi
 
 # The pinned toolchain ships ld.lld under <sysroot>/lib/rustlib/<host>/bin/gcc-ld.
 if ! command -v ld.lld >/dev/null 2>&1; then
@@ -82,6 +97,20 @@ fi
 mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
+run_harness() {
+    if [ -n "$HARNESS" ]; then
+        timeout 900 "$HARNESS" "$@"
+    else
+        timeout 900 cargo run -q -p libc-world -- "$@"
+    fi
+}
+
+if [ -n "$HARNESS" ]; then
+    harness_label=$HARNESS
+else
+    harness_label="cargo run -q -p libc-world --"
+fi
+
 if [ -n "$(git status --porcelain)" ]; then
     echo "K631: working tree is not clean; the sysroot must come from the exact commit" >&2
     exit 2
@@ -89,6 +118,7 @@ fi
 
 revision=$(git rev-parse HEAD) || exit 2
 printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
+printf 'path=%s\nrevision=%s\n' "$harness_label" "${HARNESS_REV:-$revision}" >"$EVIDENCE/harness.txt"
 
 echo "K631: sysroot from $revision ($ARCH)"
 timeout 600 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
@@ -139,9 +169,9 @@ built=0
 failed=0
 for package in $PACKAGES; do
     log=$EVIDENCE/log/build-$package.log
-    command="cargo run -q -p libc-world -- build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
-    timeout 900 cargo run -q -p libc-world -- build "$package" \
+    run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
         --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" >"$log" 2>&1
