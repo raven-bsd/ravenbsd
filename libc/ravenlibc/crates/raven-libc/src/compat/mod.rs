@@ -42,6 +42,10 @@ use core::ffi::{c_char, c_int, c_void};
 #[cfg(target_os = "none")]
 pub(crate) mod k602;
 
+#[cfg(all(test, not(target_os = "none")))]
+#[path = "../netdb/ether_hostton.rs"]
+pub(crate) mod ether_hostton_host;
+
 pub(crate) const EINVAL: c_int = 22;
 pub(crate) const ENOMEM: c_int = 12;
 pub(crate) const ERANGE: c_int = 34;
@@ -160,6 +164,7 @@ pub mod endmntent;
 pub mod endttyent;
 pub mod endusershell;
 pub mod endutxent;
+pub mod err;
 pub mod expand_number;
 pub mod fmt_scaled;
 pub mod forkpty;
