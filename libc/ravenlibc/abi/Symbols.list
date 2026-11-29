@@ -540,6 +540,8 @@ ftw
 ftw64
 funlockfile
 futimens
+futimes
+futimesat
 fwide
 fwprintf
 fwrite
