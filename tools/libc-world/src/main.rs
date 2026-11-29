@@ -39,7 +39,8 @@ usage:
   libc-world missing [--results tools/libc-world/results] [--arch A]
                      [--symbols F] [--resources DIR]
   libc-world fetch   --packages DIR [--manifest libc/ravenlibc/world.toml] [--licenses F]
-                     [--source DIR] [--subset NAME | --all | <name>...] [--dry-run]
+                     [--releases F [--write-world]] [--source DIR]
+                     [--subset NAME | --all | <name>...] [--dry-run]
   libc-world gate    [--results tools/libc-world/results] [--arch A] [--phase 1|2]
                      [--min-built N] [--world F]";
 
@@ -422,6 +423,8 @@ fn command_fetch(args: &[String]) -> Result<u8> {
     let mut packages = None;
     let mut world_path = root.join(DEFAULT_WORLD);
     let mut licenses_path = root.join("tools/libc-world/licenses.toml");
+    let mut releases_path = None;
+    let mut write_world = false;
     let mut source = None;
     let mut subset = None;
     let mut all = false;
@@ -432,6 +435,8 @@ fn command_fetch(args: &[String]) -> Result<u8> {
             "--packages" => packages = Some(resolve(&root, parser.value("--packages")?)),
             "--manifest" | "--world" => world_path = resolve(&root, parser.value(flag)?),
             "--licenses" => licenses_path = resolve(&root, parser.value("--licenses")?),
+            "--releases" => releases_path = Some(resolve(&root, parser.value("--releases")?)),
+            "--write-world" => write_world = true,
             "--source" => source = Some(resolve(&root, parser.value("--source")?)),
             "--subset" => subset = Some(parser.value("--subset")?.to_string()),
             "--all" => all = true,
@@ -443,6 +448,92 @@ fn command_fetch(args: &[String]) -> Result<u8> {
     let Some(packages) = packages else {
         bail!("fetch needs --packages DIR\n{USAGE}");
     };
+    if let Some(releases_path) = releases_path {
+        let releases = packages::releases(&releases_path)?;
+        let selected: Vec<&packages::Release> = if names.is_empty() {
+            releases.values().collect()
+        } else {
+            names
+                .iter()
+                .map(|name| {
+                    releases.get(name).with_context(|| {
+                        format!("no release `{name}` in {}", releases_path.display())
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        let mut frozen = std::collections::BTreeMap::new();
+        for release in selected {
+            if dry_run {
+                println!(
+                    "would fetch\t{}\t{}\t{}",
+                    release.name, release.version, release.url
+                );
+                continue;
+            }
+            let temporary = std::env::temp_dir().join(format!(
+                "k600-fetch-{}-{}",
+                std::process::id(),
+                release.name
+            ));
+            fs::create_dir_all(&temporary)?;
+            let installed = match &source {
+                Some(directory) => packages::install_release(&packages, release, directory),
+                None => {
+                    let status = std::process::Command::new("curl")
+                        .args([
+                            "--fail",
+                            "--silent",
+                            "--show-error",
+                            "--location",
+                            "--output",
+                        ])
+                        .arg(temporary.join(&release.tarball))
+                        .arg(&release.url)
+                        .status()
+                        .with_context(|| format!("cannot run curl for `{}`", release.name))?;
+                    if status.success() {
+                        packages::install_release(&packages, release, &temporary)
+                    } else {
+                        Err(anyhow::anyhow!(
+                            "download failed for `{}` from {}",
+                            release.name,
+                            release.url
+                        ))
+                    }
+                }
+            };
+            let _ = fs::remove_dir_all(&temporary);
+            let digest = installed?;
+            frozen.insert(
+                release.name.clone(),
+                libc_world::freeze::Frozen {
+                    version: release.version.clone(),
+                    url: release.url.clone(),
+                    sha256: digest,
+                    tarball: release.tarball.clone(),
+                },
+            );
+            println!("fetched\t{}\t{}", release.name, release.version);
+        }
+        if write_world && !dry_run {
+            let text = fs::read_to_string(&world_path)
+                .with_context(|| format!("cannot read {}", world_path.display()))?;
+            let output = libc_world::freeze::apply(&text, &frozen)?;
+            fs::write(&world_path, output)
+                .with_context(|| format!("cannot write {}", world_path.display()))?;
+            println!(
+                "libc-world fetch: wrote the freeze to {}",
+                world_path.display()
+            );
+        }
+        println!(
+            "libc-world fetch: {} release(s) {}",
+            frozen.len(),
+            if dry_run { "planned" } else { "installed" }
+        );
+        return Ok(0);
+    }
     let world = World::load(&world_path)?;
     world.validate()?;
     let selection: Vec<&Package> = if all || (names.is_empty() && subset.is_none()) {

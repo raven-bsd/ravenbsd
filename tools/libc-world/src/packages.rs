@@ -167,6 +167,77 @@ pub fn licenses(path: &Path) -> Result<std::collections::BTreeMap<String, String
     Ok(table.licenses)
 }
 
+/// One release in the fetch specification (no hash until the archive is verified).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Release {
+    /// Package name (the world row).
+    pub name: String,
+    /// Official upstream version.
+    pub version: String,
+    /// Official source URL.
+    pub url: String,
+    /// SPDX licence.
+    pub license: String,
+    /// Archive file name.
+    pub tarball: String,
+    /// Build key from the world row.
+    pub build: String,
+}
+
+/// Load a `[[release]]` table.
+pub fn releases(path: &Path) -> Result<std::collections::BTreeMap<String, Release>> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("cannot read release table {}", path.display()))?;
+    #[derive(Deserialize)]
+    struct Table {
+        release: Vec<Release>,
+    }
+    let table: Table =
+        toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))?;
+    Ok(table
+        .release
+        .into_iter()
+        .map(|release| (release.name.clone(), release))
+        .collect())
+}
+
+/// Write one package directory from an official archive and return its verified SHA-256.
+pub fn install_release(packages: &Path, release: &Release, source: &Path) -> Result<String> {
+    if release.license.trim().is_empty() {
+        bail!("no licence recorded for `{}`", release.name);
+    }
+    let archive = source.join(&release.tarball);
+    if !archive.is_file() {
+        bail!("missing source archive: {}", archive.display());
+    }
+    let digest = tarball::file_sha256(&archive)?;
+    let directory = packages.join(&release.name);
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("cannot create {}", directory.display()))?;
+    let destination = directory.join(&release.tarball);
+    if destination != archive {
+        fs::copy(&archive, &destination)
+            .with_context(|| format!("cannot copy {}", destination.display()))?;
+    }
+    let record = Metadata {
+        name: release.name.clone(),
+        version: release.version.clone(),
+        url: release.url.clone(),
+        license: release.license.clone(),
+        sha256: digest.clone(),
+        build: release.build.clone(),
+    };
+    let text = toml::to_string(&record).context("cannot serialise package metadata")?;
+    fs::write(directory.join(METADATA), text)
+        .with_context(|| format!("cannot write {}", directory.join(METADATA).display()))?;
+    fs::write(
+        directory.join(SUMS),
+        format!("{digest}  {}\n", release.tarball),
+    )
+    .with_context(|| format!("cannot write {}", directory.join(SUMS).display()))?;
+    Ok(digest)
+}
+
 /// Write one package directory from an already-downloaded official archive.
 ///
 /// The archive's SHA-256 must equal the frozen world row; the caller supplies the licence from

@@ -13,6 +13,7 @@ pub mod builders;
 pub mod census_out;
 pub mod classify;
 pub mod extract;
+pub mod freeze;
 pub mod gate;
 pub mod model;
 pub mod packages;

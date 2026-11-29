@@ -185,3 +185,41 @@ fn the_licence_table_is_loaded() {
     assert_eq!(table.get("zlib").map(String::as_str), Some("Zlib"));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_release_installs_and_resolves() {
+    let root = scratch();
+    let source = root.join("source");
+    fs::create_dir_all(&source).expect("source");
+    fs::write(source.join("zlib-1.3.1.tar.gz"), b"pristine archive").expect("archive");
+    let path = root.join("releases.toml");
+    fs::write(
+        &path,
+        "[[release]]\nname = \"zlib\"\nversion = \"1.3.1\"\nurl = \"https://example.invalid/zlib-1.3.1.tar.gz\"\nlicense = \"Zlib\"\ntarball = \"zlib-1.3.1.tar.gz\"\nbuild = \"cf\"\n",
+    )
+    .expect("releases");
+    let releases = releases(&path).expect("parsed");
+    let release = releases.get("zlib").expect("zlib");
+    let packages = root.join("ravenbsd-packages");
+    let sha = install_release(&packages, release, &source).expect("installed");
+    assert_eq!(sha.len(), 64);
+    let resolved = resolve(&packages, &package(&sha)).expect("resolved");
+    assert_eq!(resolved.metadata.license, "Zlib");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_release_without_a_licence_is_an_error() {
+    let root = scratch();
+    let release = Release {
+        name: "zlib".to_string(),
+        version: "1.3.1".to_string(),
+        url: "https://example.invalid".to_string(),
+        license: String::new(),
+        tarball: "zlib-1.3.1.tar.gz".to_string(),
+        build: "cf".to_string(),
+    };
+    let error = install_release(&root, &release, &root).expect_err("no licence");
+    assert!(error.to_string().contains("no licence"));
+    let _ = fs::remove_dir_all(&root);
+}
