@@ -348,6 +348,8 @@ execle
 execlp
 execv
 execve
+execvP
+exect
 execvp
 execvpe
 exit
@@ -632,6 +634,7 @@ getresuid
 getrlimit
 getrlimit64
 getrusage
+getpass
 gets
 getservbyname
 getservbyname_r
@@ -1187,6 +1190,7 @@ putgrent
 putmsg
 putpmsg
 putpwent
+pw_dup
 puts
 putspent
 pututxline

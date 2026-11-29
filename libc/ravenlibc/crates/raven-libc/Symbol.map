@@ -267,6 +267,7 @@ RAVEN_1.0 {
 		fprintf;
 		getdelim;
 		getline;
+		getpass;
 		gets;
 		pclose;
 		popen;
@@ -1310,8 +1311,10 @@ RAVEN_1.0 {
 		execlp;
 		execv;
 		execve;
+		exect;
 		execvp;
 		execvpe;
+		execvP;
 		fexecve;
 		# --- process spawn ---
 		posix_spawn;
@@ -1441,6 +1444,7 @@ RAVEN_1.0 {
 		getpwuid;
 		getpwuid_r;
 		putpwent;
+		pw_dup;
 		setpassent;
 		setpwent;
 		uid_from_user;
