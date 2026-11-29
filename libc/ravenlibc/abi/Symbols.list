@@ -1821,8 +1821,6 @@ vasprintf
 _flushlbf
 __fbufsize
 __flbf
-__fpending
-__fpurge
 __freadahead
 __freadable
 __freadptr
