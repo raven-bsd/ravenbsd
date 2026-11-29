@@ -594,3 +594,73 @@ fn a14_c60_stack_protector_failure_symbols_are_defined() {
         );
     }
 }
+
+#[test]
+fn a18_c55_reentrant_syslog_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["syslog_r", "vsyslog_r"] {
+        assert!(
+            names.contains(name),
+            "reentrant syslog symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a17_c40_wmempcpy_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        names.contains("wmempcpy"),
+        "`wmempcpy` is not defined in libc.a"
+    );
+}
+
+#[test]
+fn a16_c40_gnu_strerror_r_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["__gnu_strerror_r", "__xpg_strerror_r", "strerror_r"] {
+        assert!(
+            names.contains(name),
+            "strerror_r symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a15_c56_stdio_ext_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in [
+        "_flushlbf",
+        "__fbufsize",
+        "__flbf",
+        "__fpending",
+        "__fpurge",
+        "__freadahead",
+        "__freadable",
+        "__freadptr",
+        "__freadptrinc",
+        "__freading",
+        "__fsetlocking",
+        "__fseterr",
+        "__fwritable",
+        "__fwriting",
+        "fpurge",
+    ] {
+        assert!(
+            names.contains(name),
+            "stdio_ext symbol `{name}` is not defined in libc.a"
+        );
+    }
+}

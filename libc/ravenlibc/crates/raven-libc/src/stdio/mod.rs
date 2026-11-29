@@ -8,6 +8,11 @@
 //! stdio state (R-19), not objects of this crate.
 
 pub(crate) mod asprintf;
+pub(crate) mod ext1;
+pub(crate) mod ext2;
+pub(crate) mod ext3;
+pub(crate) mod ext4;
+pub(crate) mod ext_support;
 pub(crate) mod file;
 pub(crate) mod fmtcheck;
 pub(crate) mod getpass;

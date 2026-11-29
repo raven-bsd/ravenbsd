@@ -529,11 +529,19 @@ version = "3.7.4-4+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/liba/libarchive/libarchive_3.7.4.orig.tar.xz"
 sha256 = "f887755c434a736a609cbd28d87ddbfbe9d6a3bb5b703c22c02f6af80a802735"
 tarball = "libarchive_3.7.4.orig.tar.xz"
-needs = []
+needs = ["zlib", "bzip2", "xz-utils", "lz4", "zstd", "openssl"]
 optional = false
 stresses = "`iconv`, `statvfs`, `wchar`, `nl_langinfo`"
-configure = []
-flag_notes = {}
+configure = [
+  "-DENABLE_ACL=OFF",
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DENABLE_TEST=OFF",
+  "-DENABLE_TAR=OFF",
+  "-DENABLE_CAT=OFF",
+  "-DENABLE_CPIO=OFF",
+  "-DENABLE_UNZIP=OFF",
+]
+flag_notes = { "-DENABLE_ACL=OFF" = "platform: Raven has no POSIX.1e ACL headers; the package builds without ACL support.", "-DBUILD_SHARED_LIBS=OFF" = "platform: the harness builds the static package; the target has no shared libarchive link.", "-DENABLE_TEST=OFF" = "platform: the compatibility gate builds the package library, not the upstream test suite.", "-DENABLE_TAR=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools.", "-DENABLE_CAT=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools.", "-DENABLE_CPIO=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools.", "-DENABLE_UNZIP=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -543,16 +551,16 @@ n = 30
 name = "cpio"
 tier = 1
 build = "ac"
-version = "2.15+dfsg-2"
-url = "http://deb.debian.org/debian/pool/main/c/cpio/cpio_2.15+dfsg.orig.tar.bz2"
-sha256 = "9d699d5abad667f5571296190e6739a644ceb24f67677ccb128bb52ae620c579"
-tarball = "cpio_2.15+dfsg.orig.tar.bz2"
+version = "2.15"
+url = "https://ftp.gnu.org/gnu/cpio/cpio-2.15.tar.bz2"
+sha256 = "937610b97c329a1ec9268553fb780037bcfff0dcffe9725ebc4fd9c1aa9075db"
+tarball = "cpio-2.15.tar.bz2"
 needs = []
 optional = false
 stresses = "`fts`, `mknod`"
 configure = []
-flag_notes = { SUBDIRS = "platform: dfsg tarball ships no cpio.texi; build the program directories only" }
-make_args = ["SUBDIRS=gnu lib rmt src"]
+flag_notes = {}
+make_args = []
 jobs_make = 4
 tests = "none"
 
@@ -717,8 +725,8 @@ tarball = "libressl-3.9.2.tar.gz"
 needs = []
 optional = false
 stresses = "`getentropy`, `arc4random`, `explicit_bzero`, `timingsafe_bcmp`"
-configure = []
-flag_notes = {}
+configure = ["-DLIBRESSL_APPS=OFF", "-DLIBRESSL_TESTS=OFF"]
+flag_notes = { "-DLIBRESSL_APPS=OFF" = "platform: the gate builds the libressl libraries, not the TLS-enabled applications.", "-DLIBRESSL_TESTS=OFF" = "platform: the gate builds the package library, not the upstream test suite." }
 make_args = []
 install = true
 jobs_make = 4

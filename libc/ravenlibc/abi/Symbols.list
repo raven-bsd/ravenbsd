@@ -1809,6 +1809,23 @@ setxattr
 statx
 utime
 vasprintf
+_flushlbf
+__fbufsize
+__flbf
+__fpending
+__fpurge
+__freadahead
+__freadable
+__freadptr
+__freadptrinc
+__freading
+__fsetlocking
+__fwritable
+__fwriting
+fpurge
+__gnu_strerror_r
+wmempcpy
+syslog_r
 # private
 __raven_init_main_thread
 __raven_libc_init

@@ -1887,6 +1887,27 @@ RAVEN_1.0 {
 		# --- stack protector (K600 shared fix) ---
 		__chk_fail;
 		__stack_chk_fail;
+		# --- stdio_ext (K600 shared fix) ---
+		_flushlbf;
+		__fbufsize;
+		__flbf;
+		__fpending;
+		__fpurge;
+		__freadahead;
+		__freadable;
+		__freadptr;
+		__freadptrinc;
+		__freading;
+		__fsetlocking;
+		__fwritable;
+		__fwriting;
+		fpurge;
+		# --- GNU strerror_r (K600 shared fix) ---
+		__gnu_strerror_r;
+		# --- wmempcpy (K600 shared fix) ---
+		wmempcpy;
+		# --- reentrant syslog (K600 shared fix) ---
+		syslog_r;
 };
 
 RAVENprivate_1.0 {
