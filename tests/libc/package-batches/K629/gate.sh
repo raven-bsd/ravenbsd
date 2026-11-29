@@ -30,8 +30,14 @@ set -u
 PACKAGES="zsh mksh toybox procps-ng psmisc diffutils gawk make xz-utils snappy pigz"
 EXPECTED=11
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
+# Keep the logical path: a minion clone is reached through the workspace symlink,
+# and the read-only ravenbsd-packages/ravenbsd-prjmgmt siblings live beside that
+# logical path, not beside the physical Rustworx path.
+case $0 in
+    /*) script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -L) ;;
+    *) script_dir=$(CDPATH= cd -- "$PWD/$(dirname -- "$0")" && pwd -L) ;;
+esac
+root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd -L)
 
 find_up() {
     directory=$1
