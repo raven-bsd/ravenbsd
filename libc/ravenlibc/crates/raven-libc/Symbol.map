@@ -215,6 +215,7 @@ RAVEN_1.0 {
 		abort;
 		abs;
 		arc4random_buf;
+		arc4random_uniform;
 		at_quick_exit;
 		atof;
 		atoi;
@@ -222,6 +223,9 @@ RAVEN_1.0 {
 		atoll;
 		div;
 		ecvt_r;
+		err;
+		errc;
+		errx;
 		exit;
 		fcvt_r;
 		imaxabs;
@@ -231,6 +235,7 @@ RAVEN_1.0 {
 		llabs;
 		lldiv;
 		mbstowcs;
+		mkostemp;
 		mkstemp;
 		quick_exit;
 		strtod;
@@ -241,6 +246,15 @@ RAVEN_1.0 {
 		strtoul;
 		strtoull;
 		strtoumax;
+		warn;
+		warnc;
+		warnx;
+		verr;
+		verrc;
+		verrx;
+		vwarn;
+		vwarnc;
+		vwarnx;
 		wcstombs;
 		# --- malloc ---
 		aligned_alloc;
@@ -256,13 +270,16 @@ RAVEN_1.0 {
 		realloc;
 		reallocarray;
 		# --- stdio ---
+		__fmtcheck;
 		cuserid;
 		dprintf;
 		fgetln;
+		fmtcheck;
 		fgetwc;
 		fprintf;
 		getdelim;
 		getline;
+		getpass;
 		gets;
 		pclose;
 		popen;
@@ -1089,6 +1106,7 @@ RAVEN_1.0 {
 		wcscpy;
 		wcscspn;
 		wcslcat;
+		wcsdup;
 		wcslcpy;
 		wcslen;
 		wcsncasecmp;
@@ -1305,8 +1323,10 @@ RAVEN_1.0 {
 		execlp;
 		execv;
 		execve;
+		exect;
 		execvp;
 		execvpe;
+		execvP;
 		fexecve;
 		# --- process spawn ---
 		posix_spawn;
@@ -1414,6 +1434,7 @@ RAVEN_1.0 {
 		in6addr_any;
 		in6addr_loopback;
 		# --- netdb text ---
+		ether_hostton;
 		gai_strerror;
 		herror;
 		hstrerror;
@@ -1436,6 +1457,7 @@ RAVEN_1.0 {
 		getpwuid;
 		getpwuid_r;
 		putpwent;
+		pw_dup;
 		setpassent;
 		setpwent;
 		uid_from_user;
@@ -1506,8 +1528,10 @@ RAVEN_1.0 {
 		sigrelse;
 		sigset;
 		sigsetjmp;
+		sigsetmask;
 		sigsuspend;
 		sigtimedwait;
+		sigvec;
 		sigwait;
 		sigwaitinfo;
 		swapcontext;

@@ -110,11 +110,17 @@ pub(crate) mod panic;
 // P1c's ABI-ready exports. The host build compiles the module for its unit tests too; the
 // `no_mangle` attribute is target-only.
 #[cfg(test)]
+#[path = "arc4random_buf.rs"]
+pub(crate) mod arc4random_buf_host;
+#[cfg(test)]
 #[path = "stdlib/argz.rs"]
 pub(crate) mod argz_host;
 #[cfg(test)]
 #[path = "platform/getwd.rs"]
 pub(crate) mod getwd_host;
+#[cfg(test)]
+#[path = "stdlib/mkstemp.rs"]
+pub(crate) mod mkstemp_host;
 #[cfg(test)]
 #[path = "stdlib/mktemp.rs"]
 pub(crate) mod mktemp_host;
@@ -146,6 +152,12 @@ pub(crate) mod realpath;
 pub(crate) mod regex;
 #[cfg(target_os = "none")]
 pub(crate) mod sched;
+#[cfg(test)]
+#[path = "signal/sigsetmask.rs"]
+pub(crate) mod sigsetmask_host;
+#[cfg(test)]
+#[path = "signal/sigvec.rs"]
+pub(crate) mod sigvec_host;
 #[cfg(target_os = "none")]
 pub(crate) mod socket;
 #[cfg(any(target_os = "none", test))]

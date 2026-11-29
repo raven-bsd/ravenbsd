@@ -51,6 +51,23 @@ extern void argz_delete(void);
 extern void argz_insert(void);
 extern void argz_replace(void);
 extern void argz_next(void);
+extern void mkostemp(void);
+extern void fmtcheck(void);
+extern void sigvec(void);
+extern void sigsetmask(void);
+extern void ether_hostton(void);
+extern void err(void);
+extern void errc(void);
+extern void errx(void);
+extern void warn(void);
+extern void warnc(void);
+extern void warnx(void);
+extern void verr(void);
+extern void verrc(void);
+extern void verrx(void);
+extern void vwarn(void);
+extern void vwarnc(void);
+extern void vwarnx(void);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -70,6 +87,12 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)argz_append, (void *)argz_add, (void *)argz_add_sep,
     (void *)argz_delete, (void *)argz_insert, (void *)argz_replace,
     (void *)argz_next,
+    (void *)mkostemp, (void *)fmtcheck,
+    (void *)sigvec, (void *)sigsetmask,
+    (void *)ether_hostton, (void *)err, (void *)errc, (void *)errx,
+    (void *)warn, (void *)warnc, (void *)warnx,
+    (void *)verr, (void *)verrc, (void *)verrx,
+    (void *)vwarn, (void *)vwarnc, (void *)vwarnx,
 };
 
 int main(void) {

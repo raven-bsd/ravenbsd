@@ -4,17 +4,18 @@
 [package]
 name = "raven-randd"
 version = "0.1.0"
-description = "RavenBSD pseudo-random device server (rand: scheme)."
+description = "RavenBSD kernel-backed random device server (rand: scheme)."
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+# Non-crypto ChaCha20 test/vector helper only; the randd read path does not use it.
 raven-prng = { path = "../../../crates/raven-prng" }
 
 [target.'cfg(target_os = "none")'.dependencies]
-raven-abi = { path = "../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }

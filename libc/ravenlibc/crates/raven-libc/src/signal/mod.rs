@@ -59,10 +59,14 @@ mod sigqueue;
 mod sigrelse;
 #[path = "sigset.rs"]
 mod sigset;
+#[path = "sigsetmask.rs"]
+mod sigsetmask;
 #[path = "sigsuspend.rs"]
 mod sigsuspend;
 #[path = "sigtimedwait.rs"]
 mod sigtimedwait;
+#[path = "sigvec.rs"]
+mod sigvec;
 #[path = "sigwait.rs"]
 mod sigwait;
 #[path = "sigwaitinfo.rs"]
