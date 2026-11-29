@@ -36,6 +36,7 @@ pub(crate) mod write;
 pub(crate) mod __h_errno_location;
 pub(crate) mod dn_expand;
 pub(crate) mod dn_skipname;
+pub(crate) mod ether_hostton;
 pub(crate) mod gai_strerror;
 pub(crate) mod getifaddrs;
 pub(crate) mod h_errno;

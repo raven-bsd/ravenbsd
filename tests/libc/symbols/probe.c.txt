@@ -56,6 +56,19 @@ extern void fmtcheck(void);
 extern void sigvec(void);
 extern void sigsetmask(void);
 extern void sigblock(void);
+extern void ether_hostton(void);
+extern void err(void);
+extern void errc(void);
+extern void errx(void);
+extern void warn(void);
+extern void warnc(void);
+extern void warnx(void);
+extern void verr(void);
+extern void verrc(void);
+extern void verrx(void);
+extern void vwarn(void);
+extern void vwarnc(void);
+extern void vwarnx(void);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -78,6 +91,10 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)mkostemp, (void *)fmtcheck,
     (void *)sigvec, (void *)sigsetmask,
     (void *)sigblock,
+    (void *)ether_hostton, (void *)err, (void *)errc, (void *)errx,
+    (void *)warn, (void *)warnc, (void *)warnx,
+    (void *)verr, (void *)verrc, (void *)verrx,
+    (void *)vwarn, (void *)vwarnc, (void *)vwarnx,
 };
 
 int main(void) {
