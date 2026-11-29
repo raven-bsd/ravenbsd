@@ -460,7 +460,7 @@ optional = false
 stresses = "`off_t` width, `gz*` stdio"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["libz.a"]
 install = true
 install_args = ["prefix=/usr"]
 jobs_make = 4
