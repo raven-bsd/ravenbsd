@@ -26,6 +26,8 @@
 #   K641_LIBC_WORLD   prebuilt libc-world binary, read-only pinned K600 input
 #   K641_HARNESS_REV  harness revision recorded when K641_LIBC_WORLD is set
 #   K641_WORLD        world manifest for the harness (default: this checkout's)
+#   K641_STEP_TIMEOUT_SECS      per libc-world step cap (default 900)
+#   K641_INVOCATION_TIMEOUT_SECS whole single-package cap (default 1800)
 
 set -u
 
@@ -88,6 +90,8 @@ fi
 RESULTS=${K641_RESULTS:-$EVIDENCE/results}
 OUT=${K641_OUT:-/media/bo/Rustworx/work/k641-build}
 CARGO=${K641_CARGO:-cargo}
+STEP_TIMEOUT=${K641_STEP_TIMEOUT_SECS:-900}
+INVOCATION_TIMEOUT=${K641_INVOCATION_TIMEOUT_SECS:-1800}
 WORLD=${K641_WORLD:-$root/libc/ravenlibc/world.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K641: missing world manifest $WORLD" >&2
@@ -124,9 +128,9 @@ cd "$root" || exit 2
 
 run_harness() {
     if [ -n "$HARNESS" ]; then
-        timeout 900 "$HARNESS" "$@"
+        timeout "$INVOCATION_TIMEOUT" "$HARNESS" "$@"
     else
-        timeout 900 "$CARGO" run -q -p libc-world -- "$@"
+        timeout "$INVOCATION_TIMEOUT" "$CARGO" run -q -p libc-world -- "$@"
     fi
 }
 
@@ -212,10 +216,10 @@ built=0
 failed=0
 for package in $selected; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$STEP_TIMEOUT" \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
     rc=$?
