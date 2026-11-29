@@ -214,6 +214,7 @@ RAVEN_1.0 {
 		_Exit;
 		abort;
 		abs;
+		arc4random;
 		arc4random_buf;
 		arc4random_uniform;
 		at_quick_exit;
