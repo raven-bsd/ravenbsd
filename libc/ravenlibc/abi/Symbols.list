@@ -1833,6 +1833,9 @@ fpurge
 __gnu_strerror_r
 wmempcpy
 syslog_r
+adjtimex
+ntp_adjtime
+settimeofday
 # private
 __raven_init_main_thread
 __raven_libc_init

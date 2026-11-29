@@ -1912,6 +1912,10 @@ RAVEN_1.0 {
 		wmempcpy;
 		# --- reentrant syslog (K600 shared fix) ---
 		syslog_r;
+		# --- unsupported clock adjustment (K600 chrony fix) ---
+		adjtimex;
+		ntp_adjtime;
+		settimeofday;
 		# --- K621 allocation/advice aliases ---
 		fallocate64;
 		posix_fadvise64;

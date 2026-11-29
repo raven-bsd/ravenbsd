@@ -664,3 +664,29 @@ fn a15_c56_stdio_ext_symbols_are_defined() {
         );
     }
 }
+
+#[test]
+fn a19_c65_unsupported_clock_adjust_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["adjtimex", "ntp_adjtime"] {
+        assert!(
+            names.contains(name),
+            "clock-adjust symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a20_c65_settimeofday_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        names.contains("settimeofday"),
+        "`settimeofday` is not defined in libc.a"
+    );
+}

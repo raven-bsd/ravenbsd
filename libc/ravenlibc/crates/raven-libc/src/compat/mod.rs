@@ -185,6 +185,7 @@ pub mod hasmntopt;
 pub mod humanize_number;
 pub mod login_tty;
 pub mod mntent_state;
+pub mod ntp_adjtime;
 pub mod nvis;
 pub mod openpty;
 pub mod pidfile;
