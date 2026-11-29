@@ -1801,6 +1801,20 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "linux/if_alg.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/if_tun.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
 path = "asm/types.h"
 owner = "K601"
 status = "owned"
