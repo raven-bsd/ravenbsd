@@ -25,7 +25,7 @@
 #   K638_CARGO        cargo command (default: cargo)
 #   K638_LIBC_WORLD   prebuilt libc-world binary, read-only pinned K600 input
 #   K638_HARNESS_REV  harness revision recorded when K638_LIBC_WORLD is set
-#   K638_WORLD        world manifest for the harness (default: this checkout's)
+#   K638_WORLD        world manifest for the harness (default: the lane pin)
 
 set -u
 
@@ -88,7 +88,7 @@ fi
 RESULTS=${K638_RESULTS:-$EVIDENCE/results}
 OUT=${K638_OUT:-/media/bo/Rustworx/work/k638-build}
 CARGO=${K638_CARGO:-cargo}
-WORLD=${K638_WORLD:-$root/libc/ravenlibc/world.toml}
+WORLD=${K638_WORLD:-$script_dir/world.mark.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K638: missing world manifest $WORLD" >&2
     exit 2
