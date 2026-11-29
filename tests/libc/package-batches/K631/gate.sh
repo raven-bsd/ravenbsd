@@ -25,6 +25,8 @@
 #   K631_LIBC_WORLD  prebuilt libc-world binary to use instead of `cargo run`;
 #                    pre-integration harness input, paired with K631_HARNESS_REV
 #   K631_HARNESS_REV the harness revision recorded when K631_LIBC_WORLD is set
+#   K631_WORLD     world manifest for the harness (default: this checkout's
+#                    libc/ravenlibc/world.toml)
 
 set -u
 
@@ -68,6 +70,11 @@ if [ -z "$EVIDENCE" ]; then
 fi
 RESULTS=${K631_RESULTS:-$EVIDENCE/results}
 OUT=${K631_OUT:-/media/bo/Rustworx/work/k631-build}
+WORLD=${K631_WORLD:-$root/libc/ravenlibc/world.toml}
+if [ ! -f "$WORLD" ]; then
+    echo "K631: missing world manifest $WORLD" >&2
+    exit 2
+fi
 HARNESS=${K631_LIBC_WORLD:-}
 HARNESS_REV=${K631_HARNESS_REV:-}
 if [ -n "$HARNESS" ]; then
@@ -118,7 +125,7 @@ fi
 
 revision=$(git rev-parse HEAD) || exit 2
 printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
-printf 'path=%s\nrevision=%s\n' "$harness_label" "${HARNESS_REV:-$revision}" >"$EVIDENCE/harness.txt"
+printf 'path=%s\nrevision=%s\nworld=%s\n' "$harness_label" "${HARNESS_REV:-$revision}" "$WORLD" >"$EVIDENCE/harness.txt"
 
 echo "K631: sysroot from $revision ($ARCH)"
 timeout 600 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
@@ -169,11 +176,11 @@ built=0
 failed=0
 for package in $PACKAGES; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
-        --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
