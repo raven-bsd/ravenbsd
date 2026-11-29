@@ -223,6 +223,9 @@ RAVEN_1.0 {
 		atoll;
 		div;
 		ecvt_r;
+		err;
+		errc;
+		errx;
 		exit;
 		fcvt_r;
 		imaxabs;
@@ -243,6 +246,15 @@ RAVEN_1.0 {
 		strtoul;
 		strtoull;
 		strtoumax;
+		warn;
+		warnc;
+		warnx;
+		verr;
+		verrc;
+		verrx;
+		vwarn;
+		vwarnc;
+		vwarnx;
 		wcstombs;
 		# --- malloc ---
 		aligned_alloc;
@@ -1422,6 +1434,7 @@ RAVEN_1.0 {
 		in6addr_any;
 		in6addr_loopback;
 		# --- netdb text ---
+		ether_hostton;
 		gai_strerror;
 		herror;
 		hstrerror;
