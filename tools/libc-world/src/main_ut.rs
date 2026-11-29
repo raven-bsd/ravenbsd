@@ -153,6 +153,18 @@ fn package() -> Package {
 }
 
 #[test]
+fn a_dependency_built_in_an_earlier_invocation_is_still_staged() {
+    let temp = TempDir::new("main-dep-dest");
+    let arch = temp.join("x86_64");
+    std::fs::create_dir_all(arch.join("zlib/dest/usr/lib")).expect("dest");
+    let mut package = package();
+    package.needs = vec!["zlib".to_string(), "libmissing".to_string()];
+    let empty = std::collections::BTreeMap::new();
+    let dests = dependency_dests(&package, &arch, &empty);
+    assert_eq!(dests, vec![arch.join("zlib/dest")]);
+}
+
+#[test]
 fn the_step_environment_stages_the_toolchain_and_dependencies() {
     let temp = TempDir::new("main-env");
     let options = options(&temp);
@@ -195,15 +207,27 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
     assert_eq!(map["gt_cv_locale_en_utf8"], "none");
     assert!(map["PKG_CONFIG_LIBDIR"].ends_with("usr/lib/pkgconfig"));
     let include = format!("-I{}/usr/include", dep.display());
-    let library = format!("-L{}/usr/lib", dep.display());
+    let library = format!("-L{}/usr/lib -L{}/usr/lib64", dep.display(), dep.display());
     assert_eq!(map["CPPFLAGS"], include);
     assert_eq!(map["CFLAGS"], include);
     assert_eq!(map["LDFLAGS"], library);
     assert_eq!(
         map["PKG_CONFIG_PATH"],
-        format!("{}/usr/lib/pkgconfig", dep.display())
+        format!(
+            "{}/usr/lib/pkgconfig:{}/usr/lib64/pkgconfig",
+            dep.display(),
+            dep.display()
+        )
     );
     assert_eq!(map["CMAKE_PREFIX_PATH"], format!("{}/usr", dep.display()));
+    assert_eq!(
+        map["CMAKE_INCLUDE_PATH"],
+        format!("{}/usr/include", dep.display())
+    );
+    assert_eq!(
+        map["CMAKE_LIBRARY_PATH"],
+        format!("{}/usr/lib:{}/usr/lib64", dep.display(), dep.display())
+    );
 }
 
 #[test]

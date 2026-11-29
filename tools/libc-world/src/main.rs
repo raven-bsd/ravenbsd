@@ -836,12 +836,8 @@ fn run_build(
         let mut built = std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for package in &chosen {
-                let dep_dests: Vec<PathBuf> = package
-                    .needs
-                    .iter()
-                    .filter(|need| results.contains_key(need.as_str()))
-                    .map(|need| options.out.join(&options.arch).join(need).join("dest"))
-                    .collect();
+                let dep_dests =
+                    dependency_dests(package, &options.out.join(&options.arch), &results);
                 handles.push(scope.spawn(move || {
                     let blocked = package.needs.iter().find(|need| {
                         selected_ref.contains(need.as_str())
@@ -1105,6 +1101,27 @@ fn build_one(
     Ok(result)
 }
 
+/// Built dependency trees to stage: those built in this invocation and those whose `dest`
+/// tree already exists from an earlier invocation.
+fn dependency_dests(
+    package: &Package,
+    arch_dir: &Path,
+    results: &std::collections::BTreeMap<String, PackageResult>,
+) -> Vec<PathBuf> {
+    package
+        .needs
+        .iter()
+        .filter_map(|need| {
+            let dest = arch_dir.join(need).join("dest");
+            if results.contains_key(need.as_str()) || dest.is_dir() {
+                Some(dest)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn step_environment(
     package: &Package,
     options: &BuildOptions,
@@ -1120,15 +1137,38 @@ fn step_environment(
         .collect();
     let library_paths: Vec<String> = deps
         .iter()
-        .map(|dep| format!("-L{}/usr/lib", dep.display()))
+        .flat_map(|dep| {
+            [
+                format!("-L{}/usr/lib", dep.display()),
+                format!("-L{}/usr/lib64", dep.display()),
+            ]
+        })
         .collect();
     let pkg_paths: Vec<String> = deps
         .iter()
-        .map(|dep| format!("{}/usr/lib/pkgconfig", dep.display()))
+        .flat_map(|dep| {
+            [
+                format!("{}/usr/lib/pkgconfig", dep.display()),
+                format!("{}/usr/lib64/pkgconfig", dep.display()),
+            ]
+        })
         .collect();
     let prefixes: Vec<String> = deps
         .iter()
         .map(|dep| format!("{}/usr", dep.display()))
+        .collect();
+    let includes_cmake: Vec<String> = deps
+        .iter()
+        .map(|dep| format!("{}/usr/include", dep.display()))
+        .collect();
+    let libraries_cmake: Vec<String> = deps
+        .iter()
+        .flat_map(|dep| {
+            [
+                format!("{}/usr/lib", dep.display()),
+                format!("{}/usr/lib64", dep.display()),
+            ]
+        })
         .collect();
     let mut env = vec![
         ("PATH".to_string(), tools.path.clone()),
@@ -1144,6 +1184,8 @@ fn step_environment(
         ("LDFLAGS".to_string(), library_paths.join(" ")),
         ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
         ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
+        ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
+        ("CMAKE_LIBRARY_PATH".to_string(), libraries_cmake.join(":")),
         (
             "PKG_CONFIG_LIBDIR".to_string(),
             options
@@ -1179,6 +1221,16 @@ fn step_environment(
         ("gt_cv_locale_en_utf8".to_string(), "none".to_string()),
         ("DESTDIR".to_string(), dest.display().to_string()),
     ];
+    if let Some(openssl) = deps.iter().find(|dep| {
+        dep.parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "openssl")
+    }) {
+        env.push((
+            "OPENSSL_ROOT_DIR".to_string(),
+            openssl.join("usr").display().to_string(),
+        ));
+    }
     // Make-based source trees such as lua spell `AR` with the archive operation (`ar rcu`);
     // overriding it with a bare path drops the operation. Leave their defaults, which use the
     // host `ar` (the archive container is architecture-neutral). Autoconf/CMake get the LLVM
