@@ -43,6 +43,10 @@ extern void vsyslog_r(void);
 extern void getwd(void);
 extern void mktemp(void);
 extern void mkdtemp(void);
+extern void tzalloc(void);
+extern void tzfree(void);
+extern void localtime_rz(void);
+extern void mktime_z(void);
 extern void argz_create(void);
 extern void argz_create_sep(void);
 extern void argz_count(void);
@@ -110,6 +114,7 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)__fpending, (void *)__fpurge,
     (void *)__freadahead, (void *)__freading, (void *)__fwriting,
     (void *)fpurge, (void *)__fsetlocking,
+    (void *)tzalloc, (void *)tzfree, (void *)localtime_rz, (void *)mktime_z,
 };
 
 int main(void) {
