@@ -22,6 +22,11 @@
 #   K633_EVIDENCE  evidence directory (default: prjmgmt tickets/evidence/artifacts/K633)
 #   K633_RESULTS   libc-world results directory (default: <evidence>/results)
 #   K633_OUT       private build tree (default: /media/bo/Rustworx/work/k633-build)
+#   K633_LIBC_WORLD  prebuilt libc-world binary to use instead of `cargo run`;
+#                    pre-integration harness input, paired with K633_HARNESS_REV
+#   K633_HARNESS_REV the harness revision recorded when K633_LIBC_WORLD is set
+#   K633_WORLD     world manifest for the harness (default: this checkout's
+#                    libc/ravenlibc/world.toml)
 
 set -u
 
@@ -65,6 +70,23 @@ if [ -z "$EVIDENCE" ]; then
 fi
 RESULTS=${K633_RESULTS:-$EVIDENCE/results}
 OUT=${K633_OUT:-/media/bo/Rustworx/work/k633-build}
+WORLD=${K633_WORLD:-$root/libc/ravenlibc/world.toml}
+if [ ! -f "$WORLD" ]; then
+    echo "K633: missing world manifest $WORLD" >&2
+    exit 2
+fi
+HARNESS=${K633_LIBC_WORLD:-}
+HARNESS_REV=${K633_HARNESS_REV:-}
+if [ -n "$HARNESS" ]; then
+    if [ ! -x "$HARNESS" ]; then
+        echo "K633: K633_LIBC_WORLD=$HARNESS is not executable" >&2
+        exit 2
+    fi
+    if [ -z "$HARNESS_REV" ]; then
+        echo "K633: K633_HARNESS_REV is required with K633_LIBC_WORLD" >&2
+        exit 2
+    fi
+fi
 
 # The pinned toolchain ships ld.lld under <sysroot>/lib/rustlib/<host>/bin/gcc-ld.
 if ! command -v ld.lld >/dev/null 2>&1; then
@@ -82,6 +104,20 @@ fi
 mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
+run_harness() {
+    if [ -n "$HARNESS" ]; then
+        timeout 900 "$HARNESS" "$@"
+    else
+        timeout 900 cargo run -q -p libc-world -- "$@"
+    fi
+}
+
+if [ -n "$HARNESS" ]; then
+    harness_label=$HARNESS
+else
+    harness_label="cargo run -q -p libc-world --"
+fi
+
 if [ -n "$(git status --porcelain)" ]; then
     echo "K633: working tree is not clean; the sysroot must come from the exact commit" >&2
     exit 2
@@ -89,6 +125,7 @@ fi
 
 revision=$(git rev-parse HEAD) || exit 2
 printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
+printf 'path=%s\nrevision=%s\nworld=%s\n' "$harness_label" "${HARNESS_REV:-$revision}" "$WORLD" >"$EVIDENCE/harness.txt"
 
 echo "K633: sysroot from $revision ($ARCH)"
 timeout 600 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
@@ -139,11 +176,11 @@ built=0
 failed=0
 for package in $PACKAGES; do
     log=$EVIDENCE/log/build-$package.log
-    command="cargo run -q -p libc-world -- build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
-    timeout 600 cargo run -q -p libc-world -- build "$package" \
+    run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
-        --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
