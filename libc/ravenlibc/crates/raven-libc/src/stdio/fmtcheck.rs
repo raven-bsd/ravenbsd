@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2000 The NetBSD Foundation, Inc.
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
@@ -8,7 +8,9 @@
 //! 133344405f532bd54ff3629a77d4c4e062f01fdb (BSD-2-Clause), itself the
 //! NetBSD `lib/libc/gen/fmtcheck.c` function.  The state machine, the enum
 //! order, the width/precision/modifier parsing and the `f2` fallbacks are the
-//! donor's; only the C pointer walking is expressed as byte indices.
+//! donor's; only the C pointer walking is expressed as byte indices.  The
+//! donor is BSD-2-Clause; this derived file carries the repository's
+//! BSD-3-Clause terms and reproduces the donor notice below.
 
 use core::ffi::c_char;
 

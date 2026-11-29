@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2000 The NetBSD Foundation, Inc.
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
