@@ -239,6 +239,7 @@ fn run_wrapper(temp: &TempDir, args: &[&str]) -> Vec<String> {
     let output = Command::new("sh")
         .arg(temp.join("raven-cc"))
         .args(args)
+        .current_dir(temp.path())
         .env(
             "PATH",
             format!(
