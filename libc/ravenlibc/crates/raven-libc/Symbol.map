@@ -1883,6 +1883,9 @@ RAVEN_1.0 {
 		getwd;
 		mktemp;
 		vsyslog_r;
+		# --- K627 stdio_ext exports ---
+		__fpending;
+		__fpurge;
 };
 
 RAVENprivate_1.0 {

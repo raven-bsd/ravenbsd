@@ -29,6 +29,8 @@ __errno_location
 __error
 __getrandom_v03_custom
 __fmtcheck
+__fpending
+__fpurge
 __gnu_basename
 __h_errno_location
 __progname
