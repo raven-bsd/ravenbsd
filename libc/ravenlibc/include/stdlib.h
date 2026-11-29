@@ -132,6 +132,9 @@ int unsetenv (const char *);
 int putenv (char *);
 int mkstemp (char *);
 char *mkdtemp (char *);
+#if defined(_GNU_SOURCE)
+int mkostemp (char *, int);
+#endif
 int getsubopt (char **, char *const *, char **);
 #endif
 

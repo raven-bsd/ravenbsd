@@ -15,7 +15,7 @@ use crate::stdio::streams::streams;
 
 type ShellFile = File<crate::ffi::env::ShellEnv>;
 
-fn file(pointer: *mut c_void) -> Option<&'static ShellFile> {
+pub(crate) fn file(pointer: *mut c_void) -> Option<&'static ShellFile> {
     if pointer.is_null() {
         None
     } else {
@@ -586,6 +586,27 @@ pub unsafe extern "C" fn __fpurge(stream: *mut c_void) -> c_int {
         Ok(()) => 0,
         Err(error) => fail_int(error),
     }
+}
+
+/// `fpurge`: discard buffered input and output without writing.
+///
+/// # Safety
+/// `stream` is NULL or a FILE from this libc.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fpurge(stream: *mut c_void) -> c_int {
+    // SAFETY: forwarded C contract.
+    unsafe { __fpurge(stream) }
+}
+
+/// `__freading`: whether the stream was last used for reading.
+///
+/// # Safety
+/// `stream` is NULL or a FILE from this libc.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __freading(stream: *mut c_void) -> c_int {
+    file(stream).map_or(0, |target| {
+        c_int::from(raven_libc_stdio::ext::__freading(target))
+    })
 }
 
 /// `perror`.

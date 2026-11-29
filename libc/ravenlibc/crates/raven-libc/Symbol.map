@@ -1895,6 +1895,12 @@ RAVEN_1.0 {
 		# --- K627 stdio_ext exports ---
 		__fpending;
 		__fpurge;
+		# --- K656 stdio/spawn/wchar residual exports ---
+		__freading;
+		__fsetlocking;
+		fpurge;
+		posix_spawn_file_actions_addchdir;
+		wmempcpy;
 };
 
 RAVENprivate_1.0 {
