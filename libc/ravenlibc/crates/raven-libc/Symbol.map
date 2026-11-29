@@ -985,6 +985,7 @@ RAVEN_1.0 {
 		# --- math predicate (P1e) ---
 		isinf;
 		# --- time (C60b) ---
+		adjfreq;
 		asctime;
 		clock;
 		clock_getcpuclockid;
