@@ -189,14 +189,13 @@ fn plain_make_passes_the_toolchain_on_the_command_line() {
     let steps = plan_for("mk");
     let make = &steps[0];
     assert_eq!(make.program, "make");
-    for arg in [
-        "-j4",
-        "CC=/w/bin/raven-cc",
-        "AR=llvm-ar",
-        "RANLIB=llvm-ranlib",
-    ] {
+    for arg in ["-j4", "CC=/w/bin/raven-cc"] {
         assert!(make.args.iter().any(|value| value == arg), "{arg}");
     }
+    // A make-based tree spells `AR` with the archive operation (`ar rcu` in lua), so the
+    // harness leaves its default instead of overriding it with a bare path.
+    assert!(!make.args.iter().any(|value| value.starts_with("AR=")));
+    assert!(!make.args.iter().any(|value| value.starts_with("RANLIB=")));
 }
 
 #[test]

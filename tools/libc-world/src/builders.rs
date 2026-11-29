@@ -224,12 +224,7 @@ fn make_only(
     dest: &Path,
     jobs: u32,
 ) -> Vec<PlannedStep> {
-    let mut args = vec![
-        format!("-j{jobs}"),
-        format!("CC={}", ctx.wrapper.display()),
-        format!("AR={}", ctx.ar),
-        format!("RANLIB={}", ctx.ranlib),
-    ];
+    let mut args = vec![format!("-j{jobs}"), format!("CC={}", ctx.wrapper.display())];
     args.extend(package.make_args.iter().cloned());
     let mut steps = vec![PlannedStep::new("make", ctx.make.clone(), args, src)];
     if package.install {

@@ -1093,11 +1093,9 @@ fn step_environment(
     log: &Path,
     dest: &Path,
 ) -> Vec<(String, String)> {
-    vec![
+    let mut env = vec![
         ("PATH".to_string(), tools.path.clone()),
         ("CC".to_string(), ctx.wrapper.display().to_string()),
-        ("AR".to_string(), tools.ar.clone()),
-        ("RANLIB".to_string(), tools.ranlib.clone()),
         ("NM".to_string(), tools.nm.clone()),
         ("STRIP".to_string(), tools.strip.clone()),
         ("RAVEN_WORLD_LOG".to_string(), log.display().to_string()),
@@ -1128,7 +1126,16 @@ fn step_environment(
         ("TZ".to_string(), "UTC".to_string()),
         ("LC_ALL".to_string(), "C".to_string()),
         ("DESTDIR".to_string(), dest.display().to_string()),
-    ]
+    ];
+    // Make-based source trees such as lua spell `AR` with the archive operation (`ar rcu`);
+    // overriding it with a bare path drops the operation. Leave their defaults, which use the
+    // host `ar` (the archive container is architecture-neutral). Autoconf/CMake get the LLVM
+    // tools explicitly.
+    if package.build != "mk" {
+        env.push(("AR".to_string(), tools.ar.clone()));
+        env.push(("RANLIB".to_string(), tools.ranlib.clone()));
+    }
+    env
 }
 
 fn execute_step(

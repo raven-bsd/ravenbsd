@@ -357,6 +357,17 @@ impl World {
                     }
                 }
             } else {
+                // A frozen world only freezes the non-optional rows whose build key is
+                // implemented. Optional rows and unimplemented builder kinds keep their
+                // placeholders and are reported as skipped, never counted as built.
+                if package.optional || !IMPLEMENTED_BUILDERS.contains(&package.build.as_str()) {
+                    continue;
+                }
+                // A selected row must be complete; a row left entirely at the placeholder is
+                // outside the frozen selection and is skipped by the gate, never counted.
+                if fields.iter().all(|(_, value)| *value == PLACEHOLDER) {
+                    continue;
+                }
                 for (key, value) in fields {
                     if value.is_empty() || value == PLACEHOLDER {
                         bail!("world is frozen but `{}` has no {key}", package.name);

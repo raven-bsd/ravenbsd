@@ -182,6 +182,9 @@ pub struct Release {
     pub tarball: String,
     /// Build key from the world row.
     pub build: String,
+    /// Expected SHA-256 from the official index, when known; the download is verified against it.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 /// Load a `[[release]]` table.
@@ -211,6 +214,14 @@ pub fn install_release(packages: &Path, release: &Release, source: &Path) -> Res
         bail!("missing source archive: {}", archive.display());
     }
     let digest = tarball::file_sha256(&archive)?;
+    if let Some(expected) = &release.sha256
+        && !digest.eq_ignore_ascii_case(expected)
+    {
+        bail!(
+            "sha256 mismatch for {}: expected {expected}, got {digest}",
+            release.name
+        );
+    }
     let directory = packages.join(&release.name);
     fs::create_dir_all(&directory)
         .with_context(|| format!("cannot create {}", directory.display()))?;

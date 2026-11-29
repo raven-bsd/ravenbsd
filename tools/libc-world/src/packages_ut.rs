@@ -218,6 +218,7 @@ fn a_release_without_a_licence_is_an_error() {
         license: String::new(),
         tarball: "zlib-1.3.1.tar.gz".to_string(),
         build: "cf".to_string(),
+        sha256: None,
     };
     let error = install_release(&root, &release, &root).expect_err("no licence");
     assert!(error.to_string().contains("no licence"));
