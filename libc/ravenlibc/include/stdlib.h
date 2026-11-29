@@ -159,6 +159,10 @@ void qsort_r (void *, size_t, size_t,
 	int (*)(const void *, const void *, void *), void *);
 #endif
 
+#if __BSD_VISIBLE || defined(_GNU_SOURCE)
+int getloadavg (double [], int);
+#endif
+
 #if __BSD_VISIBLE
 int heapsort (void *, size_t, size_t,
 	int (*)(const void *, const void *));
