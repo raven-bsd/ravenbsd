@@ -237,6 +237,39 @@ fn a_configure_flag_naming_libc_is_rejected() {
 }
 
 #[test]
+fn a_dependency_placeholder_is_accepted_for_a_declared_need() {
+    let mut world = fixture();
+    world.package[1].configure = vec!["--with-zlib={dep:zlib}/lib".to_string()];
+    world.validate_with(8, 7.0).expect("declared dependency");
+}
+
+#[test]
+fn a_dependency_placeholder_for_an_undeclared_need_is_rejected() {
+    let mut world = fixture();
+    world.package[0].configure = vec!["--with-lua={dep:lua}/lib".to_string()];
+    let error = world
+        .validate_with(8, 7.0)
+        .expect_err("stages unknown dependency");
+    assert!(
+        error
+            .to_string()
+            .contains("stages unknown dependency `lua`")
+    );
+}
+
+#[test]
+fn an_unterminated_dependency_placeholder_is_rejected() {
+    let mut world = fixture();
+    world.package[1].configure = vec!["--with-zlib={dep:zlib/lib".to_string()];
+    let error = world.validate_with(8, 7.0).expect_err("unterminated");
+    assert!(
+        error
+            .to_string()
+            .contains("unterminated dependency placeholder")
+    );
+}
+
+#[test]
 fn a_disable_flag_needs_a_note() {
     let mut world = fixture();
     world.package[0].configure = vec!["--disable-nls".to_string()];

@@ -165,6 +165,21 @@ fn a_dependency_built_in_an_earlier_invocation_is_still_staged() {
 }
 
 #[test]
+fn a_staged_dependency_prefix_is_the_dest_usr_directory() {
+    let temp = TempDir::new("main-dep-prefix");
+    let arch = temp.join("x86_64");
+    std::fs::create_dir_all(arch.join("tcl/dest/usr/lib")).expect("dest");
+    let mut package = package();
+    package.needs = vec!["tcl".to_string(), "libmissing".to_string()];
+    let empty = std::collections::BTreeMap::new();
+    let prefixes = dependency_prefixes(&package, &arch, &empty);
+    assert_eq!(
+        prefixes,
+        vec![("tcl".to_string(), arch.join("tcl/dest/usr"))]
+    );
+}
+
+#[test]
 fn the_step_environment_stages_the_toolchain_and_dependencies() {
     let temp = TempDir::new("main-env");
     let options = options(&temp);

@@ -58,6 +58,7 @@ fn plan_for(kind: &str) -> Vec<PlannedStep> {
         Path::new("/w/pkg/src"),
         Path::new("/w/pkg/build"),
         Path::new("/w/pkg/dest"),
+        &[],
     )
     .expect("plan")
 }
@@ -95,6 +96,7 @@ fn an_autotools_source_without_configure_runs_autoreconf_first() {
         &src,
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert_eq!(steps[0].name, "autoreconf");
@@ -118,6 +120,7 @@ fn an_autotools_source_with_configure_does_not_run_autoreconf() {
         &src,
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert_eq!(steps[0].name, "configure");
@@ -137,6 +140,7 @@ fn an_autotools_tree_one_level_down_is_used_as_the_root() {
         &src,
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert_eq!(
@@ -164,6 +168,7 @@ fn the_posix_subdirectory_wins_when_two_autotools_roots_exist() {
         &src,
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert_eq!(
@@ -212,6 +217,7 @@ fn a_cmake_tree_two_levels_down_is_used_as_the_root() {
         &src,
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     let source = steps[0]
@@ -233,6 +239,7 @@ fn cmake_uses_the_package_generator_override() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     let generator = steps[0]
@@ -256,6 +263,7 @@ fn make_only_honours_a_make_dir_and_install_args() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert_eq!(
@@ -314,6 +322,30 @@ fn autotools_install_passes_destdir() {
 }
 
 #[test]
+fn autotools_install_passes_install_args() {
+    let mut package = package("ac");
+    package.install_args = vec!["install-private-headers".to_string()];
+    let steps = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect("plan");
+    let install = steps
+        .iter()
+        .find(|step| step.name == "install")
+        .expect("install");
+    assert_eq!(
+        install.args,
+        vec!["install", "DESTDIR=/w/pkg/dest", "install-private-headers"]
+    );
+}
+
+#[test]
 fn a_linux_host_alias_changes_only_the_configure_host() {
     let package = package("ac");
     let mut ctx = context();
@@ -325,6 +357,7 @@ fn a_linux_host_alias_changes_only_the_configure_host() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert!(
@@ -372,6 +405,7 @@ fn custom_configure_installs_when_asked() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     let install = steps
@@ -407,6 +441,7 @@ fn plain_make_install_is_optional() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert!(steps.iter().any(|step| step.name == "install"));
@@ -471,6 +506,7 @@ fn kconfig_allnoconfig_and_config_lines_add_oldconfig() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert_eq!(steps[0].args, vec!["allnoconfig"]);
@@ -487,6 +523,7 @@ fn an_unimplemented_builder_is_named() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect_err("builder");
     assert!(error.to_string().contains("builder-not-implemented:me"));
@@ -522,4 +559,81 @@ fn custom_configure_accepts_openssl_configure() {
     std::fs::write(dir.join("configure"), b"").expect("configure");
     assert_eq!(configure_program(&dir), dir.join("configure"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dependency_placeholder_expands_to_the_staged_prefix() {
+    let mut package = package("ac");
+    package.needs = vec!["tcl".to_string()];
+    package.configure = vec![
+        "--with-tcl={dep:tcl}/lib".to_string(),
+        "--with-tclinclude={dep:tcl}/include".to_string(),
+        "--enable-shared".to_string(),
+    ];
+    let deps = vec![("tcl".to_string(), PathBuf::from("/w/k600/tcl/dest/usr"))];
+    let steps = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &deps,
+    )
+    .expect("plan");
+    let configure = &steps[0];
+    assert!(
+        configure
+            .args
+            .contains(&"--with-tcl=/w/k600/tcl/dest/usr/lib".to_string())
+    );
+    assert!(
+        configure
+            .args
+            .contains(&"--with-tclinclude=/w/k600/tcl/dest/usr/include".to_string())
+    );
+    assert!(configure.args.contains(&"--enable-shared".to_string()));
+}
+
+#[test]
+fn an_unstaged_dependency_placeholder_is_a_hard_error() {
+    let mut package = package("ac");
+    package.needs = vec!["tcl".to_string()];
+    package.configure = vec!["--with-tcl={dep:tcl}/lib".to_string()];
+    let error = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect_err("unstaged dependency");
+    assert!(
+        error
+            .to_string()
+            .contains("needs unstaged dependency `tcl`")
+    );
+}
+
+#[test]
+fn an_unterminated_dependency_placeholder_is_a_hard_error() {
+    let mut package = package("ac");
+    package.configure = vec!["--with-tcl={dep:tcl/lib".to_string()];
+    let error = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect_err("unterminated placeholder");
+    assert!(
+        error
+            .to_string()
+            .contains("unterminated dependency placeholder")
+    );
 }

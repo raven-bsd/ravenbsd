@@ -15,6 +15,26 @@ use crate::model::{BUILDERS, IMPLEMENTED_BUILDERS};
 /// The placeholder word used until the H-12 freeze.
 pub const PLACEHOLDER: &str = "PLACEHOLDER";
 
+/// Dependency placeholders in a configure flag: `{dep:NAME}` is replaced with the staged
+/// prefix (`<out>/<arch>/<NAME>/dest/usr`) of a package listed in `needs`.
+pub fn dependency_placeholders(flag: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let mut rest = flag;
+    while let Some(start) = rest.find("{dep:") {
+        let after = &rest[start + "{dep:".len()..];
+        let Some(end) = after.find('}') else {
+            bail!("unterminated dependency placeholder in `{flag}`");
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            bail!("empty dependency placeholder in `{flag}`");
+        }
+        names.push(name.to_string());
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
 /// Optional-package weight table.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Weights {
@@ -292,6 +312,14 @@ impl World {
                 );
             }
             for flag in &package.configure {
+                for dependency in dependency_placeholders(flag)? {
+                    if !package.needs.iter().any(|need| need == &dependency) {
+                        bail!(
+                            "package `{}`: `{flag}` stages unknown dependency `{dependency}`",
+                            package.name
+                        );
+                    }
+                }
                 let lower = flag.to_ascii_lowercase();
                 if lower.contains("libc") || lower.contains("musl") || lower.contains("glibc") {
                     bail!(

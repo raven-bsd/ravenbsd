@@ -119,6 +119,9 @@ pub fn host_spec(arch: &str, alias: HostAlias) -> String {
 }
 
 /// Plan the steps of one package.
+///
+/// `deps` are the staged dependency prefixes (`<name>`, `<out>/<arch>/<name>/dest/usr`) that
+/// a `{dep:NAME}` configure placeholder expands to.
 pub fn plan(
     kind: &str,
     package: &Package,
@@ -126,7 +129,11 @@ pub fn plan(
     src: &Path,
     build: &Path,
     dest: &Path,
+    deps: &[(String, PathBuf)],
 ) -> Result<Vec<PlannedStep>> {
+    let mut resolved = package.clone();
+    resolved.configure = expand_configure(&package.configure, deps)?;
+    let package = &resolved;
     let jobs = package.jobs_make;
     match kind {
         "ac" => Ok(autotools(package, ctx, src, dest, jobs)),
@@ -136,6 +143,24 @@ pub fn plan(
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
         other => bail!("builder-not-implemented:{other}"),
     }
+}
+
+/// Replace every `{dep:NAME}` in a configure flag with the dependency's staged prefix.
+fn expand_configure(flags: &[String], deps: &[(String, PathBuf)]) -> Result<Vec<String>> {
+    flags
+        .iter()
+        .map(|flag| {
+            let mut expanded = flag.clone();
+            for name in crate::world::dependency_placeholders(flag)? {
+                let Some((_, prefix)) = deps.iter().find(|(dep, _)| dep == &name) else {
+                    bail!("configure flag `{flag}` needs unstaged dependency `{name}`");
+                };
+                expanded =
+                    expanded.replace(&format!("{{dep:{name}}}"), &prefix.display().to_string());
+            }
+            Ok(expanded)
+        })
+        .collect()
 }
 
 fn autotools(
@@ -186,7 +211,12 @@ fn autotools(
     steps.push(PlannedStep::new(
         "install",
         ctx.make.clone(),
-        vec!["install".to_string(), format!("DESTDIR={}", dest.display())],
+        {
+            let mut args = vec!["install".to_string()];
+            args.push(format!("DESTDIR={}", dest.display()));
+            args.extend(package.install_args.iter().cloned());
+            args
+        },
         src,
     ));
     steps

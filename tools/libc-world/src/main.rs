@@ -845,6 +845,8 @@ fn run_build(
             for package in &chosen {
                 let dep_dests =
                     dependency_dests(package, &options.out.join(&options.arch), &results);
+                let dep_prefixes =
+                    dependency_prefixes(package, &options.out.join(&options.arch), &results);
                 handles.push(scope.spawn(move || {
                     let blocked = package.needs.iter().find(|need| {
                         selected_ref.contains(need.as_str())
@@ -860,7 +862,15 @@ fn run_build(
                             &format!("blocked-by:{need}"),
                         );
                     }
-                    match build_one(package, options, tools, ctx_ref, index_ref, &dep_dests) {
+                    match build_one(
+                        package,
+                        options,
+                        tools,
+                        ctx_ref,
+                        index_ref,
+                        &dep_dests,
+                        &dep_prefixes,
+                    ) {
                         Ok(result) => result,
                         Err(error) => {
                             let mut result = PackageResult::new(
@@ -915,6 +925,7 @@ fn build_one(
     ctx: &BuildContext,
     index: &SymbolIndex,
     deps: &[PathBuf],
+    dep_prefixes: &[(String, PathBuf)],
 ) -> Result<PackageResult> {
     let mut result = PackageResult::new(package.n, &package.name, &package.version, "placeholder");
     result.host_alias = options.host_alias.as_str().to_string();
@@ -974,7 +985,7 @@ fn build_one(
     }
     tarball::extract(&tools.tar, &tarball_path, &src)?;
 
-    let patch_dir = std::path::Path::new("tools/libc-world/patches").join(&package.name);
+    let patch_dir = std::path::absolute(Path::new("tools/libc-world/patches"))?.join(&package.name);
     let applied = patches::apply_all(&tools.patch, &patch_dir, &src)?;
     let counts = patches::account(&applied);
     result.libc_patches = counts.libc;
@@ -1012,7 +1023,15 @@ fn build_one(
         local_ctx.toolchain_cmake = toolchain;
     }
     let ctx = &local_ctx;
-    let steps = match builders::plan(&package.build, package, ctx, &src, &build, &dest) {
+    let steps = match builders::plan(
+        &package.build,
+        package,
+        ctx,
+        &src,
+        &build,
+        &dest,
+        dep_prefixes,
+    ) {
         Ok(steps) => steps,
         Err(error) => {
             result.status = "skipped".to_string();
@@ -1136,6 +1155,26 @@ fn dependency_dests(
             let dest = arch_dir.join(need).join("dest");
             if results.contains_key(need.as_str()) || dest.is_dir() {
                 Some(dest)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Staged dependency prefixes for `{dep:NAME}` configure placeholders, keyed by package name.
+fn dependency_prefixes(
+    package: &Package,
+    arch_dir: &Path,
+    results: &std::collections::BTreeMap<String, PackageResult>,
+) -> Vec<(String, PathBuf)> {
+    package
+        .needs
+        .iter()
+        .filter_map(|need| {
+            let dest = arch_dir.join(need).join("dest");
+            if results.contains_key(need.as_str()) || dest.is_dir() {
+                Some((need.clone(), dest.join("usr")))
             } else {
                 None
             }
