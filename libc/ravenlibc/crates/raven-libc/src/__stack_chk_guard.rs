@@ -74,12 +74,8 @@ mod stack_overflow {
             }
         }
 
-        let _ = raven_libc_signal::sigaction(
-            &DISP,
-            signal::SIGABRT,
-            Some(&Disposition::DEFAULT),
-            None,
-        );
+        let _ =
+            raven_libc_signal::sigaction(&DISP, signal::SIGABRT, Some(&Disposition::DEFAULT), None);
         let _ = send::raise(&SysKernel, &DISP, signal::SIGABRT);
         raven_libc_sys::sys::exit(127)
     }

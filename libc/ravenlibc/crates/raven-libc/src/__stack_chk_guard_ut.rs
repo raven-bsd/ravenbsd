@@ -14,7 +14,10 @@ use super::*;
 
 #[test]
 fn the_stack_overflow_message_is_the_donor_text() {
-    assert_eq!(STACK_OVERFLOW_MESSAGE, b"stack overflow detected; terminated");
+    assert_eq!(
+        STACK_OVERFLOW_MESSAGE,
+        b"stack overflow detected; terminated"
+    );
 }
 
 #[test]
