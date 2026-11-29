@@ -88,7 +88,7 @@ fi
 RESULTS=${K637_RESULTS:-$EVIDENCE/results}
 OUT=${K637_OUT:-/media/bo/Rustworx/work/k637-build}
 CARGO=${K637_CARGO:-cargo}
-WORLD=${K637_WORLD:-$root/libc/ravenlibc/world.toml}
+WORLD=${K637_WORLD:-$script_dir/world.ken.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K637: missing world manifest $WORLD" >&2
     exit 2
