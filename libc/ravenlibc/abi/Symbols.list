@@ -634,6 +634,7 @@ getresuid
 getrlimit
 getrlimit64
 getrusage
+getpass
 gets
 getservbyname
 getservbyname_r
