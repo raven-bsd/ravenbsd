@@ -568,6 +568,8 @@ stresses = "`utime`, `localtime`"
 configure = []
 flag_notes = {}
 make_args = []
+make_dir = "unix"
+install_args = ["BINDIR=$(DESTDIR)/usr/bin", "MANDIR=$(DESTDIR)/usr/share/man/man1"]
 jobs_make = 4
 tests = "none"
 
@@ -586,6 +588,8 @@ stresses = "`localtime`, `mktime`"
 configure = []
 flag_notes = {}
 make_args = []
+make_dir = "unix"
+install_args = ["BINDIR=$(DESTDIR)/usr/bin", "MANDIR=$(DESTDIR)/usr/share/man/man1"]
 jobs_make = 4
 tests = "none"
 
@@ -676,6 +680,7 @@ stresses = "pure compute"
 configure = []
 flag_notes = {}
 make_args = []
+cmake_generator = "Unix Makefiles"
 jobs_make = 4
 tests = "none"
 
@@ -727,7 +732,7 @@ tarball = "openssl_3.5.9.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`dlopen` engines, `pthread`, 128-bit math, large symbol surface"
-configure = ["no-afalgeng"]
+configure = ["no-afalgeng", "no-tests"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1054,6 +1059,7 @@ stresses = "`epoll`, `eventfd`, `uv_fs_*`, signals"
 configure = []
 flag_notes = {}
 make_args = []
+cmake_generator = "Unix Makefiles"
 jobs_make = 4
 tests = "none"
 
@@ -1954,6 +1960,7 @@ stresses = "`strtod`, `printf`"
 configure = []
 flag_notes = {}
 make_args = []
+cmake_generator = "Unix Makefiles"
 jobs_make = 4
 tests = "none"
 
@@ -2080,6 +2087,7 @@ stresses = "`setjmp`"
 configure = []
 flag_notes = {}
 make_args = []
+cmake_generator = "Unix Makefiles"
 jobs_make = 4
 tests = "none"
 
@@ -2332,6 +2340,7 @@ stresses = "`mmap`, `madvise`, `pthread_key`, TLS"
 configure = []
 flag_notes = {}
 make_args = []
+cmake_generator = "Unix Makefiles"
 jobs_make = 4
 tests = "none"
 
@@ -2836,6 +2845,8 @@ stresses = "`mmap`, `fcntl` locks, `msync`, robust mutexes"
 configure = []
 flag_notes = {}
 make_args = []
+make_dir = "libraries/liblmdb"
+install_args = ["prefix=/usr"]
 jobs_make = 4
 tests = "none"
 

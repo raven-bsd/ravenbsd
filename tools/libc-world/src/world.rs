@@ -77,6 +77,15 @@ pub struct Package {
     /// `none` or `make-check`; recorded, never run by this ticket.
     #[serde(default = "default_tests")]
     pub tests: String,
+    /// Subdirectory that holds the makefile (`mk` trees such as `unzip/unix`).
+    #[serde(default)]
+    pub make_dir: Option<String>,
+    /// CMake generator override for trees that need a non-Ninja generator.
+    #[serde(default)]
+    pub cmake_generator: Option<String>,
+    /// Extra `make install` arguments (for example a `BINDIR` override).
+    #[serde(default)]
+    pub install_args: Vec<String>,
     /// `mk`/`cf` install step.
     #[serde(default)]
     pub install: bool,

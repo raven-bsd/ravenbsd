@@ -49,10 +49,10 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
         LinkMode::Static => "BUILTINS=\n\
              [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ] && BUILTINS=-lclang_rt.builtins\n\
              clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
-             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n\
+             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n"
             .to_string(),
-        LinkMode::Dynamic => "clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
+        LinkMode::Dynamic => "clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n".to_string(),
     };
     format!(
@@ -64,14 +64,17 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          LOG=${{RAVEN_WORLD_LOG:-}}\n\
          COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
          LINKER=-fuse-ld=lld\n\
-         mode=link; mflag=0; shared=0; partial=0; OUT=a.out; prev=\n\
+         ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT\"\n\
+         mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; prev=\n\
          case \"$1\" in\n\
          \x20\x20-print-multi-os-directory|-print-multiarch) printf '.\\n'; exit 0 ;;\n\
          esac\n\
          for a in \"$@\"; do\n\
          \x20\x20if [ \"$prev\" = \"-o\" ]; then OUT=$a; fi\n\
          \x20\x20prev=$a\n\
+         \x20\x20if [ \"$prev\" = \"-x\" ] && [ \"$a\" = \"assembler\" ]; then is_asm=1; fi\n\
          \x20\x20case $a in\n\
+         \x20\x20\x20\x20*.s|*.S) is_asm=1 ;;\n\
          \x20\x20\x20\x20-c|-S|-E) mode=compile ;;\n\
          \x20\x20\x20\x20-M|-MM) mode=compile; mflag=1 ;;\n\
          \x20\x20\x20\x20-MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;\n\
@@ -79,9 +82,21 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          \x20\x20\x20\x20-r|-Wl,-r) partial=1 ;;\n\
          \x20\x20esac\n\
          done\n\
+         if [ \"$mode\" = link ]; then\n\
+         \x20\x20n=$#; i=0\n\
+         \x20\x20while [ $i -lt $n ]; do\n\
+         \x20\x20\x20\x20a=$1; shift\n\
+         \x20\x20\x20\x20case $a in\n\
+         \x20\x20\x20\x20\x20\x20-Wa,*) set -- \"$@\" -Wl,-z,noexecstack ;;\n\
+         \x20\x20\x20\x20\x20\x20*) set -- \"$@\" \"$a\" ;;\n\
+         \x20\x20\x20\x20esac\n\
+         \x20\x20\x20\x20i=$((i+1))\n\
+         \x20\x20done\n\
+         fi\n\
          [ -n \"$LOG\" ] && mkdir -p \"$LOG\"\n\
          if [ \"$mode\" = compile ]; then\n\
          \x20\x20[ -n \"$LOG\" ] && echo \"compile $*\" >> \"$LOG/calls.log\"\n\
+         \x20\x20if [ \"$is_asm\" = 1 ]; then exec clang $ASCOMMON \"$@\"; fi\n\
          \x20\x20if [ \"$mflag\" = 0 ] && [ -n \"$LOG\" ]; then\n\
          \x20\x20\x20\x20mkdir -p \"$LOG/deps\"\n\
          \x20\x20\x20\x20exec clang $COMMON \"$@\" -MD -MF \"$LOG/deps/$$.d\"\n\
@@ -90,7 +105,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          fi\n\
          [ -n \"$LOG\" ] && echo \"link $*\" >> \"$LOG/calls.log\"\n\
          if [ \"$partial\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib \"$@\"; fi\n\
-         if [ \"$shared\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared \"$@\" -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi\n\
+         if [ \"$shared\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi\n\
          {executable}"
     )
 }

@@ -301,19 +301,23 @@ fn make_only(
     jobs: u32,
 ) -> Vec<PlannedStep> {
     let mut args = vec![format!("-j{jobs}"), format!("CC={}", ctx.wrapper.display())];
+    if let Some(dir) = &package.make_dir {
+        args.push("-C".to_string());
+        args.push(dir.clone());
+    }
     args.extend(package.make_args.iter().cloned());
     let mut steps = vec![PlannedStep::new("make", ctx.make.clone(), args, src)];
     if package.install {
-        steps.push(PlannedStep::new(
-            "install",
-            ctx.make.clone(),
-            vec![
-                "install".to_string(),
-                format!("DESTDIR={}", dest.display()),
-                "PREFIX=/usr".to_string(),
-            ],
-            src,
-        ));
+        let mut install = Vec::new();
+        if let Some(dir) = &package.make_dir {
+            install.push("-C".to_string());
+            install.push(dir.clone());
+        }
+        install.push("install".to_string());
+        install.push(format!("DESTDIR={}", dest.display()));
+        install.push("PREFIX=/usr".to_string());
+        install.extend(package.install_args.iter().cloned());
+        steps.push(PlannedStep::new("install", ctx.make.clone(), install, src));
     }
     steps
 }
@@ -332,7 +336,10 @@ fn cmake(
         "-B".to_string(),
         build.display().to_string(),
         "-G".to_string(),
-        "Ninja".to_string(),
+        package
+            .cmake_generator
+            .clone()
+            .unwrap_or_else(|| "Ninja".to_string()),
         format!("-DCMAKE_TOOLCHAIN_FILE={}", ctx.toolchain_cmake.display()),
         "-DCMAKE_INSTALL_PREFIX=/usr".to_string(),
         "-DCMAKE_BUILD_TYPE=Release".to_string(),

@@ -22,6 +22,9 @@ fn package(kind: &str) -> Package {
         configure: vec!["--static".to_string()],
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
+        make_dir: None,
+        cmake_generator: None,
+        install_args: Vec::new(),
         jobs_make: 4,
         tests: "none".to_string(),
         install: false,
@@ -168,6 +171,59 @@ fn the_posix_subdirectory_wins_when_two_autotools_roots_exist() {
         src.join("unix/configure").display().to_string()
     );
     assert_eq!(steps[0].cwd, src.join("unix"));
+}
+
+#[test]
+fn cmake_uses_the_package_generator_override() {
+    let mut package = package("cm");
+    package.cmake_generator = Some("Unix Makefiles".to_string());
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+    )
+    .expect("plan");
+    let generator = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-G")
+        .expect("-G");
+    assert_eq!(generator[1], "Unix Makefiles");
+}
+
+#[test]
+fn make_only_honours_a_make_dir_and_install_args() {
+    let mut package = package("mk");
+    package.install = true;
+    package.make_dir = Some("unix".to_string());
+    package.install_args = vec!["BINDIR=$(DESTDIR)/usr/bin".to_string()];
+    let steps = plan(
+        "mk",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+    )
+    .expect("plan");
+    assert_eq!(
+        steps[0].args,
+        vec!["-j4", "CC=/w/bin/raven-cc", "-C", "unix"]
+    );
+    assert_eq!(
+        steps[1].args,
+        vec![
+            "-C",
+            "unix",
+            "install",
+            "DESTDIR=/w/dest",
+            "PREFIX=/usr",
+            "BINDIR=$(DESTDIR)/usr/bin"
+        ]
+    );
 }
 
 #[test]

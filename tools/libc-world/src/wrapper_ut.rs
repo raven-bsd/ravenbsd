@@ -16,14 +16,17 @@ SYSROOT=/w/sysroot
 LOG=${RAVEN_WORLD_LOG:-}
 COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
-mode=link; mflag=0; shared=0; partial=0; OUT=a.out; prev=
+ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
+mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; prev=
 case "$1" in
   -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
 esac
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then OUT=$a; fi
   prev=$a
+  if [ "$prev" = "-x" ] && [ "$a" = "assembler" ]; then is_asm=1; fi
   case $a in
+    *.s|*.S) is_asm=1 ;;
     -c|-S|-E) mode=compile ;;
     -M|-MM) mode=compile; mflag=1 ;;
     -MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;
@@ -31,9 +34,21 @@ for a in "$@"; do
     -r|-Wl,-r) partial=1 ;;
   esac
 done
+if [ "$mode" = link ]; then
+  n=$#; i=0
+  while [ $i -lt $n ]; do
+    a=$1; shift
+    case $a in
+      -Wa,*) set -- "$@" -Wl,-z,noexecstack ;;
+      *) set -- "$@" "$a" ;;
+    esac
+    i=$((i+1))
+  done
+fi
 [ -n "$LOG" ] && mkdir -p "$LOG"
 if [ "$mode" = compile ]; then
   [ -n "$LOG" ] && echo "compile $*" >> "$LOG/calls.log"
+  if [ "$is_asm" = 1 ]; then exec clang $ASCOMMON "$@"; fi
   if [ "$mflag" = 0 ] && [ -n "$LOG" ]; then
     mkdir -p "$LOG/deps"
     exec clang $COMMON "$@" -MD -MF "$LOG/deps/$$.d"
@@ -42,11 +57,11 @@ if [ "$mode" = compile ]; then
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
 if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
-if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
+if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
 BUILTINS=
 [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ] && BUILTINS=-lclang_rt.builtins
 clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
-  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS "$SYSROOT/usr/lib/crtn.o"
+  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS "$SYSROOT/usr/lib/crtn.o"
 chmod a-x "$OUT" 2>/dev/null || true
 "#;
 
@@ -319,6 +334,58 @@ fn a_static_link_drives_the_link_itself() {
             .any(|pair| pair[0] == "-o" && pair[1] == "prog")
     );
     assert!(args.contains(&"-lm".to_string()));
+}
+
+#[test]
+fn an_assembler_compile_does_not_get_the_c_defines() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "-x", "assembler", "a.S", "-o", "a.o"]);
+    assert!(!args.contains(&"-D__ravenbsd__=1".to_string()));
+    assert!(args.contains(&"--target=x86_64-unknown-ravenbsd".to_string()));
+}
+
+#[test]
+fn a_link_with_an_input_language_resets_it_before_the_start_files() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-xnone");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-x", "c", "-", "-o", "prog"]);
+    let reset = args
+        .windows(2)
+        .position(|pair| pair[0] == "-x" && pair[1] == "none")
+        .expect("-x none");
+    let start = args
+        .iter()
+        .position(|arg| arg.ends_with("crtn.o"))
+        .expect("crtn");
+    assert!(reset < start, "{args:?}");
+}
+
+#[test]
+fn an_assembler_flag_is_translated_for_the_linker() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-wa");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &["-shared", "-Wa,--noexecstack", "-o", "libx.so", "a.o"],
+    );
+    assert!(!args.contains(&"-Wa,--noexecstack".to_string()));
+    assert!(args.contains(&"-Wl,-z,noexecstack".to_string()));
 }
 
 #[test]
