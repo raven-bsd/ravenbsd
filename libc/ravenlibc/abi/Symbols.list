@@ -348,6 +348,8 @@ execle
 execlp
 execv
 execve
+execvP
+exect
 execvp
 execvpe
 exit
@@ -1188,6 +1190,7 @@ putgrent
 putmsg
 putpmsg
 putpwent
+pw_dup
 puts
 putspent
 pututxline
