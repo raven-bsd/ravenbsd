@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
+/* K652 C symbol probe: the package-facing C ABI of rpmatch must link from libc.a.
+ * psmisc calls it as `int rpmatch(const char *)`; the probe is link-only because a
+ * packaged binary is Raven machine code. The host-run probe next to it checks the
+ * returned values on the same archive. */
+extern int rpmatch(const char *);
+
+int main(void) {
+    return rpmatch("y") == 1 ? 0 : 1;
+}
