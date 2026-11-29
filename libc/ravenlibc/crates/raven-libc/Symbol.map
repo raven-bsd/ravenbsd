@@ -1895,8 +1895,6 @@ RAVEN_1.0 {
 		_flushlbf;
 		__fbufsize;
 		__flbf;
-		__fpending;
-		__fpurge;
 		__freadahead;
 		__freadable;
 		__freadptr;
@@ -1920,6 +1918,9 @@ RAVEN_1.0 {
 		fallocate64;
 		posix_fadvise64;
 		recallocarray;
+		# --- K627 stdio_ext exports ---
+		__fpending;
+		__fpurge;
 };
 
 RAVENprivate_1.0 {
