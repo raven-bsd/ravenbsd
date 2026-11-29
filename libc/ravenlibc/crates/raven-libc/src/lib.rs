@@ -69,6 +69,12 @@ pub(crate) mod exit_registry;
 #[path = "unistd/fcntl_args.rs"]
 mod fcntl_args_host;
 #[cfg(test)]
+#[path = "platform/mkfifo.rs"]
+mod mkfifo_host;
+#[cfg(test)]
+#[path = "platform/mknod.rs"]
+mod mknod_host;
+#[cfg(test)]
 #[path = "unistd/readv.rs"]
 mod readv_host;
 #[cfg(test)]
