@@ -101,6 +101,7 @@ pub use open::{fdopen, fopen, fopen_rb_ca, freopen};
 pub use perror::perror;
 pub use popen::{check_pipe, close_sibling_pipes};
 pub use printf_glue::{vasprintf_core, vdprintf_fd, vfprintf_file, vfwprintf_file};
+pub use raw::CookieIo;
 pub use scanf_glue::{vfscanf_file, vfwscanf_file};
 pub use seek::{fgetpos, fseek, fseeko, fsetpos, ftell, ftello, rewind};
 pub use setvbuf::{setbuf, setbuffer, setlinebuf, setvbuf};
