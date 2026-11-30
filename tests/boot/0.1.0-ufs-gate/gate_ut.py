@@ -38,6 +38,17 @@ class ViolationTest(unittest.TestCase):
         text = "000.00  resolvd             warn\nsvcd: root pivoted to UFS at /\n"
         self.assertIsNone(gate.violation(text))
 
+    def test_process_fault_is_a_violation(self):
+        line = (
+            "process: fault-regs pid=23 rip=0x0 rsp=0x7fffffffdb20 rax=0x6 "
+            "rbx=0x401000 rcx=0x0"
+        )
+        self.assertIn("fault-regs", gate.violation(line))
+
+    def test_killed_by_page_fault_is_a_violation(self):
+        line = "process: child command=child pid=23 ppid=1 killed by page fault at 0x0"
+        self.assertIn("killed by page fault", gate.violation(line))
+
 
 class SmpArgsTest(unittest.TestCase):
     def test_two_vcpus(self):

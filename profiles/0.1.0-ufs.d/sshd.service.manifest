@@ -28,7 +28,7 @@ ready_match = "Server listening on 0.0.0.0 port 22."
 ready_timeout_ms = 30_000
 restart = "never"
 max_restarts = 0
-required = true
+required = false
 
 [env]
 OPENSSL_CONF = "/dev/null"

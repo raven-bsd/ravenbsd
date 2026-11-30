@@ -41,7 +41,7 @@ ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)")
 # A boot transcript that carries any of these is red in the current stage. The
 # UFS mount errors also make a read-only-root mutation fail at `ufs-mount`.
 VIOLATION = re.compile(
-    r"(?i)panicked|EXCEPTION|SegmentOutsideUserRange|no UFS root device|bad superblock"
+    r"(?i)panicked|EXCEPTION|SegmentOutsideUserRange|no UFS root device|bad superblock|fault-regs|killed by page fault"
 )
 
 # The login/getty prompts are written without a trailing newline, so a service

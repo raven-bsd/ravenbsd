@@ -19,7 +19,7 @@ needs = ["vfsd"]
 readiness = "exit"
 restart = "never"
 max_restarts = 0
-required = true
+required = false
 
 [env]
 OPENSSL_CONF = "/dev/null"
