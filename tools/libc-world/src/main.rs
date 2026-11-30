@@ -809,6 +809,7 @@ fn run_build(
     let arch_dir = options.out.join(&options.arch);
     let wrapper = arch_dir.join("bin/raven-cc");
     wrapper::write_wrapper(&wrapper, &options.arch, &options.sysroot, options.link)?;
+    wrapper::write_cxx_wrapper(&arch_dir.join("bin/raven-c++"), &options.sysroot)?;
     let toolchain = arch_dir.join("toolchain.cmake");
     wrapper::write_toolchain_cmake(
         &toolchain,
@@ -1106,7 +1107,7 @@ fn build_one(
     }
     let extraction = extract::scan(
         &tools.nm,
-        &[src.clone(), build.clone(), dest.clone()],
+        &scan_roots(package, &src, &build, &dest),
         &options.arch,
         &options.sysroot,
         &log,
@@ -1367,6 +1368,16 @@ fn execute_step(
         spec = spec.with_env(key.clone(), value.clone());
     }
     run::run(&spec)
+}
+
+/// Roots for the symbol scan. A CMake monorepo build stages only its install
+/// tree; walking the whole LLVM source tree for objects is pointless and slow.
+fn scan_roots(package: &Package, src: &Path, build: &Path, dest: &Path) -> Vec<PathBuf> {
+    if package.cmake_source.is_some() {
+        vec![dest.to_path_buf()]
+    } else {
+        vec![src.to_path_buf(), build.to_path_buf(), dest.to_path_buf()]
+    }
 }
 
 fn directory_size(directory: &Path) -> Result<u64> {
