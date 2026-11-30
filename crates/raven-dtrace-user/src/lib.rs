@@ -21,7 +21,7 @@ pub mod sys;
 
 pub use abi::{CpuStats, PROBE_LIST, ProbeInfo, Record};
 pub use args::{ArgError, Options, parse_args};
-pub use consumer::{Consumer, TraceKernel, format_record};
+pub use consumer::{Consumer, TraceKernel, TraceTally, format_record};
 pub use usdt::{
     NoteError, USDT_PROBES, UsdtNote, UsdtProbe, parse_note, site_address, site_opcode,
 };
