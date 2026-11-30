@@ -3,9 +3,9 @@
 #
 # S786: stage the unmodified upstream OpenSSH 10.6p2 add-on (DR-65) into the
 # persistent UFS root. The binaries come from `sh addons/ssh/build.sh --arch
-# <arch>`; `{arch}` is the image target, not the host, and the initfs builder
-# refuses a foreign-arch ELF. sshd, ptyd and ssh-hostkeys are required product
-# services. The ptyd program itself is staged by 10-session.toml.
+# x86_64`; this profile is x86_64-only, so the prebuilt paths are concrete. The
+# initfs builder refuses a foreign-arch ELF. sshd, ptyd and ssh-hostkeys are
+# required product services. The ptyd program itself is staged by 10-session.toml.
 #
 # The binary rows are marked non-generated because S786 reuses the prebuilt
 # 10.6p2 artifacts: the current libc header (K600-89 const __progname) makes
@@ -14,31 +14,31 @@
 # allows `generated = true` again.
 
 [[initfs.files]]
-src = "build/ssh/{arch}/bin/sshd"
+src = "build/ssh/x86_64/bin/sshd"
 path = "/sbin/sshd"
 mode = 0o755
 generated = false
 
 [[initfs.files]]
-src = "build/ssh/{arch}/bin/ssh"
+src = "build/ssh/x86_64/bin/ssh"
 path = "/bin/ssh"
 mode = 0o755
 generated = false
 
 [[initfs.files]]
-src = "build/ssh/{arch}/bin/ssh-keygen"
+src = "build/ssh/x86_64/bin/ssh-keygen"
 path = "/bin/ssh-keygen"
 mode = 0o755
 generated = false
 
 [[initfs.files]]
-src = "build/ssh/{arch}/libexec/sshd-session"
+src = "build/ssh/x86_64/libexec/sshd-session"
 path = "/usr/libexec/sshd-session"
 mode = 0o755
 generated = false
 
 [[initfs.files]]
-src = "build/ssh/{arch}/libexec/sshd-auth"
+src = "build/ssh/x86_64/libexec/sshd-auth"
 path = "/usr/libexec/sshd-auth"
 mode = 0o755
 generated = false
