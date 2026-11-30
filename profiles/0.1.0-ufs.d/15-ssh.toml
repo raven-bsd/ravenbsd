@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786: stage the unmodified upstream OpenSSH 10.6p2 add-on (DR-65) into the
+# persistent UFS root. The binaries come from `sh addons/ssh/build.sh --arch
+# <arch>`; `{arch}` is the image target, not the host, and the initfs builder
+# refuses a foreign-arch ELF. sshd, ptyd and ssh-hostkeys are required product
+# services. The ptyd program itself is staged by 10-session.toml.
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sshd"
+path = "/sbin/sshd"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/ssh"
+path = "/bin/ssh"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/ssh-keygen"
+path = "/bin/ssh-keygen"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sshd-session"
+path = "/usr/libexec/sshd-session"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sshd-auth"
+path = "/usr/libexec/sshd-auth"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/sshd_config"
+path = "/etc/ssh/sshd_config"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/sshd.service.manifest"
+path = "/etc/services.d/sshd.toml"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/ssh-hostkeys.service.manifest"
+path = "/etc/services.d/ssh-hostkeys.toml"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/etc-ssh.keep"
+path = "/etc/ssh/.keep"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/var-empty.keep"
+path = "/var/empty/.keep"
+mode = 0o644
