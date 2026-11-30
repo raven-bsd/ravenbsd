@@ -1252,7 +1252,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         nice: AtomicI32::new(source.nice()),
         ctty: Mutex::new(source.ctty.lock().clone()),
         address_space: Mutex::new(Some(UserAddressSpace::new(address_space))),
-        program_break: Mutex::new(*source.program_break.lock()),
+        program_break: Mutex::new(ProgramBreak::empty()),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
