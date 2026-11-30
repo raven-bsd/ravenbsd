@@ -114,21 +114,17 @@ mod program {
 
     fn stop_services() -> Result<usize, String> {
         let client = Client::new();
-        let _ = raven_rt::nanosleep(200_000_000);
-        raven_rt::println!("shutdown: svc: opening");
         let handle = match client.open("svc:", 1) {
             Ok(handle) => handle,
             Err(error) if error == Errno::ENOENT || error == Errno::EAFNOSUPPORT => return Ok(0),
             Err(error) => return Err(error.description().to_string()),
         };
-        raven_rt::println!("shutdown: svc: opened");
         let mut data = Vec::new();
         let mut buffer = [0u8; 4096];
         loop {
             let read = client
                 .read(handle, 0, &mut buffer)
                 .map_err(|error| error.description().to_string())?;
-            raven_rt::println!("shutdown: svc: read={read}");
             if read == 0 {
                 break;
             }
@@ -136,7 +132,6 @@ mod program {
             data.extend_from_slice(chunk);
         }
         let _ = client.close(handle);
-        raven_rt::println!("shutdown: svc: listed {}", data.len());
 
         let mut names = Vec::new();
         for entry in DirEntryIter::new(&data) {
@@ -153,7 +148,6 @@ mod program {
             if name == "getty" {
                 continue;
             }
-            raven_rt::println!("shutdown: service {name}");
             if stop_service(&client, name).is_ok() {
                 stopped = stopped.saturating_add(1);
             }
@@ -163,14 +157,11 @@ mod program {
 
     fn stop_service(client: &Client, name: &str) -> Result<(), String> {
         let path = alloc::format!("svc:/{name}");
-        raven_rt::println!("shutdown: stop {name}: open");
         let handle = client
             .open(&path, 1)
             .map_err(|error| error.description().to_string())?;
-        raven_rt::println!("shutdown: stop {name}: call");
         let mut response = [0u8; 1];
         let result = client.call(handle, &[Op::Stop.as_u8()], &mut response);
-        raven_rt::println!("shutdown: stop {name}: called");
         let _ = client.close(handle);
         result.map_err(|error| error.description().to_string())?;
 
@@ -178,12 +169,10 @@ mod program {
         while index < WAIT_STEPS {
             let _ = raven_rt::nanosleep(WAIT_NS);
             if service_state(client, name).is_some_and(|state| state == State::Stopped) {
-                raven_rt::println!("shutdown: stop {name}: stopped");
                 return Ok(());
             }
             index = index.saturating_add(1);
         }
-        raven_rt::println!("shutdown: stop {name}: timeout");
         Err(alloc::format!("{name}: timed out waiting for stop"))
     }
 
