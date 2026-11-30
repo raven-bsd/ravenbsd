@@ -3181,7 +3181,7 @@ tests = "none"
 n = 175
 name = "fio"
 tier = 4
-build = "ac"
+build = "cf"
 version = "3.39-1"
 url = "http://deb.debian.org/debian/pool/main/f/fio/fio_3.39.orig.tar.gz"
 sha256 = "501237032d617fb5dd3752974242e8c741fe345f4efa2492d52ccd5ddf945d7b"
@@ -3189,11 +3189,12 @@ tarball = "fio_3.39.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`pthread`, `mmap`, `sched_setaffinity`"
-configure = []
-flag_notes = {}
+configure = ["--extra-cflags=-DENODATA=ENOMSG"]
+flag_notes = { "--extra-cflags=-DENODATA=ENOMSG" = "platform: FreeBSD has no ENODATA; fio's io_uring test uses the Linux errno, and Raven has no io_uring. Map it to the FreeBSD no-message errno for that Linux-only test source." }
 make_args = []
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 176
