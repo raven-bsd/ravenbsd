@@ -1041,6 +1041,7 @@ RAVEN_1.0 {
 		fileno;
 		fmemopen;
 		fopen;
+		fopencookie;
 		fputc;
 		fputs;
 		fread;

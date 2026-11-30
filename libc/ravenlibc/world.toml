@@ -1883,8 +1883,8 @@ tarball = "ncurses_6.5+20250216.orig.tar.gz"
 needs = []
 optional = false
 stresses = "terminfo, `ioctl TIOCGWINSZ`, `mbrtowc`, `setlocale`"
-configure = ["--without-cxx-binding", "--disable-widec"]
-flag_notes = { "--without-cxx-binding" = "platform: the C++ binding demo links its static archives with the host g++ default PIE, which the target static libraries do not support; the C ncursesw library and its tools are still built", "--disable-widec" = "platform: the C library is built in its narrow ABI so dependents that link the conventional -lncurses spelling resolve the installed archive; the wide ABI is not required by the gate rows" }
+configure = ["--without-cxx-binding", "--disable-widec", "--enable-pc-files", "--with-pkg-config-libdir=/usr/lib/pkgconfig"]
+flag_notes = { "--without-cxx-binding" = "platform: the C++ binding demo links its static archives with the host g++ default PIE, which the target static libraries do not support; the C ncursesw library and its tools are still built", "--disable-widec" = "platform: the C library is built in its narrow ABI so dependents that link the conventional -lncurses spelling resolve the installed archive; the wide ABI is not required by the gate rows", "--enable-pc-files" = "platform: consumers such as procps-ng locate ncurses only through pkg-config; the default build did not install ncurses.pc", "--with-pkg-config-libdir=/usr/lib/pkgconfig" = "platform: the harness PKG_CONFIG_LIBDIR is a sysroot path; force the staged prefix-relative pkgconfig directory" }
 make_args = []
 jobs_make = 4
 tests = "none"

@@ -486,6 +486,7 @@ fmtcheck
 fmtmsg
 fnmatch
 fopen
+fopencookie
 fopen64
 fork
 forkpty
