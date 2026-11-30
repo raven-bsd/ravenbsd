@@ -440,6 +440,7 @@ fn an_invalid_row_host_alias_is_rejected() {
 #[test]
 fn a_build_script_runs_sh_build_sh() {
     let mut package = package("bs");
+    package.name = "mksh".to_string();
     package.build_args = vec!["-r".to_string()];
     let steps = plan(
         "bs",
@@ -472,6 +473,7 @@ fn a_build_script_runs_sh_build_sh() {
 #[test]
 fn a_build_script_installs_the_shell_binary() {
     let mut package = package("bs");
+    package.name = "mksh".to_string();
     package.install = true;
     let steps = plan(
         "bs",

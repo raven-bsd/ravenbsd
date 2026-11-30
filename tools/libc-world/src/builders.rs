@@ -406,6 +406,8 @@ fn build_script(
             .with_env("TARGET_OS", target_os(ctx.host_alias)),
     ];
     if package.install {
+        let binary = package.name.clone();
+        let manual = format!("{binary}.1");
         steps.push(PlannedStep::new(
             "install-binary",
             "install",
@@ -413,8 +415,8 @@ fn build_script(
                 "-D".to_string(),
                 "-m".to_string(),
                 "0555".to_string(),
-                "mksh".to_string(),
-                dest.join("usr/bin/mksh").display().to_string(),
+                binary.clone(),
+                dest.join(format!("usr/bin/{binary}")).display().to_string(),
             ],
             src,
         ));
@@ -425,8 +427,10 @@ fn build_script(
                 "-D".to_string(),
                 "-m".to_string(),
                 "0444".to_string(),
-                "mksh.1".to_string(),
-                dest.join("usr/share/man/man1/mksh.1").display().to_string(),
+                manual.clone(),
+                dest.join(format!("usr/share/man/man1/{manual}"))
+                    .display()
+                    .to_string(),
             ],
             src,
         ));
