@@ -983,7 +983,12 @@ fn build_one(
         });
         return Ok(result);
     }
-    tarball::extract(&tools.tar, &tarball_path, &src)?;
+    tarball::extract(
+        &tools.tar,
+        &tarball_path,
+        &src,
+        tarball::has_single_root(&entries),
+    )?;
 
     let patch_dir = std::path::absolute(Path::new("tools/libc-world/patches"))?.join(&package.name);
     let applied = patches::apply_all(&tools.patch, &patch_dir, &src)?;
