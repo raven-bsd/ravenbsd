@@ -544,6 +544,8 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         // R08: getty owns the console from here. Optional workers start silently; their
         // lifecycle and timing rows must not follow the login prompt.
         CONSOLE_QUIET.store(true, Ordering::Release);
+        // Give the login shell the first slice before the optional 20 MiB of root reads start.
+        let _ = raven_rt::nanosleep(1_000_000_000);
         start_optional(core, &optional, only_unstarted);
     }
     None
