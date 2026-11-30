@@ -154,6 +154,12 @@ path = "/etc/mounts"
 # synchronous block server before the prompt. The UFS root keeps the config,
 # host key and the session helpers.
 [[initfs.files]]
+src = "build/ssh/{arch}/bin/sshd"
+path = "/sbin/sshd"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
 src = "build/brush"
 path = "/bin/brush"
 mode = 0o755
