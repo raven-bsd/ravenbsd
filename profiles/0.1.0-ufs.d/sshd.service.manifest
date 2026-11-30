@@ -20,11 +20,9 @@
 
 name = "sshd"
 exec = "/sbin/sshd"
-args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
+args = ["/sbin/sshd", "-D", "-E", "/dev/console", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
-readiness = "file"
-ready_file = "/tmp/sshd.log"
-ready_match = "Server listening on 0.0.0.0 port 22."
+readiness = "spawn"
 ready_timeout_ms = 30_000
 restart = "never"
 max_restarts = 0
