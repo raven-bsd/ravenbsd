@@ -47,9 +47,18 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
     let sysroot = sysroot.display();
     let executable = match link {
         LinkMode::Static => "BUILTINS=\n\
-             [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ] && BUILTINS=-lclang_rt.builtins\n\
+             if [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ]; then\n\
+               BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a\n\
+             else\n\
+               resource=$(clang -print-resource-dir 2>/dev/null || true)\n\
+               candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a\n\
+               if [ -f \"$candidate\" ]; then BUILTINS=$candidate; fi\n\
+             fi\n\
+             UNWIND=\n\
+             libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)\n\
+             if [ -n \"$libgcc\" ] && [ -f \"${libgcc%/*}/libgcc_eh.a\" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi\n\
              clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
-             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS \"$SYSROOT/usr/lib/crtn.o\"\n\
+             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS $UNWIND \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n"
             .to_string(),
         LinkMode::Dynamic => "clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n\

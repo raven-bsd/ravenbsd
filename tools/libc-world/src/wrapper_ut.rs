@@ -82,9 +82,18 @@ fi
 if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
 if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
 BUILTINS=
-[ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ] && BUILTINS=-lclang_rt.builtins
+if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
+BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
+else
+resource=$(clang -print-resource-dir 2>/dev/null || true)
+candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a
+if [ -f "$candidate" ]; then BUILTINS=$candidate; fi
+fi
+UNWIND=
+libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)
+if [ -n "$libgcc" ] && [ -f "${libgcc%/*}/libgcc_eh.a" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi
 clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
-  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS "$SYSROOT/usr/lib/crtn.o"
+  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS $UNWIND "$SYSROOT/usr/lib/crtn.o"
 chmod a-x "$OUT" 2>/dev/null || true
 "#;
 
