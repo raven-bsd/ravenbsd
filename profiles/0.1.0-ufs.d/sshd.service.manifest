@@ -20,9 +20,9 @@
 # readiness = "file": sshd logs this exact line only after listen() succeeded.
 
 name = "sshd"
-exec = "/bin/brush"
-args = ["/bin/brush", "-c", "/bin/chmod 0755 /var/empty; /bin/ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key >/dev/null 2>&1 || /bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; exec /sbin/sshd -D -E /tmp/sshd.log -f /etc/ssh/sshd_config"]
-needs = ["netd", "vfsd", "consd", "ptyd"]
+exec = "/sbin/sshd"
+args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
+needs = ["netd", "vfsd", "consd", "ptyd", "ssh-chmod", "ssh-hostkeys"]
 readiness = "file"
 ready_file = "/tmp/sshd.log"
 ready_match = "Server listening on 0.0.0.0 port 22."
