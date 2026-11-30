@@ -16,14 +16,13 @@
 name = "sshd"
 exec = "/sbin/sshd"
 args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
-needs = ["netd", "vfsd", "consd", "ptyd"]
+needs = ["netd", "vfsd", "consd", "ptyd", "ssh-chmod", "ssh-hostkeys"]
 readiness = "file"
 ready_file = "/tmp/sshd.log"
 ready_match = "Server listening on 0.0.0.0 port 22."
 ready_timeout_ms = 30_000
-restart = "on-failure"
-restart_delay_ms = 2000
-max_restarts = 20
+restart = "never"
+max_restarts = 0
 required = false
 
 [env]
