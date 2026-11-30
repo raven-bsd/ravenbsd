@@ -35,6 +35,16 @@ fn pututxline_returns_its_argument() {
 }
 
 #[test]
+fn legacy_utmp_names_match_the_utmpx_stubs() {
+    setutent();
+    assert!(getutent().is_none());
+    assert!(getutline(b"ttyv0").is_none());
+    endutent();
+    let line = b"ttyv0";
+    assert_eq!(pututline(line), line);
+}
+
+#[test]
 fn updwtmpx_is_a_no_op() {
     updwtmpx(b"/var/run/utmpx", b"line");
 }

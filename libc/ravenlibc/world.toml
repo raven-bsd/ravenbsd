@@ -2498,8 +2498,8 @@ tarball = "screen_4.9.1.orig.tar.gz"
 needs = ["ncurses"]
 optional = false
 stresses = "`pty`, `utmp`, `termios`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_header_stropts_h=no"]
+flag_notes = { "ac_cv_header_stropts_h=no" = "platform: Raven exports the STREAMS ABI names as ENOSYS compat stubs but has no STREAMS implementation and no sys/stropts.h; the top-level stropts.h makes screen's configure assume SVR4 streams, so the check is answered for the non-STREAMS path." }
 make_args = []
 jobs_make = 4
 tests = "none"
