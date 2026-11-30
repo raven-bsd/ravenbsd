@@ -11,7 +11,8 @@
 #
 # sshd is not boot-critical: getty must not wait for it. The key and
 # /var/empty preparation run in their own non-critical workers; sshd retries
-# on failure until the host key exists.
+# on failure until the host key exists. The binary is staged in the bootstrap
+# initfs, so a retry is an in-memory spawn, not another 8 MiB root read.
 #
 # -D keeps the listener in the foreground so svcd supervises the real process.
 # -E writes the daemon log to /tmp. -f pins the target config path because the
@@ -20,15 +21,16 @@
 # readiness = "file": sshd logs this exact line only after listen() succeeded.
 
 name = "sshd"
-exec = "/bin/brush"
-args = ["/bin/brush", "-c", "/bin/chmod 0755 /var/empty; /bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key || true; exec /sbin/sshd -D -E /tmp/sshd.log -f /etc/ssh/sshd_config"]
+exec = "/sbin/sshd"
+args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd"]
 readiness = "file"
 ready_file = "/tmp/sshd.log"
 ready_match = "Server listening on 0.0.0.0 port 22."
 ready_timeout_ms = 30_000
-restart = "never"
-max_restarts = 0
+restart = "on-failure"
+restart_delay_ms = 500
+max_restarts = 30
 required = false
 
 [env]
