@@ -509,13 +509,13 @@ fn cmake(
         args.push("-C".to_string());
         args.push(src.join(cache).display().to_string());
     }
-    if let Some(dep) = &package.cmake_abi_include {
-        if let Some((_, prefix)) = deps.iter().find(|(name, _)| name == dep) {
-            args.push(format!(
-                "-DLIBCXX_CXX_ABI_INCLUDE_PATHS={}/include/c++/v1",
-                prefix.display()
-            ));
-        }
+    if let Some(dep) = &package.cmake_abi_include
+        && let Some((_, prefix)) = deps.iter().find(|(name, _)| name == dep)
+    {
+        args.push(format!(
+            "-DLIBCXX_CXX_ABI_INCLUDE_PATHS={}/include/c++/v1",
+            prefix.display()
+        ));
     }
     if root.join("llvm").is_dir() {
         args.push(format!("-DLLVM_PATH={}", root.join("llvm").display()));
