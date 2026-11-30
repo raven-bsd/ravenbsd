@@ -149,19 +149,13 @@ mode = 0o644
 src = "etc/mounts"
 path = "/etc/mounts"
 
-# S786: the login shell and the SSH daemons are spawned from the bootstrap
-# initfs so the first boot does not read multi-megabyte binaries through the
-# synchronous block server before the prompt. The UFS root keeps the config,
-# host key and the session helpers.
+# S786: the login shell is spawned from the bootstrap initfs so the first
+# boot does not read the multi-megabyte shell through the synchronous block
+# server before the prompt. The UFS root keeps the SSH binaries, config, host
+# key and the session helpers.
 [[initfs.files]]
 src = "build/brush"
 path = "/bin/brush"
-mode = 0o755
-generated = true
-
-[[initfs.files]]
-src = "build/ssh/{arch}/bin/sshd"
-path = "/sbin/sshd"
 mode = 0o755
 generated = true
 
