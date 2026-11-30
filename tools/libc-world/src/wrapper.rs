@@ -180,13 +180,17 @@ pub fn toolchain_cmake(
     };
     let mut find_roots = String::new();
     if !roots.is_empty() {
-        let list: Vec<String> = std::iter::once(sysroot.display().to_string())
-            .chain(roots.iter().map(|root| root.display().to_string()))
+        let list: Vec<String> = std::iter::once(sysroot.join("usr").display().to_string())
+            .chain(
+                roots
+                    .iter()
+                    .map(|root| root.join("usr").display().to_string()),
+            )
             .collect();
         find_roots = format!("set(CMAKE_FIND_ROOT_PATH {})\n", list.join(" "));
     }
     format!(
-        "set(CMAKE_SYSTEM_NAME Generic)\n\
+        "set(CMAKE_SYSTEM_NAME FreeBSD)\n\
          set(CMAKE_SYSTEM_PROCESSOR {arch})\n\
          set(CMAKE_C_COMPILER {compiler})\n\
          set(CMAKE_C_COMPILER_TARGET {triple})\n\
@@ -195,7 +199,8 @@ pub fn toolchain_cmake(
          {find_roots}{suffixes}set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n\
          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\n\
-         set(UNIX 1)\n",
+         set(UNIX 1)\n\
+         set(CMAKE_PROJECT_INCLUDE ${{CMAKE_CURRENT_LIST_FILE}})\n",
         compiler = compiler.display(),
         sysroot = sysroot.display(),
     )
