@@ -237,7 +237,7 @@ class Serial:
 
     def _drain(self):
         while True:
-            ready, _, _ = select.select([self.process.stdout], [], [], 0.2)
+            ready, _, _ = select.select([self.process.stdout], [], [], 0.05)
             if not ready:
                 return
             chunk = os.read(self.process.stdout.fileno(), 4096)
@@ -323,6 +323,13 @@ def run(args):
     summary_path = os.path.join(args.out, f"manifest-{suffix}.json")
     vars_path = os.path.join(args.out, f"ovmf-vars-{suffix}.fd")
     shutil.copyfile(vars_src, vars_path)
+    # Every cell boots a private copy of the built UFS root: the guest writes the
+    # marker and leaves the filesystem dirty, and the next cell must still start
+    # from the clean image produced by the builder.
+    run_dir = os.path.join(args.root, "build", "s786", "gate")
+    os.makedirs(run_dir, exist_ok=True)
+    run_disk = os.path.join(run_dir, f"root-{suffix}.img")
+    shutil.copyfile(args.disk, run_disk)
 
     host_port = pick_host_port()
     argv = qemu_args(
@@ -330,7 +337,7 @@ def run(args):
         args.accel,
         args.smp,
         args.esp,
-        args.disk,
+        run_disk,
         vars_path,
         code,
         args.mutation,
@@ -393,7 +400,7 @@ def run(args):
             raise GateFailure("shutdown", "QEMU did not exit after `power: poweroff`")
         if exit_code != 0:
             raise GateFailure("shutdown", f"QEMU exited with {exit_code} after poweroff")
-        if not image_contains(args.disk, UFS_MARKER.encode()):
+        if not image_contains(run_disk, UFS_MARKER.encode()):
             raise GateFailure("rw-mount", "marker file did not reach the UFS root image")
     except GateFailure as error:
         failure = error
@@ -449,10 +456,15 @@ def run(args):
                 "sha256": sha256_file(args.esp),
             },
             "root": {
-                "path": os.path.relpath(args.disk, args.root),
-                "bytes": os.path.getsize(args.disk),
-                "sha256": sha256_file(args.disk),
+                "path": os.path.relpath(run_disk, args.root),
+                "bytes": os.path.getsize(run_disk),
+                "sha256": sha256_file(run_disk),
             },
+        },
+        "source_root": {
+            "path": os.path.relpath(args.disk, args.root),
+            "bytes": os.path.getsize(args.disk),
+            "sha256": sha256_file(args.disk),
         },
         "serial": {
             "path": serial_path,
