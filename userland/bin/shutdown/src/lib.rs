@@ -148,7 +148,6 @@ mod program {
             if name == "getty" {
                 continue;
             }
-            raven_rt::println!("shutdown: stop {}", name);
             if stop_service(&client, name).is_ok() {
                 stopped = stopped.saturating_add(1);
             }
