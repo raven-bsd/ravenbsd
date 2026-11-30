@@ -417,34 +417,30 @@ fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
     (closure, optional)
 }
 
-/// Start the optional services on their own workers without waiting for readiness.
+/// Start the optional services after the prompt.
+///
+/// The prompt is already on the console, so waiting here cannot affect the boot
+/// budget. Running the optional wave preserves manifest order: ssh-chmod and
+/// ssh-hostkeys reach their dependencies before sshd, and sshd only starts once
+/// the host key exists. Console output stays suppressed by [`console_quiet`].
 fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
-    let indices: Vec<usize> = {
+    let mask = {
         let guard = core.lock();
-        optional
-            .iter()
-            .copied()
-            .filter(|index| {
-                let enabled = guard
-                    .supervisor
-                    .services()
-                    .get(*index)
-                    .is_some_and(|service| service.enable);
-                let started = guard
-                    .supervisor
-                    .runtime()
-                    .get(*index)
-                    .is_some_and(|runtime| runtime.started);
-                enabled && (!only_unstarted || !started)
-            })
-            .collect()
-    };
-    for index in indices {
-        let generation = { core.lock().supervisor.start(index, now_ms()) };
-        if let Some(generation) = generation {
-            spawn_worker(core, index, generation);
+        let mut mask = alloc::vec![false; guard.supervisor.len()];
+        for index in optional.iter().copied() {
+            if let Some(slot) = mask.get_mut(index) {
+                *slot = true;
+            }
         }
-    }
+        mask
+    };
+    let _ = run_waves(
+        core,
+        Some(mask.as_slice()),
+        only_unstarted,
+        false,
+        Some(mask.as_slice()),
+    );
 }
 
 /// The getty banner/login is the user-visible last line; printing the concise boot report before
