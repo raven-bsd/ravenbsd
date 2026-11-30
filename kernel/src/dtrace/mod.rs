@@ -64,7 +64,7 @@ pub fn probe_syscall(frame: &SyscallFrame) {
         timestamp_ns: crate::time::now_ns(),
         arg0: frame.rdi,
         arg1: frame.rsi,
-        arg2: frame.rdx,
+        arg2: frame.rsi,
         arg3: frame.r10,
         syscall: frame.rax as u32,
         tid: crate::sched::current_thread()
