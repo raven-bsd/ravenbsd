@@ -7,26 +7,6 @@
 #ifndef RAVEN_SSH_COMPAT_H
 #define RAVEN_SSH_COMPAT_H
 
-/* K600-89 made ravenlibc declare __progname as the BSD `const char *`, while OpenSSH
- * portable (10.6p2) redeclares it as `char *` whenever HAVE___PROGNAME is set. The two
- * declarations conflict in errno.h. Suppress the libc declaration for this TU so the
- * portable declaration wins; the exported symbol and its address are unchanged. The
- * pre-existing visibility is restored immediately after errno.h so every other BSD
- * declaration stays available. This repairs the header gap without changing upstream
- * OpenSSH or the libc source. */
-#include <sys/cdefs.h>
-#if __BSD_VISIBLE
-#undef __BSD_VISIBLE
-#define __BSD_VISIBLE 0
-#define RAVEN_SSH_RESTORE_BSD_VISIBLE 1
-#endif
-#include <errno.h>
-#ifdef RAVEN_SSH_RESTORE_BSD_VISIBLE
-#undef __BSD_VISIBLE
-#define __BSD_VISIBLE 1
-#undef RAVEN_SSH_RESTORE_BSD_VISIBLE
-#endif
-
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
