@@ -1531,7 +1531,8 @@ tarball = "llvm-toolchain-19_19.1.7.orig.tar.xz"
 needs = []
 optional = false
 stresses = "C++ runtime, `mmap`, `pthread`, `dl_iterate_phdr`"
-configure = []
+cmake_source = "llvm"
+configure = ["-DLLVM_NATIVE_TOOL_DIR={env:LLVM_NATIVE_TOOL_DIR}", "-DLLVM_TOOL_BUGPOINT_PASSES_BUILD=OFF", "-DLLVM_INCLUDE_EXAMPLES=OFF", "-DCMAKE_SKIP_RPATH=ON"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
