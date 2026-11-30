@@ -2,13 +2,24 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # S786: stage the unmodified upstream OpenSSH 10.6p2 add-on (DR-65) into the
-# persistent UFS root. `sshd` and `ssh-keygen` are staged by 0.1.0-ufs-boot.toml
-# in the bootstrap initfs so the first boot spawns them without reading 8 MiB
-# through the synchronous block server; the root keeps the client, the session
-# helpers and every config/key path. `{arch}` is the image target, not the host,
-# and the initfs builder refuses a foreign-arch ELF. sshd and ssh-hostkeys are
-# optional for the boot report, and the gate still waits for sshd readiness.
-# The ptyd program itself is staged by 10-session.toml.
+# persistent UFS root. The root keeps every add-on binary and every config/key
+# path; only the login shell is staged in the bootstrap initfs for a fast first
+# prompt. `{arch}` is the image target, not the host, and the initfs builder
+# refuses a foreign-arch ELF. sshd and ssh-hostkeys are optional for the boot
+# report, and the gate still waits for sshd readiness. The ptyd program itself
+# is staged by 10-session.toml.
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sshd"
+path = "/sbin/sshd"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/ssh-keygen"
+path = "/bin/ssh-keygen"
+mode = 0o755
+generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/ssh"

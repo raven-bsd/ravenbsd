@@ -11,8 +11,8 @@
 #
 # sshd is not boot-critical: getty must not wait for it. The key and
 # /var/empty preparation run in their own non-critical workers; sshd retries
-# on failure until the host key exists. The binary is staged in the bootstrap
-# initfs, so a retry is an in-memory spawn, not another 8 MiB root read.
+# on failure until the host key exists. The retry delay is deliberately long
+# (5 s) because each attempt reads the root-resident 8 MiB binary.
 #
 # -D keeps the listener in the foreground so svcd supervises the real process.
 # -E writes the daemon log to /tmp. -f pins the target config path because the
@@ -29,8 +29,8 @@ ready_file = "/tmp/sshd.log"
 ready_match = "Server listening on 0.0.0.0 port 22."
 ready_timeout_ms = 30_000
 restart = "on-failure"
-restart_delay_ms = 500
-max_restarts = 30
+restart_delay_ms = 5000
+max_restarts = 5
 required = false
 
 [env]
