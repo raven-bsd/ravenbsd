@@ -424,6 +424,7 @@ fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
 /// ssh-hostkeys reach their dependencies before sshd, and sshd only starts once
 /// the host key exists. Console output stays suppressed by [`console_quiet`].
 fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
+    raven_rt::eprintln!("svcd: diag optional count={}", optional.len());
     let (prerequisites, rest) = {
         let guard = core.lock();
         let services = guard.supervisor.services();
@@ -470,6 +471,7 @@ fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: b
         false,
         Some(prerequisites.as_slice()),
     );
+    raven_rt::eprintln!("svcd: diag prerequisites done");
     if !rest.is_empty() {
         let mut mask = {
             let guard = core.lock();
@@ -488,6 +490,7 @@ fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: b
             false,
             Some(no_critical.as_slice()),
         );
+        raven_rt::eprintln!("svcd: diag optional rest started");
     }
 }
 
