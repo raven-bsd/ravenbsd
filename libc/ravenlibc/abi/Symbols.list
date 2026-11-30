@@ -1836,6 +1836,7 @@ syslog_r
 adjtimex
 ntp_adjtime
 settimeofday
+getdomainname
 # private
 __raven_init_main_thread
 __raven_libc_init

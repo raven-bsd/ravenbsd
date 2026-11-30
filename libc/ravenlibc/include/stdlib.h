@@ -37,6 +37,8 @@ __BEGIN_DECLS
 #define __NEED_size_t
 #define __NEED_wchar_t
 #define __NEED_uint32_t
+#define __NEED_dev_t
+#define __NEED_mode_t
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 #define __NEED_locale_t
 #endif
@@ -186,6 +188,13 @@ int clearenv (void);
 /* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause): `getprogname` reads the
  * program-name store; the runtime symbol is already in libc.a. */
 const char *getprogname (void);
+void setprogname (const char *);
+/* FreeBSD <stdlib.h> (BSD-3-Clause): the device-name lookups sudo's tty
+ * helper uses; the symbols are already in libc.a. */
+char *devname (dev_t, mode_t);
+char *devname_r (dev_t, mode_t, char *, int);
+char *fdevname (int);
+char *fdevname_r (int, char *, int);
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
 uint32_t arc4random (void);
