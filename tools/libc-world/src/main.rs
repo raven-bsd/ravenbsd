@@ -1325,7 +1325,10 @@ fn step_environment(
         ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
         // The gate links static archives, so pkg-config must report the
         // Libs.private entries (for example libxml2's -lz -llzma) as well.
-        ("PKG_CONFIG".to_string(), pkg_config_wrapper(log, &tools.pkg_config)),
+        (
+            "PKG_CONFIG".to_string(),
+            pkg_config_wrapper(log, &tools.pkg_config),
+        ),
         ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
         ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
         ("CMAKE_LIBRARY_PATH".to_string(), libraries_cmake.join(":")),
