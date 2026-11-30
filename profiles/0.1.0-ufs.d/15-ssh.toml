@@ -39,6 +39,18 @@ path = "/etc/ssh/sshd_config"
 mode = 0o644
 
 [[initfs.files]]
+src = "build/ssh/{arch}/etc/ssh/ssh_host_ed25519_key"
+path = "/etc/ssh/ssh_host_ed25519_key"
+mode = 0o600
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/etc/ssh/ssh_host_ed25519_key.pub"
+path = "/etc/ssh/ssh_host_ed25519_key.pub"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
 src = "profiles/0.1.0-ufs.d/sshd.service.manifest"
 path = "/etc/services.d/sshd.toml"
 mode = 0o644

@@ -109,7 +109,7 @@ check_source() {
 }
 
 check_tools() {
-    for tool in clang perl make strings llvm-ar llvm-objcopy; do
+    for tool in clang perl make strings llvm-ar llvm-objcopy ssh-keygen; do
         command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
     done
     find_lld || die "ld.lld is required (host PATH or the Rust toolchain)"
@@ -236,6 +236,17 @@ build() {
     chmod 0755 "$install/libexec/sshd-session" "$install/libexec/sshd-auth"
     log "built: $install/bin/ssh $install/bin/sshd $install/bin/ssh-keygen"
     log "built: $install/libexec/sshd-session $install/libexec/sshd-auth"
+    # S786: a persistent Ed25519 host key for the UFS root image. The key is a
+    # build artifact (never committed); the image stages it under /etc/ssh so
+    # sshd can start on the first boot without a boot-time key-generation read.
+    hostkey=$install/etc/ssh/ssh_host_ed25519_key
+    if [ ! -f "$hostkey" ]; then
+        mkdir -p "$install/etc/ssh"
+        ssh-keygen -q -t ed25519 -N '' -f "$hostkey"
+    fi
+    chmod 0600 "$hostkey"
+    chmod 0644 "$hostkey.pub"
+    log "host key: $hostkey"
     log "K195 staging: install libexec/sshd-session -> /usr/libexec/sshd-session; install libexec/sshd-auth -> /usr/libexec/sshd-auth"
 }
 
