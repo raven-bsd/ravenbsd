@@ -195,6 +195,11 @@ char *devname (dev_t, mode_t);
 char *devname_r (dev_t, mode_t, char *, int);
 char *fdevname (int);
 char *fdevname_r (int, char *, int);
+/* FreeBSD/OpenBSD <stdlib.h> (BSD-3-Clause): reallocate and zero the new
+ * part; the symbol is already in libc.a (K621). */
+void *recallocarray (void *, size_t, size_t, size_t);
+/* FreeBSD/OpenBSD <stdlib.h> (BSD-3-Clause): reallocate and zero the new
+ * part; the symbol is already in libc.a (K621). */
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
 uint32_t arc4random (void);
