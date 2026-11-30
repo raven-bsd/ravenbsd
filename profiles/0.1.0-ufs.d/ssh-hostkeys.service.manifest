@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# S786: one-shot host-key generation on the writable UFS root. The key lives
-# under /etc/ssh so it survives a reboot. The command is idempotent: it exits 0
-# when the key already exists and only runs ssh-keygen when it is missing.
-#
-# The root-resident `brush` shell runs the test and the root-resident
-# ssh-keygen; `rsh` cannot, because its spawn reads the bootstrap initfs only.
-# `exec` keeps the one-shot child's exit status as the service status.
+# S786: the one-shot host-key service manifest is staged for the product image
+# but disabled: sshd generates the persistent Ed25519 key in its own non-boot-
+# critical worker, so getty never waits for key generation. If this service is
+# enabled, the command creates the key only when it is missing.
 #
 # /var/empty is staged read-only in the image; sshd's privilege-separation
-# chroot requires it before the daemon starts.
+# chroot requires it to be root-owned and not group/world-writable.
 
 name = "ssh-hostkeys"
 exec = "/bin/brush"
@@ -20,6 +17,7 @@ readiness = "exit"
 restart = "never"
 max_restarts = 0
 required = false
+enable = false
 
 [env]
 OPENSSL_CONF = "/dev/null"

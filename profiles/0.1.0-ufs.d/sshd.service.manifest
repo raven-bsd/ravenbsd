@@ -21,7 +21,7 @@
 
 name = "sshd"
 exec = "/bin/brush"
-args = ["/bin/brush", "-c", "/bin/chmod 0755 /var/empty; while test ! -f /etc/ssh/ssh_host_ed25519_key; do /bin/sleep 1; done; exec /sbin/sshd -D -E /tmp/sshd.log -f /etc/ssh/sshd_config"]
+args = ["/bin/brush", "-c", "/bin/chmod 0755 /var/empty; /bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key || true; exec /sbin/sshd -D -E /tmp/sshd.log -f /etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd"]
 readiness = "file"
 ready_file = "/tmp/sshd.log"
