@@ -108,6 +108,18 @@ pub struct Package {
     /// Subdirectory that holds the makefile (`mk` trees such as `unzip/unix`).
     #[serde(default)]
     pub make_dir: Option<String>,
+    /// Subdirectory that holds the CMake project (`cm` monorepo subprojects).
+    #[serde(default)]
+    pub cmake_source: Option<String>,
+    /// Initial CMake cache file, relative to the CMake source directory.
+    #[serde(default)]
+    pub cmake_cache: Option<String>,
+    /// Staged dependency whose `include/c++/v1` is the C++ ABI include path.
+    #[serde(default)]
+    pub cmake_abi_include: Option<String>,
+    /// Install script for a `bs` build (`Install.sh`), run after the build.
+    #[serde(default)]
+    pub install_script: Option<String>,
     /// CMake generator override for trees that need a non-Ninja generator.
     #[serde(default)]
     pub cmake_generator: Option<String>,
