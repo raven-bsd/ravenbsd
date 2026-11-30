@@ -443,6 +443,7 @@ RAVEN_1.0 {
 		lstat;
 		mmap;
 		mprotect;
+		mremap;
 		munmap;
 		open;
 		open64;

@@ -60,7 +60,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
              if [ -n \"$libgcc\" ] && [ -f \"${libgcc%/*}/libgcc_eh.a\" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi\n\
              fi\n\
              clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
-             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc $BUILTINS $UNWIND \"$SYSROOT/usr/lib/crtn.o\"\n\
+             \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" $BUILTINS $UNWIND -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n"
             .to_string(),
         LinkMode::Dynamic => "clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
@@ -73,7 +73,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          TRIPLE={triple}\n\
          SYSROOT={sysroot}\n\
          LOG=${{RAVEN_WORLD_LOG:-}}\n\
-         COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
+         COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
          LINKER=-fuse-ld=lld\n\
          ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT\"\n\
          mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0\n\

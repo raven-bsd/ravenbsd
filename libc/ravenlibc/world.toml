@@ -1422,9 +1422,10 @@ optional = false
 stresses = "executable `mmap`, `dlopen`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["HOST_CC=cc"]
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 78
@@ -1435,7 +1436,7 @@ version = "3.3.8-2"
 url = "http://deb.debian.org/debian/pool/main/r/ruby3.3/ruby3.3_3.3.8.orig.tar.xz"
 sha256 = "e2e1233ad275b7623a05edf23a01192626d1da454bdfe353a28a87acd8ef015c"
 tarball = "ruby3.3_3.3.8.orig.tar.xz"
-needs = []
+needs = ["zlib"]
 optional = false
 stresses = "`fork`, `pthread`, `setjmp` heavy, `dlopen`"
 configure = []
