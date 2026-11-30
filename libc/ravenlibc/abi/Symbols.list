@@ -1849,6 +1849,7 @@ mallinfo
 mallinfo2
 sbrk
 valloc
+b64_ntop
 # private
 __raven_init_main_thread
 __raven_libc_init
