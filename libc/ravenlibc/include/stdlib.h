@@ -143,6 +143,7 @@ extern char *suboptarg;
  * generator; binutils' libiberty builds against it. */
 char *mktemp (char *);
 int mkostemp (char *, int);
+int mkstemps (char *, int);
 void srandom (unsigned);
 char *initstate (unsigned, char *, size_t);
 char *setstate (char *);

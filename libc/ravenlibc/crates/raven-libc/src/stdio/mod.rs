@@ -14,6 +14,7 @@ pub(crate) mod fmtcheck;
 pub(crate) mod fmtcheck_alias;
 pub(crate) mod getpass;
 pub(crate) mod gets;
+pub(crate) mod mkstemps;
 pub(crate) mod open_wmemstream;
 pub(crate) mod popen;
 pub(crate) mod stderr;

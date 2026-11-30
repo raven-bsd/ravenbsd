@@ -924,6 +924,7 @@ mknod
 mknodat
 mkostemp
 mkstemp
+mkstemps
 mktemp
 mktime
 mktime_z
