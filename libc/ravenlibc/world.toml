@@ -1363,8 +1363,8 @@ tarball = "python3.13_3.13.5.orig.tar.xz"
 needs = []
 optional = false
 stresses = "hundreds of probes: `ctypes`, `dlopen`, `locale`, `socket`, `fcntl`, `posix_spawn`, `getrandom`"
-configure = ["--with-build-python=/usr/bin/python3"]
-flag_notes = {}
+configure = ["--with-build-python=python3.13", "--enable-ipv6", "ac_cv_file__dev_ptmx=yes", "ac_cv_file__dev_ptc=no"]
+flag_notes = { "--with-build-python=python3.13" = "platform: CPython 3.13 refuses the host 3.10 interpreter; the lane builds a native 3.13.5 build interpreter from the same pinned source and puts it on PATH (build tool, not shipped).", "--enable-ipv6" = "platform: a cross configure cannot run the getaddrinfo runtime test; Raven's resolver provides IPv6, so the row states --enable-ipv6 instead of dropping IPv6 with --disable-ipv6.", "ac_cv_file__dev_ptmx=yes" = "platform: a cross configure cannot probe device files; Raven devfs provides /dev/ptmx (the pty tests exercise it).", "ac_cv_file__dev_ptc=no" = "platform: Raven uses Unix98 ptys and has no BSD /dev/ptc." }
 make_args = []
 jobs_make = 4
 tests = "none"
