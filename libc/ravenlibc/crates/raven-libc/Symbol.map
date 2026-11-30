@@ -1391,6 +1391,7 @@ RAVEN_1.0 {
 		getresgid;
 		getresuid;
 		getsid;
+		gettid;
 		getuid;
 		initgroups;
 		issetugid;

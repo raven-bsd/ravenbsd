@@ -177,6 +177,7 @@ pub mod getdomainname;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
+pub mod gettid;
 pub mod getttyent;
 pub mod getttynam;
 pub mod getusershell;
