@@ -949,7 +949,14 @@ fn build_one(
     dep_prefixes: &[(String, PathBuf)],
 ) -> Result<PackageResult> {
     let mut result = PackageResult::new(package.n, &package.name, &package.version, "placeholder");
-    result.host_alias = options.host_alias.as_str().to_string();
+    // The row may pin the configure host (a package with a real BSD path); report the host that
+    // configure actually received, not only the CLI default.
+    let effective_host = package
+        .host_alias
+        .as_deref()
+        .and_then(HostAlias::parse)
+        .unwrap_or(options.host_alias);
+    result.host_alias = effective_host.as_str().to_string();
     result.link = options.link.as_str().to_string();
     if package.version == "PLACEHOLDER" {
         result.failure = Some(libc_world::model::Failure {

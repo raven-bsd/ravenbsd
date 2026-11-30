@@ -139,6 +139,14 @@ pub fn plan(
     let mut resolved = package.clone();
     resolved.configure = expand_configure(&package.configure, deps)?;
     let package = &resolved;
+    let mut ctx = ctx.clone();
+    if let Some(value) = package.host_alias.as_deref() {
+        let Some(alias) = HostAlias::parse(value) else {
+            bail!("host-alias-invalid:{value}");
+        };
+        ctx.host_alias = alias;
+    }
+    let ctx = &ctx;
     let jobs = package.jobs_make;
     match kind {
         "ac" => Ok(autotools(package, ctx, src, dest, jobs)),

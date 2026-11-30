@@ -255,6 +255,8 @@ ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
 ssize_t pread64(int, void *, size_t, off_t);
 ssize_t pwrite64(int, const void *, size_t, off_t);
 off_t lseek64(int, off_t, int);
+int truncate64(const char *, off_t);
+int ftruncate64(int, off_t);
 
 #define _XOPEN_VERSION          700
 #define _XOPEN_UNIX             1

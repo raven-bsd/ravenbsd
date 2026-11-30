@@ -3106,6 +3106,7 @@ n = 171
 name = "e2fsprogs"
 tier = 4
 build = "ac"
+host_alias = "freebsd"
 version = "1.47.2-3"
 url = "http://deb.debian.org/debian/pool/main/e/e2fsprogs/e2fsprogs_1.47.2.orig.tar.gz"
 sha256 = "6dcd67ff9d8b13274ba3f088e4318be4f5b71412cd863524423fc49d39a6371f"
@@ -3113,8 +3114,8 @@ tarball = "e2fsprogs_1.47.2.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`ioctl`, `mmap`, `pthread`, 64-bit `off_t`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_fstat64=no"]
+flag_notes = { "ac_cv_func_fstat64=no" = "platform: FreeBSD has no struct stat64; Raven declares fstat64 over the public struct stat. e2fsprogs detects the function and then assumes glibc's struct stat64 in lib/blkid/getsize.c and ext2fs, so select the public struct stat path. off_t is already 64-bit." }
 make_args = []
 jobs_make = 4
 tests = "none"

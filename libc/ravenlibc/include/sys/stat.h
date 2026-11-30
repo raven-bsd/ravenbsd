@@ -50,6 +50,14 @@ __BEGIN_DECLS
 
 #include <bits/alltypes.h>
 
+/* FreeBSD sys/sys/stat.h @ 133344405 includes <sys/time.h> in the BSD
+ * environment ("XXX We get miscellaneous namespace pollution with this"):
+ * struct stat's timestamps and the callers that pair it with timeval records
+ * rely on that. Keep the donor include and its condition. */
+#if !defined(_KERNEL) && __BSD_VISIBLE
+#include <sys/time.h>
+#endif
+
 /* RavenBSD: the public record is the FreeBSD 133344405 layout (DR-69, S733), not the musl
  * 128-byte shape. `mode_t` and `nlink_t` keep their historical widths in bits/alltypes.h, so
  * the donor-width members are spelled with the explicit fixed-width types. Only numeric
