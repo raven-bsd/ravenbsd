@@ -111,8 +111,10 @@ impl<K: TraceKernel> Consumer<K> {
     /// Read and format up to `count` records, selecting only records from `thread` when it is
     /// set. Returns the number of records read and the number written.
     ///
-    /// The read is finite: every batch is bounded by the internal buffer and the loop stops as
-    /// soon as `count` matching records have been written or the ring is empty.
+    /// The read is finite: each backend call asks for at most the number of matching records still
+    /// needed (and at most the internal buffer size), so records beyond `count` stay in the kernel
+    /// ring instead of being consumed silently. Non-matching records read while filtering are
+    /// consumed by design.
     ///
     /// # Errors
     ///
@@ -127,7 +129,8 @@ impl<K: TraceKernel> Consumer<K> {
         let mut buffer = [Record::default(); RECORD_BATCH];
         let mut tally = TraceTally::default();
         while tally.shown < count {
-            let read = self.read(&mut buffer)?;
+            let want = (count - tally.shown).min(RECORD_BATCH);
+            let read = self.read(&mut buffer[..want])?;
             if read == 0 {
                 break;
             }

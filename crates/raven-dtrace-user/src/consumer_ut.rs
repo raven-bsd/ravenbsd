@@ -184,7 +184,7 @@ fn trace_stops_at_the_finite_count() {
     let mut text = String::new();
     assert_eq!(
         consumer.trace(2, Some(5), &mut text),
-        Ok(TraceTally { read: 3, shown: 2 })
+        Ok(TraceTally { read: 2, shown: 2 })
     );
     assert_eq!(text.lines().count(), 2);
 }

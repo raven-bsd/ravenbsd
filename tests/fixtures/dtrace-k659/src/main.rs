@@ -235,27 +235,58 @@ fn mixed_scenario(consumer: &Consumer<SyscallKernel>) -> Result<(), &'static str
 
     let mut token_buffer = [0u8; 16];
     let token = tid_token(main_tid, &mut token_buffer);
-    let mut checker = Checker::new();
-    let tally = consumer
-        .trace(options.read.unwrap_or(0), options.thread, &mut checker)
-        .map_err(|_| "mixed trace")?;
-    let mut lines = 0usize;
-    for line in checker.text().lines() {
-        lines = lines.saturating_add(1);
+    let mut first = Checker::new();
+    let first_tally = consumer
+        .trace(1, Some(main_tid), &mut first)
+        .map_err(|_| "first filtered read")?;
+    let mut second = Checker::new();
+    let second_tally = consumer
+        .trace(1, Some(main_tid), &mut second)
+        .map_err(|_| "second filtered read")?;
+    if first_tally.shown != 1
+        || first_tally.read != 1
+        || second_tally.shown != 1
+        || second_tally.read != 1
+    {
+        return Err("finite filtered read");
+    }
+
+    let mut child_token_buffer = [0u8; 16];
+    let child_token = tid_token(child_tid, &mut child_token_buffer);
+    let mut child_out = Checker::new();
+    let child_tally = consumer
+        .trace(options.read.unwrap_or(0), Some(child_tid), &mut child_out)
+        .map_err(|_| "child filtered read")?;
+    if child_tally.shown < 2 {
+        return Err("child filter");
+    }
+
+    let mut main_lines = 0usize;
+    for line in first.text().lines().chain(second.text().lines()) {
+        main_lines = main_lines.saturating_add(1);
         if !line.split(' ').any(|field| field == token) {
-            return Err("foreign thread record");
+            return Err("foreign main-thread record");
         }
     }
-    if lines != tally.shown || tally.shown == 0 || tally.read <= tally.shown {
-        return Err("thread filter tally");
+    let mut child_lines = 0usize;
+    for line in child_out.text().lines() {
+        child_lines = child_lines.saturating_add(1);
+        if !line.split(' ').any(|field| field == child_token) {
+            return Err("foreign child-thread record");
+        }
+    }
+    if main_lines != first_tally.shown.saturating_add(second_tally.shown)
+        || child_lines != child_tally.shown
+    {
+        return Err("thread filter lines");
     }
 
     println!("dtrace-k659: invalid -t rejected");
     println!("dtrace-k659: command -r 8 -t {}", main_tid);
     println!("dtrace-k659: child tid={}", child_tid);
     println!(
-        "dtrace-k659: thread-filter tid={} shown={} read={}",
-        main_tid, tally.shown, tally.read
+        "dtrace-k659: thread-filter tid={} first={} second={} child={}",
+        main_tid, first_tally.shown, second_tally.shown, child_tally.shown
     );
     Ok(())
 }
