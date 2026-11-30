@@ -531,6 +531,32 @@ fn expected_tiers_match_the_specification() {
 }
 
 #[test]
+fn the_shipped_world_wires_the_cxx_stack() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libc/ravenlibc/world.toml");
+    let world = World::load(&path).expect("world.toml");
+    let find = |name: &str| {
+        world
+            .package
+            .iter()
+            .find(|package| package.name == name)
+            .unwrap_or_else(|| panic!("missing `{name}`"))
+    };
+    let cxx = find("libcxx");
+    assert_eq!(cxx.cmake_source.as_deref(), Some("libcxx"));
+    assert_eq!(cxx.cmake_cache.as_deref(), Some("cmake/caches/Raven.cmake"));
+    assert_eq!(cxx.cmake_abi_include.as_deref(), Some("libcxxrt"));
+    assert!(cxx.needs.iter().any(|need| need == "libcxxrt"));
+    assert!(cxx.needs.iter().any(|need| need == "libunwind"));
+    assert_eq!(find("libcxxrt").build, "bs");
+    assert_eq!(
+        find("libcxxrt").install_script.as_deref(),
+        Some("Install.sh")
+    );
+    assert_eq!(find("libunwind").cmake_source.as_deref(), Some("libunwind"));
+}
+
+#[test]
 fn the_shipped_world_has_two_hundred_rows() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libc/ravenlibc/world.toml");

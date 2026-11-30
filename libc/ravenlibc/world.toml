@@ -60,8 +60,8 @@ tarball = "dash_0.5.12.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`wait`, `pipe`, `sigaction`, `getcwd`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_stat64=no", "ac_cv_func_open64=no"]
+flag_notes = { "ac_cv_func_stat64=no" = "platform: FreeBSD has no stat64 and no struct stat64; Raven exports stat64 only over struct stat. dash's configure detects the function and then assumes glibc's struct stat64, so select the public struct stat path.", "ac_cv_func_open64=no" = "platform: dash only maps readdir64/dirent64 to the public readdir/dirent when open64 is absent; Raven exports open64 but has no struct dirent64, so select the public directory path. Raven off_t is 64-bit." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -88,7 +88,7 @@ tests = "none"
 n = 5
 name = "mksh"
 tier = 4
-build = "cf"
+build = "bs"
 version = "59c-41"
 url = "http://deb.debian.org/debian/pool/main/m/mksh/mksh_59c.orig.tar.gz"
 sha256 = "77ae1665a337f1c48c61d6b961db3e52119b38e58884d1c89684af31f87bc506"
@@ -99,8 +99,10 @@ stresses = "`sigsetjmp`, `$RANDOM`, locale"
 configure = []
 flag_notes = {}
 make_args = []
+build_args = ["-r"]
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 6
@@ -260,8 +262,8 @@ tarball = "gawk_5.2.1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`printf`, `strtod`, `mktime`, `strftime`, `dlopen`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_mtrace=no"]
+flag_notes = { "ac_cv_func_mtrace=no" = "libc: mtrace is glibc-only malloc tracing; FreeBSD and NetBSD have no such call and Raven has no tracing primitive. gawk's #ifdef HAVE_MTRACE guard compiles the call out; select that path explicitly instead of adding a success-returning stub." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -440,8 +442,8 @@ tarball = "xz-utils_5.8.1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`pthread`, `mbrtowc`, `getopt_long`"
-configure = []
-flag_notes = {}
+configure = ["--enable-sandbox=no"]
+flag_notes = { "--enable-sandbox=no" = "platform: pledge(2) is OpenBSD-only and Raven has no sandbox primitive; the personality pledge export returns success without enforcement (PG-39), so configure's auto probe would make xz believe a sandbox is active. Upstream documents --enable-sandbox=no; select the portable non-sandbox path." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -978,7 +980,7 @@ version = "1.26.2-0+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/u/unbound/unbound_1.26.2.orig.tar.gz"
 sha256 = "d8ee7aa6bbb3ff1be7d9e57637d0d0ec2f18273a8efff1a0afe2c665858b96f7"
 tarball = "unbound_1.26.2.orig.tar.gz"
-needs = ["libevent"]
+needs = ["libevent", "openssl", "expat"]
 optional = false
 stresses = "`getaddrinfo`, poll loops, `pthread`, libevent"
 configure = []
@@ -996,11 +998,11 @@ version = "4.12.0-1"
 url = "http://deb.debian.org/debian/pool/main/n/nsd/nsd_4.12.0.orig.tar.gz"
 sha256 = "f9ecc2cf79ba50580f2df62918efc440084c5bf11057db44c19aa9643cd4b5e8"
 tarball = "nsd_4.12.0.orig.tar.gz"
-needs = ["openssl"]
+needs = ["openssl", "libevent"]
 optional = false
 stresses = "`sendmmsg`, `recvmmsg`, `setrlimit`"
-configure = ["--with-libevent=no"]
-flag_notes = { "--with-libevent=no" = "platform: libevent's kqueue backend assumes an intptr_t udata for systems it does not name, while Raven sys/event.h declares void *udata; nsd's built-in alternative avoids that package incompatibility" }
+configure = ["--with-libevent={dep:libevent}"]
+flag_notes = { "--with-libevent={dep:libevent}" = "platform: nsd only searches its built-in prefix list; the staged libevent prefix must be supplied explicitly." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1053,8 +1055,8 @@ tarball = "libevent_2.1.13-stable.orig.tar.gz"
 needs = ["openssl"]
 optional = false
 stresses = "`epoll/poll/select`, `pthread`"
-configure = ["-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_SAMPLES=ON"]
-flag_notes = {}
+configure = ["-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_SAMPLES=ON", "-DEVENT__LIBRARY_TYPE=STATIC"]
+flag_notes = { "-DEVENT__LIBRARY_TYPE=STATIC" = "platform: the static gate stages libevent_core.a for its consumers; the default BOTH build only installed the shared objects into the prefix." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1071,8 +1073,8 @@ tarball = "libuv1_1.50.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`epoll`, `eventfd`, `uv_fs_*`, signals"
-configure = []
-flag_notes = {}
+configure = ["-DLIBUV_BUILD_SHARED=OFF"]
+flag_notes = { "-DLIBUV_BUILD_SHARED=OFF" = "platform: the gate links the static package; libuv's test and benchmark targets cannot link the shared object statically." }
 make_args = []
 cmake_generator = "Unix Makefiles"
 jobs_make = 4
@@ -1239,6 +1241,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 68
@@ -1335,15 +1338,15 @@ n = 73
 name = "rsync"
 tier = 4
 build = "ac"
-version = "3.5.0+ds1-0+deb13u2"
-url = "http://deb.debian.org/debian/pool/main/r/rsync/rsync_3.5.0+ds1.orig.tar.xz"
-sha256 = "d5de0c8a95b00e0f50038ba04526bcbd5fe4f3ff97b4035bb97b084398bfbb60"
-tarball = "rsync_3.5.0+ds1.orig.tar.xz"
+version = "3.5.0"
+url = "https://download.samba.org/pub/rsync/src/rsync-3.5.0.tar.gz"
+sha256 = "c7ffd1ef653e99540f661e47cb00b7f9cad1ee6b972399b16f93d672656e0d33"
+tarball = "rsync-3.5.0.tar.gz"
 needs = []
 optional = false
 stresses = "xattr/acl probes, `iconv`, `getaddrinfo`, `utimensat`"
-configure = []
-flag_notes = {}
+configure = ["--disable-openssl", "--disable-xxhash", "--disable-zstd", "--disable-lz4", "--disable-openat2", "--disable-roll-simd"]
+flag_notes = { "--disable-openssl" = "platform: openssl crypto support needs the optional openssl/md4.h and md5.h headers, which the gate does not stage; the package has the documented disable option", "--disable-xxhash" = "platform: xxhash support needs the optional xxhash.h header, which the gate does not stage", "--disable-zstd" = "platform: zstd support needs the optional zstd.h header, which the gate does not stage", "--disable-lz4" = "platform: lz4 support needs the optional lz4.h header, which the gate does not stage", "--disable-openat2" = "platform: openat2 is Linux-only; FreeBSD and NetBSD have no openat2, and rsync documents this option as the portable per-component O_NOFOLLOW/openat resolver", "--disable-roll-simd" = "platform: the optional roll-simd file is C++ and configure selects the host g++ without the target sysroot; the service does not require it and rsync documents the disable option" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1466,11 +1469,11 @@ version = "8.4.27-1~deb13u1"
 url = "http://deb.debian.org/debian/pool/main/p/php8.4/php8.4_8.4.27.orig.tar.xz"
 sha256 = "dcf93923b0e38e0d5252b25b796520b5a47761a08b3488b6d0b5d1115764d3f0"
 tarball = "php8.4_8.4.27.orig.tar.xz"
-needs = []
+needs = ["libxml2", "zlib", "xz-utils"]
 optional = false
 stresses = "`getaddrinfo`, `crypt`, `iconv`, `dlopen`"
-configure = []
-flag_notes = {}
+configure = ["--disable-cgi", "--disable-phpdbg", "--disable-opcache", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
+flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension", "--disable-opcache" = "platform: the opcache JIT emits a non-PIC __cpu_model into a shared module, which a static target link cannot use" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1883,8 +1886,8 @@ tarball = "ncurses_6.5+20250216.orig.tar.gz"
 needs = []
 optional = false
 stresses = "terminfo, `ioctl TIOCGWINSZ`, `mbrtowc`, `setlocale`"
-configure = ["--without-cxx-binding", "--disable-widec"]
-flag_notes = { "--without-cxx-binding" = "platform: the C++ binding demo links its static archives with the host g++ default PIE, which the target static libraries do not support; the C ncursesw library and its tools are still built", "--disable-widec" = "platform: the C library is built in its narrow ABI so dependents that link the conventional -lncurses spelling resolve the installed archive; the wide ABI is not required by the gate rows" }
+configure = ["--without-cxx-binding", "--disable-widec", "--enable-pc-files", "--with-pkg-config-libdir=/usr/lib/pkgconfig"]
+flag_notes = { "--without-cxx-binding" = "platform: the C++ binding demo links its static archives with the host g++ default PIE, which the target static libraries do not support; the C ncursesw library and its tools are still built", "--disable-widec" = "platform: the C library is built in its narrow ABI so dependents that link the conventional -lncurses spelling resolve the installed archive; the wide ABI is not required by the gate rows", "--enable-pc-files" = "platform: consumers such as procps-ng locate ncurses only through pkg-config; the default build did not install ncurses.pc", "--with-pkg-config-libdir=/usr/lib/pkgconfig" = "platform: the harness PKG_CONFIG_LIBDIR is a sysroot path; force the staged prefix-relative pkgconfig directory" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2364,16 +2367,17 @@ tests = "none"
 n = 130
 name = "libunwind"
 tier = 3
-build = "ac"
-version = "1.8.1-0.1"
-url = "http://deb.debian.org/debian/pool/main/libu/libunwind/libunwind_1.8.1.orig.tar.gz"
-sha256 = "ddf0e32dd5fafe5283198d37e4bf9decf7ba1770b6e7e006c33e6df79e6a6157"
-tarball = "libunwind_1.8.1.orig.tar.gz"
+build = "cm"
+version = "14.0.6"
+url = "http://deb.debian.org/debian/pool/main/l/llvm-toolchain-14/llvm-toolchain-14_14.0.6.orig.tar.xz"
+sha256 = "d9bce5f42381d781e273c724db1ab0acd66259bf2782b79891664dbf1953d22c"
+tarball = "llvm-toolchain-14_14.0.6.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`dl_iterate_phdr`, `sigaction`, `ucontext`"
-configure = []
-flag_notes = {}
+cmake_source = "libunwind"
+configure = ["-DLIBUNWIND_ENABLE_SHARED=OFF", "-DLIBUNWIND_ENABLE_STATIC=ON", "-DLIBUNWIND_ENABLE_CROSS_UNWINDING=OFF", "-DLIBUNWIND_INCLUDE_TESTS=OFF", "-DCMAKE_C_FLAGS=-D__ELF__=1", "-DCMAKE_CXX_FLAGS=-D__ELF__=1", "-DCMAKE_ASM_FLAGS=-D__ELF__=1"]
+flag_notes = { "-DCMAKE_C_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF; libunwind's assembly and visibility need __ELF__, which the target triple does not imply.", "-DCMAKE_CXX_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF; libunwind's C++ config needs __ELF__.", "-DCMAKE_ASM_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF; the assembly sources need __ELF__." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2401,13 +2405,16 @@ n = 132
 name = "libcxx"
 tier = 3
 build = "cm"
-version = "PLACEHOLDER"
-url = "PLACEHOLDER"
-sha256 = "PLACEHOLDER"
-tarball = "PLACEHOLDER"
-needs = []
+version = "14.0.6"
+url = "http://deb.debian.org/debian/pool/main/l/llvm-toolchain-14/llvm-toolchain-14_14.0.6.orig.tar.xz"
+sha256 = "d9bce5f42381d781e273c724db1ab0acd66259bf2782b79891664dbf1953d22c"
+tarball = "llvm-toolchain-14_14.0.6.orig.tar.xz"
+needs = ["libcxxrt", "libunwind"]
 optional = false
 stresses = "`pthread`, locale, `wcsrtombs`, `__cxa_atexit`, TLS destructors"
+cmake_source = "libcxx"
+cmake_cache = "cmake/caches/Raven.cmake"
+cmake_abi_include = "libcxxrt"
 configure = []
 flag_notes = {}
 make_args = []
@@ -2419,15 +2426,16 @@ n = 133
 name = "compiler-rt"
 tier = 3
 build = "cm"
-version = "PLACEHOLDER"
-url = "PLACEHOLDER"
-sha256 = "PLACEHOLDER"
-tarball = "PLACEHOLDER"
+version = "14.0.6"
+url = "http://deb.debian.org/debian/pool/main/l/llvm-toolchain-14/llvm-toolchain-14_14.0.6.orig.tar.xz"
+sha256 = "d9bce5f42381d781e273c724db1ab0acd66259bf2782b79891664dbf1953d22c"
+tarball = "llvm-toolchain-14_14.0.6.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`dl_iterate_phdr`, `sigaction`, interposition"
-configure = []
-flag_notes = {}
+cmake_source = "compiler-rt"
+configure = ["-DCOMPILER_RT_BUILD_BUILTINS=ON", "-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_XRAY=OFF", "-DCOMPILER_RT_BUILD_PROFILE=OFF", "-DCOMPILER_RT_BUILD_LIBFUZZER=OFF", "-DCOMPILER_RT_INCLUDE_TESTS=OFF", "-DCMAKE_C_FLAGS=-D__ELF__=1", "-DCMAKE_CXX_FLAGS=-D__ELF__=1", "-DCMAKE_ASM_FLAGS=-D__ELF__=1"]
+flag_notes = { "-DCOMPILER_RT_BUILD_BUILTINS=ON" = "platform: the target C++ toolchain needs the Raven builtins archive.", "-DCOMPILER_RT_BUILD_SANITIZERS=OFF" = "platform: sanitizers are not part of 0.1.0.", "-DCOMPILER_RT_BUILD_XRAY=OFF" = "platform: XRay is not part of 0.1.0.", "-DCOMPILER_RT_BUILD_PROFILE=OFF" = "platform: profiling is not part of 0.1.0.", "-DCOMPILER_RT_BUILD_LIBFUZZER=OFF" = "platform: fuzzing is not part of 0.1.0.", "-DCOMPILER_RT_INCLUDE_TESTS=OFF" = "platform: the runtime tests are not run in this lane.", "-DCMAKE_C_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF.", "-DCMAKE_CXX_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF.", "-DCMAKE_ASM_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2441,7 +2449,7 @@ version = "2:9.1.1230-2+deb13u2"
 url = "http://deb.debian.org/debian/pool/main/v/vim/vim_9.1.1230.orig.tar.xz"
 sha256 = "203640cca8fa97603868ef42f34eeb723803ab15fd141b68b1cba54b7993b2bf"
 tarball = "vim_9.1.1230.orig.tar.xz"
-needs = []
+needs = ["ncurses"]
 optional = false
 stresses = "`termios`, `setlocale`, `mbrtowc`, `select`"
 configure = []
@@ -2498,8 +2506,8 @@ tarball = "screen_4.9.1.orig.tar.gz"
 needs = ["ncurses"]
 optional = false
 stresses = "`pty`, `utmp`, `termios`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_header_stropts_h=no"]
+flag_notes = { "ac_cv_header_stropts_h=no" = "platform: Raven exports the STREAMS ABI names as ENOSYS compat stubs but has no STREAMS implementation and no sys/stropts.h; the top-level stropts.h makes screen's configure assume SVR4 streams, so the check is answered for the non-STREAMS path." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2840,8 +2848,8 @@ tarball = "memcached_1.6.38.orig.tar.xz"
 needs = ["libevent"]
 optional = false
 stresses = "libevent, `pthread`, `setrlimit`"
-configure = []
-flag_notes = {}
+configure = ["--disable-coverage"]
+flag_notes = { "--disable-coverage" = "platform: the default coverage build adds the target-less -fprofile-arcs/llvm_gcda runtime to the debug binary; the gate builds the service binary, not the coverage target." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3106,6 +3114,7 @@ n = 171
 name = "e2fsprogs"
 tier = 4
 build = "ac"
+host_alias = "freebsd"
 version = "1.47.2-3"
 url = "http://deb.debian.org/debian/pool/main/e/e2fsprogs/e2fsprogs_1.47.2.orig.tar.gz"
 sha256 = "6dcd67ff9d8b13274ba3f088e4318be4f5b71412cd863524423fc49d39a6371f"
@@ -3113,8 +3122,8 @@ tarball = "e2fsprogs_1.47.2.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`ioctl`, `mmap`, `pthread`, 64-bit `off_t`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_fstat64=no"]
+flag_notes = { "ac_cv_func_fstat64=no" = "platform: FreeBSD has no struct stat64; Raven declares fstat64 over the public struct stat. e2fsprogs detects the function and then assumes glibc's struct stat64 in lib/blkid/getsize.c and ext2fs, so select the public struct stat path. off_t is already 64-bit." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3177,7 +3186,7 @@ tests = "none"
 n = 175
 name = "fio"
 tier = 4
-build = "ac"
+build = "cf"
 version = "3.39-1"
 url = "http://deb.debian.org/debian/pool/main/f/fio/fio_3.39.orig.tar.gz"
 sha256 = "501237032d617fb5dd3752974242e8c741fe345f4efa2492d52ccd5ddf945d7b"
@@ -3185,11 +3194,12 @@ tarball = "fio_3.39.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`pthread`, `mmap`, `sched_setaffinity`"
-configure = []
-flag_notes = {}
+configure = ["--extra-cflags=-DENODATA=ENOMSG"]
+flag_notes = { "--extra-cflags=-DENODATA=ENOMSG" = "platform: FreeBSD has no ENODATA; fio's io_uring test uses the Linux errno, and Raven has no io_uring. Map it to the FreeBSD no-message errno for that Linux-only test source." }
 make_args = []
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 176
@@ -3676,3 +3686,23 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+
+[[package]]
+n = 203
+name = "libcxxrt"
+tier = 3
+build = "bs"
+version = "133344405+1"
+url = "https://github.com/freebsd/freebsd-src/tree/133344405f532bd54ff3629a77d4c4e062f01fdb/contrib/libcxxrt"
+sha256 = "61e02534e8a22482b980e2b31992d99ac0a21ae63af4560acb765a8673791453"
+tarball = "libcxxrt-133344405.tar.gz"
+needs = []
+optional = false
+stresses = "`__cxa_*`, `_Unwind_*`, typeinfo, TLS guards"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 1
+tests = "none"
+install = true
+install_script = "Install.sh"

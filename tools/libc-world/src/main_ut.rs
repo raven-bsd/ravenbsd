@@ -76,6 +76,39 @@ fn find_tool_accepts_an_absolute_path() {
 }
 
 #[test]
+fn a_cmake_package_scans_only_its_install_tree() {
+    let mut package = package();
+    package.cmake_source = Some("libcxx".to_string());
+    assert_eq!(
+        scan_roots(
+            &package,
+            Path::new("/w/src"),
+            Path::new("/w/build"),
+            Path::new("/w/dest")
+        ),
+        vec![Path::new("/w/dest").to_path_buf()]
+    );
+}
+
+#[test]
+fn a_plain_package_scans_its_source_build_and_install_trees() {
+    let package = package();
+    assert_eq!(
+        scan_roots(
+            &package,
+            Path::new("/w/src"),
+            Path::new("/w/build"),
+            Path::new("/w/dest")
+        ),
+        vec![
+            Path::new("/w/src").to_path_buf(),
+            Path::new("/w/build").to_path_buf(),
+            Path::new("/w/dest").to_path_buf()
+        ]
+    );
+}
+
+#[test]
 fn directory_size_sums_regular_files() {
     let temp = TempDir::new("main-size");
     write(&temp.join("a.txt"), "12345");
@@ -131,6 +164,7 @@ fn package() -> Package {
         name: "zlib".to_string(),
         tier: 1,
         build: "cf".to_string(),
+        host_alias: None,
         version: "1.0".to_string(),
         url: "x".to_string(),
         sha256: "0".repeat(64),
@@ -141,7 +175,12 @@ fn package() -> Package {
         configure: Vec::new(),
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
+        build_args: Vec::new(),
         make_dir: None,
+        cmake_source: None,
+        cmake_cache: None,
+        cmake_abi_include: None,
+        install_script: None,
         cmake_generator: None,
         install_args: Vec::new(),
         jobs_make: 1,
@@ -221,6 +260,8 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
     assert_eq!(map["gt_cv_locale_tr_utf8"], "none");
     assert_eq!(map["gt_cv_locale_en_utf8"], "none");
     assert!(map["PKG_CONFIG_LIBDIR"].ends_with("usr/lib/pkgconfig"));
+    assert!(!map.contains_key("PKG_CONFIG_SYSROOT_DIR"));
+    assert_eq!(map["PKG_CONFIG"], "pkg-config --static");
     let include = format!("-I{}/usr/include", dep.display());
     let library = format!("-L{}/usr/lib -L{}/usr/lib64", dep.display(), dep.display());
     assert_eq!(map["CPPFLAGS"], include);
@@ -266,6 +307,13 @@ fn execute_step_records_the_log() {
     let output = execute_step(&planned, &env, 5, temp.path()).expect("step");
     assert_eq!(output.exit, Some(0));
     assert!(output.text.contains("hello"));
+}
+
+#[test]
+fn cmake_system_name_follows_the_host_alias() {
+    assert_eq!(cmake_system_name(HostAlias::Linux), "Linux");
+    assert_eq!(cmake_system_name(HostAlias::Freebsd), "FreeBSD");
+    assert_eq!(cmake_system_name(HostAlias::Raven), "Generic");
 }
 
 #[test]

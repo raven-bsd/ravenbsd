@@ -11,6 +11,7 @@ pub(crate) mod asprintf;
 pub(crate) mod ext_support;
 pub(crate) mod file;
 pub(crate) mod fmtcheck;
+pub(crate) mod fmtcheck_alias;
 pub(crate) mod getpass;
 pub(crate) mod gets;
 pub(crate) mod open_wmemstream;

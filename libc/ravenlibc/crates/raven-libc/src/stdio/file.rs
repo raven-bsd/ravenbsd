@@ -631,6 +631,26 @@ pub(crate) unsafe extern "C" fn fmemopen_impl(
     }
 }
 
+/// `fopencookie`.
+///
+/// # Safety
+/// `mode` is NUL terminated; `io` carries the caller's cookie callbacks.
+pub(crate) unsafe extern "C" fn fopencookie_impl(
+    cookie: *mut c_void,
+    mode: *const c_char,
+    io: raven_libc_stdio::CookieIo,
+) -> *mut ShellFile {
+    if mode.is_null() {
+        return crate::ffi::ret::null(Errno::from_generated(raven_libc_abi::errno::EINVAL));
+    }
+    // SAFETY: the mode is NUL terminated.
+    let mode = unsafe { crate::ffi::cstr::slice(mode) };
+    match raven_libc_stdio::fopencookie(streams().state(), cookie, mode, io) {
+        Ok(pointer) => pointer,
+        Err(error) => fail_ptr(error),
+    }
+}
+
 /// `open_memstream`.
 ///
 /// # Safety

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The five implemented builders: command vectors only, no process spawn here (section 4.5).
+//! The six implemented builders: command vectors only, no process spawn here (section 4.5).
 
 use std::path::{Path, PathBuf};
 
@@ -139,12 +139,21 @@ pub fn plan(
     let mut resolved = package.clone();
     resolved.configure = expand_configure(&package.configure, deps)?;
     let package = &resolved;
+    let mut ctx = ctx.clone();
+    if let Some(value) = package.host_alias.as_deref() {
+        let Some(alias) = HostAlias::parse(value) else {
+            bail!("host-alias-invalid:{value}");
+        };
+        ctx.host_alias = alias;
+    }
+    let ctx = &ctx;
     let jobs = package.jobs_make;
     match kind {
         "ac" => Ok(autotools(package, ctx, src, dest, jobs)),
         "cf" => Ok(custom_configure(package, ctx, src, dest, jobs)),
+        "bs" => Ok(build_script(package, ctx, src, dest)),
         "mk" => Ok(make_only(package, ctx, src, dest, jobs)),
-        "cm" => Ok(cmake(package, ctx, src, build, dest)),
+        "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
         other => bail!("builder-not-implemented:{other}"),
     }
@@ -219,6 +228,9 @@ fn autotools(
         {
             let mut args = vec!["install".to_string()];
             args.push(format!("DESTDIR={}", dest.display()));
+            // PHP and a few other upstreams stage installs with INSTALL_ROOT
+            // instead of DESTDIR; both point at the same destination.
+            args.push(format!("INSTALL_ROOT={}", dest.display()));
             args.extend(package.install_args.iter().cloned());
             args
         },
@@ -370,6 +382,71 @@ fn custom_configure(
     steps
 }
 
+/// The `TARGET_OS` spelling a package's `Build.sh` understands.
+fn target_os(alias: HostAlias) -> &'static str {
+    match alias {
+        HostAlias::Raven | HostAlias::Linux => "Linux",
+        HostAlias::Freebsd => "FreeBSD",
+    }
+}
+
+/// A source tree with its own `Build.sh` (mksh) instead of configure/make.
+fn build_script(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    dest: &Path,
+) -> Vec<PlannedStep> {
+    let mut args = vec!["Build.sh".to_string()];
+    args.extend(package.build_args.iter().cloned());
+    let mut steps = vec![
+        PlannedStep::new("build", "sh", args, src)
+            .with_env("CC", ctx.wrapper.display().to_string())
+            .with_env("CXX", ctx.wrapper.display().to_string())
+            .with_env("AR", ctx.ar.clone())
+            .with_env("TARGET_OS", target_os(ctx.host_alias)),
+    ];
+    if package.install {
+        if let Some(script) = &package.install_script {
+            steps.push(
+                PlannedStep::new("install", "sh", vec![script.clone()], src)
+                    .with_env("DESTDIR", dest.display().to_string())
+                    .with_env("PREFIX", "/usr"),
+            );
+            return steps;
+        }
+        let binary = package.name.clone();
+        let manual = format!("{binary}.1");
+        steps.push(PlannedStep::new(
+            "install-binary",
+            "install",
+            vec![
+                "-D".to_string(),
+                "-m".to_string(),
+                "0555".to_string(),
+                binary.clone(),
+                dest.join(format!("usr/bin/{binary}")).display().to_string(),
+            ],
+            src,
+        ));
+        steps.push(PlannedStep::new(
+            "install-man",
+            "install",
+            vec![
+                "-D".to_string(),
+                "-m".to_string(),
+                "0444".to_string(),
+                manual.clone(),
+                dest.join(format!("usr/share/man/man1/{manual}"))
+                    .display()
+                    .to_string(),
+            ],
+            src,
+        ));
+    }
+    steps
+}
+
 fn make_only(
     package: &Package,
     ctx: &BuildContext,
@@ -405,8 +482,13 @@ fn cmake(
     src: &Path,
     build: &Path,
     dest: &Path,
+    deps: &[(String, PathBuf)],
 ) -> Vec<PlannedStep> {
-    let src = &cmake_root(src);
+    let root = src;
+    let src = &match &package.cmake_source {
+        Some(subdir) => root.join(subdir),
+        None => cmake_root(root),
+    };
     let build = build.to_path_buf();
     let mut args = vec![
         "-S".to_string(),
@@ -423,6 +505,22 @@ fn cmake(
         "-DCMAKE_BUILD_TYPE=Release".to_string(),
     ];
     args.extend(package.configure.iter().cloned());
+    if let Some(cache) = &package.cmake_cache {
+        args.push("-C".to_string());
+        args.push(src.join(cache).display().to_string());
+    }
+    if let Some(dep) = &package.cmake_abi_include
+        && let Some((_, prefix)) = deps.iter().find(|(name, _)| name == dep)
+    {
+        args.push(format!(
+            "-DLIBCXX_CXX_ABI_INCLUDE_PATHS={}/include/c++/v1",
+            prefix.display()
+        ));
+    }
+    if root.join("llvm").is_dir() {
+        args.push(format!("-DLLVM_PATH={}", root.join("llvm").display()));
+        args.push("-DLLVM_INCLUDE_TESTS=OFF".to_string());
+    }
     vec![
         PlannedStep::new("configure", "cmake", args, src),
         PlannedStep::new(

@@ -17,7 +17,7 @@ LOG=${RAVEN_WORLD_LOG:-}
 COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
 ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
-mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=
+mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0
 case "$1" in
   -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
 esac
@@ -35,8 +35,10 @@ for a in "$@"; do
     -Wp,-MMD,*) mflag=1; MF=${a#-Wp,-MMD,} ;;
     -shared) shared=1 ;;
     -r|-Wl,-r) partial=1 ;;
+    -pthread|-pthreads) pthread=1 ;;
   esac
 done
+if [ "$pthread" = 1 ]; then COMMON="$COMMON -D_REENTRANT"; fi
 if [ "$mode" = compile ] && [ "$mflag" = 1 ]; then
   n=$#; i=0
   while [ $i -lt $n ]; do
@@ -90,9 +92,11 @@ candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a
 if [ -f "$candidate" ]; then BUILTINS=$candidate; fi
 fi
 UNWIND=
+if [ -f "$SYSROOT/usr/lib/libunwind.a" ]; then UNWIND="$SYSROOT/usr/lib/libunwind.a"; else
 libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)
 if [ -n "$libgcc" ] && [ -f "${libgcc%/*}/libgcc_eh.a" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi
-clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
+fi
+clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
   "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS $UNWIND "$SYSROOT/usr/lib/crtn.o"
 chmod a-x "$OUT" 2>/dev/null || true
 "#;
@@ -144,6 +148,79 @@ fn the_wrapper_never_inherits_a_host_target_define() {
 }
 
 #[test]
+fn the_cxx_driver_uses_the_target_libcxx_only() {
+    let script = cxx_wrapper_script(Path::new("/w/sysroot"));
+    assert!(script.contains("-stdlib=libc++"));
+    assert!(script.contains("-I\"$SYSROOT/usr/include/c++/v1\""));
+    assert!(script.contains("-lc++ -lcxxrt -lunwind"));
+    assert!(script.contains("if [ \"$a\" = -nostdinc++ ]; then CXXINC=; fi"));
+    assert!(!script.contains("-I/usr/include/c++"));
+    assert!(!script.contains("-L/usr/lib"));
+}
+
+fn run_cxx_driver(temp: &TempDir, sysroot: &Path, args: &[&str]) -> Vec<String> {
+    let bin = temp.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    write(
+        &bin.join("raven-cc"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\n",
+    );
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut permissions = std::fs::metadata(bin.join("raven-cc"))
+        .expect("meta")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(bin.join("raven-cc"), permissions).expect("chmod");
+    write_cxx_wrapper(&bin.join("raven-c++"), sysroot).expect("write cxx");
+    let args_file = temp.join("cxx-args.txt");
+    let output = Command::new("sh")
+        .arg(bin.join("raven-c++"))
+        .args(args)
+        .env("ARGS_FILE", &args_file)
+        .output()
+        .expect("cxx driver");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::read_to_string(&args_file)
+        .expect("args")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_cxx_driver_adds_the_sysroot_include_by_default() {
+    let temp = TempDir::new("cxx-default-include");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["-c", "a.cc"]);
+    assert!(
+        args.iter()
+            .any(|arg| arg == "-I/w/sysroot/usr/include/c++/v1")
+    );
+    assert_eq!(args.last().map(String::as_str), Some("-lunwind"));
+}
+
+#[test]
+fn nostdincxx_suppresses_the_cxx_driver_default_include() {
+    let temp = TempDir::new("cxx-nostdincxx");
+    let args = run_cxx_driver(
+        &temp,
+        Path::new("/w/sysroot"),
+        &["-nostdinc++", "-c", "a.cc"],
+    );
+    assert!(!args.iter().any(|arg| arg.contains("include/c++/v1")));
+}
+
+#[test]
+fn the_wrapper_defines_reentrant_for_pthread() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    assert!(script.contains("-pthread|-pthreads"));
+    assert!(script.contains("-D_REENTRANT"));
+}
+
+#[test]
 fn the_wrapper_forces_the_two_warnings() {
     let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
     assert!(script.contains("-Werror=implicit-function-declaration"));
@@ -189,6 +266,7 @@ fn a_link_mode_parses_both_values() {
 fn the_toolchain_cmake_matches_the_golden() {
     let text = toolchain_cmake(
         "x86_64",
+        "FreeBSD",
         Path::new("/w/out/x86_64/bin/raven-cc"),
         Path::new("/w/sysroot"),
         &[],
@@ -198,6 +276,8 @@ fn the_toolchain_cmake_matches_the_golden() {
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 set(CMAKE_C_COMPILER /w/out/x86_64/bin/raven-cc)
 set(CMAKE_C_COMPILER_TARGET x86_64-unknown-ravenbsd)
+set(CMAKE_CXX_COMPILER /w/out/x86_64/bin/raven-c++)
+set(CMAKE_CXX_COMPILER_TARGET x86_64-unknown-ravenbsd)
 set(CMAKE_SYSROOT /w/sysroot)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
 set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
@@ -215,6 +295,7 @@ set(CMAKE_PROJECT_INCLUDE ${CMAKE_CURRENT_LIST_FILE})
 fn the_toolchain_cmake_lists_dependency_roots() {
     let text = toolchain_cmake(
         "x86_64",
+        "FreeBSD",
         Path::new("/w/out/x86_64/bin/raven-cc"),
         Path::new("/w/sysroot"),
         &[

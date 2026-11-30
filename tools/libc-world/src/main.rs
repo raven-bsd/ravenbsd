@@ -792,6 +792,14 @@ fn find_tool(path: &str, name: &str) -> Option<String> {
     None
 }
 
+fn cmake_system_name(alias: HostAlias) -> &'static str {
+    match alias {
+        HostAlias::Linux => "Linux",
+        HostAlias::Freebsd => "FreeBSD",
+        HostAlias::Raven => "Generic",
+    }
+}
+
 fn run_build(
     selection: &[&Package],
     options: &BuildOptions,
@@ -801,10 +809,12 @@ fn run_build(
     let arch_dir = options.out.join(&options.arch);
     let wrapper = arch_dir.join("bin/raven-cc");
     wrapper::write_wrapper(&wrapper, &options.arch, &options.sysroot, options.link)?;
+    wrapper::write_cxx_wrapper(&arch_dir.join("bin/raven-c++"), &options.sysroot)?;
     let toolchain = arch_dir.join("toolchain.cmake");
     wrapper::write_toolchain_cmake(
         &toolchain,
         &options.arch,
+        cmake_system_name(options.host_alias),
         &wrapper,
         &options.sysroot,
         &[],
@@ -940,7 +950,14 @@ fn build_one(
     dep_prefixes: &[(String, PathBuf)],
 ) -> Result<PackageResult> {
     let mut result = PackageResult::new(package.n, &package.name, &package.version, "placeholder");
-    result.host_alias = options.host_alias.as_str().to_string();
+    // The row may pin the configure host (a package with a real BSD path); report the host that
+    // configure actually received, not only the CLI default.
+    let effective_host = package
+        .host_alias
+        .as_deref()
+        .and_then(HostAlias::parse)
+        .unwrap_or(options.host_alias);
+    result.host_alias = effective_host.as_str().to_string();
     result.link = options.link.as_str().to_string();
     if package.version == "PLACEHOLDER" {
         result.failure = Some(libc_world::model::Failure {
@@ -1032,6 +1049,7 @@ fn build_one(
         wrapper::write_toolchain_cmake(
             &toolchain,
             &options.arch,
+            cmake_system_name(options.host_alias),
             &ctx.wrapper,
             &options.sysroot,
             deps,
@@ -1089,7 +1107,7 @@ fn build_one(
     }
     let extraction = extract::scan(
         &tools.nm,
-        &[src.clone(), build.clone(), dest.clone()],
+        &scan_roots(package, &src, &build, &dest),
         &options.arch,
         &options.sysroot,
         &log,
@@ -1270,9 +1288,16 @@ fn step_environment(
         ("CPPFLAGS".to_string(), includes.join(" ")),
         ("LDFLAGS".to_string(), library_paths.join(" ")),
         ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
+        // The gate links static archives, so pkg-config must report the
+        // Libs.private entries (for example libxml2's -lz -llzma) as well.
+        ("PKG_CONFIG".to_string(), "pkg-config --static".to_string()),
         ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
         ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
         ("CMAKE_LIBRARY_PATH".to_string(), libraries_cmake.join(":")),
+        // Staged dependency .pc files carry absolute target prefixes. Setting
+        // PKG_CONFIG_SYSROOT_DIR would prepend the sysroot to those absolute
+        // paths and break them. Sysroot .pc files use /usr prefixes, which the
+        // compiler already maps through --sysroot; the variable stays unset.
         (
             "PKG_CONFIG_LIBDIR".to_string(),
             options
@@ -1280,10 +1305,6 @@ fn step_environment(
                 .join("usr/lib/pkgconfig")
                 .display()
                 .to_string(),
-        ),
-        (
-            "PKG_CONFIG_SYSROOT_DIR".to_string(),
-            options.sysroot.display().to_string(),
         ),
         (
             "HOME".to_string(),
@@ -1347,6 +1368,16 @@ fn execute_step(
         spec = spec.with_env(key.clone(), value.clone());
     }
     run::run(&spec)
+}
+
+/// Roots for the symbol scan. A CMake monorepo build stages only its install
+/// tree; walking the whole LLVM source tree for objects is pointless and slow.
+fn scan_roots(package: &Package, src: &Path, build: &Path, dest: &Path) -> Vec<PathBuf> {
+    if package.cmake_source.is_some() {
+        vec![dest.to_path_buf()]
+    } else {
+        vec![src.to_path_buf(), build.to_path_buf(), dest.to_path_buf()]
+    }
 }
 
 fn directory_size(directory: &Path) -> Result<u64> {

@@ -66,6 +66,11 @@ pub struct Package {
     pub tier: u8,
     /// Build key (`ac`, `cm`, `me`, `mk`, `ca`, `go`, `py`, `cf`, `kc`, `b2`).
     pub build: String,
+    /// Configure host alias for this row (`raven`, `linux`, `freebsd`). `None` uses the CLI
+    /// default. A package with a real BSD upstream path asks for `freebsd` so its configure
+    /// disables Linux-only programs and constants instead of trusting a Linux host.
+    #[serde(default)]
+    pub host_alias: Option<String>,
     /// Version, or `PLACEHOLDER`.
     pub version: String,
     /// Upstream URL, or `PLACEHOLDER`.
@@ -91,6 +96,9 @@ pub struct Package {
     /// Extra `make` arguments.
     #[serde(default)]
     pub make_args: Vec<String>,
+    /// Extra arguments for a `bs` build script (`Build.sh`).
+    #[serde(default)]
+    pub build_args: Vec<String>,
     /// Parallel make width inside the package.
     #[serde(default = "default_jobs")]
     pub jobs_make: u32,
@@ -100,6 +108,18 @@ pub struct Package {
     /// Subdirectory that holds the makefile (`mk` trees such as `unzip/unix`).
     #[serde(default)]
     pub make_dir: Option<String>,
+    /// Subdirectory that holds the CMake project (`cm` monorepo subprojects).
+    #[serde(default)]
+    pub cmake_source: Option<String>,
+    /// Initial CMake cache file, relative to the CMake source directory.
+    #[serde(default)]
+    pub cmake_cache: Option<String>,
+    /// Staged dependency whose `include/c++/v1` is the C++ ABI include path.
+    #[serde(default)]
+    pub cmake_abi_include: Option<String>,
+    /// Install script for a `bs` build (`Install.sh`), run after the build.
+    #[serde(default)]
+    pub install_script: Option<String>,
     /// CMake generator override for trees that need a non-Ninja generator.
     #[serde(default)]
     pub cmake_generator: Option<String>,

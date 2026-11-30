@@ -324,6 +324,7 @@ endservent
 endspent
 endttyent
 endusershell
+endutent
 endutxent
 environ
 epoll_create
@@ -485,6 +486,7 @@ fmtcheck
 fmtmsg
 fnmatch
 fopen
+fopencookie
 fopen64
 fork
 forkpty
@@ -665,6 +667,8 @@ getttyent
 getttynam
 getuid
 getusershell
+getutent
+getutline
 getutxent
 getutxid
 getutxline
@@ -1034,6 +1038,7 @@ posix_madvise
 posix_memalign
 posix_openpt
 posix_spawn
+posix_spawn_file_actions_addchdir
 posix_spawn_file_actions_addchdir_np
 posix_spawn_file_actions_addclose
 posix_spawn_file_actions_addclosefrom_np
@@ -1208,6 +1213,7 @@ putpwent
 pw_dup
 puts
 putspent
+pututline
 pututxline
 putw
 putwc
@@ -1294,6 +1300,7 @@ scalbnl
 scan_scaled
 scandir
 scanf
+__sched_cpucount
 sched_get_priority_max
 sched_get_priority_min
 sched_getaffinity
@@ -1378,6 +1385,7 @@ setstate
 setttyent
 setuid
 setusershell
+setutent
 setutxent
 setvbuf
 shm_open
@@ -1837,6 +1845,12 @@ adjtimex
 ntp_adjtime
 settimeofday
 getdomainname
+mallinfo
+mallinfo2
+sbrk
+valloc
+b64_ntop
+gettid
 # private
 __raven_init_main_thread
 __raven_libc_init
