@@ -162,6 +162,19 @@ fn trace_writes_all_threads_without_a_filter() {
 }
 
 #[test]
+fn finite_trace_preserves_unread_matching_records() {
+    let fake = Fake::default();
+    fake.records
+        .borrow_mut()
+        .extend([record_from(1, 5), record_from(2, 5), record_from(3, 5)]);
+    let consumer = Consumer::new(fake);
+    let mut first = String::new();
+    consumer.trace(2, Some(5), &mut first).unwrap();
+    let mut second = String::new();
+    assert_eq!(consumer.trace(1, Some(5), &mut second).unwrap().shown, 1);
+}
+
+#[test]
 fn trace_stops_at_the_finite_count() {
     let fake = Fake::default();
     fake.records
