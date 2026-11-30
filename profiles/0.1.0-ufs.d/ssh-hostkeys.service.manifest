@@ -2,18 +2,25 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # S786: one-shot host-key generation on the writable UFS root. The key lives
-# under /etc/ssh so it survives a reboot; the command is idempotent and leaves
-# an existing key in place. `-f` is used instead of `-A` because the K200
-# configure baked an absolute host path into SSHDIR.
+# under /etc/ssh so it survives a reboot. The command is idempotent: it exits 0
+# when the key already exists and only runs ssh-keygen when it is missing.
+#
+# The root-resident `brush` shell runs the test and the root-resident
+# ssh-keygen; `rsh` cannot, because its spawn reads the bootstrap initfs only.
+# `exec` keeps the one-shot child's exit status as the service status.
 #
 # /var/empty is staged read-only in the image; sshd's privilege-separation
 # chroot requires it before the daemon starts.
 
 name = "ssh-hostkeys"
-exec = "/bin/rsh"
-args = ["/bin/rsh", "-c", "export OPENSSL_CONF=/dev/null; export OPENSSL_MODULES=/nonexistent; /bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key || true"]
+exec = "/bin/brush"
+args = ["/bin/brush", "-c", "test -f /etc/ssh/ssh_host_ed25519_key || exec /bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key"]
 needs = ["vfsd"]
 readiness = "exit"
 restart = "never"
 max_restarts = 0
 required = true
+
+[env]
+OPENSSL_CONF = "/dev/null"
+OPENSSL_MODULES = "/nonexistent"

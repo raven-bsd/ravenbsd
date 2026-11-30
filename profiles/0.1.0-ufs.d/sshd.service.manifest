@@ -3,6 +3,12 @@
 #
 # S786: the unmodified upstream OpenSSH server for the UFS product image.
 #
+# The service exec path is the root-resident `/sbin/sshd`: svcd spawns a
+# service's exec from the mounted root after the pivot. The earlier release
+# profile used `/bin/rsh -c /sbin/sshd`, but rsh's spawn loads from the
+# bootstrap initfs only, so on a persistent UFS root it cannot start a
+# root-resident daemon.
+#
 # -D keeps the listener in the foreground so svcd supervises the real process.
 # -E writes the daemon log to /tmp: services start with no stdio fds. -f pins
 # the target config path because the K200 configure baked an absolute host
@@ -13,8 +19,8 @@
 # so svcd's first connection cannot race the listener bind.
 
 name = "sshd"
-exec = "/bin/rsh"
-args = ["/bin/rsh", "-c", "export OPENSSL_CONF=/dev/null; export OPENSSL_MODULES=/nonexistent; /sbin/sshd -D -E /tmp/sshd.log -f /etc/ssh/sshd_config"]
+exec = "/sbin/sshd"
+args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
 readiness = "file"
 ready_file = "/tmp/sshd.log"
@@ -23,3 +29,7 @@ ready_timeout_ms = 30_000
 restart = "never"
 max_restarts = 0
 required = true
+
+[env]
+OPENSSL_CONF = "/dev/null"
+OPENSSL_MODULES = "/nonexistent"
