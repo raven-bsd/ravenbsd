@@ -323,7 +323,10 @@ fn autotools_install_passes_destdir() {
         .iter()
         .find(|step| step.name == "install")
         .expect("install");
-    assert_eq!(install.args, vec!["install", "DESTDIR=/w/pkg/dest"]);
+    assert_eq!(
+        install.args,
+        vec!["install", "DESTDIR=/w/pkg/dest", "INSTALL_ROOT=/w/pkg/dest"]
+    );
 }
 
 #[test]
@@ -346,7 +349,12 @@ fn autotools_install_passes_install_args() {
         .expect("install");
     assert_eq!(
         install.args,
-        vec!["install", "DESTDIR=/w/pkg/dest", "install-private-headers"]
+        vec![
+            "install",
+            "DESTDIR=/w/pkg/dest",
+            "INSTALL_ROOT=/w/pkg/dest",
+            "install-private-headers"
+        ]
     );
 }
 

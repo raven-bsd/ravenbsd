@@ -219,6 +219,9 @@ fn autotools(
         {
             let mut args = vec!["install".to_string()];
             args.push(format!("DESTDIR={}", dest.display()));
+            // PHP and a few other upstreams stage installs with INSTALL_ROOT
+            // instead of DESTDIR; both point at the same destination.
+            args.push(format!("INSTALL_ROOT={}", dest.display()));
             args.extend(package.install_args.iter().cloned());
             args
         },

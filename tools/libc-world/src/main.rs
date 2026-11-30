@@ -1270,9 +1270,16 @@ fn step_environment(
         ("CPPFLAGS".to_string(), includes.join(" ")),
         ("LDFLAGS".to_string(), library_paths.join(" ")),
         ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
+        // The gate links static archives, so pkg-config must report the
+        // Libs.private entries (for example libxml2's -lz -llzma) as well.
+        ("PKG_CONFIG".to_string(), "pkg-config --static".to_string()),
         ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
         ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
         ("CMAKE_LIBRARY_PATH".to_string(), libraries_cmake.join(":")),
+        // Staged dependency .pc files carry absolute target prefixes. Setting
+        // PKG_CONFIG_SYSROOT_DIR would prepend the sysroot to those absolute
+        // paths and break them. Sysroot .pc files use /usr prefixes, which the
+        // compiler already maps through --sysroot; the variable stays unset.
         (
             "PKG_CONFIG_LIBDIR".to_string(),
             options
@@ -1280,10 +1287,6 @@ fn step_environment(
                 .join("usr/lib/pkgconfig")
                 .display()
                 .to_string(),
-        ),
-        (
-            "PKG_CONFIG_SYSROOT_DIR".to_string(),
-            options.sysroot.display().to_string(),
         ),
         (
             "HOME".to_string(),
