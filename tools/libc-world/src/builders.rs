@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The five implemented builders: command vectors only, no process spawn here (section 4.5).
+//! The six implemented builders: command vectors only, no process spawn here (section 4.5).
 
 use std::path::{Path, PathBuf};
 
@@ -151,6 +151,7 @@ pub fn plan(
     match kind {
         "ac" => Ok(autotools(package, ctx, src, dest, jobs)),
         "cf" => Ok(custom_configure(package, ctx, src, dest, jobs)),
+        "bs" => Ok(build_script(package, ctx, src, dest)),
         "mk" => Ok(make_only(package, ctx, src, dest, jobs)),
         "cm" => Ok(cmake(package, ctx, src, build, dest)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
@@ -374,6 +375,58 @@ fn custom_configure(
                 "install".to_string(),
                 format!("DESTDIR={}", dest.display()),
                 "PREFIX=/usr".to_string(),
+            ],
+            src,
+        ));
+    }
+    steps
+}
+
+/// The `TARGET_OS` spelling a package's `Build.sh` understands.
+fn target_os(alias: HostAlias) -> &'static str {
+    match alias {
+        HostAlias::Raven | HostAlias::Linux => "Linux",
+        HostAlias::Freebsd => "FreeBSD",
+    }
+}
+
+/// A source tree with its own `Build.sh` (mksh) instead of configure/make.
+fn build_script(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    dest: &Path,
+) -> Vec<PlannedStep> {
+    let mut args = vec!["Build.sh".to_string()];
+    args.extend(package.build_args.iter().cloned());
+    let mut steps = vec![
+        PlannedStep::new("build", "sh", args, src)
+            .with_env("CC", ctx.wrapper.display().to_string())
+            .with_env("AR", ctx.ar.clone())
+            .with_env("TARGET_OS", target_os(ctx.host_alias)),
+    ];
+    if package.install {
+        steps.push(PlannedStep::new(
+            "install-binary",
+            "install",
+            vec![
+                "-D".to_string(),
+                "-m".to_string(),
+                "0555".to_string(),
+                "mksh".to_string(),
+                dest.join("usr/bin/mksh").display().to_string(),
+            ],
+            src,
+        ));
+        steps.push(PlannedStep::new(
+            "install-man",
+            "install",
+            vec![
+                "-D".to_string(),
+                "-m".to_string(),
+                "0444".to_string(),
+                "mksh.1".to_string(),
+                dest.join("usr/share/man/man1/mksh.1").display().to_string(),
             ],
             src,
         ));

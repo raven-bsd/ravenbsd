@@ -88,7 +88,7 @@ tests = "none"
 n = 5
 name = "mksh"
 tier = 4
-build = "cf"
+build = "bs"
 version = "59c-41"
 url = "http://deb.debian.org/debian/pool/main/m/mksh/mksh_59c.orig.tar.gz"
 sha256 = "77ae1665a337f1c48c61d6b961db3e52119b38e58884d1c89684af31f87bc506"
@@ -99,8 +99,10 @@ stresses = "`sigsetjmp`, `$RANDOM`, locale"
 configure = []
 flag_notes = {}
 make_args = []
+build_args = ["-r"]
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 6

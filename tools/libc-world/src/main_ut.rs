@@ -142,6 +142,7 @@ fn package() -> Package {
         configure: Vec::new(),
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
+        build_args: Vec::new(),
         make_dir: None,
         cmake_generator: None,
         install_args: Vec::new(),
