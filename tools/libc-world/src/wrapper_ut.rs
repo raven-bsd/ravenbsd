@@ -14,7 +14,7 @@ set -eu
 TRIPLE=x86_64-unknown-ravenbsd
 SYSROOT=/w/sysroot
 LOG=${RAVEN_WORLD_LOG:-}
-COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
+COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
 ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
 mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0
@@ -97,7 +97,7 @@ libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)
 if [ -n "$libgcc" ] && [ -f "${libgcc%/*}/libgcc_eh.a" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi
 fi
 clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
-  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS $UNWIND "$SYSROOT/usr/lib/crtn.o"
+  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" $BUILTINS $UNWIND -lc "$SYSROOT/usr/lib/crtn.o"
 chmod a-x "$OUT" 2>/dev/null || true
 "#;
 
@@ -143,6 +143,7 @@ fn the_wrapper_header_says_generated() {
 fn the_wrapper_never_inherits_a_host_target_define() {
     let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
     assert!(script.contains("-D__unix__=1"));
+    assert!(script.contains("-D__ELF__=1"));
     assert!(script.contains("-D__ravenbsd__=1"));
     assert!(!script.contains("-D_GNU_SOURCE"));
 }

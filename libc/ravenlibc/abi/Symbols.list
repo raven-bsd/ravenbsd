@@ -937,6 +937,7 @@ modf
 modff
 modfl
 mprotect
+mremap
 mq_close
 mq_getattr
 mq_notify
