@@ -1,0 +1,44 @@
+Reason: platform: the Debian dfsg repack strips files from vendor/ and patches 0002-0004 edit vendored manifests, so drop the checksum entries for absent or changed files before the bootstrap build; cargo no longer refuses the vendored directory source
+Class: platform
+--- a/src/bootstrap/bootstrap.py
++++ b/src/bootstrap/bootstrap.py
+@@ -997,6 +997,39 @@
+         """
+         return os.path.join(self.bootstrap_out(), "debug", "bootstrap")
+ 
++    def prune_vendor_checksums(self):
++        """The Debian dfsg repack strips files from vendor/ and the packaged
++        patches edit some vendored manifests; drop the checksum entries for
++        files that are absent or changed so cargo's vendored directory source
++        still loads."""
++        import json
++
++        vendor = os.path.join(self.rust_root, "vendor")
++        if not os.path.isdir(vendor):
++            return
++        for name in os.listdir(vendor):
++            path = os.path.join(vendor, name, ".cargo-checksum.json")
++            if not os.path.isfile(path):
++                continue
++            with open(path) as fh:
++                data = json.load(fh)
++            files = data.get("files", {})
++            kept = {}
++            for key, value in files.items():
++                full = os.path.join(vendor, name, key)
++                if not os.path.exists(full):
++                    continue
++                digest = hashlib.sha256()
++                with open(full, "rb") as fh:
++                    for chunk in iter(lambda: fh.read(65536), b""):
++                        digest.update(chunk)
++                if digest.hexdigest() == value:
++                    kept[key] = value
++            if len(kept) != len(files):
++                data["files"] = kept
++                with open(path, "w") as fh:
++                    json.dump(data, fh)
++
+     def build_bootstrap(self):
+         """Build bootstrap"""
+         self.prune_vendor_checksums()

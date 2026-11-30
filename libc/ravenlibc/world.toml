@@ -1512,7 +1512,8 @@ tarball = "rustc_1.85.1+dfsg1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`libc` crate expectations: layouts, constants, `pthread`"
-configure = []
+overlay = "rustc-vendor-windows.tar.gz"
+configure = ["--llvm-config={env:LLVM_CONFIG}", "--set=build.optimized-compiler-builtins=false", "--set=rust.deny-warnings=false"]
 flag_notes = {}
 make_args = []
 jobs_make = 4

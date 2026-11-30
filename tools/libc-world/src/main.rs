@@ -710,6 +710,7 @@ struct Tools {
     patch: String,
     make: String,
     host_cc: String,
+    pkg_config: String,
     cmake: Option<String>,
     ninja: Option<String>,
     path: String,
@@ -731,6 +732,7 @@ impl Tools {
             patch: find("patch").unwrap_or_else(|| "patch".to_string()),
             make: find("make").unwrap_or_else(|| "make".to_string()),
             host_cc: find("cc").unwrap_or_else(|| "cc".to_string()),
+            pkg_config: find("pkg-config").unwrap_or_else(|| "pkg-config".to_string()),
             cmake: find("cmake"),
             ninja: find("ninja"),
             path,
@@ -1231,6 +1233,25 @@ fn dependency_prefixes(
         .collect()
 }
 
+/// A `pkg-config` wrapper that adds `--static`, so both shell invocations and build
+/// scripts that exec `PKG_CONFIG` get the `Libs.private` entries. A bare
+/// `pkg-config --static` value breaks crates that exec the variable as a program.
+fn pkg_config_wrapper(log: &Path, real: &str) -> String {
+    let Some(directory) = log.parent() else {
+        return format!("{real} --static");
+    };
+    let path = directory.join("pkg-config-static");
+    let script = format!("#!/bin/sh\nexec {real} --static \"$@\"\n");
+    if fs::write(&path, script).is_err() {
+        return format!("{real} --static");
+    }
+    use std::os::unix::fs::PermissionsExt;
+    if fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).is_err() {
+        return format!("{real} --static");
+    }
+    path.display().to_string()
+}
+
 fn step_environment(
     package: &Package,
     options: &BuildOptions,
@@ -1304,7 +1325,7 @@ fn step_environment(
         ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
         // The gate links static archives, so pkg-config must report the
         // Libs.private entries (for example libxml2's -lz -llzma) as well.
-        ("PKG_CONFIG".to_string(), "pkg-config --static".to_string()),
+        ("PKG_CONFIG".to_string(), pkg_config_wrapper(log, &tools.pkg_config)),
         ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
         ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
         ("CMAKE_LIBRARY_PATH".to_string(), libraries_cmake.join(":")),

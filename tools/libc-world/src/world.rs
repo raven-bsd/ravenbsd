@@ -35,6 +35,26 @@ pub fn dependency_placeholders(flag: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// Environment placeholders in a configure flag: `{env:NAME}` is replaced with the value of
+/// `NAME` from the build environment.
+pub fn env_placeholders(flag: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let mut rest = flag;
+    while let Some(start) = rest.find("{env:") {
+        let after = &rest[start + "{env:".len()..];
+        let Some(end) = after.find('}') else {
+            bail!("unterminated environment placeholder in `{flag}`");
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            bail!("empty environment placeholder in `{flag}`");
+        }
+        names.push(name.to_string());
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
 /// Optional-package weight table.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Weights {
@@ -346,6 +366,7 @@ impl World {
                 );
             }
             for flag in &package.configure {
+                env_placeholders(flag)?;
                 for dependency in dependency_placeholders(flag)? {
                     if !package.needs.iter().any(|need| need == &dependency) {
                         bail!(
