@@ -43,12 +43,16 @@ fn query_returns_the_byte_exact_break() {
 #[test]
 fn a_growth_that_crosses_no_page_maps_nothing() {
     let mut state = image(1);
-    let base = state.mapped_end();
-    let change = state.plan(base.saturating_sub(1), INFINITE).unwrap();
+    let base = state.base();
+    // Move the byte-exact break into the page first: a page-aligned base plus one byte is a
+    // real grow, after which a small downward move stays inside the mapped page.
+    let grown = state.plan(base.saturating_add(17), INFINITE).unwrap();
+    state.commit(grown);
+    let change = state.plan(base.saturating_add(10), INFINITE).unwrap();
     assert_eq!(change.action(), BreakAction::None);
     state.commit(change);
-    assert_eq!(state.mapped_end(), base);
-    assert_eq!(state.current(), base.saturating_sub(1));
+    assert_eq!(state.mapped_end(), base.saturating_add(PAGE));
+    assert_eq!(state.current(), base.saturating_add(10));
 }
 
 #[test]

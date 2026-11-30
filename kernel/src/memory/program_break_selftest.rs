@@ -179,7 +179,11 @@ fn adapter_check() {
         fail(20);
     }
 
-    // Bounds and limits are rejected before any mapping work.
+    // Bounds and limits are rejected before any mapping work. The byte-exact edge matters:
+    // `base - 1` rounds up to `base`, so a rounded comparison would accept a break below base.
+    if state.plan(state.base().saturating_sub(1), u64::MAX) != Err(Errno::EINVAL) {
+        fail(21);
+    }
     if state.plan(state.base().saturating_sub(PAGE_SIZE), u64::MAX) != Err(Errno::EINVAL) {
         fail(21);
     }

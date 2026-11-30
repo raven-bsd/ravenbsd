@@ -158,8 +158,10 @@ impl ProgramBreak {
                 action: BreakAction::None,
             });
         }
-        if end < self.base {
+        if requested < self.base {
             // brk.2: "the break may not be set to an address below its initial position".
+            // The comparison is byte-exact: `base - 1` rounds up to `base`, so comparing the
+            // rounded end would silently accept an address below the initial break.
             return Err(Errno::EINVAL);
         }
         let old_end = checked_round_page(self.current).ok_or(Errno::ENOMEM)?;
