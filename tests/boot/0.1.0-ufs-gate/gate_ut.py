@@ -208,6 +208,14 @@ class ImageMarkerTest(unittest.TestCase):
             handle.flush()
             self.assertFalse(gate.image_contains(handle.name, b"S786-UFS-RW-OK"))
 
+    def test_str_marker_is_encoded(self):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile() as handle:
+            handle.write(b"\0" * 4096 + b"S786-UFS-RW-OK" + b"\0" * 4096)
+            handle.flush()
+            self.assertTrue(gate.image_contains(handle.name, "S786-UFS-RW-OK"))
+
 
 class ParseArgsTest(unittest.TestCase):
     base = [

@@ -220,6 +220,8 @@ def sha256_file(path):
 
 def image_contains(path, marker):
     """Whether the raw root image contains the guest marker bytes."""
+    if isinstance(marker, str):
+        marker = marker.encode()
     with open(path, "rb") as handle:
         return marker in handle.read()
 
@@ -391,7 +393,7 @@ def run(args):
             raise GateFailure("shutdown", "QEMU did not exit after `power: poweroff`")
         if exit_code != 0:
             raise GateFailure("shutdown", f"QEMU exited with {exit_code} after poweroff")
-        if not image_contains(args.disk, UFS_MARKER):
+        if not image_contains(args.disk, UFS_MARKER.encode()):
             raise GateFailure("rw-mount", "marker file did not reach the UFS root image")
     except GateFailure as error:
         failure = error
