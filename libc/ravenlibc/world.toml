@@ -2516,8 +2516,8 @@ tarball = "htop_3.4.1.orig.tar.gz"
 needs = ["ncurses"]
 optional = false
 stresses = "`/proc`, ncurses, `getpwuid`"
-configure = ["--disable-unicode", "--disable-capabilities"]
-flag_notes = { "--disable-unicode" = "platform: the staged ncurses is the narrow ABI (libncurses.a); the gate does not build the wide library.", "--disable-capabilities" = "platform: Linux capability headers and libcap are not part of the BSD target." }
+configure = ["--disable-unicode", "--disable-capabilities", "--host=x86_64-unknown-none"]
+flag_notes = { "--disable-unicode" = "platform: the staged ncurses is the narrow ABI (libncurses.a); the gate does not build the wide library.", "--disable-capabilities" = "platform: Linux capability headers and libcap are not part of the BSD target.", "--host=x86_64-unknown-none" = "platform: htop has an upstream unsupported-platform build; Raven is neither the Linux nor the FreeBSD configure branch, so select that build instead of adding Linux or FreeBSD kernel headers." }
 make_args = []
 jobs_make = 4
 tests = "none"
