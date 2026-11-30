@@ -23,6 +23,7 @@ fn package(kind: &str) -> Package {
         configure: vec!["--static".to_string()],
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
+        build_args: Vec::new(),
         make_dir: None,
         cmake_generator: None,
         install_args: Vec::new(),
@@ -433,6 +434,72 @@ fn an_invalid_row_host_alias_is_rejected() {
             &[],
         )
         .is_err()
+    );
+}
+
+#[test]
+fn a_build_script_runs_sh_build_sh() {
+    let mut package = package("bs");
+    package.name = "mksh".to_string();
+    package.build_args = vec!["-r".to_string()];
+    let steps = plan(
+        "bs",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "sh");
+    assert_eq!(steps[0].args, vec!["Build.sh", "-r"]);
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "CC" && value == "/w/bin/raven-cc")
+    );
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "TARGET_OS" && value == "Linux")
+    );
+}
+
+#[test]
+fn a_build_script_installs_the_shell_binary() {
+    let mut package = package("bs");
+    package.name = "mksh".to_string();
+    package.install = true;
+    let steps = plan(
+        "bs",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[1].name, "install-binary");
+    assert_eq!(steps[1].program, "install");
+    assert!(
+        steps[1]
+            .args
+            .iter()
+            .any(|arg| arg == "/w/dest/usr/bin/mksh")
+    );
+    assert_eq!(steps[2].name, "install-man");
+    assert!(
+        steps[2]
+            .args
+            .iter()
+            .any(|arg| arg == "/w/dest/usr/share/man/man1/mksh.1")
     );
 }
 

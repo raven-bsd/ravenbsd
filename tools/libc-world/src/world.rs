@@ -96,6 +96,9 @@ pub struct Package {
     /// Extra `make` arguments.
     #[serde(default)]
     pub make_args: Vec<String>,
+    /// Extra arguments for a `bs` build script (`Build.sh`).
+    #[serde(default)]
+    pub build_args: Vec<String>,
     /// Parallel make width inside the package.
     #[serde(default = "default_jobs")]
     pub jobs_make: u32,

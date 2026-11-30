@@ -53,10 +53,12 @@ pub const STATUSES: &[&str] = &[
 ];
 
 /// Build kinds implemented by this ticket.
-pub const BUILDERS: &[&str] = &["ac", "cm", "me", "mk", "ca", "go", "py", "cf", "kc", "b2"];
+pub const BUILDERS: &[&str] = &[
+    "ac", "cm", "me", "mk", "ca", "go", "py", "cf", "kc", "b2", "bs",
+];
 
 /// Build kinds whose builder exists.
-pub const IMPLEMENTED_BUILDERS: &[&str] = &["ac", "cm", "mk", "cf", "kc"];
+pub const IMPLEMENTED_BUILDERS: &[&str] = &["ac", "cm", "mk", "cf", "kc", "bs"];
 
 /// A failure class of section 4.7.
 pub const FAILURE_CLASSES: &[&str] = &[
