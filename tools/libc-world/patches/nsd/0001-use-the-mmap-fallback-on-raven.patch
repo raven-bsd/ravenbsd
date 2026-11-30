@@ -1,0 +1,24 @@
+Reason: platform: FreeBSD and Raven have no mremap implementation, so nsd must take its existing munmap/mmap fallback; the Raven header advertises MREMAP_MAYMOVE but the ABI export is not provided
+Class: platform
+--- a/udb.c
++++ b/udb.c
+@@ -519,7 +519,7 @@
+ #ifdef HAVE_MMAP
+ 	void* nb;
+ 	/* for use with valgrind, do not use mremap, but the other version */
+-#ifdef MREMAP_MAYMOVE
++#if defined(MREMAP_MAYMOVE) && defined(__linux__)
+ 	nb = mremap(udb->base, udb->base_size, nsize, MREMAP_MAYMOVE);
+ 	if(nb == MAP_FAILED) {
+ 		log_msg(LOG_ERR, "mremap(%s, size %u) error %s",
+--- a/server.c
++++ b/server.c
+@@ -626,7 +626,7 @@
+ zonestat_remap(struct nsd* nsd, int idx, size_t sz)
+ {
+ #ifdef HAVE_MMAP
+-#ifdef MREMAP_MAYMOVE
++#if defined(MREMAP_MAYMOVE) && defined(__linux__)
+ 	nsd->zonestat[idx] = (struct nsdst*)mremap(nsd->zonestat[idx],
+ 		sizeof(struct nsdst)*nsd->zonestatsize[idx], sz,
+ 		MREMAP_MAYMOVE);
