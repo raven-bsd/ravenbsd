@@ -54,6 +54,11 @@ path = "/etc/services.d/ssh-hostkeys.toml"
 mode = 0o644
 
 [[initfs.files]]
+src = "profiles/0.1.0-ufs.d/ssh-chmod.service.manifest"
+path = "/etc/services.d/ssh-chmod.toml"
+mode = 0o644
+
+[[initfs.files]]
 src = "profiles/0.1.0-ufs.d/etc-ssh.keep"
 path = "/etc/ssh/.keep"
 mode = 0o644
