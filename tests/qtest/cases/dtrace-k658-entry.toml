@@ -14,7 +14,7 @@ qemu_extra = ["-smp", "1"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^dtrace-k658: entry syscall=36 tid=[1-9][0-9]* args=0x0,0x0,0x0,0x0$'
+regex = '^dtrace-k658: entry syscall=36 tid=[1-9][0-9]*$'
 
 [[expect]]
 regex = '^dtrace-k658: trace-set syscall=11 tid=[1-9][0-9]* args=0x5a5a5a5a5a5a5a5a,0x0,0x0,0x0$'

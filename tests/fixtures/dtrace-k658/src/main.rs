@@ -23,7 +23,7 @@ use raven_dtrace_user::{Consumer, CpuStats, Record, format_record};
 use raven_rt::entry;
 use raven_rt::print;
 use raven_rt::println;
-use raven_rt::sys::{syscall0, syscall1, syscall6};
+use raven_rt::sys::{syscall0, syscall6};
 
 entry!(main);
 
@@ -63,8 +63,9 @@ fn self_syscall() {
 }
 
 fn trace_set(value: usize) -> Result<usize, Errno> {
-    // SAFETY: TRACE_SET takes one scalar argument.
-    Errno::from_ret(unsafe { syscall1(TRACE_SET, value) })
+    // SAFETY: TRACE_SET takes one scalar argument; the other argument registers are set to zero
+    // so the entry record's four argument fields are all defined.
+    Errno::from_ret(unsafe { syscall6(TRACE_SET, value, 0, 0, 0, 0, 0) })
 }
 
 fn invalid_map() -> Result<usize, Errno> {
@@ -116,13 +117,9 @@ fn main(_args: raven_rt::Args) -> i32 {
     let Some(entry) = find(&records[..count], THREAD_SELF_NR) else {
         return fail("missing thread-self record");
     };
-    if entry.probe != PROBE as u16
-        || entry.tid != tid
-        || entry.arg0 != 0
-        || entry.arg1 != 0
-        || entry.arg2 != 0
-        || entry.arg3 != 0
-    {
+    // `THREAD_SELF` has no arguments; the syscall ABI leaves the unused argument registers
+    // unspecified, so only the number, probe and calling thread are asserted here.
+    if entry.probe != PROBE as u16 || entry.tid != tid {
         return fail("thread-self record");
     }
     let mut writer = Writer;
@@ -131,14 +128,15 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     println!();
     println!(
-        "dtrace-k658: entry syscall={} tid={} args=0x0,0x0,0x0,0x0",
+        "dtrace-k658: entry syscall={} tid={}",
         entry.syscall, entry.tid
     );
 
     let Some(trace) = find(&records[..count], TRACE_SET_NR) else {
         return fail("missing trace-set record");
     };
-    if trace.tid != tid
+    if trace.probe != PROBE as u16
+        || trace.tid != tid
         || trace.arg0 != TRACE_VALUE as u64
         || trace.arg1 != 0
         || trace.arg2 != 0
@@ -154,7 +152,8 @@ fn main(_args: raven_rt::Args) -> i32 {
     let Some(map) = find(&records[..count], MAP_NR) else {
         return fail("missing map record");
     };
-    if map.tid != tid
+    if map.probe != PROBE as u16
+        || map.tid != tid
         || map.arg0 != MAP_HANDLE as u64
         || map.arg1 != MAP_FILE as u64
         || map.arg2 != MAP_OFFSET as u64
