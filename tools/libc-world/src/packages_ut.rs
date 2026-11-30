@@ -74,6 +74,24 @@ fn a_missing_directory_is_an_error() {
 }
 
 #[test]
+fn an_extra_overlay_is_verified_against_the_sums_file() {
+    let root = scratch();
+    fixture(&root, "SHA", "BSD-3-Clause");
+    let dir = root.join("zlib");
+    fs::write(dir.join("overlay.tar.gz"), b"overlay").expect("overlay");
+    let digest = tarball::file_sha256(&dir.join("overlay.tar.gz")).expect("sha");
+    let mut sums = fs::read_to_string(dir.join(SUMS)).expect("sums");
+    sums.push_str(&format!("{digest}  overlay.tar.gz\n"));
+    fs::write(dir.join(SUMS), sums).expect("sums");
+    assert_eq!(
+        resolve_extra(&dir, "overlay.tar.gz").expect("overlay"),
+        dir.join("overlay.tar.gz")
+    );
+    fs::write(dir.join("unlisted.tar.gz"), b"unlisted").expect("unlisted");
+    assert!(resolve_extra(&dir, "unlisted.tar.gz").is_err());
+}
+
+#[test]
 fn a_missing_archive_is_an_error() {
     let root = scratch();
     fixture(&root, "00", "Zlib");

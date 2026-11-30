@@ -181,6 +181,8 @@ fn package() -> Package {
         cmake_cache: None,
         cmake_abi_include: None,
         install_script: None,
+        configure_prefix: None,
+        overlay: None,
         cmake_generator: None,
         install_args: Vec::new(),
         jobs_make: 1,

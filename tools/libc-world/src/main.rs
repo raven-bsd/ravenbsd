@@ -1018,6 +1018,20 @@ fn build_one(
         &src,
         tarball::has_single_root(&entries),
     )?;
+    if let Some(overlay) = &package.overlay {
+        let overlay_path = match &options.packages {
+            Some(directory) => packages::resolve_extra(&directory.join(&package.name), overlay)
+                .with_context(|| format!("package overlay for `{}`", package.name))?,
+            None => options.tarballs.join(overlay),
+        };
+        let overlay_entries = tarball::list(&tools.tar, &overlay_path)?;
+        tarball::extract(
+            &tools.tar,
+            &overlay_path,
+            &src,
+            tarball::has_single_root(&overlay_entries),
+        )?;
+    }
 
     let patch_dir = std::path::absolute(Path::new("tools/libc-world/patches"))?.join(&package.name);
     let applied = patches::apply_all(&tools.patch, &patch_dir, &src)?;

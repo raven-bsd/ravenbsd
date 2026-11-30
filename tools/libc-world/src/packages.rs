@@ -146,6 +146,41 @@ pub fn resolve(packages: &Path, package: &Package) -> Result<Source> {
     })
 }
 
+/// Resolve and verify an extra archive in one package directory (a build overlay).
+///
+/// # Errors
+/// Missing file, unreadable `SHA256SUMS`, or a hash that is not listed for `name`.
+pub fn resolve_extra(directory: &Path, name: &str) -> Result<PathBuf> {
+    let path = directory.join(name);
+    if !path.is_file() {
+        bail!("missing package overlay: {}", path.display());
+    }
+    let digest = tarball::file_sha256(&path)?;
+    let sums = directory.join(SUMS);
+    if !sums.is_file() {
+        bail!("missing checksum file: {}", sums.display());
+    }
+    let listed = fs::read_to_string(&sums)
+        .with_context(|| format!("cannot read {}", sums.display()))?
+        .lines()
+        .any(|line| {
+            let mut fields = line.split_whitespace();
+            match (fields.next(), fields.next()) {
+                (Some(hash), Some(listed)) => {
+                    hash.eq_ignore_ascii_case(&digest) && listed.trim_start_matches('*') == name
+                }
+                _ => false,
+            }
+        });
+    if !listed {
+        bail!(
+            "{} does not list the verified overlay {name}",
+            sums.display()
+        );
+    }
+    Ok(path)
+}
+
 /// Whether a row is a real package input the build path must verify.
 #[must_use]
 pub fn required(package: &Package, implemented: &[&str]) -> bool {

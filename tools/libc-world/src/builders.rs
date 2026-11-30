@@ -137,7 +137,15 @@ pub fn plan(
     deps: &[(String, PathBuf)],
 ) -> Result<Vec<PlannedStep>> {
     let mut resolved = package.clone();
-    resolved.configure = expand_configure(&package.configure, deps)?;
+    let wrapper = ctx.wrapper.display().to_string();
+    let sysroot = ctx.sysroot.display().to_string();
+    resolved.configure = expand_configure(&package.configure, deps)?
+        .into_iter()
+        .map(|flag| {
+            flag.replace("{cc}", &wrapper)
+                .replace("{sysroot}", &sysroot)
+        })
+        .collect();
     let package = &resolved;
     let mut ctx = ctx.clone();
     if let Some(value) = package.host_alias.as_deref() {
@@ -350,12 +358,20 @@ fn custom_configure(
     jobs: u32,
 ) -> Vec<PlannedStep> {
     let configure = configure_program(src);
-    let mut args = vec!["--prefix=/usr".to_string()];
+    let mut args = vec![
+        package
+            .configure_prefix
+            .clone()
+            .unwrap_or_else(|| "--prefix=/usr".to_string()),
+    ];
     args.extend(package.configure.iter().cloned());
     let mut steps = vec![
         PlannedStep::new("configure", configure.display().to_string(), args, src)
             .with_env("CC", ctx.wrapper.display().to_string())
-            .with_env("AR", ctx.ar.clone()),
+            .with_env("AR", ctx.ar.clone())
+            .with_env("RANLIB", ctx.ranlib.clone())
+            .with_env("READELF", "readelf")
+            .with_env("OBJDUMP", "objdump"),
         PlannedStep::new(
             "make",
             ctx.make.clone(),
@@ -368,16 +384,24 @@ fn custom_configure(
         ),
     ];
     if package.install {
-        steps.push(PlannedStep::new(
-            "install",
-            ctx.make.clone(),
-            vec![
-                "install".to_string(),
-                format!("DESTDIR={}", dest.display()),
-                "PREFIX=/usr".to_string(),
-            ],
-            src,
-        ));
+        if let Some(script) = &package.install_script {
+            steps.push(
+                PlannedStep::new("install", "sh", vec![script.clone()], src)
+                    .with_env("DESTDIR", dest.display().to_string())
+                    .with_env("PREFIX", "/usr"),
+            );
+        } else {
+            steps.push(PlannedStep::new(
+                "install",
+                ctx.make.clone(),
+                vec![
+                    "install".to_string(),
+                    format!("DESTDIR={}", dest.display()),
+                    "PREFIX=/usr".to_string(),
+                ],
+                src,
+            ));
+        }
     }
     steps
 }
