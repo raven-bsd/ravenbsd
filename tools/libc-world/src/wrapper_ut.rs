@@ -96,7 +96,7 @@ if [ -f "$SYSROOT/usr/lib/libunwind.a" ]; then UNWIND="$SYSROOT/usr/lib/libunwin
 libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)
 if [ -n "$libgcc" ] && [ -f "${libgcc%/*}/libgcc_eh.a" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi
 fi
-clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
+clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
   "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc $BUILTINS $UNWIND "$SYSROOT/usr/lib/crtn.o"
 chmod a-x "$OUT" 2>/dev/null || true
 "#;
