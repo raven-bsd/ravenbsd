@@ -30,6 +30,11 @@ fn values_are_parsed() {
 }
 
 #[test]
+fn thread_selection_is_accepted() {
+    assert!(parse_args(["-t", "7"]).is_ok());
+}
+
+#[test]
 fn help_is_a_flag() {
     assert!(parse_args(["-h"]).expect("options").help);
     assert!(parse_args(["--help"]).expect("options").help);
