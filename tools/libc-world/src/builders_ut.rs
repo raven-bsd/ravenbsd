@@ -29,6 +29,8 @@ fn package(kind: &str) -> Package {
         cmake_cache: None,
         cmake_abi_include: None,
         install_script: None,
+        configure_prefix: None,
+        overlay: None,
         cmake_generator: None,
         install_args: Vec::new(),
         jobs_make: 4,
@@ -572,6 +574,96 @@ fn an_invalid_row_host_alias_is_rejected() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_custom_configure_install_script_runs_with_destdir() {
+    let mut package = package("cf");
+    package.configure = Vec::new();
+    package.install = true;
+    package.install_script = Some("Install.sh".to_string());
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let last = steps.last().expect("install");
+    assert_eq!(last.name, "install");
+    assert_eq!(last.program, "sh");
+    assert_eq!(last.args, vec!["Install.sh"]);
+    assert!(
+        last.env
+            .iter()
+            .any(|(key, value)| key == "DESTDIR" && value == "/w/dest")
+    );
+}
+
+#[test]
+fn a_configure_flag_can_reference_the_sysroot() {
+    let mut package = package("cf");
+    package.configure = vec!["--sysroot={sysroot}".to_string()];
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "--sysroot=/w/sysroot")
+    );
+}
+
+#[test]
+fn a_configure_flag_can_reference_the_wrapper_compiler() {
+    let mut package = package("cf");
+    package.configure = vec!["-Dcc={cc}".to_string()];
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "-Dcc=/w/bin/raven-cc")
+    );
+}
+
+#[test]
+fn a_custom_configure_uses_the_row_prefix_argument() {
+    let mut package = package("cf");
+    package.configure = Vec::new();
+    package.configure_prefix = Some("-Dprefix=/usr".to_string());
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].args[0], "-Dprefix=/usr");
+    assert!(!steps[0].args.iter().any(|arg| arg == "--prefix=/usr"));
 }
 
 #[test]

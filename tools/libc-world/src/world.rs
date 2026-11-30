@@ -120,6 +120,14 @@ pub struct Package {
     /// Install script for a `bs` build (`Install.sh`), run after the build.
     #[serde(default)]
     pub install_script: Option<String>,
+    /// Prefix argument the custom configure understands (`--prefix=/usr` by default).
+    /// Perl's `Configure` spells it `-Dprefix=/usr`.
+    #[serde(default)]
+    pub configure_prefix: Option<String>,
+    /// Extra verified tarball extracted over the source tree before the build
+    /// (for example the perl-cross overlay).
+    #[serde(default)]
+    pub overlay: Option<String>,
     /// CMake generator override for trees that need a non-Ninja generator.
     #[serde(default)]
     pub cmake_generator: Option<String>,

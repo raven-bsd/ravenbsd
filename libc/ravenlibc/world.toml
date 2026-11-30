@@ -1381,11 +1381,14 @@ tarball = "perl_5.40.1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`Configure` probes about 1000 symbols; locale, `crypt`, `getpw*`"
-configure = []
-flag_notes = {}
+overlay = "perl-cross-1.6.4.tar.gz"
+configure = ["--target=x86_64-linux", "--with-cc={cc}", "--host-cc=cc", "--sysroot={sysroot}", "-Dosname=linux"]
+flag_notes = { "--target=x86_64-linux" = "platform: the perl-cross target label; the target compiler and sysroot are still raven-cc and the Raven sysroot.", "--with-cc={cc}" = "platform: {cc} expands to the Raven target C wrapper.", "--host-cc=cc" = "platform: host build — perl-cross builds a host miniperl with the system C compiler so the build scripts can run; it is not shipped.", "--sysroot={sysroot}" = "platform: perl-cross probes headers and libraries under the Raven sysroot.", "-Dosname=linux" = "platform: perl-cross derives the target osname from the compiler name; the raven-cc wrapper has no Linux tool prefix, so the Linux personality is stated explicitly (Raven's headers are the Linux personality)." }
 make_args = []
 jobs_make = 4
 tests = "none"
+install = true
+install_script = "Install.sh"
 
 [[package]]
 n = 76
