@@ -8,7 +8,7 @@ Two independent checks cover the kernel-side process break:
   `program_break_ut.rs` tests with nextest: page-rounded growth and shrink, the byte-exact
   query, `RLIMIT_DATA`, `ENOMEM` for a zero break, `EINVAL` below the initial break, overflow,
   instance isolation, exec reset and the inert-until-commit atomicity of the plan.
-* `kernel-selftest.toml` boots the x86-64 image with `selftest=programbreak` and drives the real
+* `kernel-selftest.toml` boots the x86-64 image with `programbreak-selftest=1` and drives the real
   `UserAddressSpace::set_break` adapter: zero-filled writable pages, page-granular shrink, the
   collision path with the break unchanged, bounds/limits, instance isolation and the frame
   balance after teardown.

@@ -5,7 +5,7 @@ name = "program-break"
 arch = "x86_64"
 profile = "base"
 timeout_secs = 60
-boot_cmdline = "console=ttyS0 test-exit=1 selftest=programbreak"
+boot_cmdline = "console=ttyS0 test-exit=1 programbreak-selftest=1"
 expect_exit = "success"
 
 [[expect]]

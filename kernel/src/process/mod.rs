@@ -2009,6 +2009,13 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
     if cmdline.get("s44-sigactscheck").is_some() {
         sigacts_selftest();
     }
+    // K657-1: `programbreak-selftest=1` runs the process-break adapter check on a throw-away
+    // address space before `/init`. The x86-64 selftest exits QEMU through the C5 protocol.
+    #[cfg(target_arch = "x86_64")]
+    if cmdline.get("programbreak-selftest").is_some() {
+        crate::memory::program_break_selftest::run();
+        crate::boot::exit_qemu(0x10);
+    }
     let path = cmdline.get("init").unwrap_or("/init");
     let entry = initfs::lookup(path).ok_or(ProcessError::NoInit)?;
     let data = entry.data;

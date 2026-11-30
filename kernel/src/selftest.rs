@@ -22,7 +22,7 @@ pub fn run(cmdline: &CmdLine) {
         Some("div0") => divide_error(),
         Some("pagefault") => page_fault(),
         Some("doublefault") => double_fault(),
-        Some(name @ ("heap" | "paging" | "programbreak")) => memory(name),
+        Some(name @ ("heap" | "paging")) => memory(name),
         Some("timer") => timer_selftest(),
         Some("sched") => crate::sched::selftest::run(),
         Some("sched-saturation") => crate::sched::selftest::run_saturation(),
@@ -39,7 +39,6 @@ fn memory(name: &str) {
     match name {
         "heap" => crate::memory::heap::selftest(),
         "paging" => crate::memory::paging::selftest(),
-        "programbreak" => crate::memory::program_break_selftest::run(),
         _ => {}
     }
 }

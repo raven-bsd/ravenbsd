@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! `selftest=programbreak`: exercise the kernel-side process break on a live address space.
+//! `programbreak-selftest=1`: exercise the kernel-side process break on a live address space.
 //!
 //! The selftest runs after the frame allocator, paging, heap and scheduler are up and before any
 //! user process exists, so it can build a throw-away `UserAddressSpace` and drive the same
