@@ -114,6 +114,7 @@ mod program {
 
     fn stop_services() -> Result<usize, String> {
         let client = Client::new();
+        let _ = raven_rt::nanosleep(200_000_000);
         raven_rt::println!("shutdown: svc: opening");
         let handle = match client.open("svc:", 1) {
             Ok(handle) => handle,
