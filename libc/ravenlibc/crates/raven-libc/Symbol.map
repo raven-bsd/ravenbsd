@@ -1414,6 +1414,7 @@ RAVEN_1.0 {
 		setprogname;
 		system;
 		# --- sched ---
+		__sched_cpucount;
 		sched_get_priority_max;
 		sched_get_priority_min;
 		sched_getaffinity;

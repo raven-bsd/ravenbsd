@@ -1071,8 +1071,8 @@ tarball = "libuv1_1.50.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`epoll`, `eventfd`, `uv_fs_*`, signals"
-configure = []
-flag_notes = {}
+configure = ["-DLIBUV_BUILD_SHARED=OFF"]
+flag_notes = { "-DLIBUV_BUILD_SHARED=OFF" = "platform: the gate links the static package; libuv's test and benchmark targets cannot link the shared object statically." }
 make_args = []
 cmake_generator = "Unix Makefiles"
 jobs_make = 4

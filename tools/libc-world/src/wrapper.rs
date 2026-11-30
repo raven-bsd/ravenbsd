@@ -166,6 +166,7 @@ fn set_executable(path: &Path) -> Result<()> {
 #[must_use]
 pub fn toolchain_cmake(
     arch: &str,
+    system_name: &str,
     compiler: &Path,
     sysroot: &Path,
     roots: &[PathBuf],
@@ -190,7 +191,7 @@ pub fn toolchain_cmake(
         find_roots = format!("set(CMAKE_FIND_ROOT_PATH {})\n", list.join(" "));
     }
     format!(
-        "set(CMAKE_SYSTEM_NAME FreeBSD)\n\
+        "set(CMAKE_SYSTEM_NAME {system_name})\n\
          set(CMAKE_SYSTEM_PROCESSOR {arch})\n\
          set(CMAKE_C_COMPILER {compiler})\n\
          set(CMAKE_C_COMPILER_TARGET {triple})\n\
@@ -210,6 +211,7 @@ pub fn toolchain_cmake(
 pub fn write_toolchain_cmake(
     path: &Path,
     arch: &str,
+    system_name: &str,
     compiler: &Path,
     sysroot: &Path,
     roots: &[PathBuf],
@@ -218,8 +220,11 @@ pub fn write_toolchain_cmake(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, toolchain_cmake(arch, compiler, sysroot, roots, mode))
-        .with_context(|| format!("cannot write {}", path.display()))?;
+    fs::write(
+        path,
+        toolchain_cmake(arch, system_name, compiler, sysroot, roots, mode),
+    )
+    .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
 }
 
