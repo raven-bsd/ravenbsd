@@ -201,6 +201,7 @@ pub mod pututline;
 pub mod pututxline;
 pub mod readpassphrase;
 pub mod scan_scaled;
+pub mod sched_cpucount;
 pub mod setmntent;
 pub mod setmode;
 pub mod setttyent;

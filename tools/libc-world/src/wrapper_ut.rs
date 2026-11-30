@@ -189,6 +189,7 @@ fn a_link_mode_parses_both_values() {
 fn the_toolchain_cmake_matches_the_golden() {
     let text = toolchain_cmake(
         "x86_64",
+        "FreeBSD",
         Path::new("/w/out/x86_64/bin/raven-cc"),
         Path::new("/w/sysroot"),
         &[],
@@ -215,6 +216,7 @@ set(CMAKE_PROJECT_INCLUDE ${CMAKE_CURRENT_LIST_FILE})
 fn the_toolchain_cmake_lists_dependency_roots() {
     let text = toolchain_cmake(
         "x86_64",
+        "FreeBSD",
         Path::new("/w/out/x86_64/bin/raven-cc"),
         Path::new("/w/sysroot"),
         &[

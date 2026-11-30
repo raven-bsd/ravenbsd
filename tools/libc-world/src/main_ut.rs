@@ -271,6 +271,13 @@ fn execute_step_records_the_log() {
 }
 
 #[test]
+fn cmake_system_name_follows_the_host_alias() {
+    assert_eq!(cmake_system_name(HostAlias::Linux), "Linux");
+    assert_eq!(cmake_system_name(HostAlias::Freebsd), "FreeBSD");
+    assert_eq!(cmake_system_name(HostAlias::Raven), "Generic");
+}
+
+#[test]
 fn tools_missing_reports_ld_lld() {
     let temp = TempDir::new("main-tools");
     let mut value = tools(&temp);

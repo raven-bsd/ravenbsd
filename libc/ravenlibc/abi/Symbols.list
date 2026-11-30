@@ -1298,6 +1298,7 @@ scalbnl
 scan_scaled
 scandir
 scanf
+__sched_cpucount
 sched_get_priority_max
 sched_get_priority_min
 sched_getaffinity

@@ -792,6 +792,14 @@ fn find_tool(path: &str, name: &str) -> Option<String> {
     None
 }
 
+fn cmake_system_name(alias: HostAlias) -> &'static str {
+    match alias {
+        HostAlias::Linux => "Linux",
+        HostAlias::Freebsd => "FreeBSD",
+        HostAlias::Raven => "Generic",
+    }
+}
+
 fn run_build(
     selection: &[&Package],
     options: &BuildOptions,
@@ -805,6 +813,7 @@ fn run_build(
     wrapper::write_toolchain_cmake(
         &toolchain,
         &options.arch,
+        cmake_system_name(options.host_alias),
         &wrapper,
         &options.sysroot,
         &[],
@@ -1032,6 +1041,7 @@ fn build_one(
         wrapper::write_toolchain_cmake(
             &toolchain,
             &options.arch,
+            cmake_system_name(options.host_alias),
             &ctx.wrapper,
             &options.sysroot,
             deps,
