@@ -124,6 +124,60 @@ fn an_aarch64_object_is_ignored_by_an_x86_64_scan() {
     assert!(target_object(&object, 0xb7).expect("target"));
 }
 
+fn ar_member(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut bytes = b"!<arch>\n".to_vec();
+    let mut header = [b' '; 60];
+    let name = format!("{name}/");
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[16..28].copy_from_slice(b"0           ");
+    header[28..34].copy_from_slice(b"0     ");
+    header[34..40].copy_from_slice(b"0     ");
+    header[40..48].copy_from_slice(b"100644  ");
+    let size = format!("{:<10}", data.len());
+    header[48..58].copy_from_slice(size.as_bytes());
+    header[58] = b'`';
+    header[59] = b'\n';
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+#[test]
+fn a_truncated_elf_file_is_not_an_object() {
+    let temp = TempDir::new("extract-short-elf");
+    let path = temp.join("short.o");
+    fs::write(&path, b"\x7fELF\x02\x01\x01").expect("write");
+    assert!(!target_object(&path, 0x3e).expect("target"));
+}
+
+#[test]
+fn a_truncated_elf_archive_member_is_not_an_object() {
+    let temp = TempDir::new("extract-short-member");
+    let path = temp.join("short.a");
+    fs::write(&path, ar_member("short.o", b"\x7fELF")).expect("write");
+    assert!(!target_object(&path, 0x3e).expect("target"));
+}
+
+#[test]
+fn a_truncated_elf_does_not_fail_the_symbol_scan() {
+    let temp = TempDir::new("extract-short-scan");
+    fs::write(temp.join("short.o"), b"\x7fELF\x02\x01\x01").expect("write");
+    let extraction = scan(
+        nm(),
+        &[temp.path().to_path_buf()],
+        "x86_64",
+        Path::new("/w/sysroot"),
+        &temp.join("log"),
+    )
+    .expect("scan");
+    assert_eq!(extraction.files_scanned, 1);
+    assert_eq!(extraction.elf_objects, 0);
+    assert!(extraction.undefined.is_empty());
+}
+
 #[test]
 fn a_text_file_is_not_an_object() {
     let temp = TempDir::new("extract-text");

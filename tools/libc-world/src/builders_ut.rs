@@ -25,6 +25,10 @@ fn package(kind: &str) -> Package {
         make_args: Vec::new(),
         build_args: Vec::new(),
         make_dir: None,
+        cmake_source: None,
+        cmake_cache: None,
+        cmake_abi_include: None,
+        install_script: None,
         cmake_generator: None,
         install_args: Vec::new(),
         jobs_make: 4,
@@ -255,6 +259,139 @@ fn cmake_uses_the_package_generator_override() {
         .find(|pair| pair[0] == "-G")
         .expect("-G");
     assert_eq!(generator[1], "Unix Makefiles");
+}
+
+#[test]
+fn a_cmake_source_override_wins_over_the_tree_scan() {
+    let temp = TempDir::new("builders-cmake-source");
+    let src = temp.join("src");
+    let chosen = src.join("libcxx");
+    std::fs::create_dir_all(&chosen).expect("chosen");
+    std::fs::write(chosen.join("CMakeLists.txt"), "project(libcxx)\n").expect("cmake");
+    let other = src.join("libunwind");
+    std::fs::create_dir_all(&other).expect("other");
+    std::fs::write(other.join("CMakeLists.txt"), "project(libunwind)\n").expect("cmake");
+    let mut package = package("cm");
+    package.cmake_source = Some("libcxx".to_string());
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let source = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-S")
+        .expect("-S");
+    assert_eq!(source[1], chosen.display().to_string());
+}
+
+#[test]
+fn a_cmake_cache_is_passed_with_c() {
+    let temp = TempDir::new("builders-cmake-cache");
+    let src = temp.join("src");
+    let project = src.join("libcxx");
+    std::fs::create_dir_all(project.join("cmake/caches")).expect("cache dir");
+    std::fs::write(project.join("CMakeLists.txt"), "project(libcxx)\n").expect("cmake");
+    std::fs::write(project.join("cmake/caches/Raven.cmake"), "set(X ON)\n").expect("cache");
+    let mut package = package("cm");
+    package.cmake_source = Some("libcxx".to_string());
+    package.cmake_cache = Some("cmake/caches/Raven.cmake".to_string());
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let cache = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-C")
+        .expect("-C");
+    assert_eq!(
+        cache[1],
+        project
+            .join("cmake/caches/Raven.cmake")
+            .display()
+            .to_string()
+    );
+}
+
+#[test]
+fn a_cmake_abi_include_uses_the_staged_dependency_prefix() {
+    let temp = TempDir::new("builders-cmake-abi");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("CMakeLists.txt"), "project(libcxx)\n").expect("cmake");
+    let mut package = package("cm");
+    package.cmake_source = Some(".".to_string());
+    package.cmake_abi_include = Some("libcxxrt".to_string());
+    let deps = vec![(
+        "libcxxrt".to_string(),
+        std::path::PathBuf::from("/w/deps/libcxxrt/usr"),
+    )];
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &deps,
+    )
+    .expect("plan");
+    assert!(steps[0].args.iter().any(|arg| {
+        arg == "-DLIBCXX_CXX_ABI_INCLUDE_PATHS=/w/deps/libcxxrt/usr/include/c++/v1"
+    }));
+}
+
+#[test]
+fn an_install_script_runs_after_the_build_with_destdir_and_cxx() {
+    let mut package = package("bs");
+    package.name = "libcxxrt".to_string();
+    package.install = true;
+    package.install_script = Some("Install.sh".to_string());
+    let steps = plan(
+        "bs",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "build");
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "CXX" && value == "/w/bin/raven-cc")
+    );
+    assert_eq!(steps[1].name, "install");
+    assert_eq!(steps[1].args, vec!["Install.sh"]);
+    assert!(
+        steps[1]
+            .env
+            .iter()
+            .any(|(key, value)| key == "DESTDIR" && value == "/w/dest")
+    );
+    assert!(
+        steps[1]
+            .env
+            .iter()
+            .any(|(key, value)| key == "PREFIX" && value == "/usr")
+    );
 }
 
 #[test]
