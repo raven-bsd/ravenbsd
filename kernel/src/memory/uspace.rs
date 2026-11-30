@@ -443,7 +443,14 @@ impl UserAddressSpace {
         match change.action() {
             BreakAction::None => Ok(None),
             BreakAction::Grow { start, len } => {
-                let _ = self.map_anonymous(start, len, (prot::READ | prot::WRITE) as u8);
+                self.map_anonymous(start, len, (prot::READ | prot::WRITE) as u8)
+                    .map_err(|error| {
+                        if error == Errno::EEXIST {
+                            Errno::ENOMEM
+                        } else {
+                            error
+                        }
+                    })?;
                 Ok(None)
             }
             BreakAction::Shrink { start, len } => self.unmap(start, len).map(Some),
