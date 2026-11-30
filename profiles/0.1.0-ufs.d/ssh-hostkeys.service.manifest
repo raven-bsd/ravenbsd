@@ -14,7 +14,7 @@ readiness = "exit"
 restart = "never"
 max_restarts = 0
 required = false
-enable = true
+enable = false
 
 [env]
 OPENSSL_CONF = "/dev/null"
