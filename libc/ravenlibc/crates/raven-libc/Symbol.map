@@ -239,6 +239,7 @@ RAVEN_1.0 {
 		mkdtemp;
 		mkostemp;
 		mkstemp;
+		mkstemps;
 		quick_exit;
 		strtod;
 		strtoimax;

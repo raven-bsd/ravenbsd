@@ -94,7 +94,6 @@ __BEGIN_DECLS
 
 #define PTHREAD_NULL ((pthread_t)0)
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 int pthread_create(pthread_t *__restrict, const pthread_attr_t *__restrict, void *(*)(void *), void *__restrict);
 int pthread_detach(pthread_t);
 _Noreturn void pthread_exit(void *);
@@ -253,6 +252,5 @@ int pthread_rwlock_clockrdlock(pthread_rwlock_t *__restrict, clockid_t, const st
 int pthread_rwlock_clockwrlock(pthread_rwlock_t *__restrict, clockid_t, const struct timespec *__restrict);
 #endif
 
-#endif
 __END_DECLS
 #endif

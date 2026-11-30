@@ -55,6 +55,7 @@ pub mod line_io;
 pub mod lock;
 pub mod mem;
 pub mod misc;
+pub mod mkstemps;
 pub mod mode;
 pub mod ofl;
 pub mod open;
