@@ -851,11 +851,11 @@ version = "1.11.0-7+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/libg/libgcrypt20/libgcrypt20_1.11.0.orig.tar.bz2"
 sha256 = "09120c9867ce7f2081d6aaa1775386b98c2f2f246135761aae47d81f58685b9c"
 tarball = "libgcrypt20_1.11.0.orig.tar.bz2"
-needs = []
+needs = ["libgpg-error"]
 optional = false
 stresses = "`pthread`, locale"
-configure = []
-flag_notes = {}
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config"]
+flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies the gpg-error-config script and .pc file libgcrypt requires; the prefix is the dependency's install root, not a host path." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3635,6 +3635,24 @@ tarball = "PLACEHOLDER"
 needs = []
 optional = false
 stresses = "`getaddrinfo`, `poll`, `fts`"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 201
+name = "libgpg-error"
+tier = 1
+build = "ac"
+version = "1.51"
+url = "https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-1.51.tar.bz2"
+sha256 = "be0f1b2db6b93eed55369cdf79f19f72750c8c7c39fc20b577e724545427e6b2"
+tarball = "libgpg-error-1.51.tar.bz2"
+needs = []
+optional = false
+stresses = "`iconv`, `pthread`, `gettext`"
 configure = []
 flag_notes = {}
 make_args = []

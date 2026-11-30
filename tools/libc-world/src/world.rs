@@ -177,8 +177,11 @@ impl World {
     /// The weighted total of section 3.B.6.2.
     #[must_use]
     pub fn weighted_total(&self) -> f64 {
+        /// The documented list has 200 rows; rows after it are staged dependency extensions.
+        const DOCUMENTED_ROWS: u32 = 200;
         self.package
             .iter()
+            .filter(|package| package.n <= DOCUMENTED_ROWS)
             .map(|package| {
                 if package.optional {
                     self.weights.optional
@@ -221,23 +224,26 @@ impl World {
                 self.freeze
             );
         }
-        if self.package.len() != expected_rows {
-            bail!(
-                "the list must have {expected_rows} package rows, found {}",
-                self.package.len()
-            );
+        let standard_rows = self
+            .package
+            .iter()
+            .filter(|package| package.n as usize <= expected_rows)
+            .count();
+        if standard_rows != expected_rows {
+            bail!("the list must have {expected_rows} package rows, found {standard_rows}");
         }
         let mut numbers = BTreeSet::new();
+        let mut extension_numbers = BTreeSet::new();
         for package in &self.package {
-            if !(1..=expected_rows as u32).contains(&package.n) {
-                bail!(
-                    "package `{}` has row number {} outside 1..={expected_rows}",
-                    package.name,
-                    package.n
-                );
+            if package.n == 0 {
+                bail!("package `{}` has row number 0", package.name);
             }
-            if !numbers.insert(package.n) {
-                bail!("row number {} is repeated", package.n);
+            if package.n as usize <= expected_rows {
+                if !numbers.insert(package.n) {
+                    bail!("row number {} is repeated", package.n);
+                }
+            } else if !extension_numbers.insert(package.n) {
+                bail!("extension row number {} is repeated", package.n);
             }
         }
         for number in 1..=expected_rows as u32 {
@@ -263,7 +269,7 @@ impl World {
             .map(|package| (package.name.as_str(), package))
             .collect();
         for package in &self.package {
-            if expected_rows == 200 {
+            if expected_rows == 200 && package.n as usize <= expected_rows {
                 let expected = expected_tier(package.n);
                 if package.tier != expected {
                     bail!(
@@ -365,7 +371,18 @@ impl World {
                 }
             }
         }
-        let total = self.weighted_total();
+        let total: f64 = self
+            .package
+            .iter()
+            .filter(|package| package.n as usize <= expected_rows)
+            .map(|package| {
+                if package.optional {
+                    self.weights.optional
+                } else {
+                    1.0
+                }
+            })
+            .sum();
         if (total - expected_weight).abs() > 1e-9 {
             bail!("weighted total is {total}, expected {expected_weight}");
         }

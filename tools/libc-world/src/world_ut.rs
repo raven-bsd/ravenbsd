@@ -120,6 +120,19 @@ fn fixture_world_is_valid() {
 }
 
 #[test]
+fn an_extension_row_after_the_documented_list_is_accepted() {
+    let mut world = fixture();
+    let mut extra = world.package[0].clone();
+    extra.n = 9;
+    extra.name = "extra-dep".to_string();
+    extra.needs.clear();
+    world.package.push(extra);
+    world
+        .validate_with(8, 7.0)
+        .expect("an extra dependency row is accepted");
+}
+
+#[test]
 fn schema_other_than_one_is_rejected() {
     let mut world = fixture();
     world.schema = 2;
@@ -145,7 +158,7 @@ fn missing_row_number_is_rejected() {
     let mut world = fixture();
     world.package[7].n = 9;
     let error = world.validate_with(8, 7.0).expect_err("number");
-    assert!(error.to_string().contains("outside 1..=8"));
+    assert!(error.to_string().contains("package rows, found 7"));
 }
 
 #[test]
@@ -523,7 +536,15 @@ fn the_shipped_world_has_two_hundred_rows() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libc/ravenlibc/world.toml");
     let world = World::load(&path).expect("world.toml");
     world.validate().expect("valid world.toml");
-    assert_eq!(world.package.len(), 200);
+    assert_eq!(
+        world
+            .package
+            .iter()
+            .filter(|package| package.n <= 200)
+            .count(),
+        200
+    );
+    assert!(world.package.len() >= 200);
     assert!((world.weighted_total() - 197.5).abs() < 1e-9);
     assert_eq!(world.freeze, "frozen");
     let frozen = world

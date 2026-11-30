@@ -220,9 +220,21 @@ fn command_check(args: &[String]) -> Result<u8> {
             return Ok(1);
         }
     }
+    let documented = world
+        .packages()
+        .iter()
+        .filter(|package| package.n <= 200)
+        .count();
+    let extensions = world.packages().len().saturating_sub(documented);
+    let extension_note = if extensions == 0 {
+        String::new()
+    } else {
+        format!(" + {extensions} extension")
+    };
     println!(
-        "libc-world: ok ({} packages, {} weighted, freeze {})",
-        world.packages().len(),
+        "libc-world: ok ({} packages{}, {} weighted, freeze {})",
+        documented,
+        extension_note,
         world.weighted_total(),
         world.freeze
     );
