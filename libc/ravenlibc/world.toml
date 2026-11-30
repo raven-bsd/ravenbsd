@@ -1422,9 +1422,10 @@ optional = false
 stresses = "executable `mmap`, `dlopen`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["HOST_CC=cc"]
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 78
