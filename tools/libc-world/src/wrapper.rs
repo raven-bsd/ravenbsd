@@ -74,7 +74,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
          LINKER=-fuse-ld=lld\n\
          ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT\"\n\
-         mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=\n\
+         mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0\n\
          case \"$1\" in\n\
          \x20\x20-print-multi-os-directory|-print-multiarch) printf '.\\n'; exit 0 ;;\n\
          esac\n\
@@ -92,8 +92,10 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          \x20\x20\x20\x20-Wp,-MMD,*) mflag=1; MF=${{a#-Wp,-MMD,}} ;;\n\
          \x20\x20\x20\x20-shared) shared=1 ;;\n\
          \x20\x20\x20\x20-r|-Wl,-r) partial=1 ;;\n\
+         \x20\x20\x20\x20-pthread|-pthreads) pthread=1 ;;\n\
          \x20\x20esac\n\
          done\n\
+         if [ \"$pthread\" = 1 ]; then COMMON=\"$COMMON -D_REENTRANT\"; fi\n\
          if [ \"$mode\" = compile ] && [ \"$mflag\" = 1 ]; then\n\
          \x20\x20n=$#; i=0\n\
          \x20\x20while [ $i -lt $n ]; do\n\

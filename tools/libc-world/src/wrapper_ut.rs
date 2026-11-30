@@ -17,7 +17,7 @@ LOG=${RAVEN_WORLD_LOG:-}
 COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
 ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
-mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=
+mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0
 case "$1" in
   -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
 esac
@@ -35,8 +35,10 @@ for a in "$@"; do
     -Wp,-MMD,*) mflag=1; MF=${a#-Wp,-MMD,} ;;
     -shared) shared=1 ;;
     -r|-Wl,-r) partial=1 ;;
+    -pthread|-pthreads) pthread=1 ;;
   esac
 done
+if [ "$pthread" = 1 ]; then COMMON="$COMMON -D_REENTRANT"; fi
 if [ "$mode" = compile ] && [ "$mflag" = 1 ]; then
   n=$#; i=0
   while [ $i -lt $n ]; do
@@ -141,6 +143,13 @@ fn the_wrapper_never_inherits_a_host_target_define() {
     assert!(script.contains("-D__unix__=1"));
     assert!(script.contains("-D__ravenbsd__=1"));
     assert!(!script.contains("-D_GNU_SOURCE"));
+}
+
+#[test]
+fn the_wrapper_defines_reentrant_for_pthread() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    assert!(script.contains("-pthread|-pthreads"));
+    assert!(script.contains("-D_REENTRANT"));
 }
 
 #[test]
