@@ -19,8 +19,8 @@
 # so svcd's first connection cannot race the listener bind.
 
 name = "sshd"
-exec = "/sbin/sshd"
-args = ["/sbin/sshd", "-D", "-E", "/dev/console", "-f", "/etc/ssh/sshd_config"]
+exec = "/bin/brush"
+args = ["/bin/brush", "-c", "exec /sbin/sshd -d -e -f /etc/ssh/sshd_config 2>/dev/console"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
 restart = "never"
 max_restarts = 0
