@@ -424,23 +424,71 @@ fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
 /// ssh-hostkeys reach their dependencies before sshd, and sshd only starts once
 /// the host key exists. Console output stays suppressed by [`console_quiet`].
 fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
-    let mask = {
+    let (prerequisites, rest) = {
         let guard = core.lock();
-        let mut mask = alloc::vec![false; guard.supervisor.len()];
+        let services = guard.supervisor.services();
+        let mut prerequisites = alloc::vec![false; services.len()];
         for index in optional.iter().copied() {
+            let Some(service) = services.get(index) else {
+                continue;
+            };
+            for need in &service.needs {
+                let provider = if need.starts_with("scheme:") {
+                    services.iter().position(|candidate| {
+                        candidate.enable
+                            && candidate
+                                .provides
+                                .iter()
+                                .any(|provide| provide.as_str() == need.as_str())
+                    })
+                } else {
+                    services
+                        .iter()
+                        .position(|candidate| candidate.enable && candidate.name == *need)
+                };
+                if let Some(provider) = provider
+                    && optional.contains(&provider)
+                    && let Some(slot) = prerequisites.get_mut(provider)
+                {
+                    *slot = true;
+                }
+            }
+        }
+        let rest: Vec<usize> = optional
+            .iter()
+            .copied()
+            .filter(|index| !prerequisites.get(*index).copied().unwrap_or(false))
+            .collect();
+        (prerequisites, rest)
+    };
+    // The prompt is already on the console; waiting for the optional prerequisites cannot
+    // affect the boot budget, but it keeps ssh-chmod/ssh-hostkeys ahead of sshd.
+    let _ = run_waves(
+        core,
+        Some(prerequisites.as_slice()),
+        only_unstarted,
+        false,
+        Some(prerequisites.as_slice()),
+    );
+    if !rest.is_empty() {
+        let mut mask = {
+            let guard = core.lock();
+            alloc::vec![false; guard.supervisor.len()]
+        };
+        for index in rest {
             if let Some(slot) = mask.get_mut(index) {
                 *slot = true;
             }
         }
-        mask
-    };
-    let _ = run_waves(
-        core,
-        Some(mask.as_slice()),
-        only_unstarted,
-        false,
-        Some(mask.as_slice()),
-    );
+        let no_critical = alloc::vec![false; mask.len()];
+        let _ = run_waves(
+            core,
+            Some(mask.as_slice()),
+            only_unstarted,
+            false,
+            Some(no_critical.as_slice()),
+        );
+    }
 }
 
 /// The getty banner/login is the user-visible last line; printing the concise boot report before
