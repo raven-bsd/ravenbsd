@@ -1914,6 +1914,8 @@ RAVEN_1.0 {
 		adjtimex;
 		ntp_adjtime;
 		settimeofday;
+		# --- BSD domain name (K600 sudo fix) ---
+		getdomainname;
 		# --- K621 allocation/advice aliases ---
 		fallocate64;
 		posix_fadvise64;

@@ -3004,9 +3004,10 @@ tarball = "sudo_1.9.16p2.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`getpwnam`, `setuid`, `ttyname`, `closefrom`, `getgrouplist`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_header_sys_sysctl_h=no"]
+flag_notes = { "ac_cv_header_sys_sysctl_h=no" = "platform: sudo's boottime.c assumes <sys/sysctl.h> also declares <utmpx.h>; Raven's sysctl header does not, so sudo takes its portable utmpx.h branch (Raven has the full utmpx API)." }
 make_args = []
+install_args = ["INSTALL_OWNER=", "INSTALL_GROUP="]
 jobs_make = 4
 tests = "none"
 

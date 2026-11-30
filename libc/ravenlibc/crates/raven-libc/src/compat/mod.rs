@@ -171,6 +171,7 @@ pub mod forkpty;
 pub mod fparseln;
 pub mod getbsize;
 pub mod getcap_state;
+pub mod getdomainname;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
