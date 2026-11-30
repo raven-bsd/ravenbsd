@@ -199,7 +199,17 @@ fn the_cxx_driver_adds_the_sysroot_include_by_default() {
         args.iter()
             .any(|arg| arg == "-I/w/sysroot/usr/include/c++/v1")
     );
-    assert_eq!(args.last().map(String::as_str), Some("-lunwind"));
+    assert!(!args.iter().any(|arg| arg == "-lc++"));
+    assert!(!args.iter().any(|arg| arg == "-stdlib=libc++"));
+}
+
+#[test]
+fn the_cxx_driver_adds_the_runtime_only_when_linking() {
+    let temp = TempDir::new("cxx-link-runtime");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["a.cc", "-o", "a"]);
+    assert!(args.iter().any(|arg| arg == "-lunwind"));
+    assert!(args.iter().any(|arg| arg == "-lcxxrt"));
+    assert!(args.iter().any(|arg| arg == "-L/w/sysroot/usr/lib"));
 }
 
 #[test]
