@@ -1916,11 +1916,11 @@ version = "1.1.35-1.2+deb13u3"
 url = "http://deb.debian.org/debian/pool/main/libx/libxslt/libxslt_1.1.35.orig.tar.xz"
 sha256 = "8247f33e9a872c6ac859aa45018bc4c4d00b97e2feac9eebc10c93ce1f34dd79"
 tarball = "libxslt_1.1.35.orig.tar.xz"
-needs = ["libxml2"]
+needs = ["libxml2", "zlib", "xz-utils"]
 optional = false
 stresses = "libxml2"
-configure = []
-flag_notes = {}
+configure = ["--with-libxml-prefix={dep:libxml2}"]
+flag_notes = { "--with-libxml-prefix={dep:libxml2}" = "platform: the staged libxml2 prefix must supply its relocatable xml2-config; without it configure picks the host /usr/bin/xml2-config and its flags point outside the target prefix." }
 make_args = []
 jobs_make = 4
 tests = "none"
