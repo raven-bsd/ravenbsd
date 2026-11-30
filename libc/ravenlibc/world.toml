@@ -60,8 +60,8 @@ tarball = "dash_0.5.12.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`wait`, `pipe`, `sigaction`, `getcwd`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_stat64=no", "ac_cv_func_open64=no"]
+flag_notes = { "ac_cv_func_stat64=no" = "platform: FreeBSD has no stat64 and no struct stat64; Raven exports stat64 only over struct stat. dash's configure detects the function and then assumes glibc's struct stat64, so select the public struct stat path.", "ac_cv_func_open64=no" = "platform: dash only maps readdir64/dirent64 to the public readdir/dirent when open64 is absent; Raven exports open64 but has no struct dirent64, so select the public directory path. Raven off_t is 64-bit." }
 make_args = []
 jobs_make = 4
 tests = "none"
