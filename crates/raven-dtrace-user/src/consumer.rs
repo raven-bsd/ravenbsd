@@ -129,7 +129,7 @@ impl<K: TraceKernel> Consumer<K> {
         let mut buffer = [Record::default(); RECORD_BATCH];
         let mut tally = TraceTally::default();
         while tally.shown < count {
-            let want = RECORD_BATCH;
+            let want = (count - tally.shown).min(RECORD_BATCH);
             let read = self.read(&mut buffer[..want])?;
             if read == 0 {
                 break;
