@@ -1898,11 +1898,11 @@ version = "2.12.7+dfsg+really2.9.14-2.1+deb13u3"
 url = "http://deb.debian.org/debian/pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14.orig.tar.xz"
 sha256 = "4fe913dec8b1ab89d13b489b419a8203176ea39e931eaa0d25b17eafb9c279e9"
 tarball = "libxml2_2.12.7+dfsg+really2.9.14.orig.tar.xz"
-needs = ["zlib"]
+needs = ["zlib", "xz-utils"]
 optional = false
 stresses = "`iconv`, `strtod`, `mmap`"
-configure = []
-flag_notes = {}
+configure = ["-DLIBXML2_WITH_PYTHON=OFF", "-DBUILD_SHARED_LIBS=OFF"]
+flag_notes = { "-DLIBXML2_WITH_PYTHON=OFF" = "platform: the Python binding is a target-python extension, not part of the libxml2 C library the gate builds; python3 is its own package row.", "-DBUILD_SHARED_LIBS=OFF" = "platform: the gate links the static package; the staged zlib and liblzma dependencies are non-PIC static archives." }
 make_args = []
 jobs_make = 4
 tests = "none"
