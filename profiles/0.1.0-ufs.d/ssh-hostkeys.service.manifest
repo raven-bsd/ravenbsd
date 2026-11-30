@@ -7,8 +7,8 @@
 # already present and this one-shot exits non-zero; sshd does not depend on it.
 
 name = "ssh-hostkeys"
-exec = "/bin/brush"
-args = ["/bin/brush", "-c", "/bin/ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key >/dev/null 2>&1 || /bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key"]
+exec = "/bin/ssh-keygen"
+args = ["/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/etc/ssh/ssh_host_ed25519_key"]
 needs = ["vfsd"]
 readiness = "exit"
 restart = "never"
