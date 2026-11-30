@@ -131,6 +131,7 @@ fn package() -> Package {
         name: "zlib".to_string(),
         tier: 1,
         build: "cf".to_string(),
+        host_alias: None,
         version: "1.0".to_string(),
         url: "x".to_string(),
         sha256: "0".repeat(64),

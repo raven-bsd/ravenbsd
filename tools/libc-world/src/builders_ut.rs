@@ -12,6 +12,7 @@ fn package(kind: &str) -> Package {
         name: "zlib".to_string(),
         tier: 1,
         build: kind.to_string(),
+        host_alias: None,
         version: "PLACEHOLDER".to_string(),
         url: "PLACEHOLDER".to_string(),
         sha256: "PLACEHOLDER".to_string(),
@@ -384,6 +385,54 @@ fn a_linux_host_alias_changes_only_the_configure_host() {
             .args
             .iter()
             .any(|arg| arg == "--host=x86_64-unknown-ravenbsd")
+    );
+}
+
+#[test]
+fn a_row_host_alias_overrides_the_cli_default() {
+    let mut package = package("ac");
+    package.host_alias = Some("freebsd".to_string());
+    let mut ctx = context();
+    ctx.host_alias = HostAlias::Linux;
+    let steps = plan(
+        "ac",
+        &package,
+        &ctx,
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "--host=x86_64-unknown-freebsd")
+    );
+    assert!(
+        !steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "--host=x86_64-unknown-linux-gnu")
+    );
+}
+
+#[test]
+fn an_invalid_row_host_alias_is_rejected() {
+    let mut package = package("ac");
+    package.host_alias = Some("solaris".to_string());
+    assert!(
+        plan(
+            "ac",
+            &package,
+            &context(),
+            Path::new("/w/src"),
+            Path::new("/w/build"),
+            Path::new("/w/dest"),
+            &[],
+        )
+        .is_err()
     );
 }
 

@@ -66,6 +66,11 @@ pub struct Package {
     pub tier: u8,
     /// Build key (`ac`, `cm`, `me`, `mk`, `ca`, `go`, `py`, `cf`, `kc`, `b2`).
     pub build: String,
+    /// Configure host alias for this row (`raven`, `linux`, `freebsd`). `None` uses the CLI
+    /// default. A package with a real BSD upstream path asks for `freebsd` so its configure
+    /// disables Linux-only programs and constants instead of trusting a Linux host.
+    #[serde(default)]
+    pub host_alias: Option<String>,
     /// Version, or `PLACEHOLDER`.
     pub version: String,
     /// Upstream URL, or `PLACEHOLDER`.

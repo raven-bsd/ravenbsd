@@ -188,6 +188,8 @@ pub mod grantpt;
 pub mod hasmntopt;
 pub mod humanize_number;
 pub mod login_tty;
+pub mod mallinfo;
+pub mod mallinfo2;
 pub mod mntent_state;
 pub mod ntp_adjtime;
 pub mod nvis;
@@ -200,6 +202,7 @@ pub mod pty_state;
 pub mod pututline;
 pub mod pututxline;
 pub mod readpassphrase;
+pub mod sbrk;
 pub mod scan_scaled;
 pub mod sched_cpucount;
 pub mod setmntent;
@@ -244,6 +247,7 @@ pub mod uuid_from_string;
 pub mod uuid_hash;
 pub mod uuid_is_nil;
 pub mod uuid_to_string;
+pub mod valloc;
 pub mod vis;
 
 // P1c-ipc-tty: one module per exported symbol or alias group. The archive check K4 limits a

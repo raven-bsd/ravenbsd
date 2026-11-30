@@ -1845,6 +1845,10 @@ adjtimex
 ntp_adjtime
 settimeofday
 getdomainname
+mallinfo
+mallinfo2
+sbrk
+valloc
 # private
 __raven_init_main_thread
 __raven_libc_init

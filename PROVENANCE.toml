@@ -9765,3 +9765,14 @@ tier = "A"
 copied = "2026-11-27"
 modified = true
 notes = "S746 rev393: verbatim FreeBSD on-disk BSD label record required by sys/disklabel.h; only the SPDX/RavenBSD provenance comment was prepended."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/compat/sbrk.rs"
+upstream = "musl"
+upstream_path = "src/linux/sbrk.c"
+upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
+license = "MIT"
+tier = "A"
+copied = "2026-11-30"
+modified = true
+notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e911; the query goes through Raven's class-B brk platform seam and a nonzero increment is refused with ENOMEM, as the donor's mmap-only allocator contract requires"
