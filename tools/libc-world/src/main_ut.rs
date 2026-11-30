@@ -221,6 +221,8 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
     assert_eq!(map["gt_cv_locale_tr_utf8"], "none");
     assert_eq!(map["gt_cv_locale_en_utf8"], "none");
     assert!(map["PKG_CONFIG_LIBDIR"].ends_with("usr/lib/pkgconfig"));
+    assert!(!map.contains_key("PKG_CONFIG_SYSROOT_DIR"));
+    assert_eq!(map["PKG_CONFIG"], "pkg-config --static");
     let include = format!("-I{}/usr/include", dep.display());
     let library = format!("-L{}/usr/lib -L{}/usr/lib64", dep.display(), dep.display());
     assert_eq!(map["CPPFLAGS"], include);

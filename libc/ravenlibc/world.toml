@@ -1466,11 +1466,11 @@ version = "8.4.27-1~deb13u1"
 url = "http://deb.debian.org/debian/pool/main/p/php8.4/php8.4_8.4.27.orig.tar.xz"
 sha256 = "dcf93923b0e38e0d5252b25b796520b5a47761a08b3488b6d0b5d1115764d3f0"
 tarball = "php8.4_8.4.27.orig.tar.xz"
-needs = []
+needs = ["libxml2", "zlib", "xz-utils"]
 optional = false
 stresses = "`getaddrinfo`, `crypt`, `iconv`, `dlopen`"
-configure = []
-flag_notes = {}
+configure = ["--disable-cgi", "--disable-phpdbg", "--disable-opcache", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
+flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension", "--disable-opcache" = "platform: the opcache JIT emits a non-PIC __cpu_model into a shared module, which a static target link cannot use" }
 make_args = []
 jobs_make = 4
 tests = "none"
