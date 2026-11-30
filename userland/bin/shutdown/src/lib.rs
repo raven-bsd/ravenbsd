@@ -114,17 +114,21 @@ mod program {
 
     fn stop_services() -> Result<usize, String> {
         let client = Client::new();
+        raven_rt::println!("shutdown: opening svc:");
         let handle = match client.open("svc:", 1) {
             Ok(handle) => handle,
             Err(error) if error == Errno::ENOENT || error == Errno::EAFNOSUPPORT => return Ok(0),
             Err(error) => return Err(error.description().to_string()),
         };
+        raven_rt::println!("shutdown: svc: open");
         let mut data = Vec::new();
         let mut buffer = [0u8; 4096];
         loop {
+            raven_rt::println!("shutdown: svc: read");
             let read = client
                 .read(handle, 0, &mut buffer)
                 .map_err(|error| error.description().to_string())?;
+            raven_rt::println!("shutdown: svc: read={read}");
             if read == 0 {
                 break;
             }
@@ -132,6 +136,7 @@ mod program {
             data.extend_from_slice(chunk);
         }
         let _ = client.close(handle);
+        raven_rt::println!("shutdown: svc: listing {} bytes", data.len());
 
         let mut names = Vec::new();
         for entry in DirEntryIter::new(&data) {
