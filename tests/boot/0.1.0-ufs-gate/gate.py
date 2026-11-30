@@ -166,6 +166,22 @@ def pick_host_port():
         return sock.getsockname()[1]
 
 
+def wait_tcp(port, timeout, host="127.0.0.1"):
+    """Wait until the host forward accepts a TCP connection.
+
+    This is the SSH readiness probe: it does not depend on a serial lifecycle
+    line, which svcd suppresses after the getty prompt.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
 def host_ssh(port, password, command, timeout):
     """Run one host-to-guest SSH command with password authentication.
 
@@ -378,7 +394,8 @@ def run(args):
         serial.send("echo S786-SESSION-OK")
         serial.expect(r"(?m)^S786-SESSION-OK$", 30, "session")
         stage = "ssh"
-        serial.expect(SSHD_UP_PROMPT, 120, "ssh")
+        if not wait_tcp(host_port, 120):
+            raise GateFailure("ssh", f"sshd did not listen on 127.0.0.1:{host_port}")
         accept_rc, accept_output = host_ssh(host_port, SSH_PASSWORD, "echo " + SSH_MARKER, 30)
         refuse_rc, refuse_output = host_ssh(host_port, "wrong-password", "echo " + SSH_MARKER, 30)
         ssh_accepted = {"exit": accept_rc, "output": accept_output.strip()}

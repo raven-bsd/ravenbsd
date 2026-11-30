@@ -35,6 +35,14 @@ static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 static FALLBACK_MS: AtomicU64 = AtomicU64::new(0);
 /// True after a successful root pivot: merged root services execute from `/`, not `/root`.
 static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
+/// True once getty has been released: optional service lines must not follow the prompt.
+static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
+
+/// Whether svcd may still write service lifecycle lines to the console.
+#[must_use]
+pub(crate) fn console_quiet() -> bool {
+    CONSOLE_QUIET.load(Ordering::Acquire)
+}
 
 /// State shared by the boot thread, workers and the `svc:` server.
 pub(crate) struct Core {
@@ -245,20 +253,28 @@ pub fn run() -> i32 {
                 guard.config.exit_when_settled,
             )
         };
-        if all_up_first {
+        if all_up_first && !console_quiet() {
             raven_rt::println!("svcd: all services up");
         }
         if health_due {
-            raven_rt::println!("svcd: required services ready");
+            if !console_quiet() {
+                raven_rt::println!("svcd: required services ready");
+            }
             if let Some(health) = core.lock().health {
                 match crate::health::mark(health) {
-                    Ok(()) => raven_rt::println!("svcd: health marker written"),
+                    Ok(()) => {
+                        if !console_quiet() {
+                            raven_rt::println!("svcd: health marker written");
+                        }
+                    }
                     Err(error) => raven_rt::eprintln!("svcd: health marker: {error}"),
                 }
             }
         }
         if exit_when_settled && settled {
-            raven_rt::println!("svcd: settled");
+            if !console_quiet() {
+                raven_rt::println!("svcd: settled");
+            }
             return settled_code;
         }
         let _ = raven_rt::nanosleep(10_000_000);
@@ -453,7 +469,7 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
     let selected = getty.map(|getty| {
         let mut mask = alloc::vec![false; core.lock().supervisor.len()];
         for (index, member) in closure.iter().copied().enumerate() {
-            if member && Some(index) != getty
+            if member && index != getty
                 && let Some(slot) = mask.get_mut(index)
             {
                 *slot = true;
@@ -480,7 +496,9 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         if let Some(generation) = generation {
             spawn_worker(core, index, generation);
         }
-        // The login prompt is already on its way; optional daemons now start without delaying it.
+        // R08: getty owns the console from here. Optional workers start silently; their
+        // lifecycle and timing rows must not follow the login prompt.
+        CONSOLE_QUIET.store(true, Ordering::Release);
         start_optional(core, &optional, only_unstarted);
     }
     None
@@ -899,7 +917,7 @@ pub(crate) fn spawn_worker(core: &Arc<Mutex<Core>>, index: usize, generation: u6
 
 /// Print the supervisor's notices.
 pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
-    if notices.is_empty() {
+    if notices.is_empty() || console_quiet() {
         return;
     }
     let guard = core.lock();

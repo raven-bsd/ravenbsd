@@ -145,6 +145,29 @@ class SshVerdictTest(unittest.TestCase):
         self.assertIn("wrong password", detail)
 
 
+class WaitTcpTest(unittest.TestCase):
+    def test_listening_port_is_ready(self):
+        import socket
+
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        try:
+            self.assertTrue(gate.wait_tcp(port, 2))
+        finally:
+            server.close()
+
+    def test_closed_port_is_not_ready(self):
+        import socket
+
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        self.assertFalse(gate.wait_tcp(port, 0.2))
+
+
 class BootBudgetTest(unittest.TestCase):
     def test_under_budget_passes(self):
         ok, worst, over = gate.boot_budget_verdict([4200, 4800], 5000)

@@ -55,3 +55,12 @@ fn ssh_services_are_optional_and_after_getty() {
     assert!(optional.contains(&sshd) && optional.contains(&hostkeys));
     assert!(optional.iter().all(|index| *index != getty));
 }
+
+#[test]
+fn console_is_quiet_after_the_getty_prompt() {
+    CONSOLE_QUIET.store(false, Ordering::Release);
+    assert!(!console_quiet());
+    CONSOLE_QUIET.store(true, Ordering::Release);
+    assert!(console_quiet());
+    CONSOLE_QUIET.store(false, Ordering::Release);
+}
