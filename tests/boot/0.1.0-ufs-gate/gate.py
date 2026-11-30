@@ -51,7 +51,7 @@ LOGIN_PROMPT = r"(?m)^login: ?"
 PASSWORD_PROMPT = r"(?m)^Password: ?"
 SHELL_PROMPT = r"(?m)^raven# ?"
 # `sshd up` can share the newline-less `login:` prompt line (`login: svcd: sshd up`).
-SSHD_UP_PROMPT = r"(?m)(?:^|login: )svcd: sshd up$"
+SSHD_UP_PROMPT = r"(?m)svcd: sshd up$"
 
 
 class GateFailure(Exception):
