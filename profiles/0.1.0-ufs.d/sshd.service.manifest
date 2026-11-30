@@ -13,7 +13,8 @@
 # -E writes the daemon log to /tmp: services start with no stdio fds. -f pins
 # the target config path because the K200 configure baked an absolute host
 # SSHDIR. The one-shot ssh-hostkeys service creates the persistent Ed25519 host
-# key under /etc/ssh and fixes the /var/empty mode before this service starts.
+# key under /etc/ssh; sshd does not make that service boot-critical (getty must
+# not wait for the key) and retries until the key exists.
 #
 # readiness = "file": sshd logs this exact line only after listen() succeeded,
 # so svcd's first connection cannot race the listener bind.
@@ -21,13 +22,14 @@
 name = "sshd"
 exec = "/sbin/sshd"
 args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
-needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
+needs = ["netd", "vfsd", "consd", "ptyd"]
 readiness = "file"
 ready_file = "/tmp/sshd.log"
 ready_match = "Server listening on 0.0.0.0 port 22."
 ready_timeout_ms = 30_000
-restart = "never"
-max_restarts = 0
+restart = "on-failure"
+restart_delay_ms = 200
+max_restarts = 20
 required = false
 
 [env]
