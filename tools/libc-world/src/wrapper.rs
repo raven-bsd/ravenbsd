@@ -231,12 +231,20 @@ pub fn cxx_wrapper_script(sysroot: &Path) -> String {
          set -eu\n\
          SYSROOT={sysroot}\n\
          CXXINC=-I\"$SYSROOT/usr/include/c++/v1\"\n\
+         LINK=1\n\
          for a in \"$@\"; do\n\
+         \x20 case $a in\n\
+         \x20   -c|-S|-E|-M|-MM|-fsyntax-only) LINK=0 ;;\n\
+         \x20 esac\n\
          \x20 if [ \"$a\" = -nostdinc++ ]; then CXXINC=; fi\n\
          done\n\
-         exec \"$(dirname \"$0\")/raven-cc\" -stdlib=libc++ -nostdinc++ -D__ELF__=1 \\\n\
-         \x20 -D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE=1 $CXXINC \"$@\" \\\n\
-         \x20 -L\"$SYSROOT/usr/lib\" -lc++ -lcxxrt -lunwind\n"
+         if [ \"$LINK\" = 1 ]; then\n\
+         \x20 exec \"$(dirname \"$0\")/raven-cc\" -stdlib=libc++ -nostdinc++ -D__ELF__=1 \\\n\
+         \x20   $CXXINC \"$@\" \\\n\
+         \x20   -L\"$SYSROOT/usr/lib\" -lc++ -lcxxrt -lunwind\n\
+         fi\n\
+         exec \"$(dirname \"$0\")/raven-cc\" -nostdinc++ -D__ELF__=1 \\\n\
+         \x20 $CXXINC \"$@\"\n"
     )
 }
 
