@@ -144,6 +144,7 @@ pub(crate) const MAX_CSTR: usize = 1024 * 1024;
 pub(crate) const MAX_NAME: usize = 4096;
 
 pub mod addmntent;
+pub mod b64_ntop;
 pub mod backtrace;
 pub mod backtrace_symbols;
 pub mod backtrace_symbols_fd;

@@ -1457,6 +1457,7 @@ RAVEN_1.0 {
 		herror;
 		hstrerror;
 		# --- netdb codec ---
+		b64_ntop;
 		dn_expand;
 		dn_skipname;
 		ns_get16;
