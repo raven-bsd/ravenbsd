@@ -440,8 +440,8 @@ tarball = "xz-utils_5.8.1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`pthread`, `mbrtowc`, `getopt_long`"
-configure = []
-flag_notes = {}
+configure = ["--enable-sandbox=no"]
+flag_notes = { "--enable-sandbox=no" = "platform: pledge(2) is OpenBSD-only and Raven has no sandbox primitive; the personality pledge export returns success without enforcement (PG-39), so configure's auto probe would make xz believe a sandbox is active. Upstream documents --enable-sandbox=no; select the portable non-sandbox path." }
 make_args = []
 jobs_make = 4
 tests = "none"
