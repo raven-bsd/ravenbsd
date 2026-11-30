@@ -398,10 +398,22 @@ def run(args):
         serial.send("echo S786-SESSION-OK")
         serial.expect(r"(?m)^S786-SESSION-OK$", 30, "session")
         stage = "ssh"
-        if not wait_ssh_banner(host_port, 120):
-            raise GateFailure("ssh", f"sshd did not banner on 127.0.0.1:{host_port}")
-        accept_rc, accept_output = host_ssh(host_port, SSH_PASSWORD, "echo " + SSH_MARKER, 30)
-        refuse_rc, refuse_output = host_ssh(host_port, "wrong-password", "echo " + SSH_MARKER, 30)
+        accept_rc = None
+        accept_output = ""
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            accept_rc, accept_output = host_ssh(
+                host_port, SSH_PASSWORD, "echo " + SSH_MARKER, 15
+            )
+            if accept_rc == 0 and SSH_MARKER in accept_output:
+                break
+            accept_rc = None
+            time.sleep(0.5)
+        if accept_rc is None:
+            raise GateFailure("ssh", f"sshd did not accept a command on 127.0.0.1:{host_port}")
+        refuse_rc, refuse_output = host_ssh(
+            host_port, "wrong-password", "echo " + SSH_MARKER, 15
+        )
         ssh_accepted = {"exit": accept_rc, "output": accept_output.strip()}
         ssh_refused = {"exit": refuse_rc, "output": refuse_output.strip()}
         detail = ssh_verdict(accept_rc, accept_output, refuse_rc, refuse_output, SSH_MARKER)
