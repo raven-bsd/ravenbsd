@@ -2840,8 +2840,8 @@ tarball = "memcached_1.6.38.orig.tar.xz"
 needs = ["libevent"]
 optional = false
 stresses = "libevent, `pthread`, `setrlimit`"
-configure = []
-flag_notes = {}
+configure = ["--disable-coverage"]
+flag_notes = { "--disable-coverage" = "platform: the default coverage build adds the target-less -fprofile-arcs/llvm_gcda runtime to the debug binary; the gate builds the service binary, not the coverage target." }
 make_args = []
 jobs_make = 4
 tests = "none"
