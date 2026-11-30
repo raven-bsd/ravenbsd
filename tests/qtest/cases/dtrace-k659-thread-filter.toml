@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K659: exact `dtrace -t <tid>` selection over mixed guest threads, finite reads and visible drops.
+
+name = "dtrace-k659-thread-filter"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dtrace-k659/build.sh"]
+initfs = "build/fixtures/dtrace-k659/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-smp", "1"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^dtrace-k659: drop produced=4096 dropped=904 retained=4096$'
+
+[[expect]]
+regex = '^dtrace-k659: invalid -t rejected$'
+
+[[expect]]
+regex = '^dtrace-k659: command -r 8 -t [1-9][0-9]*$'
+
+[[expect]]
+regex = '^dtrace-k659: child tid=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^dtrace-k659: thread-filter tid=[1-9][0-9]* shown=[1-9][0-9]* read=[0-9]+$'
+
+[[expect]]
+regex = '^dtrace-k659: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace-k659: fail'
