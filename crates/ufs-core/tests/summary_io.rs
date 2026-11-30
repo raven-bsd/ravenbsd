@@ -73,14 +73,17 @@ fn summary_array_is_read_in_one_block_call() {
     let csaddr = read_u32(&disk.data, SBLOCK + O_CSADDR);
     let needed = u64::from(ncg) * 16;
     let base = u64::from(csaddr) * u64::from(fsize);
-    assert!(ncg > 1, "the fixture must have more than one cylinder group");
+    assert!(
+        ncg > 1,
+        "the fixture must have more than one cylinder group"
+    );
 
     let reads = Rc::new(RefCell::new(Vec::new()));
     let counting = CountingDisk {
         inner: disk,
         reads: Rc::clone(&reads),
     };
-    let mut mounted = Ufs::mount(counting, MountOptions { read_only: false }).expect("mount");
+    let mounted = Ufs::mount(counting, MountOptions { read_only: false }).expect("mount");
     assert!(mounted.statfs().blocks > 0);
 
     let summary_reads: Vec<(u64, usize)> = reads
