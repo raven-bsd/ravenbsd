@@ -10,12 +10,6 @@
 # is staged by 10-session.toml.
 
 [[initfs.files]]
-src = "build/ssh/{arch}/bin/sshd"
-path = "/sbin/sshd"
-mode = 0o755
-generated = true
-
-[[initfs.files]]
 src = "build/ssh/{arch}/bin/ssh-keygen"
 path = "/bin/ssh-keygen"
 mode = 0o755

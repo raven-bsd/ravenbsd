@@ -22,7 +22,7 @@
 name = "sshd"
 exec = "/sbin/sshd"
 args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
-needs = ["netd", "vfsd", "consd", "ptyd", "ssh-chmod"]
+needs = ["netd", "vfsd", "consd", "ptyd"]
 readiness = "file"
 ready_file = "/tmp/sshd.log"
 ready_match = "Server listening on 0.0.0.0 port 22."

@@ -159,3 +159,43 @@ path = "/bin/brush"
 mode = 0o755
 generated = true
 
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sshd"
+path = "/sbin/sshd"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sshd-session"
+path = "/usr/libexec/sshd-session"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sshd-auth"
+path = "/usr/libexec/sshd-auth"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/sshd_config"
+path = "/etc/ssh/sshd_config"
+mode = 0o644
+
+[[initfs.files]]
+src = "build/ssh/{arch}/etc/ssh/ssh_host_ed25519_key"
+path = "/etc/ssh/ssh_host_ed25519_key"
+mode = 0o600
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/etc/ssh/ssh_host_ed25519_key.pub"
+path = "/etc/ssh/ssh_host_ed25519_key.pub"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/var-empty.keep"
+path = "/var/empty/.keep"
+mode = 0o644
+
