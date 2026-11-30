@@ -9,9 +9,12 @@ Two independent checks cover the kernel-side process break:
   query, `RLIMIT_DATA`, `ENOMEM` for a zero break, `EINVAL` below the initial break, overflow,
   instance isolation, exec reset and the inert-until-commit atomicity of the plan.
 * `kernel-selftest.toml` boots the x86-64 image with `programbreak-selftest=1` and drives the real
-  `UserAddressSpace::set_break` adapter: zero-filled writable pages, page-granular shrink, the
+  `UserAddressSpace::set_break` adapter (zero-filled writable pages, page-granular shrink, the
   collision path with the break unchanged, bounds/limits, instance isolation and the frame
-  balance after teardown.
+  balance after teardown), then the actual process paths: `process::new_forked_process` checks
+  child inheritance, independent child/parent growth and distinct roots, and
+  `process::exec::replace_image_from_user` replaces a real image and checks the break reset to the
+  new main-image end.
 
 ```sh
 cargo nextest run --manifest-path tests/conformance/program-break/Cargo.toml --no-fail-fast
@@ -27,5 +30,8 @@ mapping and a shrink release with the size updated only after the map succeeded.
 enforces the `brk(2)` "not below the initial break" rule itself because this mechanism has no
 libc `__minbrk` clamp in front of it. Illumos `usr/src/uts/common/os/grow.c` `brk_internal`
 (CDDL, behaviour only) supplies the first-call base establishment for a user-mapped image.
+Fork inheritance follows `sys/uvm/uvm_map.c` `uvmspace_fork` (the child's `vm_startcopy` keeps
+`vm_daddr`/`vm_dsize`) and exec reset follows `sys/kern/kern_exec.c` (`vm_daddr`/`vm_dsize` are
+set from the new image after `uvmspace_exec`).
 No donor expression is copied; the Rust is an original implementation of the documented
 behaviour with a compatibility test per row.
