@@ -28,10 +28,11 @@ cd "$root"
 
 # rustc 1.85 requires LLVM 19.1.7 as a host tool, and the Debian dfsg tarball
 # strips src/llvm-project: build the pinned LLVM 19 and point rustc at it.
-if [ "$package" = rustc-cargo ]; then
+if [ "$package" = rustc-cargo ] || [ "$package" = llvm ]; then
     llvm_bin=$(sh tests/libc/package-lanes/steve/build-llvm.sh)
     LLVM_CONFIG=$llvm_bin/llvm-config
-    export LLVM_CONFIG
+    LLVM_NATIVE_TOOL_DIR=$llvm_bin
+    export LLVM_CONFIG LLVM_NATIVE_TOOL_DIR
 fi
 
 # CPython 3.13 refuses a build interpreter whose version differs from its own,

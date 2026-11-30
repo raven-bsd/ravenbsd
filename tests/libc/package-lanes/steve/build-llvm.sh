@@ -21,6 +21,7 @@ llvm_config=$prefix/bin/llvm-config
 jobs=${K600_LLVM_JOBS:-$(nproc 2>/dev/null || echo 4)}
 
 if [ -x "$llvm_config" ] && [ -x "$prefix/bin/FileCheck" ] \
+    && [ -x "$prefix/bin/llvm-min-tblgen" ] \
     && [ "$("$llvm_config" --version 2>/dev/null)" = "$version" ]; then
     printf '%s\n' "$prefix/bin"
     exit 0
@@ -52,6 +53,9 @@ cmake -S "$work/llvm" -B "$work/build" -G Ninja \
     -DCMAKE_INSTALL_PREFIX="$prefix" > "$out/host-llvm/configure-$version.log" 2>&1
 ninja -C "$work/build" -j"$jobs" > "$out/host-llvm/build-$version.log" 2>&1
 ninja -C "$work/build" install > "$out/host-llvm/install-$version.log" 2>&1
+# llvm-min-tblgen is an internal native tool the target build needs; the
+# install target does not ship it.
+cp "$work/build/bin/llvm-min-tblgen" "$prefix/bin/llvm-min-tblgen"
 
 if [ "$("$llvm_config" --version 2>/dev/null)" != "$version" ]; then
     printf 'build-llvm: %s did not install LLVM %s\n' "$prefix" "$version" >&2
