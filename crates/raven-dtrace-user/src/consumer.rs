@@ -136,7 +136,7 @@ impl<K: TraceKernel> Consumer<K> {
             };
             tally.read = tally.read.saturating_add(read);
             for record in records {
-                if thread.is_some_and(|tid| record.tid == tid) {
+                if thread.is_some_and(|tid| record.tid != tid) {
                     continue;
                 }
                 format_record(record, writer).map_err(|_| Errno::EIO)?;
