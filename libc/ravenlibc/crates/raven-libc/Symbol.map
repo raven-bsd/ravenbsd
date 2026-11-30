@@ -534,6 +534,7 @@ RAVEN_1.0 {
 		endmntent;
 		endttyent;
 		endusershell;
+		endutent;
 		endutxent;
 		expand_number;
 		fmt_scaled;
@@ -546,6 +547,8 @@ RAVEN_1.0 {
 		getttyent;
 		getttynam;
 		getusershell;
+		getutent;
+		getutline;
 		getutxent;
 		getutxid;
 		getutxline;
@@ -559,6 +562,7 @@ RAVEN_1.0 {
 		posix_openpt;
 		ptsname;
 		ptsname_r;
+		pututline;
 		pututxline;
 		readpassphrase;
 		scan_scaled;
@@ -566,6 +570,7 @@ RAVEN_1.0 {
 		setmode;
 		setttyent;
 		setusershell;
+		setutent;
 		setutxent;
 		sl_add;
 		sl_find;

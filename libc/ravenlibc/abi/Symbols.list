@@ -324,6 +324,7 @@ endservent
 endspent
 endttyent
 endusershell
+endutent
 endutxent
 environ
 epoll_create
@@ -665,6 +666,8 @@ getttyent
 getttynam
 getuid
 getusershell
+getutent
+getutline
 getutxent
 getutxid
 getutxline
@@ -1208,6 +1211,7 @@ putpwent
 pw_dup
 puts
 putspent
+pututline
 pututxline
 putw
 putwc
@@ -1378,6 +1382,7 @@ setstate
 setttyent
 setuid
 setusershell
+setutent
 setutxent
 setvbuf
 shm_open
