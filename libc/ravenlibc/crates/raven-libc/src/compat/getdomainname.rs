@@ -18,6 +18,6 @@ pub unsafe extern "C" fn getdomainname(name: *mut c_char, len: usize) -> c_int {
         crate::ffi::platform::global()
             .getdomainname(buffer)
             .map(|()| 0)
-            .map_err(crate::platform::map_error),
+            .map_err(|error| raven_libc_abi::errno::Errno(error.0)),
     )
 }
