@@ -50,6 +50,8 @@ VIOLATION = re.compile(
 LOGIN_PROMPT = r"(?m)^login: ?"
 PASSWORD_PROMPT = r"(?m)^Password: ?"
 SHELL_PROMPT = r"(?m)^raven# ?"
+# `sshd up` can share the newline-less `login:` prompt line (`login: svcd: sshd up`).
+SSHD_UP_PROMPT = r"(?m)(?:^|login: )svcd: sshd up$"
 
 
 class GateFailure(Exception):
@@ -367,7 +369,7 @@ def run(args):
         serial.send("echo S786-SESSION-OK")
         serial.expect(r"(?m)^S786-SESSION-OK$", 30, "session")
         stage = "ssh"
-        serial.expect(r"(?m)^svcd: sshd up$", 120, "ssh")
+        serial.expect(SSHD_UP_PROMPT, 120, "ssh")
         accept_rc, accept_output = host_ssh(host_port, SSH_PASSWORD, "echo " + SSH_MARKER, 30)
         refuse_rc, refuse_output = host_ssh(host_port, "wrong-password", "echo " + SSH_MARKER, 30)
         ssh_accepted = {"exit": accept_rc, "output": accept_output.strip()}

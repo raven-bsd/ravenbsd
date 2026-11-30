@@ -184,6 +184,12 @@ class PromptTest(unittest.TestCase):
     def test_shell_prompt_with_ansi_stripped(self):
         self.assertIsNotNone(self.match(gate.SHELL_PROMPT, "raven# "))
 
+    def test_sshd_up_survives_the_inline_login_prompt(self):
+        self.assertIsNotNone(self.match(gate.SSHD_UP_PROMPT, "login: svcd: sshd up\n"))
+
+    def test_sshd_up_at_line_start(self):
+        self.assertIsNotNone(self.match(gate.SSHD_UP_PROMPT, "svcd: sshd up\n"))
+
 
 class ImageMarkerTest(unittest.TestCase):
     def test_marker_present(self):
