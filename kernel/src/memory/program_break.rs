@@ -158,17 +158,7 @@ impl ProgramBreak {
                 action: BreakAction::None,
             });
         }
-        if end < self.base {
-            // brk.2: "the break may not be set to an address below its initial position".
-            return Err(Errno::EINVAL);
-        }
         let old_end = checked_round_page(self.current).ok_or(Errno::ENOMEM)?;
-        if end > old_end {
-            let total = end.checked_sub(self.base).ok_or(Errno::ENOMEM)?;
-            if total > data_limit {
-                return Err(Errno::ENOMEM);
-            }
-        }
         let action = if end > old_end {
             BreakAction::Grow {
                 start: old_end,
