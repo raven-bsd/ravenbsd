@@ -1208,10 +1208,20 @@ fn step_environment(
     dest: &Path,
     deps: &[PathBuf],
 ) -> Vec<(String, String)> {
-    let includes: Vec<String> = deps
-        .iter()
-        .map(|dep| format!("-I{}/usr/include", dep.display()))
-        .collect();
+    let mut includes: Vec<String> = Vec::new();
+    if let Some(packages) = &options.packages {
+        let package_headers = packages.join(&package.name).join("include");
+        if package_headers.is_dir() {
+            // A package may ship its own build-time header set (for example the Linux UAPI
+            // headers a Linux-only tool includes); it is external package input, not a libc
+            // contract.
+            includes.push(format!("-isystem {}", package_headers.display()));
+        }
+    }
+    includes.extend(
+        deps.iter()
+            .map(|dep| format!("-I{}/usr/include", dep.display())),
+    );
     let library_paths: Vec<String> = deps
         .iter()
         .flat_map(|dep| {
