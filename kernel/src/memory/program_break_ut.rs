@@ -109,6 +109,15 @@ fn a_break_below_the_initial_position_is_einval() {
 }
 
 #[test]
+fn a_break_one_byte_below_the_initial_position_is_einval() {
+    let state = image(2);
+    assert_eq!(
+        state.plan(state.base().saturating_sub(1), INFINITE),
+        Err(Errno::EINVAL)
+    );
+}
+
+#[test]
 fn a_zero_break_is_enomem() {
     let state = image(2);
     assert_eq!(state.plan(0, INFINITE), Err(Errno::ENOMEM));
