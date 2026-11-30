@@ -1973,8 +1973,8 @@ tarball = "json-c_0.18+ds.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`strtod`, `printf`"
-configure = []
-flag_notes = {}
+configure = ["-DBUILD_SHARED_LIBS=OFF"]
+flag_notes = { "-DBUILD_SHARED_LIBS=OFF" = "platform: the gate links the static package; raven-cc links statically, so the shared target and its test binaries cannot be used." }
 make_args = []
 cmake_generator = "Unix Makefiles"
 jobs_make = 4
