@@ -260,8 +260,8 @@ tarball = "gawk_5.2.1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`printf`, `strtod`, `mktime`, `strftime`, `dlopen`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_mtrace=no"]
+flag_notes = { "ac_cv_func_mtrace=no" = "libc: mtrace is glibc-only malloc tracing; FreeBSD and NetBSD have no such call and Raven has no tracing primitive. gawk's #ifdef HAVE_MTRACE guard compiles the call out; select that path explicitly instead of adding a success-returning stub." }
 make_args = []
 jobs_make = 4
 tests = "none"
