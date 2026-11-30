@@ -470,7 +470,6 @@ fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: b
         false,
         Some(prerequisites.as_slice()),
     );
-    raven_rt::eprintln!("svcd: diag prerequisites done");
     if !rest.is_empty() {
         let mut mask = {
             let guard = core.lock();
