@@ -129,6 +129,11 @@ size_t wcstombs (char *__restrict, const wchar_t *__restrict, size_t);
 int posix_memalign (void **, size_t, size_t);
 int rand_r (unsigned *);
 char *realpath (const char *__restrict, char *__restrict);
+#if defined(_GNU_SOURCE) || __BSD_VISIBLE
+/* glibc spelling of realpath(path, NULL); exported by Raven libc and used by
+ * GNU packages that test for the function at configure time. */
+char *canonicalize_file_name (const char *);
+#endif
 int setenv (const char *, const char *, int);
 int unsetenv (const char *);
 int putenv (char *);
