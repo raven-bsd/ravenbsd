@@ -4,12 +4,9 @@ aligned_alloc
 calloc
 free
 freezero
-mallinfo
-mallinfo2
 malloc
 malloc_usable_size
 memalign
 posix_memalign
 realloc
 reallocarray
-valloc
