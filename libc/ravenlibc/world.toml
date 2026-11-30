@@ -1053,8 +1053,8 @@ tarball = "libevent_2.1.13-stable.orig.tar.gz"
 needs = ["openssl"]
 optional = false
 stresses = "`epoll/poll/select`, `pthread`"
-configure = ["-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_SAMPLES=ON"]
-flag_notes = {}
+configure = ["-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_SAMPLES=ON", "-DEVENT__LIBRARY_TYPE=STATIC"]
+flag_notes = { "-DEVENT__LIBRARY_TYPE=STATIC" = "platform: the static gate stages libevent_core.a for its consumers; the default BOTH build only installed the shared objects into the prefix." }
 make_args = []
 jobs_make = 4
 tests = "none"
