@@ -70,7 +70,6 @@ int munlockall (void);
 
 #if __BSD_VISIBLE
 void *mremap (void *, size_t, size_t, int, ...);
-int memfd_create (const char *, unsigned);
 int mlock2 (const void *, size_t, unsigned);
 #endif
 

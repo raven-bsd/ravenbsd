@@ -25,6 +25,16 @@ results=${K600_LANE_RESULTS:-/home/bo/work/ravenos-workspace/ravenbsd-prjmgmt/ti
 arch=${K600_LANE_ARCH:-x86_64}
 
 cd "$root"
+
+# CPython 3.13 refuses a build interpreter whose version differs from its own,
+# and the host python is 3.10: build a native 3.13.5 from the same pinned source
+# and put it on PATH for the target configure.
+if [ "$package" = python3 ]; then
+    python_bin=$(sh tests/libc/package-lanes/steve/build-python.sh)
+    PATH=$python_bin:$PATH
+    export PATH
+fi
+
 cargo xtask libc-pack --arch "$arch" >/dev/null
 cargo run -q -p libc-world -- build "$package" \
     --host-alias linux --jobs 3 \
