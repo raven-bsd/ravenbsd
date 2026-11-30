@@ -352,57 +352,112 @@ fn start_and_wait(
 
 /// Run the full plan with the login service held back until everything else is up.
 ///
+/// Split the plan into getty's transitive `needs` closure and the optional services.
+///
+/// The closure (getty and every dependency, directly or through a scheme provider) is started
+/// and awaited before the prompt. The optional list is started on its workers only after getty
+/// so a service that cannot start on this board never delays the login. This mirrors the
+/// FreeBSD rcorder/rc.d split between the login prerequisite graph and the remaining daemons.
+fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
+    let mut closure = alloc::vec![false; services.len()];
+    let mut stack = alloc::vec![getty];
+    while let Some(index) = stack.pop() {
+        if closure.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(slot) = closure.get_mut(index) {
+            *slot = true;
+        }
+        let Some(service) = services.get(index) else {
+            continue;
+        };
+        for need in &service.needs {
+            let provider = if need.starts_with("scheme:") {
+                services.iter().position(|candidate| {
+                    candidate.enable
+                        && candidate
+                            .provides
+                            .iter()
+                            .any(|provide| provide.as_str() == need.as_str())
+                })
+            } else {
+                services
+                    .iter()
+                    .position(|candidate| candidate.enable && candidate.name == *need)
+            };
+            if let Some(provider) = provider {
+                stack.push(provider);
+            }
+        }
+    }
+    let optional = services
+        .iter()
+        .enumerate()
+        .filter(|(index, service)| {
+            service.enable && *index != getty && !closure.get(*index).copied().unwrap_or(false)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    (closure, optional)
+}
+
+/// Start the optional services on their own workers without waiting for readiness.
+fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
+    let indices: Vec<usize> = {
+        let guard = core.lock();
+        optional
+            .iter()
+            .copied()
+            .filter(|index| {
+                let enabled = guard
+                    .supervisor
+                    .services()
+                    .get(*index)
+                    .is_some_and(|service| service.enable);
+                let started = guard
+                    .supervisor
+                    .runtime()
+                    .get(*index)
+                    .is_some_and(|runtime| runtime.started);
+                enabled && (!only_unstarted || !started)
+            })
+            .collect()
+    };
+    for index in indices {
+        let generation = { core.lock().supervisor.start(index, now_ms()) };
+        if let Some(generation) = generation {
+            spawn_worker(core, index, generation);
+        }
+    }
+}
+
 /// The getty banner/login is the user-visible last line; printing the concise boot report before
 /// it keeps later service lines from scrolling the prompt away. A getty failure still prints and
 /// still fails the boot.
 fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) -> Option<i32> {
-    let (getty, critical) = {
+    let (getty, closure, optional) = {
         let guard = core.lock();
         let getty = guard
             .supervisor
             .services()
             .iter()
             .position(|service| service.name == "getty" && service.enable);
-        // FreeBSD rcorder/rc.d REQUIRE and NetBSD rc.d: every service is a prerequisite when
-        // another enabled manifest names it (directly or through a scheme provider). The start
-        // plan waits for those prerequisites, and only those, before moving on. No service is
-        // named here; the graph is entirely manifest-declared.
-        let mut critical = alloc::vec![false; guard.supervisor.len()];
-        for service in guard
-            .supervisor
-            .services()
-            .iter()
-            .filter(|service| service.enable)
-        {
-            for need in &service.needs {
-                let dependency = if need.starts_with("scheme:") {
-                    guard.supervisor.services().iter().position(|provider| {
-                        provider.enable
-                            && provider
-                                .provides
-                                .iter()
-                                .any(|provide| provide.as_str() == need.as_str())
-                    })
-                } else {
-                    guard
-                        .supervisor
-                        .services()
-                        .iter()
-                        .position(|provider| provider.enable && provider.name == *need)
-                };
-                if let Some(dependency) = dependency
-                    && let Some(slot) = critical.get_mut(dependency)
-                {
-                    *slot = true;
-                }
+        match getty {
+            Some(index) => {
+                let (closure, optional) = boot_order(guard.supervisor.services(), index);
+                (Some(index), closure, optional)
             }
+            None => (None, Vec::new(), Vec::new()),
         }
-        (getty, Some(critical))
     };
-    let selected = getty.map(|index| {
-        let mut mask = alloc::vec![true; core.lock().supervisor.len()];
-        if let Some(slot) = mask.get_mut(index) {
-            *slot = false;
+    let selected = getty.map(|getty| {
+        let mut mask = alloc::vec![false; core.lock().supervisor.len()];
+        for (index, member) in closure.iter().copied().enumerate() {
+            if member && Some(index) != getty
+                && let Some(slot) = mask.get_mut(index)
+            {
+                *slot = true;
+            }
         }
         mask
     });
@@ -411,7 +466,7 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         selected.as_deref(),
         only_unstarted,
         serial,
-        critical.as_deref(),
+        selected.as_deref(),
     ) {
         return Some(code);
     }
@@ -425,6 +480,8 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         if let Some(generation) = generation {
             spawn_worker(core, index, generation);
         }
+        // The login prompt is already on its way; optional daemons now start without delaying it.
+        start_optional(core, &optional, only_unstarted);
     }
     None
 }
@@ -1146,3 +1203,7 @@ pub(crate) fn describe_graph_error(error: &GraphError) -> String {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "boot_order_ut.rs"]
+mod boot_order_tests;
