@@ -32,7 +32,10 @@ fn every_getty_dependency_is_in_the_closure() {
     let getty = 4;
     let (closure, optional) = boot_order(&services, getty);
     for index in 0..=getty {
-        assert!(closure[index], "dependency {index} is not in the getty closure");
+        assert!(
+            closure[index],
+            "dependency {index} is not in the getty closure"
+        );
     }
     assert_eq!(optional, vec![5, 6]);
     assert!(optional.iter().all(|index| *index != getty));

@@ -513,7 +513,8 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
     let selected = getty.map(|getty| {
         let mut mask = alloc::vec![false; core.lock().supervisor.len()];
         for (index, member) in closure.iter().copied().enumerate() {
-            if member && index != getty
+            if member
+                && index != getty
                 && let Some(slot) = mask.get_mut(index)
             {
                 *slot = true;
