@@ -945,8 +945,8 @@ tarball = "dropbear_2025.89.orig.tar.bz2"
 needs = ["zlib"]
 optional = false
 stresses = "`pty`, `crypt`, `fork`"
-configure = []
-flag_notes = {}
+configure = ["--disable-utmp"]
+flag_notes = { "--disable-utmp" = "platform: the target exports the utmpx login-record API (getutxent/pututxline/updwtmpx) but not the legacy getutent family; the package records logins through utmpx, so the legacy interface is disabled rather than faked." }
 make_args = []
 jobs_make = 4
 tests = "none"
