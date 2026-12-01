@@ -472,6 +472,9 @@ class Guest:
         self.esp = Path(esp)
         self.disk = Path(disk)
         self.out = Path(out)
+        # Guest scratch (a full disk copy and the OVMF variable store) lives in
+        # the product build tree, never in the evidence directory.
+        self.workspace = REPO_ROOT / "build" / "packages"
         self.headless = headless
         self.process = None
         self.serial = None
@@ -482,10 +485,11 @@ class Guest:
     def start(self, ready_timeout):
         """Boot the image and return True once the SSH channel answers."""
         self.out.mkdir(parents=True, exist_ok=True)
+        self.workspace.mkdir(parents=True, exist_ok=True)
         self.boots += 1
         suffix = f"packages-{self.accel}-smp{self.smp}-boot{self.boots}"
-        run_disk = self.out / f"root-{suffix}.img"
-        vars_path = self.out / f"ovmf-vars-{suffix}.fd"
+        run_disk = self.workspace / f"root-{suffix}.img"
+        vars_path = self.workspace / f"ovmf-vars-{suffix}.fd"
         shutil.copyfile(self.disk, run_disk)
         shutil.copyfile(self.gate.OVMF_VARS, vars_path)
         self.port = self.gate.pick_host_port()
@@ -531,7 +535,7 @@ class Guest:
         return False
 
     def _write_askpass(self):
-        path = self.out / "askpass.sh"
+        path = self.workspace / "askpass.sh"
         path.write_text(ASKPASS_SCRIPT)
         os.chmod(path, 0o700)
         return path
@@ -823,6 +827,7 @@ class Runner:
             except ManifestError as failure:
                 self.log(str(failure))
                 self.stop_guest()
+                self.checkpoint()
                 return 1
         completed = 0
         for package in packages:
