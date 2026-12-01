@@ -341,17 +341,18 @@ def dtrace_syscall_table(abi_source: Path = DTRACE_ABI) -> dict[str, int]:
 
 
 def trace_steps() -> list[str]:
-    """The trace flow in execution order, one SSH session per step.
+    """The trace flow in execution order, all in one SSH session.
 
-    The deliberate failing call runs in its own session so the armed window holds
-    one small static program (and its session), keeping the ring printable on the
-    slow serial console.
+    The armed window must stay short: every extra session adds seconds of service
+    syscalls to the ring, and a long window overflows it (measured 508221 drops
+    with a three-session flow). One session arms, fails, disarms and drains the
+    ring back to back.
     """
     return [
-        f"/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2",
-        f"/bin/dtrace -e {INVALID_PROBE}; echo K600-124-INVALID-STATUS=$?",
-        f"/bin/dtrace -d 1; /bin/dtrace -d 2",
-        f"/bin/dtrace -r 4096; /bin/dtrace -r 64",
+        f"/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
+        f"/bin/dtrace -e {INVALID_PROBE}; echo K600-124-INVALID-STATUS=$?; "
+        f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
+        f"/bin/dtrace -r 4096; /bin/dtrace -r 64"
     ]
 
 
@@ -603,9 +604,12 @@ def run(args: argparse.Namespace) -> int:
 
         at = len(serial.text)
         steps = trace_steps()
-        run_over_ssh(host_port, steps[0], attempt, ssh_timeout, TRACE)
-        trace_output = run_over_ssh(
-            host_port, steps[1], attempt, ssh_timeout, TRACE
+        # One session, one armed window: extra sessions add seconds of service
+        # syscalls and overflow the ring. The session may end before the console
+        # finishes printing, so the console wait below is the completion proof.
+        read_timeout = 1500 if args.accel == "tcg" else 1200
+        rc, trace_output = host_ssh_pty(
+            host_port, TRACE_USER, SSH_PASSWORD, steps[0], read_timeout, read_timeout
         )
         trace_status = None
         for line in trace_output.splitlines():
@@ -614,21 +618,13 @@ def run(args: argparse.Namespace) -> int:
         if trace_status != 1:
             raise GateFailure(
                 TRACE,
-                f"deliberate failing call exited {trace_status}, expected 1",
+                f"deliberate failing call exited {trace_status} (ssh {rc})",
             )
-        run_over_ssh(host_port, steps[2], attempt, ssh_timeout, TRACE)
-        # The two reads consume the whole ring; they must not be retried after the
-        # first attempt has drained it. One long session prints the records to the
-        # console, then the console wait below proves the read completed.
-        read_timeout = 1200 if args.accel == "tcg" else 900
-        host_ssh_pty(
-            host_port, TRACE_USER, SSH_PASSWORD, steps[3], read_timeout, read_timeout
-        )
         trace_text = collect_console(
             serial,
             at,
             r"(?m)^dtrace: thread=all read=0 shown=0 dropped=0$",
-            1200 if args.accel == "tcg" else 900,
+            600 if args.accel == "tcg" else 420,
             RECORDS,
         )
         trace_path.write_text(trace_text, encoding="utf-8")
