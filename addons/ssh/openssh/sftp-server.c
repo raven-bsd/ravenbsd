@@ -1906,7 +1906,7 @@ sftp_server_cleanup_exit(int i)
 static void
 sftp_server_usage(void)
 {
-	extern const char *__progname;
+	extern char *__progname;
 
 	fprintf(stderr,
 	    "usage: %s [-ehR] [-d start_directory] [-f log_facility] "
@@ -1927,7 +1927,7 @@ sftp_server_main(int argc, char **argv, struct passwd *user_pw)
 	long mask;
 
 	extern char *optarg;
-	extern const char *__progname;
+	extern char *__progname;
 
 	__progname = ssh_get_progname(argv[0]);
 	log_init(__progname, log_level, log_facility, log_stderr);

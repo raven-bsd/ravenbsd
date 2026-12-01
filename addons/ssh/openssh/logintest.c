@@ -45,7 +45,7 @@
 
 #include "loginrec.h"
 
-extern const char *__progname;
+extern char *__progname;
 
 #define PAUSE_BEFORE_LOGOUT 3
 

@@ -57,7 +57,7 @@
 #include "uidswap.h"
 #include "ssherr.h"
 
-extern const char *__progname;
+extern char *__progname;
 
 static int
 valid_request(struct passwd *pw, char *host, struct sshkey **ret, char **pkalgp,

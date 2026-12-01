@@ -89,7 +89,7 @@
 #define REEXEC_CONFIG_PASS_FD		(STDERR_FILENO + 2)
 #define REEXEC_MIN_FREE_FD		(STDERR_FILENO + 3)
 
-extern const char *__progname;
+extern char *__progname;
 
 /* Server configuration options. */
 ServerOptions options;

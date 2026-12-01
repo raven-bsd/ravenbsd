@@ -101,7 +101,7 @@
 #include "ssh-pkcs11.h"
 #endif
 
-extern const char *__progname;
+extern char *__progname;
 
 /* Saves a copy of argv for setproctitle emulation */
 #ifndef HAVE_SETPROCTITLE

@@ -216,7 +216,7 @@ main(int argc, char **argv)
 	SyslogFacility log_facility = SYSLOG_FACILITY_AUTH;
 	LogLevel log_level = SYSLOG_LEVEL_ERROR;
 	char buf[4*4096];
-	extern const char *__progname;
+	extern char *__progname;
 	struct pollfd pfd[2];
 
 	__progname = ssh_get_progname(argv[0]);
@@ -315,7 +315,7 @@ main(int argc, char **argv)
 int
 main(int argc, char **argv)
 {
-	extern const char *__progname;
+	extern char *__progname;
 
 	__progname = ssh_get_progname(argv[0]);
 	log_init(__progname, SYSLOG_LEVEL_ERROR, SYSLOG_FACILITY_AUTH, 0);

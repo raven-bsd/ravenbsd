@@ -65,7 +65,7 @@ static pid_t proxy_command_pid = 0;
 /* import */
 extern int debug_flag;
 extern Options options;
-extern const char *__progname;
+extern char *__progname;
 
 static int show_other_keys(struct hostkeys *, struct sshkey *);
 static void warn_changed_key(struct sshkey *);

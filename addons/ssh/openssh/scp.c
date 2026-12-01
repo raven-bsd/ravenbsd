@@ -118,7 +118,7 @@
 #include "sftp-common.h"
 #include "sftp-client.h"
 
-extern const char *__progname;
+extern char *__progname;
 
 #define COPY_BUFLEN	16384
 

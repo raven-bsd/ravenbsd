@@ -45,7 +45,9 @@ char *ssh_get_progname(char *argv0)
 	const char *p;
 	char *q;
 #ifdef HAVE___PROGNAME
-	extern const char *__progname;
+	/* RavenBSD: the base libc declares `char *__progname`; keep the
+	 * upstream const-qualified redeclaration out of the same TU. */
+	extern char *__progname;
 
 	p = __progname;
 #else

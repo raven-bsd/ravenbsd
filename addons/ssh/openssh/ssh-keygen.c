@@ -163,7 +163,7 @@ static char *openssh_format_cipher = NULL;
 static int rounds = 0;
 
 /* argv0 */
-extern const char *__progname;
+extern char *__progname;
 
 static char hostname[NI_MAXHOST];
 

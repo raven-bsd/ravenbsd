@@ -48,7 +48,7 @@
 #include "ssh-pkcs11.h"
 
 #ifdef ENABLE_SK
-extern const char *__progname;
+extern char *__progname;
 
 static struct sshbuf *reply_error(int r, char *fmt, ...)
     __attribute__((__format__ (printf, 2, 3)));
