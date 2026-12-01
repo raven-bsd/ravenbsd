@@ -106,13 +106,14 @@ def qemu_args(arch, accel, smp, esp, disk, vars_path, code_path, mutation, host_
     if mutation not in ("none", "root-readonly"):
         raise ValueError(f"unsupported mutation `{mutation}`")
     readonly = ",readonly=on" if mutation == "root-readonly" else ""
+    memory = "1024M" if accel == "tcg" else "512M"
     netdev = "user,id=n0"
     if host_port is not None:
         netdev = f"user,id=n0,hostfwd=tcp:127.0.0.1:{host_port}-:22"
     return [
         "qemu-system-x86_64",
         "-machine", "q35",
-        "-m", "512M",
+        "-m", memory,
         *smp_args(smp),
         *accel_args,
         "-serial", "stdio",
