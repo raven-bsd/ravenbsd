@@ -341,7 +341,7 @@ def trace_steps() -> list[str]:
     """
     return [
         f"/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
-        f"/bin/cat {ABSENT_PATH}; echo K600-124-CAT-STATUS=$?; "
+        f'/bin/rsh -c "cat {ABSENT_PATH}"; echo K600-124-CAT-STATUS=$?; '
         f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
         f"/bin/dtrace -r 4096; /bin/dtrace -r 64"
     ]
