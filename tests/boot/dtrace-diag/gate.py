@@ -119,7 +119,10 @@ def utc_now() -> str:
 
 def strip_ansi(data: bytes) -> str:
     text = data.decode("utf-8", "replace")
-    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+    # The serial line discipline emits CRLF; match complete lines the same way the
+    # qtest harness does, with the carriage return removed.
+    return text.replace("\r\n", "\n").replace("\r", "")
 
 
 def sha256_file(path: Path) -> str:
