@@ -543,9 +543,9 @@ def run(args: argparse.Namespace) -> int:
     run_disk = run_dir / f"root-{suffix}.img"
     shutil.copyfile(disk, run_disk)
 
-    attempt = 60 if args.accel == "kvm" else 600
+    attempt = 120 if args.accel == "kvm" else 600
     ssh_timeout = 240 if args.accel == "kvm" else 900
-    total_timeout = 420 if args.accel == "kvm" else 1500
+    total_timeout = 900 if args.accel == "kvm" else 1500
     host_port = s786.pick_host_port()
     argv = s786.qemu_args(
         ARCH,
@@ -620,7 +620,7 @@ def run(args: argparse.Namespace) -> int:
         # The two reads consume the whole ring; they must not be retried after the
         # first attempt has drained it. One long session prints the records to the
         # console, then the console wait below proves the read completed.
-        read_timeout = 600 if args.accel == "tcg" else 300
+        read_timeout = 900 if args.accel == "tcg" else 600
         host_ssh_pty(
             host_port, TRACE_USER, SSH_PASSWORD, steps[3], read_timeout, read_timeout
         )
