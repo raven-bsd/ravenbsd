@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K660: native syscall-return records with the syscall, thread, return value and errno, paired with
+# the K658 entry records across threads, filtered by thread and visible under ring overflow.
+
+name = "dtrace-k660-exit"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dtrace-k660/build.sh"]
+initfs = "build/fixtures/dtrace-k660/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-smp", "1"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^dtrace-k660: probes=2 return=syscall:return$'
+
+[[expect]]
+regex = '^dtrace-k660: consume cpu=[0-9]+ probe=1 tid=[1-9][0-9]* syscall=36 ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^dtrace-k660: consume cpu=[0-9]+ probe=2 tid=[1-9][0-9]* syscall=36 ret=[1-9][0-9]* errno=0 ts=[0-9]+$'
+
+[[expect]]
+regex = '^dtrace-k660: consume cpu=[0-9]+ probe=2 tid=[1-9][0-9]* syscall=32767 ret=-78 errno=78 ts=[0-9]+$'
+
+[[expect]]
+regex = '^dtrace-k660: success syscall=36 tid=[1-9][0-9]* ret=[1-9][0-9]* errno=0$'
+
+[[expect]]
+regex = '^dtrace-k660: errno syscall=32767 tid=[1-9][0-9]* ret=-78 errno=78$'
+
+[[expect]]
+regex = '^dtrace-k660: interleave entry=[1-9][0-9]* exit=[1-9][0-9]* matched=[1-9][0-9]* tid=[1-9][0-9]* child=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^dtrace-k660: filter tid=[1-9][0-9]* shown=7 entry=4 exit=3$'
+
+[[expect]]
+regex = '^dtrace-k660: drop produced=4096 dropped=904 retained=4096$'
+
+[[expect]]
+regex = '^dtrace-k660: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace-k660: fail'
