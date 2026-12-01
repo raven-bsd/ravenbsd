@@ -27,7 +27,6 @@ use crate::memory::aslr;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
-use crate::memory::program_break::{BreakAction, BreakChange};
 use crate::process::handle::MemObject;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
@@ -429,32 +428,6 @@ impl UserAddressSpace {
         }
         self.bump_generation();
         Ok(())
-    }
-
-    /// Apply one validated process-break change to this address space.
-    ///
-    /// Growth maps fresh zero-filled writable pages through [`Self::map_anonymous`], which
-    /// releases every page it mapped and removes the VMA when allocation fails, so a failed
-    /// grow leaves the address space unchanged. A collision with any existing VMA is reported
-    /// as `ENOMEM`, the break contract's allocation failure (Illumos `as_map` and Linux
-    /// `do_brk` both fail that way). Shrink returns the deferred frame release the caller must
-    /// finish after dropping the address-space lock.
-    pub fn set_break(&mut self, change: BreakChange) -> Result<Option<UnmapDeferred>, Errno> {
-        match change.action() {
-            BreakAction::None => Ok(None),
-            BreakAction::Grow { start, len } => {
-                self.map_anonymous(start, len, (prot::READ | prot::WRITE) as u8)
-                    .map_err(|error| {
-                        if error == Errno::EEXIST {
-                            Errno::ENOMEM
-                        } else {
-                            error
-                        }
-                    })?;
-                Ok(None)
-            }
-            BreakAction::Shrink { start, len } => self.unmap(start, len).map(Some),
-        }
     }
 
     /// Map a private copy-on-write view of initfs bytes at `offset`.
