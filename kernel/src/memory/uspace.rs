@@ -1150,24 +1150,27 @@ impl UserAddressSpace {
         }
         let page = cr2 & !(PAGE_SIZE - 1);
         let virt = VirtAddr::new(page).ok_or(FaultError::Errno(Errno::EFAULT))?;
-        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-        let Some((physical, flags, _)) = mapper.translate(virt) else {
-            return Err(FaultError::Errno(Errno::EFAULT));
+        let (physical, leaf) = {
+            let mut probe = self.aspace.mapper().map_err(map_errno)?;
+            let Some((physical, flags, _)) = probe.translate(virt) else {
+                return Err(FaultError::Errno(Errno::EFAULT));
+            };
+            (physical, flags)
         };
-        if flags.is_writable() {
+        if leaf.is_writable() {
             // The leaf already grants this access, so the fault cannot be a permission
-            // violation: this CPU holds a translation the page table no longer describes. Drop
-            // the map lock, invalidate the entry on every CPU that can run this address space
-            // and let the faulting instruction retry, exactly as NetBSD `uvm_fault` returns to
-            // the retry loop when the pmap already satisfies the access and FreeBSD `vm_fault`
-            // returns `0` for an already-mapped page.
-            drop(mapper);
+            // violation: this CPU holds a translation the page table no longer describes.
+            // Invalidate the entry on every CPU that can run this address space and let the
+            // faulting instruction retry, exactly as NetBSD `uvm_fault` returns to the retry
+            // loop when the pmap already satisfies the access and FreeBSD `vm_fault` returns
+            // `0` for an already-mapped page.
             let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
             self.bump_generation();
             return Ok(());
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
+        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         if private && !shared {
             let flags = leaf_flags(vma.prot(), true);
             let result = mapper.protect(virt, flags).map_err(map_errno);

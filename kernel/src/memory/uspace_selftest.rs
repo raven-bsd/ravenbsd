@@ -38,9 +38,7 @@ pub fn run() {
     }
     let free_after = crate::memory::frame::stats().free_bytes;
     if free_after != free_before {
-        kprintln!(
-            "selftest: uspace frame balance before={free_before} after={free_after}"
-        );
+        kprintln!("selftest: uspace frame balance before={free_before} after={free_after}");
         fail(30);
     }
     kprintln!(
