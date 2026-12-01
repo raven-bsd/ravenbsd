@@ -46,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -608,9 +609,29 @@ def run(args: argparse.Namespace) -> int:
         # syscalls and overflow the ring. The session may end before the console
         # finishes printing, so the console wait below is the completion proof.
         read_timeout = 1500 if args.accel == "tcg" else 1200
-        rc, trace_output = host_ssh_pty(
-            host_port, TRACE_USER, SSH_PASSWORD, steps[0], read_timeout, read_timeout
-        )
+        # The guest prints thousands of record lines to the console while the SSH
+        # session runs; drain the serial concurrently so the QEMU pipe never backs
+        # up and the console loses lines.
+        trace_result: dict = {}
+
+        def run_trace_session() -> None:
+            trace_result["rc"], trace_result["output"] = host_ssh_pty(
+                host_port,
+                TRACE_USER,
+                SSH_PASSWORD,
+                steps[0],
+                read_timeout,
+                read_timeout,
+            )
+
+        worker = threading.Thread(target=run_trace_session)
+        worker.start()
+        while worker.is_alive():
+            serial._drain()
+            time.sleep(0.05)
+        worker.join()
+        rc = trace_result.get("rc", 255)
+        trace_output = trace_result.get("output", "")
         trace_status = None
         for line in trace_output.splitlines():
             if line.startswith("K600-124-INVALID-STATUS="):
