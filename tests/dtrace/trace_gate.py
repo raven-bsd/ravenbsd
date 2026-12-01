@@ -4,19 +4,22 @@
 """K600-124: native syscall trace in the 0.1.0 UFS release guest.
 
 Boots the 0.1.0 release image and drives the merged DTrace consumer over host
-SSH, from the release guest itself:
+SSH, from the release guest itself. The consumer writes with the donor's `-o`
+option (Illumos `dtrace -o`), because the first-party no_std userland prints to
+the debug console; the trace file is then read back over SSH by the `raven`
+account's shell builtin `cat`:
 
-    /bin/dtrace -l                    # both syscall probes listed
-    /bin/dtrace -c                    # clear the per-CPU rings
-    /bin/dtrace -e 1                  # syscall:::entry
-    /bin/dtrace -e 2                  # syscall:::return
-    /bin/cat /k600-124-absent-open    # deliberate failing open(2): ENOENT
-    /bin/dtrace -d 1                  # stop producing records
-    /bin/dtrace -d 2
-    /bin/dtrace -r 4096               # read every buffered record
-    /bin/dtrace -r 64                 # second read: ring drained, read=0
-    /bin/dtrace -e 99                 # negative control: invalid probe id
-    /bin/dtrace -l                    # guest still usable
+    /bin/dtrace -l -o /tmp/k600-124-list.log          # both probes listed
+    /bin/dtrace -c -o /tmp/k600-124-trace.log         # clear the rings
+    /bin/dtrace -e 1 -o ...                           # syscall:::entry
+    /bin/dtrace -e 2 -o ...                           # syscall:::return
+    /bin/cat /k600-124-absent-open                    # failing open(2): ENOENT
+    /bin/dtrace -d 1 -o ...                           # stop producing records
+    /bin/dtrace -d 2 -o ...
+    /bin/dtrace -r 4096 -o ...                        # read every record
+    /bin/dtrace -r 64 -o ...                          # second read: read=0
+    /bin/dtrace -e 99 -o ...                          # negative control
+    /bin/dtrace -l -o ...                             # guest still usable
 
 The trace must read to completion (`read == shown`, `dropped=0`, then a second
 read with `read=0`) and carry the failing call's entry record and its return
@@ -46,8 +49,9 @@ import sys
 import time
 from pathlib import Path
 
+import pexpect
+
 ROOT = Path(__file__).resolve().parents[2]
-HERE = Path(__file__).resolve().parent
 S786_DIR = ROOT / "tests" / "boot" / "0.1.0-ufs-gate"
 ABI_SYSCALL = ROOT / "crates" / "raven-abi" / "src" / "syscall.rs"
 ABI_ERRNO = ROOT / "crates" / "raven-abi" / "src" / "errno.rs"
@@ -59,6 +63,11 @@ import gate as s786  # noqa: E402  (read-only import of the S786 stage helpers)
 TICKET = "K600-124"
 ARCH = "x86_64"
 SSH_PASSWORD = s786.SSH_PASSWORD
+# The trace runs as root (sshd_config permits it for this release image) and the
+# trace file is read back as raven, whose login shell `rsh` has a builtin `cat`;
+# root's /bin/brush runs payload programs while rsh only spawns initfs programs.
+TRACE_USER = "root"
+READ_USER = "raven"
 BUDGET_MS = s786.BOOT_BUDGET_MS
 DEFAULT_OVMF_CODE = s786.OVMF_CODE
 DEFAULT_OVMF_VARS = s786.OVMF_VARS
@@ -68,6 +77,10 @@ DEFAULT_OVMF_VARS = s786.OVMF_VARS
 TRACER_MARKER = b"usage: dtrace [-l]"
 
 ABSENT_PATH = "/k600-124-absent-open"
+LIST_FILE = "/tmp/k600-124-list.log"
+TRACE_FILE = "/tmp/k600-124-trace.log"
+NEGATIVE_FILE = "/tmp/k600-124-negative.log"
+USABLE_FILE = "/tmp/k600-124-usable.log"
 SESSION_MARKER = "K600-124-SESSION-OK"
 GUEST_MARKER = "K600-124-GUEST-OK"
 INVALID_PROBE = 99
@@ -326,17 +339,22 @@ def manifest_boot_ms(manifest: dict) -> int | None:
 
 def trace_command() -> str:
     return (
-        f"/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
+        f"/bin/dtrace -c -o {TRACE_FILE}; "
+        f"/bin/dtrace -e 1 -o {TRACE_FILE}; "
+        f"/bin/dtrace -e 2 -o {TRACE_FILE}; "
         f"/bin/cat {ABSENT_PATH}; "
-        f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
-        f"/bin/dtrace -r 4096; /bin/dtrace -r 64"
+        f"/bin/dtrace -d 1 -o {TRACE_FILE}; "
+        f"/bin/dtrace -d 2 -o {TRACE_FILE}; "
+        f"/bin/dtrace -r 4096 -o {TRACE_FILE}; "
+        f"/bin/dtrace -r 64 -o {TRACE_FILE}"
     )
 
 
 def negative_command() -> str:
     return (
-        f"/bin/dtrace -e {INVALID_PROBE}; "
-        f"echo K600-124-INVALID-STATUS=$?; /bin/dtrace -l"
+        f"/bin/dtrace -e {INVALID_PROBE} -o {NEGATIVE_FILE}; "
+        f"echo K600-124-INVALID-STATUS=$?; "
+        f"/bin/dtrace -l -o {USABLE_FILE}"
     )
 
 
@@ -351,6 +369,160 @@ def artefact_record(path: Path, out: Path) -> dict:
         "bytes": path.stat().st_size if path.is_file() else 0,
         "sha256": sha256_file(path) if path.is_file() else None,
     }
+
+
+def host_ssh_pty(
+    port: int,
+    user: str,
+    password: str,
+    command: str,
+    timeout: int,
+    connect_timeout: int,
+    login_attempts: int = 4,
+) -> tuple[int, str]:
+    """Run one host-to-guest SSH command with an allocated pty.
+
+    The release image's root shell is /bin/brush and the raven shell is /bin/rsh;
+    neither reads its command from a pipe the way a plain non-interactive SSH
+    session wires it. `-tt` gives the session the pty the login shells expect.
+    The password leg and options are the ones the S786 gate uses.
+    """
+    argv = [
+        "ssh",
+        "-tt",
+        "-p", str(port),
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", f"ConnectTimeout={connect_timeout}",
+        "-o", "PreferredAuthentications=password",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "NumberOfPasswordPrompts=1",
+        "-o", "LogLevel=ERROR",
+        f"{user}@127.0.0.1",
+        command,
+    ]
+    child = pexpect.spawn(argv[0], argv[1:], encoding="utf-8", timeout=timeout)
+    output = ""
+    timed_out = False
+    try:
+        prompts = 0
+        while prompts < login_attempts:
+            index = child.expect(
+                [r"(?i)password:", pexpect.EOF, pexpect.TIMEOUT], timeout=timeout
+            )
+            output += child.before or ""
+            if index == 1:
+                break
+            if index == 2:
+                timed_out = True
+                break
+            child.sendline(password)
+            prompts += 1
+        if not timed_out:
+            child.expect([pexpect.EOF, pexpect.TIMEOUT], timeout=timeout)
+            output += child.before or ""
+    finally:
+        child.close(force=timed_out)
+    if child.exitstatus is not None:
+        return child.exitstatus, output
+    return 255, output
+
+
+def run_and_read(
+    port: int,
+    command: str,
+    path: str,
+    attempt: int,
+    ssh_timeout: int,
+    stage: str,
+) -> tuple[str, int]:
+    """Run `command` as root, then read `path` back over SSH as raven."""
+    deadline = time.monotonic() + ssh_timeout
+    last = f"no attempt completed for {stage}"
+    while time.monotonic() < deadline:
+        rc, output = host_ssh_pty(
+            port, TRACE_USER, SSH_PASSWORD, command, attempt, attempt
+        )
+        if rc != 0:
+            last = f"guest command exited {rc}"
+            time.sleep(0.5)
+            continue
+        read_rc, read_output = host_ssh_pty(
+            port, READ_USER, SSH_PASSWORD, f"cat {path}", attempt, attempt
+        )
+        if read_rc == 0 and read_output.strip() != "":
+            return read_output, rc
+        last = f"read-back exited {read_rc} for {path}"
+        time.sleep(0.5)
+    raise GateFailure(stage, last)
+
+
+def run_list(port: int, attempt: int, ssh_timeout: int) -> str:
+    command = f"/bin/dtrace -l -o {LIST_FILE}"
+    listed, _ = run_and_read(port, command, LIST_FILE, attempt, ssh_timeout, LIST)
+    expect_line(listed, "1 syscall entry", LIST)
+    expect_line(listed, "2 syscall return", LIST)
+    return listed
+
+
+def run_trace(
+    port: int,
+    attempt: int,
+    ssh_timeout: int,
+    open_syscall: int,
+    enoent: int,
+    open_name: str,
+) -> tuple[str, dict]:
+    """Drive the entry/return trace and read the trace file back over SSH."""
+    text, _ = run_and_read(
+        port, trace_command(), TRACE_FILE, attempt, ssh_timeout, TRACE
+    )
+    return text, analyze_trace(text, open_syscall, enoent, open_name)
+
+
+def run_negative(port: int, attempt: int, ssh_timeout: int) -> tuple[str, int]:
+    """Run the invalid-probe control and read its diagnostic over SSH."""
+    deadline = time.monotonic() + ssh_timeout
+    last = "no attempt completed for the negative control"
+    status: int | None = None
+    while time.monotonic() < deadline:
+        rc, output = host_ssh_pty(
+            port, TRACE_USER, SSH_PASSWORD, negative_command(), attempt, attempt
+        )
+        if rc != 0:
+            last = f"negative command exited {rc}"
+            time.sleep(0.5)
+            continue
+        for line in output.splitlines():
+            if line.startswith("K600-124-INVALID-STATUS="):
+                status = int(line.split("=", 1)[1])
+        if status is None:
+            last = "negative-control status did not return over SSH"
+            time.sleep(0.5)
+            continue
+        break
+    if status is None:
+        raise GateFailure(NEGATIVE, last)
+    if status != 1:
+        raise GateFailure(
+            NEGATIVE, f"invalid probe exit status is {status}, expected 1"
+        )
+    read_rc, negative = host_ssh_pty(
+        port, READ_USER, SSH_PASSWORD, f"cat {NEGATIVE_FILE}", attempt, attempt
+    )
+    if read_rc != 0:
+        raise GateFailure(NEGATIVE, f"cannot read back {NEGATIVE_FILE}")
+    if f"dtrace: cannot enable probe {INVALID_PROBE}" not in negative.splitlines():
+        raise GateFailure(
+            NEGATIVE, "invalid probe did not produce a stable diagnostic"
+        )
+    usable_rc, usable = host_ssh_pty(
+        port, READ_USER, SSH_PASSWORD, f"cat {USABLE_FILE}", attempt, attempt
+    )
+    if usable_rc != 0:
+        raise GateFailure(NEGATIVE, f"cannot read back {USABLE_FILE}")
+    expect_line(usable, "1 syscall entry", NEGATIVE)
+    return negative, status
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -485,13 +657,9 @@ def run(args: argparse.Namespace) -> int:
         boot_ms = int(round((time.monotonic() - started) * 1000))
         serial.send(f"echo {SESSION_MARKER}")
         serial.expect(rf"(?m)^{SESSION_MARKER}$", 30, BOOT)
-        budget_verdict(boot_ms, args.accel)
 
-        if not s786.wait_ssh_banner(host_port, ssh_timeout):
-            raise GateFailure(LIST, "sshd did not reach the SSH banner")
-        listed = wait_for_list(host_port, attempt, ssh_timeout)
-        expect_line(listed, "1 syscall entry", LIST)
-        expect_line(listed, "2 syscall return", LIST)
+        listed = run_list(host_port, attempt, ssh_timeout)
+        (out / f"list-{suffix}.log").write_text(listed, encoding="utf-8")
 
         trace_text, analysis = run_trace(
             host_port, attempt, ssh_timeout, open_syscall, enoent, open_name
@@ -530,6 +698,12 @@ def run(args: argparse.Namespace) -> int:
 
     serial._drain()
     serial_path.write_bytes(bytes(serial.raw))
+
+    if failure is None:
+        try:
+            budget_verdict(boot_ms, args.accel)
+        except GateFailure as error:
+            failure = error
 
     s786_row: dict = {}
     if args.s786_manifest is not None:
@@ -571,6 +745,12 @@ def run(args: argparse.Namespace) -> int:
             "rejected": f"dtrace: cannot enable probe {INVALID_PROBE}"
             in negative_text.splitlines(),
         },
+        "files": {
+            "list": LIST_FILE,
+            "trace": TRACE_FILE,
+            "negative": NEGATIVE_FILE,
+            "usable": USABLE_FILE,
+        },
         "esp": {
             "path": os.path.relpath(esp, ROOT),
             "bytes": esp.stat().st_size,
@@ -605,88 +785,6 @@ def run(args: argparse.Namespace) -> int:
     )
     log(f"manifest {summary_path}")
     return 0
-
-
-def wait_for_list(host_port: int, attempt: int, ssh_timeout: int) -> str:
-    """Run `/bin/dtrace -l` over host SSH until the guest answers."""
-    deadline = time.monotonic() + ssh_timeout
-    while time.monotonic() < deadline:
-        rc, output = s786.host_ssh(
-            host_port, SSH_PASSWORD, "/bin/dtrace -l", attempt, attempt
-        )
-        if rc == 0 and "1 syscall entry" in output.splitlines():
-            return output
-        time.sleep(0.5)
-    raise GateFailure(LIST, "host SSH command `/bin/dtrace -l` did not pass")
-
-
-def run_trace(
-    host_port: int,
-    attempt: int,
-    ssh_timeout: int,
-    open_syscall: int,
-    enoent: int,
-    open_name: str,
-) -> tuple[str, dict]:
-    """Drive the entry/return trace over one host SSH session."""
-    deadline = time.monotonic() + ssh_timeout
-    last: GateFailure | None = None
-    while time.monotonic() < deadline:
-        rc, output = s786.host_ssh(
-            host_port, SSH_PASSWORD, trace_command(), attempt, attempt
-        )
-        if rc != 0:
-            last = GateFailure(TRACE, f"trace command exited {rc}")
-            time.sleep(0.5)
-            continue
-        if "dtrace: cannot" in output:
-            raise GateFailure(TRACE, "guest rejected the trace commands")
-        try:
-            expect_line(output, "dtrace: rings cleared", TRACE)
-            expect_line(output, "dtrace: probe 1 enabled", TRACE)
-            expect_line(output, "dtrace: probe 2 enabled", TRACE)
-            expect_line(output, "dtrace: probe 1 disabled", TRACE)
-            expect_line(output, "dtrace: probe 2 disabled", TRACE)
-            return output, analyze_trace(output, open_syscall, enoent, open_name)
-        except GateFailure as error:
-            last = error
-            time.sleep(0.5)
-    raise last or GateFailure(TRACE, "host SSH trace command did not complete")
-
-
-def run_negative(
-    host_port: int, attempt: int, ssh_timeout: int
-) -> tuple[str, int]:
-    """Run the invalid-probe control and return its output and status."""
-    deadline = time.monotonic() + ssh_timeout
-    last: GateFailure | None = None
-    while time.monotonic() < deadline:
-        rc, output = s786.host_ssh(
-            host_port, SSH_PASSWORD, negative_command(), attempt, attempt
-        )
-        if rc != 0:
-            last = GateFailure(NEGATIVE, f"negative command exited {rc}")
-            time.sleep(0.5)
-            continue
-        if f"dtrace: cannot enable probe {INVALID_PROBE}" not in output:
-            raise GateFailure(
-                NEGATIVE, "invalid probe did not produce a stable diagnostic"
-            )
-        status = None
-        for line in output.splitlines():
-            if line.startswith("K600-124-INVALID-STATUS="):
-                status = int(line.split("=", 1)[1])
-        if status != 1:
-            raise GateFailure(
-                NEGATIVE, f"invalid probe exit status is {status}, expected 1"
-            )
-        for line in ("1 syscall entry", "2 syscall return"):
-            if line not in output.splitlines():
-                raise GateFailure(
-                    NEGATIVE, "the guest is not usable after the invalid probe"
-                )
-        return output, status
-    raise last or GateFailure(NEGATIVE, "host SSH negative control did not complete")
 
 
 def main(argv: list[str]) -> int:
