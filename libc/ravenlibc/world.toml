@@ -138,8 +138,8 @@ needs = []
 optional = false
 stresses = "`getmntent`, `sched_*`"
 configure = []
-config_lines = []
-flag_notes = {}
+config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set"]
+flag_notes = { "# CONFIG_IFCONFIG is not set" = "platform: A13 contract: ifconfig.c requires Linux-only SIOCGIFHWADDR and ifr_ifindex/ifr_qlen/ifr_map; the BSD struct ifreq has none and adding Linux ifreq fields is forbidden. Pre-existing K600 exclusion.", "# CONFIG_TUNCTL is not set" = "platform: A13 contract: tunctl is the Linux /dev/net/tun TUNSETIFF applet; the BSD if_tun API differs and adding the Linux fields is forbidden. Pre-existing K600 exclusion." }
 make_args = []
 jobs_make = 4
 tests = "none"

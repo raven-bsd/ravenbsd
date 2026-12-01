@@ -1949,6 +1949,12 @@ RAVEN_1.0 {
 		__fpurge;
 		# --- K600-122 package-compat exports ---
 		adjtime;
+		klogctl;
+		mount;
+		umount;
+		umount2;
+		reboot;
+		res_mkquery;
 		swapon;
 		swapoff;
 		directio;

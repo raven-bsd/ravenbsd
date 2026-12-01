@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1867
+# records: 1873
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -856,6 +856,7 @@ jrand48 F - all 1 stdlib.h
 kevent F - all 2 -
 kill F - all 0 signal.h
 killpg F - all 0 signal.h
+klogctl F - all 2 -
 kqueue F - all 2 -
 kqueue1 F - all 2 -
 l64a F - all 1 stdlib.h
@@ -986,6 +987,7 @@ mmap64 F - all 1 sys/mman.h
 modf F - all 1 -
 modff F - all 1 -
 modfl F - x86_64,aarch64 1 -
+mount F - all 1 sys/mount.h
 mprotect F - all 0 sys/mman.h
 mq_close F - all 0 -
 mq_getattr F - all 0 -
@@ -1297,6 +1299,7 @@ readv F - all 0 sys/uio.h
 realloc F - all 0 malloc.h
 reallocarray F - all 0 malloc.h
 realpath F - all 0 stdlib.h
+reboot F - all 2 -
 recallocarray F - all 1 -
 recv F - all 1 sys/socket.h
 recvfrom F - all 1 sys/socket.h
@@ -1321,6 +1324,7 @@ rename F - all 0 stdio.h
 renameat F - all 0 stdio.h
 renameat2 F - all 1 -
 res_init F - all 1 -
+res_mkquery F - all 1 -
 res_query F - all 1 -
 rewind F - all 0 stdio.h
 rewinddir F - all 0 dirent.h
@@ -1736,6 +1740,8 @@ ulckpwdf F - all 1 -
 ulimit F - all 0 ulimit.h
 umask F - all 0 sys/stat.h
 umaxabs F - all 0 inttypes.h
+umount F - all 1 sys/mount.h
+umount2 F - all 1 sys/mount.h
 uname F - all 0 sys/utsname.h
 ungetc F - all 0 stdio.h
 ungetwc F - all 0 wchar.h

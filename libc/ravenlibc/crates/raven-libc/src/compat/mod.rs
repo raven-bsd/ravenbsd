@@ -55,9 +55,15 @@ pub(crate) mod getdtablecount;
 #[cfg(target_os = "none")]
 pub(crate) mod getpagesizes;
 #[cfg(target_os = "none")]
+pub(crate) mod klogctl;
+#[cfg(target_os = "none")]
+pub(crate) mod mount;
+#[cfg(target_os = "none")]
 pub(crate) mod package_single_threaded;
 #[cfg(target_os = "none")]
 pub(crate) mod pthread_set_name_np;
+#[cfg(target_os = "none")]
+pub(crate) mod reboot;
 #[cfg(target_os = "none")]
 pub(crate) mod swap;
 #[cfg(target_os = "none")]

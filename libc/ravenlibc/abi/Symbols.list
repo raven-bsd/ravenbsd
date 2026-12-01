@@ -857,6 +857,7 @@ jrand48
 kevent
 kill
 killpg
+klogctl
 kqueue
 kqueue1
 l64a
@@ -987,6 +988,7 @@ mmap64
 modf
 modff
 modfl
+mount
 mprotect
 mq_close
 mq_getattr
@@ -1298,6 +1300,7 @@ readv
 realloc
 reallocarray
 realpath
+reboot
 recallocarray
 recv
 recvfrom
@@ -1322,6 +1325,7 @@ rename
 renameat
 renameat2
 res_init
+res_mkquery
 res_query
 rewind
 rewinddir
@@ -1737,6 +1741,8 @@ ulckpwdf
 ulimit
 umask
 umaxabs
+umount
+umount2
 uname
 ungetc
 ungetwc

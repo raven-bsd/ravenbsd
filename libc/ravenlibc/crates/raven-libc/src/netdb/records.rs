@@ -424,6 +424,30 @@ pub(crate) fn resolver_query(
     with_env(|env, _order| raven_libc_resolv::res_query(name, class, rtype, answer, env))
 }
 
+/// Build a DNS query with the process resolver's entropy seam.
+pub(crate) fn resolver_mkquery(
+    op: u8,
+    name: &[u8],
+    class: u16,
+    rtype: u16,
+    buf: &mut [u8],
+) -> Option<usize> {
+    with_env(|env, _order| {
+        let mut id_bytes = [0u8; 2];
+        if !env.random(&mut id_bytes) {
+            return None;
+        }
+        raven_libc_resolv::msg::res_mkquery(
+            op,
+            name,
+            class,
+            rtype,
+            u16::from_be_bytes(id_bytes),
+            buf,
+        )
+    })
+}
+
 /// Look up a host by name.
 pub(crate) fn host_by_name(name: &[u8], af: i32) -> Option<HostEnt> {
     let name = core::str::from_utf8(name).ok()?;
