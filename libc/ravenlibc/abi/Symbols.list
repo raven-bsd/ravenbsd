@@ -21,6 +21,7 @@ _Unwind_RaiseException
 _Unwind_Resume
 _Unwind_SetGR
 _Unwind_SetIP
+__chk_fail
 __ctype_get_mb_cur_max
 __cxa_atexit
 __cxa_finalize
@@ -45,6 +46,7 @@ __progname_full
 __res_state
 __sched_cpucount
 __sigsetjmp
+__stack_chk_fail
 __stack_chk_guard
 __xpg_strerror_r
 _exit
@@ -330,6 +332,7 @@ endservent
 endspent
 endttyent
 endusershell
+endutent
 endutxent
 environ
 epoll_create
@@ -491,6 +494,7 @@ fmtcheck
 fmtmsg
 fnmatch
 fopen
+fopencookie
 fopen64
 fork
 forkpty
@@ -673,6 +677,8 @@ getttyent
 getttynam
 getuid
 getusershell
+getutent
+getutline
 getutxent
 getutxid
 getutxline
@@ -928,6 +934,7 @@ mknod
 mknodat
 mkostemp
 mkstemp
+mkstemps
 mktemp
 mktime
 mktime_z
@@ -940,6 +947,7 @@ modf
 modff
 modfl
 mprotect
+mremap
 mq_close
 mq_getattr
 mq_notify
@@ -1042,6 +1050,7 @@ posix_madvise
 posix_memalign
 posix_openpt
 posix_spawn
+posix_spawn_file_actions_addchdir
 posix_spawn_file_actions_addchdir_np
 posix_spawn_file_actions_addclose
 posix_spawn_file_actions_addclosefrom_np
@@ -1216,6 +1225,7 @@ putpwent
 pw_dup
 puts
 putspent
+pututline
 pututxline
 putw
 putwc
@@ -1302,6 +1312,7 @@ scalbnl
 scan_scaled
 scandir
 scanf
+__sched_cpucount
 sched_get_priority_max
 sched_get_priority_min
 sched_getaffinity
@@ -1386,6 +1397,7 @@ setstate
 setttyent
 setuid
 setusershell
+setutent
 setutxent
 setvbuf
 shm_open
@@ -1832,6 +1844,31 @@ setxattr
 statx
 utime
 vasprintf
+_flushlbf
+__fbufsize
+__flbf
+__freadahead
+__freadable
+__freadptr
+__freadptrinc
+__freading
+__fsetlocking
+__fwritable
+__fwriting
+fpurge
+__gnu_strerror_r
+wmempcpy
+syslog_r
+adjtimex
+ntp_adjtime
+settimeofday
+getdomainname
+mallinfo
+mallinfo2
+sbrk
+valloc
+b64_ntop
+gettid
 # private
 __raven_init_main_thread
 __raven_libc_init

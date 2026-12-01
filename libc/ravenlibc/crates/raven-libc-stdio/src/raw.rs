@@ -231,7 +231,7 @@ pub struct CookieIo {
 
 impl CookieIo {
     /// Call the read callback.
-    pub fn call_read(&self, cookie: *mut c_void, buf: &mut [u8]) -> Option<isize> {
+    pub(crate) fn call_read(&self, cookie: *mut c_void, buf: &mut [u8]) -> Option<isize> {
         let callback = self.read?;
         // SAFETY: the callback comes from the caller's `cookie_io_functions_t` and the
         // buffer is valid for its length; the cookie is the caller's value.
@@ -239,14 +239,19 @@ impl CookieIo {
     }
 
     /// Call the write callback.
-    pub fn call_write(&self, cookie: *mut c_void, buf: &[u8]) -> Option<isize> {
+    pub(crate) fn call_write(&self, cookie: *mut c_void, buf: &[u8]) -> Option<isize> {
         let callback = self.write?;
         // SAFETY: as `call_read`; the buffer is read-only.
         Some(unsafe { callback(cookie, buf.as_ptr().cast::<c_char>(), buf.len()) })
     }
 
     /// Call the seek callback.
-    pub fn call_seek(&self, cookie: *mut c_void, off: i64, whence: i32) -> Option<(i32, i64)> {
+    pub(crate) fn call_seek(
+        &self,
+        cookie: *mut c_void,
+        off: i64,
+        whence: i32,
+    ) -> Option<(i32, i64)> {
         let callback = self.seek?;
         let mut offset = off;
         // SAFETY: the callback receives a pointer to a live `i64`, as its C signature says.
@@ -255,7 +260,7 @@ impl CookieIo {
     }
 
     /// Call the close callback.
-    pub fn call_close(&self, cookie: *mut c_void) -> Option<c_int> {
+    pub(crate) fn call_close(&self, cookie: *mut c_void) -> Option<c_int> {
         let callback = self.close?;
         // SAFETY: the cookie is the caller's value.
         Some(unsafe { callback(cookie) })
@@ -277,7 +282,7 @@ pub struct FunIo {
 
 impl FunIo {
     /// Call the read callback.
-    pub fn call_read(&self, cookie: *mut c_void, buf: &mut [u8]) -> Option<c_int> {
+    pub(crate) fn call_read(&self, cookie: *mut c_void, buf: &mut [u8]) -> Option<c_int> {
         let callback = self.read?;
         let len = c_int::try_from(buf.len()).unwrap_or(c_int::MAX);
         // SAFETY: the callback and cookie come from `funopen`; the buffer is valid for `len`.
@@ -285,7 +290,7 @@ impl FunIo {
     }
 
     /// Call the write callback.
-    pub fn call_write(&self, cookie: *mut c_void, buf: &[u8]) -> Option<c_int> {
+    pub(crate) fn call_write(&self, cookie: *mut c_void, buf: &[u8]) -> Option<c_int> {
         let callback = self.write?;
         let len = c_int::try_from(buf.len()).unwrap_or(c_int::MAX);
         // SAFETY: as `call_read`; the buffer is read-only.
@@ -293,14 +298,14 @@ impl FunIo {
     }
 
     /// Call the seek callback.
-    pub fn call_seek(&self, cookie: *mut c_void, off: i64, whence: i32) -> Option<i64> {
+    pub(crate) fn call_seek(&self, cookie: *mut c_void, off: i64, whence: i32) -> Option<i64> {
         let callback = self.seek?;
         // SAFETY: the cookie and the `fpos_t` value come from the caller.
         Some(unsafe { callback(cookie, off, whence) })
     }
 
     /// Call the close callback.
-    pub fn call_close(&self, cookie: *mut c_void) -> Option<c_int> {
+    pub(crate) fn call_close(&self, cookie: *mut c_void) -> Option<c_int> {
         let callback = self.close?;
         // SAFETY: the cookie is the caller's value.
         Some(unsafe { callback(cookie) })

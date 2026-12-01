@@ -48,7 +48,7 @@ pub unsafe extern "C" fn strerror_r(e: c_int, buf: *mut c_char, n: usize) -> c_i
     unsafe { raven_libc_str::raw::strerror_r(e, buf.cast(), n) }
 }
 
-/// The XSI `strerror_r` name: `int` return, never writes `errno`.
+/// The FreeBSD `__xpg_strerror_r` alias of the XSI form.
 ///
 /// # Safety
 /// `buf` has `n` writable bytes.

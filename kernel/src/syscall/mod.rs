@@ -49,6 +49,9 @@ use crate::process;
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     let start = crate::time::now_ns();
     let result = dispatch_inner(frame);
+    // S57/K660: the return probe observes the same result the caller receives. A call that never
+    // returns (process or thread exit) never reaches this point and has no return record.
+    dtrace::syscall_return_probe(frame, &result);
     if let Some(caller) = process::current() {
         let elapsed = crate::time::now_ns().saturating_sub(start);
         caller.system_ns.fetch_add(elapsed, Ordering::AcqRel);

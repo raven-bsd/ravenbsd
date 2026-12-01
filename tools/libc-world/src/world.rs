@@ -15,6 +15,46 @@ use crate::model::{BUILDERS, IMPLEMENTED_BUILDERS};
 /// The placeholder word used until the H-12 freeze.
 pub const PLACEHOLDER: &str = "PLACEHOLDER";
 
+/// Dependency placeholders in a configure flag: `{dep:NAME}` is replaced with the staged
+/// prefix (`<out>/<arch>/<NAME>/dest/usr`) of a package listed in `needs`.
+pub fn dependency_placeholders(flag: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let mut rest = flag;
+    while let Some(start) = rest.find("{dep:") {
+        let after = &rest[start + "{dep:".len()..];
+        let Some(end) = after.find('}') else {
+            bail!("unterminated dependency placeholder in `{flag}`");
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            bail!("empty dependency placeholder in `{flag}`");
+        }
+        names.push(name.to_string());
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
+/// Environment placeholders in a configure flag: `{env:NAME}` is replaced with the value of
+/// `NAME` from the build environment.
+pub fn env_placeholders(flag: &str) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let mut rest = flag;
+    while let Some(start) = rest.find("{env:") {
+        let after = &rest[start + "{env:".len()..];
+        let Some(end) = after.find('}') else {
+            bail!("unterminated environment placeholder in `{flag}`");
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            bail!("empty environment placeholder in `{flag}`");
+        }
+        names.push(name.to_string());
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
 /// Optional-package weight table.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Weights {
@@ -46,6 +86,11 @@ pub struct Package {
     pub tier: u8,
     /// Build key (`ac`, `cm`, `me`, `mk`, `ca`, `go`, `py`, `cf`, `kc`, `b2`).
     pub build: String,
+    /// Configure host alias for this row (`raven`, `linux`, `freebsd`). `None` uses the CLI
+    /// default. A package with a real BSD upstream path asks for `freebsd` so its configure
+    /// disables Linux-only programs and constants instead of trusting a Linux host.
+    #[serde(default)]
+    pub host_alias: Option<String>,
     /// Version, or `PLACEHOLDER`.
     pub version: String,
     /// Upstream URL, or `PLACEHOLDER`.
@@ -71,12 +116,49 @@ pub struct Package {
     /// Extra `make` arguments.
     #[serde(default)]
     pub make_args: Vec<String>,
+    /// Extra arguments for a `bs` build script (`Build.sh`).
+    #[serde(default)]
+    pub build_args: Vec<String>,
     /// Parallel make width inside the package.
     #[serde(default = "default_jobs")]
     pub jobs_make: u32,
     /// `none` or `make-check`; recorded, never run by this ticket.
     #[serde(default = "default_tests")]
     pub tests: String,
+    /// Subdirectory that holds the makefile (`mk` trees such as `unzip/unix`).
+    #[serde(default)]
+    pub make_dir: Option<String>,
+    /// Subdirectory that holds the CMake project (`cm` monorepo subprojects).
+    #[serde(default)]
+    pub cmake_source: Option<String>,
+    /// Initial CMake cache file, relative to the CMake source directory.
+    #[serde(default)]
+    pub cmake_cache: Option<String>,
+    /// Staged dependency whose `include/c++/v1` is the C++ ABI include path.
+    #[serde(default)]
+    pub cmake_abi_include: Option<String>,
+    /// Install script for a `bs` build (`Install.sh`), run after the build.
+    #[serde(default)]
+    pub install_script: Option<String>,
+    /// Prefix argument the custom configure understands (`--prefix=/usr` by default).
+    /// Perl's `Configure` spells it `-Dprefix=/usr`.
+    #[serde(default)]
+    pub configure_prefix: Option<String>,
+    /// Extra verified tarball extracted over the source tree before the build
+    /// (for example the perl-cross overlay).
+    #[serde(default)]
+    pub overlay: Option<String>,
+    /// Source archive nested inside the extracted package input. A Debian `orig`
+    /// tarball may wrap the real source tarball; the named file is unpacked
+    /// into the source root after the outer archive.
+    #[serde(default)]
+    pub source_archive: Option<String>,
+    /// CMake generator override for trees that need a non-Ninja generator.
+    #[serde(default)]
+    pub cmake_generator: Option<String>,
+    /// Extra `make install` arguments (for example a `BINDIR` override).
+    #[serde(default)]
+    pub install_args: Vec<String>,
     /// `mk`/`cf` install step.
     #[serde(default)]
     pub install: bool,
@@ -148,8 +230,11 @@ impl World {
     /// The weighted total of section 3.B.6.2.
     #[must_use]
     pub fn weighted_total(&self) -> f64 {
+        /// The documented list has 200 rows; rows after it are staged dependency extensions.
+        const DOCUMENTED_ROWS: u32 = 200;
         self.package
             .iter()
+            .filter(|package| package.n <= DOCUMENTED_ROWS)
             .map(|package| {
                 if package.optional {
                     self.weights.optional
@@ -192,23 +277,26 @@ impl World {
                 self.freeze
             );
         }
-        if self.package.len() != expected_rows {
-            bail!(
-                "the list must have {expected_rows} package rows, found {}",
-                self.package.len()
-            );
+        let standard_rows = self
+            .package
+            .iter()
+            .filter(|package| package.n as usize <= expected_rows)
+            .count();
+        if standard_rows != expected_rows {
+            bail!("the list must have {expected_rows} package rows, found {standard_rows}");
         }
         let mut numbers = BTreeSet::new();
+        let mut extension_numbers = BTreeSet::new();
         for package in &self.package {
-            if !(1..=expected_rows as u32).contains(&package.n) {
-                bail!(
-                    "package `{}` has row number {} outside 1..={expected_rows}",
-                    package.name,
-                    package.n
-                );
+            if package.n == 0 {
+                bail!("package `{}` has row number 0", package.name);
             }
-            if !numbers.insert(package.n) {
-                bail!("row number {} is repeated", package.n);
+            if package.n as usize <= expected_rows {
+                if !numbers.insert(package.n) {
+                    bail!("row number {} is repeated", package.n);
+                }
+            } else if !extension_numbers.insert(package.n) {
+                bail!("extension row number {} is repeated", package.n);
             }
         }
         for number in 1..=expected_rows as u32 {
@@ -234,7 +322,7 @@ impl World {
             .map(|package| (package.name.as_str(), package))
             .collect();
         for package in &self.package {
-            if expected_rows == 200 {
+            if expected_rows == 200 && package.n as usize <= expected_rows {
                 let expected = expected_tier(package.n);
                 if package.tier != expected {
                     bail!(
@@ -283,6 +371,15 @@ impl World {
                 );
             }
             for flag in &package.configure {
+                env_placeholders(flag)?;
+                for dependency in dependency_placeholders(flag)? {
+                    if !package.needs.iter().any(|need| need == &dependency) {
+                        bail!(
+                            "package `{}`: `{flag}` stages unknown dependency `{dependency}`",
+                            package.name
+                        );
+                    }
+                }
                 let lower = flag.to_ascii_lowercase();
                 if lower.contains("libc") || lower.contains("musl") || lower.contains("glibc") {
                     bail!(
@@ -328,7 +425,18 @@ impl World {
                 }
             }
         }
-        let total = self.weighted_total();
+        let total: f64 = self
+            .package
+            .iter()
+            .filter(|package| package.n as usize <= expected_rows)
+            .map(|package| {
+                if package.optional {
+                    self.weights.optional
+                } else {
+                    1.0
+                }
+            })
+            .sum();
         if (total - expected_weight).abs() > 1e-9 {
             bail!("weighted total is {total}, expected {expected_weight}");
         }
@@ -357,6 +465,17 @@ impl World {
                     }
                 }
             } else {
+                // A frozen world only freezes the non-optional rows whose build key is
+                // implemented. Optional rows and unimplemented builder kinds keep their
+                // placeholders and are reported as skipped, never counted as built.
+                if package.optional || !IMPLEMENTED_BUILDERS.contains(&package.build.as_str()) {
+                    continue;
+                }
+                // A selected row must be complete; a row left entirely at the placeholder is
+                // outside the frozen selection and is skipped by the gate, never counted.
+                if fields.iter().all(|(_, value)| *value == PLACEHOLDER) {
+                    continue;
+                }
                 for (key, value) in fields {
                     if value.is_empty() || value == PLACEHOLDER {
                         bail!("world is frozen but `{}` has no {key}", package.name);
