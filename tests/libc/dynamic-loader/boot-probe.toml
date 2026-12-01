@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-135: the 0.1.0-ufs probe. Boots the built profile images, logs in as root and runs:
+#   /bin/k135hello        the static C control (stdio, crt1 + libc.a)
+#   /opt/.../k135hello    the shared application through the shell spawn path
+#   /bin/ssh-keygen      the static OpenSSH program that page-faults at rip=0
+
+name = "dynamic-loader-probe"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 240
+boot_cmdline = "console=ttyS0 loglevel=info"
+pre = ["sh tests/libc/dynamic-loader/prepare-image.sh"]
+image = "tests/libc/dynamic-loader/work/esp.img"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=tests/libc/dynamic-loader/work/root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = '^svcd: root pivoted to UFS at /$'
+
+[[expect]]
+regex = '(?i)^.*login: ?root'
+
+[[expect]]
+regex = '(?i)^password: ?'
+
+[[expect]]
+regex = '^raven# $'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 180
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 60
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "/bin/k135hello; echo HELLO=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^HELLO=[0-9]+$'
+timeout_secs = 60
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/opt/k600/bin/k135hello; echo DYN=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^DYN=[0-9]+$'
+timeout_secs = 60
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/k135ossl; echo OSSL=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^OSSL=[0-9]+$'
+timeout_secs = 60
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/ssh-keygen -q -t ed25519 -N '' -f /root/k135key && echo keygen-ok; echo KEYGEN=$?\n"
+delay_ms = 100
+[[step]]
+wait = '^KEYGEN=[0-9]+$'
+timeout_secs = 60
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
+
+[[step]]
+wait = '^power: poweroff$'
+timeout_secs = 60
