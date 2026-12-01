@@ -48,12 +48,8 @@ impl FailHooks for Hooks {
     }
 
     fn reset_abort_to_default(&self) {
-        let _ = raven_libc_signal::sigaction(
-            &DISP,
-            signal::SIGABRT,
-            Some(&Disposition::DEFAULT),
-            None,
-        );
+        let _ =
+            raven_libc_signal::sigaction(&DISP, signal::SIGABRT, Some(&Disposition::DEFAULT), None);
     }
 
     fn raise_abort(&self) {
