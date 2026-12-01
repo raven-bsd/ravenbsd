@@ -3551,6 +3551,101 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
         outcome
     };
     crate::sched::smp::percpu::note_page_fault_phase(5);
+    {
+        static DBG_COUNT: AtomicU64 = AtomicU64::new(0);
+        let seen = DBG_COUNT.fetch_add(1, Ordering::Relaxed);
+        if seen < 200 {
+            let running = crate::sched::context::read_cr3();
+            let thread_cr3 = crate::sched::current_thread()
+                .map_or(0, |thread| thread.cr3);
+            let root = process
+                .address_space
+                .lock()
+                .as_ref()
+                .map_or(0, |space| space.root().0);
+            // A fault from ring 3 pushes SS/RSP as well; a kernel-mode fault does not. A
+            // kernel-mode frame sits at the interrupted kernel RSP, so scan upward for the
+            // vector-14 slot followed by the error code and a usercopy RIP.
+            let frame_bytes = if interruptible { 176 } else { 160 };
+            let (error, rip, rflags) = match crate::sched::current_thread() {
+                Some(thread) if !interruptible => {
+                    let mut rsp: u64;
+                    // SAFETY: reading the current stack pointer is side-effect free.
+                    unsafe {
+                        core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack));
+                    }
+                    let mut found = (0u64, 0u64, 0u64);
+                    let mut hits = 0u32;
+                    let mut slot = rsp & !7;
+                    while slot < thread.kernel_stack_top.saturating_sub(24) {
+                        // SAFETY: the scanned slots are inside the live kernel stack.
+                        let vector = unsafe { core::ptr::read_volatile(slot as *const u64) };
+                        // SAFETY: same live stack range.
+                        let err = unsafe { core::ptr::read_volatile((slot + 8) as *const u64) };
+                        // SAFETY: same live stack range.
+                        let candidate = unsafe { core::ptr::read_volatile((slot + 16) as *const u64) };
+                        if candidate >= 0xffff_ffff_8000_0000 && hits < 8 {
+                            hits = hits.saturating_add(1);
+                            crate::kprintln!(
+                                "pf2-ktext slot=0x{:x} prev2=0x{:x} prev1=0x{:x} rip=0x{:x} next=0x{:x}",
+                                slot,
+                                vector,
+                                err,
+                                candidate,
+                                unsafe {
+                                    core::ptr::read_volatile((slot + 24) as *const u64)
+                                }
+                            );
+                        }
+                        if vector == 14 && err <= 0x1f && candidate >= 0xffff_ffff_8000_0000 {
+                            // SAFETY: same live stack range.
+                            let flags =
+                                unsafe { core::ptr::read_volatile((slot + 32) as *const u64) };
+                            found = (err, candidate, flags);
+                            break;
+                        }
+                        slot = slot.saturating_add(8);
+                    }
+                    found
+                }
+                Some(thread) => {
+                    let base = thread.kernel_stack_top.saturating_sub(frame_bytes);
+                    // SAFETY: the ISR frame occupies the top 176 bytes of the current kernel
+                    // stack; the error code is at +128, the faulting RIP at +136 and the saved
+                    // RFLAGS at +152.
+                    unsafe {
+                        (
+                            core::ptr::read_volatile(
+                                base.saturating_add(frame_bytes - 48) as *const u64
+                            ),
+                            core::ptr::read_volatile(
+                                base.saturating_add(frame_bytes - 40) as *const u64
+                            ),
+                            core::ptr::read_volatile(
+                                base.saturating_add(frame_bytes - 24) as *const u64
+                            ),
+                        )
+                    }
+                }
+                None => (0, 0, 0),
+            };
+            crate::kprintln!(
+                "pf2 n={} cr2=0x{:x} write={} irq={} pid={} running=0x{:x} thread=0x{:x} root=0x{:x} ok={} err=0x{:x} rip=0x{:x} rflags=0x{:x}",
+                seen,
+                cr2,
+                write,
+                interruptible,
+                process.id,
+                running,
+                thread_cr3,
+                root,
+                outcome.is_ok(),
+                error,
+                rip,
+                rflags
+            );
+        }
+    }
     match outcome {
         Ok(()) => true,
         #[cfg(target_arch = "x86_64")]

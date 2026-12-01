@@ -13,6 +13,8 @@
 
 use raven_rmm::{MapError, PhysAddr};
 
+use crate::kprintln;
+
 use crate::memory::paging::{
     self, KernelFrameAllocator, KernelMapper, KernelPhysMemory, KernelTlb,
 };
@@ -34,6 +36,17 @@ impl AddressSpace {
     pub fn new() -> Result<Self, MapError> {
         let source = paging::kernel_root().ok_or(MapError::OutOfFrames)?;
         let root = paging::with_kernel_mapper(|mapper| mapper.new_address_space(source))??;
+        {
+            let active = crate::sched::context::read_cr3();
+            if active == root.0 {
+                crate::kprintln!(
+                    "aspace-recycle root=0x{:x} active=0x{:x} pid={}",
+                    root.0,
+                    active,
+                    crate::process::current().map_or(0, |process| process.id)
+                );
+            }
+        }
         Ok(Self {
             root,
             allocator: KernelFrameAllocator,

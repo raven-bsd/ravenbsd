@@ -29,6 +29,7 @@ use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
 use crate::process::handle::MemObject;
+use crate::kprintln;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
 #[derive(Clone)]
@@ -1087,14 +1088,71 @@ impl UserAddressSpace {
     ///
     /// A resolved COW fault returns `Ok(())`; a pager-backed absent page returns a `PagerFault`
     /// token so the caller can drop the address-space lock before the PageIn wait (C18).
+    /// S786-DBG: one-line page-fault resolution diagnostic (removed before the fix lands).
+    fn fault_debug(&mut self, tag: &str, cr2: u64, write: bool) {
+        let vma = self.vmas.find(cr2);
+        let (start, len, prot) = vma.map_or((0, 0, 0xff), |vma| (vma.start(), vma.len(), vma.prot()));
+        let page = cr2 & !(PAGE_SIZE - 1);
+        let mut pte = 0u64;
+        let mut phys = 0u64;
+        let mut pte_writable = false;
+        if let Some(virt) = VirtAddr::new(page)
+            && let Ok(mut mapper) = self.aspace.mapper()
+            && let Some((physical, flags, _)) = mapper.translate(virt)
+        {
+            pte = flags.bits();
+            phys = physical.0;
+            pte_writable = flags.is_writable();
+        }
+        let shared = phys != 0 && frame::is_shared(frame::PhysAddr(phys));
+        // Walk every level so a read-only or missing intermediate entry is visible.
+        let mut walk = [0u64; 4];
+        let mut table = self.aspace.root().0;
+        for (level, shift) in [(0usize, 39u32), (1, 30), (2, 21), (3, 12)] {
+            if table == 0 {
+                break;
+            }
+            let index = ((cr2 >> shift) & 0x1ff) as usize;
+            let pointer = frame::phys_to_virt(frame::PhysAddr(table));
+            if pointer.is_null() {
+                break;
+            }
+            // SAFETY: `table` is a live page-table frame mapped writable through the HHDM and
+            // `index` is masked to 9 bits.
+            let entry = unsafe { core::ptr::read_volatile((pointer as *const u64).add(index)) };
+            walk[level] = entry;
+            if entry & 1 == 0 {
+                table = 0;
+            } else {
+                table = entry & 0x000f_ffff_ffff_f000;
+            }
+        }
+        kprintln!(
+            "pfd tag={} cr2=0x{:x} write={} vma=[0x{:x}+0x{:x}] prot=0x{:x} pte=0x{:x} phys=0x{:x} pte_w={} shared={} free={} walk={:x?}",
+            tag,
+            cr2,
+            write,
+            start,
+            len,
+            prot,
+            pte,
+            phys,
+            pte_writable,
+            shared,
+            frame::stats().free_bytes,
+            walk
+        );
+    }
+
     pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
         if !(USER_MIN..USER_END).contains(&cr2) {
+            self.fault_debug("no-range", cr2, write);
             return Err(FaultError::Errno(Errno::EFAULT));
         }
-        let vma = self
-            .vmas
-            .find(cr2)
-            .ok_or(FaultError::Errno(Errno::EFAULT))?;
+        let Some(vma) = self.vmas.find(cr2) else {
+            self.fault_debug("no-vma", cr2, write);
+            return Err(FaultError::Errno(Errno::EFAULT));
+        };
         let writable_vma = vma.prot() & (prot::WRITE as u8) != 0;
         if let Some(mapping) = self
             .objects
@@ -1106,6 +1164,7 @@ impl UserAddressSpace {
             // A write to a read-only VMA is a protection fault, not a page-in: never map the
             // page read-only here or the retried store would fault forever.
             if write && !writable_vma {
+                self.fault_debug("pager-vma-ro", cr2, write);
                 return Err(FaultError::Errno(Errno::EFAULT));
             }
             let object_page = mapping
@@ -1147,15 +1206,19 @@ impl UserAddressSpace {
             }
         }
         if !writable_vma {
+            self.fault_debug("vma-ro", cr2, write);
             return Err(FaultError::Errno(Errno::EFAULT));
         }
         let page = cr2 & !(PAGE_SIZE - 1);
         let virt = VirtAddr::new(page).ok_or(FaultError::Errno(Errno::EFAULT))?;
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         let Some((physical, flags, _)) = mapper.translate(virt) else {
+            kprintln!("pfd tag=no-pte cr2=0x{cr2:x} write={write}");
             return Err(FaultError::Errno(Errno::EFAULT));
         };
         if flags.is_writable() {
+            drop(mapper);
+            self.fault_debug("pte-writable", cr2, write);
             return Err(FaultError::Errno(Errno::EFAULT));
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
