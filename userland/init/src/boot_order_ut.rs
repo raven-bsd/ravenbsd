@@ -70,9 +70,8 @@ fn console_is_quiet_after_the_getty_prompt() {
 
 #[test]
 fn product_getty_closure_excludes_network_and_ssh() {
-    let getty =
-        Manifest::parse(include_str!("../../../profiles/0.1.0-ufs.d/getty.manifest"))
-            .expect("product getty manifest");
+    let getty = Manifest::parse(include_str!("../../../profiles/0.1.0-ufs.d/getty.manifest"))
+        .expect("product getty manifest");
     assert!(
         !getty.needs.iter().any(|need| need == "scheme:net"),
         "getty must not wait for the network"
