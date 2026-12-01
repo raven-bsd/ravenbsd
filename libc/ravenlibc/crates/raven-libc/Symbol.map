@@ -1460,7 +1460,6 @@ RAVEN_1.0 {
 		# --- netdb data ---
 		__h_errno_location;
 		__res_state;
-		__sched_cpucount;
 		h_errno;
 		in6addr_any;
 		in6addr_loopback;
@@ -1930,8 +1929,6 @@ RAVEN_1.0 {
 		__fwritable;
 		__fwriting;
 		fpurge;
-		# --- GNU strerror_r (K600 shared fix) ---
-		__gnu_strerror_r;
 		# --- wmempcpy (K600 shared fix) ---
 		wmempcpy;
 		# --- reentrant syslog (K600 shared fix) ---
@@ -1949,14 +1946,6 @@ RAVEN_1.0 {
 		# --- K627 stdio_ext exports ---
 		__fpending;
 		__fpurge;
-		# --- K640 stdio residual exports ---
-		__freadahead;
-		__freading;
-		__freadptr;
-		__freadptrinc;
-		__fsetlocking;
-		__fwriting;
-		fpurge;
 };
 
 RAVENprivate_1.0 {

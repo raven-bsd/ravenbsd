@@ -676,8 +676,6 @@ fn unit(result: R<()>) -> c_int {
 
 mod clearerr_unlocked;
 mod ctermid;
-#[path = "file/ext.rs"]
-mod ext;
 mod feof;
 mod fflush;
 mod fflush_unlocked;

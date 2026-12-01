@@ -6,7 +6,6 @@
 //! policy and affinity conversions live in [`crate::ffi::map_proc`]; `sched_setaffinity` reports
 //! `ENOSYS` until the affinity primitive exists.
 
-pub(crate) mod sched_cpucount;
 pub(crate) mod sched_get_priority_max;
 pub(crate) mod sched_get_priority_min;
 pub(crate) mod sched_getaffinity;

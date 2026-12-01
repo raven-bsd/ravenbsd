@@ -1312,7 +1312,6 @@ scalbnl
 scan_scaled
 scandir
 scanf
-__sched_cpucount
 sched_get_priority_max
 sched_get_priority_min
 sched_getaffinity
@@ -1847,16 +1846,8 @@ vasprintf
 _flushlbf
 __fbufsize
 __flbf
-__freadahead
 __freadable
-__freadptr
-__freadptrinc
-__freading
-__fsetlocking
 __fwritable
-__fwriting
-fpurge
-__gnu_strerror_r
 wmempcpy
 syslog_r
 adjtimex
