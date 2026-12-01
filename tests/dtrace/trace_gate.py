@@ -68,6 +68,9 @@ SSH_PASSWORD = s786.SSH_PASSWORD
 # root's /bin/brush runs payload programs while rsh only spawns initfs programs.
 TRACE_USER = "root"
 READ_USER = "raven"
+# Root's /bin/brush is a large shell: on a loaded host its session start exceeds
+# the S786 raven/rsh window (15 s), so the trace leg uses a measured window.
+TRACE_SSH_ATTEMPT = {"kvm": 60, "tcg": 180}
 BUDGET_MS = s786.BOOT_BUDGET_MS
 DEFAULT_OVMF_CODE = s786.OVMF_CODE
 DEFAULT_OVMF_VARS = s786.OVMF_VARS
@@ -658,7 +661,7 @@ def run(args: argparse.Namespace) -> int:
     run_disk = run_dir / f"root-{suffix}.img"
     shutil.copyfile(disk, run_disk)
 
-    attempt = s786.ssh_attempt_timeout(args.accel)
+    attempt = TRACE_SSH_ATTEMPT[args.accel]
     ssh_timeout = 240 if args.accel == "kvm" else 1400
     total_timeout = 300 if args.accel == "kvm" else 900
     host_port = s786.pick_host_port()
