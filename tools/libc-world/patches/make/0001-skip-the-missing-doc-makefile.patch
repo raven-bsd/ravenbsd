@@ -1,0 +1,32 @@
+Reason: platform: the Debian make tarball omits doc/Makefile.in; skip the documentation subdirectory
+Class: platform
+--- a/configure
++++ b/configure
+@@ -15212,7 +15212,7 @@
+ 
+ 
+ # Specify what files are to be created.
+-ac_config_files="$ac_config_files build.cfg tests/config-flags.pm Makefile lib/Makefile doc/Makefile po/Makefile.in"
++ac_config_files="$ac_config_files build.cfg tests/config-flags.pm Makefile lib/Makefile po/Makefile.in"
+ 
+ # We don't need this: the standard automake output suffices for POSIX systems.
+ #mk/Posix.mk
+@@ -16066,7 +16066,6 @@
+     "tests/config-flags.pm") CONFIG_FILES="$CONFIG_FILES tests/config-flags.pm" ;;
+     "Makefile") CONFIG_FILES="$CONFIG_FILES Makefile" ;;
+     "lib/Makefile") CONFIG_FILES="$CONFIG_FILES lib/Makefile" ;;
+-    "doc/Makefile") CONFIG_FILES="$CONFIG_FILES doc/Makefile" ;;
+     "po/Makefile.in") CONFIG_FILES="$CONFIG_FILES po/Makefile.in" ;;
+     "build.sh") CONFIG_LINKS="$CONFIG_LINKS build.sh:build.sh" ;;
+ 
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -530,7 +530,7 @@
+ top_srcdir = @top_srcdir@
+ AUTOMAKE_OPTIONS = dist-lzip silent-rules std-options subdir-objects nostdinc
+ ACLOCAL_AMFLAGS = -I m4
+-SUBDIRS = lib po doc
++SUBDIRS = lib po
+ include_HEADERS = src/gnumake.h
+ man_MANS = doc/make.1
+ make_SRCS = src/ar.c src/arscan.c src/commands.c src/commands.h \

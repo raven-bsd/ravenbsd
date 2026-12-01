@@ -47,7 +47,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
-cflags = []
+cflags = ["-fcommon"]
 
 [[package]]
 n = 3
@@ -972,6 +972,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = ["-fcommon"]
 
 [[package]]
 n = 53
@@ -1041,7 +1042,7 @@ tarball = "bind9_9.20.30.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`pthread`, `dlopen`, `getaddrinfo`"
-configure = []
+configure = ["--enable-developer"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1101,7 +1102,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
-cflags = []
+cflags = ["-DEV_USE_PORT=0", "-DEV_USE_EPOLL=1"]
 
 [[package]]
 n = 60
@@ -1581,7 +1582,7 @@ optional = false
 stresses = "`mmap`, `iconv`, libiberty probes"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["MAKEINFO=true"]
 jobs_make = 4
 tests = "none"
 
@@ -2376,7 +2377,7 @@ tarball = "mimalloc_3.0.1+ds.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`mmap`, `madvise`, `pthread_key`, TLS"
-configure = ["-DMI_BUILD_SHARED=OFF"]
+configure = ["-DMI_BUILD_SHARED=OFF", "-DMI_BUILD_TESTS=OFF"]
 flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"
@@ -3537,7 +3538,7 @@ version = "7.6.0p1-1"
 url = "http://deb.debian.org/debian/pool/main/o/opensmtpd/opensmtpd_7.6.0p1.orig.tar.gz"
 sha256 = "b27c806982a6653a2637f810ae7a45372b9a7ff99350ee1003746503ff0e4a97"
 tarball = "opensmtpd_7.6.0p1.orig.tar.gz"
-needs = []
+needs = ["libevent", "openssl"]
 optional = false
 stresses = "imsg, `fork`, `getpwnam`"
 configure = []

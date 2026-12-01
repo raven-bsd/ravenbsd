@@ -44,6 +44,7 @@ __BEGIN_DECLS
 #define __NEED_mode_t
 #define __NEED_nlink_t
 #define __NEED_off_t
+#define __NEED_off64_t
 #define __NEED_pid_t
 #define __NEED_size_t
 #define __NEED_ssize_t

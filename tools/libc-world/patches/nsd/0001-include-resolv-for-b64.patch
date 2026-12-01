@@ -1,0 +1,12 @@
+Reason: platform: nsd rdata.c uses b64_ntop without including <resolv.h>
+Class: platform
+--- a/rdata.c
++++ b/rdata.c
+@@ -18,6 +18,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <inttypes.h>
++#include <resolv.h>
+ #ifdef HAVE_STRINGS_H
+ #include <strings.h>
+ #endif

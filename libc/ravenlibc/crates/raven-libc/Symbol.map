@@ -1948,6 +1948,7 @@ RAVEN_1.0 {
 		__fpending;
 		__fpurge;
 		# --- K600-122 package-compat exports ---
+		adjtime;
 		directio;
 		getdtablecount;
 		getpagesizes;

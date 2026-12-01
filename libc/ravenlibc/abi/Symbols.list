@@ -79,6 +79,7 @@ acosl
 acospi
 addmntent
 adjfreq
+adjtime
 adjtimex
 aio_cancel
 aio_cancel64
