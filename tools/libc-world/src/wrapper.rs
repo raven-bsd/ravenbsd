@@ -97,6 +97,15 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          \x20\x20\x20\x20-pthread|-pthreads) pthread=1 ;;\n\
          \x20\x20esac\n\
          done\n\
+         n=$#; i=0\n\
+         while [ $i -lt $n ]; do\n\
+         \x20\x20a=$1; shift\n\
+         \x20\x20case $a in\n\
+         \x20\x20\x20\x20-fbuilding-libgcc) ;;\n\
+         \x20\x20\x20\x20*) set -- \"$@\" \"$a\" ;;\n\
+         \x20\x20esac\n\
+         \x20\x20i=$((i+1))\n\
+         done\n\
          if [ \"$pthread\" = 1 ]; then COMMON=\"$COMMON -D_REENTRANT\"; fi\n\
          if [ \"$mode\" = compile ] && [ \"$mflag\" = 1 ]; then\n\
          \x20\x20n=$#; i=0\n\
@@ -243,7 +252,7 @@ pub fn cxx_wrapper_script(sysroot: &Path) -> String {
          \x20   $CXXINC \"$@\" \\\n\
          \x20   -L\"$SYSROOT/usr/lib\" -lc++ -lcxxrt -lunwind\n\
          fi\n\
-         exec \"$(dirname \"$0\")/raven-cc\" -nostdinc++ -D__ELF__=1 \\\n\
+         exec \"$(dirname \"$0\")/raven-cc\" -x c++ -nostdinc++ -D__ELF__=1 \\\n\
          \x20 $CXXINC \"$@\"\n"
     )
 }

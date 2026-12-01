@@ -35,6 +35,21 @@ if [ "$package" = rustc-cargo ] || [ "$package" = llvm ]; then
     export LLVM_CONFIG LLVM_NATIVE_TOOL_DIR
 fi
 
+# GCC's target libraries are compiled by CC_FOR_TARGET; the package's own xgcc
+# is linked against the Raven sysroot and cannot run on the build machine, so a
+# host-native GCC 14 build compiler compiles them.
+if [ "$package" = gcc ]; then
+    gcc_build=$(sh tests/libc/package-lanes/steve/build-gcc-build-compiler.sh)
+    CC_FOR_TARGET=$gcc_build/raven-gcc-build-cc
+    CXX_FOR_TARGET=$gcc_build/raven-gcc-build-c++
+    GCC_FOR_TARGET=$CC_FOR_TARGET
+    GFORTRAN_FOR_TARGET=$gcc_build/raven-gcc-build-gfortran
+    F77_FOR_TARGET=$GFORTRAN_FOR_TARGET
+    FC_FOR_TARGET=$GFORTRAN_FOR_TARGET
+    OBJC_FOR_TARGET=$gcc_build/raven-gcc-build-objc
+    export CC_FOR_TARGET CXX_FOR_TARGET GCC_FOR_TARGET GFORTRAN_FOR_TARGET F77_FOR_TARGET FC_FOR_TARGET OBJC_FOR_TARGET
+fi
+
 # CPython 3.13 refuses a build interpreter whose version differs from its own,
 # and the host python is 3.10: build a native 3.13.5 from the same pinned source
 # and put it on PATH for the target configure.

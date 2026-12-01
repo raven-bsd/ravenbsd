@@ -312,6 +312,55 @@ fn extract_strips_one_component() {
 }
 
 #[test]
+fn a_nested_source_archive_is_unpacked_into_the_source_root() {
+    let temp = TempDir::new("tar-nested");
+    let inner = temp.join("inner");
+    let tree = inner.join("gcc-14.2.0");
+    fs::create_dir_all(tree.join("gcc")).expect("inner tree");
+    write(&tree.join("configure"), "#!/bin/sh\n");
+    write(&tree.join("gcc/Makefile.in"), "all:\n");
+    let inner_tar = temp.join("gcc-14.2.0-dfsg.tar.gz");
+    if !make_tar(&inner, "gcc-14.2.0", &inner_tar) {
+        return;
+    }
+
+    let outer = temp.join("outer");
+    let wrapper = outer.join("gcc-14-14.2.0");
+    fs::create_dir_all(&wrapper).expect("outer tree");
+    fs::copy(&inner_tar, wrapper.join("gcc-14.2.0-dfsg.tar.gz")).expect("nested copy");
+    let outer_tar = temp.join("gcc-14_14.2.0.orig.tar.gz");
+    if !make_tar(&outer, "gcc-14-14.2.0", &outer_tar) {
+        return;
+    }
+
+    let src = temp.join("src");
+    fs::create_dir_all(&src).expect("src");
+    let entries = list("tar", &outer_tar).expect("outer list");
+    extract("tar", &outer_tar, &src, has_single_root(&entries)).expect("outer extract");
+    assert!(!src.join("configure").is_file());
+
+    let nested = nested_archive(&src, "gcc-14.2.0-dfsg.tar.gz").expect("nested path");
+    let nested_entries = list("tar", &nested).expect("nested list");
+    check(&nested_entries).expect("nested safe");
+    extract("tar", &nested, &src, has_single_root(&nested_entries)).expect("nested extract");
+
+    assert_eq!(
+        fs::read_to_string(src.join("configure")).expect("configure"),
+        "#!/bin/sh\n"
+    );
+    assert!(src.join("gcc/Makefile.in").is_file());
+}
+
+#[test]
+fn a_nested_source_archive_name_cannot_escape() {
+    let temp = TempDir::new("tar-nested-name");
+    assert!(nested_archive(temp.path(), "../evil.tar.gz").is_err());
+    assert!(nested_archive(temp.path(), "/evil.tar.gz").is_err());
+    assert!(nested_archive(temp.path(), "sub/evil.tar.gz").is_err());
+    assert!(nested_archive(temp.path(), "missing.tar.gz").is_err());
+}
+
+#[test]
 fn a_missing_archive_is_an_error() {
     let temp = TempDir::new("tar-missing");
     assert!(list("tar", &temp.join("nope.tar.gz")).is_err());

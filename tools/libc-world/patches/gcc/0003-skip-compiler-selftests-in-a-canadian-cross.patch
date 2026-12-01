@@ -1,0 +1,32 @@
+Reason: platform: a Canadian cross builds a compiler that runs on the target host and cannot be executed on the build machine, so the compiler selftests cannot run during the build; stamp them without executing the driver
+Class: platform
+--- a/gcc/c/Make-lang.in
++++ b/gcc/c/Make-lang.in
+@@ -150,7 +150,6 @@
+ 
+ # Run the C selftests:
+ s-selftest-c: $(C_SELFTEST_DEPS)
+-	$(GCC_FOR_TARGET) $(C_SELFTEST_FLAGS)
+ 	$(STAMP) $@
+ 
+ # Convenience methods for running C selftests under gdb:
+--- a/gcc/cp/Make-lang.in
++++ b/gcc/cp/Make-lang.in
+@@ -252,7 +252,6 @@
+ 
+ # Run the C++ selftests
+ s-selftest-c++: $(CPP_SELFTEST_DEPS)
+-	$(GCC_FOR_TARGET) $(CPP_SELFTEST_FLAGS)
+ 	$(STAMP) $@
+ 
+ # Convenience method for running C++ selftests under gdb:
+--- a/gcc/rust/Make-lang.in
++++ b/gcc/rust/Make-lang.in
+@@ -322,7 +322,6 @@
+ 
+ # Run the rust selftests
+ s-selftest-rust: $(RUST_SELFTEST_DEPS)
+-	$(GCC_FOR_TARGET) $(RUST_SELFTEST_FLAGS)
+ 	$(STAMP) $@
+ 
+ # Convenience methods for running rust selftests under gdb:

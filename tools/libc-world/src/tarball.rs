@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -264,6 +264,22 @@ pub fn file_sha256(path: &Path) -> Result<String> {
         state.update(&buffer[..read]);
     }
     Ok(hex(&state.finish()))
+}
+
+/// Resolve a nested source archive directly inside an extracted package input.
+///
+/// The name must be one plain file name. `resolve` has already verified the outer
+/// archive; the nested archive is covered by that digest and is only unpacked
+/// after its own listing passes [`check`].
+pub fn nested_archive(directory: &Path, name: &str) -> Result<PathBuf> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        bail!("nested source archive `{name}` must be a plain file name");
+    }
+    let archive = directory.join(name);
+    if !archive.is_file() {
+        bail!("missing nested source archive `{}`", archive.display());
+    }
+    Ok(archive)
 }
 
 /// Unpack into an existing directory, stripping the wrapper directory when `strip` is set.

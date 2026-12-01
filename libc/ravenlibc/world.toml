@@ -1547,11 +1547,12 @@ version = "14.2.0-19"
 url = "http://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0.orig.tar.gz"
 sha256 = "e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29"
 tarball = "gcc-14_14.2.0.orig.tar.gz"
-needs = []
+source_archive = "gcc-14.2.0-dfsg.tar.xz"
+needs = ["gmp", "mpfr", "mpc"]
 optional = false
 stresses = "`fork`, `posix_spawn`, `mkstemp`, `getrlimit`"
-configure = []
-flag_notes = {}
+configure = ["--with-gmp={dep:gmp}", "--with-mpfr={dep:mpfr}", "--with-mpc={dep:mpc}", "--disable-multilib", "--disable-libsanitizer"]
+flag_notes = { "--disable-multilib" = "platform: RavenBSD x86_64 has no 32-bit target C library and no i386 ABI; build the 64-bit m64 target only", "--disable-libsanitizer" = "platform: RD-82 O-11 (architecture/raven-libc/01-decisions.md) records sanitizer runtimes as out of scope; the sanitizer mirrors the glibc userspace ABI (struct passwd, stat, sysctl_args) while Raven's public ABI is FreeBSD-profile, and its interceptors cannot be correct without a dedicated port" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3712,3 +3713,39 @@ jobs_make = 1
 tests = "none"
 install = true
 install_script = "Install.sh"
+
+[[package]]
+n = 204
+name = "mpfr"
+tier = 1
+build = "ac"
+version = "4.2.1"
+url = "https://github.com/NetBSD/src/tree/36eddebcc36cb0775aa2962005b9c05419a6ff01/external/lgpl3/mpfr/dist"
+sha256 = "d47bb8bbccddce5bab9438edd018d6065a44d2327ab58aebf7834f9edb6308b4"
+tarball = "mpfr-4.2.1.tar.xz"
+needs = ["gmp"]
+optional = false
+stresses = "`gmp`, multiple-precision floating point, configure probes"
+configure = ["--with-gmp={dep:gmp}"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 205
+name = "mpc"
+tier = 1
+build = "ac"
+version = "1.3.1"
+url = "https://github.com/NetBSD/src/tree/36eddebcc36cb0775aa2962005b9c05419a6ff01/external/lgpl3/mpc/dist"
+sha256 = "d3ea9b9dbeffb7f9d5b9eb74cb4ae6391d38e6f4075b055f945fd2b0cf642bce"
+tarball = "mpc-1.3.1.tar.xz"
+needs = ["gmp", "mpfr"]
+optional = false
+stresses = "`gmp`, `mpfr`, complex arithmetic, configure probes"
+configure = ["--with-gmp={dep:gmp}", "--with-mpfr={dep:mpfr}"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
