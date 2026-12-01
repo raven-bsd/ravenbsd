@@ -29,7 +29,10 @@ fn lookup_by_name_matches_provider_and_name() {
         probe_by_name("syscall", "entry").map(|probe| probe.id),
         Some(SYSCALL_ENTRY_ID)
     );
-    assert_eq!(probe_by_name("syscall", "return").map(|probe| probe.id), Some(2));
+    assert_eq!(
+        probe_by_name("syscall", "return").map(|probe| probe.id),
+        Some(2)
+    );
     assert_eq!(probe_by_name("fbt", "entry"), None);
 }
 
