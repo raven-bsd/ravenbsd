@@ -27,6 +27,7 @@ use crate::memory::aslr;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
+use crate::memory::program_break::{BreakAction, BreakChange};
 use crate::process::handle::MemObject;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
@@ -428,6 +429,32 @@ impl UserAddressSpace {
         }
         self.bump_generation();
         Ok(())
+    }
+
+    /// Apply one validated process-break change to this address space.
+    ///
+    /// Growth maps fresh zero-filled writable pages through [`Self::map_anonymous`], which
+    /// releases every page it mapped and removes the VMA when allocation fails, so a failed
+    /// grow leaves the address space unchanged. A collision with any existing VMA is reported
+    /// as `ENOMEM`, the break contract's allocation failure (Illumos `as_map` and Linux
+    /// `do_brk` both fail that way). Shrink returns the deferred frame release the caller must
+    /// finish after dropping the address-space lock.
+    pub fn set_break(&mut self, change: BreakChange) -> Result<Option<UnmapDeferred>, Errno> {
+        match change.action() {
+            BreakAction::None => Ok(None),
+            BreakAction::Grow { start, len } => {
+                self.map_anonymous(start, len, (prot::READ | prot::WRITE) as u8)
+                    .map_err(|error| {
+                        if error == Errno::EEXIST {
+                            Errno::ENOMEM
+                        } else {
+                            error
+                        }
+                    })?;
+                Ok(None)
+            }
+            BreakAction::Shrink { start, len } => self.unmap(start, len).map(Some),
+        }
     }
 
     /// Map a private copy-on-write view of initfs bytes at `offset`.
@@ -1064,10 +1091,9 @@ impl UserAddressSpace {
         if !(USER_MIN..USER_END).contains(&cr2) {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
-        let vma = self
-            .vmas
-            .find(cr2)
-            .ok_or(FaultError::Errno(Errno::EFAULT))?;
+        let Some(vma) = self.vmas.find(cr2) else {
+            return Err(FaultError::Errno(Errno::EFAULT));
+        };
         let writable_vma = vma.prot() & (prot::WRITE as u8) != 0;
         if let Some(mapping) = self
             .objects
@@ -1129,7 +1155,16 @@ impl UserAddressSpace {
             return Err(FaultError::Errno(Errno::EFAULT));
         };
         if flags.is_writable() {
-            return Err(FaultError::Errno(Errno::EFAULT));
+            // The leaf already grants this access, so the fault cannot be a permission
+            // violation: this CPU holds a translation the page table no longer describes. Drop
+            // the map lock, invalidate the entry on every CPU that can run this address space
+            // and let the faulting instruction retry, exactly as NetBSD `uvm_fault` returns to
+            // the retry loop when the pmap already satisfies the access and FreeBSD `vm_fault`
+            // returns `0` for an already-mapped page.
+            drop(mapper);
+            let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
+            self.bump_generation();
+            return Ok(());
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));

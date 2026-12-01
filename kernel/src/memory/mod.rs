@@ -15,4 +15,8 @@ pub mod mmio;
 #[cfg(target_arch = "x86_64")]
 pub mod pager;
 pub mod paging;
+pub mod program_break;
+#[cfg(target_arch = "x86_64")]
+pub mod program_break_selftest;
 pub mod uspace;
+pub mod uspace_selftest;
