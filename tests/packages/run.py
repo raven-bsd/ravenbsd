@@ -633,9 +633,12 @@ class Runner:
         if not source.is_file():
             raise ManifestError(f"bootstrap tar binary missing at {source}")
         data = source.read_bytes()
+        spool = "/tmp/k600-bootstrap.tar"
         command = (
-            f"mkdir -p {shquote(TOOLS_DIR)} && cat > {shquote(BOOTSTRAP_TAR)} && "
-            f"chmod 0755 {shquote(BOOTSTRAP_TAR)} && wc -c < {shquote(BOOTSTRAP_TAR)}"
+            f"cat > {shquote(spool)} && mkdir -p {shquote(TOOLS_DIR)} && "
+            f"cat {shquote(spool)} > {shquote(BOOTSTRAP_TAR)} && "
+            f"chmod 0755 {shquote(BOOTSTRAP_TAR)} && rm -f {shquote(spool)} && "
+            f"wc -c < {shquote(BOOTSTRAP_TAR)}"
         )
         attempts = 0
         while True:
@@ -666,9 +669,14 @@ class Runner:
             self.options.scripts_dir,
         )
         package_root = f"{BASE}/{package.name}"
+        # The stdin sink is the guest's ramfs spool file, not the UFS extraction:
+        # the channel stays drained while the payload is written, and the
+        # bootstrap tar then extracts from that file.
+        spool = f"/tmp/k600-{package.name}.tar"
         command = (
-            f"mkdir -p {shquote(package_root)} && "
-            f"{shquote(BOOTSTRAP_TAR)} -x -f - -C {shquote(package_root)}"
+            f"mkdir -p {shquote(package_root)} && cat > {shquote(spool)} && "
+            f"{shquote(BOOTSTRAP_TAR)} -x -f {shquote(spool)} -C {shquote(package_root)} && "
+            f"rm -f {shquote(spool)}"
         )
         attempts = 0
         while True:
