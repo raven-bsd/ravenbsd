@@ -1164,7 +1164,7 @@ impl UserAddressSpace {
             drop(mapper);
             let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
             self.bump_generation();
-            return Ok(());
+            return Err(FaultError::Errno(Errno::EFAULT));
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
