@@ -563,16 +563,6 @@ pub fn selftest() {
 #[cfg(target_arch = "x86_64")]
 #[allow(dead_code)] // Consumed by `AddressSpace::drop` in S08/S24.
 pub fn free_user_tables(root: PhysAddr) {
-    {
-        let active = crate::sched::context::read_cr3();
-        if active == root.0 {
-            crate::kprintln!(
-                "aspace-free-active root=0x{:x} pid={}",
-                root.0,
-                crate::process::current().map_or(0, |process| process.id)
-            );
-        }
-    }
     let memory = KernelPhysMemory;
     let table = PageTable::new(root, 3);
     for index in 0..256 {
