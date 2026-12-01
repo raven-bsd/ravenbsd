@@ -7,4 +7,6 @@
 # release boot path and the DR-72 login budget are unchanged. Fragments merge in
 # name order, so this follows the network stack and precedes the disk tools.
 
-# mutation: the staging is removed for the negative check
+[[initfs.programs]]
+package = "raven-dtrace"
+path = "/bin/dtrace"
