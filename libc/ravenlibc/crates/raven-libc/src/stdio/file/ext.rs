@@ -45,7 +45,7 @@ pub mod q {
 
 /// Buffered-read quantity and buffer-discard exports.
 pub mod r {
-    use core::ffi::{c_int, c_void};
+    use core::ffi::{c_char, c_int, c_void};
 
     /// `__freadahead`: bytes available in the read buffer.
     ///
@@ -69,6 +69,35 @@ pub mod r {
         match raven_libc_stdio::fpurge(target) {
             Ok(()) => 0,
             Err(error) => super::super::fail_int(error),
+        }
+    }
+
+    /// `__freadptr`: the pending read window and its length.
+    ///
+    /// # Safety
+    /// `stream` is NULL or a FILE from this libc; `length` is NULL or writable.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn __freadptr(stream: *mut c_void, length: *mut usize) -> *const c_char {
+        let window = super::super::file(stream).map_or(&[][..], |target| target.read_window());
+        if !length.is_null() {
+            // SAFETY: the caller supplies a writable size_t, per the C contract.
+            unsafe { *length = window.len() };
+        }
+        if window.is_empty() {
+            core::ptr::null()
+        } else {
+            window.as_ptr().cast()
+        }
+    }
+
+    /// `__freadptrinc`: consume `inc` buffered bytes.
+    ///
+    /// # Safety
+    /// `stream` is NULL or a FILE from this libc.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn __freadptrinc(stream: *mut c_void, inc: usize) {
+        if let Some(target) = super::super::file(stream) {
+            raven_libc_stdio::ext::__freadptrinc(target, inc);
         }
     }
 }

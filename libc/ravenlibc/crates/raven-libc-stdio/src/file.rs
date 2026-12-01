@@ -44,6 +44,7 @@ use core::sync::atomic::AtomicI32;
 use raven_libc_ctype::MbState;
 
 use crate::backend::Backend;
+use crate::lock::FileGuard;
 use crate::raw::{FileCell, RawBuf};
 use crate::state::State;
 use crate::traits::Env;
@@ -323,6 +324,17 @@ impl<E: Env> File<E> {
     #[must_use]
     pub fn getln_buffer(&self) -> &[u8] {
         self.st().getln_buf.as_deref().unwrap_or(&[])
+    }
+
+    /// The pending read window as a slice of buffered bytes.
+    ///
+    /// The slice stays valid until the next buffered operation or `fclose`, which is the C
+    /// `__freadptr` contract; the caller must not free it.
+    #[must_use]
+    pub fn read_window(&self) -> &[u8] {
+        let _guard = FileGuard::new(self);
+        let st = self.st();
+        st.buffer.bytes().get(st.rpos..st.rend).unwrap_or(&[])
     }
 
     /// The fd, or `-1` for a memory or cookie stream.

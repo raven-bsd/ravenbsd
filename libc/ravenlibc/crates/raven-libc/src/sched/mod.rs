@@ -9,6 +9,7 @@
 pub(crate) mod sched_get_priority_max;
 pub(crate) mod sched_get_priority_min;
 pub(crate) mod sched_getaffinity;
+pub(crate) mod sched_cpucount;
 pub(crate) mod sched_getcpu;
 pub(crate) mod sched_getparam;
 pub(crate) mod sched_getscheduler;

@@ -48,12 +48,14 @@ pub unsafe extern "C" fn strerror_r(e: c_int, buf: *mut c_char, n: usize) -> c_i
     unsafe { raven_libc_str::raw::strerror_r(e, buf.cast(), n) }
 }
 
-/// The GNU `strerror_r` form: returns `buf`.
+/// The XSI `strerror_r` name: `int` return, never writes `errno`.
 ///
 /// # Safety
 /// `buf` has `n` writable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __xpg_strerror_r(e: c_int, buf: *mut c_char, n: usize) -> *mut c_char {
-    // SAFETY: the caller's contract is the GNU strerror_r contract.
-    unsafe { raven_libc_str::raw::gnu_strerror_r(e, buf.cast(), n).cast() }
+pub unsafe extern "C" fn __xpg_strerror_r(e: c_int, buf: *mut c_char, n: usize) -> c_int {
+    // SAFETY: the caller's contract is the strerror_r(3) contract.
+    unsafe { raven_libc_str::raw::strerror_r(e, buf.cast(), n) }
 }
+
+

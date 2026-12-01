@@ -33,13 +33,17 @@ __fpending
 __fpurge
 __freadahead
 __freading
+__freadptr
+__freadptrinc
 __fsetlocking
 __fwriting
 __gnu_basename
+__gnu_strerror_r
 __h_errno_location
 __progname
 __progname_full
 __res_state
+__sched_cpucount
 __sigsetjmp
 __stack_chk_guard
 __xpg_strerror_r
@@ -606,6 +610,7 @@ getifaddrs
 getisax
 getitimer
 getline
+getlocalename_l
 getlogin
 getlogin_r
 getmntent
@@ -1446,6 +1451,7 @@ snvis
 sockatmark
 socket
 socketpair
+splice
 sprintf
 sqrt
 sqrtf
@@ -1458,6 +1464,10 @@ stat
 stat64
 statfs
 statvfs
+stdc_bit_width_ul
+stdc_leading_zeros_ul
+stdc_leading_zeros_ull
+stdc_trailing_zeros_ul
 stderr
 stdin
 stdout
@@ -1486,6 +1496,7 @@ strfromd
 strfromf
 strftime
 strftime_l
+strftime_z
 strlcat
 strlcpy
 strlen

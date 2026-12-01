@@ -127,6 +127,9 @@ size_t wcstombs (char *__restrict, const wchar_t *__restrict, size_t);
 int posix_memalign (void **, size_t, size_t);
 int rand_r (unsigned *);
 char *realpath (const char *__restrict, char *__restrict);
+/* RavenBSD: the GNU spelling exported by stdlib/realpath.rs; coreutils' df
+ * links it and needs the prototype under -Werror. */
+char *canonicalize_file_name (const char *);
 int setenv (const char *, const char *, int);
 int unsetenv (const char *);
 int putenv (char *);

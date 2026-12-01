@@ -11,6 +11,7 @@ RAVEN_1.0 {
 		__errno_location;
 		# --- string ---
 		__gnu_basename;
+		__gnu_strerror_r;
 		__xpg_strerror_r;
 		bcmp;
 		bcopy;
@@ -63,6 +64,11 @@ RAVEN_1.0 {
 		strsignal;
 		strspn;
 		strstr;
+		# --- K640 C23 stdbit exports ---
+		stdc_bit_width_ul;
+		stdc_leading_zeros_ul;
+		stdc_leading_zeros_ull;
+		stdc_trailing_zeros_ul;
 		strtok;
 		strtok_r;
 		strxfrm;
@@ -289,6 +295,7 @@ RAVEN_1.0 {
 		remove;
 		rewind;
 		snprintf;
+		splice;
 		sprintf;
 		tmpfile;
 		tmpfile64;
@@ -1008,6 +1015,7 @@ RAVEN_1.0 {
 		stime;
 		strftime;
 		strftime_l;
+		strftime_z;
 		strptime;
 		strptime_l;
 		time;
@@ -1371,6 +1379,7 @@ RAVEN_1.0 {
 		geteuid;
 		getgid;
 		getgroups;
+		getlocalename_l;
 		getlogin;
 		getlogin_r;
 		getpgid;
@@ -1436,6 +1445,7 @@ RAVEN_1.0 {
 		# --- netdb data ---
 		__h_errno_location;
 		__res_state;
+		__sched_cpucount;
 		h_errno;
 		in6addr_any;
 		in6addr_loopback;
@@ -1898,6 +1908,8 @@ RAVEN_1.0 {
 		# --- K640 stdio residual exports ---
 		__freadahead;
 		__freading;
+		__freadptr;
+		__freadptrinc;
 		__fsetlocking;
 		__fwriting;
 		fpurge;

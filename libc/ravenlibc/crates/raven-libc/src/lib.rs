@@ -103,6 +103,7 @@ pub(crate) mod locale;
 pub(crate) mod malloc;
 #[cfg(target_os = "none")]
 pub(crate) mod math;
+pub(crate) mod stdbit;
 #[cfg(target_os = "none")]
 pub(crate) mod netdb;
 #[cfg(target_os = "none")]

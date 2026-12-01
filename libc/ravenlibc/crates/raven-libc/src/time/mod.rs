@@ -262,6 +262,7 @@ mod localtime;
 mod nanosleep;
 mod setitimer;
 mod strftime;
+mod strftime_z;
 mod time;
 mod timer_create;
 mod timer_getoverrun;
