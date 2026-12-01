@@ -1551,8 +1551,8 @@ source_archive = "gcc-14.2.0-dfsg.tar.xz"
 needs = ["gmp", "mpfr", "mpc"]
 optional = false
 stresses = "`fork`, `posix_spawn`, `mkstemp`, `getrlimit`"
-configure = ["--with-gmp={dep:gmp}", "--with-mpfr={dep:mpfr}", "--with-mpc={dep:mpc}", "--disable-multilib"]
-flag_notes = { "--disable-multilib" = "platform: RavenBSD x86_64 has no 32-bit target C library and no i386 ABI; build the 64-bit m64 target only" }
+configure = ["--with-gmp={dep:gmp}", "--with-mpfr={dep:mpfr}", "--with-mpc={dep:mpc}", "--disable-multilib", "--disable-libsanitizer"]
+flag_notes = { "--disable-multilib" = "platform: RavenBSD x86_64 has no 32-bit target C library and no i386 ABI; build the 64-bit m64 target only", "--disable-libsanitizer" = "platform: RD-82 O-11 (architecture/raven-libc/01-decisions.md) records sanitizer runtimes as out of scope; the sanitizer mirrors the glibc userspace ABI (struct passwd, stat, sysctl_args) while Raven's public ABI is FreeBSD-profile, and its interceptors cannot be correct without a dedicated port" }
 make_args = []
 jobs_make = 4
 tests = "none"

@@ -2,7 +2,7 @@ Reason: platform: the Debian orig tarball replaces gcc/doc/tm.texi.in with a one
 Class: platform
 --- a/gcc/Makefile.in
 +++ b/gcc/Makefile.in
-@@ -2165,7 +2165,7 @@
+@@ -2165,10 +2165,10 @@
  quickstrap: all
  	cd $(toplevel_builddir) && $(MAKE) all-target-libgcc
  
@@ -10,8 +10,12 @@ Class: platform
 +all.internal: start.encap rest.encap selftest
  # This is what to compile if making a cross-compiler.
  all.cross: native gcc-cross$(exeext) cpp$(exeext) specs \
- 	libgcc-support lang.all.cross doc selftest @GENINSRC@ srcextra
-@@ -3791,7 +3791,7 @@
+-	libgcc-support lang.all.cross doc selftest @GENINSRC@ srcextra
++	libgcc-support lang.all.cross selftest @GENINSRC@ srcextra
+ # This is what must be made before installing GCC and converting libraries.
+ start.encap: native xgcc$(exeext) cpp$(exeext) specs \
+ 	libgcc-support lang.start.encap @GENINSRC@ srcextra
+@@ -3792,7 +3792,7 @@
  # Install the driver last so that the window when things are
  # broken is small.
  install: install-common $(INSTALL_HEADERS) \

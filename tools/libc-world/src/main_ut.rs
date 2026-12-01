@@ -238,6 +238,19 @@ fn a_staged_dependency_prefix_is_the_dest_usr_directory() {
 }
 
 #[test]
+fn a_build_compiler_overrides_the_target_tool_paths() {
+    let mut env = vec![("CC_FOR_TARGET".to_string(), "wrapper".to_string())];
+    target_tool_overrides(&mut env, |key| {
+        (key == "CC_FOR_TARGET").then(|| "build-gcc".to_string())
+    });
+    assert_eq!(
+        env.last()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+        Some(("CC_FOR_TARGET", "build-gcc"))
+    );
+}
+
+#[test]
 fn the_step_environment_stages_the_toolchain_and_dependencies() {
     let temp = TempDir::new("main-env");
     let options = options(&temp);

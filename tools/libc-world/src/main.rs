@@ -1422,7 +1422,27 @@ fn step_environment(
         env.push(("AR".to_string(), tools.ar.clone()));
         env.push(("RANLIB".to_string(), tools.ranlib.clone()));
     }
+    target_tool_overrides(&mut env, |key| std::env::var(key).ok());
     env
+}
+
+/// A package may supply a GCC build compiler that runs on the build machine (the
+/// Canadian-cross build compiler); its target-tool variables override the
+/// default wrappers for every step of that package.
+fn target_tool_overrides(env: &mut Vec<(String, String)>, lookup: impl Fn(&str) -> Option<String>) {
+    for key in [
+        "CC_FOR_TARGET",
+        "CXX_FOR_TARGET",
+        "GCC_FOR_TARGET",
+        "GFORTRAN_FOR_TARGET",
+        "F77_FOR_TARGET",
+        "FC_FOR_TARGET",
+        "OBJC_FOR_TARGET",
+    ] {
+        if let Some(value) = lookup(key) {
+            env.push((key.to_string(), value));
+        }
+    }
 }
 
 fn execute_step(
