@@ -168,6 +168,23 @@ int setsockopt (int, int, int, const void *, socklen_t);
 
 int sockatmark (int);
 
+#if __BSD_VISIBLE
+/*
+ * RavenBSD: PF_ROUTE sysctl information types, ported from FreeBSD
+ * sys/sys/socket.h @ 133344405f532bd54ff3629a77d4c4e062f01fdb (BSD-3-Clause).
+ * The routing socket and the PF_ROUTE sysctl provider are not implemented for
+ * this milestone (net/route.h, R31/O-abi-6); the constants are the BSD
+ * compile-time interface dnsmasq's route path names.
+ */
+#define NET_RT_DUMP	1		/* dump; may limit to a.f. */
+#define NET_RT_FLAGS	2		/* by flags, e.g. RESOLVING */
+#define NET_RT_IFLIST	3		/* survey interface list */
+#define	NET_RT_IFMALIST	4		/* return multicast address list */
+#define	NET_RT_IFLISTL	5		/* survey interface list, long msghdr */
+#define NET_RT_NHOP	6		/* dump routing nexthops */
+#define NET_RT_NHGRP	7		/* dump routing nexthop groups */
+#endif /* __BSD_VISIBLE */
+
 #endif
 __END_DECLS
 #endif
