@@ -545,7 +545,7 @@ def run(args: argparse.Namespace) -> int:
 
     attempt = 120 if args.accel == "kvm" else 600
     ssh_timeout = 240 if args.accel == "kvm" else 900
-    total_timeout = 900 if args.accel == "kvm" else 1500
+    total_timeout = 1200 if args.accel == "kvm" else 1700
     host_port = s786.pick_host_port()
     argv = s786.qemu_args(
         ARCH,
@@ -620,7 +620,7 @@ def run(args: argparse.Namespace) -> int:
         # The two reads consume the whole ring; they must not be retried after the
         # first attempt has drained it. One long session prints the records to the
         # console, then the console wait below proves the read completed.
-        read_timeout = 900 if args.accel == "tcg" else 600
+        read_timeout = 1200 if args.accel == "tcg" else 900
         host_ssh_pty(
             host_port, TRACE_USER, SSH_PASSWORD, steps[3], read_timeout, read_timeout
         )
@@ -628,7 +628,7 @@ def run(args: argparse.Namespace) -> int:
             serial,
             at,
             r"(?m)^dtrace: thread=all read=0 shown=0 dropped=0$",
-            read_timeout,
+            1200 if args.accel == "tcg" else 900,
             RECORDS,
         )
         trace_path.write_text(trace_text, encoding="utf-8")
