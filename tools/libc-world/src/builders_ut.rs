@@ -21,6 +21,7 @@ fn package(kind: &str) -> Package {
         optional: false,
         stresses: "off_t width".to_string(),
         configure: vec!["--static".to_string()],
+        cflags: Vec::new(),
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
         build_args: Vec::new(),
