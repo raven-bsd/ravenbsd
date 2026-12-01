@@ -38,6 +38,15 @@ for a in "$@"; do
     -pthread|-pthreads) pthread=1 ;;
   esac
 done
+n=$#; i=0
+while [ $i -lt $n ]; do
+  a=$1; shift
+  case $a in
+    -fbuilding-libgcc) ;;
+    *) set -- "$@" "$a" ;;
+  esac
+  i=$((i+1))
+done
 if [ "$pthread" = 1 ]; then COMMON="$COMMON -D_REENTRANT"; fi
 if [ "$mode" = compile ] && [ "$mflag" = 1 ]; then
   n=$#; i=0
@@ -190,6 +199,29 @@ fn run_cxx_driver(temp: &TempDir, sysroot: &Path, args: &[&str]) -> Vec<String> 
         .lines()
         .map(str::to_string)
         .collect()
+}
+
+#[test]
+fn the_cxx_driver_compiles_c_sources_as_cxx() {
+    let temp = TempDir::new("cxx-c-source");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["-c", "libgcov-util.c"]);
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-x" && pair[1] == "c++"),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn the_cxx_driver_does_not_reinterpret_objects_when_linking() {
+    let temp = TempDir::new("cxx-link-objects");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["gcov.o", "-o", "gcov"]);
+    assert!(
+        !args
+            .windows(2)
+            .any(|pair| pair[0] == "-x" && pair[1] == "c++"),
+        "{args:?}"
+    );
 }
 
 #[test]
@@ -547,6 +579,44 @@ fn an_assembler_compile_does_not_get_the_c_defines() {
     write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
     let args = run_wrapper(&temp, &["-c", "-x", "assembler", "a.S", "-o", "a.o"]);
     assert!(!args.contains(&"-D__ravenbsd__=1".to_string()));
+    assert!(args.contains(&"--target=x86_64-unknown-ravenbsd".to_string()));
+}
+
+#[test]
+fn a_c_compile_drops_the_gcc_internal_building_flag() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-c-building");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "a.c", "-fbuilding-libgcc", "-o", "a.o"]);
+    assert!(!args.contains(&"-fbuilding-libgcc".to_string()));
+}
+
+#[test]
+fn an_assembler_compile_drops_the_gcc_internal_building_flag() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm-building");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &[
+            "-c",
+            "-x",
+            "assembler",
+            "a.S",
+            "-fbuilding-libgcc",
+            "-o",
+            "a.o",
+        ],
+    );
+    assert!(!args.contains(&"-fbuilding-libgcc".to_string()));
     assert!(args.contains(&"--target=x86_64-unknown-ravenbsd".to_string()));
 }
 

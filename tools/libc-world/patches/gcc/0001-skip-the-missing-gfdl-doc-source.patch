@@ -1,0 +1,22 @@
+Reason: platform: the Debian orig tarball replaces gcc/doc/tm.texi.in with a one-line notice because the original GFDL text is non-DFSG, so genhooks cannot document any target hook and s-tm-texi fails; build and install the compiler without the Texinfo documentation
+Class: platform
+--- a/gcc/Makefile.in
++++ b/gcc/Makefile.in
+@@ -2165,7 +2165,7 @@
+ quickstrap: all
+ 	cd $(toplevel_builddir) && $(MAKE) all-target-libgcc
+ 
+-all.internal: start.encap rest.encap doc selftest
++all.internal: start.encap rest.encap selftest
+ # This is what to compile if making a cross-compiler.
+ all.cross: native gcc-cross$(exeext) cpp$(exeext) specs \
+ 	libgcc-support lang.all.cross doc selftest @GENINSRC@ srcextra
+@@ -3791,7 +3791,7 @@
+ # Install the driver last so that the window when things are
+ # broken is small.
+ install: install-common $(INSTALL_HEADERS) \
+-    install-cpp install-man install-info install-@POSUB@ \
++    install-cpp install-man install-@POSUB@ \
+     install-driver install-lto-wrapper install-gcc-ar
+ 
+ ifeq ($(enable_plugin),yes)

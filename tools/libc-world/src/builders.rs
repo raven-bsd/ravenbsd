@@ -55,6 +55,8 @@ pub struct BuildContext {
     pub build_triple: String,
     /// Generated wrapper path.
     pub wrapper: PathBuf,
+    /// Generated C++ wrapper path.
+    pub cxx_wrapper: PathBuf,
     /// `llvm-ar`.
     pub ar: String,
     /// `llvm-ranlib`.

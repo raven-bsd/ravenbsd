@@ -710,6 +710,7 @@ struct Tools {
     patch: String,
     make: String,
     host_cc: String,
+    host_cxx: String,
     pkg_config: String,
     cmake: Option<String>,
     ninja: Option<String>,
@@ -732,6 +733,9 @@ impl Tools {
             patch: find("patch").unwrap_or_else(|| "patch".to_string()),
             make: find("make").unwrap_or_else(|| "make".to_string()),
             host_cc: find("cc").unwrap_or_else(|| "cc".to_string()),
+            host_cxx: find("c++")
+                .or_else(|| find("g++"))
+                .unwrap_or_else(|| "c++".to_string()),
             pkg_config: find("pkg-config").unwrap_or_else(|| "pkg-config".to_string()),
             cmake: find("cmake"),
             ninja: find("ninja"),
@@ -811,7 +815,8 @@ fn run_build(
     let arch_dir = options.out.join(&options.arch);
     let wrapper = arch_dir.join("bin/raven-cc");
     wrapper::write_wrapper(&wrapper, &options.arch, &options.sysroot, options.link)?;
-    wrapper::write_cxx_wrapper(&arch_dir.join("bin/raven-c++"), &options.sysroot)?;
+    let cxx_wrapper = arch_dir.join("bin/raven-c++");
+    wrapper::write_cxx_wrapper(&cxx_wrapper, &options.sysroot)?;
     let toolchain = arch_dir.join("toolchain.cmake");
     wrapper::write_toolchain_cmake(
         &toolchain,
@@ -828,6 +833,7 @@ fn run_build(
         triple: triple(&options.arch).unwrap_or_default(),
         build_triple: build_triple.to_string(),
         wrapper: wrapper.clone(),
+        cxx_wrapper,
         ar: tools.ar.clone(),
         ranlib: tools.ranlib.clone(),
         make: tools.make.clone(),
@@ -1020,6 +1026,25 @@ fn build_one(
         &src,
         tarball::has_single_root(&entries),
     )?;
+    if let Some(name) = &package.source_archive {
+        let nested = tarball::nested_archive(&src, name)
+            .with_context(|| format!("nested source archive for `{}`", package.name))?;
+        let nested_entries = tarball::list(&tools.tar, &nested)?;
+        if let Err(problem) = tarball::check(&nested_entries) {
+            result.status = problem.status().to_string();
+            result.failure = Some(libc_world::model::Failure {
+                class: problem.status().to_string(),
+                detail: problem.reason().to_string(),
+            });
+            return Ok(result);
+        }
+        tarball::extract(
+            &tools.tar,
+            &nested,
+            &src,
+            tarball::has_single_root(&nested_entries),
+        )?;
+    }
     if let Some(overlay) = &package.overlay {
         let overlay_path = match &options.packages {
             Some(directory) => packages::resolve_extra(&directory.join(&package.name), overlay)
@@ -1120,6 +1145,9 @@ fn build_one(
         if !matches!(output.exit, Some(0)) {
             break;
         }
+    }
+    if !timed_out && logs.iter().all(|log| matches!(log.exit, Some(0))) {
+        strip_libtool_archives(&dest)?;
     }
     let extraction = extract::scan(
         &tools.nm,
@@ -1313,8 +1341,17 @@ fn step_environment(
     let mut env = vec![
         ("PATH".to_string(), tools.path.clone()),
         ("CC".to_string(), ctx.wrapper.display().to_string()),
+        ("CXX".to_string(), ctx.cxx_wrapper.display().to_string()),
+        (
+            "CC_FOR_TARGET".to_string(),
+            ctx.wrapper.display().to_string(),
+        ),
+        (
+            "CXX_FOR_TARGET".to_string(),
+            ctx.cxx_wrapper.display().to_string(),
+        ),
         ("CC_FOR_BUILD".to_string(), tools.host_cc.clone()),
-        ("CXX_FOR_BUILD".to_string(), tools.host_cc.clone()),
+        ("CXX_FOR_BUILD".to_string(), tools.host_cxx.clone()),
         ("HOST_CC".to_string(), tools.host_cc.clone()),
         ("NM".to_string(), tools.nm.clone()),
         ("STRIP".to_string(), tools.strip.clone()),
@@ -1433,6 +1470,32 @@ fn directory_size(directory: &Path) -> Result<u64> {
         }
     }
     Ok(total)
+}
+
+/// Remove libtool `.la` archives from a staged install.
+///
+/// A package installs with `--prefix=/usr` and `DESTDIR=<dest>`, so a staged
+/// `.la` still names `/usr/lib` as its libdir. A dependent libtool then resolves
+/// that to a missing host file instead of the staged archive. The build link mode
+/// is static, which needs only the `.a`, so the archive records are dropped.
+fn strip_libtool_archives(dest: &Path) -> Result<()> {
+    for directory in [dest.join("usr/lib"), dest.join("usr/lib64")] {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", directory.display()));
+            }
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.is_file() && path.extension().is_some_and(|extension| extension == "la") {
+                fs::remove_file(&path)
+                    .with_context(|| format!("cannot remove {}", path.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

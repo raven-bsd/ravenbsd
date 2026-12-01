@@ -148,6 +148,11 @@ pub struct Package {
     /// (for example the perl-cross overlay).
     #[serde(default)]
     pub overlay: Option<String>,
+    /// Source archive nested inside the extracted package input. A Debian `orig`
+    /// tarball may wrap the real source tarball; the named file is unpacked
+    /// into the source root after the outer archive.
+    #[serde(default)]
+    pub source_archive: Option<String>,
     /// CMake generator override for trees that need a non-Ninja generator.
     #[serde(default)]
     pub cmake_generator: Option<String>,
