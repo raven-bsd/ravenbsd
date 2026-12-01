@@ -46,6 +46,19 @@ pub(crate) mod k602;
 #[path = "../netdb/ether_hostton.rs"]
 pub(crate) mod ether_hostton_host;
 
+#[cfg(target_os = "none")]
+pub(crate) mod directio;
+#[cfg(target_os = "none")]
+pub(crate) mod getdtablecount;
+#[cfg(target_os = "none")]
+pub(crate) mod getpagesizes;
+#[cfg(target_os = "none")]
+pub(crate) mod package_single_threaded;
+#[cfg(target_os = "none")]
+pub(crate) mod pthread_set_name_np;
+#[cfg(target_os = "none")]
+pub(crate) mod ulimit;
+
 pub(crate) const EINVAL: c_int = 22;
 pub(crate) const ENOMEM: c_int = 12;
 pub(crate) const ERANGE: c_int = 34;

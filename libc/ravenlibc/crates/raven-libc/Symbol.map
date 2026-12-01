@@ -1001,6 +1001,7 @@ RAVEN_1.0 {
 		# --- math predicate (P1e) ---
 		isinf;
 		# --- time (C60b) ---
+		adjfreq;
 		asctime;
 		clock;
 		clock_getcpuclockid;
@@ -1946,6 +1947,13 @@ RAVEN_1.0 {
 		# --- K627 stdio_ext exports ---
 		__fpending;
 		__fpurge;
+		# --- K600-122 package-compat exports ---
+		directio;
+		getdtablecount;
+		getpagesizes;
+		pthread_set_name_np;
+		ulimit;
+		__libc_single_threaded;
 };
 
 RAVENprivate_1.0 {
@@ -1981,4 +1989,5 @@ RAVENprivate_1.0 {
 		__rl_tz_load_impl;
 		# --- K25a private aliases ---
 		errno_location;
+		__raven_va_ulimit;
 };

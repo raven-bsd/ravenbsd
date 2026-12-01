@@ -47,6 +47,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 3
@@ -141,6 +142,7 @@ config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set"]
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 8
@@ -1006,6 +1008,7 @@ flag_notes = { "--with-libevent={dep:libevent}" = "platform: nsd only searches i
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 55
@@ -1024,6 +1027,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 56
@@ -1097,6 +1101,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 60
@@ -1151,6 +1156,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 63
@@ -1296,7 +1302,7 @@ optional = false
 stresses = "`splice`, `epoll`, `setrlimit`, `dlopen`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["TARGET=freebsd"]
 jobs_make = 4
 tests = "none"
 
@@ -1484,6 +1490,7 @@ flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 81
@@ -1824,7 +1831,7 @@ version = "3.46.1-7+deb13u2"
 url = "http://deb.debian.org/debian/pool/main/s/sqlite3/sqlite3_3.46.1.orig.tar.xz"
 sha256 = "d0cdd2ece271b29e7ce18095745d892517ee26d0f270065b3a25c2e9eb11639c"
 tarball = "sqlite3_3.46.1.orig.tar.xz"
-needs = []
+needs = ["zlib"]
 optional = false
 stresses = "`fcntl` locks, `mmap`, `fsync`, `pread/pwrite`, `dlopen`"
 configure = []
@@ -2369,7 +2376,7 @@ tarball = "mimalloc_3.0.1+ds.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`mmap`, `madvise`, `pthread_key`, TLS"
-configure = ["-DMIMALLOC_BUILD_SHARED=OFF"]
+configure = ["-DMI_BUILD_SHARED=OFF"]
 flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"
@@ -2506,6 +2513,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = []
 
 [[package]]
 n = 137

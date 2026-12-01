@@ -20,6 +20,7 @@ __raven_va_sem_open
 __raven_va_semctl
 __raven_va_setproctitle
 __raven_va_setproctitle_fast
+__raven_va_ulimit
 __rl_dl_install
 __rl_fini_array
 __rl_fmt_float_impl

@@ -212,7 +212,7 @@ mod pthread_setcanceltype;
 #[path = "pthread_setconcurrency.rs"]
 mod pthread_setconcurrency;
 #[path = "pthread_setname_np.rs"]
-mod pthread_setname_np;
+pub(crate) mod pthread_setname_np;
 #[path = "pthread_setschedparam.rs"]
 mod pthread_setschedparam;
 #[path = "pthread_setschedprio.rs"]
