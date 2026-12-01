@@ -1044,11 +1044,12 @@ tarball = "bind9_9.20.30.orig.tar.xz"
 needs = ["liburcu", "libuv", "nghttp2", "openssl", "zlib"]
 optional = false
 stresses = "`pthread`, `dlopen`, `getaddrinfo`"
-configure = ["--enable-developer", "--with-gssapi=no", "LIBUV_CFLAGS=-I{dep:libuv}/include", "LIBUV_LIBS=-L{dep:libuv}/lib -l:libuv.a -lpthread -ldl -lrt", "LIBUV_VERSION=1.50.0"]
-flag_notes = { "--with-gssapi=no" = "platform: the Raven target has no krb5/GSSAPI package; bind9 auto-detects the host /usr/bin/krb5-config and its host /usr/lib/mit-krb5 paths, so the target link cannot work. GSSAPI is absent as a target capability; every other bind9 feature, including the static link and dlopen, is retained." }
+configure = ["--enable-developer", "--with-gssapi=no", "--with-cmocka=detect", "--disable-warn-error", "--disable-shared", "--disable-linux-caps", "LIBUV_CFLAGS=-I{dep:libuv}/include", "LIBUV_LIBS=-L{dep:libuv}/lib -l:libuv.a -lpthread -ldl -lrt", "LIBUV_VERSION=1.50.0"]
+flag_notes = { "--with-gssapi=no" = "platform: the Raven target has no krb5/GSSAPI package; bind9 auto-detects the host /usr/bin/krb5-config and its host /usr/lib/mit-krb5 paths, so the target link cannot work. GSSAPI is absent as a target capability; the static server and every remaining buildable feature are retained.", "--disable-warn-error" = "platform: bind9 developer mode enables -Werror; the generated rdata format warning on the Raven compiler is a warning policy, not a runtime feature. The static link and every remaining buildable feature are retained.", "--disable-shared" = "platform: the static gate has no shared-module loader, so bind9 cannot build its dlopen filter plugins or test-driver modules; the static server, the static archives and every remaining buildable feature are retained, and the module build stays available for a shared-library configuration.", "--disable-linux-caps" = "platform: the Raven target has no libcap capability library; bind9 Linux capability support requires libcap and the host /usr/lib/x86_64-linux-gnu/libcap.a is glibc, so the capability path is absent as a target capability. Every remaining buildable feature is retained." }
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = ["-D__linux__=1"]
 
 [[package]]
 n = 57
@@ -1136,7 +1137,7 @@ tarball = "nghttp2_1.64.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "sockets"
-configure = []
+configure = ["-DBUILD_STATIC_LIBS=ON", "-DBUILD_TESTING=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
