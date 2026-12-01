@@ -13,6 +13,11 @@
 
 set -eu
 
+# The harness is imported by unittest and by the gate module; never leave
+# bytecode in the tree (provenance scans every file).
+PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE
+
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(CDPATH= cd -- "$here/../.." && pwd -P)
 
