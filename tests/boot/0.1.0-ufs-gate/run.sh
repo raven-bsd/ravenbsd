@@ -138,6 +138,12 @@ fi
 [ -f "$disk" ] || { echo "gate: missing root disk $disk" >&2; exit 1; }
 
 status=0
+total_timeout=300
+ssh_timeout=120
+if [ "$accel" = tcg ]; then
+    total_timeout=880
+    ssh_timeout=720
+fi
 run=1
 while [ "$run" -le "$runs" ]; do
     tag=
@@ -153,6 +159,8 @@ while [ "$run" -le "$runs" ]; do
         --disk "$disk" \
         --root "$root" \
         --out "$out" \
+        --total-timeout "$total_timeout" \
+        --ssh-timeout "$ssh_timeout" \
         --tag "$tag" || status=$?
     run=$((run + 1))
 done

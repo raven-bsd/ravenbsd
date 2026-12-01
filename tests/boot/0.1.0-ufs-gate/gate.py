@@ -304,6 +304,7 @@ def parse_args(argv):
     parser.add_argument("--mutation", default="none", choices=("none", "root-readonly"))
     parser.add_argument("--budget-ms", type=int, default=BOOT_BUDGET_MS)
     parser.add_argument("--total-timeout", type=int, default=300)
+    parser.add_argument("--ssh-timeout", type=int, default=240)
     parser.add_argument("--tag", default="", help="artifact suffix for repeated runs")
     return parser.parse_args(argv)
 
@@ -400,7 +401,7 @@ def run(args):
         stage = "ssh"
         accept_rc = None
         accept_output = ""
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + args.ssh_timeout
         while time.monotonic() < deadline:
             accept_rc, accept_output = host_ssh(
                 host_port, SSH_PASSWORD, "echo " + SSH_MARKER, 15
