@@ -66,7 +66,8 @@ cargo run -q -p libc-world -- build "$package" \
     --sysroot "build/$arch/sysroot" \
     --packages "$packages" \
     --out "$out" \
-    --results "$results"
+    --results "$results" \
+    --keep
 
 status=$(python3 - "$results/$arch/$package.json" <<'PY'
 import json

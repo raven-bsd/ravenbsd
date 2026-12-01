@@ -1567,6 +1567,7 @@ flag_notes = { "--disable-multilib" = "platform: RavenBSD x86_64 has no 32-bit t
 make_args = []
 jobs_make = 4
 tests = "none"
+cflags = ["-fPIC"]
 
 [[package]]
 n = 85
