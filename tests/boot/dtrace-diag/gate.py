@@ -80,21 +80,23 @@ DEFAULT_OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 DEFAULT_OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
 
 PROMPT = r"^raven# $"
-PROBE_LIST_ENTRY = r"^1 syscall entry$"
-PROBE_LIST_RETURN = r"^2 syscall return$"
-PROBE_ENABLED = r"^dtrace: probe {probe} enabled$"
-PROBE_DISABLED = r"^dtrace: probe 1 disabled$"
-RINGS_CLEARED = r"^dtrace: rings cleared$"
-PROBE_TID = r"^dtrace-diag-probe: tid=([1-9][0-9]*)$"
-PROBE_DONE = r"^dtrace-diag-probe: done$"
-RING_STATS = r"^cpu 0: produced=[0-9]+ consumed=[0-9]+ dropped=0 capacity=4096$"
-GUEST_EXITED = r"^init exited \(0\)$"
+# Every complete line pattern ends with an explicit newline: `$` alone would also
+# match the still-arriving tail of a line and could capture a truncated tid.
+PROBE_LIST_ENTRY = r"^1 syscall entry\n"
+PROBE_LIST_RETURN = r"^2 syscall return\n"
+PROBE_ENABLED = r"^dtrace: probe {probe} enabled\n"
+PROBE_DISABLED = r"^dtrace: probe 1 disabled\n"
+RINGS_CLEARED = r"^dtrace: rings cleared\n"
+PROBE_TID = r"^dtrace-diag-probe: tid=([1-9][0-9]*)\n"
+PROBE_DONE = r"^dtrace-diag-probe: done\n"
+RING_STATS = r"^cpu 0: produced=[0-9]+ consumed=[0-9]+ dropped=0 capacity=4096\n"
+GUEST_EXITED = r"^init exited \(0\)\n"
 
-RECORD_FIELDS = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=[0-9]+ ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+$"
-RETURN_RECORD = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=[0-9]+ ret=-?[0-9]+ errno=[0-9]+ ts=[0-9]+$"
-FAILED_ENTRY = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=32767 ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+$"
-FAILED_RETURN = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=32767 ret=-78 errno=78 ts=[0-9]+$"
-SELF_RETURN = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=36 ret={tid} errno=0 ts=[0-9]+$"
+RECORD_FIELDS = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=[0-9]+ ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+\n"
+RETURN_RECORD = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=[0-9]+ ret=-?[0-9]+ errno=[0-9]+ ts=[0-9]+\n"
+FAILED_ENTRY = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=32767 ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+\n"
+FAILED_RETURN = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=32767 ret=-78 errno=78 ts=[0-9]+\n"
+SELF_RETURN = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=36 ret={tid} errno=0 ts=[0-9]+\n"
 RECORD_LINE = r"^cpu=[0-9]+ probe=[0-9]+ tid={tid} "
 
 PANIC_PATTERN = r"(?i)kernel panic|panicked at|\bpanic:|EXCEPTION"
@@ -384,7 +386,7 @@ def run_flow(serial: Serial) -> dict:
     records_at = serial.mark()
     serial.send(command + "\n")
     summary = re.compile(
-        rf"^dtrace: thread={tid} read=[0-9]+ shown=8 dropped=0$", re.MULTILINE
+        rf"^dtrace: thread={tid} read=[0-9]+ shown=8 dropped=0\n", re.MULTILINE
     )
     serial.expect(summary.pattern, STEP_TIMEOUT, SUMMARY, since=records_at)
     serial.expect(PROMPT, STEP_TIMEOUT, SUMMARY, since=records_at)
@@ -406,7 +408,7 @@ def run_flow(serial: Serial) -> dict:
     records_at = serial.mark()
     serial.send(return_command + "\n")
     return_summary = re.compile(
-        rf"^dtrace: thread={return_tid} read=[0-9]+ shown=([0-9]+) dropped=0$",
+        rf"^dtrace: thread={return_tid} read=[0-9]+ shown=([0-9]+) dropped=0\n",
         re.MULTILINE,
     )
     summary_match = serial.expect(
