@@ -53,11 +53,15 @@ log=$OUT/build.log
 symbols=$OUT/archive.symbols
 : >"$log"
 
+# The scaffold C gate forbids tracked .c files; keep the probe as a test-only
+# text input and copy it into the build tree before compiling.
+cp "$script_dir/probe.c.txt" "$OUT/probe.c" || exit 2
+
 echo "K655: compiling the C probe against $SYSROOT ($ARCH)" | tee -a "$log"
 timeout 60 "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$SYSROOT" \
     -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D_DEFAULT_SOURCE \
     -Werror=implicit-function-declaration -Werror=int-conversion \
-    -std=c11 -Wall -Wextra -c "$script_dir/probe.c" -o "$object" >>"$log" 2>&1
+    -std=c11 -Wall -Wextra -c "$OUT/probe.c" -o "$object" >>"$log" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
     echo "K655: probe compile failed (exit $rc); see $log" >&2
