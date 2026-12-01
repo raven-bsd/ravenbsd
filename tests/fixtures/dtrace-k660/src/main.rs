@@ -129,11 +129,7 @@ extern "C" fn child_entry(_arg: usize) -> ! {
     let status = match thread_self() {
         Ok(tid) => {
             CHILD_TID.store(tid, Ordering::Release);
-            if trace_set(CHILD_VALUE).is_ok() {
-                1
-            } else {
-                2
-            }
+            if trace_set(CHILD_VALUE).is_ok() { 1 } else { 2 }
         }
         Err(_) => 2,
     };
@@ -378,10 +374,7 @@ impl Pairing {
 }
 
 /// Phase 2: two threads interleave syscalls and every return pairs with its entry.
-fn interleave(
-    consumer: &Consumer<SyscallKernel>,
-    main_tid: u32,
-) -> Result<u32, &'static str> {
+fn interleave(consumer: &Consumer<SyscallKernel>, main_tid: u32) -> Result<u32, &'static str> {
     consumer.clear().map_err(|_| "clear")?;
     consumer
         .enable(SYSCALL_ENTRY_ID)
@@ -535,7 +528,9 @@ fn run() -> Result<(), &'static str> {
     let main_tid = thread_self()?;
 
     let mut probes = [ProbeInfo::default(); 8];
-    let count = consumer.list_probes(&mut probes).map_err(|_| "probe list")?;
+    let count = consumer
+        .list_probes(&mut probes)
+        .map_err(|_| "probe list")?;
     if count != 2 {
         return Err("probe count");
     }
