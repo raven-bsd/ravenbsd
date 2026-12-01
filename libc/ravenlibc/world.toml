@@ -1582,9 +1582,10 @@ tarball = "binutils_2.44.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`mmap`, `iconv`, libiberty probes"
-configure = []
-flag_notes = {}
+configure = ["--disable-gprofng"]
+flag_notes = { "--disable-gprofng" = "platform: gprofng needs glibc versioned dlvsym and the _sigev_un sigevent internals; Raven has neither" }
 make_args = ["MAKEINFO=true"]
+install_args = ["MAKEINFO=true"]
 jobs_make = 4
 tests = "none"
 
@@ -2894,7 +2895,7 @@ configure = []
 flag_notes = {}
 make_args = []
 make_dir = "libraries/liblmdb"
-install_args = []
+install_args = ["MAKEINFO=true"]
 jobs_make = 4
 tests = "none"
 

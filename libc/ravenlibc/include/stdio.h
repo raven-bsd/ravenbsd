@@ -126,6 +126,15 @@ extern FILE *const stderr;
 
 FILE *fopen(const char *__restrict, const char *__restrict);
 FILE *freopen(const char *__restrict, const char *__restrict, FILE *__restrict);
+#ifndef fopen64
+/* RavenBSD: the 64-bit stdio aliases are real exported symbols; declare them for
+ * packages that use _FILE_OFFSET_BITS=64 without _LARGEFILE64_SOURCE. */
+FILE *fopen64(const char *__restrict, const char *__restrict);
+FILE *freopen64(const char *__restrict, const char *__restrict, FILE *__restrict);
+FILE *tmpfile64(void);
+int fseeko64(FILE *, off_t, int);
+off_t ftello64(FILE *);
+#endif
 int fclose(FILE *);
 
 int remove(const char *);
