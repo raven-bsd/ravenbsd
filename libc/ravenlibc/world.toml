@@ -1157,7 +1157,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
-cflags = []
+cflags = ["-D__linux__=1"]
 
 [[package]]
 n = 63
