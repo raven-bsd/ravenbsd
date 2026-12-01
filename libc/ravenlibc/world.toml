@@ -463,9 +463,9 @@ tarball = "zlib_1.3.dfsg+really1.3.1.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`off_t` width, `gz*` stdio"
-configure = []
+configure = ["--shared"]
 flag_notes = {}
-make_args = ["libz.a"]
+make_args = []
 install = true
 install_args = ["prefix=/usr"]
 jobs_make = 4
@@ -519,7 +519,7 @@ tarball = "brotli_1.1.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "pure compute"
-configure = ["-DBUILD_SHARED_LIBS=OFF"]
+configure = []
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -537,16 +537,8 @@ tarball = "libarchive_3.7.4.orig.tar.xz"
 needs = ["zlib", "bzip2", "xz-utils", "lz4", "zstd", "openssl"]
 optional = false
 stresses = "`iconv`, `statvfs`, `wchar`, `nl_langinfo`"
-configure = [
-  "-DENABLE_ACL=OFF",
-  "-DBUILD_SHARED_LIBS=OFF",
-  "-DENABLE_TEST=OFF",
-  "-DENABLE_TAR=OFF",
-  "-DENABLE_CAT=OFF",
-  "-DENABLE_CPIO=OFF",
-  "-DENABLE_UNZIP=OFF",
-]
-flag_notes = { "-DENABLE_ACL=OFF" = "platform: Raven has no POSIX.1e ACL headers; the package builds without ACL support.", "-DBUILD_SHARED_LIBS=OFF" = "platform: the harness builds the static package; the target has no shared libarchive link.", "-DENABLE_TEST=OFF" = "platform: the compatibility gate builds the package library, not the upstream test suite.", "-DENABLE_TAR=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools.", "-DENABLE_CAT=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools.", "-DENABLE_CPIO=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools.", "-DENABLE_UNZIP=OFF" = "platform: the compatibility gate builds the package library, not the command-line tools." }
+configure = ["-DENABLE_ACL=OFF", "-DENABLE_TEST=OFF"]
+flag_notes = { "-DENABLE_ACL=OFF" = "platform: Raven has no POSIX.1e ACL headers; the package builds without ACL support.", "-DENABLE_TEST=OFF" = "platform: the compatibility gate builds the package library, not the upstream test suite." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -749,7 +741,7 @@ tarball = "openssl_3.5.9.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`dlopen` engines, `pthread`, 128-bit math, large symbol surface"
-configure = ["no-afalgeng", "no-tests", "--libdir=lib"]
+configure = ["no-afalgeng", "no-tests", "--libdir=lib", "shared"]
 flag_notes = {}
 make_args = []
 install = true
@@ -895,7 +887,7 @@ tarball = "curl_8.14.1.orig.tar.gz"
 needs = ["zlib", "openssl"]
 optional = false
 stresses = "`getaddrinfo`, `poll`, `select`, `setsockopt`; largest `HAVE_*` probe set"
-configure = ["-DCURL_USE_LIBPSL=OFF", "-DBUILD_SHARED_LIBS=OFF"]
+configure = ["-DCURL_USE_LIBPSL=OFF"]
 flag_notes = { "CURL_USE_LIBPSL" = "platform: libpsl is not in the frozen package world" }
 make_args = []
 jobs_make = 4
@@ -1041,11 +1033,11 @@ version = "1:9.20.30-1~deb13u1"
 url = "http://deb.debian.org/debian/pool/main/b/bind9/bind9_9.20.30.orig.tar.xz"
 sha256 = "9e1443a40a72a30272cbc3196d020a6b2e26937111c83e59e101e82e1e3b4fef"
 tarball = "bind9_9.20.30.orig.tar.xz"
-needs = ["liburcu", "libuv", "nghttp2", "openssl", "zlib"]
+needs = ["libcap", "liburcu", "libuv", "nghttp2", "openssl", "zlib"]
 optional = false
 stresses = "`pthread`, `dlopen`, `getaddrinfo`"
-configure = ["--enable-developer", "--with-gssapi=no", "--with-cmocka=detect", "--disable-warn-error", "--disable-shared", "--disable-linux-caps", "LIBUV_CFLAGS=-I{dep:libuv}/include", "LIBUV_LIBS=-L{dep:libuv}/lib -l:libuv.a -lpthread -ldl -lrt", "LIBUV_VERSION=1.50.0"]
-flag_notes = { "--with-gssapi=no" = "platform: the Raven target has no krb5/GSSAPI package; bind9 auto-detects the host /usr/bin/krb5-config and its host /usr/lib/mit-krb5 paths, so the target link cannot work. GSSAPI is absent as a target capability; the static server and every remaining buildable feature are retained.", "--disable-warn-error" = "platform: bind9 developer mode enables -Werror; the generated rdata format warning on the Raven compiler is a warning policy, not a runtime feature. The static link and every remaining buildable feature are retained.", "--disable-shared" = "platform: the static gate has no shared-module loader, so bind9 cannot build its dlopen filter plugins or test-driver modules; the static server, the static archives and every remaining buildable feature are retained, and the module build stays available for a shared-library configuration.", "--disable-linux-caps" = "platform: the Raven target has no libcap capability library; bind9 Linux capability support requires libcap and the host /usr/lib/x86_64-linux-gnu/libcap.a is glibc, so the capability path is absent as a target capability. Every remaining buildable feature is retained." }
+configure = ["--enable-developer", "--with-gssapi=no", "--with-cmocka=detect", "--disable-warn-error"]
+flag_notes = { "--with-gssapi=no" = "platform: the Raven target has no krb5/GSSAPI package; bind9 auto-detects the host /usr/bin/krb5-config and its host /usr/lib/mit-krb5 paths, so the target link cannot work. GSSAPI is absent as a target capability; the shared server and every remaining buildable feature are attempted.", "--disable-warn-error" = "platform: bind9 developer mode enables -Werror; the generated rdata format warning on the Raven compiler is a warning policy, not a runtime feature. The shared link and every remaining buildable feature are attempted." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1063,8 +1055,8 @@ tarball = "libevent_2.1.13-stable.orig.tar.gz"
 needs = ["openssl"]
 optional = false
 stresses = "`epoll/poll/select`, `pthread`"
-configure = ["-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_SAMPLES=ON", "-DEVENT__LIBRARY_TYPE=STATIC"]
-flag_notes = { "-DEVENT__LIBRARY_TYPE=STATIC" = "platform: the static gate stages libevent_core.a for its consumers; the default BOTH build only installed the shared objects into the prefix." }
+configure = ["-DEVENT__DISABLE_TESTS=ON", "-DEVENT__DISABLE_BENCHMARK=ON", "-DEVENT__DISABLE_SAMPLES=ON", "-DEVENT__LIBRARY_TYPE=SHARED"]
+flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1081,8 +1073,8 @@ tarball = "libuv1_1.50.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`epoll`, `eventfd`, `uv_fs_*`, signals"
-configure = ["-DLIBUV_BUILD_SHARED=OFF"]
-flag_notes = { "-DLIBUV_BUILD_SHARED=OFF" = "platform: the gate links the static package; libuv's test and benchmark targets cannot link the shared object statically." }
+configure = []
+flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"
 jobs_make = 4
@@ -1119,7 +1111,7 @@ tarball = "c-ares_1.34.9.orig.tar.gz"
 needs = []
 optional = false
 stresses = "resolver, `getaddrinfo`"
-configure = ["-DCARES_STATIC=ON", "-DCARES_SHARED=OFF"]
+configure = []
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1137,7 +1129,7 @@ tarball = "nghttp2_1.64.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "sockets"
-configure = ["-DBUILD_STATIC_LIBS=ON", "-DBUILD_TESTING=OFF"]
+configure = ["-DBUILD_TESTING=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1324,7 +1316,7 @@ tarball = "mosquitto_2.0.21.orig.tar.gz"
 needs = ["openssl"]
 optional = false
 stresses = "`pthread`, `getaddrinfo`"
-configure = ["-DWITH_LIB_CPP=OFF", "-DDOCUMENTATION=OFF", "-DWITH_STATIC_LIBRARIES=ON", "-DBUILD_SHARED_LIBS=OFF"]
+configure = ["-DDOCUMENTATION=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1494,8 +1486,8 @@ tarball = "php8.4_8.4.27.orig.tar.xz"
 needs = ["libxml2", "zlib", "xz-utils"]
 optional = false
 stresses = "`getaddrinfo`, `crypt`, `iconv`, `dlopen`"
-configure = ["--disable-cgi", "--disable-phpdbg", "--disable-opcache", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
-flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension", "--disable-opcache" = "platform: the opcache JIT emits a non-PIC __cpu_model into a shared module, which a static target link cannot use" }
+configure = ["--disable-cgi", "--disable-phpdbg", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
+flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1934,8 +1926,8 @@ tarball = "libxml2_2.12.7+dfsg+really2.9.14.orig.tar.xz"
 needs = ["zlib", "xz-utils"]
 optional = false
 stresses = "`iconv`, `strtod`, `mmap`"
-configure = ["-DLIBXML2_WITH_PYTHON=OFF", "-DBUILD_SHARED_LIBS=OFF"]
-flag_notes = { "-DLIBXML2_WITH_PYTHON=OFF" = "platform: the Python binding is a target-python extension, not part of the libxml2 C library the gate builds; python3 is its own package row.", "-DBUILD_SHARED_LIBS=OFF" = "platform: the gate links the static package; the staged zlib and liblzma dependencies are non-PIC static archives." }
+configure = []
+flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1970,7 +1962,7 @@ tarball = "expat_2.9.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`getrandom`, `arc4random`"
-configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON", "-DEXPAT_SHARED_LIBS=OFF"]
+configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON"]
 flag_notes = { "-DEXPAT_WITH_ARC4RANDOM_BUF=ON" = "platform: Raven exports arc4random_buf; expat CMake AUTO detection does not carry it into the generated config.", "-DEXPAT_WITH_GETENTROPY=ON" = "platform: Raven exports getentropy; expat CMake AUTO detection does not carry it into the generated config." }
 make_args = []
 jobs_make = 4
@@ -2006,8 +1998,8 @@ tarball = "json-c_0.18+ds.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`strtod`, `printf`"
-configure = ["-DBUILD_SHARED_LIBS=OFF"]
-flag_notes = { "-DBUILD_SHARED_LIBS=OFF" = "platform: the gate links the static package; raven-cc links statically, so the shared target and its test binaries cannot be used." }
+configure = []
+flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"
 jobs_make = 4
@@ -2133,7 +2125,7 @@ tarball = "libjpeg-turbo_2.1.5.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`setjmp`"
-configure = ["-DENABLE_SHARED=OFF"]
+configure = []
 flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"
@@ -2242,7 +2234,7 @@ tarball = "protobuf_3.21.12.orig.tar.gz"
 needs = ["zlib"]
 optional = false
 stresses = "C++ runtime, `mmap`, `pthread`"
-configure = ["-Dprotobuf_BUILD_TESTS=OFF", "-Dprotobuf_BUILD_SHARED_LIBS=OFF"]
+configure = ["-Dprotobuf_BUILD_TESTS=OFF", "-Dprotobuf_BUILD_SHARED_LIBS=ON"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -2386,7 +2378,7 @@ tarball = "mimalloc_3.0.1+ds.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`mmap`, `madvise`, `pthread_key`, TLS"
-configure = ["-DMI_BUILD_SHARED=OFF", "-DMI_BUILD_TESTS=OFF"]
+configure = ["-DMI_BUILD_TESTS=OFF"]
 flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"
@@ -2406,7 +2398,7 @@ needs = []
 optional = false
 stresses = "`dl_iterate_phdr`, `sigaction`, `ucontext`"
 cmake_source = "libunwind"
-configure = ["-DLIBUNWIND_ENABLE_SHARED=OFF", "-DLIBUNWIND_ENABLE_STATIC=ON", "-DLIBUNWIND_ENABLE_CROSS_UNWINDING=OFF", "-DLIBUNWIND_INCLUDE_TESTS=OFF", "-DCMAKE_C_FLAGS=-D__ELF__=1", "-DCMAKE_CXX_FLAGS=-D__ELF__=1", "-DCMAKE_ASM_FLAGS=-D__ELF__=1"]
+configure = ["-DLIBUNWIND_ENABLE_CROSS_UNWINDING=OFF", "-DLIBUNWIND_INCLUDE_TESTS=OFF", "-DCMAKE_C_FLAGS=-D__ELF__=1", "-DCMAKE_CXX_FLAGS=-D__ELF__=1", "-DCMAKE_ASM_FLAGS=-D__ELF__=1"]
 flag_notes = { "-DCMAKE_C_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF; libunwind's assembly and visibility need __ELF__, which the target triple does not imply.", "-DCMAKE_CXX_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF; libunwind's C++ config needs __ELF__.", "-DCMAKE_ASM_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF; the assembly sources need __ELF__." }
 make_args = []
 jobs_make = 4
@@ -2935,7 +2927,7 @@ tarball = "rocksdb_9.10.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "same, huge C++ surface"
-configure = ["-DWITH_GFLAGS=OFF", "-DWITH_TESTS=OFF", "-DWITH_TOOLS=OFF", "-DWITH_BENCHMARK_TOOLS=OFF", "-DROCKSDB_BUILD_SHARED=OFF"]
+configure = ["-DWITH_GFLAGS=OFF", "-DWITH_TESTS=OFF", "-DWITH_TOOLS=OFF", "-DWITH_BENCHMARK_TOOLS=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4

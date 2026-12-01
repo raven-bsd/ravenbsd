@@ -3,7 +3,8 @@
 
 //! End-to-end fixture builds: five package kinds against a fake sysroot.
 //!
-//! The produced static libraries are never executed. When the toolchain is absent the test prints
+//! The fixture sysroot is explicitly static (the static rescue mode), so the produced
+//! libraries are never executed. When the toolchain is absent the test prints
 //! `SKIP`; `RL_WORLD_REQUIRED=1` turns that into a failure (section 7).
 
 use std::fs;
@@ -198,7 +199,7 @@ fn build_subset(temp: &Path, subset: &str) -> (std::process::Output, PathBuf, Pa
     let results = temp.join("results");
     let output = Command::new(env!("CARGO_BIN_EXE_libc-world"))
         .current_dir(repo_root())
-        .args(["build", "--subset", subset])
+        .args(["build", "--subset", subset, "--link", "static"])
         .arg("--world")
         .arg(&world_path)
         .arg("--sysroot")

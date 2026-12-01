@@ -60,6 +60,7 @@ if [ "$package" = python3 ]; then
 fi
 
 cargo xtask libc-pack --arch "$arch" >/dev/null
+cargo xtask libc-link --arch "$arch" >/dev/null
 cargo run -q -p libc-world -- build "$package" \
     --host-alias linux --jobs 3 \
     --sysroot "build/$arch/sysroot" \

@@ -226,8 +226,8 @@ fn autotools(
         "--sysconfdir=/etc".to_string(),
         "--localstatedir=/var".to_string(),
         "--disable-dependency-tracking".to_string(),
-        "--disable-shared".to_string(),
-        "--enable-static".to_string(),
+        "--enable-shared".to_string(),
+        "--disable-static".to_string(),
     ];
     args.extend(package.configure.iter().cloned());
     let mut steps = Vec::new();
@@ -562,6 +562,7 @@ fn cmake(
         format!("-DCMAKE_TOOLCHAIN_FILE={}", ctx.toolchain_cmake.display()),
         "-DCMAKE_INSTALL_PREFIX=/usr".to_string(),
         "-DCMAKE_BUILD_TYPE=Release".to_string(),
+        "-DBUILD_SHARED_LIBS=ON".to_string(),
     ];
     args.extend(package.configure.iter().cloned());
     if let Some(cache) = &package.cmake_cache {
