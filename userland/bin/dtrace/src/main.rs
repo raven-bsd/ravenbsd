@@ -155,11 +155,15 @@ mod program {
         let mut sink = match output {
             Output::Console => Sink::Console,
             Output::File(path) => {
-                // The K66 client/server open contract carries only the legacy
-                // read/write/create bits, so an existing file is removed first to give
-                // `-o` a fresh output file on every run.
-                let _ = raven_rt::fs::unlink(path);
-                match raven_rt::fs::open(path, O_WRONLY | O_CREAT) {
+                // `-o` creates a missing file and writes one that already exists. The
+                // file-scheme create path is the one the release tooling uses (`touch`
+                // creates the file first), so request CREATE only when it is missing.
+                let flags = if raven_rt::fs::stat(path).is_ok() {
+                    O_WRONLY
+                } else {
+                    O_WRONLY | O_CREAT
+                };
+                match raven_rt::fs::open(path, flags) {
                     Ok(file) => Sink::File(file),
                     Err(error) => {
                         raven_rt::eprintln!("dtrace: {path}: {}", error.description());
