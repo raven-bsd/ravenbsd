@@ -205,18 +205,20 @@ def wait_ssh_banner(port, timeout, host="127.0.0.1"):
     return False
 
 
-def host_ssh(port, password, command, timeout):
+def host_ssh(port, password, command, timeout, connect_timeout):
     """Run one host-to-guest SSH command with password authentication.
 
     The host OpenSSH client is used read-only; no tap device or root privilege
-    is required. Returns ``(exit_code, output)``.
+    is required. ``connect_timeout`` bounds the client's own TCP connect and
+    banner exchange, so it must cover the guest's instrumented startup for the
+    cell. Returns ``(exit_code, output)``.
     """
     argv = [
         "ssh",
         "-p", str(port),
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=10",
+        "-o", f"ConnectTimeout={connect_timeout}",
         "-o", "PreferredAuthentications=password",
         "-o", "PubkeyAuthentication=no",
         "-o", "NumberOfPasswordPrompts=1",
@@ -424,7 +426,7 @@ def run(args):
         deadline = time.monotonic() + args.ssh_timeout
         while time.monotonic() < deadline:
             accept_rc, accept_output = host_ssh(
-                host_port, SSH_PASSWORD, "echo " + SSH_MARKER, attempt
+                host_port, SSH_PASSWORD, "echo " + SSH_MARKER, attempt, attempt
             )
             if accept_rc == 0 and SSH_MARKER in accept_output:
                 break
@@ -433,7 +435,7 @@ def run(args):
         if accept_rc is None:
             raise GateFailure("ssh", f"sshd did not accept a command on 127.0.0.1:{host_port}")
         refuse_rc, refuse_output = host_ssh(
-            host_port, "wrong-password", "echo " + SSH_MARKER, attempt
+            host_port, "wrong-password", "echo " + SSH_MARKER, attempt, attempt
         )
         ssh_accepted = {"exit": accept_rc, "output": accept_output.strip()}
         ssh_refused = {"exit": refuse_rc, "output": refuse_output.strip()}

@@ -12,10 +12,6 @@ path = "/bin/getty"
 package = "login"
 path = "/bin/login"
 
-[[initfs.programs]]
-package = "raven-ptyd"
-path = "/sbin/ptyd"
-
 [[initfs.files]]
 src = "profiles/0.1.0-ufs.d/ptyd.service.manifest"
 path = "/etc/services.d/ptyd.toml"
