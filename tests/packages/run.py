@@ -627,6 +627,12 @@ class Runner:
             self.boots = guest.boots
         return False
 
+    def stop_guest(self):
+        """Power the guest off and forget it; every exit path runs this."""
+        if self.guest is not None:
+            self.guest.stop()
+            self.guest = None
+
     def bootstrap_tar(self):
         """Copy the built `tar` binary into the guest once."""
         source = Path(self.options.build_tree) / "tar" / "dest" / "usr" / "bin" / "tar"
@@ -816,6 +822,7 @@ class Runner:
                 self.bootstrap_tar()
             except ManifestError as failure:
                 self.log(str(failure))
+                self.stop_guest()
                 return 1
         completed = 0
         for package in packages:
@@ -847,8 +854,6 @@ class Runner:
         result = self.document()["result"]
         self.log(f"suite {self.options.suite}: {result} ({len(self.results)} packages)")
         return 0 if result == "pass" else 1
-
-
 def write_markdown(path, document):
     """Write the human-readable summary beside the JSON document."""
     lines = [
@@ -950,7 +955,10 @@ def main(argv):
         f"accel={options.accel} smp={options.smp}",
         flush=True,
     )
-    return runner.run(selected)
+    try:
+        return runner.run(selected)
+    finally:
+        runner.stop_guest()
 
 
 if __name__ == "__main__":
