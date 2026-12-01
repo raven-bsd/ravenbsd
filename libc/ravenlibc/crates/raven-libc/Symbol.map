@@ -11,7 +11,6 @@ RAVEN_1.0 {
 		__errno_location;
 		# --- string ---
 		__gnu_basename;
-		__gnu_strerror_r;
 		__xpg_strerror_r;
 		bcmp;
 		bcopy;
@@ -64,11 +63,6 @@ RAVEN_1.0 {
 		strsignal;
 		strspn;
 		strstr;
-		# --- K640 C23 stdbit exports ---
-		stdc_bit_width_ul;
-		stdc_leading_zeros_ul;
-		stdc_leading_zeros_ull;
-		stdc_trailing_zeros_ul;
 		strtok;
 		strtok_r;
 		strxfrm;
@@ -513,6 +507,10 @@ RAVEN_1.0 {
 		usleep;
 		# --- data symbols (C60c) ---
 		environ;
+		stdc_bit_width_ul;
+		stdc_leading_zeros_ul;
+		stdc_leading_zeros_ull;
+		stdc_trailing_zeros_ul;
 		stderr;
 		stdin;
 		stdout;
@@ -1929,6 +1927,8 @@ RAVEN_1.0 {
 		__fwritable;
 		__fwriting;
 		fpurge;
+		# --- GNU strerror_r (K600 shared fix) ---
+		__gnu_strerror_r;
 		# --- wmempcpy (K600 shared fix) ---
 		wmempcpy;
 		# --- reentrant syslog (K600 shared fix) ---
