@@ -1486,6 +1486,7 @@ RAVEN_1.0 {
 		__cxa_atexit;
 		__cxa_finalize;
 		__stack_chk_guard;
+		__stack_chk_fail;
 		atexit;
 		# --- dl ---
 		dladdr;
