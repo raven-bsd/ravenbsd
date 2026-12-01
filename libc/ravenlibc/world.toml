@@ -516,7 +516,7 @@ tarball = "brotli_1.1.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "pure compute"
-configure = []
+configure = ["-DBUILD_SHARED_LIBS=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -892,7 +892,7 @@ tarball = "curl_8.14.1.orig.tar.gz"
 needs = ["zlib", "openssl"]
 optional = false
 stresses = "`getaddrinfo`, `poll`, `select`, `setsockopt`; largest `HAVE_*` probe set"
-configure = ["-DCURL_USE_LIBPSL=OFF"]
+configure = ["-DCURL_USE_LIBPSL=OFF", "-DBUILD_SHARED_LIBS=OFF"]
 flag_notes = { "CURL_USE_LIBPSL" = "platform: libpsl is not in the frozen package world" }
 make_args = []
 jobs_make = 4
@@ -1110,7 +1110,7 @@ tarball = "c-ares_1.34.9.orig.tar.gz"
 needs = []
 optional = false
 stresses = "resolver, `getaddrinfo`"
-configure = []
+configure = ["-DCARES_STATIC=ON", "-DCARES_SHARED=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1312,7 +1312,7 @@ tarball = "mosquitto_2.0.21.orig.tar.gz"
 needs = ["openssl"]
 optional = false
 stresses = "`pthread`, `getaddrinfo`"
-configure = ["-DWITH_LIB_CPP=OFF", "-DDOCUMENTATION=OFF"]
+configure = ["-DWITH_LIB_CPP=OFF", "-DDOCUMENTATION=OFF", "-DWITH_STATIC_LIBRARIES=ON", "-DBUILD_SHARED_LIBS=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1953,7 +1953,7 @@ tarball = "expat_2.9.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`getrandom`, `arc4random`"
-configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON"]
+configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON", "-DEXPAT_SHARED_LIBS=OFF"]
 flag_notes = { "-DEXPAT_WITH_ARC4RANDOM_BUF=ON" = "platform: Raven exports arc4random_buf; expat CMake AUTO detection does not carry it into the generated config.", "-DEXPAT_WITH_GETENTROPY=ON" = "platform: Raven exports getentropy; expat CMake AUTO detection does not carry it into the generated config." }
 make_args = []
 jobs_make = 4
@@ -2116,7 +2116,7 @@ tarball = "libjpeg-turbo_2.1.5.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`setjmp`"
-configure = []
+configure = ["-DENABLE_SHARED=OFF"]
 flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"
@@ -2369,7 +2369,7 @@ tarball = "mimalloc_3.0.1+ds.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`mmap`, `madvise`, `pthread_key`, TLS"
-configure = []
+configure = ["-DMIMALLOC_BUILD_SHARED=OFF"]
 flag_notes = {}
 make_args = []
 cmake_generator = "Unix Makefiles"

@@ -557,9 +557,6 @@ fn cmake(
         format!("-DCMAKE_TOOLCHAIN_FILE={}", ctx.toolchain_cmake.display()),
         "-DCMAKE_INSTALL_PREFIX=/usr".to_string(),
         "-DCMAKE_BUILD_TYPE=Release".to_string(),
-        // The gate links static target binaries; a package that also builds a
-        // shared library must not leave the linker a .so to prefer.
-        "-DBUILD_SHARED_LIBS=OFF".to_string(),
     ];
     args.extend(package.configure.iter().cloned());
     if let Some(cache) = &package.cmake_cache {
