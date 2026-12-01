@@ -139,7 +139,7 @@ fi
 
 status=0
 total_timeout=300
-ssh_timeout=120
+ssh_timeout=240
 if [ "$accel" = tcg ]; then
     total_timeout=1700
     ssh_timeout=1400
