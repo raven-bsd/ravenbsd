@@ -6,13 +6,23 @@
 # sysroot built from this exact checkout. Each package gets its own
 # `libc-world build <name>` invocation; no --all, subset or multi-name call.
 #
-#   sh tests/libc/package-lanes/stuart/gate.sh <package>
+#   sh tests/libc/package-lanes/stuart/gate.sh [package]
 #
-# Exactly one named package is built per invocation, in the fixed queue order
-# libedit, libxml2, expat, json-c (one app per assignment). No argument, more
-# than one argument, an unknown name, --all and subsets all fail closed with
-# exit 2 before a build starts. The exit status is 0 only when that package is
-# `built`.
+# With no argument the four lane packages are built in the fixed order
+# libedit, libxml2, expat, json-c (the ticket's lane acceptance). With exactly
+# one argument only that package is built, which is how a one-app assignment
+# runs: every `libc-world build` invocation names exactly one package and no
+# --all, subset or multi-name call is used. The exit status is 0 only when
+# every selected package is `built` and passes the link contract below.
+#
+# Build contract for a selected package:
+#   * libc-world reports `status: built` (configure, make and install exit 0);
+#   * the package applied zero libc patches (`libc_patches` is 0);
+#   * every undefined symbol in its built objects is weak (`w` in the `.undef`
+#     listing); a strong (`U`) reference fails the gate.
+# A failed libc probe in a built package is recorded as `probes=[...]` in
+# results.tsv. That is a libc gap for the K600 phase-1 world gate, not a
+# package-link failure, and it is never silently dropped.
 #
 # Inputs (read-only, owned by K600): a `libc-world` with `--packages`, the
 # frozen world manifest and the owner-supplied sources in ravenbsd-packages/.
@@ -57,18 +67,22 @@ find_up() {
 }
 
 selected=
-if [ "$#" -ne 1 ]; then
-    echo "K650: usage: $0 <package> (one of: $LANE_PACKAGES)" >&2
+if [ "$#" -gt 1 ]; then
+    echo "K650: usage: $0 [package] (one of: $LANE_PACKAGES)" >&2
     exit 2
 fi
-for package in $LANE_PACKAGES; do
-    if [ "$1" = "$package" ]; then
-        selected=$1
+if [ "$#" -eq 1 ]; then
+    for package in $LANE_PACKAGES; do
+        if [ "$1" = "$package" ]; then
+            selected=$1
+        fi
+    done
+    if [ -z "$selected" ]; then
+        echo "K650: unknown lane package '$1' (expected one of: $LANE_PACKAGES)" >&2
+        exit 2
     fi
-done
-if [ -z "$selected" ]; then
-    echo "K650: unknown lane package '$1' (expected one of: $LANE_PACKAGES)" >&2
-    exit 2
+else
+    selected=$LANE_PACKAGES
 fi
 
 ARCH=${K650_ARCH:-x86_64}
@@ -277,6 +291,7 @@ for package in $selected; do
         exit "$rc"
     fi
     status=not-built
+    contract=
     result=$RESULTS/$ARCH/$package.json
     if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
         status=$(grep -o '"status": *"[^"]*"' "$result" | head -n 1 | cut -d '"' -f 4)
@@ -293,10 +308,24 @@ for package in $selected; do
         if [ -d "$OUT/$ARCH/$package/log" ]; then
             cp -R "$OUT/$ARCH/$package/log/." "$EVIDENCE/log/$package/"
         fi
+        patches=$(grep -o '"libc_patches": *[0-9][0-9]*' "$result" | head -n 1 | sed 's/.*: *//')
+        patches=${patches:-0}
+        probes=$(grep -o '"libc_probe_failed": *\[[^]]*\]' "$result" | head -n 1 | sed 's/.*: *//')
+        probes=${probes:-[]}
+        strong=0
+        if [ -f "$RESULTS/$ARCH/undef/$package.undef" ]; then
+            strong=$(awk -F'\t' 'NF >= 2 && $2 != "w" { n++ } END { print n + 0 }' \
+                "$RESULTS/$ARCH/undef/$package.undef")
+        fi
+        contract="libc_patches=$patches probes=$probes strong_undef=$strong"
+        if [ "$status" = "built" ] && { [ "$patches" -ne 0 ] || [ "$strong" -ne 0 ]; }; then
+            status=contract-failed
+            echo "K650: $package violates the build contract ($contract)" >&2
+        fi
     elif [ "$rc" -eq 124 ]; then
         status=timeout
     fi
-    printf '%s\t%s\texit=%s\n' "$package" "$status" "$rc" | tee -a "$EVIDENCE/results.tsv"
+    printf '%s\t%s\texit=%s\t%s\n' "$package" "$status" "$rc" "$contract" | tee -a "$EVIDENCE/results.tsv"
     if [ "$rc" -eq 0 ] && [ "$status" = "built" ]; then
         built=$((built + 1))
     else

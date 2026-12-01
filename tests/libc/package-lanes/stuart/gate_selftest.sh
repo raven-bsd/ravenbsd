@@ -6,10 +6,13 @@
 # so the gate contract is exercised without building the real packages:
 #
 #   * a checkout without the K600 `--packages` interface fails closed (exit 2);
-#   * no package argument fails closed (exit 2): one named package per invocation;
+#   * no package argument builds the four lane packages in order (exit 0);
 #   * more than one package argument fails closed (exit 2);
 #   * one built package exits 0 and invokes exactly one single-package build;
 #   * one failed package exits 1 and prints the red row;
+#   * a strong undefined symbol fails the build contract (exit 1);
+#   * a libc patch fails the build contract (exit 1);
+#   * weak undefined symbols pass the build contract (exit 0);
 #   * an unknown package name fails closed (exit 2);
 #   * the libedit `needs = ["ncurses"]` prefix is staged, never rebuilt;
 #   * a missing dependency prefix fails closed (exit 2);
@@ -119,11 +122,14 @@ for arg in "$@"; do
             if [ -n "${K650_STUB_LOG:-}" ]; then
                 printf '%s\n' "$package" >>"$K650_STUB_LOG"
             fi
-            mkdir -p "$results/$arch"
+            mkdir -p "$results/$arch/undef"
             if [ "${K650_STUB_FAIL_PACKAGE:-}" = "$package" ]; then
-                printf '{"name": "%s", "status": "failed"}\n' "$package" >"$results/$arch/$package.json"
+                printf '{"name": "%s", "status": "failed", "libc_patches": 0, "libc_probe_failed": []}\n' "$package" >"$results/$arch/$package.json"
             else
-                printf '{"name": "%s", "status": "built"}\n' "$package" >"$results/$arch/$package.json"
+                printf '{"name": "%s", "status": "built", "libc_patches": %s, "libc_probe_failed": []}\n' "$package" "${K650_STUB_PATCHES:-0}" >"$results/$arch/$package.json"
+                if [ -n "${K650_STUB_UNDEF:-}" ]; then
+                    printf '%s\n' "$K650_STUB_UNDEF" | tr ' ' '\n' | sed '/^$/d' | tr ':' '\t' >"$results/$arch/undef/$package.undef"
+                fi
             fi
             exit 0
             ;;
@@ -154,6 +160,8 @@ run_gate() {
         K650_CARGO=$tmp/bin/cargo \
         K650_STUB_NO_PACKAGES=$no_packages \
         K650_STUB_FAIL_PACKAGE=$fail_package \
+        K650_STUB_UNDEF="${K650_STUB_UNDEF:-}" \
+        K650_STUB_PATCHES=${K650_STUB_PATCHES:-0} \
         K650_STUB_LOG=$tmp_evidence/$label.calls \
         sh "$tmp/tests/libc/package-lanes/stuart/gate.sh" $package_arg \
         >"$tmp_evidence/$label.log" 2>&1
@@ -165,11 +173,12 @@ grep -q "K600 harness is not integrated" "$tmp_evidence/no-harness.log" \
     && echo "PASS: missing harness names the K600 boundary" \
     || { echo "FAIL: missing harness message"; failures=$((failures + 1)); }
 
-run_gate no-package
-check "no package argument fails closed" 2 $?
-grep -q "usage: .* <package>" "$tmp_evidence/no-package.log" \
-    && echo "PASS: no package argument names the single-package usage" \
-    || { echo "FAIL: no package argument message"; failures=$((failures + 1)); }
+run_gate default-order
+check "no package argument builds the lane in order" 0 $?
+[ "$(wc -l <"$tmp_evidence/default-order.calls")" -eq 4 ] \
+    && [ "$(tr '\n' ' ' <"$tmp_evidence/default-order.calls")" = "$lane_packages " ] \
+    && echo "PASS: four separate single-package builds in lane order" \
+    || { echo "FAIL: default order or invocation count"; failures=$((failures + 1)); }
 
 run_gate multi-package 0 "" "libedit libxml2"
 check "more than one package argument fails closed" 2 $?
@@ -186,9 +195,30 @@ check "one built package exits 0" 0 $?
 
 run_gate one-failed 0 libxml2 libxml2
 check "one failed package exits 1" 1 $?
-grep -q '^libxml2	failed	exit=0$' "$tmp_evidence/one-failed.log" \
+grep -q '^libxml2	failed	exit=0' "$tmp_evidence/one-failed.log" \
     && echo "PASS: failed package row is printed, not hidden" \
     || { echo "FAIL: failed package row"; failures=$((failures + 1)); }
+
+K650_STUB_UNDEF='libedit_thunk:w _init:w'
+run_gate weak-undefined 0 "" json-c
+check "weak undefined symbols pass the build contract" 0 $?
+grep -q 'strong_undef=0' "$tmp_evidence/weak-undefined/results.tsv" \
+    && echo "PASS: weak undefined symbols are counted and allowed" \
+    || { echo "FAIL: weak undefined accounting"; failures=$((failures + 1)); }
+unset K650_STUB_UNDEF
+
+K650_STUB_UNDEF='missing_helper:U'
+run_gate strong-undefined 0 "" json-c
+check "a strong undefined symbol fails the build contract" 1 $?
+grep -q '^json-c	contract-failed	exit=0	libc_patches=0' "$tmp_evidence/strong-undefined.log" \
+    && echo "PASS: strong undefined row is printed as contract-failed" \
+    || { echo "FAIL: strong undefined contract row"; failures=$((failures + 1)); }
+unset K650_STUB_UNDEF
+
+K650_STUB_PATCHES=1
+run_gate libc-patch 0 "" json-c
+check "a libc patch fails the build contract" 1 $?
+unset K650_STUB_PATCHES
 
 run_gate unknown-package 0 "" not-a-package
 check "unknown package fails closed" 2 $?
