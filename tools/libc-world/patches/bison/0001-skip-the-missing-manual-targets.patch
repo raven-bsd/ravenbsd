@@ -1,0 +1,61 @@
+Reason: platform: the Debian dfsg bison tarball omits the manual; keep the bison binary/library build but skip the example data, example extraction and info targets that need the missing manual
+Class: platform
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -1223,7 +1223,7 @@
+ am__v_texidevnull_ = $(am__v_texidevnull_@AM_DEFAULT_V@)
+ am__v_texidevnull_0 = > /dev/null
+ am__v_texidevnull_1 = 
+-INFO_DEPS = $(srcdir)/doc/bison.info
++INFO_DEPS =
+ TEXINFO_TEX = $(top_srcdir)/build-aux/texinfo.tex
+ am__TEXINFO_TEX_DIR = $(top_srcdir)/build-aux
+ DVIS = doc/bison.dvi
+@@ -1251,17 +1251,7 @@
+ man1dir = $(mandir)/man1
+ NROFF = nroff
+ MANS = $(dist_man_MANS) $(nodist_man_MANS)
+-DATA = $(aclocal_DATA) $(calcxx_DATA) $(cxx_DATA) \
+-	$(dist_bistromathic_DATA) $(dist_c_DATA) $(dist_calc_DATA) \
+-	$(dist_calcd_DATA) $(dist_calcxx_DATA) $(dist_cxx_DATA) \
+-	$(dist_d_DATA) $(dist_doc_DATA) $(dist_examples_DATA) \
+-	$(dist_glr_DATA) $(dist_java_DATA) $(dist_java_calc_DATA) \
+-	$(dist_java_simple_DATA) $(dist_lexcalc_DATA) \
+-	$(dist_m4sugar_DATA) $(dist_mfcalc_DATA) $(dist_noinst_DATA) \
+-	$(dist_pkgdata_DATA) $(dist_pushcalc_DATA) \
+-	$(dist_reccalc_DATA) $(dist_rpcalc_DATA) $(dist_simpled_DATA) \
+-	$(dist_skeletons_DATA) $(dist_xslt_DATA) $(mfcalc_DATA) \
+-	$(rpcalc_DATA)
++DATA = $(aclocal_DATA)
+ RECURSIVE_CLEAN_TARGETS = mostlyclean-recursive clean-recursive	\
+   distclean-recursive maintainer-clean-recursive
+ am__recursive_targets = \
+@@ -3240,8 +3230,7 @@
+ # a developer might naively reference .version in a test case while the bison
+ # executable still compiles with VERSION, and so the test case might fail or
+ # pass incorrectly.
+-BUILT_SOURCES = $(mfcalc_sources) $(am__append_8) $(rpcalc_sources) \
+-	$(simple_sources) $(ALLOCA_H) lib/configmake.h \
++BUILT_SOURCES = $(ALLOCA_H) lib/configmake.h \
+ 	$(am__append_24) $(ERRNO_H) lib/fcntl.h $(FLOAT_H) $(GETOPT_H) \
+ 	$(GETOPT_CDEFS_H) $(ICONV_H) lib/iconv_open-aix.h \
+ 	lib/iconv_open-hpux.h lib/iconv_open-irix.h \
+@@ -3426,8 +3415,7 @@
+ extexi = $(top_srcdir)/examples/extexi
+ @ENABLE_GCC_WARNINGS_TRUE@EXTEXIFLAGS = --synclines
+ extract = VERSION="$(VERSION)" $(PERL) $(extexi) $(EXTEXIFLAGS) $(doc) --
+-extracted = $(mfcalc_extracted) $(rpcalc_extracted) \
+-	$(calcxx_extracted) $(simple_extracted)
++extracted =
+ examplesdir = $(docdir)/examples
+ dist_examples_DATA = examples/README.md
+ cdir = $(docdir)/examples/c
+@@ -11820,7 +11808,7 @@
+ 
+ # Fix Info's @code in @deftype
+ # https://lists.gnu.org/r/help-texinfo/2019-11/msg00004.html
+-all-local: $(srcdir)/$(doc_bison).info.bak
++all-local:
+ $(srcdir)/$(doc_bison).info.bak: $(srcdir)/$(doc_bison).info
+ 	$(AM_V_GEN) $(PERL) -pi.bak -0777	\
+ 	  -e 's{(^ --.*\n(?: {10}.*\n)*)}'	\

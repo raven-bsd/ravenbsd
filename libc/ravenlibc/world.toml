@@ -1728,8 +1728,8 @@ tarball = "bison_3.8.2+dfsg.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`iconv`, `getopt_long`, locale"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_strerror_r_char_p=yes", "gl_cv_func_strerror_r_posix_signature=no", "gl_cv_func_strerror_r_works=yes", "gl_cv_func_strerror_r_char_p=yes"]
+flag_notes = { "ac_cv_func_strerror_r_char_p=yes" = "platform: under _GNU_SOURCE the Raven strerror_r is the char* __gnu_strerror_r alias", "gl_cv_func_strerror_r_posix_signature=no" = "platform: the _GNU_SOURCE probe sees the char* alias; use the gnulib int wrapper", "gl_cv_func_strerror_r_works=yes" = "platform: the wrapper fills the buffer and returns the errno", "gl_cv_func_strerror_r_char_p=yes" = "platform: the _GNU_SOURCE alias returns char*" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2893,7 +2893,7 @@ configure = []
 flag_notes = {}
 make_args = []
 make_dir = "libraries/liblmdb"
-install_args = ["prefix=/usr"]
+install_args = []
 jobs_make = 4
 tests = "none"
 
