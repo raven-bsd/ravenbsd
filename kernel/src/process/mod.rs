@@ -52,6 +52,7 @@ use crate::initfs;
 use crate::ipc::{self, PendingRequest, SchemeServer, capture::CaptureSlots, model::Namespace};
 use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
+use crate::memory::program_break::ProgramBreak;
 use crate::memory::uspace::UserAddressSpace;
 use crate::memory::{frame, paging};
 use crate::sched::thread::Thread;
@@ -698,6 +699,11 @@ pub struct Process {
     pub ctty: Mutex<Option<Arc<tty::Ctty>>>,
     /// User address space (`None` for the kernel process or an exited process).
     pub address_space: Mutex<Option<UserAddressSpace>>,
+    /// Process break: the initial heap base and the byte-exact current break.
+    ///
+    /// NetBSD `p_vmspace->vm_daddr`/`vm_dsize` equivalent. `PROC_FORK` copies the value because
+    /// the child clones the heap mappings; `PROC_EXEC` resets it to the new image end.
+    pub program_break: Mutex<ProgramBreak>,
     /// Handle table.
     pub handles: Mutex<HandleTable<Object>>,
     /// Exit code once the process exits.
@@ -817,6 +823,54 @@ impl Process {
     pub fn swap_umask(&self, mask: u32) -> u32 {
         self.umask
             .swap(raven_abi::types::umask::normalize(mask), Ordering::AcqRel)
+    }
+
+    /// The byte-exact process break (the end of the heap).
+    #[allow(
+        dead_code,
+        reason = "query side of the kernel break mechanism; the user syscall is a separate \
+                  reviewer-controlled integration ticket (K657)"
+    )]
+    pub fn program_break(&self) -> u64 {
+        self.program_break.lock().current()
+    }
+
+    /// Move the process break to `requested` and return the previous break.
+    ///
+    /// Port of NetBSD `sys_obreak`: the plan is validated against the initial break,
+    /// `RLIMIT_DATA` and the user range, the address space applies the whole mapping, and only
+    /// a successful mapping commits the new break, so a failed growth leaves the break
+    /// unchanged. A shrink's deferred TLB shootdown and frame release runs after the
+    /// address-space lock is dropped.
+    #[allow(
+        dead_code,
+        reason = "setter of the kernel break mechanism; the user syscall is a separate \
+                  reviewer-controlled integration ticket (K657)"
+    )]
+    pub fn set_program_break(&self, requested: u64) -> Result<u64, Errno> {
+        let data_limit = self
+            .limits
+            .lock()
+            .get(status::RLIMIT_DATA)
+            .map_or(u64::MAX, |limit| limit.cur);
+        let mut state = self.program_break.lock();
+        let change = state.plan(requested, data_limit)?;
+        let deferred = {
+            let mut slot = self.address_space.lock();
+            let space = slot.as_mut().ok_or(Errno::ESRCH)?;
+            space.set_break(change)?
+        };
+        state.commit(change);
+        drop(state);
+        if let Some(deferred) = deferred {
+            let _ = deferred.finish();
+        }
+        Ok(change.previous())
+    }
+
+    /// Reset the break for a replaced image (`PROC_EXEC`).
+    pub fn reset_program_break(&self, image_end: u64) {
+        self.program_break.lock().reset(image_end);
     }
 
     /// Resident user pages for this process, in bytes, from the page tables.
@@ -1023,6 +1077,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(None),
+        program_break: Mutex::new(ProgramBreak::empty()),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -1119,6 +1174,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(Some(user_address_space)),
+        program_break: Mutex::new(ProgramBreak::empty()),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -1196,6 +1252,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         nice: AtomicI32::new(source.nice()),
         ctty: Mutex::new(source.ctty.lock().clone()),
         address_space: Mutex::new(Some(UserAddressSpace::new(address_space))),
+        program_break: Mutex::new(*source.program_break.lock()),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -1952,6 +2009,13 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
     if cmdline.get("s44-sigactscheck").is_some() {
         sigacts_selftest();
     }
+    // K657-1: `programbreak-selftest=1` runs the process-break adapter check on a throw-away
+    // address space before `/init`. The x86-64 selftest exits QEMU through the C5 protocol.
+    #[cfg(target_arch = "x86_64")]
+    if cmdline.get("programbreak-selftest").is_some() {
+        crate::memory::program_break_selftest::run();
+        crate::boot::exit_qemu(0x10);
+    }
     let path = cmdline.get("init").unwrap_or("/init");
     let entry = initfs::lookup(path).ok_or(ProcessError::NoInit)?;
     let data = entry.data;
@@ -1976,7 +2040,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
     };
     let address_space = AddressSpace::new().map_err(ProcessError::Map)?;
     let mut user_address_space = UserAddressSpace::new(address_space);
-    load_segments(&mut user_address_space, &elf, data, 0)?;
+    let image_end = load_segments(&mut user_address_space, &elf, data, 0)?;
     let path_bytes = path.as_bytes();
     let argv: [&[u8]; 1] = [path_bytes];
     let aux = StackAuxv {
@@ -2005,6 +2069,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(Some(user_address_space)),
+        program_break: Mutex::new(ProgramBreak::new(image_end)),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -2078,10 +2143,12 @@ fn load_segments(
     elf: &Elf<'_>,
     data: &[u8],
     bias: u64,
-) -> Result<(), ProcessError> {
+) -> Result<u64, ProcessError> {
     let plan =
         raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy).map_err(ProcessError::Elf)?;
+    let mut image_end = 0u64;
     for step in plan {
+        image_end = image_end.max(step.vaddr.saturating_add(step.len));
         address_space
             .vmas_mut()
             .insert(step.vaddr, step.len, step.prot, Backing::Anonymous)
@@ -2094,7 +2161,7 @@ fn load_segments(
     // instruction-cache line here.
     #[cfg(target_arch = "aarch64")]
     crate::arch::mmu::icache_invalidate_all();
-    Ok(())
+    Ok(image_end)
 }
 
 fn map_step(
@@ -2161,10 +2228,12 @@ pub(crate) fn load_segments_from_user(
     image_base: u64,
     image_len: u64,
     bias: u64,
-) -> Result<(), ProcessError> {
+) -> Result<u64, ProcessError> {
     let plan =
         raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy).map_err(ProcessError::Elf)?;
+    let mut image_end = 0u64;
     for step in plan {
+        image_end = image_end.max(step.vaddr.saturating_add(step.len));
         address_space
             .vmas_mut()
             .insert(step.vaddr, step.len, step.prot, Backing::Anonymous)
@@ -2175,7 +2244,7 @@ pub(crate) fn load_segments_from_user(
     // The just-written code pages must be visible to instruction fetch before EL0 runs.
     #[cfg(target_arch = "aarch64")]
     crate::arch::mmu::icache_invalidate_all();
-    Ok(())
+    Ok(image_end)
 }
 
 fn map_step_from_user(

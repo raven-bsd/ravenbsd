@@ -261,6 +261,7 @@ mod getdate;
 mod localtime;
 mod nanosleep;
 mod setitimer;
+mod settimeofday;
 mod strftime;
 mod time;
 mod timer_create;

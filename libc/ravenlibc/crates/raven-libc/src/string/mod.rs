@@ -27,6 +27,7 @@ pub(crate) mod strcoll;
 pub(crate) mod strcpy;
 pub(crate) mod strdup;
 pub(crate) mod strerror;
+pub(crate) mod strerror_gnu;
 pub(crate) mod strlcpy;
 pub(crate) mod strlen;
 pub(crate) mod strmode;
