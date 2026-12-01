@@ -671,6 +671,28 @@ fn a_missing_environment_placeholder_is_rejected() {
 }
 
 #[test]
+fn a_configure_flag_can_reference_the_package_source() {
+    let mut package = package("cf");
+    package.configure = vec!["-Dsrc={src}/third_party".to_string()];
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "-Dsrc=/w/pkg/src/third_party")
+    );
+}
+
+#[test]
 fn a_custom_configure_uses_the_row_prefix_argument() {
     let mut package = package("cf");
     package.configure = Vec::new();

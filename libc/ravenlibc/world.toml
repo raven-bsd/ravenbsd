@@ -1606,7 +1606,9 @@ tarball = "ninja-build_1.12.1.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`posix_spawn`, `pselect`, `getloadavg`"
-configure = []
+overlay = "googletest-1.10.0.tar.gz"
+configure = ["-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST={src}/third_party/googletest"]
+cflags = ["-D_GNU_SOURCE", "-Wno-error=sign-conversion"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
