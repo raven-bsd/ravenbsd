@@ -4,41 +4,144 @@
 //! The RavenBSD `dtrace` consumer utility.
 //!
 //! `-l` lists the registered probes, `-e/-d ID` enable or disable one, `-r N` prints up to `N`
-//! records, `-s` prints per-CPU ring statistics, `-c` clears the rings and `-u` lists the USDT
-//! marker sites. The host build is a stub so `cargo test`/clippy can check the manifest.
+//! records, `-s` prints per-CPU ring statistics, `-c` clears the rings, `-u` lists the USDT
+//! marker sites and `-o FILE` appends every consumer line to `FILE` instead of the debug
+//! console (Illumos `dtrace -o`, `usr/src/cmd/dtrace/dtrace.c`). The host build is a stub so
+//! `cargo test`/clippy can check the manifest.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "none")]
+extern crate alloc;
+
+#[cfg(target_os = "none")]
+use alloc::vec::Vec;
+
+/// Where the consumer writes its records and diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output<'a> {
+    /// The debug console (`print!`/`println!`).
+    Console,
+    /// A file opened for append.
+    File(&'a str),
+}
+
+/// Why an output option was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputError {
+    /// `-o` was given without a path.
+    MissingPath,
+    /// The path was empty.
+    EmptyPath,
+}
+
+/// Split the consumer arguments into an optional output path and the parsed options.
+///
+/// `-o FILE` and `-oFILE` are both accepted, matching the donor's `getopt` handling. A missing
+/// path is an error so the caller prints the usage line instead of silently writing nowhere.
+pub fn split_output<'a>(args: &[&'a str]) -> Result<(Output<'a>, Vec<&'a str>), OutputError> {
+    let mut output = Output::Console;
+    let mut rest = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index];
+        if argument == "-o" {
+            let Some(path) = args.get(index + 1) else {
+                return Err(OutputError::MissingPath);
+            };
+            if path.is_empty() {
+                return Err(OutputError::EmptyPath);
+            }
+            output = Output::File(path);
+            index += 2;
+            continue;
+        }
+        if let Some(path) = argument.strip_prefix("-o")
+            && !path.is_empty()
+        {
+            output = Output::File(path);
+            index += 1;
+            continue;
+        }
+        rest.push(argument);
+        index += 1;
+    }
+    Ok((output, rest))
+}
+
+#[cfg(target_os = "none")]
 mod program {
-    use core::fmt;
+    use core::fmt::{self, Write};
 
     use raven_dtrace_user::abi::{name, provider};
     use raven_dtrace_user::sys::SyscallKernel;
     use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, parse_args};
+    use raven_proto_fs::{O_CREAT, O_WRONLY};
     use raven_rt::entry;
+
+    use crate::{Output, split_output};
 
     entry!(main);
 
-    struct Writer;
+    /// One consumer output sink: the debug console or an append-mode file.
+    enum Sink {
+        Console,
+        File(raven_rt::fs::File),
+    }
 
-    impl fmt::Write for Writer {
+    impl Write for Sink {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            raven_rt::print!("{text}");
-            Ok(())
+            match self {
+                Self::Console => {
+                    if raven_rt::sys::debug_write(text.as_bytes()).is_ok() {
+                        Ok(())
+                    } else {
+                        Err(fmt::Error)
+                    }
+                }
+                Self::File(file) => write_all(file, text.as_bytes()),
+            }
+        }
+    }
+
+    /// Write every byte, retrying partial writes.
+    fn write_all(file: &mut raven_rt::fs::File, bytes: &[u8]) -> fmt::Result {
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            match file.write(&bytes[offset..]) {
+                Ok(0) | Err(_) => return Err(fmt::Error),
+                Ok(written) => offset = offset.saturating_add(written),
+            }
+        }
+        Ok(())
+    }
+
+    /// Compose one consumer line into `sink`; a closed file ends the command quietly.
+    fn say(sink: &mut Sink, args: fmt::Arguments<'_>) -> i32 {
+        match sink.write_fmt(args) {
+            Ok(()) => 0,
+            Err(_) => 1,
         }
     }
 
     fn usage() {
         raven_rt::println!(
-            "usage: dtrace [-l] [-e id] [-d id] [-r count] [-t tid] [-s] [-c] [-u] [-h]"
+            "usage: dtrace [-l] [-e id] [-d id] [-r count] [-t tid] [-s] [-c] [-u] [-o file] [-h]"
         );
     }
 
     fn main(args: raven_rt::Args) -> i32 {
-        let options = match parse_args(args.iter().skip(1)) {
+        let raw: alloc::vec::Vec<&'static str> = args.iter().skip(1).collect();
+        let (output, filtered) = match split_output(&raw) {
+            Ok(parts) => parts,
+            Err(_) => {
+                usage();
+                return 2;
+            }
+        };
+        let options = match parse_args(filtered.iter().copied()) {
             Ok(options) => options,
             Err(_) => {
                 usage();
@@ -49,94 +152,133 @@ mod program {
             usage();
             return 0;
         }
+        let mut sink = match output {
+            Output::Console => Sink::Console,
+            Output::File(path) => {
+                // `-o` creates a missing file and writes one that already exists. The
+                // file-scheme create path is the one the release tooling uses (`touch`
+                // creates the file first), so request CREATE only when it is missing.
+                let flags = if raven_rt::fs::stat(path).is_ok() {
+                    O_WRONLY
+                } else {
+                    O_WRONLY | O_CREAT
+                };
+                match raven_rt::fs::open(path, flags) {
+                    Ok(file) => Sink::File(file),
+                    Err(error) => {
+                        raven_rt::eprintln!("dtrace: {path}: {}", error.description());
+                        return 1;
+                    }
+                }
+            }
+        };
         let consumer = Consumer::new(SyscallKernel);
         let mut status = 0;
         if options.list || options.is_empty() {
-            status |= list(&consumer);
+            status |= list(&consumer, &mut sink);
         }
         if let Some(probe) = options.enable {
             if consumer.enable(probe).is_ok() {
-                raven_rt::println!("dtrace: probe {probe} enabled");
+                status |= say(&mut sink, format_args!("dtrace: probe {probe} enabled\n"));
             } else {
-                raven_rt::println!("dtrace: cannot enable probe {probe}");
+                let _ = say(
+                    &mut sink,
+                    format_args!("dtrace: cannot enable probe {probe}\n"),
+                );
                 status = 1;
             }
         }
         if let Some(count) = options.read {
-            status |= read(&consumer, count, options.thread);
+            status |= read(&consumer, count, options.thread, &mut sink);
         }
         if options.stats {
-            status |= stats(&consumer);
+            status |= stats(&consumer, &mut sink);
         }
         if let Some(probe) = options.disable {
             if consumer.disable(probe).is_ok() {
-                raven_rt::println!("dtrace: probe {probe} disabled");
+                status |= say(&mut sink, format_args!("dtrace: probe {probe} disabled\n"));
             } else {
-                raven_rt::println!("dtrace: cannot disable probe {probe}");
+                let _ = say(
+                    &mut sink,
+                    format_args!("dtrace: cannot disable probe {probe}\n"),
+                );
                 status = 1;
             }
         }
         if options.clear {
             if consumer.clear().is_ok() {
-                raven_rt::println!("dtrace: rings cleared");
+                status |= say(&mut sink, format_args!("dtrace: rings cleared\n"));
             } else {
-                raven_rt::println!("dtrace: cannot clear the rings");
+                let _ = say(&mut sink, format_args!("dtrace: cannot clear the rings\n"));
                 status = 1;
             }
         }
         if options.usdt {
-            status |= usdt();
+            status |= usdt(&mut sink);
+        }
+        if let Sink::File(file) = sink {
+            let _ = file.close();
         }
         status
     }
 
-    fn list(consumer: &Consumer<SyscallKernel>) -> i32 {
+    fn list(consumer: &Consumer<SyscallKernel>, sink: &mut Sink) -> i32 {
         let mut probes = [ProbeInfo::default(); 8];
         match consumer.list_probes(&mut probes) {
             Ok(count) => {
+                let mut status = 0;
                 for info in probes.iter().take(count.min(probes.len())) {
-                    raven_rt::println!("{} {} {}", info.id, provider(info), name(info));
+                    status |= say(
+                        sink,
+                        format_args!("{} {} {}\n", info.id, provider(info), name(info)),
+                    );
                 }
-                0
+                status
             }
             Err(error) => {
-                raven_rt::println!("dtrace: {}", error.description());
+                say(sink, format_args!("dtrace: {}\n", error.description()));
                 1
             }
         }
     }
 
-    fn read(consumer: &Consumer<SyscallKernel>, count: usize, thread: Option<u32>) -> i32 {
-        let mut writer = Writer;
-        let tally = match consumer.trace(count, thread, &mut writer) {
+    fn read(
+        consumer: &Consumer<SyscallKernel>,
+        count: usize,
+        thread: Option<u32>,
+        sink: &mut Sink,
+    ) -> i32 {
+        let tally = match consumer.trace(count, thread, sink) {
             Ok(tally) => tally,
             Err(error) => {
-                raven_rt::println!("dtrace: {}", error.description());
+                say(sink, format_args!("dtrace: {}\n", error.description()));
                 return 1;
             }
         };
         let dropped = match total_drops(consumer) {
             Ok(dropped) => dropped,
             Err(error) => {
-                raven_rt::println!("dtrace: {}", error.description());
+                say(sink, format_args!("dtrace: {}\n", error.description()));
                 return 1;
             }
         };
         match thread {
-            Some(tid) => raven_rt::println!(
-                "dtrace: thread={tid} read={} shown={} dropped={dropped}",
-                tally.read,
-                tally.shown
+            Some(tid) => say(
+                sink,
+                format_args!(
+                    "dtrace: thread={tid} read={} shown={} dropped={dropped}\n",
+                    tally.read, tally.shown
+                ),
             ),
-            None => raven_rt::println!(
-                "dtrace: thread=all read={} shown={} dropped={dropped}",
-                tally.read,
-                tally.shown
+            None => say(
+                sink,
+                format_args!(
+                    "dtrace: thread=all read={} shown={} dropped={dropped}\n",
+                    tally.read, tally.shown
+                ),
             ),
         }
-        0
     }
-
     fn total_drops(consumer: &Consumer<SyscallKernel>) -> Result<u64, raven_dtrace_user::Errno> {
         let mut entries = [CpuStats::default(); 8];
         let cpus = consumer.stats(&mut entries)?;
@@ -147,48 +289,57 @@ mod program {
         Ok(dropped)
     }
 
-    fn stats(consumer: &Consumer<SyscallKernel>) -> i32 {
+    fn stats(consumer: &Consumer<SyscallKernel>, sink: &mut Sink) -> i32 {
         let mut entries = [CpuStats::default(); 8];
         match consumer.stats(&mut entries) {
             Ok(cpus) => {
+                let mut status = 0;
                 for (index, entry) in entries.iter().take(cpus.min(entries.len())).enumerate() {
-                    raven_rt::println!(
-                        "cpu {index}: produced={} consumed={} dropped={} capacity={}",
-                        entry.produced,
-                        entry.consumed,
-                        entry.dropped,
-                        entry.capacity
+                    status |= say(
+                        sink,
+                        format_args!(
+                            "cpu {index}: produced={} consumed={} dropped={} capacity={}\n",
+                            entry.produced, entry.consumed, entry.dropped, entry.capacity
+                        ),
                     );
                 }
-                0
+                status
             }
             Err(error) => {
-                raven_rt::println!("dtrace: {}", error.description());
+                say(sink, format_args!("dtrace: {}\n", error.description()));
                 1
             }
         }
     }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn usdt() -> i32 {
+    fn usdt(sink: &mut Sink) -> i32 {
+        let mut status = 0;
         for probe in raven_dtrace_user::USDT_PROBES {
-            raven_rt::println!(
-                "{} {} args={:?} site=0x{:x} opcode=0x{:x}",
-                probe.provider,
-                probe.name,
-                probe.args,
-                probe.site_address(),
-                raven_dtrace_user::site_opcode()
+            status |= say(
+                sink,
+                format_args!(
+                    "{} {} args={:?} site=0x{:x} opcode=0x{:x}\n",
+                    probe.provider,
+                    probe.name,
+                    probe.args,
+                    probe.site_address(),
+                    raven_dtrace_user::site_opcode()
+                ),
             );
         }
-        0
+        status
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    fn usdt() -> i32 {
+    fn usdt(_sink: &mut Sink) -> i32 {
         0
     }
 }
 
 #[cfg(not(target_os = "none"))]
 fn main() {}
+
+#[cfg(test)]
+#[path = "main_ut.rs"]
+mod tests;
