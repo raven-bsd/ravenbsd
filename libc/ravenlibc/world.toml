@@ -142,7 +142,7 @@ config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set"]
 make_args = []
 jobs_make = 4
 tests = "none"
-cflags = []
+cflags = ["-DENOMEDIUM=ENODEV"]
 
 [[package]]
 n = 8
@@ -3127,6 +3127,7 @@ needs = []
 optional = false
 stresses = "`ioctl`"
 configure = []
+cflags = ["-D_HAVE_CCISS"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
