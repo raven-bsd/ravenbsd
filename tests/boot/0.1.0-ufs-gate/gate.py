@@ -100,7 +100,7 @@ def qemu_args(arch, accel, smp, esp, disk, vars_path, code_path, mutation, host_
     if accel == "kvm":
         accel_args = ["-enable-kvm", "-cpu", "host"]
     elif accel == "tcg":
-        accel_args = ["-cpu", "max"]
+        accel_args = ["-cpu", "Nehalem"]
     else:
         raise ValueError(f"unsupported accelerator `{accel}`")
     if mutation not in ("none", "root-readonly"):

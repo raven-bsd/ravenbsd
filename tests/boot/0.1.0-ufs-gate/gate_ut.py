@@ -100,7 +100,7 @@ class QemuArgsTest(unittest.TestCase):
         argv = self.args("tcg", smp=4)
         self.assertEqual(argv[argv.index("-smp") + 1], "4")
         self.assertNotIn("-enable-kvm", argv)
-        self.assertIn("max", argv)
+        self.assertIn("Nehalem", argv)
 
     def test_host_forward_is_user_network_only(self):
         argv = self.args("kvm", smp=2, host_port=12345)
