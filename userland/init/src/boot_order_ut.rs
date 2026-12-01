@@ -67,3 +67,46 @@ fn console_is_quiet_after_the_getty_prompt() {
     assert!(console_quiet());
     CONSOLE_QUIET.store(false, Ordering::Release);
 }
+
+#[test]
+fn product_getty_closure_excludes_network_and_ssh() {
+    let getty =
+        Manifest::parse(include_str!("../../../profiles/0.1.0-ufs.d/getty.manifest"))
+            .expect("product getty manifest");
+    assert!(
+        !getty.needs.iter().any(|need| need == "scheme:net"),
+        "getty must not wait for the network"
+    );
+    let services = vec![
+        service("logd", &[], &[]),
+        service("vfsd", &[], &[]),
+        service("consd", &[], &[]),
+        service("ramfsd", &[], &[]),
+        service("initfsd", &[], &[]),
+        service("ptyd", &["logd"], &["scheme:pty"]),
+        getty,
+        service("netd", &[], &["scheme:net"]),
+        service("resolvd", &["netd"], &[]),
+        service("sshd", &["netd", "ptyd"], &[]),
+    ];
+    let getty = services
+        .iter()
+        .position(|service| service.name == "getty")
+        .expect("getty");
+    let (closure, optional) = boot_order(&services, getty);
+    for name in ["logd", "vfsd", "consd", "ramfsd", "initfsd", "ptyd"] {
+        let index = services
+            .iter()
+            .position(|service| service.name == name)
+            .expect("dependency");
+        assert!(closure[index], "{name} must precede getty");
+    }
+    for name in ["netd", "resolvd", "sshd"] {
+        let index = services
+            .iter()
+            .position(|service| service.name == name)
+            .expect("optional");
+        assert!(!closure[index], "{name} must follow getty");
+        assert!(optional.contains(&index), "{name} must be optional");
+    }
+}
