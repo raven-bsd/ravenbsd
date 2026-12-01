@@ -3773,3 +3773,22 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+
+[[package]]
+n = 206
+name = "liburcu"
+tier = 2
+build = "ac"
+version = "0.15.7"
+url = "http://deb.debian.org/debian/pool/main/libu/liburcu/liburcu_0.15.7.orig.tar.bz2"
+sha256 = "2556b83adc0f9b3ac8024e613e17d014d04c4c49110604ce55fcb14eae32edd3"
+tarball = "liburcu_0.15.7.orig.tar.bz2"
+needs = []
+optional = false
+stresses = "`pthread`, `sched_setaffinity`, `syscall`, memory barriers"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+cflags = ["-D__linux__=1"]
