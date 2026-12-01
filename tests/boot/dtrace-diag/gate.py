@@ -17,7 +17,6 @@ The gate asserts the exact probe list line, the enable line, the probe's tid lin
 eight `syscall:::entry` records all carrying the probe thread id, the
 `dtrace: thread=<tid> read=... shown=8 dropped=0` summary, the per-CPU statistics and
 `init exited (0)`. A missing staged `dtrace` fails the first expectation.
-
 Exit codes: 0 pass; 2 setup; 3 image; 10 boot; 11 list; 12 enable; 13 probe;
 14 records; 15 summary; 16 guest exit; 17 panic.
 """
@@ -73,15 +72,15 @@ DEFAULT_OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
 PROMPT = r"^raven# $"
 PROBE_LIST = r"^1 syscall entry$"
 PROBE_ENABLED = r"^dtrace: probe 1 enabled$"
-PROBE_TID = r"^thread-tid: self tid=0x([0-9a-f]+) ok=1$"
-PROBE_DONE = r"^thread-tid: done$"
+PROBE_TID = r"^dtrace-diag-probe: tid=([1-9][0-9]*)$"
+PROBE_DONE = r"^dtrace-diag-probe: done$"
 RING_STATS = r"^cpu 0: produced=[0-9]+ consumed=[0-9]+ dropped=0 capacity=4096$"
 GUEST_EXITED = r"^init exited \(0\)$"
 
 RECORD_FIELDS = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=[0-9]+ ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+$"
 
 PANIC_PATTERN = r"(?i)kernel panic|panicked at|\bpanic:|EXCEPTION"
-FORBIDDEN_PATTERN = r"(?i)dtrace: cannot|thread-tid: .*fail|rsh: .*not found"
+FORBIDDEN_PATTERN = r"(?i)dtrace: cannot|dtrace-diag-probe: fail|rsh: .*not found"
 
 IMAGE_TIMEOUT = 240
 TOTAL_TIMEOUT = 240
@@ -332,7 +331,7 @@ def run_flow(serial: Serial) -> dict:
 
     serial.send("/bin/dtrace-probe\n")
     probe = serial.expect(PROBE_TID, PROBE_TIMEOUT, PROBE)
-    tid = int(probe.group(1), 16)
+    tid = int(probe.group(1))
     if tid == 0:
         raise GateFailure(PROBE, "probe reported thread id zero")
     serial.expect(PROBE_DONE, PROBE_TIMEOUT, PROBE)

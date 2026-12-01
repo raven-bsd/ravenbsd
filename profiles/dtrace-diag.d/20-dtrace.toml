@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K661: stage the dtrace consumer utility.
-#
-# The controlled probe program is not staged here: it has to be a built program
-# (`[[initfs.programs]]` accepts only `userland/{bin,servers,drivers}` packages, and
-# `[[initfs.files]]` accepts only files that already exist), so its build path is
-# outside this ticket's Owns. See the K661 report boundary evidence.
+# K661: stage the dtrace consumer utility. The controlled probe program is staged
+# by `30-probe.toml` from the `tests/fixtures/dtrace-diag` build output.
 
 [[initfs.programs]]
 package = "raven-dtrace"
