@@ -418,7 +418,7 @@ fn make_only_honours_a_make_dir_and_install_args() {
     .expect("plan");
     assert_eq!(
         steps[0].args,
-        vec!["-j4", "CC=/w/bin/raven-cc", "-C", "unix"]
+        vec!["-e", "-j4", "CC=/w/bin/raven-cc", "-C", "unix"]
     );
     assert_eq!(
         steps[1].args,

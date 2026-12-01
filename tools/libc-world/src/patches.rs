@@ -181,6 +181,26 @@ pub fn list(directory: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// Whether at least one `--- a/...` target of the diff exists in `src`.
+fn any_target_exists(text: &str, src: &Path) -> bool {
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("--- ") else {
+            continue;
+        };
+        let Some(path) = rest.split_whitespace().next() else {
+            continue;
+        };
+        if path == "/dev/null" {
+            return true;
+        }
+        let path = path.strip_prefix("a/").unwrap_or(path);
+        if src.join(path).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Apply every patch in `directory` to `src`.
 pub fn apply_all(patch_tool: &str, directory: &Path, src: &Path) -> Result<Vec<AppliedPatch>> {
     let mut applied = Vec::new();
@@ -191,6 +211,12 @@ pub fn apply_all(patch_tool: &str, directory: &Path, src: &Path) -> Result<Vec<A
         let text = fs::read_to_string(&path)
             .with_context(|| format!("cannot read patch {}", path.display()))?;
         let header = parse_header(&text).with_context(|| format!("patch-header: {file}"))?;
+        if !any_target_exists(&text, src) {
+            // A fixture package may share a real package name without carrying the
+            // real source tree. A patch whose files are all absent is not
+            // applicable to that tree; skip it instead of prompting or failing.
+            continue;
+        }
         let status = Command::new(patch_tool)
             .arg("-p1")
             .arg("--no-backup-if-mismatch")
