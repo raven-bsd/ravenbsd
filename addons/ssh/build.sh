@@ -193,6 +193,7 @@ configure() {
         LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -static -T$ld_script -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/crt1.o $sysroot/usr/lib/crti.o -L$sysroot/usr/lib -L$t1_stage/lib" \
         LIBS="-L$sysroot/usr/lib -L$t1_stage/lib -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o" \
         "$source/configure" --host="$host_triplet" --build=x86_64-pc-linux-gnu \
+            --without-pie \
             --prefix="$install" --sysconfdir="$install/etc/ssh" --libexecdir=/usr/libexec \
             --with-ssl-dir="$t1_stage" --without-openssl-header-check \
             --without-zlib --without-pam --without-selinux --without-audit --without-kerberos5 --without-libedit
