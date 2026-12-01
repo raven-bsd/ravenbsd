@@ -141,8 +141,8 @@ status=0
 total_timeout=300
 ssh_timeout=120
 if [ "$accel" = tcg ]; then
-    total_timeout=880
-    ssh_timeout=720
+    total_timeout=1700
+    ssh_timeout=1400
 fi
 run=1
 while [ "$run" -le "$runs" ]; do
