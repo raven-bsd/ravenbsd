@@ -577,7 +577,7 @@ def run(args: argparse.Namespace) -> int:
         serial.send(f"echo {SESSION_MARKER}")
         serial.expect(rf"(?m)^{SESSION_MARKER}$", 30, BOOT)
 
-        at = serial.mark()
+        at = len(serial.text)
         run_over_ssh(
             host_port, "/bin/dtrace -l", attempt, ssh_timeout, LIST
         )
@@ -588,7 +588,7 @@ def run(args: argparse.Namespace) -> int:
             raise GateFailure(LIST, "the guest did not list the syscall entry probe")
         (out / f"list-{suffix}.log").write_text(listed, encoding="utf-8")
 
-        at = serial.mark()
+        at = len(serial.text)
         run_over_ssh(host_port, trace_command(), attempt, ssh_timeout, TRACE)
         trace_text = collect_console(
             serial,
@@ -600,7 +600,7 @@ def run(args: argparse.Namespace) -> int:
         trace_path.write_text(trace_text, encoding="utf-8")
         analysis = analyze_trace(trace_text, open_syscall, enoent, open_name)
 
-        at = serial.mark()
+        at = len(serial.text)
         negative_output = run_over_ssh(
             host_port, negative_command(), attempt, ssh_timeout, NEGATIVE
         )
