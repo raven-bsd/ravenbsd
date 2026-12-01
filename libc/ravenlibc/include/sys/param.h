@@ -48,6 +48,9 @@
 /* RavenBSD: FreeBSD MAXPATHLEN is 1024; ours is PATH_MAX (doc 14 3.A.6). */
 #define MAXPATHLEN PATH_MAX
 #define MAXNAMLEN 255
+/* FreeBSD sys/sys/param.h MAXHOSTNAMELEN; tcpdump's BGP printer sizes the
+ * host-name buffer with it. */
+#define MAXHOSTNAMELEN 256
 #define MAXSYMLINKS 40
 #define NBBY 8
 
