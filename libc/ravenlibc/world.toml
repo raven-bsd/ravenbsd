@@ -1207,6 +1207,7 @@ url = "http://deb.debian.org/debian/pool/main/n/nmap/nmap_7.95+dfsg.orig.tar.xz"
 sha256 = "9d8eeeafc4659c7318281abbf561de5e0dc8b127e25c5722fd2775ed89bfb2b1"
 tarball = "nmap_7.95+dfsg.orig.tar.xz"
 needs = ["libpcap"]
+overlay = "nmap-liblinear.tar.gz"
 optional = false
 stresses = "raw sockets, `getaddrinfo`"
 configure = ["--with-libpcap={dep:libpcap}"]
