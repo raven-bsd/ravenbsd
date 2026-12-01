@@ -10,11 +10,9 @@ use raven_libc_platform::Errno;
 /// Page size from `raven-abi` (4096 on all supported architectures).
 const PAGE_SIZE: usize = raven_abi::PAGE_SIZE;
 
-/// The mapping operations a remap needs, kept behind a seam so the host tests can
-/// exercise the exact decision and copy path without the target-only platform.
+/// The one mapping operation a shrink needs, kept behind a seam so the host tests
+/// exercise the exact decision and tail release without the target-only platform.
 pub(crate) trait RemapOps {
-    /// Map `len` bytes, exactly at `hint` when `fixed`, and return the address.
-    fn map(&mut self, hint: usize, len: usize, fixed: bool) -> Result<usize, Errno>;
     /// Unmap `len` bytes at `addr`.
     fn unmap(&mut self, addr: usize, len: usize) -> Result<(), Errno>;
 }
@@ -26,13 +24,15 @@ fn page_round(len: usize) -> Result<usize, Errno> {
         .ok_or(Errno::ENOMEM)
 }
 
-/// The remap decision and move path.
+/// The remap decision.
 ///
-/// This follows the NetBSD `uvm_mremap` easy cases: an unchanged or shrunken range
-/// stays in place, a grow without `MREMAP_MAYMOVE` is attempted in place, and a move
-/// maps the new range, copies the overlapping prefix and unmaps the old range. The
-/// platform has no page-table remap operation, so a move copies through the new
-/// mapping instead of moving the VMA.
+/// This ports the first two easy cases of NetBSD `uvm_mremap` exactly: an unchanged
+/// range stays where it is, and a shrunken range is returned unchanged after the
+/// tail is unmapped. The platform has no page-table remap primitive and the
+/// `mmap`/`munmap` interface does not expose the memory object behind a mapping, so
+/// growth or a move cannot preserve `MAP_SHARED` or file-backed identity. Those
+/// requests take the contract's "cannot move" error (`ENOMEM`) instead of silently
+/// replacing the mapping with a private anonymous copy.
 pub(crate) fn remap<O: RemapOps>(
     ops: &mut O,
     old_address: usize,
@@ -68,15 +68,9 @@ pub(crate) fn remap<O: RemapOps>(
     if fixed && !new_address.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
     }
-    if fixed {
-        let old_end = old_address.checked_add(old_len).ok_or(Errno::ENOMEM)?;
-        let new_end = new_address.checked_add(new_len).ok_or(Errno::ENOMEM)?;
-        if new_address < old_end && old_address < new_end {
-            return Err(Errno::EINVAL);
-        }
-    }
 
-    // The easy cases: an unchanged or shrunken mapping stays where it is.
+    // NetBSD uvm_mremap easy cases. A shrink is safe for every mapping type: the
+    // remaining pages keep their object, protection and sharing.
     if !fixed && new_size <= old_size {
         if new_len < old_len {
             let tail = old_address.checked_add(new_len).ok_or(Errno::ENOMEM)?;
@@ -86,34 +80,9 @@ pub(crate) fn remap<O: RemapOps>(
         return Ok(old_address);
     }
 
-    // Without MAYMOVE only an in-place extension can succeed. Map the extra pages
-    // at the exact hint; a different address means the range was busy and the new
-    // mapping is dropped again.
-    if !maymove {
-        let hint = old_address.checked_add(old_len).ok_or(Errno::ENOMEM)?;
-        let added = new_len.checked_sub(old_len).ok_or(Errno::EINVAL)?;
-        let got = ops.map(hint, added, false).map_err(|_| Errno::ENOMEM)?;
-        if got == hint {
-            return Ok(old_address);
-        }
-        let _ = ops.unmap(got, added);
-        return Err(Errno::ENOMEM);
-    }
-
-    let target = if fixed { new_address } else { 0 };
-    let got = ops.map(target, new_len, fixed)?;
-    let copy_len = core::cmp::min(old_len, new_len);
-    // SAFETY: both ranges are live user mappings of at least the copied length; a
-    // fixed destination is rejected when it overlaps the source, and a caller-chosen
-    // destination is by definition free.
-    unsafe {
-        core::ptr::copy_nonoverlapping(old_address as *const u8, got as *mut u8, copy_len);
-    }
-    if let Err(error) = ops.unmap(old_address, old_len) {
-        let _ = ops.unmap(got, new_len);
-        return Err(error);
-    }
-    Ok(got)
+    // A grow or move needs the VMA's memory object. Returning ENOMEM is the
+    // contract-permitted result and leaves the original mapping untouched.
+    Err(Errno::ENOMEM)
 }
 
 /// Map `len` bytes and return the address, or `MAP_FAILED`.
@@ -148,28 +117,12 @@ pub unsafe extern "C" fn mmap(
     }
 }
 
-/// The target platform operations: private anonymous read/write mappings.
+/// The target platform operation: release the shrunken tail.
 #[cfg(target_os = "none")]
 struct PlatformRemap;
 
 #[cfg(target_os = "none")]
 impl RemapOps for PlatformRemap {
-    fn map(&mut self, hint: usize, len: usize, fixed: bool) -> Result<usize, Errno> {
-        let mut flags = mman::MAP_PRIVATE | mman::MAP_ANONYMOUS;
-        if fixed {
-            flags |= mman::MAP_FIXED;
-        }
-        raven_libc_platform::mem::mmap(
-            crate::ffi::platform::global(),
-            hint,
-            len,
-            (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as i32,
-            flags,
-            -1,
-            0,
-        )
-    }
-
     fn unmap(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
         raven_libc_platform::mem::munmap(crate::ffi::platform::global(), addr, len)
     }
