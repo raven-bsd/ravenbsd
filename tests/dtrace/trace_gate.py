@@ -78,7 +78,13 @@ TRACER_MARKER = b"usage: dtrace [-l]"
 
 ABSENT_PATH = "/k600-124-absent-open"
 LIST_FILE = "/tmp/k600-124-list.log"
-TRACE_FILE = "/tmp/k600-124-trace.log"
+CLEAR_FILE = "/tmp/k600-124-clear.log"
+ENABLE_ENTRY_FILE = "/tmp/k600-124-enable-entry.log"
+ENABLE_RETURN_FILE = "/tmp/k600-124-enable-return.log"
+DISABLE_ENTRY_FILE = "/tmp/k600-124-disable-entry.log"
+DISABLE_RETURN_FILE = "/tmp/k600-124-disable-return.log"
+READ_FILE = "/tmp/k600-124-read.log"
+READ_AGAIN_FILE = "/tmp/k600-124-read-again.log"
 NEGATIVE_FILE = "/tmp/k600-124-negative.log"
 USABLE_FILE = "/tmp/k600-124-usable.log"
 SESSION_MARKER = "K600-124-SESSION-OK"
@@ -337,17 +343,35 @@ def manifest_boot_ms(manifest: dict) -> int | None:
     return value
 
 
+def trace_steps() -> list[tuple[str, str]]:
+    """The trace commands in execution order with the output file each one writes."""
+    return [
+        (f"/bin/dtrace -c -o {CLEAR_FILE}", CLEAR_FILE),
+        (f"/bin/dtrace -e 1 -o {ENABLE_ENTRY_FILE}", ENABLE_ENTRY_FILE),
+        (f"/bin/dtrace -e 2 -o {ENABLE_RETURN_FILE}", ENABLE_RETURN_FILE),
+        (f"/bin/cat {ABSENT_PATH}", ""),
+        (f"/bin/dtrace -d 1 -o {DISABLE_ENTRY_FILE}", DISABLE_ENTRY_FILE),
+        (f"/bin/dtrace -d 2 -o {DISABLE_RETURN_FILE}", DISABLE_RETURN_FILE),
+        (f"/bin/dtrace -r 4096 -o {READ_FILE}", READ_FILE),
+        (f"/bin/dtrace -r 64 -o {READ_AGAIN_FILE}", READ_AGAIN_FILE),
+    ]
+
+
 def trace_command() -> str:
-    return (
-        f"/bin/dtrace -c -o {TRACE_FILE}; "
-        f"/bin/dtrace -e 1 -o {TRACE_FILE}; "
-        f"/bin/dtrace -e 2 -o {TRACE_FILE}; "
-        f"/bin/cat {ABSENT_PATH}; "
-        f"/bin/dtrace -d 1 -o {TRACE_FILE}; "
-        f"/bin/dtrace -d 2 -o {TRACE_FILE}; "
-        f"/bin/dtrace -r 4096 -o {TRACE_FILE}; "
-        f"/bin/dtrace -r 64 -o {TRACE_FILE}"
-    )
+    return "; ".join(command for command, _ in trace_steps())
+
+
+def trace_files() -> list[str]:
+    """The output files concatenated in the order the gate parses them."""
+    return [
+        CLEAR_FILE,
+        ENABLE_ENTRY_FILE,
+        ENABLE_RETURN_FILE,
+        DISABLE_ENTRY_FILE,
+        DISABLE_RETURN_FILE,
+        READ_FILE,
+        READ_AGAIN_FILE,
+    ]
 
 
 def negative_command() -> str:
@@ -473,11 +497,34 @@ def run_trace(
     enoent: int,
     open_name: str,
 ) -> tuple[str, dict]:
-    """Drive the entry/return trace and read the trace file back over SSH."""
-    text, _ = run_and_read(
-        port, trace_command(), TRACE_FILE, attempt, ssh_timeout, TRACE
-    )
-    return text, analyze_trace(text, open_syscall, enoent, open_name)
+    """Drive the entry/return trace and read every output file back over SSH."""
+    deadline = time.monotonic() + ssh_timeout
+    last = "no attempt completed for the trace"
+    while time.monotonic() < deadline:
+        rc, _output = host_ssh_pty(
+            port, TRACE_USER, SSH_PASSWORD, trace_command(), attempt, attempt
+        )
+        if rc != 0:
+            last = f"trace command exited {rc}"
+            time.sleep(0.5)
+            continue
+        parts = []
+        complete = True
+        for path in trace_files():
+            read_rc, read_output = host_ssh_pty(
+                port, READ_USER, SSH_PASSWORD, f"cat {path}", attempt, attempt
+            )
+            if read_rc != 0:
+                last = f"read-back exited {read_rc} for {path}"
+                complete = False
+                break
+            parts.append(read_output)
+        if not complete:
+            time.sleep(0.5)
+            continue
+        text = "\n".join(parts)
+        return text, analyze_trace(text, open_syscall, enoent, open_name)
+    raise GateFailure(TRACE, last)
 
 
 def run_negative(port: int, attempt: int, ssh_timeout: int) -> tuple[str, int]:
@@ -747,7 +794,13 @@ def run(args: argparse.Namespace) -> int:
         },
         "files": {
             "list": LIST_FILE,
-            "trace": TRACE_FILE,
+            "clear": CLEAR_FILE,
+            "enable_entry": ENABLE_ENTRY_FILE,
+            "enable_return": ENABLE_RETURN_FILE,
+            "disable_entry": DISABLE_ENTRY_FILE,
+            "disable_return": DISABLE_RETURN_FILE,
+            "read": READ_FILE,
+            "read_again": READ_AGAIN_FILE,
             "negative": NEGATIVE_FILE,
             "usable": USABLE_FILE,
         },
