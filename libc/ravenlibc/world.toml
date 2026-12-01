@@ -1273,9 +1273,12 @@ tarball = "nginx_1.26.3.orig.tar.gz"
 needs = ["zlib", "openssl", "pcre2"]
 optional = false
 stresses = "`epoll`, `sendfile`, `fork`, `setrlimit`, `crypt_r`"
-configure = []
+configure = ["--crossbuild=Linux", "--with-http_ssl_module", "--with-ld-opt=-L{dep:zlib}/lib -L{dep:openssl}/lib -L{dep:pcre2}/lib"]
+configure_env = { NGX_CROSSBUILD = "yes" }
+cflags = ["-include stddef.h"]
 flag_notes = {}
 make_args = []
+install = true
 jobs_make = 4
 tests = "none"
 

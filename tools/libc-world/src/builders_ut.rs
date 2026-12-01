@@ -22,6 +22,7 @@ fn package(kind: &str) -> Package {
         stresses: "off_t width".to_string(),
         configure: vec!["--static".to_string()],
         cflags: Vec::new(),
+        configure_env: std::collections::BTreeMap::new(),
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
         build_args: Vec::new(),
@@ -690,6 +691,32 @@ fn a_configure_flag_can_reference_the_package_source() {
             .iter()
             .any(|arg| arg == "-Dsrc=/w/pkg/src/third_party")
     );
+}
+
+#[test]
+fn a_custom_configure_applies_the_row_configure_environment() {
+    let mut package = package("cf");
+    package
+        .configure_env
+        .insert("NGX_CROSSBUILD".to_string(), "yes".to_string());
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].name, "configure");
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "NGX_CROSSBUILD" && value == "yes")
+    );
+    assert!(steps[1].env.iter().all(|(key, _)| key != "NGX_CROSSBUILD"));
 }
 
 #[test]
