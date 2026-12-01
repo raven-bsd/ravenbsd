@@ -1209,7 +1209,7 @@ tarball = "nmap_7.95+dfsg.orig.tar.xz"
 needs = ["libpcap"]
 optional = false
 stresses = "raw sockets, `getaddrinfo`"
-configure = []
+configure = ["--with-libpcap={dep:libpcap}"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
