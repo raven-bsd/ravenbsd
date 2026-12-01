@@ -56,22 +56,18 @@ fn check() -> Result<(), u8> {
         .map_err(|_| 2)?;
 
     let physical = translate(&mut space, BASE).ok_or(3)?;
-    // A resolved copy-on-write fault leaves the leaf writable; the second write fault on the
-    // same page is then a stale translation the handler must clear and retry.
+    // `map_anonymous` maps the page writable, so this write fault is exactly the state a stale
+    // CPU translation produces: the leaf grants write and the access still faulted. The handler
+    // must clear the translation and report the access retryable, never a fault error.
     space.handle_fault(BASE, true).map_err(|_| 4)?;
-    let writable = translate(&mut space, BASE).ok_or(5)?;
-    if writable != physical {
-        // The first fault must only change the leaf flags, never remap the frame.
-        return Err(6);
+    if translate(&mut space, BASE) != Some(physical) {
+        // Resolving a stale translation must not allocate, copy or remap the frame.
+        return Err(5);
     }
     match space.handle_fault(BASE, true) {
         Ok(()) => {}
-        Err(FaultError::Errno(Errno::EFAULT)) => return Err(7),
-        Err(_) => return Err(8),
-    }
-    if translate(&mut space, BASE) != Some(physical) {
-        // A stale-translation resolution must not allocate, copy or remap anything.
-        return Err(9);
+        Err(FaultError::Errno(Errno::EFAULT)) => return Err(6),
+        Err(_) => return Err(7),
     }
 
     space
