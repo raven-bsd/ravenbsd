@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! DTrace kernel provider: probe state, per-CPU rings and the syscall probe.
+//! DTrace kernel provider: probe state, per-CPU rings and the syscall probes.
 //!
 //! The pure registry and ring model lives in `crates/raven-dtrace-core` and is included here with
 //! the same `#[path]` pattern as `raven-evq-core`, so the host tests and the kernel use one
 //! implementation. The provider is clean-room: the Illumos `sys/dtrace_impl.h` notes (per-CPU
-//! buffers, ring wrap, per-buffer drop accounting) informed the design; no Illumos code was
-//! copied.
+//! buffers, ring wrap, per-buffer drop accounting) informed the design, and the separate entry and
+//! return probe pair follows the Illumos `syscall` provider and the NetBSD `trace_enter`/
+//! `trace_exit` record pair; no donor code was copied.
 
 #[path = "../../../crates/raven-dtrace-core/src/lib.rs"]
 pub(crate) mod model;
@@ -29,6 +30,8 @@ pub const RING_CAPACITY: usize = 4096;
 
 /// Bit of the syscall-entry probe in the enabled mask.
 const SYSCALL_BIT: u64 = 1 << model::probe::SYSCALL_ENTRY_ID;
+/// Bit of the syscall-return probe in the enabled mask.
+const SYSCALL_RETURN_BIT: u64 = 1 << model::probe::SYSCALL_RETURN_ID;
 
 /// Per-CPU rings. The producer is the owning CPU; the consumer is serialised by `CONSUMER`.
 static RINGS: [model::Ring<RING_CAPACITY>; MAX_DTRACE_CPUS] =
@@ -73,6 +76,51 @@ pub fn probe_syscall(frame: &SyscallFrame) {
         cpu: cpu as u16,
         probe: model::probe::SYSCALL_ENTRY_ID as u16,
     };
+    publish(cpu, record);
+}
+
+/// Fire the syscall-return probe for a native syscall.
+///
+/// Called after dispatch with the result the caller will receive. The record carries the raw
+/// return value in `arg0` and the errno in `arg1` (zero on success), so a consumer can pair it
+/// with the entry record for the same thread and syscall. The control syscalls are excluded for
+/// the same reason as on entry, and a call that never returns (process or thread exit) produces
+/// no return record.
+pub fn probe_syscall_return(frame: &SyscallFrame, result: &Result<usize, Errno>) {
+    if ENABLED.load(Ordering::Relaxed) & SYSCALL_RETURN_BIT == 0 {
+        return;
+    }
+    let number = usize::try_from(frame.rax).unwrap_or(usize::MAX);
+    if is_control(number) {
+        return;
+    }
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    if cpu >= MAX_DTRACE_CPUS {
+        return;
+    }
+    let (value, errno) = match result {
+        Ok(value) => (*value as u64, 0u64),
+        Err(error) => (error.to_ret() as u64, u64::from(error.0)),
+    };
+    let record = model::Record {
+        sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        timestamp_ns: crate::time::now_ns(),
+        arg0: value,
+        arg1: errno,
+        arg2: 0,
+        arg3: 0,
+        syscall: frame.rax as u32,
+        tid: crate::sched::current_thread()
+            .map(|thread| thread.tid)
+            .unwrap_or(0),
+        cpu: cpu as u16,
+        probe: model::probe::SYSCALL_RETURN_ID as u16,
+    };
+    publish(cpu, record);
+}
+
+/// Push a record into the CPU's ring and wake the consumer on an empty-to-non-empty transition.
+fn publish(cpu: usize, record: model::Record) {
     let Some(ring) = RINGS.get(cpu) else {
         return;
     };
