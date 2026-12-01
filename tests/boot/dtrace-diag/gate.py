@@ -1,24 +1,32 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-"""K661 bootable dtrace diagnostic image gate.
+"""K661/K662 bootable dtrace diagnostic image gate.
 
 Boot the isolated `dtrace-diag` image, then drive the exact operator flow over the
 serial console:
 
-    dtrace -l                 # list the syscall probe
+    dtrace -l                 # list the syscall entry and return probes
     dtrace -e 1               # enable the syscall-entry probe
     /bin/dtrace-probe         # controlled workload; prints its own thread id
-    dtrace -r 8 -t <tid>      # bounded, thread-filtered record set + summary
+    dtrace -r 8 -t <tid>      # bounded, thread-filtered entry record set + summary
+    dtrace -d 1               # disable the entry probe
+    dtrace -c                 # clear the rings
+    dtrace -e 1               # enable entry and return tracing for the failure proof
+    dtrace -e 2
+    /bin/dtrace-probe         # workload ends with a deliberately failing syscall
+    dtrace -r 128 -t <tid>    # entry and return records, including return/errno
     dtrace -s                 # per-CPU ring statistics
     exit 0                    # the one-shot console ends the guest
 
-The gate asserts the exact probe list line, the enable line, the probe's tid line,
-eight `syscall:::entry` records all carrying the probe thread id, the
-`dtrace: thread=<tid> read=... shown=8 dropped=0` summary, the per-CPU statistics and
-`init exited (0)`. A missing staged `dtrace` fails the first expectation.
-Exit codes: 0 pass; 2 setup; 3 image; 10 boot; 11 list; 12 enable; 13 probe;
-14 records; 15 summary; 16 guest exit; 17 panic.
+The gate asserts the exact probe list lines, the enable lines, the probe's tid, eight
+`syscall:::entry` records for the first run, then the entry and return records of the
+second run: the failing syscall's entry record, its `syscall:::return` record with
+`ret=-78 errno=78`, a successful `THREAD_SELF` return carrying the thread id and
+`errno=0`, a summary whose `shown` count equals the printed record lines, the per-CPU
+statistics and `init exited (0)`. A missing staged `dtrace` fails the first
+expectation. Exit codes: 0 pass; 2 setup; 3 image; 10 boot; 11 list; 12 enable;
+13 probe; 14 records; 15 summary; 16 guest exit; 17 panic; 18 return-record.
 """
 
 from __future__ import annotations
@@ -49,6 +57,7 @@ ENABLE = "enable"
 PROBE = "probe"
 RECORDS = "records"
 SUMMARY = "summary"
+RETURN = "return-record"
 GUEST_EXIT = "guest-exit"
 PANIC = "panic"
 
@@ -63,6 +72,7 @@ EXIT_STAGE = {
     SUMMARY: 15,
     GUEST_EXIT: 16,
     PANIC: 17,
+    RETURN: 18,
 }
 
 IMAGE_REL = Path("build") / "dtrace-diag" / "x86_64" / "esp.img"
@@ -70,14 +80,24 @@ DEFAULT_OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 DEFAULT_OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
 
 PROMPT = r"^raven# $"
-PROBE_LIST = r"^1 syscall entry$"
-PROBE_ENABLED = r"^dtrace: probe 1 enabled$"
-PROBE_TID = r"^dtrace-diag-probe: tid=([1-9][0-9]*)$"
-PROBE_DONE = r"^dtrace-diag-probe: done$"
-RING_STATS = r"^cpu 0: produced=[0-9]+ consumed=[0-9]+ dropped=0 capacity=4096$"
-GUEST_EXITED = r"^init exited \(0\)$"
+# Every complete line pattern ends with an explicit newline: `$` alone would also
+# match the still-arriving tail of a line and could capture a truncated tid.
+PROBE_LIST_ENTRY = r"^1 syscall entry\n"
+PROBE_LIST_RETURN = r"^2 syscall return\n"
+PROBE_ENABLED = r"^dtrace: probe {probe} enabled\n"
+PROBE_DISABLED = r"^dtrace: probe 1 disabled\n"
+RINGS_CLEARED = r"^dtrace: rings cleared\n"
+PROBE_TID = r"^dtrace-diag-probe: tid=([1-9][0-9]*)\n"
+PROBE_DONE = r"^dtrace-diag-probe: done\n"
+RING_STATS = r"^cpu 0: produced=[0-9]+ consumed=[0-9]+ dropped=0 capacity=4096\n"
+GUEST_EXITED = r"^init exited \(0\)\n"
 
-RECORD_FIELDS = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=[0-9]+ ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+$"
+RECORD_FIELDS = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=[0-9]+ ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+\n"
+RETURN_RECORD = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=[0-9]+ ret=-?[0-9]+ errno=[0-9]+ ts=[0-9]+\n"
+FAILED_ENTRY = r"^cpu=[0-9]+ probe=1 tid={tid} syscall=32767 ts=[0-9]+ args=0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+,0x[0-9a-f]+\n"
+FAILED_RETURN = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=32767 ret=-78 errno=78 ts=[0-9]+\n"
+SELF_RETURN = r"^cpu=[0-9]+ probe=2 tid={tid} syscall=36 ret={tid} errno=0 ts=[0-9]+\n"
+RECORD_LINE = r"^cpu=[0-9]+ probe=[0-9]+ tid={tid} "
 
 PANIC_PATTERN = r"(?i)kernel panic|panicked at|\bpanic:|EXCEPTION"
 FORBIDDEN_PATTERN = r"(?i)dtrace: cannot|dtrace-diag-probe: fail|rsh: .*not found"
@@ -94,6 +114,12 @@ OPERATOR_COMMANDS = [
     "dtrace -e 1",
     "/bin/dtrace-probe",
     "dtrace -r 8 -t <tid>",
+    "dtrace -d 1",
+    "dtrace -c",
+    "dtrace -e 1",
+    "dtrace -e 2",
+    "/bin/dtrace-probe",
+    "dtrace -r 128 -t <tid>",
     "dtrace -s",
     "exit 0",
 ]
@@ -109,7 +135,7 @@ class GateFailure(Exception):
 
 
 def log(message: str) -> None:
-    print(f"k661: {message}", flush=True)
+    print(f"k662: {message}", flush=True)
 
 
 def utc_now() -> str:
@@ -163,7 +189,7 @@ def default_evidence_dir() -> Path:
     found = find_prjmgmt(LOGICAL_HERE) or find_prjmgmt(ROOT)
     if found is None:
         raise GateFailure(SETUP, "cannot locate ravenbsd-prjmgmt; set RAVEN_EVIDENCE_DIR")
-    return found / "tickets" / "evidence" / "artifacts" / "K661"
+    return found / "tickets" / "evidence" / "artifacts" / "K662"
 
 
 class Serial:
@@ -318,46 +344,107 @@ def write_sums(evidence: Path) -> None:
     (evidence / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def run_flow(serial: Serial) -> dict:
-    serial.expect(PROMPT, BOOT_TIMEOUT, BOOT)
+def send_command(serial: Serial, command: str, pattern: str, stage: str) -> int:
+    """Send one command and wait for its output and the following prompt.
 
-    serial.send("dtrace -l\n")
-    serial.expect(PROBE_LIST, STEP_TIMEOUT, LIST)
-    serial.expect(PROMPT, STEP_TIMEOUT, LIST)
+    Returns the text offset before the command so callers can inspect only this
+    command's output; waiting on `since` keeps every step ordered.
+    """
+    at = serial.mark()
+    serial.send(command + "\n")
+    serial.expect(pattern, STEP_TIMEOUT, stage, since=at)
+    serial.expect(PROMPT, STEP_TIMEOUT, stage, since=at)
+    return at
 
-    serial.send("dtrace -e 1\n")
-    serial.expect(PROBE_ENABLED, STEP_TIMEOUT, ENABLE)
-    serial.expect(PROMPT, STEP_TIMEOUT, ENABLE)
 
+def run_probe(serial: Serial) -> tuple[int, int]:
+    """Run the controlled probe and return its thread id and output offset."""
+    at = serial.mark()
     serial.send("/bin/dtrace-probe\n")
-    probe = serial.expect(PROBE_TID, PROBE_TIMEOUT, PROBE)
+    probe = serial.expect(PROBE_TID, PROBE_TIMEOUT, PROBE, since=at)
     tid = int(probe.group(1))
     if tid == 0:
         raise GateFailure(PROBE, "probe reported thread id zero")
-    serial.expect(PROBE_DONE, PROBE_TIMEOUT, PROBE)
-    serial.expect(PROMPT, STEP_TIMEOUT, PROBE)
+    serial.expect(PROBE_DONE, PROBE_TIMEOUT, PROBE, since=at)
+    serial.expect(PROMPT, STEP_TIMEOUT, PROBE, since=at)
+    return tid, at
 
+
+def run_flow(serial: Serial) -> dict:
+    serial.expect(PROMPT, BOOT_TIMEOUT, BOOT)
+
+    at = serial.mark()
+    serial.send("dtrace -l\n")
+    serial.expect(PROBE_LIST_ENTRY, STEP_TIMEOUT, LIST, since=at)
+    serial.expect(PROBE_LIST_RETURN, STEP_TIMEOUT, LIST, since=at)
+    serial.expect(PROMPT, STEP_TIMEOUT, LIST, since=at)
+
+    send_command(serial, "dtrace -e 1", PROBE_ENABLED.format(probe=1), ENABLE)
+
+    tid, _ = run_probe(serial)
     command = f"dtrace -r 8 -t {tid}"
     records_at = serial.mark()
     serial.send(command + "\n")
     summary = re.compile(
-        rf"^dtrace: thread={tid} read=[0-9]+ shown=8 dropped=0$", re.MULTILINE
+        rf"^dtrace: thread={tid} read=[0-9]+ shown=8 dropped=0\n", re.MULTILINE
     )
-    serial.expect(summary.pattern, STEP_TIMEOUT, SUMMARY)
+    serial.expect(summary.pattern, STEP_TIMEOUT, SUMMARY, since=records_at)
+    serial.expect(PROMPT, STEP_TIMEOUT, SUMMARY, since=records_at)
     segment = serial.text[records_at:]
     record = re.compile(RECORD_FIELDS.format(tid=tid), re.MULTILINE)
-    shown = len(record.findall(segment))
-    if shown != 8:
-        raise GateFailure(RECORDS, f"expected 8 filtered records, saw {shown}")
-    serial.expect(PROMPT, STEP_TIMEOUT, SUMMARY)
+    entry_shown = len(record.findall(segment))
+    if entry_shown != 8:
+        raise GateFailure(RECORDS, f"expected 8 filtered records, saw {entry_shown}")
 
-    serial.send("dtrace -s\n")
-    serial.expect(RING_STATS, STEP_TIMEOUT, SUMMARY)
-    serial.expect(PROMPT, STEP_TIMEOUT, SUMMARY)
+    # K662: enter a fresh ring and trace both directions, then prove the failing
+    # syscall's entry record and its return record with the raw value and errno.
+    send_command(serial, "dtrace -d 1", PROBE_DISABLED, ENABLE)
+    send_command(serial, "dtrace -c", RINGS_CLEARED, ENABLE)
+    send_command(serial, "dtrace -e 1", PROBE_ENABLED.format(probe=1), ENABLE)
+    send_command(serial, "dtrace -e 2", PROBE_ENABLED.format(probe=2), ENABLE)
+
+    return_tid, _ = run_probe(serial)
+    return_command = f"dtrace -r 128 -t {return_tid}"
+    records_at = serial.mark()
+    serial.send(return_command + "\n")
+    return_summary = re.compile(
+        rf"^dtrace: thread={return_tid} read=[0-9]+ shown=([0-9]+) dropped=0\n",
+        re.MULTILINE,
+    )
+    summary_match = serial.expect(
+        return_summary.pattern, STEP_TIMEOUT, SUMMARY, since=records_at
+    )
+    serial.expect(PROMPT, STEP_TIMEOUT, SUMMARY, since=records_at)
+    segment = serial.text[records_at:]
+    printed = len(
+        re.findall(RECORD_LINE.format(tid=return_tid), segment, re.MULTILINE)
+    )
+    shown = int(summary_match.group(1))
+    if printed != shown:
+        raise GateFailure(
+            RETURN, f"summary shown={shown} but {printed} record lines were printed"
+        )
+    if not re.search(RETURN_RECORD.format(tid=return_tid), segment, re.MULTILINE):
+        raise GateFailure(RETURN, "no syscall return record for the probe thread")
+    if not re.search(FAILED_ENTRY.format(tid=return_tid), segment, re.MULTILINE):
+        raise GateFailure(RETURN, "no entry record for the failing syscall")
+    if not re.search(FAILED_RETURN.format(tid=return_tid), segment, re.MULTILINE):
+        raise GateFailure(RETURN, "no return/errno record for the failing syscall")
+    if not re.search(SELF_RETURN.format(tid=return_tid), segment, re.MULTILINE):
+        raise GateFailure(RETURN, "no successful return record with the thread id")
+
+    send_command(serial, "dtrace -s", RING_STATS, SUMMARY)
 
     serial.send("exit 0\n")
     serial.expect(GUEST_EXITED, GUEST_EXIT_TIMEOUT, GUEST_EXIT)
-    return {"probe_tid": tid, "read_command": command, "filtered_records": shown}
+    return {
+        "probe_tid": tid,
+        "read_command": command,
+        "filtered_records": entry_shown,
+        "return_tid": return_tid,
+        "return_command": return_command,
+        "return_records": printed,
+    }
 
 
 def run(args: argparse.Namespace) -> int:
@@ -440,7 +527,7 @@ def run(args: argparse.Namespace) -> int:
 
     elapsed = round(time.monotonic() - started, 1)
     record = {
-        "ticket": "K661",
+        "ticket": "K662",
         "arch": args.arch,
         "accel": accel,
         "started_utc": started_utc,
@@ -453,6 +540,9 @@ def run(args: argparse.Namespace) -> int:
         "probe_tid": flow.get("probe_tid"),
         "read_command": flow.get("read_command"),
         "filtered_records": flow.get("filtered_records"),
+        "return_tid": flow.get("return_tid"),
+        "return_command": flow.get("return_command"),
+        "return_records": flow.get("return_records"),
         "serial": serial_path.name,
         "serial_bytes": len(serial_bytes),
         "serial_sha256": sha256_file(serial_path),
@@ -468,6 +558,8 @@ def run(args: argparse.Namespace) -> int:
     if failure is None:
         log(
             f"PASS tid={flow.get('probe_tid')} records={flow.get('filtered_records')} "
+            f"return_tid={flow.get('return_tid')} "
+            f"return_records={flow.get('return_records')} "
             f"elapsed={elapsed}s serial={serial_path.name}"
         )
         return 0
