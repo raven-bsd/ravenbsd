@@ -617,12 +617,18 @@ def run(args: argparse.Namespace) -> int:
                 f"deliberate failing call exited {trace_status}, expected 1",
             )
         run_over_ssh(host_port, steps[2], attempt, ssh_timeout, TRACE)
-        run_over_ssh(host_port, steps[3], attempt, ssh_timeout, TRACE)
+        # The two reads consume the whole ring; they must not be retried after the
+        # first attempt has drained it. One long session prints the records to the
+        # console, then the console wait below proves the read completed.
+        read_timeout = 600 if args.accel == "tcg" else 300
+        host_ssh_pty(
+            host_port, TRACE_USER, SSH_PASSWORD, steps[3], read_timeout, read_timeout
+        )
         trace_text = collect_console(
             serial,
             at,
             r"(?m)^dtrace: thread=all read=0 shown=0 dropped=0$",
-            900 if args.accel == "tcg" else 240,
+            read_timeout,
             RECORDS,
         )
         trace_path.write_text(trace_text, encoding="utf-8")
