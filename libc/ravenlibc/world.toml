@@ -3129,7 +3129,7 @@ needs = []
 optional = false
 stresses = "`ioctl`"
 configure = []
-cflags = ["-D_HAVE_CCISS"]
+cflags = ["-D_HAVE_CCISS", "-DHAVE_LINUX_CCISS_IOCTL_H", "-D__linux__=1"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
