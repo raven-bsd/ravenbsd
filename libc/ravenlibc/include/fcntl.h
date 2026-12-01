@@ -55,7 +55,7 @@ struct flock {
 	pid_t l_pid;
 };
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 int creat(const char *, mode_t);
 int fcntl(int, int, ...);
 int open(const char *, int, ...);

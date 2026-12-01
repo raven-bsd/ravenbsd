@@ -136,7 +136,7 @@ struct sockaddr_storage {
 	unsigned long __ss_align;
 };
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 int socket (int, int, int);
 int socketpair (int, int, int, int [2]);
 
