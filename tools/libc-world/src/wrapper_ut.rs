@@ -91,7 +91,7 @@ if [ "$mode" = compile ]; then
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
 if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
-if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
+if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc -lunwind -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
 BUILTINS=
 if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
 BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
@@ -127,7 +127,8 @@ fn the_dynamic_wrapper_uses_scrt1_and_pie() {
     assert!(script.contains("-pie"));
     assert!(script.contains("-Wl,-dynamic-linker,/libexec/ld-elf.so.1"));
     assert!(script.contains("-L\"$SYSROOT/lib\""));
-    assert!(!script.contains("BUILTINS"));
+    assert!(script.contains("libclang_rt.builtins.a"));
+    assert!(script.contains("-lunwind"));
 }
 
 #[test]
@@ -160,7 +161,7 @@ fn the_wrapper_never_inherits_a_host_target_define() {
 #[test]
 fn the_cxx_driver_uses_the_target_libcxx_only() {
     let script = cxx_wrapper_script(Path::new("/w/sysroot"));
-    assert!(script.contains("-stdlib=libc++"));
+    assert!(!script.contains("-stdlib=libc++"));
     assert!(script.contains("-I\"$SYSROOT/usr/include/c++/v1\""));
     assert!(script.contains("-lc++ -lcxxrt -lunwind"));
     assert!(script.contains("if [ \"$a\" = -nostdinc++ ]; then CXXINC=; fi"));
@@ -691,7 +692,7 @@ fn a_dynamic_link_uses_the_loader_and_scrt1() {
 }
 
 #[test]
-fn a_shared_link_has_no_start_files_and_no_libc() {
+fn a_shared_link_has_no_start_files_but_links_the_shared_runtime() {
     if !require(&["sh"]) {
         return;
     }
@@ -703,7 +704,8 @@ fn a_shared_link_has_no_start_files_and_no_libc() {
     assert!(args.contains(&"-shared".to_string()));
     assert!(args.contains(&"-nostdlib".to_string()));
     assert!(args.contains(&"-nostartfiles".to_string()));
-    assert!(!args.contains(&"-lc".to_string()));
+    assert!(args.contains(&"-lc".to_string()));
+    assert!(args.contains(&"-lunwind".to_string()));
     assert!(args.contains(&"-L/w/sysroot/usr/lib".to_string()));
 }
 
