@@ -78,7 +78,7 @@ mod program {
     use raven_dtrace_user::abi::{name, provider};
     use raven_dtrace_user::sys::SyscallKernel;
     use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, parse_args};
-    use raven_proto_fs::{O_APPEND, O_CREAT, O_WRONLY};
+    use raven_proto_fs::{O_CREAT, O_WRONLY};
     use raven_rt::entry;
 
     use crate::{Output, split_output};
@@ -154,13 +154,19 @@ mod program {
         }
         let mut sink = match output {
             Output::Console => Sink::Console,
-            Output::File(path) => match raven_rt::fs::open(path, O_WRONLY | O_CREAT | O_APPEND) {
-                Ok(file) => Sink::File(file),
-                Err(error) => {
-                    raven_rt::eprintln!("dtrace: {path}: {}", error.description());
-                    return 1;
+            Output::File(path) => {
+                // The K66 client/server open contract carries only the legacy
+                // read/write/create bits, so an existing file is removed first to give
+                // `-o` a fresh output file on every run.
+                let _ = raven_rt::fs::unlink(path);
+                match raven_rt::fs::open(path, O_WRONLY | O_CREAT) {
+                    Ok(file) => Sink::File(file),
+                    Err(error) => {
+                        raven_rt::eprintln!("dtrace: {path}: {}", error.description());
+                        return 1;
+                    }
                 }
-            },
+            }
         };
         let consumer = Consumer::new(SyscallKernel);
         let mut status = 0;
