@@ -399,6 +399,7 @@ def run_flow(serial: Serial) -> dict:
     send_command(serial, "dtrace -d 1", PROBE_DISABLED, ENABLE)
     send_command(serial, "dtrace -c", RINGS_CLEARED, ENABLE)
     send_command(serial, "dtrace -e 1", PROBE_ENABLED.format(probe=1), ENABLE)
+    send_command(serial, "dtrace -e 2", PROBE_ENABLED.format(probe=2), ENABLE)
 
     return_tid, _ = run_probe(serial)
     return_command = f"dtrace -r 128 -t {return_tid}"
