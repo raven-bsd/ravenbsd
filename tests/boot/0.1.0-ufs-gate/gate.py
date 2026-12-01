@@ -86,6 +86,24 @@ def smp_args(smp):
     return ["-smp", str(smp)]
 
 
+SSH_ATTEMPT_TIMEOUT_SECS = {"kvm": 15, "tcg": 180}
+
+
+def ssh_attempt_timeout(accel):
+    """Per-attempt host SSH timeout in seconds for one accelerator.
+
+    TCG interprets every guest instruction, so reaching the banner from
+    `sshd-session` (an 8 MiB static OpenSSH image plus the host-key load) takes
+    far longer than under KVM. The KVM-sized attempt window aborts the
+    connection before the banner and the gate then loops on a service that is
+    only slow, so each cell uses its own measured window.
+    """
+    try:
+        return SSH_ATTEMPT_TIMEOUT_SECS[accel]
+    except KeyError:
+        raise ValueError(f"unsupported accelerator `{accel}`")
+
+
 def qemu_args(arch, accel, smp, esp, disk, vars_path, code_path, mutation, host_port=None):
     """Build the QEMU argv for the UFS gate.
 
@@ -402,10 +420,11 @@ def run(args):
         stage = "ssh"
         accept_rc = None
         accept_output = ""
+        attempt = ssh_attempt_timeout(args.accel)
         deadline = time.monotonic() + args.ssh_timeout
         while time.monotonic() < deadline:
             accept_rc, accept_output = host_ssh(
-                host_port, SSH_PASSWORD, "echo " + SSH_MARKER, 15
+                host_port, SSH_PASSWORD, "echo " + SSH_MARKER, attempt
             )
             if accept_rc == 0 and SSH_MARKER in accept_output:
                 break
@@ -414,7 +433,7 @@ def run(args):
         if accept_rc is None:
             raise GateFailure("ssh", f"sshd did not accept a command on 127.0.0.1:{host_port}")
         refuse_rc, refuse_output = host_ssh(
-            host_port, "wrong-password", "echo " + SSH_MARKER, 15
+            host_port, "wrong-password", "echo " + SSH_MARKER, attempt
         )
         ssh_accepted = {"exit": accept_rc, "output": accept_output.strip()}
         ssh_refused = {"exit": refuse_rc, "output": refuse_output.strip()}

@@ -70,6 +70,21 @@ class SmpArgsTest(unittest.TestCase):
             gate.smp_args("4")
 
 
+class SshAttemptTimeoutTest(unittest.TestCase):
+    def test_kvm_window(self):
+        self.assertEqual(gate.ssh_attempt_timeout("kvm"), 15)
+
+    def test_tcg_window_is_the_long_one(self):
+        self.assertEqual(gate.ssh_attempt_timeout("tcg"), 180)
+        self.assertGreater(
+            gate.ssh_attempt_timeout("tcg"), gate.ssh_attempt_timeout("kvm")
+        )
+
+    def test_unknown_accelerator_is_rejected(self):
+        with self.assertRaises(ValueError):
+            gate.ssh_attempt_timeout("hvf")
+
+
 class QemuArgsTest(unittest.TestCase):
     def args(self, accel, smp=4, mutation="none", host_port=None):
         return gate.qemu_args(
