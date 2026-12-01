@@ -26,7 +26,8 @@ optional = false
 stresses = "`fts`, `stat`, `getopt_long`, locale, iconv, `strtod`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["SUBDIRS=po ."]
+install_args = ["SUBDIRS=po ."]
 jobs_make = 4
 tests = "none"
 
