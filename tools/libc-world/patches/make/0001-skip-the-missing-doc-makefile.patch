@@ -1,4 +1,4 @@
-Reason: platform: the Debian make tarball omits doc/Makefile.in; skip the documentation subdirectory
+Reason: platform: the Debian dfsg make tarball omits the GFDL documentation tree; the make binary and all make features build, but the missing doc subdirectory and man page cannot be generated from this input
 Class: platform
 --- a/configure
 +++ b/configure
@@ -21,12 +21,15 @@ Class: platform
  
 --- a/Makefile.in
 +++ b/Makefile.in
-@@ -530,7 +530,7 @@
+@@ -530,9 +530,9 @@
  top_srcdir = @top_srcdir@
  AUTOMAKE_OPTIONS = dist-lzip silent-rules std-options subdir-objects nostdinc
  ACLOCAL_AMFLAGS = -I m4
 -SUBDIRS = lib po doc
 +SUBDIRS = lib po
  include_HEADERS = src/gnumake.h
- man_MANS = doc/make.1
+-man_MANS = doc/make.1
++man_MANS =
  make_SRCS = src/ar.c src/arscan.c src/commands.c src/commands.h \
+ 		src/debug.h src/default.c src/dep.h src/dir.c src/expand.c \
+ 		src/file.c src/filedef.h src/function.c src/getopt.c \

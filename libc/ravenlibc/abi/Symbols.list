@@ -151,6 +151,7 @@ bind
 bind_textdomain_codeset
 bindtextdomain
 brk
+bsd_signal
 bsearch
 btowc
 bzero
