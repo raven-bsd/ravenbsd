@@ -18,3 +18,4 @@ pub(crate) mod wcstod;
 pub(crate) mod wcstold;
 pub(crate) mod wcstoll;
 pub(crate) mod wcwidth;
+pub(crate) mod wmempcpy;

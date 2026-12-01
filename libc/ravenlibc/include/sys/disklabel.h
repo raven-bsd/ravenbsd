@@ -5,6 +5,10 @@
  * 133344405f532bd54ff3629a77d4c4e062f01fdb (BSD-3-Clause, tier A, DR-69).
  * The include dependencies sys/ioccom.h and sys/disk/bsd.h are copied at the
  * same donor revision; PROVENANCE.toml records all three files.
+ * K600-55 adds DIOCGDINFO from netbsd:sys/sys/dkio.h @
+ * 36eddebcc36cb0775aa2962005b9c05419a6ff01 and openbsd:sys/sys/dkio.h @
+ * 4ce71f2817f675745b0596aaf04de4a122b1cc52 (BSD-3-Clause, reference-only);
+ * no other line of the FreeBSD file changes.
  *
  * Copyright (c) 1987, 1988, 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -44,6 +48,13 @@
 #include <sys/ioccom.h>
 
 #include <sys/disk/bsd.h>
+
+/*
+ * Net/OpenBSD <sys/dkio.h>: read the disk label into the caller's struct.
+ * dosfstools' BSD size probe issues this ioctl against a raw disk; the
+ * struct disklabel layout comes from the FreeBSD <sys/disk/bsd.h> above.
+ */
+#define	DIOCGDINFO	_IOR('d', 101, struct disklabel)
 
 /* Disk description table, see disktab(5) */
 #define	_PATH_DISKTAB	"/etc/disktab"

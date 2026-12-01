@@ -172,7 +172,7 @@ fn a_relative_symlink_that_climbs_out_is_refused() {
 }
 
 #[test]
-fn two_top_level_entries_are_a_layout_error() {
+fn two_top_level_entries_are_a_flat_archive() {
     let temp = TempDir::new("tar-two");
     let root = temp.join("build");
     fs::create_dir_all(root.join("one")).expect("one");
@@ -187,8 +187,8 @@ fn two_top_level_entries_are_a_layout_error() {
         return;
     }
     let entries = list("tar", &tarball).expect("list");
-    let problem = check(&entries).expect_err("layout");
-    assert_eq!(problem.status(), "tarball-layout");
+    check(&entries).expect("a flat archive must be accepted");
+    assert!(!has_single_root(&entries));
 }
 
 #[test]
@@ -229,6 +229,68 @@ fn file_sha256_matches_the_known_digest() {
 }
 
 #[test]
+fn a_multi_root_archive_is_accepted() {
+    let temp = TempDir::new("tar-multi");
+    let flat = temp.join("flat");
+    fs::create_dir_all(flat.join("config")).expect("flat tree");
+    write(&flat.join("alloc.c"), "src\n");
+    write(&flat.join("config/enable.m4"), "m4\n");
+    let tarball = temp.join("flat.tar.gz");
+    if !tar_command(
+        &[
+            "czf",
+            tarball.to_str().expect("path"),
+            "-C",
+            flat.to_str().expect("path"),
+            "alloc.c",
+            "config",
+        ],
+        temp.path(),
+    ) {
+        return;
+    }
+    let entries = list("tar", &tarball).expect("list");
+    check(&entries).expect("multi-root archive must be accepted");
+    assert!(!has_single_root(&entries));
+}
+
+#[test]
+fn a_flat_archive_extracts_without_stripping() {
+    let temp = TempDir::new("tar-flat");
+    let flat = temp.join("flat");
+    fs::create_dir_all(flat.join("config")).expect("flat tree");
+    write(&flat.join("alloc.c"), "src\n");
+    write(&flat.join("config/enable.m4"), "m4\n");
+    let tarball = temp.join("flat.tar.gz");
+    if !tar_command(
+        &[
+            "czf",
+            tarball.to_str().expect("path"),
+            "-C",
+            flat.to_str().expect("path"),
+            "alloc.c",
+            "config",
+        ],
+        temp.path(),
+    ) {
+        return;
+    }
+    let entries = list("tar", &tarball).expect("list");
+    assert!(!has_single_root(&entries));
+    let dest = temp.join("dest");
+    fs::create_dir_all(&dest).expect("dest");
+    extract("tar", &tarball, &dest, false).expect("extract");
+    assert_eq!(
+        fs::read_to_string(dest.join("alloc.c")).expect("read"),
+        "src\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dest.join("config/enable.m4")).expect("read"),
+        "m4\n"
+    );
+}
+
+#[test]
 fn extract_strips_one_component() {
     let temp = TempDir::new("tar-extract");
     let root = make_tree(&temp);
@@ -238,7 +300,7 @@ fn extract_strips_one_component() {
     }
     let dest = temp.join("dest");
     fs::create_dir_all(&dest).expect("dest");
-    extract("tar", &tarball, &dest).expect("extract");
+    extract("tar", &tarball, &dest, true).expect("extract");
     assert_eq!(
         fs::read_to_string(dest.join("a.txt")).expect("read"),
         "hello\n"

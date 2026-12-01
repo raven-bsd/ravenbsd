@@ -151,6 +151,7 @@ void syslog (int, const char *, ...);
 #include <bits/alltypes.h>
 void vsyslog (int, const char *, va_list);
 void vsyslog_r (int, struct syslog_data *, const char *, va_list);
+void syslog_r (int, struct syslog_data *, const char *, ...);
 #if defined(SYSLOG_NAMES)
 #define	INTERNAL_NOPRI 0x10
 #define	INTERNAL_MARK (LOG_NFACILITIES<<3)
