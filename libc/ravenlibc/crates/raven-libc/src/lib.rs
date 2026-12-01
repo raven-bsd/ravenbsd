@@ -103,11 +103,11 @@ pub(crate) mod locale;
 pub(crate) mod malloc;
 #[cfg(target_os = "none")]
 pub(crate) mod math;
-pub(crate) mod stdbit;
 #[cfg(target_os = "none")]
 pub(crate) mod netdb;
 #[cfg(target_os = "none")]
 pub(crate) mod panic;
+pub(crate) mod stdbit;
 // P1c's ABI-ready exports. The host build compiles the module for its unit tests too; the
 // `no_mangle` attribute is target-only.
 #[cfg(test)]

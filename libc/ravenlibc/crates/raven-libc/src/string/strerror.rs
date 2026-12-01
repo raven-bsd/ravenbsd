@@ -57,5 +57,3 @@ pub unsafe extern "C" fn __xpg_strerror_r(e: c_int, buf: *mut c_char, n: usize) 
     // SAFETY: the caller's contract is the strerror_r(3) contract.
     unsafe { raven_libc_str::raw::strerror_r(e, buf.cast(), n) }
 }
-
-

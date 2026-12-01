@@ -10,8 +10,8 @@ use core::ffi::c_char;
 
 use raven_libc_abi::structs::Tm as AbiTm;
 use raven_libc_time::locale::CLocale;
-use raven_libc_time::tz::NO_ZONE;
 use raven_libc_time::strftime::StrftimeCtx;
+use raven_libc_time::tz::NO_ZONE;
 
 use super::{TzHandle, convert, load_state, read_abi_tm};
 

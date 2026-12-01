@@ -18,7 +18,10 @@ use super::{GLOBAL_SENTINEL, current_locale, current_table};
 /// `locale` is NULL, `LC_GLOBAL_LOCALE` or a locale object from this libc.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getlocalename_l(cat: c_int, locale: *mut c_void) -> *const c_char {
-    let Some(category) = usize::try_from(cat).ok().filter(|value| *value < LC_ALL as usize) else {
+    let Some(category) = usize::try_from(cat)
+        .ok()
+        .filter(|value| *value < LC_ALL as usize)
+    else {
         crate::ffi::errno::set(Errno::from_generated(raven_libc_abi::errno::EINVAL));
         return ptr::null();
     };

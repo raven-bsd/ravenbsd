@@ -16,10 +16,9 @@ pub mod q {
     /// `stream` is NULL or a FILE from this libc.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn __fsetlocking(stream: *mut c_void, kind: c_int) -> c_int {
-        super::super::file(stream).map_or(
-            raven_libc_stdio::ext::FSETLOCKING_INTERNAL,
-            |target| raven_libc_stdio::ext::__fsetlocking(target, kind),
-        )
+        super::super::file(stream).map_or(raven_libc_stdio::ext::FSETLOCKING_INTERNAL, |target| {
+            raven_libc_stdio::ext::__fsetlocking(target, kind)
+        })
     }
 
     /// `__freading`: whether the stream was last used for reading.
@@ -28,8 +27,9 @@ pub mod q {
     /// `stream` is NULL or a FILE from this libc.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn __freading(stream: *mut c_void) -> c_int {
-        super::super::file(stream)
-            .map_or(0, |target| c_int::from(raven_libc_stdio::ext::__freading(target)))
+        super::super::file(stream).map_or(0, |target| {
+            c_int::from(raven_libc_stdio::ext::__freading(target))
+        })
     }
 
     /// `__fwriting`: whether the stream was last used for writing.
@@ -38,8 +38,9 @@ pub mod q {
     /// `stream` is NULL or a FILE from this libc.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn __fwriting(stream: *mut c_void) -> c_int {
-        super::super::file(stream)
-            .map_or(0, |target| c_int::from(raven_libc_stdio::ext::__fwriting(target)))
+        super::super::file(stream).map_or(0, |target| {
+            c_int::from(raven_libc_stdio::ext::__fwriting(target))
+        })
     }
 }
 
@@ -53,8 +54,7 @@ pub mod r {
     /// `stream` is NULL or a FILE from this libc.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn __freadahead(stream: *mut c_void) -> usize {
-        super::super::file(stream)
-            .map_or(0, |target| raven_libc_stdio::ext::__freadahead(target))
+        super::super::file(stream).map_or(0, |target| raven_libc_stdio::ext::__freadahead(target))
     }
 
     /// `fpurge`: discard buffered input and output without writing.
