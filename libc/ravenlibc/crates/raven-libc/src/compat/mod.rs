@@ -193,7 +193,6 @@ pub mod login_tty;
 pub mod mallinfo;
 pub mod mallinfo2;
 pub mod mntent_state;
-pub mod mremap;
 pub mod ntp_adjtime;
 pub mod nvis;
 pub mod openpty;

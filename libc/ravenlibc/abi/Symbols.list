@@ -933,7 +933,6 @@ mlock2
 mlockall
 mmap
 mmap64
-mremap
 modf
 modff
 modfl
