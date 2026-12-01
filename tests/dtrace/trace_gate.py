@@ -455,124 +455,91 @@ def host_ssh_pty(
     return 255, output
 
 
-def run_and_read(
-    port: int,
-    command: str,
-    path: str,
-    attempt: int,
-    ssh_timeout: int,
-    stage: str,
-) -> tuple[str, int]:
-    """Run `command` as root, then read `path` back over SSH as raven."""
+def run_guest_command(
+    port: int, command: str, attempt: int, ssh_timeout: int, stage: str
+) -> str:
+    """Run one command as the trace user over SSH, retrying the session."""
     deadline = time.monotonic() + ssh_timeout
     last = f"no attempt completed for {stage}"
     while time.monotonic() < deadline:
         rc, output = host_ssh_pty(
             port, TRACE_USER, SSH_PASSWORD, command, attempt, attempt
         )
-        if rc != 0:
-            last = f"guest command exited {rc}"
-            time.sleep(0.5)
-            continue
-        read_rc, read_output = host_ssh_pty(
-            port, READ_USER, SSH_PASSWORD, f"cat {path}", attempt, attempt
-        )
-        if read_rc == 0 and read_output.strip() != "":
-            return read_output, rc
-        last = f"read-back exited {read_rc} for {path}"
+        if rc == 0:
+            return output
+        last = f"guest command exited {rc}"
         time.sleep(0.5)
     raise GateFailure(stage, last)
 
 
-def run_list(port: int, attempt: int, ssh_timeout: int) -> str:
-    command = f"/bin/dtrace -l -o {LIST_FILE}"
-    listed, _ = run_and_read(port, command, LIST_FILE, attempt, ssh_timeout, LIST)
-    expect_line(listed, "1 syscall entry", LIST)
-    expect_line(listed, "2 syscall return", LIST)
-    return listed
-
-
-def run_trace(
-    port: int,
-    attempt: int,
-    ssh_timeout: int,
-    open_syscall: int,
-    enoent: int,
-    open_name: str,
-) -> tuple[str, dict]:
-    """Drive the entry/return trace and read every output file back over SSH."""
+def read_files(
+    port: int, paths: list[str], attempt: int, ssh_timeout: int, stage: str
+) -> str:
+    """Read several guest files in one SSH session, in the given order."""
+    command = "; ".join(f"cat {path}" for path in paths)
     deadline = time.monotonic() + ssh_timeout
-    last = "no attempt completed for the trace"
+    last = f"no read-back completed for {stage}"
     while time.monotonic() < deadline:
-        rc, _output = host_ssh_pty(
-            port, TRACE_USER, SSH_PASSWORD, trace_command(), attempt, attempt
+        rc, output = host_ssh_pty(
+            port, READ_USER, SSH_PASSWORD, command, attempt, attempt
         )
-        if rc != 0:
-            last = f"trace command exited {rc}"
-            time.sleep(0.5)
-            continue
-        parts = []
-        complete = True
-        for path in trace_files():
-            read_rc, read_output = host_ssh_pty(
-                port, READ_USER, SSH_PASSWORD, f"cat {path}", attempt, attempt
-            )
-            if read_rc != 0:
-                last = f"read-back exited {read_rc} for {path}"
-                complete = False
-                break
-            parts.append(read_output)
-        if not complete:
-            time.sleep(0.5)
-            continue
-        text = "\n".join(parts)
-        return text, analyze_trace(text, open_syscall, enoent, open_name)
-    raise GateFailure(TRACE, last)
+        if rc == 0 and output.strip() != "":
+            return output
+        last = f"read-back exited {rc}"
+        time.sleep(0.5)
+    raise GateFailure(stage, last)
+
+
+def run_list_command(port: int, attempt: int, ssh_timeout: int) -> None:
+    run_guest_command(
+        port, f"/bin/dtrace -l -o {LIST_FILE}", attempt, ssh_timeout, LIST
+    )
+
+
+def run_trace_command(port: int, attempt: int, ssh_timeout: int) -> None:
+    run_guest_command(port, trace_command(), attempt, ssh_timeout, TRACE)
+
+
+def read_trace(
+    port: int, attempt: int, ssh_timeout: int, open_syscall: int, enoent: int, open_name: str
+) -> tuple[str, dict]:
+    """Read the probe list and every trace file in one SSH session and judge it."""
+    text = read_files(
+        port,
+        [LIST_FILE, *trace_files()],
+        attempt,
+        ssh_timeout,
+        TRACE,
+    )
+    expect_line(text, "1 syscall entry", LIST)
+    expect_line(text, "2 syscall return", LIST)
+    return text, analyze_trace(text, open_syscall, enoent, open_name)
 
 
 def run_negative(port: int, attempt: int, ssh_timeout: int) -> tuple[str, int]:
-    """Run the invalid-probe control and read its diagnostic over SSH."""
-    deadline = time.monotonic() + ssh_timeout
-    last = "no attempt completed for the negative control"
+    """Run the invalid-probe control and read its files in one SSH session."""
+    output = run_guest_command(
+        port, negative_command(), attempt, ssh_timeout, NEGATIVE
+    )
     status: int | None = None
-    while time.monotonic() < deadline:
-        rc, output = host_ssh_pty(
-            port, TRACE_USER, SSH_PASSWORD, negative_command(), attempt, attempt
-        )
-        if rc != 0:
-            last = f"negative command exited {rc}"
-            time.sleep(0.5)
-            continue
-        for line in output.splitlines():
-            if line.startswith("K600-124-INVALID-STATUS="):
-                status = int(line.split("=", 1)[1])
-        if status is None:
-            last = "negative-control status did not return over SSH"
-            time.sleep(0.5)
-            continue
-        break
+    for line in output.splitlines():
+        if line.startswith("K600-124-INVALID-STATUS="):
+            status = int(line.split("=", 1)[1])
     if status is None:
-        raise GateFailure(NEGATIVE, last)
+        raise GateFailure(NEGATIVE, "negative-control status did not return over SSH")
     if status != 1:
         raise GateFailure(
             NEGATIVE, f"invalid probe exit status is {status}, expected 1"
         )
-    read_rc, negative = host_ssh_pty(
-        port, READ_USER, SSH_PASSWORD, f"cat {NEGATIVE_FILE}", attempt, attempt
+    files = read_files(
+        port, [NEGATIVE_FILE, USABLE_FILE], attempt, ssh_timeout, NEGATIVE
     )
-    if read_rc != 0:
-        raise GateFailure(NEGATIVE, f"cannot read back {NEGATIVE_FILE}")
-    if f"dtrace: cannot enable probe {INVALID_PROBE}" not in negative.splitlines():
+    if f"dtrace: cannot enable probe {INVALID_PROBE}" not in files.splitlines():
         raise GateFailure(
             NEGATIVE, "invalid probe did not produce a stable diagnostic"
         )
-    usable_rc, usable = host_ssh_pty(
-        port, READ_USER, SSH_PASSWORD, f"cat {USABLE_FILE}", attempt, attempt
-    )
-    if usable_rc != 0:
-        raise GateFailure(NEGATIVE, f"cannot read back {USABLE_FILE}")
-    expect_line(usable, "1 syscall entry", NEGATIVE)
-    return negative, status
+    expect_line(files, "1 syscall entry", NEGATIVE)
+    return files, status
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -662,8 +629,8 @@ def run(args: argparse.Namespace) -> int:
     shutil.copyfile(disk, run_disk)
 
     attempt = TRACE_SSH_ATTEMPT[args.accel]
-    ssh_timeout = 240 if args.accel == "kvm" else 1400
-    total_timeout = 300 if args.accel == "kvm" else 900
+    ssh_timeout = 240 if args.accel == "kvm" else 600
+    total_timeout = 300 if args.accel == "kvm" else 1200
     host_port = s786.pick_host_port()
     argv = s786.qemu_args(
         ARCH,
@@ -708,10 +675,9 @@ def run(args: argparse.Namespace) -> int:
         serial.send(f"echo {SESSION_MARKER}")
         serial.expect(rf"(?m)^{SESSION_MARKER}$", 30, BOOT)
 
-        listed = run_list(host_port, attempt, ssh_timeout)
-        (out / f"list-{suffix}.log").write_text(listed, encoding="utf-8")
-
-        trace_text, analysis = run_trace(
+        run_list_command(host_port, attempt, ssh_timeout)
+        run_trace_command(host_port, attempt, ssh_timeout)
+        trace_text, analysis = read_trace(
             host_port, attempt, ssh_timeout, open_syscall, enoent, open_name
         )
         trace_path.write_text(trace_text, encoding="utf-8")
