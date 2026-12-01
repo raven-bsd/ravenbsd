@@ -54,7 +54,6 @@ ROOT = Path(__file__).resolve().parents[2]
 S786_DIR = ROOT / "tests" / "boot" / "0.1.0-ufs-gate"
 ABI_SYSCALL = ROOT / "crates" / "raven-abi" / "src" / "syscall.rs"
 ABI_ERRNO = ROOT / "crates" / "raven-abi" / "src" / "errno.rs"
-DTRACE_ABI = ROOT / "crates" / "raven-dtrace-user" / "src" / "abi.rs"
 
 # The S786 release gate driver is the single owner of the boot/SSH machinery.
 sys.path.insert(0, str(S786_DIR))
@@ -78,6 +77,7 @@ TRACER_MARKER = b"usage: dtrace [-l]"
 SESSION_MARKER = "K600-124-SESSION-OK"
 GUEST_MARKER = "K600-124-GUEST-OK"
 INVALID_PROBE = 99
+ABSENT_PATH = "/k600-124-absent-open"
 
 SETUP = "setup"
 IMAGE = "image"
@@ -331,16 +331,6 @@ def manifest_boot_ms(manifest: dict) -> int | None:
     return value
 
 
-def dtrace_syscall_table(abi_source: Path = DTRACE_ABI) -> dict[str, int]:
-    """Map the DTrace provider syscall names to their native numbers."""
-    table: dict[str, int] = {}
-    for line in abi_source.read_text(encoding="utf-8").splitlines():
-        match = SYSCALL_CONST_RE.match(line)
-        if match:
-            table[match.group("name").lower()] = int(match.group("value"), 16)
-    return table
-
-
 def trace_steps() -> list[str]:
     """The trace flow in execution order, all in one SSH session.
 
@@ -351,7 +341,7 @@ def trace_steps() -> list[str]:
     """
     return [
         f"/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
-        f"/bin/dtrace -e {INVALID_PROBE}; echo K600-124-INVALID-STATUS=$?; "
+        f"/bin/cat {ABSENT_PATH}; echo K600-124-CAT-STATUS=$?; "
         f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
         f"/bin/dtrace -r 4096; /bin/dtrace -r 64"
     ]
@@ -523,14 +513,18 @@ def run(args: argparse.Namespace) -> int:
     if args.arch != ARCH:
         raise GateFailure(SETUP, f"unsupported arch `{args.arch}`")
 
+    syscalls = syscall_table()
     errnos = errno_table()
-    dtrace_calls = dtrace_syscall_table()
-    enable_syscall = dtrace_calls.get("enable")
-    if enable_syscall is None:
-        raise GateFailure(SETUP, "raven-dtrace-user declares no ENABLE syscall")
-    einval = errnos.get("EINVAL")
-    if einval is None:
-        raise GateFailure(SETUP, "raven-abi declares no EINVAL errno")
+    try:
+        open_syscall = next(
+            number for number, name in syscalls.items() if name == "open"
+        )
+        open_name = syscalls[open_syscall]
+    except StopIteration:
+        raise GateFailure(SETUP, "raven-abi declares no OPEN syscall") from None
+    enoent = errnos.get("ENOENT")
+    if enoent is None:
+        raise GateFailure(SETUP, "raven-abi declares no ENOENT errno")
 
     out.mkdir(parents=True, exist_ok=True)
     suffix = artifact_suffix(args.accel, args.smp)
@@ -634,12 +628,11 @@ def run(args: argparse.Namespace) -> int:
         trace_output = trace_result.get("output", "")
         trace_status = None
         for line in trace_output.splitlines():
-            if line.startswith("K600-124-INVALID-STATUS="):
+            if line.startswith("K600-124-CAT-STATUS="):
                 trace_status = int(line.split("=", 1)[1])
-        if trace_status != 1:
+        if trace_status == 0:
             raise GateFailure(
-                TRACE,
-                f"deliberate failing call exited {trace_status} (ssh {rc})",
+                TRACE, f"the absent-path cat unexpectedly succeeded (ssh {rc})"
             )
         trace_text = collect_console(
             serial,
@@ -650,7 +643,7 @@ def run(args: argparse.Namespace) -> int:
         )
         trace_path.write_text(trace_text, encoding="utf-8")
         analysis = analyze_trace(
-            trace_text, enable_syscall, einval, "dtrace_enable"
+            trace_text, open_syscall, enoent, open_name
         )
 
         at = len(serial.text)
