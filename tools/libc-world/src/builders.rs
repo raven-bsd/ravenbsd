@@ -146,7 +146,8 @@ pub fn plan(
         .map(|flag| {
             Ok(expand_env_with(&flag, |name| std::env::var(name).ok())?
                 .replace("{cc}", &wrapper)
-                .replace("{sysroot}", &sysroot))
+                .replace("{sysroot}", &sysroot)
+                .replace("{src}", &src.display().to_string()))
         })
         .collect::<Result<Vec<_>>>()?;
     let package = &resolved;
