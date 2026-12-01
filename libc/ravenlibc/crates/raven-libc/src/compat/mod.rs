@@ -59,6 +59,8 @@ pub(crate) mod package_single_threaded;
 #[cfg(target_os = "none")]
 pub(crate) mod pthread_set_name_np;
 #[cfg(target_os = "none")]
+pub(crate) mod swap;
+#[cfg(target_os = "none")]
 pub(crate) mod ulimit;
 
 pub(crate) const EINVAL: c_int = 22;

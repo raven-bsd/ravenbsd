@@ -1608,6 +1608,8 @@ suboptarg
 svis
 swab
 swapcontext
+swapoff
+swapon
 swprintf
 swscanf
 symlink

@@ -138,12 +138,12 @@ needs = []
 optional = false
 stresses = "`getmntent`, `sched_*`"
 configure = []
+config_lines = ["# CONFIG_DMESG is not set", "# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set", "# CONFIG_MOUNT is not set", "# CONFIG_UMOUNT is not set", "# CONFIG_SWITCH_ROOT is not set", "# CONFIG_BOOTCHARTD is not set", "# CONFIG_REBOOT is not set", "# CONFIG_HOST is not set", "# CONFIG_INIT is not set", "# CONFIG_SHUTDOWN is not set", "# CONFIG_ONEIT is not set"]
 flag_notes = {}
-config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set"]
 make_args = []
 jobs_make = 4
 tests = "none"
-cflags = ["-DENOMEDIUM=ENODEV"]
+cflags = ["-DENOMEDIUM=ENODEV", "-D_GNU_SOURCE", "-DEBADR=EBADMSG", "-D__linux__=1", "-DENODATA=ENOMSG"]
 
 [[package]]
 n = 8
