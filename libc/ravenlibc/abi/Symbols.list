@@ -141,6 +141,7 @@ atoi
 atol
 atoll
 b64_ntop
+b64_pton
 backtrace
 backtrace_symbols
 backtrace_symbols_fd
