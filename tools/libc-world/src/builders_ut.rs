@@ -12,6 +12,7 @@ fn package(kind: &str) -> Package {
         name: "zlib".to_string(),
         tier: 1,
         build: kind.to_string(),
+        host_alias: None,
         version: "PLACEHOLDER".to_string(),
         url: "PLACEHOLDER".to_string(),
         sha256: "PLACEHOLDER".to_string(),
@@ -22,6 +23,17 @@ fn package(kind: &str) -> Package {
         configure: vec!["--static".to_string()],
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
+        build_args: Vec::new(),
+        make_dir: None,
+        cmake_source: None,
+        cmake_cache: None,
+        cmake_abi_include: None,
+        install_script: None,
+        configure_prefix: None,
+        overlay: None,
+        source_archive: None,
+        cmake_generator: None,
+        install_args: Vec::new(),
         jobs_make: 4,
         tests: "none".to_string(),
         install: false,
@@ -36,6 +48,7 @@ fn context() -> BuildContext {
         triple: "x86_64-unknown-ravenbsd".to_string(),
         build_triple: "x86_64-pc-linux-gnu".to_string(),
         wrapper: "/w/bin/raven-cc".into(),
+        cxx_wrapper: "/w/bin/raven-c++".into(),
         ar: "llvm-ar".to_string(),
         ranlib: "llvm-ranlib".to_string(),
         make: "make".to_string(),
@@ -55,6 +68,7 @@ fn plan_for(kind: &str) -> Vec<PlannedStep> {
         Path::new("/w/pkg/src"),
         Path::new("/w/pkg/build"),
         Path::new("/w/pkg/dest"),
+        &[],
     )
     .expect("plan")
 }
@@ -75,8 +89,346 @@ fn host_spec_uses_the_raven_triple() {
 fn host_alias_parses_both_values() {
     assert_eq!(HostAlias::parse("raven"), Some(HostAlias::Raven));
     assert_eq!(HostAlias::parse("linux"), Some(HostAlias::Linux));
+    assert_eq!(HostAlias::parse("freebsd"), Some(HostAlias::Freebsd));
     assert_eq!(HostAlias::parse("bsd"), None);
     assert_eq!(HostAlias::Linux.as_str(), "linux");
+    assert_eq!(
+        host_spec("x86_64", HostAlias::Freebsd),
+        "x86_64-unknown-freebsd"
+    );
+}
+
+#[test]
+fn an_autotools_source_without_configure_runs_autoreconf_first() {
+    let temp = TempDir::new("builders-autoreconf");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("configure.ac"), "AC_INIT([t], [1])\n").expect("configure.ac");
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].name, "autoreconf");
+    assert_eq!(steps[0].program, "autoreconf");
+    assert_eq!(steps[0].args, vec!["-fi"]);
+    assert_eq!(steps[0].cwd, src);
+    assert_eq!(steps[1].name, "configure");
+}
+
+#[test]
+fn an_autotools_source_with_configure_does_not_run_autoreconf() {
+    let temp = TempDir::new("builders-autoreconf-sh");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("configure"), "#!/bin/sh\n").expect("configure");
+    std::fs::write(src.join("configure.ac"), "AC_INIT([t], [1])\n").expect("configure.ac");
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].name, "configure");
+}
+
+#[test]
+fn an_autotools_tree_one_level_down_is_used_as_the_root() {
+    let temp = TempDir::new("builders-subdir-root");
+    let src = temp.join("src");
+    let unix = src.join("unix");
+    std::fs::create_dir_all(&unix).expect("unix");
+    std::fs::write(unix.join("configure"), "#!/bin/sh\n").expect("configure");
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(
+        steps[0].program,
+        unix.join("configure").display().to_string()
+    );
+    assert_eq!(steps[0].cwd, unix);
+    assert_eq!(steps[1].cwd, unix);
+    assert_eq!(steps[2].cwd, unix);
+}
+
+#[test]
+fn the_posix_subdirectory_wins_when_two_autotools_roots_exist() {
+    let temp = TempDir::new("builders-two-roots");
+    let src = temp.join("src");
+    for dir in ["unix", "win"] {
+        let path = src.join(dir);
+        std::fs::create_dir_all(&path).expect("dir");
+        std::fs::write(path.join("configure"), "#!/bin/sh\n").expect("configure");
+    }
+    let steps = plan(
+        "ac",
+        &package("ac"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(
+        steps[0].program,
+        src.join("unix/configure").display().to_string()
+    );
+    assert_eq!(steps[0].cwd, src.join("unix"));
+}
+
+#[test]
+fn a_config_line_replaces_the_generated_value() {
+    let temp = TempDir::new("builders-config-lines");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(
+        src.join(".config"),
+        "CONFIG_KBD_MODE=y\nCONFIG_OTHER=y\n# CONFIG_TUNCTL is not set\n",
+    )
+    .expect("config");
+    apply_config_lines(
+        &src,
+        &[
+            "# CONFIG_KBD_MODE is not set".to_string(),
+            "CONFIG_OTHER=1".to_string(),
+        ],
+    )
+    .expect("apply");
+    let text = std::fs::read_to_string(src.join(".config")).expect("read");
+    assert_eq!(
+        text,
+        "# CONFIG_TUNCTL is not set\n# CONFIG_KBD_MODE is not set\nCONFIG_OTHER=1\n"
+    );
+}
+
+#[test]
+fn a_cmake_tree_two_levels_down_is_used_as_the_root() {
+    let temp = TempDir::new("builders-cmake-subdir-root");
+    let src = temp.join("src");
+    let root = src.join("libexpat-R_2_9_0").join("expat");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::write(root.join("CMakeLists.txt"), "project(expat)\n").expect("cmake");
+    let steps = plan(
+        "cm",
+        &package("cm"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let source = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-S")
+        .expect("-S");
+    assert_eq!(source[1], root.display().to_string());
+}
+
+#[test]
+fn cmake_uses_the_package_generator_override() {
+    let mut package = package("cm");
+    package.cmake_generator = Some("Unix Makefiles".to_string());
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let generator = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-G")
+        .expect("-G");
+    assert_eq!(generator[1], "Unix Makefiles");
+}
+
+#[test]
+fn a_cmake_source_override_wins_over_the_tree_scan() {
+    let temp = TempDir::new("builders-cmake-source");
+    let src = temp.join("src");
+    let chosen = src.join("libcxx");
+    std::fs::create_dir_all(&chosen).expect("chosen");
+    std::fs::write(chosen.join("CMakeLists.txt"), "project(libcxx)\n").expect("cmake");
+    let other = src.join("libunwind");
+    std::fs::create_dir_all(&other).expect("other");
+    std::fs::write(other.join("CMakeLists.txt"), "project(libunwind)\n").expect("cmake");
+    let mut package = package("cm");
+    package.cmake_source = Some("libcxx".to_string());
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let source = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-S")
+        .expect("-S");
+    assert_eq!(source[1], chosen.display().to_string());
+}
+
+#[test]
+fn a_cmake_cache_is_passed_with_c() {
+    let temp = TempDir::new("builders-cmake-cache");
+    let src = temp.join("src");
+    let project = src.join("libcxx");
+    std::fs::create_dir_all(project.join("cmake/caches")).expect("cache dir");
+    std::fs::write(project.join("CMakeLists.txt"), "project(libcxx)\n").expect("cmake");
+    std::fs::write(project.join("cmake/caches/Raven.cmake"), "set(X ON)\n").expect("cache");
+    let mut package = package("cm");
+    package.cmake_source = Some("libcxx".to_string());
+    package.cmake_cache = Some("cmake/caches/Raven.cmake".to_string());
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let cache = steps[0]
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "-C")
+        .expect("-C");
+    assert_eq!(
+        cache[1],
+        project
+            .join("cmake/caches/Raven.cmake")
+            .display()
+            .to_string()
+    );
+}
+
+#[test]
+fn a_cmake_abi_include_uses_the_staged_dependency_prefix() {
+    let temp = TempDir::new("builders-cmake-abi");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("CMakeLists.txt"), "project(libcxx)\n").expect("cmake");
+    let mut package = package("cm");
+    package.cmake_source = Some(".".to_string());
+    package.cmake_abi_include = Some("libcxxrt".to_string());
+    let deps = vec![(
+        "libcxxrt".to_string(),
+        std::path::PathBuf::from("/w/deps/libcxxrt/usr"),
+    )];
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &deps,
+    )
+    .expect("plan");
+    assert!(steps[0].args.iter().any(|arg| {
+        arg == "-DLIBCXX_CXX_ABI_INCLUDE_PATHS=/w/deps/libcxxrt/usr/include/c++/v1"
+    }));
+}
+
+#[test]
+fn an_install_script_runs_after_the_build_with_destdir_and_cxx() {
+    let mut package = package("bs");
+    package.name = "libcxxrt".to_string();
+    package.install = true;
+    package.install_script = Some("Install.sh".to_string());
+    let steps = plan(
+        "bs",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "build");
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "CXX" && value == "/w/bin/raven-cc")
+    );
+    assert_eq!(steps[1].name, "install");
+    assert_eq!(steps[1].args, vec!["Install.sh"]);
+    assert!(
+        steps[1]
+            .env
+            .iter()
+            .any(|(key, value)| key == "DESTDIR" && value == "/w/dest")
+    );
+    assert!(
+        steps[1]
+            .env
+            .iter()
+            .any(|(key, value)| key == "PREFIX" && value == "/usr")
+    );
+}
+
+#[test]
+fn make_only_honours_a_make_dir_and_install_args() {
+    let mut package = package("mk");
+    package.install = true;
+    package.make_dir = Some("unix".to_string());
+    package.install_args = vec!["BINDIR=$(DESTDIR)/usr/bin".to_string()];
+    let steps = plan(
+        "mk",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(
+        steps[0].args,
+        vec!["-j4", "CC=/w/bin/raven-cc", "-C", "unix"]
+    );
+    assert_eq!(
+        steps[1].args,
+        vec![
+            "-C",
+            "unix",
+            "install",
+            "DESTDIR=/w/dest",
+            "PREFIX=/usr",
+            "BINDIR=$(DESTDIR)/usr/bin"
+        ]
+    );
 }
 
 #[test]
@@ -92,6 +444,8 @@ fn autotools_configure_has_the_fixed_flags() {
         "--sysconfdir=/etc",
         "--localstatedir=/var",
         "--disable-dependency-tracking",
+        "--disable-shared",
+        "--enable-static",
         "--static",
     ] {
         assert!(configure.args.iter().any(|arg| arg == flag), "{flag}");
@@ -112,7 +466,39 @@ fn autotools_install_passes_destdir() {
         .iter()
         .find(|step| step.name == "install")
         .expect("install");
-    assert_eq!(install.args, vec!["install", "DESTDIR=/w/pkg/dest"]);
+    assert_eq!(
+        install.args,
+        vec!["install", "DESTDIR=/w/pkg/dest", "INSTALL_ROOT=/w/pkg/dest"]
+    );
+}
+
+#[test]
+fn autotools_install_passes_install_args() {
+    let mut package = package("ac");
+    package.install_args = vec!["install-private-headers".to_string()];
+    let steps = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect("plan");
+    let install = steps
+        .iter()
+        .find(|step| step.name == "install")
+        .expect("install");
+    assert_eq!(
+        install.args,
+        vec![
+            "install",
+            "DESTDIR=/w/pkg/dest",
+            "INSTALL_ROOT=/w/pkg/dest",
+            "install-private-headers"
+        ]
+    );
 }
 
 #[test]
@@ -127,6 +513,7 @@ fn a_linux_host_alias_changes_only_the_configure_host() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert!(
@@ -140,6 +527,230 @@ fn a_linux_host_alias_changes_only_the_configure_host() {
             .args
             .iter()
             .any(|arg| arg == "--host=x86_64-unknown-ravenbsd")
+    );
+}
+
+#[test]
+fn a_row_host_alias_overrides_the_cli_default() {
+    let mut package = package("ac");
+    package.host_alias = Some("freebsd".to_string());
+    let mut ctx = context();
+    ctx.host_alias = HostAlias::Linux;
+    let steps = plan(
+        "ac",
+        &package,
+        &ctx,
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "--host=x86_64-unknown-freebsd")
+    );
+    assert!(
+        !steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "--host=x86_64-unknown-linux-gnu")
+    );
+}
+
+#[test]
+fn an_invalid_row_host_alias_is_rejected() {
+    let mut package = package("ac");
+    package.host_alias = Some("solaris".to_string());
+    assert!(
+        plan(
+            "ac",
+            &package,
+            &context(),
+            Path::new("/w/src"),
+            Path::new("/w/build"),
+            Path::new("/w/dest"),
+            &[],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_custom_configure_install_script_runs_with_destdir() {
+    let mut package = package("cf");
+    package.configure = Vec::new();
+    package.install = true;
+    package.install_script = Some("Install.sh".to_string());
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    let last = steps.last().expect("install");
+    assert_eq!(last.name, "install");
+    assert_eq!(last.program, "sh");
+    assert_eq!(last.args, vec!["Install.sh"]);
+    assert!(
+        last.env
+            .iter()
+            .any(|(key, value)| key == "DESTDIR" && value == "/w/dest")
+    );
+}
+
+#[test]
+fn a_configure_flag_can_reference_the_sysroot() {
+    let mut package = package("cf");
+    package.configure = vec!["--sysroot={sysroot}".to_string()];
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "--sysroot=/w/sysroot")
+    );
+}
+
+#[test]
+fn a_configure_flag_can_reference_the_wrapper_compiler() {
+    let mut package = package("cf");
+    package.configure = vec!["-Dcc={cc}".to_string()];
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "-Dcc=/w/bin/raven-cc")
+    );
+}
+
+#[test]
+fn a_configure_flag_expands_an_environment_placeholder() {
+    let expanded = expand_env_with("--llvm-config={env:LLVM_CONFIG}/bin/llvm-config", |name| {
+        (name == "LLVM_CONFIG").then(|| "/w/host-llvm/19.1.7".to_string())
+    })
+    .expect("expand");
+    assert_eq!(
+        expanded,
+        "--llvm-config=/w/host-llvm/19.1.7/bin/llvm-config"
+    );
+}
+
+#[test]
+fn a_missing_environment_placeholder_is_rejected() {
+    let error = expand_env_with("--llvm-config={env:LLVM_CONFIG}", |_| None).expect_err("unset");
+    let message = error.to_string();
+    assert!(message.contains("environment placeholder `LLVM_CONFIG`"));
+    assert!(message.contains("is not set"));
+}
+
+#[test]
+fn a_custom_configure_uses_the_row_prefix_argument() {
+    let mut package = package("cf");
+    package.configure = Vec::new();
+    package.configure_prefix = Some("-Dprefix=/usr".to_string());
+    let steps = plan(
+        "cf",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].args[0], "-Dprefix=/usr");
+    assert!(!steps[0].args.iter().any(|arg| arg == "--prefix=/usr"));
+}
+
+#[test]
+fn a_build_script_runs_sh_build_sh() {
+    let mut package = package("bs");
+    package.name = "mksh".to_string();
+    package.build_args = vec!["-r".to_string()];
+    let steps = plan(
+        "bs",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "sh");
+    assert_eq!(steps[0].args, vec!["Build.sh", "-r"]);
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "CC" && value == "/w/bin/raven-cc")
+    );
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "TARGET_OS" && value == "Linux")
+    );
+}
+
+#[test]
+fn a_build_script_installs_the_shell_binary() {
+    let mut package = package("bs");
+    package.name = "mksh".to_string();
+    package.install = true;
+    let steps = plan(
+        "bs",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[1].name, "install-binary");
+    assert_eq!(steps[1].program, "install");
+    assert!(
+        steps[1]
+            .args
+            .iter()
+            .any(|arg| arg == "/w/dest/usr/bin/mksh")
+    );
+    assert_eq!(steps[2].name, "install-man");
+    assert!(
+        steps[2]
+            .args
+            .iter()
+            .any(|arg| arg == "/w/dest/usr/share/man/man1/mksh.1")
     );
 }
 
@@ -174,6 +785,7 @@ fn custom_configure_installs_when_asked() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     let install = steps
@@ -189,14 +801,13 @@ fn plain_make_passes_the_toolchain_on_the_command_line() {
     let steps = plan_for("mk");
     let make = &steps[0];
     assert_eq!(make.program, "make");
-    for arg in [
-        "-j4",
-        "CC=/w/bin/raven-cc",
-        "AR=llvm-ar",
-        "RANLIB=llvm-ranlib",
-    ] {
+    for arg in ["-j4", "CC=/w/bin/raven-cc"] {
         assert!(make.args.iter().any(|value| value == arg), "{arg}");
     }
+    // A make-based tree spells `AR` with the archive operation (`ar rcu` in lua), so the
+    // harness leaves its default instead of overriding it with a bare path.
+    assert!(!make.args.iter().any(|value| value.starts_with("AR=")));
+    assert!(!make.args.iter().any(|value| value.starts_with("RANLIB=")));
 }
 
 #[test]
@@ -210,6 +821,7 @@ fn plain_make_install_is_optional() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert!(steps.iter().any(|step| step.name == "install"));
@@ -274,6 +886,7 @@ fn kconfig_allnoconfig_and_config_lines_add_oldconfig() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect("plan");
     assert_eq!(steps[0].args, vec!["allnoconfig"]);
@@ -290,6 +903,7 @@ fn an_unimplemented_builder_is_named() {
         Path::new("/w/src"),
         Path::new("/w/build"),
         Path::new("/w/dest"),
+        &[],
     )
     .expect_err("builder");
     assert!(error.to_string().contains("builder-not-implemented:me"));
@@ -313,4 +927,93 @@ fn empty_config_lines_do_not_create_a_file() {
     std::fs::create_dir_all(&src).expect("src");
     apply_config_lines(&src, &[]).expect("none");
     assert!(!src.join(".config").exists());
+}
+
+#[test]
+fn custom_configure_accepts_openssl_configure() {
+    let dir = std::env::temp_dir().join(format!("k600-cfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("Configure"), b"").expect("Configure");
+    assert_eq!(configure_program(&dir), dir.join("Configure"));
+    std::fs::write(dir.join("configure"), b"").expect("configure");
+    assert_eq!(configure_program(&dir), dir.join("configure"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dependency_placeholder_expands_to_the_staged_prefix() {
+    let mut package = package("ac");
+    package.needs = vec!["tcl".to_string()];
+    package.configure = vec![
+        "--with-tcl={dep:tcl}/lib".to_string(),
+        "--with-tclinclude={dep:tcl}/include".to_string(),
+        "--enable-shared".to_string(),
+    ];
+    let deps = vec![("tcl".to_string(), PathBuf::from("/w/k600/tcl/dest/usr"))];
+    let steps = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &deps,
+    )
+    .expect("plan");
+    let configure = &steps[0];
+    assert!(
+        configure
+            .args
+            .contains(&"--with-tcl=/w/k600/tcl/dest/usr/lib".to_string())
+    );
+    assert!(
+        configure
+            .args
+            .contains(&"--with-tclinclude=/w/k600/tcl/dest/usr/include".to_string())
+    );
+    assert!(configure.args.contains(&"--enable-shared".to_string()));
+}
+
+#[test]
+fn an_unstaged_dependency_placeholder_is_a_hard_error() {
+    let mut package = package("ac");
+    package.needs = vec!["tcl".to_string()];
+    package.configure = vec!["--with-tcl={dep:tcl}/lib".to_string()];
+    let error = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect_err("unstaged dependency");
+    assert!(
+        error
+            .to_string()
+            .contains("needs unstaged dependency `tcl`")
+    );
+}
+
+#[test]
+fn an_unterminated_dependency_placeholder_is_a_hard_error() {
+    let mut package = package("ac");
+    package.configure = vec!["--with-tcl={dep:tcl/lib".to_string()];
+    let error = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect_err("unterminated placeholder");
+    assert!(
+        error
+            .to_string()
+            .contains("unterminated dependency placeholder")
+    );
 }

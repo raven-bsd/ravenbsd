@@ -23,6 +23,12 @@ fn syscall_numbers_are_the_s57_values() {
 }
 
 #[test]
+fn the_syscall_probe_ids_match_the_kernel_provider() {
+    assert_eq!(SYSCALL_ENTRY_ID, 1);
+    assert_eq!(SYSCALL_RETURN_ID, 2);
+}
+
+#[test]
 fn probe_strings_are_nul_trimmed() {
     let mut info = ProbeInfo::default();
     info.provider[..7].copy_from_slice(b"syscall");

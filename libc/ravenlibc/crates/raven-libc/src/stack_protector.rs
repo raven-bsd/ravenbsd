@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `__stack_chk_fail`, the C-ABI shell of the stack-smashing failure path.
+//! `__stack_chk_fail` and `__chk_fail`.
 //!
 //! The failure sequence is the FreeBSD `__fail` transpilation in `raven-libc-ssp::fail`; this
-//! module supplies the signal, log and exit hooks the transpiled sequence calls.
+//! module is the C-ABI shell that supplies the signal, syslog and exit hooks.
 //! RavenBSD: glue for freebsd:lib/libc/secure/libc_stack_protector.c @
 //! 133344405f532bd54ff3629a77d4c4e062f01fdb.
 
@@ -61,8 +61,14 @@ impl FailHooks for Hooks {
     }
 }
 
-/// `__stack_chk_fail`: log the donor message and abort through `SIGABRT`.
+/// `__stack_chk_fail`.
 #[unsafe(no_mangle)]
 pub extern "C" fn __stack_chk_fail() -> ! {
     fail::stack_chk_fail(&Hooks)
+}
+
+/// `__chk_fail`.
+#[unsafe(no_mangle)]
+pub extern "C" fn __chk_fail() -> ! {
+    fail::chk_fail(&Hooks)
 }
