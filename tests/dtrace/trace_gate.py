@@ -340,24 +340,24 @@ def dtrace_syscall_table(abi_source: Path = DTRACE_ABI) -> dict[str, int]:
     return table
 
 
-def trace_command() -> str:
-    """Drive the failing DTrace syscall and read both directions to completion.
+def trace_steps() -> list[str]:
+    """The trace flow in execution order, one SSH session per step.
 
-    `dtrace -e 99` issues one deliberate failing native syscall (DTRACE_ENABLE
-    with an unknown probe id, rejected with EINVAL) while both syscall probes are
-    armed, then the ring is drained by two finite reads.
+    The deliberate failing call runs in its own session so the armed window holds
+    one small static program (and its session), keeping the ring printable on the
+    slow serial console.
     """
-    return (
-        f"/bin/dtrace -c; "
-        f"/bin/dtrace -e 1; "
-        f"/bin/dtrace -e 2; "
-        f"/bin/dtrace -e {INVALID_PROBE}; "
-        f"echo K600-124-INVALID-STATUS=$?; "
-        f"/bin/dtrace -d 1; "
-        f"/bin/dtrace -d 2; "
-        f"/bin/dtrace -r 4096; "
-        f"/bin/dtrace -r 64"
-    )
+    return [
+        f"/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2",
+        f"/bin/dtrace -e {INVALID_PROBE}; echo K600-124-INVALID-STATUS=$?",
+        f"/bin/dtrace -d 1; /bin/dtrace -d 2",
+        f"/bin/dtrace -r 4096; /bin/dtrace -r 64",
+    ]
+
+
+def trace_command() -> str:
+    """The whole trace flow for documentation and the manifest."""
+    return "; ".join(trace_steps())
 
 
 def negative_command() -> str:
@@ -602,8 +602,10 @@ def run(args: argparse.Namespace) -> int:
         (out / f"list-{suffix}.log").write_text(listed, encoding="utf-8")
 
         at = len(serial.text)
+        steps = trace_steps()
+        run_over_ssh(host_port, steps[0], attempt, ssh_timeout, TRACE)
         trace_output = run_over_ssh(
-            host_port, trace_command(), attempt, ssh_timeout, TRACE
+            host_port, steps[1], attempt, ssh_timeout, TRACE
         )
         trace_status = None
         for line in trace_output.splitlines():
@@ -614,11 +616,13 @@ def run(args: argparse.Namespace) -> int:
                 TRACE,
                 f"deliberate failing call exited {trace_status}, expected 1",
             )
+        run_over_ssh(host_port, steps[2], attempt, ssh_timeout, TRACE)
+        run_over_ssh(host_port, steps[3], attempt, ssh_timeout, TRACE)
         trace_text = collect_console(
             serial,
             at,
             r"(?m)^dtrace: thread=all read=0 shown=0 dropped=0$",
-            600 if args.accel == "tcg" else 180,
+            900 if args.accel == "tcg" else 240,
             RECORDS,
         )
         trace_path.write_text(trace_text, encoding="utf-8")
