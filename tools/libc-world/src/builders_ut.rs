@@ -298,6 +298,30 @@ fn a_cmake_source_override_wins_over_the_tree_scan() {
 }
 
 #[test]
+fn a_cmake_build_defaults_to_a_static_library() {
+    let temp = TempDir::new("builders-cmake-static");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("CMakeLists.txt"), "project(expat)\n").expect("cmake");
+    let steps = plan(
+        "cm",
+        &package("cm"),
+        &context(),
+        &src,
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(
+        steps[0]
+            .args
+            .iter()
+            .any(|arg| arg == "-DBUILD_SHARED_LIBS=OFF")
+    );
+}
+
+#[test]
 fn a_cmake_cache_is_passed_with_c() {
     let temp = TempDir::new("builders-cmake-cache");
     let src = temp.join("src");
