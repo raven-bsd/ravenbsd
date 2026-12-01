@@ -10,7 +10,7 @@
 //! in the initfs as `/etc/blockd.img` and served by the RAM block device.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Component as PathComponent, Path, PathBuf};
@@ -560,13 +560,7 @@ fn validate_tree_symlinks(entries: &[TreeEntry]) -> Result<()> {
     }
     for (path, target) in &links {
         let base = path.parent().unwrap_or_else(|| Path::new(""));
-        let start = normalize_tree_path(base, target).with_context(|| {
-            format!(
-                "rootfs tree symlink `{}` target `{}` escapes the tree root",
-                path.display(),
-                target.display()
-            )
-        })?;
+        let start = base.join(target);
         resolve_tree_path(&start, &links).map_err(|error| {
             anyhow::anyhow!("rootfs tree symlink `{}`: {error}", path.display())
         })?;
@@ -574,37 +568,10 @@ fn validate_tree_symlinks(entries: &[TreeEntry]) -> Result<()> {
     Ok(())
 }
 
-/// Resolve `.` and `..` lexically against a tree-relative base, never above the root.
-fn normalize_tree_path(base: &Path, target: &Path) -> Result<PathBuf> {
-    let mut parts: Vec<OsString> = Vec::new();
-    for component in base.components() {
-        match component {
-            PathComponent::Normal(part) => parts.push(part.to_os_string()),
-            _ => bail!("base path is not tree-relative"),
-        }
-    }
-    for component in target.components() {
-        match component {
-            PathComponent::Normal(part) => parts.push(part.to_os_string()),
-            PathComponent::CurDir => {}
-            PathComponent::ParentDir => {
-                if parts.pop().is_none() {
-                    bail!("path escapes the tree root");
-                }
-            }
-            PathComponent::RootDir | PathComponent::Prefix(_) => {
-                bail!("path escapes the tree root");
-            }
-        }
-    }
-    let mut path = PathBuf::new();
-    for part in parts {
-        path.push(part);
-    }
-    Ok(path)
-}
-
-/// Follow every symlink appearing in a resolved path and reject revisit cycles.
+/// Follow every symlink in a tree-relative path and reject escapes or revisit cycles.
+///
+/// `..` is applied to the already expanded path, so a target that reaches a
+/// symlink and then climbs through it cannot hide a cycle.
 fn resolve_tree_path(start: &Path, links: &BTreeMap<PathBuf, PathBuf>) -> Result<()> {
     let mut pending: VecDeque<OsString> = start
         .components()
@@ -613,25 +580,29 @@ fn resolve_tree_path(start: &Path, links: &BTreeMap<PathBuf, PathBuf>) -> Result
     let mut current = PathBuf::new();
     let mut followed = BTreeSet::new();
     while let Some(part) = pending.pop_front() {
-        current.push(part);
+        if part == OsStr::new("..") {
+            if !current.pop() {
+                bail!("path escapes the tree root");
+            }
+            continue;
+        }
+        if part == OsStr::new(".") {
+            continue;
+        }
+        current.push(&part);
         let Some(target) = links.get(&current) else {
             continue;
         };
         if !followed.insert(current.clone()) {
             bail!("loop detected at `{}`", current.display());
         }
-        let base = current
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .to_path_buf();
-        let resolved = normalize_tree_path(&base, target)?;
-        let mut next: VecDeque<OsString> = resolved
+        current.pop();
+        let mut next: VecDeque<OsString> = target
             .components()
             .map(|component| component.as_os_str().to_os_string())
             .collect();
         next.extend(pending.drain(..));
         pending = next;
-        current = PathBuf::new();
     }
     Ok(())
 }

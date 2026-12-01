@@ -250,6 +250,29 @@ fn a_symlink_loop_is_rejected() {
 }
 
 #[test]
+fn a_symlink_loop_through_a_parent_component_is_rejected() {
+    let root = temp_root("tree-loop-parent");
+    let source = root.join("package");
+    fs::create_dir_all(source.join("usr")).unwrap();
+    symlink("d/b", source.join("usr/a")).unwrap();
+    symlink("a/..", source.join("usr/d")).unwrap();
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/usr")];
+    let error = stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("loop"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_socket_node_is_rejected() {
     let root = temp_root("tree-socket");
     let source = root.join("package");
