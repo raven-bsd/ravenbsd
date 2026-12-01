@@ -207,7 +207,6 @@ void *recallocarray (void *, size_t, size_t, size_t);
 /* FreeBSD/OpenBSD <stdlib.h> (BSD-3-Clause): reallocate and zero the new
  * part; the symbol is already in libc.a (K621). */
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
-uint32_t arc4random (void);
 void arc4random_buf (void *, size_t);
 uint32_t arc4random (void);
 /* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform

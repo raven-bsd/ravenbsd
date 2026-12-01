@@ -66,11 +66,6 @@ __BEGIN_DECLS
 #define WCHAR_MIN (-1-0x7fffffff+L'\0')
 #endif
 
-/* RavenBSD: wchar_t holds ISO/IEC 10646 code points on every target. C11
- * 6.10.8.2 defines __STDC_ISO_10646__ in <wchar.h>; musl records the same
- * value in stdc-predef.h, which this compiler does not preinclude. */
-#define __STDC_ISO_10646__ 201206L
-
 #ifndef NULL
 #if __cplusplus >= 201103L
 #define NULL nullptr
