@@ -51,6 +51,17 @@ struct RootFile {
     generated: bool,
 }
 
+/// One repository directory staged recursively into the rootfs.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct RootTree {
+    src: String,
+    path: String,
+    /// The source is a generated build artifact tree under `build/`.
+    #[serde(default)]
+    generated: bool,
+}
+
 const fn default_mode() -> u32 {
     0o644
 }
@@ -63,6 +74,8 @@ struct RootSpec {
     programs: Vec<RootProgram>,
     #[serde(default)]
     files: Vec<RootFile>,
+    #[serde(default)]
+    trees: Vec<RootTree>,
 }
 
 /// Create a deterministic UFS2 root image from a staging directory.
@@ -159,6 +172,12 @@ pub fn stage_rootfs_spec(source_root: &Path, spec_path: &Path, staging: &Path) -
     if !spec.programs.is_empty() {
         bail!(
             "{}: program entries need the full rootfs build path",
+            spec_path.display()
+        );
+    }
+    if !spec.trees.is_empty() {
+        bail!(
+            "{}: tree entries need the full rootfs build path",
             spec_path.display()
         );
     }
@@ -407,6 +426,40 @@ fn stage_root_file(
         )
     })?;
     set_mode(&destination, mode)
+}
+
+/// One entry discovered while walking a source tree.
+struct TreeEntry {
+    relative: PathBuf,
+    kind: TreeEntryKind,
+}
+
+enum TreeEntryKind {
+    Directory,
+    File { mode: u32 },
+    Symlink { target: PathBuf },
+}
+
+fn scan_tree(_root: &Path) -> Result<Vec<TreeEntry>> {
+    bail!("tree scanning is not implemented")
+}
+
+fn stage_trees(
+    _source_root: &Path,
+    _arch: Arch,
+    _spec_path: &Path,
+    _trees: &[RootTree],
+    _staging: &Path,
+) -> Result<()> {
+    bail!("tree staging is not implemented")
+}
+
+fn validate_tree_paths(
+    _spec_path: &Path,
+    _seen: &BTreeSet<String>,
+    _trees: &[RootTree],
+) -> Result<()> {
+    bail!("tree validation is not implemented")
 }
 
 fn load_spec(path: &Path) -> Result<RootSpec> {
