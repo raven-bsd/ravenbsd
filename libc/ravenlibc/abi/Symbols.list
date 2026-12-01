@@ -605,6 +605,7 @@ getifaddrs
 getisax
 getitimer
 getline
+getlocalename_l
 getlogin
 getlogin_r
 getmntent
@@ -1453,6 +1454,7 @@ snvis
 sockatmark
 socket
 socketpair
+splice
 sprintf
 sqrt
 sqrtf
@@ -1465,6 +1467,10 @@ stat
 stat64
 statfs
 statvfs
+stdc_bit_width_ul
+stdc_leading_zeros_ul
+stdc_leading_zeros_ull
+stdc_trailing_zeros_ul
 stderr
 stdin
 stdout
@@ -1493,6 +1499,7 @@ strfromd
 strfromf
 strftime
 strftime_l
+strftime_z
 strlcat
 strlcpy
 strlen

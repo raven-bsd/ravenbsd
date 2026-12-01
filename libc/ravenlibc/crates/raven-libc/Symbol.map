@@ -293,6 +293,7 @@ RAVEN_1.0 {
 		remove;
 		rewind;
 		snprintf;
+		splice;
 		sprintf;
 		tmpfile;
 		tmpfile64;
@@ -506,6 +507,10 @@ RAVEN_1.0 {
 		usleep;
 		# --- data symbols (C60c) ---
 		environ;
+		stdc_bit_width_ul;
+		stdc_leading_zeros_ul;
+		stdc_leading_zeros_ull;
+		stdc_trailing_zeros_ul;
 		stderr;
 		stdin;
 		stdout;
@@ -1019,6 +1024,7 @@ RAVEN_1.0 {
 		stime;
 		strftime;
 		strftime_l;
+		strftime_z;
 		strptime;
 		strptime_l;
 		time;
@@ -1384,6 +1390,7 @@ RAVEN_1.0 {
 		geteuid;
 		getgid;
 		getgroups;
+		getlocalename_l;
 		getlogin;
 		getlogin_r;
 		getpgid;
