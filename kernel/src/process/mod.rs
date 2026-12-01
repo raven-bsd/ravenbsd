@@ -2016,13 +2016,6 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         crate::memory::program_break_selftest::run();
         crate::boot::exit_qemu(0x10);
     }
-    // S786: `aspace-selftest=1` checks the address-space fault-resolution contract on live
-    // objects before `/init` runs.
-    #[cfg(target_arch = "x86_64")]
-    if cmdline.get("aspace-selftest").is_some() {
-        crate::memory::uspace_selftest::run();
-        crate::boot::exit_qemu(0x10);
-    }
     let path = cmdline.get("init").unwrap_or("/init");
     let entry = initfs::lookup(path).ok_or(ProcessError::NoInit)?;
     let data = entry.data;

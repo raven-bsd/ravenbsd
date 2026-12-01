@@ -1091,9 +1091,10 @@ impl UserAddressSpace {
         if !(USER_MIN..USER_END).contains(&cr2) {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
-        let Some(vma) = self.vmas.find(cr2) else {
-            return Err(FaultError::Errno(Errno::EFAULT));
-        };
+        let vma = self
+            .vmas
+            .find(cr2)
+            .ok_or(FaultError::Errno(Errno::EFAULT))?;
         let writable_vma = vma.prot() & (prot::WRITE as u8) != 0;
         if let Some(mapping) = self
             .objects
@@ -1155,16 +1156,7 @@ impl UserAddressSpace {
             return Err(FaultError::Errno(Errno::EFAULT));
         };
         if flags.is_writable() {
-            // The leaf already grants this access, so the fault cannot be a permission
-            // violation: this CPU holds a translation the page table no longer describes. Drop
-            // the map lock, invalidate the entry on every CPU that can run this address space
-            // and let the faulting instruction retry, exactly as NetBSD `uvm_fault` returns to
-            // the retry loop when the pmap already satisfies the access and FreeBSD `vm_fault`
-            // returns `0` for an already-mapped page.
-            drop(mapper);
-            let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
-            self.bump_generation();
-            return Ok(());
+            return Err(FaultError::Errno(Errno::EFAULT));
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));

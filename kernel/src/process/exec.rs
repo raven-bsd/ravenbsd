@@ -72,13 +72,6 @@ pub fn replace_image_from_user(
     close: &[Handle],
     cwd: &[u8],
 ) -> Result<(), Errno> {
-    crate::kprintln!(
-        "exec-dbg pid={} stage=enter image_len={} header={} free={}",
-        caller.id,
-        image_len,
-        header.len(),
-        crate::memory::frame::stats().free_bytes
-    );
     if header.is_empty() || image_len == 0 || image_len > MAX_EXEC_IMAGE as u64 {
         return Err(Errno::EFBIG);
     }
@@ -153,53 +146,26 @@ pub fn replace_image_from_user(
         phnum: elf.phnum() as u64,
     };
     let ids = *caller.ids.lock();
-    let address_space = AddressSpace::new().map_err(|error| {
-        crate::kprintln!("exec-dbg pid={} stage=aspace error={:?}", caller.id, error);
-        Errno::ENOMEM
-    })?;
+    let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
     let mut new_space = UserAddressSpace::new(address_space);
     if let (Some(interp), Some(data)) = (&interpreter, interpreter_data) {
-        super::load_segments(&mut new_space, interp, data, interpreter_bias).map_err(|error| {
-            crate::kprintln!("exec-dbg pid={} stage=interp error={:?}", caller.id, error);
-            process_errno(error)
-        })?;
+        super::load_segments(&mut new_space, interp, data, interpreter_bias)
+            .map_err(process_errno)?;
     }
-    let image_end = super::load_segments_from_user(
-        &mut new_space,
-        &elf,
-        image_base,
-        image_len,
-        main_bias,
-    )
-    .map_err(|error| {
-        crate::kprintln!(
-            "exec-dbg pid={} stage=main error={:?} free={} image_len={}",
-            caller.id,
-            error,
-            crate::memory::frame::stats().free_bytes,
-            image_len
-        );
-        process_errno(error)
-    })?;
+    let image_end =
+        super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)
+            .map_err(process_errno)?;
     let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
-        .map_err(|error| {
-            crate::kprintln!("exec-dbg pid={} stage=stack error={:?}", caller.id, error);
-            process_errno(error)
-        })?;
+        .map_err(process_errno)?;
 
     // Collect the handle exits before the switch: the image and stack are now fully built, so a
     // close failure can no longer abort the exec.
     let mut to_close: Vec<Handle> = Vec::new();
-    to_close.try_reserve(close.len()).map_err(|_| {
-        crate::kprintln!(
-            "exec-dbg pid={} stage=close-reserve error=ENOMEM close_len={}",
-            caller.id,
-            close.len()
-        );
-        Errno::ENOMEM
-    })?;
+    to_close
+        .try_reserve(close.len())
+        .map_err(|_| Errno::ENOMEM)?;
     to_close.extend_from_slice(close);
     caller.handles.lock().for_each_live(|handle, object, _, _| {
         let cloexec = match object {
@@ -276,13 +242,6 @@ pub fn replace_image_from_user(
         entry: initial_entry,
         stack,
     });
-    crate::kprintln!(
-        "exec-dbg pid={} stage=ok entry=0x{:x} stack=0x{:x} free={}",
-        caller.id,
-        initial_entry,
-        stack,
-        crate::memory::frame::stats().free_bytes
-    );
     Ok(())
 }
 
