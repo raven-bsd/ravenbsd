@@ -189,6 +189,7 @@ fn package() -> Package {
         optional: false,
         stresses: "stdio".to_string(),
         configure: Vec::new(),
+        cflags: Vec::new(),
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
         build_args: Vec::new(),
@@ -269,8 +270,10 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
         host_alias: HostAlias::Raven,
     };
     let dep = temp.join("depdest");
+    let mut package = package();
+    package.cflags = vec!["-D__linux__=1".to_string()];
     let env = step_environment(
-        &package(),
+        &package,
         &options,
         &tools(&temp),
         &ctx,
@@ -305,8 +308,10 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
     assert!(wrapper.contains("pkg-config --static"));
     let include = format!("-I{}/usr/include", dep.display());
     let library = format!("-L{}/usr/lib -L{}/usr/lib64", dep.display(), dep.display());
-    assert_eq!(map["CPPFLAGS"], include);
-    assert_eq!(map["CFLAGS"], include);
+    let with_define = format!("{include} -D__linux__=1");
+    assert_eq!(map["CPPFLAGS"], with_define);
+    assert_eq!(map["CFLAGS"], with_define);
+    assert_eq!(map["CXXFLAGS"], with_define);
     assert_eq!(map["LDFLAGS"], library);
     assert_eq!(
         map["PKG_CONFIG_PATH"],

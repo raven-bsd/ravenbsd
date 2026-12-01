@@ -1356,8 +1356,27 @@ fn step_environment(
         ("NM".to_string(), tools.nm.clone()),
         ("STRIP".to_string(), tools.strip.clone()),
         ("RAVEN_WORLD_LOG".to_string(), log.display().to_string()),
-        ("CFLAGS".to_string(), includes.join(" ")),
-        ("CPPFLAGS".to_string(), includes.join(" ")),
+        (
+            "CFLAGS".to_string(),
+            [includes.join(" "), package.cflags.join(" ")]
+                .join(" ")
+                .trim()
+                .to_string(),
+        ),
+        (
+            "CPPFLAGS".to_string(),
+            [includes.join(" "), package.cflags.join(" ")]
+                .join(" ")
+                .trim()
+                .to_string(),
+        ),
+        (
+            "CXXFLAGS".to_string(),
+            [includes.join(" "), package.cflags.join(" ")]
+                .join(" ")
+                .trim()
+                .to_string(),
+        ),
         ("LDFLAGS".to_string(), library_paths.join(" ")),
         ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
         // The gate links static archives, so pkg-config must report the

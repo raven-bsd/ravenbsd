@@ -110,6 +110,9 @@ pub struct Package {
     /// Extra `configure` / `cmake` flags.
     #[serde(default)]
     pub configure: Vec<String>,
+    /// Extra C/C++ compiler flags for the package build (platform defines).
+    #[serde(default)]
+    pub cflags: Vec<String>,
     /// Reason for every disabled feature or cached probe.
     #[serde(default)]
     pub flag_notes: BTreeMap<String, String>,

@@ -1584,10 +1584,11 @@ version = "3.31.6-2"
 url = "http://deb.debian.org/debian/pool/main/c/cmake/cmake_3.31.6.orig.tar.gz"
 sha256 = "653427f0f5014750aafff22727fb2aa60c6c732ca91808cfb78ce22ddd9e55f0"
 tarball = "cmake_3.31.6.orig.tar.gz"
-needs = []
+needs = ["openssl"]
 optional = false
 stresses = "`posix_spawn`, libuv, libarchive, `getpwuid`"
 configure = []
+cflags = ["-D__linux__=1", "-D_GNU_SOURCE", "-include stdio.h"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
