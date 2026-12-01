@@ -439,6 +439,21 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def channel_dropped(exit_code, stderr):
+    """Whether an SSH command lost the guest channel instead of running."""
+    if exit_code not in (255, 124):
+        return False
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
+    markers = (
+        "closed by remote host",
+        "Connection timed out",
+        "Connection reset",
+        "kex_exchange_identification",
+        "timeout",
+    )
+    return any(marker in text for marker in markers)
+
+
 def load_gate_module():
     """Import the S786 gate driver so the runner boots the image the same way."""
     spec = importlib.util.spec_from_file_location("ufs_gate", GATE_MODULE)
@@ -622,18 +637,30 @@ class Runner:
             f"mkdir -p {shquote(TOOLS_DIR)} && cat > {shquote(BOOTSTRAP_TAR)} && "
             f"chmod 0755 {shquote(BOOTSTRAP_TAR)} && wc -c < {shquote(BOOTSTRAP_TAR)}"
         )
-        started = time.monotonic()
-        exit_code, stdout, stderr = self.guest.ssh(command, data, timeout=600)
-        if exit_code != 0 or stdout.strip() != str(len(data)).encode():
+        attempts = 0
+        while True:
+            attempts += 1
+            started = time.monotonic()
+            exit_code, stdout, stderr = self.guest.ssh(command, data, timeout=600)
+            if exit_code == 0 and stdout.strip() == str(len(data)).encode():
+                break
+            if (
+                attempts < self.options.stage_attempts
+                and self.guest.alive()
+                and channel_dropped(exit_code, stderr)
+            ):
+                self.log(f"bootstrap tar dropped (attempt {attempts}); retrying")
+                time.sleep(1)
+                continue
             raise ManifestError(
                 f"bootstrap tar copy failed: exit={exit_code} stdout={stdout[-200:]!r} stderr={stderr[-200:]!r}"
             )
-        self.log(f"bootstrap tar {len(data)} bytes in {time.monotonic() - started:.1f}s")
+        self.log(f"bootstrap tar {len(data)} bytes in {time.monotonic() - started:.1f}s (attempt {attempts})")
 
     def stage(self, package):
         """Stream one package payload into the guest."""
         if self.options.mode == "installed":
-            return []
+            return [], 0
         payload = build_payload(
             Path(self.options.build_tree) / package.name / "dest", package,
             self.options.scripts_dir,
@@ -643,13 +670,25 @@ class Runner:
             f"mkdir -p {shquote(package_root)} && "
             f"{shquote(BOOTSTRAP_TAR)} -x -f - -C {shquote(package_root)}"
         )
-        exit_code, stdout, stderr = self.guest.ssh(command, payload, timeout=900)
-        if exit_code != 0:
+        attempts = 0
+        while True:
+            attempts += 1
+            exit_code, stdout, stderr = self.guest.ssh(command, payload, timeout=900)
+            if exit_code == 0:
+                break
+            if (
+                attempts < self.options.stage_attempts
+                and self.guest.alive()
+                and channel_dropped(exit_code, stderr)
+            ):
+                self.log(f"  {package.name}: staging dropped (attempt {attempts}); retrying")
+                time.sleep(1)
+                continue
             raise ManifestError(
                 f"{package.name}: extraction failed (exit {exit_code}): {stderr.decode('utf-8', 'replace')[-400:]}",
                 package.name,
             )
-        return resolve_files(Path(self.options.build_tree) / package.name / "dest", package)
+        return resolve_files(Path(self.options.build_tree) / package.name / "dest", package), attempts
 
     def run_test(self, package, test):
         """Run one test over the SSH channel and return its result row."""
@@ -687,11 +726,12 @@ class Runner:
         """Stage and test one package; returns its result row."""
         started = time.monotonic()
         staged = []
+        attempts = 0
         rows = []
         status = "pass"
         error = None
         try:
-            staged = self.stage(package)
+            staged, attempts = self.stage(package)
             for test in package.tests:
                 row = self.run_test(package, test)
                 rows.append(row)
@@ -708,6 +748,7 @@ class Runner:
         document = {
             "name": package.name,
             "files": staged,
+            "stage_attempts": attempts,
             "artifacts": self.artifact_hashes(package, staged),
             "status": status,
             "error": error,
@@ -856,6 +897,8 @@ def parse_args(argv):
     parser.add_argument("--candidate", default="local")
     parser.add_argument("--ready-timeout", type=int, default=120)
     parser.add_argument("--boot-attempts", type=int, default=3)
+    parser.add_argument("--stage-attempts", type=int, default=2,
+                        help="retry a staging transfer that lost the SSH channel")
     parser.add_argument("--kill-after", type=int, default=0,
                         help="kill the guest after N packages (resume proof)")
     parser.add_argument("--require-coverage", action="store_true",

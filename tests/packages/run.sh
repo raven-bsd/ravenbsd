@@ -19,7 +19,9 @@ PYTHONDONTWRITEBYTECODE=1
 export PYTHONDONTWRITEBYTECODE
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+here_logical=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../.." && pwd -P)
+root_logical=$(CDPATH= cd -- "$here_logical/../.." && pwd)
 
 find_prjmgmt() {
     base=$1
@@ -106,7 +108,7 @@ if [ -z "$out" ]; then
     if [ -n "${RAVEN_PRJMGMT:-}" ]; then
         prjmgmt=$RAVEN_PRJMGMT
     else
-        prjmgmt=$(find_prjmgmt "$root" || true)
+        prjmgmt=$(find_prjmgmt "$root_logical" || find_prjmgmt "$root" || true)
         [ -n "$prjmgmt" ] || {
             echo "packages: cannot locate ravenbsd-prjmgmt; set RAVEN_PRJMGMT" >&2
             exit 2
