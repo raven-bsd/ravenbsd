@@ -1044,8 +1044,8 @@ tarball = "bind9_9.20.30.orig.tar.xz"
 needs = ["liburcu", "libuv", "nghttp2", "openssl", "zlib"]
 optional = false
 stresses = "`pthread`, `dlopen`, `getaddrinfo`"
-configure = ["--enable-developer", "LIBUV_CFLAGS=-I{dep:libuv}/include", "LIBUV_LIBS=-L{dep:libuv}/lib -l:libuv.a -lpthread -ldl -lrt", "LIBUV_VERSION=1.50.0"]
-flag_notes = {}
+configure = ["--enable-developer", "--with-gssapi=no", "LIBUV_CFLAGS=-I{dep:libuv}/include", "LIBUV_LIBS=-L{dep:libuv}/lib -l:libuv.a -lpthread -ldl -lrt", "LIBUV_VERSION=1.50.0"]
+flag_notes = { "--with-gssapi=no" = "platform: the Raven target has no krb5/GSSAPI package; bind9 auto-detects the host /usr/bin/krb5-config and its host /usr/lib/mit-krb5 paths, so the target link cannot work. GSSAPI is absent as a target capability; every other bind9 feature, including the static link and dlopen, is retained." }
 make_args = []
 jobs_make = 4
 tests = "none"
