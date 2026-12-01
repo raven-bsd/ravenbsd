@@ -1000,7 +1000,9 @@ RAVEN_1.0 {
 		gmtime_r;
 		localtime;
 		localtime_r;
+		localtime_rz;
 		mktime;
+		mktime_z;
 		nanosleep;
 		setitimer;
 		stime;
@@ -1017,6 +1019,8 @@ RAVEN_1.0 {
 		timer_settime;
 		timespec_get;
 		timespec_getres;
+		tzalloc;
+		tzfree;
 		tzset;
 		wcsftime;
 		wcsftime_l;
