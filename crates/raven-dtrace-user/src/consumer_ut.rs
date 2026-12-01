@@ -229,6 +229,23 @@ fn stats_are_copied() {
 }
 
 #[test]
+fn format_record_renders_the_syscall_return() {
+    let mut text = String::new();
+    let mut record = record(2);
+    record.probe = 2;
+    record.cpu = 0;
+    record.tid = 7;
+    record.timestamp_ns = 1234;
+    record.arg0 = (-78i64) as u64;
+    record.arg1 = 78;
+    assert_eq!(format_record(&record, &mut text), Ok(()));
+    assert_eq!(
+        text,
+        "cpu=0 probe=2 tid=7 syscall=36 ret=-78 errno=78 ts=1234"
+    );
+}
+
+#[test]
 fn format_record_is_stable() {
     let mut text = String::new();
     let mut record = record(1);

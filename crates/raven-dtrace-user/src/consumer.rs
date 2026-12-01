@@ -155,7 +155,23 @@ impl<K: TraceKernel> Consumer<K> {
 }
 
 /// Format one record as a single line.
+///
+/// A `syscall:::return` record carries the raw return value in `arg0` and the errno in `arg1`;
+/// every other record keeps the entry layout (arguments in `arg0..arg3`).
 pub fn format_record<W: fmt::Write>(record: &Record, writer: &mut W) -> fmt::Result {
+    if record.probe == crate::abi::SYSCALL_RETURN_ID as u16 {
+        return write!(
+            writer,
+            "cpu={} probe={} tid={} syscall={} ret={} errno={} ts={}",
+            record.cpu,
+            record.probe,
+            record.tid,
+            record.syscall,
+            record.arg0 as i64,
+            record.arg1,
+            record.timestamp_ns
+        );
+    }
     write!(
         writer,
         "cpu={} probe={} tid={} syscall={} ts={} args={:#x},{:#x},{:#x},{:#x}",
