@@ -389,13 +389,6 @@ impl UserAddressSpace {
 
     /// Map a zero-filled anonymous range. The range must already be free.
     pub fn map_anonymous(&mut self, vaddr: u64, len: u64, prot: u8) -> Result<(), Errno> {
-        crate::kprintln!(
-            "map-dbg anon pid={} vaddr=0x{:x} len=0x{:x} prot=0x{:x}",
-            crate::process::current().map_or(0, |process| process.id),
-            vaddr,
-            len,
-            prot
-        );
         self.vmas
             .insert(vaddr, len, prot, Backing::Anonymous)
             .map_err(vma_errno)?;
