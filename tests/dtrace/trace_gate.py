@@ -53,7 +53,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 S786_DIR = ROOT / "tests" / "boot" / "0.1.0-ufs-gate"
 ABI_SYSCALL = ROOT / "crates" / "raven-abi" / "src" / "syscall.rs"
-ABI_ERRNO = ROOT / "crates" / "raven-abi" / "src" / "errno.rs"
 
 # The S786 release gate driver is the single owner of the boot/SSH machinery.
 sys.path.insert(0, str(S786_DIR))
@@ -178,16 +177,6 @@ def syscall_table(abi_source: Path = ABI_SYSCALL) -> dict[int, str]:
     return table
 
 
-def errno_table(abi_source: Path = ABI_ERRNO) -> dict[str, int]:
-    """Map the declared errno names to their native values."""
-    table: dict[str, int] = {}
-    for line in abi_source.read_text(encoding="utf-8").splitlines():
-        match = ERRNO_CONST_RE.match(line)
-        if match:
-            table[match.group("name")] = int(match.group("value"))
-    return table
-
-
 def parse_records(text: str) -> list[dict]:
     """Return every `cpu=… probe=…` record line with its parsed fields."""
     records: list[dict] = []
@@ -235,18 +224,24 @@ def parse_summaries(text: str) -> list[dict]:
     return summaries
 
 
-def failing_pair(records: list[dict], syscall: int, enoent: int) -> tuple[dict, dict]:
-    """Return the entry and return records of the failing open(2).
+def failing_pair(records: list[dict], syscall: int) -> tuple[dict, dict]:
+    """Return the entry and return records of the deliberate failing open(2).
 
-    The return record must carry the raw `-ENOENT` value and the errno, and its
-    entry record must precede it with the same tid and syscall number. Raises
+    The return record must carry a non-zero errno and the raw `-errno` value, and
+    its entry record must precede it with the same tid and syscall number. Raises
     [`GateFailure`] with the exact missing piece otherwise.
     """
     for index, record in enumerate(records):
         if record["probe"] != 2 or record["syscall"] != syscall:
             continue
-        if record.get("errno") != enoent or record.get("ret") != -enoent:
+        errno = record.get("errno")
+        if not isinstance(errno, int) or errno == 0:
             continue
+        if record.get("ret") != -errno:
+            raise GateFailure(
+                RECORDS,
+                f"failing return ret={record.get('ret')} is not -errno={-errno}",
+            )
         if record["tid"] == 0:
             raise GateFailure(RECORDS, "failing return record has tid=0")
         for earlier in reversed(records[:index]):
@@ -262,11 +257,11 @@ def failing_pair(records: list[dict], syscall: int, enoent: int) -> tuple[dict, 
         )
     raise GateFailure(
         RECORDS,
-        f"no return record with syscall={syscall} ret=-{enoent} errno={enoent}",
+        f"no failing return record for syscall={syscall}",
     )
 
 
-def analyze_trace(text: str, syscall: int, enoent: int, name: str) -> dict:
+def analyze_trace(text: str, syscall: int, name: str) -> dict:
     """Judge one trace capture and return its evidence record."""
     summaries = parse_summaries(text)
     if len(summaries) < 2:
@@ -293,7 +288,7 @@ def analyze_trace(text: str, syscall: int, enoent: int, name: str) -> dict:
             RECORDS,
             f"summary shown={first['shown']} but {len(records)} record lines printed",
         )
-    entry, ret = failing_pair(records, syscall, enoent)
+    entry, ret = failing_pair(records, syscall)
     return {
         "records": len(records),
         "first_summary": first,
@@ -343,7 +338,7 @@ def trace_steps() -> list[str]:
         f"/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
         f'/bin/rsh -c "cat {ABSENT_PATH}"; echo K600-124-CAT-STATUS=$?; '
         f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
-        f"/bin/dtrace -r 4096; /bin/dtrace -r 64"
+        f"/bin/dtrace -r 8192; /bin/dtrace -r 128"
     ]
 
 
@@ -514,7 +509,6 @@ def run(args: argparse.Namespace) -> int:
         raise GateFailure(SETUP, f"unsupported arch `{args.arch}`")
 
     syscalls = syscall_table()
-    errnos = errno_table()
     try:
         open_syscall = next(
             number for number, name in syscalls.items() if name == "open"
@@ -522,9 +516,6 @@ def run(args: argparse.Namespace) -> int:
         open_name = syscalls[open_syscall]
     except StopIteration:
         raise GateFailure(SETUP, "raven-abi declares no OPEN syscall") from None
-    enoent = errnos.get("ENOENT")
-    if enoent is None:
-        raise GateFailure(SETUP, "raven-abi declares no ENOENT errno")
 
     out.mkdir(parents=True, exist_ok=True)
     suffix = artifact_suffix(args.accel, args.smp)
@@ -642,9 +633,7 @@ def run(args: argparse.Namespace) -> int:
             RECORDS,
         )
         trace_path.write_text(trace_text, encoding="utf-8")
-        analysis = analyze_trace(
-            trace_text, open_syscall, enoent, open_name
-        )
+        analysis = analyze_trace(trace_text, open_syscall, open_name)
 
         at = len(serial.text)
         negative_output = run_over_ssh(

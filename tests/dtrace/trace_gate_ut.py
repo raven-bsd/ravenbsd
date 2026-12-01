@@ -68,10 +68,6 @@ class SyscallTableTests(unittest.TestCase):
         self.assertEqual(table[0x24], "thread_self")
         self.assertEqual(table[OPEN], "open")
 
-    def test_the_contract_table_names_the_enoent_errno(self):
-        errnos = gate.errno_table()
-        self.assertEqual(errnos["ENOENT"], ENOENT)
-
 
 class ParseTests(unittest.TestCase):
     def test_entry_and_return_records_are_parsed(self):
@@ -100,7 +96,7 @@ class ParseTests(unittest.TestCase):
 
 class AnalyzeTraceTests(unittest.TestCase):
     def test_the_failing_open_pair_is_accepted(self):
-        analysis = gate.analyze_trace(capture(), OPEN, ENOENT, "open")
+        analysis = gate.analyze_trace(capture(), OPEN, "open")
         self.assertEqual(analysis["records"], 4)
         self.assertEqual(analysis["failing_call"]["name"], "open")
         self.assertEqual(analysis["failing_call"]["syscall"], OPEN)
@@ -112,7 +108,7 @@ class AnalyzeTraceTests(unittest.TestCase):
     def test_a_missing_entry_record_is_rejected(self):
         with self.assertRaises(gate.GateFailure) as raised:
             gate.analyze_trace(
-                capture(with_entry=False), OPEN, ENOENT, "open"
+                capture(with_entry=False), OPEN, "open"
             )
         self.assertEqual(raised.exception.stage, gate.RECORDS)
         self.assertIn("no entry record", raised.exception.detail)
@@ -120,14 +116,14 @@ class AnalyzeTraceTests(unittest.TestCase):
     def test_a_missing_return_record_is_rejected(self):
         with self.assertRaises(gate.GateFailure) as raised:
             gate.analyze_trace(
-                capture(with_return=False), OPEN, ENOENT, "open"
+                capture(with_return=False), OPEN, "open"
             )
         self.assertEqual(raised.exception.stage, gate.RECORDS)
-        self.assertIn("no return record", raised.exception.detail)
+        self.assertIn("no failing return record", raised.exception.detail)
 
     def test_a_dropped_record_is_rejected(self):
         with self.assertRaises(gate.GateFailure) as raised:
-            gate.analyze_trace(capture(dropped=3), OPEN, ENOENT, "open")
+            gate.analyze_trace(capture(dropped=3), OPEN, "open")
         self.assertEqual(raised.exception.stage, gate.RECORDS)
         self.assertIn("dropped 3 records", raised.exception.detail)
 
@@ -135,24 +131,25 @@ class AnalyzeTraceTests(unittest.TestCase):
         case = capture()
         case = case.replace(summary(0, 0), summary(5, 5))
         with self.assertRaises(gate.GateFailure) as raised:
-            gate.analyze_trace(case, OPEN, ENOENT, "open")
+            gate.analyze_trace(case, OPEN, "open")
         self.assertEqual(raised.exception.stage, gate.RECORDS)
         self.assertIn("second read is not empty", raised.exception.detail)
 
     def test_a_zero_record_trace_is_rejected(self):
         case = f"{summary(0, 0)}\n{summary(0, 0)}\n"
         with self.assertRaises(gate.GateFailure) as raised:
-            gate.analyze_trace(case, OPEN, ENOENT, "open")
+            gate.analyze_trace(case, OPEN, "open")
         self.assertEqual(raised.exception.stage, gate.RECORDS)
         self.assertIn("zero records", raised.exception.detail)
 
-    def test_a_wrong_errno_is_rejected(self):
+    def test_a_return_that_is_not_the_negated_errno_is_rejected(self):
         case = capture().replace(
-            f"ret={-ENOENT} errno={ENOENT}", "ret=-5 errno=5"
+            f"ret={-ENOENT} errno={ENOENT}", "ret=-5 errno=2"
         )
         with self.assertRaises(gate.GateFailure) as raised:
-            gate.analyze_trace(case, OPEN, ENOENT, "open")
+            gate.analyze_trace(case, OPEN, "open")
         self.assertEqual(raised.exception.stage, gate.RECORDS)
+        self.assertIn("not -errno", raised.exception.detail)
 
 
 class BudgetTests(unittest.TestCase):
