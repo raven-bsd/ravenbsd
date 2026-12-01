@@ -113,6 +113,9 @@ pub struct Package {
     /// Extra C/C++ compiler flags for the package build (platform defines).
     #[serde(default)]
     pub cflags: Vec<String>,
+    /// Extra environment variables for the configure step (cross-build markers).
+    #[serde(default)]
+    pub configure_env: BTreeMap<String, String>,
     /// Reason for every disabled feature or cached probe.
     #[serde(default)]
     pub flag_notes: BTreeMap<String, String>,

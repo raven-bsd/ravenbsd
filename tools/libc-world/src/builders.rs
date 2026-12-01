@@ -390,13 +390,18 @@ fn custom_configure(
             .unwrap_or_else(|| "--prefix=/usr".to_string()),
     ];
     args.extend(package.configure.iter().cloned());
-    let mut steps = vec![
+    let mut configure_step =
         PlannedStep::new("configure", configure.display().to_string(), args, src)
             .with_env("CC", ctx.wrapper.display().to_string())
             .with_env("AR", ctx.ar.clone())
             .with_env("RANLIB", ctx.ranlib.clone())
             .with_env("READELF", "readelf")
-            .with_env("OBJDUMP", "objdump"),
+            .with_env("OBJDUMP", "objdump");
+    for (key, value) in &package.configure_env {
+        configure_step = configure_step.with_env(key, value.clone());
+    }
+    let mut steps = vec![
+        configure_step,
         PlannedStep::new(
             "make",
             ctx.make.clone(),
