@@ -648,6 +648,26 @@ fn a_configure_flag_can_reference_the_wrapper_compiler() {
 }
 
 #[test]
+fn a_configure_flag_expands_an_environment_placeholder() {
+    let expanded = expand_env_with("--llvm-config={env:LLVM_CONFIG}/bin/llvm-config", |name| {
+        (name == "LLVM_CONFIG").then(|| "/w/host-llvm/19.1.7".to_string())
+    })
+    .expect("expand");
+    assert_eq!(
+        expanded,
+        "--llvm-config=/w/host-llvm/19.1.7/bin/llvm-config"
+    );
+}
+
+#[test]
+fn a_missing_environment_placeholder_is_rejected() {
+    let error = expand_env_with("--llvm-config={env:LLVM_CONFIG}", |_| None).expect_err("unset");
+    let message = error.to_string();
+    assert!(message.contains("environment placeholder `LLVM_CONFIG`"));
+    assert!(message.contains("is not set"));
+}
+
+#[test]
 fn a_custom_configure_uses_the_row_prefix_argument() {
     let mut package = package("cf");
     package.configure = Vec::new();

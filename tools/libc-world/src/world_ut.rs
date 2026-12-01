@@ -283,6 +283,28 @@ fn an_unterminated_dependency_placeholder_is_rejected() {
 }
 
 #[test]
+fn an_unterminated_environment_placeholder_is_rejected() {
+    let mut world = fixture();
+    world.package[1].configure = vec!["--llvm-config={env:LLVM".to_string()];
+    let error = world
+        .validate_with(8, 7.0)
+        .expect_err("unterminated environment");
+    assert!(
+        error
+            .to_string()
+            .contains("unterminated environment placeholder")
+    );
+}
+
+#[test]
+fn an_empty_environment_placeholder_is_rejected() {
+    let mut world = fixture();
+    world.package[1].configure = vec!["--llvm-config={env:}".to_string()];
+    let error = world.validate_with(8, 7.0).expect_err("empty environment");
+    assert!(error.to_string().contains("empty environment placeholder"));
+}
+
+#[test]
 fn a_disable_flag_needs_a_note() {
     let mut world = fixture();
     world.package[0].configure = vec!["--disable-nls".to_string()];

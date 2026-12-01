@@ -17,7 +17,7 @@ mod program {
 
     use raven_dtrace_user::abi::{name, provider};
     use raven_dtrace_user::sys::SyscallKernel;
-    use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, Record, format_record, parse_args};
+    use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, parse_args};
     use raven_rt::entry;
 
     entry!(main);
@@ -32,7 +32,9 @@ mod program {
     }
 
     fn usage() {
-        raven_rt::println!("usage: dtrace [-l] [-e id] [-d id] [-r count] [-s] [-c] [-u] [-h]");
+        raven_rt::println!(
+            "usage: dtrace [-l] [-e id] [-d id] [-r count] [-t tid] [-s] [-c] [-u] [-h]"
+        );
     }
 
     fn main(args: raven_rt::Args) -> i32 {
@@ -61,7 +63,7 @@ mod program {
             }
         }
         if let Some(count) = options.read {
-            status |= read(&consumer, count);
+            status |= read(&consumer, count, options.thread);
         }
         if options.stats {
             status |= stats(&consumer);
@@ -104,30 +106,45 @@ mod program {
         }
     }
 
-    fn read(consumer: &Consumer<SyscallKernel>, count: usize) -> i32 {
-        let mut records = [Record::default(); 32];
-        let mut remaining = count;
-        while remaining > 0 {
-            let read = match consumer.read(&mut records) {
-                Ok(read) => read,
-                Err(error) => {
-                    raven_rt::println!("dtrace: {}", error.description());
-                    return 1;
-                }
-            };
-            if read == 0 {
-                break;
+    fn read(consumer: &Consumer<SyscallKernel>, count: usize, thread: Option<u32>) -> i32 {
+        let mut writer = Writer;
+        let tally = match consumer.trace(count, thread, &mut writer) {
+            Ok(tally) => tally,
+            Err(error) => {
+                raven_rt::println!("dtrace: {}", error.description());
+                return 1;
             }
-            for record in records.iter().take(read) {
-                let mut writer = Writer;
-                if format_record(record, &mut writer).is_err() {
-                    return 1;
-                }
-                raven_rt::println!();
+        };
+        let dropped = match total_drops(consumer) {
+            Ok(dropped) => dropped,
+            Err(error) => {
+                raven_rt::println!("dtrace: {}", error.description());
+                return 1;
             }
-            remaining = remaining.saturating_sub(read);
+        };
+        match thread {
+            Some(tid) => raven_rt::println!(
+                "dtrace: thread={tid} read={} shown={} dropped={dropped}",
+                tally.read,
+                tally.shown
+            ),
+            None => raven_rt::println!(
+                "dtrace: thread=all read={} shown={} dropped={dropped}",
+                tally.read,
+                tally.shown
+            ),
         }
         0
+    }
+
+    fn total_drops(consumer: &Consumer<SyscallKernel>) -> Result<u64, raven_dtrace_user::Errno> {
+        let mut entries = [CpuStats::default(); 8];
+        let cpus = consumer.stats(&mut entries)?;
+        let mut dropped = 0u64;
+        for entry in entries.iter().take(cpus.min(entries.len())) {
+            dropped = dropped.saturating_add(entry.dropped);
+        }
+        Ok(dropped)
     }
 
     fn stats(consumer: &Consumer<SyscallKernel>) -> i32 {

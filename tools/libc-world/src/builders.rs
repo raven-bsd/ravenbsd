@@ -142,10 +142,11 @@ pub fn plan(
     resolved.configure = expand_configure(&package.configure, deps)?
         .into_iter()
         .map(|flag| {
-            flag.replace("{cc}", &wrapper)
-                .replace("{sysroot}", &sysroot)
+            Ok(expand_env_with(&flag, |name| std::env::var(name).ok())?
+                .replace("{cc}", &wrapper)
+                .replace("{sysroot}", &sysroot))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let package = &resolved;
     let mut ctx = ctx.clone();
     if let Some(value) = package.host_alias.as_deref() {
@@ -183,6 +184,27 @@ fn expand_configure(flags: &[String], deps: &[(String, PathBuf)]) -> Result<Vec<
             Ok(expanded)
         })
         .collect()
+}
+
+/// Replace every `{env:NAME}` in a configure flag with a value supplied by `lookup`.
+fn expand_env_with(flag: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String> {
+    let mut expanded = String::new();
+    let mut rest = flag;
+    while let Some(start) = rest.find("{env:") {
+        expanded.push_str(&rest[..start]);
+        let after = &rest[start + "{env:".len()..];
+        let Some(end) = after.find('}') else {
+            bail!("unterminated environment placeholder in `{flag}`");
+        };
+        let name = &after[..end];
+        let Some(value) = lookup(name) else {
+            bail!("environment placeholder `{name}` in `{flag}` is not set");
+        };
+        expanded.push_str(&value);
+        rest = &after[end + 1..];
+    }
+    expanded.push_str(rest);
+    Ok(expanded)
 }
 
 fn autotools(

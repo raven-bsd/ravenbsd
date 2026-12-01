@@ -152,6 +152,7 @@ fn tools(temp: &TempDir) -> Tools {
         patch: "patch".to_string(),
         make: "make".to_string(),
         host_cc: "cc".to_string(),
+        pkg_config: "pkg-config".to_string(),
         cmake: Some("cmake".to_string()),
         ninja: Some("ninja".to_string()),
         path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
@@ -263,7 +264,9 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
     assert_eq!(map["gt_cv_locale_en_utf8"], "none");
     assert!(map["PKG_CONFIG_LIBDIR"].ends_with("usr/lib/pkgconfig"));
     assert!(!map.contains_key("PKG_CONFIG_SYSROOT_DIR"));
-    assert_eq!(map["PKG_CONFIG"], "pkg-config --static");
+    assert!(map["PKG_CONFIG"].ends_with("pkg-config-static"));
+    let wrapper = std::fs::read_to_string(map["PKG_CONFIG"]).expect("pkg-config wrapper");
+    assert!(wrapper.contains("pkg-config --static"));
     let include = format!("-I{}/usr/include", dep.display());
     let library = format!("-L{}/usr/lib -L{}/usr/lib64", dep.display(), dep.display());
     assert_eq!(map["CPPFLAGS"], include);

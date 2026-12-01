@@ -3,12 +3,24 @@
 
 //! Consumer state machine and record formatting.
 
-use core::fmt;
+use core::fmt::{self, Write};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 
 use crate::abi::{CpuStats, ProbeInfo, Record};
+
+/// Records read from the kernel and records selected by a filtered trace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TraceTally {
+    /// Records read from the ring.
+    pub read: usize,
+    /// Records that matched the filter and were written.
+    pub shown: usize,
+}
+
+/// Records read per kernel call by [`Consumer::trace`].
+const RECORD_BATCH: usize = 32;
 
 /// The syscall backend the consumer drives.
 ///
@@ -94,6 +106,51 @@ impl<K: TraceKernel> Consumer<K> {
             }
         }
         Ok(total)
+    }
+
+    /// Read and format up to `count` records, selecting only records from `thread` when it is
+    /// set. Returns the number of records read and the number written.
+    ///
+    /// The read is finite: each backend call asks for at most the number of matching records still
+    /// needed (and at most the internal buffer size), so records beyond `count` stay in the kernel
+    /// ring instead of being consumed silently. Non-matching records read while filtering are
+    /// consumed by design.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend error, or [`Errno::EIO`] when a backend reports more records than the
+    /// buffer holds or the writer fails.
+    pub fn trace<W: Write>(
+        &self,
+        count: usize,
+        thread: Option<u32>,
+        writer: &mut W,
+    ) -> Result<TraceTally, Errno> {
+        let mut buffer = [Record::default(); RECORD_BATCH];
+        let mut tally = TraceTally::default();
+        while tally.shown < count {
+            let want = (count - tally.shown).min(RECORD_BATCH);
+            let read = self.read(&mut buffer[..want])?;
+            if read == 0 {
+                break;
+            }
+            let Some(records) = buffer.get(..read) else {
+                return Err(Errno::EIO);
+            };
+            tally.read = tally.read.saturating_add(read);
+            for record in records {
+                if thread.is_some_and(|tid| record.tid != tid) {
+                    continue;
+                }
+                format_record(record, writer).map_err(|_| Errno::EIO)?;
+                writer.write_char('\n').map_err(|_| Errno::EIO)?;
+                tally.shown = tally.shown.saturating_add(1);
+                if tally.shown == count {
+                    break;
+                }
+            }
+        }
+        Ok(tally)
     }
 }
 

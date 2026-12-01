@@ -16,6 +16,7 @@ struct Fake {
     stats: RefCell<Vec<CpuStats>>,
     cleared: Cell<bool>,
     fail: Cell<bool>,
+    read_fail: Cell<bool>,
 }
 
 impl TraceKernel for Fake {
@@ -41,6 +42,9 @@ impl TraceKernel for Fake {
     }
 
     fn read(&self, out: &mut [Record]) -> Result<usize, Errno> {
+        if self.read_fail.get() {
+            return Err(Errno::EIO);
+        }
         let mut records = self.records.borrow_mut();
         let count = out.len().min(records.len());
         for (slot, record) in out.iter_mut().take(count).zip(records.drain(..count)) {
@@ -70,6 +74,13 @@ fn record(sequence: u64) -> Record {
         probe: 1,
         syscall: 0x24,
         ..Record::default()
+    }
+}
+
+fn record_from(sequence: u64, tid: u32) -> Record {
+    Record {
+        tid,
+        ..record(sequence)
     }
 }
 
@@ -113,6 +124,92 @@ fn errors_propagate() {
     fake.fail.set(true);
     let consumer = Consumer::new(fake);
     assert_eq!(consumer.enable(1), Err(Errno::EACCES));
+}
+
+#[test]
+fn trace_selects_one_thread_exactly() {
+    let fake = Fake::default();
+    fake.records.borrow_mut().extend([
+        record_from(1, 3),
+        record_from(2, 4),
+        record_from(3, 3),
+        record_from(4, 4),
+    ]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    assert_eq!(
+        consumer.trace(10, Some(3), &mut text),
+        Ok(TraceTally { read: 4, shown: 2 })
+    );
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.lines().all(|line| line.contains("tid=3 ")));
+    assert!(!text.contains("tid=4 "));
+}
+
+#[test]
+fn trace_writes_all_threads_without_a_filter() {
+    let fake = Fake::default();
+    fake.records
+        .borrow_mut()
+        .extend([record_from(1, 3), record_from(2, 4)]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    assert_eq!(
+        consumer.trace(10, None, &mut text),
+        Ok(TraceTally { read: 2, shown: 2 })
+    );
+    assert_eq!(text.lines().count(), 2);
+}
+
+#[test]
+fn finite_trace_preserves_unread_matching_records() {
+    let fake = Fake::default();
+    fake.records
+        .borrow_mut()
+        .extend([record_from(1, 5), record_from(2, 5), record_from(3, 5)]);
+    let consumer = Consumer::new(fake);
+    let mut first = String::new();
+    consumer.trace(2, Some(5), &mut first).unwrap();
+    let mut second = String::new();
+    assert_eq!(consumer.trace(1, Some(5), &mut second).unwrap().shown, 1);
+}
+
+#[test]
+fn trace_stops_at_the_finite_count() {
+    let fake = Fake::default();
+    fake.records
+        .borrow_mut()
+        .extend([record_from(1, 5), record_from(2, 5), record_from(3, 5)]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    assert_eq!(
+        consumer.trace(2, Some(5), &mut text),
+        Ok(TraceTally { read: 2, shown: 2 })
+    );
+    assert_eq!(text.lines().count(), 2);
+}
+
+#[test]
+fn trace_reads_zero_records_for_a_zero_count() {
+    let fake = Fake::default();
+    fake.records.borrow_mut().push(record(1));
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    assert_eq!(
+        consumer.trace(0, None, &mut text),
+        Ok(TraceTally::default())
+    );
+    assert!(text.is_empty());
+    assert_eq!(consumer.kernel.records.borrow().len(), 1);
+}
+
+#[test]
+fn trace_propagates_read_errors() {
+    let fake = Fake::default();
+    fake.read_fail.set(true);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    assert_eq!(consumer.trace(1, Some(1), &mut text), Err(Errno::EIO));
 }
 
 #[test]

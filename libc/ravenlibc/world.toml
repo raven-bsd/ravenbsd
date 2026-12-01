@@ -1512,7 +1512,8 @@ tarball = "rustc_1.85.1+dfsg1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`libc` crate expectations: layouts, constants, `pthread`"
-configure = []
+overlay = "rustc-vendor-windows.tar.gz"
+configure = ["--llvm-config={env:LLVM_CONFIG}", "--set=build.optimized-compiler-builtins=false", "--set=rust.deny-warnings=false"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1530,7 +1531,8 @@ tarball = "llvm-toolchain-19_19.1.7.orig.tar.xz"
 needs = []
 optional = false
 stresses = "C++ runtime, `mmap`, `pthread`, `dl_iterate_phdr`"
-configure = []
+cmake_source = "llvm"
+configure = ["-DLLVM_NATIVE_TOOL_DIR={env:LLVM_NATIVE_TOOL_DIR}", "-DLLVM_BUILD_EXAMPLES=ON", "-DLLVM_BYE_LINK_INTO_TOOLS=ON", "-DLLVM_EXAMPLEIRTRANSFORMS_LINK_INTO_TOOLS=ON", "-DCMAKE_SKIP_RPATH=ON"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
