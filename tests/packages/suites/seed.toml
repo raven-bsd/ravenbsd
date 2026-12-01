@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-123 seed suite: ten built pool packages spanning a shell, text tools, an
+# archiver, a compressor, a JSON tool, a network tool, a build tool and a
+# service. Every entry runs a real operation on real input in the guest; a
+# `--version` probe is never the only test. The `suite` inventory records the
+# upstream test suite of each package and why it cannot run in the guest.
+
+[[package]]
+name = "dash"
+files = ["usr/bin/dash"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "arith"
+argv = ["usr/bin/dash", "-c", "echo $((6*7))"]
+expect_stdout = "42"
+
+[[package.test]]
+name = "script-file"
+script = "dash.sh"
+
+[[package]]
+name = "sed"
+files = ["usr/bin/sed"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "substitute"
+argv = ["usr/bin/sed", "s/beta/BETA/"]
+stdin = "alpha\nbeta\n"
+expect_stdout = "BETA"
+
+[[package]]
+name = "grep"
+files = ["usr/bin/grep"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "count"
+argv = ["usr/bin/grep", "-c", "^b"]
+stdin = "aa\nb1\nb2\n"
+expect_stdout = "2"
+
+[[package]]
+name = "tar"
+files = ["usr/bin/tar"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "tar.sh"
+timeout = 60
+
+[[package]]
+name = "gzip"
+files = ["usr/bin/gzip"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "gzip.sh"
+timeout = 60
+
+[[package]]
+name = "xz-utils"
+files = ["usr/bin/xz"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "xz.sh"
+timeout = 60
+
+[[package]]
+name = "jq"
+files = ["usr/bin/jq"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, the jq test tree and a shell in the guest" }]
+
+[[package.test]]
+name = "query"
+argv = ["usr/bin/jq", "-r", ".a.b"]
+stdin = "{\"a\":{\"b\":7}}\n"
+expect_stdout = "7"
+
+[[package.test]]
+name = "arith"
+argv = ["usr/bin/jq", "-n", "2+3"]
+expect_stdout = "5"
+
+[[package]]
+name = "socat"
+files = ["usr/bin/socat1"]
+suite = [{ command = "make test", status = "absent", reason = "the upstream tree ships no self-test target" }]
+
+[[package.test]]
+name = "tcp-banner"
+script = "socat.sh"
+expect_stdout = "SSH-2.0"
+timeout = 45
+
+[[package]]
+name = "ninja"
+files = ["usr/bin/ninja"]
+suite = [{ command = "python3 misc/ninja_test.py", status = "not-runnable", reason = "needs python3 and the upstream test tree in the guest" }]
+
+[[package.test]]
+name = "parse-manifest"
+script = "ninja.sh"
+expect_stdout = "out:"
+timeout = 45
+
+[[package]]
+name = "dropbear"
+files = ["usr/sbin/dropbear"]
+suite = [{ command = "make test", status = "not-runnable", reason = "needs make and the upstream test harness in the guest" }]
+
+[[package.test]]
+name = "service-listening"
+script = "dropbear.sh"
+expect_stdout = "service-listening"
+timeout = 60

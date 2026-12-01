@@ -1,0 +1,12 @@
+#!/bin/brush
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# xz seed test: compress a file, decompress it and read the original bytes.
+set -eu
+
+printf 'xz-compress-me\n' > payload.txt
+usr/bin/xz -f -k payload.txt
+[ -f payload.txt.xz ]
+usr/bin/xz -d -f -k payload.txt.xz
+cat payload.txt
