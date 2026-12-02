@@ -149,12 +149,6 @@ fn run(argument: usize) {
         let Some(manifest) = ready_manifest(&core, index, generation) else {
             return;
         };
-        raven_rt::println!(
-            "svcd-dbg: start {} gen={} required={}",
-            manifest.name,
-            generation,
-            manifest.required
-        );
         let from_root = boot::service_root_exec(&core, index);
         let handle = match boot::spawn_service(&manifest, from_root) {
             Ok(handle) => handle,
@@ -223,7 +217,6 @@ fn run(argument: usize) {
         };
 
         let code = waited.unwrap_or(WAIT_ERROR_CODE);
-        raven_rt::println!("svcd-dbg: child {} code={}", manifest.name, code);
         let _ = raven_rt::handle_close(handle);
         let now = boot::now_ms();
         let (outcome, exit_when_exits) = {
