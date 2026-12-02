@@ -75,6 +75,8 @@ BIN_PREF = {
     "mbedtls": "selftest",
     "mtools": "mtools",
     "libxml2": "xmllint",
+    "xz-utils": "xz",
+    "openldap": "ldapsearch",
 }
 # The 0.1.0 UFS image carries only the loader and libc.so.1.  Every other
 # DT_NEEDED name (including the compat sonames the packages link against and
