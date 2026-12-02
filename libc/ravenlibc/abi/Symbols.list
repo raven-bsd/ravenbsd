@@ -1283,6 +1283,7 @@ round
 roundeven
 roundf
 roundl
+rpmatch
 rsqrt
 rsqrtf
 rw_rdlock

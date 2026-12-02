@@ -6,7 +6,7 @@
 # the interpreter, libruby and the two startup encoding tables are staged.
 set -eu
 
-export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PKG_ROOT/usr/lib"
 
 cat > values.txt <<'EOF'
 3

@@ -1089,6 +1089,7 @@ RAVEN_1.0 {
 		ngettext;
 		nl_langinfo;
 		nl_langinfo_l;
+		rpmatch;
 		setlocale;
 		textdomain;
 		uselocale;

@@ -191,6 +191,7 @@ fn package() -> Package {
         configure: Vec::new(),
         cflags: Vec::new(),
         configure_env: std::collections::BTreeMap::new(),
+        make_e: false,
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
         build_args: Vec::new(),

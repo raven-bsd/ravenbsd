@@ -508,7 +508,12 @@ fn make_only(
     dest: &Path,
     jobs: u32,
 ) -> Vec<PlannedStep> {
-    let mut args = vec![format!("-j{jobs}"), format!("CC={}", ctx.wrapper.display())];
+    let mut args = Vec::new();
+    if package.make_e {
+        args.push("-e".to_string());
+    }
+    args.push(format!("-j{jobs}"));
+    args.push(format!("CC={}", ctx.wrapper.display()));
     if let Some(dir) = &package.make_dir {
         args.push("-C".to_string());
         args.push(dir.clone());
