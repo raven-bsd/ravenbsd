@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //
-// K600-143 minimal reproducer for the OpenSSH daemon rexec shape. The probe
-// starts the unmodified upstream sshd twice on loopback - once as `-d` (single
-// process, no per-connection fork) and once as `-D` (service daemon shape, the
-// listener forks and the child execs /usr/libexec/sshd-session) - then reads the
-// first banner bytes of each accepted connection. `-o LogLevel=DEBUG3` raises
-// the log without setting debug_flag, so the -D run keeps its real fork shape.
+// K600-143 reproducer for the OpenSSH daemon rexec shape. The probe starts the
+// unmodified upstream sshd twice on loopback - once as `-d` (single process, no
+// per-connection fork) and once as `-D` (service daemon shape, the listener
+// forks and the child execs /usr/libexec/sshd-session) - then holds one accepted
+// connection per shape and reads the first banner bytes. It also reads the
+// release service banner on port 22 as the control and dumps each sshd log.
 //
-// The probe writes through the kernel debug writer, not stdio, so the serial
-// console carries the exact bytes and the sshd log lines that matter.
+// `-o LogLevel=DEBUG3` raises the log without setting debug_flag, so the -D run
+// keeps its real fork shape. The probe writes through the kernel debug writer,
+// not stdio, so the serial console carries the exact bytes.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,7 +31,6 @@
 
 #define DEBUG_PORT 2222
 #define DAEMON_PORT 2223
-#define READY_TICKS 80
 #define BANNER_MAX 64
 
 // poll(NULL, 0, ms) returns immediately on this libc, so a real sleep is needed
@@ -123,12 +123,12 @@ connect_loopback(int port)
 // accepted connection is held for the full window: the rexec session must be
 // allowed to finish its own startup before the client gives up on it.
 static int
-read_banner(int port, int ticks, unsigned char *banner, int max, int *tick_out,
-    int *poll_out, int *errno_out)
+read_banner(int port, int attempts, unsigned char *banner, int max,
+    int *tick_out, int *poll_out, int *errno_out)
 {
 	int index;
 
-	for (index = 0; index < ticks; index++) {
+	for (index = 0; index < attempts; index++) {
 		struct pollfd item;
 		int fd = connect_loopback(port);
 		int waited = 0;
@@ -180,29 +180,92 @@ read_banner(int port, int ticks, unsigned char *banner, int max, int *tick_out,
 	return 0;
 }
 
-static void dump_log(const char *name, const char *path);
+static void
+dump_log(const char *name, const char *path)
+{
+	char line[512];
+	size_t used = 0;
+	int fd;
+	int keep = 0;
+	char current[512];
+	int length;
+
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		sayf("ssh-daemon: %s log missing %s errno=%d\n", name, path,
+		    errno);
+		return;
+	}
+	sayf("ssh-daemon: %s log begin %s\n", name, path);
+	for (;;) {
+		length = (int)read(fd, current + used,
+		    sizeof(current) - 1 - used);
+		if (length <= 0)
+			break;
+		used += (size_t)length;
+		current[used] = '\0';
+		{
+			char *start = current;
+			char *newline;
+			while ((newline = strchr(start, '\n')) != NULL) {
+				size_t size;
+				*newline = '\0';
+				size = strlen(start);
+				if (size > 0 && keep < 220) {
+					if (start[size - 1] == '\r')
+						start[size - 1] = '\0';
+					snprintf(line, sizeof(line), "log: %s\n",
+					    start);
+					(void)raven_debug_write(line,
+					    strlen(line));
+					keep++;
+				}
+				start = newline + 1;
+			}
+			used = strlen(start);
+			memmove(current, start, used + 1);
+		}
+	}
+	(void)close(fd);
+	sayf("ssh-daemon: %s log end lines=%d\n", name, keep);
+}
 
 static void
-probe_existing(const char *name, int port, int ticks)
+report_banner(const char *name, int port, int attempts)
 {
 	unsigned char banner[BANNER_MAX];
+	char hex[BANNER_MAX * 3 + 1];
+	char text[BANNER_MAX + 1];
 	int tick = -1;
 	int revents = 0;
 	int error = 0;
 	int length;
+	int index;
 
-	length = read_banner(port, ticks, banner, BANNER_MAX, &tick, &revents,
+	length = read_banner(port, attempts, banner, BANNER_MAX, &tick, &revents,
 	    &error);
-	if (length <= 0)
+	if (length <= 0) {
 		sayf("ssh-daemon: %s no banner ticks=%d revents=0x%x errno=%d\n",
 		    name, tick, (unsigned)revents, error);
-	else
-		sayf("ssh-daemon: %s banner len=%d text=%.*s\n", name, length,
-		    length, banner);
+		return;
+	}
+	for (index = 0; index < length; index++)
+		snprintf(hex + index * 3, sizeof(hex) - (size_t)index * 3,
+		    "%02x ", banner[index]);
+	memcpy(text, banner, (size_t)length);
+	text[length] = '\0';
+	for (index = 0; index < length; index++)
+		if (text[index] == '\r' || text[index] == '\n')
+			text[index] = ' ';
+	sayf("ssh-daemon: %s ready tick=%d poll=0x%x\n", name, tick,
+	    (unsigned)revents);
+	sayf("ssh-daemon: %s banner len=%d\n", name, length);
+	sayf("ssh-daemon: %s banner hex=%s\n", name, hex);
+	sayf("ssh-daemon: %s banner text=%s\n", name, text);
 }
 
 static pid_t
-start_sshd(const char *shape, int port, const char *log, int quiet)
+start_sshd(const char *shape, int port, const char *log)
 {
 	char port_text[16];
 	char *argv[14];
@@ -212,10 +275,8 @@ start_sshd(const char *shape, int port, const char *log, int quiet)
 	snprintf(port_text, sizeof(port_text), "%d", port);
 	argv[index++] = (char *)"/sbin/sshd";
 	argv[index++] = (char *)shape;
-	if (log != NULL) {
-		argv[index++] = (char *)"-E";
-		argv[index++] = (char *)log;
-	}
+	argv[index++] = (char *)"-E";
+	argv[index++] = (char *)log;
 	argv[index++] = (char *)"-p";
 	argv[index++] = port_text;
 	argv[index++] = (char *)"-f";
@@ -232,22 +293,6 @@ start_sshd(const char *shape, int port, const char *log, int quiet)
 		return -1;
 	}
 	if (child == 0) {
-		if (quiet) {
-			// The svcd service shape: no inherited stdio. The release
-			// manifest starts sshd from rsh with 0/1/2 closed.
-			int null_in = open("/dev/null", O_RDONLY);
-			int null_out = open("/dev/null", O_WRONLY);
-			if (null_in >= 0)
-				(void)dup2(null_in, STDIN_FILENO);
-			if (null_out >= 0) {
-				(void)dup2(null_out, STDOUT_FILENO);
-				(void)dup2(null_out, STDERR_FILENO);
-			}
-			if (null_in > STDERR_FILENO)
-				(void)close(null_in);
-			if (null_out > STDERR_FILENO)
-				(void)close(null_out);
-		}
 		// The release service environment. The K200 configure baked a host
 		// build path into libcrypto's default config lookup, so the guest
 		// pins both OpenSSL paths to non-existent values.
@@ -267,47 +312,20 @@ start_sshd(const char *shape, int port, const char *log, int quiet)
 
 static void
 probe_shape(const char *name, const char *shape, int port, const char *log,
-    int ticks, int quiet)
+    int attempts)
 {
-	unsigned char banner[BANNER_MAX];
-	char hex[BANNER_MAX * 3 + 1];
-	char text[BANNER_MAX + 1];
 	pid_t child;
-	int tick = -1;
-	int revents = 0;
-	int error = 0;
-	int length;
 	int status = 0;
 	int index;
 
-	if (log != NULL)
-		(void)unlink(log);
-	child = start_sshd(shape, port, log, quiet);
+	(void)unlink(log);
+	child = start_sshd(shape, port, log);
 	if (child < 0) {
 		sayf("ssh-daemon: %s start failed\n", name);
 		return;
 	}
-	sayf("ssh-daemon: %s pid=%d quiet=%d\n", name, (int)child, quiet);
-	length = read_banner(port, ticks, banner, BANNER_MAX, &tick, &revents,
-	    &error);
-	if (length <= 0) {
-		sayf("ssh-daemon: %s no banner ticks=%d revents=0x%x errno=%d\n",
-		    name, tick, (unsigned)revents, error);
-	} else {
-		for (index = 0; index < length; index++)
-			snprintf(hex + index * 3, sizeof(hex) - (size_t)index * 3,
-			    "%02x ", banner[index]);
-		memcpy(text, banner, (size_t)length);
-		text[length] = '\0';
-		for (index = 0; index < length; index++)
-			if (text[index] == '\r' || text[index] == '\n')
-				text[index] = ' ';
-		sayf("ssh-daemon: %s ready tick=%d poll=0x%x\n", name, tick,
-		    (unsigned)revents);
-		sayf("ssh-daemon: %s banner len=%d\n", name, length);
-		sayf("ssh-daemon: %s banner hex=%s\n", name, hex);
-		sayf("ssh-daemon: %s banner text=%s\n", name, text);
-	}
+	sayf("ssh-daemon: %s pid=%d\n", name, (int)child);
+	report_banner(name, port, attempts);
 	(void)kill(child, SIGTERM);
 	for (index = 0; index < 50; index++) {
 		if (waitpid(child, &status, WNOHANG) == child)
@@ -322,156 +340,10 @@ probe_shape(const char *name, const char *shape, int port, const char *log,
 		sayf("ssh-daemon: %s still running=true\n", name);
 }
 
-
-// Run one argv with its output captured to a file, so a failed or blocked
-// startup is visible without depending on the probe's inherited stdio.
-static void
-run_captured(const char *name, char *const argv[], const char *path)
-{
-	pid_t child;
-	int status = 0;
-	int fd;
-	int index;
-
-	(void)unlink(path);
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		say_errno("capture open");
-		return;
-	}
-	child = fork();
-	if (child == 0) {
-		(void)dup2(fd, STDOUT_FILENO);
-		(void)dup2(fd, STDERR_FILENO);
-		(void)close(fd);
-		char *environment[1];
-		environment[0] = NULL;
-		execve(argv[0], argv, environment);
-		_exit(127);
-	}
-	(void)close(fd);
-	if (child < 0) {
-		say_errno("capture fork");
-		return;
-	}
-	for (index = 0; index < 100; index++) {
-		pid_t seen = waitpid(child, &status, WNOHANG);
-		if (seen == child)
-			break;
-		sleep_ms(100);
-	}
-	if (index == 100) {
-		sayf("ssh-daemon: %s still running=true\n", name);
-		return;
-	}
-	sayf("ssh-daemon: %s status=%d\n", name, status);
-	dump_log(name, path);
-}
-
-static void
-dump_log(const char *name, const char *path)
-{
-	char line[512];
-	size_t used = 0;
-	int fd;
-	int keep = 0;
-	char current[512];
-	int length;
-
-	fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		sayf("ssh-daemon: %s log missing %s errno=%d\n", name, path,
-		    errno);
-		return;
-	}
-	sayf("ssh-daemon: %s log begin %s\n", name, path);
-	for (;;) {
-		length = (int)read(fd, current + used, sizeof(current) - 1 - used);
-		if (length <= 0)
-			break;
-		used += (size_t)length;
-		current[used] = '\0';
-		{
-			char *start = current;
-			char *newline;
-			while ((newline = strchr(start, '\n')) != NULL) {
-				size_t size;
-				*newline = '\0';
-				size = strlen(start);
-				if (size > 0 && keep < 220) {
-					start[size - 1] = start[size - 1] == '\r' ?
-					    '\0' : start[size - 1];
-					snprintf(line, sizeof(line), "log: %s\n",
-					    start);
-					(void)raven_debug_write(line,
-					    strlen(line));
-					keep++;
-				}
-				start = newline + 1;
-			}
-			used = strlen(start);
-			memmove(current, start, used + 1);
-		}
-	}
-	(void)close(fd);
-	sayf("ssh-daemon: %s log end lines=%d\n", name, keep);
-}
-
-// Primitive checks for the launch context: /dev/null, a captured stdio file
-// and a raw write. They separate a blocked sshd prologue from a blocked
-// stdio/exit path.
-static void
-primitive_checks(void)
-{
-	pid_t child;
-	int status = 0;
-	int index;
-	int null_fd;
-
-	null_fd = open("/dev/null", O_RDWR);
-	sayf("ssh-daemon: prim devnull=%d errno=%d\n", null_fd, errno);
-	if (null_fd >= 0)
-		(void)close(null_fd);
-
-	child = fork();
-	if (child == 0) {
-		int fd = open("/tmp/probe-stdio.log",
-		    O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		if (fd >= 0) {
-			(void)dup2(fd, STDOUT_FILENO);
-			(void)dup2(fd, STDERR_FILENO);
-			(void)close(fd);
-		}
-		fprintf(stdout, "PROBE-STDOUT-LINE\n");
-		fprintf(stderr, "PROBE-STDERR-LINE\n");
-		exit(0);
-	}
-	for (index = 0; index < 50; index++) {
-		if (waitpid(child, &status, WNOHANG) == child)
-			break;
-		sleep_ms(100);
-	}
-	if (index == 50) {
-		sayf("ssh-daemon: prim stdio-exit still running=true\n");
-		(void)kill(child, SIGTERM);
-		for (index = 0; index < 20; index++) {
-			if (waitpid(child, &status, WNOHANG) == child)
-				break;
-			sleep_ms(100);
-		}
-	} else {
-		sayf("ssh-daemon: prim stdio-exit status=%d\n", status);
-	}
-	dump_log("prim", "/tmp/probe-stdio.log");
-}
-
 int
 main(void)
 {
 	char cwd[128];
-	char *config_argv[5];
-	pid_t config_child;
-	int config_status = 0;
 
 	sayf("ssh-daemon: probe start\n");
 	if (getcwd(cwd, sizeof(cwd)) != NULL)
@@ -482,41 +354,13 @@ main(void)
 		    (int)geteuid(), errno);
 	describe("/sbin/sshd");
 	describe("/usr/libexec/sshd-session");
+	describe("/usr/libexec/sshd-auth");
 	describe("/etc/ssh/sshd_config");
 	describe("/tmp/ssh/ssh_host_ed25519_key");
-	config_argv[0] = (char *)"/sbin/sshd";
-	config_argv[1] = (char *)"-t";
-	config_argv[2] = (char *)"-f";
-	config_argv[3] = (char *)"/etc/ssh/sshd_config";
-	config_argv[4] = NULL;
-	config_child = fork();
-	if (config_child == 0) {
-		char *environment[2];
-		environment[0] = (char *)"PATH=/bin:/sbin";
-		environment[1] = NULL;
-		execve(config_argv[0], config_argv, environment);
-		_exit(127);
-	}
-	if (config_child > 0) {
-		(void)waitpid(config_child, &config_status, 0);
-		sayf("ssh-daemon: config-test status=%d\n", config_status);
-	}
-	primitive_checks();
-	describe("/tmp/sshd.log");
 	dump_log("service", "/tmp/sshd.log");
-	{
-		char *version_argv[3];
-		version_argv[0] = (char *)"/sbin/sshd";
-		version_argv[1] = (char *)"-V";
-		version_argv[2] = NULL;
-		run_captured("version", version_argv, "/tmp/sshd-version.log");
-	}
-	probe_existing("reference", 22, 20);
-	probe_shape("quiet", "-d", 2225, "/tmp/sshd-quiet.log", 30, 1);
-	probe_shape("stderr", "-d", 2224, NULL, 30, 0);
-	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log", 30, 0);
-	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log", 30, 0);
-	dump_log("quiet", "/tmp/sshd-quiet.log");
+	report_banner("reference", 22, 30);
+	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log", 30);
+	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log", 30);
 	dump_log("debug", "/tmp/sshd-debug.log");
 	dump_log("daemon", "/tmp/sshd-daemon.log");
 	sayf("ssh-daemon: probe done\n");
