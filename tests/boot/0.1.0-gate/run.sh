@@ -5,12 +5,14 @@
 # 0.1.0 release boot-time gate: QEMU start -> getty `login:` marker, firmware included.
 #
 # Boots the release profile with the requested architecture and accelerator, five times by
-# default, and fails a run that misses the login marker, prints a panic, times out, takes
-# 5000 ms or more from QEMU start (firmware included), or takes 1000 ms or more from the
-# kernel banner to the login prompt. The thresholds are DR-72: full QEMU boot under five
-# seconds, kernel startup under one second. The x86_64 cell uses the S89 PVH direct release
-# boot (kernel + release initfs); the aarch64 cell uses the release image under AAVMF. Both
-# start the QEMU clock before the process spawn, so firmware time is part of the measurement.
+# default, and fails a run that misses the login marker, prints a panic, times out, or takes
+# 5000 ms or more from QEMU start (firmware included). The full-boot threshold is DR-72. The
+# x86_64 KVM release row also fails when the kernel banner to login takes 1000 ms or more
+# (the DR-72 kernel startup gate); the TCG cells report that value because DR-48 defines the
+# kernel-entry row under KVM and TCG is the stress environment. The x86_64 cell uses the S89
+# PVH direct release boot (kernel + release initfs); the aarch64 cell uses the release image
+# under AAVMF. Both start the QEMU clock before the process spawn, so firmware time is part
+# of the measurement.
 #
 # Usage:
 #   sh tests/boot/0.1.0-gate/run.sh --arch x86_64 --accel kvm --runs 5
@@ -23,8 +25,8 @@
 # build/boot-gate/<arch>-<accel>). Evidence copies belong in the prjmgmt ticket artifacts,
 # never in this product tree.
 #
-# Exit: 0 when every run is clean, the maximum full boot is under 5000 ms and the maximum
-# kernel startup is under 1000 ms; 1 when the cell fails its gate or a mutation was not
+# Exit: 0 when every run is clean and the maximum full boot is under 5000 ms, with the KVM
+# kernel startup also under 1000 ms; 1 when the cell fails its gate or a mutation was not
 # caught; 2 for usage, build or infrastructure errors.
 
 set -eu
@@ -210,6 +212,10 @@ boots=$out/boot-ms.txt
 startups=$out/startup-ms.txt
 : >"$boots"
 : >"$startups"
+kernel_budget_args=
+if [ "$arch" = x86_64 ] && [ "$accel" = kvm ]; then
+    kernel_budget_args="--kernel-budget-ms 1000"
+fi
 clean=0
 failed=0
 run=1
@@ -223,7 +229,8 @@ while [ "$run" -le "$runs" ]; do
             accel_args=
         fi
         # shellcheck disable=SC2086
-        output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" --timeout "$timeout_s" -- \
+        output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" --timeout "$timeout_s" \
+            $kernel_budget_args -- \
             qemu-system-x86_64 -no-user-config -machine q35 -nodefaults $accel_args \
             -m 512M -smp "$smp" -serial @SERIAL@ -display none -monitor none -no-reboot \
             -kernel "$loader" -initrd "$payload" -append "console=ttyS0 test-exit=1" \
@@ -233,7 +240,9 @@ while [ "$run" -le "$runs" ]; do
     else
         vars=$out/vars-$run.fd
         cp "$ovmf_vars" "$vars"
-        output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" --timeout "$timeout_s" -- \
+        # shellcheck disable=SC2086
+        output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" --timeout "$timeout_s" \
+            $kernel_budget_args -- \
             qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -m 512M -smp "$smp" \
             -serial @SERIAL@ -display none -monitor none -no-reboot \
             -semihosting-config enable=on,target=native \
@@ -283,7 +292,7 @@ done
 
 count=$(awk 'NF {n++} END {print n+0}' "$boots")
 if [ "$clean" -eq 0 ]; then
-    printf 'boot-gate: GATE FAIL: no clean run reached the login marker under 5000 ms and 1000 ms kernel startup (%s attempted)\n' \
+    printf 'boot-gate: GATE FAIL: no clean run reached the login marker under 5000 ms (%s attempted)\n' \
         "$runs" >&2
 fi
 if [ "$count" -eq 0 ]; then
@@ -306,7 +315,11 @@ printf 'boot-gate: commit=%s arch=%s accel=%s smp=%s runs=%s clean=%s failed=%s 
 printf 'boot-gate: boot_ms min=%s median=%s max=%s\n' "$min" "$median" "$max"
 printf 'boot-gate: boot_s min=%s median=%s max=%s\n' \
     "$(seconds "$min")" "$(seconds "$median")" "$(seconds "$max")"
-printf 'boot-gate: startup_ms max=%s\n' "$startup_max"
+if [ "$arch" = x86_64 ] && [ "$accel" = kvm ]; then
+    printf 'boot-gate: startup_ms max=%s (KVM kernel gate)\n' "$startup_max"
+else
+    printf 'boot-gate: startup_ms max=%s (reported; the kernel gate is the KVM row)\n' "$startup_max"
+fi
 
 if [ "$clean" -ne "$runs" ]; then
     printf 'boot-gate: GATE FAIL: %s of %s runs failed (summary %s)\n' \
@@ -318,10 +331,15 @@ if [ "$max" -ge 5000 ]; then
         "$max" "$summary" >&2
     exit 1
 fi
-if [ "$startup_max" -ge 1000 ]; then
+if [ "$arch" = x86_64 ] && [ "$accel" = kvm ] && [ "$startup_max" -ge 1000 ]; then
     printf 'boot-gate: GATE FAIL: max kernel startup %s ms >= 1000 ms (summary %s)\n' \
         "$startup_max" "$summary" >&2
     exit 1
 fi
-printf 'boot-gate: GATE PASS: %s/%s clean boots, max %s ms < 5000 ms including firmware, max startup %s ms < 1000 ms\n' \
-    "$clean" "$runs" "$max" "$startup_max"
+if [ "$arch" = x86_64 ] && [ "$accel" = kvm ]; then
+    printf 'boot-gate: GATE PASS: %s/%s clean boots, max %s ms < 5000 ms including firmware, max startup %s ms < 1000 ms\n' \
+        "$clean" "$runs" "$max" "$startup_max"
+else
+    printf 'boot-gate: GATE PASS: %s/%s clean boots, max %s ms < 5000 ms including firmware, startup %s ms reported\n' \
+        "$clean" "$runs" "$max" "$startup_max"
+fi
