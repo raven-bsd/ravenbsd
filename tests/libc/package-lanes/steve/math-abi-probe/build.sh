@@ -34,7 +34,7 @@ if [ ! -f "$builtins" ]; then
 fi
 
 "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" \
-    -std=gnu11 -O1 -g0 -D__ravenbsd__=1 -D__unix__=1 \
+    -std=gnu11 -O1 -g0 -fno-builtin -D__ravenbsd__=1 -D__unix__=1 \
     -c tests/libc/package-lanes/steve/math-abi-probe/fixture.c -o "$out/fixture.o"
 
 "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
