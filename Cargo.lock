@@ -1625,6 +1625,7 @@ name = "raven-dtrace"
 version = "0.1.0"
 dependencies = [
  "raven-dtrace-user",
+ "raven-proto-fs",
  "raven-rt",
 ]
 
@@ -5058,6 +5059,7 @@ dependencies = [
  "raven-initfs",
  "serde",
  "toml",
+ "ufs-inject",
  "ufs-mkfs",
 ]
 

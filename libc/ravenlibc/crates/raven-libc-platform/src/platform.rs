@@ -1882,7 +1882,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 ofd.handle.get().0,
                 ofd.kind,
                 entry.fd_flags,
-                ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                crate::fd::inherit::exec_status(
+                    fd,
+                    ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                ),
             );
             inherited.path = ofd.path.as_ref().map(|path| path.to_vec());
             // The parent may close its accepted fd and event immediately after fork, before the
