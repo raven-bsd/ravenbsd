@@ -71,6 +71,11 @@ pub const STATS: usize = 0x94;
 /// `dtrace_clear() -> 0`.
 pub const CLEAR: usize = 0x95;
 
+/// The `syscall:::entry` probe identifier.
+pub const SYSCALL_ENTRY_ID: u32 = 1;
+/// The `syscall:::return` probe identifier.
+pub const SYSCALL_RETURN_ID: u32 = 2;
+
 const _: () = assert!(core::mem::size_of::<Record>() == 64);
 const _: () = assert!(core::mem::size_of::<ProbeInfo>() == 52);
 const _: () = assert!(core::mem::size_of::<CpuStats>() == 32);

@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-126 group A guest smoke suite. Every entry runs the built pool artifact on
+# real input in the guest; `--version` is never the only operation. The `suite`
+# inventory records each package's upstream test target and why it cannot run in
+# this image. Files are the smallest subset that exercises the function; a tree
+# over 500 files (curl 533, libressl 658) uses an explicit subset, every other
+# tree is under both limits and is staged whole so no runtime data is dropped.
+
+[[package]]
+name = "autoconf"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream testsuite needs perl, m4 and make; the image has no perl or m4, and autoconf is itself a perl program" }]
+
+[[package.test]]
+name = "generate-configure"
+script = "autoconf.sh"
+expect_stdout = "k600smoke"
+timeout = 30
+
+[[package]]
+name = "curl"
+files = ["usr/bin/curl", "usr/lib/libcurl.so.4", "usr/lib/libcurl.so.4.8.0"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite is tests/runtests.pl and needs perl plus its local test servers; the image has no perl" }]
+
+[[package.test]]
+name = "fetch-file"
+script = "curl.sh"
+expect_stdout = "curl-fetched"
+timeout = 30
+
+[[package]]
+name = "gmp"
+files = ["usr/lib/libgmp.so.10", "usr/lib/libgmp.so.10.5.0"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds its C test programs, which needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "library-consumer"
+script = "gmp.sh"
+timeout = 30
+
+[[package]]
+name = "libarchive"
+files = ["usr/bin/bsdcat"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream bsdtar/bsdcpio/bsdcat test harness needs a C toolchain and a shell in the guest" }]
+
+[[package.test]]
+name = "cat-payload"
+script = "libarchive.sh"
+expect_stdout = "archive-payload"
+timeout = 30
+
+[[package]]
+name = "libressl"
+files = ["usr/lib/libcrypto.so.53", "usr/lib/libcrypto.so.53.0.0", "usr/lib/libssl.so.56", "usr/lib/libssl.so.56.0.0", "usr/lib/libtls.so.29", "usr/lib/libtls.so.29.0.0"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream LibreSSL testsuite builds and runs C test programs, which needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "library-consumer"
+script = "libressl.sh"
+timeout = 30
+
+[[package]]
+name = "lmdb"
+suite = [{ command = "make test", status = "not-runnable", reason = "`make test` runs the mtest programs built in the source tree; the row installs no test binary and `dest/` is empty" }]
+
+[[package.test]]
+name = "stat-database"
+script = "lmdb.sh"
+timeout = 30
+
+[[package]]
+name = "mawk"
+files = ["usr/bin/mawk"]
+suite = [{ command = "make check", status = "not-runnable", reason = "`make check` runs the mawk_test, mawk_errs and fpe_test shell cases from the source tree and needs make; the guest has no make" }]
+
+[[package.test]]
+name = "record-echo"
+script = "mawk-echo.sh"
+expect_stdout = "line\nline\nline"
+timeout = 30
+
+[[package.test]]
+name = "field-rewrite"
+script = "mawk-fields.sh"
+expect_stdout = "alpha=2"
+timeout = 30
+
+[[package.test]]
+name = "field-sum"
+script = "mawk-sum.sh"
+expect_stdout = "sum=10"
+timeout = 30
+
+[[package]]
+name = "nettle"
+files = ["usr/bin/nettle-hash", "usr/lib/libnettle.so.8", "usr/lib/libnettle.so.8.10"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds its C test programs, which needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "sha256-vector"
+script = "nettle.sh"
+expect_stdout = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+timeout = 30
+
+[[package]]
+name = "patch"
+files = ["usr/bin/patch"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds its C test programs, which needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "apply-unified-diff"
+script = "patch.sh"
+expect_stdout = "TWO"
+timeout = 30
+
+[[package]]
+name = "psmisc"
+files = ["usr/bin/prtstat"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream DejaGnu testsuite needs a C toolchain and dejagnu in the guest" }]
+
+[[package.test]]
+name = "proc-stat"
+script = "psmisc.sh"
+expect_stdout = "Process:"
+timeout = 30
+
+[[package]]
+name = "snappy"
+files = ["usr/lib/libsnappy.so.1", "usr/lib/libsnappy.so.1.2.2"]
+suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream googletest suite needs a C++ toolchain and a googletest checkout; the row builds with -DSNAPPY_BUILD_TESTS=OFF" }]
+
+[[package.test]]
+name = "library-consumer"
+script = "snappy.sh"
+timeout = 30
+
+[[package]]
+name = "unzip"
+suite = [{ command = "make test", status = "not-runnable", reason = "`make test` needs the built unzip program and the upstream testmake.zip; the row ran make with no target and `dest/` is empty" }]
+
+[[package.test]]
+name = "list-archive"
+script = "unzip.sh"
+timeout = 30
+
+[[package]]
+name = "zip"
+suite = [{ command = "make test", status = "absent", reason = "the upstream unix Makefile ships no test target; the row ran make with no target and `dest/` is empty" }]
+
+[[package.test]]
+name = "create-archive"
+script = "zip.sh"
+timeout = 30

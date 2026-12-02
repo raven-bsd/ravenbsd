@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-140 loopback service: runs after netd publishes the net scheme, listens on 127.0.0.1 in
+# a forked child, connects from the parent and echoes one request. The test-only svcd.conf exits
+# init with this service status.
+
+name = "loopback"
+exec = "/bin/loopback"
+needs = ["scheme:net"]
+readiness = "none"
+restart = "never"
+max_restarts = 0

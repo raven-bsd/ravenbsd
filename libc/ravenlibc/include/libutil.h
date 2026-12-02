@@ -56,6 +56,8 @@ int forkpty(int *_amaster, char *_name,
 int flopen(const char *_path, int _flags, ...);
 int humanize_number(char *_buf, size_t _len, int64_t _number,
     const char *_suffix, int _scale, int _flags);
+int fmt_scaled(long long _number, char *_result);
+int scan_scaled(char *_number_w_scale, long long *_result);
 int login_tty(int _fd);
 int openpty(int *_amaster, int *_aslave, char *_name,
     struct termios *_termp, struct winsize *_winp);
@@ -66,6 +68,9 @@ struct pidfh *pidfile_open(const char *_path, mode_t _mode, pid_t *_pidptr);
 int pidfile_remove(struct pidfh *_pfh);
 int pidfile_write(struct pidfh *_pfh);
 __END_DECLS
+
+/* OpenBSD fmt_scaled(3): the buffer holds a sign, four digits, a suffix and the NUL. */
+#define FMT_SCALED_STRSIZE 7
 
 /* Values for humanize_number(3)'s flags parameter. */
 #define HN_DECIMAL 0x01

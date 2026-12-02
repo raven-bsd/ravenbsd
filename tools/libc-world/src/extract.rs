@@ -119,7 +119,9 @@ fn target_object(path: &Path, machine: u16) -> Result<bool> {
     if read >= 4 && magic[..4] == *b"\x7fELF" {
         file.seek(SeekFrom::Start(0))?;
         let mut header = [0u8; 20];
-        file.read_exact(&mut header)?;
+        if file.read_exact(&mut header).is_err() {
+            return Ok(false);
+        }
         return Ok(elf_header_machine(&header) == Some(machine));
     }
     if read == 8 && magic == *b"!<arch>\n" {
@@ -155,7 +157,9 @@ fn archive_matches(file: &mut File, machine: u16) -> Result<bool> {
             any = true;
             file.seek(SeekFrom::Start(data_start))?;
             let mut elf = [0u8; 20];
-            file.read_exact(&mut elf)?;
+            if file.read_exact(&mut elf).is_err() {
+                return Ok(false);
+            }
             if elf_header_machine(&elf) != Some(machine) {
                 return Ok(false);
             }

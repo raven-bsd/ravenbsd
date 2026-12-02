@@ -11,6 +11,7 @@ use crate::personality_common::{EVENT_FDS, RealEvent, RealFdTable};
 /// `buffer` has `count` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn write(fd: c_int, buffer: *const c_void, count: usize) -> isize {
+    crate::stdlib::exit::trace(b"c-write-fd=", fd as usize);
     // SAFETY: the caller's buffer contract; a NULL with zero is the empty slice.
     let slice = unsafe { crate::ffi::cstr::bytes_n(buffer.cast(), count) };
     if crate::personality_common::is_eventfd(fd) {

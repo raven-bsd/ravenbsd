@@ -40,6 +40,7 @@ pub(crate) mod personality;
 pub(crate) mod prctl;
 pub(crate) mod sendfile;
 pub(crate) mod signalfd;
+pub(crate) mod splice;
 pub(crate) mod sysinfo;
 pub(crate) mod timerfd_create;
 pub(crate) mod timerfd_gettime;

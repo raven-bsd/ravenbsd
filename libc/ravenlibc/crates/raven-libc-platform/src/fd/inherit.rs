@@ -370,6 +370,21 @@ pub fn entry_handle(entry: &FdMapEntry) -> Handle {
     Handle(entry.handle)
 }
 
+/// Status bits to carry into an `execve` child for descriptor `fd`.
+///
+/// The SSH server marks its channel descriptors non-blocking for the parent's event loop. The
+/// child's stdin/stdout/stderr are the same channels, so inheriting `O_NONBLOCK` makes a
+/// multi-megabyte stream fail with `EAGAIN` instead of blocking. The inherited table is the
+/// child's own copy, so clearing the bit here does not change the parent's open description.
+#[must_use]
+pub fn exec_status(fd: i32, status: u32) -> u32 {
+    if (0..=2).contains(&fd) {
+        status & !(raven_libc_abi::fcntl::O_NONBLOCK as u32)
+    } else {
+        status
+    }
+}
+
 /// One inherited socket descriptor, exposed to the libc socket layer after `restore_fdmap`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InheritedSocket {

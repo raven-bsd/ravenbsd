@@ -333,3 +333,33 @@ fn errors_have_descriptions() {
         assert!(!error.describe().is_empty());
     }
 }
+
+#[test]
+fn get_ready_request_golden_bytes() {
+    let mut bytes = [0xffu8; CALL_LEN];
+    encode_get_ready_request(&mut bytes);
+    assert_eq!(
+        bytes,
+        [
+            0x01, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        ]
+    );
+}
+
+#[test]
+fn get_ready_response_round_trips_the_level() {
+    let bits = READY_READABLE | READY_HUP;
+    let mut bytes = [0u8; CALL_LEN];
+    encode_get_ready_response(bits, &mut bytes);
+    assert_eq!(decode_get_ready_response(&bytes), Ok(bits));
+}
+
+#[test]
+fn get_ready_decode_rejects_a_foreign_op() {
+    let mut bytes = [0u8; CALL_LEN];
+    encode_request(Request::GetMode, &mut bytes);
+    assert_eq!(
+        decode_get_ready_response(&bytes),
+        Err(TtyError::UnknownOp(OP_GET_MODE))
+    );
+}

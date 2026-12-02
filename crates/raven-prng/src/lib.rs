@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! ChaCha20-based pseudo-random generator for `randd`.
+//! Non-cryptographic ChaCha20 test and protocol-vector helper.
 //!
 //! The generator uses the ChaCha20 block function with a 256-bit key and a 96-bit nonce. It is
-//! suitable for device-file randomness and test vectors, **not** for cryptographic secrets:
-//! `randd` seeds it from the monotonic clock and a stack address and re-seeds it from the clock
-//! every 64 KiB until a real entropy source exists (K41/B47).
+//! **not** a cryptographic random source and must never seed `/dev/urandom`, `rand:` or password
+//! salts. `randd` now reads the kernel `GETRANDOM` syscall directly (K612); this crate remains
+//! only for deterministic test vectors and non-security protocol values.
 //!
 //! The crate is `no_std`, allocation-free, dependency-free and contains no `unsafe` code.
 
@@ -66,10 +66,10 @@ fn quarter(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
     state[b] = (state[b] ^ state[c]).rotate_left(7);
 }
 
-/// Derive a 32-byte seed from a clock value and a stack address.
+/// Derive a 32-byte test seed from a clock value and a stack address.
 ///
-/// This is a SplitMix64 expansion, not a cryptographic KDF. It exists so `randd` can start
-/// without an entropy source; see the crate note.
+/// This is a SplitMix64 expansion, not a cryptographic KDF. It exists only for deterministic
+/// test vectors; production randomness comes from the kernel `GETRANDOM` syscall.
 pub fn seed_from_entropy(clock_ns: u64, stack_addr: usize) -> [u8; 32] {
     let mut state = clock_ns ^ (stack_addr as u64).rotate_left(32) ^ 0x9e37_79b9_7f4a_7c15;
     let mut seed = [0u8; 32];
