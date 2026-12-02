@@ -135,6 +135,12 @@ impl Errno {
     pub const ENOTSUP: Errno = Self::EOPNOTSUPP;
     /// Resource deadlock avoided (alias of `EDEADLK`).
     pub const EDEADLOCK: Errno = Self::EDEADLK;
+    /// Timer expired (compatibility name for the FreeBSD `ETIMEDOUT` value, 60).
+    ///
+    /// FreeBSD `sys/sys/errno.h` has no `ETIME`: NetBSD's 92 is FreeBSD `EPROTO` and
+    /// Linux's 62 is FreeBSD `ELOOP`, so a new number would corrupt the donor table and
+    /// the libc C errno map. The S106 fixtures use `ETIME` only as a local timeout sentinel.
+    pub const ETIME: Errno = Self::ETIMEDOUT;
     /// The largest native error number (`ELAST` in the donor header).
     pub const ELAST: u16 = Self::EINTEGRITY.0;
 
