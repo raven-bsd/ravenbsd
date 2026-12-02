@@ -891,32 +891,19 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 Err(Errno::EAGAIN) if blocking && (doorbell || pipe) => {
                     // The kernel pipe end is created non-blocking (there is no runtime setter);
                     // POSIX blocking is emulated from the OFD status here. The socket doorbell is
-                    // also a hint: netd may have drained the queue before this read.
-                    let ready = match crate::poll::wait_readable(self, fd, -1) {
-                        Ok(ready) => ready,
-                        Err(Errno::EINTR) => {
-                            if crate::intr::restart_wanted() {
-                                let _ = raven_libc_sys::sys::debug_write(b"S781B-RR\n");
-                            } else {
-                                let _ = raven_libc_sys::sys::debug_write(b"S781B-RN\n");
-                            }
-                            return Err(Errno::EINTR);
-                        }
-                        Err(error) => {
-                            let _ = raven_libc_sys::sys::debug_write(b"S781B-RX\n");
-                            return Err(error);
-                        }
-                    };
+                    // also a hint: netd may have drained the queue before this read. The wait is
+                    // class R too: a restartable handler must not surface as `EINTR` from a read
+                    // that has not accepted bytes (FreeBSD `dofileread`).
+                    let ready = crate::intr::run(
+                        crate::intr::CallClass::Restartable,
+                        crate::intr::restart_wanted(),
+                        || crate::poll::wait_readable(self, fd, -1),
+                    )?;
                     if ready == 0 {
                         continue;
                     }
                 }
-                other => {
-                    if matches!(other, Err(Errno::EINTR)) {
-                        let _ = raven_libc_sys::sys::debug_write(b"S781B-RB\n");
-                    }
-                    return other;
-                }
+                other => return other,
             }
         }
     }
@@ -971,10 +958,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 )
             });
             match result {
-                Ok(0) => {
-                    let _ = raven_libc_sys::sys::debug_write(b"S781B-WZ\n");
-                    break;
-                }
+                Ok(0) => break,
                 Ok(count) => done = done.saturating_add(count.min(remaining.len())),
                 Err(Errno::EAGAIN) => match crate::poll::wait_writable(self, fd, -1) {
                     Ok(_) => {}
@@ -982,18 +966,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     // accepted: return them (FreeBSD `dofilewrite`); restart with no bytes only
                     // when every handler allows it (class R and `SA_RESTART`).
                     Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
-                    Err(Errno::EINTR) if done != 0 => {
-                        let _ = raven_libc_sys::sys::debug_write(b"S781B-WD\n");
-                        break;
-                    }
-                    Err(error) => {
-                        let _ = raven_libc_sys::sys::debug_write(b"S781B-WX\n");
-                        return Err(error);
-                    }
+                    Err(Errno::EINTR) if done != 0 => break,
+                    Err(error) => return Err(error),
                 },
                 Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
                 Err(error) => {
-                    let _ = raven_libc_sys::sys::debug_write(b"S781B-WE\n");
                     if done == 0 {
                         return Err(error);
                     }
