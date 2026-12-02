@@ -325,6 +325,7 @@ def main(argv: list[str]) -> int:
         cell["stages"]["trace"] = {"status": "pass", "log": str(trace_log)}
 
         failures: list[str] = []
+        installed_rows: list[dict] = []
         if args.accel == "kvm":
             runs = installed_selection(root, cell["green"])
         else:
