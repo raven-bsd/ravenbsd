@@ -39,6 +39,13 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
+#[cfg(target_os = "none")]
+pub(crate) mod k602;
+
+#[cfg(all(test, not(target_os = "none")))]
+#[path = "../netdb/ether_hostton.rs"]
+pub(crate) mod ether_hostton_host;
+
 pub(crate) const EINVAL: c_int = 22;
 pub(crate) const ENOMEM: c_int = 12;
 pub(crate) const ERANGE: c_int = 34;
@@ -137,6 +144,7 @@ pub(crate) const MAX_CSTR: usize = 1024 * 1024;
 pub(crate) const MAX_NAME: usize = 4096;
 
 pub mod addmntent;
+pub mod b64_ntop;
 pub mod backtrace;
 pub mod backtrace_symbols;
 pub mod backtrace_symbols_fd;
@@ -156,19 +164,25 @@ pub mod devname;
 pub mod endmntent;
 pub mod endttyent;
 pub mod endusershell;
+pub mod endutent;
 pub mod endutxent;
+pub mod err;
 pub mod expand_number;
 pub mod fmt_scaled;
 pub mod forkpty;
 pub mod fparseln;
 pub mod getbsize;
 pub mod getcap_state;
+pub mod getdomainname;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
+pub mod gettid;
 pub mod getttyent;
 pub mod getttynam;
 pub mod getusershell;
+pub mod getutent;
+pub mod getutline;
 pub mod getutxent;
 pub mod getutxid;
 pub mod getutxline;
@@ -176,7 +190,11 @@ pub mod grantpt;
 pub mod hasmntopt;
 pub mod humanize_number;
 pub mod login_tty;
+pub mod mallinfo;
+pub mod mallinfo2;
 pub mod mntent_state;
+pub mod mremap;
+pub mod ntp_adjtime;
 pub mod nvis;
 pub mod openpty;
 pub mod pidfile;
@@ -184,13 +202,17 @@ pub mod posix_openpt;
 pub mod ptsname;
 pub mod ptsname_r;
 pub mod pty_state;
+pub mod pututline;
 pub mod pututxline;
 pub mod readpassphrase;
+pub mod sbrk;
 pub mod scan_scaled;
+pub mod sched_cpucount;
 pub mod setmntent;
 pub mod setmode;
 pub mod setttyent;
 pub mod setusershell;
+pub mod setutent;
 pub mod setutxent;
 pub mod sl_add;
 pub mod sl_find;
@@ -228,6 +250,7 @@ pub mod uuid_from_string;
 pub mod uuid_hash;
 pub mod uuid_is_nil;
 pub mod uuid_to_string;
+pub mod valloc;
 pub mod vis;
 
 // P1c-ipc-tty: one module per exported symbol or alias group. The archive check K4 limits a
@@ -339,8 +362,8 @@ pub(crate) const O_RDWR: c_int = 2;
 /// `O_NOCTTY`.
 pub(crate) const O_NOCTTY: c_int = 0o400;
 /// `TIOCSCTTY`.
-pub(crate) const TIOCSCTTY: core::ffi::c_ulong = 0x540e;
+pub(crate) const TIOCSCTTY: core::ffi::c_ulong = 0x2000_7461;
 /// `TIOCSWINSZ`.
-pub(crate) const TIOCSWINSZ: core::ffi::c_ulong = 0x5414;
+pub(crate) const TIOCSWINSZ: core::ffi::c_ulong = 0x8008_7467;
 /// `SEEK_END`.
 pub(crate) const SEEK_END: c_int = 2;

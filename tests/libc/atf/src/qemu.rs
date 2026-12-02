@@ -27,18 +27,28 @@ use crate::{ProcessStatus, TpCase};
 /// Default x86_64 firmware pair, matching `xtask` and the qtest harness.
 const OVMF_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const OVMF_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
+const AAVMF_CODE: &str = "/usr/share/AAVMF/AAVMF_CODE.fd";
+const AAVMF_VARS: &str = "/usr/share/AAVMF/AAVMF_VARS.fd";
 /// `test-exit` enables the C5 `isa-debug-exit` protocol; `console=ttyS0` puts the log on stdio.
 const CMDLINE: &str = "console=ttyS0 test-exit=1";
 /// Poll interval while waiting for QEMU.
 const POLL: Duration = Duration::from_millis(50);
 /// Largest serial log kept; a batch of hundreds of ATF bodies can exceed a few megabytes.
 const SERIAL_LIMIT: usize = 32 * 1024 * 1024;
+/// The donor `nobody` uid/gid used for `require.user=unprivileged` ATF cases.
+const UNPRIVILEGED_UID: u32 = 65534;
+/// The ATF metadata value that requests the unprivileged identity.
+const UNPRIVILEGED_USER: &str = "unprivileged";
+/// The dedicated 1777 tmpfs mount the G1 wrapper creates for unprivileged ATF cases.
+const ATF_ROOT: &str = "/tmp/atf-root";
 
 /// Where the target kernel and the QEMU tools come from.
 #[derive(Clone, Debug)]
 pub struct QemuConfig {
     /// Repository root.
     pub root: PathBuf,
+    /// Target architecture (`x86_64` or `aarch64`).
+    pub arch: String,
     /// Target kernel ELF.
     pub kernel: PathBuf,
     /// Maximum wall-clock seconds for one boot.
@@ -49,9 +59,16 @@ impl QemuConfig {
     /// Build a config for the x86_64 target kernel under `build/x86_64`.
     #[must_use]
     pub fn new(root: &Path, timeout_secs: u64) -> Self {
+        Self::for_arch(root, "x86_64", timeout_secs)
+    }
+
+    /// Build a config for one architecture's kernel under `build/<arch>`.
+    #[must_use]
+    pub fn for_arch(root: &Path, arch: &str, timeout_secs: u64) -> Self {
         Self {
             root: root.to_path_buf(),
-            kernel: root.join("build/x86_64/kernel.elf"),
+            arch: arch.to_string(),
+            kernel: root.join(format!("build/{arch}/kernel.elf")),
             timeout_secs,
         }
     }
@@ -64,12 +81,21 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// The stable artifact directory used by the build script.
+    /// The stable x86_64 artifact directory used by the build script.
     #[must_use]
     pub fn new(root: &Path) -> Self {
-        Self {
-            bin: root.join("build/fixtures/g1/guest/bin"),
-        }
+        Self::for_arch(root, "x86_64")
+    }
+
+    /// The per-architecture artifact directory: aarch64 has its own subdirectory.
+    #[must_use]
+    pub fn for_arch(root: &Path, arch: &str) -> Self {
+        let bin = if arch == "aarch64" {
+            root.join("build/fixtures/g1/guest/aarch64/bin")
+        } else {
+            root.join("build/fixtures/g1/guest/bin")
+        };
+        Self { bin }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -132,6 +158,8 @@ pub struct AtfBatchCase {
     pub program_name: String,
     /// The ATF case ident.
     pub ident: String,
+    /// The ATF `require.user` metadata value, when the case requests an identity.
+    pub user: Option<String>,
 }
 
 /// One batched ATF result, in the input case order.
@@ -205,7 +233,7 @@ pub fn run_guest(
     for stale in [&initfs, &image, &vars, &serial_path, &error_path] {
         let _ = fs::remove_file(stale);
     }
-    let image_program = strip_program(program, workdir)?;
+    let image_program = strip_program(program, workdir, &config.arch)?;
     let manifest = workdir.join("manifest");
     let service = workdir.join("g1.toml");
     let reader = workdir.join("g1-read.toml");
@@ -224,7 +252,7 @@ pub fn run_guest(
         None => None,
     };
     fs::write(&svcd, svcd_text).with_context(|| format!("cannot write {}", svcd.display()))?;
-    let specs = guest_initfs_specs(
+    let mut specs = guest_initfs_specs(
         config,
         guest,
         &image_program,
@@ -232,7 +260,9 @@ pub fn run_guest(
         &service,
         reader_path,
         &svcd,
-    );
+    )?;
+    specs.extend(guest_credentials(workdir)?);
+    specs.extend(guest_mounts(workdir)?);
     run_tool(
         "cargo",
         &mkinitfs_with(&initfs, &specs),
@@ -240,7 +270,7 @@ pub fn run_guest(
         "cannot build the guest initfs",
     )?;
     make_image(config, &initfs, &image)?;
-    copy_firmware_vars(&vars)?;
+    copy_firmware_vars(&vars, &config.arch)?;
     let (status, timed_out) = boot(config, &image, &vars, &serial_path, &error_path)?;
     let serial = read_prefix(&serial_path);
     let text = String::from_utf8_lossy(&serial);
@@ -388,6 +418,196 @@ pub fn run_atf_case(
     }
 }
 
+/// One pjdfstest TAP program run in the guest.
+pub struct TapJob<'a> {
+    /// Absolute path to the vendored `.t` script.
+    pub script: &'a Path,
+    /// Program name (`open/00`), used for the staged path.
+    pub program: &'a str,
+    /// Vendored `tests` tree holding `conf` and `misc.sh`.
+    pub tree: &'a Path,
+    /// The built pjdfstest helper.
+    pub helper: &'a Path,
+    /// The built target wrapper (sets the work directory).
+    pub wrapper: &'a Path,
+    /// Per-run host work directory.
+    pub workdir: &'a Path,
+    /// Keep the initfs and boot image.
+    pub keep: bool,
+}
+
+/// The guest observation of one TAP program.
+pub struct TapObservation {
+    /// The program's exit status from `G1-EXIT`.
+    pub exit: Option<i32>,
+    /// Captured stdout/stderr.
+    pub output: String,
+    /// Whether the boot hit the deadline.
+    pub timed_out: bool,
+}
+
+/// Tools the pjdfstest shell bodies call. Each entry is `(guest name, host path)`.
+fn tap_tools(root: &Path, arch: &str) -> Vec<(String, PathBuf)> {
+    let mut tools = Vec::new();
+    for name in [
+        "basename", "cat", "chmod", "chown", "cp", "cut", "date", "df", "dirname", "echo", "env",
+        "false", "head", "id", "ln", "ls", "mkdir", "mv", "pwd", "rm", "rmdir", "sleep", "sort",
+        "stat", "tail", "touch", "tr", "true", "wc",
+    ] {
+        tools.push((
+            name.to_string(),
+            root.join(format!("build/{arch}/uutils")).join(name),
+        ));
+    }
+    for (name, package) in [
+        ("grep", "raven-grep"),
+        ("awk", "raven-awk"),
+        ("uname", "raven-uname"),
+    ] {
+        tools.push((
+            name.to_string(),
+            root.join(format!("build/{arch}/user")).join(package),
+        ));
+    }
+    tools
+}
+
+/// Run one pjdfstest TAP program through the guest shell and capture its TAP output.
+pub fn run_tap(config: &QemuConfig, guest: &Guest, job: &TapJob<'_>) -> Result<TapObservation> {
+    let TapJob {
+        script,
+        program,
+        tree,
+        helper,
+        wrapper,
+        workdir,
+        keep,
+    } = *job;
+    guest.require()?;
+    fs::create_dir_all(workdir).with_context(|| format!("cannot create {}", workdir.display()))?;
+    let initfs = workdir.join("initfs.img");
+    let image = workdir.join("boot.img");
+    let vars = workdir.join("OVMF_VARS.fd");
+    let serial_path = workdir.join("serial.log");
+    let error_path = workdir.join("qemu.err");
+    for stale in [&initfs, &image, &vars, &serial_path, &error_path] {
+        let _ = fs::remove_file(stale);
+    }
+
+    let stage = workdir.join("stage");
+    fs::create_dir_all(stage.join("tests")).with_context(|| "cannot create tap stage")?;
+    let staged_helper = stage.join("pjdfstest");
+    strip_to(helper, &staged_helper, &config.arch)?;
+    let staged_wrapper = stage.join("atf-wrapper");
+    strip_to(wrapper, &staged_wrapper, &config.arch)?;
+
+    let wrap = workdir.join("manifest");
+    fs::write(
+        &wrap,
+        format!(
+            "mode=exec\nprogram=/tests/atf-wrapper\narg=/tests/atf-wrapper\n\
+arg=/tmp/pjdfstest\narg=/bin/sh\narg=-c\n\
+arg=cd /tmp/pjdfstest && . \"$0\"\n\
+arg=/tests/pjdfstest/tests/{program}.t\n\
+env=PATH=/bin:/usr/bin\nenv=HOME=/tmp\nenv=TMPDIR=/tmp\nenv=TZ=UTC\n\
+env=LANG=C.UTF-8\nenv=LC_ALL=C.UTF-8\n"
+        ),
+    )
+    .with_context(|| format!("cannot write {}", wrap.display()))?;
+    let service = workdir.join("g1.toml");
+    let svcd = workdir.join("svcd.conf");
+    let (service_text, _reader_text, svcd_text) = guest_service(GuestMode::Exec);
+    fs::write(&service, service_text)
+        .with_context(|| format!("cannot write {}", service.display()))?;
+    fs::write(&svcd, svcd_text).with_context(|| format!("cannot write {}", svcd.display()))?;
+
+    let mut specs = service_specs(config, guest, workdir)?;
+    specs.extend(guest_credentials(workdir)?);
+    specs.extend(guest_mounts(workdir)?);
+    specs.push(format!(
+        "/tests/atf-wrapper={}:0755",
+        staged_wrapper.display()
+    ));
+    specs.push(format!(
+        "/tests/pjdfstest/pjdfstest={}:0755",
+        staged_helper.display()
+    ));
+    specs.push(format!("/g1/manifest={}", wrap.display()));
+    specs.push(format!("/etc/services.d/g1.toml={}", service.display()));
+    specs.push(format!("/etc/svcd.conf={}", svcd.display()));
+    specs.push(format!(
+        "/bin/sh={}",
+        config
+            .root
+            .join(format!("build/{}/brush", config.arch))
+            .display()
+    ));
+    for (name, path) in tap_tools(&config.root, &config.arch) {
+        if !path.is_file() {
+            bail!(
+                "TAP tool missing: {} (build it with cargo xtask build user/uutils)",
+                path.display()
+            );
+        }
+        specs.push(format!("/bin/{name}={}", path.display()));
+    }
+    for name in ["conf", "misc.sh"] {
+        // Raven is not in the upstream conf's OS list; use the Raven filesystem configuration
+        // when it is present, but keep the upstream name the scripts source.
+        let source = if name == "conf" && tree.join("conf.raven").is_file() {
+            tree.join("conf.raven")
+        } else if name == "misc.sh" && tree.join("misc.raven.sh").is_file() {
+            tree.join("misc.raven.sh")
+        } else {
+            tree.join(name)
+        };
+        let destination = stage.join("tests").join(name);
+        fs::copy(&source, &destination)
+            .with_context(|| format!("cannot stage {}", source.display()))?;
+        specs.push(format!(
+            "/tests/pjdfstest/tests/{name}={}",
+            destination.display()
+        ));
+    }
+    let destination = stage.join("tests").join(format!("{program}.t"));
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    fs::copy(script, &destination).with_context(|| format!("cannot stage {}", script.display()))?;
+    specs.push(format!(
+        "/tests/pjdfstest/tests/{program}.t={}",
+        destination.display()
+    ));
+
+    run_tool(
+        "cargo",
+        &mkinitfs_with(&initfs, &specs),
+        &config.root,
+        "cannot build the TAP guest initfs",
+    )?;
+    make_image(config, &initfs, &image)?;
+    copy_firmware_vars(&vars, &config.arch)?;
+    let (_, timed_out) = boot(config, &image, &vars, &serial_path, &error_path)?;
+    let serial = read_prefix(&serial_path);
+    let text = String::from_utf8_lossy(&serial).into_owned();
+    // `mode=exec` replaces the wrapper image, so there is no G1-OUTPUT block; the program writes
+    // its TAP stream to the serial console. Use the marker block when present, else the serial.
+    let output = marker_block(&text, "G1-OUTPUT-BEGIN", "G1-OUTPUT-END")
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_else(|| text.clone());
+    if !keep {
+        for transient in [&initfs, &image, &vars] {
+            let _ = fs::remove_file(transient);
+        }
+    }
+    Ok(TapObservation {
+        exit: marker_int(&text, "G1-EXIT "),
+        output,
+        timed_out,
+    })
+}
+
 /// Run a batch of ATF cases in one boot.
 ///
 /// Each case is a `g1-run-<i>` service that execs the test with `-r /tmp/result-<i>`, followed
@@ -397,6 +617,7 @@ pub fn run_atf_batch(
     config: &QemuConfig,
     guest: &Guest,
     cases: &[AtfBatchCase],
+    wrapper: Option<&Path>,
     workdir: &Path,
     keep: bool,
 ) -> Result<Vec<AtfBatchResult>> {
@@ -445,19 +666,39 @@ pub fn run_atf_batch(
         };
         *count += 1;
         let destination = programs_dir.join(&unique);
-        strip_to(&case.program_path, &destination)?;
+        strip_to(&case.program_path, &destination, &config.arch)?;
         image_paths.insert(case.program_path.clone(), format!("/tests/{unique}"));
     }
 
-    let mut specs = service_specs(config, guest);
+    let mut specs = service_specs(config, guest, workdir)?;
+    specs.extend(guest_credentials(workdir)?);
+    specs.extend(guest_mounts(workdir)?);
+    if let Some(wrapper) = wrapper {
+        let destination = programs_dir.join("atf-wrapper");
+        strip_to(wrapper, &destination, &config.arch)?;
+        specs.push(format!("/tests/atf-wrapper={}:0755", destination.display()));
+    }
     for (index, case) in cases.iter().enumerate() {
         let image_path = image_paths
             .get(&case.program_path)
             .expect("program image was registered");
-        let result = format!("/tmp/result-{index}");
+        let result = if case.user.as_deref() == Some(UNPRIVILEGED_USER) {
+            format!("{ATF_ROOT}/result-{index}")
+        } else {
+            format!("/tmp/result-{index}")
+        };
         let manifest = workdir.join(format!("manifest-{index}"));
-        fs::write(&manifest, batch_manifest(&case.ident, image_path, &result))
-            .with_context(|| format!("cannot write {}", manifest.display()))?;
+        fs::write(
+            &manifest,
+            batch_manifest(
+                &case.ident,
+                image_path,
+                &result,
+                wrapper.is_some(),
+                case.user.as_deref(),
+            ),
+        )
+        .with_context(|| format!("cannot write {}", manifest.display()))?;
         let run = workdir.join(format!("g1-run-{index}.toml"));
         let read = workdir.join(format!("g1-read-{index}.toml"));
         let needs = if index == 0 {
@@ -519,9 +760,9 @@ readiness = \"exit\"\nrestart = \"never\"\nmax_restarts = 0\nrequired = false\n"
         "cannot build the batch initfs",
     )?;
     make_image(config, &initfs, &image)?;
-    copy_firmware_vars(&vars)?;
+    copy_firmware_vars(&vars, &config.arch)?;
     let mut batch = config.clone();
-    batch.timeout_secs = batch.timeout_secs.max(1800);
+    batch.timeout_secs = batch.timeout_secs.max(180);
     let (_, timed_out) = boot(&batch, &image, &vars, &serial_path, &error_path)?;
     let serial = read_prefix(&serial_path);
     let text = String::from_utf8_lossy(&serial);
@@ -541,13 +782,13 @@ readiness = \"exit\"\nrestart = \"never\"\nmax_restarts = 0\nrequired = false\n"
     Ok(results)
 }
 
-fn service_specs(config: &QemuConfig, guest: &Guest) -> Vec<String> {
+fn service_specs(config: &QemuConfig, guest: &Guest, workdir: &Path) -> Result<Vec<String>> {
     let mut specs = vec![
         format!("/init={}", guest.path("init").display()),
         format!("/sbin/g1wrap={}", guest.path("g1wrap").display()),
     ];
     for name in [
-        "logd", "consd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "vfsd",
+        "logd", "consd", "initfsd", "ramfsd", "nulld", "zerod", "randd",
     ] {
         specs.push(format!("/sbin/{name}={}", guest.path(name).display()));
         specs.push(format!(
@@ -558,10 +799,58 @@ fn service_specs(config: &QemuConfig, guest: &Guest) -> Vec<String> {
                 .display()
         ));
     }
-    specs
+    specs.push(format!("/sbin/vfsd={}", guest.path("vfsd").display()));
+    specs.extend(guest_root_services(workdir)?);
+    Ok(specs)
 }
 
-fn strip_to(program: &Path, destination: &Path) -> Result<()> {
+/// Guest services that carry the donor `/root` skeleton.
+///
+/// `initfsd` reports every synthesized directory as 0755, so the donor 0700 `/root` mode cannot
+/// come from the read-only initfs. A second ramfs instance is started with `--root-mode 700`;
+/// `vfsd` must be able to resolve that scheme, so its generated manifest depends on `rootfsd` and
+/// the start plan registers `rootfs` before `vfsd` takes its namespace snapshot. The G1 wrapper
+/// mounts it at `/root` and writes `.profile` before a test runs. Unprivileged ATF cases get a
+/// root-created 1777 work root under the mounted `/tmp`.
+fn guest_root_services(workdir: &Path) -> Result<Vec<String>> {
+    let directory = workdir.join("etc");
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("cannot create {}", directory.display()))?;
+    let rootfsd = directory.join("services-rootfsd.toml");
+    fs::write(
+        &rootfsd,
+        "name = \"rootfsd\"\nexec = \"/sbin/ramfsd\"\n\
+args = [\"ramfsd\", \"--scheme\", \"rootfs\", \"--root-mode\", \"700\"]\n\
+needs = [\"logd\"]\nprovides = [\"scheme:rootfs\"]\n\
+readiness = \"scheme\"\nready_timeout_ms = 60_000\nrestart = \"on-failure\"\n",
+    )
+    .with_context(|| format!("cannot write {}", rootfsd.display()))?;
+    let vfsd = directory.join("services-vfsd.toml");
+    fs::write(
+        &vfsd,
+        "name = \"vfsd\"\nexec = \"/sbin/vfsd\"\n\
+needs = [\"logd\", \"initfsd\", \"ramfsd\", \"rootfsd\", \"nulld\", \"zerod\", \"randd\", \"scheme:pty\"]\n\
+provides = [\"scheme:file\"]\nreadiness = \"scheme\"\n\
+ready_timeout_ms = 60_000\nrestart = \"on-failure\"\n",
+    )
+    .with_context(|| format!("cannot write {}", vfsd.display()))?;
+    Ok(vec![
+        format!("/etc/services.d/rootfsd.toml={}", rootfsd.display()),
+        format!("/etc/services.d/vfsd.toml={}", vfsd.display()),
+    ])
+}
+
+/// The host strip that understands the target ELF: GNU `strip` for x86_64, `llvm-strip` for
+/// aarch64 (the host binutils reject ARM images).
+fn strip_tool(arch: &str) -> &'static str {
+    if arch == "aarch64" {
+        "llvm-strip"
+    } else {
+        "strip"
+    }
+}
+
+fn strip_to(program: &Path, destination: &Path, arch: &str) -> Result<()> {
     fs::copy(program, destination).with_context(|| {
         format!(
             "cannot copy {} to {}",
@@ -569,18 +858,53 @@ fn strip_to(program: &Path, destination: &Path) -> Result<()> {
             destination.display()
         )
     })?;
-    let _ = Command::new("strip")
+    let _ = Command::new(strip_tool(arch))
         .arg("--strip-all")
         .arg(destination)
         .status();
+    // `raven-spawn` maps the image file tail and requires it to end on a page boundary; the
+    // kernel `PROC_EXEC` path does not. Pad the staged copy so a `posix_spawn` wrapper can start
+    // the same program from the initfs. Trailing zeros are outside every ELF segment.
+    let length = fs::metadata(destination)
+        .with_context(|| format!("cannot stat {}", destination.display()))?
+        .len();
+    let padded = length.saturating_add(4095) & !4095;
+    if padded > length {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(destination)
+            .with_context(|| format!("cannot open {}", destination.display()))?;
+        file.set_len(padded)
+            .with_context(|| format!("cannot pad {}", destination.display()))?;
+    }
     Ok(())
 }
 
-fn batch_manifest(ident: &str, image_path: &str, result: &str) -> String {
+fn batch_manifest(
+    ident: &str,
+    image_path: &str,
+    result: &str,
+    wrapper: bool,
+    user: Option<&str>,
+) -> String {
+    let (program, prefix) = if wrapper {
+        let workdir = if user == Some(UNPRIVILEGED_USER) {
+            "/tmp/atf-root/atf-work"
+        } else {
+            "/tmp/atf-work"
+        };
+        (
+            "/tests/atf-wrapper",
+            format!("arg={workdir}\narg={image_path}\n"),
+        )
+    } else {
+        (image_path, format!("arg={image_path}\n"))
+    };
     let mut text = format!(
-        "mode=exec\nprogram={image_path}\narg={image_path}\narg=-r\narg={result}\n\
+        "mode=exec\nprogram={program}\narg={program}\n{prefix}arg=-r\narg={result}\n\
 arg=-s\narg=/tests\narg={ident}\n"
     );
+    text.push_str(&user_manifest_line(user));
     for item in target_env() {
         text.push_str("env=");
         text.push_str(&item);
@@ -590,6 +914,15 @@ arg=-s\narg=/tests\narg={ident}\n"
     text.push_str(result);
     text.push('\n');
     text
+}
+
+/// Render the guest credential request for an ATF case that asks for a non-root identity.
+fn user_manifest_line(user: Option<&str>) -> String {
+    if user == Some(UNPRIVILEGED_USER) {
+        format!("user={UNPRIVILEGED_UID}\n")
+    } else {
+        String::new()
+    }
 }
 
 fn parse_batch(text: &str, count: usize) -> Vec<AtfBatchResult> {
@@ -715,7 +1048,7 @@ fn guest_manifest(
 /// The kernel `PROC_EXEC` image limit is 1 MiB (`userland/rt/src/exec.rs`); the target link keeps
 /// debug info, so strip a copy before packing. A missing `strip` leaves the original for the
 /// loader to reject with its real reason.
-fn strip_program(program: &Path, workdir: &Path) -> Result<PathBuf> {
+fn strip_program(program: &Path, workdir: &Path, arch: &str) -> Result<PathBuf> {
     let stripped = workdir.join("program");
     fs::copy(program, &stripped).with_context(|| {
         format!(
@@ -724,7 +1057,7 @@ fn strip_program(program: &Path, workdir: &Path) -> Result<PathBuf> {
             stripped.display()
         )
     })?;
-    let stripped_ok = Command::new("strip")
+    let stripped_ok = Command::new(strip_tool(arch))
         .arg("--strip-all")
         .arg(&stripped)
         .status()
@@ -736,6 +1069,63 @@ fn strip_program(program: &Path, workdir: &Path) -> Result<PathBuf> {
     })
 }
 
+/// Stage the account files a login session provides. Donor bodies such as `t_dup` open
+/// `/etc/passwd`; `initgroups(3)` in the wrapper reads `/etc/group`. The G1 initfs is a service
+/// image with no account database, so the runner supplies the same minimal files the S179
+/// credential image uses.
+fn guest_credentials(workdir: &Path) -> Result<Vec<String>> {
+    let directory = workdir.join("etc");
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("cannot create {}", directory.display()))?;
+    let passwd = directory.join("passwd");
+    let group = directory.join("group");
+    fs::write(
+        &passwd,
+        "root:x:0:0:root:/root:/bin/sh\n\
+         nobody:x:65534:65534:nobody:/nonexistent:/nonexistent\n\
+         raven:x:1000:1000:raven:/home/raven:/bin/sh\n",
+    )
+    .with_context(|| format!("cannot write {}", passwd.display()))?;
+    fs::write(
+        &group,
+        "wheel:*:0:root\n\
+         nobody:*:65534:\n\
+         raven:*:1000:raven\n",
+    )
+    .with_context(|| format!("cannot write {}", group.display()))?;
+    Ok(vec![
+        format!("/etc/passwd={}:0644", passwd.display()),
+        format!("/etc/group={}:0644", group.display()),
+    ])
+}
+
+/// Stage the G1 mount table.
+///
+/// The product default mounts `/dev/null` on `null:`, but `vfsd` resolves the parent `/dev` in
+/// the read-only initfs before it looks up the final component. The initfs has no `/dev`, so the
+/// open fails with `ENOENT` before the null mount is reached. Mounting a ramfs at `/dev` makes
+/// the parent a real directory; `/dev/null` itself stays the `null:` device mount and is never a
+/// regular file. This is a test-only namespace file inside the ATF/G1 image, not a product mount
+/// edit.
+fn guest_mounts(workdir: &Path) -> Result<Vec<String>> {
+    let directory = workdir.join("etc");
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("cannot create {}", directory.display()))?;
+    let mounts = directory.join("mounts");
+    fs::write(
+        &mounts,
+        "/ initfs:\n\
+         /tmp ramfs:\n\
+         /dev ramfs:\n\
+         /dev/null null:\n\
+         /dev/zero zero:\n\
+         /dev/random rand:\n\
+         /dev/urandom rand:\n",
+    )
+    .with_context(|| format!("cannot write {}", mounts.display()))?;
+    Ok(vec![format!("/etc/mounts={}:0644", mounts.display())])
+}
+
 fn guest_initfs_specs(
     config: &QemuConfig,
     guest: &Guest,
@@ -744,8 +1134,9 @@ fn guest_initfs_specs(
     service: &Path,
     reader: Option<&Path>,
     svcd: &Path,
-) -> Vec<String> {
-    let mut specs = service_specs(config, guest);
+) -> Result<Vec<String>> {
+    let workdir = manifest.parent().unwrap_or_else(|| Path::new("."));
+    let mut specs = service_specs(config, guest, workdir)?;
     specs.push(format!("/tests/program={}:0755", program.display()));
     specs.push(format!("/g1/manifest={}", manifest.display()));
     specs.push(format!("/etc/services.d/g1.toml={}", service.display()));
@@ -753,7 +1144,7 @@ fn guest_initfs_specs(
         specs.push(format!("/etc/services.d/g1-read.toml={}", reader.display()));
     }
     specs.push(format!("/etc/svcd.conf={}", svcd.display()));
-    specs
+    Ok(specs)
 }
 
 fn mkinitfs_with(initfs: &Path, specs: &[String]) -> Vec<String> {
@@ -822,7 +1213,7 @@ pub fn run_init_program(
 
     make_initfs(config, program, &initfs)?;
     make_image(config, &initfs, &image)?;
-    copy_firmware_vars(&vars)?;
+    copy_firmware_vars(&vars, &config.arch)?;
     let (status, timed_out) = boot(config, &image, &vars, &serial_path, &error_path)?;
     let serial = read_prefix(&serial_path);
     let text = String::from_utf8_lossy(&serial);
@@ -860,7 +1251,10 @@ fn make_image(config: &QemuConfig, initfs: &Path, image: &Path) -> Result<()> {
             config.kernel.display()
         );
     }
-    let args = image_args(&config.kernel, initfs, image);
+    // Refuse a cached kernel from another commit, a dirty tree or the debug profile. The G1
+    // runner does not rebuild the artifact, so booting a stale one would test the wrong ABI.
+    crate::freshness::verify_kernel(&config.root, &config.kernel)?;
+    let args = image_args(&config.arch, &config.kernel, initfs, image);
     run_tool(
         "cargo",
         &args,
@@ -869,18 +1263,22 @@ fn make_image(config: &QemuConfig, initfs: &Path, image: &Path) -> Result<()> {
     )
 }
 
-fn copy_firmware_vars(destination: &Path) -> Result<()> {
-    let source =
-        std::env::var_os("RAVEN_OVMF_VARS").map_or_else(|| PathBuf::from(OVMF_VARS), PathBuf::from);
+fn copy_firmware_vars(destination: &Path, arch: &str) -> Result<()> {
+    let (variable, default) = if arch == "aarch64" {
+        ("RAVEN_AAVMF_VARS", AAVMF_VARS)
+    } else {
+        ("RAVEN_OVMF_VARS", OVMF_VARS)
+    };
+    let source = std::env::var_os(variable).map_or_else(|| PathBuf::from(default), PathBuf::from);
     if !source.is_file() {
         bail!(
-            "required host tool OVMF vars not found: {}",
+            "required host tool firmware vars not found: {}",
             source.display()
         );
     }
     fs::copy(&source, destination).with_context(|| {
         format!(
-            "cannot copy OVMF vars {} to {}",
+            "cannot copy firmware vars {} to {}",
             source.display(),
             destination.display()
         )
@@ -896,17 +1294,29 @@ fn boot(
     serial_path: &Path,
     error_path: &Path,
 ) -> Result<(Option<i32>, bool)> {
-    let code =
-        std::env::var_os("RAVEN_OVMF_CODE").map_or_else(|| PathBuf::from(OVMF_CODE), PathBuf::from);
+    let (variable, default) = if config.arch == "aarch64" {
+        ("RAVEN_AAVMF_CODE", AAVMF_CODE)
+    } else {
+        ("RAVEN_OVMF_CODE", OVMF_CODE)
+    };
+    let code = std::env::var_os(variable).map_or_else(|| PathBuf::from(default), PathBuf::from);
     if !code.is_file() {
-        bail!("required host tool OVMF code not found: {}", code.display());
+        bail!(
+            "required host tool firmware code not found: {}",
+            code.display()
+        );
     }
-    let args = qemu_args(image, &code, vars);
+    let args = qemu_args(&config.arch, image, &code, vars);
     let serial = fs::File::create(serial_path)
         .with_context(|| format!("cannot create {}", serial_path.display()))?;
     let errors = fs::File::create(error_path)
         .with_context(|| format!("cannot create {}", error_path.display()))?;
-    let mut command = Command::new("qemu-system-x86_64");
+    let program = if config.arch == "aarch64" {
+        "qemu-system-aarch64"
+    } else {
+        "qemu-system-x86_64"
+    };
+    let mut command = Command::new(program);
     command
         .args(&args)
         .stdin(Stdio::null())
@@ -919,7 +1329,7 @@ fn boot(
     }
     let mut child = command
         .spawn()
-        .with_context(|| "required host tool `qemu-system-x86_64` is missing")?;
+        .with_context(|| format!("required host tool `{program}` is missing"))?;
     let pid = child.id();
     let start = Instant::now();
     let deadline = Duration::from_secs(config.timeout_secs);
@@ -1035,7 +1445,12 @@ fn mkinitfs_args(initfs: &Path, program: &Path) -> Vec<String> {
     mkinitfs_with(initfs, &[format!("/init={}", program.display())])
 }
 
-fn image_args(kernel: &Path, initfs: &Path, image: &Path) -> Vec<String> {
+fn image_args(arch: &str, kernel: &Path, initfs: &Path, image: &Path) -> Vec<String> {
+    let cmdline = if arch == "aarch64" {
+        "console=ttyAMA0 test-exit=1"
+    } else {
+        CMDLINE
+    };
     vec![
         "run".to_string(),
         "-q".to_string(),
@@ -1044,11 +1459,11 @@ fn image_args(kernel: &Path, initfs: &Path, image: &Path) -> Vec<String> {
         "--".to_string(),
         "image".to_string(),
         "--arch".to_string(),
-        "x86_64".to_string(),
+        arch.to_string(),
         "--profile".to_string(),
         "base".to_string(),
         "--cmdline".to_string(),
-        CMDLINE.to_string(),
+        cmdline.to_string(),
         "--initfs".to_string(),
         initfs.display().to_string(),
         "--kernel".to_string(),
@@ -1058,38 +1473,53 @@ fn image_args(kernel: &Path, initfs: &Path, image: &Path) -> Vec<String> {
     ]
 }
 
-fn qemu_args(image: &Path, code: &Path, vars: &Path) -> Vec<String> {
-    [
-        ("-machine", "q35".to_string()),
-        ("-m", "512M".to_string()),
-        ("-smp", "4".to_string()),
-        ("-serial", "stdio".to_string()),
-        ("-display", "none".to_string()),
-        ("-monitor", "none".to_string()),
-        ("-no-reboot", String::new()),
-        (
-            "-drive",
-            format!("if=pflash,format=raw,readonly=on,file={}", code.display()),
-        ),
-        (
-            "-drive",
-            format!("if=pflash,format=raw,file={}", vars.display()),
-        ),
-        ("-drive", format!("format=raw,file={}", image.display())),
-        (
-            "-device",
-            "isa-debug-exit,iobase=0xf4,iosize=0x04".to_string(),
-        ),
-    ]
-    .into_iter()
-    .flat_map(|(flag, value)| {
-        if value.is_empty() {
-            vec![flag.to_string()]
-        } else {
-            vec![flag.to_string(), value]
+fn qemu_args(arch: &str, image: &Path, code: &Path, vars: &Path) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    if arch == "aarch64" {
+        // The same `virt` profile the aarch64 qtest cases use: GICv2, cortex-a72, semihosting.
+        for argument in [
+            "-M",
+            "virt,gic-version=2",
+            "-cpu",
+            "cortex-a72",
+            "-m",
+            "512M",
+            "-nographic",
+            "-semihosting-config",
+            "enable=on,target=native",
+        ] {
+            args.push(argument.to_string());
         }
-    })
-    .collect()
+    } else {
+        for (flag, value) in [
+            ("-machine", "q35".to_string()),
+            ("-m", "512M".to_string()),
+            ("-smp", "4".to_string()),
+            ("-serial", "stdio".to_string()),
+            ("-display", "none".to_string()),
+            ("-monitor", "none".to_string()),
+            ("-no-reboot", String::new()),
+        ] {
+            args.push(flag.to_string());
+            if !value.is_empty() {
+                args.push(value);
+            }
+        }
+    }
+    args.push("-drive".to_string());
+    args.push(format!(
+        "if=pflash,format=raw,readonly=on,file={}",
+        code.display()
+    ));
+    args.push("-drive".to_string());
+    args.push(format!("if=pflash,format=raw,file={}", vars.display()));
+    args.push("-drive".to_string());
+    args.push(format!("format=raw,file={}", image.display()));
+    if arch != "aarch64" {
+        args.push("-device".to_string());
+        args.push("isa-debug-exit,iobase=0xf4,iosize=0x04".to_string());
+    }
+    args
 }
 
 #[cfg(test)]

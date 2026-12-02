@@ -546,6 +546,7 @@ mod dirname;
 mod dngettext;
 mod fmtmsg;
 mod freelocale;
+mod getlocalename_l;
 mod gettext;
 mod hcreate;
 mod hcreate_r;

@@ -45,6 +45,19 @@ def p90(values):
     return values[max(0, min(len(values) - 1, index))]
 
 
+def budget_verdict(values, budget_ms):
+    """Judge every run against a strict budget.
+
+    Returns ``(ok, worst_ms, over_budget)``. A run exactly at the budget is
+    over it: DR-72 requires the full boot to be strictly under five seconds.
+    """
+    if not values:
+        raise ValueError("budget_verdict requires at least one run")
+    worst = max(values)
+    over = [value for value in values if value >= budget_ms]
+    return not over, worst, over
+
+
 def read_load():
     try:
         with open("/proc/loadavg", encoding="ascii") as handle:
@@ -347,6 +360,8 @@ def main():
     parser.add_argument("--smp", type=int, default=4)
     parser.add_argument("--accel", choices=("kvm", "tcg"), default="kvm")
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--budget-ms", type=float, default=5000.0,
+                        help="full power-on-to-brush budget per run (DR-72 default 5000 ms)")
     parser.add_argument("--out", default="build/boot-time-login")
     parser.add_argument("--ovmf-code", default=os.environ.get("RAVEN_OVMF_CODE", DEFAULT_CODE))
     parser.add_argument("--ovmf-vars", default=os.environ.get("RAVEN_OVMF_VARS", DEFAULT_VARS))
@@ -358,6 +373,8 @@ def main():
         parser.error("OVMF firmware not found; set RAVEN_OVMF_CODE/RAVEN_OVMF_VARS")
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.budget_ms <= 0:
+        parser.error("--budget-ms must be positive")
     if args.accel == "kvm" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
         parser.error("/dev/kvm is not readable/writable; use --accel tcg")
 
@@ -567,9 +584,22 @@ def main():
         )
     )
 
-    total = summary["total"][0]
-    if total < 1000.0:
-        print("boot-time-login: TARGET<1000ms MET total_p50_ms=%.1f" % total)
+    totals = [result["stage"]["total"] for result in results]
+    ok, worst, over = budget_verdict(totals, args.budget_ms)
+    print(
+        "boot-time-login: budget_ms=%.1f totals_ms=%s worst_ms=%.1f over_budget=%s"
+        % (
+            args.budget_ms,
+            ",".join("%.1f" % value for value in totals),
+            worst,
+            ",".join("%.1f" % value for value in over) if over else "-",
+        )
+    )
+    if ok:
+        print(
+            "boot-time-login: TARGET<%.0fms MET worst_ms=%.1f budget_ms=%.1f"
+            % (args.budget_ms, worst, args.budget_ms)
+        )
     else:
         candidates = [
             ("firmware", "OVMF firmware/platform boot"),
@@ -582,8 +612,17 @@ def main():
         ]
         name, owner = max(candidates, key=lambda item: summary[item[0]][0])
         print(
-            "boot-time-login: TARGET<1000ms MISSED total_p50_ms=%.1f dominant=%s ms=%.1f owner=%s"
-            % (total, name, summary[name][0], owner)
+            "boot-time-login: TARGET<%.0fms MISSED worst_ms=%.1f budget_ms=%.1f "
+            "over_budget=%s dominant=%s ms=%.1f owner=%s"
+            % (
+                args.budget_ms,
+                worst,
+                args.budget_ms,
+                ",".join("%.1f" % value for value in over),
+                name,
+                summary[name][0],
+                owner,
+            )
         )
 
     slow_units = {}
@@ -601,7 +640,7 @@ def main():
             "boot-time-login: slowest_svcd_units="
             + ",".join("%s:%.1f" % (unit, value) for value, unit in reversed(ranked[-3:]))
         )
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

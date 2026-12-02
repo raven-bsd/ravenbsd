@@ -6,7 +6,8 @@
  * (no per-file header upstream; covered by musl/COPYRIGHT; public header, notice kept under R-H6).
  * The text is the H-13 glibc format; `__assert2` and `__assert` are the BSD entry points
  * (B21) and share the builder. C23's variadic assert and the static_assert keyword mapping stay
- * here; `NDEBUG` disables the check.
+ * here; `NDEBUG` disables the check. The macro block sits outside the declaration guard, as in
+ * FreeBSD include/assert.h, so re-inclusion redefines it (C99 7.2p1).
  *
  * Permission is hereby granted, free of charge, to any person obtaining
  * a copy of this software and associated documentation files (the
@@ -40,6 +41,12 @@ _Noreturn void __assert (const char *, int, const char *);
 
 __END_DECLS
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__cplusplus)
+#define static_assert _Static_assert
+#endif
+
+#endif /* _ASSERT_H */
+
 #undef assert
 
 #ifdef NDEBUG
@@ -51,9 +58,3 @@ __END_DECLS
 #define assert(x) ((void)((x) || (__assert_fail(#x, __FILE__, __LINE__, __func__),0)))
 #endif
 #endif
-
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__cplusplus)
-#define static_assert _Static_assert
-#endif
-
-#endif /* _ASSERT_H */

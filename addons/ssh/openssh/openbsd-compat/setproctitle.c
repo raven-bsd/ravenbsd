@@ -128,7 +128,7 @@ setproctitle(const char *fmt, ...)
 	char buf[1024], ptitle[1024];
 	size_t len = 0;
 	int r;
-	extern char *__progname;
+	extern const char *__progname;
 #if SPT_TYPE == SPT_PSTAT
 	union pstun pst;
 #endif

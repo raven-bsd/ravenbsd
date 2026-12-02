@@ -124,8 +124,13 @@ impl Mapper for RealPlatform {
         } else {
             return Err(MapErrKind::Inval);
         }
-        // SAFETY: OPEN reads the path bytes and takes the wire flag word.
-        let result = unsafe { sys::syscall3(sys::OPEN, buffer.as_ptr() as usize, end, OPEN_READ) };
+        // `OPEN` takes `(path, len, flags, mode)`; the loader only opens existing read-only
+        // files, so the creation mode is zero. The fourth argument is part of the wire
+        // contract (S731) and must be passed even when it is unused: a caller that leaves the
+        // register undefined is rejected with `EINVAL` on aarch64.
+        // SAFETY: OPEN reads the path bytes and takes the flag and mode words.
+        let result =
+            unsafe { sys::syscall4(sys::OPEN, buffer.as_ptr() as usize, end, OPEN_READ, 0) };
         if result < 0 {
             return Err(map_err(result));
         }

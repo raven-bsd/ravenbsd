@@ -3,14 +3,15 @@
 
 //! Entropy for ravenlibc.
 //!
-//! `getrandom` and `getentropy` read the `rand:` scheme until PG-52 adds a kernel CSPRNG. The
-//! `ENTROPY_WEAK` flag stays set until then (H-5) and is queryable by the hardening area.
+//! The kernel `GETRANDOM` is the only cryptographic seed. `getrandom` and `getentropy` fail
+//! closed on `ENOSYS`/`EAGAIN`/a short read; there is no `rand:`, clock, stack or userspace
+//! fallback. `ENTROPY_WEAK` stays set until a full kernel read succeeds.
 
 pub mod getentropy;
 
 pub use getentropy::{
-    GETENTROPY_MAX, cached_handle, entropy_weak, getentropy, getrandom, mark_strong, read_rand,
-    seed,
+    GETENTROPY_MAX, KernelRandom, RealKernel, cached_handle, entropy_weak, getentropy, getrandom,
+    mark_strong, read_rand, seed,
 };
 
 #[cfg(test)]

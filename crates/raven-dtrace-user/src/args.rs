@@ -14,6 +14,12 @@ pub struct Options {
     pub disable: Option<u32>,
     /// `-r <count>`: read up to `count` records.
     pub read: Option<usize>,
+    /// `-p <pid>`: print only records from this process.
+    pub pid: Option<u32>,
+    /// `-t <tid>`: print only records from this thread.
+    pub thread: Option<u32>,
+    /// `-f`: also follow the target process's direct children.
+    pub follow: bool,
     /// `-s`: print per-CPU statistics.
     pub stats: bool,
     /// `-c`: clear the rings.
@@ -32,6 +38,9 @@ impl Options {
             && self.enable.is_none()
             && self.disable.is_none()
             && self.read.is_none()
+            && self.pid.is_none()
+            && self.thread.is_none()
+            && !self.follow
             && !self.stats
             && !self.clear
             && !self.usdt
@@ -64,6 +73,7 @@ pub fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Options
             "-s" | "--stats" => options.stats = true,
             "-c" | "--clear" => options.clear = true,
             "-u" | "--usdt" => options.usdt = true,
+            "-f" | "--follow" => options.follow = true,
             "-h" | "--help" => options.help = true,
             "-e" | "--enable" => {
                 options.enable = Some(parse_u32(iterator.next().ok_or(ArgError::MissingValue)?)?);
@@ -74,6 +84,12 @@ pub fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Options
             "-r" | "--read" => {
                 let value = iterator.next().ok_or(ArgError::MissingValue)?;
                 options.read = Some(value.parse::<usize>().map_err(|_| ArgError::InvalidValue)?);
+            }
+            "-t" | "--thread" => {
+                options.thread = Some(parse_u32(iterator.next().ok_or(ArgError::MissingValue)?)?);
+            }
+            "-p" | "--pid" => {
+                options.pid = Some(parse_u32(iterator.next().ok_or(ArgError::MissingValue)?)?);
             }
             _ => return Err(ArgError::Unknown),
         }
