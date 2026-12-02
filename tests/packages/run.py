@@ -1153,6 +1153,7 @@ class Runner:
         self.image = {}
         self.error = None
         self.providers = None
+        self.boot_error = None
 
     def log(self, message):
         print(f"run: {message}", flush=True)
@@ -1160,6 +1161,7 @@ class Runner:
     def ensure_guest(self):
         if self.guest is not None and self.guest.alive():
             return True
+        self.boot_error = None
         for _ in range(self.options.boot_attempts):
             guest = Guest(
                 self.gate, accel=self.options.accel, smp=self.options.smp,
@@ -1168,6 +1170,15 @@ class Runner:
             if guest.start(self.options.ready_timeout):
                 self.guest = guest
                 self.boots = guest.boots
+                try:
+                    self.prepare_spool()
+                    self.bootstrap_tar()
+                except ManifestError as failure:
+                    self.boot_error = str(failure)
+                    self.log(f"guest: boot {guest.boots} provisioning failed: {failure}")
+                    guest.stop()
+                    self.guest = None
+                    continue
                 return True
             self.boots = guest.boots
         return False
@@ -1484,17 +1495,9 @@ class Runner:
             )
         if self.options.mode == "stage" and packages:
             if not self.ensure_guest():
-                self.log("no guest boot reached the SSH channel")
-                self.error = "no guest boot reached the SSH channel"
-                self.checkpoint()
-                return 1
-            try:
-                self.prepare_spool()
-                self.bootstrap_tar()
-            except ManifestError as failure:
-                self.log(str(failure))
-                self.error = str(failure)
-                self.stop_guest()
+                detail = f": {self.boot_error}" if self.boot_error else ""
+                self.log(f"no guest boot reached the SSH channel{detail}")
+                self.error = f"no guest boot reached the SSH channel{detail}"
                 self.checkpoint()
                 return 1
         completed = 0
