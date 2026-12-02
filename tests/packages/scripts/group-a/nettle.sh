@@ -7,6 +7,6 @@
 # LD_LIBRARY_PATH, so this also proves the second-level loader path.
 set -eu
 
-export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PKG_ROOT/usr/lib"
 printf 'abc' > input.txt
 usr/bin/nettle-hash -a sha256 input.txt
