@@ -115,7 +115,7 @@ version = "1:1.37.0-6"
 url = "http://deb.debian.org/debian/pool/main/b/busybox/busybox_1.37.0.orig.tar.bz2"
 sha256 = "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4"
 tarball = "busybox_1.37.0.orig.tar.bz2"
-needs = []
+needs = ["libcap"]
 optional = false
 stresses = "300 applets: `utmp`, `syslog`, `mntent`, most of libc"
 configure = []
@@ -1549,6 +1549,7 @@ make_args = []
 jobs_make = 4
 tests = "none"
 
+cflags = ["-D__linux__=1"]
 [[package]]
 n = 84
 name = "gcc"
@@ -2072,12 +2073,13 @@ tarball = "gettext_0.23.1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`catgets`/`dcgettext`, `nl_langinfo`, `iconv`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_strerror_r_char_p=no", "gl_cv_func_strerror_r_works=yes"]
+flag_notes = { "ac_cv_func_strerror_r_char_p=no" = "platform: the target cannot run the configure probe; the Raven string.h selects the GNU char* form under _GNU_SOURCE and __gnu_strerror_r implements it, so the GNU contract is the one configured.", "gl_cv_func_strerror_r_works=yes" = "platform: the target cannot run the configure probe; the XSI and GNU strerror_r unit tests prove the buffer and error returns." }
 make_args = []
 jobs_make = 4
 tests = "none"
 
+cflags = []
 [[package]]
 n = 113
 name = "glib"
@@ -2259,6 +2261,7 @@ make_args = []
 jobs_make = 4
 tests = "none"
 
+cflags = ["-D__linux__=1"]
 [[package]]
 n = 123
 name = "fmt"
@@ -2367,6 +2370,7 @@ make_args = []
 jobs_make = 4
 tests = "none"
 
+cflags = ["-DJEMALLOC_NO_SYS_NOTHROW", "-DJEMALLOC_NO_CXX_THROW"]
 [[package]]
 n = 129
 name = "mimalloc"
@@ -2457,12 +2461,13 @@ needs = []
 optional = false
 stresses = "`dl_iterate_phdr`, `sigaction`, interposition"
 cmake_source = "compiler-rt"
-configure = ["-DCOMPILER_RT_BUILD_BUILTINS=ON", "-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_XRAY=OFF", "-DCOMPILER_RT_BUILD_PROFILE=OFF", "-DCOMPILER_RT_BUILD_LIBFUZZER=OFF", "-DCOMPILER_RT_INCLUDE_TESTS=OFF", "-DCMAKE_C_FLAGS=-D__ELF__=1", "-DCMAKE_CXX_FLAGS=-D__ELF__=1", "-DCMAKE_ASM_FLAGS=-D__ELF__=1"]
+configure = ["-DCOMPILER_RT_BUILD_BUILTINS=ON", "-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_XRAY=OFF", "-DCOMPILER_RT_BUILD_PROFILE=OFF", "-DCOMPILER_RT_BUILD_LIBFUZZER=OFF", "-DCOMPILER_RT_INCLUDE_TESTS=OFF", "-DCMAKE_C_FLAGS=-D__ELF__=1 -D__linux__=1", "-DCMAKE_CXX_FLAGS=-D__ELF__=1 -D__linux__=1", "-DCMAKE_ASM_FLAGS=-D__ELF__=1 -D__linux__=1"]
 flag_notes = { "-DCOMPILER_RT_BUILD_BUILTINS=ON" = "platform: the target C++ toolchain needs the Raven builtins archive.", "-DCOMPILER_RT_BUILD_SANITIZERS=OFF" = "platform: sanitizers are not part of 0.1.0.", "-DCOMPILER_RT_BUILD_XRAY=OFF" = "platform: XRay is not part of 0.1.0.", "-DCOMPILER_RT_BUILD_PROFILE=OFF" = "platform: profiling is not part of 0.1.0.", "-DCOMPILER_RT_BUILD_LIBFUZZER=OFF" = "platform: fuzzing is not part of 0.1.0.", "-DCOMPILER_RT_INCLUDE_TESTS=OFF" = "platform: the runtime tests are not run in this lane.", "-DCMAKE_C_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF.", "-DCMAKE_CXX_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF.", "-DCMAKE_ASM_FLAGS=-D__ELF__=1" = "platform: the Raven target is ELF." }
 make_args = []
 jobs_make = 4
 tests = "none"
 
+cflags = ["-D__linux__=1"]
 [[package]]
 n = 134
 name = "vim"
@@ -2599,12 +2604,12 @@ version = "1:2.47.3-0+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/g/git/git_2.47.3.orig.tar.xz"
 sha256 = "9c2eb1250781b3e5bfef098572d07fdf132d67e6c065e4307332ade9819a1501"
 tarball = "git_2.47.3.orig.tar.xz"
-needs = ["zlib", "openssl"]
+needs = ["zlib", "openssl", "curl", "expat", "pcre2"]
 optional = false
 stresses = "`fork`, `exec`, `pipe`, `mmap`, `iconv`, `pthread`, `regex`, `fnmatch`, `utimensat`, `poll`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["CURL_CONFIG={dep:curl}/bin/curl-config", "CURL_LDFLAGS=-L{dep:curl}/lib -lcurl", "EXPAT_LIBEXPAT=-L{dep:expat}/lib -lexpat"]
 jobs_make = 4
 tests = "none"
 
@@ -2635,11 +2640,11 @@ version = "1:2.26-2"
 url = "http://deb.debian.org/debian/pool/main/f/fossil/fossil_2.26.orig.tar.xz"
 sha256 = "ec0836bee5727017809d827c5dafc32c6450c513a8fa18f678e0a6b494e51ab6"
 tarball = "fossil_2.26.orig.tar.xz"
-needs = ["sqlite"]
+needs = ["sqlite", "zlib", "openssl"]
 optional = false
 stresses = "SQLite, `fork`"
-configure = []
-flag_notes = {}
+configure = ["--with-openssl={dep:openssl}", "--with-zlib={dep:zlib}"]
+flag_notes = { "--with-openssl={dep:openssl}" = "platform: the target OpenSSL dependency is the TLS provider; no host library is used.", "--with-zlib={dep:zlib}" = "platform: the target zlib dependency is the compression provider." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2782,8 +2787,8 @@ tarball = "texinfo_7.1.1.orig.tar.xz"
 needs = ["perl", "ncurses"]
 optional = false
 stresses = "perl, `iconv`, ncurses"
-configure = []
-flag_notes = {}
+configure = ["gl_cv_func_iconv_works=yes", "texinfo_cv_sys_iconv_converts_euc_cn=yes"]
+flag_notes = { "gl_cv_func_iconv_works=yes" = "platform: the target cannot run configure test programs; the Raven iconv conversion is covered by the libc iconv unit tests and the target program is built and linked.", "texinfo_cv_sys_iconv_converts_euc_cn=yes" = "platform: the target cannot run configure test programs; the EUC-CN conversion is a configured iconv table and the target converter is built and linked." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2801,8 +2806,8 @@ needs = []
 optional = false
 stresses = "C++ runtime, locale, `popen`"
 configure = []
-flag_notes = {}
-make_args = []
+flag_notes = { "GROFFBIN=/usr/bin/groff" = "platform: the man pages and examples are formatted with the host groff 1.22, because the just-built target groff cannot execute on the build host; the installed runtime binaries are the target build." }
+make_args = ["GROFFBIN=/usr/bin/groff", "GROFF_BIN_PATH=/usr/bin"]
 jobs_make = 4
 tests = "none"
 
@@ -2833,15 +2838,16 @@ version = "1:11.8.9+ds-0+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/m/mariadb/mariadb_11.8.9+ds.orig.tar.xz"
 sha256 = "af102b8ca599d764b74788a95ce14b737b17441811fea6e49392cf2890d2dc28"
 tarball = "mariadb_11.8.9+ds.orig.tar.xz"
-needs = []
+needs = ["openssl", "ncurses", "zlib"]
 optional = false
 stresses = "`pthread` heavy, `mmap`, `fdatasync`, `setrlimit`, TLS"
-configure = []
-flag_notes = {}
+configure = ["-DWITH_SSL=system", "-DOPENSSL_ROOT_DIR={dep:openssl}", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include"]
+flag_notes = { "-DWITH_SSL=system" = "platform: the staged target OpenSSL is the TLS provider.", "-DOPENSSL_ROOT_DIR={dep:openssl}" = "platform: points CMake at the staged target OpenSSL prefix.", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a" = "platform: the target ncurses build installs the wide archive; CMake FindCurses does not accept the ncursesw name.", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include" = "platform: the target ncurses headers live in the staged dependency prefix." }
 make_args = []
 jobs_make = 4
 tests = "none"
 
+cflags = ["-D__linux__=1"]
 [[package]]
 n = 155
 name = "redis"
@@ -2934,6 +2940,7 @@ make_args = []
 jobs_make = 4
 tests = "none"
 
+cflags = ["-D__linux__=1", "-Wno-unused-command-line-argument"]
 [[package]]
 n = 160
 name = "etcd"
@@ -3018,8 +3025,8 @@ tarball = "openldap_2.6.10+dfsg.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`getaddrinfo`, `pthread`, `regex`"
-configure = []
-flag_notes = {}
+configure = ["--with-yielding_select=yes"]
+flag_notes = { "--with-yielding_select=yes" = "platform: the target cannot run the configure probe; Raven socket select is the yielding implementation, and the code path is compiled and linked for the target." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3047,7 +3054,7 @@ tests = "none"
 n = 166
 name = "opendoas"
 tier = 4
-build = "mk"
+build = "ac"
 version = "6.8.2-1"
 url = "http://deb.debian.org/debian/pool/main/o/opendoas/opendoas_6.8.2.orig.tar.xz"
 sha256 = "6192dedbbf66d8e9437c982864ce473ab662b7262a9fadf488cced12e830a466"
@@ -3088,7 +3095,7 @@ version = "8.2504.0-1+deb13u2"
 url = "http://deb.debian.org/debian/pool/main/r/rsyslog/rsyslog_8.2504.0.orig.tar.gz"
 sha256 = "5092a20ed40987c74cc604ebfcd6c749e47eb9fc34adc1c2637e6553e7f047ab"
 tarball = "rsyslog_8.2504.0.orig.tar.gz"
-needs = ["libestr"]
+needs = ["libestr", "libfastjson", "zlib"]
 optional = false
 stresses = "`syslog`, sockets, `strftime`"
 configure = []
@@ -3109,8 +3116,8 @@ tarball = "logrotate_3.22.0.orig.tar.gz"
 needs = ["popt"]
 optional = false
 stresses = "`fts`, `rename`, `regex`"
-configure = []
-flag_notes = {}
+configure = ["--without-selinux"]
+flag_notes = { "--without-selinux" = "platform: the target has no libselinux package or SELinux runtime; logrotate's context handling is absent as a target capability, not stubbed. Every other feature (shared library, popt options, compress hooks) is configured." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3816,6 +3823,7 @@ version = "0.21.2"
 url = "http://deb.debian.org/debian/pool/main/libp/libpsl/libpsl_0.21.2.orig.tar.xz"
 sha256 = "11e34380f2c81d6e72c710464aae3b680df4ddcc1007826c630fb03c7ca6aa54"
 tarball = "libpsl_0.21.2.orig.tar.xz"
+overlay = "libpsl-psl-data.tar.gz"
 needs = []
 optional = false
 stresses = "PSL parsing, IDNA boundary, shared library"
@@ -3855,6 +3863,24 @@ tarball = "popt_1.19+dfsg.orig.tar.xz"
 needs = []
 optional = false
 stresses = "option parsing, shared library"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 211
+name = "libfastjson"
+tier = 2
+build = "ac"
+version = "1.2609.0"
+url = "http://deb.debian.org/debian/pool/main/libf/libfastjson/libfastjson_1.2609.0.orig.tar.gz"
+sha256 = "7cd6f78c1c07f4140f6976a9a0e0048bcaa7292329c6ac2c0e070383d83d8edd"
+tarball = "libfastjson_1.2609.0.orig.tar.gz"
+needs = []
+optional = false
+stresses = "JSON parsing, shared library"
 configure = []
 flag_notes = {}
 make_args = []

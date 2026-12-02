@@ -150,6 +150,15 @@ pub fn plan(
                 .replace("{src}", &src.display().to_string()))
         })
         .collect::<Result<Vec<_>>>()?;
+    resolved.make_args = expand_configure(&package.make_args, deps)?
+        .into_iter()
+        .map(|arg| {
+            Ok(expand_env_with(&arg, |name| std::env::var(name).ok())?
+                .replace("{cc}", &wrapper)
+                .replace("{sysroot}", &sysroot)
+                .replace("{src}", &src.display().to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let package = &resolved;
     let mut ctx = ctx.clone();
     if let Some(value) = package.host_alias.as_deref() {
