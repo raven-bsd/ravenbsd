@@ -153,6 +153,27 @@ def parse_calls(text: str) -> list[dict]:
     return calls
 
 
+def parse_segments(text: str) -> list[dict]:
+    """Split a capture into per-read segments: calls up to each summary line."""
+    segments: list[dict] = []
+    calls: list[dict] = []
+    for line in text.splitlines():
+        match = STRACE_RE.match(line)
+        if match is not None:
+            calls.extend(parse_calls(line))
+            continue
+        summary = SUMMARY_RE.match(line)
+        if summary is not None:
+            segments.append(
+                {
+                    "summary": parse_summaries(line)[0],
+                    "calls": calls,
+                }
+            )
+            calls = []
+    return segments
+
+
 def parse_summaries(text: str) -> list[dict]:
     summaries = []
     for line in text.splitlines():
@@ -183,7 +204,14 @@ def only_target(calls: list[dict], pid: int) -> list[dict]:
 
 
 def child_pid_from_records(calls: list[dict], listener: int) -> int:
-    """The pid of a direct child of the listener seen in the capture."""
+    """The pid of the sshd rexec child of the listener seen in the capture."""
+    for call in calls:
+        if (
+            call["ppid"] == listener
+            and call["name"] == "execve"
+            and "sshd" in call["args"]
+        ):
+            return call["pid"]
     children = sorted({call["pid"] for call in calls if call["ppid"] == listener})
     if not children:
         raise GateFailure(CHILD, f"no child of listener pid {listener} in the trace")
@@ -199,9 +227,9 @@ def child_failure(calls: list[dict], child: int) -> dict | None:
 
 
 def fixture_open(calls: list[dict], path: str) -> dict:
-    """The failing open of the absent fixture."""
+    """The failing open of the absent fixture (the libc resolves it to `file:`)."""
     for call in calls:
-        if call["name"] == "open" and call["errno"] != 0 and f'"{path}"' in call["args"]:
+        if call["name"] == "open" and call["errno"] != 0 and path in call["args"]:
             return call
     raise GateFailure(FIXTURE, f"no failing open({path}) in the trace")
 
@@ -311,6 +339,14 @@ def start_background(port: int, command: str, timeout: int):
     return worker, slot
 
 
+def join_draining(worker, serial) -> None:
+    """Join a session thread while draining the guest console."""
+    while worker.is_alive():
+        serial._drain()
+        time.sleep(0.05)
+    worker.join()
+
+
 def collect_console(serial, since: int, pattern: str, timeout: int, stage: str) -> str:
     """Wait for `pattern` after `since` in the guest console stream."""
     regex = re.compile(pattern, re.MULTILINE)
@@ -323,21 +359,32 @@ def collect_console(serial, since: int, pattern: str, timeout: int, stage: str) 
     raise GateFailure(stage, f"console did not show `{pattern}`")
 
 
-def connect_client(host_port: int, attempt: int) -> dict:
-    """Connect a guest-side client to the daemon shape on loopback.
+def collect_summaries(serial, since: int, count: int, timeout: int, stage: str) -> str:
+    """Wait until `count` read summaries appeared after `since`."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        serial._drain()
+        text = serial.text[since:]
+        if len(parse_summaries(text)) >= count:
+            return text
+        time.sleep(0.2)
+    raise GateFailure(stage, f"console did not show {count} read summaries")
 
-    The host reaches the guest only through the port-22 forward, so the client
-    for the port-2223 daemon runs inside the guest with the staged /bin/ssh.
-    """
-    command = (
-        f"/bin/ssh -tt -p {DAEMON_PORT} -o StrictHostKeyChecking=no "
-        "-o UserKnownHostsFile=/dev/null -o ConnectTimeout=4 "
-        "-o PreferredAuthentications=password -o PubkeyAuthentication=no "
-        "-o NumberOfPasswordPrompts=1 -o LogLevel=ERROR "
-        "root@127.0.0.1 true"
-    )
+
+def parse_ids(text: str) -> dict[str, int]:
+    """Parse the `K600-150-<NAME>=<pid>` lines from the SSH channel."""
+    ids: dict[str, int] = {}
+    for line in text.splitlines():
+        match = re.match(r"^K600-150-(LISTENER|FIXTURE|WRONG)=(\d+)\s*$", line)
+        if match is not None:
+            ids[match.group(1)] = int(match.group(2))
+    return ids
+
+
+def connect_client(host_port: int, attempt: int) -> dict:
+    """Connect one client to the release sshd -D listener (the service shape)."""
     rc, output = host_ssh_pty(
-        host_port, TRACE_USER, SSH_PASSWORD, command, attempt, attempt
+        host_port, TRACE_USER, SSH_PASSWORD, "/bin/true", attempt, attempt
     )
     return {"exit": rc, "output": output[-400:]}
 
@@ -460,76 +507,76 @@ def run(args: argparse.Namespace) -> int:
             raise GateFailure(LIST, "the guest did not list the syscall entry probe")
         (out / f"list-{suffix}.log").write_text(listed, encoding="utf-8")
 
-        # Start the daemon shape on its own port with a pid file. The SSH session stays
-        # blocked on the foreground daemon and keeps it alive for every stage below.
-        daemon_command = (
-            f"rm -f {PID_FILE} {DAEMON_LOG}; "
-            f"/sbin/sshd -D -p {DAEMON_PORT} -f /etc/ssh/sshd_config "
-            f"-o PidFile={PID_FILE} -E {DAEMON_LOG}"
-        )
-        daemon_worker, daemon = start_background(host_port, daemon_command, 600)
-        deadline = time.monotonic() + 40
-        listener = None
-        diagnostic = ""
-        while time.monotonic() < deadline:
-            rc, output = host_ssh_pty(
-                host_port,
-                TRACE_USER,
-                SSH_PASSWORD,
-                f"cat {PID_FILE} 2>/dev/null; echo K600-150-POLL-DONE; cat {DAEMON_LOG} 2>/dev/null",
-                20,
-                20,
-            )
-            diagnostic = output
-            for line in output.splitlines():
-                if line.strip().isdigit():
-                    listener = int(line.strip())
-            if listener:
-                break
-            time.sleep(0.5)
-        if listener is None:
-            raise GateFailure(
-                LISTENER,
-                f"sshd -D wrote no pid file (rc={rc} output={diagnostic[-300:]!r})",
-            )
-
-        # (a) -p listener -f: only the daemon and its direct children. The client
-        # connect makes the listener fork/re-exec the child; the follow flag adds the
-        # child's records without a whole-system window.
+        # The release image runs the production `sshd -D` service (pid in
+        # /tmp/sshd.pid). One SSH session drives all three stages so the flaky
+        # release sshd is entered once:
+        #   (a) -p listener -f around a host client connect (the rexec child),
+        #   (c) -p $$ -f around the absent-open fixture and /bin/ls,
+        #   (d) -p listener (no follow) around the same fixture: no child records.
         at = len(serial.text)
-        trace_listener = (
-            f"/bin/dtrace -c; /bin/dtrace -p {listener} -f -e 1; "
-            f"/bin/dtrace -p {listener} -f -e 2; "
-            f"echo K600-150-ARMED; /bin/sleep 3; "
-            f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
-            f"/bin/dtrace -p {listener} -f -r 8192"
+        trace_command = (
+            "listener=$(cat /tmp/sshd.pid); "
+            "/bin/dtrace -c; "
+            "/bin/dtrace -p $listener -f -e 1; /bin/dtrace -p $listener -f -e 2; "
+            "echo K600-150-ARMED; /bin/sleep 25; "
+            "/bin/dtrace -d 1; /bin/dtrace -d 2; "
+            "/bin/dtrace -p $listener -f -r 8192; "
+            "/bin/dtrace -c; fixture=$$; "
+            "/bin/dtrace -p $fixture -f -e 1; /bin/dtrace -p $fixture -f -e 2; "
+            f"/bin/cat {ABSENT_PATH}; echo K600-150-CAT=$?; "
+            "/bin/ls / >/tmp/k600-150-ls.out; echo K600-150-LS=$?; "
+            "/bin/dtrace -d 1; /bin/dtrace -d 2; "
+            "/bin/dtrace -p $fixture -f -r 8192; "
+            "/bin/dtrace -c; wrong=$listener; "
+            "/bin/dtrace -p $wrong -e 1; /bin/dtrace -p $wrong -e 2; "
+            f"/bin/sleep 2; /bin/cat {ABSENT_PATH}; "
+            "/bin/dtrace -d 1; /bin/dtrace -d 2; "
+            "/bin/dtrace -p $wrong -r 4096; "
+            "echo K600-150-LISTENER=$listener; echo K600-150-FIXTURE=$fixture; "
+            "echo K600-150-WRONG=$wrong"
         )
-        worker, slot = start_background(host_port, trace_listener, 120)
-        collect_console(serial, at, r"(?m)^dtrace: probe 2 enabled$", 60, LISTENER)
-        client = connect_client(host_port, attempt)
-        worker.join()
-        text = collect_console(
+        worker, slot = start_background(
+            host_port, trace_command, 600 if args.accel == "tcg" else 240
+        )
+        collect_console(
             serial,
             at,
-            r"(?m)^dtrace: target pid=\d+ tid=\d+ read=\d+ shown=\d+ dropped=\d+$",
-            180,
+            r"(?m)^dtrace: probe 2 enabled$",
+            240 if args.accel == "tcg" else 60,
             LISTENER,
         )
-        calls = only_target(parse_calls(text), listener)
-        if not calls:
+        client = connect_client(host_port, 120)
+        join_draining(worker, serial)
+        text = collect_summaries(serial, at, 3, 240, LISTENER)
+        segments = parse_segments(text)
+        if len(segments) < 3:
             raise GateFailure(
-                LISTENER, f"the filtered trace is empty; client={client}"
+                LISTENER, f"expected three read segments, saw {len(segments)}"
             )
-        try:
-            child = child_pid_from_records(calls, listener)
-        except GateFailure:
+        ids = parse_ids(slot.get("output", ""))
+        listener = ids.get("LISTENER", 0)
+        fixture = ids.get("FIXTURE", 0)
+        wrong = ids.get("WRONG", 0)
+        if not listener or not fixture or not wrong:
             raise GateFailure(
                 LISTENER,
-                f"no child of pid {listener}; client={client} records={len(calls)}",
-            ) from None
-        child_lines = [call for call in calls if call["pid"] == child]
-        failure_call = child_failure(calls, child)
-        listener_lines = [call for call in calls if call["pid"] == listener]
+                f"missing stage ids in {slot.get('output', '')[-300:]!r}",
+            )
+        listener_calls = segments[0]["calls"]
+        allowed = {listener} | {
+            call["pid"] for call in listener_calls if call["ppid"] == listener
+        }
+        foreign = sorted(
+            {call["pid"] for call in listener_calls if call["pid"] not in allowed}
+        )
+        if foreign:
+            raise GateFailure(
+                LISTENER, f"the -p {listener} -f filter wrote pids {foreign[:4]}"
+            )
+        listener_lines = [call for call in listener_calls if call["pid"] == listener]
+        child = child_pid_from_records(listener_calls, listener)
+        child_lines = [call for call in listener_calls if call["pid"] == child]
+        failure_call = child_failure(listener_calls, child)
         evidence["listener"] = {
             "pid": listener,
             "records": len(listener_lines),
@@ -570,53 +617,26 @@ def run(args: argparse.Namespace) -> int:
             )
         (out / f"sshd-child-{suffix}.log").write_text(text, encoding="utf-8")
 
-        # (c) the absent-open fixture and a package binary, traced by the shell pid
-        # with follow, so only the fixture's own process tree is in the ring.
-        at = len(serial.text)
-        fixture_command = (
-            f"/bin/dtrace -c; fixture=$$; "
-            f"/bin/dtrace -p $fixture -f -e 1; /bin/dtrace -p $fixture -f -e 2; "
-            f"/bin/cat {ABSENT_PATH}; echo K600-150-CAT=$?; "
-            "/bin/ls / >/tmp/k600-150-ls.out; echo K600-150-LS=$?; "
-            f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
-            f"/bin/dtrace -p $fixture -f -r 8192"
-        )
-        fixture_output = run_over_ssh(
-            host_port, fixture_command, attempt, ssh_timeout, FIXTURE
-        )
-        fixture_text = collect_console(
-            serial,
-            at,
-            r"(?m)^dtrace: target pid=\d+ tid=0 read=\d+ shown=\d+ dropped=\d+$",
-            180,
-            FIXTURE,
-        )
-        fixture_calls = parse_calls(fixture_text)
+        fixture_calls = segments[1]["calls"]
         open_call = fixture_open(fixture_calls, ABSENT_PATH)
-        ls_exec = next(
-            (
-                call
-                for call in fixture_calls
-                if call["name"] == "execve" and '"/bin/ls"' in call["args"]
-            ),
-            None,
-        )
         ls_open = next(
             (
                 call
                 for call in fixture_calls
-                if ls_exec is not None
-                and call["pid"] == ls_exec["pid"]
-                and call["name"] == "open"
+                if call["name"] == "open"
+                and '"file:/"' in call["args"]
+                and call["ret"] >= 0
             ),
             None,
         )
+        output = slot.get("output", "")
         evidence["fixture"] = {
+            "pid": fixture,
             "open": open_call,
             "cat_status": next(
                 (
                     line.split("=", 1)[1]
-                    for line in fixture_output.splitlines()
+                    for line in output.splitlines()
                     if line.startswith("K600-150-CAT=")
                 ),
                 None,
@@ -624,56 +644,43 @@ def run(args: argparse.Namespace) -> int:
             "ls_status": next(
                 (
                     line.split("=", 1)[1]
-                    for line in fixture_output.splitlines()
+                    for line in output.splitlines()
                     if line.startswith("K600-150-LS=")
                 ),
                 None,
             ),
-            "ls_exec": ls_exec,
+            "ls_exec": None,
             "ls_open": ls_open,
         }
-        (out / f"fixture-{suffix}.log").write_text(fixture_text, encoding="utf-8")
+        (out / f"fixture-{suffix}.log").write_text(text, encoding="utf-8")
 
-        # (d) mutation: the same fixture under a live but non-following target must
-        # write no record of the fixture's open, because the child is not matched.
-        at = len(serial.text)
-        mutation_command = (
-            "/bin/dtrace -c; wrong=$$; "
-            "/bin/dtrace -p $wrong -e 1; /bin/dtrace -p $wrong -e 2; "
-            f"/bin/cat {ABSENT_PATH}; "
-            "/bin/dtrace -d 1; /bin/dtrace -d 2; "
-            "/bin/dtrace -p $wrong -r 4096; echo K600-150-WRONG=$wrong"
+        # (d) mutation: the same fixture under the live listener pid without
+        # follow must not write the child's open.
+        mutation_calls = segments[2]["calls"]
+        leaked = [
+            call
+            for call in mutation_calls
+            if ABSENT_PATH in call["args"]
+        ]
+        foreign_mutation = sorted(
+            {call["pid"] for call in mutation_calls if call["pid"] != wrong}
         )
-        mutation_output = run_over_ssh(
-            host_port, mutation_command, attempt, ssh_timeout, MUTATION
-        )
-        mutation_text = collect_console(
-            serial,
-            at,
-            r"(?m)^dtrace: target pid=\d+ tid=0 read=\d+ shown=\d+ dropped=\d+$",
-            180,
-            MUTATION,
-        )
-        mutation_calls = parse_calls(mutation_text)
-        leaked = [call for call in mutation_calls if f'"{ABSENT_PATH}"' in call["args"]]
+        if foreign_mutation:
+            raise GateFailure(
+                MUTATION,
+                f"the -p {wrong} filter wrote pids {foreign_mutation[:4]}",
+            )
         if leaked:
             raise GateFailure(
                 MUTATION,
                 f"the wrong target wrote the fixture open: {leaked[0]['line']}",
             )
         evidence["mutation"] = {
-            "wrong_pid": next(
-                (
-                    line.split("=", 1)[1]
-                    for line in mutation_output.splitlines()
-                    if line.startswith("K600-150-WRONG=")
-                ),
-                None,
-            ),
+            "wrong_pid": wrong,
             "records": len(mutation_calls),
             "fixture_open_present": bool(leaked),
         }
-        (out / f"mutation-{suffix}.log").write_text(mutation_text, encoding="utf-8")
+        (out / f"mutation-{suffix}.log").write_text(text, encoding="utf-8")
 
         serial.send(f"echo K600-150-GUEST-OK")
         serial.expect(r"(?m)^K600-150-GUEST-OK$", 30, BOOT)

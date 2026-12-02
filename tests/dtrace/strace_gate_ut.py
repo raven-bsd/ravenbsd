@@ -56,6 +56,19 @@ class ParseTests(unittest.TestCase):
     def test_plain_console_noise_is_ignored(self) -> None:
         self.assertEqual(gate.parse_calls("hello\nsvcd: up"), [])
 
+    def test_stage_ids_are_parsed_from_the_ssh_channel(self) -> None:
+        ids = gate.parse_ids(
+            "K600-150-LISTENER=27\r\nK600-150-FIXTURE=61\r\nK600-150-WRONG=27\r\n"
+        )
+        self.assertEqual(ids, {"LISTENER": 27, "FIXTURE": 61, "WRONG": 27})
+
+    def test_segments_split_calls_at_each_summary(self) -> None:
+        text = "\n".join([FORK, SUMMARY, ENTRY, SUMMARY, CHILD_READ, SUMMARY])
+        segments = gate.parse_segments(text)
+        self.assertEqual(len(segments), 3)
+        self.assertEqual(segments[0]["calls"][0]["name"], "proc_fork")
+        self.assertEqual(segments[2]["calls"][0]["name"], "read")
+
 
 class FilterTests(unittest.TestCase):
     def test_the_target_and_its_child_are_allowed(self) -> None:
