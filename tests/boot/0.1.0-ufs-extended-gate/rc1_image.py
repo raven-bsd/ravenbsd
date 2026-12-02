@@ -280,25 +280,62 @@ class PayloadPlan:
     blocked: list[tuple[str, str]] = field(default_factory=list)
 
 
+def _elf_without_entry(path: Path) -> bool:
+    """True for a shared object: ET_DYN with e_entry 0.
+
+    `xtask/src/rootfs.rs::verify_tree_elf` parses every ELF in a tree with
+    `raven_elf::Elf::parse`, which rejects an image whose entry point is not in an
+    executable segment (`crates/raven-elf/src/lib.rs`: `!entry_is_executable ->
+    BadPhdr`). A DSO has no entry point by definition, so a tree that contains one
+    cannot be staged by `[[trees]]`; those files are injected into the built UFS
+    root instead, exactly like the man pages.
+    """
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(64)
+    except OSError:
+        return False
+    if len(header) < 64 or header[:4] != b"\x7fELF":
+        return False
+    e_type = int.from_bytes(header[16:18], "little")
+    e_entry = int.from_bytes(header[24:32], "little")
+    return e_type == 3 and e_entry == 0
+
+
+def _tree_blocked_directories(payload_root: Path) -> set[str]:
+    """Every destination directory that contains a file a tree cannot stage."""
+    blocked: set[str] = set()
+    for path in payload_root.rglob("*"):
+        if not path.is_file() or path.is_symlink() or not _elf_without_entry(path):
+            continue
+        directory = path.parent
+        while directory == payload_root or payload_root in directory.parents:
+            blocked.add("/" + directory.relative_to(payload_root).as_posix())
+            if directory == payload_root:
+                break
+            directory = directory.parent
+    return blocked
+
+
 def plan_payload(root: Path, payload_root: Path, declared: set[str]) -> PayloadPlan:
     """Split the merged payload into spec tree roots and injected files.
 
-    A destination is a tree root only when no profile path lives at or below
-    it, because ``xtask/src/rootfs.rs::validate_tree_paths`` rejects a tree that
-    contains a declared file. A payload file that *is* a declared path is a real
-    collision (two installers own the same file) and is reported as blocked.
-    Tree sources are repository-relative, the form the rootfs spec requires.
+    A destination is a tree root only when no profile path lives at or below it
+    and no file a tree cannot stage (a shared object without an entry point) lives
+    below it. A payload file that *is* a declared path is a real collision (two
+    installers own the same file) and is reported as blocked.
     """
     plan = PayloadPlan()
     if not payload_root.is_dir():
         return plan
     declared_set = set(declared)
+    blocked_directories = _tree_blocked_directories(payload_root)
 
     def walk(directory: Path, destination: str, inside_tree: bool) -> None:
         for child in sorted(directory.iterdir(), key=lambda p: p.name):
             dest = f"{destination}/{child.name}" if destination else f"/{child.name}"
             if child.is_dir() and not child.is_symlink():
-                if not _contains(dest, declared_set):
+                if not _contains(dest, declared_set) and dest not in blocked_directories:
                     plan.trees.append((str(child.relative_to(root)), dest))
                 else:
                     walk(child, dest, inside_tree=False)

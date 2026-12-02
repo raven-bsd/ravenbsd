@@ -346,6 +346,31 @@ class PlanTest(unittest.TestCase):
         plan = builder.plan_payload(self.root, self.payload, set())
         self.assertEqual(plan.trees, [("payload/usr", "/usr")])
 
+    def test_a_shared_object_without_an_entry_point_is_injected(self):
+        # ET_DYN, e_entry 0: raven-elf refuses it in a tree, so the directory
+        # cannot be a tree and every file in it is injected.
+        header = bytearray(64)
+        header[:4] = b"\x7fELF"
+        header[16:18] = (3).to_bytes(2, "little")
+        touch(self.payload / "usr" / "lib" / "libx.so.1", bytes(header))
+        touch(self.payload / "usr" / "lib" / "libx.a", b"!<arch>\n")
+        touch(self.payload / "usr" / "lib" / "pkgconfig" / "x.pc", b"x")
+        plan = builder.plan_payload(self.root, self.payload, set())
+        self.assertEqual(plan.trees, [("payload/usr/lib/pkgconfig", "/usr/lib/pkgconfig")])
+        self.assertEqual(
+            plan.injected, ["/usr/lib/libx.a", "/usr/lib/libx.so.1"]
+        )
+
+    def test_a_pie_executable_does_not_block_its_directory(self):
+        header = bytearray(64)
+        header[:4] = b"\x7fELF"
+        header[16:18] = (3).to_bytes(2, "little")
+        header[24:32] = (0x1000).to_bytes(8, "little")
+        touch(self.payload / "usr" / "bin" / "tool", bytes(header))
+        plan = builder.plan_payload(self.root, self.payload, set())
+        self.assertEqual(plan.trees, [("payload/usr", "/usr")])
+        self.assertEqual(plan.injected, [])
+
 
 class MergeTest(unittest.TestCase):
     def setUp(self):

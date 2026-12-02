@@ -49,8 +49,18 @@ path = "/usr/include"
 generated = true
 
 [[trees]]
-src = "build/rc1/payload/usr/lib"
-path = "/usr/lib"
+src = "build/rc1/payload/usr/lib/cmake"
+path = "/usr/lib/cmake"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/lib/lua"
+path = "/usr/lib/lua"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/lib/pkgconfig"
+path = "/usr/lib/pkgconfig"
 generated = true
 
 [[trees]]
