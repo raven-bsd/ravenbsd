@@ -888,6 +888,29 @@ def run_boot_only(args: argparse.Namespace) -> int:
     return 0
 
 
+def matrix_record(candidate: str, args: argparse.Namespace, matrix: list[dict], groups: int) -> dict:
+    return {
+        "ticket": "K600-122",
+        "candidate": candidate,
+        "accel": args.accel,
+        "smp": args.smp,
+        "groups": groups,
+        "rows": sorted(matrix, key=lambda row: row["name"]),
+        "built": len([row for row in matrix if row.get("status") == "pass"]),
+        "failed": len([row for row in matrix if row.get("status") == "fail"]),
+        "deferred_artifact": len(
+            [row for row in matrix if row.get("status") == "deferred-artifact"]
+        ),
+        "gate_fail": len([row for row in matrix if row.get("status") == "gate-fail"]),
+    }
+
+
+def write_matrix(out: Path, record: dict) -> None:
+    (out / "guest-matrix.json").write_text(
+        json.dumps(record, indent=2) + "\n", encoding="utf-8"
+    )
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="k600-122-dynamic-guest")
     parser.add_argument("--results", required=True)
@@ -910,6 +933,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--rows-per-group", type=int, default=16)
     parser.add_argument("--max-group-mb", type=int, default=70)
     parser.add_argument("--only", default=None, help="comma-separated package names")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="reuse pass/fail/deferred rows already in <out>/guest-matrix.json",
+    )
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args(argv)
     if args.out is None:
@@ -933,10 +961,28 @@ def main(argv: list[str]) -> int:
     if args.only:
         wanted = {name.strip() for name in args.only.split(",") if name.strip()}
         built = [name for name in built if name in wanted]
+    candidate = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    done_rows: dict[str, dict] = {}
+    if args.resume:
+        previous = out / "guest-matrix.json"
+        if previous.is_file():
+            try:
+                old = json.loads(previous.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                old = {}
+            for row in old.get("rows", []):
+                if row.get("status") in ("pass", "fail", "deferred-artifact"):
+                    done_rows[row["name"]] = row
+        built = [name for name in built if name not in done_rows]
     rows = [probe_row(name, index) for name in built]
     groups = group_rows(rows, args.rows_per_group, args.max_group_mb * 1024 * 1024)
 
-    matrix: list[dict] = []
+    matrix: list[dict] = list(done_rows.values())
     queue: list[list[dict]] = list(groups)
     group_index = 0
     while queue:
@@ -964,6 +1010,7 @@ def main(argv: list[str]) -> int:
                 )
             (group_dir / "stage-failure.txt").write_text(str(error) + "\n", encoding="utf-8")
             group_index += 1
+            write_matrix(out, matrix_record(candidate, args, matrix, group_index))
             continue
         results, pending, fatal = run_group(
             group_dir,
@@ -996,27 +1043,9 @@ def main(argv: list[str]) -> int:
                 )
             if pending:
                 queue.insert(0, pending)
-    record = {
-        "ticket": "K600-122",
-        "candidate": subprocess.run(
-            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip(),
-        "accel": args.accel,
-        "smp": args.smp,
-        "groups": len(groups),
-        "rows": matrix,
-        "built": len([row for row in matrix if row.get("status") == "pass"]),
-        "failed": len([row for row in matrix if row.get("status") == "fail"]),
-        "deferred_artifact": len(
-            [row for row in matrix if row.get("status") == "deferred-artifact"]
-        ),
-    }
-    (out / "guest-matrix.json").write_text(
-        json.dumps(record, indent=2) + "\n", encoding="utf-8"
-    )
+        write_matrix(out, matrix_record(candidate, args, matrix, group_index))
+    record = matrix_record(candidate, args, matrix, group_index)
+    write_matrix(out, record)
     print(json.dumps(record, indent=2))
     return 0 if not any(row.get("status") == "gate-fail" for row in matrix) else 1
 

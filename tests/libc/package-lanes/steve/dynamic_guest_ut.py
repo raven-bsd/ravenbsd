@@ -115,5 +115,30 @@ class ExpectAfterTest(unittest.TestCase):
         self.assertEqual(end, expected)
 
 
+class MatrixRecordTest(unittest.TestCase):
+    def test_counts_and_sorted_rows(self):
+        args = type("Args", (), {"accel": "kvm", "smp": 2})()
+        rows = [
+            {"name": "z", "status": "pass"},
+            {"name": "a", "status": "fail"},
+            {"name": "m", "status": "deferred-artifact"},
+            {"name": "g", "status": "gate-fail"},
+        ]
+        record = dg.matrix_record("candidate", args, rows, 3)
+        self.assertEqual([row["name"] for row in record["rows"]], ["a", "g", "m", "z"])
+        self.assertEqual(record["built"], 1)
+        self.assertEqual(record["failed"], 1)
+        self.assertEqual(record["deferred_artifact"], 1)
+        self.assertEqual(record["gate_fail"], 1)
+        self.assertEqual(record["groups"], 3)
+
+    def test_write_matrix_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            dg.write_matrix(out, {"ticket": "K600-122", "rows": []})
+            loaded = __import__("json").loads((out / "guest-matrix.json").read_text())
+            self.assertEqual(loaded["ticket"], "K600-122")
+
+
 if __name__ == "__main__":
     unittest.main()
