@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132 deferred packages.
+#
+# A group result document defers a package whose smoke row is red. A package can
+# also be deferred before its group runs when the current candidate cannot even
+# build it, which the RC1 manifest must state with the exact cause and the ticket
+# that will requalify it. A deferred package is never staged, and naming one that
+# is also staged is a hard error.
+#
+# name<TAB>reason<TAB>follow-up ticket
+coreutils	build fails with missing symbol `directio` (a K600-122 libc export not on this candidate)	K600-122

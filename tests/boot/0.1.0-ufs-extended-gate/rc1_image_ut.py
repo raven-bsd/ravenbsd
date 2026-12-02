@@ -202,6 +202,23 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaises(builder.BuilderError):
             builder.read_seed(seed)
 
+    def test_declared_deferral_is_added_and_recorded_with_its_ticket(self):
+        evidence = builder.apply_deferred(
+            builder.Evidence(), [("coreutils", "directio missing", "K600-122")]
+        )
+        self.assertEqual(evidence.deferred, [("coreutils", "directio missing", "K600-122")])
+
+    def test_a_package_cannot_be_both_staged_and_deferred(self):
+        evidence = builder.Evidence(green=[("grep", "seed", Path("x"))])
+        with self.assertRaises(builder.BuilderError) as raised:
+            builder.apply_deferred(evidence, [("grep", "red", "K600-127")])
+        self.assertIn("grep", str(raised.exception))
+
+    def test_malformed_deferral_row_is_a_hard_error(self):
+        path = write(Path(self.tmp.name) / "deferred.tsv", "coreutils\tonly two\n")
+        with self.assertRaises(builder.BuilderError):
+            builder.read_deferred(path)
+
 
 class ProfilePathsTest(unittest.TestCase):
     def setUp(self):
@@ -326,6 +343,12 @@ class MergeTest(unittest.TestCase):
         with self.assertRaises(builder.BuilderError) as raised:
             builder.merge_packages(self.build, "x86_64", ["grep"], self.payload)
         self.assertIn("grep", str(raised.exception))
+
+    def test_a_package_that_installed_nothing_is_an_error(self):
+        (self.build / "x86_64" / "grep" / "dest").mkdir(parents=True)
+        with self.assertRaises(builder.BuilderError) as raised:
+            builder.merge_packages(self.build, "x86_64", ["grep"], self.payload)
+        self.assertIn("installed no file", str(raised.exception))
 
     def test_symlinks_are_recreated_relative(self):
         target = self.build / "x86_64" / "grep" / "dest" / "usr" / "bin" / "egrep"

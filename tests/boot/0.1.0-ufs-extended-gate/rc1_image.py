@@ -137,6 +137,33 @@ def collect_evidence(prjmgmt: Path) -> Evidence:
     return evidence
 
 
+def read_deferred(path: Path) -> list[tuple[str, str, str]]:
+    """Read `name<TAB>reason<TAB>follow-up` rows for packages known not to qualify."""
+    rows: list[tuple[str, str, str]] = []
+    if not path.is_file():
+        return rows
+    for number, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 3 or not all(field.strip() for field in fields):
+            raise BuilderError(f"{path}:{number}: expected `name<TAB>reason<TAB>follow-up`")
+        rows.append((fields[0].strip(), fields[1].strip(), fields[2].strip()))
+    return rows
+
+
+def apply_deferred(evidence: Evidence, rows: list[tuple[str, str, str]]) -> Evidence:
+    """Add declared deferrals; a package cannot be both staged and deferred."""
+    green = {name for name, _, _ in evidence.green}
+    known = {(name, ticket) for name, _, ticket in evidence.deferred}
+    for name, reason, follow_up in rows:
+        if name in green:
+            raise BuilderError(f"package `{name}` is both green and deferred")
+        if (name, follow_up) not in known:
+            evidence.deferred.append((name, reason, follow_up))
+    return evidence
+
+
 def read_seed(path: Path) -> list[tuple[str, str]]:
     """Read the initial green candidate file: `name<TAB>source` rows."""
     rows: list[tuple[str, str]] = []
@@ -309,8 +336,8 @@ def merge_packages(build_tree: Path, arch: str, names: list[str], payload_root: 
         source = build_tree / arch / name / "dest"
         if not source.is_dir():
             raise BuilderError(f"package `{name}` has no installed tree at {source}")
-        files = 0
-        size = 0
+        own_files = 0
+        own_bytes = 0
         for path in sorted(source.rglob("*"), key=lambda p: p.relative_to(source).as_posix()):
             relative = path.relative_to(source).as_posix()
             target = payload_root / relative
@@ -319,6 +346,7 @@ def merge_packages(build_tree: Path, arch: str, names: list[str], payload_root: 
                 continue
             if path.is_symlink():
                 link = os.readlink(path)
+                own_files += 1
                 if relative in owner:
                     existing = target
                     if not existing.is_symlink() or os.readlink(existing) != link:
@@ -330,11 +358,12 @@ def merge_packages(build_tree: Path, arch: str, names: list[str], payload_root: 
                 target.parent.mkdir(parents=True, exist_ok=True)
                 os.symlink(link, target)
                 owner[relative] = name
-                files += 1
             elif path.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
             elif path.is_file():
                 data = path.read_bytes()
+                own_files += 1
+                own_bytes += len(data)
                 if relative in owner:
                     if not target.is_file() or target.read_bytes() != data:
                         raise BuilderError(
@@ -346,11 +375,14 @@ def merge_packages(build_tree: Path, arch: str, names: list[str], payload_root: 
                 shutil.copyfile(path, target)
                 os.chmod(target, stat.S_IMODE(path.stat().st_mode))
                 owner[relative] = name
-                files += 1
-                size += len(data)
-        report.files += files
-        report.bytes += size
-        report.per_package[name] = {"files": files, "bytes": size}
+                report.files += 1
+                report.bytes += len(data)
+        if own_files == 0:
+            raise BuilderError(
+                f"package `{name}` installed no file under {source}; "
+                "a package that did not build must not be staged"
+            )
+        report.per_package[name] = {"files": own_files, "bytes": own_bytes}
     stale = sorted(set(excluded) - used)
     if stale:
         raise BuilderError(f"payload exclusions match no package file: {stale}")
@@ -520,6 +552,9 @@ def stage(args) -> int:
     root = Path(args.root).resolve()
     prjmgmt = Path(args.prjmgmt).resolve()
     evidence = collect(root, prjmgmt)
+    evidence = apply_deferred(
+        evidence, read_deferred(root / "profiles" / PROFILE / "deferred.tsv")
+    )
     if args.seed_green:
         evidence = apply_seed(evidence, Path(args.seed_green))
         log(f"seed: {len(evidence.green)} green candidate(s) after the seed file")
@@ -531,6 +566,7 @@ def stage(args) -> int:
     results = (root / args.results).resolve() if not Path(args.results).is_absolute() else Path(args.results)
     if not args.no_build:
         build_packages(root, args, green, out / "log")
+    versions = {name: package_version(results, args.arch, name) for name in green}
 
     payload_root = root / "build" / "rc1" / "payload"
     excluded = read_exclusions(root / "profiles" / PROFILE / "payload-exclude.tsv")
@@ -554,7 +590,7 @@ def stage(args) -> int:
         rows.append(
             {
                 "name": name,
-                "version": package_version(results, args.arch, name),
+                "version": versions[name],
                 "sha256": tree_digest(out / args.arch / name / "dest"),
                 "files": report.per_package[name]["files"],
                 "bytes": report.per_package[name]["bytes"],
