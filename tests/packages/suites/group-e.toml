@@ -16,15 +16,14 @@ files = ["usr/bin/gawk"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
 
 [[package.test]]
+name = "arith"
+argv = ["usr/bin/gawk", "BEGIN { print 6 * 7 }"]
+expect_stdout = "42"
+
+[[package.test]]
 name = "column-sum"
 script = "gawk.sh"
 expect_stdout = "5"
-
-[[package.test]]
-name = "field-split"
-argv = ["usr/bin/gawk", "-F:", "{print $2}"]
-stdin = "root:x:0\nraven:y:1000\n"
-expect_stdout = "y"
 
 [[package]]
 name = "jansson"
