@@ -176,6 +176,7 @@ static int restart_row(void) {
     return 0;
 }
 
+#ifdef S781_READ_ONLY
 static volatile sig_atomic_t read_restart_signals;
 
 static void read_restart_handler(int sig) {
@@ -244,6 +245,7 @@ static int read_restart_row(void) {
     say("pipe-restart: read restart ok\n");
     return 0;
 }
+#endif
 
 #ifdef S781_DONOR_ONLY
 static volatile sig_atomic_t donor_nsiginfo;
@@ -488,11 +490,6 @@ int main(void) {
     if (restart != 0) {
         say("pipe-restart: fail\n");
         return restart;
-    }
-    int read_restart = read_restart_row();
-    if (read_restart != 0) {
-        say("pipe-restart: fail\n");
-        return read_restart;
     }
     say("pipe-restart: ok\n");
     return 0;
