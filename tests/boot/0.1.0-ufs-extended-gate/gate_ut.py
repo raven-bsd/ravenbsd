@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -122,6 +123,58 @@ class ManifestTest(unittest.TestCase):
         path = self.root / "manifest.json"
         path.write_text(json.dumps({"ufs_size": 1024, "green": []}))
         self.assertEqual(gate.read_manifest(path)["ufs_size"], 1024)
+
+
+class LibtoolInstalledResolutionTest(unittest.TestCase):
+    """The group-C libtool row runs from the image's installed paths (R04).
+
+    In `--installed` mode the runner sets `PKG_ROOT=/`; the group-C script used
+    to derive its mksh consumer from `dirname "$PKG_ROOT"`, which is `/mksh/...`
+    in the image and does not exist. The script must prefer the installed
+    `$PKG_ROOT/usr/bin/mksh` and keep the staged sibling as the stage-mode path.
+    """
+
+    SCRIPT = Path(__file__).resolve().parents[3] / "tests/packages/scripts/group-c/libtool.sh"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="k600-132-libtool-")
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stub(self, path: Path, marker: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\nprintf '%s\\n' {marker}\n")
+        os.chmod(path, 0o755)
+
+    def run_script(self, pkg_root: Path) -> subprocess.CompletedProcess:
+        env = dict(os.environ, PKG_ROOT=str(pkg_root))
+        return subprocess.run(
+            ["sh", str(self.SCRIPT)], env=env, capture_output=True, text=True, timeout=30
+        )
+
+    def test_installed_layout_uses_the_image_mksh(self):
+        image = self.root / "image"
+        self.stub(image / "usr/bin/mksh", "installed-mksh")
+        (image / "usr/bin/libtool").parent.mkdir(parents=True, exist_ok=True)
+        (image / "usr/bin/libtool").write_text("")
+
+        result = self.run_script(image)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("installed-mksh", result.stdout)
+
+    def test_stage_layout_keeps_the_sibling_mksh(self):
+        stage = self.root / "stage/libtool"
+        (stage / "usr/bin").mkdir(parents=True)
+        (stage / "usr/bin/libtool").write_text("")
+        self.stub(self.root / "stage/mksh/usr/bin/mksh", "staged-mksh")
+
+        result = self.run_script(stage)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("staged-mksh", result.stdout)
 
 
 if __name__ == "__main__":
