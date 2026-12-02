@@ -12,6 +12,11 @@ base=$(dirname "$PKG_ROOT")
 perl="$base/perl/usr/bin/perl"
 inc="$base/perl/usr/lib/perl5/5.40.1"
 arch="$inc/x86_64-linux"
+if ! "$perl" -I"$inc" -I"$arch" -e 'use 5.006' 2> consumer.err; then
+    echo "consumer-unavailable: built perl cannot run use 5.006"
+    cat consumer.err
+    exit 3
+fi
 "$perl" -I"$inc" -I"$arch" -MDynaLoader -e '
     my $lib = shift;
     my $handle = DynaLoader::dl_load_file($lib, 0)

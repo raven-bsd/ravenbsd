@@ -99,6 +99,9 @@ files = [
     "usr/bin/perl",
     "usr/lib/perl5/5.40.1/strict.pm",
     "usr/lib/perl5/5.40.1/warnings.pm",
+    "usr/lib/perl5/5.40.1/vars.pm",
+    "usr/lib/perl5/5.40.1/version.pm",
+    "usr/lib/perl5/5.40.1/version/regex.pm",
     "usr/lib/perl5/5.40.1/x86_64-linux/Config.pm",
     "usr/lib/perl5/5.40.1/x86_64-linux/Config_heavy.pl",
     "usr/lib/perl5/5.40.1/x86_64-linux/DynaLoader.pm",
@@ -110,6 +113,11 @@ name = "sort-modules"
 script = "perl.sh"
 expect_stdout = "1,2,3"
 timeout = 45
+
+[[package.test]]
+name = "float-format"
+argv = ["usr/bin/perl", "-e", "printf qq{%.3f\\n}, 5.006"]
+expect_stdout = "5.006"
 
 [[package]]
 name = "libedit"
