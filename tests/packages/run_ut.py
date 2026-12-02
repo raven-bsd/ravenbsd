@@ -357,6 +357,14 @@ class ResultDocumentTest(unittest.TestCase):
         )
         self.assertEqual(document["result"], "fail")
 
+    def test_aborted_run_is_not_green(self):
+        document = run.result_document(
+            candidate="abc", image={}, packages=[], uncovered=[], boots=1,
+            mode="stage", suite="seed", error="bootstrap tar binary missing",
+        )
+        self.assertEqual(document["result"], "fail")
+        self.assertEqual(document["error"], "bootstrap tar binary missing")
+
     def test_tail_is_bounded(self):
         text = "x" * (run.TAIL_LIMIT + 500)
         self.assertEqual(len(run.tail(text)), run.TAIL_LIMIT)

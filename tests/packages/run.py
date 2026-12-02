@@ -382,10 +382,15 @@ def tail(text, limit=TAIL_LIMIT):
     return text[-limit:]
 
 
-def result_document(*, candidate, image, packages, uncovered, boots, mode, suite):
-    """Assemble the `results.json` document."""
-    passed = all(package["status"] == "pass" for package in packages)
-    return {
+def result_document(*, candidate, image, packages, uncovered, boots, mode, suite, error=None):
+    """Assemble the `results.json` document.
+
+    A run that aborts before it can execute the selected packages is never
+    green: an empty or partial package list would otherwise satisfy the
+    all-pass predicate and record a failed transport as a successful suite.
+    """
+    passed = error is None and all(package["status"] == "pass" for package in packages)
+    document = {
         "schema": 1,
         "suite": suite,
         "mode": mode,
@@ -396,6 +401,9 @@ def result_document(*, candidate, image, packages, uncovered, boots, mode, suite
         "uncovered": list(uncovered),
         "result": "pass" if passed else "fail",
     }
+    if error is not None:
+        document["error"] = error
+    return document
 
 
 def write_json(path, document):
@@ -664,6 +672,7 @@ class Runner:
         self.boots = 0
         self.killed_after = None
         self.image = {}
+        self.error = None
 
     def log(self, message):
         print(f"run: {message}", flush=True)
@@ -852,6 +861,7 @@ class Runner:
             boots=self.boots,
             mode=self.options.mode,
             suite=self.options.suite,
+            error=self.error,
         )
         if self.killed_after is not None:
             document["killed_after_packages"] = self.killed_after
@@ -870,11 +880,14 @@ class Runner:
         if self.options.mode == "stage" and packages:
             if not self.ensure_guest():
                 self.log("no guest boot reached the SSH channel")
+                self.error = "no guest boot reached the SSH channel"
+                self.checkpoint()
                 return 1
             try:
                 self.bootstrap_tar()
             except ManifestError as failure:
                 self.log(str(failure))
+                self.error = str(failure)
                 self.stop_guest()
                 self.checkpoint()
                 return 1
