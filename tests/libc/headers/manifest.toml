@@ -1981,3 +1981,24 @@ owner = "K601"
 status = "owned"
 standalone = true
 ring = 2
+
+[[header]]
+path = "linux/cdrom.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/sockios.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/if_bridge.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2

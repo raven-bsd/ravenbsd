@@ -23,6 +23,9 @@ struct hd_geometry {
 #define HDIO_GET_IDENTITY 0x030d
 #define HDIO_GET_KEEPSETTINGS 0x0308
 
+/* The modern identity layout carries hw_config in place of the retired word93. */
+#define __NEW_HD_DRIVE_ID
+
 struct hd_driveid {
 	unsigned short	config;
 	unsigned short	cyls;

@@ -270,10 +270,13 @@ struct ifreq {
 	union {
 		struct	sockaddr ifru_addr;
 		struct	sockaddr ifru_dstaddr;
+		struct	sockaddr ifru_hwaddr;
+		char	ifru_slave[IFNAMSIZ];
 		struct	sockaddr ifru_broadaddr;
 		struct	ifreq_buffer ifru_buffer;
 		short	ifru_flags[2];
 		short	ifru_index;
+		int	ifru_ifindex;
 		int	ifru_jid;
 		int	ifru_metric;
 		int	ifru_mtu;
@@ -286,6 +289,8 @@ struct ifreq {
 		struct	ifreq_nv_req ifru_nv;
 	} ifr_ifru;
 #define	ifr_addr	ifr_ifru.ifru_addr	/* address */
+#define	ifr_hwaddr	ifr_ifru.ifru_hwaddr	/* Linux SIOCGIFHWADDR link address */
+#define	ifr_slave	ifr_ifru.ifru_slave	/* Linux SIOCSIFNAME target name */
 #define	ifr_dstaddr	ifr_ifru.ifru_dstaddr	/* other end of p-to-p link */
 #define	ifr_broadaddr	ifr_ifru.ifru_broadaddr	/* broadcast address */
 #define	ifr_buffer	ifr_ifru.ifru_buffer	/* user supplied buffer with its length */
@@ -300,6 +305,7 @@ struct ifreq {
 #define	ifr_reqcap	ifr_ifru.ifru_cap[0]	/* requested capabilities */
 #define	ifr_curcap	ifr_ifru.ifru_cap[1]	/* current capabilities */
 #define	ifr_index	ifr_ifru.ifru_index	/* interface index */
+#define	ifr_ifindex	ifr_ifru.ifru_ifindex	/* Linux SIOCGIFINDEX index */
 #define	ifr_fib		ifr_ifru.ifru_fib	/* interface fib */
 #define	ifr_vlan_pcp	ifr_ifru.ifru_vlan_pcp	/* VLAN priority */
 #define	ifr_lan_pcp	ifr_ifru.ifru_vlan_pcp	/* VLAN priority */
