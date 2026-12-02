@@ -1,0 +1,17 @@
+Reason: platform: Raven's headers do not pull struct timeval transitively; unbound's msgreply.h only included sys/time.h for QNX and otherwise relied on another header, so the prototypes declared a function-scope struct timeval and conflicted with the complete type
+Class: platform
+--- a/util/data/msgreply.h
++++ b/util/data/msgreply.h
+@@ -44,9 +44,9 @@
+ #include "util/storage/lruhash.h"
+ #include "util/data/packed_rrset.h"
+ #include "sldns/rrdef.h"
+-#ifdef __QNX__
++#if defined(__QNX__) || defined(__ravenbsd__)
+ /* For struct timeval */
+ #include <sys/time.h>
+-#endif /* __QNX__ */
++#endif /* __QNX__ || __ravenbsd__ */
+ struct sldns_buffer;
+ struct comm_reply;
+ struct alloc_cache;

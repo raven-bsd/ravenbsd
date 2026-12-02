@@ -112,17 +112,6 @@ fn __fseterr_checked<E: Env>(file: &File<E>) -> bool {
 }
 
 #[test]
-fn wmempcpy_copies_wide_units_and_reports_the_count() {
-    let source = [0x0000_0041u32, 0x0001_f600u32, 0xdead_beefu32];
-    let mut target = [0u32; 3];
-    assert_eq!(wmempcpy(&mut target, &source), 3);
-    assert_eq!(target, source);
-    let mut short = [0u32; 2];
-    assert_eq!(wmempcpy(&mut short, &source), 2);
-    assert_eq!(short, [source[0], source[1]]);
-}
-
-#[test]
 fn flushlbf_flushes_only_line_buffered_writers() {
     let state = leaked_state();
     state.env().install_std_file();

@@ -1,0 +1,15 @@
+Reason: platform: the lane builds with the linux host alias and Raven implements the epoll/eventfd backend, but the ravenbsd compiler target does not define __linux__; libuv's linux sources and internal structures are guarded by it
+Class: platform
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,6 +9,10 @@
+ 
+ project(libuv LANGUAGES C)
+ 
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  add_definitions(-D__linux__)
++endif()
++
+ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+ 
+ include(CMakePackageConfigHelpers)

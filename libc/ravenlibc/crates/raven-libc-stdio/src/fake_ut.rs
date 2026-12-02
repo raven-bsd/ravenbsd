@@ -26,8 +26,10 @@ use std::thread_local;
 use std::vec::Vec;
 
 use raven_libc_abi::errno::Errno;
-use raven_libc_abi::generated::errno::{EBADF, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ESPIPE};
-use raven_libc_abi::generated::fcntl::{O_ACCMODE, O_APPEND, O_CREAT, O_TRUNC};
+use raven_libc_abi::generated::errno::{
+    EBADF, EEXIST, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ESPIPE,
+};
+use raven_libc_abi::generated::fcntl::{O_ACCMODE, O_APPEND, O_CREAT, O_EXCL, O_TRUNC};
 
 use crate::traits::{Lock, StatLite, SysFile};
 
@@ -526,8 +528,12 @@ impl SysFile for FakeEnv {
             return Err(Errno(ENOSPC as u16));
         }
         let create = flags & O_CREAT != 0;
+        let exclusive = flags & O_EXCL != 0;
         let truncate = flags & O_TRUNC != 0;
         let existing = inner.contents.get(path).cloned();
+        if create && exclusive && existing.is_some() {
+            return Err(Errno(EEXIST as u16));
+        }
         let data = match existing {
             Some(data) => {
                 if truncate {

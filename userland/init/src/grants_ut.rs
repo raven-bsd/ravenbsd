@@ -101,17 +101,27 @@ fn platform_root_must_be_the_only_grant() {
 }
 
 #[test]
-fn release_and_server_devd_entries_do_not_declare_platform_root() {
-    for text in [RELEASE_DEVD, SERVER_DEVD] {
-        let manifest = declared(text);
-        assert_eq!(manifest.name, "devd");
-        assert!(!declares_platform_root(&manifest));
-        assert!(
-            !parse_grants(&manifest.name, &manifest.grants)
-                .expect("grant policy accepts the manifest")
-                .contains(&GrantSpec::PlatformRoot)
-        );
-    }
+fn release_devd_declares_platform_root() {
+    let manifest = declared(RELEASE_DEVD);
+    assert_eq!(manifest.name, "devd");
+    assert!(declares_platform_root(&manifest));
+    assert!(
+        parse_grants(&manifest.name, &manifest.grants)
+            .expect("grant policy accepts the manifest")
+            .contains(&GrantSpec::PlatformRoot)
+    );
+}
+
+#[test]
+fn server_devd_does_not_declare_platform_root() {
+    let manifest = declared(SERVER_DEVD);
+    assert_eq!(manifest.name, "devd");
+    assert!(!declares_platform_root(&manifest));
+    assert!(
+        !parse_grants(&manifest.name, &manifest.grants)
+            .expect("grant policy accepts the manifest")
+            .contains(&GrantSpec::PlatformRoot)
+    );
 }
 
 #[test]

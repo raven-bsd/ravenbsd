@@ -21,6 +21,7 @@ _Unwind_RaiseException
 _Unwind_Resume
 _Unwind_SetGR
 _Unwind_SetIP
+__chk_fail
 __ctype_get_mb_cur_max
 __cxa_atexit
 __cxa_finalize
@@ -31,14 +32,13 @@ __getrandom_v03_custom
 __fmtcheck
 __fpending
 __fpurge
-__freading
-__fsetlocking
 __gnu_basename
 __h_errno_location
 __progname
 __progname_full
 __res_state
 __sigsetjmp
+__stack_chk_fail
 __stack_chk_guard
 __xpg_strerror_r
 _exit
@@ -324,6 +324,7 @@ endservent
 endspent
 endttyent
 endusershell
+endutent
 endutxent
 environ
 epoll_create
@@ -485,6 +486,7 @@ fmtcheck
 fmtmsg
 fnmatch
 fopen
+fopencookie
 fopen64
 fork
 forkpty
@@ -492,7 +494,6 @@ fparseln
 fpathconf
 fpclassify
 fprintf
-fpurge
 fputc
 fputc_unlocked
 fputs
@@ -604,6 +605,7 @@ getifaddrs
 getisax
 getitimer
 getline
+getlocalename_l
 getlogin
 getlogin_r
 getmntent
@@ -666,6 +668,8 @@ getttyent
 getttynam
 getuid
 getusershell
+getutent
+getutline
 getutxent
 getutxid
 getutxline
@@ -921,6 +925,7 @@ mknod
 mknodat
 mkostemp
 mkstemp
+mkstemps
 mktemp
 mktime
 mktime_z
@@ -933,6 +938,7 @@ modf
 modff
 modfl
 mprotect
+mremap
 mq_close
 mq_getattr
 mq_notify
@@ -1210,6 +1216,7 @@ putpwent
 pw_dup
 puts
 putspent
+pututline
 pututxline
 putw
 putwc
@@ -1296,6 +1303,7 @@ scalbnl
 scan_scaled
 scandir
 scanf
+__sched_cpucount
 sched_get_priority_max
 sched_get_priority_min
 sched_getaffinity
@@ -1380,6 +1388,7 @@ setstate
 setttyent
 setuid
 setusershell
+setutent
 setutxent
 setvbuf
 shm_open
@@ -1445,6 +1454,7 @@ snvis
 sockatmark
 socket
 socketpair
+splice
 sprintf
 sqrt
 sqrtf
@@ -1457,6 +1467,10 @@ stat
 stat64
 statfs
 statvfs
+stdc_bit_width_ul
+stdc_leading_zeros_ul
+stdc_leading_zeros_ull
+stdc_trailing_zeros_ul
 stderr
 stdin
 stdout
@@ -1485,6 +1499,7 @@ strfromd
 strfromf
 strftime
 strftime_l
+strftime_z
 strlcat
 strlcpy
 strlen
@@ -1777,7 +1792,6 @@ wmemchr
 wmemcmp
 wmemcpy
 wmemmove
-wmempcpy
 wmemset
 wordexp
 wordfree
@@ -1821,6 +1835,31 @@ setxattr
 statx
 utime
 vasprintf
+_flushlbf
+__fbufsize
+__flbf
+__freadahead
+__freadable
+__freadptr
+__freadptrinc
+__freading
+__fsetlocking
+__fwritable
+__fwriting
+fpurge
+__gnu_strerror_r
+wmempcpy
+syslog_r
+adjtimex
+ntp_adjtime
+settimeofday
+getdomainname
+mallinfo
+mallinfo2
+sbrk
+valloc
+b64_ntop
+gettid
 # private
 __raven_init_main_thread
 __raven_libc_init

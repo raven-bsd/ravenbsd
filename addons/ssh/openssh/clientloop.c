@@ -107,7 +107,7 @@
 /* Uncertainty (in percent) of keystroke timing intervals */
 #define SSH_KEYSTROKE_TIMING_FUZZ 10
 
-extern char *__progname;
+extern const char *__progname;
 
 /* import options */
 extern Options options;

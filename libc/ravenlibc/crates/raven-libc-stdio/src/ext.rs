@@ -171,19 +171,6 @@ pub fn __fpurge<E: Env>(file: &File<E>) -> R<()> {
     crate::flush::fpurge(file)
 }
 
-/// `wmempcpy`'s copy half: copy the wide units and return the number copied.
-///
-/// The C export in `raven-libc` adds the returned count to the destination
-/// pointer, the FreeBSD/NetBSD `wmemcpy(dst, src, len) + len` donor return.
-#[must_use]
-pub fn wmempcpy(dst: &mut [u32], src: &[u32]) -> usize {
-    let count = dst.len().min(src.len());
-    if let (Some(target), Some(source)) = (dst.get_mut(..count), src.get(..count)) {
-        target.copy_from_slice(source);
-    }
-    count
-}
-
 /// `_flushlbf`: flush every line-buffered writer.
 ///
 /// # Errors

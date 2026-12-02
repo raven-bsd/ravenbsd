@@ -50,6 +50,7 @@ pub(crate) mod initgroups;
 pub(crate) mod issetugid;
 pub(crate) mod nice;
 pub(crate) mod posix_spawn;
+pub(crate) mod posix_spawn_file_actions_addchdir;
 pub(crate) mod posix_spawn_file_actions_addchdir_np;
 pub(crate) mod posix_spawn_file_actions_addclose;
 pub(crate) mod posix_spawn_file_actions_addclosefrom_np;

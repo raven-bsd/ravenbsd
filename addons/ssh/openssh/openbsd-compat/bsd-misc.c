@@ -42,9 +42,10 @@ char *__progname;
  */
 char *ssh_get_progname(char *argv0)
 {
-	char *p, *q;
+	const char *p;
+	char *q;
 #ifdef HAVE___PROGNAME
-	extern char *__progname;
+	extern const char *__progname;
 
 	p = __progname;
 #else
