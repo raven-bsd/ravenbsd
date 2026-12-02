@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_tty_core::{Discipline, Event, Output, Settings, Termios, Winsize};
 
+/// POSIX SIGHUP.
+pub const SIGHUP: u32 = 1;
 /// POSIX SIGINT.
 pub const SIGINT: u32 = 2;
 /// POSIX SIGQUIT.
@@ -124,14 +126,42 @@ impl<S: SignalSink> Pty<S> {
         self.to_master.extend(output);
     }
 
-    /// Read bytes for the master side, or `EAGAIN` when no data is queued.
+    /// Read bytes for the master side, `EAGAIN` while the slave is open, or `EIO` after it is
+    /// gone. Queued master data drains first. Donor: FreeBSD `sys/kern/tty_pts.c:110 ptsdev_read`
+    /// returns `EIO` at `:223` when the slave side is finished.
     pub fn read_master(&mut self, buffer: &mut [u8]) -> Result<usize, Errno> {
+        if self.eof && self.to_master.is_empty() {
+            return Err(Errno::EIO);
+        }
         take(&mut self.to_master, buffer, self.eof)
     }
 
     /// Read bytes for the slave side, or `EAGAIN` when no data is queued.
     pub fn read_slave(&mut self, buffer: &mut [u8]) -> Result<usize, Errno> {
         take(&mut self.to_slave, buffer, self.eof)
+    }
+
+    /// Live readiness level for one endpoint (`GET_READY`).
+    ///
+    /// The endpoint is writable while the pair is alive. It is readable exactly when the
+    /// endpoint's queue holds a byte or the pair is hung up; a poller that sees zero must not
+    /// issue a read, because the read would block in the server. The level is computed from
+    /// live state, never cached.
+    #[must_use]
+    pub fn readiness(&self, slave: bool) -> u32 {
+        let queue = if slave {
+            &self.to_slave
+        } else {
+            &self.to_master
+        };
+        let mut bits = raven_proto_tty::READY_WRITABLE;
+        if !queue.is_empty() || self.eof {
+            bits |= raven_proto_tty::READY_READABLE;
+        }
+        if self.eof {
+            bits |= raven_proto_tty::READY_HUP;
+        }
+        bits
     }
 
     /// Discard all pending input and output bytes.
@@ -159,7 +189,13 @@ impl<S: SignalSink> Pty<S> {
     }
 
     /// Hang up the pty; empty reads return zero from now on.
+    ///
+    /// FreeBSD `tty_pty.c` sends `SIGHUP` to the foreground group when the master side
+    /// closes. Signal once, before the EOF state makes a repeated hangup a no-op.
     pub fn hangup(&mut self) {
+        if !self.eof && self.fg_pgrp > 0 {
+            let _ = self.sink.signal(-self.fg_pgrp, SIGHUP);
+        }
         self.eof = true;
     }
 

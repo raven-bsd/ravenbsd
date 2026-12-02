@@ -14,7 +14,12 @@ use raven_libc_abi::structs::Pollfd;
 use crate::backend::{FakeSys, SysBackend};
 use crate::fd::OfdKind;
 use crate::platform::Platform;
-use crate::poll::{EV_SIGNALED, MAX_POLL_FDS, poll, ppoll};
+use crate::poll::{EV_SIGNALED, MAX_POLL_FDS, poll, ppoll, validate_user_range};
+
+#[cfg(target_arch = "aarch64")]
+use raven_abi::layout::aarch64::{USER_END, USER_MIN};
+#[cfg(target_arch = "x86_64")]
+use raven_abi::layout::x86_64::{USER_END, USER_MIN};
 
 fn regular_file_platform() -> Platform<FakeSys> {
     let fake = FakeSys::new();
@@ -217,6 +222,96 @@ fn ppoll_reports_the_poll_result() {
     assert_eq!(fds[0].revents, POLLNVAL as i16);
 }
 
+/// The fake clock advances by the wait duration, so `now_ns` is the converted timeout.
+fn ppoll_wait_ns(timeout: Option<&raven_libc_abi::structs::Timespec>) -> u64 {
+    let (platform, fd) = tty_platform();
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(ppoll(&platform, &mut fds, timeout, None), Ok(0));
+    platform.backend().now_ns()
+}
+
+#[test]
+fn ppoll_null_timeout_does_not_convert_to_an_error() {
+    // A null timespec is an infinite wait; a ready descriptor proves the call accepts it without
+    // touching the deadline. An idle descriptor would block forever by contract.
+    let platform = regular_file_platform();
+    let mut fds = [Pollfd {
+        fd: 0,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(ppoll(&platform, &mut fds, None, None), Ok(1));
+    assert_eq!(fds[0].revents, POLLNVAL as i16);
+    assert_eq!(platform.backend().now_ns(), 0);
+}
+
+#[test]
+fn ppoll_zero_timeout_is_a_nonblocking_probe() {
+    let timeout = raven_libc_abi::structs::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    assert_eq!(ppoll_wait_ns(Some(&timeout)), 1);
+}
+
+#[test]
+fn ppoll_sub_millisecond_timeout_rounds_up() {
+    let timeout = raven_libc_abi::structs::Timespec {
+        tv_sec: 0,
+        tv_nsec: 1,
+    };
+    assert_eq!(ppoll_wait_ns(Some(&timeout)), 1_000_000);
+}
+
+#[test]
+fn ppoll_whole_seconds_convert_to_milliseconds() {
+    let timeout = raven_libc_abi::structs::Timespec {
+        tv_sec: 2,
+        tv_nsec: 0,
+    };
+    assert_eq!(ppoll_wait_ns(Some(&timeout)), 2_000_000_000);
+}
+
+#[test]
+fn ppoll_rejects_a_negative_seconds_timeout() {
+    let (platform, fd) = tty_platform();
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    let timeout = raven_libc_abi::structs::Timespec {
+        tv_sec: -1,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        ppoll(&platform, &mut fds, Some(&timeout), None),
+        Err(Errno::EINVAL)
+    );
+}
+
+#[test]
+fn ppoll_rejects_a_nanosecond_field_at_one_second() {
+    let (platform, fd) = tty_platform();
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    let timeout = raven_libc_abi::structs::Timespec {
+        tv_sec: 0,
+        tv_nsec: 1_000_000_000,
+    };
+    assert_eq!(
+        ppoll(&platform, &mut fds, Some(&timeout), None),
+        Err(Errno::EINVAL)
+    );
+}
+
 fn tty_platform() -> (Platform<FakeSys>, i32) {
     let fake = FakeSys::new();
     fake.tty(b"/dev/tty");
@@ -357,4 +452,170 @@ fn a_stored_readiness_mask_is_not_a_poll_verdict() {
     }];
     assert_eq!(poll(&platform, &mut fds, 1), Ok(0));
     assert_eq!(fds[0].revents, 0);
+}
+
+#[test]
+fn zero_timeout_reports_current_readiness() {
+    let fake = FakeSys::new();
+    fake.tty(b"/dev/tty");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/dev/tty", fcntl::O_RDWR as u32, 0)
+        .expect("open");
+    let handle = platform.get(fd).expect("ref").handle();
+    platform.backend().ready(handle, 1);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+}
+
+#[test]
+fn eventfd_signaled_level_is_readable() {
+    let platform = Platform::new(FakeSys::new());
+    let fd = platform
+        .install(Handle(7), OfdKind::EventFd, 2, None, false)
+        .expect("install");
+    let ofd = platform.get(fd).expect("fd").index();
+    platform.set_ofd_event(ofd, Handle(9)).expect("event");
+    platform.backend().ready(Handle(9), EV_SIGNALED);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+}
+
+#[test]
+fn timerfd_signaled_level_is_readable() {
+    let platform = Platform::new(FakeSys::new());
+    let fd = platform
+        .install(Handle(7), OfdKind::Timer, 2, None, false)
+        .expect("install");
+    let ofd = platform.get(fd).expect("fd").index();
+    platform.set_ofd_event(ofd, Handle(9)).expect("event");
+    platform.backend().ready(Handle(9), EV_SIGNALED);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 100), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+}
+
+#[test]
+fn user_range_accepts_a_window_inside_the_user_space() {
+    assert_eq!(validate_user_range(USER_MIN, 8), Ok(()));
+    assert_eq!(validate_user_range(USER_END - 8, 8), Ok(()));
+}
+
+#[test]
+fn user_range_rejects_the_donor_minus_one_pointer() {
+    assert_eq!(validate_user_range(u64::MAX, 8), Err(Errno::EFAULT));
+}
+
+#[test]
+fn user_range_rejects_a_null_pointer() {
+    assert_eq!(validate_user_range(0, 8), Err(Errno::EFAULT));
+}
+
+#[test]
+fn user_range_rejects_a_kernel_half_pointer() {
+    assert_eq!(
+        validate_user_range(0xFFFF_8000_0000_0000, 8),
+        Err(Errno::EFAULT)
+    );
+}
+
+#[test]
+fn user_range_rejects_a_length_past_the_user_end() {
+    assert_eq!(validate_user_range(USER_END - 1, 2), Err(Errno::EFAULT));
+}
+
+#[test]
+fn user_range_rejects_an_address_that_overflows() {
+    assert_eq!(validate_user_range(USER_END, u64::MAX), Err(Errno::EFAULT));
+}
+
+#[test]
+fn user_range_allows_an_empty_range_at_the_end() {
+    assert_eq!(validate_user_range(USER_END, 0), Ok(()));
+}
+
+/// A tty whose `GET_READY` answers `bits`.
+fn tty_ready_platform(bits: u32) -> (Platform<FakeSys>, i32) {
+    let fake = FakeSys::new();
+    fake.tty(b"/dev/tty");
+    let flags = u32::from(raven_proto_fs::WIRE_OPEN_READ | raven_proto_fs::WIRE_OPEN_WRITE);
+    let handle = fake.open(b"file:/dev/tty", flags).expect("open");
+    fake.tty_ready(handle, bits);
+    let platform = Platform::new(fake);
+    let fd = platform
+        .install(handle, OfdKind::Tty, fcntl::O_RDWR as u32, None, false)
+        .expect("install");
+    (platform, fd)
+}
+
+#[test]
+fn a_terminal_with_no_data_is_not_reported_readable() {
+    // The kernel's scheme-file fallback claims every live scheme file is readable; the tty
+    // level must override it, or a poller issues a read that blocks in the server (S752-4a).
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(0));
+    assert_eq!(fds[0].revents, 0);
+}
+
+#[test]
+fn a_terminal_with_data_is_reported_readable() {
+    let bits = raven_proto_tty::READY_WRITABLE | raven_proto_tty::READY_READABLE;
+    let (platform, fd) = tty_ready_platform(bits);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+}
+
+#[test]
+fn a_terminal_reports_hangup_with_the_readable_level() {
+    let bits = raven_proto_tty::READY_WRITABLE
+        | raven_proto_tty::READY_READABLE
+        | raven_proto_tty::READY_HUP;
+    let (platform, fd) = tty_ready_platform(bits);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN | POLLHUP);
+}
+
+#[test]
+fn a_terminal_without_data_times_out_without_a_spurious_event() {
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 5), Ok(0));
+    assert_eq!(fds[0].revents, 0);
+    assert!(
+        !platform.backend().sleeps().is_empty(),
+        "the level was re-probed"
+    );
 }

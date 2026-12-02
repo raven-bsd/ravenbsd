@@ -22,7 +22,8 @@ pub unsafe extern "C" fn regcomp(
     let bytes = unsafe { crate::ffi::cstr::slice(pattern) };
     let slot = preg.cast::<usize>();
     match raven_libc_regex::regcomp(bytes, super::cflags(cflags), &ShellLocale) {
-        // SAFETY: `preg` is the caller's regex_t; `store` writes words 0 and 1.
+        // SAFETY: `preg` is the caller's regex_t; `store` writes `re_magic`, `re_nsub` and
+        // the engine handle.
         Ok(re) => {
             unsafe { store(slot, re) };
             0

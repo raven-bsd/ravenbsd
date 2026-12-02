@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786: the K196 pty scheme for the UFS product image. sshd uses it for
+# interactive `ssh -tt` sessions; getty orders `scheme:pty`. The service is a
+# required product service, not an optional demo daemon.
+
+name = "ptyd"
+exec = "/sbin/ptyd"
+needs = ["logd"]
+provides = ["scheme:pty"]
+readiness = "scheme"
+ready_timeout_ms = 30_000
+restart = "never"
+max_restarts = 0
+required = true

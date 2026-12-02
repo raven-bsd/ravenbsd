@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K661: stage the controlled probe. `tests/fixtures/dtrace-diag/build.sh` builds the
+# standalone probe crate; the image builder's `ensure_fixtures` hook runs it when this
+# staged file is missing. The probe prints its own thread id and issues a bounded
+# `THREAD_SELF` burst, so the operator can read a thread-filtered record set.
+
+[[initfs.files]]
+src = "build/fixtures/dtrace-diag/probe"
+path = "/bin/dtrace-probe"
+mode = 0o755
+generated = true

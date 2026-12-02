@@ -55,12 +55,12 @@ impl Report {
 }
 
 /// A temporary directory removed on drop.
-struct TempDir {
+pub(crate) struct TempDir {
     path: PathBuf,
 }
 
 impl TempDir {
-    fn new(tag: &str) -> Result<Self> {
+    pub(crate) fn new(tag: &str) -> Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let serial = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -71,7 +71,7 @@ impl TempDir {
         Ok(Self { path })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -88,7 +88,7 @@ pub fn required() -> bool {
     std::env::var("RL_ABI_REQUIRED").is_ok_and(|value| value == "1")
 }
 
-fn tool_exists(tool: &str) -> bool {
+pub(crate) fn tool_exists(tool: &str) -> bool {
     Command::new(tool)
         .arg("--version")
         .stdout(std::process::Stdio::null())
@@ -117,7 +117,7 @@ pub fn tools(clang: &str, sed: &str) -> Result<Option<(String, String)>> {
     Ok(None)
 }
 
-fn run_command(program: &str, args: &[String]) -> Result<String> {
+pub(crate) fn run_command(program: &str, args: &[String]) -> Result<String> {
     let output = Command::new(program)
         .args(args)
         .output()
@@ -134,14 +134,14 @@ fn run_command(program: &str, args: &[String]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn resource_include(clang: &str) -> Result<PathBuf> {
+pub(crate) fn resource_include(clang: &str) -> Result<PathBuf> {
     let output = run_command(clang, &["-print-resource-dir".to_string()])?;
     let root = PathBuf::from(output.trim());
     Ok(root.join("include"))
 }
 
 /// Copy a directory tree recursively.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("cannot create {}", to.display()))?;
     let mut entries: Vec<PathBuf> = std::fs::read_dir(from)
         .with_context(|| format!("cannot read {}", from.display()))?
@@ -158,6 +158,35 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         if entry.is_dir() {
             copy_tree(&entry, &destination)?;
         } else {
+            std::fs::copy(&entry, &destination)
+                .with_context(|| format!("cannot copy {}", entry.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy a tree without overwriting a file that already exists at the destination.
+///
+/// The FreeBSD include root has a public `include/<name>.h` and a kernel `sys/sys/<name>.h`
+/// with the same basename but a different public surface (`time.h`, `unistd.h`). The kernel
+/// header belongs under `sys/`, never over the public one.
+pub(crate) fn copy_tree_missing(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to).with_context(|| format!("cannot create {}", to.display()))?;
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(from)
+        .with_context(|| format!("cannot read {}", from.display()))?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    for entry in entries {
+        let name = entry
+            .file_name()
+            .with_context(|| format!("bad entry {}", entry.display()))?
+            .to_os_string();
+        let destination = to.join(name);
+        if entry.is_dir() {
+            copy_tree_missing(&entry, &destination)?;
+        } else if !destination.exists() {
             std::fs::copy(&entry, &destination)
                 .with_context(|| format!("cannot copy {}", entry.display()))?;
         }
@@ -193,7 +222,7 @@ fn musl_tree(musl: &Path, sed: &str, arch: &str, temp: &Path) -> Result<PathBuf>
 }
 
 /// Parse `label:` -> value from clang `-S` output.
-fn parse_assembly(output: &str, labels: &BTreeSet<String>) -> BTreeMap<String, i128> {
+pub(crate) fn parse_assembly(output: &str, labels: &BTreeSet<String>) -> BTreeMap<String, i128> {
     let mut values = BTreeMap::new();
     let mut wanted: Option<String> = None;
     for line in output.lines() {
@@ -225,7 +254,7 @@ fn parse_assembly(output: &str, labels: &BTreeSet<String>) -> BTreeMap<String, i
 }
 
 /// Run clang on `source` and return stdout.
-fn clang_run(
+pub(crate) fn clang_run(
     clang: &str,
     target: &str,
     resource: &Path,
@@ -675,7 +704,7 @@ fn probe_constants(
     Ok(parse_assembly(&output, &labels))
 }
 
-fn same_mod_64(left: i128, right: i128) -> bool {
+pub(crate) fn same_mod_64(left: i128, right: i128) -> bool {
     (left as u128 as u64) == (right as u128 as u64)
 }
 
@@ -825,6 +854,16 @@ pub fn verify(
         if group.def.source.is_empty() {
             continue;
         }
+        // The H1/H2/H3 probes measure musl. A table leased to another donor has donor-relative
+        // source paths and is verified by that donor's profile oracle, not against musl.
+        if group
+            .def
+            .donor
+            .as_ref()
+            .is_some_and(|spec| spec.name != "musl")
+        {
+            continue;
+        }
         let files = musl_source_files(&musl, &group.def.source);
         let define_set = DefineSet::from_files(&files)?;
         let arches: &[&str] = if group.stem == "fcntl" {
@@ -903,28 +942,39 @@ pub fn verify(
         }
     }
 
-    // H3: the aarch64 O_* difference set is exactly the five documented flags.
-    let expected: BTreeSet<&str> = [
-        "O_DIRECTORY",
-        "O_NOFOLLOW",
-        "O_DIRECT",
-        "O_LARGEFILE",
-        "O_TMPFILE",
-    ]
-    .into_iter()
-    .collect();
-    let actual: BTreeSet<&str> = constant_differences
-        .iter()
-        .filter(|(_, arch, _, _)| arch == "aarch64")
-        .map(|(name, _, _, _)| name.as_str())
+    // H3: the aarch64 O_* difference set is exactly the five documented flags. A fcntl
+    // table leased to another donor is measured by that donor's profile oracle instead.
+    let fcntl_is_musl = tables.groups.iter().any(|group| {
+        group.stem == "fcntl"
+            && group
+                .def
+                .donor
+                .as_ref()
+                .is_none_or(|spec| spec.name == "musl")
+    });
+    if fcntl_is_musl {
+        let expected: BTreeSet<&str> = [
+            "O_DIRECTORY",
+            "O_NOFOLLOW",
+            "O_DIRECT",
+            "O_LARGEFILE",
+            "O_TMPFILE",
+        ]
+        .into_iter()
         .collect();
-    if actual != expected {
-        report.fail(format!(
-            "H3: aarch64 fcntl difference set is {:?}, expected {:?}",
-            actual, expected
-        ));
-    } else {
-        report.line("\nH3: aarch64 fcntl difference set exactly {O_DIRECTORY, O_NOFOLLOW, O_DIRECT, O_LARGEFILE, O_TMPFILE}");
+        let actual: BTreeSet<&str> = constant_differences
+            .iter()
+            .filter(|(_, arch, _, _)| arch == "aarch64")
+            .map(|(name, _, _, _)| name.as_str())
+            .collect();
+        if actual != expected {
+            report.fail(format!(
+                "H3: aarch64 fcntl difference set is {:?}, expected {:?}",
+                actual, expected
+            ));
+        } else {
+            report.line("\nH3: aarch64 fcntl difference set exactly {O_DIRECTORY, O_NOFOLLOW, O_DIRECT, O_LARGEFILE, O_TMPFILE}");
+        }
     }
 
     // Compare the measured difference set with deviations.toml.

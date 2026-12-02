@@ -22,6 +22,11 @@ use crate::usercopy::copy_from_user;
 pub const PROC_EXEC: usize = 0x6a;
 
 const REQUEST_BYTES: usize = 88;
+/// Extension words appended after the base request when `EXEC_FLAG_CWD` is set.
+const EXTENSION_BYTES: usize = 16;
+/// `flags` bit 0: the request carries the caller's working directory in the extension words.
+const EXEC_FLAG_CWD: u64 = 0x1;
+const MAX_CWD: usize = 4096;
 const MAX_PATH: usize = 4096;
 const MAX_COUNT: usize = 4096;
 const MAX_STRING: usize = 64 * 1024;
@@ -47,25 +52,54 @@ struct Request {
     close_list: u64,
     close_count: u64,
     flags: u64,
+    cwd: u64,
+    cwd_len: u64,
 }
 
 impl Request {
     fn parse(pointer: u64) -> Result<Self, Errno> {
         let mut bytes = [0u8; REQUEST_BYTES];
         copy_from_user(&mut bytes, UserSlice::new(pointer, REQUEST_BYTES as u64)?)?;
-        Ok(Self {
-            image: word(&bytes, 0),
-            image_len: word(&bytes, 8),
-            path: word(&bytes, 16),
-            path_len: word(&bytes, 24),
-            argv: word(&bytes, 32),
-            argc: word(&bytes, 40),
-            envp: word(&bytes, 48),
-            envc: word(&bytes, 56),
-            close_list: word(&bytes, 64),
-            close_count: word(&bytes, 72),
-            flags: word(&bytes, 80),
-        })
+        let mut extension = [0u8; EXTENSION_BYTES];
+        if word(&bytes, 80) & EXEC_FLAG_CWD != 0 {
+            let address = pointer
+                .checked_add(REQUEST_BYTES as u64)
+                .ok_or(Errno::EFAULT)?;
+            copy_from_user(
+                &mut extension,
+                UserSlice::new(address, EXTENSION_BYTES as u64)?,
+            )?;
+        }
+        Ok(Self::decode(&bytes, &extension))
+    }
+
+    /// Decode the base request and the optional cwd extension.
+    ///
+    /// The base 88-byte layout is unchanged, so an older client that sends `flags = 0` still
+    /// works and simply gets no cwd slot on the new stack. The extension is only read when the
+    /// `EXEC_FLAG_CWD` bit is set.
+    fn decode(bytes: &[u8; REQUEST_BYTES], extension: &[u8; EXTENSION_BYTES]) -> Self {
+        let flags = word(bytes, 80);
+        let (cwd, cwd_len) = if flags & EXEC_FLAG_CWD != 0 {
+            (word(extension, 0), word(extension, 8))
+        } else {
+            (0, 0)
+        };
+        Self {
+            image: word(bytes, 0),
+            image_len: word(bytes, 8),
+            path: word(bytes, 16),
+            path_len: word(bytes, 24),
+            argv: word(bytes, 32),
+            argc: word(bytes, 40),
+            envp: word(bytes, 48),
+            envc: word(bytes, 56),
+            close_list: word(bytes, 64),
+            close_count: word(bytes, 72),
+            flags,
+            cwd,
+            cwd_len,
+        }
     }
 }
 
@@ -73,7 +107,7 @@ impl Request {
 pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = crate::process::current().ok_or(Errno::ESRCH)?;
     let request = Request::parse(frame.rdi)?;
-    if request.flags != 0 {
+    if request.flags & !EXEC_FLAG_CWD != 0 {
         return Err(Errno::EINVAL);
     }
     if request.image_len == 0 {
@@ -109,6 +143,23 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
     let envp = string_array(request.envp, request.envc, &mut total)?;
     let close = close_list(request.close_list, request.close_count)?;
 
+    // The caller's working directory is userspace state (the platform keeps it, not the
+    // kernel), so `execve` passes it with the request. It becomes the new image's
+    // `AT_RAVEN_CWD`; an empty value keeps the old default of no slot.
+    let cwd_len = usize::try_from(request.cwd_len).map_err(|_| Errno::ENAMETOOLONG)?;
+    if cwd_len > MAX_CWD {
+        return Err(Errno::ENAMETOOLONG);
+    }
+    let mut cwd = Vec::new();
+    if cwd_len != 0 {
+        cwd.try_reserve_exact(cwd_len).map_err(|_| Errno::ENOMEM)?;
+        cwd.resize(cwd_len, 0);
+        copy_from_user(&mut cwd, UserSlice::new(request.cwd, request.cwd_len)?)?;
+        if cwd.first() != Some(&b'/') || cwd.contains(&0) {
+            return Err(Errno::EINVAL);
+        }
+    }
+
     exec::replace_image_from_user(
         &caller,
         &header,
@@ -118,6 +169,7 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
         &argv,
         &envp,
         &close,
+        &cwd,
     )?;
     Ok(0)
 }
@@ -230,7 +282,7 @@ fn header_word(bytes: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
 
-fn word(bytes: &[u8; REQUEST_BYTES], offset: usize) -> u64 {
+fn word(bytes: &[u8], offset: usize) -> u64 {
     let mut value = [0u8; 8];
     if let Some(slice) = bytes.get(offset..offset.saturating_add(8)) {
         value.copy_from_slice(slice);
@@ -312,3 +364,7 @@ fn close_list(pointer: u64, count: u64) -> Result<Vec<Handle>, Errno> {
     }
     Ok(handles)
 }
+
+#[cfg(test)]
+#[path = "exec_ut.rs"]
+mod tests;
