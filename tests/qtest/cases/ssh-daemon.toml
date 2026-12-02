@@ -52,7 +52,7 @@ regex = '^log: debug1: Local version string SSH-2\.0-OpenSSH_10\.6 \[preauth\]$'
 unordered = true
 
 [[expect]]
-regex = '^log: debug1: Authenticated to 127\.0\.0\.1 .* using "password"$'
+regex = '^log: Authenticated to 127\.0\.0\.1 .* using "password"\.$'
 unordered = true
 
 [[expect]]
