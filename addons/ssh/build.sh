@@ -203,10 +203,13 @@ configure() {
 }
 
 build() {
-    if [ ! -f "$t1/lib/libcrypto.a" ] || [ ! -f "$t1/lib/libssl.a" ]; then
-        log "T1 libcrypto/libssl missing; building T1 OpenSSL first"
-        sh "$root/addons/tls/build.sh" --arch "$arch"
-    fi
+    # The SSH binaries statically link the T1 libcrypto. Always rebuild it against the current
+    # libc headers: a libcrypto object compiled with an older `struct stat` gives
+    # `get_random_device` a frame too small for the 224-byte record the libc `fstat` writes, and
+    # the early boot `ssh-keygen` then returns through a zeroed frame (rip=0). Reusing the archive
+    # by existence alone let a stale header reach the release image.
+    log "T1: rebuilding libcrypto/libssl against the current libc headers"
+    sh "$root/addons/tls/build.sh" --arch "$arch"
     check_t1
     stage_sysroot
     find_lld
