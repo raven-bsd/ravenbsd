@@ -44,7 +44,7 @@ def main(argv):
             connection.sendall(b"loader: RavenBSD loader 0.1 (x86_64)\n")
             connection.sendall(b"RavenBSD kernel 0.1 (x86_64) deadbeef 2026-11-26\n")
             connection.sendall(b"boot_ms=1\n")
-            time.sleep(1.1)
+            time.sleep(5.2)
             connection.sendall(b"login: ")
         time.sleep(0.2)
     finally:

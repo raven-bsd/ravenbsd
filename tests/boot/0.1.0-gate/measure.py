@@ -7,10 +7,13 @@ Spawns one QEMU process, reads its serial stream as bytes from a Unix socket, an
 host wall time from immediately before the spawn (QEMU start, firmware included) to the first
 `login:` bytes. The guest cannot influence the clock: only the host monotonic timer is used.
 
+The 0.1.0 gate is DR-72: the full boot from QEMU start, firmware included, must be under five
+seconds, and kernel startup (kernel banner to login, after firmware) must be under one second.
+
 The QEMU argv is passed after `--`; the literal `@SERIAL@` is replaced with a Unix-socket serial
 backend. The full serial stream is written to --log so a failed run keeps its evidence.
 
-Exit codes: 0 valid run under the budget; 1 invalid or over budget; 2 usage/infrastructure.
+Exit codes: 0 valid run under both budgets; 1 invalid or over budget; 2 usage/infrastructure.
 """
 
 import argparse
@@ -24,7 +27,8 @@ import time
 MARKER = b"login:"
 KERNEL_BANNER = b"RavenBSD kernel 0.1 ("
 KERNEL_ID = re.compile(rb"RavenBSD kernel 0\.1 \([^)]*\) ([0-9A-Za-z_-]+) ")
-BUDGET_MS = 1000
+BOOT_BUDGET_MS = 5000
+KERNEL_BUDGET_MS = 1000
 FORBIDDEN = re.compile(
     rb"(?i)panic|EXCEPTION|SegmentOutsideUserRange|BadElf|Traceback"
 )
@@ -162,14 +166,18 @@ def main(argv):
 
     boot_ms = (login_ns - start) // 1_000_000
     kernel_ms = (kernel_ns - start) // 1_000_000
+    startup_ms = boot_ms - kernel_ms
     match = KERNEL_ID.search(bytes(data))
     if match is None:
         return fail("kernel banner carries no build id")
     print(f"boot_ms={boot_ms}")
     print(f"kernel_ms={kernel_ms}")
+    print(f"startup_ms={startup_ms}")
     print(f"kernel_id={match.group(1).decode('ascii')}")
-    if boot_ms >= BUDGET_MS:
-        return fail(f"boot {boot_ms} ms >= {BUDGET_MS} ms")
+    if boot_ms >= BOOT_BUDGET_MS:
+        return fail(f"boot {boot_ms} ms >= {BOOT_BUDGET_MS} ms including firmware")
+    if startup_ms >= KERNEL_BUDGET_MS:
+        return fail(f"kernel startup {startup_ms} ms >= {KERNEL_BUDGET_MS} ms")
     return 0
 
 

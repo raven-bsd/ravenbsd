@@ -5,10 +5,12 @@
 # 0.1.0 release boot-time gate: QEMU start -> getty `login:` marker, firmware included.
 #
 # Boots the release profile with the requested architecture and accelerator, five times by
-# default, and fails a run that misses the login marker, prints a panic, times out, or takes
-# 1000 ms or more. The x86_64 cell uses the S89 PVH direct release boot (kernel + release
-# initfs); the aarch64 cell uses the release image under AAVMF. Both start the QEMU clock
-# before the process spawn, so firmware time is part of the measurement.
+# default, and fails a run that misses the login marker, prints a panic, times out, takes
+# 5000 ms or more from QEMU start (firmware included), or takes 1000 ms or more from the
+# kernel banner to the login prompt. The thresholds are DR-72: full QEMU boot under five
+# seconds, kernel startup under one second. The x86_64 cell uses the S89 PVH direct release
+# boot (kernel + release initfs); the aarch64 cell uses the release image under AAVMF. Both
+# start the QEMU clock before the process spawn, so firmware time is part of the measurement.
 #
 # Usage:
 #   sh tests/boot/0.1.0-gate/run.sh --arch x86_64 --accel kvm --runs 5
@@ -21,8 +23,9 @@
 # build/boot-gate/<arch>-<accel>). Evidence copies belong in the prjmgmt ticket artifacts,
 # never in this product tree.
 #
-# Exit: 0 when every run is clean and the maximum is under 1000 ms; 1 when the cell fails its
-# gate or a mutation was not caught; 2 for usage, build or infrastructure errors.
+# Exit: 0 when every run is clean, the maximum full boot is under 5000 ms and the maximum
+# kernel startup is under 1000 ms; 1 when the cell fails its gate or a mutation was not
+# caught; 2 for usage, build or infrastructure errors.
 
 set -eu
 
@@ -107,7 +110,7 @@ if [ -n "$mutation" ]; then
         case "$measured" in
             '' | *[!0-9]*) refuse "mutation produced no boot_ms (log $log)" ;;
         esac
-        [ "$measured" -ge 1000 ] ||
+        [ "$measured" -ge 5000 ] ||
             refuse "mutation measured ${measured} ms; the forged timestamp was trusted (log $log)"
         printf 'mutation: forged boot_ms=1 ignored; host clock measured %s ms, gate rejected it\n' \
             "$measured"
@@ -202,9 +205,11 @@ PY
 esac
 
 summary=$out/summary.tsv
-printf 'run\tboot_ms\tkernel_ms\texit\tlog\n' >"$summary"
+printf 'run\tboot_ms\tkernel_ms\tstartup_ms\texit\tlog\n' >"$summary"
 boots=$out/boot-ms.txt
+startups=$out/startup-ms.txt
 : >"$boots"
+: >"$startups"
 clean=0
 failed=0
 run=1
@@ -239,6 +244,7 @@ while [ "$run" -le "$runs" ]; do
 
     boot_ms=$(printf '%s\n' "$output" | sed -n 's/^boot_ms=//p')
     kernel_ms=$(printf '%s\n' "$output" | sed -n 's/^kernel_ms=//p')
+    startup_ms=$(printf '%s\n' "$output" | sed -n 's/^startup_ms=//p')
     kernel_id=$(printf '%s\n' "$output" | sed -n 's/^kernel_id=//p')
     if [ "$result" -eq 0 ] && [ "$kernel_id" != "$commit" ]; then
         printf 'boot-gate: run %s kernel id %s does not match HEAD %s\n' \
@@ -249,9 +255,11 @@ while [ "$run" -le "$runs" ]; do
         0)
             clean=$((clean + 1))
             printf '%s\n' "$boot_ms" >>"$boots"
-            printf 'boot-gate: run=%s boot_ms=%s kernel_ms=%s kernel_id=%s\n' \
-                "$run" "$boot_ms" "$kernel_ms" "$kernel_id"
-            printf '%s\t%s\t%s\t0\t%s\n' "$run" "$boot_ms" "$kernel_ms" "$log" >>"$summary"
+            printf '%s\n' "$startup_ms" >>"$startups"
+            printf 'boot-gate: run=%s boot_ms=%s kernel_ms=%s startup_ms=%s kernel_id=%s\n' \
+                "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$kernel_id"
+            printf '%s\t%s\t%s\t%s\t0\t%s\n' \
+                "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$log" >>"$summary"
             ;;
         *)
             failed=$((failed + 1))
@@ -259,10 +267,15 @@ while [ "$run" -le "$runs" ]; do
                 '' | *[!0-9]*) ;;
                 *) printf '%s\n' "$boot_ms" >>"$boots" ;;
             esac
-            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s log=%s\n' \
-                "$run" "$result" "${boot_ms:-none}" "$log" >&2
+            case "$startup_ms" in
+                '' | *[!0-9]*) ;;
+                *) printf '%s\n' "$startup_ms" >>"$startups" ;;
+            esac
+            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s startup_ms=%s log=%s\n' \
+                "$run" "$result" "${boot_ms:-none}" "${startup_ms:-none}" "$log" >&2
             [ -z "$output" ] || printf '%s\n' "$output" >&2
-            printf '%s\t%s\t%s\t%s\t%s\n' "$run" "$boot_ms" "$kernel_ms" "$result" "$log" >>"$summary"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$result" "$log" >>"$summary"
             ;;
     esac
     run=$((run + 1))
@@ -270,7 +283,7 @@ done
 
 count=$(awk 'NF {n++} END {print n+0}' "$boots")
 if [ "$clean" -eq 0 ]; then
-    printf 'boot-gate: GATE FAIL: no clean run reached the login marker under 1000 ms (%s attempted)\n' \
+    printf 'boot-gate: GATE FAIL: no clean run reached the login marker under 5000 ms and 1000 ms kernel startup (%s attempted)\n' \
         "$runs" >&2
 fi
 if [ "$count" -eq 0 ]; then
@@ -283,6 +296,7 @@ median=$(sort -n "$boots" | awk '{v[NR]=$1} END {
     if (NR % 2) print v[(NR + 1) / 2]
     else print int((v[NR / 2] + v[NR / 2 + 1]) / 2)
 }')
+startup_max=$(sort -n "$startups" | tail -n 1)
 seconds() {
     awk -v ms="$1" 'BEGIN { printf "%.3f", ms / 1000 }'
 }
@@ -292,16 +306,22 @@ printf 'boot-gate: commit=%s arch=%s accel=%s smp=%s runs=%s clean=%s failed=%s 
 printf 'boot-gate: boot_ms min=%s median=%s max=%s\n' "$min" "$median" "$max"
 printf 'boot-gate: boot_s min=%s median=%s max=%s\n' \
     "$(seconds "$min")" "$(seconds "$median")" "$(seconds "$max")"
+printf 'boot-gate: startup_ms max=%s\n' "$startup_max"
 
 if [ "$clean" -ne "$runs" ]; then
     printf 'boot-gate: GATE FAIL: %s of %s runs failed (summary %s)\n' \
         "$failed" "$runs" "$summary" >&2
     exit 1
 fi
-if [ "$max" -ge 1000 ]; then
-    printf 'boot-gate: GATE FAIL: max %s ms >= 1000 ms including firmware (summary %s)\n' \
+if [ "$max" -ge 5000 ]; then
+    printf 'boot-gate: GATE FAIL: max %s ms >= 5000 ms including firmware (summary %s)\n' \
         "$max" "$summary" >&2
     exit 1
 fi
-printf 'boot-gate: GATE PASS: %s/%s clean boots, max %s ms < 1000 ms including firmware\n' \
-    "$clean" "$runs" "$max"
+if [ "$startup_max" -ge 1000 ]; then
+    printf 'boot-gate: GATE FAIL: max kernel startup %s ms >= 1000 ms (summary %s)\n' \
+        "$startup_max" "$summary" >&2
+    exit 1
+fi
+printf 'boot-gate: GATE PASS: %s/%s clean boots, max %s ms < 5000 ms including firmware, max startup %s ms < 1000 ms\n' \
+    "$clean" "$runs" "$max" "$startup_max"
