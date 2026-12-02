@@ -404,6 +404,54 @@ dump_log(const char *name, const char *path)
 	sayf("ssh-daemon: %s log end lines=%d\n", name, keep);
 }
 
+// Primitive checks for the launch context: /dev/null, a captured stdio file
+// and a raw write. They separate a blocked sshd prologue from a blocked
+// stdio/exit path.
+static void
+primitive_checks(void)
+{
+	pid_t child;
+	int status = 0;
+	int index;
+	int null_fd;
+
+	null_fd = open("/dev/null", O_RDWR);
+	sayf("ssh-daemon: prim devnull=%d errno=%d\n", null_fd, errno);
+	if (null_fd >= 0)
+		(void)close(null_fd);
+
+	child = fork();
+	if (child == 0) {
+		int fd = open("/tmp/probe-stdio.log",
+		    O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) {
+			(void)dup2(fd, STDOUT_FILENO);
+			(void)dup2(fd, STDERR_FILENO);
+			(void)close(fd);
+		}
+		fprintf(stdout, "PROBE-STDOUT-LINE\n");
+		fprintf(stderr, "PROBE-STDERR-LINE\n");
+		exit(0);
+	}
+	for (index = 0; index < 50; index++) {
+		if (waitpid(child, &status, WNOHANG) == child)
+			break;
+		(void)poll(NULL, 0, 100);
+	}
+	if (index == 50) {
+		sayf("ssh-daemon: prim stdio-exit still running=true\n");
+		(void)kill(child, SIGTERM);
+		for (index = 0; index < 20; index++) {
+			if (waitpid(child, &status, WNOHANG) == child)
+				break;
+			(void)poll(NULL, 0, 100);
+		}
+	} else {
+		sayf("ssh-daemon: prim stdio-exit status=%d\n", status);
+	}
+	dump_log("prim", "/tmp/probe-stdio.log");
+}
+
 int
 main(void)
 {
@@ -440,6 +488,7 @@ main(void)
 		(void)waitpid(config_child, &config_status, 0);
 		sayf("ssh-daemon: config-test status=%d\n", config_status);
 	}
+	primitive_checks();
 	describe("/tmp/sshd.log");
 	dump_log("service", "/tmp/sshd.log");
 	{
