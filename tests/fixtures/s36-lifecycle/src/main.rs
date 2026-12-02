@@ -835,10 +835,7 @@ fn vfsd_map_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
 
 /// Create a writable file under the `/tmp` mount, map/fault one vfsd pager page and return the
 /// still-open file and the client's object handle (the caller closes the object).
-fn map_tmpfs_page(
-    client: &Client,
-    mount_path: &str,
-) -> Result<(Handle, Handle), &'static str> {
+fn map_tmpfs_page(client: &Client, mount_path: &str) -> Result<(Handle, Handle), &'static str> {
     let data = [0x5au8; PAGE];
     // Create through the mounted path so the row does not depend on the scheme name behind
     // `/tmp` (the base and UFS profiles mount it differently); vfsd forwards the create to the
