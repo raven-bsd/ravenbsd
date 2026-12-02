@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-// The x86-64 target's default `extern "C"` calling convention for float parameters and
-// returns does not match the C SysV hard-float ABI (the C caller passes `x` in `xmm0` and the
-// exponent pointer in `rdi`; a soft-float callee reads `x` from `rdi` and writes the exponent
-// through `rsi`). The decomposition exports are therefore declared `extern "sysv64"` on
-// x86-64. The other architectures keep the platform C ABI.
+//! `frexp`, `frexpf`, `modf` and `modff`.
+//!
+//! The x86-64 libc sysroot is compiled for the soft-float `x86_64-unknown-none` target, so
+//! its C entry points read `double` arguments from general registers. A C caller uses the
+//! SysV hard-float ABI (argument in `xmm0`, second argument in `rdi`); each export below is a
+//! naked shim that moves those registers and the `rax` result back to `xmm0`.
 
 unsafe fn frexp_impl(x: f64, exp: *mut i32) -> f64 {
     let (value, exponent) = raven_libc_m::frexp(x);
@@ -48,9 +49,19 @@ unsafe fn modff_impl(x: f32, iptr: *mut f32) -> f32 {
 /// # Safety
 /// `exp` is NULL or points to a writable `int`.
 #[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "sysv64" fn frexp(x: f64, exp: *mut i32) -> f64 {
-    unsafe { frexp_impl(x, exp) }
+pub unsafe extern "C" fn frexp() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "mov rsi, rdi",
+        "movq rdi, xmm0",
+        "call {f}",
+        "movq xmm0, rax",
+        "add rsp, 8",
+        "ret",
+        f = sym frexp_impl,
+    )
 }
 
 /// `frexp`.
@@ -68,9 +79,19 @@ pub unsafe extern "C" fn frexp(x: f64, exp: *mut i32) -> f64 {
 /// # Safety
 /// `exp` is NULL or points to a writable `int`.
 #[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "sysv64" fn frexpf(x: f32, exp: *mut i32) -> f32 {
-    unsafe { frexpf_impl(x, exp) }
+pub unsafe extern "C" fn frexpf() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "mov esi, edi",
+        "movd edi, xmm0",
+        "call {f}",
+        "movd xmm0, eax",
+        "add rsp, 8",
+        "ret",
+        f = sym frexpf_impl,
+    )
 }
 
 /// `frexpf`.
@@ -88,9 +109,19 @@ pub unsafe extern "C" fn frexpf(x: f32, exp: *mut i32) -> f32 {
 /// # Safety
 /// `iptr` is NULL or points to a writable `double`.
 #[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "sysv64" fn modf(x: f64, iptr: *mut f64) -> f64 {
-    unsafe { modf_impl(x, iptr) }
+pub unsafe extern "C" fn modf() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "mov rsi, rdi",
+        "movq rdi, xmm0",
+        "call {f}",
+        "movq xmm0, rax",
+        "add rsp, 8",
+        "ret",
+        f = sym modf_impl,
+    )
 }
 
 /// `modf`.
@@ -108,9 +139,19 @@ pub unsafe extern "C" fn modf(x: f64, iptr: *mut f64) -> f64 {
 /// # Safety
 /// `iptr` is NULL or points to a writable `float`.
 #[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "sysv64" fn modff(x: f32, iptr: *mut f32) -> f32 {
-    unsafe { modff_impl(x, iptr) }
+pub unsafe extern "C" fn modff() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "mov rsi, rdi",
+        "movd edi, xmm0",
+        "call {f}",
+        "movd xmm0, eax",
+        "add rsp, 8",
+        "ret",
+        f = sym modff_impl,
+    )
 }
 
 /// `modff`.
