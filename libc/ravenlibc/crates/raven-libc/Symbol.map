@@ -1961,7 +1961,6 @@ RAVEN_1.0 {
 		__fpurge;
 		# --- K600-122 package-compat exports ---
 		adjtime;
-		bsd_signal;
 		klogctl;
 		mount;
 		umount;
