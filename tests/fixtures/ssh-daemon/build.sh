@@ -22,8 +22,19 @@ done
 
 # The shared build/<arch>/initfs.img is addressed by path only; another lane may
 # leave the base profile there. This fixture needs the release profile (sshd,
-# ptyd, the SSH host-key service). Regenerate only when it lacks ptyd.
+# ptyd, the SSH host-key service) and it must carry the sshd binaries built from
+# the current tree, so rebuild when the staging is missing or older.
+reinit=0
 if ! strings build/x86_64/initfs.img 2>/dev/null | grep -q '/etc/services.d/ptyd.toml'; then
+    reinit=1
+fi
+for file in build/ssh/x86_64/bin/sshd build/ssh/x86_64/libexec/sshd-session \
+    build/ssh/x86_64/libexec/sshd-auth; do
+    if [ "$file" -nt build/x86_64/initfs.img ]; then
+        reinit=1
+    fi
+done
+if [ "$reinit" -eq 1 ]; then
     echo "ssh-daemon: rebuilding the release initfs" >&2
     cargo xtask initfs --arch x86_64 --profile release
 fi
