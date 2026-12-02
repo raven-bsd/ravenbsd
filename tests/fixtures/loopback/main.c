@@ -13,6 +13,7 @@
 // peer.
 
 #include <errno.h>
+#include <stdlib.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -135,7 +136,41 @@ struct Round {
     const char *label;
     uint32_t bind_address;
     unsigned port;
+    int exec_child;
 };
+
+static int banner_child(int fd) {
+    struct timespec delay;
+    struct pollfd waiting;
+    ssize_t wrote;
+
+    delay.tv_sec = 0;
+    delay.tv_nsec = 500000000L;
+    (void)nanosleep(&delay, NULL);
+    waiting.fd = fd;
+    waiting.events = POLLOUT;
+    waiting.revents = 0;
+    int ready = poll(&waiting, 1, 2000);
+    if (ready <= 0 || (waiting.revents & POLLOUT) == 0) {
+        say_fields(
+            "banner-child: not writable result=%ld revents=%ld\n",
+            "exec",
+            (long)ready,
+            (long)waiting.revents);
+        return 1;
+    }
+    wrote = write(fd, "BANNER-EXEC\n", 13);
+    if (wrote != 13) {
+        say_fields(
+            "banner-child: write=%ld errno=%ld\n",
+            "exec",
+            (long)wrote,
+            (long)errno);
+        return 1;
+    }
+    say("banner-child: written\n");
+    return 0;
+}
 
 static int run_listener(const struct Round *round, int ready_fd, int report_fd) {
     struct sockaddr_in address;
@@ -191,6 +226,31 @@ static int run_listener(const struct Round *round, int ready_fd, int report_fd) 
         if (length <= 0 || write_all(report_fd, line, (size_t)length) != length) {
             return fail(round->label, "listener report");
         }
+    }
+    if (round->exec_child) {
+        char fdtext[16];
+        char *args[4];
+        (void)snprintf(fdtext, sizeof(fdtext), "%d", connection);
+        args[0] = "/bin/loopback";
+        args[1] = "banner-child";
+        args[2] = fdtext;
+        args[3] = NULL;
+        pid_t helper = fork();
+        if (helper == 0) {
+            (void)execv(args[0], args);
+            _exit(127);
+        }
+        (void)close(connection);
+        (void)close(listener);
+        {
+            char line[128];
+            int length = snprintf(
+                line, sizeof(line), "loopback: %s: listener done\n", round->label);
+            if (length <= 0 || write_all(report_fd, line, (size_t)length) != length) {
+                return fail(round->label, "listener done report");
+            }
+        }
+        return 0;
     }
     if (read_all(connection, request, strlen(REQUEST)) != (int)strlen(REQUEST)
         || memcmp(request, REQUEST, strlen(REQUEST)) != 0) {
@@ -304,7 +364,7 @@ static int run_round(const struct Round *round, int settle_ms) {
             (void)raven_debug_write(line, (size_t)length);
         }
     }
-    if (write_all(client, REQUEST, strlen(REQUEST)) != (int)strlen(REQUEST)) {
+    if (!round->exec_child && write_all(client, REQUEST, strlen(REQUEST)) != (int)strlen(REQUEST)) {
         return fail(round->label, "client write");
     }
     {
@@ -328,7 +388,11 @@ static int run_round(const struct Round *round, int settle_ms) {
             return fail(round->label, "client poll");
         }
     }
-    if (read_all(client, reply, strlen(REPLY)) != (int)strlen(REPLY)
+    if (round->exec_child) {
+        if (read_all(client, reply, 13) != 13 || memcmp(reply, "BANNER-EXEC\n", 13) != 0) {
+            return fail(round->label, "client exec banner");
+        }
+    } else if (read_all(client, reply, strlen(REPLY)) != (int)strlen(REPLY)
         || memcmp(reply, REPLY, strlen(REPLY)) != 0) {
         return fail(round->label, "client read");
     }
@@ -353,14 +417,22 @@ static int run_round(const struct Round *round, int settle_ms) {
         return fail(round->label, "listener report read");
     }
     (void)raven_debug_write(report, (size_t)report_len);
-    say_fields("loopback: %s: client reply ok\n", round->label, 0, 0);
+    if (round->exec_child) {
+        say_fields("loopback: %s: client banner ok\n", round->label, 0, 0);
+    } else {
+        say_fields("loopback: %s: client reply ok\n", round->label, 0, 0);
+    }
     return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc >= 3 && strcmp(argv[1], "banner-child") == 0) {
+        return banner_child(atoi(argv[2]));
+    }
     static const struct Round rounds[] = {
-        {"explicit", 0x7f000001u, 18730u},
-        {"wildcard", 0x00000000u, 22u},
+        {"explicit", 0x7f000001u, 18730u, 0},
+        {"wildcard", 0x00000000u, 22u, 0},
+        {"exec", 0x00000000u, 19878u, 1},
     };
     {
         errno = 0;

@@ -65,6 +65,27 @@ regex = '^.*loopback: wildcard: listener done$'
 regex = '^.*loopback: wildcard: client reply ok$'
 
 [[expect]]
+regex = '^.*loopback: exec: listen 0\.0\.0\.0:19878$'
+
+[[expect]]
+regex = '^.*loopback: exec: client connect result=0 errno=0$'
+
+[[expect]]
+regex = '^.*loopback: exec: peer 127\.0\.0\.1:19878$'
+
+[[expect]]
+regex = '^.*banner-child: written$'
+
+[[expect]]
+regex = '^.*loopback: exec: accepted 127\.0\.0\.1:[0-9]+$'
+
+[[expect]]
+regex = '^.*loopback: exec: listener done$'
+
+[[expect]]
+regex = '^.*loopback: exec: client banner ok$'
+
+[[expect]]
 regex = '^loopback: ok$'
 
 [[expect]]
