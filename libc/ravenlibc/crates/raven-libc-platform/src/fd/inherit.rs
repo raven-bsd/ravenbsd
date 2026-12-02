@@ -330,7 +330,9 @@ impl FdMap {
     }
 }
 
-fn kind_byte(kind: OfdKind) -> u8 {
+/// The wire kind byte for one OFD kind (`FdMap` encoding).
+#[must_use]
+pub fn kind_byte(kind: OfdKind) -> u8 {
     match kind {
         OfdKind::File => 0,
         OfdKind::Dir => 1,
