@@ -28,11 +28,13 @@ import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,6 +68,26 @@ TEST_KEYS = {"name", "argv", "script", "stdin", "expect_exit", "expect_stdout", 
 SUITE_KEYS = {"command", "status", "reason"}
 HOST_PATHS = ("/usr/bin/ssh", "/bin/ssh")
 
+# The ELF runtime closure (K600-142). A staged package is a dest/ tree copied
+# under /opt/k600/<name>; its DT_NEEDED entries are resolved against the pool's
+# own dest/ library directories and staged into the guest's library directory,
+# which the loader searches after LD_LIBRARY_PATH.
+GUEST_LIBRARY_DIR = "/usr/lib"
+GUEST_LIBRARY_DIRS = ("/lib", "/usr/lib", "/usr/local/lib")
+LIBRARY_DIRS = ("usr/lib", "lib", "usr/lib64", "lib64")
+ELF_MAGIC = b"\x7fELF"
+ELF_CLASS_32 = 1
+ELF_CLASS_64 = 2
+ELF_DATA_LE = 1
+ELF_DATA_BE = 2
+PT_LOAD = 1
+PT_DYNAMIC = 2
+DT_NULL = 0
+DT_NEEDED = 1
+DT_STRTAB = 5
+DT_STRSZ = 10
+DT_SONAME = 14
+
 ASKPASS_SCRIPT = '#!/bin/sh\nprintf "%s\\n" "$K600_SSH_PASSWORD"\n'
 
 
@@ -76,6 +98,18 @@ class ManifestError(Exception):
         super().__init__(message)
         self.package = package
         self.path = path
+
+
+class ElfError(ValueError):
+    """A staged ELF image is truncated, malformed or not an ELF at all."""
+
+
+@dataclass(frozen=True)
+class ElfInfo:
+    """The dynamic linker names recorded in one ELF image."""
+
+    needed: tuple[str, ...]
+    soname: str | None
 
 
 @dataclass(frozen=True)
@@ -354,7 +388,10 @@ def extract_command(tar, spool, package_root):
 
 def guest_command(pkg_root, test):
     """Return the remote shell command that runs one test from the package root."""
-    prefix = f"cd {shquote(pkg_root)} && PKG_ROOT={shquote(pkg_root)}"
+    prefix = (
+        f"cd {shquote(pkg_root)} && PKG_ROOT={shquote(pkg_root)} "
+        f"LD_LIBRARY_PATH={shquote(library_path(pkg_root))}"
+    )
     if test.argv is not None:
         return prefix + " " + " ".join(shquote(word) for word in test.argv)
     return prefix + " " + shquote(GUEST_SHELL) + " " + shquote(f"{pkg_root}/{SUITE_DIR}/{test.script}")
@@ -499,6 +536,367 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def is_elf(data):
+    """Whether `data` starts with the ELF magic."""
+    return len(data) >= 4 and data[:4] == ELF_MAGIC
+
+
+def _elf_uint(data, offset, size, byteorder):
+    if offset < 0 or size < 0 or offset + size > len(data):
+        raise ElfError(f"ELF field at {offset} (+{size}) exceeds {len(data)} bytes")
+    return int.from_bytes(data[offset:offset + size], byteorder)
+
+
+def _elf_string(data, offset, limit):
+    if offset < 0 or offset >= limit:
+        raise ElfError(f"ELF string offset {offset} is outside the string table")
+    end = data.find(b"\0", offset, limit)
+    if end < 0:
+        raise ElfError("ELF string is not NUL-terminated")
+    try:
+        return data[offset:end].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ElfError(f"ELF string is not UTF-8: {error}") from error
+
+
+def _elf_vaddr_to_offset(segments, vaddr):
+    for _, p_offset, p_vaddr, p_filesz in segments:
+        if p_vaddr <= vaddr < p_vaddr + p_filesz:
+            return p_offset + (vaddr - p_vaddr)
+    raise ElfError(f"no PT_LOAD segment maps the vaddr {vaddr:#x}")
+
+
+def elf_info(data):
+    """Return the `DT_NEEDED` sonames and `DT_SONAME` of one ELF image.
+
+    The dynamic section is read through `PT_DYNAMIC` and its string table is
+    located through the `PT_LOAD` segment that maps `DT_STRTAB`, so stripped
+    images without section headers still parse.
+    """
+    if not is_elf(data):
+        raise ElfError("not an ELF image")
+    if len(data) < 16:
+        raise ElfError("truncated ELF identification")
+    klass = data[4]
+    encoding = data[5]
+    if klass not in (ELF_CLASS_32, ELF_CLASS_64):
+        raise ElfError(f"unsupported ELF class {klass}")
+    if encoding not in (ELF_DATA_LE, ELF_DATA_BE):
+        raise ElfError(f"unsupported ELF data encoding {encoding}")
+    byteorder = "little" if encoding == ELF_DATA_LE else "big"
+    if klass == ELF_CLASS_64:
+        phoff = _elf_uint(data, 32, 8, byteorder)
+        phentsize = _elf_uint(data, 54, 2, byteorder)
+        phnum = _elf_uint(data, 56, 2, byteorder)
+        minimum = 56
+    else:
+        phoff = _elf_uint(data, 28, 4, byteorder)
+        phentsize = _elf_uint(data, 42, 2, byteorder)
+        phnum = _elf_uint(data, 44, 2, byteorder)
+        minimum = 32
+    if phnum == 0:
+        return ElfInfo((), None)
+    if phentsize < minimum:
+        raise ElfError(f"program header entry size {phentsize} is below {minimum}")
+    segments = []
+    for index in range(phnum):
+        offset = phoff + index * phentsize
+        p_type = _elf_uint(data, offset, 4, byteorder)
+        if klass == ELF_CLASS_64:
+            p_offset = _elf_uint(data, offset + 8, 8, byteorder)
+            p_vaddr = _elf_uint(data, offset + 16, 8, byteorder)
+            p_filesz = _elf_uint(data, offset + 32, 8, byteorder)
+        else:
+            p_offset = _elf_uint(data, offset + 4, 4, byteorder)
+            p_vaddr = _elf_uint(data, offset + 8, 4, byteorder)
+            p_filesz = _elf_uint(data, offset + 16, 4, byteorder)
+        segments.append((p_type, p_offset, p_vaddr, p_filesz))
+    dynamic = [segment for segment in segments if segment[0] == PT_DYNAMIC]
+    if not dynamic:
+        return ElfInfo((), None)
+    _, dyn_offset, _, dyn_size = dynamic[0]
+    if dyn_offset + dyn_size > len(data):
+        raise ElfError("truncated PT_DYNAMIC segment")
+    entry_size = 16 if klass == ELF_CLASS_64 else 8
+    tag_size = 8 if klass == ELF_CLASS_64 else 4
+    needed_offsets = []
+    soname_offset = None
+    strtab_vaddr = None
+    strtab_size = None
+    for offset in range(dyn_offset, dyn_offset + dyn_size - entry_size + 1, entry_size):
+        tag = _elf_uint(data, offset, tag_size, byteorder)
+        value = _elf_uint(data, offset + tag_size, tag_size, byteorder)
+        if tag == DT_NULL:
+            break
+        if tag == DT_NEEDED:
+            needed_offsets.append(value)
+        elif tag == DT_SONAME:
+            soname_offset = value
+        elif tag == DT_STRTAB:
+            strtab_vaddr = value
+        elif tag == DT_STRSZ:
+            strtab_size = value
+    if not needed_offsets and soname_offset is None:
+        return ElfInfo((), None)
+    if strtab_vaddr is None:
+        raise ElfError("DT_NEEDED/DT_SONAME without DT_STRTAB")
+    strtab_offset = _elf_vaddr_to_offset(segments, strtab_vaddr)
+    limit = len(data)
+    if strtab_size is not None:
+        limit = min(limit, strtab_offset + strtab_size)
+    if limit < strtab_offset:
+        raise ElfError("DT_STRTAB starts beyond its DT_STRSZ")
+    needed = tuple(
+        _elf_string(data, strtab_offset + entry, limit) for entry in needed_offsets
+    )
+    soname = None
+    if soname_offset is not None:
+        soname = _elf_string(data, strtab_offset + soname_offset, limit)
+    return ElfInfo(needed, soname)
+
+
+def parse_guest_libraries(text):
+    """Map the guest's installed library names to their absolute guest paths.
+
+    The guest prints a `D:<dir>` marker before each directory listing so the
+    runner knows where a name lives without assuming the image layout. The first
+    directory that carries a name wins, matching the loader search order.
+    """
+    libraries = {}
+    directory = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("D:"):
+            directory = line[2:].strip()
+            continue
+        if directory and line not in libraries:
+            libraries[line] = f"{directory.rstrip('/')}/{line}"
+    return libraries
+
+
+@dataclass(frozen=True)
+class Provider:
+    """One `dest/` file that satisfies a soname."""
+
+    row: str
+    member: str
+    real: Path
+
+
+@dataclass(frozen=True)
+class ClosureRow:
+    """One resolved runtime dependency, as recorded in `results.json`."""
+
+    soname: str
+    provider: str
+    member: str
+    sha256: str | None = None
+    staged: str | None = None
+
+    def document(self):
+        return {
+            "soname": self.soname,
+            "provider": self.provider,
+            "member": self.member,
+            "sha256": self.sha256,
+            "staged": self.staged,
+        }
+
+
+@dataclass(frozen=True)
+class RuntimeClosure:
+    """The resolved dependency closure and the files that carry it."""
+
+    rows: tuple[ClosureRow, ...]
+    files: tuple[tuple[str, Path], ...]
+
+
+def _elf_cached(path, cache):
+    key = str(path)
+    if key in cache:
+        return cache[key]
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        raise ManifestError(f"cannot read {path}: {error}") from error
+    info = None
+    if is_elf(data):
+        try:
+            info = elf_info(data)
+        except ElfError as error:
+            raise ManifestError(f"{path}: {error}") from error
+    cache[key] = info
+    return info
+
+
+def provider_index(dest_root, row, cache):
+    """Map every library name and ELF soname under one row's `dest/` to a file.
+
+    A file is indexed by its file name and, for ELF files, by its `DT_SONAME`.
+    The package pool installs versioned files with a soname symlink, but a row
+    that ships only the versioned name is still resolvable.
+    """
+    root = Path(dest_root)
+    try:
+        root_resolved = root.resolve()
+    except OSError:
+        return {}
+    index = {}
+    for libdir in LIBRARY_DIRS:
+        try:
+            entries = sorted((root / libdir).iterdir())
+        except OSError:
+            continue
+        candidates = []
+        for entry in entries:
+            try:
+                if entry.is_dir() and not entry.is_symlink():
+                    continue
+                real = entry.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not real.is_file() or not real.is_relative_to(root_resolved):
+                continue
+            provider = Provider(row, f"{libdir}/{entry.name}", real)
+            index.setdefault(entry.name, provider)
+            candidates.append((provider, real))
+        # An exact file name wins over another file's DT_SONAME, so the closure
+        # records the versioned symlink the pool actually installs for a name.
+        for provider, real in candidates:
+            info = _elf_cached(real, cache)
+            if info is not None and info.soname:
+                index.setdefault(info.soname, provider)
+    return index
+
+
+def pool_index(build_tree, cache=None):
+    """Map the library names of every built pool row, deterministically."""
+    root = Path(build_tree)
+    cache = {} if cache is None else cache
+    index = {}
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return index
+    for entry in entries:
+        dest = entry / "dest"
+        try:
+            if not dest.is_dir():
+                continue
+        except OSError:
+            continue
+        for name, provider in provider_index(dest, entry.name, cache).items():
+            index.setdefault(name, provider)
+    return index
+
+
+def _staged_elf_info(path, root, cache):
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):
+        raise ManifestError(f"cannot resolve staged file {path}") from None
+    if not real.is_relative_to(root):
+        raise ManifestError(f"staged file {path} escapes the package dest tree")
+    if not real.is_file():
+        raise ManifestError(f"staged file {path} is not a regular file")
+    return _elf_cached(real, cache)
+
+
+def resolve_runtime(build_tree, package, staged, guest_libraries=None, pool=None):
+    """Resolve the staged ELF `DT_NEEDED` closure of one package.
+
+    A soname is satisfied by the package's own `dest/` first, then by a pool
+    row's `dest/usr/lib`/`dest/lib`/`dest/usr/lib64`/`dest/lib64`, then by the
+    guest image's installed libraries. Anything else is a hard error naming the
+    package and the soname; no row is skipped and no host library is used.
+    """
+    tree = Path(build_tree)
+    dest = tree / package.name / "dest"
+    cache = {}
+    try:
+        dest_resolved = dest.resolve()
+    except OSError as error:
+        raise ManifestError(
+            f"no dest tree for `{package.name}` at {dest}", package.name
+        ) from error
+    own = provider_index(dest, package.name, cache)
+    if pool is None:
+        pool = pool_index(tree)
+    guest = guest_libraries or {}
+    resolved = set()
+    rows = []
+    files = []
+    pending = deque()
+    for member in staged:
+        info = _staged_elf_info(dest / member, dest_resolved, cache)
+        if info is not None:
+            pending.extend(info.needed)
+    while pending:
+        soname = pending.popleft()
+        if soname in resolved:
+            continue
+        if "/" in soname or soname in (".", ".."):
+            raise ManifestError(
+                f"{package.name}: `{soname}` is not a plain library name",
+                package.name,
+            )
+        provider = own.get(soname) or pool.get(soname)
+        if provider is not None:
+            resolved.add(soname)
+            rows.append(ClosureRow(
+                soname, provider.row, provider.member, sha256_file(provider.real),
+                f"{GUEST_LIBRARY_DIR}/{soname}",
+            ))
+            files.append((soname, provider.real))
+            info = _elf_cached(provider.real, cache)
+            if info is not None:
+                pending.extend(info.needed)
+            continue
+        if soname in guest:
+            resolved.add(soname)
+            rows.append(ClosureRow(soname, "@guest", guest[soname]))
+            continue
+        raise ManifestError(
+            f"{package.name}: no provider for `{soname}` in the package pool "
+            f"or the guest image",
+            package.name,
+        )
+    return RuntimeClosure(tuple(rows), tuple(files))
+
+
+def library_path(package_root):
+    """The per-test `LD_LIBRARY_PATH`: staged package libs, then the guest dir."""
+    root = str(package_root)
+    prefix = "" if root == "/" else root.rstrip("/")
+    entries = [f"{prefix}/usr/lib", f"{prefix}/lib", GUEST_LIBRARY_DIR]
+    return ":".join(dict.fromkeys(entries))
+
+
+def runtime_document(closure, package_root):
+    """The `runtime` member recorded in `results.json` for one package."""
+    return {
+        "library_path": library_path(package_root),
+        "closure": [row.document() for row in closure.rows],
+    }
+
+
+def build_library_payload(libraries):
+    """Build the flat tar payload of closure files for the guest library dir."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for soname in sorted(libraries):
+            source = Path(libraries[soname])
+            info = archive.gettarinfo(str(source), arcname=soname)
+            info.mode = 0o755
+            info = _tar_filter(info)
+            with open(source, "rb") as handle:
+                archive.addfile(info, handle)
+    return buffer.getvalue()
+
+
 def channel_dropped(exit_code, stderr):
     """Whether an SSH command lost the guest channel instead of running."""
     if exit_code not in (255, 124):
@@ -541,6 +939,7 @@ class Guest:
         self.port = None
         self.askpass = None
         self.boots = 0
+        self.libraries = {}
 
     def start(self, ready_timeout):
         """Boot the image and return True once the SSH channel answers."""
@@ -585,6 +984,12 @@ class Guest:
                 self.port, SSH_PASSWORD, "echo K600-SSH-OK", 15, 15
             )
             if exit_code == 0 and "K600-SSH-OK" in output:
+                try:
+                    self.libraries = self.read_libraries()
+                except ManifestError as error:
+                    print(f"guest: boot {self.boots} {error}", flush=True)
+                    self.stop()
+                    return False
                 print(f"guest: boot {self.boots} SSH ready", flush=True)
                 return True
             if self.process.poll() is not None:
@@ -593,6 +998,25 @@ class Guest:
         print(f"guest: boot {self.boots} SSH channel did not answer", flush=True)
         self.stop()
         return False
+
+    def read_libraries(self):
+        """Snapshot the libraries the guest image already provides.
+
+        The snapshot is taken once at boot, before any package is staged, so a
+        later staged file cannot hide a genuinely missing provider. The loader
+        search order (`/lib`, `/usr/lib`, `/usr/local/lib`) decides the mapping.
+        """
+        command = (
+            "for d in " + " ".join(GUEST_LIBRARY_DIRS) + "; do "
+            "printf 'D:%s\\n' \"$d\"; ls -1 \"$d\" 2>/dev/null; done; true"
+        )
+        exit_code, stdout, stderr = self.ssh(command, b"", timeout=60)
+        if exit_code != 0:
+            raise ManifestError(
+                f"guest library inventory failed: exit={exit_code} "
+                f"stderr={stderr[-200:]!r}"
+            )
+        return parse_guest_libraries(stdout.decode("utf-8", "replace"))
 
     def _write_askpass(self):
         path = self.workspace / "askpass.sh"
@@ -673,6 +1097,7 @@ class Runner:
         self.killed_after = None
         self.image = {}
         self.error = None
+        self.providers = None
 
     def log(self, message):
         print(f"run: {message}", flush=True)
@@ -744,13 +1169,18 @@ class Runner:
         self.log(f"bootstrap tar {len(data)} bytes in {seconds:.1f}s (attempt {attempts})")
 
     def stage(self, package):
-        """Stream one package payload into the guest."""
+        """Stream one package payload and its runtime closure into the guest."""
         if self.options.mode == "installed":
-            return [], 0
-        payload = build_payload(
-            Path(self.options.build_tree) / package.name / "dest", package,
-            self.options.scripts_dir,
+            return [], 0, None
+        tree = Path(self.options.build_tree)
+        dest = tree / package.name / "dest"
+        members = resolve_files(dest, package)
+        if self.providers is None:
+            self.providers = pool_index(tree)
+        closure = resolve_runtime(
+            tree, package, members, self.guest.libraries, pool=self.providers,
         )
+        payload = build_payload(dest, package, self.options.scripts_dir)
         package_root = f"{BASE}/{package.name}"
         # The stdin sink is the guest's ramfs spool file, not the UFS extraction:
         # the channel stays drained while the payload is written, and the
@@ -764,7 +1194,22 @@ class Runner:
                 f"{package.name}: extraction failed (exit {exit_code}): {stderr.decode('utf-8', 'replace')[-400:]}",
                 package.name,
             )
-        return resolve_files(Path(self.options.build_tree) / package.name / "dest", package), attempts
+        if closure.files:
+            library_payload = build_library_payload(dict(closure.files))
+            library_spool = f"/tmp/k600-{package.name}-libs.tar"
+            self.stream(library_spool, library_payload, f"  {package.name} libs:", 900)
+            command = extract_command(BOOTSTRAP_TAR, library_spool, GUEST_LIBRARY_DIR)
+            exit_code, stdout, stderr = self.guest.ssh(command, b"", timeout=120)
+            if exit_code != 0:
+                raise ManifestError(
+                    f"{package.name}: runtime closure extraction failed "
+                    f"(exit {exit_code}): {stderr.decode('utf-8', 'replace')[-400:]}",
+                    package.name,
+                )
+            self.log(
+                f"  {package.name}: staged {len(closure.files)} runtime library file(s)"
+            )
+        return members, attempts, closure
 
     def run_test(self, package, test):
         """Run one test over the SSH channel and return its result row."""
@@ -803,11 +1248,12 @@ class Runner:
         started = time.monotonic()
         staged = []
         attempts = 0
+        runtime = None
         rows = []
         status = "pass"
         error = None
         try:
-            staged, attempts = self.stage(package)
+            staged, attempts, runtime = self.stage(package)
             for test in package.tests:
                 row = self.run_test(package, test)
                 rows.append(row)
@@ -826,6 +1272,10 @@ class Runner:
             "files": staged,
             "stage_attempts": attempts,
             "artifacts": self.artifact_hashes(package, staged),
+            "runtime": (
+                None if runtime is None
+                else runtime_document(runtime, f"{BASE}/{package.name}")
+            ),
             "status": status,
             "error": error,
             "duration_s": round(time.monotonic() - started, 1),
@@ -954,6 +1404,14 @@ def write_markdown(path, document):
                 lines.extend(["", "stderr:", "```", test["stderr_tail"].rstrip(), "```"])
         if package.get("error"):
             lines.extend(["", f"Error: {package['error']}"])
+        runtime = package.get("runtime")
+        if runtime:
+            lines.extend(["", "Runtime closure:", ""])
+            for row in runtime["closure"]:
+                lines.append(
+                    f"- `{row['soname']}` <- {row['provider']} "
+                    f"(`{row['member']}`, staged at `{row['staged']}`)"
+                )
     if document["uncovered"]:
         lines.extend(["", "## Uncovered built rows", ""])
         lines.append(", ".join(document["uncovered"]))
