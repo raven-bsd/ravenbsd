@@ -6,7 +6,7 @@
 # expansion, through the installed pkgconf and its shared library.
 set -eu
 
-export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PKG_ROOT/usr/lib"
 export PKG_CONFIG_PATH="$PKG_ROOT"
 
 cat > demo.pc <<'EOF'

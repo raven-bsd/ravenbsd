@@ -9,7 +9,7 @@
 set -eu
 
 export PYTHONHOME="$PKG_ROOT/usr"
-export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PKG_ROOT/usr/lib"
 export PYTHONHASHSEED=0
 export PYTHONDONTWRITEBYTECODE=1
 printf '30\n10\n20\n' > numbers.txt
