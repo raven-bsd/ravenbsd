@@ -70,19 +70,19 @@ BIN_PREF = {
     "tar": "tar",
     "curl": "curl",
     "openssl": "openssl",
-    "jq": "jq",
+    "bind9": "dig",
+    "libdeflate": "libdeflate-gzip",
+    "mbedtls": "selftest",
+    "mtools": "mtoolstest",
 }
+# The 0.1.0 UFS image carries only the loader and libc.so.1.  Every other
+# DT_NEEDED name (including the compat sonames the packages link against and
+# the C++ runtime's libgcc_s.so.1) must be staged from the built row or from
+# the sysroot; treating them as base-provided made the loader look in /lib for
+# a file that was never put there.
 BASE_LIBS = {
     "libc.so.1",
-    "libm.so.6",
-    "libpthread.so.0",
-    "libdl.so.2",
-    "librt.so.1",
-    "libcrypt.so.1",
-    "libutil.so.1",
-    "libresolv.so.2",
-    "libgcc_s.so.1",
-    "libssp.so.0",
+    "ld-elf.so.1",
 }
 
 # The installed app binary, or the build-tree binary when the row has no install
@@ -132,9 +132,9 @@ COMMANDS = {
     "tcl": "{bin} -c 'puts k600-tcl-ok'",
     "cmake": "{bin} -E echo k600-cmake-ok",
     "ninja": "{bin} -t list",
-    "make": "{bin} -f /dev/null",
+    "make": "echo 'all:; echo k600-make-ok' > /tmp/k600.mk; {bin} -f /tmp/k600.mk",
     "rustc-cargo": "{bin} --print target-list",
-    "m4": "echo 'define(x,ok)x' | {bin}",
+    "m4": "echo 'define(x,ok)x' > /tmp/k600.m4; {bin} /tmp/k600.m4",
     "patch": "{bin} --help",
     "diffutils": "{bin} /etc/passwd /etc/passwd",
     "findutils": "{bin} /etc -maxdepth 1 -name passwd",
@@ -164,7 +164,7 @@ COMMANDS = {
     "htop": "{bin} --help",
     "psmisc": "{bin} --help",
     "dosfstools": "{bin} --help",
-    "e2fsprogs": "{bin} --help",
+    "e2fsprogs": "{bin} /etc/passwd",
     "ethtool": "{bin} --help",
     "chrony": "{bin} --help",
     "openntpd": "{bin} -h",
@@ -172,16 +172,18 @@ COMMANDS = {
     "mosquitto": "{bin} -h",
     "tinyproxy": "{bin} -h",
     "unbound": "{bin} -h",
-    "haproxy": "{bin} -h",
-    "dnsmasq": "{bin} --help",
+    "haproxy": "{bin} -v",
+    "dnsmasq": "{bin} --test --conf-file=/dev/null --no-daemon",
+    "bind9": "{bin} -h",
     "nginx": "{bin} -h",
     "ldns": "{bin} --help",
     "pcre2": "{bin} --help",
     "libarchive": "{bin} --help",
     "brotli": "{bin} --help",
-    "libdeflate": "{bin} --help",
+    "libdeflate": "{bin} -V",
     "toybox": "{bin} --help",
-    "bzip2": "{bin} -h",
+    "mbedtls": "{bin}",
+    "mtools": "{bin}",
 }
 
 
@@ -222,16 +224,28 @@ class SerialLite:
             self.text = S786.strip_ansi(bytes(self.raw))
 
     def expect(self, pattern: str, timeout: int, stage: str) -> str:
+        return self.expect_after(0, pattern, timeout, stage)
+
+    def expect_after(self, start: int, pattern: str, timeout: int, stage: str) -> int:
+        """Wait for `pattern` at or after `start`; return the match end offset.
+
+        The guest shell echoes the typed command, and a wrapped echo can end a
+        line with the command's own marker.  Searching from a captured offset
+        (the previous row's last output, or the real status line) keeps a match
+        on the echoed command from ending a row too early.
+        """
         regex = re.compile(pattern, re.MULTILINE)
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            if regex.search(self.text):
-                return self.text
+            match = regex.search(self.text, start)
+            if match is not None:
+                return match.end()
             if time.monotonic() > self.deadline:
                 raise GuestFailure(stage, "gate total timeout expired")
             self.drain()
-            if regex.search(self.text):
-                return self.text
+            match = regex.search(self.text, start)
+            if match is not None:
+                return match.end()
             if self.process.poll() is not None:
                 raise GuestFailure(
                     stage,
@@ -240,8 +254,18 @@ class SerialLite:
         raise GuestFailure(stage, f"timeout {timeout}s waiting for `{pattern}`")
 
     def send(self, line: str) -> None:
-        self.process.stdin.write((line + "\n").encode())
-        self.process.stdin.flush()
+        self.send_raw((line + "\n").encode())
+
+    def send_raw(self, data: bytes) -> None:
+        if self.process.poll() is not None:
+            raise GuestFailure(
+                "session", f"QEMU exited with {self.process.returncode}"
+            )
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+        except (BrokenPipeError, OSError) as error:
+            raise GuestFailure("session", f"QEMU stdin closed: {error}") from error
 
 
 def qemu_start(esp: Path, disk: Path, accel: str, smp: int, out: Path, total: int):
@@ -282,10 +306,20 @@ def boot_to_shell(serial: SerialLite, timeout: int = 240) -> None:
 
 
 def guest_run(serial: SerialLite, command: str, marker: str, timeout: int, stage: str) -> str:
+    """Run one command and return only its own serial segment.
+
+    The command prints `K600-STATUS=<n>` after the application exits and the
+    unique marker after the trace drains.  Waiting for the digit-bearing status
+    line first (the echoed command only carries the literal `$?`) prevents a
+    wrapped echo of the application command from ending the row before it runs.
+    """
     start = len(serial.text)
     serial.send(command)
-    serial.expect(rf"(?m)^{re.escape(marker)}$", timeout, stage)
-    return serial.text[start:]
+    status_end = serial.expect_after(start, r"K600-STATUS=\d+", timeout, stage)
+    marker_end = serial.expect_after(
+        status_end, rf"(?m)^{re.escape(marker)}$", timeout, stage
+    )
+    return serial.text[start:marker_end]
 
 
 def shutdown(process: subprocess.Popen, serial: SerialLite) -> None:
@@ -317,6 +351,16 @@ def is_script(path: Path) -> bool:
             return handle.read(2) == b"#!"
     except OSError:
         return False
+
+
+def script_interp(path: Path) -> str | None:
+    """Return the shebang interpreter path of a script, if it has one."""
+    try:
+        first = path.read_bytes().split(b"\n", 1)[0].decode("utf-8", "replace")
+    except OSError:
+        return None
+    match = re.match(r"#!\s*(\S+)", first)
+    return match.group(1) if match else None
 
 
 def exec_files(folder: Path) -> list[Path]:
@@ -412,10 +456,11 @@ def read_needed(path: Path) -> list[str]:
 
 def lib_index() -> dict[str, Path]:
     index: dict[str, Path] = {}
+    lib_dirs = ("dest/usr/lib", "dest/usr/lib64", "dest/lib", "dest/lib64")
     for package in OUT_ROOT.iterdir():
         if not package.is_dir():
             continue
-        for base in (package / "dest/usr/lib", package / "dest/lib"):
+        for base in (package / sub for sub in lib_dirs):
             if base.is_dir():
                 for path in base.glob("*.so*"):
                     if path.is_file():
@@ -486,7 +531,7 @@ def probe_row(name: str, index: dict[str, Path]) -> dict:
             "name": name,
             "mode": "dlopen",
             "binary": None,
-            "argv": f"/opt/k600/bin/k600-dlopen /opt/k600/lib/{shared.name}",
+            "argv": f"/opt/k600/bin/k600-dlopen /lib/{shared.name}",
             "libs": [],
             "shared": shared,
         }
@@ -548,14 +593,17 @@ def stage_group(
 ) -> tuple[Path, dict[str, list[str]]]:
     image = out / f"root-group-{group_index}.img"
     shutil.copyfile(base_disk, image)
-    inject(image, ["mkdir", "/opt/k600/lib", "--parents"])
     inject(image, ["mkdir", "/opt/k600/bin", "--parents"])
     # The UFS payload does not carry the dynamic loader in /libexec; the
     # bootstrap initfs carries it. Stage the shared runtime in the writable
-    # UFS root so every injected dynamic app can exec.
+    # UFS root so every injected dynamic app can exec.  The loader resolves a
+    # DT_NEEDED name against /lib first and only accepts that candidate, so the
+    # package libraries are staged into /lib as well; the row's own copy stays
+    # in /opt/k600/lib for the dlopen rows that address it directly.
     sysroot = ROOT / "build/x86_64/sysroot"
     inject(image, ["mkdir", "/libexec", "--parents"])
     inject(image, ["mkdir", "/lib", "--parents"])
+    inject(image, ["mkdir", "/opt/k600/lib", "--parents"])
     inject(image, ["mkdir", "/usr/bin", "--parents"])
     inject(image, ["put", str(sysroot / "libexec/ld-elf.so.1"), "/libexec/ld-elf.so.1", "--mode", "0755", "--parents"])
     inject(image, ["put", str(sysroot / "lib/libc.so.1"), "/lib/libc.so.1", "--mode", "0755", "--parents"])
@@ -575,8 +623,8 @@ def stage_group(
             source = shared
             dest = probe_dir / f"{name}-{shared.name}"
             stage_copy(source, dest, "lib")
-            inject(image, ["put", str(dest), f"/opt/k600/lib/{shared.name}", "--mode", "0755", "--parents"])
             libs, missing = collect_libs(shared, index)
+            inject(image, ["put", str(dest), f"/lib/{shared.name}", "--mode", "0755", "--parents"])
         else:
             source = row["binary"]
             dest = probe_dir / f"{name}-{source.name}"
@@ -585,23 +633,66 @@ def stage_group(
             row["bin_path"] = f"/opt/k600/bin/{name}/{source.name}"
             libs, missing = collect_libs(source, index)
             if row["mode"] == "script":
-                perl = find_binary("perl")
-                if perl is not None:
-                    perl_dest = probe_dir / "perl"
-                    stage_copy(perl, perl_dest, "bin")
-                    inject(image, ["put", str(perl_dest), "/usr/bin/perl", "--mode", "0755", "--parents"])
-                    perl_libs, perl_missing = collect_libs(perl, index)
-                    libs.extend(perl_libs)
-                    missing.extend(perl_missing)
+                interp = script_interp(source)
+                row["interp"] = interp
+                interpreter: Path | None = None
+                interp_path = interp
+                if interp is not None and interp.endswith("/perl"):
+                    interpreter = find_binary("perl")
+                    interp_path = "/usr/bin/perl"
+                elif interp is not None and interp.endswith("bash"):
+                    interpreter = find_binary("bash")
+                    interp_path = "/bin/bash"
+                if interpreter is not None and interp_path is not None:
+                    interp_dest = probe_dir / f"{name}-interp-{interpreter.name}"
+                    stage_copy(interpreter, interp_dest, "bin")
+                    inject(
+                        image,
+                        [
+                            "put",
+                            str(interp_dest),
+                            interp_path,
+                            "--mode",
+                            "0755",
+                            "--parents",
+                        ],
+                    )
+                    interp_libs, interp_missing = collect_libs(interpreter, index)
+                    libs.extend(interp_libs)
+                    missing.extend(interp_missing)
+                row["interp_path"] = interp_path
         for lib in libs:
             dest = probe_dir / f"{name}-{lib.name}"
             if dest.exists():
                 continue
             stage_copy(lib, dest, "lib")
-            inject(image, ["put", str(dest), f"/opt/k600/lib/{lib.name}", "--mode", "0755", "--parents"])
+            inject(image, ["put", str(dest), f"/lib/{lib.name}", "--mode", "0755", "--parents"])
         row["missing_libs"] = sorted(set(missing))
         staged[name] = sorted(set(lib.name for lib in libs))
     return image, staged
+
+
+def group_rows(rows: list[dict], per_group: int, limit: int) -> list[list[dict]]:
+    """Split rows into batches bounded by both payload bytes and row count."""
+    groups: list[list[dict]] = []
+    current: list[dict] = []
+    current_size = 0
+    per_group = max(1, per_group)
+    for row in rows:
+        size = 0
+        if row.get("binary"):
+            size += row["binary"].stat().st_size
+        if row.get("shared"):
+            size += row["shared"].stat().st_size
+        if current and (current_size + size > limit or len(current) >= per_group):
+            groups.append(current)
+            current = []
+            current_size = 0
+        current.append(row)
+        current_size += size
+    if current:
+        groups.append(current)
+    return groups
 
 
 def run_group(
@@ -613,18 +704,30 @@ def run_group(
     accel: str,
     smp: int,
     total: int,
-) -> list[dict]:
+    row_timeout: int,
+) -> tuple[list[dict], list[dict], str | None]:
+    """Run one batch in one guest.
+
+    Returns `(results, pending, fatal)`.  A row that times out is interrupted
+    with Ctrl-C and recorded; the batch continues.  If the guest itself dies
+    (QEMU exit, lost prompt after the interrupt, group deadline), the rows that
+    have not run are returned as `pending` so the caller can boot a fresh guest
+    for them instead of losing the rest of the batch.
+    """
     process, serial, vars_path = qemu_start(esp, image, accel, smp, out, total)
     results: list[dict] = []
+    pending: list[dict] = list(rows)
+    fatal: str | None = None
     try:
         boot_to_shell(serial)
-        first = next((row for row in rows if row["mode"] != "none"), None)
+        first = next((row for row in pending if row["mode"] != "none"), None)
         if first is not None:
-            target = first.get("bin_path") or f"/opt/k600/lib/{first.get('shared').name if first.get('shared') else ''}"
+            target = first.get("bin_path") or f"/lib/{first.get('shared').name if first.get('shared') else ''}"
             serial.send(f"ls -l {target} /libexec/ld-elf.so.1 /lib/libc.so.1; echo K600-DIAG")
             serial.expect(r"(?m)^K600-DIAG$", 60, "diagnostic")
             (out / "boot-diag.txt").write_text(serial.text[-4000:], encoding="utf-8")
-        for row in rows:
+        while pending:
+            row = pending[0]
             name = row["name"]
             if row["mode"] == "none":
                 results.append(
@@ -635,9 +738,14 @@ def run_group(
                         "cause": "no executable or shared object in the install or build tree",
                     }
                 )
+                pending.pop(0)
                 continue
             argv = row["argv"]
-            if row["mode"] in ("exec", "script"):
+            if row["mode"] == "script":
+                runner = row.get("interp_path") or ""
+                target = f"{runner} {row.get('bin_path', '')}".strip()
+                argv = row["argv"].replace("{bin}", target)
+            elif row["mode"] == "exec":
                 argv = row["argv"].replace("{bin}", row.get("bin_path", row["argv"]))
             marker = f"K600-DONE-{re.sub(r'[^A-Za-z0-9]', '-', name)}"
             env = "LD_LIBRARY_PATH=/opt/k600/lib:/usr/lib:/lib"
@@ -651,9 +759,24 @@ def run_group(
             segment = ""
             failure = None
             try:
-                segment = guest_run(serial, command, marker, 240, name)
+                segment = guest_run(serial, command, marker, row_timeout, name)
             except GuestFailure as error:
                 failure = str(error)
+                # A row timeout leaves the shell mid-command.  Interrupt the
+                # foreground job and wait for a fresh prompt so the rest of the
+                # batch still runs.  If the shell does not come back, the guest
+                # is dead: return the unrun rows to the caller.
+                recovered = False
+                if process.poll() is None:
+                    try:
+                        serial.send_raw(b"\x03")
+                        serial.send("")
+                        serial.expect(S786.SHELL_PROMPT, 15, name)
+                        recovered = True
+                    except GuestFailure:
+                        recovered = False
+                if not recovered:
+                    fatal = failure
             row_dir = out / name
             row_dir.mkdir(parents=True, exist_ok=True)
             (row_dir / "serial.trace").write_text(segment, encoding="utf-8")
@@ -664,9 +787,19 @@ def run_group(
                 match = re.search(r"syscall=(\d+)", line)
                 if not match:
                     continue
-                name = SYSCALLS.get(int(match.group(1)), f"syscall-{match.group(1)}")
-                if name in {"execve", "openat", "open", "mmap", "read", "fstat", "newfstatat"}:
-                    loader.append(f"{name} {line}")
+                syscall_name = SYSCALLS.get(
+                    int(match.group(1)), f"syscall-{match.group(1)}"
+                )
+                if syscall_name in {
+                    "execve",
+                    "openat",
+                    "open",
+                    "mmap",
+                    "read",
+                    "fstat",
+                    "newfstatat",
+                }:
+                    loader.append(f"{syscall_name} {line}")
             (row_dir / "loader-trace.txt").write_text("\n".join(loader) + "\n", encoding="utf-8")
             dtrace = [
                 line for line in segment.splitlines() if line.startswith("dtrace:")
@@ -682,7 +815,7 @@ def run_group(
                         "pass"
                         if exit_status == 0 and failure is None
                         else "fail"
-                        if failure is None
+                        if failure is None or failure.startswith("timeout ")
                         else "gate-fail"
                     ),
                     "missing_libs": row.get("missing_libs", []),
@@ -693,14 +826,17 @@ def run_group(
                     "failure": failure,
                 }
             )
+            pending.pop(0)
+            if fatal is not None:
+                break
     except GuestFailure as error:
-        results.append({"name": "group", "status": "gate-fail", "cause": str(error)})
+        fatal = str(error)
     finally:
         if process.poll() is None:
             shutdown(process, serial)
         vars_path.unlink(missing_ok=True)
     (out / f"group-{group_index}-serial.log").write_bytes(bytes(serial.raw))
-    return results
+    return results, pending, fatal
 
 
 def run_boot_only(args: argparse.Namespace) -> int:
@@ -716,7 +852,7 @@ def run_boot_only(args: argparse.Namespace) -> int:
         boot_to_shell(serial)
         listing = guest_run(
             serial,
-            "/bin/dtrace -l; echo K600-DONE-LIST",
+            "/bin/dtrace -l; echo K600-STATUS=$?; echo K600-DONE-LIST",
             "K600-DONE-LIST",
             120,
             "dtrace-list",
@@ -750,14 +886,27 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--results", required=True)
     parser.add_argument("--esp", required=True)
     parser.add_argument("--disk", required=True)
-    parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="artifact directory; defaults to <results>/guest",
+    )
     parser.add_argument("--accel", default="kvm", choices=("kvm", "tcg"))
     parser.add_argument("--smp", type=int, default=2)
-    parser.add_argument("--total-timeout", type=int, default=900)
+    parser.add_argument(
+        "--total-timeout",
+        type=int,
+        default=0,
+        help="per-group cap; 0 derives boot + rows*row-timeout + margin",
+    )
+    parser.add_argument("--row-timeout", type=int, default=60)
+    parser.add_argument("--rows-per-group", type=int, default=16)
     parser.add_argument("--max-group-mb", type=int, default=70)
     parser.add_argument("--only", default=None, help="comma-separated package names")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args(argv)
+    if args.out is None:
+        args.out = str(Path(args.results) / "guest")
     if args.boot_only:
         return run_boot_only(args)
 
@@ -778,29 +927,20 @@ def main(argv: list[str]) -> int:
         wanted = {name.strip() for name in args.only.split(",") if name.strip()}
         built = [name for name in built if name in wanted]
     rows = [probe_row(name, index) for name in built]
-    groups: list[list[dict]] = []
-    current: list[dict] = []
-    current_size = 0
-    limit = args.max_group_mb * 1024 * 1024
-    for row in rows:
-        size = 0
-        if row["binary"]:
-            size += row["binary"].stat().st_size
-        if row.get("shared"):
-            size += row["shared"].stat().st_size
-        if current and current_size + size > limit:
-            groups.append(current)
-            current = []
-            current_size = 0
-        current.append(row)
-        current_size += size
-    if current:
-        groups.append(current)
+    groups = group_rows(rows, args.rows_per_group, args.max_group_mb * 1024 * 1024)
 
     matrix: list[dict] = []
-    for group_index, group in enumerate(groups):
+    queue: list[list[dict]] = list(groups)
+    group_index = 0
+    while queue:
+        group = queue.pop(0)
         group_dir = out / f"group-{group_index}"
         group_dir.mkdir(parents=True, exist_ok=True)
+        # One boot plus one bounded command per row; the 240 s boot allowance
+        # covers firmware, the UFS pivot and login on a cold image.
+        group_timeout = args.total_timeout or (
+            240 + len(group) * args.row_timeout + 120
+        )
         try:
             image, staged = stage_group(
                 group_dir, group_index, Path(args.disk), group, index, dlopen
@@ -816,22 +956,39 @@ def main(argv: list[str]) -> int:
                     }
                 )
             (group_dir / "stage-failure.txt").write_text(str(error) + "\n", encoding="utf-8")
+            group_index += 1
             continue
-        matrix.extend(
-            run_group(
-                group_dir,
-                group_index,
-                Path(args.esp),
-                image,
-                group,
-                args.accel,
-                args.smp,
-                args.total_timeout,
-            )
+        results, pending, fatal = run_group(
+            group_dir,
+            group_index,
+            Path(args.esp),
+            image,
+            group,
+            args.accel,
+            args.smp,
+            group_timeout,
+            args.row_timeout,
         )
+        matrix.extend(results)
         (group_dir / "staged.json").write_text(
             json.dumps(staged, indent=2) + "\n", encoding="utf-8"
         )
+        group_index += 1
+        if pending:
+            if not results:
+                # The guest never reached this batch.  Record the head row so
+                # the queue makes progress, and retry the rest in a new guest.
+                head = pending.pop(0)
+                matrix.append(
+                    {
+                        "name": head["name"],
+                        "mode": head["mode"],
+                        "status": "gate-fail",
+                        "cause": fatal or "guest batch never started",
+                    }
+                )
+            if pending:
+                queue.insert(0, pending)
     record = {
         "ticket": "K600-122",
         "candidate": subprocess.run(
