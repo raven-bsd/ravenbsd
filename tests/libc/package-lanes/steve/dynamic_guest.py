@@ -556,8 +556,9 @@ def stage_group(
     sysroot = ROOT / "build/x86_64/sysroot"
     inject(image, ["mkdir", "/libexec", "--parents"])
     inject(image, ["mkdir", "/lib", "--parents"])
-    inject(image, ["put", str(sysroot / "libexec/ld-elf.so.1"), "/libexec/ld-elf.so.1", "--mode", "0755"])
-    inject(image, ["put", str(sysroot / "lib/libc.so.1"), "/lib/libc.so.1", "--mode", "0755"])
+    inject(image, ["mkdir", "/usr/bin", "--parents"])
+    inject(image, ["put", str(sysroot / "libexec/ld-elf.so.1"), "/libexec/ld-elf.so.1", "--mode", "0755", "--parents"])
+    inject(image, ["put", str(sysroot / "lib/libc.so.1"), "/lib/libc.so.1", "--mode", "0755", "--parents"])
     probe_dir = out / f"stage-{group_index}"
     probe_dir.mkdir(parents=True, exist_ok=True)
     staged: dict[str, list[str]] = {}
@@ -574,7 +575,7 @@ def stage_group(
             source = shared
             dest = probe_dir / f"{name}-{shared.name}"
             stage_copy(source, dest, "lib")
-            inject(image, ["put", str(dest), f"/opt/k600/lib/{shared.name}", "--mode", "0755"])
+            inject(image, ["put", str(dest), f"/opt/k600/lib/{shared.name}", "--mode", "0755", "--parents"])
             libs, missing = collect_libs(shared, index)
         else:
             source = row["binary"]
@@ -588,7 +589,7 @@ def stage_group(
                 if perl is not None:
                     perl_dest = probe_dir / "perl"
                     stage_copy(perl, perl_dest, "bin")
-                    inject(image, ["put", str(perl_dest), "/usr/bin/perl", "--mode", "0755"])
+                    inject(image, ["put", str(perl_dest), "/usr/bin/perl", "--mode", "0755", "--parents"])
                     perl_libs, perl_missing = collect_libs(perl, index)
                     libs.extend(perl_libs)
                     missing.extend(perl_missing)
@@ -597,7 +598,7 @@ def stage_group(
             if dest.exists():
                 continue
             stage_copy(lib, dest, "lib")
-            inject(image, ["put", str(dest), f"/opt/k600/lib/{lib.name}", "--mode", "0755"])
+            inject(image, ["put", str(dest), f"/opt/k600/lib/{lib.name}", "--mode", "0755", "--parents"])
         row["missing_libs"] = sorted(set(missing))
         staged[name] = sorted(set(lib.name for lib in libs))
     return image, staged
