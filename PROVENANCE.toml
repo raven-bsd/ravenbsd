@@ -4329,6 +4329,17 @@ modified = true
 notes = "Vec node + DsoRefs add_ref/drop_ref; LIFO before TSD destructors (RD-21)."
 
 [[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/stdlib/atexit_thread.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/stdlib/cxa_thread_atexit_impl.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-02"
+modified = true
+notes = "Thread-local destructor list in a pthread-key TSD slot; __cxa_thread_atexit and _impl; four iteration rounds; the donor _rtld_addr_phdr unload check is a loader seam not yet exposed."
+
+[[import]]
 path = "libc/ravenlibc/crates/raven-libc-stdlib/src/exit/sequence.rs"
 upstream = "openbsd"
 upstream_path = "lib/libc/stdlib/exit.c"
