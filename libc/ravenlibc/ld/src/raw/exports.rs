@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use raven_libc_elf::{MemView, ObjId, ObjView};
 
 use crate::dlfcn::{RTLD_DEFAULT, RTLD_NEXT};
-use crate::loadobj::{LoadedObject, Loader, MAX_DEPS, MAX_OBJECTS, Name};
+use crate::loadobj::{LoadedObject, Loader, MAX_DEPS, MAX_DAGS, MAX_OBJECTS, Name};
 use crate::main_flow::register_main;
 use crate::mapper::Mapped;
 use crate::raw::applier::LiveApplier;
@@ -64,6 +64,7 @@ struct StartAux<'a> {
     entry: usize,
     exec_name: &'a [u8],
     libc_offset: u64,
+    library_path: &'a [u8],
 }
 
 fn fail(message: &[u8]) -> ! {
@@ -160,6 +161,12 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
     let name_pointer = if execfn != 0 { execfn } else { argv0 };
     // SAFETY: the chosen pointer is a NUL-terminated start-stack string.
     let exec_name = unsafe { stack_string(name_pointer) };
+    // SAFETY: `envp` points at the NUL-terminated environment array measured above and the
+    // start stack lives for the process lifetime.
+    let library_path = unsafe {
+        crate::main_flow::env_value(envp as *const *const u8, b"LD_LIBRARY_PATH")
+    }
+    .unwrap_or(b"");
     Some(StartAux {
         phdr,
         phnum: u16::try_from(phnum).ok()?,
@@ -167,6 +174,7 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
         entry,
         exec_name,
         libc_offset,
+        library_path,
     })
 }
 
@@ -294,6 +302,8 @@ fn register_loader_object(loader: &mut TargetLoader, base: usize) -> Option<ObjI
         name_count: 0,
         deps: [ObjId(u32::MAX); MAX_DEPS],
         dep_count: 0,
+        dldags: [ObjId(u32::MAX); MAX_DAGS],
+        dldag_count: 0,
         refcount: 1,
         nodelete: true,
         tls_offset: 0,
@@ -332,6 +342,15 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
     };
     if aux.libc_offset != 0 && !crate::raw::libc::map_premapped(loader, aux.libc_offset) {
         sys::debug_write(b"ld-elf.so.1: libc pre-map failed; using the file server\n");
+    }
+    // FreeBSD `rtld-elf/rtld.c` reads `LD_LIBRARY_PATH` before the dependency closure; the
+    // search list must exist before the first `DT_NEEDED` name is resolved.
+    if loader.trust {
+        for directory in aux.library_path.split(|byte| *byte == b':') {
+            if !directory.is_empty() {
+                let _ = loader.add_library_path(directory);
+            }
+        }
     }
     absolutize_dynamic(loader, main);
     if loader.load_needed_objects(main).is_err() {
