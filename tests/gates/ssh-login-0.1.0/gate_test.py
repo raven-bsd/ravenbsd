@@ -11,8 +11,10 @@ failed PTY request must never be reported as a successful SSH login.
 
 from __future__ import annotations
 
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import gate
 
@@ -139,6 +141,34 @@ class AskpassTest(unittest.TestCase):
     def test_askpass_helper_ships_beside_the_gate(self) -> None:
         self.assertEqual(gate.ASKPASS.parent, Path(gate.__file__).resolve().parent)
         self.assertTrue(gate.ASKPASS.is_file())
+
+
+class BannerTest(unittest.TestCase):
+    def test_banner_retries_after_an_empty_hostfwd_accept(self) -> None:
+        class Probe:
+            def __init__(self, data: bytes) -> None:
+                self.data = data
+
+            def __enter__(self) -> Probe:
+                return self
+
+            def __exit__(self, *exc: object) -> bool:
+                return False
+
+            def settimeout(self, _timeout: float) -> None:
+                pass
+
+            def recv(self, _size: int) -> bytes:
+                return self.data
+
+        probes = [Probe(b""), Probe(b"SSH-2.0-OpenSSH_10.6\r\n")]
+        with (
+            mock.patch("gate.socket.create_connection", side_effect=lambda *a, **k: probes.pop(0)),
+            mock.patch("gate.time.sleep", return_value=None),
+        ):
+            self.assertEqual(
+                gate.banner(2222, time.monotonic() + 5), "SSH-2.0-OpenSSH_10.6"
+            )
 
 
 class ClientArgvTest(unittest.TestCase):

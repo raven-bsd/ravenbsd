@@ -402,9 +402,9 @@ def banner(port: int, deadline: float) -> str | None:
                 data = sock.recv(256)
                 if data.startswith(b"SSH-"):
                     return data.decode("utf-8", "replace").strip()
-                return None
         except OSError:
-            time.sleep(0.5)
+            pass
+        time.sleep(0.5)
     return None
 
 
