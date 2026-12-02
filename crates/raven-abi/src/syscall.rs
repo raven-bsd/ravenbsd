@@ -63,10 +63,12 @@ syscalls! {
     THREAD_CREATE = 0x20;
     /// `thread_exit(code: i32) -> !` terminates the calling thread.
     THREAD_EXIT = 0x21;
-    /// `futex(addr: *const u32, op: u32, val: u32, timeout_ns: u64) -> isize`. `op` is
-    /// [`crate::types::futex::WAIT`] (sleep while `*addr == val`; `-EAGAIN` if it differs, `-ETIMEDOUT` on
-    /// timeout, `timeout_ns == 0` means no timeout) or [`crate::types::futex::WAKE`] (wake up to `val`
-    /// waiters, returns the number woken).
+    /// `futex(addr: *const u32, op: u32, val: u32, arg4: u64, addr2: usize, val3: usize) -> isize`.
+    /// `op` is [`crate::types::futex::WAIT`] (sleep while `*addr == val`; `-EAGAIN` if it differs,
+    /// `-ETIMEDOUT` on timeout; `arg4` is the relative timeout in nanoseconds, 0 = no timeout),
+    /// [`crate::types::futex::WAKE`] (wake up to `val` waiters, returns the number woken) or
+    /// [`crate::types::futex::REQUEUE`] (wake up to `val` waiters at `addr`, move up to `arg4` of
+    /// the rest to `addr2`, and return the number woken plus requeued; `val3` is unused).
     FUTEX = 0x22;
 
     /// `proc_create(flags: usize) -> Handle` creates an empty process (no threads) and returns a
@@ -144,6 +146,10 @@ syscalls! {
     /// `scheme_register(name: &str, handle: Handle) -> 0`; register a scheme server handle under a name.
     SCHEME_REGISTER = 0x60;
     /// `open(path: &str, flags: u32, mode: u32) -> Handle`; scheme-routed open (file/scheme namespace).
+    ///
+    /// `mode` is the requested creation mode for `O_CREAT`; the kernel records it in the request
+    /// packet and the serving filesystem applies the caller's mask with
+    /// [`crate::types::umask::open_create_mode`] at inode creation.
     OPEN = 0x61;
     /// `read(h: Handle, buf: &mut [u8]) -> usize`.
     READ = 0x62;
@@ -181,6 +187,22 @@ syscalls! {
     IRQ_ACK = 0x76;
 }
 
+/// `proc_reboot(how: u32) -> !` powers off, halts or reboots the machine.
+///
+/// Root-only (`euid == 0`); `how` is a mask of [`RB_HALT`], [`RB_POWER_OFF`] and
+/// [`RB_AUTOBOOT`]. The variant is deliberately not in [`Syscall`], so existing exhaustive libc
+/// matches stay intact; the kernel dispatches the raw number before `Syscall::from_usize`.
+pub const PROC_REBOOT: usize = 0x46;
+
+/// Reboot to the normal multi-user state.
+pub const RB_AUTOBOOT: u32 = 0;
+/// Halt without powering off.
+pub const RB_HALT: u32 = 0x0000_0008;
+/// Power off if the platform supports it.
+pub const RB_POWER_OFF: u32 = 0x0000_4000;
+/// Mask of reboot flags accepted by [`PROC_REBOOT`].
+pub const RB_FLAGS: u32 = RB_HALT | RB_POWER_OFF;
+
 /// `trace_set(id: u64) -> 0`.
 ///
 /// Sets the calling thread's current trace id (`R-OBS-6`); zero clears it. Unprivileged: a thread
@@ -198,6 +220,26 @@ pub const TRACE_SET: usize = 0x0B;
 /// [`Syscall`] variant; the lock table lives in the kernel so close and process-exit release are
 /// exact.
 pub const RECORD_LOCK: usize = 0x0C;
+
+/// `klog_read(cursor: u64, buf: *mut u8, len: usize, info: *mut KlogInfo) -> usize`.
+///
+/// Copies complete kernel log records starting at the absolute byte `cursor`. Returns the number
+/// of bytes copied (0 when caught up) or a negative errno. `info` is [`crate::types::klog::KlogInfo`]
+/// and reports `LOST`, `MORE`, `next_cursor`, `first_cursor`, `last_cursor` and the cumulative
+/// `dropped` count. A buffer shorter than one record copies nothing for that record and sets
+/// `MORE`; `len < 16` is `ENOBUFS`. The caller needs `ADMIN` on the root device capability.
+///
+/// Raw constant, not a [`Syscall`] variant. The S51b proposal named `0x0C`, but that number is
+/// already [`RECORD_LOCK`] and `0x0D` is `PROC_CHROOT`; `0x0E` is the next free basic number.
+/// The reviewer signs the final ABI.
+pub const KLOG_READ: usize = 0x0E;
+
+/// `proc_chroot(path: *const u8, len: usize) -> 0` sets the calling process's root.
+///
+/// Root-only (`euid == 0`); the path is resolved inside the current root, must name a directory
+/// and is stored as a normalized absolute path without a trailing slash. A raw constant, not a
+/// [`Syscall`] variant, so the existing exhaustive matches downstream stay intact.
+pub const PROC_CHROOT: usize = 0x0D;
 
 /// `msync(proc: Handle, addr: usize, len: usize, flags: usize) -> 0`.
 ///
@@ -218,6 +260,42 @@ pub const MSYNC: usize = 0x44;
 /// file/server and is duplicated into `proc`.
 pub const PROC_SET_PERSONALITY: usize = 0x34;
 
+/// `proc_umask(mask: u32) -> previous` (raw 0x47).
+///
+/// Atomically swaps the calling process's file-creation mask and returns the previous value. The
+/// stored value is the new mask limited to [`crate::types::umask::ALLPERMS`], exactly FreeBSD
+/// `sys_umask` (`sys/kern/vfs_syscalls.c`). `PROC_CREATE` and `PROC_FORK` inherit the mask;
+/// `PROC_EXEC` preserves it. A raw constant, not a [`Syscall`] variant, so existing exhaustive
+/// matches downstream stay intact.
+pub const PROC_UMASK: usize = 0x47;
+
+/// `proc_creation_context(request: Handle, mode: u32, out: *mut Context, len: usize) -> 0` (raw 0x83).
+///
+/// Returns the kernel-authenticated creation context of the scheme request the caller is serving.
+/// `request` is the server-side handle returned by `RECV`; possession of it is the delegation
+/// right, and it is retired with the request. The kernel reads the request's recorded client
+/// credentials and mask (the original caller's, when a broker delegated the request with
+/// [`PROC_DELEGATE`]) and writes a [`crate::types::creation::Context`] with
+/// [`crate::types::umask::open_create_mode`] applied to `mode`. A handle that is not a live
+/// creation or control (`Open`/`Call`) request this process serves is `EINVAL`. Illumos
+/// `door_ucred` is the behaviour donor: the caller of the operation is the immediate request
+/// caller, never a userspace-supplied identity, and a delegated create keeps that caller.
+/// A raw constant, not a [`Syscall`] variant, so existing exhaustive matches downstream stay
+/// intact.
+pub const PROC_CREATION_CONTEXT: usize = 0x83;
+
+/// `proc_delegate(request: Handle) -> 0` (raw 0x8D).
+///
+/// Records the authenticated creation context of the scheme request the calling server is
+/// serving and applies it to the next scheme request this thread submits. A filesystem broker
+/// (`vfsd`) uses it immediately before forwarding a client's create, so the backing server sees
+/// the original caller's credentials and mask instead of the broker's. Possession of the live
+/// server-side request handle is the delegation right: the kernel requires the caller to serve
+/// the request and to hold it with `WRITE`. The stamp is one-shot and per-thread; a request that
+/// does not create uses the credentials only for its own permission checks. A raw constant, not a
+/// [`Syscall`] variant.
+pub const PROC_DELEGATE: usize = 0x8D;
+
 /// `thread_set_tls(thread: Handle, tp: usize) -> 0`.
 ///
 /// Sets the per-thread user TLS base (`IA32_FS_BASE` on x86-64, `TPIDR_EL0`
@@ -233,6 +311,77 @@ pub const THREAD_SET_TLS: usize = 0x23;
 /// meanings are the C58/PG-8 PROPOSED set (CHECK, CANCEL, SYNCCALL, TIMER);
 /// this constant and the kernel do not raise signals.
 pub const THREAD_KICK: usize = 0x81;
+
+/// `proc_sigrecv_ex(out: *mut [u64; 6], flags: u32, deliverable: u64) -> signo` (raw 0x85).
+///
+/// The six-word output is `[signo, sender_pid, si_code, si_uid, si_value, 0]`. With
+/// [`PROC_SIGRECV_DELIVERABLE`] the kernel selects only a queued signal whose bit is in
+/// `deliverable`; every masked signal stays queued. Raw constant, not a `Syscall` variant.
+pub const PROC_SIGRECV_EX: usize = 0x85;
+
+/// `proc_sigqueue(target: pid, signo: i32, value: u64) -> 0` (raw 0x86).
+///
+/// Queues one `SI_QUEUE` record carrying `value` for `target`. Raw constant.
+pub const PROC_SIGQUEUE: usize = 0x86;
+
+/// `PROC_SIGRECV_EX` flag: select only a signal whose bit is in the deliverable mask.
+pub const PROC_SIGRECV_DELIVERABLE: u32 = 2;
+
+/// `sigaction(signo: i32, act: *const SigAction, old: *mut SigAction) -> 0` (raw 0x87).
+///
+/// Installs, replaces or reads the per-process handler for one signal. `act` is null to read
+/// without changing; `old` is null to ignore the previous value. The structure layout is the
+/// System V amd64 `struct sigaction` (see `tickets/CONTRACTS.md` C19 and the S160 offset table),
+/// not the retired `SIG_SETUP` model. Raw constant, not a `Syscall` variant.
+pub const SIGACTION: usize = 0x87;
+
+/// `sigprocmask(how: i32, set: *const u64, old: *mut u64) -> 0` (raw 0x88).
+///
+/// POSIX `SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK` on the calling thread's mask. The mask is
+/// per-thread; handlers are per-process. A signal that becomes unblocked and is pending is
+/// delivered before the call returns to user mode. Raw constant.
+pub const SIGPROCMASK: usize = 0x88;
+
+/// `sigaltstack(ss: *const Stack, old: *mut Stack) -> 0` (raw 0x89).
+///
+/// Installs or reads the per-thread alternate signal stack (`SS_ONSTACK`/`SS_DISABLE`
+/// semantics). Raw constant.
+pub const SIGALTSTACK: usize = 0x89;
+
+/// `thread_sigqueue(thread: Handle, signo: i32, value: u64) -> 0` (raw 0x8A).
+///
+/// Queues one `SI_QUEUE` record on the target thread's own queue (FreeBSD `td_sigqueue`).
+/// `Handle::NONE` targets the calling thread; another thread needs `Rights::SIGNAL` and the
+/// caller must pass the same permission test as `PROC_SIGNAL`. `signo == 0` is a pure
+/// existence/permission check and queues nothing. Raw constant, not a `Syscall` variant.
+pub const THREAD_SIGQUEUE: usize = 0x8A;
+
+/// `sigpending(out: *mut u64) -> count` (raw 0x8B).
+///
+/// Writes the authoritative kernel pending mask for the calling thread (its thread-directed
+/// queue ORed with the process queue, signal 1 is bit 0) and returns the number of queued
+/// records. The output word uses the same bit layout as `sigprocmask`. Raw constant.
+pub const SIGPENDING: usize = 0x8B;
+
+/// `sigwait(set: *const u64, out: *mut [u64; 6], timeout_ns: u64, flags: u32) -> signo`
+/// (raw 0x8C).
+///
+/// Atomically makes every signal in `set` deliverable for the calling thread, then consumes the
+/// oldest matching pending record without running its handler. The temporary mask is restored
+/// on return. `out` receives the same six words as `PROC_SIGRECV_EX`. `flags` bit 0
+/// (`SIGWAIT_POLL`) returns `-EAGAIN` instead of blocking; `timeout_ns != 0` bounds the wait
+/// (`-EAGAIN` on expiry). Raw constant.
+pub const SIGWAIT: usize = 0x8C;
+
+/// `SIGWAIT` flag: poll once and return `-EAGAIN` when no matching signal is pending.
+pub const SIGWAIT_POLL: u32 = 1;
+
+/// `proc_wait6(idtype, id, options, status, wrusage, siginfo) -> pid` (raw 0x8E).
+///
+/// The six arguments are the FreeBSD `wait6` set in register order. `status` is `*mut i32`,
+/// `wrusage` is the zeroed 288-byte `struct __wrusage` and `siginfo` is the 128-byte product
+/// `siginfo_t`; a null output pointer skips that output. See contract C21.
+pub const PROC_WAIT6: usize = 0x8E;
 
 /// `thread_self() -> tid`.
 ///

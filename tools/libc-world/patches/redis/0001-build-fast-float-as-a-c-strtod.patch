@@ -1,0 +1,99 @@
+Reason: platform: the target has no C++ runtime, so fast_float C++ helper is replaced by a C strtod implementation of the same documented contract
+Class: platform
+diff -ruN a/deps/fast_float/fast_float_strtod.c b/deps/fast_float/fast_float_strtod.c
+--- a/deps/fast_float/fast_float_strtod.c	1970-01-01 01:00:00.000000000 +0100
++++ b/deps/fast_float/fast_float_strtod.c	2026-11-30 02:40:34.841807042 +0100
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/*
++ * fast_float_strtod for a target without a C++ runtime.
++ *
++ * Redis uses the header-only fast_float library only as a fast strtod. On a
++ * target that has no C++ standard library the C++ helper cannot be built, so
++ * this file implements the same documented contract with the C library:
++ * convert the longest valid prefix, return 0 and set EINVAL when there is no
++ * conversion, and always publish the end pointer.
++ */
++#include <errno.h>
++#include <stdlib.h>
++
++#include "fast_float_strtod.h"
++
++double fast_float_strtod(const char *nptr, char **endptr)
++{
++    char *end = NULL;
++    double value;
++
++    errno = 0;
++    value = strtod(nptr, &end);
++    if (end == nptr) {
++        errno = EINVAL;
++        value = 0.0;
++    }
++    if (endptr != NULL)
++        *endptr = end;
++    return value;
++}
+diff -ruN a/deps/fast_float/fast_float_strtod.cpp b/deps/fast_float/fast_float_strtod.cpp
+--- a/deps/fast_float/fast_float_strtod.cpp	2025-05-27 14:39:18.000000000 +0200
++++ b/deps/fast_float/fast_float_strtod.cpp	1970-01-01 01:00:00.000000000 +0100
+@@ -1,32 +0,0 @@
+-#include "fast_float.h"
+-#include <iostream>
+-#include <string>
+-#include <system_error>
+-#include <cerrno>
+-
+-/* Convert NPTR to a double using the fast_float library.
+- *
+- * This function behaves similarly to the standard strtod function, converting
+- * the initial portion of the string pointed to by `nptr` to a `double` value,
+- * using the fast_float library for high performance. If the conversion fails,
+- * errno is set to EINVAL error code.
+- *
+- * @param nptr   A pointer to the null-terminated byte string to be interpreted.
+- * @param endptr A pointer to a pointer to character. If `endptr` is not NULL,
+- *               it will point to the character after the last character used
+- *               in the conversion.
+- * @return       The converted value as a double. If no valid conversion could
+- *               be performed, returns 0.0.
+- * If ENDPTR is not NULL, a pointer to the character after the last one used
+- * in the number is put in *ENDPTR.  */
+-extern "C" double fast_float_strtod(const char *nptr, char **endptr) {
+-  double result = 0.0;
+-  auto answer = fast_float::from_chars(nptr, nptr + strlen(nptr), result);
+-  if (answer.ec != std::errc()) {
+-    errno = EINVAL;  // Fallback to  for other errors
+-  }
+-  if (endptr != NULL) {
+-    *endptr = (char *)answer.ptr;
+-  }
+-  return result;
+-}
+diff -ruN a/deps/fast_float/Makefile b/deps/fast_float/Makefile
+--- a/deps/fast_float/Makefile	2025-05-27 14:39:18.000000000 +0200
++++ b/deps/fast_float/Makefile	2026-11-30 02:40:34.849806925 +0100
+@@ -1,10 +1,9 @@
+-# Fallback to gcc/g++ when $CC or $CXX is not in $PATH.
++# Fallback to gcc when $CC is not in $PATH.
+ CC ?= gcc
+-CXX ?= g++
+ 
+ CFLAGS=-Wall -O3
+ # This avoids loosing the fastfloat specific compile flags when we override the CFLAGS via the main project
+-FASTFLOAT_CFLAGS=-std=c++11 -DFASTFLOAT_ALLOWS_LEADING_PLUS
++FASTFLOAT_CFLAGS=-std=gnu11
+ LDFLAGS=
+ 
+ libfast_float: fast_float_strtod.o
+@@ -14,8 +13,8 @@
+ 32bit: LDFLAGS += -m32
+ 32bit: libfast_float
+ 
+-fast_float_strtod.o: fast_float_strtod.cpp
+-	$(CXX) $(CFLAGS) $(FASTFLOAT_CFLAGS) -c fast_float_strtod.cpp $(LDFLAGS)
++fast_float_strtod.o: fast_float_strtod.c
++	$(CC) $(CFLAGS) $(FASTFLOAT_CFLAGS) -c fast_float_strtod.c $(LDFLAGS)
+ 
+ clean:
+ 	rm -f *.o

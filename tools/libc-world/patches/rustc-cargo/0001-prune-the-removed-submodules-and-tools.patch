@@ -1,0 +1,210 @@
+Reason: platform: the Debian dfsg rustc tarball removes the miri, rls, remote-test and gcc/enzyme/compiler-rt parts and ships no .gitmodules or lockfiles, so drop the absent workspace members and steps, stop forcing --locked/--frozen, and report no submodule paths
+Class: platform
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -21,14 +21,9 @@
+   "src/tools/tidy",
+   "src/tools/tier-check",
+   "src/tools/build-manifest",
+-  "src/tools/remote-test-client",
+-  "src/tools/remote-test-server",
+   "src/tools/rust-installer",
+   "src/tools/rustdoc",
+-  "src/tools/rls",
+   "src/tools/rustfmt",
+-  "src/tools/miri",
+-  "src/tools/miri/cargo-miri",
+   "src/tools/rustdoc-themes",
+   "src/tools/unicode-table-generator",
+   "src/tools/jsondocck",
+--- a/src/bootstrap/bootstrap.py
++++ b/src/bootstrap/bootstrap.py
+@@ -999,6 +999,7 @@
+ 
+     def build_bootstrap(self):
+         """Build bootstrap"""
++        self.prune_vendor_checksums()
+         env = os.environ.copy()
+         if "GITHUB_ACTIONS" in env:
+             print("::group::Building bootstrap")
+@@ -1129,10 +1130,6 @@
+             "-Zroot-dir=" + self.rust_root,
+         ]
+         args.extend("--verbose" for _ in range(self.verbose))
+-        if self.use_locked_deps:
+-            args.append("--locked")
+-        if self.use_vendored_sources:
+-            args.append("--frozen")
+         if self.get_toml("metrics", "build"):
+             args.append("--features")
+             args.append("build-metrics")
+--- a/src/bootstrap/src/core/builder/cargo.rs
++++ b/src/bootstrap/src/core/builder/cargo.rs
+@@ -1140,10 +1140,7 @@
+             }
+         }
+ 
+-        if self.config.locked_deps {
+-            cargo.arg("--locked");
+-        }
+-        if self.config.vendor || self.is_sudo {
++        if self.is_sudo {
+             cargo.arg("--frozen");
+         }
+ 
+--- a/src/bootstrap/src/core/builder/mod.rs
++++ b/src/bootstrap/src/core/builder/mod.rs
+@@ -16,7 +16,7 @@
+ pub use self::cargo::Cargo;
+ pub use crate::Compiler;
+ use crate::core::build_steps::{
+-    check, clean, clippy, compile, dist, doc, gcc, install, llvm, run, setup, test, tool, vendor,
++    check, clean, clippy, compile, dist, doc, install, llvm, run, setup, test, tool, vendor,
+ };
+ use crate::core::config::flags::Subcommand;
+ use crate::core::config::{DryRun, TargetSelection};
+@@ -841,25 +841,17 @@
+                 tool::Linkchecker,
+                 tool::CargoTest,
+                 tool::Compiletest,
+-                tool::RemoteTestServer,
+-                tool::RemoteTestClient,
+                 tool::RustInstaller,
+                 tool::Cargo,
+-                tool::Rls,
+                 tool::RustAnalyzer,
+                 tool::RustAnalyzerProcMacroSrv,
+                 tool::Rustdoc,
+                 tool::Clippy,
+                 tool::CargoClippy,
+                 llvm::Llvm,
+-                gcc::Gcc,
+                 llvm::Sanitizers,
+                 tool::Rustfmt,
+-                tool::Miri,
+-                tool::CargoMiri,
+                 llvm::Lld,
+-                llvm::Enzyme,
+-                llvm::CrtBeginEnd,
+                 tool::RustdocGUITest,
+                 tool::OptimizedDist,
+                 tool::CoverageDump,
+@@ -872,7 +864,6 @@
+                 clippy::Bootstrap,
+                 clippy::BuildHelper,
+                 clippy::BuildManifest,
+-                clippy::CargoMiri,
+                 clippy::Clippy,
+                 clippy::CollectLicenseMetadata,
+                 clippy::Compiletest,
+@@ -881,12 +872,8 @@
+                 clippy::Jsondoclint,
+                 clippy::LintDocs,
+                 clippy::LlvmBitcodeLinker,
+-                clippy::Miri,
+                 clippy::MiroptTestTools,
+                 clippy::OptDist,
+-                clippy::RemoteTestClient,
+-                clippy::RemoteTestServer,
+-                clippy::Rls,
+                 clippy::RustAnalyzer,
+                 clippy::Rustdoc,
+                 clippy::Rustfmt,
+@@ -901,10 +888,7 @@
+                 check::Rustdoc,
+                 check::CodegenBackend,
+                 check::Clippy,
+-                check::Miri,
+-                check::CargoMiri,
+                 check::MiroptTestTools,
+-                check::Rls,
+                 check::Rustfmt,
+                 check::RustAnalyzer,
+                 check::TestFloatParse,
+@@ -958,8 +942,6 @@
+                 test::EmbeddedBook,
+                 test::EditionGuide,
+                 test::Rustfmt,
+-                test::Miri,
+-                test::CargoMiri,
+                 test::Clippy,
+                 test::CompiletestTest,
+                 test::CrateRunMakeSupport,
+@@ -1000,7 +982,6 @@
+                 doc::CargoBook,
+                 doc::Clippy,
+                 doc::ClippyBook,
+-                doc::Miri,
+                 doc::EmbeddedBook,
+                 doc::EditionGuide,
+                 doc::StyleGuide,
+@@ -1023,11 +1004,9 @@
+                 dist::Analysis,
+                 dist::Src,
+                 dist::Cargo,
+-                dist::Rls,
+                 dist::RustAnalyzer,
+                 dist::Rustfmt,
+                 dist::Clippy,
+-                dist::Miri,
+                 dist::LlvmTools,
+                 dist::LlvmBitcodeLinker,
+                 dist::RustDev,
+@@ -1053,7 +1032,6 @@
+                 install::RustAnalyzer,
+                 install::Rustfmt,
+                 install::Clippy,
+-                install::Miri,
+                 install::LlvmTools,
+                 install::Src,
+             ),
+@@ -1061,7 +1039,6 @@
+                 run::BuildManifest,
+                 run::BumpStage0,
+                 run::ReplaceVersionPlaceholder,
+-                run::Miri,
+                 run::CollectLicenseMetadata,
+                 run::GenerateCopyright,
+                 run::GenerateWindowsSys,
+--- a/src/build_helper/src/util.rs
++++ b/src/build_helper/src/util.rs
+@@ -1,8 +1,5 @@
+-use std::fs::File;
+-use std::io::{BufRead, BufReader};
+ use std::path::Path;
+ use std::process::Command;
+-use std::sync::OnceLock;
+ 
+ /// Invokes `build_helper::util::detail_exit` with `cfg!(test)`
+ ///
+@@ -51,25 +48,9 @@
+ }
+ 
+ /// Returns the submodule paths from the `.gitmodules` file in the given directory.
+-pub fn parse_gitmodules(target_dir: &Path) -> &[String] {
+-    static SUBMODULES_PATHS: OnceLock<Vec<String>> = OnceLock::new();
+-    let gitmodules = target_dir.join(".gitmodules");
+-    assert!(gitmodules.exists(), "'{}' file is missing.", gitmodules.display());
+-
+-    let init_submodules_paths = || {
+-        let file = File::open(gitmodules).unwrap();
+-
+-        let mut submodules_paths = vec![];
+-        for line in BufReader::new(file).lines().map_while(Result::ok) {
+-            let line = line.trim();
+-            if line.starts_with("path") {
+-                let actual_path = line.split(' ').last().expect("Couldn't get value of path");
+-                submodules_paths.push(actual_path.to_owned());
+-            }
+-        }
+-
+-        submodules_paths
+-    };
+-
+-    SUBMODULES_PATHS.get_or_init(|| init_submodules_paths())
++///
++/// The Debian dfsg repack removes the submodules and `.gitmodules`, so the
++/// sanitized source has no submodule paths to report.
++pub fn parse_gitmodules(_target_dir: &Path) -> &[String] {
++    &[]
+ }

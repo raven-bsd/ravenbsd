@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use raven_atf_run::check::{self, CheckReport};
 use raven_atf_run::gate::{self, GateConfig};
 use raven_atf_run::report;
+use raven_atf_run::required;
 use raven_atf_run::runner::{self, RunOptions};
 use raven_atf_run::suite::{self, RunConfig};
 use raven_atf_run::table::{self, ConformanceTable, RawRow, TableRow};
@@ -31,7 +32,7 @@ usage:
   raven-atf-run exit-status <program> [--args A...] [--expect-exit N] [--timeout S]
   raven-atf-run gen-suite (--all | --suite NAME) [--resources DIR]
                           [--vendor tests/libc-oracle] [--out DIR]
-  raven-atf-run suite     --suite NAME --mode oracle|target [--sysroot DIR]
+  raven-atf-run suite     --suite NAME --mode oracle|target [--sysroot DIR] [--arch ARCH]
                           [--run-backend none|host-linux|qemu] [--cc CMD]
                           [--out build/libc-conformance] [--filter GLOB]
                           [--jobs N] [--max-timeout S] [--keep] [--var K=V]...
@@ -333,6 +334,7 @@ fn command_suite(args: &[String]) -> Result<u8> {
     let mut name = None;
     let mut mode = None;
     let mut sysroot = None;
+    let mut arch: Option<String> = None;
     let mut backend = RunBackend::None;
     // Empty means "pick per mode": `cc` for the host oracle and `clang` for the
     // ravenbsd target (the host `cc` rejects `--target=x86_64-unknown-ravenbsd`).
@@ -372,6 +374,13 @@ fn command_suite(args: &[String]) -> Result<u8> {
                 });
             }
             "--sysroot" => sysroot = Some(PathBuf::from(parser.value("--sysroot")?)),
+            "--arch" => {
+                let value = parser.value("--arch")?;
+                if value != "x86_64" && value != "aarch64" {
+                    bail!("unknown arch `{value}` (expected x86_64 or aarch64)");
+                }
+                arch = Some(value.to_string());
+            }
             "--run-backend" => {
                 let value = parser.value("--run-backend")?;
                 backend = RunBackend::parse(value)
@@ -401,6 +410,9 @@ fn command_suite(args: &[String]) -> Result<u8> {
     if mode == Mode::Target && sysroot.is_none() {
         bail!("target mode needs --sysroot DIR\n{USAGE}");
     }
+    // The ticket's target command passes only `--sysroot build/aarch64/sysroot`; select the
+    // architecture from that path unless `--arch` names it explicitly.
+    let arch = arch.unwrap_or_else(|| infer_arch(sysroot.as_deref()));
     if backend == RunBackend::HostLinux {
         let readme = root.join("libc/ravenlibc/crates/raven-libc-sys/README.md");
         let text = fs::read_to_string(&readme).unwrap_or_default();
@@ -430,10 +442,19 @@ fn command_suite(args: &[String]) -> Result<u8> {
             sysroot: sysroot
                 .as_ref()
                 .map(|path| resolve(&root, &path.to_string_lossy())),
+            arch: arch.clone(),
         };
         suite::run(&config)?;
     }
     Ok(EXIT_OK)
+}
+
+/// Target architecture from the sysroot path when `--arch` is not given.
+fn infer_arch(sysroot: Option<&Path>) -> String {
+    match sysroot {
+        Some(path) if path.to_string_lossy().contains("aarch64") => "aarch64".to_string(),
+        _ => "x86_64".to_string(),
+    }
 }
 
 fn suite_names(name: &str) -> Vec<String> {
@@ -555,11 +576,13 @@ fn command_gate(args: &[String]) -> Result<u8> {
     let mut g1 = false;
     let mut table_path = root.join("tests/libc/conformance.tsv");
     let mut config_path = root.join("tests/libc-oracle/g1.toml");
+    let mut required_path = root.join("tests/libc-oracle/required.toml");
     while let Some(flag) = parser.next() {
         match flag {
             "--g1" => g1 = true,
             "--table" => table_path = resolve(&root, parser.value("--table")?),
             "--config" => config_path = resolve(&root, parser.value("--config")?),
+            "--required" => required_path = resolve(&root, parser.value("--required")?),
             other => bail!("unknown gate flag `{other}`\n{USAGE}"),
         }
     }
@@ -587,7 +610,17 @@ fn command_gate(args: &[String]) -> Result<u8> {
     };
     let gate_rows = gate::evaluate(&config, &table);
     print!("{}", gate::render(&gate_rows));
-    Ok(if gate::met(&gate_rows) {
+    if !required_path.is_file() {
+        println!(
+            "required: FAIL (required matrix missing: {})",
+            required_path.display()
+        );
+        return Ok(EXIT_GATE_NOT_MET);
+    }
+    let required = required::RequiredConfig::load(&required_path)?;
+    let required_rows = required::evaluate(&required, &table);
+    print!("{}", required::render(&required_rows));
+    Ok(if gate::met(&gate_rows) && required::met(&required_rows) {
         EXIT_OK
     } else {
         EXIT_GATE_NOT_MET

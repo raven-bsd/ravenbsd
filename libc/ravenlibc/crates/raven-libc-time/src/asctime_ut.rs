@@ -64,3 +64,20 @@ fn the_checked_variant_reports_none() {
     assert_eq!(asctime_checked(None, &mut out), Err(errno(EINVAL)));
     assert_eq!(text(&out), b"??? ??? ?? ??:??:?? ????\n");
 }
+
+#[test]
+fn ctime_r_renders_the_epoch_in_utc() {
+    let mut out = [0u8; 26];
+    ctime_r(&crate::tz::TzState::utc(), 0, &mut out).expect("ctime");
+    assert_eq!(text(&out), b"Thu Jan  1 00:00:00 1970\n");
+}
+
+#[test]
+fn ctime_r_reports_an_unrepresentable_year() {
+    // 10000-01-01T00:00:00Z cannot fit the 26-byte C89 field.
+    let mut out = [0u8; 26];
+    assert_eq!(
+        ctime_r(&crate::tz::TzState::utc(), 253_402_300_800, &mut out),
+        Err(errno(EOVERFLOW))
+    );
+}

@@ -26,6 +26,8 @@ mod sigaddset;
 mod sigaltstack;
 #[path = "sigandset.rs"]
 mod sigandset;
+#[path = "sigblock.rs"]
+mod sigblock;
 #[path = "sigdelset.rs"]
 mod sigdelset;
 #[path = "sigemptyset.rs"]
@@ -52,16 +54,21 @@ mod sigpause;
 mod sigpending;
 #[path = "sigprocmask.rs"]
 mod sigprocmask;
+pub(crate) use sigprocmask::sigprocmask;
 #[path = "sigqueue.rs"]
 mod sigqueue;
 #[path = "sigrelse.rs"]
 mod sigrelse;
 #[path = "sigset.rs"]
 mod sigset;
+#[path = "sigsetmask.rs"]
+mod sigsetmask;
 #[path = "sigsuspend.rs"]
 mod sigsuspend;
 #[path = "sigtimedwait.rs"]
 mod sigtimedwait;
+#[path = "sigvec.rs"]
+mod sigvec;
 #[path = "sigwait.rs"]
 mod sigwait;
 #[path = "sigwaitinfo.rs"]

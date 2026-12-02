@@ -56,6 +56,8 @@ const AT_HWCAP2: usize = 26;
 const AT_RAVEN_FDMAP: usize = 0x7003;
 /// `AT_RAVEN_FDMAP_N`: the number of entries in the inheritance block.
 const AT_RAVEN_FDMAP_N: usize = 0x7004;
+/// `AT_RAVEN_CWD`: the child working-directory string pointer (K165).
+const AT_RAVEN_CWD: usize = 0x7005;
 /// `AT_RAVEN_ABI`: the ABI revision the spawner wrote (`PG-50`).
 const AT_RAVEN_ABI: usize = 0x7006;
 /// First Raven-private key; the eight slots live at `key - 0x7000 + 56`.
@@ -348,6 +350,7 @@ pub unsafe extern "C" fn __raven_libc_start(
     // mapped before the first thread starts; the platform consumes it, and adopts the standard
     // descriptors, on the first fd use. Building the fd table and its allocator lazily keeps
     // them out of the static start graph.
+    crate::ffi::platform::set_startup_cwd(aux_value(&aux, raven_slot(AT_RAVEN_CWD)));
     crate::ffi::platform::set_startup_fdmap(
         aux_value(&aux, raven_slot(AT_RAVEN_FDMAP)),
         aux_value(&aux, raven_slot(AT_RAVEN_FDMAP_N)),
@@ -373,10 +376,32 @@ pub unsafe extern "C" fn __raven_libc_start(
 #[unsafe(no_mangle)]
 pub extern "C" fn __raven_libc_init() {
     crate::hooks::install_all();
+    // SAFETY: the restart hook is a static function that only reads the signal area's
+    // `__eintr_valid_flag`; it stays valid for the process lifetime.
+    unsafe { raven_libc_sys::cancel::install_eintr_hook(eintr_restart) };
     install_float_hook();
     // The C `stdin`/`stdout`/`stderr` data symbols must be valid before the program's
     // constructors run; attaching the static buffers does not allocate or open a file.
     crate::stdio::streams::init();
+}
+
+/// The class-R restart decision: retry after `EINTR` unless a handler was installed without
+/// `SA_RESTART`.
+///
+/// musl's `__eintr_valid_flag` and FreeBSD's `sigact_flag_test(act, SA_RESTART)` are the same
+/// decision at this boundary: a signal with only restarting handlers does not make a blocking
+/// call return `EINTR`.
+///
+/// # Safety
+///
+/// Installed as a `raven_libc_sys::cancel` function pointer and called from an interrupted
+/// wrapper; it only reads the signal area's static flag.
+unsafe fn eintr_restart() -> raven_libc_sys::cancel::RestartAction {
+    if raven_libc_signal::action::eintr_valid() {
+        raven_libc_sys::cancel::RestartAction::Return
+    } else {
+        raven_libc_sys::cancel::RestartAction::Restart
+    }
 }
 
 // The float-digit plug-in is an optional member (R-13, mechanism M2): a program requests it
@@ -465,6 +490,7 @@ unsafe fn stage2(
     let main: extern "C" fn(c_int, *const *const u8, *const *const u8) -> c_int =
         unsafe { core::mem::transmute(entry) };
     let code = main(argc as c_int, argv, envp);
+    crate::stdlib::exit::trace(b"stage2-main=", code as usize);
     crate::stdlib::exit::exit(code)
 }
 

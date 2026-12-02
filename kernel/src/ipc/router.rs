@@ -28,6 +28,36 @@ use super::protocol::{
 use super::{PendingRequest, RequestBuffers, SchemeFile};
 use super::{next_file_id, next_request_id, registry};
 
+/// One-shot delegated creation contexts, keyed by the submitting thread id.
+///
+/// A broker records the context of the request it is serving with `PROC_DELEGATE`; the next
+/// request that thread submits consumes it. Keeping this out of the process or thread struct
+/// leaves the scheduler and process model untouched; the slot is bounded by the thread count and
+/// a stale entry can only lower the credentials of a later request, never raise them.
+static DELEGATIONS: Mutex<Vec<(u32, super::CreationStamp)>> = Mutex::new(Vec::new());
+
+/// Record `stamp` as the next request context for the calling thread.
+pub fn set_delegation(stamp: super::CreationStamp) -> Result<(), Errno> {
+    let tid = sched::current_thread().map_or(0, |thread| thread.tid);
+    if tid == 0 {
+        return Err(Errno::ESRCH);
+    }
+    let mut slots = DELEGATIONS.lock();
+    slots.retain(|(slot, _)| *slot != tid);
+    slots.push((tid, stamp));
+    Ok(())
+}
+
+/// Take the delegated context queued for `tid`, if any.
+pub fn take_delegation(tid: u32) -> Option<super::CreationStamp> {
+    if tid == 0 {
+        return None;
+    }
+    let mut slots = DELEGATIONS.lock();
+    let index = slots.iter().position(|(slot, _)| *slot == tid)?;
+    Some(slots.swap_remove(index).1)
+}
+
 /// Maximum outstanding client requests one process may hold.
 const MAX_CLIENT_REQUESTS: usize = 1024;
 
@@ -51,6 +81,8 @@ const WIRE_OPEN_MASK: u32 = 0xFF;
 const WIRE_OPEN_READ: u32 = 1;
 /// Write access bit.
 const WIRE_OPEN_WRITE: u32 = 2;
+/// Create a missing file (`O_CREAT`) bit.
+const WIRE_OPEN_CREATE: u32 = 4;
 /// Access-mode mask.
 const WIRE_OPEN_ACCESS: u32 = WIRE_OPEN_READ | WIRE_OPEN_WRITE;
 
@@ -76,7 +108,9 @@ pub fn open(
     caller: &Arc<Process>,
     server: Arc<Process>,
     path: &str,
+    root: Option<&str>,
     flags: u32,
+    mode: u32,
 ) -> Result<Handle, Errno> {
     if flags & !WIRE_OPEN_MASK != 0 {
         return Err(Errno::EINVAL);
@@ -101,11 +135,27 @@ pub fn open(
     let mut packet = SchemePacket::request(Opcode::Open, next_request_id(), file.id);
     packet.trace_id = current_trace_id();
     packet.flags = flags as u16;
+    // Pre-S731 callers pass no mode (zero) with `O_CREAT`; keep the historical 0666 request for
+    // them instead of silently creating mode 0000. `libc` always supplies the caller's mode.
+    let mode = if flags & WIRE_OPEN_CREATE != 0 && mode == 0 {
+        0o666
+    } else {
+        mode
+    };
+    packet.mode = mode & raven_abi::types::umask::ALLPERMS;
     if packet.set_path(path.as_bytes()).is_err() {
         // The server never saw an OPEN, so no CLOSE is owed.
         file.server_refs.store(0, Ordering::Release);
         let _ = crate::event::close_handle(caller, handle);
         return Err(Errno::ENAMETOOLONG);
+    }
+    if let Some(root) = root {
+        if !path.starts_with(root) {
+            file.server_refs.store(0, Ordering::Release);
+            let _ = crate::event::close_handle(caller, handle);
+            return Err(Errno::ENOENT);
+        }
+        packet.root_len = u32::try_from(root.len()).map_err(|_| Errno::ENAMETOOLONG)?;
     }
     let request = PendingRequest::new(
         Arc::clone(caller),
@@ -176,6 +226,11 @@ fn read_at(
 ) -> Result<usize, Errno> {
     if len == 0 {
         return Ok(0);
+    }
+    if let Some(offset) = positional
+        && offset.checked_add(len).is_none()
+    {
+        return Err(Errno::EOVERFLOW);
     }
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
@@ -256,6 +311,11 @@ fn write_at(
     if len == 0 {
         return Ok(0);
     }
+    if let Some(offset) = positional
+        && offset.checked_add(len).is_none()
+    {
+        return Err(Errno::EOVERFLOW);
+    }
     ensure_server(&file.server)?;
     let capture = capture::create(caller, &file.server, address, len, false)?;
     let mut packet = SchemePacket::request(Opcode::Write, next_request_id(), file.server_id());
@@ -320,12 +380,17 @@ pub fn close(caller: &Arc<Process>, handle: Handle) -> Result<(), Errno> {
     let file = {
         let handles = caller.handles.lock();
         match handles.get(handle, Rights::NONE)? {
-            Object::SchemeFile(file) => Arc::clone(file),
+            Object::SchemeFile(file) => Some(Arc::clone(file)),
+            // In-kernel endpoints have no userspace server to notify. `close_handle` drops the
+            // last Arc; the endpoint's Drop then wakes its peer and releases the side lifetime.
+            Object::Pipe(_) | Object::Duplex(_) => None,
             _ => return Err(Errno::EBADF),
         }
     };
     crate::event::close_handle(caller, handle)?;
-    if Arc::strong_count(&file) == 1 {
+    if let Some(file) = file
+        && Arc::strong_count(&file) == 1
+    {
         // No other handle, transfer or in-flight request references this open-file description.
         // Build the CLOSE requests here, in the shallow close-syscall context, so they are
         // queued before the caller's next request.
@@ -684,6 +749,7 @@ pub fn send(
     if !Arc::ptr_eq(&request.server, caller) {
         return Err(Errno::EACCES);
     }
+    caller.last_send_id.store(request.id, Ordering::Relaxed);
     if request.done.load(Ordering::Acquire) {
         if crate::memory::paging::cmdline()
             .split_ascii_whitespace()
@@ -973,6 +1039,7 @@ fn deliver(
 ) -> Result<Handle, Errno> {
     let trace = super::trace_k147() && K147_DELIVER.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
+    caller.last_recv_id.store(request.id, Ordering::Relaxed);
     let packet = request.deliverable_packet();
     // Adopt the caller's trace id for the duration of this call: a nested call the server makes
     // while serving it inherits the caller's trace. Cleared when SEND finishes.
@@ -1054,12 +1121,16 @@ fn submit_checked(request: &Arc<PendingRequest>, bounded: bool) -> Result<(), Er
         .scheme_queue
         .lock()
         .push_back(Arc::clone(request));
+    request
+        .client
+        .last_submit_id
+        .store(request.id, Ordering::Relaxed);
     drop(state);
     request
         .server
         .scheme_waiters
         .wake(request.server.id, 0, usize::MAX);
-    crate::event::notify_all();
+    crate::event::notify_source(Arc::as_ptr(&request.server) as usize as u64);
     Ok(())
 }
 
@@ -1128,6 +1199,54 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
         count,
     });
     server.scheme_waiters.wake_all();
+    // The deferred close is a source transition: a server blocked in its event queue must see
+    // it, not only a direct scheme waiter. Without this the slave's process-exit close leaves
+    // the pty master without HUP (K495 rev 300, R3).
+    crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
+}
+
+/// Withdraw an undelivered DUP notification from the server queue (client exit).
+///
+/// Returns true when the notification was still queued and was removed. A delivered DUP stays
+/// with the server; its reference is then released by the client's CLOSE notification.
+pub(crate) fn withdraw_undelivered_dup(request: &Arc<PendingRequest>) -> bool {
+    let removed = {
+        let mut queue = request.server.scheme_queue.lock();
+        let before = queue.len();
+        queue.retain(|queued| !Arc::ptr_eq(queued, request));
+        queue.len() != before
+    };
+    if removed && let Some(file) = request.file.as_ref() {
+        file.server_refs.fetch_sub(1, Ordering::AcqRel);
+    }
+    removed
+}
+
+/// Deferred last-close queue depth and dead-process references (S36b diagnostic).
+///
+/// Returns `(queued, dead_clients, dead_servers)`. A growing queue with dead clients means the
+/// notice retains a dead client `Arc<Process>` until a live server drains it.
+pub fn close_notice_stats() -> (usize, usize, usize) {
+    let notices = CLOSE_NOTICES.lock();
+    let dead_clients = notices
+        .iter()
+        .filter(|notice| {
+            notice
+                .client
+                .torn_down
+                .load(core::sync::atomic::Ordering::Acquire)
+        })
+        .count();
+    let dead_servers = notices
+        .iter()
+        .filter(|notice| {
+            notice
+                .server
+                .torn_down
+                .load(core::sync::atomic::Ordering::Acquire)
+        })
+        .count();
+    (notices.len(), dead_clients, dead_servers)
 }
 
 /// Drop deferred last-close notices whose server is exiting.
@@ -1139,6 +1258,12 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
 pub(crate) fn on_process_exit(process: &Arc<Process>) {
     let mut notices = CLOSE_NOTICES.lock();
     notices.retain(|notice| notice.server.id != process.id);
+}
+
+/// K449 diagnostic: deferred last-close notices still queued.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn close_notice_count() -> usize {
+    CLOSE_NOTICES.lock().len()
 }
 
 /// Submit every queued last-close notification. Called at the top of the `RECV` loop.

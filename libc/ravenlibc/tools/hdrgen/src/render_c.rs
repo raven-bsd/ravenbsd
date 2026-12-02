@@ -5,10 +5,11 @@
 
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
+use crate::attribution::Attributions;
 use crate::model::ConstDef;
-use crate::provenance::{CommentStyle, musl_notice};
+use crate::provenance::CommentStyle;
 use crate::validate::{Tables, expected_header};
 use crate::values;
 
@@ -16,12 +17,14 @@ use crate::values;
 pub fn render_all(
     tables: &Tables,
     values: &crate::validate::Values,
-    musl_rev: &str,
+    attributions: &Attributions,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut files = std::collections::BTreeMap::new();
     for group in &tables.groups {
-        let upstream = group.def.source.join(", ");
-        let mut out = musl_notice(CommentStyle::BlockC, &upstream, musl_rev);
+        let attribution = attributions
+            .get(&group.stem)
+            .with_context(|| format!("group {} has no attribution", group.stem))?;
+        let mut out = attribution.notice(CommentStyle::BlockC);
         out.push('\n');
         let _ = writeln!(
             out,
@@ -40,6 +43,12 @@ pub fn render_all(
             let Some(value) = values.by_name.get(&constant.name) else {
                 continue;
             };
+            // A row tagged with an architecture emits that architecture's value; an untagged row
+            // uses the canonical (x86_64) value.
+            let number = match constant.arch.first() {
+                Some(arch) => value.for_arch(arch),
+                None => value.value,
+            };
             let condition = condition_of(constant);
             if condition != conditional {
                 if conditional.is_some() {
@@ -56,7 +65,7 @@ pub fn render_all(
             if let Some(visible) = &constant.visible {
                 let _ = writeln!(out, "/* visible: {visible} */");
             }
-            let rendered = values::render_c(constant, value.value, &group.def.base);
+            let rendered = values::render_c(constant, number, &group.def.base);
             if let Some(alias) = &constant.alias {
                 let _ = writeln!(out, "#define {} {alias}", constant.name);
             } else {

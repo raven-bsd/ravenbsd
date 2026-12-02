@@ -20,6 +20,14 @@ pub mod router;
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
+/// Live in-flight scheme requests (S36b diagnostic).
+static LIVE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+/// Number of live `PendingRequest` objects (S36b diagnostic).
+pub fn live_requests() -> u64 {
+    LIVE_REQUESTS.load(Ordering::Acquire)
+}
+
 /// K147 fixed-cost stage trace, enabled by `k147-trace` on the kernel command line.
 ///
 /// The first call parses the command line once; every later check is a cached atomic load.
@@ -149,6 +157,32 @@ impl RequestBuffers {
     }
 }
 
+/// Kernel-recorded caller context stamped onto one request packet.
+///
+/// It is captured when the request is submitted, so a later `umask` change cannot alter a create
+/// already in flight (FreeBSD computes `cmode` in `kern_openat` before `vn_open_cred`). A broker
+/// that delegated its served request (`PROC_DELEGATE`) replaces this stamp with the original
+/// client's, which is how a backing filesystem authenticates the proxied create.
+#[derive(Clone, Copy)]
+pub struct CreationStamp {
+    /// Client real user id.
+    pub uid: u32,
+    /// Client effective user id.
+    pub euid: u32,
+    /// Client real group id.
+    pub gid: u32,
+    /// Client effective group id.
+    pub egid: u32,
+    /// Number of valid supplementary groups.
+    pub group_count: u32,
+    /// Supplementary groups.
+    pub groups: [u32; MAX_GROUPS],
+    /// File-creation mask at submit time.
+    pub umask: u32,
+    /// Requested creation mode (zero when the opcode carries none).
+    pub mode: u32,
+}
+
 /// One in-flight request.
 pub struct PendingRequest {
     /// Kernel request id echoed by the server.
@@ -163,6 +197,8 @@ pub struct PendingRequest {
     pub opcode: Opcode,
     /// Request packet template.
     pub packet: Mutex<SchemePacket>,
+    /// Authenticated caller context stamped onto the packet at delivery.
+    pub stamp: Mutex<CreationStamp>,
     /// Captured buffers, released when the request completes.
     pub buffers: Mutex<RequestBuffers>,
     /// Server's response packet.
@@ -203,6 +239,20 @@ impl PendingRequest {
             crate::sync::register_thread(&thread);
             thread.tid
         });
+        LIVE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+        let stamp = router::take_delegation(client_tid).unwrap_or_else(|| {
+            let ids = client.ids.lock();
+            CreationStamp {
+                uid: ids.uid,
+                euid: ids.euid,
+                gid: ids.gid,
+                egid: ids.egid,
+                group_count: ids.group_count.min(MAX_GROUPS as u32),
+                groups: ids.groups,
+                umask: client.umask(),
+                mode: packet.mode,
+            }
+        });
         Arc::new(Self {
             id: packet.request_id,
             client,
@@ -210,6 +260,7 @@ impl PendingRequest {
             file,
             opcode,
             packet: Mutex::new(packet),
+            stamp: Mutex::new(stamp),
             buffers: Mutex::new(buffers),
             response: Mutex::new(SchemePacket::default()),
             done: AtomicBool::new(false),
@@ -232,19 +283,15 @@ impl PendingRequest {
         if let Some(response) = buffers.response.as_ref() {
             packet.response_addr = response.address();
         }
-        let ids = self.client.ids.lock();
-        packet.uid = ids.uid;
-        packet.euid = ids.euid;
-        packet.gid = ids.gid;
-        packet.egid = ids.egid;
-        packet.group_count = ids.group_count.min(MAX_GROUPS as u32);
-        for (slot, group) in packet
-            .groups
-            .iter_mut()
-            .zip(ids.groups.iter().copied().take(MAX_GROUPS))
-        {
-            *slot = group;
-        }
+        let stamp = *self.stamp.lock();
+        packet.uid = stamp.uid;
+        packet.euid = stamp.euid;
+        packet.gid = stamp.gid;
+        packet.egid = stamp.egid;
+        packet.group_count = stamp.group_count;
+        packet.groups = stamp.groups;
+        packet.mode = stamp.mode;
+        packet.umask = stamp.umask;
         packet
     }
 
@@ -366,6 +413,20 @@ fn pop_request(
     requests.lock().pop()
 }
 
+/// K449 diagnostic: total request entries in the per-process scheme, active and client queues.
+#[cfg(target_arch = "x86_64")]
+pub fn pending_counts() -> (usize, usize, usize) {
+    let mut queued = 0usize;
+    let mut active = 0usize;
+    let mut client = 0usize;
+    for process in crate::process::processes() {
+        queued = queued.saturating_add(process.scheme_queue.lock().len());
+        active = active.saturating_add(process.active_requests.lock().len());
+        client = client.saturating_add(process.client_requests.lock().len());
+    }
+    (queued, active, client)
+}
+
 /// Fail pending requests and remove the registry entries of an exiting process.
 ///
 /// Called from `process::notify_exit` before the address space is released, so capture mappings
@@ -405,10 +466,18 @@ pub fn on_process_exit(process: &Arc<Process>) {
     }
 
     while let Some(request) = pop_request(&process.client_requests) {
-        if matches!(request.opcode, Opcode::Close | Opcode::Dup) {
-            // One-way notifications must still reach the server after the client is gone: the
-            // server releases the open-file description on the last CLOSE, and DUP updates its
-            // reference count. They are the client's last words, not cancellable work.
+        if request.opcode == Opcode::Dup {
+            // A DUP still in the server queue belonged to a descriptor that died with this
+            // client; remove it and roll the server reference back. A delivered DUP stays with
+            // the server and its reference is released by the CLOSE notification.
+            if router::withdraw_undelivered_dup(&request) {
+                request.fail(Errno::EIO);
+                request.release_captures();
+            }
+            continue;
+        }
+        if request.opcode == Opcode::Close {
+            // The last CLOSE must still reach the server after the client is gone.
             continue;
         }
         request.cancel();
@@ -467,11 +536,26 @@ pub fn on_process_exit(process: &Arc<Process>) {
         .any(|token| token == "s32-capturecheck")
     {
         let stats = crate::memory::frame::stats();
+        // The init is the last process to exit; its line is the end-of-test baseline even when
+        // an intermediate cancelled capture is deliberately still mapped for an in-flight reply.
+        if process.path == "/init" {
+            crate::kprintln!(
+                "s32: final frames={} free_bytes={}",
+                capture::frames_in_use(),
+                stats.free_bytes
+            );
+        }
         crate::kprintln!(
             "s32: capture frames={} free_bytes={}",
             capture::frames_in_use(),
             stats.free_bytes
         );
+    }
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        LIVE_REQUESTS.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

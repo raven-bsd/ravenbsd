@@ -147,7 +147,31 @@ fn check_put_cat_stat_and_mkdir() {
 }
 
 #[test]
-fn missing_parent_without_parents_fails() {
+fn rm_and_mtime_override_are_accepted() {
+    let dir = TempDir::new();
+    let image_path = fresh_image(&dir);
+    let image = image_path.to_str().expect("image path");
+    let host = dir.join("stamp.txt");
+    fs::write(&host, b"stamp\n").expect("host file");
+    let host = host.to_str().expect("host path");
+
+    let output = run(&[image, "put", host, "/stamp.txt", "--mtime", "1600000042"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = run(&[image, "stat", "/stamp.txt"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("mtime=1600000042.000000000"));
+
+    let output = run(&[image, "rm", "/stamp.txt"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = run(&[image, "list", "/"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!stdout(&output).contains("stamp.txt"));
+    let output = run(&[image, "check"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn missing_parent_is_created_without_a_parents_flag() {
     let dir = TempDir::new();
     let image_path = fresh_image(&dir);
     let image = image_path.to_str().expect("image path");
@@ -155,8 +179,68 @@ fn missing_parent_without_parents_fails() {
     fs::write(&host, b"x").expect("host file");
     let host = host.to_str().expect("host path");
     let output = run(&[image, "put", host, "/no/parent/file"]);
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("not found") || stderr(&output).contains("lookup"));
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = run(&[image, "cat", "/no/parent/file"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(output.stdout, b"x");
+}
+
+#[test]
+fn in_gate_sequence_creates_usr_bin_and_stages_perl() {
+    let dir = TempDir::new();
+    let image_path = fresh_image(&dir);
+    let image = image_path.to_str().expect("image path");
+    let loader = dir.join("ld-elf.so.1");
+    fs::write(&loader, b"loader\n").expect("loader");
+    let loader = loader.to_str().expect("loader path");
+    let libc = dir.join("libc.so.1");
+    fs::write(&libc, b"libc\n").expect("libc");
+    let libc = libc.to_str().expect("libc path");
+    let dlopen = dir.join("k600-dlopen");
+    fs::write(&dlopen, b"dlopen\n").expect("dlopen");
+    let dlopen = dlopen.to_str().expect("dlopen path");
+    let perl = dir.join("perl");
+    fs::write(&perl, b"perl\n").expect("perl");
+    let perl = perl.to_str().expect("perl path");
+
+    for args in [
+        vec![image, "mkdir", "/opt/k600/lib", "--parents"],
+        vec![image, "mkdir", "/opt/k600/bin", "--parents"],
+        vec![image, "mkdir", "/libexec", "--parents"],
+        vec![image, "mkdir", "/lib", "--parents"],
+        vec![
+            image,
+            "put",
+            loader,
+            "/libexec/ld-elf.so.1",
+            "--mode",
+            "0755",
+        ],
+        vec![image, "put", libc, "/lib/libc.so.1", "--mode", "0755"],
+        vec![
+            image,
+            "put",
+            dlopen,
+            "/opt/k600/bin/k600-dlopen",
+            "--mode",
+            "0755",
+        ],
+        vec![image, "put", perl, "/usr/bin/perl", "--mode", "0755"],
+    ] {
+        let output = run(&args);
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            args.join(" "),
+            stderr(&output)
+        );
+    }
+
+    let output = run(&[image, "cat", "/usr/bin/perl"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(output.stdout, b"perl\n");
+    let output = run(&[image, "check"]);
+    assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]

@@ -123,9 +123,11 @@ the audit.
 
 ### 8.1 Vendored graph
 
-The release build uses a `cargo vendor` snapshot with checksums and `source.crates-io.replace-with`,
-built `--offline`. If the snapshot is too large to commit, it is a checksummed release artifact
-referenced by the release evidence. The snapshot is unmodified upstream code; it is not a fork.
+The release build uses a `cargo vendor` snapshot with checksums and an **opt-in**
+`source.crates-io.replace-with` in `.cargo/vendor.toml`, built `--offline`. Ordinary and clean
+builds resolve from crates.io; a fresh checkout without the untracked `vendor/` tree builds
+normally. If the snapshot is too large to commit, it is a checksummed release artifact referenced
+by the release evidence. The snapshot is unmodified upstream code; it is not a fork.
 
 ### 8.2 Forks and adoptions
 
@@ -158,6 +160,88 @@ the base; CDDL only in separate add-on processes. Every copied file keeps its no
   and owner-approved; the SBOM matches the image.
 * A CVE fix that changes the image invalidates the old image hash and requires a fresh image/gate
   record; it does not reuse the previous evidence.
+
+### SC1 vendored snapshot (2026-11-19)
+
+`scripts/release-vendor.sh` creates the snapshot and its evidence. The release graph is three
+cargo workspaces — the root product, `userland/brush` and `userland/uutils` — merged into one
+`vendor/` tree:
+
+```text
+vendor/                 771 crates, 1.2 GiB, cargo checksums per crate (not tracked source)
+vendor/manifest.toml    root/brush/uutils lock sha256, 771 crates, SBOM sha256 80c2994a…
+vendor/sbom.cdx.json    CycloneDX 1.5, 771 components with SHA-256 hashes and licences,
+                        sha256 1f89f0edbddf41aa67bbab1cde24ee92a0a90b2a48954c48d5120d4e22662c47
+build/release/vendor-full.tar.zst  full snapshot artifact, 131 MiB,
+                                   sha256 ae2a44825d6d25e594501931cdd12b031b52e95d2579ff76ad89bc7b3f92bac8
+.cargo/vendor.toml      opt-in source.crates-io.replace-with = "vendored-sources"
+.cargo/config.toml      aliases and target cfgs only (normal builds use crates.io)
+```
+
+The 1.2 GiB snapshot is too large to track and must not receive the project SPDX headers: only
+`vendor/manifest.toml` and `vendor/sbom.cdx.json` are committed. The snapshot is a checksummed
+release artifact (`vendor-full.tar.zst`); upload it to the release evidence store and record the
+URL with the manifest checksum. Materialize and verify it locally on a fresh checkout (no publish URL required):
+
+```sh
+timeout 900 sh scripts/release-vendor.sh   # builds; exits 1 with artifact_url = "UNPUBLISHED"
+timeout 60  sh scripts/release-vendor.sh --local   # checks the tarball SHA-256 against the manifest
+```
+
+### Publish and local verification (K390)
+
+`vendor/manifest.toml` records `artifact_url = "UNPUBLISHED"` until the owner publishes the
+artifact. A release build without a URL fails closed; there is no placeholder store URL.
+
+```sh
+# owner: upload build/release/vendor-full.tar.zst, then record the URL
+timeout 900 sh scripts/release-vendor.sh --url 'https://<release-store>/vendor-full.tar.zst'
+# or: RELEASE_VENDOR_URL='https://...' timeout 900 sh scripts/release-vendor.sh
+
+# offline/CI: verify the local tarball without any URL
+timeout 60 sh scripts/release-vendor.sh --local
+```
+
+The local verification prints the SHA-256 and fails if it differs from the manifest. The tarball is
+not committed and is not uploaded by the script.
+
+`cargo deny check` is the enforcement command (cargo-deny 0.22.0; the tool is pinned by the
+release host, not by Cargo). `deny.toml` keeps the advisory list empty, denies unknown
+registries/git, and allows only the reviewed `ucs2` MPL-2.0 exception; wildcard internal path
+dependencies are a warning with the owner/reason/expiry recorded in `audit.toml`.
+
+```sh
+CARGO_NET_OFFLINE=true \
+CARGO_SOURCE_CRATES_IO_REPLACE_WITH=vendored-sources \
+CARGO_SOURCE_VENDORED_SOURCES_DIRECTORY="$PWD/vendor" \
+  timeout 300 cargo --offline --config .cargo/vendor.toml \
+    xtask image --arch x86_64 --profile release --output build/release/vendor-check.img
+```
+
+Note the offline flag is a **cargo** flag (`cargo --offline xtask ...`); a trailing `--offline` is
+an xtask argument and is rejected. `xtask` spawns nested `cargo build` processes that do not
+inherit `--config`; the `CARGO_SOURCE_*` environment carries the same vendored source to them.
+
+`.cargo/audit.toml` is a symlink to the reviewed root `audit.toml`; `cargo audit` reads that path.
+`deny.toml` carries the same advisory exceptions plus the bans/licences/sources policy.
+
+### Audit and licence exceptions
+
+The advisory exception list is **empty**: SC2 renamed the first-party utilities to
+`raven-tar`/`raven-time` (`publish = false`), so the former name-collision advisories do not
+match and `audit.toml`/`deny.toml` carry `ignore = []`. No upstream `tar-rs`/`time` crate is
+linked or shipped.
+
+One reviewed licence exception remains:
+
+| Crate | Licence | Owner | Reason / reachability | Expiry |
+|---|---|---|---|---|
+| `ucs2` 0.3.3 | MPL-2.0 | kevin | unmodified crates.io helper via `uefi` -> `raven-loader`; file-level copyleft, no Raven code derived | 2027-02-28 |
+
+`cargo deny check` (0.22.0) is the enforcement command. Internal wildcard path dependencies are a
+warning, not a release-blocking deny, because 321 workspace members are not marked
+`publish = false`; registry/git unknown sources remain denied and the weekly audit tracks any
+registry wildcard. The owner/reason/expiry is also in `audit.toml`. No blanket ignore.
 
 ## 11. Metrics
 

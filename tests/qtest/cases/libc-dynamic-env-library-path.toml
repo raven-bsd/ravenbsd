@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-139: LD_LIBRARY_PATH reaches the loader. The program re-executes itself with
+# LD_LIBRARY_PATH=/bin and then dlopens /lib/libplug.so; the middle object needs `libc-child`,
+# which lives in /bin and has no RPATH/RUNPATH, so only the environment search path can find
+# the second-level object. jq's seed staging depends on exactly this: its libraries are under
+# /opt/k600/jq/usr/lib and only LD_LIBRARY_PATH points there.
+
+name = "libc-dynamic-env-library-path"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/libc-dynamic/env-library-path/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^libc-env-library-path: start$'
+
+[[expect]]
+regex = '^libc-env-library-path: setenv ok$'
+
+[[expect]]
+regex = '^libc-env-library-path: reexec$'
+
+[[expect]]
+regex = '^libc-env-library-path: second$'
+
+[[expect]]
+regex = '^libc-env-library-path: env set$'
+
+[[expect]]
+regex = '^libc-env-library-path: dlopen ok$'
+
+[[expect]]
+regex = '^libc-env-library-path: dlsym ok$'
+
+[[expect]]
+regex = '^libc-env-library-path: chain ok$'
+
+[[expect]]
+regex = '^libc-env-library-path: done$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|libc-env-library-path: FAIL|killed by'

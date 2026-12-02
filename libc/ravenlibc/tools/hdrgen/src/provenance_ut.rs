@@ -12,9 +12,31 @@ fn tables() -> Tables {
     validate::load(&abi).expect("tables")
 }
 
-fn resources() -> PathBuf {
+fn resources() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("RAVENBSD_RESOURCES") {
+        let path = PathBuf::from(value);
+        assert!(
+            path.join("donors.lock").is_file(),
+            "RAVENBSD_RESOURCES has no donors.lock: {}",
+            path.display()
+        );
+        return Some(path);
+    }
     let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    discover_resources(&here).expect("ravenbsd-resources")
+    discover_resources(&here)
+}
+
+fn require_resources() -> Option<PathBuf> {
+    match resources() {
+        Some(path) => Some(path),
+        None => {
+            eprintln!(
+                "SKIP: ravenbsd-resources/donors.lock is absent; \
+                 set RAVENBSD_RESOURCES to a donor checkout to run this row"
+            );
+            None
+        }
+    }
 }
 
 #[test]
@@ -45,7 +67,9 @@ fn first_party_header_names_the_source() {
 
 #[test]
 fn discovers_the_resources_tree() {
-    let found = resources();
+    let Some(found) = require_resources() else {
+        return;
+    };
     assert!(found.join("donors.lock").is_file());
     assert_eq!(
         found.file_name().and_then(|name| name.to_str()),
@@ -55,29 +79,41 @@ fn discovers_the_resources_tree() {
 
 #[test]
 fn reads_the_pinned_revisions() {
-    let lock = read_lock(&resources()).expect("lock");
+    let Some(resources) = require_resources() else {
+        return;
+    };
+    let lock = read_lock(&resources).expect("lock");
     assert_eq!(lock.musl, "7813e9119eb5fe681b6750b8a033a0490bca0941");
     assert_eq!(
         lock.linux_raw_sys,
         "3b15c17f2688445cd3e9ef2907113829837773dd"
     );
+    assert_eq!(lock.freebsd, "133344405f532bd54ff3629a77d4c4e062f01fdb");
 }
 
 #[test]
 fn import_entries_cover_every_derived_file() {
+    let Some(resources) = require_resources() else {
+        return;
+    };
     let tables = tables();
-    let lock = read_lock(&resources()).expect("lock");
-    let entries = import_entries(&tables, "2026-11-13", &lock);
+    let lock = read_lock(&resources).expect("lock");
+    let entries = import_entries(&tables, "2026-11-13", &lock).expect("entries");
     assert_eq!(entries.len(), 45);
     let musl: Vec<&ImportEntry> = entries
         .iter()
         .filter(|entry| entry.upstream == "musl")
         .collect();
+    let freebsd: Vec<&ImportEntry> = entries
+        .iter()
+        .filter(|entry| entry.upstream == "freebsd")
+        .collect();
     let linux: Vec<&ImportEntry> = entries
         .iter()
         .filter(|entry| entry.upstream == "linux-raw-sys")
         .collect();
-    assert_eq!(musl.len(), 42);
+    assert_eq!(musl.len(), 18);
+    assert_eq!(freebsd.len(), 24);
     assert_eq!(linux.len(), 3);
     assert!(entries.windows(2).all(|pair| pair[0].path < pair[1].path));
     for entry in &musl {
@@ -91,6 +127,17 @@ fn import_entries_cover_every_derived_file() {
                 .contains("checkout 7813e9119eb5fe681b6750b8a033a0490bca0941")
         );
     }
+    for entry in &freebsd {
+        assert_eq!(entry.license, "BSD-3-Clause");
+        assert_eq!(entry.tier, "A");
+        assert_eq!(entry.upstream_rev, lock.freebsd);
+        assert!(
+            entry.upstream_path.starts_with("sys/") || entry.upstream_path.starts_with("include/"),
+            "{}",
+            entry.upstream_path
+        );
+        assert!(entry.notes.contains("reviewed freebsd source"));
+    }
     for entry in &linux {
         assert_eq!(entry.upstream_path.split('/').count(), 3);
         assert_eq!(entry.notes, "via crates/raven-linux-abi sysnums");
@@ -99,19 +146,25 @@ fn import_entries_cover_every_derived_file() {
 
 #[test]
 fn every_import_path_is_under_the_repository_roots() {
+    let Some(resources) = require_resources() else {
+        return;
+    };
     let tables = tables();
-    let lock = read_lock(&resources()).expect("lock");
-    for entry in import_entries(&tables, "2026-11-13", &lock) {
+    let lock = read_lock(&resources).expect("lock");
+    for entry in import_entries(&tables, "2026-11-13", &lock).expect("entries") {
         assert!(entry.path.starts_with("libc/ravenlibc/"), "{}", entry.path);
     }
 }
 
 #[test]
 fn every_import_path_exists_in_the_repository() {
+    let Some(resources) = require_resources() else {
+        return;
+    };
     let tables = tables();
-    let lock = read_lock(&resources()).expect("lock");
+    let lock = read_lock(&resources).expect("lock");
     let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../.."));
-    for entry in import_entries(&tables, "2026-11-13", &lock) {
+    for entry in import_entries(&tables, "2026-11-13", &lock).expect("entries") {
         assert!(
             root.join(&entry.path).is_file(),
             "import path does not exist: {}",
@@ -122,9 +175,12 @@ fn every_import_path_exists_in_the_repository() {
 
 #[test]
 fn rendered_entry_parses_as_toml() {
+    let Some(resources) = require_resources() else {
+        return;
+    };
     let tables = tables();
-    let lock = read_lock(&resources()).expect("lock");
-    for entry in import_entries(&tables, "2026-11-13", &lock) {
+    let lock = read_lock(&resources).expect("lock");
+    for entry in import_entries(&tables, "2026-11-13", &lock).expect("entries") {
         let text = entry.render();
         let parsed: toml::Value = toml::from_str(&text).expect("entry TOML");
         let table = parsed.as_table().expect("table");
