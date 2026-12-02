@@ -172,7 +172,7 @@ fn a_relative_symlink_that_climbs_out_is_refused() {
 }
 
 #[test]
-fn two_top_level_entries_are_a_layout_error() {
+fn two_top_level_entries_are_a_flat_archive() {
     let temp = TempDir::new("tar-two");
     let root = temp.join("build");
     fs::create_dir_all(root.join("one")).expect("one");
@@ -187,8 +187,8 @@ fn two_top_level_entries_are_a_layout_error() {
         return;
     }
     let entries = list("tar", &tarball).expect("list");
-    let problem = check(&entries).expect_err("layout");
-    assert_eq!(problem.status(), "tarball-layout");
+    check(&entries).expect("a flat archive must be accepted");
+    assert!(!has_single_root(&entries));
 }
 
 #[test]
@@ -229,6 +229,68 @@ fn file_sha256_matches_the_known_digest() {
 }
 
 #[test]
+fn a_multi_root_archive_is_accepted() {
+    let temp = TempDir::new("tar-multi");
+    let flat = temp.join("flat");
+    fs::create_dir_all(flat.join("config")).expect("flat tree");
+    write(&flat.join("alloc.c"), "src\n");
+    write(&flat.join("config/enable.m4"), "m4\n");
+    let tarball = temp.join("flat.tar.gz");
+    if !tar_command(
+        &[
+            "czf",
+            tarball.to_str().expect("path"),
+            "-C",
+            flat.to_str().expect("path"),
+            "alloc.c",
+            "config",
+        ],
+        temp.path(),
+    ) {
+        return;
+    }
+    let entries = list("tar", &tarball).expect("list");
+    check(&entries).expect("multi-root archive must be accepted");
+    assert!(!has_single_root(&entries));
+}
+
+#[test]
+fn a_flat_archive_extracts_without_stripping() {
+    let temp = TempDir::new("tar-flat");
+    let flat = temp.join("flat");
+    fs::create_dir_all(flat.join("config")).expect("flat tree");
+    write(&flat.join("alloc.c"), "src\n");
+    write(&flat.join("config/enable.m4"), "m4\n");
+    let tarball = temp.join("flat.tar.gz");
+    if !tar_command(
+        &[
+            "czf",
+            tarball.to_str().expect("path"),
+            "-C",
+            flat.to_str().expect("path"),
+            "alloc.c",
+            "config",
+        ],
+        temp.path(),
+    ) {
+        return;
+    }
+    let entries = list("tar", &tarball).expect("list");
+    assert!(!has_single_root(&entries));
+    let dest = temp.join("dest");
+    fs::create_dir_all(&dest).expect("dest");
+    extract("tar", &tarball, &dest, false).expect("extract");
+    assert_eq!(
+        fs::read_to_string(dest.join("alloc.c")).expect("read"),
+        "src\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dest.join("config/enable.m4")).expect("read"),
+        "m4\n"
+    );
+}
+
+#[test]
 fn extract_strips_one_component() {
     let temp = TempDir::new("tar-extract");
     let root = make_tree(&temp);
@@ -238,7 +300,7 @@ fn extract_strips_one_component() {
     }
     let dest = temp.join("dest");
     fs::create_dir_all(&dest).expect("dest");
-    extract("tar", &tarball, &dest).expect("extract");
+    extract("tar", &tarball, &dest, true).expect("extract");
     assert_eq!(
         fs::read_to_string(dest.join("a.txt")).expect("read"),
         "hello\n"
@@ -247,6 +309,55 @@ fn extract_strips_one_component() {
         fs::read_to_string(dest.join("sub/b.txt")).expect("read"),
         "world\n"
     );
+}
+
+#[test]
+fn a_nested_source_archive_is_unpacked_into_the_source_root() {
+    let temp = TempDir::new("tar-nested");
+    let inner = temp.join("inner");
+    let tree = inner.join("gcc-14.2.0");
+    fs::create_dir_all(tree.join("gcc")).expect("inner tree");
+    write(&tree.join("configure"), "#!/bin/sh\n");
+    write(&tree.join("gcc/Makefile.in"), "all:\n");
+    let inner_tar = temp.join("gcc-14.2.0-dfsg.tar.gz");
+    if !make_tar(&inner, "gcc-14.2.0", &inner_tar) {
+        return;
+    }
+
+    let outer = temp.join("outer");
+    let wrapper = outer.join("gcc-14-14.2.0");
+    fs::create_dir_all(&wrapper).expect("outer tree");
+    fs::copy(&inner_tar, wrapper.join("gcc-14.2.0-dfsg.tar.gz")).expect("nested copy");
+    let outer_tar = temp.join("gcc-14_14.2.0.orig.tar.gz");
+    if !make_tar(&outer, "gcc-14-14.2.0", &outer_tar) {
+        return;
+    }
+
+    let src = temp.join("src");
+    fs::create_dir_all(&src).expect("src");
+    let entries = list("tar", &outer_tar).expect("outer list");
+    extract("tar", &outer_tar, &src, has_single_root(&entries)).expect("outer extract");
+    assert!(!src.join("configure").is_file());
+
+    let nested = nested_archive(&src, "gcc-14.2.0-dfsg.tar.gz").expect("nested path");
+    let nested_entries = list("tar", &nested).expect("nested list");
+    check(&nested_entries).expect("nested safe");
+    extract("tar", &nested, &src, has_single_root(&nested_entries)).expect("nested extract");
+
+    assert_eq!(
+        fs::read_to_string(src.join("configure")).expect("configure"),
+        "#!/bin/sh\n"
+    );
+    assert!(src.join("gcc/Makefile.in").is_file());
+}
+
+#[test]
+fn a_nested_source_archive_name_cannot_escape() {
+    let temp = TempDir::new("tar-nested-name");
+    assert!(nested_archive(temp.path(), "../evil.tar.gz").is_err());
+    assert!(nested_archive(temp.path(), "/evil.tar.gz").is_err());
+    assert!(nested_archive(temp.path(), "sub/evil.tar.gz").is_err());
+    assert!(nested_archive(temp.path(), "missing.tar.gz").is_err());
 }
 
 #[test]

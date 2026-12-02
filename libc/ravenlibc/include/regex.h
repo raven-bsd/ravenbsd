@@ -3,7 +3,8 @@
  *
  * CLEANROOM: the POSIX/BSD regex interface. Flag and error values are facts read
  * from the BSD headers (NetBSD/FreeBSD/OpenBSD agree); no donor header text is
- * copied. The engine lives in raven-libc-regex (Spencer, BSD-3).
+ * copied. The engine lives in raven-libc-regex (Spencer, BSD-3). `regex_t`
+ * keeps the donor re_magic/re_nsub order and a private tail.
  */
 #ifndef _REGEX_H_
 #define _REGEX_H_
@@ -16,7 +17,9 @@ __BEGIN_DECLS
 typedef off_t regoff_t;
 
 typedef struct {
-	unsigned long __opaque[8];
+	int re_magic;			/* internal: validity mark */
+	size_t re_nsub;			/* number of parenthesized subexpressions */
+	unsigned long __opaque[6];	/* internal: engine state */
 } regex_t;
 
 typedef struct {

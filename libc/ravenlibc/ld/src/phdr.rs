@@ -5,8 +5,27 @@
 
 use raven_libc_elf::ObjId;
 
-use crate::loadobj::Loader;
+use crate::loadobj::{Loader, Name};
 use crate::mapper::Platform;
+
+/// The `dlpi_name` pointer for one object's aliases.
+///
+/// The main program reports its first alias, which the K139 pre-map leaves empty so the name
+/// is a null pointer. Every other object reports its first non-empty alias: the premapped
+/// libc stores `["", "libc.so.1"]`, and reporting the empty primary alias makes it
+/// indistinguishable from the main program in `dl_iterate_phdr`.
+fn dlpi_name(names: &[Name], name_count: usize, is_main: bool) -> *const u8 {
+    let mut aliases = names.iter().take(name_count);
+    if is_main {
+        return aliases
+            .next()
+            .filter(|name| !name.as_bytes().is_empty())
+            .map_or(core::ptr::null(), |name| name.as_bytes().as_ptr());
+    }
+    aliases
+        .find(|name| !name.as_bytes().is_empty())
+        .map_or(core::ptr::null(), |name| name.as_bytes().as_ptr())
+}
 
 /// The C ABI `struct dl_phdr_info` (Linux layout).
 #[repr(C)]
@@ -35,12 +54,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     #[must_use]
     pub fn dl_phdr_info(&self, id: ObjId) -> Option<DlPhdrInfo> {
         let object = self.object(id)?;
-        let name = object
-            .names
-            .iter()
-            .take(object.name_count)
-            .next()
-            .map_or(core::ptr::null(), |name| name.as_bytes().as_ptr());
+        let name = dlpi_name(&object.names, object.name_count, id == self.scope.main);
         Some(DlPhdrInfo {
             dlpi_addr: usize::try_from(object.mapped.base).ok()?,
             dlpi_name: name,
@@ -68,3 +82,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         0
     }
 }
+
+#[cfg(test)]
+#[path = "phdr_ut.rs"]
+mod tests;

@@ -3,7 +3,7 @@
 
 //! Thread objects and kernel-stack allocation.
 //!
-//! A thread owns a 28 KiB kernel stack with an unmapped guard page below it. Exiting threads
+//! A thread owns a 32 KiB kernel stack with an unmapped guard page below it. Exiting threads
 //! return their stacks to a cache bounded by the live-thread admission bound; reuse zeroes the
 //! mapped frames and leaves the guard unmapped. The heap block is never returned because its
 //! guard page mapping cannot be restored from the general heap.
@@ -39,13 +39,16 @@ pub const PRIORITY_DEFAULT: u8 = 16;
 /// Priority of the per-CPU idle thread.
 pub const PRIORITY_IDLE: u8 = PRIORITY_MAX;
 
-/// Number of pages in one kernel stack (28 KiB).
+/// Number of pages in one kernel stack (32 KiB).
 ///
 /// P2g measured the aarch64 `PROC_FORK`/`PROC_SIGNAL` chain at 24,816 bytes including the 288-byte
-/// exception frame: the fork/COW frames are deeper than the five-page stack left for them. Seven
-/// mapped pages restore about 3.9 KiB of headroom on both architectures; the same latent depth
-/// exists on x86_64 even though its current test path is shallower.
-const KERNEL_STACK_PAGES: u64 = 7;
+/// exception frame: the fork/COW frames are deeper than the five-page stack left for them. S217
+/// then measured the aarch64 `exec` VMA-insertion chain (`Vmas::insert` -> heap grow -> raven_kmem
+/// -> raven_vmem carve) filling all seven mapped pages, so the exception entry wrote into the guard
+/// page. NetBSD aarch64 reserves one 32 KiB `USPACE` for the uarea and trap frame
+/// (`sys/arch/aarch64/include/vmparam.h`); eight mapped pages restore one page of headroom on both
+/// architectures, where the same latent depth exists even though the x86_64 test path is shallower.
+const KERNEL_STACK_PAGES: u64 = 8;
 /// Page size.
 const PAGE: u64 = 4096;
 /// Total reserved pages, including the guard.
@@ -148,18 +151,20 @@ pub fn thread_holder_stats() -> [u64; 12] {
         let sched = crate::sched::holder_state(thread.id);
         for (index, count) in sched.iter().enumerate() {
             if *count != 0 {
-                stats[index.saturating_add(1)] = stats[index.saturating_add(1)].saturating_add(1);
+                if let Some(entry) = stats.get_mut(index.saturating_add(1)) {
+                    *entry = entry.saturating_add(1);
+                }
                 holders = holders.saturating_add(1);
             }
         }
-        if let Some(live) = thread.process.threads_live.try_lock() {
-            if live.iter().any(|weak| {
+        if let Some(live) = thread.process.threads_live.try_lock()
+            && live.iter().any(|weak| {
                 weak.upgrade()
                     .is_some_and(|entry| Arc::ptr_eq(&entry, thread))
-            }) {
-                stats[5] = stats[5].saturating_add(1);
-                holders = holders.saturating_add(1);
-            }
+            })
+        {
+            stats[5] = stats[5].saturating_add(1);
+            holders = holders.saturating_add(1);
         }
         // Handles before queues: the process teardown path holds a process's handle table and then
         // takes wait-queue locks, so the census must not invert that order.
@@ -233,7 +238,7 @@ impl ThreadSlot {
         if live >= MAX_THREADS {
             LIVE_THREADS.fetch_sub(1, Ordering::AcqRel);
             let denied = SLOT_DENIES.fetch_add(1, Ordering::AcqRel).saturating_add(1);
-            if denied == 1 || denied % 1_000 == 0 {
+            if denied == 1 || denied.is_multiple_of(1_000) {
                 crate::kprintln!(
                     "slot: deny n={denied} live={live} max={MAX_THREADS} dropped={}",
                     SLOTS_DROPPED.load(Ordering::Acquire)
@@ -292,15 +297,6 @@ pub fn all_thread_census() -> [u64; 4] {
     stats
 }
 
-/// Thread slots released since boot (K530 churn diagnostic).
-pub fn slot_drops() -> usize {
-    SLOTS_DROPPED.load(Ordering::Acquire)
-}
-
-/// Thread admission denials since boot (K530 churn diagnostic).
-pub fn slot_denies() -> usize {
-    SLOT_DENIES.load(Ordering::Acquire)
-}
 /// Mask keeping a tid in the musl lock-word / PG-2 30-bit range.
 const TID_MASK: u32 = 0x3fff_ffff;
 
@@ -444,6 +440,17 @@ pub struct Thread {
     pub user_enter_ns: AtomicU64,
     /// Sticky thread-kick bits (PG-8).
     pub kick_bits: AtomicU32,
+    /// Signals whose disposition is caught and that are pending for this thread only.
+    ///
+    /// FreeBSD keeps a thread-directed queue (`td_sigqueue`) beside the process queue
+    /// (`p_sigqueue`); `sigtd`/`issignal` merge both, and `postsig` consumes the thread queue
+    /// first. A thread-directed send (`THREAD_SIGQUEUE`) lands here.
+    pub pending_signals: Mutex<alloc::collections::VecDeque<crate::process::PendingSignal>>,
+    /// Sticky reason for an interruptible wait: a caught signal is queued for this thread.
+    ///
+    /// `sched::wake` must not downgrade this `EINTR` to a bare successful wake just because the
+    /// retired `SIG_SETUP` entry is absent (C19 kernel `sigaction` model).
+    pub signal_wake: AtomicBool,
     /// True while the thread is in an interruptible blocking wait.
     pub interruptible: AtomicBool,
     /// Registered `SIG_SETUP` entry point; zero means no signal delivery (S44).
@@ -462,17 +469,20 @@ pub struct Thread {
     pub signal_mask: AtomicU64,
     /// Per-thread blocked mask for the kernel sigaction model (signal 1 is bit 0).
     pub sig_blocked: AtomicU64,
-    /// True while a kernel-built sigframe handler is running.
-    pub sig_in_handler: AtomicBool,
-    /// User address of the kernel-built sigframe currently active.
-    pub sig_frame: AtomicU64,
     /// Alternate signal stack base (`ss_sp`); zero while disabled.
     pub sig_alt_sp: AtomicU64,
     /// Alternate signal stack size (`ss_size`).
     pub sig_alt_size: AtomicU64,
     /// Alternate signal stack flags (`SS_DISABLE`/`SS_ONSTACK`).
     pub sig_alt_flags: AtomicU32,
-    /// True while the handler runs on the alternate stack.
+    /// True while execution is on the alternate signal stack.
+    ///
+    /// One flag, not a per-frame stack: the NetBSD `l_sigstk.ss_flags` model keeps
+    /// `SS_ONSTACK` set across a nested delivery that runs on the normal stack, and each
+    /// `ucontext_t` records the previous state in `uc_flags` (`_UC_SETSTACK`/`_UC_CLRSTACK`)
+    /// so `SIGRETURN` restores it. There is no kernel frame pointer or "in handler" boolean:
+    /// the return path derives and validates the frame from the trap frame itself, so nested
+    /// frames restore independently.
     pub sig_on_altstack: AtomicBool,
     /// A `SIGRESEND` re-entry is waiting for the return-to-user path.
     pub resend: AtomicBool,
@@ -637,6 +647,8 @@ impl Thread {
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
+            pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
+            signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -646,8 +658,6 @@ impl Thread {
             signal_depth: AtomicU32::new(0),
             signal_mask: AtomicU64::new(0),
             sig_blocked: AtomicU64::new(0),
-            sig_in_handler: AtomicBool::new(false),
-            sig_frame: AtomicU64::new(0),
             sig_alt_sp: AtomicU64::new(0),
             sig_alt_size: AtomicU64::new(0),
             sig_alt_flags: AtomicU32::new(crate::process::SS_DISABLE),
@@ -685,6 +695,19 @@ impl Thread {
         }
         remember_thread(&thread);
         Ok(thread)
+    }
+
+    /// Copy the creating thread's blocked mask before the thread is published.
+    ///
+    /// POSIX `pthread_create` and NetBSD `pthread_create.3` ("The signal mask is inherited from
+    /// the creating thread"); FreeBSD `kern_thread.c` `thread_alloc` copies the target process
+    /// mask. The new thread is not on any run queue yet, so the write is private; `sched::enqueue`
+    /// publishes it under the run-queue lock.
+    pub fn inherit_signal_mask(&self, creator: &Thread) {
+        self.sig_blocked.store(
+            creator.sig_blocked.load(Ordering::Acquire),
+            Ordering::Release,
+        );
     }
 
     /// Create a kernel thread that starts at `entry`.
@@ -748,6 +771,8 @@ impl Thread {
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
+            pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
+            signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -757,8 +782,6 @@ impl Thread {
             signal_depth: AtomicU32::new(0),
             signal_mask: AtomicU64::new(0),
             sig_blocked: AtomicU64::new(0),
-            sig_in_handler: AtomicBool::new(false),
-            sig_frame: AtomicU64::new(0),
             sig_alt_sp: AtomicU64::new(0),
             sig_alt_size: AtomicU64::new(0),
             sig_alt_flags: AtomicU32::new(crate::process::SS_DISABLE),
@@ -814,6 +837,8 @@ impl Thread {
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
+            pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
+            signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -823,8 +848,6 @@ impl Thread {
             signal_depth: AtomicU32::new(0),
             signal_mask: AtomicU64::new(0),
             sig_blocked: AtomicU64::new(0),
-            sig_in_handler: AtomicBool::new(false),
-            sig_frame: AtomicU64::new(0),
             sig_alt_sp: AtomicU64::new(0),
             sig_alt_size: AtomicU64::new(0),
             sig_alt_flags: AtomicU32::new(crate::process::SS_DISABLE),
@@ -981,19 +1004,4 @@ pub fn stack_fresh() -> u64 {
 /// Stacks currently cached for reuse (diagnostic).
 pub fn stack_cached() -> u64 {
     u64::try_from(STACK_CACHE.lock().len()).unwrap_or(0)
-}
-
-/// Frames reserved by every kernel stack carved so far (K449 test-only metric).
-///
-/// Stack heap blocks are never returned to the heap (the guard-page mapping cannot be restored),
-/// so every fresh stack keeps its reserved page count. Cached stacks are included.
-pub fn stack_frames() -> u64 {
-    STACK_FRESH
-        .load(Ordering::Relaxed)
-        .saturating_mul(STACK_RESERVED_PAGES)
-}
-
-/// Stacks dropped because the cache was full (diagnostic).
-pub fn stack_drops() -> u64 {
-    STACK_DROPS.load(Ordering::Relaxed)
 }

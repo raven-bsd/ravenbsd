@@ -87,6 +87,10 @@ pub struct CpuSched {
     need_resched: bool,
     switches: u64,
     next_token: u64,
+    /// Raw `Arc<Thread>` of a dying thread whose stack is still in use until this CPU switches
+    /// to the incoming thread. The incoming context publishes it to `REAP`; freeing it here
+    /// would release the stack the dying thread is still executing on.
+    reap_handoff: Option<usize>,
 }
 
 impl CpuSched {
@@ -99,6 +103,7 @@ impl CpuSched {
             need_resched: false,
             switches: 0,
             next_token: 1,
+            reap_handoff: None,
         }
     }
 }
@@ -643,12 +648,15 @@ fn schedule_locked() {
     }
     // Resumed: reclaim the self-reference parked above. A filter-reaped thread never reaches this
     // point; `reap_dead` takes the parked reference instead.
+    // SAFETY: `from_ptr` is kept alive by the self-reference stored above, and no other context
+    // clears the field while this frame is switched out.
     let parked = unsafe { (*from_ptr).parked.swap(0, Ordering::AcqRel) };
     debug_assert_eq!(parked, from_raw as usize);
     // SAFETY: `parked` is the owning reference stored by this frame before the switch.
     drop(unsafe { Arc::from_raw(parked as *const Thread) });
-    // Resumed on the incoming thread's stack: the outgoing stack is not this one, so deferred
-    // dead stacks can be freed here.
+    // Resumed on the incoming thread's stack: the outgoing stack is not this one, so the handoff
+    // and any deferred dead stacks can be published and freed here.
+    publish_reap_handoff();
     reap_dead();
 }
 
@@ -1019,20 +1027,23 @@ pub fn take_kick() -> bool {
     current_thread().is_some_and(|thread| kick_pending(&thread))
 }
 
-/// Test (and, without a registered handler, consume) one thread's kick word.
+/// Test (and, without a signal reason, consume) one thread's kick word.
 ///
-/// Only a registered `SIG_SETUP` entry can run a user handler, so only that case is a signal
-/// interrupt. NetBSD `sleepq_block` has the same shape: `LW_CATCHINTR` plus a catchable pending
-/// signal (`sigispending`/`issignal`), never a bare wake.
+/// Only a queued catchable signal makes a kick an `EINTR`: the retired `SIG_SETUP` entry, or the
+/// C19 kernel `sigaction` path, which marks the reason on the thread before waking it. A bare
+/// kick without either stays a plain wake. NetBSD `sleepq_block` has the same shape:
+/// `LW_CATCHINTR` plus a catchable pending signal (`sigispending`/`issignal`), never a bare wake.
 fn kick_pending(thread: &Thread) -> bool {
     if thread.kick_bits.load(Ordering::Acquire) == 0 {
         return false;
     }
-    if thread.signal_entry.load(Ordering::Acquire) == 0 {
-        thread.kick_bits.swap(0, Ordering::AcqRel);
-        return false;
+    if thread.signal_entry.load(Ordering::Acquire) != 0
+        || thread.signal_wake.load(Ordering::Acquire)
+    {
+        return true;
     }
-    true
+    thread.kick_bits.swap(0, Ordering::AcqRel);
+    false
 }
 
 /// Register a timeout for the current blocking operation with its wake status.
@@ -1173,14 +1184,17 @@ pub fn wake(thread: Arc<Thread>, token: Option<u64>, status: isize) -> bool {
     // and `schedule_locked`. Holding the thread's block lock makes "read state" and "publish
     // the wake" atomic with the waiter's "set Blocked, re-check pending" sequence.
     let _block = lock_block(&thread);
-    // A kick without a registered handler cannot run user code, so it is a plain wake, not an
-    // EINTR. Keep the interrupt for a thread with a real SIG_SETUP entry.
-    let status =
-        if status == Errno::EINTR.to_ret() && thread.signal_entry.load(Ordering::Acquire) == 0 {
-            0
-        } else {
-            status
-        };
+    // A kick with no signal reason cannot run user code, so it is a plain wake, not an EINTR.
+    // Keep the interrupt for a thread with a legacy SIG_SETUP entry or a queued kernel-path
+    // signal; otherwise every successful timer or event wake would turn into EINTR.
+    let status = if status == Errno::EINTR.to_ret()
+        && thread.signal_entry.load(Ordering::Acquire) == 0
+        && !thread.signal_wake.load(Ordering::Acquire)
+    {
+        0
+    } else {
+        status
+    };
     if let Some(token) = token
         && thread.block_token.load(Ordering::SeqCst) != token
     {
@@ -1283,14 +1297,13 @@ pub fn exiting_current() -> usize {
     let mut total = 0usize;
     for cpu in 0..smp::online_cpus() {
         let slot = lock_cpu(cpu);
-        if let Some(state) = slot.as_ref() {
-            if state
+        if let Some(state) = slot.as_ref()
+            && state
                 .current
                 .as_ref()
                 .is_some_and(|thread| thread.process.exiting.load(Ordering::Acquire))
-            {
-                total = total.saturating_add(1);
-            }
+        {
+            total = total.saturating_add(1);
         }
     }
     total
@@ -1404,14 +1417,13 @@ pub fn exit_thread(code: i32) -> ! {
         crate::process::notify_exit(code);
     }
     // The frame that switches away is abandoned on the dead stack, so its `Arc` local can never
-    // be dropped.  Move the owning reference into the deferred-reap queue; the reference is
-    // turned back into an `Arc` and dropped by the next schedule on another thread.
+    // be dropped. Hand the owning reference to the incoming context; publishing it to `REAP`
+    // before the switch would let another CPU free this stack while it is still executing.
     let raw = Arc::into_raw(thread);
-    push_reap(raw as usize);
     let _guard = sync::critical();
     let cpu = this_cpu();
-    // SAFETY: the raw reference is owned by the reap queue until a later scheduling point; this
-    // switch is the only reader and happens before the queue is drained.
+    // SAFETY: the raw reference is owned by the handoff until the incoming context publishes it;
+    // this thread keeps its own stack alive until the switch below.
     let dead = unsafe { &*raw };
     let to = {
         let mut slot = lock_cpu(cpu);
@@ -1433,6 +1445,13 @@ pub fn exit_thread(code: i32) -> ! {
         state.switches = state.switches.saturating_add(1);
         let to = Arc::as_ptr(&next);
         state.current = Some(next);
+        // A thread that ran on this CPU after the previous handoff has already switched away,
+        // so a still-pending handoff is safe to publish. Then park this dying thread's reference
+        // for the incoming context.
+        if let Some(previous) = state.reap_handoff.take() {
+            push_reap(previous);
+        }
+        state.reap_handoff = Some(raw as usize);
         to
     };
     if crate::process::s194_trace() && dead.process.threads.load(Ordering::Acquire) == 0 {
@@ -1490,6 +1509,20 @@ static REAP: SpinMutex<Vec<usize>> = SpinMutex::new(Vec::new());
 
 fn push_reap(raw: usize) {
     REAP.lock().push(raw);
+}
+
+/// Publish the dying thread's stack handoff after this CPU has switched onto the incoming thread.
+///
+/// The outgoing thread may still be executing on its own stack until `context::switch` completes;
+/// only the resumed thread may queue that stack for the reaper.
+fn publish_reap_handoff() {
+    let handoff = {
+        let mut slot = lock_cpu(this_cpu());
+        slot.as_mut().and_then(|state| state.reap_handoff.take())
+    };
+    if let Some(raw) = handoff {
+        push_reap(raw);
+    }
 }
 
 /// Number of dead threads waiting for the next scheduling point (S36b diagnostic).
