@@ -2009,3 +2009,24 @@ owner = "K601"
 status = "owned"
 standalone = true
 ring = 2
+
+[[header]]
+path = "linux/i2c.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/i2c-dev.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/if.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
