@@ -171,6 +171,16 @@ class BannerTest(unittest.TestCase):
             )
 
 
+class QemuArgvTest(unittest.TestCase):
+    def test_aarch64_uses_a_modern_mmio_net_device(self) -> None:
+        argv = gate.qemu_argv(
+            "aarch64", "tcg", Path("/image"), Path("/code"), Path("/vars"), 2222
+        )
+        self.assertIn("virtio-net-device,netdev=n0,bus=virtio-mmio-bus.0", argv)
+        self.assertNotIn("virtio-net-pci,netdev=n0,disable-legacy=on", argv)
+        self.assertIn("virtio-mmio.force-legacy=false", argv)
+
+
 class ClientArgvTest(unittest.TestCase):
     def test_client_argv_targets_the_hostfwd_port_and_the_guest_user(self) -> None:
         argv = gate.client_argv(

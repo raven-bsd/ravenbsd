@@ -312,12 +312,41 @@ def stage_fixtures(arch: str, evidence: Path) -> None:
             )
 
 
+def stage_pty_path(arch: str, evidence: Path) -> None:
+    """Stage the release profile's direct pty-path fixture for the image target.
+
+    The release profile stages build/fixtures/pty-path/pty-path without an
+    {arch} placeholder, and the K570 fixture script is x86_64 only. The gate
+    compiles the same fixture source for aarch64 before the image build.
+    """
+    if arch == "x86_64":
+        return
+    script = Path(__file__).resolve().parent / "stage-pty-path.sh"
+    log(f"staging pty-path for {arch}")
+    log_path = evidence / f"fixtures-{arch}-pty-path.log"
+    result = subprocess.run(
+        ["sh", str(script), arch, str(ROOT)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=FIXTURE_TIMEOUT,
+        check=False,
+    )
+    write_text(log_path, result.stdout + result.stderr)
+    if result.returncode != 0:
+        raise GateFailure(
+            IMAGE,
+            f"pty-path staging for {arch} failed with exit {result.returncode}; see {log_path}",
+        )
+
+
 def build_image(arch: str, evidence: Path) -> Path:
     image = ROOT / "build" / "qtest" / f"s85k-ssh-login-{arch}.img"
     addon = ROOT / "build" / "ssh" / arch / "bin" / "sshd"
     if not addon.is_file():
         build_addon(arch, evidence)
     stage_fixtures(arch, evidence)
+    stage_pty_path(arch, evidence)
     log(f"building release image {image.relative_to(ROOT)}")
     log(f"image build RUSTUP_HOME={os.environ.get('RUSTUP_HOME', '<unset>')}")
     log_path = evidence / f"image-build-{arch}.log"
@@ -362,7 +391,6 @@ def qemu_argv(arch: str, accel: str, image: Path, code: Path, var: Path, port: i
     net = [
         "-nic", "none",
         "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:22",
-        "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
     ]
     if arch == "x86_64":
         argv = [
@@ -376,7 +404,7 @@ def qemu_argv(arch: str, accel: str, image: Path, code: Path, var: Path, port: i
             "-drive", f"format=raw,file={image}",
             "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
         ]
-        return argv + net
+        return argv + net + ["-device", "virtio-net-pci,netdev=n0,disable-legacy=on"]
     if accel != "tcg":
         raise GateFailure(SETUP, "aarch64 supports only --accel tcg on this host")
     return [
@@ -385,7 +413,10 @@ def qemu_argv(arch: str, accel: str, image: Path, code: Path, var: Path, port: i
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,file={var}",
         "-drive", f"format=raw,file={image}",
-    ] + net
+    ] + net + [
+        "-global", "virtio-mmio.force-legacy=false",
+        "-device", "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.0",
+    ]
 
 
 def free_port() -> int:
