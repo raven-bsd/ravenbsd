@@ -668,20 +668,22 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
 
     /// Find a library by name, using the global search order.
     #[must_use]
-    pub fn find_library(&self, name: &[u8]) -> Option<Name> {
+    pub fn find_library(&mut self, name: &[u8]) -> Option<Name> {
         self.find_library_for(name, None).ok().flatten()
     }
 
     /// Find a library for a referencing object.
     ///
     /// Order: `DT_RPATH` (only without `DT_RUNPATH`), `LD_LIBRARY_PATH`, `DT_RUNPATH`, then the
-    /// default directories.
+    /// default directories. A candidate is accepted only when the platform can open it; a
+    /// missing directory must not shadow a later one (FreeBSD `rtld-elf/rtld.c` keeps searching
+    /// when `load_object` reports `ENOENT`).
     ///
     /// # Errors
     ///
     /// `SecurePath` for a relative path or `$ORIGIN` in secure mode.
     pub fn find_library_for(
-        &self,
+        &mut self,
         name: &[u8],
         referencing: Option<ObjId>,
     ) -> Result<Option<Name>, LoadError> {
@@ -696,27 +698,49 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             }
             return Ok(Name::new(canonical));
         }
+        // Copy the object's search paths out of the mapped image before any mutable platform
+        // call: `name_at` borrows the loader memory for the duration of the slice.
+        let mut rpath = [0u8; 256];
+        let mut rpath_len = 0usize;
+        let mut runpath = [0u8; 256];
+        let mut runpath_len = 0usize;
+        if let Some(object) = referencing.and_then(|id| self.object(id)) {
+            if object.runpath.is_none()
+                && let Some(offset) = object.rpath
+                && let Ok(text) = object.view.name_at(&self.mem, offset)
+            {
+                rpath_len = text.len().min(rpath.len());
+                if let Some(slot) = rpath.get_mut(..rpath_len) {
+                    slot.copy_from_slice(text.get(..rpath_len).unwrap_or(&[]));
+                }
+            }
+            if let Some(offset) = object.runpath
+                && let Ok(text) = object.view.name_at(&self.mem, offset)
+            {
+                runpath_len = text.len().min(runpath.len());
+                if let Some(slot) = runpath.get_mut(..runpath_len) {
+                    slot.copy_from_slice(text.get(..runpath_len).unwrap_or(&[]));
+                }
+            }
+        }
         let mut buffer = [0u8; 256];
-        let object = referencing.and_then(|id| self.object(id));
-        if let Some(object) = object
-            && let Some(rpath) = object.rpath
-            && object.runpath.is_none()
-            && let Ok(text) = object.view.name_at(&self.mem, rpath)
-            && let Some(found) = self.search_path(text, canonical, &mut buffer)
+        if rpath_len != 0
+            && let Some(found) = self.search_path(&rpath[..rpath_len], canonical, &mut buffer)
         {
             return Ok(Some(found));
         }
-        if let Some(found) = self.search_names(
-            &self.library_path[..self.library_path_count],
-            canonical,
-            &mut buffer,
-        ) {
+        let mut directories = [Name::empty(); MAX_DIRS];
+        let count = self.library_path_count.min(MAX_DIRS);
+        if let (Some(from), Some(to)) =
+            (self.library_path.get(..count), directories.get_mut(..count))
+        {
+            to.copy_from_slice(from);
+        }
+        if let Some(found) = self.search_names(&directories[..count], canonical, &mut buffer) {
             return Ok(Some(found));
         }
-        if let Some(object) = object
-            && let Some(runpath) = object.runpath
-            && let Ok(text) = object.view.name_at(&self.mem, runpath)
-            && let Some(found) = self.search_path(text, canonical, &mut buffer)
+        if runpath_len != 0
+            && let Some(found) = self.search_path(&runpath[..runpath_len], canonical, &mut buffer)
         {
             return Ok(Some(found));
         }
@@ -729,7 +753,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         Ok(None)
     }
 
-    fn search_names(&self, dirs: &[Name], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
+    fn search_names(&mut self, dirs: &[Name], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
         for directory in dirs {
             if let Some(found) = self.search_dir(directory.as_bytes(), name, buffer) {
                 return Some(found);
@@ -738,7 +762,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         None
     }
 
-    fn search_path(&self, text: &[u8], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
+    fn search_path(&mut self, text: &[u8], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
         for directory in text.split(|byte| *byte == b':') {
             if directory.is_empty() || search::has_origin(directory) {
                 continue;
@@ -750,16 +774,19 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         None
     }
 
-    fn search_dir(&self, directory: &[u8], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
+    fn search_dir(&mut self, directory: &[u8], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
         let len = search::join(directory, name, buffer)?;
         let candidate = Name::new(buffer.get(..len)?)?;
-        self.platform_can_open(candidate.as_bytes())
-            .then_some(candidate)
-    }
-
-    fn platform_can_open(&self, _path: &[u8]) -> bool {
-        // `find_library` is a pure name chooser on the host; the caller's `open` decides.
-        true
+        match self.platform.open(candidate.as_bytes()) {
+            Ok(file) => {
+                self.platform.close(file);
+                Some(candidate)
+            }
+            // The directory has no such file; keep searching the next entry.
+            Err(MapErrKind::NoEnt) => None,
+            // A real error (permissions, unsupported layer) is reported by `load_object`.
+            Err(_) => Some(candidate),
+        }
     }
 }
 
