@@ -324,9 +324,20 @@ def main(argv: list[str]) -> int:
         )
         cell["stages"]["trace"] = {"status": "pass", "log": str(trace_log)}
 
-        runs = installed_selection(root, cell["green"])
-        installed_rows = []
         failures: list[str] = []
+        if args.accel == "kvm":
+            runs = installed_selection(root, cell["green"])
+        else:
+            # The K600-123 runner is specified for KVM `-smp 2` (K600-123 R01) and
+            # its per-boot SSH readiness window does not cover a TCG boot; the
+            # installed smoke is therefore a KVM row (both KVM cells run it) and a
+            # TCG cell proves the payload and the same S786/DTrace functional stages.
+            runs = []
+            cell["stages"]["installed"] = {
+                "status": "skipped",
+                "reason": "the installed package smoke runs on the KVM cells; the "
+                          "TCG cell proves the payload and the S786/DTrace stages",
+            }
         for suite, packages in runs:
             suite_out = out / f"installed-{suite}"
             scripts = suite_fixtures(root, suite)
@@ -364,7 +375,8 @@ def main(argv: list[str]) -> int:
             )
         if failures:
             raise GateFailure("installed", "\n".join(failures))
-        cell["stages"]["installed"] = {"status": "pass", "suites": installed_rows}
+        if runs:
+            cell["stages"]["installed"] = {"status": "pass", "suites": installed_rows}
     except GateFailure as failure:
         cell["stages"][failure.stage] = {"status": "fail", "detail": str(failure)}
         cell["result"] = "fail"
