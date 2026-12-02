@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S210a: boot-path TLB acknowledgement loss. Boot the release image on four aarch64 CPUs with
+# `s210a-tlb-ack-lost=1`, which arms a one-shot acknowledgement delay past the shooter's hold
+# bound. A target CPU that cannot take the maskable SGI must not stop the boot: the shooter
+# releases the wait, reports it and the caller leaks the frames instead of recycling them, so
+# getty still reaches login. The late acknowledgement still arrives afterwards and invalidates
+# the published range.
+name = "smp-tlb-aarch64-boot"
+arch = "aarch64"
+profile = "release"
+timeout_secs = 120
+boot_cmdline = "console=ttyAMA0 test-exit=1 s210a-tlb-ack-lost=1"
+qemu_extra = ["-smp", "4"]
+expect_exit = "timeout"
+
+[[expect]]
+regex = '^smp: 4 cpus online$'
+
+# The injection places the acknowledgement past the 100 ms diagnostic bound.
+[[expect]]
+regex = '^aarch64-smp: tlb shootdown ack delay on cpu [0-3] seq=\d+'
+
+# The shooter stops waiting at the hold bound instead of hanging the boot.
+[[expect]]
+regex = '^aarch64-smp: tlb shootdown ack release on cpu [0-3] seq=\d+$'
+
+[[expect]]
+regex = '^svcd: getty up$'
+
+[[step]]
+wait = '(?i)^login: ?$'
+timeout_secs = 100
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
