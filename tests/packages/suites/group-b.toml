@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-127 group B guest smoke suite: one entry per built pool package in the
+# group. Every entry runs a real operation on real input in the guest; a
+# `--version` probe is never the only test. The `suite` inventory records the
+# upstream test suite of each package and why it cannot run from the staged
+# install tree. Libraries that install no executable have no guest consumer in
+# the stage run and record a DEFERRED row in the K600-127 report; the upstream
+# program named by their test is what the package tree must ship to run it.
+
+[[package]]
+name = "brotli"
+files = [
+    "usr/bin/brotli",
+    "usr/lib/libbrotlicommon.so.1.1.0",
+    "usr/lib/libbrotlidec.so.1.1.0",
+    "usr/lib/libbrotlienc.so.1.1.0",
+]
+suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream ctest suite needs a C++ toolchain and the upstream test corpus; the package installs no test binaries" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "brotli.sh"
+timeout = 60
+
+[[package]]
+name = "diffutils"
+files = ["usr/bin/diff"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, a C toolchain and perl in the guest" }]
+
+[[package.test]]
+name = "unified-diff"
+script = "diffutils.sh"
+
+[[package]]
+name = "grep"
+files = ["usr/bin/grep"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, a C toolchain and perl in the guest" }]
+
+[[package.test]]
+name = "count-matches"
+script = "grep.sh"
+
+[[package]]
+name = "libdeflate"
+files = ["usr/bin/libdeflate-gzip"]
+suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream ctest suite needs cmake and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "libdeflate.sh"
+timeout = 60
+
+[[package]]
+name = "libsodium"
+files = ["usr/lib/libsodium.so.23.3.0"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain, and the package installs no test program" }]
+
+[[package.test]]
+name = "selftest"
+script = "libsodium.sh"
+
+[[package]]
+name = "lua"
+files = ["usr/bin/lua", "usr/bin/luac"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "compile-and-run"
+script = "lua.sh"
+
+[[package]]
+name = "mbedtls"
+files = ["usr/bin/generic_sum", "usr/bin/selftest"]
+suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream ctest suite needs cmake and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "sha256-known-answer"
+script = "mbedtls.sh"
+
+[[package.test]]
+name = "selftest"
+argv = ["usr/bin/selftest"]
+timeout = 120
+
+[[package]]
+name = "nghttp2"
+files = ["usr/lib/libnghttp2.so.14.28.3"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C++ toolchain, and the package installs the library but not the nghttp/nghttpd/h2load programs" }]
+
+[[package.test]]
+name = "h2load-smoke"
+script = "nghttp2.sh"
+
+[[package]]
+name = "pcre2"
+files = ["usr/bin/pcre2grep"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "email-match"
+script = "pcre2.sh"
+
+[[package]]
+name = "socat"
+files = ["usr/bin/socat1"]
+suite = [{ command = "make test", status = "absent", reason = "the upstream tree ships no self-test target" }]
+
+[[package.test]]
+name = "file-copy"
+script = "socat.sh"
+timeout = 30
+
+[[package]]
+name = "wget"
+files = ["usr/bin/wget"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, a C toolchain, perl and a local test server" }]
+
+[[package.test]]
+name = "connection-refused"
+argv = ["usr/bin/wget", "--spider", "-T", "5", "http://127.0.0.1:1/"]
+expect_exit = 4
+timeout = 45
+
+[[package]]
+name = "zlib"
+files = ["usr/lib/libz.so.1.3.1"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream test needs a C toolchain, and the package installs the library but not the minigzip/example smoke programs" }]
+
+[[package.test]]
+name = "minigzip-roundtrip"
+script = "zlib.sh"
+
+# python3 is last: its smallest functional payload still carries the 20.9 MiB
+# libpython, which is larger than the guest 16 MiB /tmp ramfs that the runner
+# spools a payload through. Run alone, it records that harness limit; run last,
+# the partial spool cannot starve the packages ahead of it.
+[[package]]
+name = "python3"
+files = [
+    "usr/bin/python3.13",
+    "usr/lib/libpython3.13.so.1.0",
+    "usr/lib/python3.13/encodings/__init__.py",
+    "usr/lib/python3.13/encodings/aliases.py",
+    "usr/lib/python3.13/encodings/ascii.py",
+    "usr/lib/python3.13/encodings/latin_1.py",
+    "usr/lib/python3.13/encodings/utf_8.py",
+]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream regression suite is a 140 MiB test package that is not staged and needs the optional extension modules whose image libraries are absent" }]
+
+[[package.test]]
+name = "sorted-integers"
+script = "python3.sh"
+timeout = 120
