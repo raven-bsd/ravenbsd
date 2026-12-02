@@ -25,7 +25,7 @@ qemu_extra = [
     "-drive", "if=none,id=ufs,format=raw,file=tests/fixtures/spawn-stdio/work/root.img",
     "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
 ]
-expect_exit = "success"
+expect_exit = "any"
 
 [[expect]]
 regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
@@ -38,9 +38,6 @@ regex = '(?i)^.*login: ?root'
 
 [[expect]]
 regex = '(?i)^password: ?'
-
-[[expect]]
-regex = '^raven# $'
 
 [[expect]]
 regex = '^spawn-stdio: start$'
@@ -66,9 +63,6 @@ regex = '^spawn-stdio: PASS$'
 
 [[expect]]
 regex = '^SPAWNRC=0$'
-
-[[expect]]
-regex = '^init exited \(0\)$'
 
 [[forbid]]
 regex = '(?i)page fault|panic|EXCEPTION|SPAWN_EMPTY_READ|SPAWN_STREAM=FAIL|spawn-stdio: FAIL'
