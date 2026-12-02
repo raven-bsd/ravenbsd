@@ -204,7 +204,6 @@ class JudgeTests(unittest.TestCase):
     def test_netcat_asprintf_failure_names_the_write(self):
         message = "nc: asprintf: Function not implemented\n"
         verdict = gate.judge_netcat(
-            gate.PACKAGE_CASES["netcat"],
             gate.records(NETCAT_FAILURE),
             31,
             "",
@@ -217,7 +216,6 @@ class JudgeTests(unittest.TestCase):
     def test_netcat_silent_failure_is_rejected(self):
         with self.assertRaises(gate.GateFailure):
             gate.judge_netcat(
-                gate.PACKAGE_CASES["netcat"],
                 gate.records(NETCAT_FAILURE),
                 31,
                 "",
