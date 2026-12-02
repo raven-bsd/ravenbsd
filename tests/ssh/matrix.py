@@ -59,6 +59,9 @@ S4_INPUT = b"K514-S4-POSTAUTH-2026-11-22\n"
 S4_FILE = "/tmp/k514-s4-input"
 S4_AUTH_BOUND_S = 30
 S4_READ_BOUND_S = 15
+# After the exact bytes are on stdout the remote `cat` has closed its input; allow a bounded
+# moment for the client to record its natural exit instead of killing it at the first byte.
+S4_CLOSE_BOUND_S = 5
 S4_TOTAL_BOUND_S = 50
 # K514 rev 93: the builtin-only read proof and the release command-exit assertion.
 S4_ASSERT_ATTEMPTS = 3
@@ -1007,6 +1010,7 @@ def s4_only_attempt(number: int) -> dict[str, object]:
                                    start_new_session=True)
         auth_deadline = started + S4_AUTH_BOUND_S
         read_deadline: float | None = None
+        close_deadline: float | None = None
         while process.poll() is None and time.monotonic() - started < S4_TOTAL_BOUND_S:
             now = time.monotonic()
             if not auth_seen:
@@ -1033,9 +1037,14 @@ def s4_only_attempt(number: int) -> dict[str, object]:
                     size = stdout_path.stat().st_size
                 except FileNotFoundError:
                     size = 0
-                if size >= len(S4_INPUT):
+                if size >= len(S4_INPUT) and read_ms is None:
                     read_ms = (time.monotonic() - started) * 1000
-                    break
+                    close_deadline = time.monotonic() + S4_CLOSE_BOUND_S
+                if read_ms is not None:
+                    if process.poll() is not None:
+                        break
+                    if close_deadline is not None and now > close_deadline:
+                        break
                 if read_deadline is not None and now > read_deadline:
                     break
             time.sleep(0.02)
@@ -2275,9 +2284,15 @@ def main() -> int:
             return 2
         try:
             socket_only = only in ("s8", "s7", "s8-proof", "close-probe", "close-hang", "full")
-            child, handle = boot(IMAGE, b"svcd: sshd up", "serial-only.log",
+            # S786 starts sshd (an optional service) after the getty prompt and suppresses its
+            # `svcd: sshd up` line. The S4 boot therefore waits for the prompt line; the
+            # following wait_tcp(22) still proves the real listener before any auth attempt.
+            boot_ready = b"svcd: getty up" if only == "s4" else b"svcd: sshd up"
+            child, handle = boot(IMAGE, boot_ready, "serial-only.log",
                                  "vars-only.fd", ready_timeout=180,
                                  socket_serial=socket_only)
+            # The ticket requires an S4 failure to name its exact step as FAIL, not BLOCKED.
+            gate_failure = "FAIL" if only == "s4" else "BLOCKED"
             if only in ("close-probe", "close-hang"):
                 # The close captures need sshd/TCP, not the DNS lease; resolvd may be red.
                 console = handle  # type: ignore[assignment]
@@ -2288,11 +2303,12 @@ def main() -> int:
             else:
                 lease_ok = serial_has(handle, SERIAL_LEASE, 60)  # type: ignore[arg-type]
             if not lease_ok:
-                record(row_label, "BLOCKED",
-                       f"guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")
+                record(row_label, gate_failure,
+                       f"step=lease: guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")
             elif not wait_tcp(22, 30):
-                record(row_label, "BLOCKED",
-                       "guest listener did not accept a TCP connection after svcd: sshd up")
+                record(row_label, gate_failure,
+                       "step=tcp: guest listener did not accept a TCP connection after the "
+                       "getty prompt")
             else:
                 time.sleep(0.5)
                 if only == "s1-repeat":
@@ -2330,7 +2346,8 @@ def main() -> int:
                 else:
                     record(only, "BLOCKED", f"unknown RAVEN_MATRIX_ONLY={only}")
         except Exception as error:  # noqa: BLE001 - isolate the only-mode boot
-            record(row_label, "BLOCKED", f"only-mode boot failed: {error}")
+            record(row_label, "FAIL" if only == "s4" else "BLOCKED",
+                   f"step=boot: only-mode boot failed: {error}")
         finally:
             if child is not None:
                 kill(child)

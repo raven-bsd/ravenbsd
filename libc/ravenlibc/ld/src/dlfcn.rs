@@ -49,6 +49,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
                 self.scope.global.push(id);
             }
+            self.add_dl_open_dag(id);
             self.error.clear();
             return Ok(id);
         }
@@ -83,6 +84,9 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             ));
             return Err(error);
         }
+        // The closure is loaded; every member must see this root as one of its `dlopen` DAGs
+        // before the relocations run (FreeBSD `rtld-elf` `obj->dldags`).
+        self.add_dl_open_dag(id);
         // Assign the new object's static TLS block before its relocations run; a `TLSDESC`
         // or `TPOFF64` in the object needs the offset in the applier now.
         if let Err(error) = self.assign_tls_offsets() {
