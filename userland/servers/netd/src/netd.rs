@@ -1494,6 +1494,23 @@ impl<D: Device> Netd<D> {
                     (Ipv4Addr::from_octets(endpoint.ip), endpoint.port),
                     local_port,
                 )?;
+                // A loopback destination is delivered inside the stack before the call returns
+                // (FreeBSD `if_loop`/`ip_input` run in the sender's context). A SYN to a port with
+                // no listener therefore completes as a refusal here, not on a later poll; report
+                // it from connect instead of handing the caller a socket that only fails on the
+                // next read.
+                if interface == Interface::Loopback {
+                    let state = self
+                        .core_ref(interface)
+                        .socket_table()
+                        .into_iter()
+                        .find(|socket| socket.id == id)
+                        .map(|socket| socket.state);
+                    if state.is_none_or(|state| state == SocketState::Closed) {
+                        let _ = self.core_mut(interface).close(id);
+                        return Err(Errno::ECONNREFUSED);
+                    }
+                }
                 let socket = match self.files.get_mut(&file).ok_or(Errno::EBADF)? {
                     File::Socket(socket) => socket,
                     File::Control => return Err(Errno::EINVAL),

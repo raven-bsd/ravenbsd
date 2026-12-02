@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-130 smoke group E. One entry per built pool package assigned to this
+# group. Every entry carries a real operation on real input; `--version` alone
+# is never the test. The `suite` inventory records the upstream test suite and
+# the exact reason it cannot run from the installed tree in the guest.
+#
+# The pool artifacts are read-only input from
+# /media/bo/Rustworx/work/k600-build/x86_64/<name>/dest/. Paths in `files` are
+# dest-relative and were validated against that tree before the guest run.
+
+[[package]]
+name = "gawk"
+files = ["usr/bin/gawk"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "arith"
+argv = ["usr/bin/gawk", "BEGIN { print 6 * 7 }"]
+expect_stdout = "42"
+
+[[package.test]]
+name = "column-sum"
+script = "gawk.sh"
+expect_stdout = "5"
+
+[[package]]
+name = "jansson"
+suite = [{ command = "make test", status = "absent", reason = "the installed tree ships no test binaries; the upstream suite exists only in the source tree and needs a C toolchain" }]
+
+[[package.test]]
+name = "runnable-artifact"
+script = "jansson.sh"
+
+[[package]]
+name = "libgpg-error-libgcrypt"
+files = ["usr/bin/hmac256"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream libgcrypt suite needs make, a C toolchain and the source test harness; the installed tree carries only runtime artifacts" }]
+
+[[package.test]]
+name = "hmac-sha256-known-vector"
+script = "libgpg-error-libgcrypt.sh"
+expect_stdout = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+
+[[package]]
+name = "libyaml"
+files = ["usr/lib/libyaml.so"]
+suite = [{ command = "make test", status = "absent", reason = "the installed tree ships no test binaries or client; the upstream suite exists only in the source tree and needs a C toolchain" }]
+
+[[package.test]]
+name = "load-with-control"
+script = "libyaml.sh"
+expect_stdout = "libyaml-load-ok"
+
+[[package]]
+name = "lzip"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C++ toolchain plus the source test tree in the guest" }]
+
+[[package.test]]
+name = "compress-roundtrip"
+script = "lzip.sh"
+expect_stdout = "lzip-roundtrip"
+
+[[package]]
+name = "ncurses"
+files = ["usr/bin/tic", "usr/bin/infocmp", "usr/lib/libtinfo.so.6", "usr/lib/libtinfo.so.6.5"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain plus the ncurses test sources; the guest has no compiler" }]
+
+[[package.test]]
+name = "terminfo-compile-and-dump"
+script = "ncurses.sh"
+expect_stdout = "k600test|K600 smoke terminal"
+
+[[package]]
+name = "onetrue-awk"
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream testdir needs make and a C toolchain; the build tree installed no files at all" }]
+
+[[package.test]]
+name = "arith"
+script = "onetrue-awk.sh"
+expect_stdout = "42"
+
+[[package]]
+name = "pkgconf"
+files = ["usr/bin/pkgconf", "usr/lib/libpkgconf.so.3", "usr/lib/libpkgconf.so.3.0.0"]
+suite = [{ command = "meson test", status = "not-runnable", reason = "the upstream suite needs meson, ninja and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "resolve-pc-file"
+script = "pkgconf.sh"
+expect_stdout = "-I/opt/k600/demo/include -L/opt/k600/demo/lib -ldemo"
+
+[[package]]
+name = "tree"
+suite = [{ command = "make test", status = "absent", reason = "the upstream source ships no self-test target; the build tree installed no files at all" }]
+
+[[package.test]]
+name = "list-directory"
+script = "tree.sh"
+expect_stdout = "."
+
+[[package]]
+name = "xz-utils"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, a C toolchain and the xz test sources in the guest" }]
+
+[[package.test]]
+name = "compress-roundtrip"
+script = "xz.sh"
+expect_stdout = "xz-roundtrip"
+
+# ruby is kept after the small packages: its 10 MiB payload is the one large
+# transfer that can degrade the SSH channel (K600-123 seed blocker 1/2). It must
+# not poison the rows above.
+[[package]]
+name = "ruby"
+files = ["usr/bin/ruby", "usr/lib/libruby.so", "usr/lib/libruby.so.3.3", "usr/lib/libruby.so.3.3.8", "usr/lib/ruby/3.3.0/x86_64-linux/enc/encdb.so", "usr/lib/ruby/3.3.0/x86_64-linux/enc/trans/transdb.so"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs make, a C toolchain and the full ruby source test tree; the installed tree carries no test runner" }]
+
+[[package.test]]
+name = "read-and-sum-file"
+script = "ruby.sh"
+expect_stdout = "12"
+
+# cmake is last on purpose: its single 19 MiB binary is larger than the guest's
+# 16 MiB /tmp ramfs, which the K600-123 runner uses as the transfer spool. It
+# must not poison the spool for the packages above; its row records the exact
+# runner limit as the deferred cause.
+[[package]]
+name = "cmake"
+files = ["usr/bin/cmake"]
+suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream CMake test suite needs an in-tree configured build, a C/C++ toolchain and network-fetched fixtures; none is installed in the guest" }]
+
+[[package.test]]
+name = "script-mode-file-roundtrip"
+script = "cmake.sh"
+expect_stdout = "cmake-ok"
