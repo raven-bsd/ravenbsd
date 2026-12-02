@@ -804,5 +804,19 @@ class RuntimeDocumentTest(unittest.TestCase):
         )
 
 
+class GroupLibraryPathTest(unittest.TestCase):
+    def test_group_scripts_preserve_the_runner_library_path(self):
+        scripts = sorted(run.SCRIPTS.glob("group-*/*.sh"))
+        self.assertTrue(scripts, "no group scripts found")
+        for script in scripts:
+            for number, line in enumerate(script.read_text().splitlines(), 1):
+                if line.startswith("export LD_LIBRARY_PATH="):
+                    self.assertIn(
+                        "${LD_LIBRARY_PATH:", line,
+                        f"{script}:{number} overwrites the runner path",
+                    )
+                    self.assertIn("$PKG_ROOT/usr/lib", line, f"{script}:{number}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
