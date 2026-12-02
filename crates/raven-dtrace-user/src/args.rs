@@ -14,6 +14,8 @@ pub struct Options {
     pub disable: Option<u32>,
     /// `-r <count>`: read up to `count` records.
     pub read: Option<usize>,
+    /// `-p <pid>`: print only records from this process.
+    pub pid: Option<u32>,
     /// `-t <tid>`: print only records from this thread.
     pub thread: Option<u32>,
     /// `-s`: print per-CPU statistics.
@@ -34,6 +36,7 @@ impl Options {
             && self.enable.is_none()
             && self.disable.is_none()
             && self.read.is_none()
+            && self.pid.is_none()
             && self.thread.is_none()
             && !self.stats
             && !self.clear
@@ -80,6 +83,9 @@ pub fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Options
             }
             "-t" | "--thread" => {
                 options.thread = Some(parse_u32(iterator.next().ok_or(ArgError::MissingValue)?)?);
+            }
+            "-p" | "--pid" => {
+                options.pid = Some(parse_u32(iterator.next().ok_or(ArgError::MissingValue)?)?);
             }
             _ => return Err(ArgError::Unknown),
         }

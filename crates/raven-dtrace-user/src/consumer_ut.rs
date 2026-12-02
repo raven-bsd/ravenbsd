@@ -6,7 +6,7 @@
 use core::cell::{Cell, RefCell};
 
 use super::*;
-use crate::abi::{CpuStats, ProbeInfo, Record};
+use crate::abi::{CpuStats, PATH_BYTES, PATH_FAULT, PATH_TRUNCATED, ProbeInfo, Record, Target};
 
 #[derive(Default)]
 struct Fake {
@@ -17,6 +17,7 @@ struct Fake {
     cleared: Cell<bool>,
     fail: Cell<bool>,
     read_fail: Cell<bool>,
+    target: RefCell<Target>,
 }
 
 impl TraceKernel for Fake {
@@ -64,6 +65,11 @@ impl TraceKernel for Fake {
 
     fn clear(&self) -> Result<(), Errno> {
         self.cleared.set(true);
+        Ok(())
+    }
+
+    fn target(&self, target: Target) -> Result<(), Errno> {
+        *self.target.borrow_mut() = target;
         Ok(())
     }
 }
@@ -259,4 +265,161 @@ fn format_record_is_stable() {
         text,
         "cpu=2 probe=1 tid=7 syscall=36 ts=1234 args=0x1,0x2,0x0,0x0"
     );
+}
+
+fn pathed_entry(tid: u32, pid: u32, path: &str) -> Record {
+    let mut record = Record {
+        probe: 1,
+        syscall: 0x61,
+        tid,
+        pid,
+        ..Record::default()
+    };
+    let bytes = path.as_bytes();
+    let length = bytes.len().min(PATH_BYTES);
+    record.path[..length].copy_from_slice(&bytes[..length]);
+    record.path_len = length as u8;
+    record.arg0 = 0x1000;
+    record.arg1 = 0x2;
+    record.arg2 = 0x1b6;
+    record
+}
+
+fn pathed_return(tid: u32, pid: u32, ret: i64, errno: u16) -> Record {
+    Record {
+        probe: 2,
+        syscall: 0x61,
+        tid,
+        pid,
+        arg0: ret as u64,
+        arg1: u64::from(errno),
+        ..Record::default()
+    }
+}
+
+#[test]
+fn trace_strace_prints_a_completed_path_call() {
+    let fake = Fake::default();
+    fake.records.borrow_mut().extend([
+        pathed_entry(7, 41, "/k600-150-absent-open"),
+        pathed_return(7, 41, -2, 2),
+    ]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace(10, Target::new(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(tally.read, 2);
+    assert_eq!(tally.shown, 1);
+    assert_eq!(
+        text,
+        "[pid=41 tid=7] open(\"/k600-150-absent-open\", 0x2, 0x1b6) = -2 errno=2 (no such file or directory)\n"
+    );
+}
+
+#[test]
+fn trace_strace_never_prints_a_foreign_process() {
+    let fake = Fake::default();
+    fake.records.borrow_mut().extend([
+        pathed_entry(7, 41, "/target"),
+        pathed_return(7, 41, -2, 2),
+        pathed_entry(8, 42, "/other"),
+        pathed_return(8, 42, -2, 2),
+    ]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace(10, Target::new(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(tally.shown, 1);
+    assert!(text.contains("/target"));
+    assert!(!text.contains("/other"));
+}
+
+#[test]
+fn trace_strace_filters_one_thread() {
+    let fake = Fake::default();
+    fake.records.borrow_mut().extend([
+        pathed_entry(7, 41, "/one"),
+        pathed_return(7, 41, 3, 0),
+        pathed_entry(8, 41, "/two"),
+        pathed_return(8, 41, 3, 0),
+    ]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace(10, Target::new(0, 7), &mut text)
+        .expect("trace");
+    assert_eq!(tally.shown, 1);
+    assert!(text.contains("/one"));
+    assert!(!text.contains("/two"));
+}
+
+#[test]
+fn trace_strace_prints_success_without_an_errno() {
+    let fake = Fake::default();
+    fake.records
+        .borrow_mut()
+        .extend([pathed_entry(7, 41, "/etc/motd"), pathed_return(7, 41, 5, 0)]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    consumer
+        .trace_strace(10, Target::new(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(text, "[pid=41 tid=7] open(\"/etc/motd\", 0x2, 0x1b6) = 5\n");
+}
+
+#[test]
+fn a_return_without_its_entry_still_prints_the_name_and_result() {
+    let fake = Fake::default();
+    fake.records
+        .borrow_mut()
+        .push(pathed_return(7, 41, -13, 13));
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace(10, Target::new(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(tally.shown, 1);
+    assert!(text.starts_with("[pid=41 tid=7] open(\"\""));
+    assert!(text.contains("= -13 errno=13"));
+}
+
+#[test]
+fn format_strace_marks_a_truncated_path() {
+    let call = StraceCall {
+        pid: 1,
+        tid: 2,
+        name: "open",
+        path: "/very/long",
+        path_flags: PATH_TRUNCATED,
+        args: [0, 1, 2, 3],
+        has_path: true,
+        exec_request: false,
+        ret: -2,
+        errno: 2,
+    };
+    let mut text = String::new();
+    assert_eq!(format_strace(&call, &mut text), Ok(()));
+    assert!(text.contains("\"/very/long...\""));
+}
+
+#[test]
+fn format_strace_renders_a_faulted_pointer_as_an_empty_field() {
+    let call = StraceCall {
+        pid: 1,
+        tid: 2,
+        name: "open",
+        path: "",
+        path_flags: PATH_FAULT,
+        args: [0, 0, 0, 0],
+        has_path: true,
+        exec_request: false,
+        ret: -14,
+        errno: 14,
+    };
+    let mut text = String::new();
+    assert_eq!(format_strace(&call, &mut text), Ok(()));
+    assert!(text.contains("\"<fault>\""));
+    assert!(text.contains("= -14 errno=14"));
 }
