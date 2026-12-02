@@ -80,10 +80,22 @@ clang --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
     -Wl,-z,retpolineplt -pie -lc -lclang_rt.builtins \
     "$sysroot/usr/lib/crtn.o" -o "$out/probe"
 
+clang --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" \
+    -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector -std=gnu11 -O1 \
+    -Wall -Wextra -c tests/fixtures/ssh-daemon/askpass.c -o "$out/askpass.o"
+clang --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
+    -nostdlib -nostartfiles -static -Ttests/libc/target/x86_64.ld \
+    -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
+    "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" "$out/askpass.o" \
+    -L"$sysroot/usr/lib" -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack \
+    -Wl,-z,retpolineplt -pie -lc -lclang_rt.builtins \
+    "$sysroot/usr/lib/crtn.o" -o "$out/askpass"
+
 cargo build -q -p raven-b70-overlay
 overlay=${CARGO_TARGET_DIR:-target}/debug/raven-b70-overlay
 "$overlay" build/x86_64/initfs.img "$out/initfs.img" \
-    "/bin/sshd-daemon-probe=$out/probe:0755"
+    "/bin/sshd-daemon-probe=$out/probe:0755" \
+    "/bin/sshd-daemon-askpass=$out/askpass:0755"
 
 image=$out/ssh-daemon.img
 if [ ! -f "$image" ] || [ "$out/initfs.img" -nt "$image" ]; then
