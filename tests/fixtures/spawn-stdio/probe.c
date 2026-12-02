@@ -277,6 +277,96 @@ static void stream_child(void)
     }
 }
 
+static void file_child(void)
+{
+    const char *source = "/tmp/spawn-stdio.src";
+    int fd = open(source, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        fail("file-source-open", errno);
+        return;
+    }
+    if (write(fd, "hello\n", 6) != 6) {
+        fail("file-source-write", errno);
+        close(fd);
+        return;
+    }
+    close(fd);
+    int input = open(source, O_RDONLY);
+    if (input < 0) {
+        fail("file-input-open", errno);
+        return;
+    }
+    int output = open("/tmp/spawn-stdio.fileout", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int status_pipe[2];
+    if (output < 0 || pipe(status_pipe) != 0) {
+        fail("file-output-open", errno);
+        close(input);
+        if (output >= 0) {
+            close(output);
+        }
+        return;
+    }
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+        fail("file-actions", errno);
+        close(input);
+        close(output);
+        close(status_pipe[0]);
+        close(status_pipe[1]);
+        return;
+    }
+    int result = 0;
+    result |= posix_spawn_file_actions_adddup2(&actions, input, 0);
+    result |= posix_spawn_file_actions_adddup2(&actions, output, 1);
+    result |= posix_spawn_file_actions_adddup2(&actions, status_pipe[1], 2);
+    result |= posix_spawn_file_actions_addclose(&actions, input);
+    result |= posix_spawn_file_actions_addclose(&actions, output);
+    result |= posix_spawn_file_actions_addclose(&actions, status_pipe[0]);
+    result |= posix_spawn_file_actions_addclose(&actions, status_pipe[1]);
+    if (result != 0) {
+        fail("file-file-actions", result);
+        posix_spawn_file_actions_destroy(&actions);
+        close(input);
+        close(output);
+        close(status_pipe[0]);
+        close(status_pipe[1]);
+        return;
+    }
+    char *const argv[] = { "spawn-stdio-reader", NULL };
+    pid_t pid = -1;
+    result = posix_spawn(&pid, "/bin/spawn-stdio-reader", &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(input);
+    close(output);
+    close(status_pipe[1]);
+    if (result != 0) {
+        fail("file-spawn", result);
+        close(status_pipe[0]);
+        return;
+    }
+
+    char line[256];
+    int count = 0;
+    int child_status = 0;
+    while (wait_status(status_pipe[0], 5000, line, sizeof(line))) {
+        printf("spawn-stdio-file: %s", line);
+        if (sscanf(line, "READ_COUNT=%d", &count) == 1 && count == 6) {
+            count = 6;
+        }
+    }
+    close(status_pipe[0]);
+    if (waitpid(pid, &child_status, 0) != pid) {
+        fail("file-wait", errno);
+        return;
+    }
+    if (count != 6 || !WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
+        passed = 0;
+        printf("SPAWN_FILE=FAIL count=%d child=%d\n", count, child_status);
+    } else {
+        printf("SPAWN_FILE=PASS bytes=6\n");
+    }
+}
+
 int main(void)
 {
     /* A red child exits early; the parent's write must report EPIPE, not die. */
@@ -286,6 +376,7 @@ int main(void)
     printf("spawn-stdio: start\n");
     report_fdmap("spawn-stdio-parent");
     stream_child();
+    file_child();
     printf("spawn-stdio: %s\n", passed ? "PASS" : "FAIL");
     return passed ? 0 : 1;
 }

@@ -45,9 +45,24 @@ static void status(const char *format, ...)
 int main(void)
 {
     unsigned char buffer[CHUNK];
-    status("READY fdmaps=%lu version=%lu fd0=%d fd1=%d fd2=%d\n",
-           raven_auxv(AT_RAVEN_FDMAP_N), raven_fdmap_version(),
-           fcntl(0, F_GETFL), fcntl(1, F_GETFL), fcntl(2, F_GETFL));
+    unsigned entry_fd = 0xffffffffu, entry_kind = 0xffffffffu;
+    unsigned entry_status = 0xffffffffu, entry_event = 0xffffffffu;
+    unsigned long entries = raven_auxv(AT_RAVEN_FDMAP_N);
+    for (unsigned index = 0; index < entries; index++) {
+        unsigned fd, kind, status_value, event;
+        raven_fdmap_entry(index, &fd, &kind, &status_value, &event);
+        if (fd == 0) {
+            entry_fd = fd;
+            entry_kind = kind;
+            entry_status = status_value;
+            entry_event = event;
+        }
+    }
+    status("READY fdmaps=%lu version=%lu fd0=%d fd1=%d fd2=%d e0fd=%u e0kind=%u "
+           "e0status=0x%x e0event=%u\n",
+           entries, raven_fdmap_version(),
+           fcntl(0, F_GETFL), fcntl(1, F_GETFL), fcntl(2, F_GETFL),
+           entry_fd, entry_kind, entry_status, entry_event);
 
     unsigned long long total = 0;
     int first = 1;

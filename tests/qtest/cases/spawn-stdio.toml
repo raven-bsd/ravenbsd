@@ -44,7 +44,7 @@ regex = '^spawn-stdio: start$'
 
 # R01 witness: the spawned reader sees the version-5 block and a blocking standard input.
 [[expect]]
-regex = '^spawn-stdio-reader READY fdmaps=[1-9][0-9]* version=5 fd0=[0-9]+ fd1=[0-9]+ fd2=[0-9]+$'
+regex = '^spawn-stdio-reader READY fdmaps=[1-9][0-9]* version=5 fd0=0 fd1=[0-9]+ fd2=[0-9]+ e0fd=0 e0kind=4 '
 
 [[expect]]
 regex = '^spawn-stdio: READ_OK$'
@@ -59,13 +59,16 @@ regex = '^spawn-stdio: sent=4194304 child=[0-9]+$'
 regex = '^SPAWN_STREAM=PASS bytes=4194304$'
 
 [[expect]]
+regex = '^SPAWN_FILE=PASS bytes=6$'
+
+[[expect]]
 regex = '^spawn-stdio: PASS$'
 
 [[expect]]
 regex = '^SPAWNRC=0$'
 
 [[forbid]]
-regex = '(?i)page fault|panic|EXCEPTION|SPAWN_EMPTY_READ|SPAWN_STREAM=FAIL|spawn-stdio: FAIL'
+regex = '(?i)page fault|panic|EXCEPTION|SPAWN_EMPTY_READ|SPAWN_STREAM=FAIL|SPAWN_FILE=FAIL|spawn-stdio: FAIL'
 
 [[step]]
 wait = '(?i)^.*login: ?$'
