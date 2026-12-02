@@ -1964,7 +1964,8 @@ tarball = "expat_2.9.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`getrandom`, `arc4random`"
-configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON"]
+configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON", "-DEXPAT_BUILD_DOCS=OFF"]
+install = true
 flag_notes = { "-DEXPAT_WITH_ARC4RANDOM_BUF=ON" = "platform: Raven exports arc4random_buf; expat CMake AUTO detection does not carry it into the generated config.", "-DEXPAT_WITH_GETENTROPY=ON" = "platform: Raven exports getentropy; expat CMake AUTO detection does not carry it into the generated config." }
 make_args = []
 jobs_make = 4
