@@ -114,11 +114,11 @@ COMMANDS = {
     "coreutils": "{bin} --help",
     "grep": "{bin} -E root /etc/passwd",
     "sed": "{bin} -n 1p /etc/passwd",
-    "gawk": "{bin} 'BEGIN { print \"k600-gawk-ok\" }'",
-    "mawk": "{bin} 'BEGIN { print \"k600-mawk-ok\" }'",
+    "gawk": "{bin} 'BEGIN { print 6 * 7 }'",
+    "mawk": "{bin} 'BEGIN { print 42; printf \"%d %f\\n\", 42, 42.0 }'",
     "gzip": "{bin} -c /etc/passwd > /tmp/k600.gz; {bin} -dc /tmp/k600.gz",
     "bzip2": "{bin} -c /etc/passwd > /tmp/k600.bz2; {bin} -dc /tmp/k600.bz2",
-    "xz-utils": "{bin} -c /etc/passwd > /tmp/k600.xz; {bin} -dc /tmp/k600.xz",
+    "xz-utils": "{bin} -c /etc/passwd > /tmp/k600.xz < /dev/null; {bin} -dc /tmp/k600.xz < /dev/null",
     "zstd": "{bin} -c /etc/passwd > /tmp/k600.zst; {bin} -dc /tmp/k600.zst",
     "lz4": "{bin} -h",
     "lzip": "{bin} -h",
@@ -129,8 +129,8 @@ COMMANDS = {
     "sqlite": "{bin} :memory: 'select 1;'",
     "jq": "{bin} -n '1+1'",
     "lua": "{bin} -e 'print(\"k600-lua-ok\")'",
-    "perl": "{bin} -e 'print \"k600-perl-ok\\n\"'",
-    "tcl": "{bin} -c 'puts k600-tcl-ok'",
+    "perl": "{bin} -e 'use 5.006; print 1'",
+    "tcl": "{bin} -c 'puts [expr {6*7}]'",
     "cmake": "{bin} -E echo k600-cmake-ok",
     "ninja": "{bin} -t list",
     "make": "echo 'all:; echo k600-make-ok' > /tmp/k600.mk; {bin} -f /tmp/k600.mk",
@@ -152,10 +152,10 @@ COMMANDS = {
     "automake": "{bin} --help",
     "libtool": "{bin} --help",
     "openssh": "{bin} -G localhost",
-    "rsync": "{bin} --list-only /etc/passwd",
+    "rsync": "echo hi > /tmp/k600-src; {bin} /tmp/k600-src /tmp/k600-dst",
     "ncurses": "{bin} -V",
     "memcached": "{bin} -h",
-    "socat": "{bin} -h",
+    "socat": "echo hi > /tmp/k600-s; {bin} -u FILE:/tmp/k600-s FILE:/tmp/k600-d",
     "netcat-openbsd": "{bin} -h",
     "vim": "{bin} -h",
     "nano": "{bin} --help",
@@ -187,7 +187,7 @@ COMMANDS = {
     "luajit": "{bin} -e 'print(\"k600-luajit-ok\")'",
     "onetrue-awk": "{bin} 'BEGIN { print \"k600-awk-ok\" }'",
     "opendoas": "{bin} -L",
-    "openldap": "{bin} -VV",
+    "openldap": "{bin} -VV < /dev/null",
     "toybox": "{bin} --help",
     "mbedtls": "{bin}",
     "mtools": "{bin} -V",
@@ -1009,6 +1009,13 @@ def main(argv: list[str]) -> int:
     matrix: list[dict] = list(done_rows.values())
     queue: list[list[dict]] = list(groups)
     group_index = 0
+    if args.resume:
+        used = [
+            int(path.name.split("-", 1)[1])
+            for path in out.glob("group-*")
+            if path.name.split("-", 1)[1].isdigit()
+        ]
+        group_index = max(used, default=-1) + 1
     while queue:
         group = queue.pop(0)
         group_dir = out / f"group-{group_index}"
