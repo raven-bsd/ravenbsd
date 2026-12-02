@@ -1129,14 +1129,22 @@ class Guest:
                 self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.process.kill()
-                self.process.wait(timeout=10)
+                try:
+                    self.process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    # A QEMU stuck in the host's I/O wait is reaped by the
+                    # kernel when the write completes; the run has its rows.
+                    pass
         self.process = None
 
     def kill(self):
         """Hard-kill QEMU: the forced guest death of the resume proof."""
         if self.process is not None and self.process.poll() is None:
             self.process.kill()
-            self.process.wait(timeout=10)
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
         self.process = None
 
 
