@@ -1420,6 +1420,7 @@ pub fn exit_thread(code: i32) -> ! {
     // be dropped. Hand the owning reference to the incoming context; publishing it to `REAP`
     // before the switch would let another CPU free this stack while it is still executing.
     let raw = Arc::into_raw(thread);
+    push_reap(raw as usize);
     let _guard = sync::critical();
     let cpu = this_cpu();
     // SAFETY: the raw reference is owned by the handoff until the incoming context publishes it;
@@ -1451,7 +1452,6 @@ pub fn exit_thread(code: i32) -> ! {
         if let Some(previous) = state.reap_handoff.take() {
             push_reap(previous);
         }
-        state.reap_handoff = Some(raw as usize);
         to
     };
     if crate::process::s194_trace() && dead.process.threads.load(Ordering::Acquire) == 0 {
