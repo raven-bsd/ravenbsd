@@ -748,7 +748,7 @@ def run_group(
             elif row["mode"] == "exec":
                 argv = row["argv"].replace("{bin}", row.get("bin_path", row["argv"]))
             marker = f"K600-DONE-{re.sub(r'[^A-Za-z0-9]', '-', name)}"
-            env = "LD_LIBRARY_PATH=/opt/k600/lib:/usr/lib:/lib"
+            env = "LD_LIBRARY_PATH=/lib"
             command = (
                 "/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
                 f"{env} {argv}; echo K600-STATUS=$?; "
