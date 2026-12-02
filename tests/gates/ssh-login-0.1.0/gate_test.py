@@ -184,10 +184,13 @@ class SshdStateTest(unittest.TestCase):
         serial = "000.00  sshd   \x1b[32mok\x1b[0m\n"
         self.assertEqual(gate.sshd_state_from_serial(serial), gate.PROBE_PRESENT)
 
-    def test_readiness_after_the_login_prompt_counts(self) -> None:
-        self.assertTrue(gate.sshd_ready("login: svcd: sshd up\r\n"))
-        self.assertTrue(gate.sshd_ready("svcd: sshd up\n"))
-        self.assertFalse(gate.sshd_ready("svcd: sshd down\n"))
+    def test_ok_row_is_ready_without_a_suppressed_lifecycle_line(self) -> None:
+        class Child:
+            def read_nonblocking(self, *, size: int, timeout: float) -> str:
+                raise AssertionError("an ok boot-report row is already svcd readiness")
+
+        state, _ = gate.wait_sshd(Child(), "000.00  sshd   ok\n000.01  getty  ok\nlogin: ")
+        self.assertEqual(state, gate.PROBE_PRESENT)
 
 
 if __name__ == "__main__":

@@ -404,29 +404,16 @@ def banner(port: int, deadline: float) -> str | None:
     return None
 
 
-def sshd_ready(text: str) -> bool:
-    """svcd may print `svcd: sshd up` right after the getty login prompt on the same line."""
-    return re.search(r"svcd: sshd up\s*$", text, re.MULTILINE) is not None
-
-
 def wait_sshd(child: pexpect.spawn, initial: str) -> tuple[str, str]:
-    """Drain the serial until svcd reports `sshd up`, then return the state and text."""
-    text = initial
-    state = sshd_state_from_serial(text)
-    if state != PROBE_PRESENT:
-        return state, text
-    deadline = time.monotonic() + LISTEN_TIMEOUT
-    while True:
-        if sshd_ready(text):
-            return PROBE_PRESENT, text
-        if time.monotonic() >= deadline:
-            return PROBE_NOT_LISTENING, text
-        try:
-            text += child.read_nonblocking(size=4096, timeout=0.5)
-        except pexpect.TIMEOUT:
-            continue
-        except pexpect.EOF:
-            return PROBE_NOT_LISTENING, text
+    """Return svcd's boot-report sshd state.
+
+    The boot report row is svcd's own readiness result. The release profile runs
+    quiet, so `svcd: sshd up` can be suppressed for a service that became ready
+    during that window; requiring that console line would wait forever on a
+    healthy listener. The SSH banner check is the transport proof after this.
+    """
+    del child
+    return sshd_state_from_serial(initial), initial
 
 
 def run_client(
