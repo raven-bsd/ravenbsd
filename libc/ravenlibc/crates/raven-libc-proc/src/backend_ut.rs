@@ -21,11 +21,15 @@ fn wait_result_has_the_documented_shape() {
 }
 
 #[test]
-fn fd_map_entry_is_two_words() {
-    let entry = FdMapEntry { fd: 3, handle: 8 };
+fn fd_map_entry_carries_the_ofd_contract() {
+    let entry = FdMapEntry::new(3, 8);
     assert_eq!(entry.fd, 3);
     assert_eq!(entry.handle, 8);
-    assert_eq!(core::mem::size_of::<FdMapEntry>(), 8);
+    assert_eq!(entry.kind, 255);
+    assert_eq!(entry.status, 2);
+    assert_eq!(entry.event, 0);
+    // fd + handle + kind/flags + status + event, with alignment.
+    assert_eq!(core::mem::size_of::<FdMapEntry>(), 20);
 }
 
 #[test]

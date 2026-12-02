@@ -382,6 +382,9 @@ fn a8_c64_family_symbols_are_defined() {
         "inet_pton",
         "__progname",
         "in6addr_any",
+        // `bsd_signal` is declared by <signal.h> and referenced by GNU make's gnulib
+        // signal module; the dynamic loader refuses the binary when the alias is absent.
+        "bsd_signal",
     ] {
         assert!(names.contains(required), "C64 symbol {required} is missing");
     }

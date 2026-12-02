@@ -27,3 +27,13 @@ pub extern "C" fn signal(sig: c_int, handler: usize) -> usize {
     }
     old.sa_handler as usize
 }
+
+/// `bsd_signal(3)`: the BSD name for [`signal`].
+///
+/// musl exports `bsd_signal` as a weak alias of `signal`; GNU make's gnulib signal module
+/// references it, and a missing definition makes the dynamic loader reject the binary before
+/// `main`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bsd_signal(sig: c_int, handler: usize) -> usize {
+    signal(sig, handler)
+}

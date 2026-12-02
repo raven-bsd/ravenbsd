@@ -1541,6 +1541,7 @@ RAVEN_1.0 {
 		sigismember;
 		sigorset;
 		signal;
+		bsd_signal;
 		psignal;
 		psiginfo;
 		str2sig;

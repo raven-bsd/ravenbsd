@@ -903,11 +903,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         }
         let handle = reference.handle();
         let blocking = reference.status() & fcntl::O_NONBLOCK as u32 == 0;
-        // Any OFD with an attached scheme event is a waitable scheme socket. The kind is not a
-        // sufficient test: `scheme::probe_kind` reports `Unknown` for a net socket adopted from
-        // `SCM_RIGHTS`, even after its readiness event is attached (K438).
-        let doorbell = reference.poll_signaled();
-        let pipe = reference.kind() == OfdKind::Pipe;
+        // The kind is not a sufficient test for a waitable scheme handle: `scheme::probe_kind`
+        // reports `Unknown` for a net socket adopted from `SCM_RIGHTS` (K438), and a file handle
+        // opened by a parent and inherited through `posix_spawn` may not carry a doorbell. A
+        // blocking descriptor must wait on any scheme handle that answers `EAGAIN`; poll's live
+        // readiness query is the authority, not the kind byte.
         loop {
             let result = crate::intr::cancellable(|| {
                 crate::intr::run(
@@ -930,10 +930,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 reference.set_eof();
             }
             match result {
-                Err(Errno::EAGAIN) if blocking && (doorbell || pipe) => {
-                    // The kernel pipe end is created non-blocking (there is no runtime setter);
-                    // POSIX blocking is emulated from the OFD status here. The socket doorbell is
-                    // also a hint: netd may have drained the queue before this read.
+                Err(Errno::EAGAIN) if blocking => {
+                    // The kernel pipe end is created non-blocking (there is no runtime setter),
+                    // so POSIX blocking is emulated from the OFD status here. The same wait is
+                    // what makes a transferred scheme file or socket block instead of leaking
+                    // the server's transient EAGAIN to the caller.
                     let ready = crate::poll::wait_readable(self, fd, -1)?;
                     if ready == 0 {
                         continue;

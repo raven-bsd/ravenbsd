@@ -158,6 +158,7 @@ bindtextdomain
 brk
 bsd_signal
 bsearch
+bsd_signal
 btowc
 bzero
 c16rtomb
