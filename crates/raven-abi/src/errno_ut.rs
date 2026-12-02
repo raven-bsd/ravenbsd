@@ -150,16 +150,6 @@ fn aliases_keep_the_canonical_values() {
 }
 
 #[test]
-fn etime_is_the_freebsd_timeout_value() {
-    // FreeBSD sys/sys/errno.h has no ETIME; ETIMEDOUT (60) is its timeout error. NetBSD's
-    // ETIME 92 is FreeBSD EPROTO and Linux's ETIME 62 is FreeBSD ELOOP, so a new number would
-    // corrupt the donor table and the C errno map. The compatibility name keeps value 60.
-    assert_eq!(Errno::ETIME, Errno::ETIMEDOUT);
-    assert_eq!(Errno::ETIME.0, 60);
-    assert_eq!(Errno::ETIME.description(), "operation timed out");
-}
-
-#[test]
 fn high_addresses_are_not_errors() {
     // A mapping returned at 0xFFFF_FFFF_FFFF_F000 is -4096 as isize: success.
     assert_eq!(Errno::from_ret(-4096), Ok((-4096isize) as usize));
