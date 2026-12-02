@@ -62,6 +62,7 @@ pub(crate) mod mount;
 pub(crate) mod package_single_threaded;
 #[cfg(target_os = "none")]
 pub(crate) mod pthread_set_name_np;
+pub(crate) mod raven_va_ptrace;
 #[cfg(target_os = "none")]
 pub(crate) mod reboot;
 #[cfg(target_os = "none")]

@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1877
+# records: 1885
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -49,6 +49,7 @@ __gnu_basename F - all 2 -
 __gnu_strerror_r F - all 2 -
 __h_errno_location F - all 2 -
 __libc_calloc F - all 2 -
+__libc_free F - all 2 -
 __libc_single_threaded D 1 all 2 sys/single_threaded.h
 __progname F - all 2 -
 __progname_full F - all 2 -
@@ -57,6 +58,7 @@ __sched_cpucount F - all 2 -
 __sigsetjmp F - all 2 -
 __stack_chk_fail F - all 1 -
 __stack_chk_guard F - all 3 -
+__tls_get_addr F - all 3 -
 __xpg_strerror_r F - all 2 -
 _doprnt F - all 2 -
 _exit F - all 0 unistd.h
@@ -1056,6 +1058,7 @@ ntohl F - all 1 netinet/in.h
 ntohs F - all 1 netinet/in.h
 ntp_adjtime F - all 1 sys/timex.h
 nvis F - all 2 -
+on_exit F - all 2 stdlib.h
 open F - all 0 fcntl.h
 open64 F - all 0 fcntl.h
 open_memstream F - all 1 stdio.h
@@ -1235,8 +1238,10 @@ pthread_rwlock_trywrlock F - all 1 -
 pthread_rwlock_unlock F - all 1 -
 pthread_rwlock_wrlock F - all 1 -
 pthread_rwlockattr_destroy F - all 1 -
+pthread_rwlockattr_getkind_np F - all 1 -
 pthread_rwlockattr_getpshared F - all 1 -
 pthread_rwlockattr_init F - all 1 -
+pthread_rwlockattr_setkind_np F - all 1 -
 pthread_rwlockattr_setpshared F - all 1 -
 pthread_self F - all 1 -
 pthread_set_name_np F - all 2 -
@@ -1259,6 +1264,7 @@ pthread_testcancel F - all 1 -
 pthread_timedjoin_np F - all 1 pthread.h
 pthread_tryjoin_np F - all 1 pthread.h
 pthread_yield F - all 1 -
+ptrace F - all 3 -
 ptsname F - all 0 stdlib.h
 ptsname_r F - all 0 stdlib.h
 putc F - all 0 stdio.h
@@ -1622,6 +1628,7 @@ swscanf F - all 0 wchar.h
 symlink F - all 0 unistd.h
 symlinkat F - all 0 -
 sync F - all 0 unistd.h
+sync_file_range F - all 2 -
 syncfs F - all 1 -
 syscall F - all 1 unistd.h
 sysconf F - all 0 unistd.h
@@ -1788,6 +1795,7 @@ vfscanf F - all 0 stdio.h
 vfwprintf F - all 0 wchar.h
 vfwscanf F - all 0 wchar.h
 vis F - all 2 -
+vmsplice F - all 2 -
 vprintf F - all 0 stdio.h
 vscanf F - all 0 stdio.h
 vsnprintf F - all 1 stdio.h

@@ -16,6 +16,7 @@ __raven_va_mq_open
 __raven_va_open
 __raven_va_openat
 __raven_va_prctl
+__raven_va_ptrace
 __raven_va_sem_open
 __raven_va_semctl
 __raven_va_setproctitle

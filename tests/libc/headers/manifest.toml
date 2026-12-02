@@ -1808,6 +1808,41 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "asm/posix_types.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/loop.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/fdreg.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/major.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/fs.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
 path = "sys/disk/bsd.h"
 owner = "C37"
 status = "owned"
@@ -1834,3 +1869,115 @@ owner = "C37"
 status = "owned"
 standalone = false
 ring = 1
+
+[[header]]
+path = "asm/param.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/hdreg.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/fb.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "asm/byteorder.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/netlink.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "netpacket/packet.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "asm/bitsperlong.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "scsi/scsi.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "scsi/sg.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "asm/sockios.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/posix_types.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/aio_abi.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/perf_event.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/ptrace.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/vt.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "asm/prctl.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2

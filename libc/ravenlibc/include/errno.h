@@ -32,6 +32,9 @@
 
 #include <bits/errno.h>
 
+/* Linux spelling of the BSD missing-attribute error. */
+#define ENODATA ENOATTR
+
 __BEGIN_DECLS
 
 __attribute__((const))

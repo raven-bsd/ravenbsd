@@ -3364,3 +3364,13 @@ owner = "C38"
 name = "EVENP"
 reason = "Terminal parity flag from the legacy <sgtty.h> interface; it starts with E but is not an errno value."
 owner = "K601"
+
+[[constant]]
+name = "ENODATA"
+reason = "Linux spelling of the BSD missing-attribute errno; the Raven <errno.h> aliases it to ENOATTR, which has the C36 row."
+owner = "K601"
+
+[[constant]]
+name = "EXEC_PAGESIZE"
+reason = "Linux <asm/param.h> executable page size; the value follows the target page size and has no C36 row."
+owner = "K601"

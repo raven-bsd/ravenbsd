@@ -50,6 +50,7 @@ __gnu_basename
 __gnu_strerror_r
 __h_errno_location
 __libc_calloc
+__libc_free
 __libc_single_threaded
 __progname
 __progname_full
@@ -58,6 +59,7 @@ __sched_cpucount
 __sigsetjmp
 __stack_chk_fail
 __stack_chk_guard
+__tls_get_addr
 __xpg_strerror_r
 _doprnt
 _exit
@@ -1057,6 +1059,7 @@ ntohl
 ntohs
 ntp_adjtime
 nvis
+on_exit
 open
 open64
 open_memstream
@@ -1236,8 +1239,10 @@ pthread_rwlock_trywrlock
 pthread_rwlock_unlock
 pthread_rwlock_wrlock
 pthread_rwlockattr_destroy
+pthread_rwlockattr_getkind_np
 pthread_rwlockattr_getpshared
 pthread_rwlockattr_init
+pthread_rwlockattr_setkind_np
 pthread_rwlockattr_setpshared
 pthread_self
 pthread_set_name_np
@@ -1260,6 +1265,7 @@ pthread_testcancel
 pthread_timedjoin_np
 pthread_tryjoin_np
 pthread_yield
+ptrace
 ptsname
 ptsname_r
 putc
@@ -1623,6 +1629,7 @@ swscanf
 symlink
 symlinkat
 sync
+sync_file_range
 syncfs
 syscall
 sysconf
@@ -1789,6 +1796,7 @@ vfscanf
 vfwprintf
 vfwscanf
 vis
+vmsplice
 vprintf
 vscanf
 vsnprintf
@@ -1896,6 +1904,7 @@ __raven_va_mq_open
 __raven_va_open
 __raven_va_openat
 __raven_va_prctl
+__raven_va_ptrace
 __raven_va_sem_open
 __raven_va_semctl
 __raven_va_setproctitle

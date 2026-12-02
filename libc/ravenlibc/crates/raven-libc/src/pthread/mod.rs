@@ -193,10 +193,14 @@ mod pthread_rwlock_unlock;
 mod pthread_rwlock_wrlock;
 #[path = "pthread_rwlockattr_destroy.rs"]
 mod pthread_rwlockattr_destroy;
+#[path = "pthread_rwlockattr_getkind_np.rs"]
+mod pthread_rwlockattr_getkind_np;
 #[path = "pthread_rwlockattr_getpshared.rs"]
 mod pthread_rwlockattr_getpshared;
 #[path = "pthread_rwlockattr_init.rs"]
 mod pthread_rwlockattr_init;
+#[path = "pthread_rwlockattr_setkind_np.rs"]
+mod pthread_rwlockattr_setkind_np;
 #[path = "pthread_rwlockattr_setpshared.rs"]
 mod pthread_rwlockattr_setpshared;
 #[path = "pthread_self.rs"]

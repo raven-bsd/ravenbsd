@@ -1150,6 +1150,8 @@ RAVEN_1.0 {
 		wmemset;
 		# ---- C66 Linux personality ----
 		copy_file_range;
+		sync_file_range;
+		vmsplice;
 		epoll_create;
 		epoll_create1;
 		epoll_ctl;
@@ -1179,6 +1181,7 @@ RAVEN_1.0 {
 		mmap64;
 		personality;
 		prctl;
+		ptrace;
 		pread64;
 		pwrite64;
 		readdir64;
@@ -1512,8 +1515,10 @@ RAVEN_1.0 {
 		__cxa_finalize;
 		__cxa_thread_atexit;
 		__cxa_thread_atexit_impl;
+		__tls_get_addr;
 		__stack_chk_guard;
 		atexit;
+		on_exit;
 		# --- dl ---
 		dladdr;
 		dlclose;
@@ -1677,8 +1682,10 @@ RAVEN_1.0 {
 		pthread_rwlock_unlock;
 		pthread_rwlock_wrlock;
 		pthread_rwlockattr_destroy;
+		pthread_rwlockattr_getkind_np;
 		pthread_rwlockattr_getpshared;
 		pthread_rwlockattr_init;
+		pthread_rwlockattr_setkind_np;
 		pthread_rwlockattr_setpshared;
 		pthread_setaffinity_np;
 		pthread_setattr_default_np;
@@ -1886,6 +1893,7 @@ RAVEN_1.0 {
 		glob64;
 		lgetxattr;
 		__libc_calloc;
+		__libc_free;
 		listxattr;
 		llistxattr;
 		lremovexattr;
@@ -1982,6 +1990,7 @@ RAVENprivate_1.0 {
 		__raven_va_fcntl;
 		__raven_va_ioctl;
 		__raven_va_prctl;
+		__raven_va_ptrace;
 		__raven_va_makecontext;
 		__raven_va_mq_open;
 		__raven_va_semctl;
