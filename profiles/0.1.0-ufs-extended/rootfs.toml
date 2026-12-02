@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132: rootfs spec for the 0.1.0 RC1 extended image. Programs and files come
+# from the resolved 0.1.0-ufs-extended profile (the qualified 0.1.0-ufs set); the
+# green package payload is staged from `build/rc1/payload/`, which
+# `scripts/rc1-image.sh` writes from the built package trees.
+#
+# The builder rejects a tree that contains a path the profile declares
+# (xtask/src/rootfs.rs::validate_tree_paths), so the payload is split into the
+# tree roots below. Package files whose directory the profile also populates (the
+# man pages under /usr/share/man/man{1,2,8}) are written into the built UFS root
+# by the same script and recorded in the manifest.
+#
+# `scripts/rc1-image.sh --stage` verifies these entries against the measured
+# payload and names the exact missing or unexpected entry when the green set
+# changes; the `build/rc1/manifest.json` records the measured cap and use.
+
+size = 268435456
+
+[[files]]
+src = "profiles/qemu-ufs.d/root.keep"
+path = "/root/.keep"
+mode = 0o644
+
+[[files]]
+src = "profiles/qemu-ufs.d/dev.keep"
+path = "/dev/.keep"
+mode = 0o644
+
+[[files]]
+src = "profiles/qemu-ufs.d/tmp.keep"
+path = "/tmp/.keep"
+mode = 0o644
+
+[[files]]
+src = "profiles/qemu-ufs.d/mounts"
+path = "/etc/mounts"
+mode = 0o644
+
+[[trees]]
+src = "build/rc1/payload/usr/bin"
+path = "/usr/bin"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/share/info"
+path = "/usr/share/info"
+generated = true

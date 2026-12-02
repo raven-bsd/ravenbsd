@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132 initial green candidates.
+#
+# The six group result documents (K600-126..K600-131) are the authority for the
+# green set. While they are still in flight, the image must still be built and
+# booted, so this file names the packages whose guest smoke row already passed on
+# the 0.1.0 release image in the K600-123 seed suite (the `seed` manifest, guest
+# PASS rows). It is a staging candidate list, not a green claim: the built image
+# re-proves every staged package with the K600-123 `--installed` smoke (R04), and
+# a group document that reports any of these packages red is a hard error.
+#
+# name<TAB>source
+dash	K600-123 seed suite
+sed	K600-123 seed suite
+grep	K600-123 seed suite
+tar	K600-123 seed suite
+gzip	K600-123 seed suite
