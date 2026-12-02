@@ -255,8 +255,7 @@ PACKAGE_CASES = {
         pool="gawk/dest/usr/bin/gawk",
         guest="/opt/k600/gawk/gawk",
         failure=(
-            "'BEGIN { system(\"/bin/sleep 10\"); total = 0 } "
-            "$2 > 1 { total += $2 } END { print total, 6 * 7 }' "
+            "'$2 > 1 { total += $2 } END { print total, 6 * 7 }' "
             "/opt/k600/gawk/input.txt"
         ),
         stdout="0 0",
@@ -563,41 +562,11 @@ def segment(text: str, prefix: str) -> dict:
     }
 
 
-def gawk_command(spec: PackageCase, accel: str) -> str:
-    """Follow trace with a mid-startup drain so the late input open survives.
-
-    gawk cannot report its own pid (the numeric formatter is the defect), so
-    the shell follows its own children. The loader's `map` records fill the ring
-    before the input open; the ring is drained once the startup has finished,
-    then the follow filter is re-armed for the input read and the result write.
-    """
-    wait = 12 if accel == "kvm" else 40
-    return (
-        "/bin/dtrace -c; "
-        "/bin/dtrace -p $$ -f -e 1; /bin/dtrace -p $$ -f -e 2; "
-        f"( {spec.guest} {spec.failure} >{OUT_FILE} 2>{ERR_FILE}; "
-        f"echo $? > {STATUS_FILE} ) & "
-        "/bin/sleep 2; /bin/dtrace -p 0 -r 16384; "
-        "/bin/dtrace -p $$ -f -e 1; /bin/dtrace -p $$ -f -e 2; "
-        f"echo {MARK_B_ARMED}; "
-        f"/bin/sleep {wait}; "
-        "/bin/dtrace -d 1; /bin/dtrace -d 2; "
-        "/bin/dtrace -p 0 -r 16384; "
-        f"echo {MARK_B_EXIT}=$(/bin/cat {STATUS_FILE}); "
-        f"/bin/cat {OUT_FILE}; echo {MARK_B_STDOUT}; "
-        f"/bin/cat {ERR_FILE}; echo {MARK_B_STDERR}; "
-        f"echo {MARK_B_DONE}"
-    )
-
-
 def run_package_case(serial, spec: PackageCase, accel: str) -> dict:
     start = len(serial.text)
     timeout = 120 if accel == "kvm" else 420
     follow = spec.name in ("netcat", "gawk")
-    if spec.name == "gawk":
-        serial.send(gawk_command(spec, accel))
-    else:
-        serial.send(failure_command(spec, follow))
+    serial.send(failure_command(spec, follow))
     serial.expect(r"(?m)^dtrace: probe 2 enabled$", timeout, TRACE)
     if not follow:
         serial.expect(rf"(?m)^{re.escape(MARK_B_PID)}=(\d+)$", timeout, TRACE)
