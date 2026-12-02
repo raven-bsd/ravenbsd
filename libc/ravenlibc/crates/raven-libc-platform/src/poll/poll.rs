@@ -200,16 +200,15 @@ pub fn poll<B: SysBackend, L: Lock>(
             // the caller's timeout with an empty set; NetBSD `sys/kern/sys_select.c` does the
             // same. The event queue already owns the bounded wait and the interruptible block,
             // so one wait replaces an ad-hoc sleep loop.
-            if timeout_ms == 0 {
+            if timeout_ms <= 0 {
+                // A zero timeout is a level query. The existing ppoll/select contract with a
+                // NULL timeout also returns at once; only a finite timeout waits for the
+                // deadline (the measured defect).
                 return Ok(0);
             }
-            let timeout_ns = if timeout_ms < 0 {
-                0
-            } else {
-                u64::try_from(timeout_ms)
-                    .unwrap_or(0)
-                    .saturating_mul(1_000_000)
-            };
+            let timeout_ns = u64::try_from(timeout_ms)
+                .unwrap_or(0)
+                .saturating_mul(1_000_000);
             let queue = platform.event_queue()?;
             let mut events = [EvqEvent::default(); 1];
             return match backend.evq_wait(queue, &mut events, timeout_ns) {

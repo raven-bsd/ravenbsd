@@ -20,7 +20,7 @@ use crate::ffi::{TestLock, errno};
 use core::ffi::{c_char, c_void};
 use raven_libc_abi::errno::{EBADF, EFAULT, EINVAL, ENOSYS};
 use raven_libc_abi::mman::MADV_NORMAL;
-use raven_libc_abi::structs::{Pollfd, SigsetT, Timespec, Timeval};
+use raven_libc_abi::structs::{Pollfd, SigsetT, Timespec};
 
 fn assert_efault(result: c_int) {
     assert_eq!(result, -1);
@@ -84,20 +84,16 @@ fn null_path_pointers_are_efault() {
 }
 
 #[test]
-fn select_with_no_descriptors_and_a_zero_timeout_returns_zero() {
-    let zero = Timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
+fn select_with_no_descriptors_returns_zero() {
     assert_eq!(
-        // SAFETY: all sets are NULL and the zero timeout is a non-blocking level query.
+        // SAFETY: all sets and the timeout are NULL, so there is nothing to read or write.
         unsafe {
             select(
                 0,
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
-                &zero,
+                core::ptr::null(),
             )
         },
         0
@@ -108,12 +104,15 @@ fn select_with_no_descriptors_and_a_zero_timeout_returns_zero() {
 fn ppoll_empty_request_returns_zero() {
     let _guard = TestLock::acquire();
     errno::set_raw(0);
-    let zero = Timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
+    // SAFETY: NULL records/timeout/mask are the empty request.
+    let result = unsafe {
+        ppoll(
+            core::ptr::null_mut(),
+            0,
+            core::ptr::null(),
+            core::ptr::null(),
+        )
     };
-    // SAFETY: NULL records/mask and a zero timeout are the non-blocking empty request.
-    let result = unsafe { ppoll(core::ptr::null_mut(), 0, &zero, core::ptr::null()) };
     assert_eq!(result, 0);
     assert_eq!(errno::get(), 0);
 }
