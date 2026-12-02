@@ -175,9 +175,10 @@ mod program {
         let consumer = Consumer::new(SyscallKernel);
         let mut status = 0;
         let target = Target::new(options.pid.unwrap_or(0), options.thread.unwrap_or(0));
-        if target.is_set()
-            && let Err(error) = consumer.set_target(target)
-        {
+        // `-p 0` is the wildcard: all processes, strace output. A filter requested without a
+        // value still clears a filter a previous invocation left behind.
+        let strace = options.pid.is_some() || options.thread.is_some();
+        if strace && let Err(error) = consumer.set_target(target) {
             let _ = say(
                 &mut sink,
                 format_args!(
@@ -204,10 +205,10 @@ mod program {
             }
         }
         if let Some(count) = options.read {
-            status |= read(&consumer, count, target, &mut sink);
+            status |= read(&consumer, count, target, strace, &mut sink);
             // Detach: the filter never outlives the trace session that installed it, so a
             // recycled pid cannot inherit it.
-            if target.is_set() && consumer.set_target(Target::NONE).is_err() {
+            if strace && consumer.set_target(Target::NONE).is_err() {
                 status = 1;
             }
         }
@@ -266,9 +267,10 @@ mod program {
         consumer: &Consumer<SyscallKernel>,
         count: usize,
         target: Target,
+        strace: bool,
         sink: &mut Sink,
     ) -> i32 {
-        let tally = if target.is_set() {
+        let tally = if strace {
             consumer.trace_strace(count, target, sink)
         } else {
             consumer.trace(count, None, sink)
@@ -287,7 +289,7 @@ mod program {
                 return 1;
             }
         };
-        if target.is_set() {
+        if strace {
             return say(
                 sink,
                 format_args!(
