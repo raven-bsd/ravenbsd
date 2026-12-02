@@ -271,6 +271,49 @@ probe_shape(const char *name, const char *shape, int port, const char *log,
 		sayf("ssh-daemon: %s still running=true\n", name);
 }
 
+static void dump_log(const char *name, const char *path);
+
+// Run one argv with its output captured to a file, so a failed or blocked
+// startup is visible without depending on the probe's inherited stdio.
+static void
+run_captured(const char *name, char *const argv[], const char *path)
+{
+	pid_t child;
+	int status = 0;
+	int fd;
+	int index;
+
+	(void)unlink(path);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0) {
+		say_errno("capture open");
+		return;
+	}
+	child = fork();
+	if (child == 0) {
+		(void)dup2(fd, STDOUT_FILENO);
+		(void)dup2(fd, STDERR_FILENO);
+		(void)close(fd);
+		char *environment[1];
+		environment[0] = NULL;
+		execve(argv[0], argv, environment);
+		_exit(127);
+	}
+	(void)close(fd);
+	if (child < 0) {
+		say_errno("capture fork");
+		return;
+	}
+	for (index = 0; index < 100; index++) {
+		pid_t seen = waitpid(child, &status, WNOHANG);
+		if (seen == child)
+			break;
+		(void)poll(NULL, 0, 100);
+	}
+	sayf("ssh-daemon: %s status=%d\n", name, status);
+	dump_log(name, path);
+}
+
 static void
 dump_log(const char *name, const char *path)
 {
@@ -355,6 +398,15 @@ main(void)
 	if (config_child > 0) {
 		(void)waitpid(config_child, &config_status, 0);
 		sayf("ssh-daemon: config-test status=%d\n", config_status);
+	}
+	describe("/tmp/sshd.log");
+	dump_log("service", "/tmp/sshd.log");
+	{
+		char *version_argv[3];
+		version_argv[0] = (char *)"/sbin/sshd";
+		version_argv[1] = (char *)"-V";
+		version_argv[2] = NULL;
+		run_captured("version", version_argv, "/tmp/sshd-version.log");
 	}
 	probe_existing("reference", 22, 20);
 	probe_shape("stderr", "-d", 2224, NULL, 30);
