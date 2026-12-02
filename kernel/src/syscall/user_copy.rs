@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! `USER_COPY` (`0x8E`): fault-safe copy between two ranges of the caller's address space.
+//! `USER_COPY` (`0x8F`): fault-safe copy between two ranges of the caller's address space.
 //!
 //! FreeBSD `kern_poll` copies the caller's `pollfd` array with `copyin` and copies the
 //! `revents` out with `pollout` (`sys/kern/sys_generic.c`), so an unmapped in-window pointer

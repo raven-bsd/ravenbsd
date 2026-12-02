@@ -337,7 +337,7 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::syscall::KLOG_READ {
         return klog::read(frame);
     }
-    // S173b: USER_COPY (raw number 0x8E; not a Syscall variant).
+    // S173b: USER_COPY (raw number 0x8F; not a Syscall variant). 0x8E is PROC_WAIT6 (C21).
     if number == raven_abi::syscall::USER_COPY {
         return user_copy::user_copy(frame);
     }
