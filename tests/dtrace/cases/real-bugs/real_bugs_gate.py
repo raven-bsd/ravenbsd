@@ -603,7 +603,8 @@ def run_package_case(serial, spec: PackageCase, accel: str) -> dict:
         serial.expect(rf"(?m)^{re.escape(MARK_B_PID)}=(\d+)$", timeout, TRACE)
     serial.expect(rf"(?m)^{re.escape(MARK_B_DONE)}$", timeout, TRACE)
     text = serial.text[start:]
-    b_text = text[text.find(MARK_B_ARMED) :] if MARK_B_ARMED in text else text
+    marker = re.search(rf"(?m)^{re.escape(MARK_B_ARMED)}$", text)
+    b_text = text[marker.start() :] if marker is not None else text
     failure = segment(b_text, "K600-151-B")
     if not failure["calls"]:
         raise GateFailure(TRACE, "the failure segment has no decoded calls")
@@ -632,7 +633,7 @@ def run_package_case(serial, spec: PackageCase, accel: str) -> dict:
         "stderr": failure["stderr"],
         "exit": failure["exit"],
         "verdict": verdict,
-        "trace": failure["calls"],
+        "trace": pid_calls(failure["calls"], pid),
     }
 
 
@@ -677,7 +678,11 @@ def run_sshd_case(serial, accel: str, port: int) -> dict:
         raise GateFailure(TRACE, "missing listener/client markers")
     calls = records(text)
     verdict = judge_sshd(calls, listener, client_status)
-    return {"trace": calls, "verdict": verdict, "exit": client_status}
+    return {
+        "trace": pid_calls(calls, listener) + pid_calls(calls, verdict["child_pid"]),
+        "verdict": verdict,
+        "exit": client_status,
+    }
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
