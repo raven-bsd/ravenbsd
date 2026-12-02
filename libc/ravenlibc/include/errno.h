@@ -47,7 +47,9 @@ int *__error(void);
 
 #if __BSD_VISIBLE
 extern char *program_invocation_short_name, *program_invocation_name;
-extern const char *__progname;
+/* RavenBSD: OpenBSD defines `char *__progname` (lib/libc/gen/setprogname.c);
+ * the public declaration carries the same mutable type. */
+extern char *__progname;
 #endif
 
 __END_DECLS
