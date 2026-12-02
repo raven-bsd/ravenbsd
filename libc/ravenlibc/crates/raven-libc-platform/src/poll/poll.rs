@@ -63,6 +63,11 @@ pub fn poll<B: SysBackend, L: Lock>(
     fds: &mut [Pollfd],
     timeout_ms: i32,
 ) -> Result<usize, Errno> {
+    // FreeBSD converts the millisecond timeout to a `timespec`; any other negative value leaves
+    // a negative `tv_nsec`, which `kern_poll_kfds` rejects with EINVAL. `-1` alone is infinite.
+    if timeout_ms < -1 {
+        return Err(Errno::EINVAL);
+    }
     if fds.len() > MAX_POLL_FDS {
         return Err(Errno::EINVAL);
     }
