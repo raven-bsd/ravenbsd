@@ -19,6 +19,7 @@ pub mod tty;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -740,7 +741,12 @@ pub struct Process {
     /// Requests this process is waiting for as a client.
     pub client_requests: Mutex<alloc::vec::Vec<Arc<PendingRequest>>>,
     /// Capture-window slots owned by this process as a server.
-    pub capture_slots: Mutex<CaptureSlots>,
+    ///
+    /// `CaptureSlots` holds a fixed 1056-byte slot bitmap. `Process` is built as a large stack
+    /// temporary in the create path, so the table is boxed: FreeBSD keeps the equivalent
+    /// per-process state in the heap-allocated `struct proc` (`proc_alloc`), never on the
+    /// syscall-entry stack.
+    pub capture_slots: Mutex<Box<CaptureSlots>>,
     /// Syscall personality and optional Linux trap handler (S41).
     pub personality: Mutex<PersonalityState>,
     /// Signals queued for this process.
@@ -1095,7 +1101,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(CaptureSlots::new()),
+        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
         personality: Mutex::new(PersonalityState::native()),
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new(SigActs::new()),
@@ -1192,7 +1198,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(CaptureSlots::new()),
+        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
         personality: Mutex::new(PersonalityState::native()),
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new(SigActs::new()),
@@ -1270,7 +1276,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(CaptureSlots::new()),
+        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
         personality: Mutex::new(personality),
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new((*source.sigacts.lock()).clone()),
@@ -2009,6 +2015,18 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
     if cmdline.get("s44-sigactscheck").is_some() {
         sigacts_selftest();
     }
+    if cmdline.get("s192-size").is_some() {
+        kprintln!(
+            "s192: process={} sigacts={} capture={} waitq={} handle={} ids={} namespace={}",
+            core::mem::size_of::<Process>(),
+            core::mem::size_of::<SigActs>(),
+            core::mem::size_of::<CaptureSlots>(),
+            core::mem::size_of::<WaitQueue>(),
+            core::mem::size_of::<HandleTable<Object>>(),
+            core::mem::size_of::<ProcessIds>(),
+            core::mem::size_of::<Namespace>(),
+        );
+    }
     // K657-1: `programbreak-selftest=1` runs the process-break adapter check on a throw-away
     // address space before `/init`. The x86-64 selftest exits QEMU through the C5 protocol.
     #[cfg(target_arch = "x86_64")]
@@ -2095,7 +2113,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(CaptureSlots::new()),
+        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
         personality: Mutex::new(PersonalityState::native()),
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new(SigActs::new()),
@@ -3691,6 +3709,12 @@ pub fn bad_sysret(rip: u64) -> ! {
 const _: () = {
     assert!(PAGE == 4096);
     assert!(USER_STACK_SIZE == 256 * 1024);
+    // S192: `new_empty_process` builds `Process` as a stack temporary on the syscall-entry
+    // stack. The boxed `CaptureSlots` keeps the value at 1520 bytes; inlining the 1056-byte
+    // slot bitmap takes it to 2568 and enlarges the create frame towards the guard. FreeBSD
+    // keeps this state in the heap-allocated `struct proc` (`proc_alloc`), so pin the bound at
+    // compile time as well as in the spawn-loop qtest.
+    assert!(core::mem::size_of::<Process>() <= 1536);
 };
 
 #[cfg(test)]
