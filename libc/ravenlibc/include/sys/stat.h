@@ -141,8 +141,10 @@ int mknod(const char *, mode_t, dev_t);
 int mknodat(int, const char *, mode_t, dev_t);
 #endif
 
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 int futimens(int, const struct timespec [2]);
 int utimensat(int, const char *, const struct timespec [2], int);
+#endif
 
 #if __BSD_VISIBLE
 int lchmod(const char *, mode_t);

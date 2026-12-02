@@ -23,6 +23,7 @@ fn package(kind: &str) -> Package {
         configure: vec!["--static".to_string()],
         cflags: Vec::new(),
         configure_env: std::collections::BTreeMap::new(),
+        make_e: false,
         flag_notes: std::collections::BTreeMap::new(),
         make_args: Vec::new(),
         build_args: Vec::new(),

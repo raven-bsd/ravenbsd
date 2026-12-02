@@ -563,6 +563,7 @@ mod mbrtoc16;
 mod mbrtoc32;
 mod mbrtoc8;
 mod monetary;
+mod rpmatch;
 mod search;
 mod setlocale;
 mod trampolines;

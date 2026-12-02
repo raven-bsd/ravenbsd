@@ -86,6 +86,8 @@
 /* FreeBSD SIGLWP alias of SIGTHR */
 #define SIGLWP 32
 #define SIGPIPE 13
+/* POSIX SIGPOLL alias of SIGIO */
+#define SIGPOLL 23
 #define SIGPROF 27
 #define SIGQUIT 3
 #define SIGRTMAX 64
