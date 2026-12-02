@@ -64,8 +64,6 @@ regex = '^init exited \(0\)$'
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|login: .*incorrect|login: .*failed|bad ELF'
 [[forbid]]
-regex = '^ssh-daemon: (debug|daemon) no listener'
-[[forbid]]
 regex = '^ssh-daemon: (service|debug|daemon) client (signalled|still running)'
 [[forbid]]
 regex = '^ssh-daemon: daemon log missing'

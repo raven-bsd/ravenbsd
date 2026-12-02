@@ -251,6 +251,11 @@ start_sshd(const char *name, const char *shape, int port, const char *log,
 	if (attempts == 50) {
 		sayf("ssh-daemon: %s shell still running=true\n", name);
 		(void)kill(child, SIGKILL);
+	} else if (WIFEXITED(status)) {
+		sayf("ssh-daemon: %s shell exit=%d\n", name, WEXITSTATUS(status));
+	} else if (WIFSIGNALED(status)) {
+		sayf("ssh-daemon: %s shell signalled=%d\n", name,
+		    WTERMSIG(status));
 	}
 	sayf("ssh-daemon: %s started shape=%s port=%d pid=%d\n", name, shape,
 	    port, read_pid(pid_path));
@@ -382,6 +387,43 @@ wait_for_listen(const char *log, int attempts)
 	return 0;
 }
 
+// Prove the detached-subshell form the service line uses: -c parsing, a
+// background subshell, $! and the redirections.
+static void
+shell_selftest(void)
+{
+	char script[320];
+	pid_t child;
+	int status = 0;
+
+	(void)unlink("/tmp/shell-a.txt");
+	(void)unlink("/tmp/shell-b.txt");
+	(void)unlink("/tmp/shell-b.pid");
+	snprintf(script, sizeof(script),
+	    "echo shell-ok > /tmp/shell-a.txt; "
+	    "( echo sub-ok > /tmp/shell-b.txt ) & echo $! > /tmp/shell-b.pid");
+	child = fork();
+	if (child == 0) {
+		char *argv[4];
+		char *environment[3];
+		argv[0] = (char *)"/bin/brush";
+		argv[1] = (char *)"-c";
+		argv[2] = script;
+		argv[3] = NULL;
+		environment[0] = (char *)"PATH=/bin:/sbin";
+		environment[1] = (char *)"HOME=/root";
+		environment[2] = NULL;
+		execve(argv[0], argv, environment);
+		_exit(127);
+	}
+	(void)waitpid(child, &status, 0);
+	sleep_ms(500);
+	sayf("ssh-daemon: shell selftest status=%d pid=%d\n", status,
+	    read_pid("/tmp/shell-b.pid"));
+	dump_log("shell-a", "/tmp/shell-a.txt");
+	dump_log("shell-b", "/tmp/shell-b.txt");
+}
+
 static void
 probe_shape(const char *name, const char *shape, int port, const char *log,
     const char *pid_path)
@@ -413,6 +455,7 @@ main(void)
 	describe("/etc/ssh/sshd_config");
 	describe("/tmp/ssh/ssh_host_ed25519_key");
 
+	shell_selftest();
 	(void)run_client("service", SERVICE_PORT);
 	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log",
 	    "/tmp/sshd-debug.pid");
