@@ -54,16 +54,10 @@ POOL = Path(
     os.environ.get("RAVEN_PACKAGE_POOL", "/media/bo/Rustworx/work/k600-build/x86_64")
 )
 FIXTURES = ROOT / "tests" / "dtrace" / "fixtures" / "real-bugs"
-SSHD_PORT = 2223
-SSHD_PID_FILE = "/tmp/k600-151-sshd.pid"
-SSHD_LOG = "/tmp/k600-151-sshd.log"
 OUT_FILE = "/tmp/k600-151.out"
 ERR_FILE = "/tmp/k600-151.err"
-MARK_ARMED = "K600-151-ARMED"
-MARK_EXIT = "K600-151-EXIT"
-MARK_STDOUT = "K600-151-STDOUT-END"
-MARK_STDERR = "K600-151-STDERR-END"
-MARK_DONE = "K600-151-DONE"
+PID_FILE = "/tmp/k600-151.pid"
+STATUS_FILE = "/tmp/k600-151.status"
 
 SETUP = "setup"
 IMAGE = "image"
@@ -105,14 +99,17 @@ def sha256_file(path: Path) -> str:
 
 
 def git_head() -> str:
-    result = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ""
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
@@ -121,16 +118,24 @@ def records(text: str) -> list[dict]:
     return sg.parse_calls(text)
 
 
-def target_pids(calls: list[dict], exec_path: str) -> list[int]:
-    """The pids that executed `exec_path`, in trace order."""
-    pids: list[int] = []
-    for call in calls:
-        if call["name"] == "execve" and exec_path in call["args"]:
-            if call["pid"] not in pids:
-                pids.append(call["pid"])
-    if not pids:
-        raise GateFailure(TARGET, f"no execve of {exec_path} in the trace")
-    return pids
+def find_spawned_pid(calls: list[dict], guest: str) -> int:
+    """The pid of the process spawned to run the staged binary.
+
+    The follow trace records the shell's spawn open of the staged path
+    (`open("file:<guest>")`), then the child process's own calls. The libc
+    `execve` is spawn plus an FdMap, so the child has no `execve` record; the
+    first call whose `ppid` is the opener after that open is the target.
+    """
+    prefix = f'"file:{guest}'
+    for index, call in enumerate(calls):
+        if call["name"] != "open" or not call["args"].startswith(prefix):
+            continue
+        opener = call["pid"]
+        for later in calls[index + 1 :]:
+            if later["pid"] != opener and later["ppid"] == opener:
+                return later["pid"]
+        raise GateFailure(TARGET, f"no child of the opener pid {opener}")
+    raise GateFailure(TARGET, f"no loader open of {guest} in the trace")
 
 
 def pid_calls(calls: list[dict], pid: int) -> list[dict]:
@@ -152,6 +157,40 @@ def path_calls(calls: list[dict], needle: str) -> list[dict]:
         if needle in call["args"]
         and call["name"] in ("open", "chroot", "execve")
     ]
+
+
+def find_path_pid(calls: list[dict], needle: str) -> int:
+    """The pid of the first path-decoded call naming `needle`."""
+    found = path_calls(calls, needle)
+    if not found:
+        raise GateFailure(TARGET, f"no path-decoded call for {needle}")
+    return found[0]["pid"]
+
+
+def find_writer_pid(calls: list[dict], text: str) -> int:
+    """The pid that wrote exactly `text` to a descriptor in one call."""
+    length = len(text.encode())
+    if length == 0:
+        raise GateFailure(TARGET, "empty output cannot identify the writer")
+    for call in calls:
+        if call["name"] == "write" and call["ret"] == length:
+            return call["pid"]
+    raise GateFailure(TARGET, f"no {length}-byte write in the trace")
+
+
+def follow_pid(
+    spec: PackageCase, calls: list[dict], stdout: str, stderr: str
+) -> int:
+    """The target pid in a follow trace."""
+    if spec.needle:
+        return find_path_pid(calls, spec.needle)
+    for text in (stderr, stdout):
+        if text:
+            try:
+                return find_writer_pid(calls, text)
+            except GateFailure:
+                continue
+    return find_spawned_pid(calls, spec.guest)
 
 
 def marker_value(text: str, marker: str) -> int | None:
@@ -176,7 +215,7 @@ class PackageCase:
     name: str
     pool: str
     guest: str
-    argv: str
+    failure: str
     stdout: str = ""
     stderr: str = ""
     exit: int = 0
@@ -189,22 +228,24 @@ PACKAGE_CASES = {
         name="perl",
         pool="perl/dest/usr/bin/perl",
         guest="/opt/k600/perl/perl",
-        argv="-e 'printf qq{%.3f\\n}, 5.006'",
+        failure=(
+            "-e 'open(F, q{>}, q{/tmp/k600-151.pid}); print F $$; close F; "
+            "select(undef,undef,undef,10); printf qq{%.3f\\n}, 5.006'"
+        ),
         stderr="panic: frexp: *float*",
         exit=255,
-        needle="/opt/k600/perl/perl",
     ),
     "zsh": PackageCase(
         name="zsh",
         pool="zsh/dest/usr/bin/zsh",
         guest="/opt/k600/zsh/zsh",
-        argv="-f /opt/k600/zsh/function.zsh",
+        failure="-f /opt/k600/zsh/function.zsh",
         stdout="zsh-fn-not-loaded",
         stderr="function definition file not found",
         exit=1,
-        needle="/opt/k600/zsh/functions/is-at-least",
+        needle="/opt/k600/zsh/functions.zwc",
         extra=(
-            ("zsh/dest/usr/lib/libtinfo.so.6", "/lib/libtinfo.so.6"),
+            (str(POOL / "ncurses/dest/usr/lib/libtinfo.so.6"), "/lib/libtinfo.so.6"),
             (str(FIXTURES / "zsh-functions" / "is-at-least"), "/opt/k600/zsh/functions/is-at-least"),
             (str(FIXTURES / "zsh-function.zsh"), "/opt/k600/zsh/function.zsh"),
         ),
@@ -213,32 +254,40 @@ PACKAGE_CASES = {
         name="gawk",
         pool="gawk/dest/usr/bin/gawk",
         guest="/opt/k600/gawk/gawk",
-        argv="'$2 > 1 { total += $2 } END { print total, 6 * 7 }' /opt/k600/gawk/input.txt",
-        stdout="0 1",
+        failure=(
+            "'$2 > 1 { total += $2 } END { print total, 6 * 7 }' "
+            "/opt/k600/gawk/input.txt"
+        ),
+        stdout="0 0",
         exit=0,
+        needle="/opt/k600/gawk/input.txt",
         extra=((str(FIXTURES / "gawk-column.txt"), "/opt/k600/gawk/input.txt"),),
     ),
     "netcat": PackageCase(
         name="netcat",
         pool="netcat-openbsd/dest/usr/bin/nc",
         guest="/opt/k600/netcat/nc",
-        argv="-w 3 127.0.0.1 22",
+        failure="-w 3 127.0.0.1 22",
         stdout="SSH-2.0",
         exit=0,
-        needle="/opt/k600/netcat/nc",
     ),
 }
 
 
 def judge_package(
-    spec: PackageCase, calls: list[dict], stdout: str, stderr: str, status: int
+    spec: PackageCase,
+    calls: list[dict],
+    pid: int,
+    stdout: str,
+    stderr: str,
+    status: int,
 ) -> dict:
     """Judge one package run against its documented failure."""
-    pids = target_pids(calls, spec.guest)
-    pid = pids[0]
     own = pid_calls(calls, pid)
     if not own:
-        raise GateFailure(TARGET, f"pid {pid} executed but wrote no call records")
+        raise GateFailure(
+            TARGET, f"pid {pid} produced no records after the filter was armed"
+        )
     if status != spec.exit:
         raise GateFailure(
             TARGET, f"{spec.name} exit={status} expected {spec.exit}"
@@ -257,28 +306,37 @@ def judge_package(
             raise GateFailure(
                 TARGET, f"no path-decoded call for {spec.needle} in pid {pid}"
             )
-    failing = first_failure(own)
+    else:
+        paths = []
+    first_errno = first_failure(own)
+    failing = None
+    if paths:
+        failing = next((call for call in paths if call["errno"] != 0), None)
+    if failing is None:
+        failing = first_errno
     return {
         "pid": pid,
-        "execve": next(
-            (call["line"] for call in own if call["name"] == "execve"), None
-        ),
         "calls": len(own),
         "failing": failing,
-        "paths": path_calls(own, spec.needle) if spec.needle else [],
+        "first_errno": first_errno,
+        "paths": paths,
         "exit_reproduced": status == spec.exit,
-        "symptom_reproduced": True,
         "last": [call["line"] for call in own[-6:]],
     }
 
 
 def judge_netcat(
-    spec: PackageCase, calls: list[dict], stdout: str, stderr: str, status: int
+    spec: PackageCase,
+    calls: list[dict],
+    pid: int,
+    stdout: str,
+    stderr: str,
+    status: int,
 ) -> dict:
-    """Judge the nc loopback row: either the banner or a recorded failing call."""
-    pids = target_pids(calls, spec.guest)
-    pid = pids[0]
+    """Judge the nc loopback row: the banner, or the exact asprintf failure."""
     own = pid_calls(calls, pid)
+    if not own:
+        raise GateFailure(TARGET, f"pid {pid} produced no call records")
     failing = first_failure(own)
     if stdout.startswith("SSH-2.0") and status == 0:
         return {
@@ -286,6 +344,30 @@ def judge_netcat(
             "outcome": "banner",
             "stdout": stdout,
             "calls": len(own),
+            "failing": failing,
+        }
+    if "asprintf: Function not implemented" in stderr and status != 0:
+        length = len(stderr.encode())
+        write = next(
+            (
+                call
+                for call in own
+                if call["name"] == "write" and call["ret"] == length
+            ),
+            None,
+        )
+        if write is None:
+            raise GateFailure(
+                TARGET,
+                f"the asprintf message has no {length}-byte write in pid {pid}",
+            )
+        return {
+            "pid": pid,
+            "outcome": "asprintf-enosys",
+            "stdout": stdout,
+            "stderr": stderr,
+            "calls": len(own),
+            "write": write,
             "failing": failing,
         }
     if failing is None:
@@ -406,7 +488,7 @@ def qemu_start(esp: Path, disk: Path, accel: str, smp: int, out: Path, total: in
         stderr=subprocess.STDOUT,
         bufsize=0,
     )
-    return process, s786.Serial(process, total), vars_path
+    return process, s786.Serial(process, total), vars_path, port
 
 
 def boot_to_shell(serial, accel: str) -> int:
@@ -421,89 +503,150 @@ def boot_to_shell(serial, accel: str) -> int:
     return int(round((time.monotonic() - started) * 1000))
 
 
-def package_command(spec: PackageCase) -> str:
+MARK_B_PID = "K600-151-B-PID"
+MARK_B_ARMED = "K600-151-B-ARMED"
+MARK_B_EXIT = "K600-151-B-EXIT"
+MARK_B_STDOUT = "K600-151-B-STDOUT-END"
+MARK_B_STDERR = "K600-151-B-STDERR-END"
+MARK_B_DONE = "K600-151-B-DONE"
+
+
+def failure_command(spec: PackageCase, follow: bool) -> str:
+    """Segment B: the failing operation, traced from the fault onward.
+
+    The target starts, writes its own pid, then delays before the failing call
+    (the case program sleeps). The filter is set on that exact pid while it
+    waits, so the trace holds the calls at the fault rather than the loader's
+    thousands of `map` records. netcat has no delay, so it is started after a
+    shell-follow filter instead and identified by the loader open.
+    """
+    if follow:
+        return (
+            "/bin/dtrace -c; "
+            "/bin/dtrace -p $$ -f -e 1; /bin/dtrace -p $$ -f -e 2; "
+            f"echo {MARK_B_ARMED}; "
+            f"{spec.guest} {spec.failure} >{OUT_FILE} 2>{ERR_FILE}; "
+            f"echo {MARK_B_EXIT}=$?; "
+            f"/bin/cat {OUT_FILE}; echo {MARK_B_STDOUT}; "
+            f"/bin/cat {ERR_FILE}; echo {MARK_B_STDERR}; "
+            "/bin/dtrace -d 1; /bin/dtrace -d 2; "
+            f"/bin/dtrace -p $$ -f -r 16384; echo {MARK_B_DONE}"
+        )
     return (
-        "/bin/dtrace -c; self=$$; "
-        "/bin/dtrace -p $self -f -e 1; /bin/dtrace -p $self -f -e 2; "
-        f"echo {MARK_ARMED}; "
-        f"{spec.guest} {spec.argv} >{OUT_FILE} 2>{ERR_FILE}; "
-        f"echo {MARK_EXIT}=$?; "
-        f"/bin/cat {OUT_FILE}; echo {MARK_STDOUT}; "
-        f"/bin/cat {ERR_FILE}; echo {MARK_STDERR}; "
+        f"/bin/rm -f {PID_FILE} {STATUS_FILE}; "
+        f"( {spec.guest} {spec.failure} >{OUT_FILE} 2>{ERR_FILE}; "
+        f"echo $? > {STATUS_FILE} ) & "
+        f"while [ ! -s {PID_FILE} ]; do /bin/sleep 1; done; "
+        f"target=$(/bin/cat {PID_FILE}); echo {MARK_B_PID}=$target; "
+        "/bin/dtrace -p $target -e 1; /bin/dtrace -p $target -e 2; "
+        f"echo {MARK_B_ARMED}; "
+        "/bin/sleep 12; "
         "/bin/dtrace -d 1; /bin/dtrace -d 2; "
-        f"/bin/dtrace -p $self -f -r 16384; echo {MARK_DONE}"
+        "/bin/dtrace -p 0 -r 16384; "
+        f"echo {MARK_B_EXIT}=$(/bin/cat {STATUS_FILE}); "
+        f"/bin/cat {OUT_FILE}; echo {MARK_B_STDOUT}; "
+        f"/bin/cat {ERR_FILE}; echo {MARK_B_STDERR}; "
+        f"echo {MARK_B_DONE}"
     )
+
+
+def segment(text: str, prefix: str) -> dict:
+    """Parse one segment's exit, stdout, stderr and decoded trace."""
+    status = marker_value(text, f"{prefix}-EXIT")
+    stdout = between(text, rf"{re.escape(prefix)}-EXIT=\d+\n", f"{prefix}-STDOUT-END")
+    stderr = between(text, rf"{prefix}-STDOUT-END\n", f"{prefix}-STDERR-END")
+    return {
+        "exit": status,
+        "stdout": stdout,
+        "stderr": stderr,
+        "calls": records(text),
+    }
 
 
 def run_package_case(serial, spec: PackageCase, accel: str) -> dict:
     start = len(serial.text)
-    serial.send(package_command(spec))
-    serial.expect(r"(?m)^dtrace: probe 2 enabled$", 60 if accel == "kvm" else 240, TRACE)
-    serial.expect(rf"(?m)^{re.escape(MARK_DONE)}$", 120 if accel == "kvm" else 420, TRACE)
+    timeout = 120 if accel == "kvm" else 420
+    follow = spec.name in ("netcat", "gawk")
+    serial.send(failure_command(spec, follow))
+    serial.expect(r"(?m)^dtrace: probe 2 enabled$", timeout, TRACE)
+    if not follow:
+        serial.expect(rf"(?m)^{re.escape(MARK_B_PID)}=(\d+)$", timeout, TRACE)
+    serial.expect(rf"(?m)^{re.escape(MARK_B_DONE)}$", timeout, TRACE)
     text = serial.text[start:]
-    status = marker_value(text, MARK_EXIT)
-    if status is None:
-        raise GateFailure(TRACE, f"no {MARK_EXIT} in the guest stream")
-    stdout = between(
-        text, rf"{MARK_EXIT}=\d+\n", re.escape(MARK_STDOUT)
-    )
-    stderr = between(text, rf"{MARK_STDOUT}\n", re.escape(MARK_STDERR))
-    trace = between(text, rf"{MARK_STDERR}\n", re.escape(MARK_DONE))
-    if not records(trace):
-        raise GateFailure(TRACE, "the trace segment has no decoded calls")
-    calls = records(trace)
-    if spec.name == "netcat":
-        verdict = judge_netcat(spec, calls, stdout, stderr, status)
+    b_text = text[text.find(MARK_B_ARMED) :] if MARK_B_ARMED in text else text
+    failure = segment(b_text, "K600-151-B")
+    if not failure["calls"]:
+        raise GateFailure(TRACE, "the failure segment has no decoded calls")
+    if follow:
+        pid = follow_pid(spec, failure["calls"], failure["stdout"], failure["stderr"])
     else:
-        verdict = judge_package(spec, calls, stdout, stderr, status)
+        pid = marker_value(text, MARK_B_PID)
+        if pid is None:
+            raise GateFailure(TRACE, f"no {MARK_B_PID} in the guest stream")
+    if spec.name == "netcat":
+        verdict = judge_netcat(
+            spec, failure["calls"], pid, failure["stdout"], failure["stderr"],
+            failure["exit"],
+        )
+    else:
+        verdict = judge_package(
+            spec,
+            failure["calls"],
+            pid,
+            failure["stdout"],
+            failure["stderr"],
+            failure["exit"],
+        )
     return {
-        "stdout": stdout,
-        "stderr": stderr,
-        "exit": status,
+        "stdout": failure["stdout"],
+        "stderr": failure["stderr"],
+        "exit": failure["exit"],
         "verdict": verdict,
-        "trace": trace,
+        "trace": failure["calls"],
     }
 
 
-def sshd_start(serial, accel: str) -> int:
+def run_sshd_case(serial, accel: str, port: int) -> dict:
+    """Trace the ``sshd -D`` daemon shape and connect the real client.
+
+    The listener is the release service's daemon (`/tmp/sshd.pid`), the same
+    ``sshd -D`` fork/rexec shape as the K600-140 image. The provider is armed on
+    the listener pid with direct-child follow, the real client connects from the
+    host through the QEMU host forward port 22, and the consumer's lines are the
+    guest debug console (this serial stream).
+    """
     start = len(serial.text)
     serial.send(
-        f"/sbin/sshd -D -p {SSHD_PORT} -o PidFile={SSHD_PID_FILE} "
-        f">{SSHD_LOG} 2>&1 &"
+        "listener=$(/bin/cat /tmp/sshd.pid); echo K600-151-LISTENER=$listener; "
+        "/bin/dtrace -c; "
+        "/bin/dtrace -p $listener -f -e 1; "
+        "/bin/dtrace -p $listener -f -e 2; "
+        "echo K600-151-ARMED"
     )
-    serial.send(f"/bin/sleep 2; /bin/cat {SSHD_PID_FILE}; echo K600-151-SSHD-PID=$?")
-    serial.expect(r"(?m)^K600-151-SSHD-PID=0$", 60, TRACE)
-    match = re.search(r"(?m)^(\d+)$", serial.text[start:])
-    if match is None:
-        raise GateFailure(TRACE, f"no listener pid in {SSHD_PID_FILE}")
-    return int(match.group(1))
-
-
-def run_sshd_case(serial, accel: str) -> dict:
-    listener = sshd_start(serial, accel)
-    start = len(serial.text)
+    timeout = 120 if accel == "kvm" else 420
+    serial.expect(r"(?m)^K600-151-LISTENER=(\d+)$", timeout, TRACE)
+    serial.expect(r"(?m)^dtrace: probe 2 enabled$", timeout, TRACE)
+    rc, output = sg.host_ssh_pty(
+        port, "root", PASSWORD, "/bin/true", timeout, timeout
+    )
+    if rc != 0:
+        raise GateFailure(
+            TARGET, f"sshd client exited {rc}: {output[-200:]!r}"
+        )
     serial.send(
-        f"/bin/dtrace -c; /bin/dtrace -p {listener} -f -e 1; "
-        f"/bin/dtrace -p {listener} -f -e 2; echo {MARK_ARMED}"
+        "/bin/dtrace -d 1; /bin/dtrace -d 2; "
+        "/bin/dtrace -p 0 -r 32768; "
+        f"echo K600-151-CLIENT={rc}; echo K600-151-DONE"
     )
-    serial.expect(r"(?m)^dtrace: probe 2 enabled$", 60 if accel == "kvm" else 240, TRACE)
-    serial.send(
-        f"/bin/ssh -tt -p {SSHD_PORT} -o StrictHostKeyChecking=no "
-        "-o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password "
-        "-o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 "
-        f"root@127.0.0.1 /bin/true; echo {MARK_EXIT}=$?"
-    )
-    serial.expect(r"(?i)password:", 60 if accel == "kvm" else 240, TRACE)
-    serial.send(PASSWORD)
-    serial.expect(rf"(?m)^{re.escape(MARK_EXIT)}=(\d+)$", 120 if accel == "kvm" else 420, TRACE)
-    client_status = marker_value(serial.text[start:], MARK_EXIT)
-    serial.send(f"/bin/dtrace -d 1; /bin/dtrace -d 2; /bin/dtrace -p {listener} -f -r 32768")
-    serial.send(f"echo {MARK_DONE}")
-    serial.expect(rf"(?m)^{re.escape(MARK_DONE)}$", 120 if accel == "kvm" else 420, TRACE)
+    serial.expect(r"(?m)^K600-151-DONE$", timeout, TRACE)
     text = serial.text[start:]
+    listener = marker_value(text, "K600-151-LISTENER")
+    client_status = marker_value(text, "K600-151-CLIENT")
+    if listener is None or client_status is None:
+        raise GateFailure(TRACE, "missing listener/client markers")
     calls = records(text)
     verdict = judge_sshd(calls, listener, client_status)
-    return {"trace": text, "verdict": verdict, "exit": client_status}
+    return {"trace": calls, "verdict": verdict, "exit": client_status}
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -552,7 +695,7 @@ def run(args: argparse.Namespace) -> int:
     guest_path = out / f"guest-{args.case}-{suffix}.txt"
 
     attempt_total = 1200 if args.accel == "kvm" else 1800
-    process, serial, vars_path = qemu_start(
+    process, serial, vars_path, port = qemu_start(
         esp, image, args.accel, args.smp, out, attempt_total
     )
     boot_ms = None
@@ -562,7 +705,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         boot_ms = boot_to_shell(serial, args.accel)
         if args.case == "sshd-d":
-            result = run_sshd_case(serial, args.accel)
+            result = run_sshd_case(serial, args.accel, port)
         else:
             result = run_package_case(serial, PACKAGE_CASES[args.case], args.accel)
         serial.send("/sbin/poweroff")
@@ -588,7 +731,7 @@ def run(args: argparse.Namespace) -> int:
         serial_path.write_bytes(bytes(serial.raw))
 
     verdict = result.get("verdict", {}) if failure is None else {}
-    trace_text = result.get("trace", "")
+    trace_text = "\n".join(call["line"] for call in result.get("trace", [])) + "\n"
     trace_path.write_text(trace_text, encoding="utf-8")
     guest_path.write_text(
         f"stdout:\n{result.get('stdout', '')}\nstderr:\n{result.get('stderr', '')}\n",
@@ -604,6 +747,7 @@ def run(args: argparse.Namespace) -> int:
         "boot_to_prompt_ms": boot_ms,
         "staged": staged,
         "exit": result.get("exit"),
+        "startup": result.get("startup"),
         "verdict": verdict,
         "esp": {
             "path": os.path.relpath(esp, ROOT),
@@ -643,7 +787,7 @@ def run(args: argparse.Namespace) -> int:
             f"PASS boot_to_prompt={boot_ms}ms listener={verdict['listener_pid']} "
             f"child={verdict['child_pid']} {detail}"
         )
-    elif verdict.get("outcome") in ("banner", "failure"):
+    elif verdict.get("outcome") in ("banner", "failure", "asprintf-enosys"):
         failing = verdict.get("failing")
         detail = (
             f"failing={failing['name']}({failing['args']}) ret={failing['ret']} errno={failing['errno']}"

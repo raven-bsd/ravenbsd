@@ -15,25 +15,30 @@ def line(pid, ppid, tid, name, args, ret, errno=0, detail=None):
     return text
 
 
-PERL_TRACE = "\n".join(
+PERL_FAILURE = "\n".join(
     [
-        line(1, 0, 1, "proc_fork", "0x0, 0x0, 0x0, 0x0", 41),
-        line(41, 1, 7, "execve", '"/opt/k600/perl/perl"', 0),
-        line(41, 1, 7, "open", '"file:/usr/lib/perl5/5.40.1/strict.pm", 0x1, 0x0', -2, 2, "no such file or directory"),
-        line(41, 1, 7, "fstat", "0x3, 0x5000, 0x0", 0),
-        line(41, 1, 7, "write", "0x2, 0x5001, 0x19", 25),
-        line(41, 1, 7, "exit", "0xff, 0x0, 0x0, 0x0", 0),
-        "dtrace: target pid=41 tid=7 read=6 shown=6 dropped=0",
+        line(41, 18, 7, "nanosleep", "0x1, 0x5000, 0x0, 0x0", 0),
+        line(41, 18, 7, "write", "0x2, 0x5001, 0x19", 25),
+        line(41, 18, 7, "exit", "0xff, 0x0, 0x0, 0x0", 0),
+        "dtrace: target pid=41 tid=0 read=3 shown=3 dropped=0",
     ]
 )
 
-ZSH_TRACE = "\n".join(
+ZSH_STARTUP = "\n".join(
     [
-        line(1, 0, 1, "proc_fork", "0x0, 0x0, 0x0, 0x0", 52),
-        line(52, 1, 8, "execve", '"/opt/k600/zsh/zsh"', 0),
-        line(52, 1, 8, "open", '"file:/opt/k600/zsh/functions/is-at-least", 0x1, 0x0', 5),
-        line(52, 1, 8, "fstat", "0x5, 0x5000, 0x0", -9, 9, "bad file descriptor"),
-        line(52, 1, 8, "exit", "0x1, 0x0, 0x0, 0x0", 0),
+        line(52, 18, 8, "open", '"file:/opt/k600/zsh/zsh ", 0x18, 0x1', 67108880),
+        line(52, 18, 8, "map", "0xf, 0xffffffff, 0x0, 0x2000", 35184372518912),
+        line(52, 18, 8, "exit", "0x0, 0x0, 0x0, 0x0", 0),
+    ]
+)
+
+ZSH_FAILURE = "\n".join(
+    [
+        line(52, 18, 8, "nanosleep", "0x1, 0x5000, 0x0, 0x0", 0),
+        line(52, 18, 8, "open", '"file:/opt/k600/zsh/functions.zwc", 0x20, 0x1', -2, 2, "no such file or directory"),
+        line(52, 18, 8, "open", '"file:/.zwc", 0xa, 0x1', -2, 2, "no such file or directory"),
+        line(52, 18, 8, "write", "0x5, 0x5001, 0x24", 36),
+        line(52, 18, 8, "exit", "0x1, 0x0, 0x0, 0x0", 0),
     ]
 )
 
@@ -47,27 +52,44 @@ SSHD_TRACE = "\n".join(
     ]
 )
 
+FOLLOW_TRACE = "\n".join(
+    [
+        line(20, 18, 57, "open", '"file:/opt/k600/netcat/nc", 0x18, 0x1', 67108877),
+        line(20, 18, 57, "open", '"file:/libexec/ld-elf.so.1", 0x19, 0x1', 83886093),
+        line(31, 20, 79, "open", '"file:/lib/libc.so.1", 0x13, 0x1', 6),
+        line(31, 20, 79, "write", "0x5, 0x5000, 0x27", 39),
+        line(32, 20, 80, "open", '"file:/tmp/k600-151.out", 0x16, 0x1', 7),
+    ]
+)
+
+NETCAT_FAILURE = "\n".join(
+    [
+        line(31, 20, 79, "call", "0x3, 0x7fffffffe773, 0x45, 0x7fffffffe728", 69),
+        line(31, 20, 79, "write", "0x5, 0x7fffffffd8d8, 0x27, 0xffffffff", 39),
+    ]
+)
+
 GUEST = "\n".join(
     [
         "K600-151-EXIT=255",
         "K600-151-STDOUT-END",
         "panic: frexp: *float* at -e line 1.",
         "K600-151-STDERR-END",
-        PERL_TRACE,
+        PERL_FAILURE,
         "K600-151-DONE",
     ]
 )
 
 
 class ParseTests(unittest.TestCase):
-    def test_target_pids_are_in_exec_order(self):
-        calls = gate.records(PERL_TRACE)
-        self.assertEqual(gate.target_pids(calls, "/opt/k600/perl/perl"), [41])
+    def test_find_spawned_pid_matches_the_child_after_the_open(self):
+        calls = gate.records(FOLLOW_TRACE)
+        self.assertEqual(gate.find_spawned_pid(calls, "/opt/k600/netcat/nc"), 31)
 
-    def test_missing_exec_is_an_error(self):
-        calls = gate.records(PERL_TRACE)
+    def test_missing_spawn_open_is_an_error(self):
+        calls = gate.records(FOLLOW_TRACE)
         with self.assertRaises(gate.GateFailure) as raised:
-            gate.target_pids(calls, "/opt/k600/zsh/zsh")
+            gate.find_spawned_pid(calls, "/opt/k600/zsh/zsh")
         self.assertEqual(raised.exception.stage, gate.TARGET)
 
     def test_pid_calls_select_one_process(self):
@@ -79,21 +101,22 @@ class ParseTests(unittest.TestCase):
         )
 
     def test_first_failure_returns_the_first_errno_call(self):
-        calls = gate.records(PERL_TRACE)
-        failure = gate.first_failure(gate.pid_calls(calls, 41))
+        calls = gate.records(ZSH_FAILURE)
+        failure = gate.first_failure(gate.pid_calls(calls, 52))
         self.assertIsNotNone(failure)
         self.assertEqual(failure["name"], "open")
         self.assertEqual(failure["errno"], 2)
+        self.assertIn("functions.zwc", failure["args"])
 
     def test_first_failure_is_none_without_errno(self):
-        calls = gate.records(SSHD_TRACE)
-        self.assertIsNone(gate.first_failure(gate.pid_calls(calls, 27)))
+        calls = gate.records(PERL_FAILURE)
+        self.assertIsNone(gate.first_failure(gate.pid_calls(calls, 41)))
 
     def test_path_calls_find_the_open_for_a_fixture(self):
-        calls = gate.records(ZSH_TRACE)
-        found = gate.path_calls(gate.pid_calls(calls, 52), "/opt/k600/zsh/functions/is-at-least")
+        calls = gate.records(ZSH_FAILURE)
+        found = gate.path_calls(gate.pid_calls(calls, 52), "/opt/k600/zsh/functions.zwc")
         self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["ret"], 5)
+        self.assertEqual(found[0]["ret"], -2)
 
     def test_marker_value_is_parsed(self):
         self.assertEqual(gate.marker_value(GUEST, "K600-151-EXIT"), 255)
@@ -108,7 +131,7 @@ class ParseTests(unittest.TestCase):
             "panic: frexp: *float* at -e line 1.\n",
         )
         self.assertIn(
-            "execve", gate.between(GUEST, "K600-151-STDERR-END\\n", "K600-151-DONE")
+            "nanosleep", gate.between(GUEST, "K600-151-STDERR-END\\n", "K600-151-DONE")
         )
 
 
@@ -117,34 +140,103 @@ class JudgeTests(unittest.TestCase):
         return gate.PACKAGE_CASES["perl"]
 
     def test_perl_panic_is_judged_green(self):
-        calls = gate.records(GUEST)
         verdict = gate.judge_package(
-            self.perl_spec(), calls, "", "panic: frexp: *float* at -e line 1.", 255
+            self.perl_spec(),
+            gate.records(PERL_FAILURE),
+            41,
+            "",
+            "panic: frexp: *float* at -e line 1.",
+            255,
         )
         self.assertEqual(verdict["pid"], 41)
-        self.assertEqual(verdict["failing"]["name"], "open")
+        self.assertIsNone(verdict["failing"])
         self.assertTrue(verdict["exit_reproduced"])
 
     def test_wrong_exit_is_rejected(self):
-        calls = gate.records(GUEST)
         with self.assertRaises(gate.GateFailure) as raised:
             gate.judge_package(
-                self.perl_spec(), calls, "", "panic: frexp: *float* at -e line 1.", 0
+                self.perl_spec(),
+                gate.records(PERL_FAILURE),
+                41,
+                "",
+                "panic: frexp: *float* at -e line 1.",
+                0,
             )
         self.assertEqual(raised.exception.stage, gate.TARGET)
         self.assertIn("exit", raised.exception.detail)
 
     def test_missing_symptom_is_rejected(self):
-        calls = gate.records(GUEST)
         with self.assertRaises(gate.GateFailure):
-            gate.judge_package(self.perl_spec(), calls, "", "no panic here", 255)
+            gate.judge_package(
+                self.perl_spec(),
+                gate.records(PERL_FAILURE),
+                41,
+                "",
+                "no panic here",
+                255,
+            )
 
-    def test_missing_target_record_is_rejected(self):
+    def test_missing_failure_records_are_rejected(self):
         with self.assertRaises(gate.GateFailure) as raised:
             gate.judge_package(
-                self.perl_spec(), [], "", "panic: frexp: *float*", 255
+                self.perl_spec(),
+                [],
+                41,
+                "",
+                "panic: frexp: *float*",
+                255,
             )
         self.assertEqual(raised.exception.stage, gate.TARGET)
+
+    def test_zsh_library_failure_names_the_zwc_open_errno(self):
+        verdict = gate.judge_package(
+            gate.PACKAGE_CASES["zsh"],
+            gate.records(ZSH_FAILURE),
+            52,
+            "zsh-fn-not-loaded",
+            "function definition file not found",
+            1,
+        )
+        self.assertEqual(verdict["failing"]["name"], "open")
+        self.assertEqual(verdict["failing"]["errno"], 2)
+        self.assertIn("functions.zwc", verdict["failing"]["args"])
+
+    def test_netcat_asprintf_failure_names_the_write(self):
+        message = "nc: asprintf: Function not implemented\n"
+        verdict = gate.judge_netcat(
+            gate.PACKAGE_CASES["netcat"],
+            gate.records(NETCAT_FAILURE),
+            31,
+            "",
+            message,
+            1,
+        )
+        self.assertEqual(verdict["outcome"], "asprintf-enosys")
+        self.assertEqual(verdict["write"]["ret"], len(message))
+
+    def test_netcat_silent_failure_is_rejected(self):
+        with self.assertRaises(gate.GateFailure):
+            gate.judge_netcat(
+                gate.PACKAGE_CASES["netcat"],
+                gate.records(NETCAT_FAILURE),
+                31,
+                "",
+                "something else",
+                1,
+            )
+
+    def test_find_writer_pid_matches_the_output_length(self):
+        calls = gate.records(FOLLOW_TRACE)
+        self.assertEqual(gate.find_writer_pid(calls, "x" * 39), 31)
+
+    def test_follow_pid_prefers_the_needle_path(self):
+        calls = gate.records(FOLLOW_TRACE + "\n" + line(31, 20, 79, "open", '"file:/opt/k600/gawk/input.txt", 0x1d, 0x1', 7))
+        self.assertEqual(
+            gate.follow_pid(
+                gate.PACKAGE_CASES["gawk"], calls, "0 0\n", ""
+            ),
+            31,
+        )
 
     def test_sshd_shape_requires_child_rexec_and_client(self):
         calls = gate.records(SSHD_TRACE)
