@@ -939,6 +939,7 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
         return Err("exit warm wait");
     }
     handle_close(warm);
+    let client = Client::new();
 
     // (1) owning process exits with the file still open.
     let base = spawn_role_at(initfs, program, "mapbase").map_err(|_| "exit base spawn")?;
@@ -951,9 +952,14 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
         return Err("pager exit wait");
     }
     handle_close(child);
-    // The scheme close is fire-and-forget; let vfsd process the exit close and drain the
-    // child's final page-outs. The loaded host sampled 20 pages at 1 s.
-    nanosleep(2_000_000_000);
+    // The scheme close is fire-and-forget. A synchronous request on the same server is handled
+    // after it, so the reply proves vfsd processed the exit close and retired the pager keys
+    // without leaving a fixed sleep window for unrelated background allocation.
+    let barrier = client
+        .open_flags("file:/tmp/pager-exit", OpenFlags::READ)
+        .map_err(|_| "exit barrier open")?;
+    client.fstat(barrier).map_err(|_| "exit barrier stat")?;
+    client.close(barrier).map_err(|_| "exit barrier close")?;
     let top = spawn_role_at(initfs, program, "maptop").map_err(|_| "exit top spawn")?;
     if proc_wait(top).unwrap_or(-1) != 89 {
         return Err("exit top wait");
@@ -976,7 +982,6 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
         return Err("trunc base wait");
     }
     handle_close(base);
-    let client = Client::new();
     let (file, object) = map_tmpfs_page(&client, "file:/tmp/pager-trunc")?;
     let _ = Errno::from_ret(syscall1(Syscall::HANDLE_CLOSE as usize, object.0 as usize));
     let request = CallRequest::new(Call::Truncate { size: 0 });
@@ -992,7 +997,9 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
             &mut response,
         )
         .map_err(|_| "truncate call")?;
-    nanosleep(2_000_000_000);
+    // The truncate reply is sent after vfsd retires the pager keys. A synchronous fstat on the
+    // same connection keeps the row ordered without a fixed background-allocation window.
+    client.fstat(file).map_err(|_| "truncate barrier stat")?;
     let top = spawn_role_at(initfs, program, "maptop").map_err(|_| "trunc top spawn")?;
     if proc_wait(top).unwrap_or(-1) != 89 {
         return Err("trunc top wait");
