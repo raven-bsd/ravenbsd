@@ -25,12 +25,25 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define DEBUG_PORT 2222
 #define DAEMON_PORT 2223
 #define READY_TICKS 80
 #define BANNER_MAX 64
+
+// poll(NULL, 0, ms) returns immediately on this libc, so a real sleep is needed
+// to let a forked child run and to pace the connect retries.
+static void
+sleep_ms(long milliseconds)
+{
+	struct timespec requested;
+
+	requested.tv_sec = milliseconds / 1000;
+	requested.tv_nsec = (milliseconds % 1000) * 1000000L;
+	(void)nanosleep(&requested, NULL);
+}
 
 // raven-abi Syscall::DEBUG_WRITE (0x03): debug_write(ptr, len) -> bytes written.
 static long
@@ -125,7 +138,7 @@ read_banner(int port, int ticks, unsigned char *banner, int max, int *tick_out,
 		if (fd < 0) {
 			*errno_out = errno;
 			*poll_out = 0;
-			(void)poll(NULL, 0, 100);
+			sleep_ms(100);
 			continue;
 		}
 		while (waited < 10000) {
@@ -161,7 +174,7 @@ read_banner(int port, int ticks, unsigned char *banner, int max, int *tick_out,
 		(void)close(fd);
 		if (!retry)
 			break;
-		(void)poll(NULL, 0, 100);
+		sleep_ms(100);
 	}
 	*tick_out = -1;
 	return 0;
@@ -299,7 +312,7 @@ probe_shape(const char *name, const char *shape, int port, const char *log,
 	for (index = 0; index < 50; index++) {
 		if (waitpid(child, &status, WNOHANG) == child)
 			break;
-		(void)poll(NULL, 0, 100);
+		sleep_ms(100);
 	}
 	if (WIFEXITED(status))
 		sayf("ssh-daemon: %s exit=%d\n", name, WEXITSTATUS(status));
@@ -345,7 +358,7 @@ run_captured(const char *name, char *const argv[], const char *path)
 		pid_t seen = waitpid(child, &status, WNOHANG);
 		if (seen == child)
 			break;
-		(void)poll(NULL, 0, 100);
+		sleep_ms(100);
 	}
 	if (index == 100) {
 		sayf("ssh-daemon: %s still running=true\n", name);
@@ -436,7 +449,7 @@ primitive_checks(void)
 	for (index = 0; index < 50; index++) {
 		if (waitpid(child, &status, WNOHANG) == child)
 			break;
-		(void)poll(NULL, 0, 100);
+		sleep_ms(100);
 	}
 	if (index == 50) {
 		sayf("ssh-daemon: prim stdio-exit still running=true\n");
@@ -444,7 +457,7 @@ primitive_checks(void)
 		for (index = 0; index < 20; index++) {
 			if (waitpid(child, &status, WNOHANG) == child)
 				break;
-			(void)poll(NULL, 0, 100);
+			sleep_ms(100);
 		}
 	} else {
 		sayf("ssh-daemon: prim stdio-exit status=%d\n", status);
