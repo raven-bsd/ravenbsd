@@ -107,6 +107,7 @@ pub(crate) mod math;
 pub(crate) mod netdb;
 #[cfg(target_os = "none")]
 pub(crate) mod panic;
+pub(crate) mod stdbit;
 // P1c's ABI-ready exports. The host build compiles the module for its unit tests too; the
 // `no_mangle` attribute is target-only.
 #[cfg(test)]
@@ -185,6 +186,9 @@ pub(crate) mod unwind;
 #[cfg(any(target_os = "none", test))]
 #[path = "__stack_chk_guard.rs"]
 pub(crate) mod stack_guard;
+#[cfg(target_os = "none")]
+#[path = "stack_protector.rs"]
+pub(crate) mod stack_protector;
 #[cfg(target_os = "none")]
 pub(crate) mod start;
 #[cfg(target_os = "none")]

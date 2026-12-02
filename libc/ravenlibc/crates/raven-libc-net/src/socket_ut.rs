@@ -325,7 +325,10 @@ fn tcp_client_wire_sequence() {
             WireLog::Call(Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            }))
+            })),
+            WireLog::Call(Call::GetSockOpt {
+                opt: SockOpt::Error
+            })
         ]
     );
     let mut out = [0u8; 16];
@@ -333,6 +336,18 @@ fn tcp_client_wire_sequence() {
     assert_eq!(
         crate::parse_sockaddr(&out).expect("parse").ipv4(),
         Some([10, 0, 0, 2])
+    );
+}
+
+#[test]
+fn blocking_connect_on_a_fresh_handle_reports_the_refusal() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
+    fake.refuse_next_connect();
+    assert_eq!(
+        net.connect(fd, &addr([10, 0, 0, 2], 80)),
+        Err(Errno::ECONNREFUSED)
     );
 }
 
@@ -1109,7 +1124,10 @@ fn all_wire_options_reach_the_backend_in_call_order() {
             Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            })
+            }),
+            Call::GetSockOpt {
+                opt: SockOpt::Error
+            }
         ]
     );
 }

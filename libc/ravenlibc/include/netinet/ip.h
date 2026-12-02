@@ -107,6 +107,15 @@ struct ip_timestamp {
 #define	IPTOS_DSCP_AF42		0x90
 #define	IPTOS_DSCP_AF43		0x98
 #define	IPTOS_DSCP_EF		0xb8
+/* RFC 2474 class-selector codepoints (NetBSD sys/netinet/ip.h). */
+#define	IPTOS_DSCP_CS0		0x00
+#define	IPTOS_DSCP_CS1		0x20
+#define	IPTOS_DSCP_CS2		0x40
+#define	IPTOS_DSCP_CS3		0x60
+#define	IPTOS_DSCP_CS4		0x80
+#define	IPTOS_DSCP_CS5		0xa0
+#define	IPTOS_DSCP_CS6		0xc0
+#define	IPTOS_DSCP_CS7		0xe0
 
 #define	IPTOS_CLASS_MASK	0xe0
 #define	IPTOS_CLASS(x)		((x) & IPTOS_CLASS_MASK)

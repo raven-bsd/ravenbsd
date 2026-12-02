@@ -1,0 +1,15 @@
+Reason: platform: screen uses openpty() through an implicit declaration; C99 rejects that, and <pty.h> is the Raven/BSD header that declares it
+Class: platform
+--- a/pty.c
++++ b/pty.c
+@@ -38,6 +38,10 @@
+ #include "config.h"
+ #include "screen.h"
+ 
++#ifdef HAVE_OPENPTY
++# include <pty.h>
++#endif
++
+ #ifndef sun
+ # include <sys/ioctl.h>
+ #endif

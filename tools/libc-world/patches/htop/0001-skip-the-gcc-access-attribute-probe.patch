@@ -1,0 +1,34 @@
+Reason: platform: clang 14 does not implement the GCC 10 access attribute and memfd_create is a Linux syscall; disable the optional probes on the unsupported-platform build
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -222,21 +222,6 @@
+    AC_MSG_RESULT(no))
+ CFLAGS="$old_CFLAGS"
+ 
+-AC_MSG_CHECKING(for access)
+-old_CFLAGS="$CFLAGS"
+-CFLAGS="$CFLAGS -Wno-error -Werror=attributes"
+-AC_COMPILE_IFELSE([
+-   AC_LANG_SOURCE(
+-      [
+-         /* Attribute supported in GCC 10 or later */
+-         __attribute__((access(read_only, 1, 2))) extern int foo(const char* str, unsigned len);
+-      ],[]
+-   )],
+-   AC_DEFINE([HAVE_ATTR_ACCESS], 1, [The access attribute is supported.])
+-   AC_MSG_RESULT(yes),
+-   AC_MSG_RESULT(no))
+-CFLAGS="$old_CFLAGS"
+-
+ AC_MSG_CHECKING(for nonnull)
+ old_CFLAGS="$CFLAGS"
+ CFLAGS="$CFLAGS -Wno-error -Werror=attributes"
+@@ -366,7 +351,6 @@
+     faccessat \
+     fstatat \
+     host_get_clock_service \
+-    memfd_create\
+     openat \
+     readlinkat \
+     sched_getscheduler \

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[workspace]
+
+[package]
+name = "raven-smp-tlb-shim-order"
+version = "0.1.0"
+description = "S210 aarch64 two-CPU TLB shootdown late-ack fixture: remap while a reader samples."
+edition = "2024"
+license = "BSD-3-Clause"
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "smp-tlb-shim-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-rt = { path = "../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
