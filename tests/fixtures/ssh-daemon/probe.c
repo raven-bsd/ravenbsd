@@ -108,12 +108,12 @@ connect_loopback(int port)
 // Read the first banner bytes. A loopback connect may be accepted before the
 // listener exists, so readiness is the banner itself, never a bare connect.
 static int
-read_banner(int port, unsigned char *banner, int max, int *tick_out,
+read_banner(int port, int ticks, unsigned char *banner, int max, int *tick_out,
     int *poll_out, int *errno_out)
 {
 	int index;
 
-	for (index = 0; index < READY_TICKS; index++) {
+	for (index = 0; index < ticks; index++) {
 		struct pollfd item;
 		int fd = connect_loopback(port);
 		int polled;
@@ -147,6 +147,25 @@ read_banner(int port, unsigned char *banner, int max, int *tick_out,
 	return 0;
 }
 
+static void
+probe_existing(const char *name, int port, int ticks)
+{
+	unsigned char banner[BANNER_MAX];
+	int tick = -1;
+	int revents = 0;
+	int error = 0;
+	int length;
+
+	length = read_banner(port, ticks, banner, BANNER_MAX, &tick, &revents,
+	    &error);
+	if (length <= 0)
+		sayf("ssh-daemon: %s no banner ticks=%d revents=0x%x errno=%d\n",
+		    name, tick, (unsigned)revents, error);
+	else
+		sayf("ssh-daemon: %s banner len=%d text=%.*s\n", name, length,
+		    length, banner);
+}
+
 static pid_t
 start_sshd(const char *shape, int port, const char *log)
 {
@@ -158,8 +177,10 @@ start_sshd(const char *shape, int port, const char *log)
 	snprintf(port_text, sizeof(port_text), "%d", port);
 	argv[index++] = (char *)"/sbin/sshd";
 	argv[index++] = (char *)shape;
-	argv[index++] = (char *)"-E";
-	argv[index++] = (char *)log;
+	if (log != NULL) {
+		argv[index++] = (char *)"-E";
+		argv[index++] = (char *)log;
+	}
 	argv[index++] = (char *)"-p";
 	argv[index++] = port_text;
 	argv[index++] = (char *)"-f";
@@ -194,7 +215,8 @@ start_sshd(const char *shape, int port, const char *log)
 }
 
 static void
-probe_shape(const char *name, const char *shape, int port, const char *log)
+probe_shape(const char *name, const char *shape, int port, const char *log,
+    int ticks)
 {
 	unsigned char banner[BANNER_MAX];
 	char hex[BANNER_MAX * 3 + 1];
@@ -207,14 +229,16 @@ probe_shape(const char *name, const char *shape, int port, const char *log)
 	int status = 0;
 	int index;
 
-	(void)unlink(log);
+	if (log != NULL)
+		(void)unlink(log);
 	child = start_sshd(shape, port, log);
 	if (child < 0) {
 		sayf("ssh-daemon: %s start failed\n", name);
 		return;
 	}
 	sayf("ssh-daemon: %s pid=%d\n", name, (int)child);
-	length = read_banner(port, banner, BANNER_MAX, &tick, &revents, &error);
+	length = read_banner(port, ticks, banner, BANNER_MAX, &tick, &revents,
+	    &error);
 	if (length <= 0) {
 		sayf("ssh-daemon: %s no banner ticks=%d revents=0x%x errno=%d\n",
 		    name, tick, (unsigned)revents, error);
@@ -332,8 +356,11 @@ main(void)
 		(void)waitpid(config_child, &config_status, 0);
 		sayf("ssh-daemon: config-test status=%d\n", config_status);
 	}
-	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log");
-	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log");
+	probe_existing("reference", 22, 20);
+	probe_shape("stderr", "-d", 2224, NULL, 30);
+	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log", READY_TICKS);
+	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log",
+	    READY_TICKS);
 	dump_log("debug", "/tmp/sshd-debug.log");
 	dump_log("daemon", "/tmp/sshd-daemon.log");
 	sayf("ssh-daemon: probe done\n");

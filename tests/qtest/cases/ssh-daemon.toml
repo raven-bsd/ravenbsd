@@ -11,7 +11,7 @@
 name = "ssh-daemon"
 arch = "x86_64"
 profile = "release"
-timeout_secs = 600
+timeout_secs = 300
 pre = ["sh tests/fixtures/ssh-daemon/build.sh"]
 image = "build/fixtures/ssh-daemon/ssh-daemon.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
@@ -20,6 +20,9 @@ expect_exit = "success"
 
 [[expect]]
 regex = '^ssh-daemon: probe start$'
+
+[[expect]]
+regex = '^ssh-daemon: reference banner len=[0-9]+ .*SSH-2\.0-OpenSSH_10\.6'
 
 [[expect]]
 regex = '^ssh-daemon: debug ready tick=[0-9]+ pid=[0-9]+$'
