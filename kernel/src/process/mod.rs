@@ -2055,6 +2055,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         base: 0,
         entry: elf.entry(),
         phnum: elf.phnum() as u64,
+        libc: 0,
     };
     let user_stack = build_stack(
         &mut user_address_space,
@@ -2361,6 +2362,8 @@ pub(crate) struct StackAuxv {
     pub(crate) entry: u64,
     /// `AT_PHNUM`: the main image's program-header count.
     pub(crate) phnum: u64,
+    /// Initfs archive offset of `libc.so.1` (`AT_RAVEN_LIBC`), or zero.
+    pub(crate) libc: u64,
 }
 
 fn build_stack(
@@ -2394,6 +2397,8 @@ fn build_stack(
     const AT_MINSIGSTKSZ: u64 = 51;
     /// The Raven cwd slot consumed by the libc start (`raven-sys` `AT_RAVEN_CWD`).
     const AT_RAVEN_CWD: u64 = 0x7005;
+    /// Initfs archive offset of `libc.so.1`, consumed by the dynamic loader.
+    const AT_RAVEN_LIBC: u64 = 0x7007;
     const PHENT: u64 = 56;
     const ARG_MAX: usize = 128 * 1024;
     const MAX_COUNT: usize = 4096;
@@ -2470,7 +2475,7 @@ fn build_stack(
         env_addresses.push(place_bytes(&mut buffer, &mut cursor, stack_base, variable)?);
     }
 
-    let auxv_pairs = 20usize;
+    let auxv_pairs = 21usize;
     let words = 1usize
         .checked_add(argv.len())
         .and_then(|total| total.checked_add(1))
@@ -2531,6 +2536,7 @@ fn build_stack(
         (AT_EXECFN, path_address),
         (AT_MINSIGSTKSZ, 8192),
         (AT_RAVEN_CWD, cwd_address),
+        (AT_RAVEN_LIBC, aux.libc),
     ] {
         write_word(&mut buffer, &mut block_cursor, key)?;
         write_word(&mut buffer, &mut block_cursor, value)?;

@@ -8,7 +8,11 @@
 
 name = "ssh-hostkeys"
 exec = "/bin/brush"
-args = ["/bin/brush", "-c", "exec /bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key"]
+# The one-shot is ready only when the key is actually present and non-empty: ssh-keygen's exit
+# status alone is not enough, and a boot where the generator faulted must not report ok. A key
+# left by a previous boot makes ssh-keygen fail on the existing file, which the `test` after it
+# still accepts.
+args = ["/bin/brush", "-c", "/bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key >/dev/null 2>&1; test -s /etc/ssh/ssh_host_ed25519_key"]
 needs = ["vfsd"]
 readiness = "exit"
 restart = "never"

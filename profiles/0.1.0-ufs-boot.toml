@@ -10,6 +10,9 @@ extends = "base"
 
 [initfs]
 release = true
+# The bootstrap initfs is the runtime root: it carries the dynamic loader and libc so an
+# `execve` of a shared application resolves `/libexec/ld-elf.so.1` before the UFS pivot.
+dynamic = true
 
 [boot]
 cmdline = "console=ttyS0 loglevel=info"
