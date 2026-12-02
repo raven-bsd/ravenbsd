@@ -81,29 +81,27 @@ class FixtureTest(unittest.TestCase):
 
 
 class InstalledRunsTest(unittest.TestCase):
-    groups = {
-        "K600-127": ("grep", "python3"),
-        "K600-128": ("gzip", "tar"),
-        "K600-131": ("sed",),
-    }
-
-    def test_seed_and_group_selections_are_split_per_suite(self):
-        runs = gate.installed_runs(
-            ["dash", "sed", "grep", "gzip", "tar"], self.groups, ["dash", "grep", "sed"]
-        )
+    def test_group_suite_wins_and_seed_covers_the_rest(self):
+        suites = {
+            "seed": {"dash", "sed", "grep", "tar", "gzip"},
+            "group-b": {"grep", "python3"},
+            "group-c": {"gzip", "tar"},
+        }
         self.assertEqual(
-            runs,
-            [
-                ("seed", ["dash", "grep", "sed"]),
-                ("group-127", ["grep"]),
-                ("group-128", ["gzip", "tar"]),
-                ("group-131", ["sed"]),
-            ],
+            gate.installed_runs(["dash", "sed", "grep", "tar", "gzip"], suites),
+            [("group-b", ["grep"]), ("group-c", ["gzip", "tar"]), ("seed", ["dash", "sed"])],
+        )
+
+    def test_seed_is_the_fallback_when_the_group_suite_is_absent(self):
+        suites = {"seed": {"dash", "sed", "grep", "tar", "gzip"}}
+        self.assertEqual(
+            gate.installed_runs(["dash", "grep"], suites),
+            [("seed", ["dash", "grep"])],
         )
 
     def test_a_staged_package_without_any_suite_is_named(self):
         with self.assertRaises(gate.GateFailure) as raised:
-            gate.installed_runs(["nosuchpkg"], self.groups, ["dash"])
+            gate.installed_runs(["nosuchpkg"], {"seed": {"dash"}})
         self.assertIn("nosuchpkg", str(raised.exception))
 
 

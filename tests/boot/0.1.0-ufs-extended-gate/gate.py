@@ -30,6 +30,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rc1_image  # noqa: E402
+
 ARCH = "x86_64"
 ROOT_IN_DISK_OFFSET = 34 * 512
 PROFILE = "0.1.0-ufs-extended"
@@ -75,26 +79,58 @@ def payload_files(root: Path, payload_root: Path, manifest: dict) -> list[tuple[
     return staged
 
 
-def installed_runs(staged: list[str], group_packages: dict[str, tuple[str, ...]],
-                   seed_packages: list[str]) -> list[tuple[str, list[str]]]:
-    """Split the staged set into one runner invocation per suite."""
-    runs: list[tuple[str, list[str]]] = []
-    seed = sorted(name for name in staged if name in seed_packages)
-    if seed:
-        runs.append((SEED_SUITE, seed))
-    for ticket, names in sorted(group_packages.items()):
-        selection = sorted(name for name in staged if name in names)
-        if selection:
-            runs.append((ticket.lower().replace("k600-", "group-"), selection))
-    covered = {name for _, row in runs for name in row}
-    unplaced = sorted(set(staged) - covered)
+GROUP_SUITES = rc1_image.GROUP_SUITES
+
+
+def installed_runs(staged: list[str], suites: dict[str, set[str]]) -> list[tuple[str, list[str]]]:
+    """Place every staged package in the suite that carries its manifest row.
+
+    A package prefers its group suite when that suite manifest exists; otherwise
+    the seed suite covers it. A staged package with no row in any existing suite
+    is a named failure: it must not be staged without a manifest, and it must not
+    be silently dropped from the smoke.
+    """
+    runs: dict[str, list[str]] = {}
+    unplaced: list[str] = []
+    for name in sorted(staged):
+        chosen = None
+        for ticket, suite in GROUP_SUITES.items():
+            if suite in suites and name in suites[suite]:
+                chosen = suite
+                break
+        if chosen is None and SEED_SUITE in suites and name in suites[SEED_SUITE]:
+            chosen = SEED_SUITE
+        if chosen is None:
+            unplaced.append(name)
+            continue
+        runs.setdefault(chosen, []).append(name)
     if unplaced:
         raise GateFailure(
             "installed",
-            f"no smoke manifest covers the staged package(s) {unplaced}; "
+            f"no existing smoke manifest covers the staged package(s) {unplaced}; "
             "the group suite or the seed suite must define a row for each",
         )
-    return runs
+    order = {suite: index for index, suite in enumerate(list(GROUP_SUITES.values()) + [SEED_SUITE])}
+    return sorted(runs.items(), key=lambda item: order.get(item[0], 99))
+
+
+def suite_manifests(root: Path) -> dict[str, set[str]]:
+    """Map every existing suite manifest to the package names it declares."""
+    try:
+        import tomli as toml_module
+    except ModuleNotFoundError:  # pragma: no cover - Python 3.11+
+        import tomllib as toml_module
+
+    directory = root / "tests" / "packages" / "suites"
+    if not directory.is_dir():
+        raise GateFailure("installed", f"missing suite directory {directory}", 77)
+    suites: dict[str, set[str]] = {}
+    for path in sorted(directory.glob("*.toml")):
+        document = toml_module.loads(path.read_text())
+        suites[path.stem] = {row["name"] for row in document.get("package") or []}
+    if not suites:
+        raise GateFailure("installed", f"no suite manifest under {directory}", 77)
+    return suites
 
 
 def require_inputs(paths: list[Path], stage: str) -> None:
@@ -193,12 +229,9 @@ def read_manifest(path: Path) -> dict:
 
 
 def installed_selection(root: Path, staged: list[str]) -> list[tuple[str, list[str]]]:
-    import rc1_image
-
-    seed_suite = root / "tests" / "packages" / "suites" / f"{SEED_SUITE}.toml"
     runner = root / "tests" / "packages" / "run.py"
     try:
-        require_inputs([runner, seed_suite], "installed")
+        require_inputs([runner], "installed")
     except GateFailure as failure:
         raise GateFailure(
             "installed",
@@ -207,13 +240,10 @@ def installed_selection(root: Path, staged: list[str]) -> list[tuple[str, list[s
             77,
         ) from None
     try:
-        import tomli as toml_module
-    except ModuleNotFoundError:  # pragma: no cover - Python 3.11+
-        import tomllib as toml_module
-
-    document = toml_module.loads(seed_suite.read_text())
-    seed_packages = [row["name"] for row in document.get("package") or []]
-    return installed_runs(staged, rc1_image.group_packages(), seed_packages)
+        suites = suite_manifests(root)
+    except GateFailure as failure:
+        raise GateFailure("installed", str(failure), 77) from None
+    return installed_runs(staged, suites)
 
 
 def main(argv: list[str]) -> int:

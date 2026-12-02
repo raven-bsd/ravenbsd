@@ -66,6 +66,17 @@ GROUP_PACKAGES: dict[str, tuple[str, ...]] = {
 
 ARCH = "x86_64"
 
+# The suite manifest each group ticket owns (`tests/packages/suites/<suite>.toml`)
+# and the ticket that requalifies a red row.
+GROUP_SUITES: dict[str, str] = {
+    "K600-126": "group-a",
+    "K600-127": "group-b",
+    "K600-128": "group-c",
+    "K600-129": "group-d",
+    "K600-130": "group-e",
+    "K600-131": "group-f",
+}
+
 
 class BuilderError(Exception):
     """A hard, named builder failure. Never caught to continue."""
@@ -92,11 +103,37 @@ def group_packages() -> dict[str, tuple[str, ...]]:
     return GROUP_PACKAGES
 
 
-def _result_files(prjmgmt: Path, ticket: str) -> list[Path]:
+def _result_files(prjmgmt: Path, ticket: str, suite: str) -> list[Path]:
+    """Every group-suite result document for one ticket, oldest first.
+
+    The group runners publish the document under several names (`results.json`,
+    `guest-run.json`, `guest-results-red-suite.json`, `group-f-results.json`), so
+    the document is selected by its schema and its `suite`, never by file name.
+    Mutation runs reuse the suite name; they are a single package, so the largest
+    document wins and the newest breaks a tie.
+    """
     base = prjmgmt / "tickets" / "evidence" / "artifacts" / ticket
     if not base.is_dir():
         return []
-    return sorted(base.rglob("results.json"), key=lambda p: p.stat().st_mtime)
+    found = []
+    for path in base.rglob("*.json"):
+        try:
+            document = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        if "schema" in document and document.get("schema") != 1:
+            raise BuilderError(f"{path}: unsupported result schema {document.get('schema')!r}")
+        if document.get("schema") is None:
+            continue
+        if document.get("suite") != suite or not isinstance(document.get("packages"), list):
+            continue
+        if not document["packages"]:
+            continue
+        found.append((len(document["packages"]), path.stat().st_mtime, path))
+    found.sort()
+    return [path for _, _, path in found]
 
 
 def _load_results(path: Path) -> dict:
@@ -115,7 +152,8 @@ def collect_evidence(prjmgmt: Path) -> Evidence:
     """Split the six group result documents into green, deferred and missing."""
     evidence = Evidence()
     for ticket, names in group_packages().items():
-        files = _result_files(prjmgmt, ticket)
+        suite = GROUP_SUITES[ticket]
+        files = _result_files(prjmgmt, ticket, suite)
         if not files:
             for name in names:
                 evidence.missing.append((name, ticket))

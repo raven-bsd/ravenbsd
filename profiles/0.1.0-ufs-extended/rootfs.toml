@@ -44,6 +44,51 @@ path = "/usr/bin"
 generated = true
 
 [[trees]]
+src = "build/rc1/payload/usr/include"
+path = "/usr/include"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/lib"
+path = "/usr/lib"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/man"
+path = "/usr/man"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/share/aclocal"
+path = "/usr/share/aclocal"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/share/doc"
+path = "/usr/share/doc"
+generated = true
+
+[[trees]]
 src = "build/rc1/payload/usr/share/info"
 path = "/usr/share/info"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/share/libtool"
+path = "/usr/share/libtool"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/share/lua"
+path = "/usr/share/lua"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/share/man/man3"
+path = "/usr/share/man/man3"
+generated = true
+
+[[trees]]
+src = "build/rc1/payload/usr/share/man/man7"
+path = "/usr/share/man/man7"
 generated = true

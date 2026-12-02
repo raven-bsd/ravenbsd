@@ -110,7 +110,7 @@ class EvidenceTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def result(self, ticket: str, name: str, rows: list[dict]) -> Path:
+    def result(self, ticket: str, name: str, rows: list[dict], suite: str | None = None) -> Path:
         path = (
             self.prjmgmt
             / "tickets"
@@ -122,7 +122,14 @@ class EvidenceTest(unittest.TestCase):
         )
         return write(
             path,
-            json.dumps({"schema": 1, "suite": "group", "packages": rows, "result": "pass"}),
+            json.dumps(
+                {
+                    "schema": 1,
+                    "suite": suite or builder.GROUP_SUITES[ticket],
+                    "packages": rows,
+                    "result": "pass",
+                }
+            ),
         )
 
     def test_green_deferred_and_missing_split(self):
@@ -153,6 +160,45 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn(("tar", "K600-128"), {(name, ticket) for name, ticket, _ in evidence.green})
         self.assertNotIn("tar", {name for name, _, _ in evidence.deferred})
         self.assertEqual(evidence.results, [new])
+
+    def test_a_document_is_selected_by_its_suite_not_its_file_name(self):
+        document = write(
+            self.prjmgmt
+            / "tickets"
+            / "evidence"
+            / "artifacts"
+            / "K600-127"
+            / "guest-run.json",
+            json.dumps(
+                {
+                    "schema": 1,
+                    "suite": "group-b",
+                    "packages": [
+                        {"name": "brotli", "status": "pass"},
+                        {"name": "grep", "status": "pass"},
+                    ],
+                }
+            ),
+        )
+        # a later single-package mutation run must not become the group document
+        mutation = write(
+            self.prjmgmt
+            / "tickets"
+            / "evidence"
+            / "artifacts"
+            / "K600-127"
+            / "mutation.json",
+            json.dumps(
+                {"schema": 1, "suite": "group-b", "packages": [{"name": "brotli", "status": "fail"}]}
+            ),
+        )
+        os.utime(document, (1_000, 1_000))
+        os.utime(mutation, (2_000, 2_000))
+        evidence = builder.collect_evidence(self.prjmgmt)
+        green = {name for name, _, _ in evidence.green}
+        self.assertIn("brotli", green)
+        self.assertIn("grep", green)
+        self.assertEqual(evidence.results, [document])
 
     def test_a_package_without_a_row_is_missing_not_green(self):
         self.result("K600-131", "run", [{"name": "sed", "status": "pass"}])
