@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! `vsyslog_r` formatting and mask tests over the same pure helpers the export uses.
+
+use super::*;
+
+const LOG_USER: c_int = 1 << 3;
+const LOG_LOCAL0: c_int = 16 << 3;
+const LOG_ERR: c_int = 3;
+const LOG_INFO: c_int = 6;
+
+fn text(out: &[u8], length: usize) -> &[u8] {
+    out.get(..length).unwrap_or(&[])
+}
+
+#[test]
+fn vsyslog_r_formats_priority_tag_and_message() {
+    let mut out = [0u8; 768];
+    let length = format_line(b"app", LOG_USER, LOG_INFO, b"hello", &mut out).expect("line");
+    assert_eq!(text(&out, length), b"<14>app: hello\n");
+}
+
+#[test]
+fn vsyslog_r_keeps_an_explicit_facility() {
+    let mut out = [0u8; 768];
+    let length =
+        format_line(b"app", LOG_USER, LOG_LOCAL0 | LOG_INFO, b"hello", &mut out).expect("line");
+    assert_eq!(text(&out, length), b"<134>app: hello\n");
+}
+
+#[test]
+fn vsyslog_r_formats_an_empty_tag() {
+    let mut out = [0u8; 768];
+    let length = format_line(b"", LOG_USER, LOG_INFO, b"hello", &mut out).expect("line");
+    assert_eq!(text(&out, length), b"<14>hello\n");
+}
+
+#[test]
+fn vsyslog_r_applies_the_data_mask() {
+    assert!(enabled_in(0xff, LOG_INFO));
+    assert!(enabled_in(1 << LOG_INFO, LOG_INFO));
+    assert!(!enabled_in(1 << LOG_ERR, LOG_INFO));
+    assert!(!enabled_in(0, LOG_INFO));
+}

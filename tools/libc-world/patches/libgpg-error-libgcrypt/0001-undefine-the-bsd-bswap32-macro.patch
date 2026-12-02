@@ -1,0 +1,15 @@
+Reason: platform: Raven <sys/types.h> exports the BSD bswap32 macro, which collides with libgcrypt aria.c's local helper of the same name
+Class: platform
+--- a/cipher/aria.c
++++ b/cipher/aria.c
+@@ -641,6 +641,10 @@
+   return ror(v, r);
+ }
+ 
++/* RavenBSD: <sys/types.h> pulls in the BSD bswap32 macro; the local helper
++ * below is a function of the same name, so drop the macro first. */
++#undef bswap32
++
+ static ALWAYS_INLINE
+ u32 bswap32(u32 v)
+ {

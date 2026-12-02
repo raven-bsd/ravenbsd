@@ -63,6 +63,43 @@ fn fixture() -> Table {
     }
 }
 
+fn phdr_entry(p_type: u32, p_vaddr: u64) -> [u8; 56] {
+    let mut entry = [0u8; 56];
+    entry[..4].copy_from_slice(&p_type.to_le_bytes());
+    entry[16..24].copy_from_slice(&p_vaddr.to_le_bytes());
+    entry
+}
+
+#[test]
+fn a_non_pie_main_image_has_a_zero_bias() {
+    let mut headers = [0u8; 112];
+    headers[..56].copy_from_slice(&phdr_entry(1, 0x20_0000));
+    headers[56..].copy_from_slice(&phdr_entry(6, 0x40_0040));
+    assert_eq!(main_image_bias(0x40_0040, &headers, 56), 0);
+}
+
+#[test]
+fn a_static_pie_bias_is_the_phdr_address_minus_its_vaddr() {
+    let mut headers = [0u8; 112];
+    headers[..56].copy_from_slice(&phdr_entry(1, 0x1000));
+    headers[56..].copy_from_slice(&phdr_entry(6, 0x40));
+    assert_eq!(main_image_bias(0x7f00_0040, &headers, 56), 0x7f00_0000);
+}
+
+#[test]
+fn a_missing_pt_phdr_is_a_zero_bias() {
+    let mut headers = [0u8; 112];
+    headers[..56].copy_from_slice(&phdr_entry(1, 0x1000));
+    headers[56..].copy_from_slice(&phdr_entry(2, 0));
+    assert_eq!(main_image_bias(0x40_0000, &headers, 56), 0);
+}
+
+#[test]
+fn an_entry_smaller_than_an_elf64_phdr_is_a_zero_bias() {
+    assert_eq!(main_image_bias(0x40_0000, &[0u8; 64], 8), 0);
+    assert_eq!(main_image_bias(0x40_0000, &[], 56), 0);
+}
+
 #[test]
 fn the_record_has_eight_fields() {
     assert_eq!(PhdrInfo::field_count(), 8);

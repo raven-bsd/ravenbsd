@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "k655-mremap-test"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone lane harness: the product `raven-libc` platform module is target-only,
+# so this crate includes its source and runs the host tests without changing the
+# product crate's module tree.
+[workspace]
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi", default-features = false }
+raven-libc-abi = { path = "../../../../libc/ravenlibc/crates/raven-libc-abi", default-features = false }
+raven-libc-platform = { path = "../../../../libc/ravenlibc/crates/raven-libc-platform", default-features = false }

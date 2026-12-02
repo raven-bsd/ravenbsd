@@ -6,10 +6,13 @@
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+#[cfg(target_arch = "aarch64")]
+use raven_abi::layout::aarch64::{USER_END, USER_MIN};
+#[cfg(target_arch = "x86_64")]
+use raven_abi::layout::x86_64::{USER_END, USER_MIN};
 use raven_abi::types::Handle;
 use raven_libc_abi::poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI};
 use raven_libc_abi::structs::Pollfd;
-use raven_libc_abi::time::CLOCK_MONOTONIC;
 use raven_libc_sys::sys::EvqEvent;
 use raven_proto_net::socket::{READY_ERROR, READY_HUP, READY_READABLE, READY_WRITABLE};
 use raven_proto_net::{Call, Response, SocketRequest};
@@ -23,6 +26,26 @@ use crate::poll::{EV_HUP, EV_READABLE, EV_SIGNALED, EV_WRITABLE, MAX_POLL_FDS};
 const EVQ_ADD: u32 = 1;
 const EVQ_DEL: u32 = 3;
 
+/// Check a caller byte range before the shell turns a user pointer into a slice.
+///
+/// The shell runs in user mode and has no page-fault fixup, so it cannot copy in a bad pointer the
+/// way the kernel's `copy_from_user` does. This applies the predicate the kernel's `UserSlice::new`
+/// uses before it copies: the range starts inside the user window, does not overflow, and a
+/// non-empty range ends before `USER_END`. A pointer outside the window can never be a valid
+/// `poll`/`ppoll` argument, so it fails with `EFAULT` instead of faulting.
+pub fn validate_user_range(address: u64, length: u64) -> Result<(), Errno> {
+    if !(USER_MIN..=USER_END).contains(&address) {
+        return Err(Errno::EFAULT);
+    }
+    let Some(end) = address.checked_add(length) else {
+        return Err(Errno::EFAULT);
+    };
+    if end > USER_END || (length != 0 && address >= USER_END) {
+        return Err(Errno::EFAULT);
+    }
+    Ok(())
+}
+
 /// One event-queue registration and every `pollfd` entry that names the same source.
 struct Registration<'a, B: SysBackend, L: Lock> {
     reference: OfdRef<'a, B, L>,
@@ -30,6 +53,8 @@ struct Registration<'a, B: SysBackend, L: Lock> {
     entries: Vec<usize>,
     /// A scheme socket answers the live `Call::Poll` query; kernel-backed sources do not.
     scheme: bool,
+    /// The endpoint answered `GET_READY`; its level is probed instead of the event queue.
+    tty_live: bool,
 }
 
 /// `poll`.
@@ -65,7 +90,12 @@ pub fn poll<B: SysBackend, L: Lock>(
                     ready = ready.saturating_add(1);
                 }
             }
-            OfdKind::Tty | OfdKind::Pipe | OfdKind::Socket | OfdKind::Unknown => {
+            OfdKind::Tty
+            | OfdKind::Pipe
+            | OfdKind::Socket
+            | OfdKind::EventFd
+            | OfdKind::Timer
+            | OfdKind::Unknown => {
                 let mut wanted = 0u32;
                 if events & (POLLIN | POLLPRI) != 0 {
                     wanted |= EV_READABLE;
@@ -78,9 +108,12 @@ pub fn poll<B: SysBackend, L: Lock>(
                 if wanted == 0 {
                     continue;
                 }
-                if reference.poll_signaled() {
-                    // A scheme-backed socket reports through its attached notification event,
-                    // not through the data handle's level.
+                if reference.poll_signaled()
+                    || matches!(reference.kind(), OfdKind::EventFd | OfdKind::Timer)
+                {
+                    // A scheme-backed socket reports through its attached notification event;
+                    // an eventfd/timerfd reports through its kernel event handle, whose
+                    // readiness bit is EV_SIGNALED.
                     wanted |= EV_SIGNALED;
                 }
                 let handle = reference.poll_handle();
@@ -97,37 +130,25 @@ pub fn poll<B: SysBackend, L: Lock>(
                         events: wanted | EV_HUP,
                         entries: Vec::from([index]),
                         scheme,
+                        tty_live: false,
                     });
                 }
             }
-            OfdKind::Epoll | OfdKind::Timer | OfdKind::EventFd | OfdKind::ProcessFd => {
+            OfdKind::Epoll | OfdKind::ProcessFd => {
                 entry.revents = POLLNVAL as i16;
                 ready = ready.saturating_add(1);
             }
         }
     }
-    // Scan live readiness before sleeping. A scheme socket's current level via `Call::Poll` is
-    // the truth; the event registration below is only the wake hint. This also covers data that
-    // arrived between the last read and this poll.
-    let backend = platform.backend();
-    for registration in &registrations {
-        if !registration.scheme {
-            continue;
-        }
-        // K409: the attached event is only the wake hint. The live level query must go to the
-        // socket's data handle, not `poll_handle()` (which becomes the event once attached), or
-        // a POLLOUT-only request never sees the socket's writable level.
-        let Some(bits) = live_readiness(backend, registration.reference.handle()) else {
-            continue;
-        };
-        ready = ready.saturating_add(apply_bits(registration, fds, bits));
-    }
+    // A POLNVAL/regular-file verdict from the build pass is final; no source is registered.
     if ready > 0 {
         return Ok(ready);
     }
-    if registrations.is_empty() || timeout_ms == 0 {
-        return Ok(0);
-    }
+    // Scan live readiness before sleeping. A scheme socket's current level via `Call::Poll`
+    // and a terminal endpoint's level via `GET_READY` are the truth; the event registration
+    // below is only the wake hint. This also covers data that arrived between the last read and
+    // this poll.
+    let backend = platform.backend();
     let deadline = if timeout_ms < 0 {
         None
     } else {
@@ -138,19 +159,104 @@ pub fn poll<B: SysBackend, L: Lock>(
     };
     let mut events = [EvqEvent::default(); MAX_POLL_FDS];
     let mut attempt = 0usize;
+    // POSIX: a zero timeout is a non-blocking level query, not "no readiness". Allow the first
+    // wait to run with a zero timeout so the current level is read; later iterations honor the
+    // deadline.
+    let mut first_wait = true;
     loop {
+        let mut ready = 0usize;
+        // A terminal that answers `GET_READY` gives the live level. Its endpoint has no event
+        // source yet (PG-25), so it is not put on the event queue: the kernel's scheme-file
+        // fallback would wake spuriously and a read issued on that hint can block in the server.
+        for registration in &mut registrations {
+            if registration.reference.kind() != OfdKind::Tty {
+                continue;
+            }
+            let handle = registration.reference.handle();
+            let Some(bits) = tty_readiness(backend, handle) else {
+                continue;
+            };
+            registration.tty_live = true;
+            ready = ready.saturating_add(apply_bits(registration, fds, bits));
+        }
+        for registration in &registrations {
+            if !registration.scheme {
+                continue;
+            }
+            // K409: the attached event is only the wake hint. The live level query must go to
+            // the socket's data handle, not `poll_handle()` (which becomes the event once
+            // attached), or a POLLOUT-only request never sees the socket's writable level.
+            let Some(bits) = live_readiness(backend, registration.reference.handle()) else {
+                continue;
+            };
+            ready = ready.saturating_add(apply_bits(registration, fds, bits));
+        }
+        if ready > 0 {
+            return Ok(ready);
+        }
+        if registrations.is_empty() {
+            return Ok(0);
+        }
+        let now = monotonic_ns(backend);
+        if let Some(deadline) = deadline
+            && now >= deadline
+            && !first_wait
+        {
+            return Ok(0);
+        }
+        // With terminal endpoints in the set there is no wake source; re-probe after a short
+        // sleep. PG-25 replaces this with a server event.
+        if registrations
+            .iter()
+            .all(|registration| registration.tty_live)
+        {
+            if timeout_ms == 0 {
+                return Ok(0);
+            }
+            let sleep_ns = deadline.map_or(TTY_RETRY_NS, |deadline| {
+                deadline.saturating_sub(now).clamp(1, TTY_RETRY_NS)
+            });
+            first_wait = false;
+            backend.nanosleep(sleep_ns)?;
+            continue;
+        }
         let timeout_ns = match deadline {
             Some(deadline) => {
-                let remaining = deadline.saturating_sub(monotonic_ns(backend));
+                let remaining = deadline.saturating_sub(now);
                 if remaining == 0 {
-                    return Ok(0);
+                    if first_wait {
+                        // A zero-timeout poll probes once; the kernel collects ready events
+                        // before it sleeps, so a ready non-scheme source still reports.
+                        1
+                    } else {
+                        return Ok(0);
+                    }
+                } else {
+                    remaining
                 }
-                remaining
             }
             None => 0,
         };
+        // Keep the re-probe interval short when a terminal endpoint is also in the set.
+        let timeout_ns = if registrations
+            .iter()
+            .any(|registration| registration.tty_live)
+        {
+            if timeout_ns == 0 {
+                TTY_RETRY_NS
+            } else {
+                timeout_ns.min(TTY_RETRY_NS)
+            }
+        } else {
+            timeout_ns
+        };
+        first_wait = false;
         let queue = platform.event_queue()?;
+        let mut added = 0usize;
         for (position, registration) in registrations.iter().enumerate() {
+            if registration.tty_live {
+                continue;
+            }
             if let Err(error) = backend.evq_ctl(
                 queue,
                 EVQ_ADD,
@@ -158,14 +264,31 @@ pub fn poll<B: SysBackend, L: Lock>(
                 registration.events,
                 u64::try_from(position).unwrap_or(0),
             ) {
-                for added in registrations.iter().take(position) {
-                    let _ = backend.evq_ctl(queue, EVQ_DEL, added.reference.poll_handle(), 0, 0);
+                for (index, added_registration) in registrations.iter().enumerate() {
+                    if added_registration.tty_live || index >= position {
+                        continue;
+                    }
+                    let _ = backend.evq_ctl(
+                        queue,
+                        EVQ_DEL,
+                        added_registration.reference.poll_handle(),
+                        0,
+                        0,
+                    );
                 }
                 return Err(error);
             }
+            added = added.saturating_add(1);
         }
-        let waited = backend.evq_wait(queue, &mut events, timeout_ns);
+        let waited = if added == 0 {
+            Ok(0)
+        } else {
+            backend.evq_wait(queue, &mut events, timeout_ns)
+        };
         for registration in &registrations {
+            if registration.tty_live {
+                continue;
+            }
             let _ = backend.evq_ctl(queue, EVQ_DEL, registration.reference.poll_handle(), 0, 0);
         }
         let count = match waited {
@@ -196,24 +319,29 @@ pub fn poll<B: SysBackend, L: Lock>(
         if fired > 0 {
             return Ok(fired);
         }
-        // Spurious wake: re-scan and wait again with the remaining deadline.
-        for registration in &registrations {
-            if !registration.scheme {
-                continue;
-            }
-            if let Some(bits) = live_readiness(backend, registration.reference.handle()) {
-                let fired = apply_bits(registration, fds, bits);
-                if fired > 0 {
-                    return Ok(fired);
-                }
-            }
-        }
         if let Some(deadline) = deadline
             && monotonic_ns(backend) >= deadline
         {
             return Ok(0);
         }
     }
+}
+
+/// Re-probe interval for a terminal endpoint that has no event source yet (PG-25).
+const TTY_RETRY_NS: u64 = 1_000_000;
+
+/// Live readiness for a terminal endpoint (`GET_READY`).
+///
+/// Returns `None` when the endpoint does not speak the readiness op (the console keeps the
+/// generic scheme-file fallback).
+fn tty_readiness<B: SysBackend>(backend: &B, handle: Handle) -> Option<i32> {
+    let mut request = [0u8; raven_proto_tty::CALL_LEN];
+    raven_proto_tty::encode_get_ready_request(&mut request);
+    let mut response = [0u8; raven_proto_tty::CALL_LEN];
+    let count = backend.call(handle, &request, &mut response).ok()?;
+    let bits = raven_proto_tty::decode_get_ready_response(response.get(..count)?).ok()?;
+    let bits = i32::try_from(bits).ok()?;
+    Some(bits & (READY_READABLE | READY_WRITABLE | READY_HUP | READY_ERROR))
 }
 
 /// Translate the live `Call::Poll` bits into `revents` for every entry that named the source.
@@ -286,7 +414,9 @@ fn live_readiness<B: SysBackend>(backend: &B, handle: Handle) -> Option<i32> {
 
 /// Monotonic nanoseconds, used for the remaining poll deadline.
 fn monotonic_ns<B: SysBackend>(backend: &B) -> u64 {
-    let Ok(time) = backend.clock_get(CLOCK_MONOTONIC as u32) else {
+    // The public CLOCK_MONOTONIC is 4; the kernel seam keeps its private 0/1 encoding.
+    const KERNEL_CLOCK_MONOTONIC: u32 = 1;
+    let Ok(time) = backend.clock_get(KERNEL_CLOCK_MONOTONIC) else {
         return 0;
     };
     let sec = u64::try_from(time.tv_sec).unwrap_or(0);

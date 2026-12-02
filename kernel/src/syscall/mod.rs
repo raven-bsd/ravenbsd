@@ -23,6 +23,8 @@ pub mod futex;
 pub mod handle_xfer;
 /// Scheme IPC (`0x60..0x69`) is shared by x86-64 and aarch64.
 pub mod ipc;
+/// Kernel log ring reader (`KLOG_READ`, S51b).
+pub mod klog;
 /// Linux-personality trap routing to the per-process userspace handler (S41).
 pub mod linux;
 pub mod memory_ctl;
@@ -47,6 +49,9 @@ use crate::process;
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     let start = crate::time::now_ns();
     let result = dispatch_inner(frame);
+    // S57/K660: the return probe observes the same result the caller receives. A call that never
+    // returns (process or thread exit) never reaches this point and has no return record.
+    dtrace::syscall_return_probe(frame, &result);
     if let Some(caller) = process::current() {
         let elapsed = crate::time::now_ns().saturating_sub(start);
         caller.system_ns.fetch_add(elapsed, Ordering::AcqRel);
@@ -210,6 +215,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == process_ctl::PROC_WAIT_EX {
         return process_ctl::wait_ex(frame);
     }
+    if number == raven_abi::syscall::PROC_WAIT6 {
+        return process_ctl::wait6(frame);
+    }
     if number == process_ctl::PROC_GETPGID {
         return process_ctl::getpgid(frame);
     }
@@ -237,6 +245,15 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == process_ctl::PROC_SETRLIMIT {
         return process_ctl::setrlimit(frame);
     }
+    if number == raven_abi::syscall::PROC_UMASK {
+        return process_ctl::umask(frame);
+    }
+    if number == raven_abi::syscall::PROC_CREATION_CONTEXT {
+        return process_ctl::creation_context(frame);
+    }
+    if number == raven_abi::syscall::PROC_DELEGATE {
+        return process_ctl::delegate(frame);
+    }
     if number == raven_abi::syscall::PROC_SET_PERSONALITY {
         return process_ctl::set_personality(frame);
     }
@@ -251,6 +268,17 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     if number == raven_abi::syscall::SIGALTSTACK {
         return thread::sigaltstack(frame);
+    }
+    // S711 native provider operations: thread-directed send, authoritative pending query and
+    // synchronous pending consumption with an atomic temporary mask.
+    if number == raven_abi::syscall::THREAD_SIGQUEUE {
+        return process_ctl::thread_sigqueue(frame);
+    }
+    if number == raven_abi::syscall::SIGPENDING {
+        return process_ctl::sigpending(frame);
+    }
+    if number == raven_abi::syscall::SIGWAIT {
+        return process_ctl::sigwait(frame);
     }
     if number == raven_abi::syscall::THREAD_KICK {
         return thread::kick(frame);
@@ -276,6 +304,17 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::signal::SIGRESEND {
         return thread::sigresend(frame);
     }
+    // C19: the kernel sigacts table (`sigaction`/`sigprocmask`/`sigaltstack`), raw constants
+    // assigned by the lead in `raven_abi::syscall`.
+    if number == raven_abi::syscall::SIGACTION {
+        return thread::sigaction(frame);
+    }
+    if number == raven_abi::syscall::SIGPROCMASK {
+        return thread::sigprocmask(frame);
+    }
+    if number == raven_abi::syscall::SIGALTSTACK {
+        return thread::sigaltstack(frame);
+    }
     // S72: wall-clock and entropy syscalls, dispatched by reviewer-assigned raw numbers that are
     // not yet `raven-abi` variants (see `basic::{GETRANDOM, CLOCK_SET}` for the required diff).
     if number == basic::GETRANDOM {
@@ -291,6 +330,10 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     // P5c: RECORD_LOCK (reviewer-assigned raw number 0x0C; not a Syscall variant).
     if number == raven_abi::syscall::RECORD_LOCK {
         return record_lock::record_lock(frame);
+    }
+    // S51b: KLOG_READ (raw number 0x0E; not a Syscall variant).
+    if number == raven_abi::syscall::KLOG_READ {
+        return klog::read(frame);
     }
     match Syscall::from_usize(number) {
         // EXIT is process-wide: every thread of the process terminates.
@@ -356,8 +399,9 @@ fn result_value(result: Result<usize, Errno>) -> u64 {
 
 /// Install a successful exec's entry and stack on the saved user frame.
 ///
-/// The old image is already gone; every general register is cleared so no old-pointer value
-/// leaks into the new program. `_start` takes the C8 stack from `rsp`/`sp`, not from a GPR.
+/// The old image is already gone; every general register except the C8 argument register is
+/// cleared so no old-pointer value leaks into the new program. C8 puts `sp0` in `rdi` and keeps
+/// the same value in `rsp`.
 #[cfg(target_arch = "x86_64")]
 fn apply_exec_context(
     frame: &mut crate::arch::x86_64::trapframe::TrapFrame,
@@ -371,7 +415,7 @@ fn apply_exec_context(
     frame.rcx = 0;
     frame.rdx = 0;
     frame.rsi = 0;
-    frame.rdi = 0;
+    frame.rdi = context.stack;
     frame.rbp = 0;
     frame.r8 = 0;
     frame.r9 = 0;
@@ -384,12 +428,16 @@ fn apply_exec_context(
 }
 
 /// Install a successful exec's entry and stack on the saved user frame.
+///
+/// C8 puts `sp0` in `x0` and keeps the same value in `sp`; every other register is cleared so no
+/// old-image value leaks into the new program.
 #[cfg(target_arch = "aarch64")]
 fn apply_exec_context(
     frame: &mut crate::arch::aarch64::vectors::TrapFrame,
     context: crate::process::exec::ExecContext,
 ) {
     frame.x = [0; 31];
+    frame.x[0] = context.stack;
     frame.sp = context.stack;
     frame.elr = context.entry;
     frame.spsr = 0;
@@ -483,3 +531,7 @@ pub fn svc_dispatch(frame: &mut crate::arch::aarch64::vectors::TrapFrame) {
     }
     crate::sched::syscall_return();
 }
+
+#[cfg(test)]
+#[path = "mod_ut.rs"]
+mod tests;

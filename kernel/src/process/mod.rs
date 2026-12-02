@@ -19,7 +19,6 @@ pub mod tty;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
-use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -45,18 +44,15 @@ use crate::arch::aarch64::ipc::{
 };
 #[cfg(target_arch = "aarch64")]
 use crate::arch::aarch64::syscall as arch_syscall;
-#[cfg(target_arch = "aarch64")]
-use crate::arch::aarch64::timer;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86_64::syscall as arch_syscall;
-#[cfg(target_arch = "x86_64")]
-use crate::arch::x86_64::tsc;
 use crate::cmdline::CmdLine;
 use crate::initfs;
 #[cfg(target_arch = "x86_64")]
 use crate::ipc::{self, PendingRequest, SchemeServer, capture::CaptureSlots, model::Namespace};
 use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
+use crate::memory::program_break::ProgramBreak;
 use crate::memory::uspace::UserAddressSpace;
 use crate::memory::{frame, paging};
 use crate::sched::thread::Thread;
@@ -67,7 +63,7 @@ use crate::usercopy::copy_from_user;
 const KICK_CHECK: u32 = 1;
 
 use self::handle::Object;
-use self::status::{RLIMIT_COUNT, Rlimit, SIGCHLD, default_limits};
+use self::status::{DefaultAction, RLIMIT_COUNT, Rlimit, SIGCHLD, default_limits};
 
 /// Page size used by the user loader and stack.
 const PAGE: u64 = 4096;
@@ -76,6 +72,47 @@ const PAGE: u64 = 4096;
 /// PG-49/PG-50: `raven_rt::spawn` sizes a child stack for `ARG_MAX` (128 KiB) plus the C8 arrays
 /// and headroom. The first process gets the same 256 KiB mapping.
 const USER_STACK_SIZE: u64 = crate::memory::aslr::STACK_SIZE;
+/// Fixed user VA of the kernel-installed sigcode page.
+///
+/// C19 installs the return trampoline at exec, read-only+exec; every handler's frame return
+/// address points here, so a new image can never inherit an entry address from the old one.
+///
+/// The page sits immediately below the lowest randomized kernel-built stack
+/// (`USER_END - STACK_WINDOW - STACK_SIZE - STACK_GUARD`). It must not use the top stack page:
+/// a userspace-spawned image places its initial stack near `USER_END`, and mapping the
+/// trampoline there leaves the handler's return address non-executable. `raven_rt::spawn`
+/// does not call the kernel stack builder, so the page is also installed lazily on the first
+/// caught-signal delivery ([`Process::ensure_sigcode_page`]).
+#[cfg(target_arch = "x86_64")]
+pub const SIGCODE_BASE: u64 = raven_abi::layout::x86_64::USER_END
+    - crate::memory::aslr::STACK_WINDOW
+    - crate::memory::aslr::STACK_SIZE
+    - crate::memory::aslr::STACK_GUARD
+    - PAGE;
+/// `mov eax, SIGRETURN; syscall; ud2`: the only job of the sigcode trampoline.
+#[cfg(target_arch = "x86_64")]
+pub const SIGCODE: [u8; 9] = [
+    0xB8,
+    raven_abi::signal::SIGRETURN as u8,
+    0,
+    0,
+    0,
+    0x0F,
+    0x05,
+    0x0F,
+    0x0B,
+];
+/// Fixed user VA of the aarch64 sigcode page (below the randomized stack window, same as
+/// x86_64; see the x86_64 comment for the spawn-stack collision).
+#[cfg(target_arch = "aarch64")]
+pub const SIGCODE_BASE: u64 = USER_END
+    - crate::memory::aslr::STACK_WINDOW
+    - crate::memory::aslr::STACK_SIZE
+    - crate::memory::aslr::STACK_GUARD
+    - PAGE;
+/// `mov x8, #SIGRETURN; svc #0`: the aarch64 sigcode trampoline.
+#[cfg(target_arch = "aarch64")]
+pub const SIGCODE: [u8; 8] = crate::arch::aarch64::signal::SIGCODE;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// S36 vfsd map/unmap baseline (`frame::stats().allocated_bytes` at the exit-88 marker).
 static S36_MAP_BASE: AtomicU64 = AtomicU64::new(0);
@@ -100,7 +137,12 @@ static ALL_PROCESSES: Mutex<Vec<Weak<Process>>> = Mutex::new(Vec::new());
 /// Remember a new process so the diagnostic can inspect leaked objects after the pid registry
 /// dropped them (S36b only).
 fn note_process_weak(process: &Arc<Process>) {
-    ALL_PROCESSES.lock().push(Arc::downgrade(process));
+    let mut registry = ALL_PROCESSES.lock();
+    // A Weak keeps the ArcInner allocation alive after the Process value is dropped. This
+    // diagnostic registry must not retain the block of every exited process: drop dead entries
+    // before adding the new one, so it tracks live processes only (the ALL_THREADS pattern).
+    registry.retain(|weak| weak.strong_count() > 0);
+    registry.push(Arc::downgrade(process));
 }
 
 /// Live scheme requests held by each process list, including leaked processes (S36b diagnostic).
@@ -211,8 +253,9 @@ pub fn leaked_process_stats() -> [u64; 15] {
         .collect();
     stats[10] = processes.len() as u64;
     for (index, process) in processes.iter().enumerate() {
-        if !processes[..index]
+        if !processes
             .iter()
+            .take(index)
             .any(|previous| Arc::ptr_eq(previous, process))
         {
             stats[11] = stats[11].saturating_add(1);
@@ -311,6 +354,12 @@ static S36_TIMEOUT_SLEEPERS: AtomicU64 = AtomicU64::new(0);
 static S36_TIMEOUTCHECK: AtomicBool = AtomicBool::new(false);
 
 /// Record the boot-time S36 gate flags before any process can exit.
+///
+/// Only the x86_64 boot path calls this today; the shared exit path still reads the flags.
+#[cfg_attr(
+    target_arch = "aarch64",
+    allow(dead_code, reason = "aarch64 boot does not call the S36 gate parser")
+)]
 pub fn configure_gates(cmdline: &CmdLine) {
     S36_TIMEOUTCHECK.store(cmdline.get("s36-timeoutcheck").is_some(), Ordering::Release);
 }
@@ -368,10 +417,10 @@ pub const MAX_GROUPS: usize = 16;
 
 /// `si_code` of a child status change (`CLD_EXITED`).
 pub const CLD_EXITED_CODE: u32 = 1;
-/// `si_code` of a plain user signal (`SI_USER`).
-pub const SI_USER_CODE: u32 = 0;
-/// `si_code` of a queued signal (`SI_QUEUE`; the C value is `-1`).
-pub const SI_QUEUE_CODE: u32 = u32::MAX;
+/// `si_code` of a plain user signal (`SI_USER`, FreeBSD `0x10001`).
+pub const SI_USER_CODE: u32 = 0x0001_0001;
+/// `si_code` of a queued signal (`SI_QUEUE`, FreeBSD `0x10002`).
+pub const SI_QUEUE_CODE: u32 = 0x0001_0002;
 
 /// One queued process signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,6 +435,153 @@ pub struct PendingSignal {
     pub uid: u32,
     /// Queued `sigval` payload (`si_value`).
     pub value: u64,
+}
+
+/// `sigaction` handler value: the default action (`SIG_DFL`).
+pub const SIG_DFL: u64 = 0;
+/// `sigaction` handler value: ignore the signal (`SIG_IGN`).
+pub const SIG_IGN: u64 = 1;
+
+/// `SA_NOCLDSTOP` (FreeBSD `sys/sys/signal.h`).
+pub const SA_NOCLDSTOP: u32 = 0x0008;
+/// `SA_NOCLDWAIT` (FreeBSD `sys/sys/signal.h`).
+pub const SA_NOCLDWAIT: u32 = 0x0020;
+/// `SA_SIGINFO` (FreeBSD `sys/sys/signal.h`).
+pub const SA_SIGINFO: u32 = 0x0040;
+/// `SA_ONSTACK` (FreeBSD `sys/sys/signal.h`).
+pub const SA_ONSTACK: u32 = 0x0001;
+/// `SA_RESTART` (FreeBSD `sys/sys/signal.h`).
+pub const SA_RESTART: u32 = 0x0002;
+/// `SA_NODEFER` (FreeBSD `sys/sys/signal.h`).
+pub const SA_NODEFER: u32 = 0x0010;
+/// `SA_RESETHAND` (FreeBSD `sys/sys/signal.h`).
+pub const SA_RESETHAND: u32 = 0x0004;
+/// The flags `sigaction` stores (the donor `kern_sigaction` accepted set).
+pub const SA_SUPPORTED: u32 =
+    SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_ONSTACK | SA_RESTART | SA_NODEFER | SA_RESETHAND;
+
+/// `SIG_BLOCK` (`sigprocmask`, FreeBSD value).
+pub const SIG_BLOCK: i32 = 1;
+/// `SIG_UNBLOCK` (`sigprocmask`, FreeBSD value).
+pub const SIG_UNBLOCK: i32 = 2;
+/// `SIG_SETMASK` (`sigprocmask`, FreeBSD value).
+pub const SIG_SETMASK: i32 = 3;
+
+/// `SS_ONSTACK`: the thread is currently on its alternate stack.
+pub const SS_ONSTACK: u32 = 1;
+/// `SS_DISABLE`: no alternate stack.
+pub const SS_DISABLE: u32 = 4;
+/// Minimum alternate stack size (FreeBSD `__MINSIGSTKSZ`).
+#[cfg(target_arch = "x86_64")]
+pub const MINSIGSTKSZ: u64 = 2048;
+/// Minimum alternate stack size (FreeBSD `__MINSIGSTKSZ`).
+#[cfg(target_arch = "aarch64")]
+pub const MINSIGSTKSZ: u64 = 4096;
+/// Minimum alternate stack size (FreeBSD `__MINSIGSTKSZ`).
+#[cfg(target_arch = "riscv64")]
+pub const MINSIGSTKSZ: u64 = 4096;
+
+/// One per-process signal disposition (the FreeBSD `struct sigacts` fields Raven models).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SigAction {
+    /// `SIG_DFL`, `SIG_IGN` or a user handler address.
+    pub handler: u64,
+    /// Signals blocked while this handler runs (signal 1 is bit 0).
+    pub mask: u64,
+    /// `SA_*` flags.
+    pub flags: u32,
+}
+
+impl SigAction {
+    /// The initial disposition: default action, no mask, no flags.
+    pub const fn default_action() -> Self {
+        Self {
+            handler: SIG_DFL,
+            mask: 0,
+            flags: 0,
+        }
+    }
+
+    /// True when a user handler catches the signal.
+    pub const fn is_caught(&self) -> bool {
+        self.handler > SIG_IGN
+    }
+}
+
+/// Mask bit for signal `signo` (signal 1 is bit 0).
+pub const fn signal_bit(signo: u32) -> u64 {
+    if signo == 0 || signo > status::SIG_MAX {
+        0
+    } else {
+        1u64 << signo.saturating_sub(1)
+    }
+}
+
+/// Per-process signal dispositions (C19; FreeBSD `p_sigacts`).
+///
+/// The table is per process because a handler installed before `fork` is shared by the child,
+/// while `execsigs` resets caught handlers and keeps `SIG_IGN` (FreeBSD `execsigs`). Index zero
+/// is unused; signals are `1..=status::SIG_MAX`.
+#[derive(Clone)]
+pub struct SigActs {
+    actions: Vec<SigAction>,
+}
+
+impl SigActs {
+    /// A fresh table with every signal at `SIG_DFL`.
+    ///
+    /// The table lives on the heap: `Process` is built as a large stack temporary in the create
+    /// path, and a 65-entry inline array pushed that frame into the kernel stack guard during the
+    /// `signal-fault` child teardown.
+    pub fn new() -> Self {
+        Self {
+            actions: vec![
+                SigAction::default_action();
+                (status::SIG_MAX as usize).saturating_add(1)
+            ],
+        }
+    }
+
+    /// One disposition; an out-of-range signal reads as `SIG_DFL`.
+    pub fn get(&self, signo: u32) -> SigAction {
+        self.actions
+            .get(signo as usize)
+            .copied()
+            .unwrap_or_else(SigAction::default_action)
+    }
+
+    /// Store one disposition.
+    pub fn set(&mut self, signo: u32, action: SigAction) {
+        if let Some(slot) = self.actions.get_mut(signo as usize) {
+            *slot = action;
+        }
+    }
+
+    /// `execsigs`: caught handlers reset to `SIG_DFL`; `SIG_IGN` stays ignored.
+    pub fn exec_reset(&mut self) {
+        for action in self.actions.iter_mut().skip(1) {
+            if action.handler != SIG_IGN {
+                *action = SigAction::default_action();
+            }
+        }
+    }
+}
+
+/// Per-thread signal state a forked child's first thread inherits.
+///
+/// This is the `fork1` half that belongs to the thread, not the process: the blocked mask and the
+/// alternate-stack registration (`td_sigmask`, `td_sigstk`). Transient handler state is not
+/// copied; the child's first thread starts outside any handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkSignalState {
+    /// Blocked mask inherited from the forking thread.
+    pub mask: u64,
+    /// Alternate-stack base, or zero when disabled.
+    pub alt_sp: u64,
+    /// Alternate-stack size.
+    pub alt_size: u64,
+    /// Alternate-stack flags (`SS_DISABLE` when disabled).
+    pub alt_flags: u32,
 }
 
 impl ProcessIds {
@@ -482,114 +678,17 @@ pub fn command_from_argv(argv: &[alloc::vec::Vec<u8>], path: &[u8]) -> String {
 }
 
 /// A process.
-/// Signal numbers and the per-process disposition table (C19).
-///
-/// The kernel stores the System V amd64 `struct sigaction` layout used by the raw
-/// `SIGACTION 0x87` ABI: handler, 128-bit mask, flags and restorer. `SIG_DFL`/`SIG_IGN` are not
-/// kernel entry points; a real handler is delivered by the frame path in a later S44 increment.
-pub const NSIG: usize = 65;
-/// `SIG_DFL`: the default disposition.
-pub const SIG_DFL: usize = 0;
-/// `SIG_IGN`: ignore the signal.
-pub const SIG_IGN: usize = 1;
-/// Highest signal number carried by the ABI.
-pub const SIG_MAX: u32 = 64;
-/// `sigaltstack` flag: no alternate signal stack is installed.
-pub const SS_DISABLE: u32 = 2;
-
-/// One per-process signal action, matching the raw `SIGACTION` ABI layout.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SigAction {
-    /// Handler address, `SIG_DFL` or `SIG_IGN`.
-    pub handler: usize,
-    /// Signals blocked while the handler runs (System V `sigset_t`, 128 bits).
-    pub mask: [u64; 2],
-    /// `SA_*` flags.
-    pub flags: u32,
-    /// Reserved restorer field (zero on Raven).
-    pub restorer: usize,
-}
-
-impl SigAction {
-    /// The default action for every signal.
-    pub const DEFAULT: Self = Self {
-        handler: SIG_DFL,
-        mask: [0; 2],
-        flags: 0,
-        restorer: 0,
-    };
-
-    /// The ignore action.
-    pub const IGNORE: Self = Self {
-        handler: SIG_IGN,
-        mask: [0; 2],
-        flags: 0,
-        restorer: 0,
-    };
-}
-
-impl Default for SigAction {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// Per-process disposition table. `SIGKILL` and `SIGSTOP` cannot be changed.
-#[derive(Clone, Copy)]
-pub struct SigActs {
-    actions: [SigAction; NSIG],
-}
-
-impl SigActs {
-    /// A table with every signal at `SIG_DFL`.
-    pub const fn new() -> Self {
-        Self {
-            actions: [SigAction::DEFAULT; NSIG],
-        }
-    }
-
-    /// The current action for `signo`.
-    pub fn get(&self, signo: u32) -> Option<SigAction> {
-        let index = usize::try_from(signo).ok()?;
-        self.actions.get(index).copied()
-    }
-
-    /// Install `action` for `signo`; `EINVAL` for a bad signal or the uncatchable pair.
-    pub fn install(&mut self, signo: u32, action: SigAction) -> Result<(), Errno> {
-        let index = usize::try_from(signo).map_err(|_| Errno::EINVAL)?;
-        if !(1..=SIG_MAX).contains(&signo)
-            || signo == crate::process::status::SIGKILL
-            || signo == crate::process::status::SIGSTOP
-        {
-            return Err(Errno::EINVAL);
-        }
-        let slot = self.actions.get_mut(index).ok_or(Errno::EINVAL)?;
-        *slot = action;
-        Ok(())
-    }
-
-    /// Reset every handler to `SIG_DFL` while retaining `SIG_IGN` (`execsigs`).
-    pub fn exec_reset(&mut self) {
-        for action in &mut self.actions {
-            if action.handler != SIG_IGN {
-                *action = SigAction::DEFAULT;
-            }
-        }
-    }
-}
-
-impl Default for SigActs {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 pub struct Process {
     /// Process id (PID 1 for the first process).
     pub id: u64,
     /// Parent, group, session and credentials.
     pub ids: Mutex<ProcessIds>,
+    /// File-creation mask (FreeBSD `p_pd->pd_cmask`).
+    ///
+    /// Kernel state, not a libc cell: `PROC_UMASK` swaps it atomically, `PROC_CREATE` and
+    /// `PROC_FORK` inherit it, and `PROC_EXEC` preserves it. Only [`raven_abi::types::umask`]
+    /// permission bits are ever stored.
+    pub umask: AtomicU32,
     /// Path used to start the process.
     pub path: String,
     /// Command name shown to `ps` (argv[0], replaced by exec and copied by fork).
@@ -600,6 +699,11 @@ pub struct Process {
     pub ctty: Mutex<Option<Arc<tty::Ctty>>>,
     /// User address space (`None` for the kernel process or an exited process).
     pub address_space: Mutex<Option<UserAddressSpace>>,
+    /// Process break: the initial heap base and the byte-exact current break.
+    ///
+    /// NetBSD `p_vmspace->vm_daddr`/`vm_dsize` equivalent. `PROC_FORK` copies the value because
+    /// the child clones the heap mappings; `PROC_EXEC` resets it to the new image end.
+    pub program_break: Mutex<ProgramBreak>,
     /// Handle table.
     pub handles: Mutex<HandleTable<Object>>,
     /// Exit code once the process exits.
@@ -636,15 +740,20 @@ pub struct Process {
     /// Requests this process is waiting for as a client.
     pub client_requests: Mutex<alloc::vec::Vec<Arc<PendingRequest>>>,
     /// Capture-window slots owned by this process as a server.
-    pub capture_slots: Mutex<Box<CaptureSlots>>,
+    pub capture_slots: Mutex<CaptureSlots>,
     /// Syscall personality and optional Linux trap handler (S41).
     pub personality: Mutex<PersonalityState>,
     /// Signals queued for this process.
     pub pending_signals: Mutex<VecDeque<PendingSignal>>,
-    /// Per-process C19 signal dispositions (handlers are per process; the mask is per thread).
-    /// Boxed so the 2.6 KiB `SigActs` table stays off the bounded kernel stack in
-    /// `new_empty_process` (the S185/S192 `PROC_CREATE` double fault).
-    pub sigacts: Mutex<Box<SigActs>>,
+    /// Per-process handler dispositions (C19 `sigaction`).
+    pub sigacts: Mutex<SigActs>,
+    /// Signal state a forked child's first thread inherits.
+    ///
+    /// FreeBSD `fork1` copies the new process's `p_sigacts` and the forking thread's
+    /// `td_sigmask`/`td_sigstk`. Raven creates the child's first thread later from the parent
+    /// (`PROC_FORK` + `THREAD_CREATE`), so the per-thread part is carried here and consumed by
+    /// that thread's creation. New threads in a process that was not forked do not see it.
+    pub fork_signal: Mutex<Option<ForkSignalState>>,
     /// A successful exec's new user context, applied on syscall return.
     pub pending_exec: Mutex<Option<exec::ExecContext>>,
     /// True once an exec has replaced this process image; a child then refuses `setpgid`.
@@ -702,6 +811,68 @@ pub struct Process {
 }
 
 impl Process {
+    /// The process file-creation mask (`p_pd->pd_cmask`).
+    pub fn umask(&self) -> u32 {
+        self.umask.load(Ordering::Acquire)
+    }
+
+    /// Swap the mask and return the previous value, limited to `ALLPERMS`.
+    ///
+    /// FreeBSD `sys_umask` takes the exclusive `PWDDESC` lock for the read-and-write pair; a
+    /// single atomic exchange gives the same result without a second lock on the syscall path.
+    pub fn swap_umask(&self, mask: u32) -> u32 {
+        self.umask
+            .swap(raven_abi::types::umask::normalize(mask), Ordering::AcqRel)
+    }
+
+    /// The byte-exact process break (the end of the heap).
+    #[allow(
+        dead_code,
+        reason = "query side of the kernel break mechanism; the user syscall is a separate \
+                  reviewer-controlled integration ticket (K657)"
+    )]
+    pub fn program_break(&self) -> u64 {
+        self.program_break.lock().current()
+    }
+
+    /// Move the process break to `requested` and return the previous break.
+    ///
+    /// Port of NetBSD `sys_obreak`: the plan is validated against the initial break,
+    /// `RLIMIT_DATA` and the user range, the address space applies the whole mapping, and only
+    /// a successful mapping commits the new break, so a failed growth leaves the break
+    /// unchanged. A shrink's deferred TLB shootdown and frame release runs after the
+    /// address-space lock is dropped.
+    #[allow(
+        dead_code,
+        reason = "setter of the kernel break mechanism; the user syscall is a separate \
+                  reviewer-controlled integration ticket (K657)"
+    )]
+    pub fn set_program_break(&self, requested: u64) -> Result<u64, Errno> {
+        let data_limit = self
+            .limits
+            .lock()
+            .get(status::RLIMIT_DATA)
+            .map_or(u64::MAX, |limit| limit.cur);
+        let mut state = self.program_break.lock();
+        let change = state.plan(requested, data_limit)?;
+        let deferred = {
+            let mut slot = self.address_space.lock();
+            let space = slot.as_mut().ok_or(Errno::ESRCH)?;
+            space.set_break(change)?
+        };
+        state.commit(change);
+        drop(state);
+        if let Some(deferred) = deferred {
+            let _ = deferred.finish();
+        }
+        Ok(change.previous())
+    }
+
+    /// Reset the break for a replaced image (`PROC_EXEC`).
+    pub fn reset_program_break(&self, image_end: u64) {
+        self.program_break.lock().reset(image_end);
+    }
+
     /// Resident user pages for this process, in bytes, from the page tables.
     ///
     /// `UserAddressSpace::mapped_pages` walks the VMA tree and counts present 4 KiB leaves; it
@@ -825,26 +996,19 @@ pub fn processes_try() -> Option<alloc::vec::Vec<Arc<Process>>> {
 }
 
 /// Count live processes and their live threads without allocating or taking process locks.
+#[cfg_attr(
+    target_arch = "aarch64",
+    allow(
+        dead_code,
+        reason = "the K449 metrics sampler is started only on x86_64"
+    )
+)]
 pub fn live_totals() -> (usize, u32) {
     let registry = PID_REGISTRY.lock();
     let mut procs = 0usize;
     let mut threads = 0u32;
     for weak in registry.values() {
         if let Some(process) = weak.upgrade() {
-            procs += 1;
-            threads = threads.saturating_add(process.threads.load(Ordering::Relaxed));
-        }
-    }
-    (procs, threads)
-}
-
-/// Live sshd/sshd-session processes and their thread count (K449 frame-cliff diagnostic).
-pub fn sshd_totals() -> (usize, u32) {
-    let mut procs = 0usize;
-    let mut threads = 0u32;
-    for process in processes() {
-        let command = process.command.lock().clone();
-        if process.path.contains("sshd") || command.contains("sshd") {
             procs = procs.saturating_add(1);
             threads = threads.saturating_add(process.threads.load(Ordering::Relaxed));
         }
@@ -853,6 +1017,13 @@ pub fn sshd_totals() -> (usize, u32) {
 }
 
 /// K449 diagnostic: exited processes still retained for `PROC_WAIT`.
+#[cfg_attr(
+    target_arch = "aarch64",
+    allow(
+        dead_code,
+        reason = "the K449 metrics sampler is started only on x86_64"
+    )
+)]
 pub fn zombie_count() -> usize {
     ZOMBIES.lock().len()
 }
@@ -875,10 +1046,10 @@ pub fn dead_live_threads() -> usize {
     for process in processes() {
         let threads = process.threads_live.lock();
         for weak in threads.iter() {
-            if let Some(thread) = weak.upgrade() {
-                if thread.state() == crate::sched::thread::ThreadState::Dead {
-                    total = total.saturating_add(1);
-                }
+            if let Some(thread) = weak.upgrade()
+                && thread.state() == crate::sched::thread::ThreadState::Dead
+            {
+                total = total.saturating_add(1);
             }
         }
     }
@@ -900,11 +1071,13 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
     Ok(Arc::new(Process {
         id: 0,
         ids: Mutex::new(ProcessIds::kernel()),
+        umask: AtomicU32::new(raven_abi::types::umask::CMASK),
         path: String::from("/kernel"),
         command: Mutex::new(String::from("/kernel")),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(None),
+        program_break: Mutex::new(ProgramBreak::empty()),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -922,10 +1095,11 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
+        capture_slots: Mutex::new(CaptureSlots::new()),
         personality: Mutex::new(PersonalityState::native()),
         pending_signals: Mutex::new(VecDeque::new()),
-        sigacts: Mutex::new(Box::new(SigActs::new())),
+        sigacts: Mutex::new(SigActs::new()),
+        fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
         signal_waiters: WaitQueue::new(),
@@ -959,15 +1133,19 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
 /// Create an empty process for `PROC_CREATE`, with the well-known handles installed.
 pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
-    let (namespace, root, ids, limits) = if let Some(parent) = current() {
+    let (namespace, root, ids, umask, limits) = if let Some(parent) = current() {
         let snapshot = parent.namespace.lock().clone();
         let root = parent.root.lock().clone();
         let ids = ProcessIds::inherited(&parent.ids.lock(), parent.id);
+        // FreeBSD `pdcopy` (`sys/kern/kern_descrip.c`): a new descriptor set starts at `CMASK`
+        // and then takes the parent's `pd_cmask`, so both `PROC_CREATE` and `PROC_FORK` inherit.
+        let umask = parent.umask();
         let limits = *parent.limits.lock();
         (
             snapshot.child_snapshot(&ipc::registry::names()),
             root,
             ids,
+            umask,
             limits,
         )
     } else {
@@ -975,18 +1153,28 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
             Namespace::root(),
             String::from("/"),
             ProcessIds::kernel(),
+            raven_abi::types::umask::CMASK,
             default_limits(),
         )
     };
     note_process_created();
+    // C19: every address space owns the kernel sigcode page from creation. A userspace spawner
+    // maps its own image and top-of-user-space stack; this page sits below the randomized kernel
+    // stack window, so the two mappings can never share a page. `build_stack` and the lazy
+    // `ensure_sigcode_page` path then find the VMA already present.
+    let mut user_address_space = UserAddressSpace::new(address_space);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    install_sigcode(&mut user_address_space).map_err(|_| Errno::ENOMEM)?;
     let process = Arc::new(Process {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ids: Mutex::new(ids),
+        umask: AtomicU32::new(umask),
         path: String::from("child"),
         command: Mutex::new(String::from("child")),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
-        address_space: Mutex::new(Some(UserAddressSpace::new(address_space))),
+        address_space: Mutex::new(Some(user_address_space)),
+        program_break: Mutex::new(ProgramBreak::empty()),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -1004,10 +1192,11 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
+        capture_slots: Mutex::new(CaptureSlots::new()),
         personality: Mutex::new(PersonalityState::native()),
         pending_signals: Mutex::new(VecDeque::new()),
-        sigacts: Mutex::new(Box::new(SigActs::new())),
+        sigacts: Mutex::new(SigActs::new()),
+        fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
         signal_waiters: WaitQueue::new(),
@@ -1041,27 +1230,29 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
     Ok(process)
 }
 
-/// Create an unstarted child whose address space is a COW clone of `source`.
+/// Build the forked child's `Process` object in a callee frame.
 ///
-/// The handle table is forked with `HandleTable::fork_into`, so indices, generations, rights,
-/// retired slots and lineage nodes are preserved; the source's self-process handle is rewritten
-/// to the child. `NOFORK` mappings are absent and their verifiable object handles are closed in
-/// the child. The namespace and personality are copied. No thread is created.
-pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> {
-    let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
+/// `Process` is a multi-kilobyte value and the kernel stack is small. Keeping its construction
+/// temporary in this `#[inline(never)]` callee means [`new_forked_process`] runs the address-space
+/// clone, the handle copy and the signal seed with the construction frame already popped. The
+/// aarch64 fork path overflowed its 7-page kernel stack when the temporary shared that frame.
+#[inline(never)]
+fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> Arc<Process> {
     let personality = *source.personality.lock();
     let ids = ProcessIds::inherited(&source.ids.lock(), source.id);
     let limits = *source.limits.lock();
     let root = source.root.lock().clone();
     note_process_created();
-    let child = Arc::new(Process {
+    Arc::new(Process {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ids: Mutex::new(ids),
+        umask: AtomicU32::new(source.umask()),
         path: source.path.clone(),
         command: Mutex::new(source.command.lock().clone()),
         nice: AtomicI32::new(source.nice()),
         ctty: Mutex::new(source.ctty.lock().clone()),
         address_space: Mutex::new(Some(UserAddressSpace::new(address_space))),
+        program_break: Mutex::new(*source.program_break.lock()),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -1079,10 +1270,11 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
+        capture_slots: Mutex::new(CaptureSlots::new()),
         personality: Mutex::new(personality),
         pending_signals: Mutex::new(VecDeque::new()),
-        sigacts: Mutex::new(Box::new(**source.sigacts.lock())),
+        sigacts: Mutex::new((*source.sigacts.lock()).clone()),
+        fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
         signal_waiters: WaitQueue::new(),
@@ -1110,7 +1302,18 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
         child_user_ns: AtomicU64::new(0),
         maxrss_bytes: AtomicU64::new(0),
         child_maxrss_bytes: AtomicU64::new(0),
-    });
+    })
+}
+
+/// Create an unstarted child whose address space is a COW clone of `source`.
+///
+/// The handle table is forked with `HandleTable::fork_into`, so indices, generations, rights,
+/// retired slots and lineage nodes are preserved; the source's self-process handle is rewritten
+/// to the child. `NOFORK` mappings are absent and their verifiable object handles are closed in
+/// the child. The namespace and personality are copied. No thread is created.
+pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> {
+    let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
+    let child = build_forked_process(source, address_space);
 
     {
         let mut source_space = source.address_space.lock();
@@ -1118,6 +1321,27 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
         let mut child_space = child.address_space.lock();
         let child_space = child_space.as_mut().ok_or(Errno::ESRCH)?;
         child_space.fork_clone_from(source_space)?;
+        // A fork of a userspace-spawned image may predate its first caught signal; the child
+        // still owns the C19 page from creation, exactly like `PROC_CREATE`.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if child_space.vmas().find(SIGCODE_BASE).is_none() {
+            install_sigcode(child_space).map_err(|_| Errno::ENOMEM)?;
+        }
+    }
+
+    // FreeBSD `fork1` gives the child its parent's `p_sigacts` (above) and copies the forking
+    // thread's `td_sigmask`/`td_sigstk`. Raven starts the child's first thread later, so the
+    // per-thread half waits here until that `THREAD_CREATE`.
+    let forking_thread = crate::sched::current_thread()
+        .filter(|thread| Arc::ptr_eq(&thread.process, source))
+        .or_else(|| source.threads_live.lock().iter().find_map(Weak::upgrade));
+    if let Some(thread) = forking_thread {
+        *child.fork_signal.lock() = Some(ForkSignalState {
+            mask: thread.sig_blocked.load(Ordering::Acquire),
+            alt_sp: thread.sig_alt_sp.load(Ordering::Acquire),
+            alt_size: thread.sig_alt_size.load(Ordering::Acquire),
+            alt_flags: thread.sig_alt_flags.load(Ordering::Acquire),
+        });
     }
 
     let (nofork, inherited) = {
@@ -1289,6 +1513,41 @@ impl Process {
             .any(|thread| thread.signal_entry.load(Ordering::Acquire) != 0)
     }
 
+    /// True when at least one live thread does not mask `signo`.
+    ///
+    /// FreeBSD `sigtd` picks a thread whose `td_sigmask` does not contain the signal; when every
+    /// thread masks it, `tdsendsignal` holds the signal (`SIG_HOLD`) instead of applying the
+    /// default action. A process with no live thread is treated as accepting so a terminal
+    /// target still reaches its default action.
+    pub fn accepts_signal(&self, signo: u32) -> bool {
+        let bit = signal_bit(signo);
+        let mut any = false;
+        for thread in self.threads_live.lock().iter().filter_map(Weak::upgrade) {
+            any = true;
+            if thread.sig_blocked.load(Ordering::Acquire) & bit == 0 {
+                return true;
+            }
+        }
+        !any
+    }
+
+    /// Install the C19 sigcode trampoline page when the image has not mapped it yet.
+    ///
+    /// `build_stack` installs it for kernel-built exec images. A userspace spawner
+    /// (`raven_rt::spawn`, svcd services) maps its own image and stack, so the first caught
+    /// kernel signal installs the page before the frame's `sf_ra` can point at it. Repeated
+    /// deliveries see the existing VMA and return immediately.
+    pub fn ensure_sigcode_page(&self) -> Result<(), Errno> {
+        let mut slot = self.address_space.lock();
+        let Some(address_space) = slot.as_mut() else {
+            return Ok(());
+        };
+        if address_space.vmas().find(SIGCODE_BASE).is_some() {
+            return Ok(());
+        }
+        install_sigcode(address_space).map_err(|_| Errno::ENOMEM)
+    }
+
     /// Queue a signal, wake a `PROC_SIGRECV` waiter and kick every live thread.
     ///
     /// The kick is the PG-7 bridge from the kernel's per-process queue to libc's signal entry:
@@ -1312,23 +1571,76 @@ impl Process {
             value,
         });
         self.signal_waiters.wake_all();
-        self.kick_threads();
+        self.kick_threads(signo);
+    }
+
+    /// Queue a signal for one thread (`THREAD_SIGQUEUE`).
+    ///
+    /// FreeBSD `tdsendsignal` with a non-NULL `td` lands in `td_sigqueue`; `issignal` merges the
+    /// thread and process queues and `postsig` consumes the thread queue first. A masked record
+    /// stays held (no `EINTR`); `sigprocmask` re-checks it when the mask opens.
+    pub fn deliver_thread_signal(
+        thread: &Arc<Thread>,
+        signo: u32,
+        sender: u64,
+        code: u32,
+        uid: u32,
+        value: u64,
+    ) {
+        if thread.process.has_signal_entry() {
+            // The libc entry only consumes the process queue (`PROC_SIGRECV_EX`); keep a
+            // thread-directed send visible to it until the legacy registration is retired.
+            thread
+                .process
+                .queue_signal_info(signo, sender, code, uid, value);
+            return;
+        }
+        thread.pending_signals.lock().push_back(PendingSignal {
+            signo,
+            sender,
+            code,
+            uid,
+            value,
+        });
+        thread.process.signal_waiters.wake_all();
+        if thread.sig_blocked.load(Ordering::Acquire) & signal_bit(signo) != 0 {
+            return;
+        }
+        thread.signal_wake.store(true, Ordering::Release);
+        thread.kick_bits.fetch_or(KICK_CHECK, Ordering::AcqRel);
+        if thread.interruptible.load(Ordering::Acquire) {
+            let token = thread.block_token.load(Ordering::SeqCst);
+            let token = (token != 0).then_some(token);
+            let _ = crate::sched::wake(Arc::clone(thread), token, Errno::EINTR.to_ret());
+        }
     }
 
     /// Kick every live thread of this process with the signal-check bit.
-    fn kick_threads(&self) {
+    ///
+    /// A kick is meaningful when either libc registered the retired PG-7 entry or the process
+    /// has a kernel `sigaction` handler for `signo`; otherwise the record stays queued for
+    /// `PROC_SIGRECV` and no unrelated wait is disturbed.
+    fn kick_threads(&self, signo: u32) {
+        let kernel_handler = self.sigacts.lock().get(signo).is_caught();
+        let bit = signal_bit(signo);
         let mut threads = self.threads_live.lock();
         threads.retain(|weak| {
             let Some(thread) = weak.upgrade() else {
                 return false;
             };
-            // A kick is only meaningful after libc has registered the PG-7 entry. Without one
-            // the word would be consumed as a bare `EINTR` with no handler, so leave the signal
-            // in the process queue for `PROC_SIGRECV` and do not disturb an unrelated wait.
-            if thread.signal_entry.load(Ordering::Acquire) == 0 {
+            let legacy = thread.signal_entry.load(Ordering::Acquire) != 0;
+            // A thread that masks this signal keeps the record pending; only a thread that can
+            // accept it is kicked (FreeBSD `sigtd`). A legacy libc entry keeps the old
+            // queue-and-kick contract until that path is retired.
+            let accepts = thread.sig_blocked.load(Ordering::Acquire) & bit == 0;
+            if !legacy && (!kernel_handler || !accepts) {
                 return true;
             }
+            // The kernel sigaction path needs the sticky bit too: `deliver_kernel_signal` runs
+            // on every user return, but an interruptible wait must see the reason to return
+            // `EINTR` instead of a bare successful wake (FreeBSD `signotify`).
             thread.kick_bits.fetch_or(KICK_CHECK, Ordering::AcqRel);
+            thread.signal_wake.store(true, Ordering::Release);
             if thread.interruptible.load(Ordering::Acquire) {
                 let token = thread.block_token.load(Ordering::SeqCst);
                 let token = (token != 0).then_some(token);
@@ -1336,6 +1648,123 @@ impl Process {
             }
             true
         });
+    }
+
+    /// Pop the oldest signal that `blocked` does not mask and whose disposition is a user handler.
+    ///
+    /// FreeBSD `postsig` selects the action under `p_sigacts`; NetBSD `sigtd`/`sigismasked`
+    /// leaves a masked signal queued. A `SIG_IGN` record is dropped when `sigaction` installs the
+    /// ignore, so it is not selected here.
+    pub fn next_kernel_signal(&self, blocked: u64) -> Option<(PendingSignal, SigAction)> {
+        let thread = crate::sched::current_thread();
+        if let Some(thread) = &thread {
+            // The wait reason is consumed together with the delivery that returns to user; any
+            // signal still queued blocks again on its own pending record.
+            thread.signal_wake.store(false, Ordering::Release);
+        }
+        // A live legacy `SIG_SETUP` entry owns its own dispositions and consumes the process
+        // queue through `PROC_SIGRECV_EX`; the kernel table is not authoritative for it. Only a
+        // genuinely caught kernel record is delivered here in that mode, exactly as before the
+        // C19 migration completes.
+        if self.has_signal_entry() {
+            let sigacts = self.sigacts.lock();
+            let caught = |signal: &PendingSignal| {
+                blocked & signal_bit(signal.signo) == 0 && sigacts.get(signal.signo).is_caught()
+            };
+            let record = thread
+                .as_ref()
+                .and_then(|thread| take_queued_where(&thread.pending_signals, caught))
+                .or_else(|| take_queued_where(&self.pending_signals, caught))?;
+            let action = sigacts.get(record.signo);
+            if self.ensure_sigcode_page().is_err() {
+                exit_process(Errno::ENOMEM.to_ret() as i32);
+            }
+            return Some((record, action));
+        }
+        loop {
+            // FreeBSD `postsig` consumes the thread-directed queue (`td_sigqueue`) first, then
+            // the process queue (`p_sigqueue`).
+            let record = thread
+                .as_ref()
+                .and_then(|thread| take_queued(&thread.pending_signals, blocked))
+                .or_else(|| take_queued(&self.pending_signals, blocked))?;
+            let action = self.sigacts.lock().get(record.signo);
+            if action.handler == SIG_IGN {
+                // A record can outlive a `SIG_IGN` install only through the legacy path; drop it.
+                continue;
+            }
+            if action.is_caught() {
+                if self.ensure_sigcode_page().is_err() {
+                    exit_process(Errno::ENOMEM.to_ret() as i32);
+                }
+                return Some((record, action));
+            }
+            // SIG_DFL reached delivery only because the signal was held while masked. Apply the
+            // default action now, in `sigprocess` order, and keep looking for a handler signal.
+            match status::default_action(record.signo) {
+                None | Some(DefaultAction::Ignore) => continue,
+                Some(DefaultAction::Terminate) => {
+                    exit_process(status::signal_status(record.signo, false).wrapping_neg())
+                }
+                Some(DefaultAction::Core) => {
+                    exit_process(status::signal_status(record.signo, true).wrapping_neg())
+                }
+                Some(DefaultAction::Stop) => {
+                    self.apply_stop_default(record.signo);
+                    continue;
+                }
+                Some(DefaultAction::Continue) => {
+                    self.apply_continue_default();
+                    continue;
+                }
+            }
+        }
+    }
+
+    /// Apply a held `SIG_DFL` stop signal at delivery.
+    fn apply_stop_default(&self, signo: u32) {
+        if self.stop_signal.swap(signo, Ordering::AcqRel) == 0 {
+            self.stop_reported.store(false, Ordering::Release);
+        }
+        notify_parent(self, false);
+    }
+
+    /// Apply a held `SIG_DFL` continue signal at delivery.
+    fn apply_continue_default(&self) {
+        if self.stop_signal.swap(0, Ordering::AcqRel) != 0 {
+            self.continued.store(true, Ordering::Release);
+            self.stop_reported.store(false, Ordering::Release);
+        }
+        notify_parent(self, false);
+    }
+
+    /// Apply a held default-action signal for the calling thread after it unblocks it.
+    ///
+    /// FreeBSD `issignal` applies `SIG_DFL` only after `SIGSETNAND(pending, td_sigmask)`; a
+    /// signal that stayed masked must not terminate the process at generation time. Caught and
+    /// ignored records are left to the delivery path; only held defaults are consumed here.
+    pub fn apply_deferred_defaults(&self, blocked: u64) {
+        loop {
+            let thread = crate::sched::current_thread();
+            let record = thread
+                .as_ref()
+                .and_then(|thread| take_deferred(&thread.pending_signals, self, blocked))
+                .or_else(|| take_deferred(&self.pending_signals, self, blocked));
+            let Some(record) = record else {
+                return;
+            };
+            match status::default_action(record.signo) {
+                None | Some(DefaultAction::Ignore) => {}
+                Some(DefaultAction::Terminate) => {
+                    exit_process(status::signal_status(record.signo, false).wrapping_neg())
+                }
+                Some(DefaultAction::Core) => {
+                    exit_process(status::signal_status(record.signo, true).wrapping_neg())
+                }
+                Some(DefaultAction::Stop) => self.apply_stop_default(record.signo),
+                Some(DefaultAction::Continue) => self.apply_continue_default(),
+            }
+        }
     }
 
     /// Pop the oldest queued signal.
@@ -1351,10 +1780,10 @@ impl Process {
     /// FreeBSD `sigtd`, NetBSD `sigismasked`). No pop/requeue window exists.
     pub fn pop_signal_where(
         &self,
-        mut predicate: impl FnMut(&PendingSignal) -> bool,
+        predicate: impl FnMut(&PendingSignal) -> bool,
     ) -> Option<PendingSignal> {
         let mut pending = self.pending_signals.lock();
-        let index = pending.iter().position(|signal| predicate(signal))?;
+        let index = pending.iter().position(predicate)?;
         pending.remove(index)
     }
 
@@ -1363,16 +1792,98 @@ impl Process {
         !self.pending_signals.lock().is_empty()
     }
 
-    /// True when at least one queued signal matches `predicate`.
-    pub fn has_pending_signal_where(
-        &self,
-        mut predicate: impl FnMut(&PendingSignal) -> bool,
-    ) -> bool {
-        self.pending_signals
-            .lock()
-            .iter()
-            .any(|signal| predicate(signal))
+    /// Authoritative pending mask and record count for `thread`, whose own queue is included.
+    ///
+    /// The bit layout matches `sigprocmask` (signal 1 is bit 0). FreeBSD `sigpending` merges
+    /// `td_sigqueue` with `p_sigqueue`.
+    pub fn pending_snapshot(&self, thread: Option<&Thread>) -> (u64, usize) {
+        let mut mask = 0u64;
+        let mut count = 0usize;
+        for signal in self.pending_signals.lock().iter() {
+            mask |= signal_bit(signal.signo);
+            count = count.saturating_add(1);
+        }
+        if let Some(thread) = thread {
+            for signal in thread.pending_signals.lock().iter() {
+                mask |= signal_bit(signal.signo);
+                count = count.saturating_add(1);
+            }
+        }
+        (mask, count)
     }
+
+    /// Consume the oldest pending signal whose bit is in `set`, thread queue first.
+    pub fn pop_signal_for(&self, thread: Option<&Thread>, set: u64) -> Option<PendingSignal> {
+        if let Some(thread) = thread
+            && let Some(record) = take_from_queue_set(&thread.pending_signals, set)
+        {
+            return Some(record);
+        }
+        take_from_queue_set(&self.pending_signals, set)
+    }
+
+    /// True when a signal whose bit is in `set` is queued for the process or `thread`.
+    pub fn has_signal_for(&self, thread: Option<&Thread>, set: u64) -> bool {
+        let matches = |signal: &PendingSignal| set & signal_bit(signal.signo) != 0;
+        if let Some(thread) = thread
+            && thread.pending_signals.lock().iter().any(matches)
+        {
+            return true;
+        }
+        self.pending_signals.lock().iter().any(matches)
+    }
+
+    /// True when at least one queued signal matches `predicate`.
+    pub fn has_pending_signal_where(&self, predicate: impl FnMut(&PendingSignal) -> bool) -> bool {
+        self.pending_signals.lock().iter().any(predicate)
+    }
+}
+
+/// Remove the oldest queued signal the caller does not mask.
+fn take_queued(queue: &Mutex<VecDeque<PendingSignal>>, blocked: u64) -> Option<PendingSignal> {
+    let mut pending = queue.lock();
+    let index = pending
+        .iter()
+        .position(|signal| blocked & signal_bit(signal.signo) == 0)?;
+    pending.remove(index)
+}
+
+/// Remove the oldest queued signal matching `predicate`.
+fn take_queued_where(
+    queue: &Mutex<VecDeque<PendingSignal>>,
+    mut predicate: impl FnMut(&PendingSignal) -> bool,
+) -> Option<PendingSignal> {
+    let mut pending = queue.lock();
+    let index = pending.iter().position(&mut predicate)?;
+    pending.remove(index)
+}
+
+/// Remove the oldest queued signal whose bit is in `set`.
+fn take_from_queue_set(queue: &Mutex<VecDeque<PendingSignal>>, set: u64) -> Option<PendingSignal> {
+    let mut pending = queue.lock();
+    let index = pending
+        .iter()
+        .position(|signal| set & signal_bit(signal.signo) != 0)?;
+    pending.remove(index)
+}
+
+/// Remove the oldest queued `SIG_DFL` signal whose default action is not ignore.
+fn take_deferred(
+    queue: &Mutex<VecDeque<PendingSignal>>,
+    process: &Process,
+    blocked: u64,
+) -> Option<PendingSignal> {
+    let sigacts = process.sigacts.lock();
+    let mut pending = queue.lock();
+    let index = pending.iter().position(|signal| {
+        blocked & signal_bit(signal.signo) == 0
+            && sigacts.get(signal.signo).handler == SIG_DFL
+            && !matches!(
+                status::default_action(signal.signo),
+                None | Some(DefaultAction::Ignore)
+            )
+    })?;
+    pending.remove(index)
 }
 
 /// Reparent every live child of `parent` to PID 1 (init).
@@ -1404,6 +1915,9 @@ pub fn reparent_children(parent: &Process) -> usize {
 /// accumulated time and the parent's signal queue.
 pub fn notify_parent(process: &Process, sigchld: bool) {
     let ppid = process.ids.lock().ppid;
+    if s194_trace() {
+        kprintln!("s194: notify-parent child={} parent={}", process.id, ppid);
+    }
     let Some(parent) = lookup_pid(ppid) else {
         return;
     };
@@ -1443,47 +1957,48 @@ pub fn init_available(cmdline: &CmdLine) -> bool {
     initfs::lookup(path).is_some()
 }
 
-/// S44 first-increment kernel test: the per-process disposition table, install/read/clear and
-/// the exec reset (`SIG_DFL` for handlers, `SIG_IGN` retained). Runs before PID 1 and exits QEMU.
-fn sigacts_selftest() -> ! {
-    fn fail(message: &str) -> ! {
-        kprintln!("s44: sigacts failed {message}");
-        crate::boot::exit_qemu(0x11);
-    }
+/// C19 sigacts selftest rows: install, read back, clear, and `execsigs`.
+///
+/// Returns the failing step name, or `None` when every row holds. Split from the
+/// exit path so the host `_ut` test can prove the same rows without QEMU.
+fn sigacts_selftest_check() -> Option<&'static str> {
     let mut table = SigActs::new();
     let handler = SigAction {
         handler: 0x1234,
-        mask: [0; 2],
+        mask: 0,
         flags: 0,
-        restorer: 0,
     };
-    if table.install(status::SIGUSR1, handler).is_err() {
-        fail("install");
+    table.set(status::SIGUSR1, handler);
+    if table.get(status::SIGUSR1) != handler {
+        return Some("readback");
     }
-    match table.get(status::SIGUSR1) {
-        Some(action) if action.handler == 0x1234 => {}
-        _ => fail("readback"),
+    table.set(status::SIGUSR1, SigAction::default_action());
+    if table.get(status::SIGUSR1).handler != SIG_DFL {
+        return Some("clear readback");
     }
-    if table.install(status::SIGKILL, handler).is_ok() {
-        fail("SIGKILL accepted");
-    }
-    if table.install(status::SIGUSR1, SigAction::DEFAULT).is_err() {
-        fail("clear");
-    }
-    match table.get(status::SIGUSR1) {
-        Some(action) if action.handler == SIG_DFL => {}
-        _ => fail("clear readback"),
-    }
-    if table.install(status::SIGTERM, SigAction::IGNORE).is_err()
-        || table.install(status::SIGUSR1, handler).is_err()
-    {
-        fail("exec setup");
-    }
+    table.set(status::SIGUSR1, handler);
+    table.set(
+        status::SIGTERM,
+        SigAction {
+            handler: SIG_IGN,
+            mask: 0,
+            flags: 0,
+        },
+    );
     table.exec_reset();
-    match (table.get(status::SIGUSR1), table.get(status::SIGTERM)) {
-        (Some(handler_action), Some(ignore_action))
-            if handler_action.handler == SIG_DFL && ignore_action.handler == SIG_IGN => {}
-        _ => fail("exec reset"),
+    if table.get(status::SIGUSR1).handler != SIG_DFL
+        || table.get(status::SIGTERM).handler != SIG_IGN
+    {
+        return Some("exec reset");
+    }
+    None
+}
+
+/// Run the sigacts selftest before PID 1 and exit QEMU through the C5 protocol.
+fn sigacts_selftest() -> ! {
+    if let Some(step) = sigacts_selftest_check() {
+        kprintln!("s44: sigacts failed {step}");
+        crate::boot::exit_qemu(0x11);
     }
     kprintln!("s44: sigacts table ok");
     crate::boot::exit_qemu(0x10);
@@ -1494,17 +2009,19 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
     if cmdline.get("s44-sigactscheck").is_some() {
         sigacts_selftest();
     }
-    if cmdline.get("s192-size").is_some() {
-        kprintln!(
-            "s192: process={} sigacts={} capture={} waitq={} handle={} ids={} namespace={}",
-            core::mem::size_of::<Process>(),
-            core::mem::size_of::<SigActs>(),
-            core::mem::size_of::<CaptureSlots>(),
-            core::mem::size_of::<WaitQueue>(),
-            core::mem::size_of::<HandleTable<Object>>(),
-            core::mem::size_of::<ProcessIds>(),
-            core::mem::size_of::<Namespace>(),
-        );
+    // K657-1: `programbreak-selftest=1` runs the process-break adapter check on a throw-away
+    // address space before `/init`. The x86-64 selftest exits QEMU through the C5 protocol.
+    #[cfg(target_arch = "x86_64")]
+    if cmdline.get("programbreak-selftest").is_some() {
+        crate::memory::program_break_selftest::run();
+        crate::boot::exit_qemu(0x10);
+    }
+    // S786: `aspace-selftest=1` checks the address-space fault-resolution contract on live
+    // objects before `/init` runs.
+    #[cfg(target_arch = "x86_64")]
+    if cmdline.get("aspace-selftest").is_some() {
+        crate::memory::uspace_selftest::run();
+        crate::boot::exit_qemu(0x10);
     }
     let path = cmdline.get("init").unwrap_or("/init");
     let entry = initfs::lookup(path).ok_or(ProcessError::NoInit)?;
@@ -1530,7 +2047,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
     };
     let address_space = AddressSpace::new().map_err(ProcessError::Map)?;
     let mut user_address_space = UserAddressSpace::new(address_space);
-    load_segments(&mut user_address_space, &elf, data, 0)?;
+    let image_end = load_segments(&mut user_address_space, &elf, data, 0)?;
     let path_bytes = path.as_bytes();
     let argv: [&[u8]; 1] = [path_bytes];
     let aux = StackAuxv {
@@ -1538,18 +2055,29 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         base: 0,
         entry: elf.entry(),
         phnum: elf.phnum() as u64,
+        libc: 0,
     };
-    let user_stack = build_stack(&mut user_address_space, path_bytes, &argv, &[], &ids, aux)?;
+    let user_stack = build_stack(
+        &mut user_address_space,
+        path_bytes,
+        &argv,
+        &[],
+        &[],
+        &ids,
+        aux,
+    )?;
 
     note_process_created();
     let process = Arc::new(Process {
         id,
         ids: Mutex::new(ids),
+        umask: AtomicU32::new(raven_abi::types::umask::CMASK),
         path: String::from(path),
         command: Mutex::new(String::from(path)),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(Some(user_address_space)),
+        program_break: Mutex::new(ProgramBreak::new(image_end)),
         handles: Mutex::new(HandleTable::new()),
         exit_code: AtomicI32::new(0),
         threads: AtomicU32::new(0),
@@ -1567,10 +2095,11 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         scheme_waiters: WaitQueue::new(),
         active_requests: Mutex::new(alloc::vec::Vec::new()),
         client_requests: Mutex::new(alloc::vec::Vec::new()),
-        capture_slots: Mutex::new(Box::new(CaptureSlots::new())),
+        capture_slots: Mutex::new(CaptureSlots::new()),
         personality: Mutex::new(PersonalityState::native()),
         pending_signals: Mutex::new(VecDeque::new()),
-        sigacts: Mutex::new(Box::new(SigActs::new())),
+        sigacts: Mutex::new(SigActs::new()),
+        fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
         signal_waiters: WaitQueue::new(),
@@ -1622,10 +2151,12 @@ fn load_segments(
     elf: &Elf<'_>,
     data: &[u8],
     bias: u64,
-) -> Result<(), ProcessError> {
+) -> Result<u64, ProcessError> {
     let plan =
         raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy).map_err(ProcessError::Elf)?;
+    let mut image_end = 0u64;
     for step in plan {
+        image_end = image_end.max(step.vaddr.saturating_add(step.len));
         address_space
             .vmas_mut()
             .insert(step.vaddr, step.len, step.prot, Backing::Anonymous)
@@ -1638,7 +2169,7 @@ fn load_segments(
     // instruction-cache line here.
     #[cfg(target_arch = "aarch64")]
     crate::arch::mmu::icache_invalidate_all();
-    Ok(())
+    Ok(image_end)
 }
 
 fn map_step(
@@ -1705,10 +2236,12 @@ pub(crate) fn load_segments_from_user(
     image_base: u64,
     image_len: u64,
     bias: u64,
-) -> Result<(), ProcessError> {
+) -> Result<u64, ProcessError> {
     let plan =
         raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy).map_err(ProcessError::Elf)?;
+    let mut image_end = 0u64;
     for step in plan {
+        image_end = image_end.max(step.vaddr.saturating_add(step.len));
         address_space
             .vmas_mut()
             .insert(step.vaddr, step.len, step.prot, Backing::Anonymous)
@@ -1719,7 +2252,7 @@ pub(crate) fn load_segments_from_user(
     // The just-written code pages must be visible to instruction fetch before EL0 runs.
     #[cfg(target_arch = "aarch64")]
     crate::arch::mmu::icache_invalidate_all();
-    Ok(())
+    Ok(image_end)
 }
 
 fn map_step_from_user(
@@ -1829,6 +2362,8 @@ pub(crate) struct StackAuxv {
     pub(crate) entry: u64,
     /// `AT_PHNUM`: the main image's program-header count.
     pub(crate) phnum: u64,
+    /// Initfs archive offset of `libc.so.1` (`AT_RAVEN_LIBC`), or zero.
+    pub(crate) libc: u64,
 }
 
 fn build_stack(
@@ -1836,6 +2371,7 @@ fn build_stack(
     path: &[u8],
     argv: &[&[u8]],
     envp: &[&[u8]],
+    cwd: &[u8],
     ids: &ProcessIds,
     aux: StackAuxv,
 ) -> Result<u64, ProcessError> {
@@ -1859,6 +2395,10 @@ fn build_stack(
     const AT_HWCAP2: u64 = 26;
     const AT_EXECFN: u64 = 31;
     const AT_MINSIGSTKSZ: u64 = 51;
+    /// The Raven cwd slot consumed by the libc start (`raven-sys` `AT_RAVEN_CWD`).
+    const AT_RAVEN_CWD: u64 = 0x7005;
+    /// Initfs archive offset of `libc.so.1`, consumed by the dynamic loader.
+    const AT_RAVEN_LIBC: u64 = 0x7007;
     const PHENT: u64 = 56;
     const ARG_MAX: usize = 128 * 1024;
     const MAX_COUNT: usize = 4096;
@@ -1912,6 +2452,14 @@ fn build_stack(
 
     let platform_address = place_bytes(&mut buffer, &mut cursor, stack_base, platform.as_bytes())?;
     let path_address = place_bytes(&mut buffer, &mut cursor, stack_base, path)?;
+    // The caller's working directory survives `execve` (POSIX) but lives in userspace; the
+    // request carries it and it becomes the new image's `AT_RAVEN_CWD`. An empty cwd keeps the
+    // historical `0` slot, which the libc start treats as "no startup cwd".
+    let cwd_address = if cwd.is_empty() {
+        0
+    } else {
+        place_bytes(&mut buffer, &mut cursor, stack_base, cwd)?
+    };
     let mut argv_addresses = Vec::new();
     argv_addresses
         .try_reserve(argv.len())
@@ -1927,7 +2475,7 @@ fn build_stack(
         env_addresses.push(place_bytes(&mut buffer, &mut cursor, stack_base, variable)?);
     }
 
-    let auxv_pairs = 19usize;
+    let auxv_pairs = 21usize;
     let words = 1usize
         .checked_add(argv.len())
         .and_then(|total| total.checked_add(1))
@@ -1987,6 +2535,8 @@ fn build_stack(
         (AT_HWCAP2, 0),
         (AT_EXECFN, path_address),
         (AT_MINSIGSTKSZ, 8192),
+        (AT_RAVEN_CWD, cwd_address),
+        (AT_RAVEN_LIBC, aux.libc),
     ] {
         write_word(&mut buffer, &mut block_cursor, key)?;
         write_word(&mut buffer, &mut block_cursor, value)?;
@@ -2045,7 +2595,48 @@ fn build_stack(
             .map_err(ProcessError::Map)?;
         page = page.saturating_add(1);
     }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    install_sigcode(address_space)?;
     Ok(sp0)
+}
+
+/// Install the C19 sigcode page at [`SIGCODE_BASE`] in `address_space`.
+///
+/// The page is read-only+exec and anonymous, so `release`/`free_user_frames` reclaim its frame.
+/// The handler's `sf_ra` points at the first byte; returning runs `mov eax, SIGRETURN; syscall`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn install_sigcode(address_space: &mut UserAddressSpace) -> Result<(), ProcessError> {
+    address_space
+        .vmas_mut()
+        .insert(
+            SIGCODE_BASE,
+            PAGE,
+            (prot::READ | prot::EXEC) as u8,
+            Backing::Anonymous,
+        )
+        .map_err(|_| ProcessError::BadAddress)?;
+    let mut mapper = address_space.mapper().map_err(ProcessError::Map)?;
+    let virt = VirtAddr::new(SIGCODE_BASE).ok_or(ProcessError::BadAddress)?;
+    let physical = frame::alloc_zeroed_frame().ok_or(ProcessError::OutOfFrames)?;
+    let destination = frame::phys_to_virt(physical);
+    if destination.is_null() {
+        let _ = frame::free_frame(physical);
+        return Err(ProcessError::OutOfFrames);
+    }
+    // SAFETY: `destination` is a fresh zeroed frame mapped through the HHDM; `SIGCODE` is a
+    // static byte array no longer than the page.
+    unsafe {
+        core::ptr::copy_nonoverlapping(SIGCODE.as_ptr(), destination, SIGCODE.len());
+    }
+    mapper
+        .map(
+            virt,
+            PhysAddr(physical.0),
+            PageFlags::user_rx(),
+            PageSize::Size4K,
+        )
+        .map_err(ProcessError::Map)?;
+    Ok(())
 }
 
 /// Place one NUL-terminated string below `cursor` and return its user address.
@@ -2134,10 +2725,9 @@ fn cleanup_evidence(process: &Process) -> bool {
 /// [`UserAddressSpace::release`], which switches CR3 to the kernel root: a foreign caller
 /// (terminating another process, reaping an unstarted child) must keep its own CR3, because it
 /// returns to user mode through `sysret`.  The cold path frees the target's frames and page
-/// tables without switching, which is safe because user threads run only on CPU 0 in a
-/// non-preemptible kernel: the caller is the only running user thread, so the target's root is
-/// not active anywhere, and none of its blocked or runnable threads can be switched to (the
-/// scheduler filter drops them).
+/// tables without switching, after [`crate::sched::quiesce_process`] has proved that no thread of
+/// the target is current on any CPU; the scheduler filter drops its runnable threads from the
+/// run queues.
 ///
 /// The per-exit evidence prints (`s24`/`s25`/`s21`/`s36` counters) belong to the dying
 /// thread's own exit path and run in that context only; a foreign caller skips them (an
@@ -2157,10 +2747,27 @@ fn cmdline_has(key: &str) -> bool {
     })
 }
 
+/// S194 teardown-stage trace, enabled by `s194-trace` on the kernel command line.
+pub(crate) fn s194_trace() -> bool {
+    cmdline_has("s194-trace")
+}
+
 fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     if process.torn_down.swap(true, Ordering::AcqRel) {
         return;
     }
+    if s194_trace() {
+        kprintln!(
+            "s194: teardown start pid={} own={}",
+            process.id,
+            own_context
+        );
+    }
+    // FreeBSD `exit1`/NetBSD `exit_lwps`: every sibling stops before the vmspace is released.
+    // `terminate_once` has already published `exiting` and asked the other CPUs to reschedule;
+    // wait until none of them is still current, so no thread can execute user code (or read a
+    // TLS block) while the address space and its frames are freed.
+
     // The pid registry keeps a weak zombie entry until `PROC_WAIT_EX` reaps the status; a weak
     // entry whose process is gone is removed by `lookup_pid`.
     // Fail pending scheme requests and remove the registry entries while the server page tables
@@ -2542,14 +3149,26 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
 /// used only by this terminal path, which no syscall can race on the boot CPU), and every wake
 /// releases the queue before taking the scheduler lock.
 fn wake_process_waiters(process: &Arc<Process>) {
+    if s194_trace() {
+        kprintln!("s194: wake-owned pid={}", process.id);
+    }
     // Process-owned queues.
     let _ = process.signal_waiters.wake_process(process.id);
     let _ = process.child_waiters.wake_process(process.id);
     let _ = process.scheme_waiters.wake_process(process.id);
+    if s194_trace() {
+        kprintln!("s194: wake-futex pid={}", process.id);
+    }
     // Futex buckets are global.
     crate::syscall::futex::remove_process(process.id);
+    if s194_trace() {
+        kprintln!("s194: wake-sleepers pid={}", process.id);
+    }
     // Per-CPU sleep lists hold an `Arc<Thread>` until the deadline.
     crate::sched::cancel_process_sleepers(process.id);
+    if s194_trace() {
+        kprintln!("s194: wake-handles pid={}", process.id);
+    }
 
     // Resources reachable from the dying table.  A blocked syscall keeps its object `Arc`, so
     // the object is still live even after this table is replaced.  IRQ objects are collected and
@@ -2588,6 +3207,9 @@ fn wake_process_waiters(process: &Arc<Process>) {
             _ => {}
         });
     }
+    if s194_trace() {
+        kprintln!("s194: wake-processes pid={}", process.id);
+    }
     // A thread of the dying process may wait on another live process's queue through a pid, not
     // a handle: `PROC_WAIT_EX`/`waitpid` keeps only the child pid, and libc closes the fork
     // handle. Sweep every live process's queues by waiter process id so that thread is woken and
@@ -2602,9 +3224,15 @@ fn wake_process_waiters(process: &Arc<Process>) {
         let _ = other.signal_waiters.wake_process(process.id);
         let _ = other.scheme_waiters.wake_process(process.id);
     }
+    if s194_trace() {
+        kprintln!("s194: wake-all-queues pid={}", process.id);
+    }
     // Object queues (pipe, duplex, memory page waiters, console, record locks) are not reachable
     // from the dying handle table; the global queue registry reaches every live queue.
     let _ = crate::sched::wait::WaitQueue::wake_all_queues_for_process(process.id);
+    if s194_trace() {
+        kprintln!("s194: wake-objects pid={}", process.id);
+    }
     for irq in irqs {
         if !irq_held_elsewhere(process, &irq) {
             irq.retire();
@@ -2733,6 +3361,9 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     // path now runs with IF enabled, so mask interrupts for this lock/wake section; otherwise a
     // timer tick on the same CPU can spin on the scheduler lock held here. The long address-space
     // release below stays interruptible so a target CPU can take a TLB IPI.
+    if s194_trace() {
+        kprintln!("s194: terminate pid={} own={}", process.id, own_context);
+    }
     let irq = crate::sync::critical();
     let mut state = process.state.lock();
     if *state == ProcessState::Exited {
@@ -2750,14 +3381,42 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     // reschedule so it observes `exiting` at its next scheduling point instead of returning to
     // user mode. The local CPU handles its own threads through the normal exit path.
     crate::sched::request_reschedule_all(crate::sched::smp::percpu::this_cpu());
-    reparent_children(process);
-    robust::walk_process(process);
-    wake_process_waiters(process);
-    let _ = process.waiters.wake_all();
+    // `state` is no longer needed: the process is terminal and published. Drop it before the
+    // quiesce wait so a sibling in a syscall cannot block on a lock this thread holds.
     drop(state);
+    // FreeBSD `exit1`/NetBSD `exit_lwps`: every sibling stops before the process releases its
+    // address space or signals its parent. The other CPUs have the reschedule request before this
+    // wait; the per-CPU slot lock makes the terminal check and `current` publish atomic, so no
+    // sibling can be switched in once the scan finds none.
+    crate::sched::quiesce_process(process);
+    if s194_trace() {
+        kprintln!("s194: after-quiesce pid={}", process.id);
+    }
+    reparent_children(process);
+    if s194_trace() {
+        kprintln!("s194: after-reparent pid={}", process.id);
+    }
+    robust::walk_process(process);
+    if s194_trace() {
+        kprintln!("s194: after-robust pid={}", process.id);
+    }
+    wake_process_waiters(process);
+    if s194_trace() {
+        kprintln!("s194: after-wake-waiters pid={}", process.id);
+    }
+    let _ = process.waiters.wake_all();
+    if s194_trace() {
+        kprintln!("s194: after-proc-waiters pid={}", process.id);
+    }
     crate::process::tty::hangup_session_leader(process);
+    if s194_trace() {
+        kprintln!("s194: after-tty pid={}", process.id);
+    }
     notify_parent(process, true);
     crate::event::notify_source(Arc::as_ptr(process) as usize as u64);
+    if s194_trace() {
+        kprintln!("s194: after-event pid={}", process.id);
+    }
     drop(irq);
     teardown(process, code, own_context);
     true
@@ -2765,10 +3424,9 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
 
 /// Process-wide `EXIT`: terminate every thread, tear down once, then exit the caller.
 ///
-/// Other threads of the process never run user code again: the scheduler drops any runnable
-/// thread of a terminal process, and a woken thread re-checks the flag before returning to user
-/// mode.  Since user threads run only on the boot CPU inside a non-preemptible kernel, no other
-/// thread is executing while this syscall runs, so the address space can be released here.
+/// Other threads of the process never run user code again: `terminate_once` waits in
+/// [`crate::sched::quiesce_process`] until every sibling is off-CPU before any release, and a
+/// woken thread re-checks `exiting` before returning to user mode.
 pub fn exit_process(code: i32) -> ! {
     if let Some(process) = current() {
         let _ = robust::walk_thread();
@@ -2923,27 +3581,90 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
 
 /// Terminate the current process because of a user page fault.
 pub fn page_fault(cr2: u64, rip: u64) -> ! {
-    let (path, pid, ppid, sig_entry) = match current() {
-        Some(process) => {
-            let ids = *process.ids.lock();
-            let sig_entry = crate::sched::current_thread()
-                .map_or(0, |thread| thread.signal_entry.load(Ordering::Acquire));
-            (process.path.clone(), process.id, ids.ppid, sig_entry)
-        }
-        None => (String::new(), 0, 0, 0),
-    };
+    let (path, command, pid, ppid, sig_entry, last_syscall, last_pc, user_entry, user_stack) =
+        match current() {
+            Some(process) => {
+                let ids = *process.ids.lock();
+                let thread = crate::sched::current_thread();
+                let sig_entry = thread
+                    .as_ref()
+                    .map_or(0, |thread| thread.signal_entry.load(Ordering::Acquire));
+                (
+                    process.path.clone(),
+                    process.command.lock().clone(),
+                    process.id,
+                    ids.ppid,
+                    sig_entry,
+                    process.last_syscall.load(Ordering::Acquire),
+                    process.last_pc.load(Ordering::Acquire),
+                    thread.as_ref().map_or(0, |thread| thread.user_entry),
+                    thread.as_ref().map_or(0, |thread| thread.user_stack),
+                )
+            }
+            None => (String::new(), String::new(), 0, 0, 0, 0, 0, 0, 0),
+        };
     // K495 rev180: the fault address alone does not identify the process or the instruction that
     // caused it. The SIG_SETUP entry is the caller address the kernel would resume a delivered
     // signal at; printing it with the fault RIP distinguishes a bad child exit from a bad signal
-    // resume (Ken's SIG_SETUP class).
+    // resume (Ken's SIG_SETUP class). The last syscall number and its user PC separate a startup
+    // control-transfer fault from a libc/syscall-return fault (S752-4a).
+    // S752-4a probe: the exception frame for an interrupt from ring 3 lands at the top of the
+    // current kernel stack (TSS rsp0 = kernel_stack_top). Read the interrupted user rsp and dump
+    // the return-address words under it so a zero-RIP control transfer can be mapped to its
+    // caller.
+    let mut user_rsp = 0u64;
+    let mut fault_frame_rdi = 0u64;
+    let mut fault_frame_rip = 0u64;
+    let mut read_base = 0u64;
+    let mut words = [0u64; 8];
+    let mut stack_read = Err(Errno::EFAULT);
+    let mut running_cr3 = 0u64;
+    let mut thread_cr3 = 0u64;
+    if let Some(thread) = crate::sched::current_thread() {
+        running_cr3 = crate::sched::context::read_cr3();
+        thread_cr3 = thread.cr3;
+        let frame_base = thread.kernel_stack_top.saturating_sub(176);
+        // SAFETY: the kernel stack is mapped and the ISR frame occupies its top 176 bytes; the
+        // address is aligned and readable in kernel mode.
+        user_rsp =
+            unsafe { core::ptr::read_volatile(frame_base.saturating_add(160) as *const u64) };
+        // SAFETY: `frame_base` is the top-of-stack ISR frame; the rdi slot is inside it and the
+        // address is aligned and readable in kernel mode.
+        fault_frame_rdi =
+            unsafe { core::ptr::read_volatile(frame_base.saturating_add(72) as *const u64) };
+        // SAFETY: the same ISR frame holds the interrupted RIP at this fixed offset.
+        fault_frame_rip =
+            unsafe { core::ptr::read_volatile(frame_base.saturating_add(136) as *const u64) };
+        read_base = user_rsp.saturating_sub(16);
+        let bytes = unsafe {
+            // SAFETY: `words` is a live array; the byte view covers exactly its size.
+            core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), size_of::<[u64; 8]>())
+        };
+        if let Ok(slice) = UserSlice::new(read_base, bytes.len() as u64) {
+            stack_read = copy_from_user(bytes, slice);
+        }
+    }
     kprintln!(
-        "process: {} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x}",
+        "process: {} command={} pid={} ppid={} killed by page fault at 0x{:x} rip=0x{:x} sig_entry=0x{:x} last_syscall={} last_pc=0x{:x} user_entry=0x{:x} user_stack=0x{:x} fault_rsp=0x{:x} fault_rdi=0x{:x} fault_frame_rip=0x{:x} read_base=0x{:x} cr3=0x{:x} thread_cr3=0x{:x} stack_read={:?} stack={:x?}",
         path,
+        command,
         pid,
         ppid,
         cr2,
         rip,
-        sig_entry
+        sig_entry,
+        last_syscall,
+        last_pc,
+        user_entry,
+        user_stack,
+        user_rsp,
+        fault_frame_rdi,
+        fault_frame_rip,
+        read_base,
+        running_cr3,
+        thread_cr3,
+        stack_read,
+        words
     );
     exit_current(-11)
 }
