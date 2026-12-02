@@ -144,6 +144,15 @@ pub fn replace_image_from_user(
         base: interpreter_bias,
         entry: main_entry,
         phnum: elf.phnum() as u64,
+        // The bootstrap initfs carries the dynamic libc next to the loader. Publishing its
+        // archive offset lets the loader map it zero-copy instead of asking the post-pivot file
+        // server for a path the UFS root may not have.
+        libc: match &interpreter {
+            Some(_) => crate::initfs::lookup("/lib/libc.so.1")
+                .map(|entry| entry.data_offset)
+                .unwrap_or(0),
+            None => 0,
+        },
     };
     let ids = *caller.ids.lock();
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
