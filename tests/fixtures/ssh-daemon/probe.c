@@ -244,7 +244,7 @@ start_sshd(const char *name, const char *shape, int port, const char *log)
 	}
 	argv[index++] = port_text;
 	argv[index++] = (char *)"-f";
-	if (mutation != NULL || 1)
+	if (mutation != NULL && strcmp(mutation, "config") == 0)
 		argv[index++] = (char *)"/nonexistent/sshd_config";
 	else
 		argv[index++] = (char *)"/etc/ssh/sshd_config";
