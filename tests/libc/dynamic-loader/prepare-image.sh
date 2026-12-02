@@ -23,4 +23,7 @@ if [ -f "$work/hello" ] && [ -f "$work/hello-dyn" ]; then
     if [ -f "$work/ossl" ]; then
         "$inject" --offset 17408 "$work/root.img" put "$work/ossl" /bin/k135ossl --mode 0755
     fi
+    if [ -f "$work/stream" ]; then
+        "$inject" --offset 17408 "$work/root.img" put "$work/stream" /bin/k135stream --mode 0755
+    fi
 fi

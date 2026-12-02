@@ -74,6 +74,17 @@ if [ -f "$t1/lib/libcrypto.a" ] && [ -d "$t1_headers/openssl" ]; then
         "$sysroot/usr/lib/crtn.o" -o "$out/ossl"
 fi
 
+"$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" \
+    -std=gnu11 -O1 -g0 -D__ravenbsd__=1 -D__unix__=1 \
+    -c tests/libc/dynamic-loader/fixtures/stream.c -o "$out/stream.o"
+
+"$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
+    -nostdlib -nostartfiles -static -T tests/libc/target/x86_64.ld \
+    -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
+    "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" "$out/stream.o" \
+    -L"$sysroot/usr/lib" -lc -lclang_rt.builtins \
+    "$sysroot/usr/lib/crtn.o" -o "$out/stream"
+
 for binary in hello hello-dyn; do
     [ -x "$out/$binary" ] || { echo "dynamic-loader: $binary not built" >&2; exit 2; }
 done

@@ -73,6 +73,13 @@ else
     grep -aE 'fault-regs|ssh-keygen|KEYGEN=' "$logdir/probe-serial.log" | tail -5 >&2
     status=1
 fi
+if grep -q 'STREAM=PASS' "$logdir/probe-serial.log"; then
+    echo "PASS K600-123-1: the exec child read the blocking multi-megabyte stream"
+else
+    echo "FAIL K600-123-1: the exec child did not read the blocking stream:" >&2
+    grep -aE 'k135stream|STREAMRC=' "$logdir/probe-serial.log" | tail -5 >&2
+    status=1
+fi
 
 if [ "$status" -eq 0 ]; then
     echo "dynamic-loader: PASSED"

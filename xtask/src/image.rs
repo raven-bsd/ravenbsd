@@ -95,6 +95,8 @@ fn stage_dynamic_root(root: &Path, arch: Arch, profile: &Profile, ufs: &Path) ->
             destination,
             &ufs_inject::PutOptions {
                 mode: Some(0o755),
+                uid: Some(0),
+                gid: Some(0),
                 parents: true,
                 ..ufs_inject::PutOptions::default()
             },
