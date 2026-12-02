@@ -1047,6 +1047,17 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         });
     }
     let args: Vec<&str> = manifest.args.iter().map(String::as_str).collect();
+    raven_rt::println!(
+        "svcd-dbg: spawn {} argc={} arglens={:?} env={}",
+        manifest.name,
+        args.len(),
+        manifest
+            .args
+            .iter()
+            .map(String::len)
+            .collect::<alloc::vec::Vec<usize>>(),
+        manifest.env.len()
+    );
     let environment: Vec<String> = manifest
         .env
         .iter()
