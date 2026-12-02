@@ -1,0 +1,13 @@
+Reason: platform: a Canadian cross builds a compiler that runs on the target host, so the build-time driver cannot be executed on the build machine to dump specs; the driver uses its built-in specs
+Class: platform
+--- a/gcc/Makefile.in
++++ b/gcc/Makefile.in
+@@ -2262,8 +2262,7 @@
+ # Dump a specs file to make -B./ read these specs over installed ones.
+ $(SPECS): xgcc$(exeext)
+-	$(GCC_FOR_TARGET) -dumpspecs > tmp-specs
+-	mv tmp-specs $(SPECS)
++	@rm -f $@
+ 
+ # We do want to create an executable named `xgcc', so we can use it to
+ # compile libgcc2.a.

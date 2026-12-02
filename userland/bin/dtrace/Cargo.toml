@@ -15,6 +15,7 @@ raven-dtrace-user = { path = "../../../crates/raven-dtrace-user" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 raven-rt = { path = "../../rt" }
+raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 
 [lints]
 workspace = true

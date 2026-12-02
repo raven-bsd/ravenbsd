@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# S85m: the 0.1.0 UFS image boot gate. Builds the 0.1.0-ufs image, boots it
-# under QEMU for the requested accelerator, and asserts a read-write UFS root,
-# a login session with a marker command and a clean poweroff. Serials, image
-# hashes and the manifest are written under tickets/evidence/artifacts/S85m/.
+# S786: the 0.1.0 UFS image boot and remote-access gate. Boots the two-disk
+# 0.1.0-ufs preflight image for the requested accelerator and vCPU count and
+# asserts the UFS2 read-write root, the brush login, the host-to-guest SSH
+# command leg with a wrong-password refusal, marker persistence and a clean
+# poweroff. The KVM `-smp 4` cell also enforces the strict DR-72 boot budget.
+#
+# The ESP is the sibling `build/<arch>/0.1.0-ufs-root.img` preflight pair: the
+# builder writes the ESP to `--output` and the UFS root disk next to it.
 
 set -eu
 
@@ -28,20 +32,28 @@ find_prjmgmt() {
 
 arch=x86_64
 accel=
+smp=
 mutation=none
 out=
+image=
+disk=
+runs=1
 
 usage() {
     cat <<'EOF'
 usage:
-  run.sh --accel kvm|tcg [--arch x86_64] [--mutation none|root-readonly] [--out DIR]
+  run.sh --accel kvm|tcg --smp N [--arch x86_64] [--reuse-image ESP]
+         [--disk ROOT] [--mutation none|root-readonly] [--runs N] [--out DIR]
   run.sh --help
 
-  --accel    QEMU accelerator; kvm requires an accessible /dev/kvm
-  --arch     image architecture (only x86_64 is produced by 0.1.0-ufs)
-  --mutation root-readonly attaches the UFS root read-only; the gate must fail
-             at the ufs-mount stage
-  --out      evidence directory (default tickets/evidence/artifacts/S85m)
+  --accel        QEMU accelerator; kvm requires an accessible /dev/kvm
+  --smp          vCPU count passed to QEMU (`-smp N`)
+  --reuse-image  existing 0.1.0-ufs ESP; skip the image build
+  --disk         existing UFS root disk (default the builder sibling)
+  --mutation     root-readonly attaches the UFS root read-only; the gate must
+                 fail at the ufs-mount stage
+  --runs         repeat the same cell N times (KVM-4 boot-budget runs)
+  --out          evidence directory (default tickets/evidence/artifacts/S786)
 EOF
 }
 
@@ -49,7 +61,11 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --arch) arch=$2; shift 2 ;;
         --accel) accel=$2; shift 2 ;;
+        --smp) smp=$2; shift 2 ;;
+        --reuse-image) image=$2; shift 2 ;;
+        --disk) disk=$2; shift 2 ;;
         --mutation) mutation=$2; shift 2 ;;
+        --runs) runs=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
@@ -57,13 +73,20 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$accel" ] || { usage >&2; exit 2; }
+[ -n "$smp" ] || { usage >&2; exit 2; }
 case "$accel" in
     kvm|tcg) ;;
-    *) echo "s85m: unsupported accelerator $accel" >&2; exit 2 ;;
+    *) echo "gate: unsupported accelerator $accel" >&2; exit 2 ;;
 esac
 case "$arch" in
     x86_64) ;;
-    *) echo "s85m: unsupported arch $arch" >&2; exit 2 ;;
+    *) echo "gate: unsupported arch $arch" >&2; exit 2 ;;
+esac
+case "$smp" in
+    ''|*[!0-9]*) echo "gate: invalid smp count $smp" >&2; exit 2 ;;
+esac
+case "$runs" in
+    ''|*[!0-9]*) echo "gate: invalid run count $runs" >&2; exit 2 ;;
 esac
 
 if [ -z "$out" ]; then
@@ -72,49 +95,75 @@ if [ -z "$out" ]; then
     else
         prjmgmt=$(find_prjmgmt "$root_logical" || find_prjmgmt "$root") || prjmgmt=
         [ -n "$prjmgmt" ] || {
-            echo "s85m: cannot locate ravenbsd-prjmgmt; set RAVEN_PRJMGMT" >&2
+            echo "gate: cannot locate ravenbsd-prjmgmt; set RAVEN_PRJMGMT" >&2
             exit 2
         }
     fi
-    out=$prjmgmt/tickets/evidence/artifacts/S85m
+    out=$prjmgmt/tickets/evidence/artifacts/S786
 fi
 mkdir -p "$out"
 
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/gate_ut.py" >"$out/unit-tests.log" 2>&1 || {
-    echo "s85m: FAIL stage=unit-tests log=$out/unit-tests.log" >&2
+    echo "gate: FAIL stage=unit-tests log=$out/unit-tests.log" >&2
     tail -n 20 "$out/unit-tests.log" >&2
     exit 1
 }
 
-esp=$root/build/s85m/$arch/0.1.0-ufs-esp.img
-disk=$root/build/$arch/0.1.0-ufs-root.img
-mkdir -p "$root/build/s85m/$arch"
-
-echo "s85m: building profile 0.1.0-ufs for $arch"
-if ! (cd "$root" && cargo xtask image --arch "$arch" --profile 0.1.0-ufs --output "$esp") \
-    >"$out/image-build-$arch-$accel.log" 2>&1; then
-    echo "s85m: FAIL stage=image log=$out/image-build-$arch-$accel.log" >&2
-    tail -n 20 "$out/image-build-$arch-$accel.log" >&2
-    exit 1
-fi
-for image in "$esp" "$disk"; do
-    if [ ! -f "$image" ]; then
-        echo "s85m: FAIL stage=image missing $image" >&2
+if [ -n "$image" ]; then
+    case "$image" in
+        /*) ;;
+        *) image=$root/$image ;;
+    esac
+else
+    image=$root/build/s786/$arch/0.1.0-ufs-esp.img
+    mkdir -p "$root/build/s786/$arch"
+    echo "gate: building profile 0.1.0-ufs for $arch"
+    if ! (cd "$root" && cargo xtask image --arch "$arch" --profile 0.1.0-ufs --output "$image") \
+        >"$out/image-build-$arch-$accel-smp$smp.log" 2>&1; then
+        echo "gate: FAIL stage=image log=$out/image-build-$arch-$accel-smp$smp.log" >&2
+        tail -n 20 "$out/image-build-$arch-$accel-smp$smp.log" >&2
         exit 1
     fi
-done
+fi
 
-set +e
-python3 "$here/gate.py" \
-    --arch "$arch" \
-    --accel "$accel" \
-    --mutation "$mutation" \
-    --esp "$esp" \
-    --disk "$disk" \
-    --root "$root" \
-    --out "$out"
-status=$?
-set -e
+[ -f "$image" ] || { echo "gate: missing image $image" >&2; exit 1; }
+if [ -z "$disk" ]; then
+    disk=$root/build/$arch/0.1.0-ufs-root.img
+else
+    case "$disk" in
+        /*) ;;
+        *) disk=$root/$disk ;;
+    esac
+fi
+[ -f "$disk" ] || { echo "gate: missing root disk $disk" >&2; exit 1; }
+
+status=0
+total_timeout=300
+ssh_timeout=240
+if [ "$accel" = tcg ]; then
+    total_timeout=1700
+    ssh_timeout=1400
+fi
+run=1
+while [ "$run" -le "$runs" ]; do
+    tag=
+    if [ "$runs" -gt 1 ]; then
+        tag=run$run
+    fi
+    python3 "$here/gate.py" \
+        --arch "$arch" \
+        --accel "$accel" \
+        --smp "$smp" \
+        --mutation "$mutation" \
+        --esp "$image" \
+        --disk "$disk" \
+        --root "$root" \
+        --out "$out" \
+        --total-timeout "$total_timeout" \
+        --ssh-timeout "$ssh_timeout" \
+        --tag "$tag" || status=$?
+    run=$((run + 1))
+done
 
 if [ "$mutation" != none ] && [ "$status" -eq 1 ]; then
     echo "mutation: $mutation rejected by the gate (expected)"

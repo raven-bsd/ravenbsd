@@ -12,6 +12,7 @@ rust-version = "1.97"
 
 [dependencies]
 raven-abi = { path = "../raven-abi" }
+raven-dtrace-core = { path = "../raven-dtrace-core" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 raven-rt = { path = "../../userland/rt" }
