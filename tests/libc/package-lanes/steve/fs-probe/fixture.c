@@ -77,6 +77,19 @@ int main(void) {
 
     struct stat st;
     errno = 0;
+    rc = stat("/tmp/fsprobe", &st);
+    printf("STAT_TIMES=%d atime=%ld mtime=%ld\n", rc < 0 ? errno : 0,
+           rc == 0 ? (long)st.st_atime : -1L,
+           rc == 0 ? (long)st.st_mtime : -1L);
+
+    errno = 0;
+    int dfd = open("/tmp", O_RDONLY | O_DIRECTORY);
+    int cfd = dfd < 0 ? -1 : openat(dfd, "fsprobe", O_RDONLY);
+    printf("OPENAT_DIRFD=%d rc=%d\n", dfd < 0 ? errno : 0, cfd < 0 ? errno : 0);
+    if (cfd >= 0) close(cfd);
+    if (dfd >= 0) close(dfd);
+
+    errno = 0;
     rc = fstat(0, &st);
     printf("FSTAT0=%d", rc < 0 ? errno : 0);
     if (rc == 0) printf(" mode=%o", (unsigned)st.st_mode);
