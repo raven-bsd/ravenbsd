@@ -21,6 +21,7 @@
 #include <sys/wait.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -195,6 +196,12 @@ static int run_listener(const struct Round *round, int ready_fd, int report_fd) 
         || memcmp(request, REQUEST, strlen(REQUEST)) != 0) {
         return fail(round->label, "listener read");
     }
+    {
+        struct timespec banner_delay;
+        banner_delay.tv_sec = 0;
+        banner_delay.tv_nsec = 500000000L;
+        (void)nanosleep(&banner_delay, NULL);
+    }
     if (write_all(connection, REPLY, strlen(REPLY)) != (int)strlen(REPLY)) {
         return fail(round->label, "listener write");
     }
@@ -299,6 +306,27 @@ static int run_round(const struct Round *round, int settle_ms) {
     }
     if (write_all(client, REQUEST, strlen(REQUEST)) != (int)strlen(REQUEST)) {
         return fail(round->label, "client write");
+    }
+    {
+        struct pollfd waiting;
+        waiting.fd = client;
+        waiting.events = POLLIN;
+        waiting.revents = 0;
+        int ready = 0;
+        for (int attempt = 0; attempt < 30; attempt++) {
+            ready = poll(&waiting, 1, 100);
+            if (ready > 0 && (waiting.revents & POLLIN) != 0) {
+                break;
+            }
+        }
+        if (ready <= 0 || (waiting.revents & POLLIN) == 0) {
+            say_fields(
+                "loopback: %s: client poll ready=%ld revents=%ld\n",
+                round->label,
+                (long)ready,
+                (long)waiting.revents);
+            return fail(round->label, "client poll");
+        }
     }
     if (read_all(client, reply, strlen(REPLY)) != (int)strlen(REPLY)
         || memcmp(reply, REPLY, strlen(REPLY)) != 0) {
