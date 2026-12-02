@@ -9777,14 +9777,3 @@ copied = "2026-11-29"
 modified = true
 notes = "K652: literal transpile of the donor body; YESEXPR/NOEXPR come from nl_langinfo, both are compiled REG_EXTENDED|REG_NOSUB and matched in yes/no order, a failed compile returns -1. The C string body is unchanged; NULL reads as the empty response instead of reaching regexec."
 
-[[import]]
-path = "libc/ravenlibc/crates/raven-libc/src/__stack_chk_guard.rs"
-upstream = "freebsd"
-upstream_path = "lib/libc/secure/libc_stack_protector.c"
-upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
-license = "BSD-2-Clause"
-tier = "A"
-copied = "2026-11-29"
-modified = true
-notes = "K652: the __fail body of __stack_chk_fail is a literal transpile (block every signal but SIGABRT, syslog LOG_CRIT, reset SIGABRT to SIG_DFL, raise it, _exit(127)); the guard storage and the start-path store around it are original shell code."
-
