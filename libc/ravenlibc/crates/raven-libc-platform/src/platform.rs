@@ -32,6 +32,48 @@ use crate::path::special::{special_fd, target_fd};
 use crate::stat::StatSource;
 use crate::xlat;
 
+/// One `utimensat` timestamp update.
+///
+/// The filesystem protocol carries whole seconds (`SetTime::Set`) or the server clock
+/// (`SetTime::Now`); a caller's nanosecond field is accepted and truncated to the wire's
+/// second precision, exactly as `Platform::utime` already does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeUpdate {
+    /// Set the timestamp to this many seconds since the Unix epoch.
+    Set(i64),
+    /// Set the timestamp to the server's current clock value.
+    Now,
+    /// Leave the timestamp unchanged.
+    Omit,
+}
+
+impl TimeUpdate {
+    const fn wire(self) -> SetTime {
+        match self {
+            Self::Set(seconds) => SetTime::Set(seconds),
+            Self::Now => SetTime::Now,
+            Self::Omit => SetTime::Omit,
+        }
+    }
+}
+
+/// Decode one POSIX timespec into a [`TimeUpdate`].
+///
+/// `UTIME_NOW`/`UTIME_OMIT` are the FreeBSD `-1`/`-2` sentinels; any other nanosecond
+/// field outside `0..1_000_000_000` is `EINVAL`.
+pub fn decode_time(sec: i64, nsec: i64) -> Result<TimeUpdate, Errno> {
+    if nsec == raven_libc_abi::stat::UTIME_NOW as i64 {
+        return Ok(TimeUpdate::Now);
+    }
+    if nsec == raven_libc_abi::stat::UTIME_OMIT as i64 {
+        return Ok(TimeUpdate::Omit);
+    }
+    if !(0..1_000_000_000).contains(&nsec) {
+        return Err(Errno(raven_libc_abi::errno::EINVAL as u16));
+    }
+    Ok(TimeUpdate::Set(sec))
+}
+
 /// Process resource limits kept in libc (`RLIMIT_NOFILE` for the fd table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rlimits {
@@ -1306,6 +1348,37 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             path: &resolved.abs,
             atime: atime.map_or(SetTime::Omit, SetTime::Set),
             mtime: mtime.map_or(SetTime::Omit, SetTime::Set),
+            follow: true,
+        })
+    }
+
+    /// `utimensat` through `OP_UTIMENS` relative to `dirfd`.
+    pub fn utimensat(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        atime: TimeUpdate,
+        mtime: TimeUpdate,
+        follow: bool,
+    ) -> Result<(), Errno> {
+        let resolved = self.absolute_at(dirfd, path)?;
+        self.root_call(Call::Utimens {
+            path: &resolved,
+            atime: atime.wire(),
+            mtime: mtime.wire(),
+            follow,
+        })
+    }
+
+    /// `futimens` through `OP_UTIMENS` on the descriptor's remembered path.
+    pub fn futimens(&self, fd: i32, atime: TimeUpdate, mtime: TimeUpdate) -> Result<(), Errno> {
+        let reference = self.get(fd)?;
+        let path = reference.path().ok_or(Errno::EOPNOTSUPP)?;
+        drop(reference);
+        self.root_call(Call::Utimens {
+            path: &path,
+            atime: atime.wire(),
+            mtime: mtime.wire(),
             follow: true,
         })
     }

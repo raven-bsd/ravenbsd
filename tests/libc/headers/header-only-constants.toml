@@ -3374,3 +3374,33 @@ owner = "K601"
 name = "EXEC_PAGESIZE"
 reason = "Linux <asm/param.h> executable page size; the value follows the target page size and has no C36 row."
 owner = "K601"
+
+[[constant]]
+name = "ECRYPTFS_SUPER_MAGIC"
+reason = "Linux <linux/magic.h> filesystem identifier; the name starts with E but it is not an errno value."
+owner = "K601"
+
+[[constant]]
+name = "EFIVARFS_MAGIC"
+reason = "Linux <linux/magic.h> filesystem identifier; the name starts with E but it is not an errno value."
+owner = "K601"
+
+[[constant]]
+name = "EFS_SUPER_MAGIC"
+reason = "Linux <linux/magic.h> filesystem identifier; the name starts with E but it is not an errno value."
+owner = "K601"
+
+[[constant]]
+name = "EXT2_SUPER_MAGIC"
+reason = "Linux <linux/magic.h> filesystem identifier; the name starts with E but it is not an errno value."
+owner = "K601"
+
+[[constant]]
+name = "EXT3_SUPER_MAGIC"
+reason = "Linux <linux/magic.h> filesystem identifier; the name starts with E but it is not an errno value."
+owner = "K601"
+
+[[constant]]
+name = "EXT4_SUPER_MAGIC"
+reason = "Linux <linux/magic.h> filesystem identifier; the name starts with E but it is not an errno value."
+owner = "K601"
