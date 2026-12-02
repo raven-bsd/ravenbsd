@@ -141,6 +141,29 @@ impl<S: SignalSink> Pty<S> {
         take(&mut self.to_slave, buffer, self.eof)
     }
 
+    /// Live readiness level for one endpoint (`GET_READY`).
+    ///
+    /// The endpoint is writable while the pair is alive. It is readable exactly when the
+    /// endpoint's queue holds a byte or the pair is hung up; a poller that sees zero must not
+    /// issue a read, because the read would block in the server. The level is computed from
+    /// live state, never cached.
+    #[must_use]
+    pub fn readiness(&self, slave: bool) -> u32 {
+        let queue = if slave {
+            &self.to_slave
+        } else {
+            &self.to_master
+        };
+        let mut bits = raven_proto_tty::READY_WRITABLE;
+        if !queue.is_empty() || self.eof {
+            bits |= raven_proto_tty::READY_READABLE;
+        }
+        if self.eof {
+            bits |= raven_proto_tty::READY_HUP;
+        }
+        bits
+    }
+
     /// Discard all pending input and output bytes.
     pub fn flush(&mut self) -> u32 {
         let pending = self

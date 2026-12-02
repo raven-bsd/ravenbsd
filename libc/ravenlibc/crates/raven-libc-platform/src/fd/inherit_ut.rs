@@ -12,7 +12,7 @@ use crate::Platform;
 use crate::backend::FakeSys;
 use crate::fd::inherit::{
     ENTRY_LEN_V4, ENTRY_LEN_V5, FDMAP_MAGIC, FDMAP_VERSION, FDMAP_VERSION_V1, FDMAP_VERSION_V4,
-    FdMap, FdMapEntry, HEADER_LEN, NO_PATH, entry_handle, transferable,
+    FdMap, FdMapEntry, HEADER_LEN, NO_PATH, entry_handle, exec_status, transferable,
 };
 use crate::fd::ofd::{OfdKind, SocketEndpoint, SocketMeta};
 
@@ -376,4 +376,16 @@ fn exec_shell_slave_ofd_refs_reach_zero_after_stdio_close() {
     );
     assert!(platform.get(3).is_err());
     assert!(platform.get(4).is_err());
+}
+
+#[test]
+fn exec_clears_nonblock_on_standard_descriptors_only() {
+    let nonblock = raven_libc_abi::fcntl::O_NONBLOCK as u32;
+    let status = nonblock | 2; // O_NONBLOCK | O_RDWR
+    for fd in 0..=2 {
+        assert_eq!(exec_status(fd, status), 2, "fd {fd} must block after exec");
+    }
+    // A non-standard descriptor keeps the exact inherited flags.
+    assert_eq!(exec_status(3, status), status);
+    assert_eq!(exec_status(9, 2), 2);
 }

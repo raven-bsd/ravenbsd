@@ -250,6 +250,13 @@ standalone = false
 ring = 1
 
 [[header]]
+path = "bits/pthread_types.h"
+owner = "C37"
+status = "owned"
+standalone = true
+ring = 1
+
+[[header]]
 path = "bits/dirent.h"
 owner = "C37"
 status = "owned"
@@ -1699,3 +1706,124 @@ owner = "C55"
 status = "owned"
 standalone = true
 ring = 1
+
+# K601: public header compatibility for the K600 package gate.
+
+[[header]]
+path = "memory.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "utmp.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sgtty.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "argz.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "mcheck.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/timex.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "net/if_dl.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "obstack.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/version.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/types.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/futex.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/unistd.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "linux/fd.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "asm/types.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/disk/bsd.h"
+owner = "C37"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/disklabel.h"
+owner = "C37"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/ioccom.h"
+owner = "C37"
+status = "owned"
+standalone = true
+ring = 2
