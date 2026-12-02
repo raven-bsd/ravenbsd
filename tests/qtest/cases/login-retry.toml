@@ -187,7 +187,7 @@ send = "printf 'ps1=%s\\n' \"$PS1\"\n"
 delay_ms = 100
 
 [[step]]
-wait = '^ps1=.*38;5;183.*raven#.*$'
+wait = '^ps1=\\\[\\e\[38;5;183m\\\]/\\\[\\e\[0m\\\]$'
 timeout_secs = 30
 
 [[step]]
