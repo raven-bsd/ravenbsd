@@ -20,7 +20,7 @@ def parse_args(argv):
     parser.add_argument(
         "--scenario",
         required=True,
-        choices=("marker-only", "fixed-timestamp", "slow-kernel-start"),
+        choices=("marker-only", "fixed-timestamp", "slow-kernel-start", "slow-complete-login"),
     )
     parser.add_argument("--serial", required=True, help="QEMU serial value from @SERIAL@")
     return parser.parse_args(argv)
@@ -50,9 +50,16 @@ def main(argv):
             if args.scenario == "fixed-timestamp":
                 connection.sendall(b"boot_ms=1\n")
                 time.sleep(5.2)
-            else:
+            elif args.scenario == "slow-kernel-start":
                 time.sleep(1.2)
             connection.sendall(b"login: ")
+            time.sleep(0.1)
+            connection.sendall(b"Password: ")
+            if args.scenario == "slow-complete-login":
+                time.sleep(5.2)
+            else:
+                time.sleep(0.1)
+            connection.sendall(b"raven# ")
         time.sleep(0.2)
     finally:
         connection.close()

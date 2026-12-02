@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# 0.1.0 release boot-time gate: QEMU start -> getty `login:` marker, firmware included.
+# 0.1.0 release boot-time gate: QEMU start -> getty `login:` marker, then the release root/raven
+# login -> `raven# ` brush prompt, firmware included.
 #
 # Boots the release profile with the requested architecture and accelerator, five times by
-# default, and fails a run that misses the login marker, prints a panic, times out, or takes
-# 5000 ms or more from QEMU start (firmware included). The full-boot threshold is DR-72. The
+# default, and fails a run that misses the login marker, does not complete the brush login,
+# prints a panic, times out, or takes 5000 ms or more from QEMU start (firmware included) to
+# either the login marker or the completed brush prompt. The full-boot threshold is DR-72. The
 # x86_64 KVM release row also fails when the kernel banner to login takes 1000 ms or more
 # (the DR-72 kernel startup gate); the TCG cells report that value because DR-48 defines the
 # kernel-entry row under KVM and TCG is the stress environment. The x86_64 cell uses the S89
@@ -21,14 +23,15 @@
 #   sh tests/boot/0.1.0-gate/run.sh --mutation fake-login-marker
 #   sh tests/boot/0.1.0-gate/run.sh --mutation fixed-timestamp
 #   sh tests/boot/0.1.0-gate/run.sh --mutation slow-kernel-start
+#   sh tests/boot/0.1.0-gate/run.sh --mutation slow-complete-login
 #
 # The runner writes serial transcripts and the summary under --out (default
 # build/boot-gate/<arch>-<accel>). Evidence copies belong in the prjmgmt ticket artifacts,
 # never in this product tree.
 #
-# Exit: 0 when every run is clean and the maximum full boot is under 5000 ms, with the KVM
-# kernel startup also under 1000 ms; 1 when the cell fails its gate or a mutation was not
-# caught; 2 for usage, build or infrastructure errors.
+# Exit: 0 when every run is clean and both the boot-to-login and the completed brush prompt
+# are under 5000 ms, with the KVM kernel startup also under 1000 ms; 1 when the cell fails its
+# gate or a mutation was not caught; 2 for usage, build or infrastructure errors.
 
 set -eu
 
@@ -99,8 +102,9 @@ if [ -n "$mutation" ]; then
             scenario=slow-kernel-start
             mutation_budget_args="--kernel-budget-ms 1000"
             ;;
+        slow-complete-login) scenario=slow-complete-login ;;
         *)
-            refuse "unknown --mutation: $mutation (expected fake-login-marker, fixed-timestamp or slow-kernel-start)"
+            refuse "unknown --mutation: $mutation (expected fake-login-marker, fixed-timestamp, slow-kernel-start or slow-complete-login)"
             ;;
     esac
     out=${out:-build/boot-gate/mutation-$mutation}
@@ -133,6 +137,15 @@ if [ -n "$mutation" ]; then
         [ "$measured" -ge 1000 ] ||
             refuse "mutation measured ${measured} ms kernel startup; the slow stream was accepted (log $log)"
         printf 'mutation: slow kernel startup measured %s ms; the kernel budget rejected it\n' \
+            "$measured"
+    elif [ "$mutation" = slow-complete-login ]; then
+        measured=$(printf '%s\n' "$output" | sed -n 's/^complete_ms=//p')
+        case "$measured" in
+            '' | *[!0-9]*) refuse "mutation produced no complete_ms (log $log)" ;;
+        esac
+        [ "$measured" -ge 5000 ] ||
+            refuse "mutation measured ${measured} ms complete login; the slow login was accepted (log $log)"
+        printf 'mutation: slow complete login measured %s ms; the complete-login budget rejected it\n' \
             "$measured"
     else
         printf 'mutation: fake login marker rejected by the kernel-banner check\n'
@@ -225,10 +238,12 @@ PY
 esac
 
 summary=$out/summary.tsv
-printf 'run\tboot_ms\tkernel_ms\tstartup_ms\texit\tlog\n' >"$summary"
+printf 'run\tboot_ms\tcomplete_ms\tkernel_ms\tstartup_ms\texit\tlog\n' >"$summary"
 boots=$out/boot-ms.txt
+completes=$out/complete-ms.txt
 startups=$out/startup-ms.txt
 : >"$boots"
+: >"$completes"
 : >"$startups"
 kernel_budget_args=
 if [ "$arch" = x86_64 ] && [ "$accel" = kvm ]; then
@@ -270,6 +285,7 @@ while [ "$run" -le "$runs" ]; do
     fi
 
     boot_ms=$(printf '%s\n' "$output" | sed -n 's/^boot_ms=//p')
+    complete_ms=$(printf '%s\n' "$output" | sed -n 's/^complete_ms=//p')
     kernel_ms=$(printf '%s\n' "$output" | sed -n 's/^kernel_ms=//p')
     startup_ms=$(printf '%s\n' "$output" | sed -n 's/^startup_ms=//p')
     kernel_id=$(printf '%s\n' "$output" | sed -n 's/^kernel_id=//p')
@@ -282,11 +298,12 @@ while [ "$run" -le "$runs" ]; do
         0)
             clean=$((clean + 1))
             printf '%s\n' "$boot_ms" >>"$boots"
+            printf '%s\n' "$complete_ms" >>"$completes"
             printf '%s\n' "$startup_ms" >>"$startups"
-            printf 'boot-gate: run=%s boot_ms=%s kernel_ms=%s startup_ms=%s kernel_id=%s\n' \
-                "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$kernel_id"
-            printf '%s\t%s\t%s\t%s\t0\t%s\n' \
-                "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$log" >>"$summary"
+            printf 'boot-gate: run=%s boot_ms=%s complete_ms=%s kernel_ms=%s startup_ms=%s kernel_id=%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$kernel_id"
+            printf '%s\t%s\t%s\t%s\t%s\t0\t%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$log" >>"$summary"
             ;;
         *)
             failed=$((failed + 1))
@@ -294,32 +311,47 @@ while [ "$run" -le "$runs" ]; do
                 '' | *[!0-9]*) ;;
                 *) printf '%s\n' "$boot_ms" >>"$boots" ;;
             esac
+            case "$complete_ms" in
+                '' | *[!0-9]*) ;;
+                *) printf '%s\n' "$complete_ms" >>"$completes" ;;
+            esac
             case "$startup_ms" in
                 '' | *[!0-9]*) ;;
                 *) printf '%s\n' "$startup_ms" >>"$startups" ;;
             esac
-            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s startup_ms=%s log=%s\n' \
-                "$run" "$result" "${boot_ms:-none}" "${startup_ms:-none}" "$log" >&2
+            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s complete_ms=%s startup_ms=%s log=%s\n' \
+                "$run" "$result" "${boot_ms:-none}" "${complete_ms:-none}" "${startup_ms:-none}" "$log" >&2
             [ -z "$output" ] || printf '%s\n' "$output" >&2
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$result" "$log" >>"$summary"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$result" "$log" >>"$summary"
             ;;
     esac
     run=$((run + 1))
 done
 
 count=$(awk 'NF {n++} END {print n+0}' "$boots")
+complete_count=$(awk 'NF {n++} END {print n+0}' "$completes")
 if [ "$clean" -eq 0 ]; then
-    printf 'boot-gate: GATE FAIL: no clean run reached the login marker under 5000 ms (%s attempted)\n' \
+    printf 'boot-gate: GATE FAIL: no clean run reached the login marker and completed the login under 5000 ms (%s attempted)\n' \
         "$runs" >&2
 fi
 if [ "$count" -eq 0 ]; then
     printf 'boot-gate: GATE FAIL: no run reported a boot time (%s attempted)\n' "$runs" >&2
     exit 1
 fi
+if [ "$complete_count" -eq 0 ]; then
+    printf 'boot-gate: GATE FAIL: no run reported a complete-login time (%s attempted)\n' "$runs" >&2
+    exit 1
+fi
 min=$(sort -n "$boots" | head -n 1)
 max=$(sort -n "$boots" | tail -n 1)
 median=$(sort -n "$boots" | awk '{v[NR]=$1} END {
+    if (NR % 2) print v[(NR + 1) / 2]
+    else print int((v[NR / 2] + v[NR / 2 + 1]) / 2)
+}')
+complete_min=$(sort -n "$completes" | head -n 1)
+complete_max=$(sort -n "$completes" | tail -n 1)
+complete_median=$(sort -n "$completes" | awk '{v[NR]=$1} END {
     if (NR % 2) print v[(NR + 1) / 2]
     else print int((v[NR / 2] + v[NR / 2 + 1]) / 2)
 }')
@@ -333,6 +365,10 @@ printf 'boot-gate: commit=%s arch=%s accel=%s smp=%s runs=%s clean=%s failed=%s 
 printf 'boot-gate: boot_ms min=%s median=%s max=%s\n' "$min" "$median" "$max"
 printf 'boot-gate: boot_s min=%s median=%s max=%s\n' \
     "$(seconds "$min")" "$(seconds "$median")" "$(seconds "$max")"
+printf 'boot-gate: complete_ms min=%s median=%s max=%s\n' \
+    "$complete_min" "$complete_median" "$complete_max"
+printf 'boot-gate: complete_s min=%s median=%s max=%s\n' \
+    "$(seconds "$complete_min")" "$(seconds "$complete_median")" "$(seconds "$complete_max")"
 if [ "$arch" = x86_64 ] && [ "$accel" = kvm ]; then
     printf 'boot-gate: startup_ms max=%s (KVM kernel gate)\n' "$startup_max"
 else
@@ -345,8 +381,13 @@ if [ "$clean" -ne "$runs" ]; then
     exit 1
 fi
 if [ "$max" -ge 5000 ]; then
-    printf 'boot-gate: GATE FAIL: max %s ms >= 5000 ms including firmware (summary %s)\n' \
+    printf 'boot-gate: GATE FAIL: boot-to-login max %s ms >= 5000 ms including firmware (summary %s)\n' \
         "$max" "$summary" >&2
+    exit 1
+fi
+if [ "$complete_max" -ge 5000 ]; then
+    printf 'boot-gate: GATE FAIL: complete-login max %s ms >= 5000 ms including firmware (summary %s)\n' \
+        "$complete_max" "$summary" >&2
     exit 1
 fi
 if [ "$arch" = x86_64 ] && [ "$accel" = kvm ] && [ "$startup_max" -ge 1000 ]; then
@@ -355,9 +396,9 @@ if [ "$arch" = x86_64 ] && [ "$accel" = kvm ] && [ "$startup_max" -ge 1000 ]; th
     exit 1
 fi
 if [ "$arch" = x86_64 ] && [ "$accel" = kvm ]; then
-    printf 'boot-gate: GATE PASS: %s/%s clean boots, max %s ms < 5000 ms including firmware, max startup %s ms < 1000 ms\n' \
-        "$clean" "$runs" "$max" "$startup_max"
+    printf 'boot-gate: GATE PASS: %s/%s clean boots, boot-to-login max %s ms, complete-login max %s ms < 5000 ms including firmware, max startup %s ms < 1000 ms\n' \
+        "$clean" "$runs" "$max" "$complete_max" "$startup_max"
 else
-    printf 'boot-gate: GATE PASS: %s/%s clean boots, max %s ms < 5000 ms including firmware, startup %s ms reported\n' \
-        "$clean" "$runs" "$max" "$startup_max"
+    printf 'boot-gate: GATE PASS: %s/%s clean boots, boot-to-login max %s ms, complete-login max %s ms < 5000 ms including firmware, startup %s ms reported\n' \
+        "$clean" "$runs" "$max" "$complete_max" "$startup_max"
 fi

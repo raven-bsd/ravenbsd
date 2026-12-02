@@ -5,9 +5,11 @@
 
 Spawns one QEMU process, reads its serial stream as bytes from a Unix socket, and measures
 host wall time from immediately before the spawn (QEMU start, firmware included) to the first
-`login:` bytes. The guest cannot influence the clock: only the host monotonic timer is used.
+`login:` bytes, then completes the release root/raven login and timestamps the first `raven# `
+brush prompt. The guest cannot influence the clock: only the host monotonic timer is used.
 
-The 0.1.0 full-boot gate is DR-72: from QEMU start, firmware included, under five seconds.
+The 0.1.0 full-boot gate is DR-72: from QEMU start to the brush prompt, firmware included and
+the login completed, under five seconds. Boot-to-login must also be under five seconds.
 The KVM release row also enforces the kernel startup budget (kernel banner to login, after
 firmware) under one second; --kernel-budget-ms selects it, and 0 only reports the value.
 
@@ -26,9 +28,13 @@ import sys
 import time
 
 MARKER = b"login:"
+PASSWORD = re.compile(rb"(?i)password:")
+PROMPT = b"raven# "
 KERNEL_BANNER = b"RavenBSD kernel 0.1 ("
 KERNEL_ID = re.compile(rb"RavenBSD kernel 0\.1 \([^)]*\) ([0-9A-Za-z_-]+) ")
 BOOT_BUDGET_MS = 5000
+LOGIN_USER = b"root\n"
+LOGIN_PASSWORD = b"raven\n"
 FORBIDDEN = re.compile(
     rb"(?i)panic|EXCEPTION|SegmentOutsideUserRange|BadElf|Traceback"
 )
@@ -120,6 +126,9 @@ def main(argv):
 
     kernel_ns = None
     login_ns = None
+    complete_ns = None
+    sent_login = False
+    sent_password = False
     reason = "timeout before the login marker"
     sock.settimeout(0.02)
     deadline = start + int(args.timeout * 1_000_000_000)
@@ -132,22 +141,38 @@ def main(argv):
                 chunk = sock.recv(65536)
             except socket.timeout:
                 if process.poll() is not None:
-                    reason = "QEMU exited before the login marker"
+                    reason = "QEMU exited before the login dialogue completed"
                     break
                 continue
             except OSError:
-                reason = "QEMU serial closed before the login marker"
+                reason = "QEMU serial closed before the login dialogue completed"
                 break
             if not chunk:
-                reason = "QEMU serial closed before the login marker"
+                reason = "QEMU serial closed before the login dialogue completed"
                 break
             log.write(chunk)
             log.flush()
             data.extend(chunk)
             if kernel_ns is None and KERNEL_BANNER in data:
                 kernel_ns = time.monotonic_ns()
-            if MARKER in data:
+            if not sent_login and MARKER in data:
                 login_ns = time.monotonic_ns()
+                try:
+                    sock.sendall(LOGIN_USER)
+                except OSError:
+                    reason = "cannot send the login name to the QEMU serial socket"
+                    break
+                sent_login = True
+                reason = "timeout before the brush prompt after login"
+            if sent_login and not sent_password and PASSWORD.search(bytes(data)):
+                try:
+                    sock.sendall(LOGIN_PASSWORD)
+                except OSError:
+                    reason = "cannot send the login password to the QEMU serial socket"
+                    break
+                sent_password = True
+            if sent_login and PROMPT in data:
+                complete_ns = time.monotonic_ns()
                 break
     finally:
         try:
@@ -166,22 +191,30 @@ def main(argv):
         return fail("no RavenBSD kernel banner before the login marker")
     if login_ns is None:
         return fail(reason)
+    if complete_ns is None:
+        return fail(reason)
     forbidden = FORBIDDEN.search(bytes(data))
     if forbidden is not None:
         return fail(f"forbidden serial output: {forbidden.group(0).decode('ascii', 'replace')}")
 
     boot_ms = (login_ns - start) // 1_000_000
+    complete_ms = (complete_ns - start) // 1_000_000
     kernel_ms = (kernel_ns - start) // 1_000_000
     startup_ms = boot_ms - kernel_ms
     match = KERNEL_ID.search(bytes(data))
     if match is None:
         return fail("kernel banner carries no build id")
     print(f"boot_ms={boot_ms}")
+    print(f"complete_ms={complete_ms}")
     print(f"kernel_ms={kernel_ms}")
     print(f"startup_ms={startup_ms}")
     print(f"kernel_id={match.group(1).decode('ascii')}")
     if boot_ms >= BOOT_BUDGET_MS:
         return fail(f"boot {boot_ms} ms >= {BOOT_BUDGET_MS} ms including firmware")
+    if complete_ms >= BOOT_BUDGET_MS:
+        return fail(
+            f"complete login {complete_ms} ms >= {BOOT_BUDGET_MS} ms including firmware"
+        )
     if args.kernel_budget_ms > 0 and startup_ms >= args.kernel_budget_ms:
         return fail(
             f"kernel startup {startup_ms} ms >= {args.kernel_budget_ms} ms"
