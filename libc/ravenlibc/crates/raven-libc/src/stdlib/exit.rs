@@ -9,6 +9,12 @@ use raven_libc_sys::weak_hook;
 
 fn nothing() {}
 
+/// Exit-path diagnostic sink.
+///
+/// S752-4a used this to trace the startup fault; the investigation is complete, so the sink is
+/// silent and the call sites stay as cheap markers.
+pub(crate) fn trace(_prefix: &[u8], _value: usize) {}
+
 weak_hook! {
     /// Run the registered `atexit` handlers (C41's registry; C61 owns its instance).
     pub(crate) fn __rl_funcs_on_exit() -> ();
@@ -24,6 +30,7 @@ weak_hook! {
 /// Terminate the process after the exit handlers.
 #[unsafe(no_mangle)]
 pub extern "C" fn exit(status: c_int) -> ! {
+    trace(b"exit-status=", status as usize);
     __rl_funcs_on_exit();
     __rl_stdio_exit();
     io_core::_exit::_exit(status)

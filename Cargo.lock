@@ -1625,6 +1625,7 @@ name = "raven-dtrace"
 version = "0.1.0"
 dependencies = [
  "raven-dtrace-user",
+ "raven-proto-fs",
  "raven-rt",
 ]
 
@@ -1727,6 +1728,13 @@ dependencies = [
  "raven-proto-fs",
  "raven-rt",
  "raven-tool-core",
+]
+
+[[package]]
+name = "raven-fmd"
+version = "0.1.0"
+dependencies = [
+ "raven-proto-fm",
 ]
 
 [[package]]
@@ -2173,6 +2181,7 @@ dependencies = [
  "raven-libc-compat",
  "raven-libc-ctype",
  "raven-libc-dtoa",
+ "raven-libc-elf",
  "raven-libc-fmt",
  "raven-libc-fts",
  "raven-libc-glob",
@@ -2194,6 +2203,7 @@ dependencies = [
  "raven-libc-regex",
  "raven-libc-resolv",
  "raven-libc-signal",
+ "raven-libc-ssp",
  "raven-libc-stdio",
  "raven-libc-stdlib",
  "raven-libc-str",
@@ -2977,6 +2987,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-pipe-restart-tests"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-pipe-tests"
 version = "0.1.0"
 dependencies = [
@@ -3163,6 +3181,10 @@ version = "0.1.0"
 
 [[package]]
 name = "raven-proto-dev"
+version = "0.1.0"
+
+[[package]]
+name = "raven-proto-fm"
 version = "0.1.0"
 
 [[package]]
@@ -3490,6 +3512,13 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-rt",
+]
+
+[[package]]
+name = "raven-s203-futex-requeue"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
 ]
 
 [[package]]
@@ -5013,6 +5042,7 @@ dependencies = [
  "raven-abi",
  "raven-driver",
  "raven-rt",
+ "raven-scheme",
  "raven-usb-core",
  "raven-usb-hid",
  "raven-xhci",
@@ -5029,6 +5059,7 @@ dependencies = [
  "raven-initfs",
  "serde",
  "toml",
+ "ufs-inject",
  "ufs-mkfs",
 ]
 

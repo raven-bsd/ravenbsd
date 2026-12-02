@@ -16,5 +16,8 @@ toy.o: toy.c
 defconfig:
 	printf 'CONFIG_TOY=y\n' > .config
 
+oldconfig:
+	true
+
 clean:
 	rm -f libtoy.a toy.o .config

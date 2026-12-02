@@ -17,7 +17,7 @@ package = "raven-ptyd"
 path = "/sbin/ptyd"
 
 [[initfs.files]]
-src = "profiles/ssh.d/ptyd.service.manifest"
+src = "profiles/0.1.0-ufs.d/ptyd.service.manifest"
 path = "/etc/services.d/ptyd.toml"
 mode = 0o644
 
@@ -26,12 +26,12 @@ src = "profiles/0.1.0-ufs.d/getty.manifest"
 path = "/etc/services.d/getty.toml"
 
 [[initfs.files]]
-src = "etc/passwd"
+src = "profiles/ssh.d/passwd"
 path = "/etc/passwd"
 mode = 0o644
 
 [[initfs.files]]
-src = "etc/group"
+src = "profiles/ssh.d/group"
 path = "/etc/group"
 mode = 0o644
 
