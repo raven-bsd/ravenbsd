@@ -17,6 +17,7 @@ import pathlib
 import struct
 import tarfile
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -816,6 +817,23 @@ class GroupLibraryPathTest(unittest.TestCase):
                         f"{script}:{number} overwrites the runner path",
                     )
                     self.assertIn("$PKG_ROOT/usr/lib", line, f"{script}:{number}")
+
+
+class TestChannelLossTest(unittest.TestCase):
+    def test_a_lost_channel_is_a_transport_error_not_a_test_verdict(self):
+        class FakeGuest:
+            def ssh(self, command, payload, timeout):
+                return 255, b"", b"Connection timed out during banner exchange\r\n"
+
+        runner = run.Runner(types.SimpleNamespace(mode="stage"), gate=None)
+        runner.guest = FakeGuest()
+        package = run.PackageSpec(
+            "p", None, (), (run.TestSpec("t", ("usr/bin/x",), None, None, None, None, 30),)
+        )
+        with self.assertRaises(run.ManifestError) as caught:
+            runner.run_test(package, package.tests[0])
+        self.assertEqual(caught.exception.package, "p")
+        self.assertTrue(run.transport_failure(caught.exception))
 
 
 class TransportFailureTest(unittest.TestCase):

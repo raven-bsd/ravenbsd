@@ -964,6 +964,7 @@ def transport_failure(error):
         "Input/output error",
         "extraction failed",
         "guest lost",
+        "guest channel was lost",
     ))
 
 
@@ -1383,6 +1384,12 @@ class Runner:
         duration = round(time.monotonic() - started, 1)
         text_out = stdout.decode("utf-8", "replace")
         text_err = stderr.decode("utf-8", "replace")
+        if channel_dropped(exit_code, stderr):
+            raise ManifestError(
+                f"{package.name}/{test.name}: the guest channel was lost during "
+                f"the test: {text_err.strip()[-200:] or 'no stderr'}",
+                package.name,
+            )
         status = test_verdict(exit_code, text_out, test.expect_exit, test.expect_stdout)
         if exit_code == 124 and "timeout" == text_err.strip():
             status = "fail"
