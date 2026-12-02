@@ -944,6 +944,29 @@ def channel_dropped(exit_code, stderr):
     return any(marker in text for marker in markers)
 
 
+def transport_failure(error):
+    """Whether a package error is the guest transport, not the package result.
+
+    The 0.1.0 image loses its SSH service or reports UFS `Input/output error`
+    under host I/O pressure; that is not a package verdict. The runner reboots
+    the guest and runs the row once more instead of recording a transport error
+    as the package's result.
+    """
+    if not error:
+        return False
+    text = str(error)
+    return any(marker in text for marker in (
+        "transfer failed",
+        "chunk",
+        "spool",
+        "Connection",
+        "kex_exchange",
+        "Input/output error",
+        "extraction failed",
+        "guest lost",
+    ))
+
+
 def load_gate_module():
     """Import the S786 gate driver so the runner boots the image the same way."""
     spec = importlib.util.spec_from_file_location("ufs_gate", GATE_MODULE)
@@ -1486,10 +1509,20 @@ class Runner:
                 self.checkpoint()
                 continue
             document = self.run_package(package)
-            if document["status"] == "error" and self.guest is not None and not self.guest.alive():
-                self.log(f"{package.name}: guest died; rebooting and retrying once")
+            retry = document["status"] == "error" and (
+                self.guest is None
+                or not self.guest.alive()
+                or transport_failure(document.get("error"))
+            )
+            if retry:
+                self.log(
+                    f"{package.name}: {document.get('error')}; "
+                    "rebooting the guest and retrying the row once"
+                )
                 self.results.pop()
-                self.guest.stop()
+                if self.guest is not None:
+                    self.guest.kill()
+                    self.guest = None
                 if self.ensure_guest():
                     document = self.run_package(package)
             completed += 1

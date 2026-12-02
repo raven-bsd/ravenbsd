@@ -818,5 +818,26 @@ class GroupLibraryPathTest(unittest.TestCase):
                     self.assertIn("$PKG_ROOT/usr/lib", line, f"{script}:{number}")
 
 
+class TransportFailureTest(unittest.TestCase):
+    def test_channel_and_ufs_errors_are_transport(self):
+        for text in (
+            "curl: chunk transfer failed: exit=255 stderr=b'kex_exchange_identification'",
+            "autoconf: spool append failed: Input/output error (os error 5)",
+            "guest lost: [Errno 32] Broken pipe",
+            "runtime closure extraction failed (exit 2)",
+        ):
+            self.assertTrue(run.transport_failure(text), text)
+
+    def test_package_failure_is_not_transport(self):
+        for text in (
+            "app: no provider for `libx.so.1` in the package pool or the guest image",
+            "empty dest tree for `lmdb`",
+            "usr/bin/curl: missing-runtime: libz.so.1",
+            None,
+            "",
+        ):
+            self.assertFalse(run.transport_failure(text), text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
