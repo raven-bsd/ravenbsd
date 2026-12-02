@@ -31,7 +31,8 @@ vfsd=$root/target/x86_64-unknown-none/release/raven-vfsd
 # vfsd; otherwise build the shell profile, which stages those servers without the sshd add-on.
 base=build/x86_64/initfs.img
 if ! strings "$base" 2>/dev/null | grep -q '/sbin/vfsd'; then
-    cargo xtask initfs --arch x86_64 --profile shell
+    # Release user programs keep the shell base small; the profile still has no sshd.
+    RAVEN_USER_RELEASE=1 cargo xtask initfs --arch x86_64 --profile shell
     base=build/x86_64/initfs.img
 fi
 cargo build -q -p raven-b70-overlay
