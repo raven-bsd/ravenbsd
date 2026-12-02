@@ -1,0 +1,283 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+"""K600-132 RC1 extended image cell gate.
+
+One cell runs, on the exact extended image:
+
+1. `payload`  - every staged package file is present in the raw UFS root with the
+   exact bytes the package built;
+2. `s786`     - the existing 0.1.0 UFS release gate (boot, UFS read-write mount,
+   brush login, session, host SSH command, wrong-password refusal, clean
+   poweroff, DR-72 budget on KVM), unmodified;
+3. `trace`    - the K600-124 DTrace cell (finite syscall trace with entry,
+   return and errno, read to completion, invalid-probe negative control);
+4. `installed`- the K600-123 `--installed` smoke for the staged set, from the
+   image's installed paths (never SSH-copied results).
+
+The stage verdicts and every artifact path land in `cell-<arch>-<accel>-smpN.json`.
+Exit 0 only when every stage passed; 77 when a required input (the smoke runner)
+is absent; 2 on usage or setup.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ARCH = "x86_64"
+ROOT_IN_DISK_OFFSET = 34 * 512
+PROFILE = "0.1.0-ufs-extended"
+SUITE_DIR = "tests/packages/scripts"
+SEED_SUITE = "seed"
+
+
+class GateFailure(Exception):
+    def __init__(self, stage: str, message: str, code: int = 1):
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+
+
+def log(message: str) -> None:
+    print(f"rc1: {message}", flush=True)
+
+
+def payload_files(root: Path, payload_root: Path, manifest: dict) -> list[tuple[str, Path, int]]:
+    """Every staged file as (image path, source path, mode), trees plus injected."""
+    staged: list[tuple[str, Path, int]] = []
+    seen: set[str] = set()
+    for tree in manifest.get("trees") or []:
+        source = root / tree["src"]
+        destination = tree["path"].rstrip("/")
+        if not source.is_dir():
+            raise GateFailure("payload", f"staged tree source {source} is missing")
+        for path in sorted(source.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            relative = path.relative_to(source).as_posix()
+            image_path = f"{destination}/{relative}"
+            if image_path not in seen:
+                seen.add(image_path)
+                staged.append((image_path, path, path.stat().st_mode & 0o777))
+    for image_path in manifest.get("injected") or []:
+        source = payload_root / image_path.lstrip("/")
+        if image_path not in seen:
+            seen.add(image_path)
+            staged.append((image_path, source, source.stat().st_mode & 0o777))
+    if not staged:
+        raise GateFailure("payload", "the manifest lists no staged package file")
+    return staged
+
+
+def installed_runs(staged: list[str], group_packages: dict[str, tuple[str, ...]],
+                   seed_packages: list[str]) -> list[tuple[str, list[str]]]:
+    """Split the staged set into one runner invocation per suite."""
+    runs: list[tuple[str, list[str]]] = []
+    seed = sorted(name for name in staged if name in seed_packages)
+    if seed:
+        runs.append((SEED_SUITE, seed))
+    for ticket, names in sorted(group_packages.items()):
+        selection = sorted(name for name in staged if name in names)
+        if selection:
+            runs.append((ticket.lower().replace("k600-", "group-"), selection))
+    covered = {name for _, row in runs for name in row}
+    unplaced = sorted(set(staged) - covered)
+    if unplaced:
+        raise GateFailure(
+            "installed",
+            f"no smoke manifest covers the staged package(s) {unplaced}; "
+            "the group suite or the seed suite must define a row for each",
+        )
+    return runs
+
+
+def require_inputs(paths: list[Path], stage: str) -> None:
+    for path in paths:
+        if not path.exists():
+            raise GateFailure(stage, f"missing required input {path}")
+
+
+def run_stage(name: str, argv: list[str], root: Path, log_path: Path) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("wb") as handle:
+        completed = subprocess.run(argv, cwd=root, stdout=handle, stderr=subprocess.STDOUT)
+    if completed.returncode != 0:
+        tail = log_path.read_text(errors="replace").splitlines()[-15:]
+        raise GateFailure(
+            name,
+            f"exit {completed.returncode}: {' '.join(argv)}\n" + "\n".join(tail),
+        )
+
+
+def verify_payload(tool: Path, disk: Path, ufs_size: int,
+                   staged: list[tuple[str, Path, int]]) -> None:
+    for image_path, source, _mode in staged:
+        argv = [
+            str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
+            str(disk), "cat", image_path,
+        ]
+        completed = subprocess.run(argv, capture_output=True)
+        if completed.returncode != 0:
+            raise GateFailure(
+                "payload", f"cannot read {image_path} from the image: "
+                f"{completed.stderr.decode(errors='replace').strip()}"
+            )
+        digest = hashlib.sha256(completed.stdout).hexdigest()
+        expected = hashlib.sha256(source.read_bytes()).hexdigest()
+        if digest != expected:
+            raise GateFailure(
+                "payload",
+                f"{image_path} in the image is {digest}, the package built {expected}",
+            )
+    log(f"payload: {len(staged)} staged file(s) match their built bytes")
+
+
+def read_manifest(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def installed_selection(root: Path, staged: list[str]) -> list[tuple[str, list[str]]]:
+    import rc1_image
+
+    seed_suite = root / "tests" / "packages" / "suites" / f"{SEED_SUITE}.toml"
+    runner = root / "tests" / "packages" / "run.py"
+    try:
+        require_inputs([runner, seed_suite], "installed")
+    except GateFailure as failure:
+        raise GateFailure(
+            "installed",
+            f"{failure} (K600-123 supplies the installed smoke runner; it is not merged "
+            "into this candidate yet)",
+            77,
+        ) from None
+    try:
+        import tomli as toml_module
+    except ModuleNotFoundError:  # pragma: no cover - Python 3.11+
+        import tomllib as toml_module
+
+    document = toml_module.loads(seed_suite.read_text())
+    seed_packages = [row["name"] for row in document.get("package") or []]
+    return installed_runs(staged, rc1_image.group_packages(), seed_packages)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="0.1.0-ufs-extended-gate")
+    parser.add_argument("--accel", required=True, choices=("kvm", "tcg"))
+    parser.add_argument("--smp", required=True, type=int)
+    parser.add_argument("--arch", default=ARCH, choices=(ARCH,))
+    parser.add_argument("--esp", required=True)
+    parser.add_argument("--disk", required=True)
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--manifest", default=None)
+    parser.add_argument("--payload", default=None)
+    parser.add_argument("--total-timeout", type=int, default=300)
+    parser.add_argument("--ssh-timeout", type=int, default=240)
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve()
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_path = Path(args.manifest) if args.manifest else root / "build/rc1/manifest.json"
+    payload_root = Path(args.payload) if args.payload else root / "build/rc1/payload"
+    disk = Path(args.disk).resolve()
+    esp = Path(args.esp).resolve()
+    suffix = f"{args.arch}-{args.accel}-smp{args.smp}"
+    cell = {
+        "ticket": "K600-132",
+        "cell": suffix,
+        "accel": args.accel,
+        "smp": args.smp,
+        "image": {"esp": str(esp), "disk": str(disk)},
+        "stages": {},
+    }
+    try:
+        require_inputs([manifest_path, payload_root, disk, esp], "setup")
+        manifest = read_manifest(manifest_path)
+        cell["ufs_size"] = manifest.get("ufs_size")
+        cell["green"] = [row["name"] for row in manifest.get("green") or []]
+        staged = payload_files(root, payload_root, manifest)
+        cell["staged_files"] = len(staged)
+
+        tool = root / "target" / "debug" / "ufs-inject"
+        require_inputs([tool], "payload")
+        verify_payload(tool, disk, manifest["ufs_size"], staged)
+        cell["stages"]["payload"] = {"status": "pass", "files": len(staged)}
+
+        s786_log = out / f"s786-{suffix}.log"
+        run_stage(
+            "s786",
+            [sys.executable, str(root / "tests/boot/0.1.0-ufs-gate/gate.py"),
+             "--arch", args.arch, "--accel", args.accel, "--smp", str(args.smp),
+             "--esp", str(esp), "--disk", str(disk), "--root", str(root),
+             "--out", str(out), "--total-timeout", str(args.total_timeout),
+             "--ssh-timeout", str(args.ssh_timeout)],
+            root, s786_log,
+        )
+        cell["stages"]["s786"] = {
+            "status": "pass",
+            "manifest": str(out / f"manifest-{suffix}.json"),
+            "log": str(s786_log),
+        }
+
+        trace_log = out / f"trace-{suffix}.log"
+        run_stage(
+            "trace",
+            [sys.executable, str(root / "tests/dtrace/trace_gate.py"),
+             "--arch", args.arch, "--accel", args.accel, "--smp", str(args.smp),
+             "--esp", str(esp), "--disk", str(disk), "--out", str(out),
+             "--s786-manifest", str(out / f"manifest-{suffix}.json")],
+            root, trace_log,
+        )
+        cell["stages"]["trace"] = {"status": "pass", "log": str(trace_log)}
+
+        runs = installed_selection(root, cell["green"])
+        installed_rows = []
+        for suite, packages in runs:
+            suite_out = out / f"installed-{suite}"
+            argv = [sys.executable, str(root / "tests/packages/run.py"),
+                    "--installed", "--suite", suite, "--accel", args.accel,
+                    "--smp", str(args.smp), "--reuse-image", str(esp),
+                    "--disk", str(disk), "--out", str(suite_out)]
+            for name in packages:
+                argv.extend(["--package", name])
+            log_path = out / f"installed-{suite}.log"
+            run_stage("installed", argv, root, log_path)
+            results = read_manifest(suite_out / "results.json")
+            rows = [
+                (row.get("name"), test.get("name"), test.get("status"))
+                for row in results.get("packages") or []
+                for test in row.get("tests") or []
+            ]
+            red = [row for row in rows if row[2] != "pass"]
+            if red:
+                raise GateFailure(
+                    "installed", f"suite {suite} has red rows from the image: {red}"
+                )
+            installed_rows.append(
+                {"suite": suite, "packages": packages, "rows": rows,
+                 "log": str(log_path), "results": str(suite_out / "results.json")}
+            )
+        cell["stages"]["installed"] = {"status": "pass", "suites": installed_rows}
+    except GateFailure as failure:
+        cell["stages"][failure.stage] = {"status": "fail", "detail": str(failure)}
+        cell["result"] = "fail"
+        (out / f"cell-{suffix}.json").write_text(json.dumps(cell, indent=2) + "\n")
+        log(f"FAIL stage={failure.stage} {failure}")
+        return failure.code
+
+    cell["result"] = "pass"
+    (out / f"cell-{suffix}.json").write_text(json.dumps(cell, indent=2) + "\n")
+    log(f"PASS cell={suffix} staged={cell['staged_files']} "
+        f"green={len(cell['green'])}")
+    log(f"manifest {out / f'cell-{suffix}.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

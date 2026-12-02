@@ -605,6 +605,7 @@ def stage(args) -> int:
         "ufs_size": size,
         "staged_bytes": report.bytes,
         "staged_files": report.files,
+        "excluded": [{"path": path, "reason": reason} for path, reason in report.excluded],
         "trees": [{"src": src, "path": dest} for src, dest in plan.trees],
         "injected": plan.injected,
     }
