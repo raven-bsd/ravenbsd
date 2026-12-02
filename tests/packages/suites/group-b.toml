@@ -22,6 +22,7 @@ suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream ct
 [[package.test]]
 name = "roundtrip"
 script = "brotli.sh"
+expect_stdout = "brotli-ok"
 timeout = 60
 
 [[package]]
@@ -32,6 +33,7 @@ suite = [{ command = "make check", status = "not-runnable", reason = "the upstre
 [[package.test]]
 name = "unified-diff"
 script = "diffutils.sh"
+expect_stdout = "diffutils-ok"
 
 [[package]]
 name = "grep"
@@ -41,6 +43,7 @@ suite = [{ command = "make check", status = "not-runnable", reason = "the upstre
 [[package.test]]
 name = "count-matches"
 script = "grep.sh"
+expect_stdout = "1"
 
 [[package]]
 name = "libdeflate"
@@ -50,6 +53,7 @@ suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream ct
 [[package.test]]
 name = "roundtrip"
 script = "libdeflate.sh"
+expect_stdout = "libdeflate-ok"
 timeout = 60
 
 [[package]]
@@ -69,6 +73,7 @@ suite = [{ command = "make test", status = "not-runnable", reason = "the upstrea
 [[package.test]]
 name = "compile-and-run"
 script = "lua.sh"
+expect_stdout = "1,2,3"
 
 [[package]]
 name = "mbedtls"
@@ -78,10 +83,12 @@ suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream ct
 [[package.test]]
 name = "sha256-known-answer"
 script = "mbedtls.sh"
+expect_stdout = "mbedtls-ok"
 
 [[package.test]]
 name = "selftest"
 argv = ["usr/bin/selftest"]
+expect_stdout = "[ All tests PASS ]"
 timeout = 120
 
 [[package]]
@@ -101,6 +108,7 @@ suite = [{ command = "make check", status = "not-runnable", reason = "the upstre
 [[package.test]]
 name = "email-match"
 script = "pcre2.sh"
+expect_stdout = "alice@example.com"
 
 [[package]]
 name = "socat"
@@ -110,6 +118,7 @@ suite = [{ command = "make test", status = "absent", reason = "the upstream tree
 [[package.test]]
 name = "file-copy"
 script = "socat.sh"
+expect_stdout = "socat-ok"
 timeout = 30
 
 [[package]]
@@ -152,4 +161,5 @@ suite = [{ command = "make test", status = "not-runnable", reason = "the upstrea
 [[package.test]]
 name = "sorted-integers"
 script = "python3.sh"
+expect_stdout = "10,20,30"
 timeout = 120
