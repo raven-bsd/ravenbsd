@@ -715,7 +715,8 @@ def group_rows(rows: list[dict], per_group: int, limit: int) -> list[list[dict]]
                 size += row["binary"].stat().st_size
             if row.get("shared"):
                 size += row["shared"].stat().st_size
-        if current and (current_size + size > limit or len(current) >= per_group):            groups.append(current)
+        if current and (current_size + size > limit or len(current) >= per_group):
+            groups.append(current)
             current = []
             current_size = 0
         current.append(row)
