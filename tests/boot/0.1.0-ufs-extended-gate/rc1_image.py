@@ -643,6 +643,10 @@ def stage(args) -> int:
         evidence = apply_seed(evidence, Path(args.seed_green))
         log(f"seed: {len(evidence.green)} green candidate(s) after the seed file")
     green = sorted(name for name, _, _ in evidence.green)
+    accounted = set(green) | {name for name, _, _ in evidence.deferred}
+    evidence.missing = [
+        (name, ticket) for name, ticket in evidence.missing if name not in accounted
+    ]
     if not green:
         raise BuilderError("the green list is empty; nothing to stage")
 
