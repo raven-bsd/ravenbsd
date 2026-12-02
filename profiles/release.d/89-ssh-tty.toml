@@ -10,3 +10,12 @@ src = "build/fixtures/pty-path/{arch}/pty-path"
 path = "/bin/pty-path"
 mode = 0o755
 generated = true
+
+# K570: the release SSH account logs in with /bin/rsh, which has no POSIX `exec` builtin, and the
+# gate runs `exec /bin/pty-path` to keep the probe in the session that owns the controlling
+# terminal. Stage the matching test helper at /bin/exec. Test tooling only.
+[[initfs.files]]
+src = "build/fixtures/pty-path/{arch}/exec"
+path = "/bin/exec"
+mode = 0o755
+generated = true
