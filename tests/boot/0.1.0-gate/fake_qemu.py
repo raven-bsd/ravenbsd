@@ -4,8 +4,8 @@
 """Stand-in QEMU for the boot-gate mutation check.
 
 Binds the Unix serial socket passed by measure.py and writes one crafted serial stream. It
-never boots anything. `run.sh --mutation` uses it to prove the gate rejects a fake login marker
-and a forged timestamp instead of certifying itself.
+never boots anything. `run.sh --mutation` uses it to prove the gate rejects a fake login marker,
+a forged timestamp and a slow kernel startup instead of certifying itself.
 """
 
 import argparse
@@ -17,7 +17,11 @@ import time
 
 def parse_args(argv):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scenario", required=True, choices=("marker-only", "fixed-timestamp"))
+    parser.add_argument(
+        "--scenario",
+        required=True,
+        choices=("marker-only", "fixed-timestamp", "slow-kernel-start"),
+    )
     parser.add_argument("--serial", required=True, help="QEMU serial value from @SERIAL@")
     return parser.parse_args(argv)
 
@@ -42,9 +46,12 @@ def main(argv):
             connection.sendall(b"Welcome to RavenBSD\nlogin: ")
         else:
             connection.sendall(b"loader: RavenBSD loader 0.1 (x86_64)\n")
-            connection.sendall(b"RavenBSD kernel 0.1 (x86_64) deadbeef 2026-11-26\n")
-            connection.sendall(b"boot_ms=1\n")
-            time.sleep(5.2)
+            connection.sendall(b"RavenBSD kernel 0.1 (x86_64) deadbeef 2026-12-02\n")
+            if args.scenario == "fixed-timestamp":
+                connection.sendall(b"boot_ms=1\n")
+                time.sleep(5.2)
+            else:
+                time.sleep(1.2)
             connection.sendall(b"login: ")
         time.sleep(0.2)
     finally:

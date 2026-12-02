@@ -20,6 +20,7 @@
 #   sh tests/boot/0.1.0-gate/run.sh --arch aarch64 --accel tcg --runs 5
 #   sh tests/boot/0.1.0-gate/run.sh --mutation fake-login-marker
 #   sh tests/boot/0.1.0-gate/run.sh --mutation fixed-timestamp
+#   sh tests/boot/0.1.0-gate/run.sh --mutation slow-kernel-start
 #
 # The runner writes serial transcripts and the summary under --out (default
 # build/boot-gate/<arch>-<accel>). Evidence copies belong in the prjmgmt ticket artifacts,
@@ -90,17 +91,25 @@ fake=$here/fake_qemu.py
 [ -r "$fake" ] || refuse "mutation helper not found: $fake"
 
 if [ -n "$mutation" ]; then
+    mutation_budget_args=
     case "$mutation" in
         fake-login-marker) scenario=marker-only ;;
         fixed-timestamp) scenario=fixed-timestamp ;;
-        *) refuse "unknown --mutation: $mutation (expected fake-login-marker or fixed-timestamp)" ;;
+        slow-kernel-start)
+            scenario=slow-kernel-start
+            mutation_budget_args="--kernel-budget-ms 1000"
+            ;;
+        *)
+            refuse "unknown --mutation: $mutation (expected fake-login-marker, fixed-timestamp or slow-kernel-start)"
+            ;;
     esac
     out=${out:-build/boot-gate/mutation-$mutation}
     mkdir -p "$out"
     log=$out/run-1.log
     result=0
+    # shellcheck disable=SC2086
     output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" \
-        --timeout "$timeout_s" -- python3 "$fake" --scenario "$scenario" \
+        --timeout "$timeout_s" $mutation_budget_args -- python3 "$fake" --scenario "$scenario" \
         --serial @SERIAL@) || result=$?
     if [ "$result" -eq 0 ]; then
         printf 'mutation: NOT CAUGHT: the gate accepted the %s stream (log %s)\n' \
@@ -115,6 +124,15 @@ if [ -n "$mutation" ]; then
         [ "$measured" -ge 5000 ] ||
             refuse "mutation measured ${measured} ms; the forged timestamp was trusted (log $log)"
         printf 'mutation: forged boot_ms=1 ignored; host clock measured %s ms, gate rejected it\n' \
+            "$measured"
+    elif [ "$mutation" = slow-kernel-start ]; then
+        measured=$(printf '%s\n' "$output" | sed -n 's/^startup_ms=//p')
+        case "$measured" in
+            '' | *[!0-9]*) refuse "mutation produced no startup_ms (log $log)" ;;
+        esac
+        [ "$measured" -ge 1000 ] ||
+            refuse "mutation measured ${measured} ms kernel startup; the slow stream was accepted (log $log)"
+        printf 'mutation: slow kernel startup measured %s ms; the kernel budget rejected it\n' \
             "$measured"
     else
         printf 'mutation: fake login marker rejected by the kernel-banner check\n'
