@@ -404,12 +404,11 @@ unsafe fn eintr_restart() -> raven_libc_sys::cancel::RestartAction {
     }
 }
 
-// The float-digit plug-in is an optional member (R-13, mechanism M2): a program requests it
-// with `-u __rl_fmt_float_impl` (or through a float conversion API), and the link pulls the
-// strong member. This weak reference is zero on the bare floor, so the start path installs the
-// hook when it is present without forcing `raven-libc-dtoa` into every program.
-core::arch::global_asm!(".weak __rl_fmt_float_impl");
-
+// The float-digit plug-in (R-13, mechanism M2) lives in `hooks/fmt_float.rs` and pulls
+// `raven-libc-dtoa`. A weak reference alone lets `--gc-sections` drop the definition, which
+// leaves the hook cell at its dummy and prints `*float*` for every conversion. Reference it
+// strongly: the member is in the libc archive, so a program that links this start object gets
+// the real digits.
 unsafe extern "C" {
     fn __rl_fmt_float_impl();
 }
