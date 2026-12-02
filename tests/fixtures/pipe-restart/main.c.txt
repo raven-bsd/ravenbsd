@@ -408,6 +408,18 @@ int main(void) {
     say("pipe-restart: ok\n");
     return 0;
 }
+#elif defined(S781_READ_ONLY)
+/* The class-R read row in a fresh process: `alarm(1)` is the first ITIMER_REAL use, so the
+ * restartable SIGALRM really fires while the parent blocks in the pipe read. */
+int main(void) {
+    int read_restart = read_restart_row();
+    if (read_restart != 0) {
+        say("pipe-restart: fail\n");
+        return read_restart;
+    }
+    say("pipe-restart: ok\n");
+    return 0;
+}
 #else
 int main(void) {
     int pipefd[2];

@@ -11,7 +11,7 @@ arch = "x86_64"
 profile = "base"
 timeout_secs = 120
 pre = ["sh tests/fixtures/pipe-restart/build.sh"]
-initfs = "build/fixtures/pipe-restart/initfs.img"
+initfs = "build/fixtures/pipe-restart/read-initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = []
 expect_exit = "success"
