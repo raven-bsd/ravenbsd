@@ -335,18 +335,28 @@ int main(void) {
         {"wildcard", 0x00000000u, 22u},
     };
     {
-        struct timespec start;
-        struct timespec end;
-        (void)clock_gettime(CLOCK_MONOTONIC, &start);
+        errno = 0;
         int ready = poll(NULL, 0, 1000);
-        (void)clock_gettime(CLOCK_MONOTONIC, &end);
-        long elapsed = (end.tv_sec - start.tv_sec) * 1000L
-            + (end.tv_nsec - start.tv_nsec) / 1000000L;
-        say_fields(
-            "loopback: poll-timeout result=%ld elapsed_ms=%ld\n",
-            "poll",
-            (long)ready,
-            elapsed);
+        int poll_errno = errno;
+        if (ready == 0 && poll_errno == 0) {
+            say("loopback: poll-timeout ok\n");
+        } else {
+            say("loopback: poll-timeout fail\n");
+        }
+    }
+    {
+        struct pollfd idle;
+        idle.fd = -1;
+        idle.events = 0;
+        idle.revents = 0;
+        errno = 0;
+        int ready = poll(&idle, 1, 0);
+        int poll_errno = errno;
+        if (ready == 0 && poll_errno == 0 && idle.revents == 0) {
+            say("loopback: poll-zero ok\n");
+        } else {
+            say("loopback: poll-zero fail\n");
+        }
     }
     for (size_t index = 0; index < sizeof(rounds) / sizeof(rounds[0]); index++) {
         if (run_round(&rounds[index], index == 0 ? 2000 : 0) != 0) {

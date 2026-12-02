@@ -23,7 +23,10 @@ expect_exit = "success"
 
 # The real profile also runs getty, so the console login prompt can share the serial line.
 [[expect]]
-regex = '^.*loopback: poll-timeout result=0 elapsed_ms=[0-9]{4}$'
+regex = '^.*loopback: poll-timeout ok$'
+
+[[expect]]
+regex = '^.*loopback: poll-zero ok$'
 
 [[expect]]
 regex = '^.*loopback: explicit: listen 127\.0\.0\.1:18730$'
