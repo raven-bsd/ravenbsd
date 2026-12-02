@@ -10,9 +10,9 @@
 # hashes) is written under tickets/evidence/artifacts/S85k/ in ravenbsd-prjmgmt.
 #
 # Usage:
-#   sh tests/ssh/0.1.0-login-gate/run.sh --arch x86_64 --accel kvm
-#   sh tests/ssh/0.1.0-login-gate/run.sh --arch x86_64 --accel tcg
-#   sh tests/ssh/0.1.0-login-gate/run.sh --arch aarch64 --accel tcg
+#   sh tests/gates/ssh-login-0.1.0/run.sh --arch x86_64 --accel kvm
+#   sh tests/gates/ssh-login-0.1.0/run.sh --arch x86_64 --accel tcg
+#   sh tests/gates/ssh-login-0.1.0/run.sh --arch aarch64 --accel tcg
 #
 # Options:
 #   --arch x86_64|aarch64     image architecture (default x86_64)
@@ -38,7 +38,7 @@ password=${RAVEN_SSH_PASSWORD:-raven}
 
 usage() {
     cat <<'EOF'
-usage: sh tests/ssh/0.1.0-login-gate/run.sh --arch <x86_64|aarch64> --accel <kvm|tcg> [options]
+usage: sh tests/gates/ssh-login-0.1.0/run.sh --arch <x86_64|aarch64> --accel <kvm|tcg> [options]
 
   --arch x86_64|aarch64     image architecture (default x86_64)
   --accel kvm|tcg           accelerator (default kvm; aarch64 is tcg only)

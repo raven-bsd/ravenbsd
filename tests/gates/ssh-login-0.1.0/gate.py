@@ -30,6 +30,7 @@ from pathlib import Path
 import pexpect
 
 ROOT = Path(__file__).resolve().parents[3]
+ASKPASS = Path(__file__).resolve().parent / "askpass.sh"
 
 MARKER = "S85K-SSH-LOGIN-OK"
 
@@ -532,7 +533,7 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
         env = dict(os.environ)
         env.update(
             {
-                "SSH_ASKPASS": str(ROOT / "tests" / "ssh" / "0.1.0-login-gate" / "askpass.sh"),
+                "SSH_ASKPASS": str(ASKPASS),
                 "SSH_ASKPASS_REQUIRE": "force",
                 "DISPLAY": ":0",
                 "RAVEN_SSH_PASSWORD": password,

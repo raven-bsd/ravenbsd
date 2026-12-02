@@ -12,6 +12,7 @@ failed PTY request must never be reported as a successful SSH login.
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 import gate
 
@@ -132,6 +133,12 @@ class ClassifierTest(unittest.TestCase):
             ),
         )
         self.assertIsNone(stage)
+
+
+class AskpassTest(unittest.TestCase):
+    def test_askpass_helper_ships_beside_the_gate(self) -> None:
+        self.assertEqual(gate.ASKPASS.parent, Path(gate.__file__).resolve().parent)
+        self.assertTrue(gate.ASKPASS.is_file())
 
 
 class ClientArgvTest(unittest.TestCase):

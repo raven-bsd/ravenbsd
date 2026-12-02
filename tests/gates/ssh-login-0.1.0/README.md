@@ -9,9 +9,9 @@ sshd, add-on or profile behaviour is changed here.
 ## Run
 
 ```sh
-timeout 600 sh tests/ssh/0.1.0-login-gate/run.sh --arch x86_64 --accel kvm
-timeout 600 sh tests/ssh/0.1.0-login-gate/run.sh --arch x86_64 --accel tcg
-timeout 600 sh tests/ssh/0.1.0-login-gate/run.sh --arch aarch64 --accel tcg
+timeout 600 sh tests/gates/ssh-login-0.1.0/run.sh --arch x86_64 --accel kvm
+timeout 600 sh tests/gates/ssh-login-0.1.0/run.sh --arch x86_64 --accel tcg
+timeout 600 sh tests/gates/ssh-login-0.1.0/run.sh --arch aarch64 --accel tcg
 ```
 
 `run.sh` builds the `release` profile image with `cargo xtask image` unless `--image PATH` names a
@@ -41,7 +41,7 @@ stage assertions, never a pass.
 ## Unit checks
 
 ```sh
-cd tests/ssh/0.1.0-login-gate
+cd tests/gates/ssh-login-0.1.0
 timeout 30 python3 -m unittest -v gate_test.py
 ```
 
