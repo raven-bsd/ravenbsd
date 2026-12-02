@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786: OpenSSH server policy for the persistent UFS product image. This is the
+# upstream OpenSSH 10.6p2 server with the release password policy and a durable
+# host key under the writable UFS root. No SSH source lives in the base tree.
+#
+# Paths are absolute target paths. The K200 build's compiled-in SSHDIR is an
+# absolute host build path, so every file the daemon reads is named here.
+
+Port 22
+ListenAddress 0.0.0.0
+PidFile /tmp/sshd.pid
+HostKey /etc/ssh/ssh_host_ed25519_key
+PermitRootLogin yes
+AllowUsers root raven
+PasswordAuthentication yes
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile none
+StrictModes no
+PrintMotd no
+UseDNS no
+LogLevel INFO

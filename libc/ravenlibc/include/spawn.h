@@ -98,6 +98,8 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *, int, int);
 #if __BSD_VISIBLE
 int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict, const char *__restrict);
 int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *, int);
+/* glibc GNU extension; used by CPython's posix_spawn path. */
+int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *, int);
 #endif
 
 #endif

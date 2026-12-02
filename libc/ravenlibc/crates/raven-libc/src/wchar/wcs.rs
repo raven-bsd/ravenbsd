@@ -283,6 +283,24 @@ pub(crate) unsafe extern "C" fn wmemcpy_impl(dst: *mut u32, src: *const u32, n: 
     dst
 }
 
+/// `wmempcpy`.
+///
+/// # Safety
+/// `dst` is writable and `src` readable for `n` units; the arrays do not overlap.
+pub(crate) unsafe extern "C" fn wmempcpy_impl(
+    dst: *mut u32,
+    src: *const u32,
+    n: usize,
+) -> *mut u32 {
+    // SAFETY: forwarded C contract; the copy stays inside both arrays.
+    let copied = unsafe { wmemcpy_impl(dst, src, n) };
+    if copied.is_null() {
+        return copied;
+    }
+    // SAFETY: the caller granted `n` writable units after `dst`.
+    unsafe { copied.add(n) }
+}
+
 /// `wmemmove`.
 ///
 /// # Safety
@@ -383,6 +401,7 @@ pub(crate) unsafe extern "C" fn wcswidth_impl(s: *const u32, n: usize) -> c_int 
 #[allow(dead_code)]
 const _: *const c_void = core::ptr::null();
 
+mod wcsdup;
 mod wcslcpy;
 mod wcslen;
 mod wcsncat;
