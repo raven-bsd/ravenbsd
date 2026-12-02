@@ -71,6 +71,41 @@ fn ufs_boot_profile(root: &Path, profile_name: &str) -> Option<String> {
     boot.is_file().then(|| format!("{profile_name}-boot"))
 }
 
+/// Install the dynamic loader and libc into a UFS root whose profile links `/bin` dynamically.
+///
+/// The bootstrap initfs carries the same pair for the kernel `execve` interpreter lookup, but the
+/// post-pivot file namespace is the UFS root: a spawned shared application reads
+/// `/libexec/ld-elf.so.1` and `/lib/libc.so.1` through `file:`. A dynamic release without them in
+/// the root cannot start any shared program.
+fn stage_dynamic_root(root: &Path, arch: Arch, profile: &Profile, ufs: &Path) -> Result<()> {
+    if !profile.initfs.dynamic || !build::dynamic_supported(arch) {
+        return Ok(());
+    }
+    let image = ufs_inject::Image::new(ufs, 0, 0);
+    for (destination, source) in crate::initfs::dynamic_stage_files(arch, true) {
+        let host = root.join(&source);
+        ensure!(
+            host.is_file(),
+            "dynamic runtime {} is missing; libc-link must stage it",
+            host.display()
+        );
+        ufs_inject::put(
+            &image,
+            &host,
+            destination,
+            &ufs_inject::PutOptions {
+                mode: Some(0o755),
+                parents: true,
+                ..ufs_inject::PutOptions::default()
+            },
+        )
+        .map_err(|error| {
+            anyhow::anyhow!("cannot stage {destination} in {}: {error}", ufs.display())
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn run(
     root: &Path,
     arch: Arch,
@@ -248,6 +283,7 @@ pub(crate) fn run_with_overrides(
         crate::initfs::ensure_prerequisites(root, arch, &profile)?;
         // The two-disk preflight keeps a real one-partition GPT/UFS2 root disk.
         let ufs_path = crate::rootfs::build_sd_root(root, arch, profile_name, true)?;
+        stage_dynamic_root(root, arch, &profile, &ufs_path)?;
         let disk = root
             .join("build")
             .join(arch.as_str())
@@ -574,6 +610,7 @@ fn build_pi4_sd(
     let fat = fat_with_cmdline(&fat, cmdline, source_date_epoch())?;
 
     let ufs_path = crate::rootfs::build_sd_root(root, arch, profile_name, true)?;
+    stage_dynamic_root(root, arch, &profile, &ufs_path)?;
     let ufs = fs::read(&ufs_path).with_context(|| format!("cannot read {}", ufs_path.display()))?;
     ensure!(
         !ufs.is_empty() && ufs.len().is_multiple_of(SECTOR_SIZE as usize),
