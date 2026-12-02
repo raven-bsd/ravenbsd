@@ -5,11 +5,13 @@
 # K653: rebuild the Raven sysroot from this checkout, link the BSD helper probe,
 # then build exactly one named package per `libc-world build` invocation.
 #
-#   sh tests/libc/package-lanes/otto-shared/build.sh [package ...]
+#   sh tests/libc/package-lanes/otto-shared/build.sh [probe|package]
 #
-# No argument selects the two packages this shared fix unblocks, openntpd and
-# opensmtpd. `probe` selects the sysroot plus the C symbol probe only. Each
-# package is a separate invocation; never --all, a subset or several names.
+# No argument runs the sysroot rebuild plus the C symbol probe only, so the bare
+# command stays inside the ticket's 120-second cap. Naming one package builds
+# exactly that package in one `libc-world build` invocation; never --all, a
+# subset or several names. The two packages this shared fix unblocks are
+# openntpd and opensmtpd.
 #
 # Inputs (read-only, owned by K600 for the package harness and sources):
 #
@@ -19,8 +21,8 @@
 #   K653_EVIDENCE        evidence directory (default: prjmgmt .../K653)
 #   K653_RESULTS         libc-world results directory (default: <evidence>/results)
 #   K653_OUT             private package build tree (default: /media/bo/Rustworx/work/k653-build)
-#   K653_LIBC_WORLD      prebuilt K600 libc-world with --packages (required for packages)
-#   K653_HARNESS_REV     harness revision recorded when K653_LIBC_WORLD is set
+#   K653_LIBC_WORLD      prebuilt libc-world override (default: this checkout's target/debug)
+#   K653_HARNESS_REV     harness revision; defaults to the Candidate this harness was built from
 #   K653_WORLD           frozen world manifest for the harness
 #   K653_BUILD_TIMEOUT   per-package build cap in seconds (default 900)
 
@@ -55,7 +57,7 @@ for argument in "$@"; do
     esac
 done
 if [ -z "$selected" ]; then
-    selected=" probe openntpd opensmtpd"
+    selected=" probe"
 fi
 with_probe=0
 with_packages=0
@@ -87,23 +89,24 @@ fi
 RESULTS=${K653_RESULTS:-$EVIDENCE/results}
 OUT=${K653_OUT:-/media/bo/Rustworx/work/k653-build}
 WORLD=${K653_WORLD:-$root/libc/ravenlibc/world.toml}
-HARNESS=${K653_LIBC_WORLD:-}
+HARNESS=${K653_LIBC_WORLD:-$root/target/debug/libc-world}
 HARNESS_REV=${K653_HARNESS_REV:-}
 BUILD_TIMEOUT=${K653_BUILD_TIMEOUT:-900}
 PROBE_DIR=$root/build/libc-k653-probe
 
 if [ "$with_packages" -eq 1 ]; then
-    if [ -z "$HARNESS" ]; then
-        echo "K653: K653_LIBC_WORLD is required to build packages; this checkout's libc-world has no --packages" >&2
-        exit 2
+    if [ ! -x "$HARNESS" ] && [ -z "${K653_LIBC_WORLD:-}" ]; then
+        timeout 300 cargo build -q -p libc-world || {
+            echo "K653: cannot build this checkout's libc-world" >&2
+            exit 2
+        }
     fi
     if [ ! -x "$HARNESS" ]; then
         echo "K653: K653_LIBC_WORLD=$HARNESS is not executable" >&2
         exit 2
     fi
     if [ -z "$HARNESS_REV" ]; then
-        echo "K653: K653_HARNESS_REV is required with K653_LIBC_WORLD" >&2
-        exit 2
+        HARNESS_REV=$(git -C "$root" rev-parse HEAD) || exit 2
     fi
 fi
 if [ ! -f "$WORLD" ]; then
