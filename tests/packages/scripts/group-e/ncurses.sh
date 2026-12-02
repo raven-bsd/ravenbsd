@@ -7,7 +7,7 @@
 # database is needed or present in the guest.
 set -eu
 
-export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PKG_ROOT/usr/lib"
 
 cat > k600src <<'EOF'
 k600test|K600 smoke terminal,

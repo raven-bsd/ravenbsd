@@ -100,7 +100,7 @@ suite = [{ command = "make check", status = "not-runnable", reason = "the upstre
 [[package.test]]
 name = "sha256-vector"
 script = "nettle.sh"
-expect_stdout = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+expect_stdout = "ba7816bf8f01cfea 414140de5dae2223 b00361a396177a9c b410ff61f20015ad"
 timeout = 30
 
 [[package]]
