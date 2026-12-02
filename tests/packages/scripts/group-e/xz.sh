@@ -5,7 +5,7 @@
 # xz smoke: compress a real file, decompress it and read the original bytes.
 set -eu
 
-export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PKG_ROOT/usr/lib"
 
 printf 'xz-roundtrip\n' > payload.txt
 usr/bin/xz -f -k payload.txt
