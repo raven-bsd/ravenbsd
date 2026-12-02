@@ -53,8 +53,8 @@ const PROC_SIGNAL: usize = 0x4A;
 const PROC_SIGRECV_EX: usize = 0x85;
 /// `PROC_SIGRECV_EX` flag: select only signals in the deliverable mask.
 const SIGRECV_DELIVERABLE: usize = 2;
-/// `SIGUSR1`.
-const SIGUSR1: usize = 10;
+/// `SIGUSR1` in the native FreeBSD signal domain (`kernel/src/process/status.rs`).
+const SIGUSR1: usize = 30;
 /// Raw `proc_handle_info(handle) -> pid`.
 const PROC_HANDLE_INFO: usize = 0x3E;
 /// Raw `proc_pid_info(pid, out, count) -> 0` (K391 words at byte 328).
@@ -65,8 +65,8 @@ const FUTEX: usize = 0x22;
 const TIMEOUT_CYCLES: usize = 40;
 /// Raw `sig_setup(entry, ctx, flags)`.
 /// Raw `sigreturn()`.
-/// Kernel `P_PID` wait id type.
-const P_PID: usize = 1;
+/// Kernel `P_PID` wait id type (FreeBSD numbering, `kernel/src/process/status.rs`).
+const P_PID: usize = 0;
 /// The registered signal context area.
 const SIGNAL_CONTEXT_SIZE: usize = 4096;
 const INITFS_BASE: usize = 0x1000_0000;
@@ -472,7 +472,10 @@ fn spawn_role_at(initfs: &Initfs<'_>, program: &str, role: &str) -> Result<Handl
         map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED),
     )?;
     let stack_pointer = build_stack(scratch, role.as_bytes());
-    let thread = thread_create(child, elf.entry() as usize, stack_pointer, 0)?;
+    // C8 passes the entry stack pointer in the first argument register as well as in `rsp`;
+    // `raven_rt`'s `_start` copies rdi back into rsp before calling the Rust entry. A manual
+    // ELF load therefore seeds the first thread with sp0, exactly as the kernel exec path does.
+    let thread = thread_create(child, elf.entry() as usize, stack_pointer, stack_pointer)?;
     handle_close(thread);
     unmap(Handle::SELF_PROC, STACK_SCRATCH, STACK_SIZE)?;
     handle_close(stack);
@@ -830,21 +833,20 @@ fn vfsd_map_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Create a writable tmpfs file, map/fault one vfsd pager page and return the still-open file
-/// and the client's object handle (the caller closes the object).
+/// Create a writable file under the `/tmp` mount, map/fault one vfsd pager page and return the
+/// still-open file and the client's object handle (the caller closes the object).
 fn map_tmpfs_page(
     client: &Client,
     mount_path: &str,
-    scheme_path: &str,
 ) -> Result<(Handle, Handle), &'static str> {
     let data = [0x5au8; PAGE];
-    // Seed the file through the tmpfs scheme directly. The mount-path O_CREAT open currently
-    // returns EINVAL before vfsd's open_with (recorded S167 defect); the pager still opens the
-    // mounted path below, read-write.
+    // Create through the mounted path so the row does not depend on the scheme name behind
+    // `/tmp` (the base and UFS profiles mount it differently); vfsd forwards the create to the
+    // backing server with the caller's credentials.
     let create_flags = OpenFlags::from_wire(WIRE_OPEN_READ | WIRE_OPEN_WRITE | WIRE_OPEN_CREATE)
         .map_err(|_| "tmpfs flags")?;
     let creator = Client::new();
-    let created = match creator.open_flags(scheme_path, create_flags) {
+    let created = match creator.open_flags(mount_path, create_flags) {
         Ok(file) => file,
         Err(error) => {
             println!("s36: tmpfs create err {:?}", error);
@@ -916,7 +918,7 @@ fn map_tmpfs_page(
 /// teardown closes the scheme file; vfsd must retire the pager key and release the frames.
 fn pager_exit_child() -> i32 {
     let client = Client::new();
-    match map_tmpfs_page(&client, "file:/tmp/pager-exit", "tmpfs:/pager-exit") {
+    match map_tmpfs_page(&client, "file:/tmp/pager-exit") {
         Ok((_file, object)) => {
             let _ = Errno::from_ret(syscall1(Syscall::HANDLE_CLOSE as usize, object.0 as usize));
             0
@@ -978,7 +980,7 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
     }
     handle_close(base);
     let client = Client::new();
-    let (file, object) = map_tmpfs_page(&client, "file:/tmp/pager-trunc", "tmpfs:/pager-trunc")?;
+    let (file, object) = map_tmpfs_page(&client, "file:/tmp/pager-trunc")?;
     let _ = Errno::from_ret(syscall1(Syscall::HANDLE_CLOSE as usize, object.0 as usize));
     let request = CallRequest::new(Call::Truncate { size: 0 });
     let mut encoded = [0u8; 64];
