@@ -11,7 +11,11 @@
 # here.
 #
 # Usage:
-#   sh tests/packages/fixtures/rc1-installed/run.sh [--out DIR]
+#   sh tests/packages/fixtures/rc1-installed/run.sh [--out DIR] [--suite NAME]...
+#
+# With no --suite every green suite in the K600-149 list runs. Each --suite runs
+# only that suite into OUT/<suite>; later invocations reuse the same OUT and
+# collect.py then covers only the suites selected in that invocation.
 #
 # Environment overrides:
 #   RC1_ESP, RC1_ROOT, UFS_INJECT, RC1_OFFSET, RC1_SIZE
@@ -31,13 +35,26 @@ offset=${RC1_OFFSET:-17408}
 size=${RC1_SIZE:-268435456}
 accel=${RC1_ACCEL:-kvm}
 smp=${RC1_SMP:-2}
+suites="group-b group-c group-d group-e group-f seed"
+selected=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --out) out=$2; shift 2 ;;
+        --suite)
+            case " $suites " in
+                *" $2 "*) selected="$selected $2" ;;
+                *) echo "rc1-installed: unknown suite $2" >&2; exit 2 ;;
+            esac
+            shift 2
+            ;;
         *) echo "rc1-installed: unknown argument $1" >&2; exit 2 ;;
     esac
 done
+
+if [ -z "$selected" ]; then
+    selected=" $suites"
+fi
 
 [ -f "$esp" ] || { echo "rc1-installed: missing ESP $esp" >&2; exit 2; }
 [ -f "$disk" ] || { echo "rc1-installed: missing root $disk" >&2; exit 2; }
@@ -50,7 +67,6 @@ if [ ! -x "$inject" ]; then
 fi
 [ -x "$inject" ] || { echo "rc1-installed: ufs-inject missing" >&2; exit 2; }
 
-rm -rf "$out"
 mkdir -p "$out"
 
 esp_copy=$out/esp-copy.img
@@ -82,8 +98,9 @@ suite_packages() {
 }
 
 rc=0
-for suite in group-b group-c group-d group-e group-f seed; do
+for suite in $selected; do
     work=$out/$suite
+    rm -rf "$work"
     mkdir -p "$work"
     scratch=$work/root-scratch.img
     echo "rc1-installed: $suite: copying root"
@@ -120,5 +137,6 @@ for suite in group-b group-c group-d group-e group-f seed; do
     rm -f "$scratch" "$scratch".* 2>/dev/null || true
 done
 
-python3 "$here/collect.py" "$out" || rc=1
+# shellcheck disable=SC2086
+python3 "$here/collect.py" "$out" $selected || rc=1
 exit "$rc"
