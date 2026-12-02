@@ -3,8 +3,9 @@
 
 # S192: 100 fork/wait cycles in one process. The initfs has only /init; no services. A kernel
 # stack overflow in process creation is a double fault. The size row pins the boxed Process: the
-# inline SigActs (2600 B) and CaptureSlots (1056 B) put Process at 5064 bytes and enlarge the
-# process-create frame past the stack guard, so a regression to 5064 is caught even before it faults.
+# inline CaptureSlots slot bitmap (1056 B) puts Process at 2568 bytes and enlarges the
+# process-create frame, so a regression to 2568 is caught before it can reach the stack guard.
+# `SigActs` is a heap Vec (24 B on the value) and is not boxed.
 
 name = "process-create-loop"
 arch = "x86_64"
@@ -17,7 +18,7 @@ qemu_extra = []
 expect_exit = "success"
 
 [[expect]]
-regex = '^s192: process=1424 sigacts=2600 capture=1056 waitq=48 handle=24 ids=120 namespace=56$'
+regex = '^s192: process=1520 sigacts=24 capture=1056 waitq=48 handle=24 ids=120 namespace=56$'
 
 [[expect]]
 regex = '^init exited \(0\)$'
