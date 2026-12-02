@@ -531,18 +531,40 @@ def probe_row(name: str, index: dict[str, Path]) -> dict:
     if binary is not None:
         mode = "script" if is_script(binary) else "exec"
         argv = COMMANDS.get(name, "{bin} --help")
-        return {"name": name, "mode": mode, "binary": binary, "argv": argv, "libs": []}
+        libs, missing = collect_libs(binary, index)
+        payload = binary.stat().st_size + sum(lib.stat().st_size for lib in libs)
+        return {
+            "name": name,
+            "mode": mode,
+            "binary": binary,
+            "argv": argv,
+            "libs": libs,
+            "missing_libs": sorted(set(missing)),
+            "payload_bytes": payload,
+        }
     shared = find_shared(name)
     if shared is not None:
+        libs, missing = collect_libs(shared, index)
+        payload = shared.stat().st_size + sum(lib.stat().st_size for lib in libs)
         return {
             "name": name,
             "mode": "dlopen",
             "binary": None,
             "argv": f"/opt/k600/bin/k600-dlopen /lib/{shared.name}",
-            "libs": [],
+            "libs": libs,
+            "missing_libs": sorted(set(missing)),
+            "payload_bytes": payload,
             "shared": shared,
         }
-    return {"name": name, "mode": "none", "binary": None, "argv": None, "libs": []}
+    return {
+        "name": name,
+        "mode": "none",
+        "binary": None,
+        "argv": None,
+        "libs": [],
+        "missing_libs": [],
+        "payload_bytes": 0,
+    }
 
 
 def collect_libs(binary: Path, index: dict[str, Path]) -> tuple[list[Path], list[str]]:
@@ -686,13 +708,14 @@ def group_rows(rows: list[dict], per_group: int, limit: int) -> list[list[dict]]
     current_size = 0
     per_group = max(1, per_group)
     for row in rows:
-        size = 0
-        if row.get("binary"):
-            size += row["binary"].stat().st_size
-        if row.get("shared"):
-            size += row["shared"].stat().st_size
-        if current and (current_size + size > limit or len(current) >= per_group):
-            groups.append(current)
+        size = row.get("payload_bytes")
+        if size is None:
+            size = 0
+            if row.get("binary"):
+                size += row["binary"].stat().st_size
+            if row.get("shared"):
+                size += row["shared"].stat().st_size
+        if current and (current_size + size > limit or len(current) >= per_group):            groups.append(current)
             current = []
             current_size = 0
         current.append(row)
@@ -931,7 +954,7 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--row-timeout", type=int, default=60)
     parser.add_argument("--rows-per-group", type=int, default=16)
-    parser.add_argument("--max-group-mb", type=int, default=70)
+    parser.add_argument("--max-group-mb", type=int, default=90)
     parser.add_argument("--only", default=None, help="comma-separated package names")
     parser.add_argument(
         "--resume",

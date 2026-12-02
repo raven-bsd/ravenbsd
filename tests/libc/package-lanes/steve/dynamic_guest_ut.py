@@ -43,6 +43,19 @@ class GroupRowsTest(unittest.TestCase):
             groups = dg.group_rows(rows, 100, 15)
             self.assertEqual([len(group) for group in groups], [1, 1, 1])
 
+    def test_uses_the_staged_payload_not_only_the_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            rows = []
+            for index in range(3):
+                path = base / f"p{index}"
+                path.write_bytes(b"x")
+                rows.append(
+                    {"name": f"p{index}", "binary": path, "payload_bytes": 40}
+                )
+            groups = dg.group_rows(rows, 100, 50)
+            self.assertEqual([len(group) for group in groups], [1, 1, 1])
+
 
 class ScriptTest(unittest.TestCase):
     def test_script_interp_accepts_space_after_hashbang(self):
