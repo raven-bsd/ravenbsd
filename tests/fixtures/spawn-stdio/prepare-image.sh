@@ -17,7 +17,7 @@ cp -f "$esp" "$work/esp.img"
 cp -f "$ufs" "$work/root.img"
 inject=$root/target/debug/ufs-inject
 [ -x "$inject" ] || { cargo build -q -p ufs-inject; }
-for binary in spawn-stdio spawn-stdio-child; do
+for binary in spawn-stdio spawn-stdio-reader; do
     [ -f "$work/$binary" ] || {
         echo "spawn-stdio: fixture $binary missing; run build.sh first" >&2
         exit 2

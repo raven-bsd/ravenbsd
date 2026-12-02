@@ -40,7 +40,7 @@ if [ ! -f "$builtins" ]; then
     cp "$resource/lib/linux/libclang_rt.builtins-x86_64.a" "$builtins"
 fi
 
-for pair in probe:spawn-stdio child:spawn-stdio-child; do
+for pair in probe:spawn-stdio reader:spawn-stdio-reader; do
     source=${pair%%:*}
     binary=${pair#*:}
     "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" \
@@ -54,7 +54,7 @@ for pair in probe:spawn-stdio child:spawn-stdio-child; do
         "$sysroot/usr/lib/crtn.o" -o "$out/$binary"
 done
 
-for binary in spawn-stdio spawn-stdio-child; do
+for binary in spawn-stdio spawn-stdio-reader; do
     [ -x "$out/$binary" ] || { echo "spawn-stdio: $binary not built" >&2; exit 2; }
     readelf -h "$out/$binary" | grep -q 'Type:.*EXEC' || {
         echo "spawn-stdio: $binary is not ET_EXEC" >&2
