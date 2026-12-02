@@ -895,7 +895,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     let ready = match crate::poll::wait_readable(self, fd, -1) {
                         Ok(ready) => ready,
                         Err(Errno::EINTR) => {
-                            let _ = raven_libc_sys::sys::debug_write(b"S781B-RE\n");
+                            if crate::intr::restart_wanted() {
+                                let _ = raven_libc_sys::sys::debug_write(b"S781B-RR\n");
+                            } else {
+                                let _ = raven_libc_sys::sys::debug_write(b"S781B-RN\n");
+                            }
                             return Err(Errno::EINTR);
                         }
                         Err(error) => {
