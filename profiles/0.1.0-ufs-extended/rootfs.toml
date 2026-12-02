@@ -47,8 +47,3 @@ generated = true
 src = "build/rc1/payload/usr/share/info"
 path = "/usr/share/info"
 generated = true
-
-[[trees]]
-src = "build/rc1/payload/usr/share/man/man5"
-path = "/usr/share/man/man5"
-generated = true
