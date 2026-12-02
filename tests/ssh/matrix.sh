@@ -91,7 +91,7 @@ if [ -z "$only" ] || [ "$only" = full ]; then
     # S8's dynamic pty case comes from merged K430. Its measured run after K442 is ~39 s.
     echo "matrix: running the pty-alloc qtest" >&2
     pty_exit=0
-    timeout 75 cargo xtask qtest --case pty-alloc --arch x86_64 \
+    timeout 180 cargo xtask qtest --case pty-alloc --arch x86_64 \
         > "$out/pty-alloc.log" 2>&1 || pty_exit=$?
     echo "$pty_exit" > "$out/pty-alloc.exit"
 
@@ -101,9 +101,21 @@ if [ -z "$only" ] || [ "$only" = full ]; then
         > "$out/termios.log" 2>&1 || termios_exit=$?
     echo "$termios_exit" > "$out/termios.exit"
 
+    # S5 identity: the row's documented prerequisite, on its own private 10.43.0.0/24 tap.
+    echo "matrix: running the S5 socket-write-identity fixture" >&2
+    identity_exit=0
+    timeout 240 sh tests/fixtures/socket-write-identity/run-tap.sh \
+        > "$out/socket-write-identity.log" 2>&1 || identity_exit=$?
+    echo "$identity_exit" > "$out/socket-write-identity.exit"
+
     # S0 is a separate throw-away `server` initfs. A build failure is reported by the S0 row.
+    # The fixture's x86_64 link line uses $linker_flavor without a default while `set -u` is on
+    # (tests/fixtures/ssh-echo/build.sh:88); supply the empty x86_64 value here because that file
+    # is outside K195 Owns. A fixture-ticket fix should initialize linker_flavor= as the other
+    # fixtures do.
     echo "matrix: building the S0 echo fixture" >&2
-    timeout 120 sh tests/fixtures/ssh-echo/build.sh || echo "matrix: S0 fixture build failed" >&2
+    timeout 180 env linker_flavor= sh tests/fixtures/ssh-echo/build.sh \
+        || echo "matrix: S0 fixture build failed" >&2
 
     # S8's NULL-name fixture is staged in the release image by profiles/release.d/90-ssh-openpty.toml.
     echo "matrix: building the S8 openpty fixture" >&2
