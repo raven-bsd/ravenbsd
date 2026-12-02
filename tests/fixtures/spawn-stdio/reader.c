@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -19,34 +20,55 @@
 
 #define CHUNK 4096
 
+/* Raw status output: Raven libc may buffer a stdio stream even when it is a pipe. */
+static void status(const char *format, ...)
+{
+    char line[256];
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    if (length <= 0) {
+        return;
+    }
+    size_t total = (size_t)length < sizeof(line) ? (size_t)length : sizeof(line) - 1;
+    size_t done = 0;
+    while (done < total) {
+        ssize_t wrote = write(2, line + done, total - done);
+        if (wrote <= 0) {
+            return;
+        }
+        done += (size_t)wrote;
+    }
+}
+
 int main(void)
 {
     unsigned char buffer[CHUNK];
-    setvbuf(stderr, NULL, _IONBF, 0);
-    fprintf(stderr, "READY fdmaps=%lu version=%lu fd0=%d fd1=%d fd2=%d\n",
-            raven_auxv(AT_RAVEN_FDMAP_N), raven_fdmap_version(),
-            fcntl(0, F_GETFL), fcntl(1, F_GETFL), fcntl(2, F_GETFL));
+    status("READY fdmaps=%lu version=%lu fd0=%d fd1=%d fd2=%d\n",
+           raven_auxv(AT_RAVEN_FDMAP_N), raven_fdmap_version(),
+           fcntl(0, F_GETFL), fcntl(1, F_GETFL), fcntl(2, F_GETFL));
 
     unsigned long long total = 0;
     int first = 1;
     for (;;) {
         ssize_t got = read(0, buffer, CHUNK);
         if (got < 0) {
-            fprintf(stderr, "READ_ERR=%d first=%d\n", errno, first);
+            status("READ_ERR=%d first=%d\n", errno, first);
             return 1;
         }
         if (got == 0) {
             break;
         }
         if (first) {
-            fprintf(stderr, "READ_OK\n");
+            status("READ_OK\n");
             first = 0;
         }
         ssize_t written = 0;
         while (written < got) {
             ssize_t part = write(1, buffer + written, (size_t)(got - written));
             if (part < 0) {
-                fprintf(stderr, "WRITE_ERR=%d\n", errno);
+                status("WRITE_ERR=%d\n", errno);
                 return 1;
             }
             written += part;
@@ -54,9 +76,9 @@ int main(void)
         total += (unsigned long long)got;
     }
     if (first) {
-        fprintf(stderr, "READ_EOF first=1\n");
+        status("READ_EOF first=1\n");
         return 1;
     }
-    fprintf(stderr, "READ_COUNT=%llu\n", total);
+    status("READ_COUNT=%llu\n", total);
     return 0;
 }
