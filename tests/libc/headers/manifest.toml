@@ -2030,3 +2030,10 @@ owner = "K601"
 status = "owned"
 standalone = true
 ring = 2
+
+[[header]]
+path = "linux/if_slip.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2

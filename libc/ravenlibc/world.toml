@@ -3408,8 +3408,8 @@ tarball = "neovim_0.10.4.orig.tar.xz"
 needs = ["libuv"]
 optional = false
 stresses = "libuv, `dlopen`, `iconv`, `pty`"
-configure = []
-flag_notes = {}
+configure = ["-DLUA_PRG=/usr/bin/lua5.1"]
+flag_notes = { "-DLUA_PRG=/usr/bin/lua5.1" = "platform: configure and the build-time Lua generators run on the host, so they use the host Lua 5.1; the target luajit package is a target binary that cannot execute during the build." }
 make_args = []
 jobs_make = 4
 tests = "none"
