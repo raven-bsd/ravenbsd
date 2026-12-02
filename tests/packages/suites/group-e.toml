@@ -92,16 +92,6 @@ script = "pkgconf.sh"
 expect_stdout = "-I/opt/k600/demo/include -L/opt/k600/demo/lib -ldemo"
 
 [[package]]
-name = "ruby"
-files = ["usr/bin/ruby", "usr/lib/libruby.so", "usr/lib/libruby.so.3.3", "usr/lib/libruby.so.3.3.8", "usr/lib/ruby/3.3.0/x86_64-linux/enc/encdb.so", "usr/lib/ruby/3.3.0/x86_64-linux/enc/trans/transdb.so"]
-suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs make, a C toolchain and the full ruby source test tree; the installed tree carries no test runner" }]
-
-[[package.test]]
-name = "read-and-sum-file"
-script = "ruby.sh"
-expect_stdout = "12"
-
-[[package]]
 name = "tree"
 suite = [{ command = "make test", status = "absent", reason = "the upstream source ships no self-test target; the build tree installed no files at all" }]
 
@@ -118,6 +108,19 @@ suite = [{ command = "make check", status = "not-runnable", reason = "the upstre
 name = "compress-roundtrip"
 script = "xz.sh"
 expect_stdout = "xz-roundtrip"
+
+# ruby is kept after the small packages: its 10 MiB payload is the one large
+# transfer that can degrade the SSH channel (K600-123 seed blocker 1/2). It must
+# not poison the rows above.
+[[package]]
+name = "ruby"
+files = ["usr/bin/ruby", "usr/lib/libruby.so", "usr/lib/libruby.so.3.3", "usr/lib/libruby.so.3.3.8", "usr/lib/ruby/3.3.0/x86_64-linux/enc/encdb.so", "usr/lib/ruby/3.3.0/x86_64-linux/enc/trans/transdb.so"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs make, a C toolchain and the full ruby source test tree; the installed tree carries no test runner" }]
+
+[[package.test]]
+name = "read-and-sum-file"
+script = "ruby.sh"
+expect_stdout = "12"
 
 # cmake is last on purpose: its single 19 MiB binary is larger than the guest's
 # 16 MiB /tmp ramfs, which the K600-123 runner uses as the transfer spool. It
