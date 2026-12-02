@@ -54,7 +54,11 @@ PROBE_UNKNOWN = "unknown"
 BOOT_TIMEOUT = 300
 LISTEN_TIMEOUT = 90
 CLIENT_TIMEOUT = 60
-IMAGE_TIMEOUT = 300
+# S85k rework: the merged master rebuilds uutils, the userland slice and brush-shell
+# in the image path. Measured release image builds were 628 s cold, 337 s at the old
+# 300 s cap under a loaded 20-core host, and 123 s warm. 480 s leaves room for the
+# measured staging cost inside the ticket's 600 s foreground acceptance cap.
+IMAGE_TIMEOUT = 480
 ADDON_TIMEOUT = 540
 FIXTURE_TIMEOUT = 300
 
