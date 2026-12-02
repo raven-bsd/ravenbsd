@@ -100,6 +100,12 @@ class CellTests(unittest.TestCase):
         self.assertIsNotNone(RUN.cell_error("aarch64", "kvm", 4))
 
 
+class ImageTests(unittest.TestCase):
+    def test_default_images_are_the_xtask_outputs(self) -> None:
+        self.assertEqual(RUN.DEFAULT_IMAGES["x86_64"], "build/x86_64/ravenbsd-x86_64.img")
+        self.assertEqual(RUN.DEFAULT_IMAGES["aarch64"], "build/aarch64/ravenbsd-aarch64.img")
+
+
 class QemuTests(unittest.TestCase):
     def test_kvm4_argv(self) -> None:
         argv = RUN.qemu_argv("x86_64", "kvm", 4, Path("test.img"), Path("vars.fd"))
