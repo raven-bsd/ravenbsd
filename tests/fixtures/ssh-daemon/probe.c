@@ -229,6 +229,7 @@ start_sshd(const char *name, const char *shape, int port, const char *log)
 {
 	char port_text[16];
 	char *argv[14];
+	const char *mutation = getenv("SSH_DAEMON_PROBE_MUTATION");
 	pid_t child;
 	int index = 0;
 
@@ -238,9 +239,12 @@ start_sshd(const char *name, const char *shape, int port, const char *log)
 	argv[index++] = (char *)shape;
 	argv[index++] = (char *)"-e";
 	argv[index++] = (char *)"-p";
+	if (mutation != NULL && strcmp(mutation, "port") == 0) {
+		snprintf(port_text, sizeof(port_text), "%d", port + 100);
+	}
 	argv[index++] = port_text;
 	argv[index++] = (char *)"-f";
-	if (getenv("SSH_DAEMON_PROBE_MUTATION") != NULL)
+	if (mutation != NULL && strcmp(mutation, "config") == 0)
 		argv[index++] = (char *)"/nonexistent/sshd_config";
 	else
 		argv[index++] = (char *)"/etc/ssh/sshd_config";
