@@ -106,7 +106,9 @@ connect_loopback(int port)
 }
 
 // Read the first banner bytes. A loopback connect may be accepted before the
-// listener exists, so readiness is the banner itself, never a bare connect.
+// listener exists, so readiness is the banner itself, never a bare connect. One
+// accepted connection is held for the full window: the rexec session must be
+// allowed to finish its own startup before the client gives up on it.
 static int
 read_banner(int port, int ticks, unsigned char *banner, int max, int *tick_out,
     int *poll_out, int *errno_out)
@@ -116,36 +118,56 @@ read_banner(int port, int ticks, unsigned char *banner, int max, int *tick_out,
 	for (index = 0; index < ticks; index++) {
 		struct pollfd item;
 		int fd = connect_loopback(port);
-		int polled;
-		int length;
+		int waited = 0;
+		int length = 0;
+		int retry = 0;
 
-		if (fd >= 0) {
+		if (fd < 0) {
+			*errno_out = errno;
+			*poll_out = 0;
+			(void)poll(NULL, 0, 100);
+			continue;
+		}
+		while (waited < 10000) {
 			item.fd = fd;
 			item.events = POLLIN;
 			item.revents = 0;
-			polled = poll(&item, 1, 250);
-			length = 0;
-			if (polled > 0 && (item.revents & POLLIN) != 0)
-				length = (int)read(fd, banner, (size_t)max);
-			if (length > 0) {
-				*tick_out = index;
-				*poll_out = item.revents;
-				*errno_out = errno;
-				(void)close(fd);
-				return length;
+			if (poll(&item, 1, 500) > 0) {
+				if ((item.revents & POLLIN) != 0) {
+					length = (int)read(fd, banner,
+					    (size_t)max);
+					if (length > 0) {
+						*tick_out = index;
+						*poll_out = item.revents;
+						*errno_out = errno;
+						(void)close(fd);
+						return length;
+					}
+					if (length == 0) {
+						retry = 1;
+						break;
+					}
+				}
+				if ((item.revents &
+				    (POLLERR | POLLHUP)) != 0) {
+					retry = 1;
+					break;
+				}
 			}
-			*errno_out = errno;
-			*poll_out = item.revents;
-			(void)close(fd);
-		} else {
-			*errno_out = errno;
-			*poll_out = 0;
+			waited += 500;
 		}
+		*errno_out = errno;
+		*poll_out = item.revents;
+		(void)close(fd);
+		if (!retry)
+			break;
 		(void)poll(NULL, 0, 100);
 	}
 	*tick_out = -1;
 	return 0;
 }
+
+static void dump_log(const char *name, const char *path);
 
 static void
 probe_existing(const char *name, int port, int ticks)
@@ -167,7 +189,7 @@ probe_existing(const char *name, int port, int ticks)
 }
 
 static pid_t
-start_sshd(const char *shape, int port, const char *log)
+start_sshd(const char *shape, int port, const char *log, int quiet)
 {
 	char port_text[16];
 	char *argv[14];
@@ -197,9 +219,25 @@ start_sshd(const char *shape, int port, const char *log)
 		return -1;
 	}
 	if (child == 0) {
-		// Same environment the release service manifest supplies. The K200
-		// configure baked a host build path into libcrypto's default config
-		// lookup, so the guest pins both OpenSSL paths to non-existent values.
+		if (quiet) {
+			// The svcd service shape: no inherited stdio. The release
+			// manifest starts sshd from rsh with 0/1/2 closed.
+			int null_in = open("/dev/null", O_RDONLY);
+			int null_out = open("/dev/null", O_WRONLY);
+			if (null_in >= 0)
+				(void)dup2(null_in, STDIN_FILENO);
+			if (null_out >= 0) {
+				(void)dup2(null_out, STDOUT_FILENO);
+				(void)dup2(null_out, STDERR_FILENO);
+			}
+			if (null_in > STDERR_FILENO)
+				(void)close(null_in);
+			if (null_out > STDERR_FILENO)
+				(void)close(null_out);
+		}
+		// The release service environment. The K200 configure baked a host
+		// build path into libcrypto's default config lookup, so the guest
+		// pins both OpenSSL paths to non-existent values.
 		char *environment[6];
 		environment[0] = (char *)"PATH=/bin:/sbin";
 		environment[1] = (char *)"HOME=/root";
@@ -216,7 +254,7 @@ start_sshd(const char *shape, int port, const char *log)
 
 static void
 probe_shape(const char *name, const char *shape, int port, const char *log,
-    int ticks)
+    int ticks, int quiet)
 {
 	unsigned char banner[BANNER_MAX];
 	char hex[BANNER_MAX * 3 + 1];
@@ -231,12 +269,12 @@ probe_shape(const char *name, const char *shape, int port, const char *log,
 
 	if (log != NULL)
 		(void)unlink(log);
-	child = start_sshd(shape, port, log);
+	child = start_sshd(shape, port, log, quiet);
 	if (child < 0) {
 		sayf("ssh-daemon: %s start failed\n", name);
 		return;
 	}
-	sayf("ssh-daemon: %s pid=%d\n", name, (int)child);
+	sayf("ssh-daemon: %s pid=%d quiet=%d\n", name, (int)child, quiet);
 	length = read_banner(port, ticks, banner, BANNER_MAX, &tick, &revents,
 	    &error);
 	if (length <= 0) {
@@ -271,7 +309,6 @@ probe_shape(const char *name, const char *shape, int port, const char *log,
 		sayf("ssh-daemon: %s still running=true\n", name);
 }
 
-static void dump_log(const char *name, const char *path);
 
 // Run one argv with its output captured to a file, so a failed or blocked
 // startup is visible without depending on the probe's inherited stdio.
@@ -309,6 +346,10 @@ run_captured(const char *name, char *const argv[], const char *path)
 		if (seen == child)
 			break;
 		(void)poll(NULL, 0, 100);
+	}
+	if (index == 100) {
+		sayf("ssh-daemon: %s still running=true\n", name);
+		return;
 	}
 	sayf("ssh-daemon: %s status=%d\n", name, status);
 	dump_log(name, path);
@@ -409,10 +450,11 @@ main(void)
 		run_captured("version", version_argv, "/tmp/sshd-version.log");
 	}
 	probe_existing("reference", 22, 20);
-	probe_shape("stderr", "-d", 2224, NULL, 30);
-	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log", READY_TICKS);
-	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log",
-	    READY_TICKS);
+	probe_shape("quiet", "-d", 2225, "/tmp/sshd-quiet.log", 30, 1);
+	probe_shape("stderr", "-d", 2224, NULL, 30, 0);
+	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log", 30, 0);
+	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log", 30, 0);
+	dump_log("quiet", "/tmp/sshd-quiet.log");
 	dump_log("debug", "/tmp/sshd-debug.log");
 	dump_log("daemon", "/tmp/sshd-daemon.log");
 	sayf("ssh-daemon: probe done\n");
