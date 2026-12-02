@@ -11,11 +11,11 @@
 name = "ssh-daemon"
 arch = "x86_64"
 profile = "release"
-timeout_secs = 420
+timeout_secs = 600
 pre = ["sh tests/fixtures/ssh-daemon/build.sh"]
 image = "build/fixtures/ssh-daemon/ssh-daemon.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = ["-nic", "none"]
+qemu_extra = []
 expect_exit = "success"
 
 [[expect]]
