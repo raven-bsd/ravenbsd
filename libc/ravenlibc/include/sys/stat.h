@@ -50,6 +50,14 @@ __BEGIN_DECLS
 
 #include <bits/alltypes.h>
 
+/* FreeBSD sys/sys/stat.h @ 133344405 includes <sys/time.h> in the BSD
+ * environment ("XXX We get miscellaneous namespace pollution with this"):
+ * struct stat's timestamps and the callers that pair it with timeval records
+ * rely on that. Keep the donor include and its condition. */
+#if !defined(_KERNEL) && __BSD_VISIBLE
+#include <sys/time.h>
+#endif
+
 /* RavenBSD: the public record is the FreeBSD 133344405 layout (DR-69, S733), not the musl
  * 128-byte shape. `mode_t` and `nlink_t` keep their historical widths in bits/alltypes.h, so
  * the donor-width members are spelled with the explicit fixed-width types. Only numeric
@@ -109,7 +117,7 @@ struct stat {
 #ifndef S_IRUSR
 #endif
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
 int stat(const char *__restrict, struct stat *__restrict);
 int fstat(int, struct stat *);
 int lstat(const char *__restrict, struct stat *__restrict);

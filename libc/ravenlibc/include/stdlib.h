@@ -37,6 +37,8 @@ __BEGIN_DECLS
 #define __NEED_size_t
 #define __NEED_wchar_t
 #define __NEED_uint32_t
+#define __NEED_dev_t
+#define __NEED_mode_t
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 #define __NEED_locale_t
 #endif
@@ -127,11 +129,19 @@ size_t wcstombs (char *__restrict, const wchar_t *__restrict, size_t);
 int posix_memalign (void **, size_t, size_t);
 int rand_r (unsigned *);
 char *realpath (const char *__restrict, char *__restrict);
+#if defined(_GNU_SOURCE) || __BSD_VISIBLE
+/* glibc spelling of realpath(path, NULL); exported by Raven libc and used by
+ * GNU packages that test for the function at configure time. */
+char *canonicalize_file_name (const char *);
+#endif
 int setenv (const char *, const char *, int);
 int unsetenv (const char *);
 int putenv (char *);
 int mkstemp (char *);
 char *mkdtemp (char *);
+/* RavenBSD: FreeBSD <stdlib.h> (BSD-3-Clause) declares mkostemp beside
+ * mkstemp; sed(1) links the exported symbol and needs the prototype. */
+int mkostemp (char *, int);
 int getsubopt (char **, char *const *, char **);
 #endif
 
@@ -140,6 +150,8 @@ extern char *suboptarg;
 /* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause) expose the legacy XSI name
  * generator; binutils' libiberty builds against it. */
 char *mktemp (char *);
+int mkostemp (char *, int);
+int mkstemps (char *, int);
 void srandom (unsigned);
 char *initstate (unsigned, char *, size_t);
 char *setstate (char *);
@@ -163,6 +175,14 @@ void qsort_r (void *, size_t, size_t,
 	int (*)(const void *, const void *, void *), void *);
 #endif
 
+#if __BSD_VISIBLE
+/* The GNU/Clang builtin keeps alloca usable in a C99 build without a declaration. */
+#if defined(__GNUC__) && __GNUC__ >= 2
+#undef alloca
+#define alloca(sz) __builtin_alloca(sz)
+#endif
+#endif
+
 #if __BSD_VISIBLE || defined(_GNU_SOURCE)
 int getloadavg (double [], int);
 #endif
@@ -180,8 +200,21 @@ const char *getprogname (void);
 /* FreeBSD <stdlib.h>: `rpmatch` matches the reply against the active
  * LC_MESSAGES YESEXPR/NOEXPR and returns 1, 0 or -1. */
 int rpmatch (const char *);
+void setprogname (const char *);
+/* FreeBSD <stdlib.h> (BSD-3-Clause): the device-name lookups sudo's tty
+ * helper uses; the symbols are already in libc.a. */
+char *devname (dev_t, mode_t);
+char *devname_r (dev_t, mode_t, char *, int);
+char *fdevname (int);
+char *fdevname_r (int, char *, int);
+/* FreeBSD/OpenBSD <stdlib.h> (BSD-3-Clause): reallocate and zero the new
+ * part; the symbol is already in libc.a (K621). */
+void *recallocarray (void *, size_t, size_t, size_t);
+/* FreeBSD/OpenBSD <stdlib.h> (BSD-3-Clause): reallocate and zero the new
+ * part; the symbol is already in libc.a (K621). */
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
+uint32_t arc4random (void);
 /* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
  * helper and the guaranteed wipe used by openssh, openntpd and opensmtpd.
  * OpenBSD's `__bounded__` annotation is dropped here because clang deletes

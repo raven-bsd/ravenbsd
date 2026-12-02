@@ -54,7 +54,7 @@ __BEGIN_DECLS
 
 #endif
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
 void *mmap (void *, size_t, int, int, int, off_t);
 int munmap (void *, size_t);
 
@@ -70,7 +70,6 @@ int munlockall (void);
 
 #if __BSD_VISIBLE
 void *mremap (void *, size_t, size_t, int, ...);
-int memfd_create (const char *, unsigned);
 int mlock2 (const void *, size_t, unsigned);
 #endif
 
