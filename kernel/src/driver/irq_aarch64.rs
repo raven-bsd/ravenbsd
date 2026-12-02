@@ -274,8 +274,7 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
         // before this enqueue (the condition sees it and does not sleep) or finds the waiter
         // queued and wakes it (GICv2 delivery in `handle_spi`).
         let queued = state.waiters.enqueue_if(0, u64::from(state.spi), || {
-            Ok(state.pending.load(Ordering::Acquire) == 0
-                && !state.closed.load(Ordering::Acquire))
+            Ok(state.pending.load(Ordering::Acquire) == 0 && !state.closed.load(Ordering::Acquire))
         });
         match queued {
             Ok(true) => {
