@@ -330,7 +330,7 @@ mod program {
             let mut next = None;
             {
                 let mut map = jobs.lock();
-                for (_, list) in map.iter_mut() {
+                for list in map.values_mut() {
                     let mut keep = Vec::new();
                     for job in list.drain(..) {
                         if job.vtime_ns != 0 && now.saturating_sub(job.start_ns) >= job.vtime_ns {
@@ -569,6 +569,10 @@ mod program {
                     response[..body.len()].copy_from_slice(&body);
                     Ok(body.len())
                 }
+                raven_proto_tty::OP_GET_READY => {
+                    let bits = pty.readiness(entry.role == Role::Slave);
+                    write_custom(response, raven_proto_tty::OP_GET_READY, bits, 0)
+                }
                 raven_proto_tty::OP_GET_TERMIOS | raven_proto_tty::OP_SET_TERMIOS => {
                     match raven_proto_tty::decode_termios_request(request)
                         .map_err(|_| Errno::EINVAL)?
@@ -661,12 +665,17 @@ mod program {
             // then on the master sees EIO (FreeBSD tty_pts.c:223) after any queued data. A
             // deferred slave read is completed with 0, so a hanging reader cannot outlive its
             // pair.
+            let last_master = entry.role == Role::Master
+                && !self
+                    .files
+                    .values()
+                    .any(|other| other.pair == entry.pair && other.role == Role::Master);
             let last_slave = entry.role == Role::Slave
                 && !self
                     .files
                     .values()
                     .any(|other| other.pair == entry.pair && other.role == Role::Slave);
-            if last_slave {
+            if last_master || last_slave {
                 if let Some(pty) = self.pairs.get_mut(entry.pair) {
                     pty.hangup();
                 }

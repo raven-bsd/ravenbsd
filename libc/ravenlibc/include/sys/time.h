@@ -27,6 +27,7 @@
 #ifndef _SYS_TIME_H
 #define _SYS_TIME_H
 #include <sys/cdefs.h>
+#include <stdint.h>
 #include <bits/abi_time.h>
 __BEGIN_DECLS
 
@@ -53,6 +54,9 @@ int futimesat(int, const char *, const struct timeval [2]);
 int lutimes(const char *, const struct timeval [2]);
 int settimeofday(const struct timeval *, const struct timezone *);
 int adjtime (const struct timeval *, struct timeval *);
+/* OpenBSD <sys/sys/time.h> (BSD-3-Clause, v1.67): the kernel clock
+ * frequency correction openntpd uses. */
+int adjfreq(const int64_t *, int64_t *);
 #define timerisset(t) ((t)->tv_sec || (t)->tv_usec)
 #define timerclear(t) ((t)->tv_sec = (t)->tv_usec = 0)
 #define timercmp(s,t,op) ((s)->tv_sec == (t)->tv_sec ? \

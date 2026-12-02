@@ -186,12 +186,14 @@ configure() {
         cd "$build"
         CC=clang \
         ac_cv_func_getline=yes ac_cv_func_getdelim=yes ac_cv_func_setsid=yes ac_cv_func_getcwd=yes \
-        ac_cv_func_setresuid=yes ac_cv_func_setresgid=yes \
+        ac_cv_func_setresuid=yes ac_cv_func_setresgid=yes ac_cv_func_tcgetpgrp=yes \
         ac_cv_func_snprintf=yes ac_cv_func_vsnprintf=yes ac_cv_func_arc4random_buf=yes \
+        ac_cv_func_crypt=yes \
         CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector $fp_flags -I$t1_stage/include -include $compat/ssh_compat.h" \
         LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -static -T$ld_script -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/crt1.o $sysroot/usr/lib/crti.o -L$sysroot/usr/lib -L$t1_stage/lib" \
         LIBS="-L$sysroot/usr/lib -L$t1_stage/lib -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o" \
         "$source/configure" --host="$host_triplet" --build=x86_64-pc-linux-gnu \
+            --without-pie \
             --prefix="$install" --sysconfdir="$install/etc/ssh" --libexecdir=/usr/libexec \
             --with-ssl-dir="$t1_stage" --without-openssl-header-check \
             --without-zlib --without-pam --without-selinux --without-audit --without-kerberos5 --without-libedit
@@ -201,10 +203,13 @@ configure() {
 }
 
 build() {
-    if [ ! -f "$t1/lib/libcrypto.a" ] || [ ! -f "$t1/lib/libssl.a" ]; then
-        log "T1 libcrypto/libssl missing; building T1 OpenSSL first"
-        sh "$root/addons/tls/build.sh" --arch "$arch"
-    fi
+    # The SSH binaries statically link the T1 libcrypto. Always rebuild it against the current
+    # libc headers: a libcrypto object compiled with an older `struct stat` gives
+    # `get_random_device` a frame too small for the 224-byte record the libc `fstat` writes, and
+    # the early boot `ssh-keygen` then returns through a zeroed frame (rip=0). Reusing the archive
+    # by existence alone let a stale header reach the release image.
+    log "T1: rebuilding libcrypto/libssl against the current libc headers"
+    sh "$root/addons/tls/build.sh" --arch "$arch"
     check_t1
     stage_sysroot
     find_lld

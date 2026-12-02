@@ -10,6 +10,9 @@ AI_POLICY.md
 README.md
 docs/man
 tests/ufs-vectors/golden/
+# B69: NetBSD-generated WAPBL binary fixtures (generated data, not source).
+tests/ufs-vectors/netbsd-wapbl/clean.img.gz
+tests/ufs-vectors/netbsd-wapbl/dirty.img.gz
 tests/tcpip/fuzz/corpus/
 tests/fs-fuzz/corpus/
 tests/libc-oracle/vendor/

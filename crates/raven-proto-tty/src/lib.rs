@@ -62,6 +62,18 @@ pub const OP_SET_TERMIOS: u16 = 7;
 pub const OP_GET_WINSIZE: u16 = 8;
 /// `SET_WINSIZE`.
 pub const OP_SET_WINSIZE: u16 = 9;
+/// `GET_READY`: non-consuming readiness level for one endpoint.
+///
+/// This is the terminal endpoint's readiness source for `poll`/`select`. The console answers
+/// `ENOSYS` and the caller keeps the generic scheme-file fallback; the pty server answers the
+/// live level so a poller does not issue a read that would block.
+pub const OP_GET_READY: u16 = 10;
+/// Readable: a read of at least one byte returns without blocking.
+pub const READY_READABLE: u32 = 1;
+/// Writable: a write of at least one byte returns without blocking.
+pub const READY_WRITABLE: u32 = 2;
+/// Hangup: the peer end is gone; a read returns zero or `EIO`.
+pub const READY_HUP: u32 = 4;
 
 const CANONICAL: u32 = 0;
 const RAW: u32 = 1;
@@ -199,6 +211,28 @@ pub fn decode_write_response(input: &[u8]) -> Result<bool, TtyError> {
     let (op, arg0, _) = header(input)?;
     match op {
         OP_GET_WRITE | OP_SET_WRITE => write_value(arg0),
+        other => Err(TtyError::UnknownOp(other)),
+    }
+}
+
+/// Encode a `GET_READY` request.
+pub fn encode_get_ready_request(out: &mut [u8; CALL_LEN]) {
+    put_header(OP_GET_READY, out);
+}
+
+/// Encode a `GET_READY` response with the live readiness `bits`.
+pub fn encode_get_ready_response(bits: u32, out: &mut [u8; CALL_LEN]) {
+    out[..2].copy_from_slice(&VERSION.to_le_bytes());
+    out[2..4].copy_from_slice(&OP_GET_READY.to_le_bytes());
+    out[4..8].copy_from_slice(&bits.to_le_bytes());
+    out[8..12].copy_from_slice(&0u32.to_le_bytes());
+}
+
+/// Decode a `GET_READY` response.
+pub fn decode_get_ready_response(input: &[u8]) -> Result<u32, TtyError> {
+    let (op, arg0, _) = header(input)?;
+    match op {
+        OP_GET_READY => Ok(arg0),
         other => Err(TtyError::UnknownOp(other)),
     }
 }
