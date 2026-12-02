@@ -77,7 +77,7 @@ mod program {
 
     use raven_dtrace_user::abi::{name, provider};
     use raven_dtrace_user::sys::SyscallKernel;
-    use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, parse_args};
+    use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, Target, parse_args};
     use raven_proto_fs::{O_CREAT, O_WRONLY};
     use raven_rt::entry;
 
@@ -128,7 +128,7 @@ mod program {
 
     fn usage() {
         raven_rt::println!(
-            "usage: dtrace [-l] [-e id] [-d id] [-r count] [-t tid] [-s] [-c] [-u] [-o file] [-h]"
+            "usage: dtrace [-l] [-e id] [-d id] [-p pid] [-t tid] [-f] [-r count] [-s] [-c] [-u] [-o file] [-h]"
         );
     }
 
@@ -174,6 +174,28 @@ mod program {
         };
         let consumer = Consumer::new(SyscallKernel);
         let mut status = 0;
+        let pid = options.pid.unwrap_or(0);
+        let tid = options.thread.unwrap_or(0);
+        let target = if options.follow {
+            Target::following(pid, tid)
+        } else {
+            Target::new(pid, tid)
+        };
+        // `-p 0` is the wildcard: all processes, strace output. A filter requested without a
+        // value still clears a filter a previous invocation left behind.
+        let strace = options.pid.is_some() || options.thread.is_some() || options.follow;
+        if strace && let Err(error) = consumer.set_target(target) {
+            let _ = say(
+                &mut sink,
+                format_args!(
+                    "dtrace: cannot trace pid={} tid={}: {}\n",
+                    target.pid,
+                    target.tid,
+                    error.description()
+                ),
+            );
+            return 1;
+        }
         if options.list || options.is_empty() {
             status |= list(&consumer, &mut sink);
         }
@@ -189,7 +211,12 @@ mod program {
             }
         }
         if let Some(count) = options.read {
-            status |= read(&consumer, count, options.thread, &mut sink);
+            status |= read(&consumer, count, target, strace, &mut sink);
+            // Detach: the filter never outlives the trace session that installed it, so a
+            // recycled pid cannot inherit it.
+            if strace && consumer.set_target(Target::NONE).is_err() {
+                status = 1;
+            }
         }
         if options.stats {
             status |= stats(&consumer, &mut sink);
@@ -245,10 +272,16 @@ mod program {
     fn read(
         consumer: &Consumer<SyscallKernel>,
         count: usize,
-        thread: Option<u32>,
+        target: Target,
+        strace: bool,
         sink: &mut Sink,
     ) -> i32 {
-        let tally = match consumer.trace(count, thread, sink) {
+        let tally = if strace {
+            consumer.trace_strace(count, target, sink)
+        } else {
+            consumer.trace(count, None, sink)
+        };
+        let tally = match tally {
             Ok(tally) => tally,
             Err(error) => {
                 say(sink, format_args!("dtrace: {}\n", error.description()));
@@ -262,22 +295,22 @@ mod program {
                 return 1;
             }
         };
-        match thread {
-            Some(tid) => say(
+        if strace {
+            return say(
                 sink,
                 format_args!(
-                    "dtrace: thread={tid} read={} shown={} dropped={dropped}\n",
-                    tally.read, tally.shown
+                    "dtrace: target pid={} tid={} read={} shown={} dropped={dropped}\n",
+                    target.pid, target.tid, tally.read, tally.shown
                 ),
-            ),
-            None => say(
-                sink,
-                format_args!(
-                    "dtrace: thread=all read={} shown={} dropped={dropped}\n",
-                    tally.read, tally.shown
-                ),
-            ),
+            );
         }
+        say(
+            sink,
+            format_args!(
+                "dtrace: thread=all read={} shown={} dropped={dropped}\n",
+                tally.read, tally.shown
+            ),
+        )
     }
     fn total_drops(consumer: &Consumer<SyscallKernel>) -> Result<u64, raven_dtrace_user::Errno> {
         let mut entries = [CpuStats::default(); 8];
