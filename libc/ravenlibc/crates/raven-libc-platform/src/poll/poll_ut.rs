@@ -220,6 +220,15 @@ fn too_many_fds_is_einval() {
 }
 
 #[test]
+fn a_timeout_below_minus_one_is_einval() {
+    // FreeBSD libc turns the millisecond timeout into a timespec; `-2` becomes a negative
+    // tv_nsec and `kern_poll_kfds` rejects it with EINVAL. Only `-1` means "no timeout".
+    let platform = regular_file_platform();
+    let mut fds: [Pollfd; 0] = [];
+    assert_eq!(poll(&platform, &mut fds, -2), Err(Errno::EINVAL));
+}
+
+#[test]
 fn ppoll_reports_the_poll_result() {
     let platform = regular_file_platform();
     let mut fds = [Pollfd {
