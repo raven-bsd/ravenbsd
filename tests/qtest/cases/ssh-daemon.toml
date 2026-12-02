@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-143: reproduce the OpenSSH daemon rexec differential on the exact image.
+# The pre-step builds the release initfs with the unmodified upstream sshd and a
+# test-only probe. The probe starts `sshd -d -p 2222` (single process) and
+# `sshd -D -p 2223` (service daemon shape: listener fork + sshd-session exec),
+# connects over loopback and prints the first banner bytes and the sshd log
+# lines of both shapes. Both shapes must deliver `SSH-2.0-OpenSSH_10.6`.
+
+name = "ssh-daemon"
+arch = "x86_64"
+profile = "release"
+timeout_secs = 420
+pre = ["sh tests/fixtures/ssh-daemon/build.sh"]
+image = "build/fixtures/ssh-daemon/ssh-daemon.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-nic", "none"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^ssh-daemon: probe start$'
+
+[[expect]]
+regex = '^ssh-daemon: debug ready tick=[0-9]+ pid=[0-9]+$'
+
+[[expect]]
+regex = '^ssh-daemon: debug banner text=SSH-2\.0-OpenSSH_10\.6 *$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon ready tick=[0-9]+ pid=[0-9]+$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon banner text=SSH-2\.0-OpenSSH_10\.6 *$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon log begin /tmp/sshd-daemon\.log$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon log end$'
+
+[[expect]]
+regex = '^ssh-daemon: probe done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|login: .*incorrect|login: .*failed|bad ELF'
+[[forbid]]
+regex = '^ssh-daemon: (debug|daemon) (start failed|no listener)$'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 120
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "/bin/sshd-daemon-probe\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ssh-daemon: probe done$'
+timeout_secs = 180
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60
