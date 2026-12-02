@@ -290,6 +290,13 @@ def main(argv: list[str]) -> int:
         verify_payload(tool, disk, manifest["ufs_size"], staged)
         cell["stages"]["payload"] = {"status": "pass", "files": len(staged)}
 
+        # Boot a private copy of the ESP: another lane may be qualifying the same
+        # built image at the same time, and QEMU takes a write lock on the file.
+        private_esp = out / f"esp-{suffix}.img"
+        if not private_esp.exists():
+            shutil.copyfile(esp, private_esp)
+        esp = private_esp
+
         s786_log = out / f"s786-{suffix}.log"
         run_stage(
             "s786",
