@@ -240,7 +240,10 @@ start_sshd(const char *name, const char *shape, int port, const char *log)
 	argv[index++] = (char *)"-p";
 	argv[index++] = port_text;
 	argv[index++] = (char *)"-f";
-	argv[index++] = (char *)"/etc/ssh/sshd_config";
+	if (getenv("SSH_DAEMON_PROBE_MUTATION") != NULL)
+		argv[index++] = (char *)"/nonexistent/sshd_config";
+	else
+		argv[index++] = (char *)"/etc/ssh/sshd_config";
 	argv[index++] = (char *)"-o";
 	argv[index++] = (char *)"LogLevel=DEBUG3";
 	argv[index] = NULL;
