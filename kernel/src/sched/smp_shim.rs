@@ -217,11 +217,6 @@ pub mod shootdown {
 
     /// Diagnostic acknowledgement-delay bound, not a give-up bound.
     const ACK_DELAY_NS: u64 = 100_000_000;
-    /// How long a shooter waits for a target acknowledgement before it releases the wait.
-    ///
-    /// The bound is one second: every resolved late acknowledgement in the recorded aarch64 boot
-    /// runs settled well inside it, while the stalls that hang the boot never resolve at all.
-    const ACK_HOLD_NS: u64 = 1_000_000_000;
 
     /// Save DAIF and mask all interrupts, mirroring `sync::disable_interrupts` without changing
     /// the shared lock module. The guard restores the exact caller state.
@@ -399,7 +394,6 @@ pub mod shootdown {
         enable_local_interrupts();
         let shot = time::now_ns();
         let deadline = shot.saturating_add(ACK_DELAY_NS);
-        let release = shot.saturating_add(ACK_HOLD_NS);
         let mut all_acked = true;
         let mut warned = false;
         cpu = 0;
@@ -429,17 +423,6 @@ pub mod shootdown {
                         kprintln!(
                             "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
                         );
-                    }
-                    if now > release {
-                        // The target never acknowledged inside the hold bound. A maskable SGI
-                        // cannot reach a CPU that has been in a masked kernel path since the
-                        // send; stop waiting and let the caller leak the frames instead of
-                        // reusing them under a possibly stale translation.
-                        kprintln!(
-                            "aarch64-smp: tlb shootdown ack release on cpu {cpu} seq={sequence}"
-                        );
-                        all_acked = false;
-                        break;
                     }
                     core::hint::spin_loop();
                 }
