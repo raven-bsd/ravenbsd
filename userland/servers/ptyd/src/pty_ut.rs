@@ -224,13 +224,14 @@ fn a_winsize_change_after_hangup_signals_nothing() {
     let mut pty = pty();
     pty.set_fg(42);
     pty.hangup();
+    assert_eq!(pty.sys().signals, vec![(-42, SIGHUP)]);
     pty.set_winsize(raven_tty_core::Winsize {
         row: 43,
         col: 120,
         xpixel: 0,
         ypixel: 0,
     });
-    assert!(pty.sys().signals.is_empty());
+    assert_eq!(pty.sys().signals, vec![(-42, SIGHUP)]);
 }
 
 #[test]
@@ -254,4 +255,38 @@ fn master_read_drains_then_returns_eio_after_hangup() {
     assert_eq!(read_master(&mut pty), b"last");
     assert_eq!(pty.read_master(&mut [0u8; 4]), Err(Errno::EIO));
     assert_eq!(pty.read_slave(&mut [0u8; 4]), Ok(0));
+}
+
+#[test]
+fn readiness_reports_readable_only_when_data_is_queued() {
+    let mut pty = pty();
+    let writable = raven_proto_tty::READY_WRITABLE;
+    assert_eq!(
+        pty.readiness(false),
+        writable,
+        "empty master is not readable"
+    );
+    assert_eq!(pty.readiness(true), writable, "empty slave is not readable");
+    pty.write_master(b"x\n");
+    assert_eq!(
+        pty.readiness(false),
+        writable | raven_proto_tty::READY_READABLE,
+        "the master echo is readable"
+    );
+    assert_eq!(
+        pty.readiness(true),
+        writable | raven_proto_tty::READY_READABLE,
+        "the slave input is readable"
+    );
+}
+
+#[test]
+fn readiness_reports_hangup_to_both_ends() {
+    let mut pty = pty();
+    pty.hangup();
+    let hung = raven_proto_tty::READY_WRITABLE
+        | raven_proto_tty::READY_READABLE
+        | raven_proto_tty::READY_HUP;
+    assert_eq!(pty.readiness(false), hung);
+    assert_eq!(pty.readiness(true), hung);
 }

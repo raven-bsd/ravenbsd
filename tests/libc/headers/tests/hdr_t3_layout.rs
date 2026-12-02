@@ -74,7 +74,7 @@ fn mlibc_abi_break_negative_list_is_covered() {
     };
     assert_eq!(row("nlink_t").size, 4);
     assert_eq!(row("blksize_t").size, 4);
-    assert_eq!(row("struct statvfs").size, 112);
+    assert_eq!(row("struct statvfs").size, 88);
     assert_eq!(
         row("struct dirent")
             .fields

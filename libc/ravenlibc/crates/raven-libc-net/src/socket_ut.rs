@@ -10,9 +10,9 @@ use super::*;
 use crate::ErrnoExt;
 use crate::fake::{FakeNetd, WireLog};
 use raven_libc_abi::socket::{
-    AF_INET, AF_INET6, AF_UNIX, MSG_NOSIGNAL, MSG_OOB, SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR,
-    SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM,
-    SOL_SOCKET,
+    AF_INET, AF_INET6, AF_ROUTE, AF_UNIX, MSG_NOSIGNAL, MSG_OOB, PF_ROUTE, SO_ACCEPTCONN,
+    SO_DOMAIN, SO_ERROR, SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE, SOCK_DGRAM, SOCK_NONBLOCK,
+    SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
 };
 use raven_libc_platform::Handle;
 use raven_libc_platform::fd::{InheritedSocket, SocketEndpoint, SocketMeta};
@@ -101,6 +101,39 @@ fn mptcp_socket_opens_immediately_without_bare_open() {
         .expect("protocol");
     assert_eq!(written, 4);
     assert_eq!(i32::from_ne_bytes(protocol), crate::mptcp::IPPROTO_MPTCP);
+}
+
+#[test]
+fn mptcp_bind_reaches_the_server_and_listen_reports_the_assigned_port() {
+    let net = net_without_unix(Caps::default());
+    let fd = net
+        .socket(AF_INET, SOCK_STREAM, crate::mptcp::IPPROTO_MPTCP)
+        .expect("mptcp socket");
+    let requested = addr([127, 0, 0, 1], 0);
+    net.bind(fd, &requested).expect("bind port 0");
+    let calls = logs(&net);
+    assert!(
+        calls.contains(&WireLog::Call(Call::Bind(Endpoint {
+            ip: [127, 0, 0, 1],
+            port: 0
+        }))),
+        "bind on the bare-opened MPTCP handle must reach netd: {calls:?}"
+    );
+    let mut out = [0u8; 16];
+    assert_eq!(net.getsockname(fd, &mut out), Ok(16));
+    let assigned = crate::parse_sockaddr(&out).expect("parse").port();
+    assert_ne!(assigned, 0, "the server must assign the ephemeral port");
+    net.listen(fd, 1).expect("listen on the assigned port");
+    let calls = logs(&net);
+    let bind_at = calls
+        .iter()
+        .position(|entry| matches!(entry, WireLog::Call(Call::Bind(_))))
+        .expect("bind call on the wire");
+    let listen_at = calls
+        .iter()
+        .position(|entry| matches!(entry, WireLog::Call(Call::Listen { .. })))
+        .expect("listen call on the wire");
+    assert!(bind_at < listen_at, "bind must precede listen: {calls:?}");
 }
 
 #[test]
@@ -195,6 +228,20 @@ fn type_flags_and_errors() {
 }
 
 #[test]
+fn route_sockets_are_explicitly_unsupported() {
+    // R31/O-abi-6 and PG-42: AF_ROUTE is a public constant, but this milestone has no route
+    // provider. Every route socket request must fail EAFNOSUPPORT and must not open a dummy
+    // descriptor or reach the backend.
+    let net = net(Caps::default());
+    for domain in [AF_ROUTE, PF_ROUTE] {
+        for ty in [SOCK_RAW, SOCK_DGRAM] {
+            assert_eq!(net.socket(domain, ty, 0), Err(Errno::EAFNOSUPPORT));
+        }
+    }
+    assert_eq!(logs(&net), Vec::new());
+}
+
+#[test]
 fn socketpair_default_and_fake() {
     let net = net(Caps::default());
     let pair = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
@@ -278,7 +325,10 @@ fn tcp_client_wire_sequence() {
             WireLog::Call(Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            }))
+            })),
+            WireLog::Call(Call::GetSockOpt {
+                opt: SockOpt::Error
+            })
         ]
     );
     let mut out = [0u8; 16];
@@ -286,6 +336,18 @@ fn tcp_client_wire_sequence() {
     assert_eq!(
         crate::parse_sockaddr(&out).expect("parse").ipv4(),
         Some([10, 0, 0, 2])
+    );
+}
+
+#[test]
+fn blocking_connect_on_a_fresh_handle_reports_the_refusal() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
+    fake.refuse_next_connect();
+    assert_eq!(
+        net.connect(fd, &addr([10, 0, 0, 2], 80)),
+        Err(Errno::ECONNREFUSED)
     );
 }
 
@@ -1062,7 +1124,10 @@ fn all_wire_options_reach_the_backend_in_call_order() {
             Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            })
+            }),
+            Call::GetSockOpt {
+                opt: SockOpt::Error
+            }
         ]
     );
 }

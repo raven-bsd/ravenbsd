@@ -49,6 +49,11 @@ pub fn syscall_probe(frame: &SyscallFrame) {
     provider::probe_syscall(frame);
 }
 
+/// Fire the syscall-return probe with the result the caller will receive.
+pub fn syscall_return_probe(frame: &SyscallFrame, result: &Result<usize, Errno>) {
+    provider::probe_syscall_return(frame, result);
+}
+
 /// Dispatch one `DTRACE_*` control syscall.
 ///
 /// Every state-changing control (`ENABLE`, `DISABLE`, `READ`, `STATS`, `CLEAR`) requires effective

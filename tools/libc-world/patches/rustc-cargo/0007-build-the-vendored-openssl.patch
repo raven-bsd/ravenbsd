@@ -1,0 +1,13 @@
+Reason: platform: the dfsg vendor cannot use a host OpenSSL (PKG_CONFIG_LIBDIR points at the Raven sysroot), so build the vendored OpenSSL from the pinned overlay source for cargo via git2; the resulting cargo binary is unchanged
+Class: platform
+--- a/src/tools/cargo/Cargo.toml
++++ b/src/tools/cargo/Cargo.toml
+@@ -47,7 +47,7 @@
+ curl-sys = "0.4.73"
+ filetime = "0.2.23"
+ flate2 = { version = "1.0.30", default-features = false, features = ["zlib"] }
+-git2 = "0.19.0"
++git2 = { version = "0.19.0", features = ["vendored-openssl"] }
+ git2-curl = "0.20.0"
+ gix = { version = "0.69.1", default-features = false, features = ["blocking-http-transport-curl", "progress-tree", "parallel", "dirwalk"] }
+ glob = "0.3.1"

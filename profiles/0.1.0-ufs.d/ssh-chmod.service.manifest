@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786: sshd rejects a group- or world-writable privilege-separation chroot.
+# The UFS rootfs builder creates staged directories with the build umask, so
+# this non-critical one-shot makes /var/empty root-owned 0755 before sshd can
+# become ready. It never blocks getty.
+
+name = "ssh-chmod"
+exec = "/bin/chmod"
+args = ["/bin/chmod", "0755", "/var/empty"]
+needs = ["vfsd"]
+readiness = "exit"
+restart = "never"
+max_restarts = 0
+required = false
