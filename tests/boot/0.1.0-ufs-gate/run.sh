@@ -32,7 +32,10 @@ find_prjmgmt() {
 
 arch=x86_64
 accel=
-smp=
+# The 0.1.0 release profile boots four vCPUs. Defaulting the optional `--smp`
+# keeps the pre-S786 S85m acceptance invocation (`--arch ... --accel ...`)
+# runnable against this superseding harness without changing an explicit cell.
+smp=4
 mutation=none
 out=
 image=
@@ -42,12 +45,12 @@ runs=1
 usage() {
     cat <<'EOF'
 usage:
-  run.sh --accel kvm|tcg --smp N [--arch x86_64] [--reuse-image ESP]
+  run.sh --accel kvm|tcg [--smp N] [--arch x86_64] [--reuse-image ESP]
          [--disk ROOT] [--mutation none|root-readonly] [--runs N] [--out DIR]
   run.sh --help
 
   --accel        QEMU accelerator; kvm requires an accessible /dev/kvm
-  --smp          vCPU count passed to QEMU (`-smp N`)
+  --smp          vCPU count passed to QEMU (default 4, the 0.1.0 release count)
   --reuse-image  existing 0.1.0-ufs ESP; skip the image build
   --disk         existing UFS root disk (default the builder sibling)
   --mutation     root-readonly attaches the UFS root read-only; the gate must

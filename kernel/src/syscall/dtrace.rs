@@ -34,6 +34,10 @@ pub const READ: usize = 0x93;
 pub const STATS: usize = 0x94;
 /// `dtrace_clear() -> 0`.
 pub const CLEAR: usize = 0x95;
+/// `dtrace_target(pid: u32, tid: u32) -> 0`; zero fields are wildcards, `(0, 0)` clears the
+/// filter. A non-zero pid must be live (`ESRCH` otherwise) and the state is left unchanged on
+/// that error.
+pub const TARGET: usize = 0x96;
 
 /// Largest number of records one `DTRACE_READ` returns.
 const MAX_READ_RECORDS: usize = 1024;
@@ -41,7 +45,10 @@ const MAX_READ_RECORDS: usize = 1024;
 /// True for a DTrace control syscall. The syscall probe skips these.
 #[must_use]
 pub fn is_control(number: usize) -> bool {
-    matches!(number, PROBE_LIST | ENABLE | DISABLE | READ | STATS | CLEAR)
+    matches!(
+        number,
+        PROBE_LIST | ENABLE | DISABLE | READ | STATS | CLEAR | TARGET
+    )
 }
 
 /// Fire the syscall-entry probe. Called by the native dispatcher before decoding the call.
@@ -71,6 +78,7 @@ pub fn dispatch(number: usize, frame: &SyscallFrame) -> Result<usize, Errno> {
         READ => read(frame),
         STATS => stats(frame),
         CLEAR => clear(),
+        TARGET => target(frame),
         _ => Err(Errno::ENOSYS),
     }
 }
@@ -190,5 +198,19 @@ fn stats(frame: &SyscallFrame) -> Result<usize, Errno> {
 
 fn clear() -> Result<usize, Errno> {
     provider::clear()?;
+    Ok(0)
+}
+
+fn target(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let pid = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
+    let tid = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+    let flags = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if flags & !1 != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if pid != 0 && process::lookup_pid(u64::from(pid)).is_none() {
+        return Err(Errno::ESRCH);
+    }
+    provider::set_target(pid, tid, flags & 1 != 0);
     Ok(0)
 }
