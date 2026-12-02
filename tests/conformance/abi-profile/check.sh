@@ -35,6 +35,17 @@ python3 toolchain/gen-libc-consts.py generate --check
 python3 toolchain/gen-libc-consts.py check
 python3 -m unittest discover -s toolchain -p '*_ut.py'
 
+work=$(mktemp -d "${TMPDIR:-/tmp}/raven-abi-profile.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# The committed Rust probe is generated from the profile; reject a stale copy
+# before compiling it so a missing regeneration is a clear check failure.
+python3 toolchain/gen-libc-consts.py emit-rust-probe "$work/assertions.rs" >/dev/null
+if ! cmp -s "$work/assertions.rs" tests/conformance/abi-profile/rust-probe/src/generated_assertions.rs; then
+	printf 'abi-profile: generated_assertions.rs is stale; rerun emit-rust-probe\n' >&2
+	exit 1
+fi
+
 for arch in x86_64 aarch64; do
 	CARGO_TARGET_DIR="$root/build/abi-profile-probe" RUSTUP_TOOLCHAIN=ravenbsd \
 		cargo build --offline --quiet \
@@ -42,8 +53,6 @@ for arch in x86_64 aarch64; do
 		--target "$arch-unknown-ravenbsd"
 done
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/raven-abi-profile.XXXXXX")
-trap 'rm -rf "$work"' EXIT
 raw=$work/raw
 mkdir -p "$raw"
 git -C "$donor/freebsd" archive HEAD include sys/sys sys/netinet sys/netinet6 sys/net \
