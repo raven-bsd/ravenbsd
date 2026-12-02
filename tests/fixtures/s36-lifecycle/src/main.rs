@@ -53,8 +53,8 @@ const PROC_SIGNAL: usize = 0x4A;
 const PROC_SIGRECV_EX: usize = 0x85;
 /// `PROC_SIGRECV_EX` flag: select only signals in the deliverable mask.
 const SIGRECV_DELIVERABLE: usize = 2;
-/// `SIGUSR1`.
-const SIGUSR1: usize = 10;
+/// `SIGUSR1` in the native FreeBSD signal domain (`kernel/src/process/status.rs`).
+const SIGUSR1: usize = 30;
 /// Raw `proc_handle_info(handle) -> pid`.
 const PROC_HANDLE_INFO: usize = 0x3E;
 /// Raw `proc_pid_info(pid, out, count) -> 0` (K391 words at byte 328).
@@ -65,8 +65,8 @@ const FUTEX: usize = 0x22;
 const TIMEOUT_CYCLES: usize = 40;
 /// Raw `sig_setup(entry, ctx, flags)`.
 /// Raw `sigreturn()`.
-/// Kernel `P_PID` wait id type.
-const P_PID: usize = 1;
+/// Kernel `P_PID` wait id type (FreeBSD numbering, `kernel/src/process/status.rs`).
+const P_PID: usize = 0;
 /// The registered signal context area.
 const SIGNAL_CONTEXT_SIZE: usize = 4096;
 const INITFS_BASE: usize = 0x1000_0000;
@@ -108,6 +108,7 @@ static LOCK_TIMEOUT: AtomicU32 = AtomicU32::new(0);
 static LOCK_READY: AtomicU32 = AtomicU32::new(0);
 static LOCK_DONE: AtomicU32 = AtomicU32::new(0);
 static LOCK_STOP: AtomicBool = AtomicBool::new(false);
+static LOCK_EXITED: AtomicBool = AtomicBool::new(false);
 
 #[repr(align(16))]
 struct HelperStack(#[allow(dead_code)] [u8; HELPER_STACK_SIZE]);
@@ -117,6 +118,7 @@ static mut TW_HELPER_STACK: HelperStack = HelperStack([0; HELPER_STACK_SIZE]);
 static mut TW_SLEEP_STACK: HelperStack = HelperStack([0; HELPER_STACK_SIZE]);
 static mut WAIT_SIGNAL_STACK: HelperStack = HelperStack([0; HELPER_STACK_SIZE]);
 static mut LOCK_STACK: HelperStack = HelperStack([0; HELPER_STACK_SIZE]);
+static mut LOCK_WARM_STACK: HelperStack = HelperStack([0; HELPER_STACK_SIZE]);
 
 #[repr(align(16))]
 struct SignalContext(#[allow(dead_code)] [u8; SIGNAL_CONTEXT_SIZE]);
@@ -300,6 +302,28 @@ fn proc_terminate(process: Handle, code: i32) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// Pass the raw register value instead of a `Handle`, so the kernel parameter validation is
+/// exercised. A value above `u32::MAX` is not a handle and must be `EBADF`.
+fn proc_terminate_raw(raw: usize, code: i32) -> Result<(), Errno> {
+    result(syscall2(
+        Syscall::PROC_TERMINATE as usize,
+        raw,
+        code as usize,
+    ))
+    .map(|_| ())
+}
+
+/// Raw-register `PROC_WAIT` for the same invalid-parameter check.
+fn proc_wait_raw(raw: usize) -> Result<i32, Errno> {
+    let mut code = -1i32;
+    result(syscall2(
+        Syscall::PROC_WAIT as usize,
+        raw,
+        &mut code as *mut i32 as usize,
+    ))?;
+    Ok(code)
+}
+
 fn thread_create(
     process: Handle,
     entry: usize,
@@ -448,7 +472,10 @@ fn spawn_role_at(initfs: &Initfs<'_>, program: &str, role: &str) -> Result<Handl
         map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED),
     )?;
     let stack_pointer = build_stack(scratch, role.as_bytes());
-    let thread = thread_create(child, elf.entry() as usize, stack_pointer, 0)?;
+    // C8 passes the entry stack pointer in the first argument register as well as in `rsp`;
+    // `raven_rt`'s `_start` copies rdi back into rsp before calling the Rust entry. A manual
+    // ELF load therefore seeds the first thread with sp0, exactly as the kernel exec path does.
+    let thread = thread_create(child, elf.entry() as usize, stack_pointer, stack_pointer)?;
     handle_close(thread);
     unmap(Handle::SELF_PROC, STACK_SCRATCH, STACK_SIZE)?;
     handle_close(stack);
@@ -714,18 +741,10 @@ fn open_map_file(client: &Client) -> Result<Handle, Errno> {
     Err(Errno::ENOENT)
 }
 
-/// Map/unmap the same chunk through vfsd's file pager. The kernel gate on exit codes 88/89
-/// prints `frame::stats().allocated_bytes` before and after; a leak keeps the delta above one
-/// chunk and prints the forbidden `s36: mapcheck leak` line.
-fn vfsd_map_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
-    let base = spawn_role(initfs, "mapbase").map_err(|_| "mapbase spawn")?;
-    if proc_wait(base).unwrap_or(-1) != 88 {
-        return Err("mapbase wait");
-    }
-    handle_close(base);
-
-    let client = Client::new();
-    let file = open_map_file(&client).map_err(|_| "vfsd open")?;
+/// Map/unmap the same chunk `MAP_CYCLES` times through vfsd's file pager, then close the file
+/// and synchronously drain the server's queued CLOSE before returning.
+fn map_batch(client: &Client) -> Result<(), &'static str> {
+    let file = open_map_file(client).map_err(|_| "vfsd open")?;
     let request = CallRequest::new(Call::Mmap {
         offset: 0,
         len: PAGE as u64,
@@ -774,12 +793,36 @@ fn vfsd_map_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
         cycle = cycle.saturating_add(1);
     }
     client.close(file).map_err(|_| "vfsd close")?;
-    // The scheme close is fire-and-forget: give vfsd a bounded window to retire the 1000 pager
-    // keys and let the final in-flight page-outs drop their object references before the exit-89
-    // frame sample, so the gate measures the steady state (pager=0) rather than a drained
-    // backlog. Under the current loaded host the 1 s window still sampled 17-25 pages of
-    // in-flight frames just above the gate; 2 s measures the drained steady state.
-    nanosleep(2_000_000_000);
+    // The map-file CLOSE is a queued notification, not a synchronous retire. A following
+    // synchronous request on the same server is handled after it, so its reply proves that
+    // `retire_pagers` has dropped the pager keys; no fixed sleep is needed and no unrelated
+    // background allocation falls inside the sample window.
+    let barrier = client
+        .open_flags("file:/init", OpenFlags::READ)
+        .map_err(|_| "barrier open")?;
+    client.fstat(barrier).map_err(|_| "barrier stat")?;
+    client.close(barrier).map_err(|_| "barrier close")?;
+    Ok(())
+}
+
+/// Map/unmap the same chunk through vfsd's file pager. The kernel gate on exit codes 88/89
+/// prints `frame::stats().allocated_bytes` before and after; a leak keeps the delta above one
+/// chunk and prints the forbidden `s36: mapcheck leak` line.
+///
+/// A full warm-up batch runs before the exit-88 baseline: the first batch grows the kernel heap
+/// and the server's pager bookkeeping to their steady state, so the measured batch only shows a
+/// retained pager frame, not one-time allocator growth.
+fn vfsd_map_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
+    let client = Client::new();
+    map_batch(&client)?;
+
+    let base = spawn_role(initfs, "mapbase").map_err(|_| "mapbase spawn")?;
+    if proc_wait(base).unwrap_or(-1) != 88 {
+        return Err("mapbase wait");
+    }
+    handle_close(base);
+
+    map_batch(&client)?;
     println!("s36: vfsd map done={}", MAP_CYCLES);
 
     let top = spawn_role(initfs, "maptop").map_err(|_| "maptop spawn")?;
@@ -790,21 +833,17 @@ fn vfsd_map_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Create a writable tmpfs file, map/fault one vfsd pager page and return the still-open file
-/// and the client's object handle (the caller closes the object).
-fn map_tmpfs_page(
-    client: &Client,
-    mount_path: &str,
-    scheme_path: &str,
-) -> Result<(Handle, Handle), &'static str> {
+/// Create a writable file under the `/tmp` mount, map/fault one vfsd pager page and return the
+/// still-open file and the client's object handle (the caller closes the object).
+fn map_tmpfs_page(client: &Client, mount_path: &str) -> Result<(Handle, Handle), &'static str> {
     let data = [0x5au8; PAGE];
-    // Seed the file through the tmpfs scheme directly. The mount-path O_CREAT open currently
-    // returns EINVAL before vfsd's open_with (recorded S167 defect); the pager still opens the
-    // mounted path below, read-write.
+    // Create through the mounted path so the row does not depend on the scheme name behind
+    // `/tmp` (the base and UFS profiles mount it differently); vfsd forwards the create to the
+    // backing server with the caller's credentials.
     let create_flags = OpenFlags::from_wire(WIRE_OPEN_READ | WIRE_OPEN_WRITE | WIRE_OPEN_CREATE)
         .map_err(|_| "tmpfs flags")?;
     let creator = Client::new();
-    let created = match creator.open_flags(scheme_path, create_flags) {
+    let created = match creator.open_flags(mount_path, create_flags) {
         Ok(file) => file,
         Err(error) => {
             println!("s36: tmpfs create err {:?}", error);
@@ -876,7 +915,7 @@ fn map_tmpfs_page(
 /// teardown closes the scheme file; vfsd must retire the pager key and release the frames.
 fn pager_exit_child() -> i32 {
     let client = Client::new();
-    match map_tmpfs_page(&client, "file:/tmp/pager-exit", "tmpfs:/pager-exit") {
+    match map_tmpfs_page(&client, "file:/tmp/pager-exit") {
         Ok((_file, object)) => {
             let _ = Errno::from_ret(syscall1(Syscall::HANDLE_CLOSE as usize, object.0 as usize));
             0
@@ -900,6 +939,7 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
         return Err("exit warm wait");
     }
     handle_close(warm);
+    let client = Client::new();
 
     // (1) owning process exits with the file still open.
     let base = spawn_role_at(initfs, program, "mapbase").map_err(|_| "exit base spawn")?;
@@ -912,9 +952,14 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
         return Err("pager exit wait");
     }
     handle_close(child);
-    // The scheme close is fire-and-forget; let vfsd process the exit close and drain the
-    // child's final page-outs. The loaded host sampled 20 pages at 1 s.
-    nanosleep(2_000_000_000);
+    // The scheme close is fire-and-forget. A synchronous request on the same server is handled
+    // after it, so the reply proves vfsd processed the exit close and retired the pager keys
+    // without leaving a fixed sleep window for unrelated background allocation.
+    let barrier = client
+        .open_flags("file:/tmp/pager-exit", OpenFlags::READ)
+        .map_err(|_| "exit barrier open")?;
+    client.fstat(barrier).map_err(|_| "exit barrier stat")?;
+    client.close(barrier).map_err(|_| "exit barrier close")?;
     let top = spawn_role_at(initfs, program, "maptop").map_err(|_| "exit top spawn")?;
     if proc_wait(top).unwrap_or(-1) != 89 {
         return Err("exit top wait");
@@ -937,8 +982,7 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
         return Err("trunc base wait");
     }
     handle_close(base);
-    let client = Client::new();
-    let (file, object) = map_tmpfs_page(&client, "file:/tmp/pager-trunc", "tmpfs:/pager-trunc")?;
+    let (file, object) = map_tmpfs_page(&client, "file:/tmp/pager-trunc")?;
     let _ = Errno::from_ret(syscall1(Syscall::HANDLE_CLOSE as usize, object.0 as usize));
     let request = CallRequest::new(Call::Truncate { size: 0 });
     let mut encoded = [0u8; 64];
@@ -953,7 +997,9 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
             &mut response,
         )
         .map_err(|_| "truncate call")?;
-    nanosleep(2_000_000_000);
+    // The truncate reply is sent after vfsd retires the pager keys. A synchronous fstat on the
+    // same connection keeps the row ordered without a fixed background-allocation window.
+    client.fstat(file).map_err(|_| "truncate barrier stat")?;
     let top = spawn_role_at(initfs, program, "maptop").map_err(|_| "trunc top spawn")?;
     if proc_wait(top).unwrap_or(-1) != 89 {
         return Err("trunc top wait");
@@ -1006,6 +1052,7 @@ extern "C" fn lock_waiter(_: usize) -> ! {
         }
         LOCK_DONE.store(seq, Ordering::Release);
     }
+    LOCK_EXITED.store(true, Ordering::Release);
     thread_exit(0)
 }
 
@@ -1021,15 +1068,16 @@ fn wait_lock_flag(flag: &AtomicU32, value: u32) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn lock_churn_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
-    let base = spawn_role(initfs, "lockbase").map_err(|_| "lockbase spawn")?;
-    if proc_wait(base).unwrap_or(-1) != 90 {
-        return Err("lockbase wait");
-    }
-    handle_close(base);
+fn lock_churn_body(stack: *mut HelperStack, announce: bool) -> Result<(), &'static str> {
+    LOCK_STOP.store(false, Ordering::Release);
+    LOCK_EXITED.store(false, Ordering::Release);
+    LOCK_READY.store(0, Ordering::Release);
+    LOCK_DONE.store(0, Ordering::Release);
+    LOCK_FUTEX.store(0, Ordering::Release);
+    LOCK_TIMEOUT.store(0, Ordering::Release);
 
     let entry: extern "C" fn(usize) -> ! = lock_waiter;
-    let stack_top = helper_stack_top(core::ptr::addr_of_mut!(LOCK_STACK));
+    let stack_top = helper_stack_top(stack);
     let worker = thread_create(Handle::SELF_PROC, entry as usize, stack_top, 0)
         .map_err(|_| "lock worker")?;
     let mut cycle = 0u32;
@@ -1045,6 +1093,15 @@ fn lock_churn_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
     LOCK_FUTEX.fetch_add(1, Ordering::AcqRel);
     futex_wake(&LOCK_FUTEX, 1);
     nanosleep(LOCK_DELAY_NS);
+    // Reap the worker before the caller samples the row.
+    let mut spins = 0usize;
+    while !LOCK_EXITED.load(Ordering::Acquire) {
+        yield_now();
+        spins = spins.saturating_add(1);
+        if spins > 10_000_000 {
+            return Err("lock worker exit");
+        }
+    }
     handle_close(worker);
 
     let mut timeouts = 0usize;
@@ -1056,10 +1113,28 @@ fn lock_churn_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
         }
         timeouts = timeouts.saturating_add(1);
     }
-    println!(
-        "s36: lock churn wake={} timeout={}",
-        LOCK_WAKES, LOCK_TIMEOUTS
-    );
+    if announce {
+        println!(
+            "s36: lock churn wake={} timeout={}",
+            LOCK_WAKES, LOCK_TIMEOUTS
+        );
+    }
+    Ok(())
+}
+
+fn lock_churn_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
+    // Warm the futex/timer paths and give the late boot services their resident frames before
+    // the baseline sample, so the row measures the churn and not one-time service startup.
+    // The pager lifetime rows use the same steady-state-before-baseline rule.
+    lock_churn_body(core::ptr::addr_of_mut!(LOCK_WARM_STACK), false)?;
+    nanosleep(3_000_000_000);
+    let base = spawn_role(initfs, "lockbase").map_err(|_| "lockbase spawn")?;
+    if proc_wait(base).unwrap_or(-1) != 90 {
+        return Err("lockbase wait");
+    }
+    handle_close(base);
+
+    lock_churn_body(core::ptr::addr_of_mut!(LOCK_STACK), true)?;
 
     let top = spawn_role(initfs, "locktop").map_err(|_| "locktop spawn")?;
     if proc_wait(top).unwrap_or(-1) != 91 {
@@ -1140,6 +1215,22 @@ fn child_main(role: &str) -> i32 {
         }
         "sleep" => loop {
             nanosleep(60_000_000_000);
+        },
+        // C16: terminating self is exit(43), and the syscall never returns.
+        "selfterm" => {
+            let _ = proc_terminate(Handle::SELF_PROC, 43);
+            println!("s36: failed self terminate returned");
+            1
+        }
+        // A register value above `u32::MAX` is not a Handle; truncating it must not alias
+        // SELF_PROC and terminate this process.
+        "badterm" => match proc_terminate_raw(0x1_0000_0000, 55) {
+            Err(Errno::EBADF) => 42,
+            _ => 1,
+        },
+        "badwait" => match proc_wait_raw(0x1_0000_0000) {
+            Err(Errno::EBADF) => 42,
+            _ => 1,
         },
         "delayed" => {
             nanosleep(100_000_000);
@@ -1250,6 +1341,39 @@ fn terminate_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
     handle_close(weak);
     handle_close(child);
     println!("s36: eperm ebadf esrch ok");
+    Ok(())
+}
+
+/// C16: self-terminate behaves like `exit(43)`; the parent observes the exact code.
+fn self_terminate_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
+    let child = spawn_role(initfs, "selfterm").map_err(|_| "selfterm spawn")?;
+    match proc_wait(child) {
+        Ok(43) => {}
+        Ok(_) => return Err("selfterm code"),
+        Err(_) => return Err("selfterm wait"),
+    }
+    handle_close(child);
+    println!("s36: self terminate ok");
+    Ok(())
+}
+
+/// C16: a raw value above the 32-bit Handle encoding is invalid (`EBADF`), never SELF_PROC.
+fn bad_handle_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
+    let child = spawn_role(initfs, "badterm").map_err(|_| "badterm spawn")?;
+    match proc_wait(child) {
+        Ok(42) => {}
+        Ok(_) => return Err("bad terminate handle accepted"),
+        Err(_) => return Err("badterm wait"),
+    }
+    handle_close(child);
+    let child = spawn_role(initfs, "badwait").map_err(|_| "badwait spawn")?;
+    match proc_wait(child) {
+        Ok(42) => {}
+        Ok(_) => return Err("bad wait handle accepted"),
+        Err(_) => return Err("badwait wait"),
+    }
+    handle_close(child);
+    println!("s36: bad handle split ok");
     Ok(())
 }
 
@@ -1409,6 +1533,25 @@ fn main(args: raven_rt::Args) -> i32 {
         return 0;
     }
 
+    // S169: the C16 initfs stages a marker, so the contract rows run without the unrelated
+    // lock/map lifecycle rows.
+    if initfs.get("/bin/c16-marker").is_some() {
+        if let Err(message) = terminate_part(&initfs) {
+            fail(message);
+        }
+        if let Err(message) = self_terminate_part(&initfs) {
+            fail(message);
+        }
+        if let Err(message) = bad_handle_part(&initfs) {
+            fail(message);
+        }
+        if let Err(message) = admission_part(&initfs) {
+            fail(message);
+        }
+        println!("s36: lifecycle ok");
+        return 0;
+    }
+
     #[cfg(feature = "s36-churn-only")]
     {
         if let Err(message) = churn_only(&initfs) {
@@ -1460,6 +1603,13 @@ fn main(args: raven_rt::Args) -> i32 {
     }
     // Scenario 5: authorized termination and its errors.
     if let Err(message) = terminate_part(&initfs) {
+        fail(message);
+    }
+    // C16: self-terminate equals exit, and an out-of-range handle is EBADF, not SELF_PROC.
+    if let Err(message) = self_terminate_part(&initfs) {
+        fail(message);
+    }
+    if let Err(message) = bad_handle_part(&initfs) {
         fail(message);
     }
     // Scenario 6: scheme name released on exit.

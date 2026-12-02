@@ -145,6 +145,8 @@ pub mod percpu {
 pub mod bringup {
     /// Start the secondary CPUs and publish how many completed bring-up.
     pub fn platform_init() {
+        let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+        super::shootdown::set_late_ack_injection(cmdline.flag("s210-tlb-late-ack"));
         let _ = crate::arch::aarch64::gic::init_cpu();
         let online = crate::arch::aarch64::ap_start::bring_up();
         super::set_online(online);
@@ -180,6 +182,12 @@ pub mod bringup {
 /// before sending the SGI; the handler loads them with `SeqCst`, invalidates the range, then
 /// stores the acknowledgement with `SeqCst`. The shooter's `SeqCst` acknowledgement load
 /// therefore observes the flush before the caller reuses the frames.
+///
+/// # Fault injection
+///
+/// The `s210-tlb-late-ack` boot flag arms a one-shot late acknowledgement: one target delays
+/// inside the SGI handler for longer than the diagnostic bound. It exists so the regression test
+/// can place a real acknowledgement after the deadline; it never fires unless the flag is present.
 pub mod shootdown {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -278,6 +286,17 @@ pub mod shootdown {
     static SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
     static IPIS: AtomicU64 = AtomicU64::new(0);
     static DELIVERY_FAILURES: AtomicU64 = AtomicU64::new(0);
+    /// One-shot late-ack injection (`s210-tlb-late-ack`).
+    static INJECT_LATE_ACK: AtomicBool = AtomicBool::new(false);
+    /// Delay one target's acknowledgement past the diagnostic bound; consumed by the handler.
+    static NEXT_ACK_DELAY_NS: AtomicU64 = AtomicU64::new(0);
+    /// Target delay used by the injection; past the 100 ms diagnostic.
+    const LATE_ACK_DELAY_NS: u64 = 150_000_000;
+
+    /// Arm the one-shot late-ack injection from the boot command line.
+    pub fn set_late_ack_injection(enabled: bool) {
+        INJECT_LATE_ACK.store(enabled, Ordering::Release);
+    }
 
     /// Invalidate `start..start + len` on every online CPU.
     ///
@@ -322,6 +341,9 @@ pub mod shootdown {
         cpu = 0;
         while cpu < online {
             if cpu != me {
+                if INJECT_LATE_ACK.swap(false, Ordering::AcqRel) {
+                    NEXT_ACK_DELAY_NS.store(LATE_ACK_DELAY_NS, Ordering::Release);
+                }
                 let ok = gic::send_sgi(cpu, super::SGI_TLB).is_ok();
                 if let Some(slot) = delivered.get_mut(cpu) {
                     *slot = ok;
@@ -364,7 +386,9 @@ pub mod shootdown {
                         // The target is late, not lost. Keep the request published and wait for
                         // the acknowledgement; the SGI remains pending in the GIC.
                         warned = true;
-                        kprintln!("aarch64-smp: tlb shootdown ack delay on cpu {cpu}");
+                        kprintln!(
+                            "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
+                        );
                     }
                     core::hint::spin_loop();
                 }
@@ -378,6 +402,10 @@ pub mod shootdown {
     /// Handle the TLB SGI on this CPU: invalidate the published range and acknowledge it.
     pub fn handle_ipi() {
         let cpu = crate::sched::smp::percpu::this_cpu();
+        let delay = NEXT_ACK_DELAY_NS.swap(0, Ordering::AcqRel);
+        if delay != 0 {
+            time::delay_ns(delay);
+        }
         let Some(pending) = PENDING.get(cpu) else {
             return;
         };

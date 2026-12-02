@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Host tests for rootfs spec resolution and Pi 4 staging paths.
+//! Host tests for rootfs spec resolution, package-tree staging and Pi 4 staging paths.
+
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 
 use super::*;
 
@@ -10,6 +13,55 @@ fn temp_root(tag: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     root
+}
+
+fn write_tree_file(path: &Path, data: &[u8], mode: u32) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, data).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn root_tree(src: &str, path: &str) -> RootTree {
+    RootTree {
+        src: src.to_string(),
+        path: path.to_string(),
+        generated: false,
+    }
+}
+
+/// A minimal but valid ELF64 image with one read/execute load segment.
+fn minimal_elf(machine: u16) -> Vec<u8> {
+    let mut data = vec![0u8; 64 + 56];
+    data[..4].copy_from_slice(b"\x7fELF");
+    data[4] = 2; // ELFCLASS64
+    data[5] = 1; // ELFDATA2LSB
+    let put16 = |data: &mut [u8], offset: usize, value: u16| {
+        data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    };
+    let put32 = |data: &mut [u8], offset: usize, value: u32| {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    let put64 = |data: &mut [u8], offset: usize, value: u64| {
+        data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    };
+    put16(&mut data, 16, 2); // ET_EXEC
+    put16(&mut data, 18, machine);
+    put64(&mut data, 24, 0x1000); // entry
+    put64(&mut data, 32, 64); // program headers
+    put16(&mut data, 52, 64); // ELF header size
+    put16(&mut data, 54, 56); // program header size
+    put16(&mut data, 56, 1); // one program header
+    put32(&mut data, 64, 1); // PT_LOAD
+    put32(&mut data, 68, 4 | 1); // PF_R | PF_X
+    put64(&mut data, 72, 0); // p_offset
+    put64(&mut data, 80, 0x1000); // p_vaddr
+    put64(&mut data, 88, 0); // p_paddr
+    put64(&mut data, 96, 0); // p_filesz
+    put64(&mut data, 104, 4096); // p_memsz
+    put64(&mut data, 112, 4096); // p_align
+    data
 }
 
 #[test]
@@ -32,5 +84,332 @@ fn conventional_rootfs_spec_wins_over_the_profile_adjacent_one() {
     fs::write(&conventional, "size = 268435456\n").unwrap();
     fs::write(&adjacent, "size = 134217728\n").unwrap();
     assert_eq!(spec_path(&root, "pi4-rootfs"), Some(conventional));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn tree_entries_are_parsed_with_the_generated_flag() {
+    let root = temp_root("tree-parse");
+    let spec_path = root.join("rootfs.toml");
+    fs::write(
+        &spec_path,
+        "size = 16777216\n\
+         [[trees]]\n\
+         src = \"build/root\"\n\
+         path = \"/usr\"\n\
+         generated = true\n",
+    )
+    .unwrap();
+    let spec = load_spec(&spec_path).unwrap();
+    assert_eq!(
+        spec.trees,
+        vec![RootTree {
+            src: "build/root".to_string(),
+            path: "/usr".to_string(),
+            generated: true,
+        }]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_fixture_tree_stages_files_modes_directories_and_symlinks() {
+    let root = temp_root("tree-stage");
+    let source = root.join("package");
+    write_tree_file(&source.join("usr/sbin/nginx"), b"nginx\n", 0o750);
+    write_tree_file(&source.join("usr/conf/site.conf"), b"site\n", 0o640);
+    fs::create_dir_all(source.join("usr/empty")).unwrap();
+    fs::create_dir_all(source.join("usr/lib")).unwrap();
+    symlink("gzip", source.join("usr/sbin/gunzip")).unwrap();
+    symlink("../sbin/nginx", source.join("usr/lib/nginx")).unwrap();
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+
+    let trees = [root_tree("package", "/opt/pkg")];
+    stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap();
+
+    let nginx = staging.join("opt/pkg/usr/sbin/nginx");
+    assert_eq!(fs::read(&nginx).unwrap(), b"nginx\n");
+    assert_eq!(
+        fs::metadata(&nginx).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+    let config = staging.join("opt/pkg/usr/conf/site.conf");
+    assert_eq!(fs::read(&config).unwrap(), b"site\n");
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        fs::read_link(staging.join("opt/pkg/usr/sbin/gunzip")).unwrap(),
+        Path::new("gzip")
+    );
+    assert_eq!(
+        fs::read_link(staging.join("opt/pkg/usr/lib/nginx")).unwrap(),
+        Path::new("../sbin/nginx")
+    );
+    assert!(staging.join("opt/pkg/usr/empty").is_dir());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn tree_scan_order_is_deterministic() {
+    let root = temp_root("tree-order");
+    let source = root.join("package");
+    write_tree_file(&source.join("b"), b"b\n", 0o644);
+    write_tree_file(&source.join("a"), b"a\n", 0o644);
+    write_tree_file(&source.join("sub/c"), b"c\n", 0o644);
+    write_tree_file(&source.join("sub/a"), b"a\n", 0o644);
+    let entries = scan_tree(&source).unwrap();
+    let relative: Vec<PathBuf> = entries.iter().map(|entry| entry.relative.clone()).collect();
+    assert_eq!(
+        relative,
+        vec![
+            PathBuf::from("a"),
+            PathBuf::from("b"),
+            PathBuf::from("sub"),
+            PathBuf::from("sub/a"),
+            PathBuf::from("sub/c"),
+        ]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn an_absolute_symlink_target_is_rejected() {
+    let root = temp_root("tree-absolute");
+    let source = root.join("package");
+    fs::create_dir_all(source.join("usr")).unwrap();
+    symlink("/etc/passwd", source.join("usr/passwd")).unwrap();
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/usr")];
+    let error = stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("absolute"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_symlink_that_escapes_the_tree_root_is_rejected() {
+    let root = temp_root("tree-escape");
+    let source = root.join("package");
+    fs::create_dir_all(source.join("usr")).unwrap();
+    symlink("../../../etc/passwd", source.join("usr/passwd")).unwrap();
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/usr")];
+    let error = stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("escapes"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_symlink_loop_is_rejected() {
+    let root = temp_root("tree-loop");
+    let source = root.join("package");
+    fs::create_dir_all(source.join("usr")).unwrap();
+    symlink("b", source.join("usr/a")).unwrap();
+    symlink("a", source.join("usr/b")).unwrap();
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/usr")];
+    let error = stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("loop"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_symlink_loop_through_a_parent_component_is_rejected() {
+    let root = temp_root("tree-loop-parent");
+    let source = root.join("package");
+    fs::create_dir_all(source.join("usr")).unwrap();
+    symlink("d/b", source.join("usr/a")).unwrap();
+    symlink("a/..", source.join("usr/d")).unwrap();
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/usr")];
+    let error = stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("loop"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_socket_node_is_rejected() {
+    let root = temp_root("tree-socket");
+    let source = root.join("package");
+    fs::create_dir_all(&source).unwrap();
+    let _listener = UnixListener::bind(source.join("control.sock")).unwrap();
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/run")];
+    let error = stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("socket"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_tree_source_outside_the_repository_is_rejected() {
+    let root = temp_root("tree-source");
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    for src in ["../outside", "/tmp/outside"] {
+        let trees = [root_tree(src, "/usr")];
+        let error = stage_trees(
+            &root,
+            Arch::X86_64,
+            &root.join("spec.toml"),
+            &trees,
+            &staging,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("not repo-relative"), "{src}: {error}");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+fn only_tree_error(seen: &[&str], trees: &[RootTree]) -> String {
+    let spec_path = Path::new("rootfs.toml");
+    let seen: BTreeSet<String> = seen.iter().map(|path| path.to_string()).collect();
+    validate_tree_paths(spec_path, &seen, trees)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn a_tree_that_collides_with_a_file_destination_is_rejected() {
+    let error = only_tree_error(&["/usr/bin/app"], &[root_tree("package", "/usr/bin/app")]);
+    assert!(error.contains("collides"), "{error}");
+}
+
+#[test]
+fn a_tree_that_contains_a_file_destination_is_rejected() {
+    let error = only_tree_error(
+        &["/usr/share/doc/readme"],
+        &[root_tree("package", "/usr/share")],
+    );
+    assert!(error.contains("collides"), "{error}");
+}
+
+#[test]
+fn a_tree_that_collides_with_a_program_destination_is_rejected() {
+    let error = only_tree_error(&["/sbin/nginx"], &[root_tree("package", "/sbin")]);
+    assert!(error.contains("collides"), "{error}");
+}
+
+#[test]
+fn overlapping_trees_are_rejected() {
+    let error = only_tree_error(
+        &[],
+        &[
+            root_tree("first", "/usr"),
+            root_tree("second", "/usr/share"),
+        ],
+    );
+    assert!(error.contains("collides"), "{error}");
+}
+
+#[test]
+fn an_elf_with_the_wrong_machine_is_rejected() {
+    let root = temp_root("tree-elf-wrong");
+    let source = root.join("package");
+    write_tree_file(&source.join("bin/tool"), &minimal_elf(183), 0o755);
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/usr")];
+    let error = stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("ELF machine does not match"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn an_elf_with_the_target_machine_is_accepted() {
+    let root = temp_root("tree-elf-target");
+    let source = root.join("package");
+    write_tree_file(&source.join("bin/tool"), &minimal_elf(62), 0o755);
+    let staging = root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let trees = [root_tree("package", "/usr")];
+    stage_trees(
+        &root,
+        Arch::X86_64,
+        &root.join("spec.toml"),
+        &trees,
+        &staging,
+    )
+    .unwrap();
+    assert!(staging.join("usr/bin/tool").is_file());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_tree_rootfs_spec_needs_the_full_build_path() {
+    let root = temp_root("tree-files-only");
+    let spec = root.join("spec.toml");
+    fs::write(
+        &spec,
+        "size = 1048576\n[[trees]]\nsrc = \"package\"\npath = \"/usr\"\n",
+    )
+    .unwrap();
+    let staging = root.join("staging");
+    let error = stage_rootfs_spec(&root, &spec, &staging)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("full rootfs build path"), "{error}");
     fs::remove_dir_all(&root).unwrap();
 }

@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-143 mutation B (wrong listener port): the probe runs with
+# SSH_DAEMON_PROBE_MUTATION=port, which starts both sshd shapes one hundred
+# ports above the port the client dials. The client must fail, so this case
+# fails on its client-exit forbid. It proves the acceptance case measures a
+# reachable listener and a real session, not a bare process start.
+
+name = "ssh-daemon-mutant-port"
+arch = "x86_64"
+profile = "release"
+timeout_secs = 300
+pre = ["sh tests/fixtures/ssh-daemon/build.sh"]
+image = "build/fixtures/ssh-daemon/ssh-daemon.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^ssh-daemon: probe start$'
+
+[[expect]]
+regex = '^ssh-daemon: debug listening$'
+
+[[expect]]
+regex = '^ssh-daemon: debug client exit=0$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon listening$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon client exit=0$'
+
+[[forbid]]
+regex = '^ssh-daemon: (debug|daemon) client exit=255'
+[[forbid]]
+regex = '^ssh-daemon: (debug|daemon) no listener'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 120
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "SSH_DAEMON_PROBE_MUTATION=port /bin/sshd-daemon-probe\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ssh-daemon: probe done$'
+timeout_secs = 180

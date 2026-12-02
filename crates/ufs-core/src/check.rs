@@ -241,6 +241,15 @@ impl Recovery {
 /// policy that keeps `fsd-ufs` from serving a known-dirty image.
 pub fn recover<D: BlockIo>(disk: &mut D, read_only: bool) -> Result<Recovery, UfsError> {
     let replayed = replay_journal(disk, read_only)?;
+    if !replayed {
+        // NetBSD `ffs_mountfs` trusts a clean superblock without a journal and leaves
+        // the exhaustive inode/bitmap scan to fsck. The product root is checked by
+        // fsd-ufs on every boot; scanning 4300+ blocks here dominated the boot budget.
+        let fs = ffs_vfsops::probe(disk)?;
+        if fs.is_clean() && !fs.has_journal() {
+            return Ok(Recovery::Clean);
+        }
+    }
     let first = check(disk, Mode::ReadOnly)?;
     if first.clean_after {
         return Ok(if replayed {
