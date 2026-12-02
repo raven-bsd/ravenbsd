@@ -1021,7 +1021,7 @@ optional = false
 stresses = "raw sockets, `ioctl`, `getifaddrs`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["COPTS=-DHAVE_BSD_NETWORK"]
 jobs_make = 4
 tests = "none"
 

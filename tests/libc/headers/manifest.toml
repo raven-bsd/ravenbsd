@@ -880,6 +880,27 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "netinet6/in6_var.h"
+owner = "K654"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "net/bpf.h"
+owner = "K654"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "net/dlt.h"
+owner = "K654"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
 path = "netinet/ether.h"
 owner = "C38"
 status = "owned"

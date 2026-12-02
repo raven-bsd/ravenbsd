@@ -74,6 +74,19 @@ struct ucred {
 	uid_t uid;
 	gid_t gid;
 };
+
+/*
+ * RavenBSD: PF_ROUTE sysctl levels ported from FreeBSD
+ * sys/sys/socket.h @ 133344405f532bd54ff3629a77d4c4e062f01fdb.
+ * Fourth: address family, 0 is wildcard; fifth: type of info; sixth: flag(s)
+ * to mask with for NET_RT_FLAGS.
+ */
+#define NET_RT_DUMP	1		/* dump; may limit to a.f. */
+#define NET_RT_FLAGS	2		/* by flags, e.g. RESOLVING */
+#define NET_RT_IFLIST	3		/* survey interface list */
+#define	NET_RT_IFMALIST	4		/* return multicast address list */
+#define	NET_RT_IFLISTL	5		/* Survey interface list, using 'l'en
+					 * versions of msghdr structs. */
 #endif
 
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
