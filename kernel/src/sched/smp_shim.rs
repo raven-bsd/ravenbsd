@@ -362,6 +362,7 @@ pub mod shootdown {
         enable_local_interrupts();
         let deadline = time::now_ns().saturating_add(ACK_DELAY_NS);
         let mut all_acked = true;
+        let mut warned = false;
         cpu = 0;
         while cpu < online {
             if cpu != me {
@@ -381,14 +382,13 @@ pub mod shootdown {
                     continue;
                 };
                 while acked.load(Ordering::SeqCst) != sequence {
-                    if time::now_ns() > deadline {
-                        if let Some(pending) = PENDING.get(cpu) {
-                            pending.store(0, Ordering::SeqCst);
-                        }
-                        DELIVERY_FAILURES.fetch_add(1, Ordering::SeqCst);
-                        kprintln!("aarch64-smp: tlb shootdown timeout on cpu {cpu}");
-                        all_acked = false;
-                        break;
+                    if time::now_ns() > deadline && !warned {
+                        // The target is late, not lost. Keep the request published and wait for
+                        // the acknowledgement; the SGI remains pending in the GIC.
+                        warned = true;
+                        kprintln!(
+                            "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
+                        );
                     }
                     core::hint::spin_loop();
                 }
