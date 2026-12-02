@@ -1,0 +1,13 @@
+Reason: platform: Raven follows the BSD unistd contract and has only isatty; _isatty is the Windows/MSVC io.h name. When configure misdetects, keep the caller on the public name
+Class: platform
+--- a/src/main.c
++++ b/src/main.c
+@@ -21,7 +21,7 @@
+ extern void jv_tsd_dtoa_ctx_init();
+ #endif
+ 
+-#if !defined(HAVE_ISATTY) && defined(HAVE__ISATTY)
++#if !defined(HAVE_ISATTY) && defined(HAVE__ISATTY) && !defined(__ravenbsd__)
+ #undef isatty
+ #define isatty _isatty
+ #endif

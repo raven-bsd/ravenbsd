@@ -8,3 +8,10 @@ crate::raven_variadic!(
     target: crate::syslog::vsyslog::vsyslog,
     named: 2
 );
+
+crate::raven_variadic!(
+    prefix: "",
+    export: "syslog_r",
+    target: crate::syslog::vsyslog::vsyslog_r,
+    named: 3
+);
