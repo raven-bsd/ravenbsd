@@ -23,6 +23,9 @@ expect_exit = "success"
 
 # The real profile also runs getty, so the console login prompt can share the serial line.
 [[expect]]
+regex = '^.*loopback: poll-timeout result=0 elapsed_ms=[0-9]{4}$'
+
+[[expect]]
 regex = '^.*loopback: explicit: listen 127\.0\.0\.1:18730$'
 
 [[expect]]
@@ -41,13 +44,13 @@ regex = '^.*loopback: explicit: listener done$'
 regex = '^.*loopback: explicit: client reply ok$'
 
 [[expect]]
-regex = '^.*loopback: wildcard: listen 0\.0\.0\.0:18731$'
+regex = '^.*loopback: wildcard: listen 0\.0\.0\.0:22$'
 
 [[expect]]
 regex = '^.*loopback: wildcard: client connect result=0 errno=0$'
 
 [[expect]]
-regex = '^.*loopback: wildcard: peer 127\.0\.0\.1:18731$'
+regex = '^.*loopback: wildcard: peer 127\.0\.0\.1:22$'
 
 [[expect]]
 regex = '^.*loopback: wildcard: accepted 127\.0\.0\.1:[0-9]+$'

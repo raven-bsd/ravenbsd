@@ -77,6 +77,7 @@ overlay=${CARGO_TARGET_DIR:-$root/target}/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
     "/bin/loopback=$out/loopback:0755" \
     "/etc/services.d/loopback.toml=$root/tests/fixtures/loopback/loopback.toml" \
-    "/etc/svcd.conf=$root/tests/fixtures/loopback/svcd.conf"
+    "/etc/svcd.conf=$root/tests/fixtures/loopback/svcd.conf" \
+    "/etc/pf.conf=$root/tests/fixtures/loopback/pf.conf"
 
 echo "loopback fixture: staged $out/initfs.img"

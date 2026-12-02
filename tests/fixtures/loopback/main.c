@@ -331,8 +331,22 @@ static int run_round(const struct Round *round, int settle_ms) {
 int main(void) {
     static const struct Round rounds[] = {
         {"explicit", 0x7f000001u, 18730u},
-        {"wildcard", 0x00000000u, 18731u},
+        {"wildcard", 0x00000000u, 22u},
     };
+    {
+        struct timespec start;
+        struct timespec end;
+        (void)clock_gettime(CLOCK_MONOTONIC, &start);
+        int ready = poll(NULL, 0, 1000);
+        (void)clock_gettime(CLOCK_MONOTONIC, &end);
+        long elapsed = (end.tv_sec - start.tv_sec) * 1000L
+            + (end.tv_nsec - start.tv_nsec) / 1000000L;
+        say_fields(
+            "loopback: poll-timeout result=%ld elapsed_ms=%ld\n",
+            "poll",
+            (long)ready,
+            elapsed);
+    }
     for (size_t index = 0; index < sizeof(rounds) / sizeof(rounds[0]); index++) {
         if (run_round(&rounds[index], index == 0 ? 2000 : 0) != 0) {
             return 1;
