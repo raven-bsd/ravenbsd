@@ -325,6 +325,33 @@ def sh_unquote(quoted):
     return quoted[1:-1].replace("'\\''", "'")
 
 
+def sink_command(spool):
+    """The whole SSH session command that writes stdin to `spool`.
+
+    `exec` replaces the login shell, so the copy runs on the libc `execve` path:
+    the child receives the session's readiness event and blocking standard
+    descriptors (K600-135). A normally spawned child on this image lacks that
+    inherited event and a read above the channel buffer still returns EAGAIN;
+    the transfer therefore must not go through the shell's ordinary spawn.
+    """
+    return f"exec cat > {shquote(spool)}"
+
+
+def extract_command(tar, spool, package_root):
+    """The guest command that extracts `spool` under `package_root`.
+
+    GNU tar on this candidate cannot open its `-C`/`--directory` operand
+    (`open(O_DIRECTORY)` returns EINVAL), so the shell changes directory and
+    tar extracts there. `-m` keeps the archive round trip from asserting file
+    modification times: `utime` currently returns EFAULT in the guest, and
+    restoring an mtime is not part of the package test.
+    """
+    return (
+        f"mkdir -p {shquote(package_root)} && cd {shquote(package_root)} && "
+        f"{shquote(tar)} -xm --no-same-owner -f {shquote(spool)} && rm -f {shquote(spool)}"
+    )
+
+
 def guest_command(pkg_root, test):
     """Return the remote shell command that runs one test from the package root."""
     prefix = f"cd {shquote(pkg_root)} && PKG_ROOT={shquote(pkg_root)}"
@@ -414,20 +441,45 @@ def uncovered_rows(built, packages):
     return sorted(set(built) - {package.name for package in packages})
 
 
+def dest_has_files(dest):
+    """Whether a `dest/` tree carries a file or a symlink.
+
+    The build tree is shared read-only input: another lane can rebuild a
+    package while the pool is scanned, so a directory listed by one level can
+    be gone before the next. `os.walk` ignores an unreadable or vanished
+    directory instead of aborting the whole run.
+    """
+    for directory, subdirectories, filenames in os.walk(dest, followlinks=False):
+        if filenames:
+            return True
+        for name in subdirectories:
+            try:
+                if (Path(directory) / name).is_symlink():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def built_rows(tree):
     """Pool rows whose build tree carries files in `dest/`."""
     root = Path(tree)
     rows = []
     if not root.is_dir():
         return rows
-    for entry in sorted(root.iterdir()):
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return rows
+    for entry in entries:
         dest = entry / "dest"
-        if not dest.is_dir():
+        try:
+            if not dest.is_dir():
+                continue
+        except OSError:
             continue
-        for path in dest.rglob("*"):
-            if path.is_file() or path.is_symlink():
-                rows.append(entry.name)
-                break
+        if dest_has_files(dest):
+            rows.append(entry.name)
     return rows
 
 
@@ -637,6 +689,29 @@ class Runner:
             self.guest.stop()
             self.guest = None
 
+    def stream(self, spool, data, label, timeout):
+        """Write `data` to a guest spool file over SSH stdin; return the attempt count."""
+        command = sink_command(spool)
+        attempts = 0
+        while True:
+            attempts += 1
+            started = time.monotonic()
+            exit_code, stdout, stderr = self.guest.ssh(command, data, timeout=timeout)
+            if exit_code == 0:
+                return attempts, time.monotonic() - started
+            if (
+                attempts < self.options.stage_attempts
+                and self.guest.alive()
+                and channel_dropped(exit_code, stderr)
+            ):
+                self.log(f"{label} dropped (attempt {attempts}); retrying")
+                time.sleep(1)
+                continue
+            raise ManifestError(
+                f"{label} transfer failed: exit={exit_code} "
+                f"stdout={stdout[-200:]!r} stderr={stderr[-200:]!r}"
+            )
+
     def bootstrap_tar(self):
         """Copy the built `tar` binary into the guest once."""
         source = Path(self.options.build_tree) / "tar" / "dest" / "usr" / "bin" / "tar"
@@ -644,31 +719,20 @@ class Runner:
             raise ManifestError(f"bootstrap tar binary missing at {source}")
         data = source.read_bytes()
         spool = "/tmp/k600-bootstrap.tar"
+        attempts, seconds = self.stream(spool, data, "bootstrap tar", 600)
         command = (
-            f"cat > {shquote(spool)} && mkdir -p {shquote(TOOLS_DIR)} && "
+            f"mkdir -p {shquote(TOOLS_DIR)} && "
             f"cat {shquote(spool)} > {shquote(BOOTSTRAP_TAR)} && "
             f"chmod 0755 {shquote(BOOTSTRAP_TAR)} && rm -f {shquote(spool)} && "
             f"wc -c < {shquote(BOOTSTRAP_TAR)}"
         )
-        attempts = 0
-        while True:
-            attempts += 1
-            started = time.monotonic()
-            exit_code, stdout, stderr = self.guest.ssh(command, data, timeout=600)
-            if exit_code == 0 and stdout.strip() == str(len(data)).encode():
-                break
-            if (
-                attempts < self.options.stage_attempts
-                and self.guest.alive()
-                and channel_dropped(exit_code, stderr)
-            ):
-                self.log(f"bootstrap tar dropped (attempt {attempts}); retrying")
-                time.sleep(1)
-                continue
+        exit_code, stdout, stderr = self.guest.ssh(command, b"", timeout=120)
+        if exit_code != 0 or stdout.strip() != str(len(data)).encode():
             raise ManifestError(
-                f"bootstrap tar copy failed: exit={exit_code} stdout={stdout[-200:]!r} stderr={stderr[-200:]!r}"
+                f"bootstrap tar copy failed: exit={exit_code} "
+                f"stdout={stdout[-200:]!r} stderr={stderr[-200:]!r}"
             )
-        self.log(f"bootstrap tar {len(data)} bytes in {time.monotonic() - started:.1f}s (attempt {attempts})")
+        self.log(f"bootstrap tar {len(data)} bytes in {seconds:.1f}s (attempt {attempts})")
 
     def stage(self, package):
         """Stream one package payload into the guest."""
@@ -683,25 +747,10 @@ class Runner:
         # the channel stays drained while the payload is written, and the
         # bootstrap tar then extracts from that file.
         spool = f"/tmp/k600-{package.name}.tar"
-        command = (
-            f"mkdir -p {shquote(package_root)} && cat > {shquote(spool)} && "
-            f"{shquote(BOOTSTRAP_TAR)} -x -f {shquote(spool)} -C {shquote(package_root)} && "
-            f"rm -f {shquote(spool)}"
-        )
-        attempts = 0
-        while True:
-            attempts += 1
-            exit_code, stdout, stderr = self.guest.ssh(command, payload, timeout=900)
-            if exit_code == 0:
-                break
-            if (
-                attempts < self.options.stage_attempts
-                and self.guest.alive()
-                and channel_dropped(exit_code, stderr)
-            ):
-                self.log(f"  {package.name}: staging dropped (attempt {attempts}); retrying")
-                time.sleep(1)
-                continue
+        attempts, _ = self.stream(spool, payload, f"  {package.name}:", 900)
+        command = extract_command(BOOTSTRAP_TAR, spool, package_root)
+        exit_code, stdout, stderr = self.guest.ssh(command, b"", timeout=120)
+        if exit_code != 0:
             raise ManifestError(
                 f"{package.name}: extraction failed (exit {exit_code}): {stderr.decode('utf-8', 'replace')[-400:]}",
                 package.name,

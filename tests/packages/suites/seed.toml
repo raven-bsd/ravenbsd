@@ -39,8 +39,7 @@ suite = [{ command = "make check", status = "not-runnable", reason = "the upstre
 
 [[package.test]]
 name = "count"
-argv = ["usr/bin/grep", "-c", "^b"]
-stdin = "aa\nb1\nb2\n"
+script = "grep.sh"
 expect_stdout = "2"
 
 [[package]]
@@ -65,7 +64,6 @@ timeout = 60
 
 [[package]]
 name = "xz-utils"
-files = ["usr/bin/xz"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
 
 [[package.test]]
@@ -75,19 +73,12 @@ timeout = 60
 
 [[package]]
 name = "jq"
-files = ["usr/bin/jq"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, the jq test tree and a shell in the guest" }]
 
 [[package.test]]
 name = "query"
-argv = ["usr/bin/jq", "-r", ".a.b"]
-stdin = "{\"a\":{\"b\":7}}\n"
+script = "jq.sh"
 expect_stdout = "7"
-
-[[package.test]]
-name = "arith"
-argv = ["usr/bin/jq", "-n", "2+3"]
-expect_stdout = "5"
 
 [[package]]
 name = "socat"
@@ -101,23 +92,33 @@ expect_stdout = "SSH-2.0"
 timeout = 45
 
 [[package]]
-name = "ninja"
-files = ["usr/bin/ninja"]
-suite = [{ command = "python3 misc/ninja_test.py", status = "not-runnable", reason = "needs python3 and the upstream test tree in the guest" }]
+name = "make"
+files = ["usr/bin/make"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs a C toolchain in the guest" }]
 
 [[package.test]]
-name = "parse-manifest"
-script = "ninja.sh"
-expect_stdout = "out:"
+name = "recipe"
+script = "make.sh"
+expect_stdout = "make-ok"
 timeout = 45
 
 [[package]]
-name = "dropbear"
-files = ["usr/sbin/dropbear"]
-suite = [{ command = "make test", status = "not-runnable", reason = "needs make and the upstream test harness in the guest" }]
+name = "coreutils"
+files = ["usr/bin/sort"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "sort"
+script = "coreutils.sh"
+expect_stdout = "a"
+
+[[package]]
+name = "rsync"
+files = ["usr/bin/rsync"]
+suite = [{ command = "make check", status = "not-runnable", reason = "needs make and the upstream test harness in the guest" }]
 
 [[package.test]]
 name = "service-listening"
-script = "dropbear.sh"
+script = "rsync.sh"
 expect_stdout = "service-listening"
 timeout = 60

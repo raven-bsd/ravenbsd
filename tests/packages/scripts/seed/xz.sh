@@ -5,6 +5,7 @@
 # xz seed test: compress a file, decompress it and read the original bytes.
 set -eu
 
+export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
 printf 'xz-compress-me\n' > payload.txt
 usr/bin/xz -f -k payload.txt
 [ -f payload.txt.xz ]

@@ -13,6 +13,7 @@ selection.
 import io
 import json
 import os
+import pathlib
 import tarfile
 import tempfile
 import unittest
@@ -252,6 +253,33 @@ class QuoteTest(unittest.TestCase):
         self.assertEqual(run.sh_unquote(run.shquote(url)), url)
 
 
+class SinkCommandTest(unittest.TestCase):
+    def test_sink_runs_on_the_exec_path(self):
+        # The transfer replaces the login shell, so cat inherits the session's
+        # readiness event and blocking standard descriptors (K600-135).
+        self.assertEqual(run.sink_command("/tmp/k600-x.tar"), "exec cat > '/tmp/k600-x.tar'")
+
+    def test_sink_quotes_the_spool_path(self):
+        hostile = "/tmp/a b'c;rm -rf /"
+        command = run.sink_command(hostile)
+        self.assertTrue(command.startswith("exec cat > '"))
+        self.assertEqual(run.sh_unquote(command[len("exec cat > "):]), hostile)
+
+    def test_extract_changes_directory_instead_of_using_dash_c(self):
+        command = run.extract_command("/opt/k600/_tools/tar", "/tmp/k600-jq.tar", "/opt/k600/jq")
+        self.assertEqual(
+            command,
+            "mkdir -p '/opt/k600/jq' && cd '/opt/k600/jq' && "
+            "'/opt/k600/_tools/tar' -xm --no-same-owner -f '/tmp/k600-jq.tar' && rm -f '/tmp/k600-jq.tar'",
+        )
+        self.assertNotIn(" -C ", command)
+
+    def test_extract_does_not_restore_mtimes(self):
+        # utime currently returns EFAULT in the guest; the round trip asserts
+        # contents, not file times, so extraction keeps tar's -m.
+        self.assertIn(" -xm ", run.extract_command("tar", "s", "r"))
+
+
 class CommandTest(unittest.TestCase):
     def test_argv_runs_under_the_package_root(self):
         test = run.TestSpec("t", ("usr/bin/jq", "-r", ".a"), None, None, None, None, 30)
@@ -388,6 +416,58 @@ class CoverageTest(unittest.TestCase):
             make_tree(tree, {"tar/dest/usr/bin/tar": "x", "jq/dest/.keep": ""})
             Path(tree, "sed/dest").mkdir(parents=True)
             self.assertEqual(run.built_rows(tree), ["jq", "tar"])
+
+    def test_built_rows_ignore_unreadable_subtrees(self):
+        # A build tree is shared input: a sibling lane may rebuild a package while
+        # the pool is scanned. A directory that cannot be read is not a crash.
+        if os.geteuid() == 0:
+            self.skipTest("root can read a mode-000 directory")
+        with tempfile.TemporaryDirectory() as tree:
+            make_tree(tree, {"tar/dest/usr/bin/tar": "x"})
+            locked = Path(tree, "openldap/dest/etc/openldap/schema")
+            locked.mkdir(parents=True)
+            (locked / "core.ldif").write_text("x")
+            locked.chmod(0)
+            try:
+                self.assertEqual(run.built_rows(tree), ["tar"])
+            finally:
+                locked.chmod(0o755)
+
+    def test_built_rows_count_a_symlinked_directory(self):
+        with tempfile.TemporaryDirectory() as tree:
+            dest = Path(tree, "vim/dest")
+            dest.mkdir(parents=True)
+            os.symlink("/nonexistent/target", dest / "usr")
+            self.assertEqual(run.built_rows(tree), ["vim"])
+
+    def test_built_rows_survive_a_tree_removed_during_the_scan(self):
+        # The shared build tree is rebuilt by other lanes: a directory listed by
+        # the scan can be gone before it is entered. That must not abort the run.
+        with tempfile.TemporaryDirectory() as tree:
+            make_tree(tree, {"tar/dest/usr/bin/tar": "x"})
+            vanishing = Path(tree, "openldap/dest/etc/openldap/schema")
+            vanishing.mkdir(parents=True)
+            (vanishing / "core.ldif").write_text("x")
+            real_scandir = os.scandir
+            real_accessor_scandir = pathlib._NormalAccessor.scandir
+
+            def racing_scandir(path):
+                if Path(path) == vanishing:
+                    raise FileNotFoundError(2, "No such file or directory", str(path))
+                return real_scandir(path)
+
+            def racing_accessor_scandir(accessor, path):
+                if Path(path) == vanishing:
+                    raise FileNotFoundError(2, "No such file or directory", str(path))
+                return real_accessor_scandir(path)
+
+            os.scandir = racing_scandir
+            pathlib._NormalAccessor.scandir = racing_accessor_scandir
+            try:
+                self.assertEqual(run.built_rows(tree), ["tar"])
+            finally:
+                os.scandir = real_scandir
+                pathlib._NormalAccessor.scandir = real_accessor_scandir
 
 
 class ManifestFileTest(unittest.TestCase):

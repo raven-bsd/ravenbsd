@@ -62,6 +62,7 @@ usage:
   --require-coverage  fail when a built pool row has no suite entry
   --reuse-image       existing 0.1.0-ufs ESP; skip the image build
   --disk              existing UFS root disk (default the builder sibling)
+  --build-tree        package pool directory (default the shared k600-build tree)
   --out               evidence directory (default tickets/evidence/artifacts/K600-123)
 EOF
 }
@@ -79,6 +80,7 @@ while [ "$#" -gt 0 ]; do
         --require-coverage) extra="$extra --require-coverage"; shift ;;
         --reuse-image) image=$2; shift 2 ;;
         --disk) disk=$2; shift 2 ;;
+        --build-tree) extra="$extra --build-tree $2"; shift 2 ;;
         --out) out=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
