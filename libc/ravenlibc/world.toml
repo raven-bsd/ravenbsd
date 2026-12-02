@@ -1925,7 +1925,7 @@ version = "2.12.7+dfsg+really2.9.14-2.1+deb13u3"
 url = "http://deb.debian.org/debian/pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14.orig.tar.xz"
 sha256 = "4fe913dec8b1ab89d13b489b419a8203176ea39e931eaa0d25b17eafb9c279e9"
 tarball = "libxml2_2.12.7+dfsg+really2.9.14.orig.tar.xz"
-needs = ["python3", "zlib", "xz-utils"]
+needs = ["python3", "readline", "zlib", "xz-utils"]
 optional = false
 stresses = "`iconv`, `strtod`, `mmap`"
 configure = ["-DPython_EXECUTABLE=/media/bo/Rustworx/work/k600-build/host-python/3.13.5/bin/python3", "-DPython_ROOT_DIR={dep:python3}", "-DPython_FIND_STRATEGY=LOCATION"]

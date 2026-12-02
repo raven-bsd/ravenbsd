@@ -132,7 +132,7 @@ COMMANDS = {
     "jq": "{bin} -n '1+1'",
     "lua": "{bin} -e 'print(\"k600-lua-ok\")'",
     "perl": "{bin} -e 'use 5.006; print 1'",
-    "tcl": "{bin} -c 'puts [expr {6*7}]'",
+    "tcl": "echo 'puts [expr {6*7}]' > /tmp/k600.tcl; {bin} /tmp/k600.tcl",
     "cmake": "{bin} -E echo k600-cmake-ok",
     "ninja": "{bin} -t list",
     "make": "echo 'all:; echo k600-make-ok' > /tmp/k600.mk; {bin} -f /tmp/k600.mk",
@@ -329,6 +329,20 @@ def guest_run(serial: SerialLite, command: str, marker: str, timeout: int, stage
         status_end, rf"(?m)^{re.escape(marker)}$", timeout, stage
     )
     return serial.text[start:marker_end]
+
+
+def shell_is_back(serial: SerialLite, start: int, timeout: int, stage: str) -> bool:
+    """True when a prompt appears after `start`, not one left in the scrollback.
+
+    `expect` searches the whole accumulated serial text from offset zero, so an
+    earlier prompt from the same batch would make a hung foreground process
+    look recovered and the remaining rows would be typed into that process.
+    """
+    try:
+        serial.expect_after(start, S786.SHELL_PROMPT, timeout, stage)
+        return True
+    except GuestFailure:
+        return False
 
 
 def shutdown(process: subprocess.Popen, serial: SerialLite) -> None:
@@ -801,11 +815,11 @@ def run_group(
                 # is dead: return the unrun rows to the caller.
                 recovered = False
                 if process.poll() is None:
+                    resume_from = len(serial.text)
                     try:
                         serial.send_raw(b"\x03")
                         serial.send("")
-                        serial.expect(S786.SHELL_PROMPT, 15, name)
-                        recovered = True
+                        recovered = shell_is_back(serial, resume_from, 15, name)
                     except GuestFailure:
                         recovered = False
                 if not recovered:

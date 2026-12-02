@@ -88,6 +88,8 @@ class ScriptTest(unittest.TestCase):
 
 
 class FakeSerial:
+    expect_after = dg.SerialLite.expect_after
+
     def __init__(self, text: str):
         self.text = text
         self.deadline = time.monotonic() + 60
@@ -126,6 +128,30 @@ class ExpectAfterTest(unittest.TestCase):
         )
         expected = serial.text.index("K600-DONE-x") + len("K600-DONE-x")
         self.assertEqual(end, expected)
+
+
+class TclCommandTest(unittest.TestCase):
+    def test_tcl_runs_a_script_file_not_an_invalid_option(self):
+        # tclsh8.6 has no -c option.  With -c it finds no startup script,
+        # treats the flag as an argument and enters the interactive loop, so
+        # the row never exits.  The documented form is `tclsh file`.
+        command = dg.COMMANDS["tcl"]
+        self.assertNotIn("-c ", command)
+        self.assertIn("/tmp/k600.tcl", command)
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_an_earlier_prompt_does_not_prove_the_shell_is_back(self):
+        serial = FakeSerial(
+            "raven# first command\napplication-specific initialization failed\n% "
+        )
+        start = len(serial.text)
+        self.assertFalse(dg.shell_is_back(serial, start, 1, "tcl"))
+
+    def test_a_fresh_prompt_proves_the_shell_is_back(self):
+        serial = FakeSerial("raven# first command\n% ^C\nraven# ")
+        start = serial.text.index("% ^C")
+        self.assertTrue(dg.shell_is_back(serial, start, 1, "tcl"))
 
 
 class MatrixRecordTest(unittest.TestCase):
