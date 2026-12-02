@@ -263,6 +263,7 @@ static int run_round(const struct Round *round, int settle_ms) {
     if (client < 0) {
         return fail(round->label, "client socket");
     }
+    errno = 0;
     memset(&target, 0, sizeof(target));
     target.sin_family = AF_INET;
     target.sin_port = htons((uint16_t)round->port);

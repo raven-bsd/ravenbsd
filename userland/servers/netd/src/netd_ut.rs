@@ -197,7 +197,8 @@ fn tcp_loopback_connect_to_an_unbound_port_reports_econnrefused() {
     netd.close(client).unwrap();
 }
 
-fn read_to_eof(netd: &mut Netd<Loopback>, file: u64, now: &mut i64) -> Vec<u8> {    let mut output = Vec::new();
+fn read_to_eof(netd: &mut Netd<Loopback>, file: u64, now: &mut i64) -> Vec<u8> {
+    let mut output = Vec::new();
     let mut buffer = [0u8; 2048];
     for _ in 0..400 {
         match netd.read(file, 0, &mut buffer) {

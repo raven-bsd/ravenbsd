@@ -195,7 +195,27 @@ pub fn poll<B: SysBackend, L: Lock>(
             return Ok(ready);
         }
         if registrations.is_empty() {
-            return Ok(0);
+            // POSIX: with no descriptors nothing can become ready, so poll waits for the
+            // timeout (or a signal). FreeBSD `sys/kern/sys_generic.c:kern_poll` still sleeps on
+            // the caller's timeout with an empty set; NetBSD `sys/kern/sys_select.c` does the
+            // same. The event queue already owns the bounded wait and the interruptible block,
+            // so one wait replaces an ad-hoc sleep loop.
+            if timeout_ms == 0 {
+                return Ok(0);
+            }
+            let timeout_ns = if timeout_ms < 0 {
+                0
+            } else {
+                u64::try_from(timeout_ms)
+                    .unwrap_or(0)
+                    .saturating_mul(1_000_000)
+            };
+            let queue = platform.event_queue()?;
+            let mut events = [EvqEvent::default(); 1];
+            return match backend.evq_wait(queue, &mut events, timeout_ns) {
+                Ok(_) => Ok(0),
+                Err(error) => Err(error),
+            };
         }
         let now = monotonic_ns(backend);
         if let Some(deadline) = deadline
