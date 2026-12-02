@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K658: guest syscall-entry diagnostics with exact number, arguments, thread id and drop count.
+
+name = "dtrace-k658-entry"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dtrace-k658/build.sh"]
+initfs = "build/fixtures/dtrace-k658/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-smp", "1"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^dtrace-k658: entry syscall=36 tid=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^dtrace-k658: trace-set syscall=11 tid=[1-9][0-9]* args=0x5a5a5a5a5a5a5a5a,0x0,0x0,0x0$'
+
+[[expect]]
+regex = '^dtrace-k658: map syscall=64 tid=[1-9][0-9]* args=0xdead,0x33,0x1122334455667788,0x99aabbccddeeff00$'
+
+[[expect]]
+regex = '^dtrace-k658: drop produced=4096 dropped=904 retained=4096$'
+
+[[expect]]
+regex = '^dtrace-k658: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace-k658: fail'

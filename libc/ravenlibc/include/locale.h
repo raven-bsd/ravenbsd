@@ -102,6 +102,8 @@ locale_t duplocale(locale_t);
 void freelocale(locale_t);
 locale_t newlocale(int, const char *, locale_t);
 locale_t uselocale(locale_t);
+/* RavenBSD: the glibc query gnulib's getlocalename_l-unsafe fallback needs. */
+const char *getlocalename_l(int, locale_t);
 
 #endif
 

@@ -16,6 +16,9 @@ libz.a: zlib.o
 	\$(AR) rcs \$@ zlib.o
 zlib.o: zlib.c
 	\$(CC) -c zlib.c -o zlib.o
+install: libz.a
+	mkdir -p \$(DESTDIR)${prefix}/lib
+	cp libz.a \$(DESTDIR)${prefix}/lib/
 clean:
 	rm -f libz.a zlib.o
 EOF

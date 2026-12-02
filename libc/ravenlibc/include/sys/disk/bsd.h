@@ -36,6 +36,7 @@
 #define	_SYS_DISK_BSD_H_
 
 #include <sys/types.h>
+#include <stdint.h>
 
 /* The disk magic number */
 #define BSD_MAGIC		0x82564557U

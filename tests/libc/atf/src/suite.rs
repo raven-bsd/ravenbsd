@@ -415,6 +415,8 @@ pub struct RunConfig {
     pub vars: BTreeMap<String, String>,
     /// Target sysroot.
     pub sysroot: Option<PathBuf>,
+    /// Target architecture (`x86_64` or `aarch64`).
+    pub arch: String,
 }
 
 /// Run one suite in one mode.
@@ -453,6 +455,9 @@ pub fn run(config: &RunConfig) -> Result<SuiteRun> {
         outcomes: Vec::new(),
         builds: BTreeMap::new(),
     };
+    let tap_target = config.mode == Mode::Target
+        && config.backend == RunBackend::Qemu
+        && suite.framework == Framework::Tap;
     let mut program_jobs = Vec::new();
     for program in &suite.programs {
         let manual = exclusions.matched(&suite.suite, &program.name, None);
@@ -483,7 +488,7 @@ pub fn run(config: &RunConfig) -> Result<SuiteRun> {
                 run.builds.insert(program.name.clone(), status);
                 continue;
             }
-            BuildStatus::Needs(token) if token.starts_with("needs-") => {
+            BuildStatus::Needs(token) if token.starts_with("needs-") && !tap_target => {
                 let case = Case::new(&suite.suite, &program.name, "unknown-bodies");
                 run.outcomes.push(Outcome::new(
                     case,
@@ -519,6 +524,7 @@ pub fn run(config: &RunConfig) -> Result<SuiteRun> {
         mode: config.mode,
         cc: config.cc.clone(),
         sysroot: config.sysroot.clone(),
+        arch: config.arch.clone(),
     };
     if config.mode == Mode::Oracle && suite.framework == Framework::Atf {
         check_tool(&config.cc)?;
@@ -531,6 +537,16 @@ pub fn run(config: &RunConfig) -> Result<SuiteRun> {
         }
     }
 
+    if config.mode == Mode::Target
+        && config.backend == RunBackend::Qemu
+        && suite.framework == Framework::Tap
+        && incomplete.is_none()
+    {
+        run_tap_qemu(&builder, &suite, &program_jobs, config, &owners, &mut run)?;
+        run.sort();
+        write_run(config, &run, &suite)?;
+        return Ok(run);
+    }
     if config.mode == Mode::Target
         && config.backend == RunBackend::Qemu
         && suite.framework == Framework::Atf
@@ -572,6 +588,99 @@ pub fn run(config: &RunConfig) -> Result<SuiteRun> {
 const BATCH_CHUNK: usize = 20;
 
 /// Target+qemu ATF: build every program, then run all eligible bodies in batched boots.
+/// Run the pjdfstest TAP programs in the guest and turn the TAP stream into one `run` body.
+fn run_tap_qemu(
+    builder: &Builder,
+    suite: &SuiteFile,
+    programs: &[Program],
+    config: &RunConfig,
+    owners: &Owners,
+    run: &mut SuiteRun,
+) -> Result<()> {
+    if programs.is_empty() {
+        return Ok(());
+    }
+    let helper = builder.build_tap_helper()?;
+    let wrapper = builder.build_target_wrapper()?;
+    let tree = config.root.join("tests/libc-oracle/vendor/pjdfstest/tests");
+    let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout.max(180));
+    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
+    for program in programs {
+        let work = config
+            .out
+            .join("work")
+            .join(&suite.suite)
+            .join(&program.name);
+        let script = tree.join(format!("{}.t", program.name));
+        let observation = qemu::run_tap(
+            &qemu,
+            &guest,
+            &qemu::TapJob {
+                script: &script,
+                program: &program.name,
+                tree: &tree,
+                helper: &helper,
+                wrapper: &wrapper,
+                workdir: &work,
+                keep: config.keep,
+            },
+        )?;
+        let (verdict, reason) = if observation.timed_out {
+            (
+                Verdict::Fail,
+                format!("timeout after {}s", config.max_timeout),
+            )
+        } else {
+            parse_tap(&observation.output, observation.exit)
+        };
+        run.outcomes.push(Outcome::new(
+            Case::new(&suite.suite, &program.name, "run"),
+            verdict,
+            reason,
+            owners.ticket(&suite.suite, &program.name),
+        ));
+        run.builds.insert(program.name.clone(), BuildStatus::Built);
+    }
+    Ok(())
+}
+
+/// Judge a TAP stream: every `ok` line passes, the first `not ok` fails, and an empty stream or a
+/// nonzero exit is a failure with the reason preserved.
+fn parse_tap(output: &str, exit: Option<i32>) -> (Verdict, String) {
+    let mut results = 0usize;
+    let mut first_failure = None;
+    for line in output.lines() {
+        let line = line.trim();
+        if line.starts_with("not ok") {
+            results += 1;
+            if first_failure.is_none() {
+                first_failure = Some(line.to_string());
+            }
+        } else if line.starts_with("ok ") || line == "ok" {
+            results += 1;
+        }
+    }
+    if let Some(line) = first_failure {
+        return (Verdict::Fail, format!("tap:{line}"));
+    }
+    if results == 0 {
+        return (
+            Verdict::Fail,
+            format!(
+                "no TAP results{}",
+                exit.map_or_else(String::new, |code| format!(" (exit {code})"))
+            ),
+        );
+    }
+    match exit {
+        Some(0) => (Verdict::Pass, String::new()),
+        Some(code) => (Verdict::Fail, format!("exit:{code}")),
+        // The exec path replaces the wrapper image, so the guest does not report an exit status;
+        // the TAP stream is the contract and a failing expectation prints `not ok`.
+        None => (Verdict::Pass, String::new()),
+    }
+}
+
 fn run_atf_qemu(
     builder: &Builder,
     suite: &SuiteFile,
@@ -640,11 +749,7 @@ fn run_atf_qemu(
                         bail!("program {} has no binary", program.name);
                     };
                     for case in &cases {
-                        batch.push(qemu::AtfBatchCase {
-                            program_path: binary.clone(),
-                            program_name: program.name.clone(),
-                            ident: case.ident.clone(),
-                        });
+                        batch.push(batch_case(case, &binary, &program.name));
                     }
                     cases_by_program.insert(program.name.clone(), cases.clone());
                     cases_for_outcomes = cases;
@@ -679,14 +784,26 @@ fn run_atf_qemu(
     }
 
     let work = config.out.join("work").join(&suite.suite).join("batch");
-    let qemu = qemu::QemuConfig::new(&config.root, config.max_timeout);
-    let guest = qemu::Guest::new(&config.root);
+    let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
+    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
     let mut results = Vec::with_capacity(batch.len());
     // `raven-svc-manifest` caps a graph at 256 services; each case uses a run/read pair and the
-    // bootstrap services take eight slots. A chunk is 20 cases (48 services) so one body that
-    // stalls the guest costs one chunk, not the whole matrix. The faulting memory programs run
-    // last (suite order); earlier required rows are recorded from the finished chunks.
-    for (chunk_index, chunk) in batch.chunks(BATCH_CHUNK).enumerate() {
+    // bootstrap services take eight slots. Start a fresh guest at every program boundary and
+    // cap each chunk at `BATCH_CHUNK`; a faulting program (t_mprotect, t_unlink) then cannot
+    // stall a different program's required rows. The full run remains one command and one
+    // table; the failure is isolated, not retried away.
+    let mut chunks: Vec<Vec<qemu::AtfBatchCase>> = Vec::new();
+    for program in programs {
+        let cases: Vec<_> = batch
+            .iter()
+            .filter(|case| case.program_name == program.name)
+            .cloned()
+            .collect();
+        for chunk in cases.chunks(BATCH_CHUNK) {
+            chunks.push(chunk.to_vec());
+        }
+    }
+    for (chunk_index, chunk) in chunks.iter().enumerate() {
         let chunk_work = work.join(format!("chunk-{chunk_index}"));
         results.extend(qemu::run_atf_batch(
             &qemu,
@@ -755,8 +872,8 @@ fn list_target_cases(
         .join(&program.name);
     fs::create_dir_all(&work_root)
         .with_context(|| format!("cannot create {}", work_root.display()))?;
-    let qemu = qemu::QemuConfig::new(&config.root, config.max_timeout);
-    let guest = qemu::Guest::new(&config.root);
+    let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
+    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
     qemu::list_atf(&qemu, &guest, binary, &work_root, config.keep)
 }
 
@@ -1070,8 +1187,8 @@ fn list_cases(
             .join(&program.name);
         fs::create_dir_all(&work_root)
             .with_context(|| format!("cannot create {}", work_root.display()))?;
-        let qemu = qemu::QemuConfig::new(&config.root, config.max_timeout);
-        let guest = qemu::Guest::new(&config.root);
+        let qemu = qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
+        let guest = qemu::Guest::for_arch(&config.root, &config.arch);
         return qemu::list_atf(&qemu, &guest, binary, &work_root, config.keep);
     }
     runner::list(binary, Some(source_dir), config.max_timeout)
@@ -1098,8 +1215,9 @@ fn run_case(
     if config.mode == Mode::Target {
         return match config.backend {
             RunBackend::Qemu => {
-                let qemu = qemu::QemuConfig::new(&config.root, config.max_timeout);
-                let guest = qemu::Guest::new(&config.root);
+                let qemu =
+                    qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
+                let guest = qemu::Guest::for_arch(&config.root, &config.arch);
                 qemu::run_atf_case(&qemu, &guest, binary, case, &work_root, config.keep)
             }
             _ => Ok(runner::Observation {
@@ -1135,7 +1253,8 @@ fn run_exit(
     if config.mode == Mode::Target {
         return match config.backend {
             RunBackend::Qemu => {
-                let qemu = qemu::QemuConfig::new(&config.root, config.max_timeout);
+                let qemu =
+                    qemu::QemuConfig::for_arch(&config.root, &config.arch, config.max_timeout);
                 // A debug switch for capturing a program's stdout through the guest tty.
                 let force_services = std::env::var_os("RAVEN_ATF_GUEST_SERVICES").is_some();
                 if program.args.is_empty() && !force_services {
@@ -1147,7 +1266,7 @@ fn run_exit(
                         config.keep,
                     )
                 } else {
-                    let guest = qemu::Guest::new(&config.root);
+                    let guest = qemu::Guest::for_arch(&config.root, &config.arch);
                     let env = qemu::target_env();
                     let observation = qemu::run_guest(
                         &qemu,
@@ -1206,6 +1325,15 @@ fn sync_skipped(
         missing_symbols: BTreeSet::new(),
         cases: None,
     })
+}
+
+fn batch_case(case: &TpCase, binary: &Path, program: &str) -> qemu::AtfBatchCase {
+    qemu::AtfBatchCase {
+        program_path: binary.to_path_buf(),
+        program_name: program.to_string(),
+        ident: case.ident.clone(),
+        user: case.meta.get("require.user").cloned(),
+    }
 }
 
 fn cached_cases(config: &RunConfig, suite: &SuiteFile, program: &Program) -> Vec<TpCase> {

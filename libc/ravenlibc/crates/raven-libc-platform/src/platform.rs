@@ -1534,6 +1534,25 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         })
     }
 
+    /// `link`: create `new` as a second name for `old`.
+    ///
+    /// Both names resolve against the cwd; the server decides whether the final component of
+    /// `old` is followed (FreeBSD `kern_linkat` passes `AT_SYMLINK_FOLLOW` for `link`).
+    pub fn link(&self, old: &[u8], new: &[u8]) -> Result<(), Errno> {
+        let old = self
+            .cwd
+            .resolve(old, false, &self.limits)
+            .map_err(crate::path::path_errno)?;
+        let new = self
+            .cwd
+            .resolve(new, false, &self.limits)
+            .map_err(crate::path::path_errno)?;
+        self.root_call(Call::Link {
+            path: &new.abs,
+            target: &old.abs,
+        })
+    }
+
     /// `symlink`.
     pub fn symlink(&self, target: &[u8], link: &[u8]) -> Result<(), Errno> {
         if target.is_empty() {
@@ -1863,7 +1882,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 ofd.handle.get().0,
                 ofd.kind,
                 entry.fd_flags,
-                ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                crate::fd::inherit::exec_status(
+                    fd,
+                    ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                ),
             );
             inherited.path = ofd.path.as_ref().map(|path| path.to_vec());
             // The parent may close its accepted fd and event immediately after fork, before the

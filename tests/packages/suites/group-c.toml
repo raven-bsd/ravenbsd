@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-128 group C: guest smoke for the built libc-world packages
+# bzip2 dropbear gzip libedit libtool luajit mksh nginx perl readline tar which
+# zsh. Every entry runs a real operation on real input in the guest; a
+# `--version` probe is never the only test. The `suite` inventory records the
+# upstream test suite of each package and the exact reason it cannot run in the
+# guest. `files` is the smallest subset that exercises the tested function;
+# perl and zsh carry their interpreter plus the one module/function the test
+# loads, not the whole 89 MiB / 12 MiB install tree.
+#
+# The image ships no C toolchain and no program that links libedit/readline, so
+# those two entries use the built perl package as the guest consumer
+# (DynaLoader::dl_load_file calls dlopen in the guest). mksh is the consumer for
+# the libtool shell script. Both consumers are staged earlier in this manifest;
+# the suite therefore runs in this order.
+
+[[package]]
+name = "bzip2"
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream sample tests need make and the bzip2 test inputs, which the install tree does not carry; dest/ is empty on this build" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "bzip2.sh"
+expect_stdout = "gamma"
+timeout = 60
+
+[[package]]
+name = "dropbear"
+files = ["usr/bin/dropbearkey"]
+suite = [{ command = "make test", status = "absent", reason = "the upstream tree ships fuzzers only; there is no self-test target" }]
+
+[[package.test]]
+name = "keygen"
+argv = ["usr/bin/dropbearkey", "-t", "ed25519", "-f", "hostkey"]
+timeout = 60
+
+[[package.test]]
+name = "public-key"
+argv = ["usr/bin/dropbearkey", "-y", "-f", "hostkey"]
+expect_stdout = "ssh-ed25519"
+
+[[package]]
+name = "gzip"
+files = ["usr/bin/gzip"]
+suite = [{ command = "make check", status = "not-runnable", reason = "needs make, a C toolchain and the upstream tests/ tree in the guest" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "gzip.sh"
+expect_stdout = "compress-me"
+timeout = 60
+
+[[package]]
+name = "mksh"
+files = ["usr/bin/mksh"]
+suite = [{ command = "sh test.sh", status = "not-runnable", reason = "needs a POSIX shell, perl and the upstream test tree, none installed in the guest" }]
+
+[[package.test]]
+name = "arith"
+argv = ["usr/bin/mksh", "-c", "x=6; y=7; print $((x*y))"]
+expect_stdout = "42"
+
+[[package]]
+name = "libtool"
+files = ["usr/bin/libtool", "usr/bin/libtoolize"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the Autotest suite needs make, a C toolchain and a configured build tree" }]
+
+[[package.test]]
+name = "execute-mode"
+script = "libtool.sh"
+expect_stdout = "libtool-exec-ok"
+
+[[package]]
+name = "luajit"
+files = ["usr/bin/luajit", "usr/bin/luajit-2.1.1737090214"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the LuaJIT test suite is a separate repository and needs the interpreter plus its Lua sources, not installed in the guest" }]
+
+[[package.test]]
+name = "sum"
+script = "luajit.sh"
+expect_stdout = "5050"
+
+[[package]]
+name = "nginx"
+files = ["usr/sbin/nginx"]
+suite = [{ command = "prove -r tests", status = "absent", reason = "the tests live in the separate nginx-tests Perl repository and need network, Perl and a running server" }]
+
+[[package.test]]
+name = "config-test"
+script = "nginx.sh"
+expect_stdout = "test is successful"
+timeout = 45
+
+[[package]]
+name = "perl"
+files = [
+    "usr/bin/perl",
+    "usr/lib/perl5/5.40.1/strict.pm",
+    "usr/lib/perl5/5.40.1/warnings.pm",
+    "usr/lib/perl5/5.40.1/vars.pm",
+    "usr/lib/perl5/5.40.1/version.pm",
+    "usr/lib/perl5/5.40.1/version/regex.pm",
+    "usr/lib/perl5/5.40.1/x86_64-linux/Config.pm",
+    "usr/lib/perl5/5.40.1/x86_64-linux/Config_heavy.pl",
+    "usr/lib/perl5/5.40.1/x86_64-linux/DynaLoader.pm",
+]
+suite = [{ command = "make test", status = "not-runnable", reason = "needs the upstream t/ tree, a C toolchain for XS extensions and the full module build" }]
+
+[[package.test]]
+name = "sort-modules"
+script = "perl.sh"
+expect_stdout = "1,2,3"
+timeout = 45
+
+[[package.test]]
+name = "float-format"
+argv = ["usr/bin/perl", "-e", "printf qq{%.3f\\n}, 5.006"]
+expect_stdout = "5.006"
+
+[[package]]
+name = "libedit"
+files = ["usr/lib/libedit.so", "usr/lib/libedit.so.0", "usr/lib/libedit.so.0.0.75"]
+suite = [{ command = "make check", status = "not-runnable", reason = "needs make, a C toolchain and the upstream examples/tests" }]
+
+[[package.test]]
+name = "load"
+script = "libedit.sh"
+expect_stdout = "dlopen-ok"
+
+[[package]]
+name = "readline"
+files = [
+    "usr/lib/libreadline.so",
+    "usr/lib/libreadline.so.8",
+    "usr/lib/libreadline.so.8.2",
+    "usr/lib/libhistory.so",
+    "usr/lib/libhistory.so.8",
+    "usr/lib/libhistory.so.8.2",
+]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream tree ships examples, not a test target; it needs make and a C toolchain" }]
+
+[[package.test]]
+name = "load"
+script = "readline.sh"
+expect_stdout = "dlopen-ok"
+
+[[package]]
+name = "tar"
+files = ["usr/bin/tar"]
+suite = [{ command = "make check", status = "not-runnable", reason = "needs make, a C toolchain and the upstream tests/ tree in the guest" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "tar.sh"
+expect_stdout = "alpha\nbeta"
+timeout = 60
+
+[[package]]
+name = "which"
+files = ["usr/bin/which"]
+suite = [{ command = "make check", status = "absent", reason = "the upstream tree ships no self-test target" }]
+
+[[package.test]]
+name = "search"
+script = "which.sh"
+expect_stdout = "toolbin/mytool"
+
+[[package]]
+name = "zsh"
+files = ["usr/bin/zsh", "usr/share/zsh/5.9/functions/is-at-least"]
+suite = [{ command = "make check", status = "not-runnable", reason = "needs the upstream Test/ tree and a configured build, not installed in the guest" }]
+
+[[package.test]]
+name = "arith"
+argv = ["usr/bin/zsh", "-f", "-c", "print $((6*7))"]
+expect_stdout = "42"
+
+[[package.test]]
+name = "function-library"
+script = "zsh.sh"
+expect_stdout = "zsh-fn-ok"
+timeout = 45

@@ -5,20 +5,49 @@
 //! The base has no `/dev/log` daemon, so `vsyslog` formats the message with the shared
 //! `vsnprintf` engine and writes it to standard error. That is honest local logging, not a
 //! fabricated remote or daemon answer. The ident, facility and mask are process state.
+//!
+//! The reentrant `vsyslog_r` reads the same ident/facility/mask fields from the caller's
+//! `struct syslog_data` and keeps the same local stderr sink; it never writes the process
+//! globals. The pure rendering and mask rules are host-tested in `vsyslog_ut.rs`.
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int};
 use core::sync::atomic::{AtomicI32, Ordering};
 
+#[cfg(target_os = "none")]
 use raven_libc_abi::errno::Errno;
 
+#[cfg(target_os = "none")]
 use crate::stdio::va::List;
 
+#[cfg(target_os = "none")]
 mod closelog;
+#[cfg(target_os = "none")]
 mod openlog;
+#[cfg(target_os = "none")]
 mod setlogmask;
+#[cfg(target_os = "none")]
 mod trampolines;
+#[cfg(target_os = "none")]
 pub(crate) mod vsyslog;
+
+/// `LOG_PRIMASK`: the severity bits of a priority value.
+const LOG_PRIMASK: c_int = 7;
+/// `LOG_FACMASK`: the facility bits of a priority value.
+const LOG_FACMASK: c_int = 0x3f8;
+
+/// The reentrant `struct syslog_data` of `<syslog.h>` (the BSD/K605 layout).
+#[repr(C)]
+pub struct SyslogData {
+    /// `LOG_PERROR`/`LOG_PID` option bits.
+    pub log_stat: c_int,
+    /// The ident tag, or NULL for none.
+    pub log_tag: *const c_char,
+    /// The default facility when the priority carries none.
+    pub log_fac: c_int,
+    /// The severity mask tested before the sink write.
+    pub log_mask: c_int,
+}
 
 struct IdentCell(UnsafeCell<alloc::vec::Vec<u8>>);
 
@@ -43,15 +72,72 @@ pub(crate) fn facility() -> c_int {
 
 /// Whether a priority is enabled by the current mask.
 pub(crate) fn enabled(priority: c_int) -> bool {
-    let mask = MASK.load(Ordering::Relaxed);
-    let severity = priority & 7;
-    mask & (1 << severity) != 0
+    enabled_in(MASK.load(Ordering::Relaxed), priority)
+}
+
+/// Whether a priority is enabled by an explicit mask.
+pub(crate) fn enabled_in(mask: c_int, priority: c_int) -> bool {
+    mask & (1 << (priority & LOG_PRIMASK)) != 0
+}
+
+fn push(out: &mut [u8], position: &mut usize, bytes: &[u8]) -> bool {
+    let Some(end) = position.checked_add(bytes.len()) else {
+        return false;
+    };
+    let Some(slot) = out.get_mut(*position..end) else {
+        return false;
+    };
+    slot.copy_from_slice(bytes);
+    *position = end;
+    true
+}
+
+/// Render `<priority>tag: message\n` into `out`, returning the written length.
+///
+/// A priority with no facility bits takes `facility`, as the BSD donor does.
+pub(crate) fn format_line(
+    tag: &[u8],
+    facility: c_int,
+    priority: c_int,
+    message: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    let value = if priority & LOG_FACMASK == 0 {
+        priority | facility
+    } else {
+        priority
+    };
+    let mut position = 0usize;
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    let mut number = value;
+    loop {
+        let slot = digits.get_mut(count)?;
+        *slot = b'0'.wrapping_add((number % 10) as u8);
+        count = count.saturating_add(1);
+        number /= 10;
+        if number == 0 {
+            break;
+        }
+    }
+    let mut ok = push(out, &mut position, b"<");
+    for index in (0..count).rev() {
+        let digit = digits.get(index).copied()?;
+        ok = ok && push(out, &mut position, &[digit]);
+    }
+    ok = ok && push(out, &mut position, b">");
+    if !tag.is_empty() {
+        ok = ok && push(out, &mut position, tag) && push(out, &mut position, b": ");
+    }
+    ok = ok && push(out, &mut position, message) && push(out, &mut position, b"\n");
+    if ok { Some(position) } else { None }
 }
 
 /// Format one message and write it to standard error.
 ///
 /// # Safety
 /// `format` is NUL terminated; `list` is the trampoline's `va_list`.
+#[cfg(target_os = "none")]
 pub(crate) unsafe fn emit(priority: c_int, format: *const c_char, list: *mut List) {
     if format.is_null() {
         crate::ffi::errno::set(Errno(22));
@@ -76,52 +162,74 @@ pub(crate) unsafe fn emit(priority: c_int, format: *const c_char, list: *mut Lis
     let message = line.get(..length).unwrap_or(&[]);
 
     let mut out = [0u8; 768];
-    let mut position = 0usize;
-    let pushed = |out: &mut [u8], position: &mut usize, bytes: &[u8]| -> bool {
-        let Some(end) = position.checked_add(bytes.len()) else {
-            return false;
-        };
-        let Some(slot) = out.get_mut(*position..end) else {
-            return false;
-        };
-        slot.copy_from_slice(bytes);
-        *position = end;
-        true
-    };
-
-    let facility_value = facility();
-    let priority_value = priority | facility_value;
-    let mut digits = [0u8; 20];
-    let mut count = 0usize;
-    let mut value = priority_value;
-    loop {
-        let Some(slot) = digits.get_mut(count) else {
-            return;
-        };
-        *slot = b'0'.wrapping_add((value % 10) as u8);
-        count = count.saturating_add(1);
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    let mut ok = pushed(&mut out, &mut position, b"<");
-    for index in (0..count).rev() {
-        if let Some(digit) = digits.get(index).copied() {
-            ok = ok && pushed(&mut out, &mut position, &[digit]);
-        }
-    }
-    ok = ok && pushed(&mut out, &mut position, b">");
-    let ident = ident();
-    if !ident.is_empty() {
-        ok = ok && pushed(&mut out, &mut position, ident) && pushed(&mut out, &mut position, b": ");
-    }
-    ok = ok && pushed(&mut out, &mut position, message) && pushed(&mut out, &mut position, b"\n");
-    if !ok {
+    let Some(position) = format_line(ident(), facility(), priority, message, &mut out) else {
         crate::ffi::errno::set(Errno(7));
         return;
-    }
+    };
     if enabled(priority) {
         let _ = crate::ffi::platform::global().write(2, out.get(..position).unwrap_or(&[]));
     }
 }
+
+/// Format one reentrant message from `data` and write it to standard error.
+///
+/// # Safety
+/// `data` is NULL or points to a readable `struct syslog_data`; `format` is NUL terminated;
+/// `list` is the trampoline's `va_list`.
+#[cfg(target_os = "none")]
+pub(crate) unsafe fn emit_r(
+    priority: c_int,
+    data: *mut SyslogData,
+    format: *const c_char,
+    list: *mut List,
+) {
+    if data.is_null() || format.is_null() {
+        crate::ffi::errno::set(Errno(22));
+        return;
+    }
+    // SAFETY: the caller's readable syslog_data contract.
+    let data = unsafe { &*data };
+    let mut line = [0u8; 512];
+    // SAFETY: the caller's format contract and trap.
+    let written = unsafe {
+        crate::stdio::vsnprintf::vsnprintf(
+            line.as_mut_ptr().cast::<c_char>(),
+            line.len(),
+            format,
+            list,
+        )
+    };
+    if written < 0 {
+        return;
+    }
+    let length = usize::try_from(written)
+        .unwrap_or(0)
+        .min(line.len().saturating_sub(1));
+    let message = line.get(..length).unwrap_or(&[]);
+    let tag = if data.log_tag.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: the caller's NULL-terminated tag contract.
+        unsafe { crate::ffi::cstr::slice(data.log_tag) }
+    };
+
+    let mut out = [0u8; 768];
+    let Some(position) = format_line(tag, data.log_fac, priority, message, &mut out) else {
+        crate::ffi::errno::set(Errno(7));
+        return;
+    };
+    if enabled_in(data.log_mask, priority) {
+        let _ = crate::ffi::platform::global().write(2, out.get(..position).unwrap_or(&[]));
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+#[path = "vsyslog_ut.rs"]
+mod tests;
