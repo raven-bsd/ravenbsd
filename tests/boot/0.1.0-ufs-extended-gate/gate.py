@@ -319,6 +319,7 @@ def main(argv: list[str]) -> int:
 
         runs = installed_selection(root, cell["green"])
         installed_rows = []
+        failures: list[str] = []
         for suite, packages in runs:
             suite_out = out / f"installed-{suite}"
             scripts = suite_fixtures(root, suite)
@@ -332,24 +333,30 @@ def main(argv: list[str]) -> int:
             for name in packages:
                 argv.extend(["--package", name])
             log_path = out / f"installed-{suite}.log"
-            run_stage("installed", argv, root, log_path)
-            results = read_manifest(suite_out / "results.json")
-            rows = [
-                (row.get("name"), test.get("name"), test.get("status"))
-                for row in results.get("packages") or []
-                for test in row.get("tests") or []
-            ]
-            red = [row for row in rows if row[2] != "pass"]
-            if red:
-                raise GateFailure(
-                    "installed", f"suite {suite} has red rows from the image: {red}"
-                )
+            try:
+                run_stage("installed", argv, root, log_path)
+            except GateFailure as failure:
+                failures.append(f"{suite}: {failure}")
+            results_path = suite_out / "results.json"
+            rows = []
+            if results_path.is_file():
+                results = read_manifest(results_path)
+                rows = [
+                    (row.get("name"), test.get("name"), test.get("status"))
+                    for row in results.get("packages") or []
+                    for test in row.get("tests") or []
+                ]
+                red = [row for row in rows if row[2] != "pass"]
+                if red:
+                    failures.append(f"{suite}: red rows {red}")
             installed_rows.append(
                 {"suite": suite, "packages": packages, "rows": rows,
                  "fixtures": [path.name for path in scripts],
                  "disk": str(scratch),
-                 "log": str(log_path), "results": str(suite_out / "results.json")}
+                 "log": str(log_path), "results": str(results_path)}
             )
+        if failures:
+            raise GateFailure("installed", "\n".join(failures))
         cell["stages"]["installed"] = {"status": "pass", "suites": installed_rows}
     except GateFailure as failure:
         cell["stages"][failure.stage] = {"status": "fail", "detail": str(failure)}
