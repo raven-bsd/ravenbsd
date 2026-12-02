@@ -80,11 +80,12 @@ if [ -z "$PACKAGES_DIR" ]; then
 fi
 EVIDENCE=${K653_EVIDENCE:-}
 if [ -z "$EVIDENCE" ]; then
-    prjmgmt=$(find_up "$root" ravenbsd-prjmgmt) || {
-        echo "K653: ravenbsd-prjmgmt not found above $root" >&2
-        exit 2
-    }
-    EVIDENCE=$prjmgmt/tickets/evidence/artifacts/K653
+    if prjmgmt=$(find_up "$root" ravenbsd-prjmgmt); then
+        EVIDENCE=$prjmgmt/tickets/evidence/artifacts/K653
+    else
+        # The clone is not nested under the workspace; the durable run passes K653_EVIDENCE.
+        EVIDENCE=$root/build/k653-evidence
+    fi
 fi
 RESULTS=${K653_RESULTS:-$EVIDENCE/results}
 OUT=${K653_OUT:-/media/bo/Rustworx/work/k653-build}
