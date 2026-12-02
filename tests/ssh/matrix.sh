@@ -85,7 +85,7 @@ down() {
 }
 trap down EXIT HUP INT TERM
 
-mkdir -p build/ssh/matrix "$state"
+mkdir -p "$out" "$state"
 stale_qemu
 if [ -z "$only" ] || [ "$only" = full ]; then
     # S8's dynamic pty case comes from merged K430. Its measured run after K442 is ~39 s.
