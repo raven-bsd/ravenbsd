@@ -22,6 +22,7 @@
 int main(void)
 {
     unsigned char buffer[CHUNK];
+    setvbuf(stderr, NULL, _IONBF, 0);
     fprintf(stderr, "READY fdmaps=%lu version=%lu fd0=%d fd1=%d fd2=%d\n",
             raven_auxv(AT_RAVEN_FDMAP_N), raven_fdmap_version(),
             fcntl(0, F_GETFL), fcntl(1, F_GETFL), fcntl(2, F_GETFL));

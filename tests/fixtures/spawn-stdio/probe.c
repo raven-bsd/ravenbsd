@@ -83,6 +83,7 @@ static size_t read_line(int fd, char *line, size_t size)
 
 static int wait_status(int fd, int timeout_ms, char *line, size_t size)
 {
+    line[0] = '\0';
     struct pollfd watch = { .fd = fd, .events = POLLIN, .revents = 0 };
     int ready = poll(&watch, 1, timeout_ms);
     if (ready <= 0) {
@@ -280,6 +281,7 @@ int main(void)
 {
     /* A red child exits early; the parent's write must report EPIPE, not die. */
     signal(SIGPIPE, SIG_IGN);
+    setvbuf(stdout, NULL, _IONBF, 0);
 
     printf("spawn-stdio: start\n");
     report_fdmap("spawn-stdio-parent");
