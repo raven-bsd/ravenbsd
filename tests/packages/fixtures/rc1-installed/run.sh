@@ -3,9 +3,12 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K600-149: RC1 installed smoke stager. Copies the RC1 extended root disk, injects the
-# selected group's suite scripts into the guest /_suite, and runs the runner in --installed
-# mode against the image's own installed paths. The runner is not edited; Run.stage returns
-# before fixture staging in --installed mode, so the scripts are injected here.
+# selected group's suite scripts (with any installed-mode variant from
+# tests/packages/scripts/rc1-installed/<suite>/ replacing the group script of the
+# same name) into the guest /_suite, and runs the runner in --installed mode
+# against the image's own installed paths. The runner is not edited; Run.stage
+# returns before fixture staging in --installed mode, so the scripts are injected
+# here.
 #
 # Usage:
 #   sh tests/packages/fixtures/rc1-installed/run.sh [--out DIR]
@@ -85,7 +88,20 @@ for suite in group-b group-c group-d group-e group-f seed; do
     scratch=$work/root-scratch.img
     echo "rc1-installed: $suite: copying root"
     cp "$disk" "$scratch"
+    # An installed-mode variant replaces the group script of the same name: the
+    # group scripts resolve a staged build tree from `dirname "$PKG_ROOT"`, which
+    # is the image root here. The group scripts belong to K600-142; the
+    # rc1-installed variants are owned by this ticket.
+    overrides=$root/tests/packages/scripts/rc1-installed/$suite
     for script in "$root/tests/packages/scripts/$suite"/*.sh; do
+        [ -f "$script" ] || continue
+        name=$(basename "$script")
+        if [ -f "$overrides/$name" ]; then
+            continue
+        fi
+        "$inject" --offset "$offset" --size "$size" "$scratch" put "$script" "/_suite/$name" --mode 755 --parents
+    done
+    for script in "$overrides"/*.sh; do
         [ -f "$script" ] || continue
         name=$(basename "$script")
         "$inject" --offset "$offset" --size "$size" "$scratch" put "$script" "/_suite/$name" --mode 755 --parents
