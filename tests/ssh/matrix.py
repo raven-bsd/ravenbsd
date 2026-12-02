@@ -2283,11 +2283,15 @@ def main() -> int:
             print("matrix: RED (1 red rows)")
             return 2
         try:
+            if only == "full":
+                # S0 is the throw-away echo initfs; run it before the SSH guest so only one
+                # guest is alive at a time. S1-S8 then follow on the single SSH boot below.
+                row_s0()
             socket_only = only in ("s8", "s7", "s8-proof", "close-probe", "close-hang", "full")
             # S786 starts sshd (an optional service) after the getty prompt and suppresses its
-            # `svcd: sshd up` line. The S4 boot therefore waits for the prompt line; the
+            # `svcd: sshd up` line. Every boot therefore waits for the prompt line; the
             # following wait_tcp(22) still proves the real listener before any auth attempt.
-            boot_ready = b"svcd: getty up" if only == "s4" else b"svcd: sshd up"
+            boot_ready = b"svcd: getty up"
             child, handle = boot(IMAGE, boot_ready, "serial-only.log",
                                  "vars-only.fd", ready_timeout=180,
                                  socket_serial=socket_only)
@@ -2367,14 +2371,14 @@ def main() -> int:
 
     repeat_child = None
     try:
-        repeat_child, repeat_serial = boot(IMAGE, b"svcd: sshd up", "serial-repeat.log",
+        repeat_child, repeat_serial = boot(IMAGE, b"svcd: getty up", "serial-repeat.log",
                                            "vars-repeat.fd", ready_timeout=180)
         if not serial_has(repeat_serial, SERIAL_LEASE, 60):
             record("S1-repeat", "BLOCKED",
                    f"guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")
         elif not wait_tcp(22, 30):
             record("S1-repeat", "BLOCKED",
-                   "guest listener did not accept a TCP connection after svcd: sshd up")
+                   "guest listener did not accept a TCP connection after the getty prompt")
         else:
             time.sleep(0.5)
             row_s1_repeat()
@@ -2388,7 +2392,7 @@ def main() -> int:
     s8_child = None
     s8_console: SerialConsole | None = None
     try:
-        s8_child, s8_console = boot(IMAGE, b"svcd: sshd up", "serial-s8.log",
+        s8_child, s8_console = boot(IMAGE, b"svcd: getty up", "serial-s8.log",
                                     "vars-s8.fd", ready_timeout=180,
                                     socket_serial=True)
         if not serial_has(s8_console, SERIAL_LEASE, 60):
@@ -2399,7 +2403,7 @@ def main() -> int:
             record("S8-fds", "BLOCKED", "guest network not ready")
         elif not wait_tcp(22, 30):
             record("S8", "BLOCKED",
-                   "guest listener did not accept a TCP connection after svcd: sshd up")
+                   "guest listener did not accept a TCP connection after the getty prompt")
         else:
             time.sleep(0.5)
             row_s8()
@@ -2416,7 +2420,7 @@ def main() -> int:
     child = None
     console: SerialConsole | None = None
     try:
-        child, console = boot(IMAGE, b"svcd: sshd up", "serial.log", "vars.fd",
+        child, console = boot(IMAGE, b"svcd: getty up", "serial.log", "vars.fd",
                               ready_timeout=180, socket_serial=True)
         if not serial_has(console, SERIAL_LEASE, 60):
             raise RuntimeError(f"guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")

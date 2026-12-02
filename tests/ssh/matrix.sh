@@ -6,9 +6,9 @@
 # initfs, then runs matrix.py. RAVEN_NET_MODE=netns (default) uses a private ken434 namespace with
 # its own ravenbr0/ravendemo0; RAVEN_NET_MODE=shared uses scripts/qemu-net.sh for the rev-24 A/B.
 # RAVEN_MATRIX_ONLY=s4|commands|tty10|mutation|s1-repeat|s7|s7-exit|s8|s5|s8-proof|full runs one boot-only row set.
-# `full` is the single-shot K434 gate: S1, S2, S3, S4, S5/S6 (including S5-session), S7 and S8 in
-# order on one image, writing serial-<row>.log deltas. The wrapper tests/ssh/run-k434-matrix.sh pins
-# one tree/image hash and runs it:
+# `full` is the single-shot K434 gate: S0 on the throw-away echo initfs, then S1, S2, S3, S4,
+# S5/S6 (including S5-session), S7 and S8 in order on one SSH image, writing serial-<row>.log
+# deltas. The wrapper tests/ssh/run-k434-matrix.sh pins one tree/image hash and runs it:
 #   sh tests/ssh/run-k434-matrix.sh
 # The s4 mode boots once and runs three single-attempt auth-then-read proofs; mutation boots the 0755 image and
 # asserts the non-root /tmp create fails:
@@ -87,13 +87,19 @@ trap down EXIT HUP INT TERM
 
 mkdir -p build/ssh/matrix "$state"
 stale_qemu
-if [ -z "$only" ]; then
+if [ -z "$only" ] || [ "$only" = full ]; then
     # S8's dynamic pty case comes from merged K430. Its measured run after K442 is ~39 s.
     echo "matrix: running the pty-alloc qtest" >&2
     pty_exit=0
     timeout 75 cargo xtask qtest --case pty-alloc --arch x86_64 \
-        > build/ssh/matrix/pty-alloc.log 2>&1 || pty_exit=$?
-    echo "$pty_exit" > build/ssh/matrix/pty-alloc.exit
+        > "$out/pty-alloc.log" 2>&1 || pty_exit=$?
+    echo "$pty_exit" > "$out/pty-alloc.exit"
+
+    echo "matrix: running the termios qtest" >&2
+    termios_exit=0
+    timeout 150 cargo xtask qtest --case termios --arch x86_64 \
+        > "$out/termios.log" 2>&1 || termios_exit=$?
+    echo "$termios_exit" > "$out/termios.exit"
 
     # S0 is a separate throw-away `server` initfs. A build failure is reported by the S0 row.
     echo "matrix: building the S0 echo fixture" >&2
