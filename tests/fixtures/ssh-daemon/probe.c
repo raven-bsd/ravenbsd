@@ -159,7 +159,6 @@ file_has_line(const char *path, const char *needle)
 {
 	char buffer[4096];
 	char line[4096];
-	size_t used = 0;
 	int fd;
 	int length;
 
@@ -188,96 +187,87 @@ file_has_line(const char *path, const char *needle)
 	return strstr(buffer, needle) != NULL;
 }
 
-static int
-read_pid(const char *path)
+// Start one sshd with the exact service-side launch properties: a detached
+// child that ignores SIGHUP, reads stdin from /dev/null and writes stdout and
+// stderr into one log file, then execs sshd itself. This is the shell line
+// `( trap '' HUP; exec /sbin/sshd ... ) &` without depending on a shell that
+// runs background subshells.
+static pid_t
+start_sshd(const char *name, const char *shape, int port, const char *log)
 {
-	char text[32];
-	int fd;
-	int length;
-
-	fd = open(path, O_RDONLY);
-	if (fd < 0)
-		return -1;
-	length = (int)read(fd, text, sizeof(text) - 1);
-	(void)close(fd);
-	if (length <= 0)
-		return -1;
-	text[length] = '\0';
-	return atoi(text);
-}
-
-// Start one sshd the way the service shell line does: a detached subshell with
-// HUP ignored that execs sshd, stdin from /dev/null and both stdio streams in
-// the log file. The subshell pid is sshd's pid after the exec.
-static void
-start_sshd(const char *name, const char *shape, int port, const char *log,
-    const char *pid_path)
-{
-	char script[640];
+	char port_text[16];
+	char *argv[14];
 	pid_t child;
-	int status = 0;
-	int attempts;
+	int index = 0;
 
 	(void)unlink(log);
-	(void)unlink(pid_path);
-	snprintf(script, sizeof(script),
-	    "( trap '' HUP; exec /sbin/sshd %s -e -p %d -f /etc/ssh/sshd_config"
-	    " -o LogLevel=DEBUG3 </dev/null >%s 2>&1 ) & echo $! > %s",
-	    shape, port, log, pid_path);
+	snprintf(port_text, sizeof(port_text), "%d", port);
+	argv[index++] = (char *)"/sbin/sshd";
+	argv[index++] = (char *)shape;
+	argv[index++] = (char *)"-e";
+	argv[index++] = (char *)"-p";
+	argv[index++] = port_text;
+	argv[index++] = (char *)"-f";
+	argv[index++] = (char *)"/etc/ssh/sshd_config";
+	argv[index++] = (char *)"-o";
+	argv[index++] = (char *)"LogLevel=DEBUG3";
+	argv[index] = NULL;
+
 	child = fork();
 	if (child < 0) {
 		say_errno("fork");
-		return;
+		return -1;
 	}
 	if (child == 0) {
-		char *argv[4];
-		char *environment[4];
-		argv[0] = (char *)"/bin/brush";
-		argv[1] = (char *)"-c";
-		argv[2] = script;
-		argv[3] = NULL;
+		int null_in = open("/dev/null", O_RDONLY);
+		int log_out = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		char *environment[6];
+		(void)signal(SIGHUP, SIG_IGN);
+		if (null_in >= 0) {
+			(void)dup2(null_in, STDIN_FILENO);
+			(void)close(null_in);
+		}
+		if (log_out >= 0) {
+			(void)dup2(log_out, STDOUT_FILENO);
+			(void)dup2(log_out, STDERR_FILENO);
+			(void)close(log_out);
+		}
 		environment[0] = (char *)"PATH=/bin:/sbin";
 		environment[1] = (char *)"HOME=/root";
-		environment[2] = (char *)"OPENSSL_CONF=/dev/null";
-		environment[3] = NULL;
+		environment[2] = (char *)"TMPDIR=/tmp";
+		environment[3] = (char *)"OPENSSL_CONF=/dev/null";
+		environment[4] = (char *)"OPENSSL_MODULES=/nonexistent";
+		environment[5] = NULL;
 		execve(argv[0], argv, environment);
 		_exit(127);
 	}
+	sayf("ssh-daemon: %s started shape=%s port=%d pid=%d log=%s\n", name,
+	    shape, port, (int)child, log);
+	return child;
+}
+
+static void
+stop_sshd(const char *name, pid_t child)
+{
+	int attempts;
+	int status = 0;
+
+	if (child <= 0) {
+		sayf("ssh-daemon: %s stop pid=none\n", name);
+		return;
+	}
+	(void)kill(child, SIGTERM);
 	for (attempts = 0; attempts < 50; attempts++) {
 		if (waitpid(child, &status, WNOHANG) == child)
 			break;
 		sleep_ms(100);
 	}
-	if (attempts == 50) {
-		sayf("ssh-daemon: %s shell still running=true\n", name);
-		(void)kill(child, SIGKILL);
-	} else if (WIFEXITED(status)) {
-		sayf("ssh-daemon: %s shell exit=%d\n", name, WEXITSTATUS(status));
-	} else if (WIFSIGNALED(status)) {
-		sayf("ssh-daemon: %s shell signalled=%d\n", name,
-		    WTERMSIG(status));
-	}
-	sayf("ssh-daemon: %s started shape=%s port=%d pid=%d\n", name, shape,
-	    port, read_pid(pid_path));
-}
-
-static void
-stop_sshd(const char *name, const char *pid_path)
-{
-	int pid = read_pid(pid_path);
-	int attempts;
-
-	if (pid <= 0) {
-		sayf("ssh-daemon: %s stop pid=none\n", name);
-		return;
-	}
-	(void)kill(pid, SIGTERM);
-	for (attempts = 0; attempts < 50; attempts++) {
-		if (kill(pid, 0) != 0)
-			break;
-		sleep_ms(100);
-	}
-	sayf("ssh-daemon: %s stop pid=%d\n", name, pid);
+	if (WIFEXITED(status))
+		sayf("ssh-daemon: %s exit=%d\n", name, WEXITSTATUS(status));
+	else if (WIFSIGNALED(status))
+		sayf("ssh-daemon: %s signalled=%d\n", name, WTERMSIG(status));
+	else
+		sayf("ssh-daemon: %s still running=true\n", name);
 }
 
 // Run the real guest ssh client against one port with the ELF askpass helper.
@@ -387,54 +377,19 @@ wait_for_listen(const char *log, int attempts)
 	return 0;
 }
 
-// Prove the detached-subshell form the service line uses: -c parsing, a
-// background subshell, $! and the redirections.
 static void
-shell_selftest(void)
+probe_shape(const char *name, const char *shape, int port, const char *log)
 {
-	char script[320];
-	pid_t child;
-	int status = 0;
+	pid_t child = start_sshd(name, shape, port, log);
 
-	(void)unlink("/tmp/shell-a.txt");
-	(void)unlink("/tmp/shell-b.txt");
-	(void)unlink("/tmp/shell-b.pid");
-	snprintf(script, sizeof(script),
-	    "echo shell-ok > /tmp/shell-a.txt; "
-	    "( echo sub-ok > /tmp/shell-b.txt ) & echo $! > /tmp/shell-b.pid");
-	child = fork();
-	if (child == 0) {
-		char *argv[4];
-		char *environment[3];
-		argv[0] = (char *)"/bin/brush";
-		argv[1] = (char *)"-c";
-		argv[2] = script;
-		argv[3] = NULL;
-		environment[0] = (char *)"PATH=/bin:/sbin";
-		environment[1] = (char *)"HOME=/root";
-		environment[2] = NULL;
-		execve(argv[0], argv, environment);
-		_exit(127);
-	}
-	(void)waitpid(child, &status, 0);
-	sleep_ms(500);
-	sayf("ssh-daemon: shell selftest status=%d pid=%d\n", status,
-	    read_pid("/tmp/shell-b.pid"));
-	dump_log("shell-a", "/tmp/shell-a.txt");
-	dump_log("shell-b", "/tmp/shell-b.txt");
-}
-
-static void
-probe_shape(const char *name, const char *shape, int port, const char *log,
-    const char *pid_path)
-{
-	start_sshd(name, shape, port, log, pid_path);
+	if (child < 0)
+		return;
 	if (!wait_for_listen(log, 100))
 		sayf("ssh-daemon: %s no listener\n", name);
 	else
 		sayf("ssh-daemon: %s listening\n", name);
 	(void)run_client(name, port);
-	stop_sshd(name, pid_path);
+	stop_sshd(name, child);
 }
 
 int
@@ -455,12 +410,9 @@ main(void)
 	describe("/etc/ssh/sshd_config");
 	describe("/tmp/ssh/ssh_host_ed25519_key");
 
-	shell_selftest();
 	(void)run_client("service", SERVICE_PORT);
-	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log",
-	    "/tmp/sshd-debug.pid");
-	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log",
-	    "/tmp/sshd-daemon.pid");
+	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log");
+	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log");
 
 	dump_log("debug", "/tmp/sshd-debug.log");
 	dump_log("daemon", "/tmp/sshd-daemon.log");
