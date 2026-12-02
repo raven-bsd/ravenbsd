@@ -65,8 +65,8 @@ const FUTEX: usize = 0x22;
 const TIMEOUT_CYCLES: usize = 40;
 /// Raw `sig_setup(entry, ctx, flags)`.
 /// Raw `sigreturn()`.
-/// Kernel `P_PID` wait id type (FreeBSD `sys/sys/wait.h` enum).
-const P_PID: usize = 0;
+/// Kernel `P_PID` wait id type.
+const P_PID: usize = 1;
 /// The registered signal context area.
 const SIGNAL_CONTEXT_SIZE: usize = 4096;
 const INITFS_BASE: usize = 0x1000_0000;
@@ -448,7 +448,7 @@ fn spawn_role_at(initfs: &Initfs<'_>, program: &str, role: &str) -> Result<Handl
         map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED),
     )?;
     let stack_pointer = build_stack(scratch, role.as_bytes());
-    let thread = thread_create(child, elf.entry() as usize, stack_pointer, stack_pointer)?;
+    let thread = thread_create(child, elf.entry() as usize, stack_pointer, 0)?;
     handle_close(thread);
     unmap(Handle::SELF_PROC, STACK_SCRATCH, STACK_SIZE)?;
     handle_close(stack);
