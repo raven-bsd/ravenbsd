@@ -192,7 +192,8 @@ run_one() {
         host_before=$(host_sample)
         # The helper is a foreground QEMU supervisor: it reads the serial pty, timestamps lines,
         # and terminates QEMU as soon as the login prompt arrives (or at the timeout).
-        if login_out=$(python3 tests/smp/boot/soak_boot.py \
+        login_rc=0
+        login_out=$(python3 tests/smp/boot/soak_boot.py \
             --timeout "$timeout_secs" --raw "$raw" --stamped "$stamped" -- \
             qemu-system-x86_64 \
                 -machine q35 -m 512M -smp "$smp" $accel \
@@ -202,14 +203,21 @@ run_one() {
                 -drive "format=raw,file=$image" \
                 -nic none -netdev user,id=n0 \
                 -device virtio-net-pci,netdev=n0,disable-legacy=on \
-                -device isa-debug-exit,iobase=0xf4,iosize=0x04); then
-            host_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            host_after=$(host_sample)
-            rm -rf "$work"
-        else
-            host_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            host_after=$(host_sample)
-            rm -rf "$work"
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04) || login_rc=$?
+        host_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        host_after=$(host_sample)
+        rm -rf "$work"
+        # The helper looks for the prompt only in its incomplete line buffer, so a `login:`
+        # that shares a read with later console output is missed. The preserved stamped log
+        # still has the prompt and its real timestamp; that is the same boot, not a retry.
+        if [ "$login_rc" -ne 0 ] && grep -q 'login:' "$raw"; then
+            recovered=$(awk '/login:/ { print "login_s=" $1; exit }' "$stamped" 2>/dev/null || true)
+            if [ -n "$recovered" ]; then
+                login_out=$recovered
+                login_rc=0
+            fi
+        fi
+        if [ "$login_rc" -ne 0 ]; then
             record_host_row "$mode" "$i" "$host_start" "$host_end" "$host_before" "$host_after" fail ""
             echo "smp-boot-soak: FAIL $mode run $i: $login_out" >&2
             echo "smp-boot-soak: log=$raw" >&2
