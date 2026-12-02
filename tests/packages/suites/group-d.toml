@@ -29,7 +29,7 @@ suite = [{ command = "make check", status = "not-runnable", reason = "the expat 
 [[package.test]]
 name = "well-formed"
 script = "expat-wellformed.sh"
-expect_stdout = "expat-wellformed-OK"
+expect_stdout = "expat-wellformed-ok"
 
 [[package.test]]
 name = "malformed"
