@@ -85,8 +85,9 @@ struct ucred {
 #define NET_RT_FLAGS	2		/* by flags, e.g. RESOLVING */
 #define NET_RT_IFLIST	3		/* survey interface list */
 #define	NET_RT_IFMALIST	4		/* return multicast address list */
-#define	NET_RT_IFLISTL	5		/* Survey interface list, using 'l'en
-					 * versions of msghdr structs. */
+#define	NET_RT_IFLISTL	5		/* survey interface list, long msghdr */
+#define NET_RT_NHOP	6		/* dump routing nexthops */
+#define NET_RT_NHGRP	7		/* dump routing nexthop groups */
 #endif
 
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
@@ -149,7 +150,7 @@ struct sockaddr_storage {
 	unsigned long __ss_align;
 };
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 int socket (int, int, int);
 int socketpair (int, int, int, int [2]);
 

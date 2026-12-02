@@ -94,6 +94,7 @@ __BEGIN_DECLS
 
 #define PTHREAD_NULL ((pthread_t)0)
 
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 int pthread_create(pthread_t *__restrict, const pthread_attr_t *__restrict, void *(*)(void *), void *__restrict);
 int pthread_detach(pthread_t);
 _Noreturn void pthread_exit(void *);
@@ -231,6 +232,8 @@ void _pthread_cleanup_pop(struct __ptcb *, int);
 
 #define pthread_cleanup_push(f, x) do { struct __ptcb __cb; _pthread_cleanup_push(&__cb, f, x);
 #define pthread_cleanup_pop(r) _pthread_cleanup_pop(&__cb, (r)); } while(0)
+
+#endif
 
 #if __BSD_VISIBLE
 struct cpu_set_t;

@@ -139,9 +139,6 @@ int unsetenv (const char *);
 int putenv (char *);
 int mkstemp (char *);
 char *mkdtemp (char *);
-/* RavenBSD: FreeBSD <stdlib.h> (BSD-3-Clause) declares mkostemp beside
- * mkstemp; sed(1) links the exported symbol and needs the prototype. */
-int mkostemp (char *, int);
 int getsubopt (char **, char *const *, char **);
 #endif
 
