@@ -176,6 +176,75 @@ static int restart_row(void) {
     return 0;
 }
 
+static volatile sig_atomic_t read_restart_signals;
+
+static void read_restart_handler(int sig) {
+    if (sig == SIGALRM) {
+        read_restart_signals++;
+    }
+}
+
+/// The class-R read contract: a caught `SA_RESTART` signal that interrupts a blocking pipe read
+/// must restart the read, not surface as `EINTR` before any byte was accepted (FreeBSD
+/// `dofileread`). The child writes one byte after the alarm has already fired.
+static int read_restart_row(void) {
+    int pp[2];
+    int status = 0;
+    pid_t pid;
+    char byte = 0;
+    ssize_t count;
+    struct timespec pause = {2, 0};
+
+    if (signal(SIGALRM, read_restart_handler) == SIG_ERR) {
+        say("pipe-restart: fail read restart signal\n");
+        return 60;
+    }
+    if (pipe(pp) != 0) {
+        say("pipe-restart: fail read restart pipe\n");
+        return 61;
+    }
+    pid = fork();
+    if (pid < 0) {
+        say("pipe-restart: fail read restart fork\n");
+        return 62;
+    }
+    if (pid == 0) {
+        (void)close(pp[0]);
+        if (nanosleep(&pause, NULL) != 0) {
+            _exit(63);
+        }
+        byte = 0x3c;
+        if (write(pp[1], &byte, 1) != 1) {
+            _exit(64);
+        }
+        (void)close(pp[1]);
+        _exit(0);
+    }
+    (void)close(pp[1]);
+    read_restart_signals = 0;
+    alarm(1);
+    count = read(pp[0], &byte, 1);
+    (void)alarm(0);
+    (void)close(pp[0]);
+    say_count("pipe-restart: read restart signals=", (long)read_restart_signals);
+    if (count != 1) {
+        say_count("pipe-restart: fail read restart read=", (long)count);
+        (void)waitpid(pid, &status, 0);
+        return 65;
+    }
+    say_count("pipe-restart: read restart byte=", (long)(unsigned char)byte);
+    if (waitpid(pid, &status, 0) != pid) {
+        say("pipe-restart: fail read restart waitpid\n");
+        return 66;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || byte != 0x3c
+        || read_restart_signals != 1) {
+        return 67;
+    }
+    say("pipe-restart: read restart ok\n");
+    return 0;
+}
+
 #ifdef S781_DONOR_ONLY
 static volatile sig_atomic_t donor_nsiginfo;
 static pid_t donor_pid;
@@ -407,6 +476,11 @@ int main(void) {
     if (restart != 0) {
         say("pipe-restart: fail\n");
         return restart;
+    }
+    int read_restart = read_restart_row();
+    if (read_restart != 0) {
+        say("pipe-restart: fail\n");
+        return read_restart;
     }
     say("pipe-restart: ok\n");
     return 0;

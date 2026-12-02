@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S781b: the class-R read contract. A caught `SA_RESTART` SIGALRM interrupts a blocking pipe
+# read; the read must restart and return the byte the child writes afterwards, not surface
+# `EINTR` before any byte was accepted (FreeBSD `dofileread`). The old libc wrapped only the
+# non-blocking backend read in the restart decision, so this row fails deterministically.
+
+name = "pipe-restart-read"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["sh tests/fixtures/pipe-restart/build.sh"]
+initfs = "build/fixtures/pipe-restart/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^pipe-restart: read restart signals=1$'
+
+[[expect]]
+regex = '^pipe-restart: read restart byte=60$'
+
+[[expect]]
+regex = '^pipe-restart: read restart ok$'
+
+[[expect]]
+regex = '^pipe-restart: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|pipe-restart: fail|read restart read=-1'
