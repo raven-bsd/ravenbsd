@@ -1420,6 +1420,19 @@ class Runner:
         document = self.document()
         write_json(Path(self.options.out) / "results.json", document)
         write_markdown(Path(self.options.out) / "results.md", document)
+        self.checkpoint_serial()
+
+    def checkpoint_serial(self):
+        """Keep the guest console transcript beside the results.
+
+        The loader writes its `cannot load ...` line to the serial console, not
+        the process stderr, so the transcript is the only exact evidence for a
+        load failure.
+        """
+        if self.guest is None or self.guest.serial is None:
+            return
+        self.guest.serial._drain()
+        (Path(self.options.out) / "serial.log").write_text(self.guest.serial.text)
 
     def document(self):
         document = result_document(
