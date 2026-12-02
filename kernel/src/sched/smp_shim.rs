@@ -129,6 +129,15 @@ pub mod percpu {
             .is_some_and(|slot| slot.load(Ordering::Relaxed))
     }
 
+    /// Preemption depth of `cpu` (diagnostics only; reads another CPU's slot).
+    #[inline]
+    pub fn preempt_of(cpu: usize) -> u32 {
+        PREEMPT
+            .get(cpu)
+            .map(|counter| counter.load(Ordering::SeqCst))
+            .unwrap_or(0)
+    }
+
     /// Record a wait-queue diagnostic stage.
     #[inline]
     pub fn note_wait_phase(_phase: u64) {}
@@ -285,6 +294,9 @@ pub mod shootdown {
     static FLUSHES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
     static IPIS: AtomicU64 = AtomicU64::new(0);
+    /// Diagnosis only: TLB SGI entries and early returns per CPU.
+    static ENTRIES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+    static STALE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static DELIVERY_FAILURES: AtomicU64 = AtomicU64::new(0);
     /// One-shot late-ack injection (`s210-tlb-late-ack`).
     static INJECT_LATE_ACK: AtomicBool = AtomicBool::new(false);
@@ -292,6 +304,32 @@ pub mod shootdown {
     static NEXT_ACK_DELAY_NS: AtomicU64 = AtomicU64::new(0);
     /// Target delay used by the injection; past the 100 ms diagnostic.
     const LATE_ACK_DELAY_NS: u64 = 150_000_000;
+
+    /// Diagnosis only: walk the frame-pointer chain and return up to four return addresses.
+    fn stack_trace(out: &mut [u64; 4]) {
+        let sp: u64;
+        let mut fp: u64;
+        // SAFETY: `sp`/`x29` are readable at EL1 and describe this thread's kernel stack.
+        unsafe {
+            core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+            core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags));
+        }
+        for slot in out.iter_mut() {
+            if fp < sp || fp > sp.saturating_add(65_536) || !fp.is_multiple_of(8) {
+                break;
+            }
+            // SAFETY: `fp` was bounds-checked against this frame's stack window and every frame
+            // this walker created is 16-byte aligned, so both words are inside the live stack.
+            unsafe {
+                let next = core::ptr::read_volatile(fp as *const u64);
+                *slot = core::ptr::read_volatile((fp + 8) as *const u64);
+                if next <= fp {
+                    break;
+                }
+                fp = next;
+            }
+        }
+    }
 
     /// Arm the one-shot late-ack injection from the boot command line.
     pub fn set_late_ack_injection(enabled: bool) {
@@ -303,7 +341,9 @@ pub mod shootdown {
     /// The local CPU is always flushed. Remote CPUs receive one SGI and acknowledge after
     /// executing the invalidation; a missing acknowledgement is counted, logged and reported as
     /// `false` without hanging the system.
+    #[track_caller]
     pub fn flush_range(start: u64, len: u64) -> bool {
+        let site = core::panic::Location::caller();
         debug_assert!(
             !crate::sched::smp::percpu::unmap_lock_held(),
             "TLB shootdown while holding the address-space lock"
@@ -386,9 +426,58 @@ pub mod shootdown {
                         // The target is late, not lost. Keep the request published and wait for
                         // the acknowledgement; the SGI remains pending in the GIC.
                         warned = true;
+                        let raw = crate::arch::percpu::block(cpu)
+                            .current_thread
+                            .load(Ordering::Acquire);
+                        let mut trace = [0u64; 4];
+                        stack_trace(&mut trace);
+                        let target_pid = if raw == 0 {
+                            0
+                        } else {
+                            // SAFETY: as below; the per-CPU block publishes the live thread.
+                            unsafe {
+                                (&(*(raw as *const crate::sched::thread::Thread)).process).id
+                            }
+                        };
                         kprintln!(
-                            "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
+                            "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence} me={me} target_raw={raw:#x} pid={target_pid} flushes={} entries={} stale={} preempt={} site={site} pend={} last={} acked={} pc={:#x},{:#x},{:#x},{:#x}",
+                            FLUSHES.get(cpu).map_or(0, |c| c.load(Ordering::Relaxed)),
+                            ENTRIES.get(cpu).map_or(0, |c| c.load(Ordering::Relaxed)),
+                            STALE.get(cpu).map_or(0, |c| c.load(Ordering::Relaxed)),
+                            percpu::preempt_of(cpu),
+                            PENDING.get(cpu).map_or(0, |c| c.load(Ordering::Relaxed)),
+                            LAST.get(cpu).map_or(0, |c| c.load(Ordering::Relaxed)),
+                            ACKED.get(cpu).map_or(0, |c| c.load(Ordering::Relaxed)),
+                            trace[0],
+                            trace[1],
+                            trace[2],
+                            trace[3]
                         );
+                        if raw != 0 {
+                            // SAFETY: the per-CPU block publishes the running thread, which the
+                            // scheduler keeps alive until it is switched out.
+                            let thread =
+                                unsafe { &*(raw as *const crate::sched::thread::Thread) };
+                            kprintln!(
+                                "aarch64-smp: tlb target cpu {cpu} tid={} state={:?} user={} name={}",
+                                thread.tid,
+                                thread.state(),
+                                thread.user,
+                                thread.name
+                            );
+                        }
+                        if let Some(current) = crate::sched::current_thread() {
+                            kprintln!(
+                                "aarch64-smp: tlb shooter cpu {me} tid={} pid={} user={} name={}",
+                                current.tid,
+                                current.process.id,
+                                current.user,
+                                current.name
+                            );
+                        }
+                        // Diagnosis only: re-send the SGI once. A prompt ack after the re-send
+                        // means the original SGI never reached the target's handler.
+                        let _ = gic::send_sgi(cpu, super::SGI_TLB);
                     }
                     core::hint::spin_loop();
                 }
@@ -402,6 +491,9 @@ pub mod shootdown {
     /// Handle the TLB SGI on this CPU: invalidate the published range and acknowledge it.
     pub fn handle_ipi() {
         let cpu = crate::sched::smp::percpu::this_cpu();
+        if let Some(entries) = ENTRIES.get(cpu) {
+            entries.fetch_add(1, Ordering::Relaxed);
+        }
         let delay = NEXT_ACK_DELAY_NS.swap(0, Ordering::AcqRel);
         if delay != 0 {
             time::delay_ns(delay);
@@ -412,6 +504,9 @@ pub mod shootdown {
         let sequence = pending.load(Ordering::SeqCst);
         let last = LAST.get(cpu);
         if sequence == 0 || last.is_some_and(|value| value.load(Ordering::SeqCst) == sequence) {
+            if let Some(stale) = STALE.get(cpu) {
+                stale.fetch_add(1, Ordering::Relaxed);
+            }
             return;
         }
         let start = ADDRESS.load(Ordering::SeqCst);
