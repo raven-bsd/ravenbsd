@@ -29,7 +29,7 @@
 
 #define DEBUG_PORT 2222
 #define DAEMON_PORT 2223
-#define READY_TICKS 300
+#define READY_TICKS 80
 #define BANNER_MAX 64
 
 // raven-abi Syscall::DEBUG_WRITE (0x03): debug_write(ptr, len) -> bytes written.
@@ -247,36 +247,6 @@ probe_shape(const char *name, const char *shape, int port, const char *log)
 		sayf("ssh-daemon: %s still running=true\n", name);
 }
 
-static const char *const log_markers[] = {
-	"Server listening",
-	"rexec",
-	"sshd-session",
-	"fork",
-	"Forked",
-	"child ",
-	"startup pipe",
-	"setsid",
-	"pipe",
-	"fatal",
-	"error",
-	"Connection from",
-	"Accepted",
-	"connection",
-	"network sockets",
-};
-
-static int
-line_matters(const char *line)
-{
-	size_t index;
-
-	for (index = 0; index < sizeof(log_markers) / sizeof(log_markers[0]);
-	    index++)
-		if (strstr(line, log_markers[index]) != NULL)
-			return 1;
-	return 0;
-}
-
 static void
 dump_log(const char *name, const char *path)
 {
@@ -304,8 +274,12 @@ dump_log(const char *name, const char *path)
 			char *start = current;
 			char *newline;
 			while ((newline = strchr(start, '\n')) != NULL) {
+				size_t size;
 				*newline = '\0';
-				if (line_matters(start) && keep < 80) {
+				size = strlen(start);
+				if (size > 0 && keep < 220) {
+					start[size - 1] = start[size - 1] == '\r' ?
+					    '\0' : start[size - 1];
 					snprintf(line, sizeof(line), "log: %s\n",
 					    start);
 					(void)raven_debug_write(line,
@@ -318,15 +292,8 @@ dump_log(const char *name, const char *path)
 			memmove(current, start, used + 1);
 		}
 	}
-	if (used > 0 && keep < 80) {
-		current[used] = '\0';
-		if (line_matters(current)) {
-			snprintf(line, sizeof(line), "log: %s\n", current);
-			(void)raven_debug_write(line, strlen(line));
-		}
-	}
 	(void)close(fd);
-	sayf("ssh-daemon: %s log end\n", name);
+	sayf("ssh-daemon: %s log end lines=%d\n", name, keep);
 }
 
 int
