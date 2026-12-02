@@ -199,11 +199,7 @@ def stage_fixtures(tool: Path, disk: Path, ufs_size: int, scripts: list[Path],
         copy.unlink()
     shutil.copyfile(disk, copy)
     for script in scripts:
-        argv = [
-            str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
-            str(copy), "put", str(script), f"/_suite/{script.name}",
-            "--mode", "755", "--parents",
-        ]
+        argv = rc1_image.put_argv(tool, copy, ufs_size, script, f"/_suite/{script.name}", 0o755)
         completed = subprocess.run(argv, capture_output=True)
         if completed.returncode != 0:
             raise GateFailure(

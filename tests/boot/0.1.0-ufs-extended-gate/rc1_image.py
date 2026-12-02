@@ -745,6 +745,21 @@ def _spec_file_paths(spec_path: Path) -> list[str]:
     return [item["path"] for item in document.get("files") or []]
 
 
+def put_argv(tool: Path, disk: Path, ufs_size: int, source: Path, destination: str,
+             mode: int) -> list[str]:
+    """The `ufs-inject put` argv for one payload file.
+
+    Files are installed as root:root with their built mode; `ufs-inject` keeps
+    the host file's owner when `--uid`/`--gid` are absent, which would leave
+    RC1 payload files owned by the builder account.
+    """
+    return [
+        str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
+        str(disk), "put", str(source), destination,
+        "--mode", oct(mode)[2:], "--uid", "0", "--gid", "0", "--parents",
+    ]
+
+
 def inject_in_place(root: Path, root_disk: Path, payload_root: Path, plan: PayloadPlan,
                     ufs_size: int, arch: str) -> None:
     """Stage the payload files the rootfs spec cannot carry, then fsck the disk."""
@@ -756,12 +771,9 @@ def inject_in_place(root: Path, root_disk: Path, payload_root: Path, plan: Paylo
             root / "build" / "rc1" / "ufs-inject-build.log")
     for destination in plan.injected:
         source = payload_root / destination.lstrip("/")
-        mode = oct(stat.S_IMODE(source.lstat().st_mode))[2:]
-        argv = [
-            str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
-            str(root_disk), "put", str(source), destination, "--mode", mode, "--parents",
-        ]
-        run(argv, root, root / "build" / "rc1" / "inject.log")
+        mode = stat.S_IMODE(source.lstat().st_mode)
+        run(put_argv(tool, root_disk, ufs_size, source, destination, mode), root,
+            root / "build" / "rc1" / "inject.log")
     run(
         [str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
          str(root_disk), "check"],

@@ -553,6 +553,19 @@ class ManifestTest(unittest.TestCase):
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         )
 
+    def test_put_argv_installs_root_owned_with_the_built_mode(self):
+        argv = builder.put_argv(
+            Path("/tool"), Path("/disk.img"), 1024, Path("/src/file"), "/usr/lib/x.so", 0o644
+        )
+        self.assertEqual(
+            argv,
+            [
+                "/tool", "--offset", "17408", "--size", "1024", "/disk.img", "put",
+                "/src/file", "/usr/lib/x.so", "--mode", "644", "--uid", "0", "--gid", "0",
+                "--parents",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
