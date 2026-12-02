@@ -1638,6 +1638,7 @@ name = "raven-dtrace-user"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-dtrace-core",
  "raven-rt",
 ]
 

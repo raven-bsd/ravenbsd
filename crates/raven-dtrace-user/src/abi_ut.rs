@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn wire_sizes_match_the_kernel() {
-    assert_eq!(core::mem::size_of::<Record>(), 64);
+    assert_eq!(core::mem::size_of::<Record>(), 136);
     assert_eq!(core::mem::size_of::<ProbeInfo>(), 52);
     assert_eq!(core::mem::size_of::<CpuStats>(), 32);
 }
@@ -20,6 +20,8 @@ fn syscall_numbers_are_the_s57_values() {
     assert_eq!(READ, 0x93);
     assert_eq!(STATS, 0x94);
     assert_eq!(CLEAR, 0x95);
+    assert_eq!(TARGET, 0x96);
+    assert_eq!(TARGET_FOLLOW, 1);
 }
 
 #[test]
