@@ -9,7 +9,7 @@
 
 use raven_libc_elf::{Arch, ObjId, ObjView};
 
-use crate::loadobj::{LoadError, LoadedObject, Loader, MAX_DEPS, MAX_DAGS, Name};
+use crate::loadobj::{LoadError, LoadedObject, Loader, MAX_DAGS, MAX_DEPS, Name};
 use crate::mapper::{Mapped, Platform};
 
 /// The start-up inputs.

@@ -59,15 +59,13 @@ fn env_value_finds_the_named_entry() {
 fn env_value_requires_the_exact_name_and_equals() {
     let similar = b"LD_LIBRARY_PATH_EXTRA=/bin\0";
     let without_equals = b"LD_LIBRARY_PATH\0";
-    let env = [
-        similar.as_ptr(),
-        without_equals.as_ptr(),
-        core::ptr::null(),
-    ];
+    let env = [similar.as_ptr(), without_equals.as_ptr(), core::ptr::null()];
     // SAFETY: the array and every string stay alive for the call.
-    assert_eq!(unsafe { env_value(env.as_ptr(), b"LD_LIBRARY_PATH") }, None);
-    // SAFETY: an empty name is rejected before the pointer array is read.
-    assert_eq!(unsafe { env_value(core::ptr::null(), b"LD_LIBRARY_PATH") }, None);
+    let missing = unsafe { env_value(env.as_ptr(), b"LD_LIBRARY_PATH") };
+    assert_eq!(missing, None);
+    // SAFETY: a null pointer array is rejected before it is read.
+    let null = unsafe { env_value(core::ptr::null(), b"LD_LIBRARY_PATH") };
+    assert_eq!(null, None);
 }
 
 #[test]
@@ -75,10 +73,8 @@ fn env_value_returns_an_empty_value() {
     let empty = b"LD_LIBRARY_PATH=\0";
     let env = [empty.as_ptr(), core::ptr::null()];
     // SAFETY: the array and the string stay alive for the call.
-    assert_eq!(
-        unsafe { env_value(env.as_ptr(), b"LD_LIBRARY_PATH") },
-        Some(&b""[..])
-    );
+    let value = unsafe { env_value(env.as_ptr(), b"LD_LIBRARY_PATH") };
+    assert_eq!(value, Some(&b""[..]));
 }
 
 #[test]

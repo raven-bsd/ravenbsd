@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use raven_libc_elf::{MemView, ObjId, ObjView};
 
 use crate::dlfcn::{RTLD_DEFAULT, RTLD_NEXT};
-use crate::loadobj::{LoadedObject, Loader, MAX_DEPS, MAX_DAGS, MAX_OBJECTS, Name};
+use crate::loadobj::{LoadedObject, Loader, MAX_DAGS, MAX_DEPS, MAX_OBJECTS, Name};
 use crate::main_flow::register_main;
 use crate::mapper::Mapped;
 use crate::raw::applier::LiveApplier;
@@ -163,10 +163,9 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
     let exec_name = unsafe { stack_string(name_pointer) };
     // SAFETY: `envp` points at the NUL-terminated environment array measured above and the
     // start stack lives for the process lifetime.
-    let library_path = unsafe {
-        crate::main_flow::env_value(envp as *const *const u8, b"LD_LIBRARY_PATH")
-    }
-    .unwrap_or(b"");
+    let library_path =
+        unsafe { crate::main_flow::env_value(envp as *const *const u8, b"LD_LIBRARY_PATH") }
+            .unwrap_or(b"");
     Some(StartAux {
         phdr,
         phnum: u16::try_from(phnum).ok()?,
