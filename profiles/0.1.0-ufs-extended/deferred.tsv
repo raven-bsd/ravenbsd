@@ -11,3 +11,4 @@
 #
 # name<TAB>reason<TAB>follow-up ticket
 coreutils	build fails with missing symbol `directio` (a K600-122 libc export not on this candidate)	K600-122
+rsync	guest service-listening row fails on this candidate in both stage and installed mode (exit 1, empty stdout/stderr; the daemon never answers the loopback list)	K600-140

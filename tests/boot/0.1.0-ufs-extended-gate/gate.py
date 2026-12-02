@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -137,6 +138,56 @@ def verify_payload(tool: Path, disk: Path, ufs_size: int,
     log(f"payload: {len(staged)} staged file(s) match their built bytes")
 
 
+def suite_fixtures(root: Path, suite: str) -> list[Path]:
+    """The suite's script fixtures, staged at `/_suite` for the installed smoke.
+
+    `tests/packages/run.py` stages the suite scripts with the package payload in
+    `stage` mode; its `--installed` mode skips staging entirely (`run.py`,
+    `Runner.stage`, the first `if self.options.mode == "installed": return`), so
+    the scripts would be missing at `/_suite/<script>`. The gate stages only the
+    fixtures into a scratch copy of the root disk, never a package file, and
+    re-verifies every package byte afterwards.
+    """
+    directory = root / "tests" / "packages" / "scripts" / suite
+    if not directory.is_dir():
+        raise GateFailure("installed", f"suite `{suite}` has no script directory {directory}")
+    scripts = sorted(path for path in directory.iterdir() if path.is_file())
+    if not scripts:
+        raise GateFailure("installed", f"suite `{suite}` has no script fixture in {directory}")
+    return scripts
+
+
+def stage_fixtures(tool: Path, disk: Path, ufs_size: int, scripts: list[Path],
+                   copy: Path) -> None:
+    if copy.exists():
+        copy.unlink()
+    shutil.copyfile(disk, copy)
+    for script in scripts:
+        argv = [
+            str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
+            str(copy), "put", str(script), f"/_suite/{script.name}",
+            "--mode", "755", "--parents",
+        ]
+        completed = subprocess.run(argv, capture_output=True)
+        if completed.returncode != 0:
+            raise GateFailure(
+                "installed",
+                f"cannot stage fixture {script.name}: "
+                f"{completed.stderr.decode(errors='replace').strip()}",
+            )
+    completed = subprocess.run(
+        [str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
+         str(copy), "check"],
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        raise GateFailure(
+            "installed",
+            f"the fixture staging left the UFS root unclean: "
+            f"{completed.stderr.decode(errors='replace').strip()}",
+        )
+
+
 def read_manifest(path: Path) -> dict:
     return json.loads(path.read_text())
 
@@ -240,10 +291,14 @@ def main(argv: list[str]) -> int:
         installed_rows = []
         for suite, packages in runs:
             suite_out = out / f"installed-{suite}"
+            scripts = suite_fixtures(root, suite)
+            scratch = out / f"installed-root-{suite}-{suffix}.img"
+            stage_fixtures(tool, disk, manifest["ufs_size"], scripts, scratch)
+            verify_payload(tool, scratch, manifest["ufs_size"], staged)
             argv = [sys.executable, str(root / "tests/packages/run.py"),
                     "--installed", "--suite", suite, "--accel", args.accel,
-                    "--smp", str(args.smp), "--reuse-image", str(esp),
-                    "--disk", str(disk), "--out", str(suite_out)]
+                    "--smp", str(args.smp), "--esp", str(esp),
+                    "--disk", str(scratch), "--out", str(suite_out)]
             for name in packages:
                 argv.extend(["--package", name])
             log_path = out / f"installed-{suite}.log"
@@ -261,6 +316,8 @@ def main(argv: list[str]) -> int:
                 )
             installed_rows.append(
                 {"suite": suite, "packages": packages, "rows": rows,
+                 "fixtures": [path.name for path in scripts],
+                 "disk": str(scratch),
                  "log": str(log_path), "results": str(suite_out / "results.json")}
             )
         cell["stages"]["installed"] = {"status": "pass", "suites": installed_rows}

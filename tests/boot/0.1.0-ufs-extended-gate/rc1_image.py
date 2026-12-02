@@ -515,6 +515,15 @@ def find_packages_input(root: Path) -> Path:
     raise BuilderError("cannot find the ravenbsd-packages input tree; pass --packages")
 
 
+def find_prjmgmt(root: Path) -> Path:
+    """Locate the ravenbsd-prjmgmt tree that holds the group evidence."""
+    for base in [root, *root.parents]:
+        candidate = base / "ravenbsd-prjmgmt"
+        if (candidate / "Makefile").is_file():
+            return candidate
+    raise BuilderError("cannot locate ravenbsd-prjmgmt; pass --prjmgmt")
+
+
 def build_packages(root: Path, args, names: list[str], log_dir: Path) -> None:
     if not names:
         return
@@ -705,7 +714,7 @@ def main(argv: list[str]) -> int:
         parser.print_usage()
         return 2
     if args.prjmgmt is None:
-        args.prjmgmt = str(Path(args.root).resolve().parents[1] / "ravenbsd-prjmgmt")
+        args.prjmgmt = str(find_prjmgmt(Path(args.root).resolve()))
     if args.packages is None:
         args.packages = str(find_packages_input(Path(args.root).resolve()))
     try:

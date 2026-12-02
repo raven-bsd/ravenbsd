@@ -17,4 +17,3 @@ sed	K600-123 seed suite
 grep	K600-123 seed suite
 tar	K600-123 seed suite
 gzip	K600-123 seed suite
-rsync	K600-123 seed suite

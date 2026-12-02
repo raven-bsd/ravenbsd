@@ -57,6 +57,29 @@ class PayloadFilesTest(unittest.TestCase):
             gate.payload_files(Path(self.tmp.name), self.payload, {"trees": [], "injected": []})
 
 
+class FixtureTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="k600-132-gate-")
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_suite_scripts_are_the_fixtures(self):
+        directory = self.root / "tests" / "packages" / "scripts" / "seed"
+        touch(directory / "dash.sh", b"#!/bin/sh\n")
+        touch(directory / "tar.sh", b"#!/bin/sh\n")
+        self.assertEqual(
+            [path.name for path in gate.suite_fixtures(self.root, "seed")],
+            ["dash.sh", "tar.sh"],
+        )
+
+    def test_a_suite_without_scripts_is_a_named_failure(self):
+        with self.assertRaises(gate.GateFailure) as raised:
+            gate.suite_fixtures(self.root, "group-z")
+        self.assertIn("group-z", str(raised.exception))
+
+
 class InstalledRunsTest(unittest.TestCase):
     groups = {
         "K600-127": ("grep", "python3"),

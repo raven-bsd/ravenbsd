@@ -34,13 +34,36 @@ set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(CDPATH= cd -- "$here/.." && pwd -P)
+root_logical=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 gate=$root/tests/boot/0.1.0-ufs-extended-gate
+
+find_prjmgmt() {
+    base=$1
+    while [ "$base" != "/" ]; do
+        if [ -f "$base/ravenbsd-prjmgmt/Makefile" ]; then
+            printf '%s\n' "$base/ravenbsd-prjmgmt"
+            return 0
+        fi
+        base=$(dirname "$base")
+    done
+    return 1
+}
+
+if [ -n "${RAVEN_PRJMGMT:-}" ]; then
+    prjmgmt=$RAVEN_PRJMGMT
+else
+    prjmgmt=$(find_prjmgmt "$root_logical" || find_prjmgmt "$root") || {
+        echo "rc1: cannot locate ravenbsd-prjmgmt; set RAVEN_PRJMGMT" >&2
+        exit 2
+    }
+fi
 
 PYTHONDONTWRITEBYTECODE=1
 export PYTHONDONTWRITEBYTECODE
 
 exec python3 "$gate/rc1_image.py" \
     --root "$root" \
+    --prjmgmt "$prjmgmt" \
     --results "${RC1_RESULTS:-build/rc1/results}" \
     --seed-green "$root/profiles/0.1.0-ufs-extended/initial-green.tsv" \
     --candidate "${RC1_CANDIDATE:-$(git -C "$root" rev-parse HEAD)}" \
