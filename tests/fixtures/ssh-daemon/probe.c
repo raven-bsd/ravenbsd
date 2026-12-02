@@ -103,7 +103,39 @@ describe(const char *path)
 	    (unsigned)info.st_mode, (long)info.st_size);
 }
 
-// Print a file to the console, one line per record, bounded.
+// The console is slow, so only the lines that carry the two-sided evidence are
+// printed: listener, rexec/fork, the protocol version exchange, authentication
+// and exit on the client side.
+static const char *const log_markers[] = {
+	"Server listening",
+	"rexec start",
+	"Forked child",
+	"recv_rexec_state",
+	"Local version string",
+	"Connection from",
+	"Accepted",
+	"remote software version",
+	"Authenticated to",
+	"Exit status",
+	"Connecting to",
+	"Permission denied",
+	"Connection closed",
+	"fatal:",
+	"error:",
+};
+
+static int
+line_matters(const char *line)
+{
+	size_t index;
+
+	for (index = 0; index < sizeof(log_markers) / sizeof(log_markers[0]);
+	    index++)
+		if (strstr(line, log_markers[index]) != NULL)
+			return 1;
+	return 0;
+}
+
 static void
 dump_log(const char *name, const char *path)
 {
@@ -135,9 +167,9 @@ dump_log(const char *name, const char *path)
 				size_t size;
 				*newline = '\0';
 				size = strlen(start);
-				if (size > 0 && keep < 220) {
-					if (start[size - 1] == '\r')
-						start[size - 1] = '\0';
+				if (size > 0 && start[size - 1] == '\r')
+					start[size - 1] = '\0';
+				if (line_matters(start) && keep < 120) {
 					snprintf(line, sizeof(line), "log: %s\n",
 					    start);
 					(void)raven_debug_write(line,
