@@ -15,7 +15,8 @@ sh tests/soak/smp-0.1.0/run.sh --arch aarch64 --accel tcg --smp 4 --cycles 100
 ```
 
 The default images are `build/x86_64/ravenbsd-x86_64.img` and
-`build/aarch64/k546-release.img`, matching the existing soak runner. Override
+`build/aarch64/ravenbsd-aarch64.img`, the `cargo xtask image --arch <arch> --platform
+generic --profile release` outputs. Override
 them with `--image` or `RAVEN_SOAK_IMAGE`. Firmware paths follow the existing `RAVEN_OVMF_*` and
 `RAVEN_AAVMF_*` variables. Evidence is written below
 `<prjmgmt>/tickets/evidence/artifacts/S85h/runs/`; set `RAVEN_PRJMGMT` when the
