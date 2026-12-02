@@ -941,6 +941,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// Emulate a blocking pipe write over the non-blocking kernel endpoint.
     fn write_pipe_blocking(&self, fd: i32, handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
+        let _ = raven_libc_sys::sys::debug_write(b"S781B-WE\n");
         let mut done = 0usize;
         while done < buf.len() {
             let remaining = &buf[done..];
@@ -952,19 +953,40 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 )
             });
             match result {
-                Ok(0) => break,
-                Ok(count) => done = done.saturating_add(count.min(remaining.len())),
+                Ok(0) => {
+                    let _ = raven_libc_sys::sys::debug_write(b"S781B-W0\n");
+                    break;
+                }
+                Ok(count) => {
+                    let _ = raven_libc_sys::sys::debug_write(b"S781B-WO\n");
+                    done = done.saturating_add(count.min(remaining.len()));
+                }
                 Err(Errno::EAGAIN) => match crate::poll::wait_writable(self, fd, -1) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        let _ = raven_libc_sys::sys::debug_write(b"S781B-WP\n");
+                    }
                     // A signal interrupted the wait. Never discard bytes the kernel already
                     // accepted: return them (FreeBSD `dofilewrite`); restart with no bytes only
                     // when every handler allows it (class R and `SA_RESTART`).
-                    Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
-                    Err(Errno::EINTR) if done != 0 => break,
-                    Err(error) => return Err(error),
+                    Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => {
+                        let _ = raven_libc_sys::sys::debug_write(b"S781B-WR\n");
+                        continue;
+                    }
+                    Err(Errno::EINTR) if done != 0 => {
+                        let _ = raven_libc_sys::sys::debug_write(b"S781B-WD\n");
+                        break;
+                    }
+                    Err(error) => {
+                        let _ = raven_libc_sys::sys::debug_write(b"S781B-WX\n");
+                        return Err(error);
+                    }
                 },
-                Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
+                Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => {
+                    let _ = raven_libc_sys::sys::debug_write(b"S781B-WI\n");
+                    continue;
+                }
                 Err(error) => {
+                    let _ = raven_libc_sys::sys::debug_write(b"S781B-WE2\n");
                     if done == 0 {
                         return Err(error);
                     }
