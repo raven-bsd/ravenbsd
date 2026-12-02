@@ -14,8 +14,10 @@ import io
 import json
 import os
 import pathlib
+import struct
 import tarfile
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -49,6 +51,71 @@ def make_tree(root, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     return root
+
+
+def make_elf(needed=(), soname=None, bits=64):
+    """A minimal little-endian ELF with a PT_DYNAMIC `DT_NEEDED` table."""
+    names = []
+    for name in (*needed, *((soname,) if soname else ())):
+        if name not in names:
+            names.append(name)
+    strings = b"\0"
+    offsets = {}
+    for name in names:
+        offsets[name] = len(strings)
+        strings += name.encode() + b"\0"
+    base = 0x400000
+    if bits == 64:
+        ehsize, phentsize, dynent = 64, 56, 16
+    else:
+        ehsize, phentsize, dynent = 52, 32, 8
+    str_off = ehsize + 2 * phentsize
+    dyn_off = str_off + len(strings)
+    tags = [(1, offsets[name]) for name in needed]
+    if soname:
+        tags.append((14, offsets[soname]))
+    tags.extend([(5, None), (10, len(strings)), (0, 0)])
+    dynamic = b""
+    for tag, value in tags:
+        if tag == 5:
+            value = base + str_off
+        dynamic += struct.pack("<QQ" if bits == 64 else "<II", tag, value)
+    total = dyn_off + len(dynamic)
+    ident = b"\x7fELF" + bytes([2 if bits == 64 else 1, 1, 1]) + b"\0" * 9
+    if bits == 64:
+        header = struct.pack(
+            "<16sHHIQQQIHHHHHH", ident, 3, 62, 1, base, ehsize, 0, 0,
+            ehsize, phentsize, 2, 0, 0, 0,
+        )
+        load = struct.pack("<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000)
+        dyn = struct.pack(
+            "<IIQQQQQQ", 2, 6, dyn_off, base + dyn_off, base + dyn_off,
+            len(dynamic), len(dynamic), 8,
+        )
+    else:
+        header = struct.pack(
+            "<16sHHIIIIIHHHHHH", ident, 3, 3, 1, base, ehsize, 0, 0,
+            ehsize, phentsize, 2, 0, 0, 0,
+        )
+        load = struct.pack("<IIIIIIII", 1, 0, base, base, total, total, 5, 0x1000)
+        dyn = struct.pack(
+            "<IIIIIIII", 2, dyn_off, base + dyn_off, base + dyn_off,
+            len(dynamic), len(dynamic), 6, 4,
+        )
+    return header + load + dyn + strings + dynamic
+
+
+def write_elf(path, needed=(), soname=None, bits=64):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(make_elf(needed=needed, soname=soname, bits=bits))
+    return path
+
+
+def link(name, target):
+    path = Path(name)
+    os.symlink(target, path)
+    return path
 
 
 class ParseManifestTest(unittest.TestCase):
@@ -490,6 +557,304 @@ class ManifestFileTest(unittest.TestCase):
         with self.assertRaises(run.ManifestError) as caught:
             run.load_manifest("/nonexistent/seed.toml")
         self.assertIn("seed.toml", str(caught.exception))
+
+
+class ElfInfoTest(unittest.TestCase):
+    def test_needed_sonames_and_soname_are_read(self):
+        info = run.elf_info(make_elf(needed=("libz.so.1", "libc.so.1"), soname="libfoo.so.1"))
+        self.assertEqual(info.needed, ("libz.so.1", "libc.so.1"))
+        self.assertEqual(info.soname, "libfoo.so.1")
+
+    def test_elf_without_dynamic_needs_is_empty(self):
+        info = run.elf_info(make_elf(needed=(), soname=None))
+        self.assertEqual(info.needed, ())
+        self.assertIsNone(info.soname)
+
+    def test_32_bit_elf_is_parsed(self):
+        info = run.elf_info(make_elf(needed=("libz.so.1",), soname="libfoo.so.1", bits=32))
+        self.assertEqual(info.needed, ("libz.so.1",))
+        self.assertEqual(info.soname, "libfoo.so.1")
+
+    def test_non_elf_is_not_claimed_as_elf(self):
+        self.assertFalse(run.is_elf(b"#!/bin/brush\n"))
+        self.assertTrue(run.is_elf(make_elf()))
+
+    def test_truncated_header_is_an_error(self):
+        with self.assertRaises(run.ElfError):
+            run.elf_info(b"\x7fELF" + b"\0" * 10)
+
+    def test_truncated_dynamic_table_is_an_error(self):
+        data = make_elf(needed=("libz.so.1",))
+        with self.assertRaises(run.ElfError):
+            run.elf_info(data[:-8])
+
+
+class GuestLibraryTest(unittest.TestCase):
+    def test_listing_maps_each_name_to_its_directory(self):
+        text = "D:/lib\nlibc.so.1\nD:/usr/lib\nlibssl.so.3\nD:/usr/local/lib\n"
+        self.assertEqual(
+            run.parse_guest_libraries(text),
+            {"libc.so.1": "/lib/libc.so.1", "libssl.so.3": "/usr/lib/libssl.so.3"},
+        )
+
+    def test_blank_lines_and_the_first_directory_win(self):
+        text = "D:/lib\n\nlibz.so.1\nD:/usr/lib\nlibz.so.1\n"
+        self.assertEqual(run.parse_guest_libraries(text), {"libz.so.1": "/lib/libz.so.1"})
+
+
+def make_pool(root):
+    """A pool where the app row owns libfoo and the zlib row provides libz."""
+    root = Path(root)
+    write_elf(root / "app/dest/usr/bin/app",
+              needed=("libfoo.so.1", "libz.so.1", "libc.so.1"))
+    write_elf(root / "app/dest/usr/lib/libfoo.so.1.2",
+              needed=("libz.so.1",), soname="libfoo.so.1")
+    link(root / "app/dest/usr/lib/libfoo.so.1", "libfoo.so.1.2")
+    write_elf(root / "zlib/dest/usr/lib/libz.so.1.3.1",
+              needed=("libc.so.1",), soname="libz.so.1")
+    link(root / "zlib/dest/usr/lib/libz.so.1", "libz.so.1.3.1")
+
+
+def resolve(tree, staged=("usr/bin/app",), guest=None):
+    package = run.PackageSpec("app", tuple(staged), (), ())
+    return run.resolve_runtime(
+        tree, package, list(staged),
+        {"libc.so.1": "/lib/libc.so.1"} if guest is None else guest,
+    )
+
+
+class RuntimeClosureTest(unittest.TestCase):
+    def test_pool_own_dest_and_guest_base_are_resolved(self):
+        with tempfile.TemporaryDirectory() as tree:
+            make_pool(tree)
+            closure = resolve(tree)
+            rows = {row.soname: row for row in closure.rows}
+            self.assertEqual(set(rows), {"libfoo.so.1", "libz.so.1", "libc.so.1"})
+            self.assertEqual(rows["libfoo.so.1"].provider, "app")
+            self.assertEqual(rows["libz.so.1"].provider, "zlib")
+            self.assertEqual(rows["libz.so.1"].member, "usr/lib/libz.so.1")
+            self.assertEqual(rows["libz.so.1"].staged, "/lib/libz.so.1")
+            self.assertEqual(rows["libz.so.1"].sha256, run.sha256_file(
+                Path(tree) / "zlib/dest/usr/lib/libz.so.1.3.1"))
+            self.assertEqual(rows["libc.so.1"].provider, "@guest")
+            self.assertEqual(rows["libc.so.1"].member, "/lib/libc.so.1")
+            self.assertIsNone(rows["libc.so.1"].staged)
+            self.assertEqual(
+                dict(closure.files),
+                {
+                    "libfoo.so.1": Path(tree) / "app/dest/usr/lib/libfoo.so.1.2",
+                    "libz.so.1": Path(tree) / "zlib/dest/usr/lib/libz.so.1.3.1",
+                },
+            )
+
+    def test_the_package_own_dest_wins_over_another_row(self):
+        with tempfile.TemporaryDirectory() as tree:
+            make_pool(tree)
+            write_elf(Path(tree) / "aaa/dest/usr/lib/libfoo.so.9",
+                      soname="libfoo.so.1")
+            link(Path(tree) / "aaa/dest/usr/lib/libfoo.so.1", "libfoo.so.9")
+            rows = {row.soname: row for row in resolve(tree).rows}
+            self.assertEqual(rows["libfoo.so.1"].provider, "app")
+
+    def test_missing_provider_names_package_and_soname(self):
+        with tempfile.TemporaryDirectory() as tree:
+            write_elf(Path(tree) / "app/dest/usr/bin/app",
+                      needed=("libmissing.so.9",))
+            with self.assertRaises(run.ManifestError) as caught:
+                resolve(tree, guest={})
+            self.assertEqual(caught.exception.package, "app")
+            self.assertIn("libmissing.so.9", str(caught.exception))
+
+    def test_dependency_cycle_terminates_with_both_rows(self):
+        with tempfile.TemporaryDirectory() as tree:
+            root = Path(tree)
+            write_elf(root / "app/dest/usr/bin/app", needed=("liba.so.1",))
+            write_elf(root / "liba/dest/usr/lib/liba.so.1.0",
+                      needed=("libb.so.1",), soname="liba.so.1")
+            link(root / "liba/dest/usr/lib/liba.so.1", "liba.so.1.0")
+            write_elf(root / "libb/dest/usr/lib/libb.so.1.0",
+                      needed=("liba.so.1",), soname="libb.so.1")
+            link(root / "libb/dest/usr/lib/libb.so.1", "libb.so.1.0")
+            rows = {row.soname: row for row in resolve(tree, guest={}).rows}
+            self.assertEqual(set(rows), {"liba.so.1", "libb.so.1"})
+
+    def test_a_soname_needed_twice_is_staged_once(self):
+        with tempfile.TemporaryDirectory() as tree:
+            root = Path(tree)
+            write_elf(root / "app/dest/usr/bin/app",
+                      needed=("liba.so.1", "libb.so.1"))
+            write_elf(root / "liba/dest/usr/lib/liba.so.1.0",
+                      needed=("libz.so.1",), soname="liba.so.1")
+            link(root / "liba/dest/usr/lib/liba.so.1", "liba.so.1.0")
+            write_elf(root / "libb/dest/usr/lib/libb.so.1.0",
+                      needed=("libz.so.1",), soname="libb.so.1")
+            link(root / "libb/dest/usr/lib/libb.so.1", "libb.so.1.0")
+            write_elf(root / "zlib/dest/usr/lib/libz.so.1.3.1",
+                      soname="libz.so.1")
+            link(root / "zlib/dest/usr/lib/libz.so.1", "libz.so.1.3.1")
+            closure = resolve(tree, guest={})
+            self.assertEqual([row.soname for row in closure.rows].count("libz.so.1"), 1)
+            self.assertEqual(len(dict(closure.files)), 3)
+
+    def test_provider_in_usr_lib64_is_resolved(self):
+        with tempfile.TemporaryDirectory() as tree:
+            root = Path(tree)
+            write_elf(root / "app/dest/usr/bin/app", needed=("libgcc_s.so.1",))
+            write_elf(root / "gcc/dest/usr/lib64/libgcc_s.so.1",
+                      soname="libgcc_s.so.1")
+            rows = {row.soname: row for row in resolve(tree, guest={}).rows}
+            self.assertEqual(rows["libgcc_s.so.1"].provider, "gcc")
+            self.assertEqual(rows["libgcc_s.so.1"].member, "usr/lib64/libgcc_s.so.1")
+
+    def test_a_library_in_the_payload_is_also_staged_for_the_loader(self):
+        # The package root is not a loader default directory, and the image's
+        # loader ignores all but the first LD_LIBRARY_PATH entry, so an own
+        # library is staged into the one directory too.
+        with tempfile.TemporaryDirectory() as tree:
+            make_pool(tree)
+            closure = resolve(
+                tree, staged=("usr/bin/app", "usr/lib/libfoo.so.1")
+            )
+            rows = {row.soname: row for row in closure.rows}
+            self.assertIn("libfoo.so.1", dict(closure.files))
+            self.assertEqual(rows["libfoo.so.1"].staged, "/lib/libfoo.so.1")
+
+    def test_soname_of_a_versioned_file_without_a_symlink_resolves(self):
+        with tempfile.TemporaryDirectory() as tree:
+            root = Path(tree)
+            write_elf(root / "app/dest/usr/bin/app", needed=("libfoo.so.1",))
+            write_elf(root / "foo/dest/usr/lib/libfoo.so.1.2", soname="libfoo.so.1")
+            rows = {row.soname: row for row in resolve(tree, guest={}).rows}
+            self.assertEqual(rows["libfoo.so.1"].provider, "foo")
+            self.assertEqual(rows["libfoo.so.1"].member, "usr/lib/libfoo.so.1.2")
+
+    def test_non_elf_staged_members_add_nothing(self):
+        with tempfile.TemporaryDirectory() as tree:
+            make_tree(tree, {"app/dest/usr/bin/probe": "#!/bin/brush\necho ok\n"})
+            self.assertEqual(resolve(tree, staged=("usr/bin/probe",), guest={}).rows, ())
+
+
+class LibraryPayloadTest(unittest.TestCase):
+    def test_payload_is_flat_named_by_soname(self):
+        with tempfile.TemporaryDirectory() as root:
+            first = write_elf(Path(root) / "libz.so.1.3.1", soname="libz.so.1")
+            second = write_elf(Path(root) / "libc++.so.1.0", soname="libc++.so.1")
+            payload = run.build_library_payload(
+                {"libz.so.1": first, "libc++.so.1": second}
+            )
+            with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+                self.assertEqual(archive.getnames(), ["libc++.so.1", "libz.so.1"])
+                self.assertEqual(archive.getmember("libz.so.1").mode, 0o755)
+                self.assertEqual(archive.getmember("libz.so.1").uid, 0)
+
+
+class LibraryPathTest(unittest.TestCase):
+    def test_path_is_the_one_staged_loader_directory(self):
+        self.assertEqual(run.library_path("/opt/k600/app"), "/lib")
+
+    def test_command_sets_the_library_path(self):
+        test = run.TestSpec("t", ("usr/bin/app",), None, None, None, None, 30)
+        command = run.guest_command(
+            "/opt/k600/app", test, run.library_path("/opt/k600/app")
+        )
+        self.assertIn("LD_LIBRARY_PATH='/lib'", command)
+
+    def test_command_without_a_library_path_has_no_export(self):
+        test = run.TestSpec("t", ("usr/bin/app",), None, None, None, None, 30)
+        self.assertNotIn("LD_LIBRARY_PATH", run.guest_command("/", test))
+
+    def test_spool_is_on_the_ufs_root_not_the_ramfs(self):
+        self.assertEqual(run.spool_path("python3"), "/opt/k600/_spool/python3.tar")
+        self.assertEqual(
+            run.spool_path("python3-libs"), "/opt/k600/_spool/python3-libs.tar"
+        )
+        self.assertFalse(run.spool_path("cmake").startswith("/tmp/"))
+
+    def test_large_payload_gets_a_proportional_extraction_cap(self):
+        self.assertEqual(run.extraction_timeout(1 << 20), 120)
+        self.assertGreater(run.extraction_timeout(24 << 20), 120)
+
+
+class RuntimeDocumentTest(unittest.TestCase):
+    def test_runtime_document_records_the_exact_closure(self):
+        with tempfile.TemporaryDirectory() as tree:
+            make_pool(tree)
+            package = run.PackageSpec("app", ("usr/bin/app",), (), ())
+            closure = run.resolve_runtime(
+                tree, package, ["usr/bin/app"], {"libc.so.1": "/lib/libc.so.1"}
+            )
+            document = run.runtime_document(closure, "/opt/k600/app")
+        self.assertEqual(document["library_path"], run.library_path("/opt/k600/app"))
+        rows = {row["soname"]: row for row in document["closure"]}
+        self.assertEqual(rows["libz.so.1"]["provider"], "zlib")
+        self.assertEqual(rows["libz.so.1"]["staged"], "/lib/libz.so.1")
+        self.assertIsNone(rows["libc.so.1"]["staged"])
+
+    def test_result_document_keeps_the_runtime_closure(self):
+        runtime = {"library_path": "/opt/k600/app/usr/lib", "closure": [
+            {"soname": "libz.so.1", "provider": "zlib", "member": "usr/lib/libz.so.1",
+             "sha256": "00", "staged": "usr/lib/libz.so.1"},
+        ]}
+        package = {"name": "app", "status": "pass", "tests": [], "runtime": runtime}
+        document = run.result_document(
+            candidate="abc", image={}, packages=[package], uncovered=[], boots=1,
+            mode="stage", suite="group-a",
+        )
+        self.assertEqual(
+            document["packages"][0]["runtime"]["closure"][0]["provider"], "zlib"
+        )
+
+
+class GroupLibraryPathTest(unittest.TestCase):
+    def test_group_scripts_preserve_the_runner_library_path(self):
+        scripts = sorted(run.SCRIPTS.glob("group-*/*.sh"))
+        self.assertTrue(scripts, "no group scripts found")
+        for script in scripts:
+            for number, line in enumerate(script.read_text().splitlines(), 1):
+                if line.startswith("export LD_LIBRARY_PATH="):
+                    self.assertIn(
+                        "${LD_LIBRARY_PATH:", line,
+                        f"{script}:{number} overwrites the runner path",
+                    )
+                    self.assertIn("$PKG_ROOT/usr/lib", line, f"{script}:{number}")
+
+
+class TestChannelLossTest(unittest.TestCase):
+    def test_a_lost_channel_is_a_transport_error_not_a_test_verdict(self):
+        class FakeGuest:
+            def ssh(self, command, payload, timeout):
+                return 255, b"", b"Connection timed out during banner exchange\r\n"
+
+        runner = run.Runner(types.SimpleNamespace(mode="stage"), gate=None)
+        runner.guest = FakeGuest()
+        package = run.PackageSpec(
+            "p", None, (), (run.TestSpec("t", ("usr/bin/x",), None, None, None, None, 30),)
+        )
+        with self.assertRaises(run.ManifestError) as caught:
+            runner.run_test(package, package.tests[0])
+        self.assertEqual(caught.exception.package, "p")
+        self.assertTrue(run.transport_failure(caught.exception))
+
+
+class TransportFailureTest(unittest.TestCase):
+    def test_channel_and_ufs_errors_are_transport(self):
+        for text in (
+            "curl: chunk transfer failed: exit=255 stderr=b'kex_exchange_identification'",
+            "autoconf: spool append failed: Input/output error (os error 5)",
+            "guest lost: [Errno 32] Broken pipe",
+            "runtime closure extraction failed (exit 2)",
+        ):
+            self.assertTrue(run.transport_failure(text), text)
+
+    def test_package_failure_is_not_transport(self):
+        for text in (
+            "app: no provider for `libx.so.1` in the package pool or the guest image",
+            "empty dest tree for `lmdb`",
+            "usr/bin/curl: missing-runtime: libz.so.1",
+            None,
+            "",
+        ):
+            self.assertFalse(run.transport_failure(text), text)
 
 
 if __name__ == "__main__":
