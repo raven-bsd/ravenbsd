@@ -11,6 +11,7 @@ failed PTY request must never be reported as a successful SSH login.
 
 from __future__ import annotations
 
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -231,6 +232,20 @@ class SshdStateTest(unittest.TestCase):
 
         state, _ = gate.wait_sshd(Child(), "000.00  sshd   ok\n000.01  getty  ok\nlogin: ")
         self.assertEqual(state, gate.PROBE_PRESENT)
+
+
+class StagePtyPathTest(unittest.TestCase):
+    def test_x86_64_rebuilds_the_shared_pty_path_fixture(self) -> None:
+        completed = mock.Mock(returncode=0, stdout="", stderr="")
+        with (
+            tempfile.TemporaryDirectory() as evidence,
+            mock.patch("gate.subprocess.run", return_value=completed) as run,
+        ):
+            gate.stage_pty_path("x86_64", Path(evidence))
+        run.assert_called_once()
+        argv = run.call_args.args[0]
+        self.assertTrue(str(argv[1]).endswith("stage-pty-path.sh"))
+        self.assertEqual(argv[-2:], ["x86_64", str(gate.ROOT)])
 
 
 if __name__ == "__main__":

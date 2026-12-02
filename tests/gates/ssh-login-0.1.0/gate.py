@@ -314,14 +314,14 @@ def stage_fixtures(arch: str, evidence: Path) -> None:
 
 
 def stage_pty_path(arch: str, evidence: Path) -> None:
-    """Stage the release profile's direct pty-path fixture for the image target.
+    """Stage the release profile's shared pty-path fixture for the image target.
 
     The release profile stages build/fixtures/pty-path/pty-path without an
-    {arch} placeholder, and the K570 fixture script is x86_64 only. The gate
-    compiles the same fixture source for aarch64 before the image build.
+    {arch} placeholder, so the file is shared by every architecture. The gate
+    rebuilds it for the requested target on every run; otherwise an aarch64
+    staging leaves an aarch64 ELF that the x86_64 initfs builder rejects as a
+    foreign e_machine.
     """
-    if arch == "x86_64":
-        return
     script = Path(__file__).resolve().parent / "stage-pty-path.sh"
     log(f"staging pty-path for {arch}")
     log_path = evidence / f"fixtures-{arch}-pty-path.log"
