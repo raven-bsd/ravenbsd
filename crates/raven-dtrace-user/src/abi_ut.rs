@@ -21,6 +21,7 @@ fn syscall_numbers_are_the_s57_values() {
     assert_eq!(STATS, 0x94);
     assert_eq!(CLEAR, 0x95);
     assert_eq!(TARGET, 0x96);
+    assert_eq!(TARGET_FOLLOW, 1);
 }
 
 #[test]

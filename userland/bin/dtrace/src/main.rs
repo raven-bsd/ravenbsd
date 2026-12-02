@@ -128,7 +128,7 @@ mod program {
 
     fn usage() {
         raven_rt::println!(
-            "usage: dtrace [-l] [-e id] [-d id] [-p pid] [-t tid] [-r count] [-s] [-c] [-u] [-o file] [-h]"
+            "usage: dtrace [-l] [-e id] [-d id] [-p pid] [-t tid] [-f] [-r count] [-s] [-c] [-u] [-o file] [-h]"
         );
     }
 
@@ -174,10 +174,16 @@ mod program {
         };
         let consumer = Consumer::new(SyscallKernel);
         let mut status = 0;
-        let target = Target::new(options.pid.unwrap_or(0), options.thread.unwrap_or(0));
+        let pid = options.pid.unwrap_or(0);
+        let tid = options.thread.unwrap_or(0);
+        let target = if options.follow {
+            Target::following(pid, tid)
+        } else {
+            Target::new(pid, tid)
+        };
         // `-p 0` is the wildcard: all processes, strace output. A filter requested without a
         // value still clears a filter a previous invocation left behind.
-        let strace = options.pid.is_some() || options.thread.is_some();
+        let strace = options.pid.is_some() || options.thread.is_some() || options.follow;
         if strace && let Err(error) = consumer.set_target(target) {
             let _ = say(
                 &mut sink,

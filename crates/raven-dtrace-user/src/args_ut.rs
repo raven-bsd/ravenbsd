@@ -43,6 +43,12 @@ fn process_selection_alias_is_parsed() {
 }
 
 #[test]
+fn follow_is_a_flag() {
+    assert!(parse_args(["-f"]).expect("options").follow);
+    assert!(!parse_args(["-p", "1"]).expect("options").follow);
+}
+
+#[test]
 fn thread_selection_is_not_an_empty_action() {
     assert!(!parse_args(["-t", "7"]).expect("options").is_empty());
 }

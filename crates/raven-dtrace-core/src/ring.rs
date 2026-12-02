@@ -51,6 +51,8 @@ pub struct Record {
     pub probe: u16,
     /// Process identifier of the probe site.
     pub pid: u32,
+    /// Parent process identifier of the probe site.
+    pub ppid: u32,
     /// Decoded path length in bytes (`path[..path_len]`).
     pub path_len: u8,
     /// [`PATH_TRUNCATED`] or [`PATH_FAULT`] when the path is not an exact copy; zero otherwise.
@@ -77,6 +79,7 @@ impl Record {
         cpu: 0,
         probe: 0,
         pid: 0,
+        ppid: 0,
         path_len: 0,
         path_flags: 0,
         reserved: 0,

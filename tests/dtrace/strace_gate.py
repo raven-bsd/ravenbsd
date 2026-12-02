@@ -82,7 +82,8 @@ EXIT_STAGE = {
 }
 
 STRACE_RE = re.compile(
-    r"^\[pid=(?P<pid>\d+) tid=(?P<tid>\d+)\] (?P<name>[a-z0-9_]+)\((?P<args>.*)\) = "
+    r"^\[pid=(?P<pid>\d+) ppid=(?P<ppid>\d+) tid=(?P<tid>\d+)\] "
+    r"(?P<name>[a-z0-9_]+)\((?P<args>.*)\) = "
     r"(?P<ret>-?\d+)(?: errno=(?P<errno>\d+) \((?P<detail>[^)]*)\))?$"
 )
 SUMMARY_RE = re.compile(
@@ -140,6 +141,7 @@ def parse_calls(text: str) -> list[dict]:
             {
                 "line": line,
                 "pid": int(match.group("pid")),
+                "ppid": int(match.group("ppid")),
                 "tid": int(match.group("tid")),
                 "name": match.group("name"),
                 "args": match.group("args"),
@@ -169,39 +171,23 @@ def parse_summaries(text: str) -> list[dict]:
     return summaries
 
 
-def only_pid(calls: list[dict], pid: int) -> list[dict]:
-    """Every call whose pid is `pid`; raises when a foreign pid leaked in."""
-    foreign = sorted({call["pid"] for call in calls if call["pid"] != pid})
+def only_target(calls: list[dict], pid: int) -> list[dict]:
+    """The target's and its direct children's calls; raises on any foreign pid."""
+    allowed = {pid} | {call["pid"] for call in calls if call["ppid"] == pid}
+    foreign = sorted({call["pid"] for call in calls if call["pid"] not in allowed})
     if foreign:
         raise GateFailure(
-            LISTENER, f"the -p {pid} filter wrote records from pids {foreign[:4]}"
+            LISTENER, f"the -p {pid} -f filter wrote records from pids {foreign[:4]}"
         )
-    return [call for call in calls if call["pid"] == pid]
+    return [call for call in calls if call["pid"] in allowed]
 
 
-def child_pid_from_fork(calls: list[dict]) -> int:
-    """The child pid a listener's `proc_fork` returned."""
-    for call in calls:
-        if call["name"] in ("proc_fork", "fork") and call["ret"] > 0:
-            return call["ret"]
-    raise GateFailure(CHILD, "the listener trace has no successful proc_fork")
-
-
-def last_fork_child(calls: list[dict], listener: int) -> int:
-    """The child pid of the most recent listener fork in a wildcard capture."""
-    child = 0
-    for call in calls:
-        if (
-            call["pid"] == listener
-            and call["name"] in ("proc_fork", "fork")
-            and call["ret"] > 0
-        ):
-            child = call["ret"]
-    if child == 0:
-        raise GateFailure(
-            CHILD, f"the wildcard trace has no proc_fork from listener pid {listener}"
-        )
-    return child
+def child_pid_from_records(calls: list[dict], listener: int) -> int:
+    """The pid of a direct child of the listener seen in the capture."""
+    children = sorted({call["pid"] for call in calls if call["ppid"] == listener})
+    if not children:
+        raise GateFailure(CHILD, f"no child of listener pid {listener} in the trace")
+    return children[-1]
 
 
 def child_failure(calls: list[dict], child: int) -> dict | None:
@@ -223,9 +209,9 @@ def fixture_open(calls: list[dict], path: str) -> dict:
 def analyze(text: str) -> dict:
     """Judge one capture with every stage's records."""
     summaries = parse_summaries(text)
-    if len(summaries) < 4:
+    if len(summaries) < 3:
         raise GateFailure(
-            LISTENER, f"expected four read summaries, saw {len(summaries)}"
+            LISTENER, f"expected three read summaries, saw {len(summaries)}"
         )
     for summary in summaries:
         if summary["read"] != summary["shown"]:
@@ -337,31 +323,23 @@ def collect_console(serial, since: int, pattern: str, timeout: int, stage: str) 
     raise GateFailure(stage, f"console did not show `{pattern}`")
 
 
-def connect_client(port: int) -> dict:
-    """Connect a client to the daemon shape; the daemon delivers no banner."""
-    argv = [
-        "ssh",
-        "-tt",
-        "-p", str(port),
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=4",
-        "-o", "PreferredAuthentications=password",
-        "-o", "PubkeyAuthentication=no",
-        "-o", "NumberOfPasswordPrompts=1",
-        "-o", "LogLevel=ERROR",
-        f"{TRACE_USER}@127.0.0.1",
-        "true",
-    ]
-    try:
-        result = subprocess.run(argv, capture_output=True, timeout=8, check=False)
-        return {
-            "exit": result.returncode,
-            "stdout": result.stdout.decode("utf-8", "replace")[-400:],
-            "stderr": result.stderr.decode("utf-8", "replace")[-400:],
-        }
-    except subprocess.TimeoutExpired:
-        return {"exit": 124, "stdout": "", "stderr": "client timed out with no banner"}
+def connect_client(host_port: int, attempt: int) -> dict:
+    """Connect a guest-side client to the daemon shape on loopback.
+
+    The host reaches the guest only through the port-22 forward, so the client
+    for the port-2223 daemon runs inside the guest with the staged /bin/ssh.
+    """
+    command = (
+        f"/bin/ssh -tt -p {DAEMON_PORT} -o StrictHostKeyChecking=no "
+        "-o UserKnownHostsFile=/dev/null -o ConnectTimeout=4 "
+        "-o PreferredAuthentications=password -o PubkeyAuthentication=no "
+        "-o NumberOfPasswordPrompts=1 -o LogLevel=ERROR "
+        "root@127.0.0.1 true"
+    )
+    rc, output = host_ssh_pty(
+        host_port, TRACE_USER, SSH_PASSWORD, command, attempt, attempt
+    )
+    return {"exit": rc, "output": output[-400:]}
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -475,29 +453,34 @@ def run(args: argparse.Namespace) -> int:
         serial.expect(s786.SHELL_PROMPT, 120, BOOT)
         boot_ms = int(round((time.monotonic() - started) * 1000))
 
-        listed = run_over_ssh(host_port, "/bin/dtrace -l", attempt, ssh_timeout, LIST)
-        if "1 syscall entry" not in listed:
+        at = len(serial.text)
+        run_over_ssh(host_port, "/bin/dtrace -l", attempt, ssh_timeout, LIST)
+        listed = collect_console(serial, at, r"(?m)^2 syscall return$", 60, LIST)
+        if "1 syscall entry" not in listed.splitlines():
             raise GateFailure(LIST, "the guest did not list the syscall entry probe")
+        (out / f"list-{suffix}.log").write_text(listed, encoding="utf-8")
 
         # Start the daemon shape on its own port with a pid file. The SSH session stays
         # blocked on the foreground daemon and keeps it alive for every stage below.
         daemon_command = (
             f"rm -f {PID_FILE} {DAEMON_LOG}; "
-            f"/bin/sshd -D -p {DAEMON_PORT} -o PidFile={PID_FILE} "
-            f">{DAEMON_LOG} 2>&1 </dev/null"
+            f"/sbin/sshd -D -p {DAEMON_PORT} -f /etc/ssh/sshd_config "
+            f"-o PidFile={PID_FILE} -E {DAEMON_LOG}"
         )
         daemon_worker, daemon = start_background(host_port, daemon_command, 600)
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 40
         listener = None
+        diagnostic = ""
         while time.monotonic() < deadline:
             rc, output = host_ssh_pty(
                 host_port,
                 TRACE_USER,
                 SSH_PASSWORD,
-                f"cat {PID_FILE} 2>/dev/null; cat {DAEMON_LOG} 2>/dev/null",
-                30,
-                30,
+                f"cat {PID_FILE} 2>/dev/null; echo K600-150-POLL-DONE; cat {DAEMON_LOG} 2>/dev/null",
+                20,
+                20,
             )
+            diagnostic = output
             for line in output.splitlines():
                 if line.strip().isdigit():
                     listener = int(line.strip())
@@ -505,21 +488,25 @@ def run(args: argparse.Namespace) -> int:
                 break
             time.sleep(0.5)
         if listener is None:
-            raise GateFailure(LISTENER, "sshd -D wrote no pid file")
+            raise GateFailure(
+                LISTENER,
+                f"sshd -D wrote no pid file (rc={rc} output={diagnostic[-300:]!r})",
+            )
 
-        # (a) -p listener: only that pid's records. The client connect triggers the
-        # forked rexec child; the listener's records show the fork.
+        # (a) -p listener -f: only the daemon and its direct children. The client
+        # connect makes the listener fork/re-exec the child; the follow flag adds the
+        # child's records without a whole-system window.
         at = len(serial.text)
         trace_listener = (
-            f"/bin/dtrace -c; /bin/dtrace -p {listener} -e 1; "
-            f"/bin/dtrace -p {listener} -e 2; "
+            f"/bin/dtrace -c; /bin/dtrace -p {listener} -f -e 1; "
+            f"/bin/dtrace -p {listener} -f -e 2; "
             f"echo K600-150-ARMED; /bin/sleep 3; "
             f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
-            f"/bin/dtrace -p {listener} -r 8192"
+            f"/bin/dtrace -p {listener} -f -r 8192"
         )
         worker, slot = start_background(host_port, trace_listener, 120)
         collect_console(serial, at, r"(?m)^dtrace: probe 2 enabled$", 60, LISTENER)
-        client = connect_client(DAEMON_PORT)
+        client = connect_client(host_port, attempt)
         worker.join()
         text = collect_console(
             serial,
@@ -528,47 +515,38 @@ def run(args: argparse.Namespace) -> int:
             180,
             LISTENER,
         )
-        calls = parse_calls(text)
-        listener_calls = only_pid(calls, listener)
-        child = child_pid_from_fork(listener_calls)
+        calls = only_target(parse_calls(text), listener)
+        if not calls:
+            raise GateFailure(
+                LISTENER, f"the filtered trace is empty; client={client}"
+            )
+        try:
+            child = child_pid_from_records(calls, listener)
+        except GateFailure:
+            raise GateFailure(
+                LISTENER,
+                f"no child of pid {listener}; client={client} records={len(calls)}",
+            ) from None
+        child_lines = [call for call in calls if call["pid"] == child]
+        failure_call = child_failure(calls, child)
+        listener_lines = [call for call in calls if call["pid"] == listener]
         evidence["listener"] = {
             "pid": listener,
-            "records": len(listener_calls),
-            "fork": next(
-                call["line"]
-                for call in listener_calls
-                if call["name"] in ("proc_fork", "fork") and call["ret"] == child
-            ),
+            "records": len(listener_lines),
+            "first": listener_lines[0]["line"] if listener_lines else None,
+            "last": listener_lines[-1]["line"] if listener_lines else None,
             "client": client,
+            "fork": next(
+                (
+                    call["line"]
+                    for call in listener_lines
+                    if call["name"] in ("proc_fork", "fork")
+                ),
+                None,
+            ),
         }
-        (out / f"listener-{suffix}.log").write_text(text, encoding="utf-8")
-
-        # (b) wildcard window around a second connect: the rexec child pid is only
-        # known after the fork, so all pids are printed with their pid prefix.
-        at = len(serial.text)
-        trace_child = (
-            "/bin/dtrace -c; /bin/dtrace -p 0 -e 1; /bin/dtrace -p 0 -e 2; "
-            "/bin/sleep 3; /bin/dtrace -d 1; /bin/dtrace -d 2; "
-            "/bin/dtrace -p 0 -r 8192"
-        )
-        worker, slot = start_background(host_port, trace_child, 120)
-        collect_console(serial, at, r"(?m)^dtrace: probe 2 enabled$", 60, CHILD)
-        client_child = connect_client(DAEMON_PORT)
-        worker.join()
-        child_text = collect_console(
-            serial,
-            at,
-            r"(?m)^dtrace: target pid=0 tid=0 read=\d+ shown=\d+ dropped=\d+$",
-            180,
-            CHILD,
-        )
-        child_calls = parse_calls(child_text)
-        rexec_child = last_fork_child(child_calls, listener)
-        child_lines = [call for call in child_calls if call["pid"] == rexec_child]
-        failure_call = child_failure(child_calls, rexec_child)
         evidence["sshd_child"] = {
-            "pid": rexec_child,
-            "client": client_child,
+            "pid": child,
             "call_count": len(child_lines),
             "first": child_lines[0]["line"] if child_lines else None,
             "last": child_lines[-1]["line"] if child_lines else None,
@@ -577,21 +555,31 @@ def run(args: argparse.Namespace) -> int:
                 (call["line"] for call in child_lines if call["name"] == "execve"),
                 None,
             ),
+            "open": next(
+                (
+                    call["line"]
+                    for call in child_lines
+                    if call["name"] == "open" and call["errno"] != 0
+                ),
+                None,
+            ),
         }
         if failure_call is None:
             raise GateFailure(
-                CHILD,
-                f"the rexec child pid {rexec_child} has no failing syscall record",
+                CHILD, f"the rexec child pid {child} has no failing syscall record"
             )
-        (out / f"sshd-child-{suffix}.log").write_text(child_text, encoding="utf-8")
+        (out / f"sshd-child-{suffix}.log").write_text(text, encoding="utf-8")
 
-        # (c) the absent-open fixture and a package binary in one wildcard window.
+        # (c) the absent-open fixture and a package binary, traced by the shell pid
+        # with follow, so only the fixture's own process tree is in the ring.
         at = len(serial.text)
         fixture_command = (
-            "/bin/dtrace -c; /bin/dtrace -p 0 -e 1; /bin/dtrace -p 0 -e 2; "
+            f"/bin/dtrace -c; fixture=$$; "
+            f"/bin/dtrace -p $fixture -f -e 1; /bin/dtrace -p $fixture -f -e 2; "
             f"/bin/cat {ABSENT_PATH}; echo K600-150-CAT=$?; "
             "/bin/ls / >/tmp/k600-150-ls.out; echo K600-150-LS=$?; "
-            "/bin/dtrace -d 1; /bin/dtrace -d 2; /bin/dtrace -p 0 -r 8192"
+            f"/bin/dtrace -d 1; /bin/dtrace -d 2; "
+            f"/bin/dtrace -p $fixture -f -r 8192"
         )
         fixture_output = run_over_ssh(
             host_port, fixture_command, attempt, ssh_timeout, FIXTURE
@@ -599,17 +587,30 @@ def run(args: argparse.Namespace) -> int:
         fixture_text = collect_console(
             serial,
             at,
-            r"(?m)^dtrace: target pid=0 tid=0 read=\d+ shown=\d+ dropped=\d+$",
+            r"(?m)^dtrace: target pid=\d+ tid=0 read=\d+ shown=\d+ dropped=\d+$",
             180,
             FIXTURE,
         )
         fixture_calls = parse_calls(fixture_text)
         open_call = fixture_open(fixture_calls, ABSENT_PATH)
-        ls_calls = [
-            call
-            for call in fixture_calls
-            if call["pid"] == open_call["pid"] and call["name"] == "open"
-        ]
+        ls_exec = next(
+            (
+                call
+                for call in fixture_calls
+                if call["name"] == "execve" and '"/bin/ls"' in call["args"]
+            ),
+            None,
+        )
+        ls_open = next(
+            (
+                call
+                for call in fixture_calls
+                if ls_exec is not None
+                and call["pid"] == ls_exec["pid"]
+                and call["name"] == "open"
+            ),
+            None,
+        )
         evidence["fixture"] = {
             "open": open_call,
             "cat_status": next(
@@ -628,12 +629,13 @@ def run(args: argparse.Namespace) -> int:
                 ),
                 None,
             ),
-            "ls_open": ls_calls[-1] if ls_calls else None,
+            "ls_exec": ls_exec,
+            "ls_open": ls_open,
         }
         (out / f"fixture-{suffix}.log").write_text(fixture_text, encoding="utf-8")
 
-        # (d) mutation: a live but unrelated target must write no record of the
-        # fixture's open. The trace shell's own pid is the wrong target.
+        # (d) mutation: the same fixture under a live but non-following target must
+        # write no record of the fixture's open, because the child is not matched.
         at = len(serial.text)
         mutation_command = (
             "/bin/dtrace -c; wrong=$$; "

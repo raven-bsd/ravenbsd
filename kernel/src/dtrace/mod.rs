@@ -49,6 +49,8 @@ static CONSUMER: Mutex<()> = Mutex::new(());
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// Per-process/thread filter, packed by [`model::Target`]; zero traces everything.
 static TARGET: AtomicU64 = AtomicU64::new(0);
+/// True when the filter also matches the target's direct children.
+static FOLLOW: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Bytes of an `execve` request header the path decoder reads (the base request is 88 bytes).
 const EXEC_REQUEST_BYTES: usize = 88;
@@ -78,7 +80,8 @@ pub fn probe_syscall(frame: &SyscallFrame) {
     let tid = crate::sched::current_thread()
         .map(|thread| thread.tid)
         .unwrap_or(0);
-    if !target_matches(pid, tid) {
+    let ppid = parent_pid();
+    if !target_matches(pid, tid, ppid) {
         return;
     }
     let mut record = model::Record {
@@ -93,6 +96,7 @@ pub fn probe_syscall(frame: &SyscallFrame) {
         cpu: cpu as u16,
         probe: model::probe::SYSCALL_ENTRY_ID as u16,
         pid,
+        ppid,
         ..model::Record::default()
     };
     decode_path(frame, &mut record);
@@ -122,7 +126,8 @@ pub fn probe_syscall_return(frame: &SyscallFrame, result: &Result<usize, Errno>)
     let tid = crate::sched::current_thread()
         .map(|thread| thread.tid)
         .unwrap_or(0);
-    if !target_matches(pid, tid) {
+    let ppid = parent_pid();
+    if !target_matches(pid, tid, ppid) {
         return;
     }
     let (value, errno) = match result {
@@ -139,20 +144,37 @@ pub fn probe_syscall_return(frame: &SyscallFrame, result: &Result<usize, Errno>)
         cpu: cpu as u16,
         probe: model::probe::SYSCALL_RETURN_ID as u16,
         pid,
+        ppid,
         ..model::Record::default()
     };
     publish(cpu, record);
 }
 
+/// The current process's parent id, or zero when the lock is contended.
+///
+/// A `try_lock` keeps the probe from ever spinning behind a process-lock holder; a missed parent
+/// id only costs one followed record, never correctness of the target itself.
+fn parent_pid() -> u32 {
+    crate::process::current().map_or(0, |process| {
+        process.ids.try_lock().map_or(0, |ids| ids.ppid as u32)
+    })
+}
+
 /// True when `pid`/`tid` belong to the installed target (or no target is installed).
-fn target_matches(pid: u32, tid: u32) -> bool {
+fn target_matches(pid: u32, tid: u32, ppid: u32) -> bool {
     let word = TARGET.load(Ordering::Relaxed);
-    word == 0 || model::Target::decode(word).matches(pid, tid)
+    if word == 0 {
+        return true;
+    }
+    let mut target = model::Target::decode(word);
+    target.follow = FOLLOW.load(Ordering::Relaxed);
+    target.matches_record(pid, tid, ppid)
 }
 
 /// Install or clear the per-process/thread filter. The caller validates a non-zero pid.
-pub fn set_target(pid: u32, tid: u32) {
+pub fn set_target(pid: u32, tid: u32, follow: bool) {
     TARGET.store(model::Target::new(pid, tid).encode(), Ordering::Release);
+    FOLLOW.store(follow, Ordering::Release);
 }
 
 /// Clear the filter once its process is gone, so a recycled pid can never inherit it.
@@ -164,6 +186,7 @@ fn expire_target() {
     let target = model::Target::decode(word);
     if target.pid != 0 && crate::process::lookup_pid(u64::from(target.pid)).is_none() {
         TARGET.store(0, Ordering::Release);
+        FOLLOW.store(false, Ordering::Release);
     }
 }
 
@@ -375,6 +398,7 @@ pub fn clear() -> Result<(), Errno> {
     }
     SEQUENCE.store(0, Ordering::Release);
     TARGET.store(0, Ordering::Release);
+    FOLLOW.store(false, Ordering::Release);
     *WAKE_EVENT.lock() = None;
     Ok(())
 }

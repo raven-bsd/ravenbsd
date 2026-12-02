@@ -18,6 +18,8 @@ pub struct Options {
     pub pid: Option<u32>,
     /// `-t <tid>`: print only records from this thread.
     pub thread: Option<u32>,
+    /// `-f`: also follow the target process's direct children.
+    pub follow: bool,
     /// `-s`: print per-CPU statistics.
     pub stats: bool,
     /// `-c`: clear the rings.
@@ -38,6 +40,7 @@ impl Options {
             && self.read.is_none()
             && self.pid.is_none()
             && self.thread.is_none()
+            && !self.follow
             && !self.stats
             && !self.clear
             && !self.usdt
@@ -70,6 +73,7 @@ pub fn parse_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Options
             "-s" | "--stats" => options.stats = true,
             "-c" | "--clear" => options.clear = true,
             "-u" | "--usdt" => options.usdt = true,
+            "-f" | "--follow" => options.follow = true,
             "-h" | "--help" => options.help = true,
             "-e" | "--enable" => {
                 options.enable = Some(parse_u32(iterator.next().ok_or(ArgError::MissingValue)?)?);

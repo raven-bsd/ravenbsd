@@ -73,6 +73,8 @@ impl PendingCall {
 pub struct StraceCall<'a> {
     /// Process id of the calling thread.
     pub pid: u32,
+    /// Parent process id of the calling thread.
+    pub ppid: u32,
     /// Thread id of the calling thread.
     pub tid: u32,
     /// Lower-case syscall name.
@@ -258,7 +260,7 @@ impl<K: TraceKernel> Consumer<K> {
             };
             tally.read = tally.read.saturating_add(read);
             for record in records {
-                if !target.matches(record.pid, record.tid) {
+                if !target.matches_record(record.pid, record.tid, record.ppid) {
                     continue;
                 }
                 if record.probe == crate::abi::SYSCALL_ENTRY_ID as u16 {
@@ -316,6 +318,7 @@ fn strace_call<'a>(record: &'a Record, entry: Option<&'a PendingCall>) -> Strace
     );
     StraceCall {
         pid: record.pid,
+        ppid: record.ppid,
         tid: record.tid,
         name: crate::abi::syscall_name(record.syscall),
         path: entry.map_or("", PendingCall::path),
@@ -333,7 +336,11 @@ fn strace_call<'a>(record: &'a Record, entry: Option<&'a PendingCall>) -> Strace
 
 /// Format one completed call the way strace/truss print it.
 pub fn format_strace<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fmt::Result {
-    write!(writer, "[pid={} tid={}] {}", call.pid, call.tid, call.name)?;
+    write!(
+        writer,
+        "[pid={} ppid={} tid={}] {}",
+        call.pid, call.ppid, call.tid, call.name
+    )?;
     if call.has_path {
         if call.path_flags & PATH_FAULT != 0 {
             write!(writer, "(\"<fault>\"")?;

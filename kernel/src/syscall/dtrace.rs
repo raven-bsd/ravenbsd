@@ -204,9 +204,13 @@ fn clear() -> Result<usize, Errno> {
 fn target(frame: &SyscallFrame) -> Result<usize, Errno> {
     let pid = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
     let tid = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+    let flags = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if flags & !1 != 0 {
+        return Err(Errno::EINVAL);
+    }
     if pid != 0 && process::lookup_pid(u64::from(pid)).is_none() {
         return Err(Errno::ESRCH);
     }
-    provider::set_target(pid, tid);
+    provider::set_target(pid, tid, flags & 1 != 0);
     Ok(0)
 }

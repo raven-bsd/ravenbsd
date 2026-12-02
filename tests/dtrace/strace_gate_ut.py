@@ -14,18 +14,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import strace_gate as gate  # noqa: E402
 
 
-ENTRY = '[pid=41 tid=7] open("/k600-150-absent-open", 0x0, 0x0) = -2 errno=2 (no such file or directory)'
-FORK = "[pid=40 tid=3] proc_fork(0x0, 0x0, 0x0, 0x0) = 41"
-EXEC = '[pid=41 tid=7] execve("/bin/sshd", 0x0, 0x0, 0x0) = -8 errno=8 (exec format error)'
+ENTRY = (
+    '[pid=41 ppid=1 tid=7] open("/k600-150-absent-open", 0x0, 0x0) = '
+    "-2 errno=2 (no such file or directory)"
+)
+FORK = "[pid=40 ppid=1 tid=3] proc_fork(0x0, 0x0, 0x0, 0x0) = 335544336"
+EXEC = (
+    '[pid=41 ppid=40 tid=7] execve("/bin/sshd", 0x0, 0x0, 0x0) = '
+    "-8 errno=8 (exec format error)"
+)
+CHILD_READ = "[pid=41 ppid=40 tid=7] read(0x8, 0x7fff, 0x100, 0x0) = 0"
 SUMMARY = "dtrace: target pid=40 tid=0 read=11 shown=11 dropped=0"
 
 
 class ParseTests(unittest.TestCase):
-    def test_a_strace_line_keeps_the_pid_and_errno(self) -> None:
+    def test_a_strace_line_keeps_the_pid_ppid_and_errno(self) -> None:
         calls = gate.parse_calls(ENTRY)
         self.assertEqual(len(calls), 1)
         call = calls[0]
         self.assertEqual(call["pid"], 41)
+        self.assertEqual(call["ppid"], 1)
         self.assertEqual(call["tid"], 7)
         self.assertEqual(call["name"], "open")
         self.assertEqual(call["ret"], -2)
@@ -33,7 +41,9 @@ class ParseTests(unittest.TestCase):
         self.assertIn("/k600-150-absent-open", call["args"])
 
     def test_a_successful_line_has_no_errno(self) -> None:
-        calls = gate.parse_calls('[pid=1 tid=2] open("/etc/motd", 0x0, 0x0) = 5')
+        calls = gate.parse_calls(
+            '[pid=1 ppid=0 tid=2] open("/etc/motd", 0x0, 0x0) = 5'
+        )
         self.assertEqual(calls[0]["ret"], 5)
         self.assertEqual(calls[0]["errno"], 0)
 
@@ -48,38 +58,29 @@ class ParseTests(unittest.TestCase):
 
 
 class FilterTests(unittest.TestCase):
-    def test_only_pid_keeps_the_listener(self) -> None:
-        calls = gate.parse_calls(FORK)
-        kept = gate.only_pid(calls, 40)
-        self.assertEqual(len(kept), 1)
-        self.assertEqual(kept[0]["name"], "proc_fork")
+    def test_the_target_and_its_child_are_allowed(self) -> None:
+        calls = gate.parse_calls("\n".join([FORK, ENTRY, CHILD_READ]))
+        kept = gate.only_target(calls, 40)
+        self.assertEqual({call["pid"] for call in kept}, {40, 41})
 
     def test_a_foreign_record_fails_the_listener_stage(self) -> None:
+        calls = gate.parse_calls("\n".join([FORK, ENTRY, CHILD_READ]))
         with self.assertRaises(gate.GateFailure) as caught:
-            gate.only_pid(gate.parse_calls("\n".join([FORK, ENTRY])), 40)
+            gate.only_target(calls, 99)
         self.assertEqual(caught.exception.stage, "listener")
 
-    def test_the_fork_return_is_the_child_pid(self) -> None:
-        self.assertEqual(gate.child_pid_from_fork(gate.parse_calls(FORK)), 41)
+    def test_the_child_pid_comes_from_the_ppid(self) -> None:
+        calls = gate.parse_calls("\n".join([FORK, EXEC, CHILD_READ]))
+        self.assertEqual(gate.child_pid_from_records(calls, 40), 41)
 
-    def test_a_trace_without_a_fork_is_rejected(self) -> None:
+    def test_a_trace_without_a_child_is_rejected(self) -> None:
         with self.assertRaises(gate.GateFailure):
-            gate.child_pid_from_fork(gate.parse_calls(ENTRY))
-
-    def test_the_last_fork_wins(self) -> None:
-        calls = gate.parse_calls(
-            "\n".join([FORK, "[pid=40 tid=3] proc_fork(0x0, 0x0, 0x0, 0x0) = 55"])
-        )
-        self.assertEqual(gate.last_fork_child(calls, 40), 55)
-
-    def test_a_wildcard_trace_needs_the_listener_fork(self) -> None:
-        with self.assertRaises(gate.GateFailure):
-            gate.last_fork_child(gate.parse_calls(ENTRY), 40)
+            gate.child_pid_from_records(gate.parse_calls(FORK), 40)
 
 
 class VerdictTests(unittest.TestCase):
     def test_the_child_failure_is_the_first_nonzero_errno(self) -> None:
-        calls = gate.parse_calls("\n".join([EXEC, ENTRY]))
+        calls = gate.parse_calls("\n".join([CHILD_READ, EXEC, ENTRY]))
         failure = gate.child_failure(calls, 41)
         self.assertIsNotNone(failure)
         self.assertEqual(failure["errno"], 8)
@@ -95,7 +96,7 @@ class VerdictTests(unittest.TestCase):
         with self.assertRaises(gate.GateFailure):
             gate.fixture_open(gate.parse_calls(FORK), gate.ABSENT_PATH)
 
-    def test_analyze_requires_four_summaries(self) -> None:
+    def test_analyze_requires_three_summaries(self) -> None:
         with self.assertRaises(gate.GateFailure):
             gate.analyze(SUMMARY)
 
@@ -105,7 +106,6 @@ class VerdictTests(unittest.TestCase):
                 "dtrace: target pid=0 tid=0 read=1 shown=1 dropped=9",
                 SUMMARY,
                 SUMMARY,
-                SUMMARY,
                 ENTRY,
             ]
         )
@@ -113,7 +113,7 @@ class VerdictTests(unittest.TestCase):
             gate.analyze(text)
 
     def test_analyze_accepts_a_clean_capture(self) -> None:
-        text = "\n".join([SUMMARY, SUMMARY, SUMMARY, SUMMARY, ENTRY])
+        text = "\n".join([SUMMARY, SUMMARY, SUMMARY, ENTRY])
         result = gate.analyze(text)
         self.assertEqual(result["summaries"][0]["shown"], 11)
         self.assertEqual(result["calls"][0]["name"], "open")

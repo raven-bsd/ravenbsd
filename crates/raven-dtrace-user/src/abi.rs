@@ -48,9 +48,12 @@ pub const READ: usize = 0x93;
 pub const STATS: usize = 0x94;
 /// `dtrace_clear() -> 0`.
 pub const CLEAR: usize = 0x95;
-/// `dtrace_target(pid: u32, tid: u32) -> 0`; zero fields are wildcards, `(0, 0)` clears the
-/// filter. Requires root, like every other state-changing control.
+/// `dtrace_target(pid: u32, tid: u32, flags: u32) -> 0`; zero pid/tid are wildcards, `(0, 0)`
+/// clears the filter, and flag bit 0 follows the target's direct children. Requires root, like
+/// every other state-changing control.
 pub const TARGET: usize = 0x96;
+/// `dtrace_target` flag: also match the target process's direct children.
+pub const TARGET_FOLLOW: u32 = 1;
 
 /// The `syscall:::entry` probe identifier.
 pub const SYSCALL_ENTRY_ID: u32 = 1;

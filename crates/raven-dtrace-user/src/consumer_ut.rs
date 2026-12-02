@@ -313,7 +313,7 @@ fn trace_strace_prints_a_completed_path_call() {
     assert_eq!(tally.shown, 1);
     assert_eq!(
         text,
-        "[pid=41 tid=7] open(\"/k600-150-absent-open\", 0x2, 0x1b6) = -2 errno=2 (no such file or directory)\n"
+        "[pid=41 ppid=0 tid=7] open(\"/k600-150-absent-open\", 0x2, 0x1b6) = -2 errno=2 (no such file or directory)\n"
     );
 }
 
@@ -334,6 +334,40 @@ fn trace_strace_never_prints_a_foreign_process() {
     assert_eq!(tally.shown, 1);
     assert!(text.contains("/target"));
     assert!(!text.contains("/other"));
+}
+
+#[test]
+fn trace_strace_follows_a_direct_child() {
+    let fake = Fake::default();
+    let mut entry = pathed_entry(9, 50, "/child/path");
+    entry.ppid = 41;
+    let mut returned = pathed_return(9, 50, -2, 2);
+    returned.ppid = 41;
+    fake.records.borrow_mut().extend([entry, returned]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace(10, Target::following(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(tally.shown, 1);
+    assert!(text.contains("[pid=50 ppid=41 tid=9] open(\"/child/path\""));
+}
+
+#[test]
+fn a_non_following_target_drops_the_child() {
+    let fake = Fake::default();
+    let mut entry = pathed_entry(9, 50, "/child/path");
+    entry.ppid = 41;
+    let mut returned = pathed_return(9, 50, -2, 2);
+    returned.ppid = 41;
+    fake.records.borrow_mut().extend([entry, returned]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace(10, Target::new(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(tally.shown, 0);
+    assert!(text.is_empty());
 }
 
 #[test]
@@ -366,7 +400,10 @@ fn trace_strace_prints_success_without_an_errno() {
     consumer
         .trace_strace(10, Target::new(41, 0), &mut text)
         .expect("trace");
-    assert_eq!(text, "[pid=41 tid=7] open(\"/etc/motd\", 0x2, 0x1b6) = 5\n");
+    assert_eq!(
+        text,
+        "[pid=41 ppid=0 tid=7] open(\"/etc/motd\", 0x2, 0x1b6) = 5\n"
+    );
 }
 
 #[test]
@@ -381,7 +418,7 @@ fn a_return_without_its_entry_still_prints_the_name_and_result() {
         .trace_strace(10, Target::new(41, 0), &mut text)
         .expect("trace");
     assert_eq!(tally.shown, 1);
-    assert!(text.starts_with("[pid=41 tid=7] open(\"\""));
+    assert!(text.starts_with("[pid=41 ppid=0 tid=7] open(\"\""));
     assert!(text.contains("= -13 errno=13"));
 }
 
@@ -389,6 +426,7 @@ fn a_return_without_its_entry_still_prints_the_name_and_result() {
 fn format_strace_marks_a_truncated_path() {
     let call = StraceCall {
         pid: 1,
+        ppid: 0,
         tid: 2,
         name: "open",
         path: "/very/long",
@@ -408,6 +446,7 @@ fn format_strace_marks_a_truncated_path() {
 fn format_strace_renders_a_faulted_pointer_as_an_empty_field() {
     let call = StraceCall {
         pid: 1,
+        ppid: 0,
         tid: 2,
         name: "open",
         path: "",

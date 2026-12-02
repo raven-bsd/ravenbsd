@@ -40,6 +40,29 @@ fn a_combined_target_needs_both_fields() {
 }
 
 #[test]
+fn following_matches_a_direct_child() {
+    let target = Target::following(42, 0);
+    assert!(target.matches_record(42, 7, 1));
+    assert!(target.matches_record(50, 7, 42));
+    assert!(!target.matches_record(50, 7, 41));
+    assert!(!target.matches_record(50, 7, 0));
+}
+
+#[test]
+fn following_without_a_pid_is_the_wildcard() {
+    let target = Target::following(0, 0);
+    assert!(target.matches_record(50, 7, 0));
+    assert!(target.matches_record(50, 7, 42));
+}
+
+#[test]
+fn the_packed_word_is_never_confused_with_the_empty_target() {
+    assert_eq!(Target::NONE.encode(), 0);
+    assert_ne!(Target::new(1, 0).encode(), 0);
+    assert_ne!(Target::new(0, 1).encode(), 0);
+}
+
+#[test]
 fn encode_and_decode_round_trip() {
     for target in [
         Target::NONE,
@@ -49,11 +72,4 @@ fn encode_and_decode_round_trip() {
     ] {
         assert_eq!(Target::decode(target.encode()), target);
     }
-}
-
-#[test]
-fn the_packed_word_is_never_confused_with_the_empty_target() {
-    assert_eq!(Target::NONE.encode(), 0);
-    assert_ne!(Target::new(1, 0).encode(), 0);
-    assert_ne!(Target::new(0, 1).encode(), 0);
 }

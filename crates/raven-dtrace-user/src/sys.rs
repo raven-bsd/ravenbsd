@@ -52,9 +52,18 @@ impl TraceKernel for SyscallKernel {
     }
 
     fn target(&self, target: Target) -> Result<(), Errno> {
+        let flags = u32::from(target.follow) * crate::abi::TARGET_FOLLOW;
         // SAFETY: scalar arguments; the kernel validates the pid and stores the pair atomically.
         Errno::from_ret(unsafe {
-            syscall6(TARGET, target.pid as usize, target.tid as usize, 0, 0, 0, 0)
+            syscall6(
+                TARGET,
+                target.pid as usize,
+                target.tid as usize,
+                flags as usize,
+                0,
+                0,
+                0,
+            )
         })
         .map(|_| ())
     }
