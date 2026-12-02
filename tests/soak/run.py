@@ -55,6 +55,13 @@ HARD_FORBIDDEN = (
     ("randomization window", re.compile(r"randomization window", re.IGNORECASE)),
 )
 
+# The release image carries the product commit in the kernel banner. The
+# matrix binds every boot to that id so an image from another revision
+# cannot be reported against the current HEAD.
+KERNEL_BANNER = re.compile(
+    r"^RavenBSD kernel 0\.1 \([^)]+\) ([0-9a-f]{7,40})(?:-dirty)?\b"
+)
+
 # Service state on the aarch64 release image. The K546 boot contract records
 # these as observations; the K566 --service-gate makes a crash loop or a
 # `svcd: ... failed` line hard again, while the documented K502 ASLR fallback
@@ -79,6 +86,11 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def commit_matches(kernel_id: str | None, expected_commit: str) -> bool:
+    """True when the kernel banner id is the image's product commit prefix."""
+    return bool(kernel_id) and bool(expected_commit) and expected_commit.startswith(kernel_id)
 
 
 def git_output(*args: str) -> str:
@@ -122,6 +134,7 @@ def process_counts() -> tuple[int, int]:
 class Scan:
     login_line: str | None = None
     smp_line: str | None = None
+    kernel_id: str | None = None
     forbidden: list[tuple[int, str, str]] = field(default_factory=list)
     observations: list[tuple[int, str, str]] = field(default_factory=list)
     tail: str = ""
@@ -138,6 +151,10 @@ def scan_serial(
             scan.login_line = stripped
         if scan.smp_line is None and f"smp: {smp} cpus online" in stripped:
             scan.smp_line = stripped
+        if scan.kernel_id is None:
+            banner = KERNEL_BANNER.match(stripped)
+            if banner:
+                scan.kernel_id = banner.group(1)
     if arch == "aarch64":
         hard = HARD_FORBIDDEN + (SERVICE_TOKENS if service_gate else ())
         observed = ASLR_FALLBACK if service_gate else SERVICE_TOKENS + ASLR_FALLBACK
@@ -269,6 +286,7 @@ def qemu_argv(
 
 def run_boot(
     arch: str,
+    expected_commit: str,
     image: Path,
     mode_label: str,
     mode: tuple[str, int, str],
@@ -318,6 +336,9 @@ def run_boot(
         "observations": "; ".join(f"{name}@{line}" for line, name, _ in scan.observations),
         "observation_text": " | ".join(text for _, _, text in scan.observations),
         "serial": str(raw.relative_to(serial_dir.parent)),
+        "kernel_id": scan.kernel_id or "",
+        "expected_commit": expected_commit,
+        "commit_match": commit_matches(scan.kernel_id, expected_commit),
         "supervisor_rc": result.returncode,
         "supervisor_out": result.stdout.strip(),
         "supervisor_err": result.stderr.strip(),
@@ -332,6 +353,7 @@ def run_boot(
         result.returncode == 0
         and scan.login_line
         and scan.smp_line
+        and commit_matches(scan.kernel_id, expected_commit)
         and not scan.forbidden
     ) else "fail"
     return record
@@ -351,6 +373,12 @@ def print_failure(record: dict) -> None:
         print("k492: no login: prompt", file=sys.stderr)
     if not record["smp_line"]:
         print(f"k492: no 'smp: {record['smp']} cpus online' line", file=sys.stderr)
+    if not record.get("commit_match"):
+        print(
+            f"k492: kernel banner {record.get('kernel_id')!r} does not match candidate "
+            f"{record.get('expected_commit')!r}",
+            file=sys.stderr,
+        )
     if record["supervisor_err"]:
         print(f"k492: supervisor: {record['supervisor_err']}", file=sys.stderr)
     print(f"k492: serial={record['serial']}", file=sys.stderr)
@@ -360,7 +388,7 @@ def print_failure(record: dict) -> None:
 def selftest() -> int:
     clean = (
         "loader: RavenBSD loader 0.1 (x86_64)\n"
-        "RavenBSD kernel 0.1 (x86_64)\n"
+        "RavenBSD kernel 0.1 (x86_64) abc1234 2026-11-28\n"
         "smp: 4 cpus online\n"
         "svcd: getty up\n"
         "login: \n"
@@ -368,10 +396,14 @@ def selftest() -> int:
     scan = scan_serial(clean, 4)
     assert scan.login_line == "login:", scan
     assert scan.smp_line == "smp: 4 cpus online", scan
+    assert scan.kernel_id == "abc1234", scan
+    assert commit_matches("abc1234", "abc1234deadbeef"), "banner prefix must match"
+    assert not commit_matches("abc1234", "def5678deadbeef"), "wrong banner must fail"
+    assert not commit_matches(None, "abc1234deadbeef"), "missing banner must fail"
     assert not scan.forbidden, scan
     clean_aarch64 = (
         "loader: RavenBSD loader 0.1 (aarch64)\n"
-        "RavenBSD kernel 0.1 (aarch64)\n"
+        "RavenBSD kernel 0.1 (aarch64) abc1234 2026-11-28\n"
         "smp: 4 cpus online\n"
         "svcd: getty up\n"
         "login: \n"
@@ -379,6 +411,10 @@ def selftest() -> int:
     scan = scan_serial(clean_aarch64, 4)
     assert scan.login_line == "login:", scan
     assert scan.smp_line == "smp: 4 cpus online", scan
+    assert scan.kernel_id == "abc1234", scan
+    assert commit_matches("abc1234", "abc1234deadbeef"), "banner prefix must match"
+    assert not commit_matches("abc1234", "def5678deadbeef"), "wrong banner must fail"
+    assert not commit_matches(None, "abc1234deadbeef"), "missing banner must fail"
     assert not scan.forbidden, scan
     fallback = scan_serial(clean_aarch64 + "aslr: entropy unavailable; fixed layout\n", 4)
     assert fallback.forbidden, "x86 aslr fallback must fail the smoke"
@@ -525,6 +561,7 @@ def main(argv: list[str]) -> int:
                     qemu_before, jobs_before = process_counts()
                     record = run_boot(
                         args.arch,
+                        commit,
                         image,
                         label,
                         mode,

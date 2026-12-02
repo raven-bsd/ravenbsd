@@ -1,0 +1,15 @@
+Reason: platform: procps-ng uses glibc's private _NSIG in the BOGUS signal label; Raven follows the BSD signal profile and exposes the public NSIG only
+Class: platform
+--- a/src/ps/signames.c
++++ b/src/ps/signames.c
+@@ -42,6 +42,10 @@
+ #define __SIGRTMAX SIGRTMAX
+ #endif
+ 
++#ifndef _NSIG
++#define _NSIG NSIG
++#endif
++
+ /*
+  * The following functions are taken from glibc and are used to
+  * provide the abbreviated signal names.

@@ -60,6 +60,8 @@
 #define _TIME_H
 
 #include <sys/cdefs.h>
+/* FreeBSD exposes CLK_TCK from <time.h>; the Raven limit lives in the generated bits header. */
+#include <bits/abi_limits.h>
 
 __BEGIN_DECLS
 
@@ -199,6 +201,8 @@ timezone_t tzalloc(const char *);
 void tzfree(timezone_t);
 struct tm *localtime_rz(timezone_t, const time_t *, struct tm *);
 time_t mktime_z(timezone_t, struct tm *);
+/* RavenBSD: NetBSD <time.h> (BSD-3-Clause) strftime_z, the companion of tzalloc. */
+size_t strftime_z(timezone_t, char *, size_t, const char *, const struct tm *);
 #endif
 
 __END_DECLS
