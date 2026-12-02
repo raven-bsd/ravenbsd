@@ -632,7 +632,7 @@ class RuntimeClosureTest(unittest.TestCase):
             self.assertEqual(rows["libfoo.so.1"].provider, "app")
             self.assertEqual(rows["libz.so.1"].provider, "zlib")
             self.assertEqual(rows["libz.so.1"].member, "usr/lib/libz.so.1")
-            self.assertEqual(rows["libz.so.1"].staged, "/usr/lib/libz.so.1")
+            self.assertEqual(rows["libz.so.1"].staged, "/lib/libz.so.1")
             self.assertEqual(rows["libz.so.1"].sha256, run.sha256_file(
                 Path(tree) / "zlib/dest/usr/lib/libz.so.1.3.1"))
             self.assertEqual(rows["libc.so.1"].provider, "@guest")
@@ -705,6 +705,19 @@ class RuntimeClosureTest(unittest.TestCase):
             self.assertEqual(rows["libgcc_s.so.1"].provider, "gcc")
             self.assertEqual(rows["libgcc_s.so.1"].member, "usr/lib64/libgcc_s.so.1")
 
+    def test_a_library_in_the_payload_is_also_staged_for_the_loader(self):
+        # The package root is not a loader default directory, and the image's
+        # loader ignores all but the first LD_LIBRARY_PATH entry, so an own
+        # library is staged into the one directory too.
+        with tempfile.TemporaryDirectory() as tree:
+            make_pool(tree)
+            closure = resolve(
+                tree, staged=("usr/bin/app", "usr/lib/libfoo.so.1")
+            )
+            rows = {row.soname: row for row in closure.rows}
+            self.assertIn("libfoo.so.1", dict(closure.files))
+            self.assertEqual(rows["libfoo.so.1"].staged, "/lib/libfoo.so.1")
+
     def test_soname_of_a_versioned_file_without_a_symlink_resolves(self):
         with tempfile.TemporaryDirectory() as tree:
             root = Path(tree)
@@ -735,17 +748,30 @@ class LibraryPayloadTest(unittest.TestCase):
 
 
 class LibraryPathTest(unittest.TestCase):
-    def test_path_is_the_package_libraries_then_the_guest_directory(self):
-        self.assertEqual(
-            run.library_path("/opt/k600/app"),
-            "/opt/k600/app/usr/lib:/opt/k600/app/lib:/usr/lib",
-        )
+    def test_path_is_the_one_staged_loader_directory(self):
+        self.assertEqual(run.library_path("/opt/k600/app"), "/lib")
 
     def test_command_sets_the_library_path(self):
         test = run.TestSpec("t", ("usr/bin/app",), None, None, None, None, 30)
-        command = run.guest_command("/opt/k600/app", test)
-        expected = "LD_LIBRARY_PATH=" + run.shquote(run.library_path("/opt/k600/app"))
-        self.assertIn(expected, command)
+        command = run.guest_command(
+            "/opt/k600/app", test, run.library_path("/opt/k600/app")
+        )
+        self.assertIn("LD_LIBRARY_PATH='/lib'", command)
+
+    def test_command_without_a_library_path_has_no_export(self):
+        test = run.TestSpec("t", ("usr/bin/app",), None, None, None, None, 30)
+        self.assertNotIn("LD_LIBRARY_PATH", run.guest_command("/", test))
+
+    def test_spool_is_on_the_ufs_root_not_the_ramfs(self):
+        self.assertEqual(run.spool_path("python3"), "/opt/k600/_spool/python3.tar")
+        self.assertEqual(
+            run.spool_path("python3-libs"), "/opt/k600/_spool/python3-libs.tar"
+        )
+        self.assertFalse(run.spool_path("cmake").startswith("/tmp/"))
+
+    def test_large_payload_gets_a_proportional_extraction_cap(self):
+        self.assertEqual(run.extraction_timeout(1 << 20), 120)
+        self.assertGreater(run.extraction_timeout(24 << 20), 120)
 
 
 class RuntimeDocumentTest(unittest.TestCase):
@@ -760,7 +786,7 @@ class RuntimeDocumentTest(unittest.TestCase):
         self.assertEqual(document["library_path"], run.library_path("/opt/k600/app"))
         rows = {row["soname"]: row for row in document["closure"]}
         self.assertEqual(rows["libz.so.1"]["provider"], "zlib")
-        self.assertEqual(rows["libz.so.1"]["staged"], "/usr/lib/libz.so.1")
+        self.assertEqual(rows["libz.so.1"]["staged"], "/lib/libz.so.1")
         self.assertIsNone(rows["libc.so.1"]["staged"])
 
     def test_result_document_keeps_the_runtime_closure(self):

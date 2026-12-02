@@ -70,10 +70,18 @@ HOST_PATHS = ("/usr/bin/ssh", "/bin/ssh")
 
 # The ELF runtime closure (K600-142). A staged package is a dest/ tree copied
 # under /opt/k600/<name>; its DT_NEEDED entries are resolved against the pool's
-# own dest/ library directories and staged into the guest's library directory,
-# which the loader searches after LD_LIBRARY_PATH.
-GUEST_LIBRARY_DIR = "/usr/lib"
+# own dest/ library directories and staged into the guest's /lib, the loader's
+# first default directory and the one that carries the base libc.so.1. The
+# 0.1.0 image's loader searches only the first LD_LIBRARY_PATH entry and never
+# falls back to the defaults (K600-142 probe; fixed by K600-139 in a newer
+# image), so the staged closure has to sit in that one directory.
+GUEST_LIBRARY_DIR = "/lib"
 GUEST_LIBRARY_DIRS = ("/lib", "/usr/lib", "/usr/local/lib")
+SPOOL_DIR = BASE + "/_spool"
+CHUNK_SPOOL = "/tmp/k600-spool-chunk"
+SPOOL_CHUNK = 8 << 20
+DIRECT_SPOOL_LIMIT = 1 << 20
+EXTRACT_BYTES_PER_SECOND = 50_000
 LIBRARY_DIRS = ("usr/lib", "lib", "usr/lib64", "lib64")
 ELF_MAGIC = b"\x7fELF"
 ELF_CLASS_32 = 1
@@ -102,6 +110,10 @@ class ManifestError(Exception):
 
 class ElfError(ValueError):
     """A staged ELF image is truncated, malformed or not an ELF at all."""
+
+
+class TransferDropped(Exception):
+    """One stage transfer lost the guest channel; the caller may restart it."""
 
 
 @dataclass(frozen=True)
@@ -386,12 +398,11 @@ def extract_command(tar, spool, package_root):
     )
 
 
-def guest_command(pkg_root, test):
+def guest_command(pkg_root, test, library_path_value=None):
     """Return the remote shell command that runs one test from the package root."""
-    prefix = (
-        f"cd {shquote(pkg_root)} && PKG_ROOT={shquote(pkg_root)} "
-        f"LD_LIBRARY_PATH={shquote(library_path(pkg_root))}"
-    )
+    prefix = f"cd {shquote(pkg_root)} && PKG_ROOT={shquote(pkg_root)}"
+    if library_path_value is not None:
+        prefix += f" LD_LIBRARY_PATH={shquote(library_path_value)}"
     if test.argv is not None:
         return prefix + " " + " ".join(shquote(word) for word in test.argv)
     return prefix + " " + shquote(GUEST_SHELL) + " " + shquote(f"{pkg_root}/{SUITE_DIR}/{test.script}")
@@ -868,11 +879,32 @@ def resolve_runtime(build_tree, package, staged, guest_libraries=None, pool=None
 
 
 def library_path(package_root):
-    """The per-test `LD_LIBRARY_PATH`: staged package libs, then the guest dir."""
-    root = str(package_root)
-    prefix = "" if root == "/" else root.rstrip("/")
-    entries = [f"{prefix}/usr/lib", f"{prefix}/lib", GUEST_LIBRARY_DIR]
-    return ":".join(dict.fromkeys(entries))
+    """The per-test `LD_LIBRARY_PATH`: the one staged directory the loader reads.
+
+    On the 0.1.0 image the loader searches only the first `LD_LIBRARY_PATH`
+    entry and never falls back to its defaults (measured by the K600-142 guest
+    probe; fixed by K600-139 in a newer image). The closure is therefore staged
+    into `/lib`, which also carries the base `libc.so.1`, and every test is
+    pointed at that one directory. `package_root` stays in the signature so the
+    recorded path is bound to the same call site as the package document.
+    """
+    del package_root
+    return GUEST_LIBRARY_DIR
+
+
+def spool_path(name, suffix=".tar"):
+    """The guest spool file for one stage payload, on the writable UFS root."""
+    return f"{SPOOL_DIR}/{name}{suffix}"
+
+
+def extraction_timeout(size):
+    """A proportional tar-extraction cap for a payload of `size` bytes.
+
+    OBSERVED on the 0.1.0 image (K600-142 probe): appending a 4 MiB spool takes
+    about 26 s of guest work, roughly 160 KiB/s. The cap uses a conservative
+    50 KiB/s floor, with 120 s for small payloads.
+    """
+    return max(120, size // EXTRACT_BYTES_PER_SECOND)
 
 
 def runtime_document(closure, package_root):
@@ -1123,27 +1155,106 @@ class Runner:
             self.guest.stop()
             self.guest = None
 
-    def stream(self, spool, data, label, timeout):
-        """Write `data` to a guest spool file over SSH stdin; return the attempt count."""
-        command = sink_command(spool)
+    def _stream_chunk(self, chunk, label, timeout):
+        """Stream one bounded chunk into the ramfs ring buffer."""
         attempts = 0
         while True:
             attempts += 1
-            started = time.monotonic()
-            exit_code, stdout, stderr = self.guest.ssh(command, data, timeout=timeout)
+            exit_code, stdout, stderr = self.guest.ssh(
+                sink_command(CHUNK_SPOOL), chunk, timeout=timeout
+            )
             if exit_code == 0:
-                return attempts, time.monotonic() - started
+                return
             if (
                 attempts < self.options.stage_attempts
                 and self.guest.alive()
                 and channel_dropped(exit_code, stderr)
             ):
-                self.log(f"{label} dropped (attempt {attempts}); retrying")
+                self.log(f"{label} chunk dropped (attempt {attempts}); retrying")
                 time.sleep(1)
                 continue
-            raise ManifestError(
-                f"{label} transfer failed: exit={exit_code} "
+            raise TransferDropped(
+                f"{label} chunk transfer failed: exit={exit_code} "
                 f"stdout={stdout[-200:]!r} stderr={stderr[-200:]!r}"
+            )
+
+    def _chunked_transfer(self, spool, data, label, timeout):
+        """Write `data` to `spool` through the bounded ramfs ring buffer.
+
+        The guest drops the channel on a multi-megabyte stream written straight
+        into UFS (K600-123), and the 16 MiB `/tmp` ramfs cannot hold a large
+        payload whole (K600-142-R05). Each `SPOOL_CHUNK` therefore lands in the
+        ramfs ring buffer first and is appended to the UFS spool locally, so the
+        persistent payload is on the root disk and ramfs use stays bounded.
+        """
+        total = len(data)
+        chunks = [
+            data[start:start + SPOOL_CHUNK] for start in range(0, total, SPOOL_CHUNK)
+        ] or [b""]
+        for index, chunk in enumerate(chunks):
+            self._stream_chunk(chunk, label, timeout)
+            redirect = ">" if index == 0 else ">>"
+            command = (
+                f"cat {shquote(CHUNK_SPOOL)} {redirect} {shquote(spool)} && "
+                f"rm -f {shquote(CHUNK_SPOOL)}"
+            )
+            last = index == len(chunks) - 1
+            if last:
+                command += f" && wc -c < {shquote(spool)}"
+            exit_code, stdout, stderr = self.guest.ssh(command, b"", timeout=timeout)
+            if exit_code != 0:
+                raise TransferDropped(
+                    f"{label} spool append failed: exit={exit_code} "
+                    f"stderr={stderr[-200:]!r}"
+                )
+            if last and stdout.strip() != str(total).encode():
+                raise TransferDropped(
+                    f"{label} spool size mismatch: got {stdout.strip()!r}, "
+                    f"expected {total}"
+                )
+
+    def stream(self, spool, data, label, timeout):
+        """Write `data` to a guest spool file on the UFS root; return attempts and seconds."""
+        started = time.monotonic()
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                if len(data) <= DIRECT_SPOOL_LIMIT:
+                    exit_code, stdout, stderr = self.guest.ssh(
+                        sink_command(spool), data, timeout=timeout
+                    )
+                    if exit_code == 0:
+                        return attempts, time.monotonic() - started
+                    if not (
+                        self.guest.alive()
+                        and channel_dropped(exit_code, stderr)
+                    ):
+                        raise ManifestError(
+                            f"{label} transfer failed: exit={exit_code} "
+                            f"stdout={stdout[-200:]!r} stderr={stderr[-200:]!r}"
+                        )
+                    raise TransferDropped(
+                        f"{label} transfer dropped: exit={exit_code} "
+                        f"stderr={stderr[-200:]!r}"
+                    )
+                self._chunked_transfer(spool, data, label, timeout)
+                return attempts, time.monotonic() - started
+            except TransferDropped as drop:
+                if attempts < self.options.stage_attempts and self.guest.alive():
+                    self.log(f"{drop}; restarting the transfer (attempt {attempts})")
+                    time.sleep(1)
+                    continue
+                raise ManifestError(str(drop)) from drop
+
+    def prepare_spool(self):
+        """Create the UFS spool directory before the first payload is streamed."""
+        command = f"mkdir -p {shquote(SPOOL_DIR)}"
+        exit_code, stdout, stderr = self.guest.ssh(command, b"", timeout=60)
+        if exit_code != 0:
+            raise ManifestError(
+                f"cannot create the guest spool directory {SPOOL_DIR}: "
+                f"exit={exit_code} stderr={stderr[-200:]!r}"
             )
 
     def bootstrap_tar(self):
@@ -1152,7 +1263,7 @@ class Runner:
         if not source.is_file():
             raise ManifestError(f"bootstrap tar binary missing at {source}")
         data = source.read_bytes()
-        spool = "/tmp/k600-bootstrap.tar"
+        spool = spool_path("bootstrap")
         attempts, seconds = self.stream(spool, data, "bootstrap tar", 600)
         command = (
             f"mkdir -p {shquote(TOOLS_DIR)} && "
@@ -1182,13 +1293,16 @@ class Runner:
         )
         payload = build_payload(dest, package, self.options.scripts_dir)
         package_root = f"{BASE}/{package.name}"
-        # The stdin sink is the guest's ramfs spool file, not the UFS extraction:
-        # the channel stays drained while the payload is written, and the
-        # bootstrap tar then extracts from that file.
-        spool = f"/tmp/k600-{package.name}.tar"
+        # The persistent spool is a guest file on the UFS root, not the 16 MiB
+        # /tmp ramfs. A payload larger than /tmp (python3's 20.9 MiB libpython,
+        # cmake's 19 MiB binary) is carried through the bounded ramfs ring
+        # buffer by `stream`; the bootstrap tar then extracts from the UFS file.
+        spool = spool_path(package.name)
         attempts, _ = self.stream(spool, payload, f"  {package.name}:", 900)
         command = extract_command(BOOTSTRAP_TAR, spool, package_root)
-        exit_code, stdout, stderr = self.guest.ssh(command, b"", timeout=120)
+        exit_code, stdout, stderr = self.guest.ssh(
+            command, b"", timeout=extraction_timeout(len(payload))
+        )
         if exit_code != 0:
             raise ManifestError(
                 f"{package.name}: extraction failed (exit {exit_code}): {stderr.decode('utf-8', 'replace')[-400:]}",
@@ -1196,10 +1310,12 @@ class Runner:
             )
         if closure.files:
             library_payload = build_library_payload(dict(closure.files))
-            library_spool = f"/tmp/k600-{package.name}-libs.tar"
+            library_spool = spool_path(f"{package.name}-libs")
             self.stream(library_spool, library_payload, f"  {package.name} libs:", 900)
             command = extract_command(BOOTSTRAP_TAR, library_spool, GUEST_LIBRARY_DIR)
-            exit_code, stdout, stderr = self.guest.ssh(command, b"", timeout=120)
+            exit_code, stdout, stderr = self.guest.ssh(
+                command, b"", timeout=extraction_timeout(len(library_payload))
+            )
             if exit_code != 0:
                 raise ManifestError(
                     f"{package.name}: runtime closure extraction failed "
@@ -1214,7 +1330,10 @@ class Runner:
     def run_test(self, package, test):
         """Run one test over the SSH channel and return its result row."""
         package_root = "/" if self.options.mode == "installed" else f"{BASE}/{package.name}"
-        command = guest_command(package_root, test)
+        command = guest_command(
+            package_root, test,
+            library_path(package_root) if self.options.mode == "stage" else None,
+        )
         started = time.monotonic()
         exit_code, stdout, stderr = self.guest.ssh(
             command, test_stdin(test), timeout=test.timeout + SSH_SLACK_SECONDS
@@ -1334,6 +1453,7 @@ class Runner:
                 self.checkpoint()
                 return 1
             try:
+                self.prepare_spool()
                 self.bootstrap_tar()
             except ManifestError as failure:
                 self.log(str(failure))
