@@ -75,10 +75,7 @@ pub unsafe extern "C" fn atof(s: *const c_char) -> c_double {
 /// `s` is NUL-terminated; `endptr` is NULL or writable.
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
-pub unsafe extern "sysv64" fn strtod(
-    s: *const c_char,
-    endptr: *mut *mut c_char,
-) -> c_double {
+pub unsafe extern "sysv64" fn strtod(s: *const c_char, endptr: *mut *mut c_char) -> c_double {
     // SAFETY: the caller's string contract.
     unsafe { strtod_impl(s, endptr) }
 }

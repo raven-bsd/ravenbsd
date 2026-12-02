@@ -12,10 +12,7 @@ use raven_libc_dtoa::{C_NUMERIC, DtoaCtx, RangeFlags, Rounding, strtof as dtoa_s
 /// `s` is NUL-terminated; `endptr` is NULL or writable.
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
-pub unsafe extern "sysv64" fn strtof(
-    s: *const c_char,
-    endptr: *mut *mut c_char,
-) -> c_float {
+pub unsafe extern "sysv64" fn strtof(s: *const c_char, endptr: *mut *mut c_char) -> c_float {
     // SAFETY: the caller's string contract.
     unsafe { strtof_impl(s, endptr) }
 }
