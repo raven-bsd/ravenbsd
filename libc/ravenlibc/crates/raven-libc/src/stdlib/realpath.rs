@@ -145,7 +145,7 @@ pub(crate) fn canonicalize(ops: &mut impl PathOps, input: &[u8]) -> Result<Vec<u
     let result = finish(&work)?;
     if trailing_slash {
         let stat = ops.stat(&result)?;
-        if stat.st_mode & S_IFMT != S_IFDIR {
+        if u32::from(stat.st_mode) & S_IFMT != S_IFDIR {
             return Err(Errno::ENOTDIR);
         }
     }
@@ -194,6 +194,19 @@ pub unsafe extern "C" fn realpath(path: *const c_char, resolved: *mut c_char) ->
             core::ptr::null_mut()
         }
     }
+}
+
+/// `canonicalize_file_name(path)`: the glibc spelling of `realpath(path, NULL)`.
+///
+/// The result is allocated with the libc allocator and the caller frees it with `free`.
+///
+/// # Safety
+/// `path` is a NUL-terminated string.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn canonicalize_file_name(path: *const c_char) -> *mut c_char {
+    // SAFETY: the same C contract as `realpath`; `NULL` selects the allocated form.
+    unsafe { realpath(path, core::ptr::null_mut()) }
 }
 
 #[cfg(test)]

@@ -207,6 +207,56 @@ fn short_read_ends_the_copy() {
 }
 
 #[test]
+fn splice_basic_copy() {
+    let (mut files, input, output) = files_with(b"hello");
+    assert_eq!(
+        splice(&mut files, input, None, output, None, 5, SPLICE_F_MOVE),
+        Ok(5)
+    );
+    assert_eq!(files.data(output), Some(&b"hello"[..]));
+}
+
+#[test]
+fn splice_zero_length_is_zero() {
+    let (mut files, input, output) = files_with(b"abc");
+    assert_eq!(
+        splice(&mut files, input, None, output, None, 0, SPLICE_F_MOVE),
+        Ok(0)
+    );
+}
+
+#[test]
+fn splice_unknown_flag_is_einval() {
+    let (mut files, input, output) = files_with(b"abc");
+    assert_eq!(
+        splice(&mut files, input, None, output, None, 3, 0x10),
+        Err(Errno::EINVAL)
+    );
+}
+
+#[test]
+fn splice_offsets_advance_without_moving_positions() {
+    let (mut files, input, output) = files_with(b"0123456789");
+    let mut off_in = 2i64;
+    let mut off_out = 0i64;
+    assert_eq!(
+        splice(
+            &mut files,
+            input,
+            Some(&mut off_in),
+            output,
+            Some(&mut off_out),
+            4,
+            SPLICE_F_MOVE
+        ),
+        Ok(4)
+    );
+    assert_eq!(off_in, 6);
+    assert_eq!(off_out, 4);
+    assert_eq!(files.data(output), Some(&b"2345"[..]));
+}
+
+#[test]
 fn copy_file_range_flags_nonzero_is_einval() {
     let (mut files, input, output) = files_with(b"abc");
     assert_eq!(

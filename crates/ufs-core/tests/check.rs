@@ -590,6 +590,9 @@ fn missing_lost_found_is_recreated_on_repair() {
 
 fn orphan_disk() -> VecDisk {
     let mut disk = simple_image(16 * MIB, 2);
+    // The clean-mount fast path trusts fs_clean, so this fixture must be dirty;
+    // an orphan on a clean superblock is exactly what fsck (not mount) owns.
+    disk.data[8192 + 209] = 0;
     let geometry = Geometry::read(&disk.data, 8192);
     let root = geometry.dir_block(&disk.data, 2);
     let offset = find_entry(&disk.data, root, b"dir").expect("dir entry");

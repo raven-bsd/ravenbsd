@@ -103,7 +103,7 @@ struct complete_ctx {
 int sftp_glob(struct sftp_conn *, const char *, int,
     int (*)(const char *, int), glob_t *); /* proto for sftp-glob.c */
 
-extern char *__progname;
+extern const char *__progname;
 
 /* Separators for interactive commands */
 #define WHITESPACE " \t\r\n"
@@ -2283,7 +2283,7 @@ interactive_loop(struct sftp_conn *conn, char *file1, char *file2)
 	const char *editor;
 	History *hl = NULL;
 	HistEvent hev;
-	extern char *__progname;
+	extern const char *__progname;
 	struct complete_ctx complete_ctx;
 
 	if (!batchmode && isatty(STDIN_FILENO)) {
@@ -2493,7 +2493,7 @@ connect_to_server(char *path, char **args, int *in, int *out)
 static void
 usage(void)
 {
-	extern char *__progname;
+	extern const char *__progname;
 
 	fprintf(stderr,
 	    "usage: %s [-46AaCfNpqrv] [-B buffer_size] [-b batchfile] [-c cipher]\n"

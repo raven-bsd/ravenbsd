@@ -55,10 +55,12 @@ fn builder(root: &Path) -> Builder {
     Builder {
         root: repo(),
         vendor: root.join("vendor"),
+        port_root: root.join("port-sources"),
         out: root.join("out"),
         mode: Mode::Oracle,
         cc: "cc".to_string(),
         sysroot: None,
+        arch: "x86_64".to_string(),
     }
 }
 
@@ -273,6 +275,8 @@ fn target_link_args_use_lld_without_the_clang_driver() {
     let objects = [PathBuf::from("/out/one.o"), PathBuf::from("/out/two.o")];
     let args = target_link_args(
         &sysroot,
+        "x86_64",
+        None,
         &binary,
         &objects,
         Framework::ExitStatus,
@@ -314,6 +318,8 @@ fn target_link_args_add_libatf_for_atf_only() {
     let objects = [PathBuf::from("/out/one.o")];
     let atf = target_link_args(
         &sysroot,
+        "x86_64",
+        None,
         &binary,
         &objects,
         Framework::Atf,
@@ -326,6 +332,8 @@ fn target_link_args_add_libatf_for_atf_only() {
     );
     let plain = target_link_args(
         &sysroot,
+        "x86_64",
+        None,
         &binary,
         &objects,
         Framework::ExitStatus,
@@ -343,6 +351,7 @@ fn target_link_args_add_libatf_for_atf_only() {
 fn the_target_shim_compiles_with_the_target_headers() {
     let args = target_shim_args(
         Path::new("/sysroot"),
+        "x86_64",
         Path::new("/src/rl_target_shim.c"),
         Path::new("/out/rl_target_shim.o"),
     );
@@ -360,6 +369,50 @@ fn the_target_shim_compiles_with_the_target_headers() {
         args.windows(2)
             .any(|pair| pair == ["-o", "/out/rl_target_shim.o"])
     );
+}
+
+#[test]
+fn the_freebsd_port_suite_defines_freebsd() {
+    assert_eq!(target_defines("freebsd-libc-sys"), &["-D__FreeBSD__=1"]);
+}
+
+#[test]
+fn other_suites_do_not_define_freebsd() {
+    assert!(target_defines("netbsd-libc").is_empty());
+    assert!(target_defines("pjdfstest").is_empty());
+    assert!(target_defines("freebsd-msun").is_empty());
+}
+
+#[test]
+fn aarch64_link_args_use_the_arm_emulation_and_script() {
+    let args = target_link_args(
+        Path::new("/sysroot"),
+        "aarch64",
+        Some(Path::new("/ld/aarch64.ld")),
+        Path::new("/out/program"),
+        &[PathBuf::from("/out/one.o")],
+        Framework::ExitStatus,
+        Path::new("/out"),
+        &[],
+    );
+    assert!(args.windows(2).any(|pair| pair == ["-m", "aarch64linux"]));
+    assert!(args.iter().any(|arg| arg == "--script=/ld/aarch64.ld"));
+    assert!(args.windows(2).any(|pair| pair == ["-o", "/out/program"]));
+}
+
+#[test]
+fn aarch64_shim_uses_the_aarch64_triple_and_general_regs() {
+    let args = target_shim_args(
+        Path::new("/sysroot"),
+        "aarch64",
+        Path::new("/src/rl_target_shim.c"),
+        Path::new("/out/rl_target_shim.o"),
+    );
+    assert!(
+        args.iter()
+            .any(|arg| arg == "--target=aarch64-unknown-ravenbsd")
+    );
+    assert!(args.iter().any(|arg| arg == "-mgeneral-regs-only"));
 }
 
 #[test]

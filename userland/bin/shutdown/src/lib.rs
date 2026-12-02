@@ -35,6 +35,8 @@ mod program {
     use raven_proto_svc::{Op, State, Status};
     use raven_scheme::Client;
 
+    use core::sync::atomic::{AtomicBool, Ordering};
+
     use crate::Kind;
 
     const PROC_REBOOT: usize = 0x46;
@@ -43,6 +45,16 @@ mod program {
     const RB_POWER_OFF: usize = 0x0000_4000;
     const WAIT_STEPS: usize = 200;
     const WAIT_NS: u64 = 10_000_000;
+    /// Bound on the best-effort service-stop phase before the kernel power action.
+    const STOP_STEPS: usize = 50;
+    const STOP_NS: u64 = 100_000_000;
+
+    static STOP_DONE: AtomicBool = AtomicBool::new(false);
+
+    fn stop_services_thread(_argument: usize) {
+        let _ = stop_services();
+        STOP_DONE.store(true, Ordering::Release);
+    }
 
     /// Parse and run `shutdown [-r|-h|-p] now`.
     pub fn run_shutdown(argv: &[&str]) -> i32 {
@@ -83,9 +95,21 @@ mod program {
         }
 
         raven_rt::println!("shutdown: stopping services");
-        match stop_services() {
-            Ok(count) => raven_rt::println!("shutdown: {count} services stopped"),
-            Err(error) => raven_rt::eprintln!("shutdown: service stop: {error}"),
+        STOP_DONE.store(false, Ordering::Release);
+        match raven_rt::thread::spawn(stop_services_thread, 0, 64 * 1024) {
+            Ok(_) => {
+                let mut steps = 0usize;
+                while steps < STOP_STEPS && !STOP_DONE.load(Ordering::Acquire) {
+                    let _ = raven_rt::nanosleep(STOP_NS);
+                    steps = steps.saturating_add(1);
+                }
+            }
+            Err(_) => {
+                let _ = stop_services();
+            }
+        }
+        if !STOP_DONE.load(Ordering::Acquire) {
+            raven_rt::println!("shutdown: service stop timed out");
         }
         if let Err(error) = raven_rt::fs::sync() {
             raven_rt::eprintln!("shutdown: sync: {}", error.description());
