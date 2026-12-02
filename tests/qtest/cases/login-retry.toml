@@ -19,13 +19,7 @@ qemu_extra = []
 expect_exit = "success"
 
 [[expect]]
-regex = '^R A V E N   B S D$'
-
-[[expect]]
-regex = '^-{10,}$'
-
-[[expect]]
-regex = '^Welcome to RavenBSD 0\.1 x86_64$'
+regex = '^RavenBSD 0\.1 \(x86_64\) \(tty:console\)$'
 
 [[expect]]
 regex = '^Login incorrect$'
