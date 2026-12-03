@@ -120397,10 +120397,10 @@ index 00000000..150dc435
 +}
 diff --git a/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
 new file mode 100644
-index 0000000..25bc8a17e51f68ffcfd0d82c2ebbd40578d1686c
+index 0000000..86595b52c3d59e58ba4357d58967bc70d4c7a868
 --- /dev/null
 +++ b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
-@@ -0,0 +1,2910 @@
+@@ -0,0 +1,2911 @@
 +use crate::prelude::*;
 +
 +pub type wchar_t = i32;
@@ -122485,6 +122485,7 @@ index 0000000..25bc8a17e51f68ffcfd0d82c2ebbd40578d1686c
 +pub const MDMBUF: crate::tcflag_t = 0x00100000;
 +pub const _PC_MIN_HOLE_SIZE: c_int = 21;
 +
++#[allow(dead_code)] // std does not call every declared entry point yet.
 +extern "C" {
 +    // errno.h
 +    pub fn __errno_location() -> *mut c_int;
