@@ -1270,7 +1270,10 @@ rename
 renameat
 renameat2
 res_init
+res_mkquery
 res_query
+res_search
+res_send
 rewind
 rewinddir
 rindex
