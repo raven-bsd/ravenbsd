@@ -62,8 +62,8 @@ if [ ! -f "$result" ]; then
 fi
 status=$(sed -n 's/.*"status": *"\([^"]*\)".*/\1/p' "$result" | head -n 1)
 printf 'cronie\t%s\n' "$status"
+cat "$result"
 if [ "$status" = "built" ]; then
     exit 0
 fi
-cat "$result" >&2
 exit 1
