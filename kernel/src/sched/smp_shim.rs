@@ -177,19 +177,18 @@ pub mod bringup {
 ///   A second shooter waits with interrupts enabled (preemption stays disabled), so it can take
 ///   the active shooter's TLB SGI instead of timing out. The acknowledgement wait also enables
 ///   interrupts; the guard restores the caller's original DAIF on every path.
-/// * The 100 ms deadline is diagnostic only. A late acknowledgement is still an acknowledgement:
-///   the pending sequence stays published, so a target that takes the SGI after the shooter has
-///   moved on still invalidates its own TLB.
-/// * The wait itself is bounded by [`ACK_HOLD_NS`]. aarch64 delivers the shootdown through a
-///   maskable IRQ and `DAIF` is masked for every exception entry, so a target inside a long
-///   kernel path (a page fault or a syscall that waits on the address-space mutex the shooter
-///   holds) cannot acknowledge at all. S210 waited without a bound and that turned the boot into
-///   a hang after `getty up` on a four-CPU machine. When the bound expires the shooter reports
-///   `false`; every caller then leaks the frames instead of recycling them
-///   (`UnmapDeferred::finish`, the IPC capture teardown), so no frame is reused under a possibly
-///   stale translation. The permissive donors avoid an unbounded per-CPU TLB wait the same way:
-///   NetBSD `pmap_tlb` resets the ASID and lets the target re-allocate instead of waiting, and
-///   FreeBSD `pmap_tlb_shootdown_bystanders` sends the IPI and returns.
+/// * The local [`crate::arch::mmu::tlb_flush_range`] executes `tlbi vaae1is` and finishes with
+///   `dsb ish`/`isb`, so the invalidation completes on every PE in the inner-shareable domain
+///   before this function returns. The SGI is a wakeup for the target's own local flush and the
+///   diagnostic counters; it is not what makes the remote invalidation visible. NetBSD's
+///   `sys/arch/aarch64/aarch64/cpufunc_asm_armv8.S::aarch64_tlbi_by_va` uses the same
+///   `tlbi vaae1is` + `dsb ish` sequence, and `sys/uvm/pmap/pmap_tlb.c::
+///   pmap_tlb_shootdown_bystanders` sends the IPI and returns without waiting for an ack.
+/// * The ack wait therefore runs only while a fault-injection flag is armed
+///   (`s210-tlb-late-ack`/`s210a-tlb-ack-lost`), where it is the regression subject. The normal
+///   path does not wait: a target in a long masked kernel path or a vCPU the host has
+///   descheduled under TCG cannot take the maskable SGI, and waiting for it stalled the release
+///   login for the full [`ACK_HOLD_NS`] on every such shootdown.
 ///
 /// Memory ordering: the shooter stores the range and the per-CPU pending sequence with `SeqCst`
 /// before sending the SGI; the handler loads them with `SeqCst`, invalidates the range, then
@@ -331,11 +330,11 @@ pub mod shootdown {
 
     /// Invalidate `start..start + len` on every online CPU.
     ///
-    /// The local CPU is always flushed. Remote CPUs receive one SGI and acknowledge after
-    /// executing the invalidation. A target that misses the 100 ms diagnostic is reported with its
-    /// sequence; a target that is still silent at the [`ACK_HOLD_NS`] bound is reported with a
-    /// release line and makes the call return `false`, so the caller leaks the frames instead of
-    /// recycling them.
+    /// The local CPU's `tlbi vaae1is` broadcast invalidates the range on every PE and its
+    /// `dsb ish` completes it, so the normal path returns as soon as the SGIs are sent. While a
+    /// fault-injection flag is armed the acknowledgements are awaited: a target that misses the
+    /// 100 ms diagnostic is reported with its sequence and a target still silent at
+    /// [`ACK_HOLD_NS`] is reported with a release line and makes the call return `false`.
     pub fn flush_range(start: u64, len: u64) -> bool {
         debug_assert!(
             !crate::sched::smp::percpu::unmap_lock_held(),
@@ -353,6 +352,10 @@ pub mod shootdown {
 
         let _guard = ActiveGuard::acquire();
         let sequence = SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        // The ack wait is a regression-injection subject; the production path relies on the
+        // broadcast invalidation completed by the local `tlb_flush_range` above.
+        let injected = INJECT_ACK_DELAY_NS.load(Ordering::Acquire) != 0
+            || INJECT_LOST_ACK.load(Ordering::Acquire);
         ADDRESS.store(start, Ordering::SeqCst);
         LENGTH.store(len, Ordering::SeqCst);
 
@@ -393,6 +396,13 @@ pub mod shootdown {
         }
         IPIS.fetch_add(sent, Ordering::SeqCst);
         SHOOTDOWNS.fetch_add(1, Ordering::SeqCst);
+
+        if !injected {
+            // `tlbi vaae1is` broadcast the invalidation and its `dsb ish` completed it on every
+            // PE in the inner-shareable domain, so the caller may reuse the frames now. The SGI
+            // handlers still flush locally and update the diagnostic counters asynchronously.
+            return true;
+        }
 
         // A target that is inside this module waiting for the active slot must be able to take
         // the SGI. The guard restores the caller's original DAIF when this function returns.
@@ -682,6 +692,7 @@ pub mod selftest {
             }
             cpu = cpu.saturating_add(1);
         }
+        let me = crate::sched::smp::percpu::this_cpu();
         let mut rounds_ok = 0u64;
         let mut round = 0u64;
         while round < ROUNDS {
@@ -690,8 +701,33 @@ pub mod selftest {
             if super::shootdown::flush_range(start, 0x1000) {
                 rounds_ok = rounds_ok.saturating_add(1);
             }
+            // The product path does not wait for the SGI; the proof waits for each round so the
+            // per-target counters still prove one handled SGI per published sequence.
+            let want = round.saturating_add(1);
+            let deadline = crate::time::now_ns().saturating_add(2_000_000_000);
+            loop {
+                let mut all = true;
+                cpu = 0usize;
+                while cpu < online {
+                    if cpu != me {
+                        let handled = super::shootdown::flush_count(cpu)
+                            .saturating_sub(before.get(cpu).copied().unwrap_or(0));
+                        if handled < want {
+                            all = false;
+                            break;
+                        }
+                    }
+                    cpu = cpu.saturating_add(1);
+                }
+                if all || crate::time::now_ns() > deadline {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
             round = round.saturating_add(1);
         }
+        let expected_acks =
+            ROUNDS.saturating_mul(u64::try_from(online.saturating_sub(1)).unwrap_or(0));
         let mut acked = 0u64;
         cpu = 0usize;
         while cpu < online {
@@ -701,8 +737,6 @@ pub mod selftest {
             kprintln!("aarch64-smp: tlb cpu={cpu} handled={handled}");
             cpu = cpu.saturating_add(1);
         }
-        let expected_acks =
-            ROUNDS.saturating_mul(u64::try_from(online.saturating_sub(1)).unwrap_or(0));
         kprintln!(
             "aarch64-smp: tlb shootdowns={} ipis={} acked={} timeouts={}",
             super::shootdown::shootdown_count(),
