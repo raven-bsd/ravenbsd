@@ -168,6 +168,7 @@ pub fn plan(
         "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
+        "go" => go_app(package, ctx, src, build, dest),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -583,6 +584,65 @@ fn cargo_app(
         rustflags,
     );
     let binary = build.join(&ctx.triple).join("release").join(&package.name);
+    let installed = dest.join("usr/bin").join(&package.name);
+    let install_step = PlannedStep::new(
+        "install",
+        "install",
+        vec![
+            "-D".to_string(),
+            "-m".to_string(),
+            "0555".to_string(),
+            binary.display().to_string(),
+            installed.display().to_string(),
+        ],
+        src,
+    );
+    Ok(vec![build_step, install_step])
+}
+
+/// A Go row (`go`): build the named main package and install the binary.
+///
+/// The Go runtime is self-contained, so the build sets `CGO_ENABLED=0` and targets the Linux
+/// personality the row's `stresses` text names. `build_args` names the main package path inside
+/// the extracted module tree (`./server` for etcd); an empty list builds the tree root.
+fn go_app(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+) -> Result<Vec<PlannedStep>> {
+    let goarch = match ctx.arch.as_str() {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => bail!("go-builder-unknown-arch:{other}"),
+    };
+    // The Go module cache is a cache shared by every package of the architecture, not package
+    // output: it must outlive the per-package directory that the next run removes.
+    let cache = build
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(build)
+        .join(".go");
+    let binary = build.join(&package.name);
+    let mut args = vec![
+        "build".to_string(),
+        "-trimpath".to_string(),
+        "-buildvcs=false".to_string(),
+        "-o".to_string(),
+        binary.display().to_string(),
+    ];
+    if package.build_args.is_empty() {
+        args.push(".".to_string());
+    } else {
+        args.extend(package.build_args.iter().cloned());
+    }
+    let build_step = PlannedStep::new("build", "go", args, src)
+        .with_env("CGO_ENABLED", "0")
+        .with_env("GOOS", "linux")
+        .with_env("GOARCH", goarch)
+        .with_env("GOMODCACHE", cache.join("pkg/mod").display().to_string())
+        .with_env("GOCACHE", cache.join("build").display().to_string());
     let installed = dest.join("usr/bin").join(&package.name);
     let install_step = PlannedStep::new(
         "install",

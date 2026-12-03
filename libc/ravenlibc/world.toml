@@ -2948,6 +2948,7 @@ stresses = "Go runtime: Linux-personality check"
 configure = []
 flag_notes = {}
 make_args = []
+build_args = ["./server"]
 jobs_make = 4
 tests = "none"
 

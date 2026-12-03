@@ -945,6 +945,54 @@ fn kconfig_allnoconfig_and_config_lines_add_oldconfig() {
 }
 
 #[test]
+fn go_build_uses_the_named_main_package_and_installs_it() {
+    let mut package = package("go");
+    package.name = "etcd".to_string();
+    package.build_args = vec!["./server".to_string()];
+    let steps = plan(
+        "go",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect("plan");
+    let build = &steps[0];
+    assert_eq!(build.program, "go");
+    assert_eq!(build.cwd, Path::new("/w/pkg/src"));
+    assert_eq!(build.args[0], "build");
+    assert!(build.args.contains(&"-o".to_string()));
+    assert!(build.args.contains(&"/w/pkg/build/etcd".to_string()));
+    assert!(build.args.contains(&"./server".to_string()));
+    assert!(
+        build
+            .env
+            .contains(&("CGO_ENABLED".to_string(), "0".to_string()))
+    );
+    assert!(build.env.contains(&("GOOS".to_string(), "linux".to_string())));
+    assert!(
+        build
+            .env
+            .contains(&("GOARCH".to_string(), "amd64".to_string()))
+    );
+    assert!(build.env.contains(&(
+        "GOMODCACHE".to_string(),
+        "/w/.go/pkg/mod".to_string()
+    )));
+    assert!(
+        build
+            .env
+            .contains(&("GOCACHE".to_string(), "/w/.go/build".to_string()))
+    );
+    let install = &steps[1];
+    assert_eq!(install.program, "install");
+    assert!(install.args.contains(&"/w/pkg/build/etcd".to_string()));
+    assert!(install.args.contains(&"/w/pkg/dest/usr/bin/etcd".to_string()));
+}
+
+#[test]
 fn an_unimplemented_builder_is_named() {
     let package = package("me");
     let error = plan(

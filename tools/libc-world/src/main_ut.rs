@@ -170,6 +170,7 @@ fn tools(temp: &TempDir) -> Tools {
         pkg_config: "pkg-config".to_string(),
         cmake: Some("cmake".to_string()),
         ninja: Some("ninja".to_string()),
+        go: Some("go".to_string()),
         path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
     }
 }
@@ -369,7 +370,7 @@ fn tools_missing_reports_ld_lld() {
     let temp = TempDir::new("main-tools");
     let mut value = tools(&temp);
     value.ld_lld = None;
-    assert_eq!(value.missing(false).as_deref(), Some("ld.lld"));
+    assert_eq!(value.missing(false, false).as_deref(), Some("ld.lld"));
 }
 
 #[test]
@@ -377,8 +378,17 @@ fn tools_missing_checks_cmake_only_when_needed() {
     let temp = TempDir::new("main-tools-cmake");
     let mut value = tools(&temp);
     value.cmake = None;
-    assert!(!value.missing(false).is_some_and(|tool| tool == "cmake"));
-    assert_eq!(value.missing(true).as_deref(), Some("cmake"));
+    assert!(!value.missing(false, false).is_some_and(|tool| tool == "cmake"));
+    assert_eq!(value.missing(true, false).as_deref(), Some("cmake"));
+}
+
+#[test]
+fn tools_missing_checks_go_only_when_needed() {
+    let temp = TempDir::new("main-tools-go");
+    let mut value = tools(&temp);
+    value.go = None;
+    assert!(!value.missing(false, false).is_some_and(|tool| tool == "go"));
+    assert_eq!(value.missing(false, true).as_deref(), Some("go"));
 }
 
 #[test]

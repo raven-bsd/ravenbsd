@@ -363,7 +363,8 @@ fn command_build(args: &[String]) -> Result<u8> {
     };
     let tools = Tools::discover();
     let needs_cmake = selection.iter().any(|package| package.build == "cm");
-    if let Some(tool) = tools.missing(needs_cmake) {
+    let needs_go = selection.iter().any(|package| package.build == "go");
+    if let Some(tool) = tools.missing(needs_cmake, needs_go) {
         eprintln!("skipped: {tool} not found");
         return Ok(77);
     }
@@ -714,6 +715,7 @@ struct Tools {
     pkg_config: String,
     cmake: Option<String>,
     ninja: Option<String>,
+    go: Option<String>,
     path: String,
 }
 
@@ -739,12 +741,13 @@ impl Tools {
             pkg_config: find("pkg-config").unwrap_or_else(|| "pkg-config".to_string()),
             cmake: find("cmake"),
             ninja: find("ninja"),
+            go: find("go"),
             path,
         }
     }
 
     /// The first required tool that is absent.
-    fn missing(&self, needs_cmake: bool) -> Option<String> {
+    fn missing(&self, needs_cmake: bool, needs_go: bool) -> Option<String> {
         if self.ld_lld.is_none() {
             return Some("ld.lld".to_string());
         }
@@ -766,6 +769,9 @@ impl Tools {
             if self.ninja.is_none() {
                 return Some("ninja".to_string());
             }
+        }
+        if needs_go && self.go.is_none() {
+            return Some("go".to_string());
         }
         None
     }
