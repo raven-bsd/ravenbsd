@@ -971,16 +971,21 @@ fn go_build_uses_the_named_main_package_and_installs_it() {
             .env
             .contains(&("CGO_ENABLED".to_string(), "0".to_string()))
     );
-    assert!(build.env.contains(&("GOOS".to_string(), "linux".to_string())));
+    assert!(
+        build
+            .env
+            .contains(&("GOOS".to_string(), "linux".to_string()))
+    );
     assert!(
         build
             .env
             .contains(&("GOARCH".to_string(), "amd64".to_string()))
     );
-    assert!(build.env.contains(&(
-        "GOMODCACHE".to_string(),
-        "/w/.go/pkg/mod".to_string()
-    )));
+    assert!(
+        build
+            .env
+            .contains(&("GOMODCACHE".to_string(), "/w/.go/pkg/mod".to_string()))
+    );
     assert!(
         build
             .env
@@ -989,7 +994,11 @@ fn go_build_uses_the_named_main_package_and_installs_it() {
     let install = &steps[1];
     assert_eq!(install.program, "install");
     assert!(install.args.contains(&"/w/pkg/build/etcd".to_string()));
-    assert!(install.args.contains(&"/w/pkg/dest/usr/bin/etcd".to_string()));
+    assert!(
+        install
+            .args
+            .contains(&"/w/pkg/dest/usr/bin/etcd".to_string())
+    );
 }
 
 #[test]

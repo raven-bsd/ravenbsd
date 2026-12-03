@@ -378,7 +378,11 @@ fn tools_missing_checks_cmake_only_when_needed() {
     let temp = TempDir::new("main-tools-cmake");
     let mut value = tools(&temp);
     value.cmake = None;
-    assert!(!value.missing(false, false).is_some_and(|tool| tool == "cmake"));
+    assert!(
+        !value
+            .missing(false, false)
+            .is_some_and(|tool| tool == "cmake")
+    );
     assert_eq!(value.missing(true, false).as_deref(), Some("cmake"));
 }
 
