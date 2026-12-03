@@ -29,7 +29,7 @@ sh tests/libc/package-lanes/mel/mariadb/stage-sysroot.sh "$out"
 
 cargo run -q -p libc-world -- build mariadb \
     --arch x86_64 --jobs 1 \
-    --host-alias linux --timeout-secs 900 \
+    --host-alias linux --link static --timeout-secs 900 \
     --world libc/ravenlibc/world.toml \
     --sysroot build/x86_64/sysroot \
     --packages "$packages" \
