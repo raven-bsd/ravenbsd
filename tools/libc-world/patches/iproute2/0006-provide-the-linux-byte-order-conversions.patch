@@ -1,0 +1,24 @@
+Reason: platform: the FreeBSD-profile asm/byteorder.h does not define the Linux UAPI cpu_to_be16/32 conversions used by the bundled tunnel headers; supply the little-endian builtin conversions
+Class: platform
+diff -ruN a/include/utils.h b/include/utils.h
+--- a/include/utils.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/utils.h	2026-12-01 00:00:00.000000000 +0100
+@@ -29,6 +29,18 @@
+ }))
+ #endif
+ 
++/*
++ * RavenBSD: the FreeBSD-profile asm/byteorder.h does not define the Linux
++ * UAPI cpu_to_be conversions used by the bundled tunnel headers. The base
++ * is little-endian, so the compiler's byte-swap builtins match the ABI.
++ */
++#ifndef __cpu_to_be16
++#define __cpu_to_be16(x) ((__be16)__builtin_bswap16((__u16)(x)))
++#endif
++#ifndef __cpu_to_be32
++#define __cpu_to_be32(x) ((__be32)__builtin_bswap32((__u32)(x)))
++#endif
++
+ #ifdef HAVE_LIBBSD
+ #include <bsd/string.h>
+ #endif

@@ -1,0 +1,163 @@
+Reason: platform: nginx configure compiles and executes Raven target probes; make the probes compile-only and read the target object metadata so a cross build never executes target code
+Class: platform
+--- a/auto/feature
++++ b/auto/feature
+@@ -47,7 +47,31 @@
+ eval "/bin/sh -c \"$ngx_test\" >> $NGX_AUTOCONF_ERR 2>&1"
+ 
+ 
+-if [ -x $NGX_AUTOTEST ]; then
++if [ "$NGX_CROSSBUILD" = yes ] && [ -f $NGX_AUTOTEST ]; then
++
++    case "$ngx_feature_run" in
++
++        value)
++            echo " found but is not working"
++        ;;
++
++        bug)
++            echo " found"
++            ngx_found=yes
++        ;;
++
++        *)
++            echo " found"
++            ngx_found=yes
++
++            if test -n "$ngx_feature_name"; then
++                have=$ngx_have_feature . auto/have
++            fi
++        ;;
++
++    esac
++
++elif [ -x $NGX_AUTOTEST ]; then
+ 
+     case "$ngx_feature_run" in
+ 
+--- a/auto/include
++++ b/auto/include
+@@ -31,7 +31,7 @@
+ 
+ eval "$ngx_test >> $NGX_AUTOCONF_ERR 2>&1"
+ 
+-if [ -x $NGX_AUTOTEST ]; then
++if { [ "$NGX_CROSSBUILD" = yes ] && [ -f $NGX_AUTOTEST ]; } || [ -x $NGX_AUTOTEST ]; then
+ 
+     ngx_found=yes
+ 
+--- a/auto/types/sizeof
++++ b/auto/types/sizeof
+@@ -25,6 +25,8 @@
+ $NGX_INCLUDE_INTTYPES_H
+ $NGX_INCLUDE_AUTO_CONFIG_H
+ 
++char ngx_size_probe[sizeof($ngx_type)];
++
+ int main(void) {
+     printf("%d", (int) sizeof($ngx_type));
+     return 0;
+@@ -33,15 +35,30 @@
+ END
+ 
+ 
+-ngx_test="$CC $CC_TEST_FLAGS $CC_AUX_FLAGS \
+-          -o $NGX_AUTOTEST $NGX_AUTOTEST.c $NGX_LD_OPT $ngx_feature_libs"
++if [ "$NGX_CROSSBUILD" = yes ]; then
++
++    ngx_test="$CC $CC_TEST_FLAGS $CC_AUX_FLAGS \
++              -c -o $NGX_AUTOTEST.o $NGX_AUTOTEST.c $NGX_LD_OPT $ngx_feature_libs"
++
++    eval "$ngx_test >> $NGX_AUTOCONF_ERR 2>&1"
++
++    if [ -f $NGX_AUTOTEST.o ]; then
++        ngx_size=`$READELF -sW $NGX_AUTOTEST.o | awk '$8 == "ngx_size_probe" { print $3 }'`
++        echo " $ngx_size bytes"
++    fi
++
++else
++
++    ngx_test="$CC $CC_TEST_FLAGS $CC_AUX_FLAGS \
++              -o $NGX_AUTOTEST $NGX_AUTOTEST.c $NGX_LD_OPT $ngx_feature_libs"
+ 
+-eval "$ngx_test >> $NGX_AUTOCONF_ERR 2>&1"
++    eval "$ngx_test >> $NGX_AUTOCONF_ERR 2>&1"
+ 
++    if [ -x $NGX_AUTOTEST ]; then
++        ngx_size=`$NGX_AUTOTEST`
++        echo " $ngx_size bytes"
++    fi
+ 
+-if [ -x $NGX_AUTOTEST ]; then
+-    ngx_size=`$NGX_AUTOTEST`
+-    echo " $ngx_size bytes"
+ fi
+ 
+ 
+--- a/auto/types/typedef
++++ b/auto/types/typedef
+@@ -39,7 +39,7 @@
+ 
+     eval "$ngx_test >> $NGX_AUTOCONF_ERR 2>&1"
+ 
+-    if [ -x $NGX_AUTOTEST ]; then
++    if { [ "$NGX_CROSSBUILD" = yes ] && [ -f $NGX_AUTOTEST ]; } || [ -x $NGX_AUTOTEST ]; then
+         if [ $ngx_try = $ngx_type ]; then
+             echo " found"
+             ngx_found=yes
+--- a/auto/types/uintptr_t
++++ b/auto/types/uintptr_t
+@@ -31,7 +31,7 @@
+ 
+ eval "$ngx_test >> $NGX_AUTOCONF_ERR 2>&1"
+ 
+-if [ -x $NGX_AUTOTEST ]; then
++if { [ "$NGX_CROSSBUILD" = yes ] && [ -f $NGX_AUTOTEST ]; } || [ -x $NGX_AUTOTEST ]; then
+     echo " uintptr_t found"
+     found=yes
+ else
+--- a/auto/endianness
++++ b/auto/endianness
+@@ -26,6 +26,36 @@
+ 
+ END
+ 
++if [ "$NGX_CROSSBUILD" = yes ]; then
++
++    cat << END > $NGX_AUTOTEST.c
++
++char ngx_endian_probe[((__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ? 1 : 2)];
++
++END
++
++    ngx_test="$CC $CC_TEST_FLAGS $CC_AUX_FLAGS \
++              -c -o $NGX_AUTOTEST.o $NGX_AUTOTEST.c $NGX_LD_OPT $ngx_feature_libs"
++
++    eval "$ngx_test >> $NGX_AUTOCONF_ERR 2>&1"
++
++    ngx_endian=`$READELF -sW $NGX_AUTOTEST.o 2>/dev/null | awk '$8 == "ngx_endian_probe" { print $3 }'`
++
++    if [ "$ngx_endian" = 1 ]; then
++        echo " little endian"
++        have=NGX_HAVE_LITTLE_ENDIAN . auto/have
++    elif [ "$ngx_endian" = 2 ]; then
++        echo " big endian"
++    else
++        echo
++        echo "$0: error: cannot detect system byte ordering"
++        exit 1
++    fi
++
++    rm -rf $NGX_AUTOTEST*
++
++else
++
+ ngx_test="$CC $CC_TEST_FLAGS $CC_AUX_FLAGS \
+           -o $NGX_AUTOTEST $NGX_AUTOTEST.c $NGX_LD_OPT $ngx_feature_libs"
+ 
+@@ -48,3 +78,5 @@
+     echo "$0: error: cannot detect system byte ordering"
+     exit 1
+ fi
++
++fi

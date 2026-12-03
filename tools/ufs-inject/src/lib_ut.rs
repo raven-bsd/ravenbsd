@@ -151,14 +151,31 @@ fn mkdir_and_put_with_parents() {
 }
 
 #[test]
-fn missing_parent_is_rejected_without_parents() {
+fn put_creates_missing_parents_by_default() {
+    let dir = TempDir::new("default-parents");
+    let image_path = fresh_image(&dir);
+    let source = image(&image_path);
+    let host = dir.join("file");
+    fs::write(&host, b"data").expect("host file");
+    put(&source, &host, "/no/such/dir/file", &PutOptions::default()).expect("put parents");
+    let attr = stat(&source, "/no/such/dir").expect("stat parent");
+    assert_eq!(attr.kind, FileType::Directory);
+    assert_eq!(cat(&source, "/no/such/dir/file").expect("cat"), b"data");
+    assert!(fsck(&source).expect("fsck").clean_after);
+}
+
+#[test]
+fn missing_parent_is_rejected_when_parents_are_disabled() {
     let dir = TempDir::new("missing");
     let image_path = fresh_image(&dir);
     let source = image(&image_path);
     let host = dir.join("file");
     fs::write(&host, b"data").expect("host file");
-    let error = put(&source, &host, "/no/such/dir/file", &PutOptions::default())
-        .expect_err("missing parent");
+    let options = PutOptions {
+        parents: false,
+        ..PutOptions::default()
+    };
+    let error = put(&source, &host, "/no/such/dir/file", &options).expect_err("missing parent");
     assert!(
         error.contains("not found") || error.contains("lookup"),
         "{error}"

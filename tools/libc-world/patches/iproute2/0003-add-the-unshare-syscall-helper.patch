@@ -1,0 +1,65 @@
+Reason: platform: the Linux personality sched.h does not export the unshare wrapper; the package supplies the direct-syscall helper it already uses for setns
+Class: platform
+diff -ruN a/configure b/configure
+--- a/configure	2026-12-01 00:00:00.000000000 +0100
++++ b/configure	2026-12-01 00:00:00.000000000 +0100
+@@ -161,6 +161,27 @@
+     rm -f $TMPDIR/setnstest.c $TMPDIR/setnstest
+ }
+ 
++check_unshare()
++{
++    cat >$TMPDIR/unsharetests.c <<EOF
++#define _GNU_SOURCE
++#include <sched.h>
++int main(int argc, char **argv)
++{
++	(void)unshare(0);
++	return 0;
++}
++EOF
++    if $CC -I$INCLUDE -o $TMPDIR/unsharetests $TMPDIR/unsharetests.c >/dev/null 2>&1; then
++	echo "IP_CONFIG_UNSHARE:=y" >>$CONFIG
++	echo "yes"
++	echo "CFLAGS += -DHAVE_UNSHARE" >>$CONFIG
++    else
++	echo "no"
++    fi
++    rm -f $TMPDIR/unsharetests.c $TMPDIR/unsharetests
++}
++
+ check_name_to_handle_at()
+ {
+     cat >$TMPDIR/name_to_handle_at_test.c <<EOF
+@@ -591,6 +612,9 @@
+ echo -n "libc has setns: "
+ check_setns
+ 
++echo -n "libc has unshare: "
++check_unshare
++
+ echo -n "libc has name_to_handle_at: "
+ check_name_to_handle_at
+ 
+diff -ruN a/include/namespace.h b/include/namespace.h
+--- a/include/namespace.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/namespace.h	2026-12-01 00:00:00.000000000 +0100
+@@ -50,6 +50,18 @@
+ }
+ #endif /* HAVE_SETNS */
+ 
++#ifndef HAVE_UNSHARE
++static inline int unshare(int flags)
++{
++#ifdef __NR_unshare
++	return syscall(__NR_unshare, flags);
++#else
++	errno = ENOSYS;
++	return -1;
++#endif
++}
++#endif /* HAVE_UNSHARE */
++
+ int netns_switch(char *netns);
+ int netns_get_fd(const char *netns);
+ int netns_foreach(int (*func)(char *nsname, void *arg), void *arg);

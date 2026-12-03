@@ -144,6 +144,15 @@ pub fn replace_image_from_user(
         base: interpreter_bias,
         entry: main_entry,
         phnum: elf.phnum() as u64,
+        // The bootstrap initfs carries the dynamic libc next to the loader. Publishing its
+        // archive offset lets the loader map it zero-copy instead of asking the post-pivot file
+        // server for a path the UFS root may not have.
+        libc: match &interpreter {
+            Some(_) => crate::initfs::lookup("/lib/libc.so.1")
+                .map(|entry| entry.data_offset)
+                .unwrap_or(0),
+            None => 0,
+        },
     };
     let ids = *caller.ids.lock();
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
@@ -152,8 +161,9 @@ pub fn replace_image_from_user(
         super::load_segments(&mut new_space, interp, data, interpreter_bias)
             .map_err(process_errno)?;
     }
-    super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)
-        .map_err(process_errno)?;
+    let image_end =
+        super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)
+            .map_err(process_errno)?;
     let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
@@ -234,6 +244,9 @@ pub fn replace_image_from_user(
     caller.exec_done.store(true, Ordering::Release);
     let command = super::command_from_argv(argv, path);
     *caller.command.lock() = command;
+    // The new image owns a fresh heap: the break restarts at the first page after the main
+    // image, discarding the old image's heap (NetBSD `exec` rebuilds `vm_daddr`/`vm_dsize`).
+    caller.reset_program_break(image_end);
     caller.pending_exec.lock().replace(ExecContext {
         entry: initial_entry,
         stack,

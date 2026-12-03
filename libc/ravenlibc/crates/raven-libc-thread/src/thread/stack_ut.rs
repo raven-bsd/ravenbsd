@@ -124,3 +124,21 @@ fn abort_unmaps_a_mapping() {
         },
     );
 }
+
+#[test]
+fn reaping_a_dead_detached_stack_returns_it_to_the_cache() {
+    let _serial = crate::test_support::serial();
+    reset();
+    let kernel = crate::test_support::MockKernel::new();
+    let owner = kernel.tcb();
+    raw::tcb(owner).exit_word.store(1, Ordering::Release);
+    assert_eq!(
+        push_zombie(0x4000_0000, crate::limits::DEFAULT_STACK_SIZE + 4096, owner),
+        Ok(())
+    );
+    reap(&kernel);
+    assert_eq!(zombies(), 0);
+    assert_eq!(cached(), 1);
+    assert_eq!(kernel.unmap_calls(), 0);
+    reset();
+}

@@ -1,0 +1,26 @@
+Reason: platform: the Raven <netinet/tcp.h> publishes the TCP state names as macros, so the package must not redeclare them as an enum
+Class: platform
+diff -ruN a/networking/netstat.c b/networking/netstat.c
+--- a/networking/netstat.c	2026-12-01 00:00:00.000000000 +0100
++++ b/networking/netstat.c	2026-12-01 00:00:00.000000000 +0100
+@@ -100,18 +100,20 @@
+ #define NETSTAT_ALLPROTO  (NETSTAT_TCP|NETSTAT_UDP|NETSTAT_RAW|NETSTAT_UNIX)
+ 
+ 
++#ifndef TCP_ESTABLISHED
+ enum {
+ 	TCP_ESTABLISHED = 1,
+ 	TCP_SYN_SENT,
+ 	TCP_SYN_RECV,
+ 	TCP_FIN_WAIT1,
+ 	TCP_FIN_WAIT2,
+ 	TCP_TIME_WAIT,
+ 	TCP_CLOSE,
+ 	TCP_CLOSE_WAIT,
+ 	TCP_LAST_ACK,
+ 	TCP_LISTEN,
+ 	TCP_CLOSING, /* now a valid state */
+ };
++#endif
+ 
+ static const char *const tcp_state[] = {

@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+//
+// K653 per-symbol probe: link the two BSD helpers openntpd and opensmtpd need.
+// The scaffold forbids tracked .c files, so this is a test-only text input that
+// build.sh copies to the build tree.
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/time.h>
+
+static void *const symbols[] __attribute__((used)) = {
+    (void *)freezero,
+    (void *)adjfreq,
+};
+
+int main(void) {
+    for (unsigned i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++) {
+        if (symbols[i] == (void *)0) {
+            return 1;
+        }
+    }
+    return 0;
+}

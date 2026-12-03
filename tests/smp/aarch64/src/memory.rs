@@ -451,7 +451,7 @@ fn oom_round(shared: usize, round: usize) -> Result<(), Errno> {
         spins = spins.saturating_add(1);
         if spins > POLL_LIMIT {
             println!("smp-aarch64-oom: fail children not ready");
-            return Err(Errno::ETIME);
+            return Err(Errno::ETIMEDOUT);
         }
     }
     go.store(1, Ordering::Release);

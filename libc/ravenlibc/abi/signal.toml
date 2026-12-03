@@ -72,6 +72,7 @@ consts = [
   { name = "SIGTTIN", value = 21 },
   { name = "SIGTTOU", value = 22 },
   { name = "SIGIO", value = 23 },
+  { name = "SIGPOLL", value = 23, doc = "POSIX SIGPOLL alias of SIGIO" },
   { name = "SIGXCPU", value = 24 },
   { name = "SIGXFSZ", value = 25 },
   { name = "SIGVTALRM", value = 26 },

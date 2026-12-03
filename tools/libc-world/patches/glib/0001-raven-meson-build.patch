@@ -1,0 +1,126 @@
+Reason: platform: glib needs a Raven Meson cross driver and the netlink network monitor requires the absent rtnetlink UAPI
+Class: platform
+diff -ruN pristine/Build.sh patched/Build.sh
+--- pristine/Build.sh	1970-01-01 01:00:00.000000000 +0100
++++ patched/Build.sh	2026-12-03 15:42:56.893849703 +0100
+@@ -0,0 +1,67 @@
++#!/bin/sh
++# SPDX-License-Identifier: BSD-3-Clause
++# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++#
++# K600-181 glib build driver. The libc-world `bs` builder unpacks the frozen
++# glib 2.84.4 source, applies this patch and runs this script from the source
++# root with the cross compiler, dependency include paths and pkg-config
++# environment. It configures the upstream Meson project for a static Raven
++# build and never runs a target binary.
++
++set -eu
++
++if [ -z "${CC:-}" ] || [ -z "${PKG_CONFIG:-}" ]; then
++    echo "glib: missing harness environment (CC, PKG_CONFIG)" >&2
++    exit 2
++fi
++
++build=${GLIB_BUILD_DIR:-_build}
++cross=${GLIB_CROSS_FILE:-_cross.txt}
++
++cpu=$(uname -m)
++case "$cpu" in
++    amd64) cpu=x86_64 ;;
++    arm64) cpu=aarch64 ;;
++esac
++cpu_family=$cpu
++
++c_args=
++for flag in ${CFLAGS:-}; do
++    c_args="$c_args '$flag',"
++done
++c_link_args=
++for flag in ${LDFLAGS:-}; do
++    c_link_args="$c_link_args '$flag',"
++done
++
++cat >"$cross" <<EOF
++[binaries]
++c = '$CC'
++ar = '${AR:-llvm-ar}'
++ranlib = '${RANLIB:-llvm-ranlib}'
++strip = '${STRIP:-llvm-strip}'
++pkg-config = '$PKG_CONFIG'
++
++[host_machine]
++system = 'linux'
++cpu_family = '$cpu_family'
++cpu = '$cpu'
++endian = 'little'
++
++[properties]
++needs_exe_wrapper = true
++
++[built-in options]
++c_args = ['-fPIC',$c_args]
++c_link_args = [$c_link_args]
++b_lundef = false
++EOF
++
++meson setup "$build" . \
++    --cross-file="$cross" --prefix=/usr --libdir=lib \
++    --buildtype=debugoptimized \
++    -Dtests=false -Dinstalled_tests=false -Ddocumentation=false -Dman=false \
++    -Ddtrace=false -Dsystemtap=false -Dselinux=disabled -Dlibmount=disabled \
++    -Dxattr=false -Dlibelf=disabled -Dintrospection=disabled -Dnls=disabled \
++    -Dbsymbolic_functions=false -Dglib_debug=disabled
++ninja -C "$build"
+diff -ruN pristine/Install.sh patched/Install.sh
+--- pristine/Install.sh	1970-01-01 01:00:00.000000000 +0100
++++ patched/Install.sh	2026-12-03 15:42:59.197813606 +0100
+@@ -0,0 +1,17 @@
++#!/bin/sh
++# SPDX-License-Identifier: BSD-3-Clause
++# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++#
++# K600-181 glib install driver. The libc-world `bs` builder runs this script
++# after Build.sh with DESTDIR pointing at the package destination. Meson reads
++# DESTDIR from the environment and stages the upstream install rules there.
++
++set -eu
++
++if [ -z "${DESTDIR:-}" ]; then
++    echo "glib: missing DESTDIR" >&2
++    exit 2
++fi
++
++build=${GLIB_BUILD_DIR:-_build}
++DESTDIR=$DESTDIR ninja -C "$build" install
+diff -ruN pristine/meson.build patched/meson.build
+--- pristine/meson.build	2025-08-08 18:43:22.000000000 +0200
++++ patched/meson.build	2026-12-03 15:43:04.945723552 +0100
+@@ -412,6 +412,7 @@
+   'libproc.h',
+   'limits.h',
+   'linux/netlink.h',
++  'linux/rtnetlink.h',
+   'locale.h',
+   'mach/mach_time.h',
+   'memory.h',
+@@ -476,7 +477,8 @@
+   glib_conf_prefix = glib_conf_prefix + '#define HAVE_MALLOC_H 1\n'
+ endif
+ 
+-if (glib_conf.has('HAVE_LINUX_NETLINK_H') or
++if ((glib_conf.has('HAVE_LINUX_NETLINK_H') and
++     glib_conf.has('HAVE_LINUX_RTNETLINK_H')) or
+     (glib_conf.has('HAVE_NETLINK_NETLINK_H') and glib_conf.has('HAVE_NETLINK_NETLINK_ROUTE_H')))
+   glib_conf.set('HAVE_NETLINK', 1)
+ endif
+@@ -2222,6 +2224,10 @@
+   # We have a #include "win_iconv.c" in gconvert.c on Windows, so we don't need
+   # any external library for it
+   libiconv = []
++elif cc.has_function('iconv_open')
++  # Raven libc provides iconv_open/iconv/iconv_close in libc; there is no
++  # separate libiconv library to link.
++  libiconv = []
+ else
+   libiconv = dependency('iconv')
+ endif
