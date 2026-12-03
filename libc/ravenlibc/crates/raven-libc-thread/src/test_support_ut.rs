@@ -4,7 +4,7 @@
 //! A safe `MockKernel` for the unit tests: a real heap TCB, an atomic fake clock and recorded
 //! kernel calls. No mapping, no second thread and no unsafe.
 
-use core::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use raven_libc_tls::Pthread;
 
@@ -29,8 +29,10 @@ pub struct MockKernel {
     wait_result: AtomicI32,
     wait_calls: AtomicUsize,
     wake_calls: AtomicUsize,
+    unmap_calls: AtomicUsize,
     kick_calls: AtomicUsize,
     last_timeout: AtomicU64,
+    last_clock: AtomicU32,
     points: AtomicUsize,
 }
 
@@ -65,8 +67,10 @@ impl MockKernel {
             wait_result: AtomicI32::new(0),
             wait_calls: AtomicUsize::new(0),
             wake_calls: AtomicUsize::new(0),
+            unmap_calls: AtomicUsize::new(0),
             kick_calls: AtomicUsize::new(0),
             last_timeout: AtomicU64::new(u64::MAX),
+            last_clock: AtomicU32::new(u32::MAX),
             points: AtomicUsize::new(0),
         }
     }
@@ -99,10 +103,22 @@ impl MockKernel {
         self.last_timeout.load(Ordering::Acquire)
     }
 
+    /// The clock id the last deadline conversion read.
+    #[must_use]
+    pub fn last_clock(&self) -> u32 {
+        self.last_clock.load(Ordering::Acquire)
+    }
+
     /// The number of futex wakes.
     #[must_use]
     pub fn wake_calls(&self) -> usize {
         self.wake_calls.load(Ordering::Acquire)
+    }
+
+    /// The number of unmaps.
+    #[must_use]
+    pub fn unmap_calls(&self) -> usize {
+        self.unmap_calls.load(Ordering::Acquire)
     }
 
     /// The number of kicks.
@@ -188,6 +204,7 @@ impl ThreadKernel for MockKernel {
     }
 
     fn unmap(&self, _addr: usize, _len: usize) -> Result<(), Errno> {
+        self.unmap_calls.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
@@ -202,7 +219,8 @@ impl ThreadKernel for MockKernel {
 
     fn yield_now(&self) {}
 
-    fn now_ns(&self, _clock: u32) -> u64 {
+    fn now_ns(&self, clock: u32) -> u64 {
+        self.last_clock.store(clock, Ordering::Release);
         self.now.load(Ordering::Acquire)
     }
 

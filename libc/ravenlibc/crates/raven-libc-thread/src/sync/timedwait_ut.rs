@@ -3,8 +3,11 @@
 
 use super::*;
 use crate::kernel::KernelCaps;
-use crate::limits::{CLOCK_MONOTONIC, CLOCK_REALTIME};
 use core::sync::atomic::{AtomicI32, Ordering};
+
+/// The public FreeBSD clock ids the C ABI passes to `pthread_cond_timedwait`.
+const CLOCK_REALTIME: u32 = raven_libc_abi::time::CLOCK_REALTIME as u32;
+const CLOCK_MONOTONIC: u32 = raven_libc_abi::time::CLOCK_MONOTONIC as u32;
 
 fn kernel_with(caps: KernelCaps) -> crate::test_support::MockKernel {
     crate::test_support::MockKernel::with_caps(caps)
@@ -200,3 +203,21 @@ fn a_zero_timeout_is_never_given_to_the_kernel() {
     );
     assert_eq!(kernel.last_timeout(), 1);
 }
+
+#[test]
+fn the_public_monotonic_clock_reaches_the_kernel_as_the_wire_value() {
+    let kernel = kernel_with(KernelCaps::full());
+    kernel.set_now(1_000);
+    let word = AtomicI32::new(1);
+    let at = Timespec {
+        tv_sec: 0,
+        tv_nsec: 1_500,
+    };
+    assert_eq!(
+        timedwait_cp(&kernel, &word, 1, CLOCK_MONOTONIC, Some(at)),
+        Ok(())
+    );
+    assert_eq!(kernel.last_clock(), crate::limits::CLOCK_MONOTONIC);
+    assert_eq!(kernel.last_timeout(), 500);
+}
+
