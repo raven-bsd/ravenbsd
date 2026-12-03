@@ -1875,6 +1875,8 @@ innetgr
 obstack_alloc
 obstack_finish
 obstack_free
+fgetgrent
+fgetpwent
 # private
 __raven_init_main_thread
 __raven_libc_init

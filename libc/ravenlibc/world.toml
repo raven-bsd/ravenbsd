@@ -2077,18 +2077,20 @@ tests = "none"
 n = 113
 name = "glib"
 tier = 3
-build = "me"
+build = "bs"
 version = "2.84.4"
 url = "https://download.gnome.org/sources/glib/2.84/glib-2.84.4.tar.xz"
 sha256 = "8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90"
 tarball = "glib-2.84.4.tar.xz"
-needs = []
+needs = ["pcre2", "libffi", "zlib"]
 optional = false
 stresses = "`pthread`, `getpwuid_r`, `posix_spawn`, `mmap`, `dlopen`, `strtod_l`"
 configure = []
-flag_notes = {}
+flag_notes = { "netlink network monitor" = "platform: Raven exports linux/netlink.h but not the rtnetlink UAPI, so GIO uses its portable network-monitor fallback instead of the Linux netlink backend", "iconv" = "platform: Raven libc provides iconv_open/iconv/iconv_close, so glib links the libc implementation instead of a separate libiconv" }
 make_args = []
 jobs_make = 4
+install = true
+install_script = "Install.sh"
 tests = "none"
 
 [[package]]
@@ -2150,7 +2152,7 @@ tests = "none"
 n = 117
 name = "harfbuzz"
 tier = 3
-build = "me"
+build = "cm"
 version = "10.2.0"
 url = "https://github.com/harfbuzz/harfbuzz/archive/refs/tags/10.2.0.tar.gz"
 sha256 = "11749926914fd488e08e744538f19329332487a6243eec39ef3c63efa154a578"
@@ -2158,8 +2160,8 @@ tarball = "harfbuzz-10.2.0.tar.gz"
 needs = []
 optional = false
 stresses = "C++ runtime"
-configure = []
-flag_notes = {}
+configure = ["-DBUILD_SHARED_LIBS=ON"]
+flag_notes = { "-DBUILD_SHARED_LIBS=ON" = "platform: DR-74 shared runtime; harfbuzz installs the shared library the pool links" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2338,8 +2340,8 @@ tarball = "benchmark-1.10.0.tar.gz"
 needs = []
 optional = false
 stresses = "`clock_gettime`, `sched_getaffinity`"
-configure = []
-flag_notes = {}
+configure = ["-DBENCHMARK_ENABLE_TESTING=OFF", "-DBENCHMARK_ENABLE_WERROR=OFF", "-DCMAKE_CXX_FLAGS=-fPIC"]
+flag_notes = { "-DBENCHMARK_ENABLE_TESTING=OFF" = "platform: the package tests need gtest, which is not a staged input of this row; the lane builds and installs the benchmark libraries.", "-DBENCHMARK_ENABLE_WERROR=OFF" = "platform: the package's -Werror policy turns the staged libc++ filesystem header sign-conversion diagnostic into a build failure.", "-DCMAKE_CXX_FLAGS=-fPIC" = "platform: the Raven target link is PIE, so the package objects are compiled PIC." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2702,6 +2704,7 @@ version = "0.27.0"
 url = "https://github.com/sharkdp/bat/archive/refs/tags/v0.27.0.tar.gz"
 sha256 = "e7da57c30a7bf3c731bbc95d0be29ef14bab9e26ef8f0871df8ccaee241678dc"
 tarball = "bat-0.27.0.tar.gz"
+overlay = "bat-0.27.0-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "`iconv`, libgit2"
@@ -3609,7 +3612,7 @@ tests = "none"
 n = 197
 name = "apk-tools"
 tier = 4
-build = "me"
+build = "mk"
 version = "3.0.8"
 url = "https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v3.0.8/apk-tools-v3.0.8.tar.gz"
 sha256 = "e81c64a6e7c3806d45d4622c253e757aee970be84048554fa0eed79310e9453e"
@@ -3619,9 +3622,10 @@ optional = false
 stresses = "`fts`, libfetch, OpenSSL, zlib, Lua"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["compile", "ZSTD=no", "LUA=no"]
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 198

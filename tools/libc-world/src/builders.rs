@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The six implemented builders: command vectors only, no process spawn here (section 4.5).
+//! The implemented builders: command vectors only, no process spawn here (section 4.5).
 
 use std::path::{Path, PathBuf};
 
@@ -532,7 +532,10 @@ fn cargo_app(
     for object in ["crt1.o", "crti.o", "libc.a", "crtn.o"] {
         rustflags.push_str(&format!(" -C link-arg={}", libdir.join(object).display()));
     }
-    rustflags.push_str(&format!(" -C link-arg=-T{}", cargo_linker(ctx).display()));
+    rustflags.push_str(&format!(
+        " -C link-arg=-T{}",
+        cargo_linker(package, ctx).display()
+    ));
     let target_env = ctx.triple.replace('-', "_");
     let build_step = PlannedStep::new(
         "build",
@@ -608,28 +611,22 @@ fn cargo_manifest(package: &Package, ctx: &BuildContext, src: &Path) -> Result<P
             manifest.display()
         );
     }
-    let manifest = src.join("Cargo.toml");
-    if manifest.is_file() {
-        return Ok(manifest);
-    }
-    bail!(
-        "package `{}` has no Cargo.toml at {}",
-        package.name,
-        manifest.display()
-    )
+    Ok(src.join("Cargo.toml"))
 }
 
-/// The std-program link script for a Cargo row.
+/// The link script for a Cargo row.
 ///
-/// `xtask/brush-<arch>.ld` is the project's std-binary script (TLS image and constructor
-/// arrays); the generic user layout under `userland/linker/` is the fallback.
-fn cargo_linker(ctx: &BuildContext) -> PathBuf {
-    let std_linker = ctx
-        .root
-        .join("xtask")
-        .join(format!("brush-{}.ld", ctx.arch));
-    if std_linker.is_file() {
-        return std_linker;
+/// An in-tree std program uses `xtask/brush-<arch>.ld` (TLS image and constructor arrays).
+/// Every other Cargo row keeps the generic `userland/linker/<arch>.ld` layout.
+fn cargo_linker(package: &Package, ctx: &BuildContext) -> PathBuf {
+    if package.url.starts_with("in-tree:") {
+        let std_linker = ctx
+            .root
+            .join("xtask")
+            .join(format!("brush-{}.ld", ctx.arch));
+        if std_linker.is_file() {
+            return std_linker;
+        }
     }
     ctx.root
         .join("userland/linker")
