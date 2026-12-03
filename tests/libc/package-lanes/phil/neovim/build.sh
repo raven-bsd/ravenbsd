@@ -17,6 +17,7 @@
 #   K600_162_OUT           package build tree (default /tmp/opencode/k600-162/out)
 #   K600_162_RESULTS       libc-world results directory (default /tmp/opencode/k600-162/results)
 #   K600_162_DEPS_DIR      prebuilt dependency tree (default /media/bo/Rustworx/work/k600-build)
+#   K600_162_DEP_RESULTS   dependency staging results (default <out>/../dep-results)
 #   K600_162_PACK_TIMEOUT  sysroot build cap in seconds (default 600)
 #   K600_162_BUILD_TIMEOUT package build cap in seconds (default 900)
 #   K600_162_SKIP_PACK     use the existing sysroot instead of rebuilding it
@@ -54,6 +55,7 @@ WORLD=${K600_162_WORLD:-$root/libc/ravenlibc/world.toml}
 OUT=${K600_162_OUT:-/tmp/opencode/k600-162/out}
 RESULTS=${K600_162_RESULTS:-/tmp/opencode/k600-162/results}
 DEPS_DIR=${K600_162_DEPS_DIR:-/media/bo/Rustworx/work/k600-build}
+DEP_RESULTS=${K600_162_DEP_RESULTS:-$OUT/../dep-results}
 PACK_TIMEOUT=${K600_162_PACK_TIMEOUT:-600}
 BUILD_TIMEOUT=${K600_162_BUILD_TIMEOUT:-900}
 
@@ -76,11 +78,17 @@ if [ "${K600_162_SKIP_PACK:-0}" != "1" ]; then
         tail -n 8 "$OUT/libc-pack.log" >&2
         exit "$rc"
     }
+    timeout "$PACK_TIMEOUT" cargo xtask libc-link --arch "$ARCH" >"$OUT/libc-link.log" 2>&1 || {
+        rc=$?
+        echo "K600-162: libc-link failed (exit $rc)" >&2
+        tail -n 8 "$OUT/libc-link.log" >&2
+        exit "$rc"
+    }
 fi
 
 # Prebuilt dependency prefixes are inputs. Only the named neovim build runs in
 # the acceptance invocation; this staging loop copies the already-built trees.
-for need in libuv; do
+for need in libuv luajit; do
     if [ ! -d "$OUT/$ARCH/$need/dest" ]; then
         test -d "$DEPS_DIR/$ARCH/$need/dest" || {
             echo "K600-162: missing prebuilt dependency $DEPS_DIR/$ARCH/$need/dest" >&2
@@ -88,6 +96,32 @@ for need in libuv; do
         }
         mkdir -p "$OUT/$ARCH/$need"
         cp -R "$DEPS_DIR/$ARCH/$need/dest" "$OUT/$ARCH/$need/dest"
+    fi
+done
+
+# The six frozen neovim dependency inputs are absent from the shared wave
+# tree. Stage each one with its own single-package invocation; the acceptance
+# build below still selects only neovim.
+mkdir -p "$DEP_RESULTS"
+for need in lpeg msgpack tree-sitter unibilium libvterm luv; do
+    if [ -d "$OUT/$ARCH/$need/dest" ]; then
+        continue
+    fi
+    dep_log=$OUT/dep-$need-build.log
+    timeout "$BUILD_TIMEOUT" cargo run -q -p libc-world -- build "$need" \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$BUILD_TIMEOUT" \
+        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+        --out "$OUT" --results "$DEP_RESULTS" --keep >"$dep_log" 2>&1
+    rc=$?
+    dep_status=not-built
+    dep_result=$DEP_RESULTS/$ARCH/$need.json
+    if [ -f "$dep_result" ]; then
+        dep_status=$(sed -n 's/.*"status":"\([^"]*\)".*/\1/p' "$dep_result" | head -n 1)
+    fi
+    if [ "$rc" -ne 0 ] || [ "$dep_status" != "built" ]; then
+        echo "K600-162: dependency $need $dep_status (harness exit $rc)" >&2
+        tail -n 20 "$dep_log" >&2
+        exit 1
     fi
 done
 
