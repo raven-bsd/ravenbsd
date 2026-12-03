@@ -3437,13 +3437,20 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     if s194_trace() {
         kprintln!("s194: after-tty pid={}", process.id);
     }
+    if s194_trace() {
+        kprintln!("s194: before-teardown pid={}", process.id);
+    }
+    drop(irq);
+    teardown(process, code, own_context);
+    // FreeBSD `exit1` notifies the parent only after `vmspace_exit` and the descriptor release.
+    // Publishing the exit first would let the parent start its own teardown while this process
+    // is still releasing its address space and handle table, and the two teardowns would contend
+    // on the shared wait/queue locks in `wake_process_waiters`.
     notify_parent(process, true);
     crate::event::notify_source(Arc::as_ptr(process) as usize as u64);
     if s194_trace() {
         kprintln!("s194: after-event pid={}", process.id);
     }
-    drop(irq);
-    teardown(process, code, own_context);
     true
 }
 
