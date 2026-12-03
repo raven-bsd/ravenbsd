@@ -87,6 +87,8 @@ mod program {
     const POLL_LIMIT: u32 = 2000;
     /// One-time completion-poll trace (K427 measurement).
     static POLL_TRACED: AtomicBool = AtomicBool::new(false);
+    /// One-time recovery trace: proves a lost completion was recovered, not fatal.
+    static RECOVERY_TRACED: AtomicBool = AtomicBool::new(false);
 
     /// MSI-X queue message and table location supplied by `devd`.
     struct MsixInfo {
@@ -755,13 +757,9 @@ mod program {
                 .map_err(describe)?;
             self.notify_offset = usize::from(notify) * self.caps.notify_multiplier as usize;
 
-            write_status(
-                &mut self.bar,
-                &self.caps,
-                STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
-            )?;
             // A reset leaves the ring indices at arbitrary values in memory; the driver owns the
-            // queue again from index zero.
+            // queue again from index zero. Clear them and publish before `DRIVER_OK`, so the
+            // device cannot consume a stale index while the driver is still resetting the ring.
             self.dma.write_u16(self.layout.avail, 0).map_err(describe)?;
             self.dma
                 .write_u16(self.layout.avail_idx(), 0)
@@ -774,7 +772,12 @@ mod program {
             self.used_seq = 0;
             self.broken = false;
             self.dma.publish();
-            Ok(())
+
+            write_status(
+                &mut self.bar,
+                &self.caps,
+                STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
+            )
         }
 
         /// Reset the device and re-program the queue after a lost completion.
@@ -786,7 +789,11 @@ mod program {
             let features =
                 reset_and_negotiate(&mut self.bar, &self.caps).map_err(|_| Errno::EIO)?;
             self.features = features;
-            self.program_queue().map_err(|_| Errno::EIO)
+            self.program_queue().map_err(|_| Errno::EIO)?;
+            if !RECOVERY_TRACED.swap(true, Ordering::AcqRel) {
+                raven_rt::println!("virtio-blk: recovered a lost completion");
+            }
+            Ok(())
         }
 
         fn info(&self) -> BlockInfo {
