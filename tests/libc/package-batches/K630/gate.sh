@@ -13,9 +13,10 @@
 # (exit 77) stop the run: those are infrastructure failures, not package
 # results. A package that fails to build is recorded and the batch continues.
 #
-# The batch links statically against the integrated sysroot: the package
-# compatibility baseline is the static Raven libc, and a static link keeps
-# configure/try_compile probes independent of the target dynamic loader.
+# The batch links dynamically against the integrated sysroot. The dynamic
+# wrapper compiles with -fPIC and the CMake toolchain links try-compiles as
+# executables, so configure checks such as check_function_exists see the real
+# target symbol surface instead of reporting every probe present.
 #
 # Inputs (all read-only, owned by K600): `libc-world` with `--packages`, the
 # filled `libc/ravenlibc/world.toml` manifest and the owner-supplied sources
@@ -40,11 +41,9 @@ PACKAGES="libarchive libressl mbedtls libsodium gmp libgpg-error-libgcrypt wget 
 EXPECTED=11
 # Declared `needs` of the eleven batch rows: zlib and openssl for libarchive,
 # wget and openssh; bzip2, xz-utils, lz4 and zstd for libarchive; libgpg-error
-# for libgpg-error-libgcrypt. They are built first so the needs graph stages
-# their dest trees into the dependent packages. opensmtpd's libevent dependency
-# is missing from its K600 world row and is therefore reported as a package
-# failure, not hidden.
-DEPS="zlib bzip2 xz-utils lz4 zstd openssl libgpg-error"
+# for libgpg-error-libgcrypt, and libevent for opensmtpd. They are built first
+# so the needs graph stages their dest trees into the dependent packages.
+DEPS="zlib bzip2 xz-utils lz4 zstd openssl libgpg-error libevent"
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
@@ -165,6 +164,20 @@ cat "$(dirname -- "$SYSROOT")/libc.stamp" "$(dirname -- "$SYSROOT")/libc-dso.sta
     exit 2
 }
 
+probe_rc=0
+if [ -x "$OUT/$ARCH/bin/raven-cc" ]; then
+    K630_ARCH="$ARCH" K630_SYSROOT="$SYSROOT" K630_WRAPPER="$OUT/$ARCH/bin/raven-cc" \
+        timeout 120 sh "$script_dir/socket-strict-c99.sh" \
+        >"$EVIDENCE/log/socket-strict-c99.log" 2>&1
+    probe_rc=$?
+    if [ "$probe_rc" -ne 0 ]; then
+        echo "K630: socket strict-C99 probe failed (exit $probe_rc); see log/socket-strict-c99.log" >&2
+    fi
+else
+    probe_rc=2
+    echo "K630: raven-cc wrapper missing at $OUT/$ARCH/bin/raven-cc" >&2
+fi
+
 printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
 : >"$EVIDENCE/commands.log"
 for package in $PACKAGES; do
@@ -190,10 +203,10 @@ build_package() {
     package=$1
     results_dir=$2
     log=$3
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --link static --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $results_dir"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --link dynamic --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $results_dir"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 --link static \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 --link dynamic \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$results_dir" >"$log" 2>&1
     rc=$?
@@ -242,7 +255,7 @@ done
 
 printf 'K630: %d of %d security and archive packages built, %d failed\n' \
     "$built" "$EXPECTED" "$failed"
-if [ "$built" -eq "$EXPECTED" ] && [ "$failed" -eq 0 ]; then
+if [ "$built" -eq "$EXPECTED" ] && [ "$failed" -eq 0 ] && [ "$probe_rc" -eq 0 ]; then
     exit 0
 fi
 exit 1
