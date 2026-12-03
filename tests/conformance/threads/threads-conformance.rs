@@ -243,6 +243,25 @@ fn futex(word: &AtomicU32, op: u32, value: u32, timeout_ns: u64) -> isize {
     }
 }
 
+/// `FUTEX_REQUEUE`: wake `wake` waiters on `word`, move up to `max` of the rest to `target`.
+///
+/// The ABI carries the move maximum in the fourth argument and the destination in the fifth;
+/// both words are live four-byte aligned user addresses for the duration of the call.
+fn futex_requeue(word: &AtomicU32, wake: u32, target: &AtomicU32, max: u32) -> isize {
+    // SAFETY: both words are live four-byte aligned user addresses.
+    unsafe {
+        syscall6(
+            SYS_FUTEX,
+            word.as_ptr() as usize,
+            (FUTEX_REQUEUE | FUTEX_PRIVATE) as usize,
+            wake as usize,
+            max as usize,
+            target.as_ptr() as usize,
+            0,
+        )
+    }
+}
+
 fn yield_now() {
     // SAFETY: YIELD takes no arguments and has no side effect beyond scheduling.
     unsafe {
@@ -507,9 +526,21 @@ fn row_futex_requeue(state: &mut State) {
             .iter()
             .all(|slot| slot.load(Ordering::SeqCst) == 1)
     });
-    // The native `futex(addr, op, val, timeout_ns)` contract has no argument slot for the
-    // destination address or the requeue maximum; a requeue request is the best the ABI permits.
-    let requeue = futex(&REQ_SOURCE, FUTEX_REQUEUE, 1, 0);
+    // The armed flag is set before the waiter enters the kernel, so retry the move until both
+    // waiters are observed on the destination queue. A requeue that loses a waiter never reaches
+    // the expected count, and the bounded loop turns that into a red row rather than a hang.
+    let start = now_ns();
+    let mut moved = 0usize;
+    while moved < 2 && now_ns().saturating_sub(start) < SPIN_DEADLINE_NS {
+        let requeue = futex_requeue(&REQ_SOURCE, 0, &REQ_TARGET, 2);
+        if requeue < 0 {
+            break;
+        }
+        moved = moved.saturating_add(requeue as usize);
+        if moved < 2 {
+            yield_now();
+        }
+    }
     // Wake both queues directly: a correct requeue leaves the source empty and the destination
     // holding both waiters, so these two counts separate "requeue missing" from "wait/wake
     // broken".
@@ -522,14 +553,14 @@ fn row_futex_requeue(state: &mut State) {
         .iter()
         .filter(|slot| slot.load(Ordering::SeqCst) == 0)
         .count();
-    let pass = requeue == 0 && wake_source == 0 && wake_target == 2 && released == 2;
+    let pass = moved == 2 && wake_source == 0 && wake_target == 2 && released == 2;
     state.check(
         "futex-requeue",
         pass,
         format_args!(
-            "armed={} requeue_rc={} expected=0 wake_source={} wake_target={} released={}",
+            "armed={} requeued={} expected=2 wake_source={} wake_target={} released={}",
             flag(armed),
-            requeue,
+            moved,
             wake_source,
             wake_target,
             released
