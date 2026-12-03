@@ -120,10 +120,12 @@ run_gate() {
     no_packages=${2:-0}
     fail_package=${3:-}
     package_arg=${4:-}
+    world_arg=${5:-}
     evidence=$tmp_evidence/$label
     : >"$tmp_evidence/$label.calls"
     env PATH=$tmp/bin:$PATH \
         K637_ARCH=x86_64 \
+        K637_WORLD=$world_arg \
         K637_SYSROOT=$tmp/build/x86_64/sysroot \
         K637_PACKAGES=$tmp/ravenbsd-packages \
         K637_EVIDENCE=$evidence \
@@ -158,6 +160,19 @@ grep -q '^gmp	failed	exit=0$' "$tmp_evidence/one-failed.log" \
 
 run_gate unknown-package 0 "" not-a-package
 check "unknown package fails closed" 2 $?
+
+# A declared world need is one more single named build, staged before the
+# selected package, never a multi-name invocation.
+cat >"$tmp_evidence/world-staging.toml" <<'EOF'
+[[package]]
+name = "gmp"
+needs = ["zlib"]
+EOF
+run_gate needs-stage 0 "" gmp "$tmp_evidence/world-staging.toml"
+check "declared need builds first" 0 $?
+[ "$(tr '\n' ' ' <"$tmp_evidence/needs-stage.calls")" = "zlib gmp " ] \
+    && echo "PASS: dependency staged as one separate single-package build" \
+    || { echo "FAIL: dependency staging order"; failures=$((failures + 1)); }
 
 run_gate default-order
 check "five built packages exit 0" 0 $?
