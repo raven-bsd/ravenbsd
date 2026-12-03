@@ -125,6 +125,7 @@ fn the_dynamic_wrapper_uses_scrt1_and_pie() {
     assert!(script.contains("Scrt1.o"));
     assert!(!script.contains("usr/lib/crt1.o"));
     assert!(script.contains("-pie"));
+    assert!(script.contains("-fPIC"));
     assert!(script.contains("-Wl,-dynamic-linker,/libexec/ld-elf.so.1"));
     assert!(script.contains("-L\"$SYSROOT/lib\""));
 }
