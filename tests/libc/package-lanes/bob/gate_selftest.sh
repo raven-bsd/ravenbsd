@@ -251,6 +251,11 @@ if grep -q -- '--all' "$work/build.log"; then
 else
     pass "one package invocation never uses --all"
 fi
+if grep -q -- '--link static' "$work/build.log"; then
+    pass "one package invocation links the static sysroot"
+else
+    fail "one package invocation does not link the static sysroot"
+fi
 if grep -q '^nginx	built	exit=0$' "$work/evidence-one/results.tsv"; then
     pass "one package records nginx built"
 else
