@@ -2338,8 +2338,8 @@ tarball = "benchmark-1.10.0.tar.gz"
 needs = []
 optional = false
 stresses = "`clock_gettime`, `sched_getaffinity`"
-configure = []
-flag_notes = {}
+configure = ["-DBENCHMARK_ENABLE_TESTING=OFF", "-DBENCHMARK_ENABLE_WERROR=OFF", "-DCMAKE_CXX_FLAGS=-fPIC"]
+flag_notes = { "-DBENCHMARK_ENABLE_TESTING=OFF" = "platform: the package tests need gtest, which is not a staged input of this row; the lane builds and installs the benchmark libraries.", "-DBENCHMARK_ENABLE_WERROR=OFF" = "platform: the package's -Werror policy turns the staged libc++ filesystem header sign-conversion diagnostic into a build failure.", "-DCMAKE_CXX_FLAGS=-fPIC" = "platform: the Raven target link is PIE, so the package objects are compiled PIC." }
 make_args = []
 jobs_make = 4
 tests = "none"
