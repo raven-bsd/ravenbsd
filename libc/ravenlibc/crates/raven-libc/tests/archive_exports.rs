@@ -552,6 +552,8 @@ fn a13_c61_start_link_symbols_are_defined() {
         "__cxa_atexit",
         "atexit",
         "__cxa_finalize",
+        "__cxa_thread_atexit",
+        "__cxa_thread_atexit_impl",
         "__stack_chk_guard",
     ];
     for name in expected {
