@@ -1199,10 +1199,11 @@ version = "7.95+dfsg-3"
 url = "http://deb.debian.org/debian/pool/main/n/nmap/nmap_7.95+dfsg.orig.tar.xz"
 sha256 = "9d8eeeafc4659c7318281abbf561de5e0dc8b127e25c5722fd2775ed89bfb2b1"
 tarball = "nmap_7.95+dfsg.orig.tar.xz"
-needs = ["libpcap"]
+needs = ["libpcap", "lua", "pcre2", "zlib"]
+overlay = "nmap-liblinear.tar.gz"
 optional = false
 stresses = "raw sockets, `getaddrinfo`"
-configure = []
+configure = ["--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
