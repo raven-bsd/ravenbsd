@@ -56,6 +56,10 @@ def parse_args(argv):
         default=0,
         help="fail when the kernel banner to login takes this long; 0 reports only",
     )
+    parser.add_argument(
+        "--trace",
+        help="write elapsed_ms and marker/chunk records for a firmware-floor trace",
+    )
     parser.add_argument("qemu", nargs=argparse.REMAINDER, help="QEMU argv after --")
     args = parser.parse_args(argv)
     if args.qemu and args.qemu[0] == "--":
@@ -118,6 +122,7 @@ def main(argv):
                 break
             time.sleep(0.005)
     log = open(args.log, "wb")
+    trace = open(args.trace, "w", encoding="utf-8") if args.trace else None
     if sock is None:
         stop(process)
         log.close()
@@ -152,11 +157,23 @@ def main(argv):
                 break
             log.write(chunk)
             log.flush()
+            if trace is not None:
+                trace.write(
+                    f"{(time.monotonic_ns() - start) // 1_000_000}\tchunk {len(chunk)} "
+                    f"{bytes(chunk[:48])!r}\n"
+                )
+                trace.flush()
             data.extend(chunk)
             if kernel_ns is None and KERNEL_BANNER in data:
                 kernel_ns = time.monotonic_ns()
+                if trace is not None:
+                    trace.write(f"{(kernel_ns - start) // 1_000_000}\tkernel\n")
+                    trace.flush()
             if not sent_login and MARKER in data:
                 login_ns = time.monotonic_ns()
+                if trace is not None:
+                    trace.write(f"{(login_ns - start) // 1_000_000}\tlogin\n")
+                    trace.flush()
                 try:
                     sock.sendall(LOGIN_USER)
                 except OSError:
@@ -173,6 +190,9 @@ def main(argv):
                 sent_password = True
             if sent_login and PROMPT in data:
                 complete_ns = time.monotonic_ns()
+                if trace is not None:
+                    trace.write(f"{(complete_ns - start) // 1_000_000}\tcomplete\n")
+                    trace.flush()
                 break
     finally:
         try:
@@ -181,6 +201,8 @@ def main(argv):
             pass
         stop(process)
         log.close()
+        if trace is not None:
+            trace.close()
         qemu_stderr.close()
         try:
             os.unlink(sock_path)
