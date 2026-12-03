@@ -2048,6 +2048,7 @@ tarball = "libiconv-1.18.tar.gz"
 needs = []
 optional = false
 stresses = "built over ravenlibc `iconv` (conflict test)"
+cflags = ["-fPIC"]
 configure = []
 flag_notes = {}
 make_args = []
