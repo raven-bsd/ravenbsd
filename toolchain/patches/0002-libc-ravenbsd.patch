@@ -120397,9 +120397,10 @@ index 00000000..150dc435
 +}
 diff --git a/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
 new file mode 100644
-index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
+index 0000000..25bc8a17e51f68ffcfd0d82c2ebbd40578d1686c
 --- /dev/null
-@@ -0,0 +1,2458 @@
++++ b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
+@@ -0,0 +1,2910 @@
 +use crate::prelude::*;
 +
 +pub type wchar_t = i32;
@@ -120436,6 +120437,7 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub type timer_t = *mut c_void;
 +pub type uid_t = u32;
 +pub type gid_t = u32;
++pub type caddr_t = *mut c_char;
 +
 +extern_ty! {
 +    pub enum timezone {}
@@ -120495,6 +120497,16 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +        pub events: u32,
 +        pub u64: u64,
 +        pub _pad: u64,
++    }
++
++    pub struct kevent {
++        pub ident: crate::uintptr_t,
++        pub filter: c_short,
++        pub flags: c_ushort,
++        pub fflags: c_uint,
++        pub data: crate::intptr_t,
++        pub udata: *mut c_void,
++        pub ext: [u64; 4],
 +    }
 +
 +    pub struct fd_set {
@@ -120647,7 +120659,6 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +        pub c_oflag: crate::tcflag_t,
 +        pub c_cflag: crate::tcflag_t,
 +        pub c_lflag: crate::tcflag_t,
-+        pub c_line: crate::cc_t,
 +        pub c_cc: [crate::cc_t; crate::NCCS],
 +        pub c_ispeed: crate::speed_t,
 +        pub c_ospeed: crate::speed_t,
@@ -120782,7 +120793,324 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +        #[cfg(target_pointer_width = "32")]
 +        __unused1: Padding<[c_int; 12]>,
 +    }
++
++    // ifaddrs.h
++    pub struct ifaddrs {
++        pub ifa_next: *mut ifaddrs,
++        pub ifa_name: *mut c_char,
++        pub ifa_flags: c_uint,
++        pub ifa_addr: *mut crate::sockaddr,
++        pub ifa_netmask: *mut crate::sockaddr,
++        pub ifa_dstaddr: *mut crate::sockaddr,
++        pub ifa_data: *mut c_void,
++    }
++
++    // net/if.h
++    pub struct if_nameindex {
++        pub if_index: c_uint,
++        pub if_name: *mut c_char,
++    }
++
++    pub struct ifreq_buffer {
++        pub length: size_t,
++        pub buffer: *mut c_void,
++    }
++
++    pub struct ifreq_nv_req {
++        pub buf_length: c_uint,
++        pub length: c_uint,
++        pub buffer: *mut c_void,
++    }
++
++    pub struct ifa_msghdr {
++        pub ifam_msglen: c_ushort,
++        pub ifam_version: c_uchar,
++        pub ifam_type: c_uchar,
++        pub ifam_addrs: c_int,
++        pub ifam_flags: c_int,
++        pub ifam_index: c_ushort,
++        pub _ifam_spare1: c_ushort,
++        pub ifam_metric: c_int,
++    }
++
++    pub struct ifma_msghdr {
++        pub ifmam_msglen: c_ushort,
++        pub ifmam_version: c_uchar,
++        pub ifmam_type: c_uchar,
++        pub ifmam_addrs: c_int,
++        pub ifmam_flags: c_int,
++        pub ifmam_index: c_ushort,
++        pub _ifmam_spare1: c_ushort,
++    }
++
++    pub struct if_announcemsghdr {
++        pub ifan_msglen: c_ushort,
++        pub ifan_version: c_uchar,
++        pub ifan_type: c_uchar,
++        pub ifan_index: c_ushort,
++        pub ifan_name: [c_char; crate::IFNAMSIZ as usize],
++        pub ifan_what: c_ushort,
++    }
++
++    // net/route.h
++    pub struct rt_metrics {
++        pub rmx_locks: c_ulong,
++        pub rmx_mtu: c_ulong,
++        pub rmx_hopcount: c_ulong,
++        pub rmx_expire: c_ulong,
++        pub rmx_recvpipe: c_ulong,
++        pub rmx_sendpipe: c_ulong,
++        pub rmx_ssthresh: c_ulong,
++        pub rmx_rtt: c_ulong,
++        pub rmx_rttvar: c_ulong,
++        pub rmx_pksent: c_ulong,
++        pub rmx_weight: c_ulong,
++        pub rmx_nhidx: c_ulong,
++        pub rmx_metric: c_ulong,
++        pub rmx_filler: [c_ulong; 1],
++    }
++
++    pub struct rt_msghdr {
++        pub rtm_msglen: c_ushort,
++        pub rtm_version: c_uchar,
++        pub rtm_type: c_uchar,
++        pub rtm_index: c_ushort,
++        pub _rtm_spare1: c_ushort,
++        pub rtm_flags: c_int,
++        pub rtm_addrs: c_int,
++        pub rtm_pid: crate::pid_t,
++        pub rtm_seq: c_int,
++        pub rtm_errno: c_int,
++        pub rtm_fmask: c_int,
++        pub rtm_inits: c_ulong,
++        pub rtm_rmx: rt_metrics,
++    }
 +}
++
++s_no_extra_traits! {
++    pub union __c_anonymous_ifr_ifru {
++        pub ifru_addr: crate::sockaddr,
++        pub ifru_dstaddr: crate::sockaddr,
++        pub ifru_broadaddr: crate::sockaddr,
++        pub ifru_buffer: ifreq_buffer,
++        pub ifru_flags: [c_short; 2],
++        pub ifru_index: c_short,
++        pub ifru_jid: c_int,
++        pub ifru_metric: c_int,
++        pub ifru_mtu: c_int,
++        pub ifru_phys: c_int,
++        pub ifru_media: c_int,
++        pub ifru_data: crate::caddr_t,
++        pub ifru_cap: [c_int; 2],
++        pub ifru_fib: c_uint,
++        pub ifru_vlan_pcp: c_uchar,
++        pub ifru_nv: ifreq_nv_req,
++    }
++
++    pub union __c_anonymous_ifc_ifcu {
++        pub ifcu_buf: crate::caddr_t,
++        pub ifcu_req: *mut ifreq,
++    }
++
++    pub union __c_anonymous_ifi_epoch {
++        pub tt: crate::time_t,
++        pub ph: u64,
++    }
++
++    pub union __c_anonymous_ifi_lastchange {
++        pub tv: crate::timeval,
++        pub ph: __c_anonymous_ifi_lastchange_ph,
++    }
++
++    pub struct __c_anonymous_ifi_lastchange_ph {
++        pub ph1: u64,
++        pub ph2: u64,
++    }
++
++    pub struct ifreq {
++        pub ifr_name: [c_char; crate::IFNAMSIZ as usize],
++        pub ifr_ifru: __c_anonymous_ifr_ifru,
++    }
++
++    pub struct ifconf {
++        pub ifc_len: c_int,
++        pub ifc_ifcu: __c_anonymous_ifc_ifcu,
++    }
++
++    pub struct if_data {
++        pub ifi_type: u8,
++        pub ifi_physical: u8,
++        pub ifi_addrlen: u8,
++        pub ifi_hdrlen: u8,
++        pub ifi_link_state: u8,
++        pub ifi_vhid: u8,
++        pub ifi_datalen: u16,
++        pub ifi_mtu: u32,
++        pub ifi_metric: u32,
++        pub ifi_baudrate: u64,
++        pub ifi_ipackets: u64,
++        pub ifi_ierrors: u64,
++        pub ifi_opackets: u64,
++        pub ifi_oerrors: u64,
++        pub ifi_collisions: u64,
++        pub ifi_ibytes: u64,
++        pub ifi_obytes: u64,
++        pub ifi_imcasts: u64,
++        pub ifi_omcasts: u64,
++        pub ifi_iqdrops: u64,
++        pub ifi_oqdrops: u64,
++        pub ifi_noproto: u64,
++        pub ifi_hwassist: u64,
++        pub __ifi_epoch: __c_anonymous_ifi_epoch,
++        pub __ifi_lastchange: __c_anonymous_ifi_lastchange,
++    }
++
++    pub struct if_msghdr {
++        pub ifm_msglen: c_ushort,
++        pub ifm_version: c_uchar,
++        pub ifm_type: c_uchar,
++        pub ifm_addrs: c_int,
++        pub ifm_flags: c_int,
++        pub ifm_index: c_ushort,
++        pub _ifm_spare1: c_ushort,
++        pub ifm_data: if_data,
++    }
++
++    pub struct if_msghdrl {
++        pub ifm_msglen: c_ushort,
++        pub ifm_version: c_uchar,
++        pub ifm_type: c_uchar,
++        pub ifm_addrs: c_int,
++        pub ifm_flags: c_int,
++        pub ifm_index: c_ushort,
++        pub _ifm_spare1: c_ushort,
++        pub ifm_len: c_ushort,
++        pub ifm_data_off: c_ushort,
++        pub _ifm_spare2: c_int,
++        pub ifm_data: if_data,
++    }
++
++    pub struct ifa_msghdrl {
++        pub ifam_msglen: c_ushort,
++        pub ifam_version: c_uchar,
++        pub ifam_type: c_uchar,
++        pub ifam_addrs: c_int,
++        pub ifam_flags: c_int,
++        pub ifam_index: c_ushort,
++        pub _ifam_spare1: c_ushort,
++        pub ifam_len: c_ushort,
++        pub ifam_data_off: c_ushort,
++        pub ifam_metric: c_int,
++        pub ifam_data: if_data,
++    }
++}
++// net/if.h
++pub const IF_MAXUNIT: c_int = 0x7fff;
++pub const IFF_UP: c_int = 0x1;
++pub const IFF_BROADCAST: c_int = 0x2;
++pub const IFF_DEBUG: c_int = 0x4;
++pub const IFF_LOOPBACK: c_int = 0x8;
++pub const IFF_POINTOPOINT: c_int = 0x10;
++pub const IFF_NEEDSEPOCH: c_int = 0x20;
++pub const IFF_DRV_RUNNING: c_int = 0x40;
++pub const IFF_NOARP: c_int = 0x80;
++pub const IFF_PROMISC: c_int = 0x100;
++pub const IFF_ALLMULTI: c_int = 0x200;
++pub const IFF_DRV_OACTIVE: c_int = 0x400;
++pub const IFF_SIMPLEX: c_int = 0x800;
++pub const IFF_LINK0: c_int = 0x1000;
++pub const IFF_LINK1: c_int = 0x2000;
++pub const IFF_LINK2: c_int = 0x4000;
++pub const IFF_ALTPHYS: c_int = IFF_LINK2;
++pub const IFF_MULTICAST: c_int = 0x8000;
++pub const IFF_CANTCONFIG: c_int = 0x10000;
++pub const IFF_PPROMISC: c_int = 0x20000;
++pub const IFF_MONITOR: c_int = 0x40000;
++pub const IFF_STATICARP: c_int = 0x80000;
++pub const IFF_STICKYARP: c_int = 0x100000;
++pub const IFF_DYING: c_int = 0x200000;
++pub const IFF_PALLMULTI: c_int = 0x800000;
++pub const IFF_NETLINK_1: c_int = 0x1000000;
++pub const IFF_RUNNING: c_int = IFF_DRV_RUNNING;
++pub const IFF_OACTIVE: c_int = IFF_DRV_OACTIVE;
++pub const IFAN_ARRIVAL: c_int = 0;
++pub const IFAN_DEPARTURE: c_int = 1;
++pub const IFSTATMAX: c_int = 800;
++
++// net/route.h
++pub const RTM_RTTUNIT: c_int = 1_000_000;
++pub const RT_DEFAULT_WEIGHT: c_int = 1;
++pub const RT_DEFAULT_METRIC: c_int = 1;
++pub const RT_WILDCARD_METRIC: c_int = 0;
++pub const RT_DEFAULT_FIB: c_int = 0;
++pub const RT_ALL_FIBS: c_int = -1;
++pub const RTF_UP: c_int = 0x1;
++pub const RTF_GATEWAY: c_int = 0x2;
++pub const RTF_HOST: c_int = 0x4;
++pub const RTF_REJECT: c_int = 0x8;
++pub const RTF_DYNAMIC: c_int = 0x10;
++pub const RTF_MODIFIED: c_int = 0x20;
++pub const RTF_DONE: c_int = 0x40;
++pub const RTF_XRESOLVE: c_int = 0x200;
++pub const RTF_LLINFO: c_int = 0x400;
++pub const RTF_LLDATA: c_int = 0x400;
++pub const RTF_STATIC: c_int = 0x800;
++pub const RTF_BLACKHOLE: c_int = 0x1000;
++pub const RTF_PROTO2: c_int = 0x4000;
++pub const RTF_PROTO1: c_int = 0x8000;
++pub const RTF_PROTO3: c_int = 0x40000;
++pub const RTF_FIXEDMTU: c_int = 0x80000;
++pub const RTF_PINNED: c_int = 0x100000;
++pub const RTF_LOCAL: c_int = 0x200000;
++pub const RTF_BROADCAST: c_int = 0x400000;
++pub const RTF_MULTICAST: c_int = 0x800000;
++pub const RTF_STICKY: c_int = 0x10000000;
++pub const RTM_ADD: c_int = 0x1;
++pub const RTM_DELETE: c_int = 0x2;
++pub const RTM_CHANGE: c_int = 0x3;
++pub const RTM_GET: c_int = 0x4;
++pub const RTM_LOSING: c_int = 0x5;
++pub const RTM_REDIRECT: c_int = 0x6;
++pub const RTM_MISS: c_int = 0x7;
++pub const RTM_LOCK: c_int = 0x8;
++pub const RTM_RESOLVE: c_int = 0xb;
++pub const RTM_NEWADDR: c_int = 0xc;
++pub const RTM_DELADDR: c_int = 0xd;
++pub const RTM_IFINFO: c_int = 0xe;
++pub const RTM_NEWMADDR: c_int = 0xf;
++pub const RTM_DELMADDR: c_int = 0x10;
++pub const RTM_IFANNOUNCE: c_int = 0x11;
++pub const RTM_IEEE80211: c_int = 0x12;
++pub const RTM_IPFWLOG: c_int = 0x13;
++pub const RTM_VERSION: c_int = 5;
++pub const RTV_MTU: c_int = 0x1;
++pub const RTV_HOPCOUNT: c_int = 0x2;
++pub const RTV_EXPIRE: c_int = 0x4;
++pub const RTV_RPIPE: c_int = 0x8;
++pub const RTV_SPIPE: c_int = 0x10;
++pub const RTV_SSTHRESH: c_int = 0x20;
++pub const RTV_RTT: c_int = 0x40;
++pub const RTV_RTTVAR: c_int = 0x80;
++pub const RTV_WEIGHT: c_int = 0x100;
++pub const RTV_METRIC: c_int = 0x200;
++pub const RTA_DST: c_int = 0x1;
++pub const RTA_GATEWAY: c_int = 0x2;
++pub const RTA_NETMASK: c_int = 0x4;
++pub const RTA_GENMASK: c_int = 0x8;
++pub const RTA_IFP: c_int = 0x10;
++pub const RTA_IFA: c_int = 0x20;
++pub const RTA_AUTHOR: c_int = 0x40;
++pub const RTA_BRD: c_int = 0x80;
++pub const RTAX_DST: c_int = 0;
++pub const RTAX_GATEWAY: c_int = 1;
++pub const RTAX_NETMASK: c_int = 2;
++pub const RTAX_GENMASK: c_int = 3;
++pub const RTAX_IFP: c_int = 4;
++pub const RTAX_IFA: c_int = 5;
++pub const RTAX_AUTHOR: c_int = 6;
++pub const RTAX_BRD: c_int = 7;
++pub const RTAX_MAX: c_int = 8;
++
 +const _PTHREAD_ATTR_SIZE: usize = 56;
 +const _PTHREAD_RWLOCKATTR_SIZE: usize = 8;
 +const _PTHREAD_RWLOCK_SIZE: usize = 56;
@@ -120844,6 +121172,68 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +
 +pub const UTSLENGTH: usize = 256;
 +
++// sys/event.h (S743 declared kqueue subset: READ, WRITE, TIMER, USER, PROC with NOTE_EXIT).
++pub const EVFILT_READ: c_short = -1;
++pub const EVFILT_WRITE: c_short = -2;
++pub const EVFILT_AIO: c_short = -3;
++pub const EVFILT_VNODE: c_short = -4;
++pub const EVFILT_PROC: c_short = -5;
++pub const EVFILT_SIGNAL: c_short = -6;
++pub const EVFILT_TIMER: c_short = -7;
++pub const EVFILT_PROCDESC: c_short = -8;
++pub const EVFILT_FS: c_short = -9;
++pub const EVFILT_LIO: c_short = -10;
++pub const EVFILT_USER: c_short = -11;
++pub const EVFILT_SENDFILE: c_short = -12;
++pub const EVFILT_EMPTY: c_short = -13;
++pub const EVFILT_JAIL: c_short = -14;
++pub const EVFILT_JAILDESC: c_short = -15;
++pub const EVFILT_SYSCOUNT: c_short = 15;
++
++pub const EV_ADD: c_ushort = 0x0001;
++pub const EV_DELETE: c_ushort = 0x0002;
++pub const EV_ENABLE: c_ushort = 0x0004;
++pub const EV_DISABLE: c_ushort = 0x0008;
++pub const EV_ONESHOT: c_ushort = 0x0010;
++pub const EV_CLEAR: c_ushort = 0x0020;
++pub const EV_RECEIPT: c_ushort = 0x0040;
++pub const EV_DISPATCH: c_ushort = 0x0080;
++pub const EV_FORCEONESHOT: c_ushort = 0x0100;
++pub const EV_KEEPUDATA: c_ushort = 0x0200;
++pub const EV_SYSFLAGS: c_ushort = 0xf000;
++pub const EV_DROP: c_ushort = 0x1000;
++pub const EV_FLAG1: c_ushort = 0x2000;
++pub const EV_FLAG2: c_ushort = 0x4000;
++pub const EV_EOF: c_ushort = 0x8000;
++pub const EV_ERROR: c_ushort = 0x4000;
++
++pub const NOTE_FFNOP: c_uint = 0x0000_0000;
++pub const NOTE_FFAND: c_uint = 0x4000_0000;
++pub const NOTE_FFOR: c_uint = 0x8000_0000;
++pub const NOTE_FFCOPY: c_uint = 0xc000_0000;
++pub const NOTE_FFCTRLMASK: c_uint = 0xc000_0000;
++pub const NOTE_FFLAGSMASK: c_uint = 0x00ff_ffff;
++pub const NOTE_TRIGGER: c_uint = 0x0100_0000;
++
++pub const NOTE_LOWAT: c_uint = 0x0001;
++pub const NOTE_FILE_POLL: c_uint = 0x0002;
++
++pub const NOTE_EXIT: c_uint = 0x8000_0000;
++pub const NOTE_FORK: c_uint = 0x4000_0000;
++pub const NOTE_EXEC: c_uint = 0x2000_0000;
++pub const NOTE_TRACK: c_uint = 0x0000_0001;
++pub const NOTE_TRACKERR: c_uint = 0x0000_0002;
++pub const NOTE_CHILD: c_uint = 0x0000_0004;
++
++pub const NOTE_SECONDS: c_uint = 0x0000_0001;
++pub const NOTE_MSECONDS: c_uint = 0x0000_0002;
++pub const NOTE_USECONDS: c_uint = 0x0000_0004;
++pub const NOTE_NSECONDS: c_uint = 0x0000_0008;
++pub const NOTE_ABSTIME: c_uint = 0x0000_0010;
++
++pub const KQUEUE_CLOEXEC: c_uint = 0x0000_0001;
++pub const KQUEUE_CPONFORK: c_uint = 0x0000_0002;
++
 +// intentionally not public, only used for fd_set
 +cfg_if! {
 +    if #[cfg(target_pointer_width = "32")] {
@@ -120857,6 +121247,7 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +
 +// limits.h
 +pub const PATH_MAX: c_int = 4096;
++pub const IOV_MAX: c_int = 1024;
 +
 +// fcntl.h
 +
@@ -120878,8 +121269,13 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +
 +pub const F_ADD_SEALS: i32 = 19;
 +pub const F_CANCELLK: i32 = 33;
++pub const F_DUP2FD: i32 = 10;
++pub const F_DUP2FD_CLOEXEC: i32 = 18;
++pub const F_DUP3FD: i32 = 24;
++pub const F_DUP3FD_SHIFT: i32 = 16;
 +pub const F_DUPFD: i32 = 0;
 +pub const F_DUPFD_CLOEXEC: i32 = 17;
++pub const F_DUPFD_CLOFORK: i32 = 23;
 +pub const F_GETFD: i32 = 1;
 +pub const F_GETFL: i32 = 3;
 +pub const F_GETLEASE: i32 = 35;
@@ -120893,16 +121289,23 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const F_GET_FILE_RW_HINT: i32 = 41;
 +pub const F_GET_RW_HINT: i32 = 39;
 +pub const F_GET_SEALS: i32 = 20;
++pub const F_ISUNIONSTACK: i32 = 21;
++pub const F_KINFO: i32 = 22;
 +pub const F_LOCK: i32 = 1;
 +pub const F_NOTIFY: i32 = 36;
 +pub const F_OFD_GETLK: i32 = 30;
 +pub const F_OFD_SETLK: i32 = 31;
 +pub const F_OFD_SETLKW: i32 = 32;
++pub const F_OGETLK: i32 = 7;
 +pub const F_OK: i32 = 0;
++pub const F_OSETLK: i32 = 8;
++pub const F_OSETLKW: i32 = 9;
 +pub const F_OWNER_GID: i32 = 2;
 +pub const F_OWNER_PGRP: i32 = 2;
 +pub const F_OWNER_PID: i32 = 1;
 +pub const F_OWNER_TID: i32 = 0;
++pub const F_RDAHEAD: i32 = 16;
++pub const F_READAHEAD: i32 = 15;
 +pub const F_RDLCK: i32 = 1;
 +pub const F_SEAL_FUTURE_WRITE: i32 = 16;
 +pub const F_SEAL_GROW: i32 = 4;
@@ -120916,6 +121319,7 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const F_SETLK64: i32 = F_SETLK;
 +pub const F_SETLKW: i32 = 13;
 +pub const F_SETLKW64: i32 = F_SETLKW;
++pub const F_SETLK_REMOTE: i32 = 14;
 +pub const F_SETOWN: i32 = 6;
 +pub const F_SETOWN_EX: i32 = 27;
 +pub const F_SETPIPE_SZ: i32 = 37;
@@ -121314,19 +121718,6 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const S_IWOTH: crate::mode_t = 0o0002;
 +pub const S_IXOTH: crate::mode_t = 0o0001;
 +
-+// FreeBSD st_flags (sys/sys/stat.h, BSD-3-Clause).
-+pub const UF_SETTABLE: c_ulong = 0x0000ffff;
-+pub const UF_NODUMP: c_ulong = 0x00000001;
-+pub const UF_IMMUTABLE: c_ulong = 0x00000002;
-+pub const UF_APPEND: c_ulong = 0x00000004;
-+pub const UF_OPAQUE: c_ulong = 0x00000008;
-+pub const UF_NOUNLINK: c_ulong = 0x00000010;
-+pub const SF_SETTABLE: c_ulong = 0xffff0000;
-+pub const SF_ARCHIVED: c_ulong = 0x00010000;
-+pub const SF_IMMUTABLE: c_ulong = 0x00020000;
-+pub const SF_APPEND: c_ulong = 0x00040000;
-+pub const SF_NOUNLINK: c_ulong = 0x00100000;
-+
 +pub const ST_RDONLY: c_ulong = 1;
 +pub const ST_NOSUID: c_ulong = 2;
 +
@@ -121336,21 +121727,27 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +
 +// sys/ioctl.h
 +// FIXME(redox): relibc {
-+pub const FIONREAD: c_ulong = 0x541B;
-+pub const FIONBIO: c_ulong = 0x5421;
-+pub const FIOCLEX: c_ulong = 0x5451;
++pub const FIONREAD: c_ulong = 0x4004_667f;
++pub const FIONBIO: c_ulong = 0x8004_667e;
++pub const FIOASYNC: c_ulong = 0x8004_667d;
++pub const FIOCLEX: c_ulong = 0x2000_6601;
++pub const FIONCLEX: c_ulong = 0x2000_6602;
 +// }
 +pub const TCGETS: c_ulong = 0x5401;
 +pub const TCSETS: c_ulong = 0x5402;
 +pub const TCFLSH: c_ulong = 0x540B;
-+pub const TIOCSCTTY: c_ulong = 0x540E;
-+pub const TIOCGPGRP: c_ulong = 0x540F;
-+pub const TIOCSPGRP: c_ulong = 0x5410;
-+pub const TIOCGWINSZ: c_ulong = 0x5413;
-+pub const TIOCSWINSZ: c_ulong = 0x5414;
-+pub const TIOCEXCL: c_ulong = 0x540C;
-+pub const TIOCNXCL: c_ulong = 0x540D;
-+pub const TIOCNOTTY: c_ulong = 0x5422;
++pub const TIOCGETA: c_ulong = 0x402c_7413;
++pub const TIOCSETA: c_ulong = 0x802c_7414;
++pub const TIOCSETAW: c_ulong = 0x802c_7415;
++pub const TIOCSETAF: c_ulong = 0x802c_7416;
++pub const TIOCSCTTY: c_ulong = 0x2000_7461;
++pub const TIOCGPGRP: c_ulong = 0x4004_7477;
++pub const TIOCSPGRP: c_ulong = 0x8004_7476;
++pub const TIOCGWINSZ: c_ulong = 0x4008_7468;
++pub const TIOCSWINSZ: c_ulong = 0x8008_7467;
++pub const TIOCEXCL: c_ulong = 0x2000_740d;
++pub const TIOCNXCL: c_ulong = 0x2000_740e;
++pub const TIOCNOTTY: c_ulong = 0x2000_7471;
 +pub const TCSBRK: c_ulong = 0x5409;
 +pub const TCXONC: c_ulong = 0x540A;
 +
@@ -121488,47 +121885,48 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const SOMAXCONN: c_int = 4096;
 +
 +// sys/termios.h
-+pub const VEOF: usize = 4;
-+pub const VEOL: usize = 11;
-+pub const VEOL2: usize = 16;
-+pub const VERASE: usize = 2;
-+pub const VWERASE: usize = 14;
-+pub const VKILL: usize = 3;
-+pub const VREPRINT: usize = 12;
-+pub const VSWTC: usize = 7;
-+pub const VINTR: usize = 0;
-+pub const VQUIT: usize = 1;
++pub const VEOF: usize = 0;
++pub const VEOL: usize = 1;
++pub const VEOL2: usize = 2;
++pub const VERASE: usize = 3;
++pub const VWERASE: usize = 4;
++pub const VKILL: usize = 5;
++pub const VREPRINT: usize = 6;
++pub const VERASE2: usize = 7;
++pub const VINTR: usize = 8;
++pub const VQUIT: usize = 9;
 +pub const VSUSP: usize = 10;
-+pub const VSTART: usize = 8;
-+pub const VSTOP: usize = 9;
-+pub const VLNEXT: usize = 15;
-+pub const VDISCARD: usize = 13;
-+pub const VMIN: usize = 6;
-+pub const VTIME: usize = 5;
-+pub const NCCS: usize = 32;
++pub const VDSUSP: usize = 11;
++pub const VSTART: usize = 12;
++pub const VSTOP: usize = 13;
++pub const VLNEXT: usize = 14;
++pub const VDISCARD: usize = 15;
++pub const VMIN: usize = 16;
++pub const VTIME: usize = 17;
++pub const VSTATUS: usize = 18;
++pub const NCCS: usize = 20;
 +
-+pub const IGNBRK: crate::tcflag_t = 0o000_001;
-+pub const BRKINT: crate::tcflag_t = 0o000_002;
-+pub const IGNPAR: crate::tcflag_t = 0o000_004;
-+pub const PARMRK: crate::tcflag_t = 0o000_010;
-+pub const INPCK: crate::tcflag_t = 0o000_020;
-+pub const ISTRIP: crate::tcflag_t = 0o000_040;
-+pub const INLCR: crate::tcflag_t = 0o000_100;
-+pub const IGNCR: crate::tcflag_t = 0o000_200;
-+pub const ICRNL: crate::tcflag_t = 0o000_400;
-+pub const IUCLC: crate::tcflag_t = 0o001_000;
-+pub const IXON: crate::tcflag_t = 0o002_000;
-+pub const IXANY: crate::tcflag_t = 0o004_000;
-+pub const IXOFF: crate::tcflag_t = 0o010_000;
-+pub const IMAXBEL: crate::tcflag_t = 0o020_000;
-+pub const IUTF8: crate::tcflag_t = 0o040_000;
++pub const IGNBRK: crate::tcflag_t = 0x0000_0001;
++pub const BRKINT: crate::tcflag_t = 0x0000_0002;
++pub const IGNPAR: crate::tcflag_t = 0x0000_0004;
++pub const PARMRK: crate::tcflag_t = 0x0000_0008;
++pub const INPCK: crate::tcflag_t = 0x0000_0010;
++pub const ISTRIP: crate::tcflag_t = 0x0000_0020;
++pub const INLCR: crate::tcflag_t = 0x0000_0040;
++pub const IGNCR: crate::tcflag_t = 0x0000_0080;
++pub const ICRNL: crate::tcflag_t = 0x0000_0100;
++pub const IXON: crate::tcflag_t = 0x0000_0200;
++pub const IXOFF: crate::tcflag_t = 0x0000_0400;
++pub const IXANY: crate::tcflag_t = 0x0000_0800;
++pub const IMAXBEL: crate::tcflag_t = 0x0000_2000;
++pub const IUTF8: crate::tcflag_t = 0x0000_4000;
 +
-+pub const OPOST: crate::tcflag_t = 0o000_001;
-+pub const OLCUC: crate::tcflag_t = 0o000_002;
-+pub const ONLCR: crate::tcflag_t = 0o000_004;
-+pub const OCRNL: crate::tcflag_t = 0o000_010;
-+pub const ONOCR: crate::tcflag_t = 0o000_020;
-+pub const ONLRET: crate::tcflag_t = 0o000_040;
++pub const OPOST: crate::tcflag_t = 0x0000_0001;
++pub const ONLCR: crate::tcflag_t = 0x0000_0002;
++pub const ONOEOT: crate::tcflag_t = 0x0000_0008;
++pub const OCRNL: crate::tcflag_t = 0x0000_0010;
++pub const ONOCR: crate::tcflag_t = 0x0000_0020;
++pub const ONLRET: crate::tcflag_t = 0x0000_0040;
 +pub const OFILL: crate::tcflag_t = 0o000_100;
 +pub const OFDEL: crate::tcflag_t = 0o000_200;
 +pub const NLDLY: crate::tcflag_t = 0o000_400;
@@ -121539,11 +121937,11 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const CR1: crate::tcflag_t = 0o001_000;
 +pub const CR2: crate::tcflag_t = 0o002_000;
 +pub const CR3: crate::tcflag_t = 0o003_000;
-+pub const TABDLY: crate::tcflag_t = 0o014_000;
++pub const TABDLY: crate::tcflag_t = 0x0000_0004;
 +pub const TAB0: crate::tcflag_t = 0o000_000;
 +pub const TAB1: crate::tcflag_t = 0o004_000;
 +pub const TAB2: crate::tcflag_t = 0o010_000;
-+pub const TAB3: crate::tcflag_t = 0o014_000;
++pub const TAB3: crate::tcflag_t = 0x0000_0004;
 +pub const BSDLY: crate::tcflag_t = 0o020_000;
 +pub const BS0: crate::tcflag_t = 0o000_000;
 +pub const BS1: crate::tcflag_t = 0o020_000;
@@ -121555,88 +121953,98 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const VT1: crate::tcflag_t = 0o040_000;
 +pub const XTABS: crate::tcflag_t = 0o014_000;
 +
-+pub const B0: speed_t = 0o000_000;
-+pub const B50: speed_t = 0o000_001;
-+pub const B75: speed_t = 0o000_002;
-+pub const B110: speed_t = 0o000_003;
-+pub const B134: speed_t = 0o000_004;
-+pub const B150: speed_t = 0o000_005;
-+pub const B200: speed_t = 0o000_006;
-+pub const B300: speed_t = 0o000_007;
-+pub const B600: speed_t = 0o000_010;
-+pub const B1200: speed_t = 0o000_011;
-+pub const B1800: speed_t = 0o000_012;
-+pub const B2400: speed_t = 0o000_013;
-+pub const B4800: speed_t = 0o000_014;
++pub const B0: speed_t = 0;
++pub const B50: speed_t = 50;
++pub const B75: speed_t = 75;
++pub const B110: speed_t = 110;
++pub const B134: speed_t = 134;
++pub const B150: speed_t = 150;
++pub const B200: speed_t = 200;
++pub const B300: speed_t = 300;
++pub const B600: speed_t = 600;
++pub const B1200: speed_t = 1200;
++pub const B1800: speed_t = 1800;
++pub const B2400: speed_t = 2400;
++pub const B4800: speed_t = 4800;
++pub const B9600: speed_t = 9600;
++pub const B19200: speed_t = 19200;
++pub const B38400: speed_t = 38400;
 +pub const B7200: speed_t = 7200;
-+pub const B9600: speed_t = 0o000_015;
-+pub const B19200: speed_t = 0o000_016;
-+pub const B38400: speed_t = 0o000_017;
-+pub const B57600: speed_t = 0o010_001;
-+pub const B115200: speed_t = 0o010_002;
-+pub const B230400: speed_t = 0o010_003;
-+pub const B460800: speed_t = 0o010_004;
-+pub const B500000: speed_t = 0o010_005;
-+pub const B576000: speed_t = 0o010_006;
-+pub const B921600: speed_t = 0o010_007;
-+pub const B1000000: speed_t = 0o010_010;
-+pub const B1152000: speed_t = 0o010_011;
-+pub const B1500000: speed_t = 0o010_012;
-+pub const B2000000: speed_t = 0o010_013;
-+pub const B2500000: speed_t = 0o010_014;
-+pub const B3000000: speed_t = 0o010_015;
-+pub const B3500000: speed_t = 0o010_016;
-+pub const B4000000: speed_t = 0o010_017;
++pub const B14400: speed_t = 14400;
++pub const B28800: speed_t = 28800;
++pub const B57600: speed_t = 57600;
++pub const B76800: speed_t = 76800;
++pub const B115200: speed_t = 115200;
++pub const B230400: speed_t = 230400;
++pub const B460800: speed_t = 460800;
++pub const B500000: speed_t = 500000;
++pub const B921600: speed_t = 921600;
++pub const B1000000: speed_t = 1000000;
++pub const B1500000: speed_t = 1500000;
++pub const B2000000: speed_t = 2000000;
++pub const B2500000: speed_t = 2500000;
++pub const B3000000: speed_t = 3000000;
++pub const B3500000: speed_t = 3500000;
++pub const B4000000: speed_t = 4000000;
 +
-+pub const CSIZE: crate::tcflag_t = 0o000_060;
-+pub const CS5: crate::tcflag_t = 0o000_000;
-+pub const CS6: crate::tcflag_t = 0o000_020;
-+pub const CS7: crate::tcflag_t = 0o000_040;
-+pub const CS8: crate::tcflag_t = 0o000_060;
++pub const CIGNORE: crate::tcflag_t = 0x0000_0001;
++pub const CSIZE: crate::tcflag_t = 0x0000_0300;
++pub const CS5: crate::tcflag_t = 0x0000_0000;
++pub const CS6: crate::tcflag_t = 0x0000_0100;
++pub const CS7: crate::tcflag_t = 0x0000_0200;
++pub const CS8: crate::tcflag_t = 0x0000_0300;
 +
-+pub const CSTOPB: crate::tcflag_t = 0o000_100;
-+pub const CREAD: crate::tcflag_t = 0o000_200;
-+pub const PARENB: crate::tcflag_t = 0o000_400;
-+pub const PARODD: crate::tcflag_t = 0o001_000;
-+pub const HUPCL: crate::tcflag_t = 0o002_000;
-+pub const CLOCAL: crate::tcflag_t = 0o004_000;
++pub const CSTOPB: crate::tcflag_t = 0x0000_0400;
++pub const CREAD: crate::tcflag_t = 0x0000_0800;
++pub const PARENB: crate::tcflag_t = 0x0000_1000;
++pub const PARODD: crate::tcflag_t = 0x0000_2000;
++pub const HUPCL: crate::tcflag_t = 0x0000_4000;
++pub const CLOCAL: crate::tcflag_t = 0x0000_8000;
++pub const CCTS_OFLOW: crate::tcflag_t = 0x0001_0000;
++pub const CRTS_IFLOW: crate::tcflag_t = 0x0002_0000;
++pub const CRTSCTS: crate::tcflag_t = 0x0003_0000;
++pub const CDTR_IFLOW: crate::tcflag_t = 0x0004_0000;
++pub const CDSR_OFLOW: crate::tcflag_t = 0x0008_0000;
++pub const CCAR_OFLOW: crate::tcflag_t = 0x0010_0000;
++pub const CNO_RTSDTR: crate::tcflag_t = 0x0020_0000;
 +pub const CBAUD: crate::tcflag_t = 0o010_017;
 +pub const EXTA: speed_t = B19200;
 +pub const EXTB: speed_t = B38400;
 +pub const CBAUDEX: crate::tcflag_t = 0o010_000;
 +pub const CIBAUD: crate::tcflag_t = 0o020_036_000_00;
 +pub const CMSPAR: crate::tcflag_t = 0o100_000_000_00;
-+pub const CRTSCTS: crate::tcflag_t = 0o200_000_000_00;
 +
-+pub const ISIG: crate::tcflag_t = 0o000_001;
-+pub const ICANON: crate::tcflag_t = 0o000_002;
-+pub const ECHO: crate::tcflag_t = 0o000_010;
-+pub const ECHOE: crate::tcflag_t = 0o000_020;
-+pub const ECHOK: crate::tcflag_t = 0o000_040;
-+pub const ECHONL: crate::tcflag_t = 0o000_100;
-+pub const NOFLSH: crate::tcflag_t = 0o000_200;
-+pub const TOSTOP: crate::tcflag_t = 0o000_400;
-+pub const IEXTEN: crate::tcflag_t = 0o100_000;
++pub const ECHOKE: crate::tcflag_t = 0x0000_0001;
++pub const ECHOE: crate::tcflag_t = 0x0000_0002;
++pub const ECHOK: crate::tcflag_t = 0x0000_0004;
++pub const ECHO: crate::tcflag_t = 0x0000_0008;
++pub const ECHONL: crate::tcflag_t = 0x0000_0010;
++pub const ECHOPRT: crate::tcflag_t = 0x0000_0020;
++pub const ECHOCTL: crate::tcflag_t = 0x0000_0040;
++pub const ISIG: crate::tcflag_t = 0x0000_0080;
++pub const ICANON: crate::tcflag_t = 0x0000_0100;
++pub const ALTWERASE: crate::tcflag_t = 0x0000_0200;
++pub const IEXTEN: crate::tcflag_t = 0x0000_0400;
++pub const EXTPROC: crate::tcflag_t = 0x0000_0800;
++pub const TOSTOP: crate::tcflag_t = 0x0040_0000;
++pub const FLUSHO: crate::tcflag_t = 0x0080_0000;
++pub const NOKERNINFO: crate::tcflag_t = 0x0200_0000;
++pub const PENDIN: crate::tcflag_t = 0x2000_0000;
++pub const NOFLSH: crate::tcflag_t = 0x8000_0000;
 +pub const XCASE: crate::tcflag_t = 0o000_004;
-+pub const ECHOCTL: crate::tcflag_t = 0o001_000;
-+pub const ECHOPRT: crate::tcflag_t = 0o002_000;
-+pub const ECHOKE: crate::tcflag_t = 0o004_000;
-+pub const FLUSHO: crate::tcflag_t = 0o010_000;
-+pub const PENDIN: crate::tcflag_t = 0o040_000;
-+pub const EXTPROC: crate::tcflag_t = 0o200_000;
 +
-+pub const TCOOFF: c_int = 0;
-+pub const TCOON: c_int = 1;
-+pub const TCIOFF: c_int = 2;
-+pub const TCION: c_int = 3;
-+pub const TCIFLUSH: c_int = 0;
-+pub const TCOFLUSH: c_int = 1;
-+pub const TCIOFLUSH: c_int = 2;
++pub const TCOOFF: c_int = 1;
++pub const TCOON: c_int = 2;
++pub const TCIOFF: c_int = 3;
++pub const TCION: c_int = 4;
++pub const TCIFLUSH: c_int = 1;
++pub const TCOFLUSH: c_int = 2;
++pub const TCIOFLUSH: c_int = 3;
 +pub const TCSANOW: c_int = 0;
 +pub const TCSADRAIN: c_int = 1;
 +pub const TCSAFLUSH: c_int = 2;
 +
-+pub const _POSIX_VDISABLE: crate::cc_t = 0;
++pub const _POSIX_VDISABLE: crate::cc_t = 0xff;
 +
 +
 +// signal.h sigevent values
@@ -122056,10 +122464,41 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +}
 +
 +#[allow(dead_code)] // std does not call every declared entry point yet.
++// FreeBSD file flags, line-discipline/termios constants and the pathconf row that
++// nix's FreeBSD-compatible code expects. Values and types are taken from the
++// permissive FreeBSD libc definitions in this same crate (`unix/bsd` and
++// `unix/bsd/freebsdlike`); the native ABI model does not list them because no
++// S746 record or canonical constant group owns them yet.
++pub const UF_NODUMP: c_ulong = 0x00000001;
++pub const UF_IMMUTABLE: c_ulong = 0x00000002;
++pub const UF_APPEND: c_ulong = 0x00000004;
++pub const UF_OPAQUE: c_ulong = 0x00000008;
++pub const UF_NOUNLINK: c_ulong = 0x00000010;
++pub const UF_SETTABLE: c_ulong = 0x0000ffff;
++pub const SF_ARCHIVED: c_ulong = 0x00010000;
++pub const SF_IMMUTABLE: c_ulong = 0x00020000;
++pub const SF_APPEND: c_ulong = 0x00040000;
++pub const SF_NOUNLINK: c_ulong = 0x00100000;
++pub const SF_SETTABLE: c_ulong = 0xffff0000;
++
++pub const OXTABS: crate::tcflag_t = 0x4;
++pub const MDMBUF: crate::tcflag_t = 0x00100000;
++pub const _PC_MIN_HOLE_SIZE: c_int = 21;
++
 +extern "C" {
 +    // errno.h
 +    pub fn __errno_location() -> *mut c_int;
 +    pub fn strerror_r(errnum: c_int, buf: *mut c_char, buflen: size_t) -> c_int;
++
++    // ifaddrs.h
++    pub fn getifaddrs(ifap: *mut *mut ifaddrs) -> c_int;
++    pub fn freeifaddrs(ifa: *mut ifaddrs);
++
++    // net/if.h
++    pub fn if_nametoindex(ifname: *const c_char) -> c_uint;
++    pub fn if_indextoname(ifindex: c_uint, ifname: *mut c_char) -> *mut c_char;
++    pub fn if_nameindex() -> *mut if_nameindex;
++    pub fn if_freenameindex(ptr: *mut if_nameindex);
 +
 +    // langinfo.h
 +    pub fn nl_langinfo(item: nl_item) -> *mut c_char;
@@ -122087,7 +122526,9 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +    pub fn daemon(nochdir: c_int, noclose: c_int) -> c_int;
 +
 +    // grp.h
-+    pub fn setgroups(size: size_t, ptr: *const crate::gid_t) -> c_int;
++    pub fn setgroups(ngroups: c_int, ptr: *const crate::gid_t) -> c_int;
++    pub fn eaccess(path: *const c_char, mode: c_int) -> c_int;
++    pub fn chflags(path: *const c_char, flags: c_ulong) -> c_int;
 +    pub fn initgroups(user: *const c_char, group: crate::gid_t) -> c_int;
 +
 +    // sys/stat.h
@@ -122259,6 +122700,18 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +    ) -> c_int;
 +    pub fn epoll_ctl(epfd: c_int, op: c_int, fd: c_int, event: *mut crate::epoll_event) -> c_int;
 +
++    // sys/event.h
++    pub fn kqueue() -> c_int;
++    pub fn kqueue1(flags: c_int) -> c_int;
++    pub fn kevent(
++        kq: c_int,
++        changelist: *const crate::kevent,
++        nchanges: c_int,
++        eventlist: *mut crate::kevent,
++        nevents: c_int,
++        timeout: *const crate::timespec,
++    ) -> c_int;
++
 +    // sys/ioctl.h
 +    pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
 +
@@ -122336,6 +122789,7 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +    pub fn fdatasync(fd: c_int) -> c_int;
 +    pub fn posix_fadvise(fd: c_int, offset: off_t, len: off_t, advice: c_int) -> c_int;
 +    pub fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -> c_int;
++    #[allow(dead_code)] // std does not call flock yet; the public ABI keeps it declared.
 +    pub fn flock(fd: c_int, operation: c_int) -> c_int;
 +    pub fn sync();
 +    pub fn sethostname(name: *const c_char, len: size_t) -> c_int;
@@ -122523,7 +122977,6 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const TCSETS2: c_ulong = 0x402c542b;
 +pub const TCSETSW2: c_ulong = 0x402c542c;
 +pub const TCSETSF2: c_ulong = 0x402c542d;
-+pub const FIONCLEX: c_ulong = 0x5450;
 +pub const UIO_MAXIOV: usize = 1024;
 +pub const BOTHER: crate::speed_t = 0o010_000;
 +pub const IBSHIFT: crate::tcflag_t = 16;
@@ -122692,8 +123145,8 @@ index 0000000..2bca7446e678eb994b9b43bb7338fc6b35865b0e
 +pub const MFD_HUGE_SHIFT: c_uint = 26;
 +
 +// sys/eventfd.h, errno and sys/sysinfo.h.
-+pub const EFD_CLOEXEC: c_int = 0o200_0000;
-+pub const EFD_NONBLOCK: c_int = 0o4_000;
++pub const EFD_CLOEXEC: c_int = crate::O_CLOEXEC;
++pub const EFD_NONBLOCK: c_int = crate::O_NONBLOCK;
 +pub const SI_LOAD_SHIFT: c_uint = 16;
 +
 +// x86_64 syscall numbers used by the brush dependency graph.

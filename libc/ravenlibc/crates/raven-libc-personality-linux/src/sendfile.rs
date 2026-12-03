@@ -124,6 +124,36 @@ fn write_back(offset: Option<&mut i64>, position: Option<i64>) -> Result<(), Err
     Ok(())
 }
 
+/// `SPLICE_F_MOVE`.
+pub const SPLICE_F_MOVE: u32 = 1;
+/// `SPLICE_F_NONBLOCK`.
+pub const SPLICE_F_NONBLOCK: u32 = 2;
+/// `SPLICE_F_MORE`.
+pub const SPLICE_F_MORE: u32 = 4;
+/// `SPLICE_F_GIFT`.
+pub const SPLICE_F_GIFT: u32 = 8;
+
+/// `splice(fd_in, off_in, fd_out, off_out, len, flags)`.
+///
+/// The userspace pipe loop of `copy_file_range`: both paths are the same read/write bounce
+/// buffer, so the observable data transfer matches the Linux call. `SPLICE_F_NONBLOCK` is
+/// carried by the descriptors themselves and needs no extra step here.
+pub fn splice<F: FileIo>(
+    f: &mut F,
+    fd_in: i32,
+    off_in: Option<&mut i64>,
+    fd_out: i32,
+    off_out: Option<&mut i64>,
+    len: usize,
+    flags: u32,
+) -> Result<usize, Errno> {
+    const ALLOWED: u32 = SPLICE_F_MOVE | SPLICE_F_NONBLOCK | SPLICE_F_MORE | SPLICE_F_GIFT;
+    if flags & !ALLOWED != 0 {
+        return Err(Errno::EINVAL);
+    }
+    copy_file_range(f, fd_in, off_in, fd_out, off_out, len, 0)
+}
+
 /// Whether two half-open ranges overlap.
 #[must_use]
 pub fn ranges_overlap(a: i64, b: i64, len: i64) -> bool {

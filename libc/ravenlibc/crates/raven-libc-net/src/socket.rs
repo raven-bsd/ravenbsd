@@ -49,13 +49,15 @@ pub struct SendErr {
 impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
     /// `socket`.
     pub fn socket(&self, domain: i32, ty: i32, proto: i32) -> Result<i32, Errno> {
-        let (base, cloexec, nonblock) = flags::split_type(ty)?;
+        // FreeBSD kern_socket() strips the descriptor flags and then lets socreate() look
+        // up the domain; an unknown family is EAFNOSUPPORT before any type validation.
         if domain != AF_INET && domain != AF_INET6 {
             return Err(Errno::EAFNOSUPPORT);
         }
         if domain == AF_INET6 && !self.backend.caps().ipv6 {
             return Err(Errno::EAFNOSUPPORT);
         }
+        let (base, cloexec, nonblock) = flags::split_type(ty)?;
         validate_proto(base, proto)?;
         let caps = self.backend.caps();
         let mptcp = proto == crate::mptcp::IPPROTO_MPTCP;
@@ -303,13 +305,51 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             self.backend.call(sock, Call::Connect(endpoint))?;
             self.fds.event(info.ofd, sock);
             rec.peer = Some(endpoint);
-            rec.state = SocketState::Connected;
             if nonblock || rec.nonblock {
                 rec.state = SocketState::Connecting;
                 rec.so_error = 0;
                 return Err(Errno::EINPROGRESS);
             }
-            return Ok(());
+            // A blocking connect waits for the handshake. The scheme CONNECT starts it and may
+            // already know the loopback verdict; a remote or queued handshake becomes writable
+            // when it completes, and SO_ERROR carries a refusal. FreeBSD
+            // `sys/netinet/tcp_usrreq.c:tcp_usr_connect` and NetBSD `tcp_usr_connect` return only
+            // after the state leaves SYN_SENT, or with the connection error.
+            rec.state = SocketState::Connecting;
+            let deadline = Deadline::new(&self.env, rec.sndtimeo_ms);
+            if deadline.expired(&self.env) {
+                rec.state = SocketState::Open;
+                return Err(Errno::ETIMEDOUT);
+            }
+            match self.wait_one(sock, false, deadline.remaining(&self.env)) {
+                Ok(()) => {}
+                Err(Errno::EAGAIN) => {
+                    rec.state = SocketState::Open;
+                    return Err(Errno::ETIMEDOUT);
+                }
+                Err(error) => {
+                    rec.state = SocketState::Open;
+                    return Err(error);
+                }
+            }
+            return match self.backend.call(
+                sock,
+                Call::GetSockOpt {
+                    opt: SockOpt::Error,
+                },
+            ) {
+                Ok(CallReply::Value(0)) => {
+                    rec.state = SocketState::Connected;
+                    Ok(())
+                }
+                Ok(CallReply::Value(value)) => {
+                    rec.so_error = value;
+                    rec.state = SocketState::Open;
+                    Err(error_from_i32(value))
+                }
+                Ok(_) => Err(Errno::EPROTO),
+                Err(error) => Err(error),
+            };
         }
         let sock = rec.sock.ok_or(Errno::EBADF)?;
         let result = self.backend.call(sock, Call::Connect(endpoint));

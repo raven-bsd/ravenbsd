@@ -57,6 +57,12 @@ pub fn asctime_r(tm: &Tm, out: &mut [u8; 26]) -> Result<(), Errno> {
     Ok(())
 }
 
+/// Render `ctime`/`ctime_r`: convert `t` in `state`, then the fixed 26-byte form.
+pub fn ctime_r(state: &crate::tz::TzState, t: i64, out: &mut [u8; 26]) -> Result<(), Errno> {
+    let tm = crate::tz::convert::localtime_r(state, t)?;
+    asctime_r(&tm, out)
+}
+
 /// Render a `Tm` that may be malformed; `None` becomes the donor's `???` text.
 pub fn asctime_checked(tm: Option<&Tm>, out: &mut [u8; 26]) -> Result<(), Errno> {
     match tm {

@@ -330,6 +330,10 @@ pub struct Capture {
     base: u64,
     /// Page-aligned client address of the first captured byte.
     client_start: u64,
+    /// Offset of the requested range inside the first captured page.
+    offset: u64,
+    /// Number of requested bytes; copy-back must not touch the rest of the page.
+    len: u64,
     pages: u64,
     frames: OwnedFrames,
     /// Client physical frames observed at create; copy-back only touches the same frame.
@@ -359,6 +363,25 @@ fn address_space_matches(captured_root: u64, current_root: Option<u64>) -> bool 
 /// is skipped as a replaced mapping.
 fn page_copy_allowed(original_frame: u64, current_frame: Option<u64>, writable: bool) -> bool {
     writable && current_frame == Some(original_frame)
+}
+
+/// Byte range of the requested window inside one captured page.
+///
+/// Returns `(skip, count)`: the first byte and the number of bytes to copy back into that page.
+/// A capture of `len` bytes that starts at `offset` in the first page must never write the page
+/// bytes outside `[offset, offset + len)`; the server did not produce them and the frame's tail
+/// is a kernel-zeroed copy. `None` means the page holds no requested byte.
+fn copy_window(page: u64, offset: u64, len: u64) -> Option<(usize, usize)> {
+    let page_start = page.checked_mul(PAGE)?;
+    let page_end = page_start.checked_add(PAGE)?;
+    let begin = offset.max(page_start);
+    let end = offset.checked_add(len)?.min(page_end);
+    if end <= begin {
+        return None;
+    }
+    let skip = usize::try_from(begin.checked_sub(page_start)?).ok()?;
+    let count = usize::try_from(end.checked_sub(begin)?).ok()?;
+    Some((skip, count))
 }
 
 impl Capture {
@@ -407,6 +430,10 @@ impl Capture {
         };
         let mut page = 0u64;
         while page < self.pages {
+            let Some((skip, count)) = copy_window(page, self.offset, self.len) else {
+                page = page.saturating_add(1);
+                continue;
+            };
             let Some(virt) =
                 VirtAddr::new(self.client_start.saturating_add(page.saturating_mul(PAGE)))
             else {
@@ -444,9 +471,10 @@ impl Capture {
             };
             // SAFETY: both pointers refer to whole 4 KiB frames; the source is a live
             // kernel-owned capture frame and the destination is the client's current frame of
-            // the original mapping.
+            // the original mapping. Only the bytes the client requested are written back, so a
+            // capture shorter than a page never clobbers the client's neighbouring bytes.
             unsafe {
-                core::ptr::copy_nonoverlapping(source, destination, PAGE as usize);
+                core::ptr::copy_nonoverlapping(source.add(skip), destination.add(skip), count);
             }
             page = page.saturating_add(1);
         }
@@ -584,6 +612,8 @@ pub fn create(
             address: client_addr,
             base: 0,
             client_start: 0,
+            offset: 0,
+            len: 0,
             pages: 0,
             frames: OwnedFrames::empty(),
             client_frames: Vec::new(),
@@ -739,7 +769,6 @@ pub fn create(
         };
         while mapped < pages {
             let Some(virt) = VirtAddr::new(base.saturating_add(mapped.saturating_mul(PAGE))) else {
-                crate::kprintln!("capture: virt invalid base={:#x} mapped={}", base, mapped);
                 if !unmap_partial(&mut mapper, base, mapped) {
                     frames.leak();
                 }
@@ -806,6 +835,8 @@ pub fn create(
         address: base.saturating_add(offset),
         base,
         client_start: start,
+        offset,
+        len,
         pages,
         frames,
         client_frames,

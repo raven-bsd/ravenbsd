@@ -517,7 +517,7 @@ pub fn sigaction(frame: &SyscallFrame) -> Result<usize, Errno> {
         };
         copy_from_user(bytes, source)?;
         let handler = value.handler;
-        let flags = value.flags as u32;
+        let flags = value.flags;
         if handler != process::SIG_DFL
             && handler != process::SIG_IGN
             && flags & !process::SA_SUPPORTED != 0
@@ -553,7 +553,7 @@ pub fn sigaction(frame: &SyscallFrame) -> Result<usize, Errno> {
                 process::SigAction {
                     handler: value.handler,
                     mask,
-                    flags: value.flags as u32,
+                    flags: value.flags,
                 },
             );
             if value.handler == process::SIG_IGN {
@@ -810,22 +810,6 @@ pub fn signal_due() -> Option<SignalEntry> {
     let (entry, ctx, flags) = signal_target(&thread, true)?;
     Some(SignalEntry {
         bits,
-        entry,
-        ctx,
-        flags,
-        mask: thread.signal_mask.load(Ordering::Acquire),
-    })
-}
-
-/// Resolve a fault delivery target; the kick bits are not part of a fault.
-pub fn signal_fault_due() -> Option<SignalEntry> {
-    let thread = sched::current_thread()?;
-    if thread.signal_entry.load(Ordering::Acquire) == 0 {
-        return None;
-    }
-    let (entry, ctx, flags) = signal_target(&thread, true)?;
-    Some(SignalEntry {
-        bits: 0,
         entry,
         ctx,
         flags,

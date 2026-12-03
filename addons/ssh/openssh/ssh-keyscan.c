@@ -90,7 +90,7 @@ int timeout = 5;
 int maxfd;
 #define MAXCON (maxfd - 10)
 
-extern char *__progname;
+extern const char *__progname;
 struct pollfd *read_wait;
 int ncon;
 
