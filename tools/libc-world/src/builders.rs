@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::model::linux_triple;
 use crate::world::Package;
@@ -47,6 +47,8 @@ impl HostAlias {
 /// Everything a builder needs to form its command vectors.
 #[derive(Clone, Debug)]
 pub struct BuildContext {
+    /// Repository root (the directory that holds `toolchain/` and `xtask/`).
+    pub root: PathBuf,
     /// Target architecture.
     pub arch: String,
     /// Compiler triple.
@@ -167,6 +169,7 @@ pub fn plan(
         "mk" => Ok(make_only(package, ctx, src, dest, jobs)),
         "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
+        "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -499,6 +502,138 @@ fn build_script(
         ));
     }
     steps
+}
+
+/// A Cargo row (`ca`): build the named release binary for the Raven target and install it.
+///
+/// The row's package name is the binary name. The Raven target is static-only, so the
+/// command links the sysroot `libc.a` and startup objects explicitly, exactly as the
+/// in-tree Rust userland build does.
+fn cargo_app(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    jobs: u32,
+) -> Result<Vec<PlannedStep>> {
+    let manifest = cargo_manifest(package, ctx, src)?;
+    let cwd = manifest.parent().unwrap_or(src).to_path_buf();
+    let home = std::env::var("HOME").context("HOME is not set for the cargo builder")?;
+    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
+    let rustup_home = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{home}/.rustup"));
+    let libdir = ctx.sysroot.join("usr/lib");
+    let mut rustflags = String::from(
+        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C relocation-model=static",
+    );
+    if ctx.arch == "x86_64" {
+        rustflags.push_str(" -C code-model=small");
+    }
+    for object in ["crt1.o", "crti.o", "libc.a", "crtn.o"] {
+        rustflags.push_str(&format!(" -C link-arg={}", libdir.join(object).display()));
+    }
+    rustflags.push_str(&format!(" -C link-arg=-T{}", cargo_linker(ctx).display()));
+    let target_env = ctx.triple.replace('-', "_");
+    let build_step = PlannedStep::new(
+        "build",
+        "cargo",
+        vec![
+            "+ravenbsd".to_string(),
+            "build".to_string(),
+            "--release".to_string(),
+            "--locked".to_string(),
+            "--offline".to_string(),
+            "--target".to_string(),
+            ctx.triple.clone(),
+            "--bin".to_string(),
+            package.name.clone(),
+            "--manifest-path".to_string(),
+            manifest.display().to_string(),
+            "--target-dir".to_string(),
+            build.display().to_string(),
+            "--jobs".to_string(),
+            jobs.to_string(),
+        ],
+        &cwd,
+    )
+    .with_env("CARGO_HOME", cargo_home)
+    .with_env("RUSTUP_HOME", rustup_home)
+    .with_env("CARGO_NET_OFFLINE", "true")
+    .with_env(
+        &format!("CC_{target_env}"),
+        ctx.wrapper.display().to_string(),
+    )
+    .with_env(
+        &format!("CXX_{target_env}"),
+        ctx.cxx_wrapper.display().to_string(),
+    )
+    .with_env(&format!("AR_{target_env}"), ctx.ar.clone())
+    .with_env(&format!("RANLIB_{target_env}"), ctx.ranlib.clone())
+    .with_env(
+        &format!("CARGO_TARGET_{}_RUSTFLAGS", target_env.to_uppercase()),
+        rustflags,
+    );
+    let binary = build.join(&ctx.triple).join("release").join(&package.name);
+    let installed = dest.join("usr/bin").join(&package.name);
+    let install_step = PlannedStep::new(
+        "install",
+        "install",
+        vec![
+            "-D".to_string(),
+            "-m".to_string(),
+            "0555".to_string(),
+            binary.display().to_string(),
+            installed.display().to_string(),
+        ],
+        src,
+    );
+    Ok(vec![build_step, install_step])
+}
+
+/// The Cargo manifest a row builds.
+///
+/// A row whose frozen URL is `in-tree:<path>` names a tree in this repository that carries
+/// its own workspace and toolchain-relative dependencies (`raven-getrandom`, the vendored
+/// `libc` and `raven-scheme`); build it in place. Every other row builds the extracted
+/// frozen archive. The archive is still verified against the frozen row before planning.
+fn cargo_manifest(package: &Package, ctx: &BuildContext, src: &Path) -> Result<PathBuf> {
+    if let Some(relative) = package.url.strip_prefix("in-tree:") {
+        let manifest = ctx.root.join(relative).join("Cargo.toml");
+        if manifest.is_file() {
+            return Ok(manifest);
+        }
+        bail!(
+            "in-tree package `{}` source is missing: {}",
+            package.name,
+            manifest.display()
+        );
+    }
+    let manifest = src.join("Cargo.toml");
+    if manifest.is_file() {
+        return Ok(manifest);
+    }
+    bail!(
+        "package `{}` has no Cargo.toml at {}",
+        package.name,
+        manifest.display()
+    )
+}
+
+/// The std-program link script for a Cargo row.
+///
+/// `xtask/brush-<arch>.ld` is the project's std-binary script (TLS image and constructor
+/// arrays); the generic user layout under `userland/linker/` is the fallback.
+fn cargo_linker(ctx: &BuildContext) -> PathBuf {
+    let std_linker = ctx
+        .root
+        .join("xtask")
+        .join(format!("brush-{}.ld", ctx.arch));
+    if std_linker.is_file() {
+        return std_linker;
+    }
+    ctx.root
+        .join("userland/linker")
+        .join(format!("{}.ld", ctx.arch))
 }
 
 fn make_only(

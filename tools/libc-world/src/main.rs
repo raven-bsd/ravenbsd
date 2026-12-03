@@ -829,6 +829,7 @@ fn run_build(
     )?;
     let index = SymbolIndex::load(&options.symbols)?;
     let ctx = BuildContext {
+        root: std::env::current_dir()?,
         arch: options.arch.clone(),
         triple: triple(&options.arch).unwrap_or_default(),
         build_triple: build_triple.to_string(),
@@ -966,7 +967,13 @@ fn build_one(
         .and_then(HostAlias::parse)
         .unwrap_or(options.host_alias);
     result.host_alias = effective_host.as_str().to_string();
-    result.link = options.link.as_str().to_string();
+    // The Raven Rust target is static-only; a `ca` row links the static sysroot libc even
+    // when the CLI asks for the C default link mode.
+    result.link = if package.build == "ca" {
+        "static".to_string()
+    } else {
+        options.link.as_str().to_string()
+    };
     if package.version == "PLACEHOLDER" {
         result.failure = Some(libc_world::model::Failure {
             class: "placeholder".to_string(),
