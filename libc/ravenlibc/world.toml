@@ -1205,7 +1205,7 @@ optional = false
 stresses = "raw sockets, `getaddrinfo`"
 configure = ["--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
 flag_notes = {}
-make_args = []
+make_args = ["PYTHON=/usr/bin/python3"]
 jobs_make = 4
 tests = "none"
 
@@ -2839,11 +2839,11 @@ version = "1:11.8.9+ds-0+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/m/mariadb/mariadb_11.8.9+ds.orig.tar.xz"
 sha256 = "af102b8ca599d764b74788a95ce14b737b17441811fea6e49392cf2890d2dc28"
 tarball = "mariadb_11.8.9+ds.orig.tar.xz"
-needs = ["openssl", "ncurses", "zlib"]
+needs = ["openssl", "ncurses", "readline", "zlib"]
 optional = false
 stresses = "`pthread` heavy, `mmap`, `fdatasync`, `setrlimit`, TLS"
-configure = ["-DWITH_SSL=system", "-DOPENSSL_ROOT_DIR={dep:openssl}", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include"]
-flag_notes = { "-DWITH_SSL=system" = "platform: the staged target OpenSSL is the TLS provider.", "-DOPENSSL_ROOT_DIR={dep:openssl}" = "platform: points CMake at the staged target OpenSSL prefix.", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a" = "platform: the target ncurses build installs the wide archive; CMake FindCurses does not accept the ncursesw name.", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include" = "platform: the target ncurses headers live in the staged dependency prefix." }
+configure = ["-DWITH_SSL=system", "-DOPENSSL_ROOT_DIR={dep:openssl}", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include", "-DNOT_FOR_DISTRIBUTION=ON"]
+flag_notes = { "-DWITH_SSL=system" = "platform: the staged target OpenSSL is the TLS provider.", "-DOPENSSL_ROOT_DIR={dep:openssl}" = "platform: points CMake at the staged target OpenSSL prefix.", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a" = "platform: the target ncurses build installs the wide archive; CMake FindCurses does not accept the ncursesw name.", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include" = "platform: the target ncurses headers live in the staged dependency prefix.", "-DNOT_FOR_DISTRIBUTION=ON" = "platform: the Debian dfsg tarball strips extra/readline; the row uses the staged target readline 8 through mariadb's documented non-distribution interface switch instead of the absent bundled copy." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3096,11 +3096,11 @@ version = "8.2504.0-1+deb13u2"
 url = "http://deb.debian.org/debian/pool/main/r/rsyslog/rsyslog_8.2504.0.orig.tar.gz"
 sha256 = "5092a20ed40987c74cc604ebfcd6c749e47eb9fc34adc1c2637e6553e7f047ab"
 tarball = "rsyslog_8.2504.0.orig.tar.gz"
-needs = ["libestr", "libfastjson", "zlib"]
+needs = ["curl", "e2fsprogs", "libestr", "libfastjson", "libgpg-error", "libgpg-error-libgcrypt", "openssl", "zlib"]
 optional = false
 stresses = "`syslog`, sockets, `strftime`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson"]
+flag_notes = { "ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config" = "platform: configure looks up libgcrypt-config on PATH; point the cache at the staged target libgcrypt instead of disabling log encryption.", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson" = "platform: the libfastjson pkg-config Cflags keep the upstream /usr prefix, so the staged include subdirectory is passed explicitly.", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson" = "platform: point the JSON library at the staged target prefix." }
 make_args = []
 jobs_make = 4
 tests = "none"

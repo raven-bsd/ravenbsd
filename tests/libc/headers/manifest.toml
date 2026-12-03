@@ -950,6 +950,13 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "sys/mtio.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
 path = "sys/select.h"
 owner = "C38"
 status = "owned"
@@ -1879,6 +1886,13 @@ ring = 2
 
 [[header]]
 path = "linux/hdreg.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "mtd/mtd-user.h"
 owner = "K601"
 status = "owned"
 standalone = true

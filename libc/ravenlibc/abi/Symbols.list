@@ -947,6 +947,7 @@ makecontext
 mallinfo
 mallinfo2
 malloc
+malloc_trim
 malloc_usable_size
 mblen
 mbrlen

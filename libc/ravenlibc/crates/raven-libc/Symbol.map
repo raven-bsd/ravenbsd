@@ -269,6 +269,7 @@ RAVEN_1.0 {
 		mallinfo;
 		mallinfo2;
 		malloc;
+		malloc_trim;
 		malloc_usable_size;
 		memalign;
 		posix_memalign;
