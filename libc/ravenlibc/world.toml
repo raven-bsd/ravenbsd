@@ -2216,7 +2216,7 @@ optional = false
 stresses = "C++ library on ravenlibc: `pthread`, `getaddrinfo`, `epoll`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["threading=multi", "link=static", "runtime-link=static", "variant=release", "--with-filesystem", "--with-thread", "--with-regex", "--with-program_options"]
 jobs_make = 4
 tests = "none"
 
@@ -2668,6 +2668,7 @@ version = "16.0.0"
 url = "https://github.com/BurntSushi/ripgrep/archive/refs/tags/16.0.0.tar.gz"
 sha256 = "17e7a1a0db80ed9618a0963c7ae4aecb8fce25c70cf7ebed514daf2b38a0d153"
 tarball = "ripgrep-16.0.0.tar.gz"
+overlay = "ripgrep-16.0.0-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "Rust `std` + `libc` crate: `mmap`, `fstat`"
@@ -2686,6 +2687,7 @@ version = "10.5.2"
 url = "https://github.com/sharkdp/fd/archive/refs/tags/v10.5.2.tar.gz"
 sha256 = "8991b6504cac33c00528050622dfe3f2a0db1be1a6faf99f69b46d1a8f737dc5"
 tarball = "fd-10.5.2.tar.gz"
+overlay = "fd-10.5.2-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "`readdir`, `getpwuid`"

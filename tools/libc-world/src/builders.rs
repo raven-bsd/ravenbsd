@@ -170,6 +170,7 @@ pub fn plan(
         "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
+        "b2" => b2(package, ctx, src, build, dest, jobs),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -631,6 +632,56 @@ fn cargo_linker(package: &Package, ctx: &BuildContext) -> PathBuf {
     ctx.root
         .join("userland/linker")
         .join(format!("{}.ld", ctx.arch))
+}
+
+/// The `target-os` spelling Boost.Build understands for the host alias.
+fn boost_target_os(alias: HostAlias) -> &'static str {
+    match alias {
+        HostAlias::Raven | HostAlias::Linux => "linux",
+        HostAlias::Freebsd => "freebsd",
+    }
+}
+
+/// A Boost source tree: `bootstrap.sh` builds the host `b2` driver, then `b2`
+/// builds and installs the target libraries through a generated `user-config.jam`
+/// that points the `gcc` toolset at the generated C++ wrapper.
+fn b2(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    jobs: u32,
+) -> Result<Vec<PlannedStep>> {
+    std::fs::create_dir_all(build).with_context(|| format!("cannot create {}", build.display()))?;
+    let user_config = build.join("user-config.jam");
+    std::fs::write(
+        &user_config,
+        format!(
+            "using gcc : raven : \"{}\" : <archiver>\"{}\" <ranlib>\"{}\" ;\n",
+            ctx.cxx_wrapper.display(),
+            ctx.ar,
+            ctx.ranlib
+        ),
+    )
+    .with_context(|| format!("cannot write {}", user_config.display()))?;
+    let mut args = vec![format!("-j{jobs}")];
+    args.extend(package.make_args.iter().cloned());
+    args.push(format!("--user-config={}", user_config.display()));
+    args.push("toolset=gcc-raven".to_string());
+    args.push(format!("target-os={}", boost_target_os(ctx.host_alias)));
+    args.push(format!("--prefix={}", dest.join("usr").display()));
+    args.push(format!("--build-dir={}", build.display()));
+    args.push("install".to_string());
+    Ok(vec![
+        PlannedStep::new(
+            "configure",
+            "sh",
+            vec!["./bootstrap.sh".to_string(), "--without-icu".to_string()],
+            src,
+        ),
+        PlannedStep::new("build", "./b2", args, src),
+    ])
 }
 
 fn make_only(
