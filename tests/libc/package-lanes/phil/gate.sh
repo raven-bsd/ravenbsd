@@ -5,6 +5,7 @@
 # K649: build one named package from the Phil toolchain lane against the Raven
 # sysroot built from this exact checkout. Each package gets its own
 # `libc-world build <name>` invocation; no --all, subset or multi-name call.
+# The link mode is static, matching the K600 rev193 matrix results.
 #
 #   sh tests/libc/package-lanes/phil/gate.sh [package]
 #
@@ -212,12 +213,12 @@ built=0
 failed=0
 for package in $selected; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --link static --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
-        --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
+        --out "$OUT" --results "$RESULTS" --link static --keep >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
         echo "K649: libc-world infrastructure error for $package (exit $rc):" >&2
