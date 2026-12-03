@@ -1,0 +1,30 @@
+Reason: platform: the Raven sysroot has no SASL headers; the link probe resolves the build host's libsasl2 through the linker driver, so require sasl.h before enabling the SASL helper instead of accepting a library without its header
+Class: platform
+--- a/configure
++++ b/configure
+@@ -44370,6 +44370,12 @@
+ fi
+ 
+ fi
++  if test "x$ac_cv_header_sasl_sasl_h" != "xyes" -a "x$ac_cv_header_sasl_h" != "xyes"
++then :
++
++    squid_cv_check_sasl="no"
++
++fi
+   if test "x$squid_cv_check_sasl" = "xno"
+ then :
+ 
+@@ -46659,6 +46665,12 @@
+ fi
+ 
+ fi
++  if test "x$ac_cv_header_sasl_sasl_h" != "xyes" -a "x$ac_cv_header_sasl_h" != "xyes"
++then :
++
++    squid_cv_check_sasl="no"
++
++fi
+   if test "x$squid_cv_check_sasl" = "xno"
+ then :
+ 
