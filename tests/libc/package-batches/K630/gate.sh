@@ -41,9 +41,10 @@ PACKAGES="libarchive libressl mbedtls libsodium gmp libgpg-error-libgcrypt wget 
 EXPECTED=11
 # Declared `needs` of the eleven batch rows: zlib and openssl for libarchive,
 # wget and openssh; bzip2, xz-utils, lz4 and zstd for libarchive; libgpg-error
-# for libgpg-error-libgcrypt, and libevent for opensmtpd. They are built first
-# so the needs graph stages their dest trees into the dependent packages.
-DEPS="zlib bzip2 xz-utils lz4 zstd openssl libgpg-error libevent"
+# for libgpg-error-libgcrypt, libevent for opensmtpd and libpsl for wget. They
+# are built first so the needs graph stages their dest trees into the dependent
+# packages.
+DEPS="zlib bzip2 xz-utils lz4 zstd openssl libgpg-error libevent libpsl"
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
@@ -164,19 +165,9 @@ cat "$(dirname -- "$SYSROOT")/libc.stamp" "$(dirname -- "$SYSROOT")/libc-dso.sta
     exit 2
 }
 
+# The wrapper is written by the first harness build, so the header probe runs
+# after the dependency loop below.
 probe_rc=0
-if [ -x "$OUT/$ARCH/bin/raven-cc" ]; then
-    K630_ARCH="$ARCH" K630_SYSROOT="$SYSROOT" K630_WRAPPER="$OUT/$ARCH/bin/raven-cc" \
-        timeout 120 sh "$script_dir/socket-strict-c99.sh" \
-        >"$EVIDENCE/log/socket-strict-c99.log" 2>&1
-    probe_rc=$?
-    if [ "$probe_rc" -ne 0 ]; then
-        echo "K630: socket strict-C99 probe failed (exit $probe_rc); see log/socket-strict-c99.log" >&2
-    fi
-else
-    probe_rc=2
-    echo "K630: raven-cc wrapper missing at $OUT/$ARCH/bin/raven-cc" >&2
-fi
 
 printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
 : >"$EVIDENCE/commands.log"
@@ -239,6 +230,19 @@ for package in $DEPS; do
 done
 # The dependency lines are not part of the eleven-package result table.
 : >"$EVIDENCE/results.tsv"
+
+if [ -x "$OUT/$ARCH/bin/raven-cc" ]; then
+    K630_ARCH="$ARCH" K630_SYSROOT="$SYSROOT" K630_WRAPPER="$OUT/$ARCH/bin/raven-cc" \
+        timeout 120 sh "$script_dir/socket-strict-c99.sh" \
+        >"$EVIDENCE/log/socket-strict-c99.log" 2>&1
+    probe_rc=$?
+    if [ "$probe_rc" -ne 0 ]; then
+        echo "K630: socket strict-C99 probe failed (exit $probe_rc); see log/socket-strict-c99.log" >&2
+    fi
+else
+    probe_rc=2
+    echo "K630: raven-cc wrapper missing at $OUT/$ARCH/bin/raven-cc" >&2
+fi
 
 built=0
 failed=0
