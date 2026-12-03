@@ -3391,11 +3391,12 @@ version = "0.10.4-8+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/n/neovim/neovim_0.10.4.orig.tar.xz"
 sha256 = "325f1f3814e604b87a2f363d95a44f7c1e20a4425e8a660d1935d5ebb526bf5b"
 tarball = "neovim_0.10.4.orig.tar.xz"
-needs = ["libuv"]
+needs = ["libuv", "luajit", "luv", "libvterm", "unibilium", "msgpack", "tree-sitter", "lpeg"]
 optional = false
 stresses = "libuv, `dlopen`, `iconv`, `pty`"
-configure = []
-flag_notes = {}
+configure = ["-DLUA_PRG=/usr/bin/lua5.1"]
+flag_notes = { "-DLUA_PRG=/usr/bin/lua5.1" = "platform: configure and the build-time Lua generators run on the host, so they use the host Lua 5.1; the target luajit package is a target binary that cannot execute during the build." }
+cflags = ["-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3891,6 +3892,118 @@ stresses = "`pthread`, non-preemptive threading"
 configure = []
 flag_notes = {}
 cflags = ["-D__USE_XOPEN2K=1", "-fPIC"]
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 213
+name = "luv"
+tier = 1
+build = "cm"
+version = "1.48.0-2"
+url = "https://github.com/luvit/luv/releases/download/1.48.0-2/luv-1.48.0-2.tar.gz"
+sha256 = "2c3a1ddfebb4f6550293a40ee789f7122e97647eede51511f57203de48c03b7a"
+tarball = "luv-1.48.0-2.tar.gz"
+needs = ["libuv", "luajit"]
+optional = false
+stresses = "`libuv`, Lua C API, `dlopen`, `pthread`"
+configure = ["-DBUILD_MODULE=OFF", "-DBUILD_STATIC_LIBS=ON", "-DBUILD_SHARED_LIBS=OFF", "-DWITH_SHARED_LIBUV=ON", "-DLUA_BUILD_TYPE=System", "-DWITH_LUA_ENGINE=LuaJIT", "-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 214
+name = "libvterm"
+tier = 1
+build = "cm"
+version = "0.3.3"
+url = "https://github.com/neovim/libvterm/archive/0a15c6e983b0db7ef8276e0792414a805d01bdaf.tar.gz"
+sha256 = "c4683e7a2d71c04781fd0ab7719a94202800e97a9e091514c16983bb732b0fa7"
+tarball = "libvterm-0a15c6e.tar.gz"
+overlay = "libvterm-cmake.tar.gz"
+needs = []
+optional = false
+stresses = "terminal state machine, `malloc`, vt parsing tables"
+configure = ["-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+install = true
+
+[[package]]
+n = 215
+name = "unibilium"
+tier = 1
+build = "cm"
+version = "2.1.1"
+url = "https://github.com/neovim/unibilium/archive/d72c3598e7ac5d1ebf86ee268b8b4ed95c0fa628.tar.gz"
+sha256 = "9c4747c862ab5e3076dcf8fa8f0ea7a6b50f20ec5905618b9536655596797487"
+tarball = "unibilium-d72c3598.tar.gz"
+needs = []
+optional = false
+stresses = "terminfo parser, `getenv`, file reads"
+configure = ["-DVERSION_MAJOR=2", "-DVERSION_MINOR=1", "-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 216
+name = "msgpack"
+tier = 1
+build = "cm"
+version = "6.0.1"
+url = "https://github.com/msgpack/msgpack-c/archive/c-6.0.1.tar.gz"
+sha256 = "58d5fe49d0ee2b374d60a61aabf8028b2c92004e6f11bff04e74b639fc8ad541"
+tarball = "msgpack-c-6.0.1.tar.gz"
+needs = []
+optional = false
+stresses = "`malloc`, byte-order packing, MessagePack decoding"
+configure = ["-DBUILD_SHARED_LIBS=OFF", "-DMSGPACK_BUILD_EXAMPLES=OFF", "-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 217
+name = "tree-sitter"
+tier = 1
+build = "mk"
+version = "0.22.6"
+url = "https://github.com/tree-sitter/tree-sitter/archive/v0.22.6.tar.gz"
+sha256 = "e2b687f74358ab6404730b7fb1a1ced7ddb3780202d37595ecd7b20a8f41861f"
+tarball = "tree-sitter-0.22.6.tar.gz"
+needs = []
+optional = false
+stresses = "C parser runtime, `malloc`, UTF-8 decoding"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+install = true
+
+[[package]]
+n = 218
+name = "lpeg"
+tier = 1
+build = "cm"
+version = "1.1.0"
+url = "https://github.com/neovim/deps/raw/d495ee6f79e7962a53ad79670cb92488abe0b9b4/opt/lpeg-1.1.0.tar.gz"
+sha256 = "4b155d67d2246c1ffa7ad7bc466c1ea899bbc40fef0257cc9c03cecbaed4352a"
+tarball = "lpeg-1.1.0.tar.gz"
+overlay = "lpeg-cmake.tar.gz"
+needs = ["luajit"]
+optional = false
+stresses = "PEG matching, Lua C API, `malloc`"
+configure = ["-DCMAKE_C_FLAGS=-fPIC -I{dep:luajit}/include/luajit-2.1"]
+flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
