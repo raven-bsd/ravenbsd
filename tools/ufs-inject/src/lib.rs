@@ -46,7 +46,7 @@ impl Image {
 }
 
 /// Attributes for `put`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct PutOptions {
     /// Override the host permission bits.
     pub mode: Option<u16>,
@@ -56,8 +56,21 @@ pub struct PutOptions {
     pub gid: Option<u32>,
     /// Override the host modification time.
     pub mtime: Option<Timespec>,
-    /// Create missing parent directories.
+    /// Create missing parent directories; enabled by default, set to `false` to require the
+    /// destination parent to exist.
     pub parents: bool,
+}
+
+impl Default for PutOptions {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            uid: None,
+            gid: None,
+            mtime: None,
+            parents: true,
+        }
+    }
 }
 
 /// Attributes for `symlink`.

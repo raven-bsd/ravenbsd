@@ -1,0 +1,29 @@
+Reason: platform: the Raven C library does not export the BSD strdupa macro; supply the FreeBSD include/string.h definition (BSD-2-Clause)
+Class: platform
+diff -ruN a/include/utils.h b/include/utils.h
+--- a/include/utils.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/utils.h	2026-12-01 00:00:00.000000000 +0100
+@@ -11,6 +11,23 @@
+ #include <sys/time.h>
+ #include <stdint.h>
+ 
++/*
++ * RavenBSD: FreeBSD's strdupa macro from include/string.h
++ * (BSD-2-Clause); the Raven C library does not export it.
++ */
++#ifndef strdupa
++#define strdupa(_Str) (__extension__({				\
++	const char *_Str1;					\
++	size_t _Len;						\
++	char *_Copy;						\
++								\
++	_Str1 = (_Str);						\
++	_Len = strlen(_Str1) + 1;				\
++	_Copy = (char *)__builtin_alloca(_Len);			\
++	memcpy(_Copy, _Str1, _Len);				\
++	_Copy;							\
++}))
++#endif
+ 
+ #ifdef HAVE_LIBBSD
+ #include <bsd/string.h>

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-124: stage the native DTrace consumer in the 0.1.0 UFS release image. The
+# persistent root carries `raven-dtrace` at /bin/dtrace; it is a plain program with
+# no service manifest, no readiness hook and no boot-time dependency, so the
+# release boot path and the DR-72 login budget are unchanged. Fragments merge in
+# name order, so this follows the network stack and precedes the disk tools.
+
+[[initfs.programs]]
+package = "raven-dtrace"
+path = "/bin/dtrace"

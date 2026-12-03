@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132: make the RC1 image self-describing. `scripts/rc1-image.sh` writes the
+# exact staged package set (name, version, artifact SHA-256, file count) before the
+# image build, and this fragment installs it read-only. The ticket manifest keeps
+# the same rows plus the deferred and missing lists.
+
+[[initfs.files]]
+src = "build/rc1/packages.tsv"
+path = "/etc/raven/rc1-packages.tsv"
+mode = 0o644
+generated = true

@@ -1,0 +1,57 @@
+Reason: platform: the Raven C library does not export the Linux mount, umount2 and ether_ntoa_r entry points; supply direct-syscall and musl-port helpers for the package
+Class: platform
+diff -ruN /dev/null b/include/raven_compat.h
+--- /dev/null	1970-01-01 00:00:00.000000000 +0000
++++ b/include/raven_compat.h	2026-12-01 00:00:00.000000000 +0100
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++ *
++ * RavenBSD: thin wrappers for the Linux C-library entry points the
++ * RavenBSD libc does not export yet. The mount helpers are direct
++ * system calls; ether_ntoa_r is ported from musl src/network/ether.c
++ * (MIT, 7813e9119eb5fe681b6750b8a033a0490bca0941).
++ */
++#ifndef RAVEN_COMPAT_H
++#define RAVEN_COMPAT_H
++
++#include <stdio.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++static inline int raven_mount(const char *source, const char *target,
++		const char *filesystemtype, unsigned long mountflags,
++		const void *data)
++{
++	return (int)syscall(__NR_mount, source, target, filesystemtype,
++			mountflags, data);
++}
++
++static inline int raven_umount2(const char *target, int flags)
++{
++	return (int)syscall(__NR_umount2, target, flags);
++}
++
++static inline char *raven_ether_ntoa_r(const unsigned char *addr, char *out)
++{
++	char *start = out;
++	int i;
++
++	for (i = 0; i < 6; i++)
++		out += sprintf(out, i == 0 ? "%.2X" : ":%.2X", addr[i]);
++	return start;
++}
++
++#endif /* RAVEN_COMPAT_H */
+diff -ruN a/include/utils.h b/include/utils.h
+--- a/include/utils.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/utils.h	2026-12-01 00:00:00.000000000 +0100
+@@ -41,6 +41,8 @@
+ #define __cpu_to_be32(x) ((__be32)__builtin_bswap32((__u32)(x)))
+ #endif
+ 
++#include "raven_compat.h"
++
+ #ifdef HAVE_LIBBSD
+ #include <bsd/string.h>
+ #endif

@@ -14,12 +14,25 @@ fn the_syscall_probe_is_registered() {
 }
 
 #[test]
+fn the_syscall_return_probe_is_registered() {
+    let probe = probe(2).expect("syscall return probe");
+    assert_eq!(probe.provider, "syscall");
+    assert_eq!(probe.name, "return");
+    assert_eq!(probe.id, 2);
+    assert_ne!(SYSCALL_ENTRY_ID, 2);
+    assert_eq!(PROBES.len(), 2);
+}
+
+#[test]
 fn lookup_by_name_matches_provider_and_name() {
     assert_eq!(
         probe_by_name("syscall", "entry").map(|probe| probe.id),
         Some(SYSCALL_ENTRY_ID)
     );
-    assert_eq!(probe_by_name("syscall", "return"), None);
+    assert_eq!(
+        probe_by_name("syscall", "return").map(|probe| probe.id),
+        Some(2)
+    );
     assert_eq!(probe_by_name("fbt", "entry"), None);
 }
 

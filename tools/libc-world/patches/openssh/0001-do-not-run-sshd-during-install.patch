@@ -1,0 +1,13 @@
+Reason: platform: the install target validates sshd_config by running the freshly built target sshd under the host; the compatibility gate installs files only and does not execute target binaries
+Class: platform
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -420,7 +420,7 @@
+ 	$(AUTORECONF)
+ 	-rm -rf autom4te.cache .depend.bak
+ 
+-install: $(CONFIGFILES) $(MANPAGES) $(TARGETS) install-files install-sysconf host-key check-config
++install: $(CONFIGFILES) $(MANPAGES) $(TARGETS) install-files install-sysconf host-key
+ install-nokeys: $(CONFIGFILES) $(MANPAGES) $(TARGETS) install-files install-sysconf
+ install-nosysconf: $(CONFIGFILES) $(MANPAGES) $(TARGETS) install-files
+ 

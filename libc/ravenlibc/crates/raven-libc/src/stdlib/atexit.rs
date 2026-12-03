@@ -15,11 +15,12 @@
 //! The module is declared from `lib.rs` (not `stdlib/mod.rs`) because `stdlib` is target-only
 //! while the host unit tests of the registry must build; the C exports are target-only.
 
+use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 
 use raven_libc_abi::errno::Errno;
-use raven_libc_stdlib::exit::{Entry, ExitTable, Kind};
+use raven_libc_stdlib::exit::{DsoRefs, Entry, ExitTable, Kind, ThreadAtexit};
 
 use crate::ffi::lock::SpinLock;
 
@@ -115,7 +116,7 @@ fn atexit_entry(handler: extern "C" fn()) -> Entry {
 }
 
 /// One `__cxa_atexit` entry; all three words are opaque to this layer.
-fn cxa_entry(
+pub(crate) fn cxa_entry(
     handler: Option<extern "C" fn(*mut c_void)>,
     arg: *mut c_void,
     dso: *mut c_void,
@@ -150,6 +151,38 @@ fn call(entry: Entry) {
     }
 }
 
+/// The dynamic-linker reference seam for a thread destructor list.
+///
+/// The loader table has no `dlctl(DL_REFERENCE)` operation yet, so the DSO word is retained in
+/// the entry for the future loader callback and no reference can be taken. This is the donor's
+/// own model (FreeBSD keeps `dso` and checks the address when the destructor runs, without
+/// taking a reference).
+pub(crate) struct NoDso;
+
+impl DsoRefs for NoDso {
+    fn add_ref(&mut self, _dso: usize) {}
+    fn drop_ref(&mut self, _dso: usize) {}
+}
+
+/// Run one thread's `__cxa_thread_atexit` list newest first and release it.
+///
+/// The caller owns the only pointer to the list. A pthread-key destructor receives it after the
+/// TSD slot has been cleared; `__cxa_thread_call_dtors` clears the slot before calling this, so
+/// a destructor that registers another thread-local destructor creates a fresh list.
+pub(crate) fn run_thread_atexit(list: *mut c_void) {
+    if list.is_null() {
+        return;
+    }
+    // SAFETY: `__cxa_thread_atexit` allocates this list with `Box`, publishes the only pointer
+    // in the owning thread's TSD slot, and that slot is cleared before this call. No other
+    // thread can reach the list.
+    let mut owned = unsafe { Box::from_raw(list.cast::<ThreadAtexit>()) };
+    let mut dso = NoDso;
+    while let Some(entry) = owned.pop(&mut dso) {
+        call(entry);
+    }
+}
+
 /// Register one `atexit` handler in the process registry.
 #[allow(dead_code)] // the target export and the unit tests drive the registry through `Registry`
 pub(crate) fn register_atexit(handler: extern "C" fn()) -> Result<(), Errno> {
@@ -167,7 +200,7 @@ pub(crate) fn register_cxa(
 }
 
 /// Map a table result to the C convention: 0 on success, -1 with `ENOMEM` on failure.
-fn status(result: Result<(), Errno>) -> c_int {
+pub(crate) fn status(result: Result<(), Errno>) -> c_int {
     crate::ffi::ret::unit(result)
 }
 

@@ -79,6 +79,8 @@ pub const SIGLIBRT: i32 = 33;
 /// FreeBSD SIGLWP alias of SIGTHR
 pub const SIGLWP: i32 = 32;
 pub const SIGPIPE: i32 = 13;
+/// POSIX SIGPOLL alias of SIGIO
+pub const SIGPOLL: i32 = 23;
 pub const SIGPROF: i32 = 27;
 pub const SIGQUIT: i32 = 3;
 pub const SIGRTMAX: i32 = 64;
@@ -194,6 +196,7 @@ pub const ALL: &[(&str, i128)] = &[
     ("SIGLIBRT", 33i128),
     ("SIGLWP", 32i128),
     ("SIGPIPE", 13i128),
+    ("SIGPOLL", 23i128),
     ("SIGPROF", 27i128),
     ("SIGQUIT", 3i128),
     ("SIGRTMAX", 64i128),

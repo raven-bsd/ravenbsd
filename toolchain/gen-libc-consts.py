@@ -481,11 +481,19 @@ def rewritten_section(section: str, body: str) -> str:
             seen_header = True
             head.append(f"@@ -0,0 +1,{len(lines)} @@")
             continue
+        if line.startswith("+++"):
+            continue
         if line.startswith("+"):
             continue
         head.append(line)
     if not seen_header:
         raise SystemExit("error: the ravenbsd patch section has no hunk")
+    # A file header needs `---` followed by `+++`; the generator emits the
+    # `+++` line itself so sync-patch cannot drop it.
+    old = next((i for i, line in enumerate(head) if line.startswith("---")), None)
+    if old is None:
+        raise SystemExit("error: the ravenbsd patch section has no file header")
+    head.insert(old + 1, f"+++ b/{RAVENBSD_PATH}")
     # git hash-object of the new blob keeps the index line truthful.
     blob = hashlib.sha1(f"blob {len(body.encode())}\0".encode() + body.encode()).hexdigest()
     for index, line in enumerate(head):
@@ -537,13 +545,40 @@ def vendor_without_header(text: str) -> str:
     return text[len(PROVENANCE_HEADER) :]
 
 
+def apply_patch_section(section: str, label: str) -> str:
+    """Apply a whole `diff --git` file section to an empty tree."""
+    with tempfile.TemporaryDirectory(prefix="raven-libc-consts-") as temp:
+        root = Path(temp)
+        target = root / RAVENBSD_PATH
+        target.parent.mkdir(parents=True, exist_ok=True)
+        patch_file = root / "section.patch"
+        patch_file.write_text(section, encoding="utf-8")
+        argv = ["patch", "-p1", "--forward", "--batch", "-d", str(root)]
+        with patch_file.open("rb") as handle:
+            result = subprocess.run(
+                argv,
+                stdin=handle,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                check=False,
+            )
+        if result.returncode != 0:
+            raise SystemExit(
+                f"error: cannot {label} the patch section:\n"
+                f"{result.stdout.decode(errors='replace')}"
+            )
+        return target.read_text(encoding="utf-8")
+
+
 def check_patch(profile: dict, vendor: str, patch_text: str, spawn_text: str) -> list[str]:
     failures: list[str] = []
     body = patch_body(patch_text, RAVENBSD_PATH)
     target = Target(body, f"patch 0002 {RAVENBSD_PATH}")
     failures.extend(check_target(profile, target))
 
-    reconstructed = apply_section(body, spawn_text, False, "apply")
+    start, end = patch_section(patch_text, RAVENBSD_PATH)
+    applied = apply_patch_section(patch_text[start:end], "apply 0002")
+    reconstructed = apply_section(applied, spawn_text, False, "apply")
     if reconstructed != vendor_without_header(vendor):
         failures.append(
             "patch 0002 + 0003 do not reconstruct the vendor module "
@@ -688,6 +723,7 @@ def main(argv: list[str]) -> int:
         section = patch_text[start:end]
         updated = patch_text[:start] + rewritten_section(section, body) + patch_text[end:]
         args.patch.write_text(updated, encoding="utf-8")
+        patch_text = updated
         print(f"rewrote {RAVENBSD_PATH} in {args.patch} ({len(body.splitlines())} lines)")
 
     failures.extend(check_target(committed, target))
