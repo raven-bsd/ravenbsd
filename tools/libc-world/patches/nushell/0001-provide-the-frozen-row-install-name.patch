@@ -1,0 +1,216 @@
+Reason: platform: the frozen world row installs /usr/bin/nushell and the `ca` builder builds `--bin <row name>`, while nushell 0.117.0 declares only the `nu` binary; add the row's install name as a second binary target and select the package overlay's ravenbsd target support for the locked libc 0.2.189 and rustix 1.1.x
+Class: platform
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -507,5 +507,11 @@
+ # Main nu binary
++# RavenBSD: the frozen world row installs /usr/bin/nushell.
++[[bin]]
++name = "nushell"
++path = "src/main.rs"
++bench = false
++
+ [[bin]]
+ name = "nu"
+ path = "src/main.rs"
+ bench = false
+@@ -515,3 +515,6 @@
+ [patch.crates-io]
++# RavenBSD: the package overlay carries the ravenbsd target support for the locked crates.
++libc = { path = "vendor/libc" }
++rustix = { path = "vendor/rustix" }
+ # reedline = { git = "https://github.com/nushell/reedline", branch = "main" }
+ # nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term.git", branch = "main" }
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1676,7 +1676,7 @@
+  "filedescriptor",
+  "mio",
+  "parking_lot",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "serde",
+  "signal-hook 0.3.18",
+  "signal-hook-mio",
+@@ -2428,7 +2428,7 @@
+ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
+ dependencies = [
+  "cfg-if",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "windows-sys 0.59.0",
+ ]
+ 
+@@ -2682,7 +2682,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7e72ed92b67c146290f88e9c89d60ca163ea417a446f61ffd7b72df3e7f1dfd5"
+ dependencies = [
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "windows-sys 0.61.2",
+ ]
+ 
+@@ -2828,7 +2828,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
+ dependencies = [
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "windows-link",
+ ]
+ 
+@@ -3906,8 +3906,6 @@
+ [[package]]
+ name = "libc"
+ version = "0.2.189"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+ 
+ [[package]]
+ name = "libflate"
+@@ -7344,7 +7342,7 @@
+  "chrono",
+  "flate2",
+  "procfs-core",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+ ]
+ 
+ [[package]]
+@@ -7823,7 +7821,7 @@
+  "fd-lock",
+  "nu-ansi-term",
+  "rusqlite",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "serde",
+  "serde_json",
+  "strip-ansi-escapes",
+@@ -8170,9 +8168,7 @@
+ 
+ [[package]]
+ name = "rustix"
+-version = "1.1.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
++version = "1.1.5"
+ dependencies = [
+  "bitflags 2.13.1",
+  "errno",
+@@ -9164,7 +9160,7 @@
+  "fastrand",
+  "getrandom 0.4.2",
+  "once_cell",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "windows-sys 0.61.2",
+ ]
+ 
+@@ -9193,7 +9189,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "60b8cb979cb11c32ce1603f8137b22262a9d131aaa5c37b5678025f22b8becd0"
+ dependencies = [
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "windows-sys 0.60.2",
+ ]
+ 
+@@ -9936,7 +9932,7 @@
+  "indicatif",
+  "libc",
+  "nix 0.31.3",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "thiserror 2.0.20",
+  "uucore",
+  "walkdir",
+@@ -9951,7 +9947,7 @@
+ dependencies = [
+  "clap",
+  "fluent",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "uucore",
+ ]
+ 
+@@ -9981,7 +9977,7 @@
+  "libc",
+  "nix 0.31.3",
+  "rustc-hash",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "thiserror 2.0.20",
+  "uucore",
+  "windows-sys 0.61.2",
+@@ -9999,7 +9995,7 @@
+  "jiff",
+  "libc",
+  "parse_datetime",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "thiserror 2.0.20",
+  "uucore",
+  "windows-sys 0.61.2",
+@@ -10025,7 +10021,7 @@
+ dependencies = [
+  "clap",
+  "fluent",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "uucore",
+  "windows-sys 0.61.2",
+ ]
+@@ -10049,7 +10045,7 @@
+  "os_display",
+  "procfs",
+  "rustc-hash",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "thiserror 2.0.20",
+  "unic-langid",
+  "unicode-width 0.2.2",
+@@ -10354,7 +10350,7 @@
+ dependencies = [
+  "cc",
+  "downcast-rs",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "smallvec",
+  "wayland-sys",
+ ]
+@@ -10366,7 +10362,7 @@
+ checksum = "ab51d9f7c071abeee76007e2b742499e535148035bb835f97aaed1338cf516c3"
+ dependencies = [
+  "bitflags 2.13.1",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "wayland-backend",
+  "wayland-scanner",
+ ]
+@@ -11102,7 +11098,7 @@
+  "libc",
+  "log",
+  "os_pipe",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "thiserror 2.0.20",
+  "tree_magic_mini",
+  "wayland-backend",
+@@ -11124,7 +11120,7 @@
+ checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
+ dependencies = [
+  "gethostname",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+  "x11rb-protocol",
+ ]
+ 
+@@ -11141,7 +11137,7 @@
+ checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
+ dependencies = [
+  "libc",
+- "rustix 1.1.4",
++ "rustix 1.1.5",
+ ]
+ 
+ [[package]]
