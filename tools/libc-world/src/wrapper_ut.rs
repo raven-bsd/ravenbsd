@@ -77,17 +77,17 @@ if [ "$mode" = compile ]; then
   if [ "$is_asm" = 1 ]; then exec clang $ASCOMMON "$@"; fi
   if [ "$mflag" = 0 ] && [ -n "$LOG" ]; then
     mkdir -p "$LOG/deps"
-    exec clang $COMMON "$@" -MD -MF "$LOG/deps/$$.d"
+    exec clang $COMMON "$@" -Wno-unused-command-line-argument -MD -MF "$LOG/deps/$$.d"
   fi
   if [ -n "$LOG" ]; then
-    if clang $COMMON "$@"; then rc=0; else rc=$?; fi
+    if clang $COMMON "$@" -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi
     dep=$MF
     if [ -z "$dep" ] && [ -n "$OUT" ]; then dep=${OUT%.o}.d; fi
     mkdir -p "$LOG/deps"
     if [ -n "$dep" ]; then cp "$dep" "$LOG/deps/$$.d" 2>/dev/null || true; fi
     exit $rc
   fi
-  exec clang $COMMON "$@"
+  exec clang $COMMON "$@" -Wno-unused-command-line-argument
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
 if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
