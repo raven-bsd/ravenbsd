@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-139: a two-level DT_NEEDED chain on the libc-test profile.
+#   /bin/libc-test   -> DT_NEEDED libplug.so (DT_RUNPATH /lib)
+#   /lib/libplug.so  -> DT_NEEDED libc-child (DT_RPATH /bin)
+#   /bin/libc-child  -> the second-level object with its own constructor
+# The loader must map, relocate and initialise the second-level object before the middle
+# object's constructor and before main. C74aa closed the first-level dlopen path; this case
+# isolates the second level with no jq-specific code.
+
+name = "libc-dynamic-second-level"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/libc-dynamic/second-level/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^libc-dynamic-second-level: start$'
+
+[[expect]]
+regex = '^libc-dynamic-second-level: objects ok$'
+
+[[expect]]
+regex = '^libc-dynamic-second-level: add ok$'
+
+[[expect]]
+regex = '^libc-dynamic-second-level: chain ok$'
+
+[[expect]]
+regex = '^libc-dynamic-second-level: init ok$'
+
+[[expect]]
+regex = '^libc-dynamic-second-level: done$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|libc-dynamic-second-level: FAIL|killed by page fault'

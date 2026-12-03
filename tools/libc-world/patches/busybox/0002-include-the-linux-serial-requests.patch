@@ -1,0 +1,13 @@
+Reason: platform: the Raven sys/ioctl.h exposes the BSD terminal requests, so the serial-port configuration requests come from the Linux UAPI header
+Class: platform
+diff -ruN a/miscutils/setserial.c b/miscutils/setserial.c
+--- a/miscutils/setserial.c	2026-12-01 00:00:00.000000000 +0100
++++ b/miscutils/setserial.c	2026-12-01 00:00:00.000000000 +0100
+@@ -17,6 +17,7 @@
+ 
+ #include "libbb.h"
+ #include <assert.h>
++#include <linux/serial.h>
+ 
+ #ifndef PORT_UNKNOWN
+ # define PORT_UNKNOWN            0

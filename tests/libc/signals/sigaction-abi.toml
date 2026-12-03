@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S194: the Rust toolchain `libc` crate must expose the product's 152-byte `struct sigaction`
+# and 128-byte `sigset_t`. A query through a smaller object writes past the caller and is the
+# measured cause of the release brush's SIGWINCH AccessError.
+
+name = "sigaction-abi"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 120
+pre = ["sh tests/libc/signals/build-sigaction-abi.sh x86_64"]
+initfs = "build/fixtures/sigaction-abi/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^SIGACTION-ABI: sigaction=152 sigset=128$'
+
+[[expect]]
+regex = '^SIGACTION-ABI: query rc=0 overflow=0$'
+
+[[expect]]
+regex = '^SIGACTION-ABI: install rc=0$'
+
+[[expect]]
+regex = '^SIGACTION-ABI: PASS$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)SIGACTION-ABI: FAIL|AccessError|EXCEPTION|page fault|panic'

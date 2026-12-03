@@ -1,0 +1,36 @@
+Reason: platform: the subset row enables getopt and column explicitly, but --disable-all-programs otherwise forces every program off and these two upstream entries have no AC_ARG_ENABLE, so honor the explicit enable instead of the global default
+Class: platform
+--- a/configure
++++ b/configure
+@@ -39683,10 +39683,11 @@
+ 
+ 
+ 
++  ul_explicit_getopt=$enable_getopt
+   if test "x$ul_default_estate" != x; then
+   enable_getopt=$ul_default_estate
+   build_getopt=yes
+-  if test "x$ul_default_estate" = xno; then
++  if test "x$ul_default_estate" = xno && test "x$ul_explicit_getopt" != xyes; then
+     build_getopt=no
+   fi
+ else
+@@ -42397,6 +42398,7 @@
+ 
+ 
+ 
++  ul_explicit_column=$enable_column
+   if test "x$ul_default_estate" != x; then
+   enable_column=$ul_default_estate
+   build_column=yes
+@@ -42408,6 +42410,10 @@
+   build_column=yes
+   enable_column=check
+ fi
++  if test "x$ul_explicit_column" = xyes; then
++    enable_column=yes
++    build_column=yes
++  fi
+ 
+ 
+ 

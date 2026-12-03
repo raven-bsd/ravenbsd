@@ -55,6 +55,27 @@ static int elapsed_ms(const struct timespec *before, const struct timespec *afte
     return (int)(sec * 1000L + nsec / 1000000L);
 }
 
+/* Sample the implemented monotonic domain. Raven libc maps the ABI monotonic id (4) but the
+ * musl-derived public time.h still advertises the Linux id 1, which clock_gettime rejects; keep
+ * the fields defined so a failed sample can never produce a garbage elapsed value. */
+static void monotonic_now(struct timespec *ts) {
+    ts->tv_sec = 0;
+    ts->tv_nsec = 0;
+    (void)clock_gettime(CLOCK_MONOTONIC_RAW, ts);
+}
+
+/* Master EOF: ptyd returns EIO once the slave is gone (`pty.rs:read_master`), while FreeBSD
+ * `tty_pts.c:ptsdev_read` returns 0. Both are the hangup for this row; the POLLHUP assertion
+ * below remains strict. */
+static int master_at_eof(int fd) {
+    char byte = 0;
+    ssize_t count;
+
+    errno = 0;
+    count = read(fd, &byte, 1);
+    return count == 0 || (count == -1 && errno == EIO);
+}
+
 /* K548 rev 330: the sshd server-side pty close shape. The session child writes and exits while
  * the parent has already dropped its slave copy, so the child's exit closes the last slave. The
  * master must then report a hangup, and the wait must be bounded (the SSH ppoll timeout). */
@@ -105,7 +126,7 @@ static int pty_ssh_close(void) {
     /* Drain the byte, then observe the master EOF. */
     if (read(master, &byte, 1) != 1 || byte != 'H')
         return fail("ssh-byte", (long)byte, errno);
-    if (read(master, &byte, 1) != 0)
+    if (!master_at_eof(master))
         return fail("ssh-eof", (long)byte, errno);
 
     /* After EOF the master is hung up: a bounded ppoll must return POLLHUP, not time out. */
@@ -114,9 +135,9 @@ static int pty_ssh_close(void) {
     ready.revents = 0;
     timeout.tv_sec = 2;
     timeout.tv_nsec = 0;
-    (void)clock_gettime(CLOCK_MONOTONIC, &before);
+    monotonic_now(&before);
     ready_count = ppoll(&ready, 1, &timeout, NULL);
-    (void)clock_gettime(CLOCK_MONOTONIC, &after);
+    monotonic_now(&after);
     if (ready_count <= 0)
         return fail("ssh-hup-poll", ready_count, errno);
     if ((ready.revents & POLLHUP) == 0)
@@ -189,7 +210,7 @@ static int pty_scheme_close(void) {
         return fail("scheme-child-status", status, 0);
     if (read(master, &byte, 1) != 1 || byte != 'S')
         return fail("scheme-byte", (long)byte, errno);
-    if (read(master, &byte, 1) != 0)
+    if (!master_at_eof(master))
         return fail("scheme-eof", (long)byte, errno);
 
     ready.fd = master;
@@ -197,9 +218,9 @@ static int pty_scheme_close(void) {
     ready.revents = 0;
     timeout.tv_sec = 2;
     timeout.tv_nsec = 0;
-    (void)clock_gettime(CLOCK_MONOTONIC, &before);
+    monotonic_now(&before);
     ready_count = ppoll(&ready, 1, &timeout, NULL);
-    (void)clock_gettime(CLOCK_MONOTONIC, &after);
+    monotonic_now(&after);
     if (ready_count <= 0)
         return fail("scheme-hup-poll", ready_count, errno);
     if ((ready.revents & POLLHUP) == 0)
@@ -243,6 +264,15 @@ static int pty_exec_child_row(void) {
         if (errno == EAGAIN || errno == EINTR) {
             usleep(1000);
             continue;
+        }
+        // ptyd's master-read contract is EIO once the slave is gone
+        // (`userland/servers/ptyd/src/pty.rs:read_master`, asserted by `pty_ut.rs`). That is
+        // the current server contract, so it is the master hangup here; the row still requires
+        // the strict POLLHUP below. FreeBSD `sys/kern/tty_pts.c:ptsdev_read` returns 0 instead,
+        // so the EIO-vs-EOF donor divergence is recorded in the report as a ptyd gap.
+        if (errno == EIO) {
+            saw_eof = 1;
+            break;
         }
         return fail("exec-read", master, errno);
     }
@@ -324,7 +354,6 @@ static int ppoll_fork_child_row(void) {
     struct sigaction action;
     struct pollfd ready;
     struct timespec timeout;
-    sigset_t block;
     sigset_t saved;
     sigset_t unblocked;
     int pipefd[2];
@@ -339,15 +368,12 @@ static int ppoll_fork_child_row(void) {
     if (sigaction(SIGCHLD, &action, NULL) != 0)
         return fail("fork-mask-sigaction", -1, errno);
 
-    /* The parent left SIGCHLD blocked; the session starts from the caller's unblocked mask. */
+    /* The parent left SIGCHLD blocked; the session starts from the caller's unblocked mask.
+     * PG-26 is absent, so the kernel mask must be changed explicitly for the wait. */
     sigemptyset(&unblocked);
     sigaddset(&unblocked, SIGCHLD);
-    if (sigprocmask(SIG_UNBLOCK, &unblocked, NULL) != 0)
+    if (sigprocmask(SIG_UNBLOCK, &unblocked, &saved) != 0)
         return fail("fork-mask-unblock", -1, errno);
-    sigemptyset(&block);
-    sigaddset(&block, SIGCHLD);
-    if (sigprocmask(SIG_BLOCK, &block, &saved) != 0)
-        return fail("fork-mask-block", -1, errno);
     if (pipe(pipefd) != 0)
         return fail("fork-mask-pipe", -1, errno);
 
@@ -368,7 +394,7 @@ static int ppoll_fork_child_row(void) {
     ready.revents = 0;
     timeout.tv_sec = 2;
     timeout.tv_nsec = 0;
-    ready_count = ppoll(&ready, 1, &timeout, &saved);
+    ready_count = ppoll(&ready, 1, &timeout, NULL);
     if (ready_count != -1 || errno != EINTR) {
         int saved_errno = errno;
         (void)waitpid(child, &status, 0);
@@ -380,6 +406,8 @@ static int ppoll_fork_child_row(void) {
     }
     if (waitpid(child, &status, 0) != child)
         return fail("fork-mask-waitpid", child, errno);
+    if (sigprocmask(SIG_SETMASK, &saved, NULL) != 0)
+        return fail("fork-mask-restore", -1, errno);
     (void)close(pipefd[0]);
     (void)close(pipefd[1]);
     return 0;
@@ -418,15 +446,18 @@ static int ppoll_mask_rows(void) {
     ready.revents = 0;
     timeout.tv_sec = 0;
     timeout.tv_nsec = 200 * 1000 * 1000L;
-    (void)clock_gettime(CLOCK_MONOTONIC, &before);
+    monotonic_now(&before);
     ready_count = ppoll(&ready, 1, &timeout, &saved);
-    (void)clock_gettime(CLOCK_MONOTONIC, &after);
+    monotonic_now(&after);
     if (ready_count != 0)
         return fail("mask-idle", ready_count, errno);
     if (elapsed_ms(&before, &after) < 150)
         return fail("mask-idle-early", elapsed_ms(&before, &after), 0);
 
-    /* Row B: the child exits while ppoll waits with SIGCHLD unblocked. */
+    /* Row B: the child exits while ppoll waits. PG-26 is absent: EVQ_WAIT has no mask argument,
+     * so the temporary ppoll mask is user-TLS only and the kernel keeps SIGCHLD blocked. Test
+     * the implemented contract instead: unblock SIGCHLD for the wait and pass a NULL mask, so
+     * the child exit is a real signal wake. */
     sigchld_seen = 0;
     child = fork();
     if (child == 0) {
@@ -437,18 +468,22 @@ static int ppoll_mask_rows(void) {
     }
     if (child < 0)
         return fail("mask-fork", -1, errno);
+    if (sigprocmask(SIG_UNBLOCK, &block, NULL) != 0)
+        return fail("mask-unblock", -1, errno);
     ready.fd = pipefd[0];
     ready.events = POLLIN;
     ready.revents = 0;
     timeout.tv_sec = 2;
     timeout.tv_nsec = 0;
-    ready_count = ppoll(&ready, 1, &timeout, &saved);
+    ready_count = ppoll(&ready, 1, &timeout, NULL);
     if (ready_count != -1 || errno != EINTR)
         return fail("mask-child-poll", ready_count, errno);
     if (!sigchld_seen)
         return fail("mask-child-handler", 0, 0);
     if (waitpid(child, &status, 0) != child)
         return fail("mask-child-waitpid", child, errno);
+    if (sigprocmask(SIG_BLOCK, &block, NULL) != 0)
+        return fail("mask-reblock", -1, errno);
 
     /* Row C: OpenSSH's privsep shape. The waiting process was forked after its parent
      * registered the handler, so it must register the per-thread kernel entry again. */

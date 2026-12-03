@@ -132,3 +132,46 @@ fn enomem_maps_to_minus_one_and_sets_errno() {
     assert_eq!(status(Err(Errno(ENOMEM as u16))), -1);
     assert_eq!(crate::ffi::errno::get(), ENOMEM);
 }
+
+#[test]
+fn thread_cxa_destructors_run_lifo() {
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use raven_libc_stdlib::exit::{Entry, Kind, ThreadAtexit};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn first(arg: *mut c_void) {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(arg as usize, 1);
+    }
+    extern "C" fn second(arg: *mut c_void) {
+        CALLS.fetch_add(10, Ordering::SeqCst);
+        assert_eq!(arg as usize, 2);
+    }
+
+    let mut list = Box::new(ThreadAtexit::new());
+    let mut dso = super::NoDso;
+    list.push(
+        Entry {
+            func: first as *const () as usize,
+            arg: 1,
+            dso: 0,
+            kind: Kind::Cxa,
+        },
+        &mut dso,
+    )
+    .expect("first thread destructor");
+    list.push(
+        Entry {
+            func: second as *const () as usize,
+            arg: 2,
+            dso: 0,
+            kind: Kind::Cxa,
+        },
+        &mut dso,
+    )
+    .expect("second thread destructor");
+    super::run_thread_atexit(Box::into_raw(list).cast::<c_void>());
+    assert_eq!(CALLS.load(Ordering::SeqCst), 11);
+}

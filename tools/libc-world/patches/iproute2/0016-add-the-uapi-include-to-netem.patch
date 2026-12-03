@@ -1,0 +1,42 @@
+Reason: platform: the netem distribution helpers are host build tools; select the host compiler and compile them against the bundled UAPI and PIC so they can generate the .dist data
+Class: platform
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile	2026-12-01 00:00:00.000000000 +0100
++++ b/Makefile	2026-12-01 00:00:00.000000000 +0100
+@@ -58,7 +58,7 @@
+ ADDLIB+=netrom_ntop.o
+ 
+ CC := gcc
+-HOSTCC ?= $(CC)
++HOSTCC := cc
+ DEFINES += -D_GNU_SOURCE
+ # Turn on transparent support for LFS
+ DEFINES += -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE
+diff -ruN a/netem/Makefile b/netem/Makefile
+--- a/netem/Makefile	2026-12-01 00:00:00.000000000 +0100
++++ b/netem/Makefile	2026-12-01 00:00:00.000000000 +0100
+@@ -5,13 +5,13 @@
+ DISTDATA = normal.dist pareto.dist paretonormal.dist experimental.dist
+ 
+ HOSTCC ?= $(CC)
+-CCOPTS  = $(CBUILD_CFLAGS)
++CCOPTS  = $(CBUILD_CFLAGS) -fPIC
+ LDLIBS += -lm
+ 
+ all: $(DISTGEN) $(DISTDATA)
+ 
+ $(DISTGEN):
+-	$(HOSTCC) $(CCOPTS) -I../include -o $@ $@.c -lm
++	$(HOSTCC) $(CCOPTS) -I../include -I../include/uapi -o $@ $@.c -lm
+ 
+ %.dist: %
+ 	./$* > $@
+@@ -20,7 +20,7 @@
+ 	./maketable experimental.dat > experimental.dist
+ 
+ stats: stats.c
+-	$(HOSTCC) $(CCOPTS) -I../include -o $@ $@.c -lm
++	$(HOSTCC) $(CCOPTS) -I../include -I../include/uapi -o $@ $@.c -lm
+ 
+ install: all
+ 	mkdir -p $(DESTDIR)$(LIBDIR)/tc

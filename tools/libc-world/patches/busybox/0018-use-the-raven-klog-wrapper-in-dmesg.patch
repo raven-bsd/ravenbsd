@@ -1,0 +1,40 @@
+Reason: platform: the Raven libc does not export klogctl, so dmesg calls the thin syscall shim
+Class: platform
+diff -ruN a/util-linux/dmesg.c b/util-linux/dmesg.c
+--- a/util-linux/dmesg.c	2026-12-01 00:00:00.000000000 +0100
++++ b/util-linux/dmesg.c	2026-12-01 00:00:00.000000000 +0100
+@@ -55,6 +55,7 @@
+ //usage:     "\n	-r		Print raw message buffer"
+ 
+ #include <sys/klog.h>
+ #include "libbb.h"
++#include "bb_raven_compat.h"
+ 
+ int dmesg_main(int argc, char **argv) MAIN_EXTERNALLY_VISIBLE;
+@@ -72,7 +73,7 @@
+ 		};
+ 
+ 	opts = getopt32(argv, "cs:+n:+r", &len, &level);
+ 	if (opts & OPT_n) {
+-		if (klogctl(8, NULL, (long) level))
++		if (bb_raven_klogctl(8, NULL, (long) level))
+ 			bb_simple_perror_msg_and_die("klogctl");
+ 		return EXIT_SUCCESS;
+@@ -78,7 +79,7 @@
+ 		return EXIT_SUCCESS;
+ 	}
+ 
+ 	if (!(opts & OPT_s))
+-		len = klogctl(10, NULL, 0); /* read ring buffer size */
++		len = bb_raven_klogctl(10, NULL, 0); /* read ring buffer size */
+ 	if (len < 16*1024)
+ 		len = 16*1024;
+@@ -85,7 +86,7 @@
+ 		len = 16*1024*1024;
+ 
+ 	buf = xmalloc(len);
+-	len = klogctl(3 + (opts & OPT_c), buf, len); /* read ring buffer */
++	len = bb_raven_klogctl(3 + (opts & OPT_c), buf, len); /* read ring buffer */
+ 	if (len < 0)
+ 		bb_simple_perror_msg_and_die("klogctl");
+ 	if (len == 0)

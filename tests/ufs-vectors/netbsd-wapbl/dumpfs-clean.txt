@@ -1,0 +1,183 @@
+file system: /dev/rwd0a
+
+format	FFSv2
+
+endian	little-endian
+
+location 65536	(-b 128)
+
+magic	19540119	time	Sun Nov 29 00:51:00 2026
+
+superblock location	65536	id	[ 6b0b76f3 52d4abc1 ]
+
+nbfree	6990	ndir	3	nifree	14517	nffree	26
+
+ncg	4	size	65536	blocks	58031
+
+bsize	4096	shift	12	mask	0xfffff000
+
+fsize	512	shift	9	mask	0xfffffe00
+
+frag	8	shift	3	fsbtodb	0
+
+bpg	2048	fpg	16384	ipg	3632
+
+minfree	5%	optim	time	maxcontig 16	maxbpg	512
+
+symlinklen 120	contigsumsize 16
+
+maxfilesize 0x000000804020bfff
+
+nindir	512	inopb	16
+
+avgfilesize 16384	avgfpdir 64
+
+sblkno	144	cblkno	160	iblkno	168	dblkno	1984
+
+sbsize	1536	cgsize	3072
+
+csaddr	1984	cssize	512
+
+cgrotor	0	fmod	0	ronly	0	clean	0x01
+
+wapbl version 0x1	location 2	flags 0x0
+
+wapbl loc0 34760	loc1 2048	loc2 512	loc3 3
+
+usrquota 0	grpquota 0
+
+flags	none
+
+fsmnt	/mnt
+
+volname		swuid	0
+
+cs[].cs_(nbfree,ndir,nifree,nffree):
+
+	
+
+	(1795,1,3624,13) 
+
+	(1817,1,3631,7) 
+
+	(1561,0,3632,0) 
+
+	(1817,1,3630,6) 
+
+
+
+
+
+cg 0:
+
+magic	90255	tell	14000	time	Sun Nov 29 00:51:00 2026
+
+cgx	0	niblk	3632	ndblk	16384
+
+nbfree	1795	ndir	1	nifree	3624	nffree	13
+
+rotor	2000	irotor	7	frotor	2000
+
+frsum	0	0	0	0	0	1	1
+
+sum of frsum: 13
+
+clusters 1-8:	0	0	0	0	0	0	0	0
+
+clusters 9-15:	0	0	0	0	0	0	0
+
+clusters size 16 and over: 1
+
+clusters free:	253-2047
+
+iused:	0-7
+
+free:	1986-1991, 1993-1999, 2024-16383
+
+
+
+cg 1:
+
+magic	90255	tell	814000	time	Sun Nov 29 00:50:59 2026
+
+cgx	1	niblk	3632	ndblk	16384
+
+nbfree	1817	ndir	1	nifree	3631	nffree	7
+
+rotor	0	irotor	0	frotor	0
+
+frsum	0	0	0	0	0	0	1
+
+sum of frsum: 7
+
+clusters 1-8:	1	0	0	0	0	0	0	0
+
+clusters 9-15:	0	0	0	0	0	0	0
+
+clusters size 16 and over: 2
+
+clusters free:	0, 2-17, 248-2047
+
+iused:	0
+
+free:	0-7, 9-143, 1984-16383
+
+
+
+cg 2:
+
+magic	90255	tell	1014000	time	Sun Nov 29 00:50:59 2026
+
+cgx	2	niblk	3632	ndblk	16384
+
+nbfree	1561	ndir	0	nifree	3632	nffree	0
+
+rotor	0	irotor	0	frotor	0
+
+frsum	0	0	0	0	0	0	0
+
+sum of frsum: 0
+
+clusters 1-8:	0	0	0	0	0	0	0	0
+
+clusters 9-15:	0	0	0	0	0	0	0
+
+clusters size 16 and over: 2
+
+clusters free:	0-17, 505-2047
+
+iused:	
+
+free:	0-143, 4040-16383
+
+
+
+cg 3:
+
+magic	90255	tell	1814000	time	Sun Nov 29 00:51:00 2026
+
+cgx	3	niblk	3632	ndblk	16384
+
+nbfree	1817	ndir	1	nifree	3630	nffree	6
+
+rotor	0	irotor	1	frotor	8
+
+frsum	0	0	0	0	0	1	0
+
+sum of frsum: 6
+
+clusters 1-8:	1	0	0	0	0	0	0	0
+
+clusters 9-15:	0	0	0	0	0	0	0
+
+clusters size 16 and over: 2
+
+clusters free:	0, 2-17, 248-2047
+
+iused:	0-1
+
+free:	0-7, 10-143, 1984-16383
+
+__B69_MARK_210
+
+echo

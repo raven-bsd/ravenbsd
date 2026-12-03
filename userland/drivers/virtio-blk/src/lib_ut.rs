@@ -193,3 +193,12 @@ fn constants_match_the_protocol() {
     assert_eq!(BLK_S_OK, 0);
     assert_eq!(BLK_T_IN, 0);
 }
+
+#[test]
+fn completion_classifies_one_step_and_wraps() {
+    assert_eq!(completion(4, 4), Completion::Pending);
+    assert_eq!(completion(5, 4), Completion::Complete);
+    assert_eq!(completion(0, u16::MAX), Completion::Complete);
+    assert_eq!(completion(6, 4), Completion::Malformed);
+    assert_eq!(completion(4, 5), Completion::Malformed);
+}

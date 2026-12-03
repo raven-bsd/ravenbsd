@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -202,11 +202,10 @@ pub fn check(entries: &[Entry]) -> std::result::Result<(), TarProblem> {
         let root = normalized.split('/').next().unwrap_or_default();
         roots.insert(root.to_string());
     }
-    if roots.len() != 1 {
-        return Err(TarProblem::Layout(format!(
-            "archive has {} top-level entries, expected one",
-            roots.len()
-        )));
+    if roots.len() > 1 {
+        // A flat multi-root archive (for example a standalone library tree) has no wrapper
+        // directory to strip; the extraction root is the package source root.
+        return Ok(());
     }
     let root = roots.into_iter().next().unwrap_or_default();
     if !entries
@@ -218,6 +217,22 @@ pub fn check(entries: &[Entry]) -> std::result::Result<(), TarProblem> {
         )));
     }
     Ok(())
+}
+
+/// Whether the archive has one wrapper directory; `extract` then strips it.
+#[must_use]
+pub fn has_single_root(entries: &[Entry]) -> bool {
+    let mut roots = std::collections::BTreeSet::new();
+    for entry in entries {
+        let name = entry.name.replace('\\', "/");
+        let Some(normalized) = normalize(&name) else {
+            continue;
+        };
+        if let Some(root) = normalized.split('/').next() {
+            roots.insert(root.to_string());
+        }
+    }
+    roots.len() == 1
 }
 
 /// Normalise a relative path; `None` when it escapes the root.
@@ -251,14 +266,30 @@ pub fn file_sha256(path: &Path) -> Result<String> {
     Ok(hex(&state.finish()))
 }
 
-/// Unpack with `--strip-components=1` into an existing directory.
-pub fn extract(tar: &str, tarball: &Path, dest: &Path) -> Result<()> {
-    let status = Command::new(tar)
-        .arg("-xf")
-        .arg(tarball)
-        .arg("-C")
-        .arg(dest)
-        .arg("--strip-components=1")
+/// Resolve a nested source archive directly inside an extracted package input.
+///
+/// The name must be one plain file name. `resolve` has already verified the outer
+/// archive; the nested archive is covered by that digest and is only unpacked
+/// after its own listing passes [`check`].
+pub fn nested_archive(directory: &Path, name: &str) -> Result<PathBuf> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        bail!("nested source archive `{name}` must be a plain file name");
+    }
+    let archive = directory.join(name);
+    if !archive.is_file() {
+        bail!("missing nested source archive `{}`", archive.display());
+    }
+    Ok(archive)
+}
+
+/// Unpack into an existing directory, stripping the wrapper directory when `strip` is set.
+pub fn extract(tar: &str, tarball: &Path, dest: &Path, strip: bool) -> Result<()> {
+    let mut command = Command::new(tar);
+    command.arg("-xf").arg(tarball).arg("-C").arg(dest);
+    if strip {
+        command.arg("--strip-components=1");
+    }
+    let status = command
         .status()
         .with_context(|| format!("cannot run `{tar} -xf {}`", tarball.display()))?;
     if !status.success() {
