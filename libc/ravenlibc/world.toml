@@ -2214,7 +2214,7 @@ optional = false
 stresses = "C++ library on ravenlibc: `pthread`, `getaddrinfo`, `epoll`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["threading=multi", "link=static", "runtime-link=static", "variant=release", "--with-filesystem", "--with-thread", "--with-regex", "--with-program_options"]
 jobs_make = 4
 tests = "none"
 

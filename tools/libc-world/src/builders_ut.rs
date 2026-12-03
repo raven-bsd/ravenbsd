@@ -773,6 +773,72 @@ fn a_build_script_runs_sh_build_sh() {
 }
 
 #[test]
+fn a_boost_build_bootstraps_then_installs_with_the_target_toolset() {
+    let temp = TempDir::new("builders-b2");
+    let build = temp.join("build");
+    let mut package = package("b2");
+    package.name = "boost-subset".to_string();
+    package.make_args = vec!["link=static".to_string(), "--with-filesystem".to_string()];
+    let steps = plan(
+        "b2",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        &build,
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "configure");
+    assert_eq!(steps[0].program, "sh");
+    assert_eq!(steps[0].args, vec!["./bootstrap.sh", "--without-icu"]);
+    assert_eq!(steps[1].name, "build");
+    assert_eq!(steps[1].program, "./b2");
+    assert!(steps[1].args.iter().any(|arg| arg == "-j4"));
+    assert!(steps[1].args.iter().any(|arg| arg == "link=static"));
+    assert!(steps[1].args.iter().any(|arg| arg == "--with-filesystem"));
+    assert!(steps[1].args.iter().any(|arg| arg == "toolset=gcc-raven"));
+    assert!(steps[1].args.iter().any(|arg| arg == "target-os=linux"));
+    assert!(
+        steps[1]
+            .args
+            .iter()
+            .any(|arg| arg == "--prefix=/w/dest/usr")
+    );
+    assert!(
+        steps[1]
+            .args
+            .iter()
+            .any(|arg| arg == &format!("--build-dir={}", build.display()))
+    );
+    assert_eq!(steps[1].args.last().expect("last"), "install");
+    let config = std::fs::read_to_string(build.join("user-config.jam")).expect("user config");
+    assert_eq!(
+        config,
+        "using gcc : raven : \"/w/bin/raven-c++\" : <archiver>\"llvm-ar\" <ranlib>\"llvm-ranlib\" ;\n"
+    );
+}
+
+#[test]
+fn a_boost_build_uses_the_freebsd_target_os_for_the_freebsd_alias() {
+    let temp = TempDir::new("builders-b2-freebsd");
+    let mut context = context();
+    context.host_alias = HostAlias::Freebsd;
+    let steps = plan(
+        "b2",
+        &package("b2"),
+        &context,
+        Path::new("/w/src"),
+        &temp.join("build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(steps[1].args.iter().any(|arg| arg == "target-os=freebsd"));
+}
+
+#[test]
 fn a_build_script_installs_the_shell_binary() {
     let mut package = package("bs");
     package.name = "mksh".to_string();
