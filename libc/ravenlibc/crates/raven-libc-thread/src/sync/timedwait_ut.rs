@@ -220,4 +220,3 @@ fn the_public_monotonic_clock_reaches_the_kernel_as_the_wire_value() {
     assert_eq!(kernel.last_clock(), crate::limits::CLOCK_MONOTONIC);
     assert_eq!(kernel.last_timeout(), 500);
 }
-

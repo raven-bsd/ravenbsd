@@ -133,11 +133,7 @@ fn reaping_a_dead_detached_stack_returns_it_to_the_cache() {
     let owner = kernel.tcb();
     raw::tcb(owner).exit_word.store(1, Ordering::Release);
     assert_eq!(
-        push_zombie(
-            0x4000_0000,
-            crate::limits::DEFAULT_STACK_SIZE + 4096,
-            owner
-        ),
+        push_zombie(0x4000_0000, crate::limits::DEFAULT_STACK_SIZE + 4096, owner),
         Ok(())
     );
     reap(&kernel);
