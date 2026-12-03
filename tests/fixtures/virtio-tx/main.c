@@ -133,10 +133,19 @@ int main(void) {
 
     // Burst the whole 32 KiB before reading anything back; no serial logging in the loop so the
     // writes are not paced by the debug console.
-    struct timespec started;
-    struct timespec finished;
+    //
+    // Raven libc implements the monotonic clock at the ABI id 4 (`raven-libc-abi`
+    // CLOCK_MONOTONIC); the musl-derived public `time.h` still advertises the Linux id 1, which
+    // `clock_gettime` rejects with EINVAL. `CLOCK_MONOTONIC_RAW` is the implemented monotonic
+    // domain on this tree (4 now, 17 once the public header catches up; both map to the kernel
+    // monotonic clock). Check every return and never measure from an unwritten timespec.
+    struct timespec started = {0, 0};
+    struct timespec finished = {0, 0};
 
-    clock_gettime(CLOCK_MONOTONIC, &started);
+    if (clock_gettime(CLOCK_MONOTONIC_RAW, &started) != 0) {
+        say_value("virtio-tx: clock-start errno=", errno, "\n");
+        return 1;
+    }
     for (int index = 0; index < FRAMES; index++) {
         unsigned char *frame = buffer + (size_t)index * FRAME_BYTES;
         ssize_t wrote;
@@ -150,9 +159,21 @@ int main(void) {
             return 1;
         }
     }
-    clock_gettime(CLOCK_MONOTONIC, &finished);
+    if (clock_gettime(CLOCK_MONOTONIC_RAW, &finished) != 0) {
+        say_value("virtio-tx: clock-finish errno=", errno, "\n");
+        return 1;
+    }
     long elapsed_ms = (finished.tv_sec - started.tv_sec) * 1000L +
                       (finished.tv_nsec - started.tv_nsec) / 1000000L;
+    if (elapsed_ms < 0) {
+        // A negative interval means the clock domain or a timespec is wrong; print both so the
+        // serial names the failure instead of a bare unmatched regex.
+        say_value("virtio-tx: clock-start sec=", (long)started.tv_sec, " nsec=");
+        say_value("", (long)started.tv_nsec, "\n");
+        say_value("virtio-tx: clock-finish sec=", (long)finished.tv_sec, " nsec=");
+        say_value("", (long)finished.tv_nsec, "\n");
+        return 1;
+    }
     say_value("virtio-tx: sent=32768 elapsed_ms=", elapsed_ms, "\n");
 
     ssize_t echoed = read_full(connection, buffer, TOTAL_BYTES);

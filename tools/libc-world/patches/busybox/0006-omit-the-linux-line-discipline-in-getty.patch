@@ -1,0 +1,14 @@
+Reason: platform: the Raven termios record follows the BSD layout and has no line-discipline member, so the Linux line-discipline assignment is omitted
+Class: platform
+diff -ruN a/loginutils/getty.c b/loginutils/getty.c
+--- a/loginutils/getty.c	2026-12-01 00:00:00.000000000 +0100
++++ b/loginutils/getty.c	2026-12-01 00:00:00.000000000 +0100
+@@ -319,7 +319,6 @@
+ 	G.tty_attrs.c_cc[VMIN] = 1;
+ 	/* no timeout (reads block forever) */
+ 	G.tty_attrs.c_cc[VTIME] = 0;
+ #ifdef __linux__
+-	G.tty_attrs.c_line = 0;
+ #endif
+ 
+ 	set_tty_attrs();

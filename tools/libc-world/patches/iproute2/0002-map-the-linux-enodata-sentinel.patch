@@ -1,0 +1,15 @@
+Reason: platform: the FreeBSD-profile error set has no ENODATA; map the Linux no-data sentinel to ENOMSG, the FreeBSD no-message code, as the fio row does
+Class: platform
+diff -ruN a/lib/libnetlink.c b/lib/libnetlink.c
+--- a/lib/libnetlink.c	2026-12-01 00:00:00.000000000 +0100
++++ b/lib/libnetlink.c	2026-12-01 00:00:00.000000000 +0100
+@@ -15,6 +15,9 @@
+ #include <netinet/in.h>
+ #include <string.h>
+ #include <errno.h>
++#ifndef ENODATA
++#define ENODATA ENOMSG
++#endif
+ #include <time.h>
+ #include <sys/uio.h>
+ #include <linux/fib_rules.h>

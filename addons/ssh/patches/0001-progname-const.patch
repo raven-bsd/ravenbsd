@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786 R05: match the ravenlibc BSD const __progname declaration in the
+# OpenSSH portable translation units (K600-89). This is a portability type
+# fix only; no protocol, crypto or privilege-separation code is changed.
+#
+diff --git a/addons/ssh/openssh/clientloop.c b/addons/ssh/openssh/clientloop.c
+index 0df129113..438f40fcf 100644
+--- a/addons/ssh/openssh/clientloop.c
++++ b/addons/ssh/openssh/clientloop.c
+@@ -107,7 +107,7 @@
+ /* Uncertainty (in percent) of keystroke timing intervals */
+ #define SSH_KEYSTROKE_TIMING_FUZZ 10
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* import options */
+ extern Options options;
+diff --git a/addons/ssh/openssh/log.c b/addons/ssh/openssh/log.c
+index 2903871aa..0499aa289 100644
+--- a/addons/ssh/openssh/log.c
++++ b/addons/ssh/openssh/log.c
+@@ -63,7 +63,7 @@ static log_handler_fn *log_handler;
+ static void *log_handler_ctx;
+ static char **log_verbose;
+ static size_t nlog_verbose;
+-extern char *__progname;
++extern const char *__progname;
+ 
+ #define LOG_SYSLOG_VIS	(VIS_CSTYLE|VIS_NL|VIS_TAB|VIS_OCTAL)
+ #define LOG_STDERR_VIS	(VIS_SAFE|VIS_OCTAL)
+diff --git a/addons/ssh/openssh/logintest.c b/addons/ssh/openssh/logintest.c
+index 1056bba0e..822f30b1c 100644
+--- a/addons/ssh/openssh/logintest.c
++++ b/addons/ssh/openssh/logintest.c
+@@ -45,7 +45,7 @@
+ 
+ #include "loginrec.h"
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ #define PAUSE_BEFORE_LOGOUT 3
+ 
+diff --git a/addons/ssh/openssh/openbsd-compat/bsd-misc.c b/addons/ssh/openssh/openbsd-compat/bsd-misc.c
+index de5ac2158..0633a8bb8 100644
+--- a/addons/ssh/openssh/openbsd-compat/bsd-misc.c
++++ b/addons/ssh/openssh/openbsd-compat/bsd-misc.c
+@@ -42,9 +42,10 @@ char *__progname;
+  */
+ char *ssh_get_progname(char *argv0)
+ {
+-	char *p, *q;
++	const char *p;
++	char *q;
+ #ifdef HAVE___PROGNAME
+-	extern char *__progname;
++	extern const char *__progname;
+ 
+ 	p = __progname;
+ #else
+diff --git a/addons/ssh/openssh/openbsd-compat/setproctitle.c b/addons/ssh/openssh/openbsd-compat/setproctitle.c
+index e4064323a..f810b7cb5 100644
+--- a/addons/ssh/openssh/openbsd-compat/setproctitle.c
++++ b/addons/ssh/openssh/openbsd-compat/setproctitle.c
+@@ -128,7 +128,7 @@ setproctitle(const char *fmt, ...)
+ 	char buf[1024], ptitle[1024];
+ 	size_t len = 0;
+ 	int r;
+-	extern char *__progname;
++	extern const char *__progname;
+ #if SPT_TYPE == SPT_PSTAT
+ 	union pstun pst;
+ #endif
+diff --git a/addons/ssh/openssh/scp.c b/addons/ssh/openssh/scp.c
+index 54ada858f..b7dc026b6 100644
+--- a/addons/ssh/openssh/scp.c
++++ b/addons/ssh/openssh/scp.c
+@@ -118,7 +118,7 @@
+ #include "sftp-common.h"
+ #include "sftp-client.h"
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ #define COPY_BUFLEN	16384
+ 
+diff --git a/addons/ssh/openssh/session.c b/addons/ssh/openssh/session.c
+index 9125cbb83..df46f8ee0 100644
+--- a/addons/ssh/openssh/session.c
++++ b/addons/ssh/openssh/session.c
+@@ -137,7 +137,7 @@ static int session_pty_req(struct ssh *, Session *);
+ 
+ /* import */
+ extern ServerOptions options;
+-extern char *__progname;
++extern const char *__progname;
+ extern int debug_flag;
+ extern struct sshbuf *loginmsg;
+ extern struct sshauthopt *auth_opts;
+diff --git a/addons/ssh/openssh/sftp-server.c b/addons/ssh/openssh/sftp-server.c
+index f87fc5825..0ca374806 100644
+--- a/addons/ssh/openssh/sftp-server.c
++++ b/addons/ssh/openssh/sftp-server.c
+@@ -1906,7 +1906,7 @@ sftp_server_cleanup_exit(int i)
+ static void
+ sftp_server_usage(void)
+ {
+-	extern char *__progname;
++	extern const char *__progname;
+ 
+ 	fprintf(stderr,
+ 	    "usage: %s [-ehR] [-d start_directory] [-f log_facility] "
+@@ -1927,7 +1927,7 @@ sftp_server_main(int argc, char **argv, struct passwd *user_pw)
+ 	long mask;
+ 
+ 	extern char *optarg;
+-	extern char *__progname;
++	extern const char *__progname;
+ 
+ 	__progname = ssh_get_progname(argv[0]);
+ 	log_init(__progname, log_level, log_facility, log_stderr);
+diff --git a/addons/ssh/openssh/sftp.c b/addons/ssh/openssh/sftp.c
+index ecbaefd61..3efc9c62d 100644
+--- a/addons/ssh/openssh/sftp.c
++++ b/addons/ssh/openssh/sftp.c
+@@ -103,7 +103,7 @@ struct complete_ctx {
+ int sftp_glob(struct sftp_conn *, const char *, int,
+     int (*)(const char *, int), glob_t *); /* proto for sftp-glob.c */
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* Separators for interactive commands */
+ #define WHITESPACE " \t\r\n"
+@@ -2283,7 +2283,7 @@ interactive_loop(struct sftp_conn *conn, char *file1, char *file2)
+ 	const char *editor;
+ 	History *hl = NULL;
+ 	HistEvent hev;
+-	extern char *__progname;
++	extern const char *__progname;
+ 	struct complete_ctx complete_ctx;
+ 
+ 	if (!batchmode && isatty(STDIN_FILENO)) {
+@@ -2493,7 +2493,7 @@ connect_to_server(char *path, char **args, int *in, int *out)
+ static void
+ usage(void)
+ {
+-	extern char *__progname;
++	extern const char *__progname;
+ 
+ 	fprintf(stderr,
+ 	    "usage: %s [-46AaCfNpqrv] [-B buffer_size] [-b batchfile] [-c cipher]\n"
+diff --git a/addons/ssh/openssh/ssh-add.c b/addons/ssh/openssh/ssh-add.c
+index 515272a35..dfe9f0de6 100644
+--- a/addons/ssh/openssh/ssh-add.c
++++ b/addons/ssh/openssh/ssh-add.c
+@@ -74,7 +74,7 @@
+ #define CERT_EXPIRY_GRACE	(5*60)
+ 
+ /* argv0 */
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* Default files to add */
+ static char *default_files[] = {
+diff --git a/addons/ssh/openssh/ssh-agent.c b/addons/ssh/openssh/ssh-agent.c
+index 9951345dd..ffa26ffa2 100644
+--- a/addons/ssh/openssh/ssh-agent.c
++++ b/addons/ssh/openssh/ssh-agent.c
+@@ -187,7 +187,7 @@ int locked = 0;
+ u_char lock_pwhash[LOCK_SIZE];
+ u_char lock_salt[LOCK_SALT_SIZE];
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* Default lifetime in seconds (0 == forever) */
+ static int lifetime = 0;
+diff --git a/addons/ssh/openssh/ssh-keygen.c b/addons/ssh/openssh/ssh-keygen.c
+index 5c2d645ac..a84c6fd85 100644
+--- a/addons/ssh/openssh/ssh-keygen.c
++++ b/addons/ssh/openssh/ssh-keygen.c
+@@ -163,7 +163,7 @@ static char *openssh_format_cipher = NULL;
+ static int rounds = 0;
+ 
+ /* argv0 */
+-extern char *__progname;
++extern const char *__progname;
+ 
+ static char hostname[NI_MAXHOST];
+ 
+diff --git a/addons/ssh/openssh/ssh-keyscan.c b/addons/ssh/openssh/ssh-keyscan.c
+index c43bebf12..fa3b39ba7 100644
+--- a/addons/ssh/openssh/ssh-keyscan.c
++++ b/addons/ssh/openssh/ssh-keyscan.c
+@@ -90,7 +90,7 @@ int timeout = 5;
+ int maxfd;
+ #define MAXCON (maxfd - 10)
+ 
+-extern char *__progname;
++extern const char *__progname;
+ struct pollfd *read_wait;
+ int ncon;
+ 
+diff --git a/addons/ssh/openssh/ssh-keysign.c b/addons/ssh/openssh/ssh-keysign.c
+index fd6cf7c00..71f1a0f28 100644
+--- a/addons/ssh/openssh/ssh-keysign.c
++++ b/addons/ssh/openssh/ssh-keysign.c
+@@ -57,7 +57,7 @@
+ #include "uidswap.h"
+ #include "ssherr.h"
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ static int
+ valid_request(struct passwd *pw, char *host, struct sshkey **ret, char **pkalgp,
+diff --git a/addons/ssh/openssh/ssh-pkcs11-helper.c b/addons/ssh/openssh/ssh-pkcs11-helper.c
+index f7b7b2e81..0bf696d51 100644
+--- a/addons/ssh/openssh/ssh-pkcs11-helper.c
++++ b/addons/ssh/openssh/ssh-pkcs11-helper.c
+@@ -216,7 +216,7 @@ main(int argc, char **argv)
+ 	SyslogFacility log_facility = SYSLOG_FACILITY_AUTH;
+ 	LogLevel log_level = SYSLOG_LEVEL_ERROR;
+ 	char buf[4*4096];
+-	extern char *__progname;
++	extern const char *__progname;
+ 	struct pollfd pfd[2];
+ 
+ 	__progname = ssh_get_progname(argv[0]);
+@@ -315,7 +315,7 @@ main(int argc, char **argv)
+ int
+ main(int argc, char **argv)
+ {
+-	extern char *__progname;
++	extern const char *__progname;
+ 
+ 	__progname = ssh_get_progname(argv[0]);
+ 	log_init(__progname, SYSLOG_LEVEL_ERROR, SYSLOG_FACILITY_AUTH, 0);
+diff --git a/addons/ssh/openssh/ssh-sk-helper.c b/addons/ssh/openssh/ssh-sk-helper.c
+index 8afb787ff..52bca3c05 100644
+--- a/addons/ssh/openssh/ssh-sk-helper.c
++++ b/addons/ssh/openssh/ssh-sk-helper.c
+@@ -48,7 +48,7 @@
+ #include "ssh-pkcs11.h"
+ 
+ #ifdef ENABLE_SK
+-extern char *__progname;
++extern const char *__progname;
+ 
+ static struct sshbuf *reply_error(int r, char *fmt, ...)
+     __attribute__((__format__ (printf, 2, 3)));
+diff --git a/addons/ssh/openssh/ssh.c b/addons/ssh/openssh/ssh.c
+index fe660efbd..9d24662f8 100644
+--- a/addons/ssh/openssh/ssh.c
++++ b/addons/ssh/openssh/ssh.c
+@@ -101,7 +101,7 @@
+ #include "ssh-pkcs11.h"
+ #endif
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* Saves a copy of argv for setproctitle emulation */
+ #ifndef HAVE_SETPROCTITLE
+diff --git a/addons/ssh/openssh/sshconnect.c b/addons/ssh/openssh/sshconnect.c
+index 3349d8e39..7b9702972 100644
+--- a/addons/ssh/openssh/sshconnect.c
++++ b/addons/ssh/openssh/sshconnect.c
+@@ -65,7 +65,7 @@ static pid_t proxy_command_pid = 0;
+ /* import */
+ extern int debug_flag;
+ extern Options options;
+-extern char *__progname;
++extern const char *__progname;
+ 
+ static int show_other_keys(struct hostkeys *, struct sshkey *);
+ static void warn_changed_key(struct sshkey *);
+diff --git a/addons/ssh/openssh/sshd-auth.c b/addons/ssh/openssh/sshd-auth.c
+index 3adf1a41e..7b51c0e38 100644
+--- a/addons/ssh/openssh/sshd-auth.c
++++ b/addons/ssh/openssh/sshd-auth.c
+@@ -102,7 +102,7 @@
+ #define PRIVSEP_LOG_FD			(STDERR_FILENO + 2)
+ #define PRIVSEP_MIN_FREE_FD		(STDERR_FILENO + 3)
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* Server configuration options. */
+ ServerOptions options;
+diff --git a/addons/ssh/openssh/sshd-session.c b/addons/ssh/openssh/sshd-session.c
+index 1af9bcf4c..56f32c1b7 100644
+--- a/addons/ssh/openssh/sshd-session.c
++++ b/addons/ssh/openssh/sshd-session.c
+@@ -106,7 +106,7 @@
+ #define PRIVSEP_LOG_FD			(STDERR_FILENO + 2)
+ #define PRIVSEP_MIN_FREE_FD		(STDERR_FILENO + 3)
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* Server configuration options. */
+ ServerOptions options;
+diff --git a/addons/ssh/openssh/sshd.c b/addons/ssh/openssh/sshd.c
+index 55bc42fb7..323102aeb 100644
+--- a/addons/ssh/openssh/sshd.c
++++ b/addons/ssh/openssh/sshd.c
+@@ -89,7 +89,7 @@
+ #define REEXEC_CONFIG_PASS_FD		(STDERR_FILENO + 2)
+ #define REEXEC_MIN_FREE_FD		(STDERR_FILENO + 3)
+ 
+-extern char *__progname;
++extern const char *__progname;
+ 
+ /* Server configuration options. */
+ ServerOptions options;

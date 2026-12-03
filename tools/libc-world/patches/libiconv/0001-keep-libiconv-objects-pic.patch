@@ -1,0 +1,13 @@
+Reason: toolchain: the Raven dynamic wrapper links PIE executables from a target triple clang does not default to PIC; libiconv's configure-selected CFLAGS omit -fPIC, so the static libtool archive and the non-libtool iconv_no_i18n objects fail ld.lld with R_X86_64_64 against local symbols
+Class: toolchain
+--- a/configure
++++ b/configure
+@@ -5732,6 +5732,8 @@
+     CFLAGS=
+   fi
+ fi
++# RavenBSD: the target wrapper links PIE executables; keep every object PIC.
++CFLAGS="$CFLAGS -fPIC"
+ ac_prog_cc_stdc=no
+ if test x$ac_prog_cc_stdc = xno
+ then :

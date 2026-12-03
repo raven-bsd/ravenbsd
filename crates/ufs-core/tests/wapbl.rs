@@ -478,11 +478,79 @@ fn randomised_crash_cuts_recover() {
 }
 
 #[test]
-#[ignore = "B63 has no NetBSD-written WAPBL golden image"]
 fn netbsd_journaled_golden_layout() {
-    // Kept as a named placeholder so the missing oracle is visible in the
-    // test list.  When B63 gains a journaled vector, load it here and compare
-    // the parsed header and record offsets.
+    let dir = common::vectors_dir().join("netbsd-wapbl");
+    let clean_path = dir.join("clean.img.gz");
+    let dirty_path = dir.join("dirty.img.gz");
+    let manifest_path = dir.join("manifest.txt");
+    let replay_path = dir.join("replay.manifest.txt");
+    for path in [&clean_path, &dirty_path, &manifest_path, &replay_path] {
+        assert!(
+            path.is_file(),
+            "NetBSD WAPBL fixture absent: {}",
+            path.display()
+        );
+    }
+    let manifest = common::load_manifest(&manifest_path);
+    let replay = common::load_manifest(&replay_path);
+
+    let clean = common::load_gz(&clean_path);
+    let mut ufs = Ufs::mount(
+        common::VecDisk::new(clean),
+        MountOptions { read_only: true },
+    )
+    .expect("mount the NetBSD clean WAPBL image");
+    let root = ufs.root();
+    let mut got = std::collections::BTreeMap::new();
+    common::walk(&mut ufs, root, "/", &mut got).expect("walk the clean image");
+    common::check_manifest(&got, &manifest).unwrap_or_else(|error| panic!("clean: {error}"));
+    drop(ufs);
+
+    let mut disk = common::VecDisk::new(common::load_gz(&clean_path));
+    let report = check(&mut disk, Mode::ReadOnly).expect("check the clean image");
+    assert!(
+        report.clean_after,
+        "clean image findings: {:?}",
+        report.findings
+    );
+
+    let mut disk = common::VecDisk::new(common::load_gz(&dirty_path));
+    let recovery = recover(&mut disk, false).expect("recover the NetBSD dirty image");
+    assert!(
+        matches!(recovery, Recovery::Replayed { .. } | Recovery::Clean),
+        "unexpected recovery result: {recovery:?}"
+    );
+    let mut ufs = Ufs::mount(disk, MountOptions { read_only: true })
+        .expect("mount the recovered NetBSD image");
+    let root = ufs.root();
+    let mut got = std::collections::BTreeMap::new();
+    common::walk(&mut ufs, root, "/", &mut got).expect("walk the recovered image");
+    common::check_manifest(&got, &replay).unwrap_or_else(|error| panic!("recovered: {error}"));
+}
+
+/// Write the Raven journaled image the NetBSD guest accepts (B69-R03).
+///
+/// The image is only produced when `B69_RAVEN_IMAGE` names the output path; the normal suite
+/// does not write build artifacts.
+#[test]
+fn write_raven_interop_image_when_asked() {
+    let Some(path) = std::env::var_os("B69_RAVEN_IMAGE") else {
+        return;
+    };
+    let mut ufs = journaled();
+    let file = ufs
+        .create(ufs.root(), b"interop", 0o644, 0, 0)
+        .expect("create interop");
+    ufs.write(file, 0, b"raven interop\n")
+        .expect("write interop");
+    let nested = ufs
+        .create(ufs.root(), b"nested", 0o600, 0, 0)
+        .expect("create nested");
+    ufs.write(nested, 0, b"nested raven\n")
+        .expect("write nested");
+    ufs.sync().expect("sync interop image");
+    let disk = ufs.unmount().expect("unmount interop image");
+    std::fs::write(path, &disk.data).expect("write Raven interop image");
 }
 
 #[test]
