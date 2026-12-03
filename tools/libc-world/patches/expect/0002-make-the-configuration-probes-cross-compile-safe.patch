@@ -1,0 +1,370 @@
+Reason: platform: expect 5.45.4 configure runs target probes and aborts a cross build with the Expect can't be cross compiled error; cross builds link the same probes against the target sysroot instead of running them, the probes return instead of calling undeclared exit, macro-only probes use #error so link success means the feature is present, and setpgrp(void) is taken from Raven's unistd.h; no target code is executed
+Class: platform
+--- a/configure
++++ b/configure
+@@ -1579,20 +1579,24 @@
+ 
+ } # ac_fn_c_try_cpp
+ 
+ # ac_fn_c_try_run LINENO
+ # ----------------------
+ # Try to link conftest.$ac_ext, and return whether this succeeded. Assumes
+ # that executables *can* be run.
+ ac_fn_c_try_run ()
+ {
+   as_lineno=${as_lineno-"$1"} as_lineno_stack=as_lineno_stack=$as_lineno_stack
++  if test "$cross_compiling" = yes; then :
++    ac_fn_c_try_link "$LINENO"
++    return
++  fi
+   if { { ac_try="$ac_link"
+ case "(($ac_try" in
+   *\"* | *\`* | *\\*) ac_try_echo=\$ac_try;;
+   *) ac_try_echo=$ac_try;;
+ esac
+ eval ac_try_echo="\"\$as_me:${as_lineno-$LINENO}: $ac_try_echo\""
+ $as_echo "$ac_try_echo"; } >&5
+   (eval "$ac_link") 2>&5
+   ac_status=$?
+   $as_echo "$as_me:${as_lineno-$LINENO}: \$? = $ac_status" >&5
+@@ -8818,21 +8822,22 @@
+ rm -f core conftest.err conftest.$ac_objext \
+     conftest$ac_exeext conftest.$ac_ext
+ 
+ # Some systems only define WNOHANG if _POSIX_SOURCE is defined
+ # The following merely tests that sys/wait.h can be included
+ # and if so that WNOHANG is not defined.  The only place I've
+ # seen this is ISC.
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking if WNOHANG requires _POSIX_SOURCE" >&5
+ $as_echo_n "checking if WNOHANG requires _POSIX_SOURCE... " >&6; }
+ if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
++  { $as_echo "$as_me:${as_lineno-$LINENO}: result: no" >&5
++$as_echo "no" >&6; }
+ 
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+ #include <sys/wait.h>
+ main() {
+ #ifndef WNOHANG
+ 	return 0;
+ #else
+@@ -8853,21 +8858,23 @@
+ fi
+ rm -f core *.core core.conftest.* gmon.out bb.out conftest$ac_exeext \
+   conftest.$ac_objext conftest.beam conftest.$ac_ext
+ fi
+ 
+ 
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking if any value exists for WNOHANG" >&5
+ $as_echo_n "checking if any value exists for WNOHANG... " >&6; }
+ rm -rf wnohang
+ if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
++  { $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
++$as_echo "yes" >&6; }
++  $as_echo "#define WNOHANG_BACKUP_VALUE 1" >>confdefs.h
+ 
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+ #include <stdio.h>
+ #include <sys/wait.h>
+ main() {
+ #ifdef WNOHANG
+ 	FILE *fp = fopen("wnohang","w");
+@@ -9220,32 +9227,30 @@
+ if test $tcgetattr -eq 1 -a $tcsetattr -eq 1 ; then
+     $as_echo "#define HAVE_TCSETATTR 1" >>confdefs.h
+ 
+     $as_echo "#define POSIX 1" >>confdefs.h
+ 
+ fi
+ 
+ # first check for the pure bsd
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking for struct sgttyb" >&5
+ $as_echo_n "checking for struct sgttyb... " >&6; }
+-if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
+-
++if false; then :
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+ #include <sgtty.h>
+ main()
+ {
+   struct sgttyb tmp;
+-  exit(0);
++  return 0;
+ }
+ _ACEOF
+ if ac_fn_c_try_run "$LINENO"; then :
+   { $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ $as_echo "yes" >&6; }
+         $as_echo "#define HAVE_SGTTYB 1" >>confdefs.h
+ 
+         PTY_TYPE=sgttyb
+ 
+ else
+@@ -9261,31 +9266,29 @@
+ # mach systems have include files for unimplemented features
+ # so avoid doing following test on those systems
+ if test $mach -eq 0 ; then
+ 
+   # next check for the older style ttys
+   # note that if we detect termio.h (only), we still set PTY_TYPE=termios
+   # since that just controls which of pty_XXXX.c file is use and
+   # pty_termios.c is set up to handle pty_termio.
+   { $as_echo "$as_me:${as_lineno-$LINENO}: checking for struct termio" >&5
+ $as_echo_n "checking for struct termio... " >&6; }
+-  if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
+-
++  if false; then :
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ #include <termio.h>
+   main()
+   {
+     struct termio tmp;
+-    exit(0);
++    return 0;
+   }
+ _ACEOF
+ if ac_fn_c_try_run "$LINENO"; then :
+   $as_echo "#define HAVE_TERMIO 1" >>confdefs.h
+ 
+         PTY_TYPE=termios
+         { $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ $as_echo "yes" >&6; }
+ 
+ else
+@@ -9294,36 +9297,34 @@
+ 
+ fi
+ rm -f core *.core core.conftest.* gmon.out bb.out conftest$ac_exeext \
+   conftest.$ac_objext conftest.beam conftest.$ac_ext
+ fi
+ 
+ 
+   # now check for the new style ttys (not yet posix)
+   { $as_echo "$as_me:${as_lineno-$LINENO}: checking for struct termios" >&5
+ $as_echo_n "checking for struct termios... " >&6; }
+-  if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
+-
++  if false; then :
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+   /* including termios.h on Solaris 5.6 fails unless inttypes.h included */
+ #  ifdef HAVE_INTTYPES_H
+ #  include <inttypes.h>
+ #  endif
+ #  include <termios.h>
+   main()
+   {
+     struct termios tmp;
+-    exit(0);
++    return 0;
+   }
+ _ACEOF
+ if ac_fn_c_try_run "$LINENO"; then :
+   $as_echo "#define HAVE_TERMIOS 1" >>confdefs.h
+ 
+         PTY_TYPE=termios
+         { $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ $as_echo "yes" >&6; }
+ 
+ else
+@@ -9332,76 +9333,70 @@
+ 
+ fi
+ rm -f core *.core core.conftest.* gmon.out bb.out conftest$ac_exeext \
+   conftest.$ac_objext conftest.beam conftest.$ac_ext
+ fi
+ 
+ fi
+ 
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking if TCGETS or TCGETA in termios.h" >&5
+ $as_echo_n "checking if TCGETS or TCGETA in termios.h... " >&6; }
+-if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
+-
++if false; then :
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+ /* including termios.h on Solaris 5.6 fails unless inttypes.h included */
+ #ifdef HAVE_INTTYPES_H
+ #include <inttypes.h>
+ #endif
+ #include <termios.h>
+ main() {
+-#if defined(TCGETS) || defined(TCGETA)
+-	return 0;
+-#else
+-	return 1;
++#if !defined(TCGETS) && !defined(TCGETA)
++#error TCGETS and TCGETA are not defined
+ #endif
++	return 0;
+ }
+ _ACEOF
+ if ac_fn_c_try_run "$LINENO"; then :
+   $as_echo "#define HAVE_TCGETS_OR_TCGETA_IN_TERMIOS_H 1" >>confdefs.h
+ 
+ 	{ $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ $as_echo "yes" >&6; }
+ 
+ else
+   { $as_echo "$as_me:${as_lineno-$LINENO}: result: no" >&5
+ $as_echo "no" >&6; }
+ 
+ fi
+ rm -f core *.core core.conftest.* gmon.out bb.out conftest$ac_exeext \
+   conftest.$ac_objext conftest.beam conftest.$ac_ext
+ fi
+ 
+ 
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking if TIOCGWINSZ in termios.h" >&5
+ $as_echo_n "checking if TIOCGWINSZ in termios.h... " >&6; }
+-if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
+-
++if false; then :
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+ /* including termios.h on Solaris 5.6 fails unless inttypes.h included */
+ #ifdef HAVE_INTTYPES_H
+ #include <inttypes.h>
+ #endif
+ #include <termios.h>
+ main() {
+-#ifdef TIOCGWINSZ
+-	return 0;
+-#else
+-	return 1;
++#ifndef TIOCGWINSZ
++#error TIOCGWINSZ is not defined
+ #endif
++	return 0;
+ }
+ _ACEOF
+ if ac_fn_c_try_run "$LINENO"; then :
+   $as_echo "#define HAVE_TIOCGWINSZ_IN_TERMIOS_H 1" >>confdefs.h
+ 
+ 	{ $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ $as_echo "yes" >&6; }
+ 
+ else
+   { $as_echo "$as_me:${as_lineno-$LINENO}: result: no" >&5
+@@ -9410,33 +9405,30 @@
+ fi
+ rm -f core *.core core.conftest.* gmon.out bb.out conftest$ac_exeext \
+   conftest.$ac_objext conftest.beam conftest.$ac_ext
+ fi
+ 
+ 
+ # finally check for Cray style ttys
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking for Cray-style ptys" >&5
+ $as_echo_n "checking for Cray-style ptys... " >&6; }
+ SETUID=":"
+-if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
+-
++if false; then :
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+ main(){
+-#ifdef CRAY
+-	return 0;
+-#else
+-	return 1;
++#ifndef CRAY
++#error CRAY is not defined
+ #endif
++	return 0;
+ }
+ 
+ _ACEOF
+ if ac_fn_c_try_run "$LINENO"; then :
+   PTY_TYPE=unicos
+ 	SETUID="chmod u+s"
+ 	{ $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ $as_echo "yes" >&6; }
+ 
+ else
+@@ -9510,21 +9502,21 @@
+ done
+ 
+ 
+ # following test sets SETPGRP_VOID if setpgrp takes 0 args, else takes 2
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking whether setpgrp takes no argument" >&5
+ $as_echo_n "checking whether setpgrp takes no argument... " >&6; }
+ if ${ac_cv_func_setpgrp_void+:} false; then :
+   $as_echo_n "(cached) " >&6
+ else
+   if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "cannot check setpgrp when cross compiling" "$LINENO" 5
++  ac_cv_func_setpgrp_void=yes
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ $ac_includes_default
+ int
+ main ()
+ {
+ /* If this system has a BSD-style setpgrp which takes arguments,
+   setpgrp(1, 1) will fail with ESRCH and return -1, in that case
+   exit successfully. */
+@@ -9550,35 +9542,33 @@
+ $as_echo "#define SETPGRP_VOID 1" >>confdefs.h
+ 
+ fi
+ 
+ 
+ #
+ # check for timezones
+ #
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking for SV-style timezone" >&5
+ $as_echo_n "checking for SV-style timezone... " >&6; }
+-if test "$cross_compiling" = yes; then :
+-  as_fn_error $? "Expect can't be cross compiled" "$LINENO" 5
+-
++if false; then :
+ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ 
+ extern char *tzname[2];
+ extern int daylight;
+ main()
+ {
+   int *x = &daylight;
+   char **y = tzname;
+ 
+-  exit(0);
++  return 0;
+ }
+ _ACEOF
+ if ac_fn_c_try_run "$LINENO"; then :
+   $as_echo "#define HAVE_SV_TIMEZONE 1" >>confdefs.h
+ 
+ 	{ $as_echo "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ $as_echo "yes" >&6; }
+ else
+   { $as_echo "$as_me:${as_lineno-$LINENO}: result: no" >&5
+ $as_echo "no" >&6; }
