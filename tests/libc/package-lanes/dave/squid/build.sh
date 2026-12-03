@@ -71,10 +71,9 @@ for package in libcxx libcxxrt libunwind; do
     }
 done
 cp -a "$cxx_stage/$arch/libcxx/dest/usr/include/c++" "$sysroot/usr/include/"
-cp -a "$cxx_stage/$arch/libcxx/dest/usr/lib/libc++.so" "$sysroot/usr/lib/"
-cp -a "$cxx_stage/$arch/libcxx/dest/usr/lib/libc++.so.1" "$sysroot/usr/lib/"
-cp -a "$cxx_stage/$arch/libcxxrt/dest/usr/lib/libcxxrt.so.1" "$sysroot/usr/lib/"
-cp -a "$cxx_stage/$arch/libunwind/dest/usr/lib/libunwind.so.1" "$sysroot/usr/lib/"
+cp -a "$cxx_stage/$arch/libcxx/dest/usr/lib/"libc++.so* "$sysroot/usr/lib/"
+cp -a "$cxx_stage/$arch/libcxxrt/dest/usr/lib/"libcxxrt.so* "$sysroot/usr/lib/"
+cp -a "$cxx_stage/$arch/libunwind/dest/usr/lib/"libunwind.so* "$sysroot/usr/lib/"
 cp -a "$cxx_stage/$arch/libcxxrt/dest/usr/include/c++/v1/cxxabi.h" \
     "$sysroot/usr/include/c++/v1/"
 
