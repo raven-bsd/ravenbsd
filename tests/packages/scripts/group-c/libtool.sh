@@ -10,4 +10,8 @@
 set -eu
 
 base=$(dirname "$PKG_ROOT")
-"$base/mksh/usr/bin/mksh" "$PKG_ROOT/usr/bin/libtool" --mode=execute /bin/brush -c 'echo libtool-exec-ok'
+# Installed mode sets PKG_ROOT to the image root, so mksh is beside libtool;
+# stage mode keeps the sibling package tree under the shared build root.
+shell="$PKG_ROOT/usr/bin/mksh"
+[ -x "$shell" ] || shell="$base/mksh/usr/bin/mksh"
+"$shell" "$PKG_ROOT/usr/bin/libtool" --mode=execute /bin/brush -c 'echo libtool-exec-ok'

@@ -1091,6 +1091,7 @@ RAVEN_1.0 {
 		ngettext;
 		nl_langinfo;
 		nl_langinfo_l;
+		rpmatch;
 		setlocale;
 		textdomain;
 		uselocale;
@@ -1482,7 +1483,10 @@ RAVEN_1.0 {
 		ns_put32;
 		ns_skiprr;
 		res_init;
+		res_mkquery;
 		res_query;
+		res_search;
+		res_send;
 		# --- pwd ---
 		endpwent;
 		getpwent;
@@ -1516,7 +1520,6 @@ RAVEN_1.0 {
 		__cxa_finalize;
 		__cxa_thread_atexit;
 		__cxa_thread_atexit_impl;
-		__tls_get_addr;
 		__stack_chk_guard;
 		atexit;
 		on_exit;
@@ -1967,7 +1970,6 @@ RAVEN_1.0 {
 		umount;
 		umount2;
 		reboot;
-		res_mkquery;
 		swapon;
 		swapoff;
 		directio;
@@ -1976,6 +1978,14 @@ RAVEN_1.0 {
 		pthread_set_name_np;
 		ulimit;
 		__libc_single_threaded;
+		# --- K600-207 package-pool shared gaps ---
+		_obstack_begin;
+		_obstack_newchunk;
+		getpeerucred;
+		innetgr;
+		obstack_alloc;
+		obstack_finish;
+		obstack_free;
 };
 
 RAVENprivate_1.0 {

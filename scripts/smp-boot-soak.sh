@@ -5,9 +5,11 @@
 # S107 KVM/TCG release-image boot-loop soak.
 #
 # Each boot is a foreground QEMU process. Its serial output is tee'd to a raw log and a
-# timestamped log; the runner requires both `smp: N cpus online` and a `login:` prompt, preserves
-# every log, and stops on the first failure without retrying. The timestamp of the first login
-# line gives boot-to-login; the per-mode p50/p90 are written to summary.txt.
+# timestamped log; the runner requires `sched: user SMP on`, `smp: N cpus online` and a
+# `login:` prompt, preserves every log, and stops on the first failure without retrying.
+# The soak passes no boot flags, so `sched: user SMP on` is the shipped-default contract.
+# The timestamp of the first login line gives boot-to-login; the per-mode p50/p90 are
+# written to summary.txt.
 
 set -eu
 
@@ -24,6 +26,8 @@ kvm_timeout=15
 tcg_timeout=30
 force_build=0
 wait_idle=0
+allow_jobs=0
+allow_qemu=0
 default_max_load() {
     n=$(nproc 2>/dev/null || echo 4)
     case "$n" in ''|*[!0-9]*) n=4 ;; esac
@@ -90,13 +94,15 @@ usage: sh scripts/smp-boot-soak.sh [options]
   --build         force a release image build (needs a clean tree)
   --out DIR       log root (default build/smp-boot-soak/<utc>)
   --wait-for-idle S wait up to S seconds for no other QEMU/xtask/cargo/rustc and load <= 2.0
+  --allow-jobs    ignore co-tenant cargo/rustc/xtask builds (functional boot rows)
+  --allow-qemu N   tolerate up to N other QEMU processes (functional rows; default 0)
   --max-load L    maximum 1-minute load average for the preflight (default max(2, nproc/4))
   -h, --help      show this help
 
 The release image is built only when missing or --build is given. Every boot is foreground;
-a missing `smp: N cpus online` or `login:` line is a failure. The preflight refuses a busy host
-by default; use --wait-for-idle on a shared machine. KVM aarch64 is not available on this host;
-the runner is x86_64 only.
+a missing `sched: user SMP on`, `smp: N cpus online` or `login:` line is a failure. The
+preflight refuses a busy host by default; use --wait-for-idle on a shared machine. KVM aarch64
+is not available on this host; the runner is x86_64 only.
 EOF
 }
 
@@ -112,6 +118,8 @@ while [ "$#" -gt 0 ]; do
         --build) force_build=1; shift ;;
         --out) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; out_root=$2; shift 2 ;;
         --wait-for-idle) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; wait_idle=$2; shift 2 ;;
+        --allow-jobs) allow_jobs=1; shift ;;
+        --allow-qemu) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; allow_qemu=$2; shift 2 ;;
         --max-load) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; max_load=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "smp-boot-soak: unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -125,11 +133,16 @@ host_tsv=$out/host.tsv
 printf 'mode\trun\tstart_utc\tend_utc\tload1_before\tqemu_before\tjobs_before\tload1_after\tqemu_after\tjobs_after\tstatus\tlogin_s\n' > "$host_tsv"
 trap print_host_summary EXIT
 
-sh tests/smp/boot/host-idle.sh \
+set -- \
     --context "smp-boot-soak" \
     --wait "$wait_idle" \
     --max-load "$max_load" \
+    --allow-qemu "$allow_qemu" \
     --state-file "$out/host-state.txt"
+if [ "$allow_jobs" -eq 1 ]; then
+    set -- "$@" --allow-jobs
+fi
+sh tests/smp/boot/host-idle.sh "$@"
 
 if [ "$force_build" -eq 1 ] || [ ! -f "$image" ]; then
     cargo xtask image --arch x86_64 --profile "$profile"
@@ -179,7 +192,8 @@ run_one() {
         host_before=$(host_sample)
         # The helper is a foreground QEMU supervisor: it reads the serial pty, timestamps lines,
         # and terminates QEMU as soon as the login prompt arrives (or at the timeout).
-        if login_out=$(python3 tests/smp/boot/soak_boot.py \
+        login_rc=0
+        login_out=$(python3 tests/smp/boot/soak_boot.py \
             --timeout "$timeout_secs" --raw "$raw" --stamped "$stamped" -- \
             qemu-system-x86_64 \
                 -machine q35 -m 512M -smp "$smp" $accel \
@@ -189,14 +203,21 @@ run_one() {
                 -drive "format=raw,file=$image" \
                 -nic none -netdev user,id=n0 \
                 -device virtio-net-pci,netdev=n0,disable-legacy=on \
-                -device isa-debug-exit,iobase=0xf4,iosize=0x04); then
-            host_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            host_after=$(host_sample)
-            rm -rf "$work"
-        else
-            host_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            host_after=$(host_sample)
-            rm -rf "$work"
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04) || login_rc=$?
+        host_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        host_after=$(host_sample)
+        rm -rf "$work"
+        # The helper looks for the prompt only in its incomplete line buffer, so a `login:`
+        # that shares a read with later console output is missed. The preserved stamped log
+        # still has the prompt and its real timestamp; that is the same boot, not a retry.
+        if [ "$login_rc" -ne 0 ] && grep -q 'login:' "$raw"; then
+            recovered=$(awk '/login:/ { print "login_s=" $1; exit }' "$stamped" 2>/dev/null || true)
+            if [ -n "$recovered" ]; then
+                login_out=$recovered
+                login_rc=0
+            fi
+        fi
+        if [ "$login_rc" -ne 0 ]; then
             record_host_row "$mode" "$i" "$host_start" "$host_end" "$host_before" "$host_after" fail ""
             echo "smp-boot-soak: FAIL $mode run $i: $login_out" >&2
             echo "smp-boot-soak: log=$raw" >&2
@@ -207,6 +228,13 @@ run_one() {
         if ! grep -q "smp: $smp cpus online" "$raw"; then
             record_host_row "$mode" "$i" "$host_start" "$host_end" "$host_before" "$host_after" fail ""
             echo "smp-boot-soak: FAIL $mode run $i: no 'smp: $smp cpus online'" >&2
+            echo "smp-boot-soak: log=$raw" >&2
+            tail -n 40 "$raw" >&2
+            exit 1
+        fi
+        if ! grep -q 'sched: user SMP on' "$raw"; then
+            record_host_row "$mode" "$i" "$host_start" "$host_end" "$host_before" "$host_after" fail ""
+            echo "smp-boot-soak: FAIL $mode run $i: no 'sched: user SMP on' (default user SMP is off)" >&2
             echo "smp-boot-soak: log=$raw" >&2
             tail -n 40 "$raw" >&2
             exit 1

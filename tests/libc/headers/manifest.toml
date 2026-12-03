@@ -642,6 +642,13 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "arpa/telnet.h"
+owner = "C37"
+status = "owned"
+standalone = false
+ring = 1
+
+[[header]]
 path = "arpa/inet.h"
 owner = "C38"
 status = "owned"
@@ -868,6 +875,13 @@ ring = 2
 [[header]]
 path = "netinet/if_ether.h"
 owner = "C38"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "netinet/in_var.h"
+owner = "K654"
 status = "owned"
 standalone = true
 ring = 2

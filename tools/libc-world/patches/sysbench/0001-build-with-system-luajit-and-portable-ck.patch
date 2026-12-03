@@ -1,0 +1,137 @@
+Reason: platform: the Debian +ds repack removes the bundled LuaJIT and ConcurrencyKit submodules, so autoreconf stops at the missing third_party Makefile.in files; build against the staged LuaJIT package and the portable ConcurrencyKit headers carried by the package input, and include the headers that declare the Solaris and Raven thread helpers
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -126,7 +126,7 @@
+ AC_ARG_WITH([mysql],
+             AS_HELP_STRING([--with-mysql],
+                            [compile with MySQL support (default is enabled)]),
+-            [], [with_mysql=yes])
++            [], [with_mysql=no])
+ AC_MSG_CHECKING([whether to compile with MySQL support])
+ AS_IF([test "x$with_mysql" != "xno"],
+    [mysql_support=yes],
+@@ -347,7 +347,6 @@
+ AC_CHECK_FUNCS([ \
+ alarm \
+ clock_gettime \
+-directio \
+ fdatasync \
+ gettimeofday \
+ isatty \
+@@ -479,8 +479,6 @@
+ doc/xsl/Makefile
+ doc/xsl/catalog.xml
+ doc/Makefile
+-third_party/luajit/Makefile
+-third_party/concurrency_kit/Makefile
+ src/Makefile
+ src/drivers/Makefile
+ src/drivers/mysql/Makefile
+--- a/m4/sb_concurrency_kit.m4
++++ b/m4/sb_concurrency_kit.m4
+@@ -23,7 +23,7 @@
+   AC_HELP_STRING([--with-system-ck],
+   [Use system-provided Concurrency Kit headers and library (requires pkg-config)]),
+   [sb_use_ck="system"],
+-  [sb_use_ck="bundled"])
++  [sb_use_ck="system"])
+ 
+ AC_CACHE_CHECK([whether to build with system or bundled Concurrency Kit],
+   [sb_cv_lib_ck], [
+@@ -36,8 +36,12 @@
+   ])
+ 
+ AS_IF([test "x$sb_cv_lib_ck" = "xsystem"],
+-  # let PKG_CHECK_MODULES set CK_CFLAGS and CK_LIBS for system libck
+-  [PKG_CHECK_MODULES([CK], [ck])],
++  # the package input carries the portable ConcurrencyKit headers; all
++  # primitives used here are inline
++  [
++    CK_CFLAGS=""
++    CK_LIBS=""
++  ],
+   # Set CK_CFLAGS and CK_LIBS manually for bundled libck
+   [
+     CK_CFLAGS="-I\$(abs_top_builddir)/third_party/concurrency_kit/include"
+@@ -92,6 +96,9 @@
+   ]
+ )
+ 
++AC_SUBST([CK_CFLAGS])
++AC_SUBST([CK_LIBS])
++
+ AC_DEFINE_UNQUOTED([SB_WITH_CK], ["$sb_use_ck"],
+   [Whether system or bundled Concurrency Ki is used])
+ 
+--- a/m4/sb_luajit.m4
++++ b/m4/sb_luajit.m4
+@@ -23,7 +23,7 @@
+   AC_HELP_STRING([--with-system-luajit],
+   [Use system-provided LuaJIT headers and library (requires pkg-config)]),
+   [sb_use_luajit="system"],
+-  [sb_use_luajit="bundled"])
++  [sb_use_luajit="system"])
+ 
+ AC_CACHE_CHECK([whether to build with system or bundled LuaJIT],
+   [sb_cv_lib_luajit], [
+@@ -36,8 +36,12 @@
+   ])
+ 
+ AS_IF([test "x$sb_cv_lib_luajit" = "xsystem"],
+-  # let PKG_CHECK_MODULES set LUAJIT_CFLAGS and LUAJIT_LIBS for system libluajit
+-  [PKG_CHECK_MODULES([LUAJIT], [luajit])],
++  # the package lane stages the system LuaJIT headers and library on the
++  # compiler and linker search paths
++  [
++    LUAJIT_CFLAGS=""
++    LUAJIT_LIBS="-lluajit-5.1"
++  ],
+   # Set LUAJIT_CFLAGS and LUAJIT_LIBS manually for bundled libluajit
+   [
+     LUAJIT_CFLAGS="-I\$(abs_top_builddir)/third_party/luajit/inc"
+@@ -68,5 +72,7 @@
+           ]
+ )
+ 
++AC_SUBST([LUAJIT_CFLAGS])
++AC_SUBST([LUAJIT_LIBS])
+ AC_SUBST([LUAJIT_LDFLAGS])
+ ])
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -26,7 +26,7 @@
+   CK_DIR = third_party/concurrency_kit
+ endif
+ 
+-SUBDIRS = doc $(LUAJIT_DIR) $(CK_DIR) src tests
++SUBDIRS = doc src tests
+ 
+ EXTRA_DIST = autogen.sh README.md README-WIN.txt README-Oracle.md ChangeLog \
+              snap/snapcraft.yaml.in third_party/cram \
+--- a/src/sb_thread.c
++++ b/src/sb_thread.c
+@@ -33,6 +33,10 @@
+ # include <pthread.h>
+ #endif
+ 
++#if defined(HAVE_THR_SETCONCURRENCY) && defined(HAVE_THREAD_H)
++# include <thread.h>
++#endif
++
+ #include "sb_thread.h"
+ #include "sb_rand.h"
+ #include "sb_logger.h"
+--- a/src/tests/threads/sb_threads.c
++++ b/src/tests/threads/sb_threads.c
+@@ -28,6 +28,10 @@
+ # include <pthread.h>
+ #endif
+ 
++#if defined(HAVE_PTHREAD_YIELD) && defined(__ravenbsd__)
++# include <pthread_np.h>
++#endif
++
+ #include "sysbench.h"
+ #include "sb_ck_pr.h"
+ 

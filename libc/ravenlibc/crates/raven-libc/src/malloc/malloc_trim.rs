@@ -9,3 +9,7 @@
 pub extern "C" fn malloc_trim(pad: usize) -> core::ffi::c_int {
     crate::malloc::heap::api().malloc_trim(pad)
 }
+
+#[cfg(test)]
+#[path = "malloc_trim_ut.rs"]
+mod tests;

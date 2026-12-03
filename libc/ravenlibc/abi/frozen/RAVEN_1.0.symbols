@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1886
+# records: 1895
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -58,12 +58,13 @@ __sched_cpucount F - all 2 -
 __sigsetjmp F - all 2 -
 __stack_chk_fail F - all 1 -
 __stack_chk_guard F - all 3 -
-__tls_get_addr F - all 3 -
 __xpg_strerror_r F - all 2 -
 _doprnt F - all 2 -
 _exit F - all 0 unistd.h
 _flushlbf F - all 1 stdio_ext.h
 _longjmp F - all 1 -
+_obstack_begin F - all 3 -
+_obstack_newchunk F - all 3 -
 _pthread_cleanup_pop F - all 2 -
 _pthread_cleanup_push F - all 2 -
 _setjmp F - all 1 -
@@ -669,6 +670,7 @@ getpayload F - all 3 -
 getpayloadf F - all 3 -
 getpeereid F - all 2 -
 getpeername F - all 1 sys/socket.h
+getpeerucred F - all 2 -
 getpgid F - all 0 unistd.h
 getpgrp F - all 0 unistd.h
 getpid F - all 0 unistd.h
@@ -776,6 +778,7 @@ inet_ntop F - all 1 arpa/inet.h
 inet_pton F - all 1 arpa/inet.h
 initgroups F - all 1 grp.h
 initstate F - all 1 stdlib.h
+innetgr F - all 1 netdb.h
 inotify_add_watch F - all 1 -
 inotify_init F - all 1 -
 inotify_init1 F - all 1 -
@@ -1059,6 +1062,9 @@ ntohl F - all 1 netinet/in.h
 ntohs F - all 1 netinet/in.h
 ntp_adjtime F - all 1 sys/timex.h
 nvis F - all 2 -
+obstack_alloc F - all 2 obstack.h
+obstack_finish F - all 2 obstack.h
+obstack_free F - all 2 obstack.h
 on_exit F - all 2 stdlib.h
 open F - all 0 fcntl.h
 open64 F - all 0 fcntl.h
@@ -1337,6 +1343,8 @@ renameat2 F - all 1 -
 res_init F - all 1 -
 res_mkquery F - all 1 -
 res_query F - all 1 -
+res_search F - all 1 -
+res_send F - all 1 -
 rewind F - all 0 stdio.h
 rewinddir F - all 0 dirent.h
 rindex F - all 1 string.h
@@ -1350,6 +1358,7 @@ round F - all 1 -
 roundeven F - all 2 -
 roundf F - all 1 -
 roundl F - x86_64,aarch64 1 -
+rpmatch F - all 1 stdlib.h
 rsqrt F - all 2 -
 rsqrtf F - all 3 -
 rw_rdlock F - all 2 -

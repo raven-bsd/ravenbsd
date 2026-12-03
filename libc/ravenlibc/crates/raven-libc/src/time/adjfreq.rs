@@ -9,8 +9,9 @@
 //! receives the current rate. The frequency is limited to +/-500000 ppm.
 //!
 //! The Raven kernel has no `CLOCK_ADJ` primitive, so a valid rate change reports
-//! `EPERM`, the same result as the existing `adjtime` and `clock_settime` wrappers.
-//! No rate is stored locally; `oldfreq` reads the unadjusted base rate of zero.
+//! `EPERM`, the same failing result the read-only clock path in `clock_nanosleep`
+//! reports. No rate is stored locally; `oldfreq` reads the unadjusted base rate of
+//! zero.
 
 use core::ffi::{c_int, c_longlong};
 
@@ -32,7 +33,7 @@ pub unsafe extern "C" fn adjfreq(freq: *const c_longlong, oldfreq: *mut c_longlo
         if value < -ADJFREQ_MAX || value > ADJFREQ_MAX {
             return crate::ffi::ret::int(Err(Errno(EINVAL as u16)));
         }
-        // No CLOCK_ADJ primitive; `adjtime` and `clock_settime` report EPERM too.
+        // No CLOCK_ADJ primitive; the platform clock write path reports EPERM too.
         return crate::ffi::ret::int(Err(Errno(EPERM as u16)));
     }
     if !oldfreq.is_null() {

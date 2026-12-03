@@ -59,12 +59,13 @@ __sched_cpucount
 __sigsetjmp
 __stack_chk_fail
 __stack_chk_guard
-__tls_get_addr
 __xpg_strerror_r
 _doprnt
 _exit
 _flushlbf
 _longjmp
+_obstack_begin
+_obstack_newchunk
 _pthread_cleanup_pop
 _pthread_cleanup_push
 _setjmp
@@ -670,6 +671,7 @@ getpayload
 getpayloadf
 getpeereid
 getpeername
+getpeerucred
 getpgid
 getpgrp
 getpid
@@ -777,6 +779,7 @@ inet_ntop
 inet_pton
 initgroups
 initstate
+innetgr
 inotify_add_watch
 inotify_init
 inotify_init1
@@ -1060,6 +1063,9 @@ ntohl
 ntohs
 ntp_adjtime
 nvis
+obstack_alloc
+obstack_finish
+obstack_free
 on_exit
 open
 open64
@@ -1338,6 +1344,8 @@ renameat2
 res_init
 res_mkquery
 res_query
+res_search
+res_send
 rewind
 rewinddir
 rindex
@@ -1351,6 +1359,7 @@ round
 roundeven
 roundf
 roundl
+rpmatch
 rsqrt
 rsqrtf
 rw_rdlock

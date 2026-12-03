@@ -2,8 +2,8 @@
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
  * RavenBSD: original compatibility header for the block-device and inode-flag
- * ioctl numbers the userland tools use. The values are the published Linux
- * ABI; no UAPI text is copied.
+ * ioctl numbers the userland tools use.  The values are the published Linux
+ * ABI facts; no UAPI text is copied.
  */
 #ifndef _LINUX_FS_H
 #define _LINUX_FS_H
@@ -20,11 +20,24 @@
 #define BLKRAGET	_IO(0x12, 99)
 #define BLKFRASET	_IO(0x12, 100)
 #define BLKFRAGET	_IO(0x12, 101)
+#define BLKSECTSET	_IO(0x12, 102)
 #define BLKSECTGET	_IO(0x12, 103)
 #define BLKSSZGET	_IO(0x12, 104)
+#define BLKPG		_IO(0x12, 105)
+#define BLKELVGET	_IOR(0x12, 106, size_t)
+#define BLKELVSET	_IOW(0x12, 107, size_t)
 #define BLKBSZGET	_IOR(0x12, 112, size_t)
 #define BLKBSZSET	_IOW(0x12, 113, size_t)
 #define BLKGETSIZE64	_IOR(0x12, 114, size_t)
+#define BLKDISCARD	_IO(0x12, 119)
+#define BLKIOMIN	_IO(0x12, 120)
+#define BLKIOOPT	_IO(0x12, 121)
+#define BLKALIGNOFF	_IO(0x12, 122)
+#define BLKPBSZGET	_IO(0x12, 123)
+#define BLKDISCARDZEROES _IO(0x12, 124)
+#define BLKSECDISCARD	_IO(0x12, 125)
+#define BLKROTATIONAL	_IO(0x12, 126)
+#define BLKZEROOUT	_IO(0x12, 127)
 
 #define FS_IOC_GETFLAGS		_IOR('f', 1, long)
 #define FS_IOC_SETFLAGS		_IOW('f', 2, long)

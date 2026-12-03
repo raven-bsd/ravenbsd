@@ -1262,7 +1262,7 @@ fn dependency_prefixes(
 }
 
 /// A `pkg-config` wrapper that adds `--static` only for a static build, so both
-/// shell invocations and build scripts that exec `PKG_CONFIG` get the
+/// shell invocations and build scripts that exec the variable as a program get the
 /// `Libs.private` entries there. A bare `pkg-config --static` value breaks
 /// crates that exec the variable as a program. The dynamic wave must not ask
 /// pkg-config for static link lines; it uses the shared `.pc` metadata.

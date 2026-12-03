@@ -934,8 +934,15 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     // The kernel pipe end is created non-blocking (there is no runtime setter),
                     // so POSIX blocking is emulated from the OFD status here. The same wait is
                     // what makes a transferred scheme file or socket block instead of leaking
-                    // the server's transient EAGAIN to the caller.
-                    let ready = crate::poll::wait_readable(self, fd, -1)?;
+                    // the server's transient EAGAIN to the caller. The socket doorbell is also
+                    // a hint: netd may have drained the queue before this read. The wait is
+                    // class R too: a restartable handler must not surface as `EINTR` from a read
+                    // that has not accepted bytes (FreeBSD `dofileread`).
+                    let ready = crate::intr::run(
+                        crate::intr::CallClass::Restartable,
+                        crate::intr::restart_wanted(),
+                        || crate::poll::wait_readable(self, fd, -1),
+                    )?;
                     if ready == 0 {
                         continue;
                     }

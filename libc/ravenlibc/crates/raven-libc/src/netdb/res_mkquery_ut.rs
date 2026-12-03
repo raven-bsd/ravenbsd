@@ -43,3 +43,25 @@ fn a_zero_length_buffer_is_rejected() {
     };
     assert_eq!(result, -1);
 }
+
+#[test]
+fn a_query_is_built_for_a_name() {
+    let name = b"example.org\0";
+    let mut buffer = [0u8; 512];
+    let length = unsafe {
+        res_mkquery(
+            0,
+            name.as_ptr().cast(),
+            1,
+            1,
+            core::ptr::null(),
+            0,
+            core::ptr::null(),
+            buffer.as_mut_ptr(),
+            i32::try_from(buffer.len()).expect("length"),
+        )
+    };
+    assert_eq!(length, 29);
+    assert_eq!(buffer.get(4..6), Some(&[1u8, 0]));
+    assert_eq!(buffer.get(12..20), Some(b"\x07example"));
+}

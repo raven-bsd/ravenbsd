@@ -7,7 +7,7 @@
 # dependency exactly instead of returning a bare loader exit.
 set -eu
 
-export LD_LIBRARY_PATH="$PKG_ROOT/usr/lib"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PKG_ROOT/usr/lib"
 for lib in libz.so.1 libssl.so.3 libcrypto.so.3; do
     if [ ! -e "/lib/$lib" ] && [ ! -e "/usr/lib/$lib" ]; then
         printf 'missing-runtime: %s\n' "$lib"

@@ -1,0 +1,55 @@
+Reason: platform: the Raven libc does not export the reboot wrapper, so init and halt call the thin syscall shim
+Class: platform
+diff -ruN a/init/init.c b/init/init.c
+--- a/init/init.c	2026-12-01 00:00:00.000000000 +0100
++++ b/init/init.c	2026-12-01 00:00:00.000000000 +0100
+@@ -130,5 +130,6 @@
+ #include "libbb.h"
+ #include "common_bufsiz.h"
++#include "bb_raven_compat.h"
+ #include <syslog.h>
+ #ifdef __linux__
+ # include <linux/vt.h>
+@@ -744,5 +745,5 @@
+ 	pid = vfork();
+ 	if (pid == 0) { /* child */
+-		reboot(magic);
++		bb_raven_reboot(magic);
+ 		_exit_SUCCESS();
+ 	}
+@@ -860,6 +861,6 @@
+ 		 * This is how kernel sets it up for init, we follow suit.
+ 		 */
+-		reboot(RB_ENABLE_CAD); /* misnomer */
++		bb_raven_reboot(RB_ENABLE_CAD); /* misnomer */
+ #endif
+ 
+ 		if (open_stdio_to_tty(a->terminal)) {
+@@ -1085,6 +1086,6 @@
+ # ifdef RB_DISABLE_CAD
+ 	/* Turn off rebooting via CTL-ALT-DEL - we get a
+ 	 * SIGINT on CAD so we can shut things down gracefully... */
+-	reboot(RB_DISABLE_CAD); /* misnomer */
++	bb_raven_reboot(RB_DISABLE_CAD); /* misnomer */
+ # endif
+ #endif
+ 
+diff -ruN a/init/halt.c b/init/halt.c
+--- a/init/halt.c	2026-12-01 00:00:00.000000000 +0100
++++ b/init/halt.c	2026-12-01 00:00:00.000000000 +0100
+@@ -93,5 +93,6 @@
+ 
+ #include "libbb.h"
++#include "bb_raven_compat.h"
+ #include "reboot.h"
+ 
+ #if ENABLE_FEATURE_WTMP
+@@ -241,7 +242,7 @@
+ 			}
+ 		}
+ 	} else {
+-		rc = reboot(magic[which]);
++		rc = bb_raven_reboot(magic[which]);
+ 	}
+ 
+ 	if (rc)

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S210: a two-CPU aarch64 shootdown whose target acknowledges after the 100 ms diagnostic bound.
+# The `s210-tlb-late-ack` boot flag delays one target's SGI acknowledgement by 150 ms; the shooter
+# must keep PENDING published, report the sequence with the ack-delay diagnostic, wait for the
+# late acknowledgement and never print a timeout. The fixture reuses the page while a worker
+# samples it, so a dropped invalidation also shows up as a stale read.
+name = "smp-tlb-shim-order"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/fixtures/smp-tlb-shim/build.sh"]
+initfs = "build/fixtures/smp-tlb-shim/smp-tlb-shim.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1 smp_user=on smp-user-trace s210-tlb-late-ack=1"
+qemu_extra = ["-smp", "2"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 2 cpus online$'
+
+# The late acknowledgement is reported with the published sequence, not declared a timeout.
+[[expect]]
+regex = '^aarch64-smp: tlb shootdown ack delay on cpu 1 seq=\d+$'
+unordered = true
+
+[[expect]]
+regex = '^smp-tlb-shim: map=0x[0-9a-f]+ alias=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^smp-tlb-shim: summary waiters=2 tlb_rounds=8 tlb_stale=0$'
+
+[[expect]]
+regex = '^smp-tlb-shim: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|smp-tlb-shim: fail|smp-tlb-shim: worker failed|smp-tlb-shim: stale|aarch64-smp: tlb .*timeout'

@@ -424,7 +424,8 @@ pub(crate) fn resolver_query(
     with_env(|env, _order| raven_libc_resolv::res_query(name, class, rtype, answer, env))
 }
 
-/// Build a DNS query with the process resolver's entropy seam.
+/// `res_mkquery` over the process resolver seam; the query id comes from the
+/// process entropy seam.
 pub(crate) fn resolver_mkquery(
     op: u8,
     name: &[u8],
@@ -446,6 +447,24 @@ pub(crate) fn resolver_mkquery(
             buf,
         )
     })
+}
+
+/// `res_send` over the process resolver seam.
+pub(crate) fn resolver_send(
+    msg: &[u8],
+    answer: &mut [u8],
+) -> Result<usize, raven_libc_resolv::ResError> {
+    with_env(|env, _order| raven_libc_resolv::res_send(msg, answer, env))
+}
+
+/// `res_search` over the process resolver seam (the C51 musl alias of `res_query`).
+pub(crate) fn resolver_search(
+    name: &[u8],
+    class: u16,
+    rtype: u16,
+    answer: &mut [u8],
+) -> Result<usize, raven_libc_resolv::ResError> {
+    with_env(|env, _order| raven_libc_resolv::res_search(name, class, rtype, answer, env))
 }
 
 /// Look up a host by name.

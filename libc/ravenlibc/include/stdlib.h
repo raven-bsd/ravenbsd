@@ -194,6 +194,9 @@ int clearenv (void);
 /* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause): `getprogname` reads the
  * program-name store; the runtime symbol is already in libc.a. */
 const char *getprogname (void);
+/* FreeBSD <stdlib.h>: `rpmatch` matches the reply against the active
+ * LC_MESSAGES YESEXPR/NOEXPR and returns 1, 0 or -1. */
+int rpmatch (const char *);
 void setprogname (const char *);
 /* FreeBSD <stdlib.h> (BSD-3-Clause): the device-name lookups sudo's tty
  * helper uses; the symbols are already in libc.a. */

@@ -2093,6 +2093,7 @@ pub const OXTABS: crate::tcflag_t = 0x4;
 pub const MDMBUF: crate::tcflag_t = 0x00100000;
 pub const _PC_MIN_HOLE_SIZE: c_int = 21;
 
+#[allow(dead_code)] // std does not call every declared entry point yet.
 extern "C" {
     // errno.h
     pub fn __errno_location() -> *mut c_int;

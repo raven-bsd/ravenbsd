@@ -9776,3 +9776,15 @@ tier = "A"
 copied = "2026-11-27"
 modified = true
 notes = "S746 rev393: verbatim FreeBSD on-disk BSD label record required by sys/disklabel.h; only the SPDX/RavenBSD provenance comment was prepended."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/locale/rpmatch.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/locale/rpmatch.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-11-29"
+modified = true
+notes = "K652: literal transpile of the donor body; YESEXPR/NOEXPR come from nl_langinfo, both are compiled REG_EXTENDED|REG_NOSUB and matched in yes/no order, a failed compile returns -1. The C string body is unchanged; NULL reads as the empty response instead of reaching regexec."
+

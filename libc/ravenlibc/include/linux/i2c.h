@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
- * RavenBSD: original compatibility header for the I2C message and SMBus
- * transfer definitions.  The names and values are the published Linux ABI; no
- * UAPI text is copied.
+ * RavenBSD: original compatibility header for the I2C device ABI used by the
+ * bus tools.  The message record, capability bits and SMBus transaction values
+ * are the published Linux UAPI ABI facts; no UAPI text is copied.
  */
 #ifndef _LINUX_I2C_H
 #define _LINUX_I2C_H
@@ -11,8 +11,12 @@
 #include <linux/types.h>
 
 struct i2c_msg {
-	__u16 addr;
-	__u16 flags;
+	__u16	addr;
+	__u16	flags;
+	__u16	len;
+	__u8	*buf;
+};
+
 #define I2C_M_RD		0x0001
 #define I2C_M_TEN		0x0010
 #define I2C_M_DMA_SAFE		0x0200
@@ -22,9 +26,6 @@ struct i2c_msg {
 #define I2C_M_REV_DIR_ADDR	0x2000
 #define I2C_M_NOSTART		0x4000
 #define I2C_M_STOP		0x8000
-	__u16 len;
-	__u8 *buf;
-};
 
 #define I2C_FUNC_I2C			0x00000001
 #define I2C_FUNC_10BIT_ADDR		0x00000002
@@ -47,26 +48,27 @@ struct i2c_msg {
 #define I2C_FUNC_SMBUS_WRITE_I2C_BLOCK	0x08000000
 #define I2C_FUNC_SMBUS_HOST_NOTIFY	0x10000000
 
-#define I2C_FUNC_SMBUS_BYTE		(I2C_FUNC_SMBUS_READ_BYTE | I2C_FUNC_SMBUS_WRITE_BYTE)
-#define I2C_FUNC_SMBUS_BYTE_DATA	(I2C_FUNC_SMBUS_READ_BYTE_DATA | I2C_FUNC_SMBUS_WRITE_BYTE_DATA)
-#define I2C_FUNC_SMBUS_WORD_DATA	(I2C_FUNC_SMBUS_READ_WORD_DATA | I2C_FUNC_SMBUS_WRITE_WORD_DATA)
-#define I2C_FUNC_SMBUS_BLOCK_DATA	(I2C_FUNC_SMBUS_READ_BLOCK_DATA | I2C_FUNC_SMBUS_WRITE_BLOCK_DATA)
-#define I2C_FUNC_SMBUS_I2C_BLOCK	(I2C_FUNC_SMBUS_READ_I2C_BLOCK | I2C_FUNC_SMBUS_WRITE_I2C_BLOCK)
-#define I2C_FUNC_SMBUS_EMUL		(I2C_FUNC_SMBUS_QUICK | I2C_FUNC_SMBUS_BYTE | \
-					 I2C_FUNC_SMBUS_BYTE_DATA | I2C_FUNC_SMBUS_WORD_DATA | \
-					 I2C_FUNC_SMBUS_PROC_CALL | I2C_FUNC_SMBUS_BLOCK_DATA | \
-					 I2C_FUNC_SMBUS_I2C_BLOCK | I2C_FUNC_SMBUS_PEC)
+#define I2C_FUNC_SMBUS_BYTE \
+	(I2C_FUNC_SMBUS_READ_BYTE | I2C_FUNC_SMBUS_WRITE_BYTE)
+#define I2C_FUNC_SMBUS_BYTE_DATA \
+	(I2C_FUNC_SMBUS_READ_BYTE_DATA | I2C_FUNC_SMBUS_WRITE_BYTE_DATA)
+#define I2C_FUNC_SMBUS_WORD_DATA \
+	(I2C_FUNC_SMBUS_READ_WORD_DATA | I2C_FUNC_SMBUS_WRITE_WORD_DATA)
+#define I2C_FUNC_SMBUS_BLOCK_DATA \
+	(I2C_FUNC_SMBUS_READ_BLOCK_DATA | I2C_FUNC_SMBUS_WRITE_BLOCK_DATA)
+#define I2C_FUNC_SMBUS_I2C_BLOCK \
+	(I2C_FUNC_SMBUS_READ_I2C_BLOCK | I2C_FUNC_SMBUS_WRITE_I2C_BLOCK)
 
 #define I2C_SMBUS_BLOCK_MAX	32
 
 union i2c_smbus_data {
-	__u8 byte;
-	__u16 word;
-	__u8 block[I2C_SMBUS_BLOCK_MAX + 2];
+	__u8	byte;
+	__u16	word;
+	__u8	block[I2C_SMBUS_BLOCK_MAX + 2];
 };
 
-#define I2C_SMBUS_READ	1
-#define I2C_SMBUS_WRITE	0
+#define I2C_SMBUS_READ		1
+#define I2C_SMBUS_WRITE		0
 
 #define I2C_SMBUS_QUICK		0
 #define I2C_SMBUS_BYTE		1

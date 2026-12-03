@@ -121,7 +121,7 @@ stresses = "300 applets: `utmp`, `syslog`, `mntent`, most of libc"
 configure = []
 flag_notes = {}
 make_args = []
-config_lines = ["# CONFIG_SETLOGCONS is not set", "# CONFIG_SETKEYCODES is not set", "# CONFIG_SHOWKEY is not set", "# CONFIG_DUMPKMAP is not set", "# CONFIG_KBD_MODE is not set", "# CONFIG_LOADKMAP is not set", "# CONFIG_BEEP is not set", "# CONFIG_DEALLOCVT is not set", "# CONFIG_FGCONSOLE is not set", "# CONFIG_OPENVT is not set", "# CONFIG_LOADFONT is not set", "# CONFIG_CONSPY is not set", "# CONFIG_SETFONT is not set", "# CONFIG_CHVT is not set", "# CONFIG_SETCONSOLE is not set", "# CONFIG_BEEP is not set"]
+config_lines = ["# CONFIG_SETLOGCONS is not set", "# CONFIG_SETKEYCODES is not set", "# CONFIG_SHOWKEY is not set", "# CONFIG_DUMPKMAP is not set", "# CONFIG_KBD_MODE is not set", "# CONFIG_LOADKMAP is not set", "# CONFIG_BEEP is not set", "# CONFIG_DEALLOCVT is not set", "# CONFIG_FGCONSOLE is not set", "# CONFIG_OPENVT is not set", "# CONFIG_LOADFONT is not set", "# CONFIG_CONSPY is not set", "# CONFIG_SETFONT is not set", "# CONFIG_CHVT is not set", "# CONFIG_SETCONSOLE is not set", "# CONFIG_BEEP is not set", "# CONFIG_RUN_INIT is not set", "# CONFIG_FEATURE_SETPRIV_CAPABILITIES is not set", "# CONFIG_IP is not set", "# CONFIG_IPADDR is not set", "# CONFIG_IPLINK is not set", "# CONFIG_IPROUTE is not set", "# CONFIG_IPTUNNEL is not set", "# CONFIG_IPRULE is not set", "# CONFIG_IPNEIGH is not set", "# CONFIG_SLATTACH is not set", "# CONFIG_TC is not set", "# CONFIG_IFENSLAVE is not set", "# CONFIG_VCONFIG is not set", "# CONFIG_IFPLUGD is not set", "# CONFIG_UBIATTACH is not set", "# CONFIG_UBIDETACH is not set", "# CONFIG_UBIMKVOL is not set", "# CONFIG_UBIRMVOL is not set", "# CONFIG_UBIRSVOL is not set", "# CONFIG_UBIUPDATEVOL is not set", "# CONFIG_UBIRENAME is not set", "# CONFIG_NBDCLIENT is not set", "# CONFIG_ROUTE is not set", "# CONFIG_FEATURE_EJECT_SCSI is not set", "# CONFIG_NSENTER is not set", "# CONFIG_UNSHARE is not set", "# CONFIG_BOOTCHARTD is not set", "# CONFIG_NSLOOKUP is not set", "# CONFIG_TUNCTL is not set"]
 jobs_make = 4
 tests = "none"
 
@@ -866,11 +866,12 @@ version = "2.4.7-21+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/g/gnupg2/gnupg2_2.4.7.orig.tar.bz2"
 sha256 = "7b24706e4da7e0e3b06ca068231027401f238102c41c909631349dcc3b85eb46"
 tarball = "gnupg2_2.4.7.orig.tar.bz2"
-needs = ["zlib", "nettle", "libgpg-error-libgcrypt"]
+needs = ["zlib", "nettle", "libgpg-error", "libgpg-error-libgcrypt", "libassuan", "libksba", "npth"]
 optional = false
 stresses = "`fork`, `exec`, `mlock`, `getpwnam`, terminal"
-configure = []
-flag_notes = {}
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config", "--with-libgcrypt-prefix={dep:libgpg-error-libgcrypt}", "--with-libassuan-prefix={dep:libassuan}", "--with-ksba-prefix={dep:libksba}", "--with-npth-prefix={dep:npth}", "ac_cv_header_sys_ucred_h=no"]
+flag_notes = { "ac_cv_header_sys_ucred_h=no" = "platform: Raven's sys/socket.h defines struct ucred and SO_PEERCRED is the working peer-credential ABI; the duplicate Solaris header declaration is not selected." }
+cflags = ["-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2987,7 +2988,7 @@ version = "1:2.4.1+dfsg1-6+deb13u7"
 url = "http://deb.debian.org/debian/pool/main/d/dovecot/dovecot_2.4.1+dfsg1.orig.tar.gz"
 sha256 = "fb188603f419ed7aaa07794a8692098c3ec2660bb9c67d0efe24948cbb32ae00"
 tarball = "dovecot_2.4.1+dfsg1.orig.tar.gz"
-needs = []
+needs = ["openssl", "zlib"]
 optional = false
 stresses = "`mmap`, `flock`, `iconv`, `dlopen`"
 configure = []
@@ -3099,6 +3100,7 @@ tarball = "rsyslog_8.2504.0.orig.tar.gz"
 needs = ["curl", "e2fsprogs", "libestr", "libfastjson", "libgpg-error", "libgpg-error-libgcrypt", "openssl", "zlib"]
 optional = false
 stresses = "`syslog`, sockets, `strftime`"
+cflags = ["-fPIC"]
 configure = ["ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson"]
 flag_notes = { "ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config" = "platform: configure looks up libgcrypt-config on PATH; point the cache at the staged target libgcrypt instead of disabling log encryption.", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson" = "platform: the libfastjson pkg-config Cflags keep the upstream /usr prefix, so the staged include subdirectory is passed explicitly.", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson" = "platform: point the JSON library at the staged target prefix." }
 make_args = []
@@ -3206,11 +3208,12 @@ version = "6.13.0-2+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/x/xfsprogs/xfsprogs_6.13.0.orig.tar.xz"
 sha256 = "0459933f93d94c82bc2789e7bd63742273d9d74207cdae67dc3032038da08337"
 tarball = "xfsprogs_6.13.0.orig.tar.xz"
-needs = []
+needs = ["libinih", "liburcu"]
 optional = false
 stresses = "64-bit I/O (mel lane)"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_uuid_compare=no", "ac_cv_search_dm_task_create=no"]
+flag_notes = { "ac_cv_func_uuid_compare=no" = "platform: Raven's libc exports the BSD uuid_compare signature and no util-linux libuuid; force the tarball's AC_CHECK_LIB(uuid) path so xfsprogs links the staged util-linux libuuid.a and the util-linux uuid/uuid.h ABI it includes.", "ac_cv_search_dm_task_create=no" = "platform: the target has no libdevmapper; the unpinned host link search would otherwise pull the build machine's glibc library into xfs_io's log_writes command, so select the tarball's no-devmapper path." }
+cflags = ["-D__linux__=1", "-DENODATA=ENOMSG", "-DESRMNT=EOPNOTSUPP", "-DEUCLEAN=EINTEGRITY", "-DENOSR=63", "-DXATTR_SIZE_MAX=65536", "-DXATTR_NAME_MAX=255", "-DEDEADLOCK=EDEADLK", "-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3279,7 +3282,7 @@ version = "1.0.20+ds-7"
 url = "http://deb.debian.org/debian/pool/main/s/sysbench/sysbench_1.0.20+ds.orig.tar.gz"
 sha256 = "9a2d8f1b7474d7956ec6ca69301ed0e4f916295d2d7d400f0622caf8c0c34da7"
 tarball = "sysbench_1.0.20+ds.orig.tar.gz"
-needs = []
+needs = ["luajit"]
 optional = false
 stresses = "`pthread`, `mmap`"
 configure = []
@@ -3405,11 +3408,12 @@ version = "0.10.4-8+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/n/neovim/neovim_0.10.4.orig.tar.xz"
 sha256 = "325f1f3814e604b87a2f363d95a44f7c1e20a4425e8a660d1935d5ebb526bf5b"
 tarball = "neovim_0.10.4.orig.tar.xz"
-needs = ["libuv"]
+needs = ["libuv", "luajit", "luv", "libvterm", "unibilium", "msgpack", "tree-sitter", "lpeg"]
 optional = false
 stresses = "libuv, `dlopen`, `iconv`, `pty`"
 configure = ["-DLUA_PRG=/usr/bin/lua5.1"]
 flag_notes = { "-DLUA_PRG=/usr/bin/lua5.1" = "platform: configure and the build-time Lua generators run on the host, so they use the host Lua 5.1; the target luajit package is a target binary that cannot execute during the build." }
+cflags = ["-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3793,10 +3797,10 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
-cflags = ["-D__linux__=1"]
+cflags = ["-D__linux__=1", "-fPIC"]
 
 [[package]]
-n = 207
+n = 219
 name = "libcap"
 tier = 2
 build = "mk"
@@ -3816,7 +3820,7 @@ install_args = ["prefix=/usr", "lib=lib"]
 jobs_make = 4
 tests = "none"
 [[package]]
-n = 208
+n = 220
 name = "libpsl"
 tier = 2
 build = "ac"
@@ -3853,7 +3857,7 @@ jobs_make = 4
 tests = "none"
 
 [[package]]
-n = 210
+n = 221
 name = "popt"
 tier = 2
 build = "ac"
@@ -3888,3 +3892,192 @@ make_args = []
 jobs_make = 4
 tests = "none"
 
+[[package]]
+n = 212
+name = "libinih"
+tier = 2
+build = "mk"
+version = "55-1"
+url = "http://deb.debian.org/debian/pool/main/libi/libinih/libinih_55.orig.tar.gz"
+sha256 = "ba55f8ae2a8caf0653f30f48567241e14ea916acfc13481f502d8a9c8f507f68"
+tarball = "libinih_55.orig.tar.gz"
+needs = []
+optional = false
+stresses = "INI parsing and the util-linux libblkid/libuuid build subset, static libraries"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+overlay = "libinih-build.tar.gz"
+install = true
+cflags = ["-fPIC"]
+
+[[package]]
+n = 207
+name = "libassuan"
+tier = 1
+build = "ac"
+version = "3.0.2-2"
+url = "http://deb.debian.org/debian/pool/main/liba/libassuan/libassuan_3.0.2.orig.tar.bz2"
+sha256 = "d2931cdad266e633510f9970e1a2f346055e351bb19f9b78912475b8074c36f6"
+tarball = "libassuan_3.0.2.orig.tar.bz2"
+needs = ["libgpg-error"]
+optional = false
+stresses = "`pthread`, assuan IPC protocol, socketpair"
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config", "ac_cv_header_sys_ucred_h=no"]
+flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies gpgrt-config; the prefix is the dependency install root, not a host path.", "ac_cv_header_sys_ucred_h=no" = "platform: Raven's sys/socket.h defines struct ucred and SO_PEERCRED is the working peer-credential ABI; the duplicate Solaris header declaration is not selected." }
+cflags = ["-fPIC"]
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 208
+name = "libksba"
+tier = 1
+build = "ac"
+version = "1.6.7-2"
+url = "http://deb.debian.org/debian/pool/main/libk/libksba/libksba_1.6.7.orig.tar.bz2"
+sha256 = "cf72510b8ebb4eb6693eef765749d83677a03c79291a311040a5bfd79baab763"
+tarball = "libksba_1.6.7.orig.tar.bz2"
+needs = ["libgpg-error"]
+optional = false
+stresses = "`pthread`, X.509 and CMS ASN.1 parser"
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config"]
+flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies gpgrt-config; the prefix is the dependency install root, not a host path." }
+cflags = ["-fPIC"]
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 210
+name = "npth"
+tier = 1
+build = "ac"
+version = "1.8-3"
+url = "http://deb.debian.org/debian/pool/main/n/npth/npth_1.8.orig.tar.bz2"
+sha256 = "8bd24b4f23a3065d6e5b26e98aba9ce783ea4fd781069c1b35d149694e90ca3e"
+tarball = "npth_1.8.orig.tar.bz2"
+needs = []
+optional = false
+stresses = "`pthread`, non-preemptive threading"
+configure = []
+flag_notes = {}
+cflags = ["-D__USE_XOPEN2K=1", "-fPIC"]
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 213
+name = "luv"
+tier = 1
+build = "cm"
+version = "1.48.0-2"
+url = "https://github.com/luvit/luv/releases/download/1.48.0-2/luv-1.48.0-2.tar.gz"
+sha256 = "2c3a1ddfebb4f6550293a40ee789f7122e97647eede51511f57203de48c03b7a"
+tarball = "luv-1.48.0-2.tar.gz"
+needs = ["libuv", "luajit"]
+optional = false
+stresses = "`libuv`, Lua C API, `dlopen`, `pthread`"
+configure = ["-DBUILD_MODULE=OFF", "-DBUILD_STATIC_LIBS=ON", "-DBUILD_SHARED_LIBS=OFF", "-DWITH_SHARED_LIBUV=ON", "-DLUA_BUILD_TYPE=System", "-DWITH_LUA_ENGINE=LuaJIT", "-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 214
+name = "libvterm"
+tier = 1
+build = "cm"
+version = "0.3.3"
+url = "https://github.com/neovim/libvterm/archive/0a15c6e983b0db7ef8276e0792414a805d01bdaf.tar.gz"
+sha256 = "c4683e7a2d71c04781fd0ab7719a94202800e97a9e091514c16983bb732b0fa7"
+tarball = "libvterm-0a15c6e.tar.gz"
+overlay = "libvterm-cmake.tar.gz"
+needs = []
+optional = false
+stresses = "terminal state machine, `malloc`, vt parsing tables"
+configure = ["-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+install = true
+
+[[package]]
+n = 215
+name = "unibilium"
+tier = 1
+build = "cm"
+version = "2.1.1"
+url = "https://github.com/neovim/unibilium/archive/d72c3598e7ac5d1ebf86ee268b8b4ed95c0fa628.tar.gz"
+sha256 = "9c4747c862ab5e3076dcf8fa8f0ea7a6b50f20ec5905618b9536655596797487"
+tarball = "unibilium-d72c3598.tar.gz"
+needs = []
+optional = false
+stresses = "terminfo parser, `getenv`, file reads"
+configure = ["-DVERSION_MAJOR=2", "-DVERSION_MINOR=1", "-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 216
+name = "msgpack"
+tier = 1
+build = "cm"
+version = "6.0.1"
+url = "https://github.com/msgpack/msgpack-c/archive/c-6.0.1.tar.gz"
+sha256 = "58d5fe49d0ee2b374d60a61aabf8028b2c92004e6f11bff04e74b639fc8ad541"
+tarball = "msgpack-c-6.0.1.tar.gz"
+needs = []
+optional = false
+stresses = "`malloc`, byte-order packing, MessagePack decoding"
+configure = ["-DBUILD_SHARED_LIBS=OFF", "-DMSGPACK_BUILD_EXAMPLES=OFF", "-DCMAKE_C_FLAGS=-fPIC"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 217
+name = "tree-sitter"
+tier = 1
+build = "mk"
+version = "0.22.6"
+url = "https://github.com/tree-sitter/tree-sitter/archive/v0.22.6.tar.gz"
+sha256 = "e2b687f74358ab6404730b7fb1a1ced7ddb3780202d37595ecd7b20a8f41861f"
+tarball = "tree-sitter-0.22.6.tar.gz"
+needs = []
+optional = false
+stresses = "C parser runtime, `malloc`, UTF-8 decoding"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+install = true
+
+[[package]]
+n = 218
+name = "lpeg"
+tier = 1
+build = "cm"
+version = "1.1.0"
+url = "https://github.com/neovim/deps/raw/d495ee6f79e7962a53ad79670cb92488abe0b9b4/opt/lpeg-1.1.0.tar.gz"
+sha256 = "4b155d67d2246c1ffa7ad7bc466c1ea899bbc40fef0257cc9c03cecbaed4352a"
+tarball = "lpeg-1.1.0.tar.gz"
+overlay = "lpeg-cmake.tar.gz"
+needs = ["luajit"]
+optional = false
+stresses = "PEG matching, Lua C API, `malloc`"
+configure = ["-DCMAKE_C_FLAGS=-fPIC -I{dep:luajit}/include/luajit-2.1"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
