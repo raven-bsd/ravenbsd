@@ -4830,27 +4830,22 @@
           "ty": "u32"
         },
         {
-          "name": "c_line",
-          "off": 16,
-          "ty": "u8"
-        },
-        {
           "name": "c_cc",
-          "off": 17,
-          "ty": "[u8; 32]"
+          "off": 16,
+          "ty": "[u8; 20]"
         },
         {
-          "name": "__c_ispeed",
-          "off": 52,
+          "name": "c_ispeed",
+          "off": 36,
           "ty": "u32"
         },
         {
-          "name": "__c_ospeed",
-          "off": 56,
+          "name": "c_ospeed",
+          "off": 40,
           "ty": "u32"
         }
       ],
-      "size": 60
+      "size": 44
     },
     "timespec": {
       "align": 8,
@@ -4982,7 +4977,7 @@
     "model": {
       "bsd-extras.toml": "3d5e4560e190e6ca402d94029162cea74b98dafdeb925d60654e322c69368bbb",
       "data-symbols.toml": "686ec89334a97fd69c19c41e156fef8fc47aa08265e77d816c451eebda09d2e4",
-      "deviations.toml": "2186aa89d353b497b44e26e42952960a2de12cbfa9abd13084796fd551096507",
+      "deviations.toml": "9823df3c4bdd16a621a039909254892221dbfa45a180028a9c14cdfba7901817",
       "errno.toml": "7e0983f00564995e07f8ce8d8ea65dbf21b0951e0dbd31badeab2c8cabadc95e",
       "fcntl.toml": "69b8c18997984a92eb75a45ae55253490a8b036e5503d5248d9e018c09d0a543",
       "limits.toml": "2cfab601137e494f5dffb6a47c9947371b4d2f259ec7226b61e6fd09821ae892",
@@ -4993,10 +4988,10 @@
       "pthread.toml": "1690fbb58e3515728cfaa589a376f201bcdfc1b98e504ea4628b67b3099ca5f7",
       "resource.toml": "df6450635162a3aa68351945e4677b5505e02225c7935aa2571f18542247c52a",
       "ring-changes.toml": "f9064f0f90715001526c3b62cb267e1e3ed3cb40fa225517a7b28a155ba1ac33",
-      "signal.toml": "742c90697206935938c5947f850a7dd46c3c75b989afefcca5bed142605166db",
+      "signal.toml": "2c4c042c85d8a0d3495aa8dcc9fcecd5026e420c932a2d341b0d230770b66416",
       "socket.toml": "4ba387dc14b36d76572a7ce55f68c2a69203a803718fcbdd166e6ecc3e98e68f",
       "stat.toml": "449a8b182cbd02a4dd179936f6a3f13b1181f065a28ab564071dcf78c2144cc4",
-      "structs.toml": "095b62ca2274ba1af88768c92ffae6b9b8dcff5e8c93062b44c4015b5e7f4d49",
+      "structs.toml": "fde3014927cb70a973fda730addaa5eb1ff81709d4de7520a2347e9c6ab933d0",
       "sysconf.toml": "667fbeff301776a6e3b24f47f62817d6ee72bf4f7cbf1a851aec210378d0f501",
       "time.toml": "441208c2f196d783842f2c773d2e03f2e18b3f92be6060deface346f80c5b191",
       "types.toml": "712884f26821fe6c12233e0f96429121207d1acdd27fe470e022bf8df2bce29e"

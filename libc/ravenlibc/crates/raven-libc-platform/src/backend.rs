@@ -301,6 +301,10 @@ impl SysBackend for RealSys {
     fn nanosleep(&self, ns: u64) -> Result<(), Errno> {
         raven_libc_sys::sys::nanosleep(ns)
     }
+
+    fn sysinfo(&self) -> Result<SysInfo, Errno> {
+        raven_libc_sys::sys::sysinfo()
+    }
 }
 
 /// A fault injected into [`FakeSys`] by a test.

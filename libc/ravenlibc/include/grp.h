@@ -64,6 +64,10 @@ struct group  *fgetgrent(FILE *);
 int putgrent(const struct group *, FILE *);
 #endif
 
+#if __BSD_VISIBLE
+const char *group_from_gid(gid_t, int);
+#endif
+
 #if __BSD_VISIBLE || __XSI_VISIBLE
 int getgrouplist(const char *, gid_t, gid_t *, int *);
 int setgroups(size_t, const gid_t *);

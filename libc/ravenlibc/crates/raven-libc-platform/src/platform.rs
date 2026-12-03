@@ -891,8 +891,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 Err(Errno::EAGAIN) if blocking && (doorbell || pipe) => {
                     // The kernel pipe end is created non-blocking (there is no runtime setter);
                     // POSIX blocking is emulated from the OFD status here. The socket doorbell is
-                    // also a hint: netd may have drained the queue before this read.
-                    let ready = crate::poll::wait_readable(self, fd, -1)?;
+                    // also a hint: netd may have drained the queue before this read. The wait is
+                    // class R too: a restartable handler must not surface as `EINTR` from a read
+                    // that has not accepted bytes (FreeBSD `dofileread`).
+                    let ready = crate::intr::run(
+                        crate::intr::CallClass::Restartable,
+                        crate::intr::restart_wanted(),
+                        || crate::poll::wait_readable(self, fd, -1),
+                    )?;
                     if ready == 0 {
                         continue;
                     }
@@ -1882,7 +1888,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 ofd.handle.get().0,
                 ofd.kind,
                 entry.fd_flags,
-                ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                crate::fd::inherit::exec_status(
+                    fd,
+                    ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                ),
             );
             inherited.path = ofd.path.as_ref().map(|path| path.to_vec());
             // The parent may close its accepted fd and event immediately after fork, before the
@@ -2119,13 +2128,17 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     /// Write one `sys:` file, appending a newline for the decimal text protocol.
+    ///
+    /// The `sys:` provider refuses an open without `OPEN_READ` (`sysd` returns `EACCES`), so the
+    /// write handle is opened read-write even though only the write side is used.
     pub(crate) fn write_sys(&self, path: &[u8], value: &[u8]) -> Result<(), Errno> {
         let mut full = Vec::with_capacity(path.len() + 4);
         full.extend_from_slice(b"sys:");
         full.extend_from_slice(path);
-        let handle = self
-            .backend
-            .open(&full, u32::from(raven_proto_fs::WIRE_OPEN_WRITE))?;
+        let handle = self.backend.open(
+            &full,
+            u32::from(raven_proto_fs::WIRE_OPEN_READ | raven_proto_fs::WIRE_OPEN_WRITE),
+        )?;
         let mut payload = value.to_vec();
         if !payload.ends_with(b"\n") {
             payload.push(b'\n');

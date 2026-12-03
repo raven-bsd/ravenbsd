@@ -1,0 +1,13 @@
+Reason: platform: Raven defines SYS_openat2 in its syscall table but does not ship the Linux openat2 UAPI header, so the resolver must take the existing ENOSYS fallback guarded by the same header probe that fileutils.h already uses
+Class: platform
+--- a/lib/fileutils.c
++++ b/lib/fileutils.c
+@@ -462,7 +462,7 @@
+ 	return p;
+ }
+ 
+-#if defined(SYS_openat2)
++#if defined(SYS_openat2) && defined(HAVE_LINUX_OPENAT2_H)
+ int ul_openat_resolve(int dirfd, const char *path, int flags,
+ 		      mode_t mode, unsigned long long resolve)
+ {

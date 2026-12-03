@@ -1,12 +1,37 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! `arc4random_buf` strong-entropy gate tests.
+//! `arc4random_buf` strong-entropy gate and `arc4random` seam tests.
 //!
 //! The fatal `no_entropy` exit is in `raven-libc-rand`; these tests prove the shell only
-//! reports a strong fill when the platform read succeeded **and** the source is not weak.
+//! reports a strong fill when the platform read succeeded **and** the source is not weak, and
+//! that the 32-bit draw is the audited `random_u32` port with the same fatal entropy path.
 
-use super::{strong_entropy, uniform_from};
+use raven_libc_malloc::Entropy;
+use raven_libc_rand::{Arc4Random, RandPlatform};
+
+use super::{next_u32, strong_entropy, uniform_from};
+
+/// A deterministic entropy source: the audit fixture, not a production path.
+struct ScriptedEntropy(u8);
+
+impl Entropy for ScriptedEntropy {
+    fn fill(&self, buffer: &mut [u8]) -> bool {
+        for (index, byte) in buffer.iter_mut().enumerate() {
+            *byte = self.0.wrapping_add(index as u8);
+        }
+        true
+    }
+}
+
+/// The platform fatal path, observed by `catch_unwind` instead of terminating the test binary.
+struct FatalPlatform;
+
+impl RandPlatform for FatalPlatform {
+    fn no_entropy(&self) -> ! {
+        panic!("arc4random: no entropy")
+    }
+}
 
 #[test]
 fn a_successful_strong_read_is_accepted() {
@@ -83,4 +108,44 @@ fn uniform_full_range_rejects_zero() {
     };
     assert_eq!(uniform_from(u32::MAX, &mut next), 1);
     assert_eq!(calls, 2);
+}
+
+/// An entropy source that fails every fill.
+struct FailedEntropy;
+
+impl Entropy for FailedEntropy {
+    fn fill(&self, _buffer: &mut [u8]) -> bool {
+        false
+    }
+}
+
+#[test]
+fn the_arc4random_seam_is_the_audited_random_u32_port() {
+    let entropy = ScriptedEntropy(0x5a);
+    let platform = FatalPlatform;
+    let mut exported = Arc4Random::new();
+    let mut direct = exported.clone();
+
+    let first = next_u32(&mut exported, &entropy, &platform);
+    assert_eq!(first, direct.random_u32(&entropy, &platform));
+
+    let second = next_u32(&mut exported, &entropy, &platform);
+    assert_eq!(second, direct.random_u32(&entropy, &platform));
+    assert_ne!(first, second);
+}
+
+#[test]
+fn a_failed_entropy_fill_takes_the_fatal_no_entropy_path() {
+    let mut state = Arc4Random::new();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        next_u32(&mut state, &FailedEntropy, &FatalPlatform)
+    }));
+
+    let payload = outcome.expect_err("no_entropy must not return");
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or_default();
+    assert!(message.contains("arc4random: no entropy"));
 }

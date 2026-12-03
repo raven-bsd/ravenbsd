@@ -1,0 +1,15 @@
+Reason: platform: expect's autoconf 2.69 hand-written memcpy probe calls memcpy without including <string.h>; C11 7.24.2.1 declares it there, and the target compiler rejects the undeclared builtin call
+Class: platform
+--- a/configure
++++ b/configure
+@@ -8791,9 +8791,10 @@
+ $as_echo_n "checking for memcpy... " >&6; }
+ cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
++#include <string.h>
+ 
+ int
+ main ()
+ {
+ 
+ char *s1, *s2;

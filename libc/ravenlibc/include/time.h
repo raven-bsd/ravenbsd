@@ -62,6 +62,8 @@
 #include <sys/cdefs.h>
 /* FreeBSD exposes CLK_TCK from <time.h>; the Raven limit lives in the generated bits header. */
 #include <bits/abi_limits.h>
+/* The public clock and timer constants are the generated FreeBSD-shaped ABI values. */
+#include <bits/abi_time.h>
 
 __BEGIN_DECLS
 
@@ -116,10 +118,6 @@ char *asctime (const struct tm *);
 char *ctime (const time_t *);
 int timespec_get(struct timespec *, int);
 
-#define CLOCKS_PER_SEC 1000000L
-
-#define TIME_UTC 1
-
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 
 size_t strftime_l (char *  __restrict, size_t, const char *  __restrict, const struct tm *  __restrict, locale_t);
@@ -135,32 +133,6 @@ struct itimerspec {
 	struct timespec it_interval;
 	struct timespec it_value;
 };
-
-#define CLOCK_REALTIME           0
-#define CLOCK_MONOTONIC          1
-#define CLOCK_PROCESS_CPUTIME_ID 2
-#define CLOCK_THREAD_CPUTIME_ID  3
-#define CLOCK_MONOTONIC_RAW      4
-#define CLOCK_REALTIME_COARSE    5
-#define CLOCK_MONOTONIC_COARSE   6
-#define CLOCK_BOOTTIME           7
-#define CLOCK_REALTIME_ALARM     8
-#define CLOCK_BOOTTIME_ALARM     9
-#define CLOCK_SGI_CYCLE         10
-#define CLOCK_TAI               11
-
-/* RavenBSD: BSD clock names alias the Linux ones (doc 14 3.A.6). */
-#if __BSD_VISIBLE
-#define CLOCK_UPTIME            CLOCK_BOOTTIME
-#define CLOCK_UPTIME_FAST       CLOCK_BOOTTIME
-#define CLOCK_UPTIME_PRECISE    CLOCK_BOOTTIME
-#define CLOCK_MONOTONIC_FAST    CLOCK_MONOTONIC
-#define CLOCK_MONOTONIC_PRECISE CLOCK_MONOTONIC
-#define CLOCK_REALTIME_FAST     CLOCK_REALTIME
-#define CLOCK_REALTIME_PRECISE  CLOCK_REALTIME
-#endif
-
-#define TIMER_ABSTIME 1
 
 int nanosleep (const struct timespec *, struct timespec *);
 int clock_getres (clockid_t, struct timespec *);
@@ -201,6 +173,8 @@ timezone_t tzalloc(const char *);
 void tzfree(timezone_t);
 struct tm *localtime_rz(timezone_t, const time_t *, struct tm *);
 time_t mktime_z(timezone_t, struct tm *);
+/* RavenBSD: NetBSD <time.h> (BSD-3-Clause) strftime_z, the companion of tzalloc. */
+size_t strftime_z(timezone_t, char *, size_t, const char *, const struct tm *);
 #endif
 
 __END_DECLS

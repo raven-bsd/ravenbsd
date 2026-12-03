@@ -1,0 +1,22 @@
+Reason: platform: Raven provides the Linux mntent mount table and the SO_PEERCRED socket option, while its sys/mount.h does not declare the BSD getmntinfo/MNT_NOWAIT pair and its sys/ucred.h repeats the struct ucred that sys/socket.h already defines; select Dovecot's own mntent and SO_PEERCRED backends so the build uses the target interfaces it actually has
+Class: platform
+--- a/src/lib/mountpoint.c
++++ b/src/lib/mountpoint.c
+@@ -12,7 +12,7 @@
+ #elif defined(HAVE_STATVFS_MNTFROMNAME)
+ #  include <sys/statvfs.h> /* NetBSD 3.0+, FreeBSD 5.0+ */
+ #  define STATVFS_STR "statvfs"
+ #  define MOUNTPOINT_STATVFS
+-#elif defined(HAVE_STATFS_MNTFROMNAME)
++#elif defined(HAVE_STATFS_MNTFROMNAME) && !defined(__ravenbsd__)
+ #  include <sys/param.h> /* Older BSDs */
+ #  include <sys/mount.h>
+--- a/src/lib/net.c
++++ b/src/lib/net.c
+@@ -13,5 +13,5 @@
+ #if defined(HAVE_UCRED_H)
+ #  include <ucred.h> /* for getpeerucred() */
+-#elif defined(HAVE_SYS_UCRED_H)
++#elif defined(HAVE_SYS_UCRED_H) && !defined(__ravenbsd__)
+ #  include <sys/ucred.h> /* for FreeBSD struct xucred */
+ #endif

@@ -15,7 +15,6 @@ fn every_pending_entry_returns_enosys() {
     assert_eq!(poll_once(&AtomicU32::new(0), 0), Err(Errno::ENOSYS));
     assert_eq!(proc_fork(Handle::SELF_PROC, 0), Err(Errno::ENOSYS));
     assert_eq!(clock_set(0, Timespec::default()), Err(Errno::ENOSYS));
-    assert_eq!(sysinfo(), Err(Errno::ENOSYS));
     assert_eq!(madvise(Handle::SELF_PROC, 0, 4096, 0), Err(Errno::ENOSYS));
 }
 
@@ -34,6 +33,6 @@ fn sysinfo_layout_is_stable() {
 #[test]
 fn pending_stubs_do_not_touch_errno() {
     let previous = crate::errno::errno();
-    let _ = sysinfo();
+    let _ = thread_set_tls(core::ptr::null_mut());
     assert_eq!(crate::errno::errno(), previous);
 }

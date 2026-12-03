@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786: one-shot host-key generation on the writable UFS root. The key lives
+# under /etc/ssh so it survives a reboot. The service is not boot-critical;
+# sshd retries on failure until the key exists. On a later boot the key is
+# already present and this one-shot exits non-zero; sshd does not depend on it.
+
+name = "ssh-hostkeys"
+exec = "/bin/brush"
+# The one-shot is ready only when the key is actually present and non-empty: ssh-keygen's exit
+# status alone is not enough, and a boot where the generator faulted must not report ok. A key
+# left by a previous boot makes ssh-keygen fail on the existing file, which the `test` after it
+# still accepts.
+args = ["/bin/brush", "-c", "/bin/ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key >/dev/null 2>&1; test -s /etc/ssh/ssh_host_ed25519_key"]
+needs = ["vfsd"]
+readiness = "exit"
+restart = "never"
+max_restarts = 0
+required = false
+
+[env]
+OPENSSL_CONF = "/dev/null"
+OPENSSL_MODULES = "/nonexistent"

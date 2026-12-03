@@ -49,6 +49,15 @@ __BEGIN_DECLS
 
 #include <bits/alltypes.h>
 
+/*
+ * RavenBSD: wchar_t is the 32-bit ISO 10646 type. The compiler target does
+ * not predefine this capability macro, so the public header supplies it;
+ * glibc's <stdc-predef.h> and the NetBSD clang target define the same one.
+ */
+#ifndef __STDC_ISO_10646__
+#define __STDC_ISO_10646__ 201706L
+#endif
+
 #if L'\0'-1 > 0
 #define WCHAR_MAX (0xffffffffu+L'\0')
 #define WCHAR_MIN (0+L'\0')
@@ -101,6 +110,9 @@ wchar_t *wmemchr (const wchar_t *, wchar_t, size_t);
 int wmemcmp (const wchar_t *, const wchar_t *, size_t);
 wchar_t *wmemcpy (wchar_t *__restrict, const wchar_t *__restrict, size_t);
 wchar_t *wmemmove (wchar_t *, const wchar_t *, size_t);
+#if __BSD_VISIBLE
+wchar_t *wmempcpy (wchar_t *__restrict, const wchar_t *__restrict, size_t);
+#endif
 wchar_t *wmemset (wchar_t *, wchar_t, size_t);
 
 wint_t btowc (int);

@@ -27,6 +27,20 @@ pub unsafe extern "C" fn fmemopen(
     unsafe { super::fmemopen_impl(buffer, size, mode).cast() }
 }
 
+/// `fopencookie`.
+///
+/// # Safety
+/// `mode` is NUL terminated; `io` carries the caller's cookie callbacks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fopencookie(
+    cookie: *mut c_void,
+    mode: *const c_char,
+    io: raven_libc_stdio::CookieIo,
+) -> *mut c_void {
+    // SAFETY: forwarded C contract.
+    unsafe { super::fopencookie_impl(cookie, mode, io).cast() }
+}
+
 /// `open_memstream`.
 ///
 /// # Safety
