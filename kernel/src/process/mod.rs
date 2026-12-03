@@ -1909,9 +1909,6 @@ pub fn reparent_children(parent: &Process) -> usize {
         let mut ids = child.ids.lock();
         if ids.ppid == parent.id {
             ids.ppid = 1;
-            if cmdline_has("k570-debug") {
-                kprintln!("k570-reparent: pid={} from={}", child.id, parent.id);
-            }
             count = count.saturating_add(1);
         }
     }
@@ -1961,10 +1958,6 @@ pub fn notify_parent(process: &Process, sigchld: bool) {
 pub fn reap_pid(process: &Process) -> Result<(), Errno> {
     if process.reaped.swap(true, Ordering::AcqRel) {
         return Err(Errno::ECHILD);
-    }
-    if cmdline_has("k570-debug") {
-        let ppid = process.ids.lock().ppid;
-        kprintln!("k570-reap: pid={} ppid={}", process.id, ppid);
     }
     ZOMBIES.lock().retain(|zombie| zombie.id != process.id);
     unregister_pid(process.id);
@@ -3404,10 +3397,6 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     // Publish the strong zombie reference before `Exited` becomes visible, so a wait that sees
     // the state can always find the status even if the parent already closed its handle.
     ZOMBIES.lock().push(Arc::clone(process));
-    if cmdline_has("k570-debug") {
-        let ppid = process.ids.lock().ppid;
-        kprintln!("k570-zombie: pid={} ppid={}", process.id, ppid);
-    }
     *state = ProcessState::Exited;
     process.exit_code.store(code, Ordering::Release);
     process.exiting.store(true, Ordering::Release);
