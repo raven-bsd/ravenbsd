@@ -2701,6 +2701,7 @@ version = "0.27.0"
 url = "https://github.com/sharkdp/bat/archive/refs/tags/v0.27.0.tar.gz"
 sha256 = "e7da57c30a7bf3c731bbc95d0be29ef14bab9e26ef8f0871df8ccaee241678dc"
 tarball = "bat-0.27.0.tar.gz"
+overlay = "bat-0.27.0-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "`iconv`, libgit2"

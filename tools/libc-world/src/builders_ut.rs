@@ -1068,3 +1068,74 @@ fn an_unterminated_dependency_placeholder_is_a_hard_error() {
             .contains("unterminated dependency placeholder")
     );
 }
+
+#[test]
+fn a_cargo_row_builds_and_installs_the_named_binary() {
+    let mut package = package("ca");
+    package.name = "bat".to_string();
+    let steps = plan(
+        "ca",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect("cargo plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "cargo");
+    assert_eq!(steps[0].cwd, Path::new("/w/pkg/src"));
+    for expected in [
+        "+ravenbsd",
+        "build",
+        "--release",
+        "--locked",
+        "--offline",
+        "--target",
+        "x86_64-unknown-ravenbsd",
+        "--bin",
+        "bat",
+        "--target-dir",
+        "/w/pkg/build",
+    ] {
+        assert!(
+            steps[0].args.iter().any(|arg| arg == expected),
+            "missing cargo argument {expected}: {:?}",
+            steps[0].args
+        );
+    }
+    let env = &steps[0].env;
+    let lookup = |key: &str| {
+        env.iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(
+        lookup("CC_x86_64_unknown_ravenbsd"),
+        Some("/w/bin/raven-cc")
+    );
+    assert_eq!(
+        lookup("CXX_x86_64_unknown_ravenbsd"),
+        Some("/w/bin/raven-c++")
+    );
+    assert_eq!(lookup("AR_x86_64_unknown_ravenbsd"), Some("llvm-ar"));
+    assert!(
+        lookup("CARGO_TARGET_X86_64_UNKNOWN_RAVENBSD_RUSTFLAGS")
+            .expect("target rustflags")
+            .contains("-C link-arg=/w/sysroot/usr/lib/libc.a")
+    );
+    assert_eq!(steps[1].name, "install");
+    assert_eq!(steps[1].program, "install");
+    assert_eq!(
+        steps[1].args,
+        vec![
+            "-D",
+            "-m",
+            "0555",
+            "/w/pkg/build/x86_64-unknown-ravenbsd/release/bat",
+            "/w/pkg/dest/usr/bin/bat",
+        ]
+    );
+}
