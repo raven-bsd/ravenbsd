@@ -38,6 +38,32 @@ static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
 /// True once getty has been released: optional service lines must not follow the prompt.
 static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
 
+/// Stack for the PID 1 orphan reaper thread.
+const REAPER_STACK: usize = 16 * 1024;
+/// Retry delay when init has no children or the wait cannot make progress.
+const REAPER_RETRY_NS: u64 = 50_000_000;
+/// POSIX `P_ALL` from `<sys/wait.h>`; the kernel value is `process::status::P_ALL`.
+const WAIT_ANY: u32 = 7;
+
+/// Reap every exited direct child, including the session children reparented to PID 1.
+///
+/// FreeBSD `sys/kern/kern_exit.c` `exit1` reparents a dying process's children to `initproc`,
+/// and PID 1 is the reaper of last resort (FreeBSD `sbin/init/init.c`, NetBSD `sbin/init`).
+/// The per-service workers wait on their own process handle; `process::reap_pid` only removes
+/// the exited child from the pid registry, so the handle wait still reads its exit code from
+/// the process record. `wait_ex` with no options blocks until a child exits and is woken by
+/// the same child-exit notification as the handle wait.
+fn reap_orphans(_argument: usize) {
+    loop {
+        match raven_rt::spawn::wait_ex(WAIT_ANY, 0, 0) {
+            Ok((pid, _status)) if pid > 0 => continue,
+            Err(Errno::EINTR) => continue,
+            _ => {}
+        }
+        let _ = raven_rt::nanosleep(REAPER_RETRY_NS);
+    }
+}
+
 /// Whether svcd may still write service lifecycle lines to the console.
 #[must_use]
 pub(crate) fn console_quiet() -> bool {
@@ -181,6 +207,12 @@ pub fn run() -> i32 {
         Err(_) => {
             raven_rt::println!("svcd: svc: cannot create the server thread");
             return 1;
+        }
+    }
+    match raven_rt::thread::spawn(reap_orphans, 0, REAPER_STACK) {
+        Ok(_thread) => {}
+        Err(_) => {
+            raven_rt::println!("svcd: reaper: cannot create the thread");
         }
     }
 
