@@ -6580,7 +6580,7 @@ ring = 2
 personality = "linux"
 crate = "malloc"
 area = 8
-status = "TO-BE-DESIGNED"
+status = "EXISTS-donor"
 
 [[assign]]
 name = "malloc_usable_size"
