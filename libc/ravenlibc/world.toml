@@ -871,11 +871,12 @@ version = "2.4.7-21+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/g/gnupg2/gnupg2_2.4.7.orig.tar.bz2"
 sha256 = "7b24706e4da7e0e3b06ca068231027401f238102c41c909631349dcc3b85eb46"
 tarball = "gnupg2_2.4.7.orig.tar.bz2"
-needs = ["zlib", "nettle", "libgpg-error-libgcrypt"]
+needs = ["zlib", "nettle", "libgpg-error", "libgpg-error-libgcrypt", "libassuan", "libksba", "npth"]
 optional = false
 stresses = "`fork`, `exec`, `mlock`, `getpwnam`, terminal"
-configure = []
-flag_notes = {}
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config", "--with-libgcrypt-prefix={dep:libgpg-error-libgcrypt}", "--with-libassuan-prefix={dep:libassuan}", "--with-ksba-prefix={dep:libksba}", "--with-npth-prefix={dep:npth}", "ac_cv_header_sys_ucred_h=no"]
+flag_notes = { "ac_cv_header_sys_ucred_h=no" = "platform: Raven's sys/socket.h defines struct ucred and SO_PEERCRED is the working peer-credential ABI; the duplicate Solaris header declaration is not selected." }
+cflags = ["-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3836,3 +3837,60 @@ tests = "none"
 overlay = "libinih-build.tar.gz"
 install = true
 cflags = ["-fPIC"]
+
+[[package]]
+n = 207
+name = "libassuan"
+tier = 1
+build = "ac"
+version = "3.0.2-2"
+url = "http://deb.debian.org/debian/pool/main/liba/libassuan/libassuan_3.0.2.orig.tar.bz2"
+sha256 = "d2931cdad266e633510f9970e1a2f346055e351bb19f9b78912475b8074c36f6"
+tarball = "libassuan_3.0.2.orig.tar.bz2"
+needs = ["libgpg-error"]
+optional = false
+stresses = "`pthread`, assuan IPC protocol, socketpair"
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config", "ac_cv_header_sys_ucred_h=no"]
+flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies gpgrt-config; the prefix is the dependency install root, not a host path.", "ac_cv_header_sys_ucred_h=no" = "platform: Raven's sys/socket.h defines struct ucred and SO_PEERCRED is the working peer-credential ABI; the duplicate Solaris header declaration is not selected." }
+cflags = ["-fPIC"]
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 208
+name = "libksba"
+tier = 1
+build = "ac"
+version = "1.6.7-2"
+url = "http://deb.debian.org/debian/pool/main/libk/libksba/libksba_1.6.7.orig.tar.bz2"
+sha256 = "cf72510b8ebb4eb6693eef765749d83677a03c79291a311040a5bfd79baab763"
+tarball = "libksba_1.6.7.orig.tar.bz2"
+needs = ["libgpg-error"]
+optional = false
+stresses = "`pthread`, X.509 and CMS ASN.1 parser"
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config"]
+flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies gpgrt-config; the prefix is the dependency install root, not a host path." }
+cflags = ["-fPIC"]
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 210
+name = "npth"
+tier = 1
+build = "ac"
+version = "1.8-3"
+url = "http://deb.debian.org/debian/pool/main/n/npth/npth_1.8.orig.tar.bz2"
+sha256 = "8bd24b4f23a3065d6e5b26e98aba9ce783ea4fd781069c1b35d149694e90ca3e"
+tarball = "npth_1.8.orig.tar.bz2"
+needs = []
+optional = false
+stresses = "`pthread`, non-preemptive threading"
+configure = []
+flag_notes = {}
+cflags = ["-D__USE_XOPEN2K=1", "-fPIC"]
+make_args = []
+jobs_make = 4
+tests = "none"
