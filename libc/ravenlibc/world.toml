@@ -3652,6 +3652,7 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 200
