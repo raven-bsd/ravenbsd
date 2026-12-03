@@ -2077,18 +2077,20 @@ tests = "none"
 n = 113
 name = "glib"
 tier = 3
-build = "me"
+build = "bs"
 version = "2.84.4"
 url = "https://download.gnome.org/sources/glib/2.84/glib-2.84.4.tar.xz"
 sha256 = "8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90"
 tarball = "glib-2.84.4.tar.xz"
-needs = []
+needs = ["pcre2", "libffi", "zlib"]
 optional = false
 stresses = "`pthread`, `getpwuid_r`, `posix_spawn`, `mmap`, `dlopen`, `strtod_l`"
 configure = []
-flag_notes = {}
+flag_notes = { "netlink network monitor" = "platform: Raven exports linux/netlink.h but not the rtnetlink UAPI, so GIO uses its portable network-monitor fallback instead of the Linux netlink backend", "iconv" = "platform: Raven libc provides iconv_open/iconv/iconv_close, so glib links the libc implementation instead of a separate libiconv" }
 make_args = []
 jobs_make = 4
+install = true
+install_script = "Install.sh"
 tests = "none"
 
 [[package]]
@@ -2666,6 +2668,7 @@ version = "16.0.0"
 url = "https://github.com/BurntSushi/ripgrep/archive/refs/tags/16.0.0.tar.gz"
 sha256 = "17e7a1a0db80ed9618a0963c7ae4aecb8fce25c70cf7ebed514daf2b38a0d153"
 tarball = "ripgrep-16.0.0.tar.gz"
+overlay = "ripgrep-16.0.0-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "Rust `std` + `libc` crate: `mmap`, `fstat`"
@@ -2684,6 +2687,7 @@ version = "10.5.2"
 url = "https://github.com/sharkdp/fd/archive/refs/tags/v10.5.2.tar.gz"
 sha256 = "8991b6504cac33c00528050622dfe3f2a0db1be1a6faf99f69b46d1a8f737dc5"
 tarball = "fd-10.5.2.tar.gz"
+overlay = "fd-10.5.2-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "`readdir`, `getpwuid`"
@@ -3611,7 +3615,7 @@ tests = "none"
 n = 197
 name = "apk-tools"
 tier = 4
-build = "me"
+build = "mk"
 version = "3.0.8"
 url = "https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v3.0.8/apk-tools-v3.0.8.tar.gz"
 sha256 = "e81c64a6e7c3806d45d4622c253e757aee970be84048554fa0eed79310e9453e"
@@ -3621,9 +3625,10 @@ optional = false
 stresses = "`fts`, libfetch, OpenSSL, zlib, Lua"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["compile", "ZSTD=no", "LUA=no"]
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 198
