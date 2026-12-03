@@ -12,9 +12,15 @@
 # the run: those are infrastructure failures, not package results. A package
 # that fails to build is recorded and the batch continues.
 #
+# The packages link in the K600 static mode (`--link static`), the same mode
+# the K649, K646 and K650 lane gates use. The sysroot packer does not carry the
+# C++ runtime or the static dependency prefixes, so the read-only K600 build
+# tree supplies them; every staged input is recorded in staged.tsv.
+#
 # Inputs (all read-only, owned by K600): `libc-world` with `--packages`, the
-# filled `libc/ravenlibc/world.toml` manifest and the owner-supplied sources
-# under `ravenbsd-packages/`. Override paths when needed:
+# filled `libc/ravenlibc/world.toml` manifest, the package sources under
+# `ravenbsd-packages/` and the prebuilt C++/dependency prefixes. Override paths
+# when needed:
 #
 #   K633_ARCH      target architecture (default x86_64)
 #   K633_SYSROOT   sysroot directory (default build/<arch>/sysroot)
@@ -22,11 +28,19 @@
 #   K633_EVIDENCE  evidence directory (default: prjmgmt tickets/evidence/artifacts/K633)
 #   K633_RESULTS   libc-world results directory (default: <evidence>/results)
 #   K633_OUT       private build tree (default: /media/bo/Rustworx/work/k633-build)
+#   K633_STAGE     read-only K600 build tree with the C++ and dependency prefixes
+#                  (default: /media/bo/Rustworx/work/k600-build)
+#   K633_CXX_STAGE read-only tree with the libcxx/libcxxrt/libunwind packages
+#                  (default: K633_STAGE)
+#   K633_LINK      link mode (default: static, the K600 rev193 matrix)
 #   K633_LIBC_WORLD  prebuilt libc-world binary to use instead of `cargo run`;
 #                    pre-integration harness input, paired with K633_HARNESS_REV
 #   K633_HARNESS_REV the harness revision recorded when K633_LIBC_WORLD is set
 #   K633_WORLD     world manifest for the harness (default: this checkout's
 #                    libc/ravenlibc/world.toml)
+#   K633_WORLD_TIMEOUT_SECS  per-step cap for a package (defaults: llvm 2700,
+#                    gcc 1500, the rest 900; measured from the K600-117/118/160
+#                    builds: llvm 1126 s, gcc 475 s)
 
 set -u
 
@@ -70,6 +84,9 @@ if [ -z "$EVIDENCE" ]; then
 fi
 RESULTS=${K633_RESULTS:-$EVIDENCE/results}
 OUT=${K633_OUT:-/media/bo/Rustworx/work/k633-build}
+STAGE=${K633_STAGE:-/media/bo/Rustworx/work/k600-build}
+CXX_STAGE=${K633_CXX_STAGE:-$STAGE}
+LINK=${K633_LINK:-static}
 WORLD=${K633_WORLD:-$root/libc/ravenlibc/world.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K633: missing world manifest $WORLD" >&2
@@ -104,11 +121,12 @@ fi
 mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
+harness_timeout=1200
 run_harness() {
     if [ -n "$HARNESS" ]; then
-        timeout 900 "$HARNESS" "$@"
+        timeout "$harness_timeout" "$HARNESS" "$@"
     else
-        timeout 900 cargo run -q -p libc-world -- "$@"
+        timeout "$harness_timeout" cargo run -q -p libc-world -- "$@"
     fi
 }
 
@@ -150,6 +168,66 @@ cat "$(dirname -- "$SYSROOT")/libc.stamp" "$(dirname -- "$SYSROOT")/libc-dso.sta
     exit 2
 }
 
+# The sysroot packer does not carry the C++ runtime (K600-T01) or the static
+# dependency prefixes. Stage them from the read-only K600 build tree, exactly
+# as the other package lanes do, and record every input.
+: >"$EVIDENCE/staged.tsv"
+for item in libcxx libcxxrt libunwind; do
+    source=$CXX_STAGE/$ARCH/$item/dest/usr
+    if [ ! -d "$source" ]; then
+        echo "K633: missing C++ runtime input $source; set K633_CXX_STAGE" >&2
+        exit 2
+    fi
+done
+mkdir -p "$SYSROOT/usr/include" "$SYSROOT/usr/lib"
+cp -a "$CXX_STAGE/$ARCH/libcxx/dest/usr/include/c++" "$SYSROOT/usr/include/"
+cp -a "$CXX_STAGE/$ARCH/libcxxrt/dest/usr/include/c++/v1/cxxabi.h" \
+    "$SYSROOT/usr/include/c++/v1/"
+printf 'cxx\t%s\t%s\n' "$CXX_STAGE" "$SYSROOT/usr/include/c++" >>"$EVIDENCE/staged.tsv"
+for archive in libc++.a libcxxrt.a libunwind.a; do
+    source=
+    for candidate in \
+        "$CXX_STAGE/$ARCH/libcxx/dest/usr/lib/$archive" \
+        "$CXX_STAGE/$ARCH/libcxxrt/dest/usr/lib/$archive" \
+        "$CXX_STAGE/$ARCH/libunwind/dest/usr/lib/$archive" \
+        "$STAGE/$ARCH/sysroot-static/usr/lib/$archive"; do
+        if [ -f "$candidate" ]; then
+            source=$candidate
+            break
+        fi
+    done
+    if [ -z "$source" ]; then
+        echo "K633: missing static C++ runtime $archive; set K633_STAGE" >&2
+        exit 2
+    fi
+    cp -a "$source" "$SYSROOT/usr/lib/$archive"
+    printf 'archive\t%s\t%s\n' "$source" "$SYSROOT/usr/lib" >>"$EVIDENCE/staged.tsv"
+done
+
+# Dependency prefixes are read from <out>/<arch>/<name>/dest by the harness.
+for dep in gmp mpfr mpc openssl ncurses zlib xz-utils readline python3; do
+    source=$STAGE/$ARCH/$dep/dest
+    if [ ! -d "$source" ]; then
+        continue
+    fi
+    if [ ! -d "$OUT/$ARCH/$dep/dest" ]; then
+        mkdir -p "$OUT/$ARCH/$dep"
+        cp -R "$source" "$OUT/$ARCH/$dep/dest"
+    fi
+    printf 'dependency\t%s\t%s\n' "$source" "$OUT/$ARCH/$dep/dest" >>"$EVIDENCE/staged.tsv"
+done
+
+# LLVM needs the pinned native tablegen tools; GCC's target libraries need a
+# host-native GCC. Both helpers cache their result in the K600 build tree.
+llvm_bin=
+gcc_bin=
+if [ -x "$STAGE/host-llvm/19.1.7/bin/llvm-config" ]; then
+    llvm_bin=$STAGE/host-llvm/19.1.7/bin
+fi
+if [ -x "$STAGE/host-gcc/bin/raven-gcc-build-cc" ]; then
+    gcc_bin=$STAGE/host-gcc/bin
+fi
+
 printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
 : >"$EVIDENCE/commands.log"
 for package in $PACKAGES; do
@@ -175,13 +253,45 @@ done
 built=0
 failed=0
 for package in $PACKAGES; do
+    case $package in
+        llvm)
+            package_timeout=${K633_LLVM_TIMEOUT_SECS:-2700}
+            if [ -z "$llvm_bin" ]; then
+                echo "K633: missing native LLVM tablegen tools under $STAGE/host-llvm" >&2
+                exit 2
+            fi
+            LLVM_NATIVE_TOOL_DIR=$llvm_bin
+            LLVM_CONFIG=$llvm_bin/llvm-config
+            export LLVM_NATIVE_TOOL_DIR LLVM_CONFIG
+            ;;
+        gcc)
+            package_timeout=${K633_GCC_TIMEOUT_SECS:-1500}
+            if [ -z "$gcc_bin" ]; then
+                echo "K633: missing host GCC build compiler under $STAGE/host-gcc" >&2
+                exit 2
+            fi
+            CC_FOR_TARGET=$gcc_bin/raven-gcc-build-cc
+            CXX_FOR_TARGET=$gcc_bin/raven-gcc-build-c++
+            GCC_FOR_TARGET=$CC_FOR_TARGET
+            GFORTRAN_FOR_TARGET=$gcc_bin/raven-gcc-build-gfortran
+            F77_FOR_TARGET=$GFORTRAN_FOR_TARGET
+            FC_FOR_TARGET=$GFORTRAN_FOR_TARGET
+            OBJC_FOR_TARGET=$gcc_bin/raven-gcc-build-objc
+            export CC_FOR_TARGET CXX_FOR_TARGET GCC_FOR_TARGET \
+                GFORTRAN_FOR_TARGET F77_FOR_TARGET FC_FOR_TARGET OBJC_FOR_TARGET
+            ;;
+        *)
+            package_timeout=${K633_TIMEOUT_SECS:-900}
+            ;;
+    esac
+    harness_timeout=$((package_timeout + 300))
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $package_timeout --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --link $LINK --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$package_timeout" \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
-        --out "$OUT" --results "$RESULTS" >"$log" 2>&1
+        --out "$OUT" --results "$RESULTS" --link "$LINK" --keep >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
         echo "K633: libc-world infrastructure error for $package (exit $rc):" >&2
