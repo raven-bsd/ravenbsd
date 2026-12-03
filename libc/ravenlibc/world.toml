@@ -2175,8 +2175,8 @@ tarball = "zlib-ng-2.3.3.tar.gz"
 needs = []
 optional = false
 stresses = "`posix_memalign`"
-configure = []
-flag_notes = {}
+configure = ["-DBUILD_TESTING=OFF"]
+flag_notes = { "-DBUILD_TESTING=OFF" = "platform: BUILD_TESTING defaults ON and enables the C++ gtest target; the compatibility gate builds the package library, not the upstream test suite." }
 make_args = []
 jobs_make = 4
 tests = "none"
