@@ -366,6 +366,14 @@ pub fn current_process() -> Option<Arc<Process>> {
     current_thread().map(|thread| Arc::clone(&thread.process))
 }
 
+/// True when the calling thread belongs to a terminal process.
+///
+/// The syscall-return boundary uses this to exit the thread after a blocking syscall of a
+/// terminal process has unwound; the temporary `Arc<Thread>` never escapes.
+pub fn current_process_exiting() -> bool {
+    current_thread().is_some_and(|thread| thread.process.exiting.load(Ordering::Acquire))
+}
+
 /// True once [`init`] published the scheduler.
 #[cfg_attr(target_arch = "x86_64", allow(dead_code))] // The aarch64 IRQ path checks it directly.
 pub fn initialized() -> bool {
@@ -529,6 +537,25 @@ pub fn start() -> ! {
     idle::run()
 }
 
+/// True when a terminal user thread is parked inside a system call.
+///
+/// Such a thread must resume only to unwind its syscall handler frames; a thread preempted in
+/// user mode (or blocked outside a syscall) is reaped instead, so it can never run user code
+/// again.
+fn parked_in_syscall(thread: &Thread) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Set by `sched_syscall_enter` and cleared by `sched_syscall_exit`.
+        thread.user && thread.fpu_saved.load(Ordering::Acquire)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // aarch64 has no user-mode pager wait; a user thread is off-CPU in a syscall only while
+        // it holds a block token.
+        thread.user && thread.block_token.load(Ordering::SeqCst) != 0
+    }
+}
+
 /// Reap a runnable thread of a terminal process before it is switched in.
 ///
 /// Called under the per-CPU slot lock from both `schedule_locked` and `exit_thread`. It performs
@@ -538,6 +565,28 @@ pub fn start() -> ! {
 fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> Arc<Thread> {
     loop {
         if next.idle || !next.process.exiting.load(Ordering::Acquire) {
+            return next;
+        }
+        // A terminal user thread that is parked in a syscall still owns the handler frames
+        // above `block_current`/`sleep_until`, including their `Arc<Process>` caller. Reaping
+        // it frees that stack without running its destructors and leaks one process reference
+        // (S170: `refs=2` per killed `sshd-session`). Return it so it resumes, unwinds through
+        // the handler and exits at the syscall-return boundary; `begin_block` refuses a new
+        // block meanwhile. A thread preempted in user mode has no syscall frame and is still
+        // reaped here, so it can never run user code again.
+        if parked_in_syscall(&next) {
+            // The unwinding thread has only kernel frames left, and the exiting process's user
+            // frames may be released by the concurrent teardown. Run it on the kernel page
+            // tables: a user access then fails closed through the usercopy fixup instead of
+            // touching released frames.
+            if let Some(root) = kernel_cr3() {
+                // SAFETY: the thread is not current and is queued to this CPU only; the slot
+                // lock above serialises the switch, the sole reader of `cr3`. The write mirrors
+                // the raw install in `process::exec` when it adopts a new address space.
+                unsafe {
+                    (*(Arc::as_ptr(&next) as *mut Thread)).cr3 = root;
+                }
+            }
             return next;
         }
         next.set_state(ThreadState::Dead);
@@ -736,6 +785,12 @@ pub fn timer_return(from_user: bool) {
 /// restores the EL0 frame. A switch here is safe on both: the trap frame lives on the current
 /// thread's kernel stack, which the context switch preserves.
 pub fn syscall_return() {
+    // A terminal process must never reach `sysret`/`eret`: close the window between the
+    // dispatch-boundary check and this return, so the thread exits on the syscall frame that
+    // still owns its handler references.
+    if current_process_exiting() {
+        exit_thread(0);
+    }
     if !sync::preemption_enabled() {
         return;
     }
@@ -886,14 +941,16 @@ pub fn sleep_until(deadline: u64) -> isize {
     let Some(current) = current_thread() else {
         return 0;
     };
-    // A woken thread of a terminal process must not return to user mode: exit at the next
-    // scheduling point instead (its stack is reaped by the next schedule on another thread).
+    // A woken thread of a terminal process must not return to user mode and must not exit on
+    // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
+    // caller, and a dead stack is freed without running destructors (S170: one surviving
+    // `caller` per terminated blocked thread, `refs=2`). Return an interruption so the handler
+    // unwinds to the syscall-return boundary, which drops those references and exits the thread
+    // there (FreeBSD `exit1`/`thread_single(SINGLE_EXIT)` stops siblings through their syscall
+    // return, never by abandoning the frame).
     if current.process.exiting.load(Ordering::Acquire) {
-        // Drop the frame's strong reference before diverging: the dead stack is freed without
-        // running destructors, so a live `Arc<Thread>` here would keep the Thread and its
-        // Process alive forever.
         drop(current);
-        exit_thread(0);
+        return Errno::EINTR.to_ret();
     }
     note_unblock(&current);
     current.interruptible.store(false, Ordering::SeqCst);
@@ -946,11 +1003,11 @@ pub fn cancel_process_sleepers(process_id: u64) {
 /// Remove an exiting thread from every per-CPU timeout sleeper list.
 ///
 /// The donor removes a woken sleeper before the thread runs (NetBSD `sleepq_remove`,
-/// FreeBSD `sleepq_abort`/`thread_unlink`). Raven defers that cleanup to the blocked caller's
-/// `end_block`, but `block_current` and `sleep_until` exit a terminal-process thread before the
-/// caller can run it, so the entry (which owns an `Arc<Thread>`) would stay until its deadline
-/// and keep the dead Thread and its Process alive. Exit removes it explicitly; the scan is
-/// bounded by the online CPU count and the queued sleeper count.
+/// FreeBSD `sleepq_abort`/`thread_unlink`). Raven removes the entry in the blocked caller's
+/// `end_block`; a terminal process leaves through the syscall boundary instead, so a woken
+/// handler that never reaches `end_block` would keep the entry (and its `Arc<Thread>`) until
+/// its deadline and keep the dead Thread and its Process alive. Exit removes it explicitly; the
+/// scan is bounded by the online CPU count and the queued sleeper count.
 fn cancel_thread_sleepers(thread_id: u64) {
     let _guard = sync::critical();
     for cpu in 0..smp::online_cpus() {
@@ -1011,6 +1068,13 @@ fn begin_block_inner(interruptible: bool) -> Result<u64, Errno> {
         return Err(Errno::ESRCH);
     };
     let current = state.current.clone().ok_or(Errno::ESRCH)?;
+    // A terminal process must not start another blocking operation. A woken handler is
+    // unwinding to the syscall boundary so its frame references are dropped and the address
+    // space is released only after this thread leaves the CPU; re-blocking would strand it
+    // off-CPU on freed state. Report the block as interrupted so the handler returns.
+    if current.process.exiting.load(Ordering::Acquire) {
+        return Err(Errno::EINTR);
+    }
     let token = state.next_token;
     state.next_token = token.wrapping_add(1);
     if token == 0 {
@@ -1128,14 +1192,16 @@ pub fn block_current() -> isize {
     let Some(current) = current_thread() else {
         return 0;
     };
-    // A woken thread of a terminal process must not return to user mode: exit at the next
-    // scheduling point instead (its stack is reaped by the next schedule on another thread).
+    // A woken thread of a terminal process must not return to user mode and must not exit on
+    // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
+    // caller, and a dead stack is freed without running destructors (S170: one surviving
+    // `caller` per terminated blocked thread, `refs=2`). Return an interruption so the handler
+    // unwinds to the syscall-return boundary, which drops those references and exits the thread
+    // there (FreeBSD `exit1`/`thread_single(SINGLE_EXIT)` stops siblings through their syscall
+    // return, never by abandoning the frame).
     if current.process.exiting.load(Ordering::Acquire) {
-        // Drop the frame's strong reference before diverging: the dead stack is freed without
-        // running destructors, so a live `Arc<Thread>` here would keep the Thread and its
-        // Process alive forever.
         drop(current);
-        exit_thread(0);
+        return Errno::EINTR.to_ret();
     }
     note_unblock(&current);
     current.interruptible.store(false, Ordering::SeqCst);
