@@ -1,0 +1,85 @@
+Reason: platform: Ruby selects the epoll event mechanism first but guards the mn kqueue helpers only by HAVE_SYS_EVENT_H; Raven has both sys/epoll.h and sys/event.h, so the kqueue code compiled against the epoll struct (and without the kqueue prototypes); use the same epoll-first condition as the struct and the include
+Class: platform
+--- a/thread_pthread_mn.c
++++ b/thread_pthread_mn.c
+@@ -546,7 +546,7 @@
+ #endif
+ }
+ 
+-#if HAVE_SYS_EVENT_H // kqueue helpers
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H // kqueue helpers
+ 
+ static enum thread_sched_waiting_flag
+ kqueue_translate_filter_to_flags(int16_t filter)
+@@ -657,7 +657,7 @@
+         flags |= thread_sched_waiting_timeout;
+     }
+ 
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+     struct kevent ke[2];
+     int num_events = 0;
+ #else
+@@ -675,7 +675,7 @@
+         }
+         else {
+             VM_ASSERT(fd >= 0);
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+             EV_SET(&ke[num_events], fd, EVFILT_READ, EV_ADD, 0, 0, (void *)th);
+             num_events++;
+ #else
+@@ -691,7 +691,7 @@
+         }
+         else {
+             VM_ASSERT(fd >= 0);
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+             EV_SET(&ke[num_events], fd, EVFILT_WRITE, EV_ADD, 0, 0, (void *)th);
+             num_events++;
+ #else
+@@ -702,7 +702,7 @@
+ 
+     rb_native_mutex_lock(&timer_th.waiting_lock);
+     {
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+         if (num_events > 0) {
+             if (kqueue_already_registered(fd)) {
+                 rb_native_mutex_unlock(&timer_th.waiting_lock);
+@@ -811,7 +811,7 @@
+ timer_thread_unregister_waiting(rb_thread_t *th, int fd, enum thread_sched_waiting_flag flags)
+ {
+     RUBY_DEBUG_LOG("th:%u fd:%d", rb_th_serial(th), fd);
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+     kqueue_unregister_waiting(fd, flags);
+ #else
+     // Linux 2.6.9 or later is needed to pass NULL as data.
+@@ -831,7 +831,7 @@
+ static void
+ timer_thread_setup_mn(void)
+ {
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+     kqueue_create();
+     RUBY_DEBUG_LOG("kqueue_fd:%d", timer_th.event_fd);
+ #else
+@@ -846,7 +846,7 @@
+ static int
+ event_wait(rb_vm_t *vm)
+ {
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+     int r = kqueue_wait(vm);
+ #else
+     int r = epoll_wait(timer_th.event_fd, timer_th.finished_events, EPOLL_EVENTS_MAX, timer_thread_set_timeout(vm));
+@@ -911,7 +911,7 @@
+       default:
+         RUBY_DEBUG_LOG("%d event(s)", r);
+ 
+-#if HAVE_SYS_EVENT_H
++#if HAVE_SYS_EVENT_H && !HAVE_SYS_EPOLL_H
+         for (int i=0; i<r; i++) {
+             rb_thread_t *th = (rb_thread_t *)timer_th.finished_events[i].udata;
+             int fd = (int)timer_th.finished_events[i].ident;

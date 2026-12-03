@@ -1,0 +1,23 @@
+Reason: platform: the static Raven package target produces position-dependent objects and the package gate links the plugins statically, which is exactly MariaDB's own DISABLE_SHARED build; the connector client plugins are registered separately, so select their static configuration too, and keep shared builds available when BUILD_SHARED_LIBS is requested
+Class: platform
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -41,6 +41,18 @@
+ 
+ MESSAGE(STATUS "Running cmake version ${CMAKE_VERSION}")
+ 
++# RavenBSD: the static package target produces position-dependent objects and
++# links the plugins statically; the upstream switch is exactly this build.
++IF(CMAKE_C_COMPILER_TARGET MATCHES "ravenbsd" AND NOT BUILD_SHARED_LIBS)
++  SET(DISABLE_SHARED ON CACHE BOOL "Don't build shared libraries" FORCE)
++  # The connector registers its client plugins outside cmake/plugin.cmake and
++  # does not consult WITHOUT_DYNAMIC_PLUGINS, so select the static form here.
++  FOREACH(plugin DIALOG CLIENT_ED25519 CACHING_SHA2_PASSWORD SHA256_PASSWORD
++                 PARSEC MYSQL_CLEAR_PASSWORD REMOTE_IO ZSTD)
++    SET(CLIENT_PLUGIN_${plugin} STATIC CACHE STRING "Client plugin form" FORCE)
++  ENDFOREACH()
++ENDIF()
++
+ SET(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH}
+   ${CMAKE_SOURCE_DIR}/cmake ${CMAKE_SOURCE_DIR}/cmake/Internal/CPack)
+ 

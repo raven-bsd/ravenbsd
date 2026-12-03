@@ -1625,6 +1625,7 @@ name = "raven-dtrace"
 version = "0.1.0"
 dependencies = [
  "raven-dtrace-user",
+ "raven-proto-fs",
  "raven-rt",
 ]
 
@@ -1637,6 +1638,7 @@ name = "raven-dtrace-user"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-dtrace-core",
  "raven-rt",
 ]
 
@@ -2180,6 +2182,7 @@ dependencies = [
  "raven-libc-compat",
  "raven-libc-ctype",
  "raven-libc-dtoa",
+ "raven-libc-elf",
  "raven-libc-fmt",
  "raven-libc-fts",
  "raven-libc-glob",
@@ -2201,6 +2204,7 @@ dependencies = [
  "raven-libc-regex",
  "raven-libc-resolv",
  "raven-libc-signal",
+ "raven-libc-ssp",
  "raven-libc-stdio",
  "raven-libc-stdlib",
  "raven-libc-str",
@@ -3162,6 +3166,15 @@ name = "raven-proc-times"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
+name = "raven-proc-wait"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-initfs",
  "raven-rt",
 ]
 
@@ -5056,6 +5069,7 @@ dependencies = [
  "raven-initfs",
  "serde",
  "toml",
+ "ufs-inject",
  "ufs-mkfs",
 ]
 

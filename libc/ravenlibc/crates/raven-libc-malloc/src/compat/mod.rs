@@ -76,6 +76,13 @@ pub struct Mallinfo2 {
 pub trait Heap {
     /// Allocate `size` bytes; zero means a unique non-NULL minimum block.
     fn malloc(&self, size: usize) -> usize;
+    /// Allocate like `malloc` without the backend's cache/junk path.
+    ///
+    /// A backend without a concealed pool is the same allocation path; the hardened backend
+    /// overrides this with the OpenBSD pool-0 `omalloc` body.
+    fn malloc_conceal(&self, size: usize) -> usize {
+        self.malloc(size)
+    }
     /// Free a pointer returned by this heap.
     fn free(&self, p: usize);
     /// Resize `p` to `size` bytes.

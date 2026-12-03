@@ -74,7 +74,7 @@
 #define CERT_EXPIRY_GRACE	(5*60)
 
 /* argv0 */
-extern char *__progname;
+extern const char *__progname;
 
 /* Default files to add */
 static char *default_files[] = {

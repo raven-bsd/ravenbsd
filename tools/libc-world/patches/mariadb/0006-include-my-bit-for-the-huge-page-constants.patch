@@ -1,0 +1,13 @@
+Reason: platform: the linux host alias does not define __linux__ in the compiler target, but Raven's sys/mman.h supplies MAP_HUGETLB/MAP_HUGE_SHIFT and the large-page code then calls my_bit_log2_size_t; include my_bit.h for that constant as well instead of switching every Linux-only code path
+Class: platform
+--- a/mysys/my_largepage.c
++++ b/mysys/my_largepage.c
+@@ -20,7 +20,7 @@
+ #ifdef __linux__
+ #include <dirent.h>
+ #endif
+-#if defined(__linux__) || defined(MAP_ALIGNED)
++#if defined(__linux__) || defined(MAP_ALIGNED) || defined(MAP_HUGETLB)
+ #include "my_bit.h"
+ #endif
+ #ifdef HAVE_LINUX_MMAN_H

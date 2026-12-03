@@ -1,0 +1,17 @@
+Reason: platform: pty_termios.c uses openpty and the diagnostic message helper without their declarations; Raven's libc declares openpty in libutil.h and exp_int.h declares the helper, so include both when HAVE_OPENPTY is set
+Class: platform
+--- a/pty_termios.c
++++ b/pty_termios.c
+@@ -101,7 +101,12 @@
+ 
+ #include "exp_tty_in.h"
+ #include "exp_rename.h"
+ #include "exp_pty.h"
++#include "exp_int.h"
++
++#if defined(HAVE_OPENPTY)
++# include <libutil.h>
++#endif
+ 
+ void expDiagLog();
+ void expDiagLogPtr();

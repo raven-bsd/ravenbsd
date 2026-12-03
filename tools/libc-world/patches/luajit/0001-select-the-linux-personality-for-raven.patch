@@ -1,0 +1,13 @@
+Reason: platform: the Raven target defines __ravenbsd__ and not __linux__, so LuaJIT selected LUAJIT_OS_OTHER and lj_prng.c hit the secure-PRNG #error; select the Linux personality that matches the lane host alias and the Linux-compatible services
+Class: platform
+--- a/src/lj_arch.h
++++ b/src/lj_arch.h
+@@ -80,7 +80,7 @@
+ 
+ #if defined(_WIN32) && !defined(_XBOX_VER)
+ #define LUAJIT_OS	LUAJIT_OS_WINDOWS
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__ravenbsd__)
+ #define LUAJIT_OS	LUAJIT_OS_LINUX
+ #elif defined(__MACH__) && defined(__APPLE__)
+ #include "TargetConditionals.h"
