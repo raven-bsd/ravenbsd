@@ -10,7 +10,9 @@
 name = "smp-tlb-aarch64-boot"
 arch = "aarch64"
 profile = "release"
-timeout_secs = 120
+# The 100-cycle cell measured login at up to 112.7 s on a host at load 103; 180 s keeps the
+# step honest under that load and 240 s leaves the guest running at the expected timeout.
+timeout_secs = 240
 boot_cmdline = "console=ttyAMA0 test-exit=1 s210a-tlb-ack-lost=1"
 qemu_extra = ["-smp", "4"]
 expect_exit = "timeout"
@@ -31,7 +33,7 @@ regex = '^svcd: getty up$'
 
 [[step]]
 wait = '(?i)^login: ?$'
-timeout_secs = 100
+timeout_secs = 180
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION'
