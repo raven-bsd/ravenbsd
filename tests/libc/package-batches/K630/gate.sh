@@ -13,6 +13,10 @@
 # (exit 77) stop the run: those are infrastructure failures, not package
 # results. A package that fails to build is recorded and the batch continues.
 #
+# The batch links statically against the integrated sysroot: the package
+# compatibility baseline is the static Raven libc, and a static link keeps
+# configure/try_compile probes independent of the target dynamic loader.
+#
 # Inputs (all read-only, owned by K600): `libc-world` with `--packages`, the
 # filled `libc/ravenlibc/world.toml` manifest and the owner-supplied sources
 # under `ravenbsd-packages/`. Override paths when needed:
@@ -34,11 +38,13 @@ set -u
 
 PACKAGES="libarchive libressl mbedtls libsodium gmp libgpg-error-libgcrypt wget openssh dropbear openntpd opensmtpd"
 EXPECTED=11
-# Declared `needs` of the batch rows (wget/openssh/wget zlib, wget/openssh
-# openssl). They are built first so the needs graph can stage their dest trees
-# into the dependent packages. opensmtpd's libevent dependency is missing from
-# its K600 world row and is therefore reported as a package failure, not hidden.
-DEPS="zlib openssl"
+# Declared `needs` of the eleven batch rows: zlib and openssl for libarchive,
+# wget and openssh; bzip2, xz-utils, lz4 and zstd for libarchive; libgpg-error
+# for libgpg-error-libgcrypt. They are built first so the needs graph stages
+# their dest trees into the dependent packages. opensmtpd's libevent dependency
+# is missing from its K600 world row and is therefore reported as a package
+# failure, not hidden.
+DEPS="zlib bzip2 xz-utils lz4 zstd openssl libgpg-error"
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
@@ -184,10 +190,10 @@ build_package() {
     package=$1
     results_dir=$2
     log=$3
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $results_dir"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --link static --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $results_dir"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 --link static \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$results_dir" >"$log" 2>&1
     rc=$?
