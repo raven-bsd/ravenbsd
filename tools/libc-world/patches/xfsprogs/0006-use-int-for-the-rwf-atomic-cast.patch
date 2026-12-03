@@ -1,0 +1,13 @@
+Reason: platform: the target UAPI omits the __kernel_rwf_t alias used only by the RWF_ATOMIC cast; the Linux ABI type is int
+Class: platform
+--- a/include/linux.h
++++ b/include/linux.h
+@@ -234,7 +234,7 @@
+ 
+ /* Atomic Write */
+ #ifndef RWF_ATOMIC
+-#define RWF_ATOMIC	((__kernel_rwf_t)0x00000040)
++#define RWF_ATOMIC	((int)0x00000040)
+ #endif
+ 
+ /*

@@ -25,14 +25,26 @@ pub struct Probe {
 /// The syscall-entry probe identifier.
 pub const SYSCALL_ENTRY_ID: u32 = 1;
 
+/// The syscall-return probe identifier.
+pub const SYSCALL_RETURN_ID: u32 = 2;
+
 /// The static probe table.
-pub const PROBES: &[Probe] = &[Probe {
-    id: SYSCALL_ENTRY_ID,
-    provider: "syscall",
-    module: "kernel",
-    function: "dispatch",
-    name: "entry",
-}];
+pub const PROBES: &[Probe] = &[
+    Probe {
+        id: SYSCALL_ENTRY_ID,
+        provider: "syscall",
+        module: "kernel",
+        function: "dispatch",
+        name: "entry",
+    },
+    Probe {
+        id: SYSCALL_RETURN_ID,
+        provider: "syscall",
+        module: "kernel",
+        function: "dispatch",
+        name: "return",
+    },
+];
 
 /// Look a probe up by identifier.
 #[must_use]

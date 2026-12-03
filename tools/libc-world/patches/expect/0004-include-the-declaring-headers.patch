@@ -1,0 +1,33 @@
+Reason: platform: expect 5.45.4 builds exp_clib.c and exp_chan.c without the headers that declare the POSIX calls and internal functions they use; include unistd.h, exp_command.h and exp_event.h so every call has a visible prototype on the C99 target compiler
+Class: platform
+--- a/exp_clib.c
++++ b/exp_clib.c
+@@ -55,6 +55,10 @@
+ #include "string.h"
+ 
+ #include <errno.h>
++
++#ifdef HAVE_UNISTD_H
++# include <unistd.h>
++#endif
+ 
+ #ifdef NO_STDLIB_H
+ 
+@@ -116,6 +120,7 @@
+ 
+ #include <tcl.h>
+ #include "expect.h"
++#include "exp_command.h"
+ #define TclRegError exp_TclRegError
+ 
+ /*
+--- a/exp_chan.c
++++ b/exp_chan.c
+@@ -34,6 +34,7 @@
+ #include "exp_rename.h"
+ #include "exp_prog.h"
+ #include "exp_command.h"
++#include "exp_event.h"
+ #include "exp_log.h"
+ #include "tcldbg.h" /* Dbg_StdinMode */
+ 

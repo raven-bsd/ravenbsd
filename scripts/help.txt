@@ -22,6 +22,7 @@ qemu-ufs|Boot the QEMU UFS-root preflight (development)
 soak-smoke|Bounded soak/freeze harness smoke (default 120 s)
 group:Release
 release-gate|Full release check plus the QEMU release-login gate
+rc1-image|Build the 0.1.0 RC1 extended UFS image from guest smoke evidence (K600-132)
 soak-24h|Owner 24 h soak/freeze run (timeout 90000)
 world|Build the libc-world test set
 posix-gaps|List POSIX conformance gaps

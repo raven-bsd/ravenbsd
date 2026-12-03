@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-143: two-sided reproduction of the sshd daemon rexec shape. The pre-step
+# builds the release initfs with the unmodified upstream sshd, a test-only probe
+# and an ELF askpass helper. The probe runs the real guest ssh client against
+# the release service on port 22 (control), against `sshd -d -p 2222` (single
+# process) and against `sshd -D -p 2223` (service daemon shape: listener fork,
+# sshd-session rexec). Each sshd is started from a detached subshell with HUP
+# ignored and stdin from /dev/null, and both the client log and the server log
+# are captured. The case requires exit 0 from every client and the server log's
+# rexec/child/Local version string trace.
+
+name = "ssh-daemon"
+arch = "x86_64"
+profile = "release"
+timeout_secs = 300
+pre = ["sh tests/fixtures/ssh-daemon/build.sh"]
+image = "build/fixtures/ssh-daemon/ssh-daemon.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^ssh-daemon: probe start$'
+
+[[expect]]
+regex = '^ssh-daemon: service client exit=0$'
+
+[[expect]]
+regex = '^ssh-daemon: debug listening$'
+
+[[expect]]
+regex = '^ssh-daemon: debug client exit=0$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon listening$'
+
+[[expect]]
+regex = '^ssh-daemon: daemon client exit=0$'
+
+[[expect]]
+regex = '^log: debug1: Forked child [0-9]+\.$'
+unordered = true
+
+[[expect]]
+regex = '^log: debug1: rexec start in [0-9]+ out [0-9]+ newsock [0-9]+ config_s [0-9]+/[0-9]+$'
+unordered = true
+
+[[expect]]
+regex = '^log: debug1: Local version string SSH-2\.0-OpenSSH_10\.6 \[preauth\]$'
+unordered = true
+
+[[expect]]
+regex = '^log: Authenticated to 127\.0\.0\.1 .* using "password"\.$'
+unordered = true
+
+[[expect]]
+regex = '^ssh-daemon: probe done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|login: .*incorrect|login: .*failed|bad ELF'
+[[forbid]]
+regex = '^ssh-daemon: (debug|daemon) no listener'
+[[forbid]]
+regex = '^ssh-daemon: (service|debug|daemon) client (signalled|still running)'
+[[forbid]]
+regex = '^ssh-daemon: daemon log missing'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 120
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "/bin/sshd-daemon-probe\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ssh-daemon: probe done$'
+timeout_secs = 180
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60
