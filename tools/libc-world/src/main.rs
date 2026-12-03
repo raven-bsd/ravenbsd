@@ -827,6 +827,29 @@ fn run_build(
         &[],
         options.link,
     )?;
+    // A row may record a static rescue in `world.toml`. Its wrapper lives in a
+    // separate directory so the C++ driver finds the matching C driver.
+    let static_dir = arch_dir.join("bin-static");
+    let static_wrapper = static_dir.join("raven-cc");
+    let static_sysroot = arch_dir.join("sysroot-static");
+    wrapper::write_wrapper(
+        &static_wrapper,
+        &options.arch,
+        &static_sysroot,
+        LinkMode::Static,
+    )?;
+    let static_cxx_wrapper = static_dir.join("raven-c++");
+    wrapper::write_cxx_wrapper(&static_cxx_wrapper, &static_sysroot)?;
+    let static_toolchain = arch_dir.join("toolchain-static.cmake");
+    wrapper::write_toolchain_cmake(
+        &static_toolchain,
+        &options.arch,
+        cmake_system_name(options.host_alias),
+        &static_wrapper,
+        &static_sysroot,
+        &[],
+        LinkMode::Static,
+    )?;
     let index = SymbolIndex::load(&options.symbols)?;
     let ctx = BuildContext {
         arch: options.arch.clone(),
@@ -840,7 +863,10 @@ fn run_build(
         host_cc: tools.host_cc.clone(),
         sysroot: options.sysroot.clone(),
         toolchain_cmake: toolchain,
+        static_toolchain_cmake: static_toolchain,
+        static_sysroot,
         host_alias: options.host_alias,
+        link: options.link,
     };
     let selected_names: BTreeSet<&str> = selection
         .iter()
@@ -966,7 +992,12 @@ fn build_one(
         .and_then(HostAlias::parse)
         .unwrap_or(options.host_alias);
     result.host_alias = effective_host.as_str().to_string();
-    result.link = options.link.as_str().to_string();
+    let row_link = package
+        .link
+        .as_deref()
+        .and_then(LinkMode::parse)
+        .unwrap_or(options.link);
+    result.link = row_link.as_str().to_string();
     if package.version == "PLACEHOLDER" {
         result.failure = Some(libc_world::model::Failure {
             class: "placeholder".to_string(),
@@ -1085,16 +1116,30 @@ fn build_one(
         .collect();
 
     let mut local_ctx = ctx.clone();
+    local_ctx.link = row_link;
+    if row_link == LinkMode::Static && options.link != LinkMode::Static {
+        // The static rescue uses the matching C/C++ driver pair and toolchain file.
+        let arch_dir = ctx
+            .wrapper
+            .parent()
+            .and_then(|bin| bin.parent())
+            .unwrap_or_else(|| Path::new("."));
+        let static_dir = arch_dir.join("bin-static");
+        local_ctx.wrapper = static_dir.join("raven-cc");
+        local_ctx.cxx_wrapper = static_dir.join("raven-c++");
+        local_ctx.toolchain_cmake = ctx.static_toolchain_cmake.clone();
+        local_ctx.sysroot = ctx.static_sysroot.clone();
+    }
     if package.build == "cm" && !deps.is_empty() {
         let toolchain = package_dir.join("toolchain.cmake");
         wrapper::write_toolchain_cmake(
             &toolchain,
             &options.arch,
             cmake_system_name(options.host_alias),
-            &ctx.wrapper,
-            &options.sysroot,
+            &local_ctx.wrapper,
+            &local_ctx.sysroot,
             deps,
-            options.link,
+            row_link,
         )?;
         local_ctx.toolchain_cmake = toolchain;
     }
@@ -1121,7 +1166,7 @@ fn build_one(
     if package.build == "kc" && !package.config_lines.is_empty() {
         builders::apply_config_lines(&src, &package.config_lines)?;
     }
-    let env = step_environment(package, options, tools, ctx, &log, &dest, deps);
+    let env = step_environment(package, options, tools, ctx, &log, &dest, deps, row_link);
     let mut logs = Vec::new();
     let mut timed_out = false;
     for planned in &steps {
@@ -1153,7 +1198,7 @@ fn build_one(
         &tools.nm,
         &scan_roots(package, &src, &build, &dest),
         &options.arch,
-        &options.sysroot,
+        &ctx.sysroot,
         &log,
     )?;
     result.undefined_symbols = u32::try_from(extraction.undefined.len()).unwrap_or(u32::MAX);
@@ -1293,6 +1338,7 @@ fn step_environment(
     log: &Path,
     dest: &Path,
     deps: &[PathBuf],
+    link: LinkMode,
 ) -> Vec<(String, String)> {
     let mut includes: Vec<String> = Vec::new();
     if let Some(packages) = &options.packages {
@@ -1388,7 +1434,7 @@ fn step_environment(
         // Libs.private entries (for example libxml2's -lz -llzma) as well.
         (
             "PKG_CONFIG".to_string(),
-            pkg_config_wrapper(log, &tools.pkg_config, options.link),
+            pkg_config_wrapper(log, &tools.pkg_config, link),
         ),
         ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
         ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
@@ -1399,11 +1445,7 @@ fn step_environment(
         // compiler already maps through --sysroot; the variable stays unset.
         (
             "PKG_CONFIG_LIBDIR".to_string(),
-            options
-                .sysroot
-                .join("usr/lib/pkgconfig")
-                .display()
-                .to_string(),
+            ctx.sysroot.join("usr/lib/pkgconfig").display().to_string(),
         ),
         (
             "HOME".to_string(),

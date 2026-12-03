@@ -1204,8 +1204,9 @@ needs = ["libpcap", "lua", "pcre2", "zlib"]
 overlay = "nmap-liblinear.tar.gz"
 optional = false
 stresses = "raw sockets, `getaddrinfo`"
-configure = ["--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
+configure = ["PYTHON=/usr/bin/python3", "--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
 flag_notes = {}
+configure_env = { PYTHON = "/usr/bin/python3" }
 make_args = ["PYTHON=/usr/bin/python3"]
 jobs_make = 4
 tests = "none"
@@ -1487,8 +1488,8 @@ tarball = "php8.4_8.4.27.orig.tar.xz"
 needs = ["libxml2", "zlib", "xz-utils"]
 optional = false
 stresses = "`getaddrinfo`, `crypt`, `iconv`, `dlopen`"
-configure = ["--disable-cgi", "--disable-phpdbg", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
-flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension" }
+configure = ["--disable-cgi", "--disable-phpdbg", "--disable-opcache", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
+flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--disable-opcache" = "platform: the opcache JIT emits a non-PIC __cpu_model into a shared module, which the target compiler runtime does not provide; the app ticket records this as the merged php-cli build", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1544,7 +1545,7 @@ needs = []
 optional = false
 stresses = "C++ runtime, `mmap`, `pthread`, `dl_iterate_phdr`"
 cmake_source = "llvm"
-configure = ["-DLLVM_NATIVE_TOOL_DIR={env:LLVM_NATIVE_TOOL_DIR}", "-DLLVM_BUILD_EXAMPLES=ON", "-DLLVM_BYE_LINK_INTO_TOOLS=ON", "-DLLVM_EXAMPLEIRTRANSFORMS_LINK_INTO_TOOLS=ON", "-DCMAKE_SKIP_RPATH=ON"]
+configure = ["-DLLVM_NATIVE_TOOL_DIR={env:LLVM_NATIVE_TOOL_DIR}", "-DBUILD_SHARED_LIBS=OFF", "-DLLVM_BUILD_LLVM_DYLIB=ON", "-DLLVM_LINK_LLVM_DYLIB=ON", "-DLLVM_BUILD_EXAMPLES=ON", "-DLLVM_BYE_LINK_INTO_TOOLS=ON", "-DLLVM_EXAMPLEIRTRANSFORMS_LINK_INTO_TOOLS=ON", "-DCMAKE_SKIP_RPATH=ON"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -2840,12 +2841,13 @@ version = "1:11.8.9+ds-0+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/m/mariadb/mariadb_11.8.9+ds.orig.tar.xz"
 sha256 = "af102b8ca599d764b74788a95ce14b737b17441811fea6e49392cf2890d2dc28"
 tarball = "mariadb_11.8.9+ds.orig.tar.xz"
-needs = ["openssl", "ncurses", "readline", "zlib"]
+needs = []
 optional = false
 stresses = "`pthread` heavy, `mmap`, `fdatasync`, `setrlimit`, TLS"
-configure = ["-DWITH_SSL=system", "-DOPENSSL_ROOT_DIR={dep:openssl}", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include", "-DNOT_FOR_DISTRIBUTION=ON"]
-flag_notes = { "-DWITH_SSL=system" = "platform: the staged target OpenSSL is the TLS provider.", "-DOPENSSL_ROOT_DIR={dep:openssl}" = "platform: points CMake at the staged target OpenSSL prefix.", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncursesw.a" = "platform: the target ncurses build installs the wide archive; CMake FindCurses does not accept the ncursesw name.", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include" = "platform: the target ncurses headers live in the staged dependency prefix.", "-DNOT_FOR_DISTRIBUTION=ON" = "platform: the Debian dfsg tarball strips extra/readline; the row uses the staged target readline 8 through mariadb's documented non-distribution interface switch instead of the absent bundled copy." }
+configure = []
+flag_notes = { "link=static" = "platform: rescue: the app lane builds the dfsg source against a sysroot staged with the static zlib/openssl/ncurses/libedit/pcre2/libunwind/libcxxrt/libcxx inputs; MariaDB's cross-build host helper and static plugin registration are the documented static build, and the dynamic configure re-adds the bundled readline that the dfsg tarball strips." }
 make_args = []
+link = "static"
 jobs_make = 4
 tests = "none"
 
@@ -2991,8 +2993,8 @@ tarball = "dovecot_2.4.1+dfsg1.orig.tar.gz"
 needs = ["openssl", "zlib"]
 optional = false
 stresses = "`mmap`, `flock`, `iconv`, `dlopen`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_header_sys_capability_h=no", "ac_cv_lib_cap_cap_init=no"]
+flag_notes = { "ac_cv_header_sys_capability_h=no" = "platform: the target world has no libcap package or sys/capability.h; the build host's libcap-dev must not leak into the cross configure. Capabilities are absent as a target capability, not stubbed.", "ac_cv_lib_cap_cap_init=no" = "platform: the target world has no libcap library; the cross link must not resolve the build host's libcap." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3045,8 +3047,8 @@ tarball = "sudo_1.9.16p2.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`getpwnam`, `setuid`, `ttyname`, `closefrom`, `getgrouplist`"
-configure = ["ac_cv_header_sys_sysctl_h=no"]
-flag_notes = { "ac_cv_header_sys_sysctl_h=no" = "platform: sudo's boottime.c assumes <sys/sysctl.h> also declares <utmpx.h>; Raven's sysctl header does not, so sudo takes its portable utmpx.h branch (Raven has the full utmpx API)." }
+configure = ["ac_cv_header_sys_sysctl_h=no", "ac_cv_header_security_pam_appl_h=no", "ac_cv_lib_pam_pam_start=no"]
+flag_notes = { "ac_cv_header_sys_sysctl_h=no" = "platform: sudo's boottime.c assumes <sys/sysctl.h> also declares <utmpx.h>; Raven's sysctl header does not, so sudo takes its portable utmpx.h branch (Raven has the full utmpx API).", "ac_cv_header_security_pam_appl_h=no" = "platform: the target world has no PAM package or security/pam_appl.h; the build host's libpam0g-dev must not leak into the cross configure.", "ac_cv_lib_pam_pam_start=no" = "platform: the target world has no libpam; keep the cross link from resolving the host build machine's PAM library." }
 make_args = []
 install_args = ["INSTALL_OWNER=", "INSTALL_GROUP="]
 jobs_make = 4
@@ -3214,6 +3216,7 @@ stresses = "64-bit I/O (mel lane)"
 configure = ["ac_cv_func_uuid_compare=no", "ac_cv_search_dm_task_create=no"]
 flag_notes = { "ac_cv_func_uuid_compare=no" = "platform: Raven's libc exports the BSD uuid_compare signature and no util-linux libuuid; force the tarball's AC_CHECK_LIB(uuid) path so xfsprogs links the staged util-linux libuuid.a and the util-linux uuid/uuid.h ABI it includes.", "ac_cv_search_dm_task_create=no" = "platform: the target has no libdevmapper; the unpinned host link search would otherwise pull the build machine's glibc library into xfs_io's log_writes command, so select the tarball's no-devmapper path." }
 cflags = ["-D__linux__=1", "-DENODATA=ENOMSG", "-DESRMNT=EOPNOTSUPP", "-DEUCLEAN=EINTEGRITY", "-DENOSR=63", "-DXATTR_SIZE_MAX=65536", "-DXATTR_NAME_MAX=255", "-DEDEADLOCK=EDEADLK", "-fPIC"]
+make_e = true
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3412,7 +3415,7 @@ needs = ["libuv", "luajit", "luv", "libvterm", "unibilium", "msgpack", "tree-sit
 optional = false
 stresses = "libuv, `dlopen`, `iconv`, `pty`"
 configure = ["-DLUA_PRG=/usr/bin/lua5.1"]
-flag_notes = { "-DLUA_PRG=/usr/bin/lua5.1" = "platform: configure and the build-time Lua generators run on the host, so they use the host Lua 5.1; the target luajit package is a target binary that cannot execute during the build." }
+flag_notes = { "-DLUA_PRG=/usr/bin/lua5.1" = "platform: configure and the build-time Lua generators run on the host, so they use the host Lua 5.1; the target luajit package is a target binary that cannot execute during the build.", "host-nlua0" = "platform: the generator module is rebuilt for the host with CC_FOR_BUILD and the staged static lpeg, so the host Lua 5.1 can load it without libc.so.1." }
 cflags = ["-fPIC"]
 make_args = []
 jobs_make = 4
@@ -4077,7 +4080,8 @@ needs = ["luajit"]
 optional = false
 stresses = "PEG matching, Lua C API, `malloc`"
 configure = ["-DCMAKE_C_FLAGS=-fPIC -I{dep:luajit}/include/luajit-2.1"]
-flag_notes = {}
+flag_notes = { "link=static" = "platform: the neovim generator module links the lpeg archive into the host module and the target executable; a shared-only lpeg cannot be loaded by the host Lua 5.1." }
 make_args = []
+link = "static"
 jobs_make = 4
 tests = "none"
