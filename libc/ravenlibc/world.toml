@@ -968,7 +968,8 @@ needs = []
 optional = false
 stresses = "`adjtime`, `clock_settime`, `getifaddrs`"
 configure = []
-flag_notes = {}
+flag_notes = { "cflags = -fcommon" = "platform: openntpd 6.2p3 has tentative definitions (ibuf_dns, conf) in several translation units and clang 11+ defaults to -fno-common; the BSD build uses -fcommon." }
+cflags = ["-fcommon"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3551,11 +3552,11 @@ version = "7.6.0p1-1"
 url = "http://deb.debian.org/debian/pool/main/o/opensmtpd/opensmtpd_7.6.0p1.orig.tar.gz"
 sha256 = "b27c806982a6653a2637f810ae7a45372b9a7ff99350ee1003746503ff0e4a97"
 tarball = "opensmtpd_7.6.0p1.orig.tar.gz"
-needs = []
+needs = ["libevent", "libressl", "zlib"]
 optional = false
 stresses = "imsg, `fork`, `getpwnam`"
 configure = []
-flag_notes = {}
+flag_notes = { "needs = libevent, libressl, zlib" = "platform: opensmtpd needs <event.h> and libevent, libcrypto and zlib for its configure and link; the previous empty needs list left event.h missing." }
 make_args = []
 jobs_make = 4
 tests = "none"
