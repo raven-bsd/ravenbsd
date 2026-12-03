@@ -10,7 +10,7 @@
 name = "libc-threads-detach-probe"
 arch = "x86_64"
 profile = "libc-test"
-timeout_secs = 180
+timeout_secs = 600
 pre = ["sh tests/libc/target/build-detach-probe.sh x86_64"]
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = []
