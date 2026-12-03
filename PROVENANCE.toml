@@ -9777,3 +9777,36 @@ copied = "2026-11-29"
 modified = true
 notes = "K652: literal transpile of the donor body; YESEXPR/NOEXPR come from nl_langinfo, both are compiled REG_EXTENDED|REG_NOSUB and matched in yes/no order, a failed compile returns -1. The C string body is unchanged; NULL reads as the empty response instead of reaching regexec."
 
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/compat/b64_pton.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/net/base64.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "ISC"
+tier = "A"
+copied = "2026-12-03"
+modified = true
+notes = "K630: transpiled `b64_pton`; whitespace, padding and trailing-bit buffer rules retained, target is a Rust slice instead of raw pointer arithmetic."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/compat/adjtime.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/sys/adjtime.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-03"
+modified = true
+notes = "K630: clean-room wrapper of the BSD adjtime query/change contract; Raven has no kernel clock-adjust primitive, so a change reports EPERM and a query writes the unadjusted zero delta."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/compat/getdtablecount.rs"
+upstream = "openbsd"
+upstream_path = "sys/kern/kern_descrip.c"
+upstream_rev = "4ce71f2817f675745b0596aaf04de4a122b1cc52"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-03"
+modified = true
+notes = "K630: userland count over the process descriptor table because Raven exposes no getdtablecount syscall; the outcome matches the donor fd_openfd count."
+

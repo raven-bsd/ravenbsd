@@ -1,0 +1,48 @@
+Reason: platform: openntpd builds no adjfreq_*.c compat source when adjfreq is native, so the sync-status hook has no definition; use the FreeBSD ntp_adjtime body
+Class: platform
+--- a/src/ntpd.c
++++ b/src/ntpd.c
+@@ -35,6 +35,9 @@
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <err.h>
++#if defined(HAVE_ADJFREQ) && !defined(__OpenBSD__)
++#include <sys/timex.h>
++#endif
+ 
+ #include "ntpd.h"
+ 
+@@ -57,6 +60,33 @@
+ void		show_sensor_msg(struct imsg *, int);
+ void		update_time_sync_status(int);
+ 
++/*
++ * RavenBSD: with native adjfreq the compat adjfreq_*.c sources are not built,
++ * and none of them defines the sync-status hook in that configuration. Use the
++ * FreeBSD compat body: the kernel status primitive is ntp_adjtime(2), and the
++ * libc stub reports ENOSYS rather than pretending the status changed.
++ */
++#if defined(HAVE_ADJFREQ) && !defined(__OpenBSD__)
++void
++update_time_sync_status(int synced)
++{
++#ifdef HAVE_NTP_ADJTIME
++	struct timex txc = { 0 };
++
++	txc.modes = MOD_STATUS;
++	if (synced) {
++		txc.modes |= MOD_MAXERROR;
++		txc.maxerror = 0;
++	} else
++		txc.status = STA_UNSYNC;
++	if (ntp_adjtime(&txc) == -1)
++		log_warn("ntp_adjtime (3) failed");
++#else
++	(void)synced;
++#endif
++}
++#endif
++
+ volatile sig_atomic_t	 quit = 0;
+ volatile sig_atomic_t	 reconfig = 0;
+ volatile sig_atomic_t	 sigchld = 0;

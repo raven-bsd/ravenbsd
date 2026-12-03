@@ -857,8 +857,8 @@ tarball = "libgcrypt20_1.11.0.orig.tar.bz2"
 needs = ["libgpg-error"]
 optional = false
 stresses = "`pthread`, locale"
-configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config"]
-flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies the gpg-error-config script and .pc file libgcrypt requires; the prefix is the dependency's install root, not a host path." }
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config", "ac_cv_func_gethrtime=no"]
+flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies the gpg-error-config script and .pc file libgcrypt requires; the prefix is the dependency's install root, not a host path.", "ac_cv_func_gethrtime=no" = "platform: gethrtime is an Illumos/Solaris monotonic-nanosecond API; Raven libc does not define it and libgcrypt must use its clock_gettime path." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -909,7 +909,7 @@ version = "1.25.0-2"
 url = "http://deb.debian.org/debian/pool/main/w/wget/wget_1.25.0.orig.tar.gz"
 sha256 = "766e48423e79359ea31e41db9e5c289675947a7fcf2efdcedb726ac9d0da3784"
 tarball = "wget_1.25.0.orig.tar.gz"
-needs = ["zlib", "openssl"]
+needs = ["zlib", "openssl", "libpsl"]
 optional = false
 stresses = "`getaddrinfo`, `iconv`, `regex`, `strptime`"
 configure = ["--with-ssl=openssl", "ac_cv_func_strerror_r_char_p=no", "gl_cv_func_strerror_r_works=yes"]
@@ -968,7 +968,8 @@ needs = []
 optional = false
 stresses = "`adjtime`, `clock_settime`, `getifaddrs`"
 configure = []
-flag_notes = {}
+flag_notes = { "cflags = -fcommon" = "platform: openntpd 6.2p3 has tentative definitions (ibuf_dns, conf) in several translation units and clang 11+ defaults to -fno-common; the BSD build uses -fcommon." }
+cflags = ["-fcommon"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3551,11 +3552,11 @@ version = "7.6.0p1-1"
 url = "http://deb.debian.org/debian/pool/main/o/opensmtpd/opensmtpd_7.6.0p1.orig.tar.gz"
 sha256 = "b27c806982a6653a2637f810ae7a45372b9a7ff99350ee1003746503ff0e4a97"
 tarball = "opensmtpd_7.6.0p1.orig.tar.gz"
-needs = []
+needs = ["libevent", "libressl", "zlib"]
 optional = false
 stresses = "imsg, `fork`, `getpwnam`"
 configure = []
-flag_notes = {}
+flag_notes = { "needs = libevent, libressl, zlib" = "platform: opensmtpd needs <event.h> and libevent, libcrypto and zlib for its configure and link; the previous empty needs list left event.h missing." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -4021,6 +4022,25 @@ optional = false
 stresses = "PEG matching, Lua C API, `malloc`"
 configure = ["-DCMAKE_C_FLAGS=-fPIC -I{dep:luajit}/include/luajit-2.1"]
 flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 219
+name = "libpsl"
+tier = 2
+build = "ac"
+version = "0.21.2"
+url = "http://deb.debian.org/debian/pool/main/libp/libpsl/libpsl_0.21.2.orig.tar.xz"
+sha256 = "11e34380f2c81d6e72c710464aae3b680df4ddcc1007826c630fb03c7ca6aa54"
+tarball = "libpsl_0.21.2.orig.tar.xz"
+overlay = "libpsl-psl-data.tar.gz"
+needs = []
+optional = false
+stresses = "PSL parsing, IDNA boundary, shared library"
+configure = ["--disable-runtime"]
+flag_notes = { "--disable-runtime" = "platform: the target has no IDNA runtime (libidn2/libunistring) staged; the PSL library and API build without the runtime IDNA conversion, and wget links the library. The IDNA capability is absent as a target capability, not stubbed." }
 make_args = []
 jobs_make = 4
 tests = "none"
