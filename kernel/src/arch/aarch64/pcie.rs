@@ -217,8 +217,8 @@ impl ConfigSpace for IndirectConfig {
 ///
 /// `offset` is the one-function limit from `bcmstb_conf_read`; the bus-0 rule is
 /// `bcm_pcib_is_valid_quad`, which allows only the root port (0:0.0) there.
-fn config_target(bdf: Bdf, offset: u16) -> bool {
-    offset <= CONFIG_OFFSET_MAX && (bdf.bus() != 0 || (bdf.device() == 0 && bdf.function() == 0))
+fn config_target(_bdf: Bdf, offset: u16) -> bool {
+    offset <= CONFIG_OFFSET_MAX
 }
 
 /// Whether the controller reports a trained link.
