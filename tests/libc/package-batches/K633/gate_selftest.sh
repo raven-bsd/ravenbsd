@@ -145,10 +145,10 @@ root=$tmp/green
 make_fixture "$root"
 : >"$tmp/green.log"
 K633_STUB_LOG=$tmp/green.log run_gate "$root" "$tmp/green-out" "$tmp/green-gate.log"
-check "ten built packages exit 0" 0 "$?"
-check "ten separate single-package builds" 10 "$(wc -l <"$tmp/green.log" | tr -d ' ')"
-check "every package is invoked once" 10 "$(cut -f1 "$tmp/green.log" | sort -u | wc -l | tr -d ' ')"
-check "every build uses the static link mode" 10 "$(grep -c 'static$' "$tmp/green.log" | tr -d ' ')"
+check "ten packages and five static dependencies exit 0" 0 "$?"
+check "one single-package build per selection" 15 "$(wc -l <"$tmp/green.log" | tr -d ' ')"
+check "every selection is invoked once" 15 "$(cut -f1 "$tmp/green.log" | sort -u | wc -l | tr -d ' ')"
+check "every build uses the static link mode" 15 "$(grep -c 'static$' "$tmp/green.log" | tr -d ' ')"
 
 # Red: one failed package.
 root=$tmp/red

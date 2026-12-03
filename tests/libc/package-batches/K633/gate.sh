@@ -46,6 +46,10 @@ set -u
 
 PACKAGES="llvm gcc binutils cmake ninja ncurses libedit libxml2 expat json-c"
 EXPECTED=10
+# Dependencies the K600 stage carries only as shared objects. The static gate
+# builds them from the frozen inputs so the static package link can resolve
+# them; each is a separate single-package invocation.
+STATIC_DEPS="gmp mpfr mpc xz-utils readline"
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
@@ -205,7 +209,7 @@ for archive in libc++.a libcxxrt.a libunwind.a; do
 done
 
 # Dependency prefixes are read from <out>/<arch>/<name>/dest by the harness.
-for dep in gmp mpfr mpc openssl ncurses zlib xz-utils readline python3; do
+for dep in openssl ncurses zlib python3; do
     source=$STAGE/$ARCH/$dep/dest
     if [ ! -d "$source" ]; then
         continue
@@ -228,8 +232,37 @@ if [ -x "$STAGE/host-gcc/bin/raven-gcc-build-cc" ]; then
     gcc_bin=$STAGE/host-gcc/bin
 fi
 
-printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
+# Build the static dependency prefixes the K600 stage carries as `.so` only.
+# Each dependency is one named `libc-world build` invocation in the frozen
+# input, so the static gate never links a shared-only prefix.
 : >"$EVIDENCE/commands.log"
+: >"$EVIDENCE/dependencies.tsv"
+for dep in $STATIC_DEPS; do
+    dep_log=$EVIDENCE/log/build-$dep.log
+    dep_timeout=${K633_DEP_TIMEOUT_SECS:-900}
+    harness_timeout=$((dep_timeout + 300))
+    command="$harness_label build $dep --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $dep_timeout --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --link $LINK --keep"
+    printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
+    run_harness build "$dep" \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$dep_timeout" \
+        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+        --out "$OUT" --results "$RESULTS" --link "$LINK" --keep >"$dep_log" 2>&1
+    rc=$?
+    status=not-built
+    result=$RESULTS/$ARCH/$dep.json
+    if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
+        status=$(grep -o '"status": *"[^"]*"' "$result" | head -n 1 | cut -d '"' -f 4)
+    elif [ "$rc" -eq 124 ]; then
+        status=timeout
+    fi
+    printf '%s\t%s\texit=%s\n' "$dep" "$status" "$rc" | tee -a "$EVIDENCE/dependencies.tsv"
+    if [ "$rc" -ne 0 ] || [ "$status" != "built" ]; then
+        echo "K633: static dependency $dep failed (exit $rc, status $status); see log/build-$dep.log" >&2
+        exit 1
+    fi
+done
+
+printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
 for package in $PACKAGES; do
     metadata=$PACKAGES_DIR/$package/package.toml
     if [ ! -f "$metadata" ]; then
