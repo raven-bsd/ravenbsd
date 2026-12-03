@@ -1,0 +1,17 @@
+Reason: platform: the makefile declares the bison recipe for both generated parser files, so GNU make runs bison once per target and two writers truncate and rewrite awkgram.tab.c and awkgram.tab.h while the parallel compiles read them; make the header a byproduct of the single awkgram.tab.c rule so bison runs once
+Class: platform
+--- a/makefile
++++ b/makefile
+@@ -56,9 +56,11 @@
+ 
+ $(OFILES):	awk.h awkgram.tab.h proto.h
+ 
+-awkgram.tab.c awkgram.tab.h:	awk.h proto.h awkgram.y
++awkgram.tab.c:	awk.h proto.h awkgram.y
+ 	$(YACC) $(YFLAGS) awkgram.y
+ 
++awkgram.tab.h:	awkgram.tab.c
++
+ proctab.c:	maketab
+ 	./maketab awkgram.tab.h >proctab.c
+ 
