@@ -1,0 +1,14 @@
+Reason: platform: the Raven struct utsname follows the BSD layout and has no Linux domainname member, so the domain-name format fields are not offered
+Class: platform
+diff -ruN a/libbb/login.c b/libbb/login.c
+--- a/libbb/login.c	2026-12-01 00:00:00.000000000 +0100
++++ b/libbb/login.c	2026-12-01 00:00:00.000000000 +0100
+@@ -103,7 +103,7 @@
+ 				outbuf = uts.machine;
+ 				break;
+ /* The field domainname of struct utsname is Linux specific. */
+-#if defined(__linux__)
++#if defined(__linux__) && !defined(__ravenbsd__)
+ 			case 'D':
+ 			case 'o':
+ 			case 'O':
