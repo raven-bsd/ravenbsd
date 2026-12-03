@@ -218,6 +218,9 @@ uint32_t arc4random (void);
  * that cdefs macro. */
 uint32_t arc4random_uniform (uint32_t);
 void freezero (void *, size_t);
+/* OpenBSD <stdlib.h> (ISC): allocate outside the cached/normal pool. The
+ * backend without a concealed pool maps this to the same allocation path. */
+void *malloc_conceal (size_t);
 #endif
 
 /*

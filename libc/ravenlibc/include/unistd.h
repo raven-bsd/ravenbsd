@@ -232,6 +232,9 @@ char *getpass(const char *);
 /* FreeBSD <unistd.h> (BSD-3-Clause): the crypt(3) entry point sudo's
  * password auth calls; the symbol is already in libc.a. */
 char *crypt(const char *, const char *);
+/* OpenBSD <unistd.h> (BSD-3-Clause): opensmtpd's lka.c password check.
+ * The symbol is already in libc.a. */
+int crypt_checkpass(const char *, const char *);
 #endif
 
 #define POSIX_CLOSE_RESTART     0

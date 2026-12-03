@@ -151,6 +151,8 @@ struct __res_state *__res_state(void);
 #define _res (*__res_state())
 
 int b64_ntop(const unsigned char *, size_t, char *, size_t);
+/* OpenBSD <resolv.h> (BSD-3-Clause): the base64 decoder opensmtpd uses. */
+int b64_pton(const char *, unsigned char *, size_t);
 int res_init(void);
 int res_query(const char *, int, int, unsigned char *, int);
 int res_querydomain(const char *, const char *, int, int, unsigned char *, int);
