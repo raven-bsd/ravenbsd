@@ -3610,7 +3610,7 @@ tests = "none"
 n = 197
 name = "apk-tools"
 tier = 4
-build = "me"
+build = "mk"
 version = "3.0.8"
 url = "https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v3.0.8/apk-tools-v3.0.8.tar.gz"
 sha256 = "e81c64a6e7c3806d45d4622c253e757aee970be84048554fa0eed79310e9453e"
@@ -3620,9 +3620,10 @@ optional = false
 stresses = "`fts`, libfetch, OpenSSL, zlib, Lua"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["compile", "ZSTD=no", "LUA=no"]
 jobs_make = 4
 tests = "none"
+install = true
 
 [[package]]
 n = 198
