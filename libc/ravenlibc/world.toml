@@ -3255,6 +3255,7 @@ optional = false
 stresses = "breadth of syscalls and libc calls"
 configure = []
 flag_notes = {}
+cflags = ["-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"

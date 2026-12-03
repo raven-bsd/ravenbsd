@@ -1,0 +1,8 @@
+Reason: platform: stress-ng's target_clones probe accepts clang on any target, but the Raven dynamic linker does not implement IFUNC, so a clone used across translation units has no public symbol; require a non-Raven clang so the probe reports unsupported and the package uses the plain functions
+Class: platform
+--- a/test/test-target-clones.c
++++ b/test/test-target-clones.c
+@@ -31,2 +31,3 @@
+     (defined(__clang__) &&	\
++     !defined(__ravenbsd__) &&	\
+      NEED_CLANG(14,0,0))

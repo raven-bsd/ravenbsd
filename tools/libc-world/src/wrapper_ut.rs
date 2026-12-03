@@ -127,7 +127,13 @@ fn the_dynamic_wrapper_uses_scrt1_and_pie() {
     assert!(script.contains("-pie"));
     assert!(script.contains("-Wl,-dynamic-linker,/libexec/ld-elf.so.1"));
     assert!(script.contains("-L\"$SYSROOT/lib\""));
-    assert!(!script.contains("BUILTINS"));
+}
+
+#[test]
+fn the_dynamic_wrapper_links_the_compiler_builtins() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic);
+    assert!(script.contains("libclang_rt.builtins.a"));
+    assert!(script.contains("$BUILTINS -lc"));
 }
 
 #[test]
