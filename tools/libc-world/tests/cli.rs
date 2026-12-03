@@ -79,22 +79,22 @@ fn check_accepts_the_committed_world() {
     assert_eq!(output.code, 0, "{}", output.stderr);
     assert!(output.stdout.contains("200 packages"));
     assert!(output.stdout.contains("197.5 weighted"));
-    assert!(output.stdout.contains("freeze pending"));
+    assert!(output.stdout.contains("freeze frozen"));
 }
 
 #[test]
-fn check_strict_refuses_a_pending_world_with_exit_one() {
+fn check_strict_accepts_the_frozen_world() {
     let output = run({
         let mut command = tool();
         command.args(["check", "--strict"]);
         command
     });
-    assert_eq!(output.code, 1);
-    assert!(output.stderr.contains("--strict"));
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert!(output.stdout.contains("freeze frozen"));
 }
 
 #[test]
-fn check_tarballs_skips_placeholder_rows() {
+fn check_tarballs_fails_closed_for_a_missing_tarball() {
     let temp = temp("check-tarballs");
     let output = run({
         let mut command = tool();
@@ -102,7 +102,8 @@ fn check_tarballs_skips_placeholder_rows() {
         command.arg(&temp);
         command
     });
-    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert_eq!(output.code, 1);
+    assert!(output.stderr.contains("tarball(s) absent"));
 }
 
 #[test]

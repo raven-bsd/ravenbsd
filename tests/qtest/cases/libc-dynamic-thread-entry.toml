@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-139: a pthread's first instruction runs on the new stack. On x86-64 the SysV ABI
+# requires rsp % 16 == 8 at a function entry, the state a `call` creates. The worker is a
+# naked probe that records rsp & 15 at that first instruction; a thread entered with
+# rsp % 16 == 0 breaks the ABI and faults with #GP (exception 13) as soon as a compiler
+# emits an aligned stack store (movaps), which is what the jq/brush pipeline crash showed.
+
+name = "libc-dynamic-thread-entry"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/libc-dynamic/thread-entry/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^libc-thread-entry: start$'
+
+[[expect]]
+regex = '^libc-thread-entry: create ok$'
+
+[[expect]]
+regex = '^libc-thread-entry: join ok$'
+
+[[expect]]
+regex = '^libc-thread-entry: stack-alignment ok$'
+
+[[expect]]
+regex = '^libc-thread-entry: done$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|libc-thread-entry: FAIL|killed by exception|killed by page fault'

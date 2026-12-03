@@ -1,0 +1,15 @@
+Reason: platform: the Raven package wrapper links position-independent executables; build the package objects PIC so the final link succeeds
+Class: platform
+diff -ruN a/configure b/configure
+--- a/configure	2026-12-01 00:00:00.000000000 +0100
++++ b/configure	2026-12-01 00:00:00.000000000 +0100
+@@ -593,6 +593,9 @@
+ 
+ check_toolchain
+ 
++# RavenBSD: the package wrapper links position-independent executables.
++echo "CFLAGS += -fPIC" >>$CONFIG
++
+ echo "TC schedulers"
+ 
+ check_xtables

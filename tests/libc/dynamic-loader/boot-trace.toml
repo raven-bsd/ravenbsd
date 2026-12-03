@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-135: syscall-level DTrace windows on the 0.1.0-ufs image. Each window clears the rings,
+# enables probe 1 (syscall entry), runs one probe command, then disables probe 1 and reads the
+# ring to the console. A: static C control. B: shared app through the shell spawn. C: shared app
+# through the exec builtin. D: ssh -V (static OpenSSH). E: ssh-keygen -A.
+
+name = "dynamic-loader-trace"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+boot_cmdline = "console=ttyS0 loglevel=info"
+pre = ["sh tests/libc/dynamic-loader/prepare-image.sh"]
+image = "tests/libc/dynamic-loader/work/esp.img"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=tests/libc/dynamic-loader/work/root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = '^svcd: root pivoted to UFS at /$'
+
+[[expect]]
+regex = '(?i)^.*login: ?root'
+
+[[expect]]
+regex = '(?i)^password: ?'
+
+[[expect]]
+regex = '^raven# $'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 180
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 60
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/k135hello; /bin/dtrace -d 1 -r 192; echo TA-DONE\n"
+delay_ms = 200
+
+[[step]]
+wait = '^TA-DONE$'
+timeout_secs = 120
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/brush -c '/opt/k600/bin/k135hello'; /bin/dtrace -d 1 -r 192; echo TB-DONE\n"
+delay_ms = 200
+
+[[step]]
+wait = '^TB-DONE$'
+timeout_secs = 120
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/brush -c 'exec /opt/k600/bin/k135hello'; /bin/dtrace -d 1 -r 192; echo TC-DONE\n"
+delay_ms = 200
+
+[[step]]
+wait = '^TC-DONE$'
+timeout_secs = 120
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/ssh -V; /bin/dtrace -d 1 -r 192; echo TD-DONE\n"
+delay_ms = 200
+
+[[step]]
+wait = '^TD-DONE$'
+timeout_secs = 120
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/ssh-keygen -A; /bin/dtrace -d 1 -r 192; echo TE-DONE\n"
+delay_ms = 200
+
+[[step]]
+wait = '^TE-DONE$'
+timeout_secs = 120
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
+
+[[step]]
+wait = '^power: poweroff$'
+timeout_secs = 60

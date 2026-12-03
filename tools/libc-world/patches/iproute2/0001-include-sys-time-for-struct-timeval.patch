@@ -1,0 +1,13 @@
+Reason: platform: utils.h uses struct timeval but only includes time.h; the Raven time.h does not provide the BSD/Linux struct timeval transitively
+Class: platform
+diff -ruN a/include/utils.h b/include/utils.h
+--- a/include/utils.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/utils.h	2026-12-01 00:00:00.000000000 +0100
+@@ -8,6 +8,7 @@
+ #include <stdlib.h>
+ #include <stdbool.h>
+ #include <time.h>
++#include <sys/time.h>
+ #include <stdint.h>
+ 
+ #ifdef HAVE_LIBBSD

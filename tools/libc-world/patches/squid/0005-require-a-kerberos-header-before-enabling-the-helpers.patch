@@ -1,0 +1,18 @@
+Reason: platform: the Raven sysroot has no GSSAPI or krb5 headers; the link probe resolves the build host's Kerberos libraries through the linker driver, so leave Kerberos disabled when none of its headers exist instead of accepting the host libraries alone
+Class: platform
+--- a/configure
++++ b/configure
+@@ -40332,6 +40332,13 @@
+ 
+ fi
+ 
++if test "x$KRB5LIBS" != "x" -a "x$ac_cv_header_gssapi_h" != "xyes" -a "x$ac_cv_header_gssapi_gssapi_h" != "xyes" -a "x$ac_cv_header_gss_h" != "xyes" -a "x$ac_cv_header_krb5_h" != "xyes"
++then :
++
++  KRB5LIBS=""
++  with_krb5=no
++
++fi
+ if test "x$KRB5LIBS" != "x"
+ then :
+   with_krb5=yes

@@ -37,7 +37,7 @@ XTASK = cargo run -q -p xtask --
 .DEFAULT_GOAL := help
 .PHONY: help help-xtask setup doctor check check-full check-full-if-needed guard kernel loader brush dev release image run test world provenance \
 	posix-gaps posix-check toolchain toolchain-dist toolchain-dist-test clean distclean check-fast check-build ufs-selftest qemu-ufs soak-smoke soak-24h \
-	tcp-soak-smoke tcp-soak-24h info space prune
+	tcp-soak-smoke tcp-soak-24h info space prune rc1-image
 
 help:
 	@sh $(HELP_SCRIPT) "RavenBSD" "$(HELP_MANIFEST)"
@@ -86,6 +86,10 @@ release-gate:
 
 soak-24h:
 	@sh scripts/soak.sh --duration 86400 --interval 30 --profile $(SOAK_PROFILE)
+
+# K600-132: build the RC1 extended UFS image from the green guest smoke rows.
+rc1-image:
+	@sh scripts/rc1-image.sh --stage
 
 check-full-if-needed:
 	@changed=$$(git diff --name-only $(BASE)...HEAD -- \
