@@ -273,7 +273,7 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
         static_toolchain_cmake: temp.join("toolchain-static.cmake"),
         static_sysroot: temp.join("sysroot-static"),
         host_alias: HostAlias::Raven,
-        link: LinkMode::Dynamic,
+        link: LinkMode::Static,
     };
     let dep = temp.join("depdest");
     let mut package = package();
@@ -286,7 +286,6 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
         &temp.join("log"),
         &temp.join("dest"),
         std::slice::from_ref(&dep),
-        options.link,
     );
     let map: std::collections::BTreeMap<&str, &str> = env
         .iter()

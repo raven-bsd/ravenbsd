@@ -1166,7 +1166,7 @@ fn build_one(
     if package.build == "kc" && !package.config_lines.is_empty() {
         builders::apply_config_lines(&src, &package.config_lines)?;
     }
-    let env = step_environment(package, options, tools, ctx, &log, &dest, deps, row_link);
+    let env = step_environment(package, options, tools, ctx, &log, &dest, deps);
     let mut logs = Vec::new();
     let mut timed_out = false;
     for planned in &steps {
@@ -1338,7 +1338,6 @@ fn step_environment(
     log: &Path,
     dest: &Path,
     deps: &[PathBuf],
-    link: LinkMode,
 ) -> Vec<(String, String)> {
     let mut includes: Vec<String> = Vec::new();
     if let Some(packages) = &options.packages {
@@ -1434,7 +1433,7 @@ fn step_environment(
         // Libs.private entries (for example libxml2's -lz -llzma) as well.
         (
             "PKG_CONFIG".to_string(),
-            pkg_config_wrapper(log, &tools.pkg_config, link),
+            pkg_config_wrapper(log, &tools.pkg_config, ctx.link),
         ),
         ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
         ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
