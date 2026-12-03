@@ -372,6 +372,8 @@ struct FakeWorld {
     record_lock_calls: Vec<(Handle, u32, RecordLock)>,
     record_lock_reply: RecordLock,
     record_lock_error: Option<Errno>,
+    /// `(path, wire flags)` passed to `open`/`open_mode`, in call order.
+    open_calls: Vec<(Vec<u8>, u32)>,
     /// Handle returned for the caller's controlling terminal (`/dev/tty`), if any.
     ctty_handle: Option<Handle>,
     /// File-creation mask of the fake process (kernel state in the real system).
@@ -423,6 +425,7 @@ impl FakeSys {
                     ..RecordLock::default()
                 },
                 record_lock_error: None,
+                open_calls: Vec::new(),
                 ctty_handle: None,
                 umask: 0o022,
             }),
@@ -576,6 +579,11 @@ impl FakeSys {
         self.world.borrow().handles.len()
     }
 
+    /// `(path, wire flags)` passed to `open`/`open_mode`, in call order.
+    pub fn open_calls(&self) -> Vec<(Vec<u8>, u32)> {
+        self.world.borrow().open_calls.clone()
+    }
+
     /// Bytes written through `DEBUG_WRITE`.
     pub fn debug_output(&self) -> Vec<u8> {
         self.world.borrow().debug_output.clone()
@@ -690,6 +698,7 @@ impl SysBackend for FakeSys {
         self.take_fault(Fault::Open)?;
         self.record(0x4F50_454E);
         let mut world = self.world.borrow_mut();
+        world.open_calls.push((path.to_vec(), wire_flags));
         let create = wire_flags & u32::from(raven_proto_fs::WIRE_OPEN_CREATE) != 0;
         let exclusive = wire_flags & u32::from(raven_proto_fs::WIRE_OPEN_EXCL) != 0;
         let truncate = wire_flags & u32::from(raven_proto_fs::WIRE_OPEN_TRUNC) != 0;
@@ -725,6 +734,10 @@ impl SysBackend for FakeSys {
             return Err(Errno::ENOTDIR);
         }
         let (readable, writable) = open_kind(wire_flags);
+        // `sysd` refuses any open without `OPEN_READ`; only `hostname` accepts `OPEN_WRITE`.
+        if path.starts_with(b"sys:") && !readable {
+            return Err(Errno::EACCES);
+        }
         if !readable && !writable {
             return Err(Errno::EINVAL);
         }
