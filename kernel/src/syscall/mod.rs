@@ -32,6 +32,7 @@ pub mod pipe;
 pub mod priority;
 pub mod process_ctl;
 pub mod record_lock;
+pub mod sysinfo;
 pub mod thread;
 /// `TRACE_SET` (R-OBS-6): the calling thread's current trace id.
 pub mod trace;
@@ -340,6 +341,10 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     // S173b: USER_COPY (raw number 0x8F; not a Syscall variant). 0x8E is PROC_WAIT6 (C21).
     if number == raven_abi::syscall::USER_COPY {
         return user_copy::user_copy(frame);
+    }
+    // PG-21: SYSINFO (raw number 0x0A; 0x09 is S72's CLOCK_SET).
+    if number == raven_abi::syscall::SYSINFO {
+        return sysinfo::get(frame);
     }
     match Syscall::from_usize(number) {
         // EXIT is process-wide: every thread of the process terminates.
