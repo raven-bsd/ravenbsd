@@ -3471,7 +3471,9 @@ optional = false
 stresses = "netlink absence, sockets"
 configure = []
 flag_notes = {}
+cflags = ["-fPIC"]
 make_args = []
+make_dir = "src"
 jobs_make = 4
 tests = "none"
 
