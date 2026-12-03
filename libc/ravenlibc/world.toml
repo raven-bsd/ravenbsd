@@ -2668,6 +2668,7 @@ version = "16.0.0"
 url = "https://github.com/BurntSushi/ripgrep/archive/refs/tags/16.0.0.tar.gz"
 sha256 = "17e7a1a0db80ed9618a0963c7ae4aecb8fce25c70cf7ebed514daf2b38a0d153"
 tarball = "ripgrep-16.0.0.tar.gz"
+overlay = "ripgrep-16.0.0-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "Rust `std` + `libc` crate: `mmap`, `fstat`"
