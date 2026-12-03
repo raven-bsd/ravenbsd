@@ -1,0 +1,14 @@
+Reason: platform: tree-house's bundled C portability header has no RavenBSD branch, so it stops with "platform not supported" and implicit le16toh/be16toh; RavenBSD exports sys/endian.h with the FreeBSD byte-order macros
+Class: platform
+--- a/vendor/tree-house-bindings/vendor/src/portable/endian.h
++++ b/vendor/tree-house-bindings/vendor/src/portable/endian.h
+@@ -28,7 +28,8 @@
+ 
+ #elif defined(HAVE_SYS_ENDIAN_H) || \
+     defined(__FreeBSD__) || \
+-    defined(__DragonFly__)
++    defined(__DragonFly__) || \
++    defined(__ravenbsd__)
+ 
+ # include <sys/endian.h>
+ 
