@@ -11,6 +11,7 @@
 # With no argument the four lane packages are built in the fixed order
 # dnsmasq, bind9, nginx, haproxy. With one argument only that package is built.
 # The exit status is 0 only when every selected package is `built`.
+# The link mode is static, matching the K600 rev193 matrix results.
 #
 # Inputs (read-only, owned by K600): a `libc-world` with `--packages`, the
 # package manifest and the owner-supplied sources in ravenbsd-packages/.
@@ -223,12 +224,12 @@ built=0
 failed=0
 for package in $selected; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $TIMEOUT_SECS --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $TIMEOUT_SECS --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --link static --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$TIMEOUT_SECS" \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
-        --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
+        --out "$OUT" --results "$RESULTS" --link static --keep >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
         echo "K646: libc-world infrastructure error for $package (exit $rc):" >&2
