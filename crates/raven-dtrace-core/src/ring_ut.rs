@@ -14,7 +14,8 @@ fn record(sequence: u64) -> Record {
 
 #[test]
 fn record_is_a_fixed_wire_size() {
-    assert_eq!(size_of::<Record>(), 64);
+    assert_eq!(size_of::<Record>(), 136);
+    assert_eq!(size_of::<Record>() - 64, 72);
     assert_eq!(size_of::<CpuStats>(), 32);
 }
 

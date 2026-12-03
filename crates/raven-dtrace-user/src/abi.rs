@@ -3,34 +3,12 @@
 
 //! The S57 `DTRACE_*` syscall numbers and wire layouts.
 //!
-//! The wire records mirror `raven-dtrace-core` (the kernel includes that source); the const
-//! assertions below fail the build if the userland copy drifts.
+//! The wire records come from `raven-dtrace-core`, the source the kernel includes; using the same
+//! type in the consumer removes any chance of a field-order drift between the two halves.
 
-/// One trace record.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Record {
-    /// Monotonic record sequence number.
-    pub sequence: u64,
-    /// Kernel monotonic timestamp in nanoseconds.
-    pub timestamp_ns: u64,
-    /// Probe argument 0.
-    pub arg0: u64,
-    /// Probe argument 1.
-    pub arg1: u64,
-    /// Probe argument 2.
-    pub arg2: u64,
-    /// Probe argument 3.
-    pub arg3: u64,
-    /// Native syscall number for the syscall provider.
-    pub syscall: u32,
-    /// Thread identifier of the probe site.
-    pub tid: u32,
-    /// CPU index that produced the record.
-    pub cpu: u16,
-    /// Probe identifier.
-    pub probe: u16,
-}
+pub use raven_dtrace_core::Target;
+pub use raven_dtrace_core::ring::{PATH_BYTES, PATH_FAULT, PATH_TRUNCATED, Record};
+pub use raven_dtrace_core::syscall::{PathSource, name as syscall_name, path_source};
 
 /// One listed probe.
 #[repr(C)]
@@ -70,8 +48,19 @@ pub const READ: usize = 0x93;
 pub const STATS: usize = 0x94;
 /// `dtrace_clear() -> 0`.
 pub const CLEAR: usize = 0x95;
+/// `dtrace_target(pid: u32, tid: u32, flags: u32) -> 0`; zero pid/tid are wildcards, `(0, 0)`
+/// clears the filter, and flag bit 0 follows the target's direct children. Requires root, like
+/// every other state-changing control.
+pub const TARGET: usize = 0x96;
+/// `dtrace_target` flag: also match the target process's direct children.
+pub const TARGET_FOLLOW: u32 = 1;
 
-const _: () = assert!(core::mem::size_of::<Record>() == 64);
+/// The `syscall:::entry` probe identifier.
+pub const SYSCALL_ENTRY_ID: u32 = 1;
+/// The `syscall:::return` probe identifier.
+pub const SYSCALL_RETURN_ID: u32 = 2;
+
+const _: () = assert!(core::mem::size_of::<Record>() == 136);
 const _: () = assert!(core::mem::size_of::<ProbeInfo>() == 52);
 const _: () = assert!(core::mem::size_of::<CpuStats>() == 32);
 

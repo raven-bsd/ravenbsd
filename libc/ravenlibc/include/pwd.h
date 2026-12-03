@@ -87,6 +87,13 @@ struct passwd *fgetpwent(FILE *);
 int putpwent(const struct passwd *, FILE *);
 #endif
 
+#if __BSD_VISIBLE
+const char *user_from_uid(uid_t, int);
+/* OpenBSD <pwd.h> (BSD-3-Clause): sudo deep-copies a passwd entry through
+ * pw_dup; the symbol is already in libc.a. */
+struct passwd *pw_dup(const struct passwd *);
+#endif
+
 #if __BSD_VISIBLE || __XSI_VISIBLE
 int setpassent(int);
 #endif

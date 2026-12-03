@@ -1,0 +1,80 @@
+Reason: platform: libc-world supplies CC=... on the make command line, so GNU make shadows the generated CC (which carries the makedefs CCARGS) in sub-makes, and makedefs probes the host filesystem for db.h, NIS and PCRE instead of the Raven sysroot
+Class: platform
+--- a/makedefs
++++ b/makedefs
+@@ -687,22 +687,20 @@
+ 		case "$CCARGS" in
+ 		 *-DNO_DB*) ;;
+ 		 *-DHAS_DB*) ;;
+-		 *) if [ -f /usr/include/db.h ]
+-		    then
+-			: we are all set
+-		    elif [ -f /usr/include/db/db.h ]
++		 *) if echo '#include <db.h>' | ${CC-gcc} -E - >/dev/null 2>&1
+ 		    then
+-			CCARGS="$CCARGS -I/usr/include/db"
++			SYSLIBS="-ldb"
+ 		    else
+-			# On a properly installed system, Postfix builds
+-			# by including <db.h> and by linking with -ldb
+-			echo "No <db.h> include file found." 1>&2
+-			echo "Install the appropriate db*-devel package first." 1>&2
+-			exit 1
++			# The configured compiler cannot see the database header
++			# (RavenBSD sysroot); NO_DB is the upstream supported build.
++			CCARGS="$CCARGS -DNO_DB"
+ 		    fi
+-		    SYSLIBS="-ldb"
+ 		    ;;
+ 		esac
++		if ! (echo '#include <rpcsvc/ypclnt.h>' | ${CC-gcc} -E - >/dev/null 2>&1)
++		then
++		    CCARGS="$CCARGS -DNO_NIS"
++		fi
+ 		for name in nsl resolv
+ 		do
+ 		    for lib in /usr/lib64 /lib64 /usr/lib /usr/lib/* /lib /lib/*
+@@ -990,15 +988,21 @@
+ *-DHAS_PCRE*)	;;
+  *-DNO_PCRE*)	;;
+ 	   *)	if pcre_cflags=`(pcre2-config --cflags) 2>/dev/null` &&
+-		    pcre_libs=`(pcre2-config --libs8) 2>/dev/null` 
++		    pcre_libs=`(pcre2-config --libs8) 2>/dev/null` &&
++		    echo '#include <pcre2.h>' | ${CC-gcc} $pcre_cflags -E - >/dev/null 2>&1
+ 		then
+ 		    CCARGS="$CCARGS -DHAS_PCRE=2 $pcre_cflags"
+ 		    AUXLIBS_PCRE="$pcre_libs"
+ 		elif pcre_cflags=`(pcre-config --cflags) 2>/dev/null` &&
+-		    pcre_libs=`(pcre-config --libs) 2>/dev/null` 
++		    pcre_libs=`(pcre-config --libs) 2>/dev/null` &&
++		    echo '#include <pcre.h>' | ${CC-gcc} $pcre_cflags -E - >/dev/null 2>&1
+ 		then
+ 		    CCARGS="$CCARGS -DHAS_PCRE=1 $pcre_cflags"
+ 		    AUXLIBS_PCRE="$pcre_libs"
++		else
++		    # The configured compiler cannot see a PCRE header
++		    # (RavenBSD sysroot); NO_PCRE is the upstream supported build.
++		    CCARGS="$CCARGS -DNO_PCRE"
+ 		fi
+ 		;;
+ esac
+@@ -1376,7 +1380,7 @@
+ ARFL	= $ARFL
+ _RANLIB	= $_RANLIB
+ SYSLIBS	= $SYSLIBS_PIE $AUXLIBS $SYSLIBS $PLUGIN_AUXLIBS
+-CC	= $CC $CCARGS_PIE $CCARGS \$(WARN)
++override CC	= $CC $CCARGS_PIE $CCARGS \$(WARN)
+ OPT	= $OPT
+ DEBUG	= $DEBUG
+ AWK	= $AWK
+--- a/src/util/inet_addr_local.c
++++ b/src/util/inet_addr_local.c
+@@ -327,7 +327,7 @@
+  * also return IPv6 addresses through these structure. Note however
+  * that recent versions of these operating systems have getifaddrs.
+  */
+-#if defined(_SIZEOF_ADDR_IFREQ)
++#if defined(_SIZEOF_ADDR_IFREQ) && !defined(__ravenbsd__)
+ #define NEXT_INTERFACE(ifr)	((struct ifreq *) \
+ 	((char *) ifr + _SIZEOF_ADDR_IFREQ(*ifr)))
+ #define IFREQ_SIZE(ifr)	_SIZEOF_ADDR_IFREQ(*ifr)

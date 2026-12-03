@@ -1,0 +1,41 @@
+Reason: platform: the RavenBSD sysroot carries neither liblzo2 nor liblz4, so the optional LZO and LZ4 compression backends default off instead of failing configure
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -58,14 +58,14 @@
+ 	[lzo],
+ 	[AS_HELP_STRING([--disable-lzo], [disable LZO compression support @<:@default=yes@:>@])],
+ 	,
+-	[enable_lzo="yes"]
++	[enable_lzo="no"]
+ )
+ 
+ AC_ARG_ENABLE(
+ 	[lz4],
+ 	[AS_HELP_STRING([--disable-lz4], [disable LZ4 compression support @<:@default=yes@:>@])],
+ 	[enable_lz4="$enableval"],
+-	[enable_lz4="yes"]
++	[enable_lz4="no"]
+ )
+ 
+ AC_ARG_ENABLE(
+--- a/configure
++++ b/configure
+@@ -5238,7 +5238,7 @@
+ then :
+   enableval=$enable_lzo;
+ else $as_nop
+-  enable_lzo="yes"
++  enable_lzo="no"
+ 
+ fi
+ 
+@@ -5248,7 +5248,7 @@
+ then :
+   enableval=$enable_lz4; enable_lz4="$enableval"
+ else $as_nop
+-  enable_lz4="yes"
++  enable_lz4="no"
+ 
+ fi
+ 

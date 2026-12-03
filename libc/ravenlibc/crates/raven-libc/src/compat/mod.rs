@@ -66,10 +66,9 @@ unsafe extern "C" {
 
 /// Set `errno`.
 pub(crate) unsafe fn set_errno(value: c_int) {
-    // SAFETY: `__errno_location` returns this thread's valid errno cell.
-    unsafe {
-        *__errno_location() = value;
-    }
+    // The shell's `__errno_location` returns this same cell; write it directly so a host unit
+    // test observes exactly the value the target would.
+    crate::ffi::errno::set_raw(value);
 }
 
 /// Return the C failure value with `ENOSYS` set, for the unimplemented pty entry points.
@@ -144,6 +143,7 @@ pub(crate) const MAX_CSTR: usize = 1024 * 1024;
 pub(crate) const MAX_NAME: usize = 4096;
 
 pub mod addmntent;
+pub mod b64_ntop;
 pub mod backtrace;
 pub mod backtrace_symbols;
 pub mod backtrace_symbols_fd;
@@ -157,48 +157,67 @@ pub mod cgetnum;
 pub mod cgetset;
 pub mod cgetstr;
 pub mod cgetustr;
+pub mod copy_file_range;
 pub mod crypt;
 pub mod crypt_r;
 pub mod devname;
 pub mod endmntent;
 pub mod endttyent;
 pub mod endusershell;
+pub mod endutent;
 pub mod endutxent;
 pub mod err;
 pub mod expand_number;
+pub mod fgetgrent;
+pub mod fgetpwent;
 pub mod fmt_scaled;
 pub mod forkpty;
 pub mod fparseln;
 pub mod getbsize;
 pub mod getcap_state;
+pub mod getdomainname;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
+pub mod getpeerucred;
+pub mod gettid;
 pub mod getttyent;
 pub mod getttynam;
 pub mod getusershell;
+pub mod getutent;
+pub mod getutline;
 pub mod getutxent;
 pub mod getutxid;
 pub mod getutxline;
 pub mod grantpt;
 pub mod hasmntopt;
 pub mod humanize_number;
+pub mod innetgr;
 pub mod login_tty;
+pub mod mallinfo;
+pub mod mallinfo2;
 pub mod mntent_state;
+pub mod mremap;
+pub mod ntp_adjtime;
 pub mod nvis;
+pub mod obstack;
 pub mod openpty;
 pub mod pidfile;
 pub mod posix_openpt;
 pub mod ptsname;
 pub mod ptsname_r;
 pub mod pty_state;
+pub mod pututline;
 pub mod pututxline;
 pub mod readpassphrase;
+pub mod sbrk;
 pub mod scan_scaled;
+pub mod sched_cpucount;
 pub mod setmntent;
 pub mod setmode;
 pub mod setttyent;
 pub mod setusershell;
+pub mod setutent;
 pub mod setutxent;
 pub mod sl_add;
 pub mod sl_find;
@@ -236,6 +255,7 @@ pub mod uuid_from_string;
 pub mod uuid_hash;
 pub mod uuid_is_nil;
 pub mod uuid_to_string;
+pub mod valloc;
 pub mod vis;
 
 // P1c-ipc-tty: one module per exported symbol or alias group. The archive check K4 limits a
@@ -292,6 +312,19 @@ pub mod tcgetwinsize;
 pub mod tcsendbreak;
 pub mod tcsetwinsize;
 pub mod tty_ipc_state;
+
+/// Release every chunk and object at or above `obj`.
+///
+/// The K4 archive rule counts C text symbols per member; the begin/grow/alloc/finish family
+/// already fills `compat/obstack.rs`, so the free entry point lives here.
+///
+/// # Safety
+/// `obstack` is a live initialised obstack; `obj` is null or points into it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obstack_free(obstack: *mut obstack::Obstack, obj: *mut c_void) {
+    // SAFETY: the caller's obstack contract.
+    unsafe { obstack::free_impl(obstack, obj) }
+}
 
 /// The C `FILE` type (opaque to this shell; the stdio crate owns its layout).
 pub(crate) type File = c_void;

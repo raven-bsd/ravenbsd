@@ -14,33 +14,100 @@ set -eu
 TRIPLE=x86_64-unknown-ravenbsd
 SYSROOT=/w/sysroot
 LOG=${RAVEN_WORLD_LOG:-}
-COMMON="--target=$TRIPLE --sysroot=$SYSROOT -fuse-ld=lld -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
-mode=link; mflag=0; shared=0; partial=0
+COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
+LINKER=-fuse-ld=lld
+ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
+mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0
+case "$1" in
+  -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
+esac
 for a in "$@"; do
+  if [ "$prev" = "-o" ]; then OUT=$a; fi
+  if [ "$prev" = "-x" ] && [ "$a" = "assembler" ]; then is_asm=1; fi
+  if [ "$prev" = "-MF" ]; then MF=$a; fi
+  prev=$a
   case $a in
+    *.s|*.S) is_asm=1 ;;
     -c|-S|-E) mode=compile ;;
     -M|-MM) mode=compile; mflag=1 ;;
     -MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;
+    -Wp,-MD,*) mflag=1; MF=${a#-Wp,-MD,} ;;
+    -Wp,-MMD,*) mflag=1; MF=${a#-Wp,-MMD,} ;;
     -shared) shared=1 ;;
     -r|-Wl,-r) partial=1 ;;
+    -pthread|-pthreads) pthread=1 ;;
   esac
 done
+n=$#; i=0
+while [ $i -lt $n ]; do
+  a=$1; shift
+  case $a in
+    -fbuilding-libgcc) ;;
+    *) set -- "$@" "$a" ;;
+  esac
+  i=$((i+1))
+done
+if [ "$pthread" = 1 ]; then COMMON="$COMMON -D_REENTRANT"; fi
+if [ "$mode" = compile ] && [ "$mflag" = 1 ]; then
+  n=$#; i=0
+  while [ $i -lt $n ]; do
+    a=$1; shift
+    case $a in
+      -Wp,-MD,*) set -- "$@" -MD -MF "${a#-Wp,-MD,}" ;;
+      -Wp,-MMD,*) set -- "$@" -MMD -MF "${a#-Wp,-MMD,}" ;;
+      *) set -- "$@" "$a" ;;
+    esac
+    i=$((i+1))
+  done
+fi
+if [ "$mode" = link ]; then
+  n=$#; i=0
+  while [ $i -lt $n ]; do
+    a=$1; shift
+    case $a in
+      -Wa,*) set -- "$@" -Wl,-z,noexecstack ;;
+      *) set -- "$@" "$a" ;;
+    esac
+    i=$((i+1))
+  done
+fi
 [ -n "$LOG" ] && mkdir -p "$LOG"
 if [ "$mode" = compile ]; then
   [ -n "$LOG" ] && echo "compile $*" >> "$LOG/calls.log"
+  if [ "$is_asm" = 1 ]; then exec clang $ASCOMMON "$@"; fi
   if [ "$mflag" = 0 ] && [ -n "$LOG" ]; then
     mkdir -p "$LOG/deps"
     exec clang $COMMON "$@" -MD -MF "$LOG/deps/$$.d"
   fi
+  if [ -n "$LOG" ]; then
+    if clang $COMMON "$@"; then rc=0; else rc=$?; fi
+    dep=$MF
+    if [ -z "$dep" ] && [ -n "$OUT" ]; then dep=${OUT%.o}.d; fi
+    mkdir -p "$LOG/deps"
+    if [ -n "$dep" ]; then cp "$dep" "$LOG/deps/$$.d" 2>/dev/null || true; fi
+    exit $rc
+  fi
   exec clang $COMMON "$@"
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
-if [ "$partial" = 1 ]; then exec clang $COMMON -nostdlib "$@"; fi
-if [ "$shared" = 1 ]; then exec clang $COMMON -nostdlib -nostartfiles -shared "$@" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
+if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
+if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
 BUILTINS=
-[ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ] && BUILTINS=-lclang_rt.builtins
-exec clang $COMMON -nostdlib -nostartfiles -static -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
-  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -L"$SYSROOT/usr/lib" -lc $BUILTINS "$SYSROOT/usr/lib/crtn.o"
+if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
+BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
+else
+resource=$(clang -print-resource-dir 2>/dev/null || true)
+candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a
+if [ -f "$candidate" ]; then BUILTINS=$candidate; fi
+fi
+UNWIND=
+if [ -f "$SYSROOT/usr/lib/libunwind.a" ]; then UNWIND="$SYSROOT/usr/lib/libunwind.a"; else
+libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)
+if [ -n "$libgcc" ] && [ -f "${libgcc%/*}/libgcc_eh.a" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi
+fi
+clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
+  "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" $BUILTINS $UNWIND -lc "$SYSROOT/usr/lib/crtn.o"
+chmod a-x "$OUT" 2>/dev/null || true
 "#;
 
 #[test]
@@ -60,7 +127,13 @@ fn the_dynamic_wrapper_uses_scrt1_and_pie() {
     assert!(script.contains("-pie"));
     assert!(script.contains("-Wl,-dynamic-linker,/libexec/ld-elf.so.1"));
     assert!(script.contains("-L\"$SYSROOT/lib\""));
-    assert!(!script.contains("BUILTINS"));
+}
+
+#[test]
+fn the_dynamic_wrapper_links_the_compiler_builtins() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic);
+    assert!(script.contains("libclang_rt.builtins.a"));
+    assert!(script.contains("$BUILTINS -lc"));
 }
 
 #[test]
@@ -85,8 +158,115 @@ fn the_wrapper_header_says_generated() {
 fn the_wrapper_never_inherits_a_host_target_define() {
     let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
     assert!(script.contains("-D__unix__=1"));
+    assert!(script.contains("-D__ELF__=1"));
     assert!(script.contains("-D__ravenbsd__=1"));
     assert!(!script.contains("-D_GNU_SOURCE"));
+}
+
+#[test]
+fn the_cxx_driver_uses_the_target_libcxx_only() {
+    let script = cxx_wrapper_script(Path::new("/w/sysroot"));
+    assert!(script.contains("-stdlib=libc++"));
+    assert!(script.contains("-I\"$SYSROOT/usr/include/c++/v1\""));
+    assert!(script.contains("-lc++ -lcxxrt -lunwind"));
+    assert!(script.contains("if [ \"$a\" = -nostdinc++ ]; then CXXINC=; fi"));
+    assert!(!script.contains("-I/usr/include/c++"));
+    assert!(!script.contains("-L/usr/lib"));
+}
+
+fn run_cxx_driver(temp: &TempDir, sysroot: &Path, args: &[&str]) -> Vec<String> {
+    let bin = temp.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    write(
+        &bin.join("raven-cc"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\n",
+    );
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut permissions = std::fs::metadata(bin.join("raven-cc"))
+        .expect("meta")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(bin.join("raven-cc"), permissions).expect("chmod");
+    write_cxx_wrapper(&bin.join("raven-c++"), sysroot).expect("write cxx");
+    let args_file = temp.join("cxx-args.txt");
+    let output = Command::new("sh")
+        .arg(bin.join("raven-c++"))
+        .args(args)
+        .env("ARGS_FILE", &args_file)
+        .output()
+        .expect("cxx driver");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::read_to_string(&args_file)
+        .expect("args")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_cxx_driver_compiles_c_sources_as_cxx() {
+    let temp = TempDir::new("cxx-c-source");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["-c", "libgcov-util.c"]);
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-x" && pair[1] == "c++"),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn the_cxx_driver_does_not_reinterpret_objects_when_linking() {
+    let temp = TempDir::new("cxx-link-objects");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["gcov.o", "-o", "gcov"]);
+    assert!(
+        !args
+            .windows(2)
+            .any(|pair| pair[0] == "-x" && pair[1] == "c++"),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn the_cxx_driver_adds_the_sysroot_include_by_default() {
+    let temp = TempDir::new("cxx-default-include");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["-c", "a.cc"]);
+    assert!(
+        args.iter()
+            .any(|arg| arg == "-I/w/sysroot/usr/include/c++/v1")
+    );
+    assert!(!args.iter().any(|arg| arg == "-lc++"));
+    assert!(!args.iter().any(|arg| arg == "-stdlib=libc++"));
+}
+
+#[test]
+fn the_cxx_driver_adds_the_runtime_only_when_linking() {
+    let temp = TempDir::new("cxx-link-runtime");
+    let args = run_cxx_driver(&temp, Path::new("/w/sysroot"), &["a.cc", "-o", "a"]);
+    assert!(args.iter().any(|arg| arg == "-lunwind"));
+    assert!(args.iter().any(|arg| arg == "-lcxxrt"));
+    assert!(args.iter().any(|arg| arg == "-L/w/sysroot/usr/lib"));
+}
+
+#[test]
+fn nostdincxx_suppresses_the_cxx_driver_default_include() {
+    let temp = TempDir::new("cxx-nostdincxx");
+    let args = run_cxx_driver(
+        &temp,
+        Path::new("/w/sysroot"),
+        &["-nostdinc++", "-c", "a.cc"],
+    );
+    assert!(!args.iter().any(|arg| arg.contains("include/c++/v1")));
+}
+
+#[test]
+fn the_wrapper_defines_reentrant_for_pthread() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    assert!(script.contains("-pthread|-pthreads"));
+    assert!(script.contains("-D_REENTRANT"));
 }
 
 #[test]
@@ -135,21 +315,52 @@ fn a_link_mode_parses_both_values() {
 fn the_toolchain_cmake_matches_the_golden() {
     let text = toolchain_cmake(
         "x86_64",
+        "FreeBSD",
         Path::new("/w/out/x86_64/bin/raven-cc"),
         Path::new("/w/sysroot"),
+        &[],
+        LinkMode::Static,
     );
-    let expected = r#"set(CMAKE_SYSTEM_NAME Generic)
+    let expected = r#"set(CMAKE_SYSTEM_NAME FreeBSD)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 set(CMAKE_C_COMPILER /w/out/x86_64/bin/raven-cc)
 set(CMAKE_C_COMPILER_TARGET x86_64-unknown-ravenbsd)
+set(CMAKE_CXX_COMPILER /w/out/x86_64/bin/raven-c++)
+set(CMAKE_CXX_COMPILER_TARGET x86_64-unknown-ravenbsd)
 set(CMAKE_SYSROOT /w/sysroot)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(UNIX 1)
+set(CMAKE_PROJECT_INCLUDE ${CMAKE_CURRENT_LIST_FILE})
 "#;
     assert_eq!(text, expected);
+    assert!(
+        !text.contains("set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)"),
+        "a cross try-compile must not link and run a target executable"
+    );
+}
+
+#[test]
+fn the_toolchain_cmake_lists_dependency_roots() {
+    let text = toolchain_cmake(
+        "x86_64",
+        "FreeBSD",
+        Path::new("/w/out/x86_64/bin/raven-cc"),
+        Path::new("/w/sysroot"),
+        &[
+            PathBuf::from("/w/out/x86_64/openssl/dest"),
+            PathBuf::from("/w/out/x86_64/zlib/dest"),
+        ],
+        LinkMode::Static,
+    );
+    assert!(text.contains(
+        "set(CMAKE_FIND_ROOT_PATH /w/sysroot/usr /w/out/x86_64/openssl/dest/usr /w/out/x86_64/zlib/dest/usr)\n"
+    ));
+    assert!(text.contains("set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n"));
 }
 
 fn fake_clang(temp: &TempDir) -> std::path::PathBuf {
@@ -158,7 +369,7 @@ fn fake_clang(temp: &TempDir) -> std::path::PathBuf {
     let clang = bin.join("clang");
     write(
         &clang,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\nprev=\nfor a in \"$@\"; do if [ \"$prev\" = \"-o\" ]; then : > \"$a\"; fi; prev=$a; done\n",
     );
     use std::os::unix::fs::PermissionsExt as _;
     let mut permissions = fs::metadata(&clang).expect("meta").permissions();
@@ -172,6 +383,7 @@ fn run_wrapper(temp: &TempDir, args: &[&str]) -> Vec<String> {
     let output = Command::new("sh")
         .arg(temp.join("raven-cc"))
         .args(args)
+        .current_dir(temp.path())
         .env(
             "PATH",
             format!(
@@ -217,6 +429,31 @@ fn a_compile_invocation_gets_md_and_mf() {
     assert!(args[mf + 1].ends_with(".d"));
     let calls = fs::read_to_string(temp.join("log/calls.log")).expect("calls");
     assert!(calls.starts_with("compile -c a.c -o a.o"));
+    assert!(!args.contains(&"-fuse-ld=lld".to_string()));
+}
+
+#[test]
+fn the_wrapper_never_defines_linux_or_freebsd() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    for forbidden in ["-D__linux__", "-D__linux", "-D__FreeBSD__", "-D__FreeBSD"] {
+        assert!(!script.contains(forbidden), "{forbidden}");
+    }
+    assert!(script.contains("-D__ravenbsd__=1"));
+}
+
+#[test]
+fn the_linker_selection_reaches_only_link_invocations() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-linker");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let link = run_wrapper(&temp, &["-o", "prog", "a.o"]);
+    assert!(link.contains(&"-fuse-ld=lld".to_string()));
+    let compile = run_wrapper(&temp, &["-c", "a.c"]);
+    assert!(!compile.contains(&"-fuse-ld=lld".to_string()));
 }
 
 #[test]
@@ -231,6 +468,36 @@ fn an_mmd_compile_gets_no_extra_md() {
     let args = run_wrapper(&temp, &["-c", "a.c", "-MMD", "-MF", "deps.d"]);
     assert_eq!(args.iter().filter(|arg| *arg == "-MD").count(), 0);
     assert_eq!(args.iter().filter(|arg| *arg == "-MF").count(), 1);
+}
+
+#[test]
+fn a_multiarch_query_is_answered_without_clang() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-multiarch");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    for flag in ["-print-multi-os-directory", "-print-multiarch"] {
+        let output = Command::new("sh")
+            .arg(&path)
+            .arg(flag)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    temp.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("ARGS_FILE", temp.join("args.txt"))
+            .output()
+            .expect("wrapper");
+        assert!(output.status.success(), "{flag}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), ".");
+        assert!(!temp.join("args.txt").exists(), "{flag} invoked clang");
+    }
 }
 
 #[test]
@@ -257,6 +524,164 @@ fn a_static_link_drives_the_link_itself() {
             .any(|pair| pair[0] == "-o" && pair[1] == "prog")
     );
     assert!(args.contains(&"-lm".to_string()));
+}
+
+#[test]
+fn a_kbuild_preprocessor_dependency_flag_is_split_for_clang() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-wpmd");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "-Wp,-MD,applets/.a.o.d", "-o", "a.o", "a.c"]);
+    assert!(!args.iter().any(|arg| arg.starts_with("-Wp,")));
+    let mf = args.iter().position(|arg| arg == "-MF").expect("-MF");
+    assert_eq!(args[mf + 1], "applets/.a.o.d");
+    assert!(args.contains(&"-MD".to_string()));
+}
+
+#[test]
+fn a_caller_dependency_file_is_not_overridden() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-mf");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &["-c", "a.c", "-o", "a.o", "-MD", "-MF", "applets/.a.o.d"],
+    );
+    let files: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter(|(index, arg)| *index > 0 && arg.as_str() == "-MF")
+        .map(|(index, _)| args[index + 1].as_str())
+        .collect();
+    assert_eq!(files, vec!["applets/.a.o.d"]);
+    assert_eq!(args.iter().filter(|arg| *arg == "-MD").count(), 1);
+}
+
+#[test]
+fn an_x_assembler_input_without_a_suffix_is_detected() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm-x");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "-x", "assembler", "-", "-o", "a.o"]);
+    assert!(!args.contains(&"-D__ravenbsd__=1".to_string()));
+}
+
+#[test]
+fn an_assembler_compile_does_not_get_the_c_defines() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "-x", "assembler", "a.S", "-o", "a.o"]);
+    assert!(!args.contains(&"-D__ravenbsd__=1".to_string()));
+    assert!(args.contains(&"--target=x86_64-unknown-ravenbsd".to_string()));
+}
+
+#[test]
+fn a_c_compile_drops_the_gcc_internal_building_flag() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-c-building");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "a.c", "-fbuilding-libgcc", "-o", "a.o"]);
+    assert!(!args.contains(&"-fbuilding-libgcc".to_string()));
+}
+
+#[test]
+fn an_assembler_compile_drops_the_gcc_internal_building_flag() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm-building");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &[
+            "-c",
+            "-x",
+            "assembler",
+            "a.S",
+            "-fbuilding-libgcc",
+            "-o",
+            "a.o",
+        ],
+    );
+    assert!(!args.contains(&"-fbuilding-libgcc".to_string()));
+    assert!(args.contains(&"--target=x86_64-unknown-ravenbsd".to_string()));
+}
+
+#[test]
+fn a_link_with_an_input_language_resets_it_before_the_start_files() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-xnone");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-x", "c", "-", "-o", "prog"]);
+    let reset = args
+        .windows(2)
+        .position(|pair| pair[0] == "-x" && pair[1] == "none")
+        .expect("-x none");
+    let start = args
+        .iter()
+        .position(|arg| arg.ends_with("crtn.o"))
+        .expect("crtn");
+    assert!(reset < start, "{args:?}");
+}
+
+#[test]
+fn an_assembler_flag_is_translated_for_the_linker() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-wa");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &["-shared", "-Wa,--noexecstack", "-o", "libx.so", "a.o"],
+    );
+    assert!(!args.contains(&"-Wa,--noexecstack".to_string()));
+    assert!(args.contains(&"-Wl,-z,noexecstack".to_string()));
+}
+
+#[test]
+fn a_linked_target_binary_is_not_executable() {
+    if !require(&["sh"]) {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = TempDir::new("wrapper-sh-noexec");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let prog = temp.join("prog");
+    let _ = run_wrapper(&temp, &["-o", prog.to_str().expect("path")]);
+    let mode = fs::metadata(&prog).expect("prog").permissions().mode();
+    assert_eq!(mode & 0o111, 0, "target binary must not be executable");
 }
 
 #[test]

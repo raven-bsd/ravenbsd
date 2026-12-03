@@ -1,0 +1,17 @@
+Reason: platform: configure finds the host zic for this cross build and make install uses it, so the target zic that the build host cannot link against the PIE wrapper and cannot execute is not built
+Class: platform
+--- a/src/timezone/Makefile
++++ b/src/timezone/Makefile
+@@ -40,7 +40,12 @@
+ include $(top_srcdir)/src/backend/common.mk
+ 
+ ifeq (,$(with_system_tzdata))
++ifneq (,$(ZIC))
++# RavenBSD: use the host zic found by configure for the cross build instead of
++# building a target zic that the build host cannot execute.
++else
+ all: zic
++endif
+ endif
+ 
+ # We could do this test in the action section:

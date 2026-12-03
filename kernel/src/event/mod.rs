@@ -21,7 +21,7 @@ use crate::sync::IrqSpinLock;
 use crate::time;
 
 pub use self::evq_core::SIGNALED;
-pub use self::evq_core::{HUP, READABLE, WRITABLE};
+pub use self::evq_core::{HUP, READABLE};
 
 /// An event queue registration table with waiters.
 #[allow(dead_code)] // Wake integration is completed by the source hooks in this module.
@@ -183,11 +183,16 @@ pub fn live_queues() -> u64 {
         .count() as u64
 }
 
-/// Level-true readiness for one registered source.
+/// Level-true readiness for one registered source, evaluated at poll time.
 ///
-/// This is the `seltrue`/`sel_setevents` donor arm: the value is computed from live state at
-/// poll time, never cached. It is called from process context (the waiter's entry scan and the
-/// event-signal notification path), not from the timer interrupt.
+/// This is the `seltrue`/`sel_setevents` donor arm: the value is computed from live state on
+/// every call and is never cached. `EVQ_WAIT` calls it before publishing a waiter, after every
+/// wake and for the final delivery scan, so drain, refill, window and hangup changes are observed
+/// from current state. Per kind: a pipe end reports its ring state, a duplex endpoint its pair
+/// state, a timer its deadline predicate, a user event/IRQ/process its level transition, and a
+/// scheme server its queued-request level. A live scheme file has no synchronous kernel poll op,
+/// so it reports 0 (see the arm below); the owning server answers the live level and the attached
+/// doorbell only wakes the waiter. Called from process context, never from the timer interrupt.
 pub(crate) fn readiness(process: &Arc<Process>, handle: Handle) -> u32 {
     let table = process.handles.lock();
     // Poll observes a source, it does not read or write it. Every end is therefore pollable
@@ -211,8 +216,12 @@ pub(crate) fn readiness(process: &Arc<Process>, handle: Handle) -> u32 {
             }
         }),
         Ok(Object::SchemeFile(file)) if *file.server.state.lock() == ProcessState::Exited => HUP,
-        // K409: a live scheme file is a pollable source even when no event is attached.
-        Ok(Object::SchemeFile(_)) => READABLE | WRITABLE,
+        // K426: the kernel has no synchronous poll op for a scheme file, so it cannot report a
+        // current level here. The live level belongs to the owning server (`Call::Poll` for a
+        // socket, `GET_READY` for a pty); the attached doorbell is only the wake hint. Do not
+        // invent READABLE|WRITABLE: a source with no answer stays blocked until a real
+        // state-change wake, and the caller's live query then supplies the level.
+        Ok(Object::SchemeFile(_)) => 0,
         _ => 0,
     }
 }

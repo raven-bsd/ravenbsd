@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132 deferred packages: a group smoke row that is not PASS. Nothing here is
+# staged. The reason is the row's own evidence (the group result document) or, for
+# a row whose document records no stderr, that fact stated plainly. A deferred
+# entry that is also staged is a hard error.
+#
+# name<TAB>reason<TAB>follow-up ticket
+autoconf	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+curl	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+gmp	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+libarchive	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+libressl	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+lmdb	K600-126 group-a row ERROR: empty dest tree for `lmdb`	K600-126
+mawk	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+nettle	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+patch	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+psmisc	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+snappy	K600-126 group-a row FAIL; the result document records no stderr	K600-126
+unzip	K600-126 group-a row ERROR: empty dest tree for `unzip`	K600-126
+zip	K600-126 group-a row ERROR: empty dest tree for `zip`	K600-126
+libsodium	K600-127 group-b row FAIL; the result document records no stderr	K600-127
+nghttp2	K600-127 group-b row FAIL; the result document records no stderr	K600-127
+socat	K600-127 group-b row FAIL; the result document records no stderr	K600-127
+wget	K600-127 group-b row FAIL; the result document records no stderr	K600-127
+zlib	K600-127 group-b row FAIL; the result document records no stderr	K600-127
+python3	K600-127 group-b row ERROR: transfer failed, `cat: write error: No space left on device`	K600-127
+bzip2	K600-128 group-c DEFERRED: empty dest tree for bzip2	K600-128
+libedit	K600-128 group-c DEFERRED: consumer-unavailable, `built perl cannot run use 5.006`; also needs libtinfo.so.6	K600-128
+luajit	K600-128 group-c FAIL exit 127: `missing libunwind.so.1`	K600-128
+nginx	K600-128 group-c FAIL exit 127: `missing libpcre2-8.so.0`, `missing libssl.so.3`, `missing libcrypto.so.3`, `missing libz.so.1`	K600-128
+perl	K600-128 group-c FAIL: float-format panics `frexp: *float*`	K600-128
+readline	K600-128 group-c DEFERRED: consumer-unavailable, same perl failure	K600-128
+zsh	K600-128 group-c FAIL: function-library `is-at-least: function definition file not found`	K600-128
+c-ares	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+iperf3	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+libevent	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+libxml2	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+lz4	K600-129 group-d row ERROR: empty dest tree for `lz4`	K600-129
+mosquitto	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+ninja	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+pigz	K600-129 group-d row ERROR: empty dest tree for `pigz`	K600-129
+rsync	K600-129 group-d row FAIL: service-listening, daemon never answers the loopback list	K600-129
+tcl	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+wolfssl	K600-129 group-d row FAIL; the result document records no stderr	K600-129
+zstd	K600-129 group-d row ERROR: empty dest tree for `zstd`	K600-129
+cmake	K600-130 group-e row ERROR: transfer failed, `cat: write error: No space left on device`	K600-130
+gawk	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+jansson	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+libyaml	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+lzip	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+ncurses	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+onetrue-awk	K600-130 group-e row ERROR: empty dest tree for `onetrue-awk`	K600-130
+pkgconf	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+ruby	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+tree	K600-130 group-e row ERROR: empty dest tree for `tree`	K600-130
+xz-utils	K600-130 group-e row FAIL; the result document records no stderr	K600-130
+gcc	K600-131 group-f ERROR: needs the UFS spool and its runtime dependencies	K600-131
+json-c	K600-131 group-f FAIL: no consumer binary	K600-131
+libjpeg-turbo	K600-131 group-f FAIL: the loader cannot map the staged file-backed libraries (K600-139 loader / image rebuild)	K600-131
+llvm	K600-131 group-f ERROR: empty dest tree for `llvm`	K600-131
+lzo	K600-131 group-f FAIL: no consumer binary	K600-131
+netcat-openbsd	K600-131 group-f FAIL: `asprintf: Function not implemented` (vasprintf ENOSYS, libc)	K600-131
+openssl	K600-131 group-f FAIL: the loader cannot map the staged file-backed libraries (K600-139 loader / image rebuild)	K600-131
+procps-ng	K600-131 group-f FAIL: the loader cannot map the staged file-backed libraries (K600-139 loader / image rebuild)	K600-131
+units	K600-131 group-f FAIL: the loader cannot map the staged file-backed libraries (K600-139 loader / image rebuild)	K600-131

@@ -440,24 +440,26 @@ def ensure_tap() -> None:
     )
 
 
-def wait_serial(serial: Path, needle: bytes, timeout: float) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            if needle in serial.read_bytes():
-                return True
-        except FileNotFoundError:
-            pass
-        time.sleep(0.2)
-    return False
-
-
 def kill(child: subprocess.Popen) -> None:
     try:
         os.killpg(child.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     child.wait()
+
+
+def ssh_banner(host: str, port: int, timeout: float = 5.0) -> bool:
+    """Whether the guest SSH service answers with a protocol banner.
+
+    A TCP connect alone is not readiness: QEMU slirp accepts the host-side forward before
+    the guest listens. The banner is only sent by sshd after listen() and accept().
+    """
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as probe:
+            probe.settimeout(timeout)
+            return probe.recv(256).startswith(b"SSH-")
+    except OSError:
+        return False
 
 
 def boot(run: Path, image: Path, net: str, accel: str) -> tuple[
@@ -503,22 +505,14 @@ def boot(run: Path, image: Path, net: str, accel: str) -> tuple[
             argv, cwd=ROOT, start_new_session=True,
             stdout=subprocess.DEVNULL, stderr=err,
         )
-    if not wait_serial(serial, b"svcd: sshd up", 180):
-        kill(child)
-        raise RuntimeError(f"sshd never started; serial {serial}")
-    ready_utc = utc_now()
-    if not wait_serial(serial, b"netd: interface eth0 10.0.2.15/24", 30):
-        kill(child)
-        raise RuntimeError("netd never published 10.0.2.15")
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=1):
-                return child, serial, host, port, ready_utc, utc_now()
-        except OSError:
-            time.sleep(0.5)
+        if ssh_banner(host, port):
+            ready = utc_now()
+            return child, serial, host, port, ready, ready
+        time.sleep(0.5)
     kill(child)
-    raise RuntimeError("guest TCP 22 never listened")
+    raise RuntimeError(f"guest SSH banner never arrived; serial {serial}")
 
 
 def ssh_argv(marker: str, tty: bool, host: str, port: int,

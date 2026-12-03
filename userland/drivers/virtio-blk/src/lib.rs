@@ -253,6 +253,33 @@ pub fn decode_used(bytes: &[u8]) -> Option<UsedEntry> {
     })
 }
 
+/// The state of the used ring for one outstanding request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Completion {
+    /// The device has not published the request yet.
+    Pending,
+    /// The device published exactly the expected completion.
+    Complete,
+    /// The used index moved by more than one: the ring state is inconsistent.
+    Malformed,
+}
+
+/// Classify the device's used index against the driver's expected next completion.
+///
+/// One request is outstanding at a time, so the used index may stay equal (pending), advance by
+/// exactly one (complete) or wrap once from `u16::MAX` to zero (complete). Any other advance is a
+/// lost or duplicated completion; the caller must reset and recover the queue instead of
+/// accepting it or wedging the device.
+pub fn completion(used: u16, expected: u16) -> Completion {
+    if used == expected {
+        Completion::Pending
+    } else if used.wrapping_sub(expected) == 1 {
+        Completion::Complete
+    } else {
+        Completion::Malformed
+    }
+}
+
 /// Choose the queue size the driver programs: the largest power of two up to 8 that the device
 /// offers.
 pub fn queue_size(device_max: u16) -> Option<u16> {
