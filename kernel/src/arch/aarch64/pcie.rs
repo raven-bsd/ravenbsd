@@ -280,7 +280,7 @@ pub fn memory_window(pci_base: u64, cpu_base: u64, size: u64) -> Option<MemoryWi
         bus_high: (pci_base >> 32) as u32,
         cpu_low: ((cpu_base >> 16) & 0xFFF0 | (end & 0xFFF0_0000)) as u32,
         cpu_start_high: ((cpu_base >> 32) & 0xFF) as u32,
-        cpu_end_high: ((end >> 32) & 0xFF) as u32,
+        cpu_end_high: ((cpu_base >> 32) & 0xFF) as u32,
     })
 }
 
