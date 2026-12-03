@@ -3190,11 +3190,12 @@ version = "6.13.0-2+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/x/xfsprogs/xfsprogs_6.13.0.orig.tar.xz"
 sha256 = "0459933f93d94c82bc2789e7bd63742273d9d74207cdae67dc3032038da08337"
 tarball = "xfsprogs_6.13.0.orig.tar.xz"
-needs = []
+needs = ["libinih", "liburcu"]
 optional = false
 stresses = "64-bit I/O (mel lane)"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_uuid_compare=no", "ac_cv_search_dm_task_create=no"]
+flag_notes = { "ac_cv_func_uuid_compare=no" = "platform: Raven's libc exports the BSD uuid_compare signature and no util-linux libuuid; force the tarball's AC_CHECK_LIB(uuid) path so xfsprogs links the staged util-linux libuuid.a and the util-linux uuid/uuid.h ABI it includes.", "ac_cv_search_dm_task_create=no" = "platform: the target has no libdevmapper; the unpinned host link search would otherwise pull the build machine's glibc library into xfs_io's log_writes command, so select the tarball's no-devmapper path." }
+cflags = ["-D__linux__=1", "-DENODATA=ENOMSG", "-DESRMNT=EOPNOTSUPP", "-DEUCLEAN=EINTEGRITY", "-DENOSR=63", "-DXATTR_SIZE_MAX=65536", "-DXATTR_NAME_MAX=255", "-DEDEADLOCK=EDEADLK", "-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3761,6 +3762,25 @@ jobs_make = 4
 tests = "none"
 
 [[package]]
+n = 206
+name = "liburcu"
+tier = 2
+build = "ac"
+version = "0.15.7"
+url = "http://deb.debian.org/debian/pool/main/libu/liburcu/liburcu_0.15.7.orig.tar.bz2"
+sha256 = "2556b83adc0f9b3ac8024e613e17d014d04c4c49110604ce55fcb14eae32edd3"
+tarball = "liburcu_0.15.7.orig.tar.bz2"
+needs = []
+optional = false
+stresses = "`pthread`, `sched_setaffinity`, `syscall`, memory barriers"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+cflags = ["-D__linux__=1", "-fPIC"]
+
+[[package]]
 n = 209
 name = "libestr"
 tier = 2
@@ -3795,3 +3815,24 @@ flag_notes = {}
 make_args = []
 jobs_make = 4
 tests = "none"
+
+[[package]]
+n = 212
+name = "libinih"
+tier = 2
+build = "mk"
+version = "55-1"
+url = "http://deb.debian.org/debian/pool/main/libi/libinih/libinih_55.orig.tar.gz"
+sha256 = "ba55f8ae2a8caf0653f30f48567241e14ea916acfc13481f502d8a9c8f507f68"
+tarball = "libinih_55.orig.tar.gz"
+needs = []
+optional = false
+stresses = "INI parsing and the util-linux libblkid/libuuid build subset, static libraries"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+overlay = "libinih-build.tar.gz"
+install = true
+cflags = ["-fPIC"]
