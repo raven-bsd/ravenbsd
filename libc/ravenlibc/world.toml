@@ -2099,10 +2099,10 @@ version = "1.6.48"
 url = "http://deb.debian.org/debian/pool/main/libp/libpng1.6/libpng1.6_1.6.48.orig.tar.gz"
 sha256 = "b17e99026055727e8cba99160c3a9a7f9af788e9f786daeadded5a42243f1dd0"
 tarball = "libpng1.6_1.6.48.orig.tar.gz"
-needs = []
+needs = ["zlib"]
 optional = false
 stresses = "`setjmp`"
-configure = []
+configure = ["-DPNG_SHARED=OFF"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
