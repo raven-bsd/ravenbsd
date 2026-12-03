@@ -234,6 +234,17 @@ pub const RECORD_LOCK: usize = 0x0C;
 /// The reviewer signs the final ABI.
 pub const KLOG_READ: usize = 0x0E;
 
+/// `sysinfo(out: *mut crate::sysinfo::SysInfo) -> 0` fills the PG-21 counters.
+///
+/// The record carries the configured and online CPU counts, the frame allocator's total and
+/// free pages, and the boot epoch in nanoseconds. The kernel fills it from its live counters;
+/// no value is cached in user space.
+///
+/// Raw constant, not a [`Syscall`] variant. PG-21's original sketch named `0x09`, but that
+/// number is S72's `CLOCK_SET` (`kernel/src/syscall/basic.rs:28`); `0x0A` is the next free
+/// basic number and keeps the existing clock syscall intact.
+pub const SYSINFO: usize = 0x0A;
+
 /// `proc_chroot(path: *const u8, len: usize) -> 0` sets the calling process's root.
 ///
 /// Root-only (`euid == 0`); the path is resolved inside the current root, must name a directory

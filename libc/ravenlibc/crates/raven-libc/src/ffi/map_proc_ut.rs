@@ -350,13 +350,23 @@ fn scheduler_table() {
 }
 
 #[test]
-fn affinity_reports_cpu_zero() {
+fn affinity_reports_online_cpus() {
     let mut set = [0xffu8; 16];
-    assert_eq!(fill_affinity(&mut set), Ok(()));
-    assert_eq!(set[0], 1);
-    assert_eq!(set[1], 0);
+    assert_eq!(fill_affinity(&mut set, 4), Ok(()));
+    assert_eq!(&set[..2], &[0x0f, 0x00]);
+    assert!(set[2..].iter().all(|byte| *byte == 0));
     let mut tiny = [0u8; 4];
-    assert_eq!(fill_affinity(&mut tiny), Err(EINVAL));
+    assert_eq!(fill_affinity(&mut tiny, 4), Err(EINVAL));
+}
+
+#[test]
+fn affinity_is_bounded_by_the_caller_set() {
+    let mut set = [0u8; 8];
+    assert_eq!(fill_affinity(&mut set, 64), Ok(()));
+    assert!(set.iter().all(|byte| *byte == 0xff));
+    let mut one = [0u8; 8];
+    assert_eq!(fill_affinity(&mut one, 1), Ok(()));
+    assert_eq!(one, [1, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 #[test]
