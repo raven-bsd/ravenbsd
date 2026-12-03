@@ -2574,11 +2574,12 @@ version = "1.14.6"
 url = "https://mandoc.bsd.lv/snapshots/mandoc-1.14.6.tar.gz"
 sha256 = "8bf0d570f01e70a6e124884088870cbed7537f36328d512909eb10cd53179d9c"
 tarball = "mandoc-1.14.6.tar.gz"
-needs = []
+needs = ["zlib"]
 optional = false
 stresses = "`fts`, `regex`"
 configure = []
-flag_notes = {}
+flag_notes = { "needs = zlib" = "platform: ld(1) always links libz for the mandoc, man and demandoc programs; the staged zlib input supplies <zlib.h> and libz for the target link.", "cflags = -fPIC" = "platform: the Raven target link is PIE, so the package objects are compiled PIC." }
+cflags = ["-fPIC"]
 make_args = []
 jobs_make = 4
 tests = "none"
