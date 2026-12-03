@@ -168,3 +168,7 @@ pub fn enumerate_rp1(
     let mut config = config(registers_base, registers_length)?;
     discover(&mut config, Scan::single(RP1_BUS), window).map_err(PcieError::Discover)
 }
+
+#[cfg(test)]
+#[path = "pcie_ut.rs"]
+mod tests;
