@@ -9,26 +9,12 @@ pub mod uname;
 
 pub use hostname::{HOST_NAME_MAX, gethostname, sethostname};
 use raven_abi::errno::Errno;
+pub use raven_abi::sysinfo::SysInfo;
 pub use sysctl::{
     MIB_TABLE, ValueKind, sysctl, sysctl_mib_to_name, sysctl_name_to_mib, sysctlbyname,
     sysctlnametomib,
 };
 pub use uname::uname;
-
-/// The `SYSINFO*` record (PG-21).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SysInfo {
-    /// Configured CPUs.
-    pub cpus_conf: u32,
-    /// Online CPUs.
-    pub cpus_online: u32,
-    /// Total physical pages.
-    pub mem_total_pages: u64,
-    /// Free physical pages.
-    pub mem_free_pages: u64,
-    /// Boot time in nanoseconds since the epoch.
-    pub boot_time_ns: u64,
-}
 
 /// The fallback used until PG-21 lands: one CPU, 64 MiB total, 32 MiB free.
 pub const FALLBACK: SysInfo = SysInfo {
@@ -81,3 +67,7 @@ pub fn getloadavg() -> Result<(), Errno> {
 #[cfg(test)]
 #[path = "sysinfo_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "abi_profile_ut.rs"]
+mod abi_profile_tests;

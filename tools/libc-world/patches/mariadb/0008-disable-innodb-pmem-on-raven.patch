@@ -1,0 +1,17 @@
+Reason: platform: Raven has no persistent-memory device and its headers deliberately take the BSD branches (no Linux ifreq/mmap64 personality), so the memory-mapped redo log option, whose members are declared only for Linux/Windows, must stay off on this target
+Class: platform
+--- a/storage/innobase/CMakeLists.txt
++++ b/storage/innobase/CMakeLists.txt
+@@ -58,6 +58,12 @@
+   ENDIF()
+ ENDIF()
+ 
++# RavenBSD has no persistent-memory device and its headers take the BSD
++# branches, so the memory-mapped redo log configuration is not available.
++IF(CMAKE_C_COMPILER_TARGET MATCHES "ravenbsd")
++  SET(WITH_INNODB_PMEM OFF CACHE BOOL "Support memory-mapped InnoDB redo log" FORCE)
++ENDIF()
++
+ # Enable InnoDB's UNIV_DEBUG in debug builds
+ SET(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -DUNIV_DEBUG")
+ 

@@ -15,7 +15,7 @@ use crate::stdio::streams::streams;
 
 type ShellFile = File<crate::ffi::env::ShellEnv>;
 
-fn file(pointer: *mut c_void) -> Option<&'static ShellFile> {
+pub(crate) fn file(pointer: *mut c_void) -> Option<&'static ShellFile> {
     if pointer.is_null() {
         None
     } else {
@@ -564,6 +564,30 @@ pub(crate) unsafe extern "C" fn fileno_impl(stream: *mut c_void) -> c_int {
     }
 }
 
+/// `__fpending`: bytes written but not yet flushed, through the stdio engine.
+///
+/// # Safety
+/// `stream` is NULL or a FILE from this libc.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __fpending(stream: *mut c_void) -> usize {
+    file(stream).map_or(0, |target| raven_libc_stdio::ext::__fpending(target))
+}
+
+/// `__fpurge`: discard buffered input and output without writing.
+///
+/// # Safety
+/// `stream` is NULL or a FILE from this libc.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __fpurge(stream: *mut c_void) -> c_int {
+    let Some(target) = file(stream) else {
+        return 0;
+    };
+    match raven_libc_stdio::ext::__fpurge(target) {
+        Ok(()) => 0,
+        Err(error) => fail_int(error),
+    }
+}
+
 /// `perror`.
 ///
 /// # Safety
@@ -602,6 +626,26 @@ pub(crate) unsafe extern "C" fn fmemopen_impl(
         Some((buffer.cast::<u8>(), size))
     };
     match raven_libc_stdio::fmemopen(streams().state(), buffer, size, mode) {
+        Ok(pointer) => pointer,
+        Err(error) => fail_ptr(error),
+    }
+}
+
+/// `fopencookie`.
+///
+/// # Safety
+/// `mode` is NUL terminated; `io` carries the caller's cookie callbacks.
+pub(crate) unsafe extern "C" fn fopencookie_impl(
+    cookie: *mut c_void,
+    mode: *const c_char,
+    io: raven_libc_stdio::CookieIo,
+) -> *mut ShellFile {
+    if mode.is_null() {
+        return crate::ffi::ret::null(Errno::from_generated(raven_libc_abi::errno::EINVAL));
+    }
+    // SAFETY: the mode is NUL terminated.
+    let mode = unsafe { crate::ffi::cstr::slice(mode) };
+    match raven_libc_stdio::fopencookie(streams().state(), cookie, mode, io) {
         Ok(pointer) => pointer,
         Err(error) => fail_ptr(error),
     }

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132 RC1 green set: exactly the packages whose guest smoke row passed in
+# the six group result documents (K600-126..K600-131). A red row is in
+# `deferred.tsv` with its cause and follow-up ticket; nothing is staged from a
+# FAIL/DEFERRED row. The built image re-proves every package with the K600-123
+# installed smoke per group suite, and a group document that reports any of these
+# rows red is a hard error.
+#
+# name<TAB>source
+dash	K600-123 seed suite PASS (also K600-123 group-free package)
+grep	K600-127 group-b PASS
+gzip	K600-128 group-c PASS
+sed	K600-131 group-f PASS
+tar	K600-128 group-c PASS
+brotli	K600-127 group-b PASS
+diffutils	K600-127 group-b PASS
+libdeflate	K600-127 group-b PASS
+lua	K600-127 group-b PASS
+mbedtls	K600-127 group-b PASS
+pcre2	K600-127 group-b PASS
+dropbear	K600-128 group-c PASS
+mksh	K600-128 group-c PASS
+libtool	K600-128 group-c PASS
+which	K600-128 group-c PASS
+expat	K600-129 group-d PASS
+libgpg-error-libgcrypt	K600-130 group-e PASS
+cpio	K600-131 group-f PASS
+yasm	K600-131 group-f PASS

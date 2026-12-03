@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K661: the bootable dtrace diagnostic image. It is a separate profile and never
+# changes the release `0.1.0-ufs` console or boot path. The `shell` service set
+# gives the operator the serial `raven# ` console; the profile fragments stage the
+# dtrace utility and the controlled thread-id probe.
+
+name = "dtrace-diag"
+extends = "shell"
+
+[boot]
+cmdline = "console=ttyS0 loglevel=info"
+log_level = "info"

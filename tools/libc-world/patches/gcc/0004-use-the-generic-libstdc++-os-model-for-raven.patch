@@ -1,0 +1,16 @@
+Reason: platform: the Raven target C library is musl-derived and does not provide the glibc ctype table (__ctype_b_loc, _IS* bits), so select libstdc++'s portable generic OS model instead of os/gnu-linux; the generic ctype is the same model libstdc++ uses for musl targets
+Class: platform
+--- a/libstdc++-v3/configure.host
++++ b/libstdc++-v3/configure.host
+@@ -258,6 +258,11 @@
+   linux-musl*)
+     os_include_dir="os/generic"
+     ;;
++  linux-gnu*)
++    # RavenBSD: the target C library is musl-derived and has no glibc ctype
++    # table, so use libstdc++'s portable OS model.
++    os_include_dir="os/generic"
++    ;;
+   gnu* | linux* | kfreebsd*-gnu | uclinux*)
+     if [ "$uclibc" = "yes" ]; then
+       os_include_dir="os/uclibc"

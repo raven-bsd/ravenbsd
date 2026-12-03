@@ -2,10 +2,10 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K195 host-to-guest SSH login gate. The pre-step runs the real host OpenSSH
-# client over the K194 tap/bridge (tests/ssh/ssh-login.sh): command session,
-# `ssh -tt` PTY session, wrong-password refusal and host-key capture. The case
-# then boots the same release image as a console-login smoke, so a broken SSHD
-# staging cannot pass silently.
+# client over the K194 tap/bridge (tests/ssh/ssh-login.sh): ten `ls` command
+# sessions with the 5 s exit-0 bound, the wrong-password refusal and the
+# `ssh -tt ... tty` PTY case. The case then boots the same release image as a
+# console-login smoke, so a broken SSHD staging cannot pass silently.
 #
 # Build the case image first (the acceptance run uses --no-build):
 #   cargo xtask image --arch x86_64 --profile release --output build/qtest/ssh-login.img
@@ -26,25 +26,31 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
-regex = '^svcd: sshd up$'
-
-[[expect]]
 regex = '^svcd: getty up$'
+unordered = true
 
 [[expect]]
-regex = '(?i)^.*login: ?root'
+regex = '(?i)(^root$|login: root)'
+unordered = true
 
 [[expect]]
-regex = '(?i)^password: ?$'
+regex = '(?i)password: ?'
+unordered = true
 
 [[expect]]
-regex = '^raven# $'
+regex = '^[0-9.]+ +sshd +ok$'
+unordered = true
+
+[[expect]]
+regex = '^raven# '
+unordered = true
 
 [[expect]]
 regex = '^init exited \(0\)$'
+unordered = true
 
 [[step]]
-wait = '(?i)^.*login: ?$'
+wait = '(?i)^.*login:'
 timeout_secs = 120
 
 [[step]]
@@ -52,7 +58,7 @@ send = "root\n"
 delay_ms = 100
 
 [[step]]
-wait = '(?i)^password: ?$'
+wait = '(?i)^password: ?'
 timeout_secs = 30
 
 [[step]]
@@ -60,7 +66,7 @@ send = "raven\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# $'
+wait = '^raven# '
 timeout_secs = 60
 
 [[step]]

@@ -1,0 +1,36 @@
+Reason: platform: the FreeBSD-profile fcntl.h already defines struct file_handle and declares the handle-at calls, so the package's local syscall helpers take private names
+Class: platform
+diff -ruN a/lib/fs.c b/lib/fs.c
+--- a/lib/fs.c	2026-12-01 00:00:00.000000000 +0100
++++ b/lib/fs.c	2026-12-01 00:00:00.000000000 +0100
+@@ -31,23 +31,28 @@
+ 
+ 
+ #ifndef HAVE_HANDLE_AT
++#ifndef __ravenbsd__
+ struct file_handle {
+ 	unsigned handle_bytes;
+ 	int handle_type;
+ 	unsigned char f_handle[];
+ };
++#endif
+ 
+-static int name_to_handle_at(int dirfd, const char *pathname,
++static int raven_name_to_handle_at(int dirfd, const char *pathname,
+ 	struct file_handle *handle, int *mount_id, int flags)
+ {
+ 	return syscall(__NR_name_to_handle_at, dirfd, pathname, handle,
+ 		       mount_id, flags);
+ }
+ 
+-static int open_by_handle_at(int mount_fd, struct file_handle *handle, int flags)
++static int raven_open_by_handle_at(int mount_fd, struct file_handle *handle, int flags)
+ {
+ 	return syscall(__NR_open_by_handle_at, mount_fd, handle, flags);
+ }
++
++#define name_to_handle_at raven_name_to_handle_at
++#define open_by_handle_at raven_open_by_handle_at
+ #endif
+ 
+ /* return mount path of first occurrence of given fstype */
