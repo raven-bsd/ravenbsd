@@ -25,8 +25,14 @@ pub fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
     let info = SysInfo {
         cpus_conf: cpus,
         cpus_online: cpus,
-        mem_total_pages: stats.total_bytes / raven_abi::PAGE_SIZE as u64,
-        mem_free_pages: stats.free_bytes / raven_abi::PAGE_SIZE as u64,
+        mem_total_pages: stats
+            .total_bytes
+            .checked_div(raven_abi::PAGE_SIZE as u64)
+            .unwrap_or(0),
+        mem_free_pages: stats
+            .free_bytes
+            .checked_div(raven_abi::PAGE_SIZE as u64)
+            .unwrap_or(0),
         boot_time_ns: time::boot_realtime_ns(),
     };
     let destination = UserSlice::new(
