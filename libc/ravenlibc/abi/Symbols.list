@@ -60,6 +60,7 @@ acoshl
 acosl
 acospi
 addmntent
+adjfreq
 aio_cancel
 aio_cancel64
 aio_error
