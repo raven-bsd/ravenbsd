@@ -1204,8 +1204,8 @@ needs = ["libpcap", "lua", "pcre2", "zlib"]
 overlay = "nmap-liblinear.tar.gz"
 optional = false
 stresses = "raw sockets, `getaddrinfo`"
-configure = ["PYTHON=/usr/bin/python3", "--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
-flag_notes = {}
+configure = ["PYTHON=/usr/bin/python3", "--without-libssh2", "--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
+flag_notes = { "--without-libssh2" = "platform: the target world has no libssh2 package; the configure host probe must not enable the SSH2 NSE feature against the build machine headers." }
 configure_env = { PYTHON = "/usr/bin/python3" }
 make_args = ["PYTHON=/usr/bin/python3"]
 jobs_make = 4
