@@ -46,6 +46,9 @@ pub(crate) mod k602;
 #[path = "../netdb/ether_hostton.rs"]
 pub(crate) mod ether_hostton_host;
 
+pub(crate) mod adjtime;
+pub(crate) mod getdtablecount;
+
 pub(crate) const EINVAL: c_int = 22;
 pub(crate) const ENOMEM: c_int = 12;
 pub(crate) const ERANGE: c_int = 34;
@@ -144,6 +147,7 @@ pub(crate) const MAX_NAME: usize = 4096;
 
 pub mod addmntent;
 pub mod b64_ntop;
+pub mod b64_pton;
 pub mod backtrace;
 pub mod backtrace_symbols;
 pub mod backtrace_symbols_fd;

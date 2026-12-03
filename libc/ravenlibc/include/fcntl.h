@@ -55,7 +55,9 @@ struct flock {
 	pid_t l_pid;
 };
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+/* RavenBSD: FreeBSD <fcntl.h> declares these unconditionally; keep the base
+ * POSIX calls visible in a strict C build. */
 int creat(const char *, mode_t);
 int fcntl(int, int, ...);
 int open(const char *, int, ...);

@@ -1878,6 +1878,11 @@ obstack_finish
 obstack_free
 fgetgrent
 fgetpwent
+# --- K630 package compatibility ---
+adjtime
+b64_pton
+getdtablecount
+malloc_conceal
 # private
 __raven_init_main_thread
 __raven_libc_init
