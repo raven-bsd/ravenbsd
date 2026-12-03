@@ -892,6 +892,7 @@ lutimes
 madvise
 makecontext
 malloc
+malloc_trim
 malloc_usable_size
 mblen
 mbrlen
