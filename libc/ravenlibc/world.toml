@@ -2739,6 +2739,7 @@ tarball = "bc_1.07.1.orig.tar.gz"
 needs = ["readline"]
 optional = false
 stresses = "`strtod`, `printf`, readline"
+cflags = ["-fPIC"]
 configure = []
 flag_notes = {}
 make_args = []
