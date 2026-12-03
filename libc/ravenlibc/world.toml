@@ -3080,11 +3080,12 @@ version = "8.2504.0-1+deb13u2"
 url = "http://deb.debian.org/debian/pool/main/r/rsyslog/rsyslog_8.2504.0.orig.tar.gz"
 sha256 = "5092a20ed40987c74cc604ebfcd6c749e47eb9fc34adc1c2637e6553e7f047ab"
 tarball = "rsyslog_8.2504.0.orig.tar.gz"
-needs = []
+needs = ["curl", "e2fsprogs", "libestr", "libfastjson", "libgpg-error", "libgpg-error-libgcrypt", "openssl", "zlib"]
 optional = false
 stresses = "`syslog`, sockets, `strftime`"
-configure = []
-flag_notes = {}
+cflags = ["-fPIC"]
+configure = ["ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson"]
+flag_notes = { "ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config" = "platform: configure looks up libgcrypt-config on PATH; point the cache at the staged target libgcrypt instead of disabling log encryption.", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson" = "platform: the libfastjson pkg-config Cflags keep the upstream /usr prefix, so the staged include subdirectory is passed explicitly.", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson" = "platform: point the JSON library at the staged target prefix." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3754,6 +3755,42 @@ needs = ["gmp", "mpfr"]
 optional = false
 stresses = "`gmp`, `mpfr`, complex arithmetic, configure probes"
 configure = ["--with-gmp={dep:gmp}", "--with-mpfr={dep:mpfr}"]
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 209
+name = "libestr"
+tier = 2
+build = "ac"
+version = "0.1.11"
+url = "http://deb.debian.org/debian/pool/main/libe/libestr/libestr_0.1.11.orig.tar.gz"
+sha256 = "46632b2785ff4a231dcf241eeb0dcb5fc0c7d4da8ee49cf5687722cdbe8b2024"
+tarball = "libestr_0.1.11.orig.tar.gz"
+needs = []
+optional = false
+stresses = "string escaping, shared library"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 211
+name = "libfastjson"
+tier = 2
+build = "ac"
+version = "1.2609.0"
+url = "http://deb.debian.org/debian/pool/main/libf/libfastjson/libfastjson_1.2609.0.orig.tar.gz"
+sha256 = "7cd6f78c1c07f4140f6976a9a0e0048bcaa7292329c6ac2c0e070383d83d8edd"
+tarball = "libfastjson_1.2609.0.orig.tar.gz"
+needs = []
+optional = false
+stresses = "JSON parsing, shared library"
+configure = []
 flag_notes = {}
 make_args = []
 jobs_make = 4
