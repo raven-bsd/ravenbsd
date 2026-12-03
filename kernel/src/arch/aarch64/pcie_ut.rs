@@ -140,6 +140,22 @@ fn memory_window_matches_the_pi4_dtb_range() {
 }
 
 #[test]
+fn memory_window_end_high_covers_the_last_byte() {
+    // A window ending across a 4 GiB boundary: the donor end-high field is the end address,
+    // not the start address (NetBSD bcmstb_setwin writes `base` there; FreeBSD is the oracle).
+    assert_eq!(
+        memory_window(0x1_0000_0000, 0xFFFF_0000, 0x2_0000),
+        Some(MemoryWindow {
+            bus_low: 0,
+            bus_high: 1,
+            cpu_low: 0xFFF0,
+            cpu_start_high: 0,
+            cpu_end_high: 1,
+        })
+    );
+}
+
+#[test]
 fn memory_window_rejects_empty_and_overflowing_windows() {
     assert_eq!(memory_window(0, 0, 0), None);
     assert_eq!(memory_window(0, u64::MAX, 2), None);
