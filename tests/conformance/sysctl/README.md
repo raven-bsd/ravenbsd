@@ -34,8 +34,8 @@ uses the 64 KiB segment alignment its loader expects.
 | `kern.argmax` | 1,8 | `CTLTYPE_INT`, 4 bytes | read | `limits::ARG_MAX` |
 | `hw.machine` | 6,1 | string incl NUL | read | `uname().machine` |
 | `hw.model` | 6,2 | string | read | no authoritative CPU-model provider: `ENOENT` |
-| `hw.ncpu` | 6,3 | `CTLTYPE_INT`, 4 bytes | read | `SYSINFO.cpus_online`; `ENOENT` until PG-21 wires `SYSINFO` |
-| `hw.physmem` | 6,5 | `CTLTYPE_ULONG`, 8 bytes | read | `SYSINFO.mem_total_pages * page size`; `ENOENT` until PG-21 |
+| `hw.ncpu` | 6,3 | `CTLTYPE_INT`, 4 bytes | read | `SYSINFO.cpus_online` |
+| `hw.physmem` | 6,5 | `CTLTYPE_ULONG`, 8 bytes | read | `SYSINFO.mem_total_pages * page size` |
 | `hw.pagesize` | 6,7 | `CTLTYPE_INT`, 4 bytes | read | the OS page size (4096) |
 
 A too-small buffer copies as many bytes as fit, returns `ENOMEM`, and reports the copied byte count
@@ -54,9 +54,9 @@ caller's element count on `ENOMEM`, matching FreeBSD's wrapper.
 `guard-page`.
 
 The dynamic row compares `sysctl` with independent providers in the same boot: `uname`,
-`gethostname`, and `sysconf` (`_SC_ARG_MAX`, `_SC_PAGESIZE`). `hw.ncpu` and `hw.physmem` are
-declared but have no `SYSINFO` provider until PG-21, so the row requires `ENOENT` for both rather
-than comparing a fabricated fallback. The canary row checks the bytes outside the reported length;
+`gethostname`, and `sysconf` (`_SC_ARG_MAX`, `_SC_PAGESIZE`, `_SC_NPROCESSORS_ONLN`,
+`_SC_PHYS_PAGES`). `hw.ncpu` and `hw.physmem` are compared against the same-time `sysconf`
+values, not a hardcoded machine size. The canary row checks the bytes outside the reported length;
 the guard-page row places a value exactly at a `PROT_NONE` boundary so an overrun faults the probe.
 
 A non-NULL invalid address is a caller contract violation on Raven: `sysctl` is a libc function in
@@ -77,8 +77,10 @@ the correct product each targeted row is red, so each mutation section ends with
   `userland_sysctl`, `sysctl_old_user`, `sysctl_root`, `sysctl_handle_int`,
   `sysctl_handle_string`, `sysctl_sysctl_name2oid`), `sys/kern/kern_mib.c`
   (`KERN_ARGMAX`, `HW_NCPU`, `HW_PAGESIZE`, `HW_PHYSMEM`, `sysctl_hostname`,
-  `sysctl_hostid`), `lib/libc/gen/{sysctl,sysctlbyname,sysctlnametomib}.c`, and the
-  `sysctl(3)` manual. Read for behaviour; no C code is copied or translated.
+  `sysctl_hostid`), `lib/libc/gen/{sysctl,sysctlbyname,sysctlnametomib}.c`, `sys/sys/utsname.h`
+  (`struct utsname`, five `_SYS_NAMELEN` fields), `include/unistd.h` (`_SC_ARG_MAX`,
+  `_SC_PAGESIZE`, `_SC_NPROCESSORS_ONLN`, `_SC_PHYS_PAGES`), `sys/sys/mman.h` (`MAP_ANON`),
+  and the `sysctl(3)` manual. Read for behaviour; no C code is copied or translated.
 - NetBSD `36eddebcc36cb0775aa2962005b9c05419a6ff01`: `lib/libc/gen/sysctlnametomib.c` and
   `sysctlgetmibinfo.c` for the name-to-MIB shape. Not the native ABI.
 - Illumos and Linux have no equivalent public BSD MIB contract; no donor expression is used.

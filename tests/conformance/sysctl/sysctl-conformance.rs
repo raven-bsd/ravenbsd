@@ -56,14 +56,16 @@ const EFAULT: c_int = 14;
 const EINVAL: c_int = 22;
 
 // FreeBSD `unistd.h` `_SC_*` selectors used by the independent provider comparison.
-const SC_ARG_MAX: c_int = 0;
-const SC_PAGESIZE: c_int = 30;
+const SC_ARG_MAX: c_int = 1;
+const SC_PAGESIZE: c_int = 47;
+const SC_NPROCESSORS_ONLN: c_int = 58;
+const SC_PHYS_PAGES: c_int = 121;
 
 const PROT_NONE: c_int = 0x0;
 const PROT_READ: c_int = 0x1;
 const PROT_WRITE: c_int = 0x2;
 const MAP_PRIVATE: c_int = 0x2;
-const MAP_ANON: c_int = 0x20;
+const MAP_ANON: c_int = 0x1000;
 
 /// The declared name -> numeric MIB table.
 const MIB_CASES: [(&[u8], &[c_int]); 12] = [
@@ -81,25 +83,24 @@ const MIB_CASES: [(&[u8], &[c_int]); 12] = [
     (b"hw.pagesize\0", &[CTL_HW, HW_PAGESIZE]),
 ];
 
+/// FreeBSD `struct utsname`: five `_SYS_NAMELEN` (256) fields, no `domainname`.
 #[repr(C)]
 struct Utsname {
-    sysname: [u8; 65],
-    nodename: [u8; 65],
-    release: [u8; 65],
-    version: [u8; 65],
-    machine: [u8; 65],
-    domainname: [u8; 65],
+    sysname: [u8; 256],
+    nodename: [u8; 256],
+    release: [u8; 256],
+    version: [u8; 256],
+    machine: [u8; 256],
 }
 
 impl Utsname {
     const fn zeroed() -> Self {
         Self {
-            sysname: [0; 65],
-            nodename: [0; 65],
-            release: [0; 65],
-            version: [0; 65],
-            machine: [0; 65],
-            domainname: [0; 65],
+            sysname: [0; 256],
+            nodename: [0; 256],
+            release: [0; 256],
+            version: [0; 256],
+            machine: [0; 256],
         }
     }
 }
@@ -147,7 +148,7 @@ fn errno() -> c_int {
     unsafe { *__error() }
 }
 
-fn field_bytes(field: &[u8; 65]) -> &[u8] {
+fn field_bytes(field: &[u8; 256]) -> &[u8] {
     let mut end = 0usize;
     while end < field.len() && field[end] != 0 {
         end += 1;
@@ -250,6 +251,13 @@ fn decode_i32(value: &[u8], length: usize) -> Option<i32> {
     Some(i32::from_ne_bytes(value.get(..4)?.try_into().ok()?))
 }
 
+fn decode_u64(value: &[u8], length: usize) -> Option<u64> {
+    if length != 8 {
+        return None;
+    }
+    Some(u64::from_ne_bytes(value.get(..8)?.try_into().ok()?))
+}
+
 fn text_equals(value: &[u8], length: usize, field: &[u8]) -> bool {
     let Some(slot) = value.get(..length) else {
         return false;
@@ -328,7 +336,8 @@ fn row_sizing(state: &mut State) {
         (b"hw.physmem\0".as_slice(), 8),
         (b"hw.pagesize\0".as_slice(), 4),
     ] {
-        let unsupported = name == b"hw.model\0" || name == b"hw.ncpu\0" || name == b"hw.physmem\0";
+        // `hw.model` has no authoritative CPU-model provider; the other rows have one.
+        let unsupported = name == b"hw.model\0";
         match size_of_name(name) {
             Ok(size) => {
                 if unsupported {
@@ -684,23 +693,38 @@ fn row_dynamic_provider(state: &mut State) {
     let pagesize = unsafe { sysconf(SC_PAGESIZE) };
     // SAFETY: `sysconf` takes only the selector.
     let arg_max = unsafe { sysconf(SC_ARG_MAX) };
+    // SAFETY: `sysconf` takes only the selector.
+    let cpus_online = unsafe { sysconf(SC_NPROCESSORS_ONLN) };
+    // SAFETY: `sysconf` takes only the selector.
+    let phys_pages = unsafe { sysconf(SC_PHYS_PAGES) };
     let pages = read_name_value::<8>(b"hw.pagesize\0")
         .ok()
         .and_then(|(value, length)| decode_i32(&value, length));
     let argmax = read_name_value::<8>(b"kern.argmax\0")
         .ok()
         .and_then(|(value, length)| decode_i32(&value, length));
-    let ncpu_unsupported = size_of_name(b"hw.ncpu\0").err() == Some(ENOENT);
-    let physmem_unsupported = size_of_name(b"hw.physmem\0").err() == Some(ENOENT);
+    let ncpu = read_name_value::<8>(b"hw.ncpu\0")
+        .ok()
+        .and_then(|(value, length)| decode_i32(&value, length));
+    let physmem = read_name_value::<8>(b"hw.physmem\0")
+        .ok()
+        .and_then(|(value, length)| decode_u64(&value, length));
+    let expected_physmem = if pagesize > 0 && phys_pages >= 0 {
+        u64::try_from(phys_pages)
+            .ok()
+            .and_then(|pages| pages.checked_mul(u64::try_from(pagesize).ok()?))
+    } else {
+        None
+    };
     let nums_okay = pages == Some(i32::try_from(pagesize).unwrap_or(-1))
         && argmax == Some(i32::try_from(arg_max).unwrap_or(-1))
-        && ncpu_unsupported
-        && physmem_unsupported;
+        && ncpu == Some(i32::try_from(cpus_online).unwrap_or(-1))
+        && physmem == expected_physmem;
     if !nums_okay {
         conformance::note(
             state,
             format_args!(
-                "dynamic nums pagesize={pages:?}/{pagesize} argmax={argmax:?}/{arg_max} ncpu_unsupported={ncpu_unsupported} physmem_unsupported={physmem_unsupported}"
+                "dynamic nums pagesize={pages:?}/{pagesize} argmax={argmax:?}/{arg_max} ncpu={ncpu:?}/{cpus_online} physmem={physmem:?}/{expected_physmem:?}"
             ),
         );
     }
