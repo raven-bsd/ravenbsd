@@ -1001,6 +1001,7 @@ RAVEN_1.0 {
 		# --- math predicate (P1e) ---
 		isinf;
 		# --- time (C60b) ---
+		adjfreq;
 		asctime;
 		clock;
 		clock_getcpuclockid;
@@ -1089,6 +1090,7 @@ RAVEN_1.0 {
 		ngettext;
 		nl_langinfo;
 		nl_langinfo_l;
+		rpmatch;
 		setlocale;
 		textdomain;
 		uselocale;
@@ -1476,7 +1478,10 @@ RAVEN_1.0 {
 		ns_put32;
 		ns_skiprr;
 		res_init;
+		res_mkquery;
 		res_query;
+		res_search;
+		res_send;
 		# --- pwd ---
 		endpwent;
 		getpwent;
@@ -1946,6 +1951,14 @@ RAVEN_1.0 {
 		# --- K627 stdio_ext exports ---
 		__fpending;
 		__fpurge;
+		# --- K600-207 package-pool shared gaps ---
+		_obstack_begin;
+		_obstack_newchunk;
+		getpeerucred;
+		innetgr;
+		obstack_alloc;
+		obstack_finish;
+		obstack_free;
 };
 
 RAVENprivate_1.0 {

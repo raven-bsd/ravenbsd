@@ -60,6 +60,7 @@ acoshl
 acosl
 acospi
 addmntent
+adjfreq
 aio_cancel
 aio_cancel64
 aio_error
@@ -1269,7 +1270,10 @@ rename
 renameat
 renameat2
 res_init
+res_mkquery
 res_query
+res_search
+res_send
 rewind
 rewinddir
 rindex
@@ -1283,6 +1287,7 @@ round
 roundeven
 roundf
 roundl
+rpmatch
 rsqrt
 rsqrtf
 rw_rdlock
@@ -1860,6 +1865,13 @@ sbrk
 valloc
 b64_ntop
 gettid
+_obstack_begin
+_obstack_newchunk
+getpeerucred
+innetgr
+obstack_alloc
+obstack_finish
+obstack_free
 # private
 __raven_init_main_thread
 __raven_libc_init

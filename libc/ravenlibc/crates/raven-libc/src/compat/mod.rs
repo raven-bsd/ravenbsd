@@ -66,10 +66,9 @@ unsafe extern "C" {
 
 /// Set `errno`.
 pub(crate) unsafe fn set_errno(value: c_int) {
-    // SAFETY: `__errno_location` returns this thread's valid errno cell.
-    unsafe {
-        *__errno_location() = value;
-    }
+    // The shell's `__errno_location` returns this same cell; write it directly so a host unit
+    // test observes exactly the value the target would.
+    crate::ffi::errno::set_raw(value);
 }
 
 /// Return the C failure value with `ENOSYS` set, for the unimplemented pty entry points.
@@ -158,6 +157,7 @@ pub mod cgetnum;
 pub mod cgetset;
 pub mod cgetstr;
 pub mod cgetustr;
+pub mod copy_file_range;
 pub mod crypt;
 pub mod crypt_r;
 pub mod devname;
@@ -177,6 +177,7 @@ pub mod getdomainname;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
+pub mod getpeerucred;
 pub mod gettid;
 pub mod getttyent;
 pub mod getttynam;
@@ -189,6 +190,7 @@ pub mod getutxline;
 pub mod grantpt;
 pub mod hasmntopt;
 pub mod humanize_number;
+pub mod innetgr;
 pub mod login_tty;
 pub mod mallinfo;
 pub mod mallinfo2;
@@ -196,6 +198,7 @@ pub mod mntent_state;
 pub mod mremap;
 pub mod ntp_adjtime;
 pub mod nvis;
+pub mod obstack;
 pub mod openpty;
 pub mod pidfile;
 pub mod posix_openpt;
@@ -307,6 +310,19 @@ pub mod tcgetwinsize;
 pub mod tcsendbreak;
 pub mod tcsetwinsize;
 pub mod tty_ipc_state;
+
+/// Release every chunk and object at or above `obj`.
+///
+/// The K4 archive rule counts C text symbols per member; the begin/grow/alloc/finish family
+/// already fills `compat/obstack.rs`, so the free entry point lives here.
+///
+/// # Safety
+/// `obstack` is a live initialised obstack; `obj` is null or points into it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obstack_free(obstack: *mut obstack::Obstack, obj: *mut c_void) {
+    // SAFETY: the caller's obstack contract.
+    unsafe { obstack::free_impl(obstack, obj) }
+}
 
 /// The C `FILE` type (opaque to this shell; the stdio crate owns its layout).
 pub(crate) type File = c_void;

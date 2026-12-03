@@ -116,6 +116,9 @@ pub struct Package {
     /// Extra environment variables for the configure step (cross-build markers).
     #[serde(default)]
     pub configure_env: BTreeMap<String, String>,
+    /// Let the environment win over the package Makefile (`make -e`).
+    #[serde(default)]
+    pub make_e: bool,
     /// Reason for every disabled feature or cached probe.
     #[serde(default)]
     pub flag_notes: BTreeMap<String, String>,

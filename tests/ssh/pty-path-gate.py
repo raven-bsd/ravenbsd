@@ -245,7 +245,21 @@ def main() -> int:
             for line in table:
                 print(f"PTY-PATH-GATE {LABEL} ps-row {line}", flush=True)
 
-    after_metrics = metrics_snapshot(3.0)
+    after_metrics = None
+    # `k449-metrics=2` prints once per two seconds and `ssh` returns before the server-side
+    # session tree finishes exiting. Poll until the process count is back at the baseline: a
+    # genuinely unreaped child never returns, so this still fails a real orphan after the
+    # settle window; it only stops counting a session that is still tearing down.
+    settle_deadline = time.monotonic() + 8.0
+    while time.monotonic() < settle_deadline:
+        sample = metrics_snapshot()
+        if (sample is not None and baseline_metrics is not None
+                and sample[0] <= baseline_metrics[0]):
+            after_metrics = sample
+            break
+        time.sleep(0.5)
+    if after_metrics is None:
+        after_metrics = metrics_snapshot()
     after_rows, after_child, table = ps_snapshot()
     if EXPECT_METRICS and after_metrics is None:
         failures.append("k449 after sample missing")

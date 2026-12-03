@@ -1021,9 +1021,11 @@ optional = false
 stresses = "raw sockets, `ioctl`, `getifaddrs`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["COPTS=-DHAVE_BSD_NETWORK=1"]
+make_e = true
 jobs_make = 4
 tests = "none"
+cflags = ["-DHAVE_BSD_NETWORK=1"]
 
 [[package]]
 n = 56
@@ -1197,10 +1199,11 @@ version = "7.95+dfsg-3"
 url = "http://deb.debian.org/debian/pool/main/n/nmap/nmap_7.95+dfsg.orig.tar.xz"
 sha256 = "9d8eeeafc4659c7318281abbf561de5e0dc8b127e25c5722fd2775ed89bfb2b1"
 tarball = "nmap_7.95+dfsg.orig.tar.xz"
-needs = ["libpcap"]
+needs = ["libpcap", "lua", "pcre2", "zlib"]
+overlay = "nmap-liblinear.tar.gz"
 optional = false
 stresses = "raw sockets, `getaddrinfo`"
-configure = []
+configure = ["--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -2968,7 +2971,7 @@ version = "1:2.4.1+dfsg1-6+deb13u7"
 url = "http://deb.debian.org/debian/pool/main/d/dovecot/dovecot_2.4.1+dfsg1.orig.tar.gz"
 sha256 = "fb188603f419ed7aaa07794a8692098c3ec2660bb9c67d0efe24948cbb32ae00"
 tarball = "dovecot_2.4.1+dfsg1.orig.tar.gz"
-needs = []
+needs = ["openssl", "zlib"]
 optional = false
 stresses = "`mmap`, `flock`, `iconv`, `dlopen`"
 configure = []
@@ -3259,7 +3262,7 @@ version = "1.0.20+ds-7"
 url = "http://deb.debian.org/debian/pool/main/s/sysbench/sysbench_1.0.20+ds.orig.tar.gz"
 sha256 = "9a2d8f1b7474d7956ec6ca69301ed0e4f916295d2d7d400f0622caf8c0c34da7"
 tarball = "sysbench_1.0.20+ds.orig.tar.gz"
-needs = []
+needs = ["luajit"]
 optional = false
 stresses = "`pthread`, `mmap`"
 configure = []

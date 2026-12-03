@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+ *
+ * php-cli header probe: the package compiles the BSD
+ * posix_spawn_file_actions_addchdir() name and the off64_t cookie seeker
+ * under the GNU source environment. Both must be declared by the sysroot.
+ */
+#include <spawn.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+int php_cli_header_probe(posix_spawn_file_actions_t *actions, off64_t *offset)
+{
+	*offset = 0;
+	return posix_spawn_file_actions_addchdir(actions, ".");
+}
