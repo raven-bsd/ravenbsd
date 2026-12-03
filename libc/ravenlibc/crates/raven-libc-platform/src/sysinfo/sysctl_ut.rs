@@ -128,6 +128,15 @@ fn write_text_value() {
 }
 
 #[test]
+fn numeric_hostname_write_reaches_the_provider() {
+    let platform = platform();
+    sysctl(&platform, &[CTL_KERN, KERN_HOSTNAME], None, Some(b"s744")).expect("write");
+    let mut buffer = [0u8; 32];
+    let length = sysctlbyname(&platform, b"kern.hostname", Some(&mut buffer), None).expect("read");
+    assert_eq!(&buffer[..length], b"s744");
+}
+
+#[test]
 fn numeric_sysctl_matches_the_name_form() {
     let platform = platform();
     let mut buffer = [0u8; 4];

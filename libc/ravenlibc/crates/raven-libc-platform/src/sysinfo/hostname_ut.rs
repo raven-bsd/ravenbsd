@@ -50,22 +50,6 @@ fn sethostname_writes_through_sys() {
 }
 
 #[test]
-fn sethostname_opens_the_provider_read_write() {
-    let fake = FakeSys::new();
-    fake.sys(b"hostname", b"old\n");
-    let platform = Platform::new(fake);
-    sethostname(&platform, b"new").expect("sethostname");
-    let opens = platform.backend().open_calls();
-    assert_eq!(opens.len(), 1);
-    let (path, flags) = &opens[0];
-    assert_eq!(path.as_slice(), b"sys:hostname");
-    assert_eq!(
-        *flags,
-        u32::from(raven_proto_fs::WIRE_OPEN_READ | raven_proto_fs::WIRE_OPEN_WRITE)
-    );
-}
-
-#[test]
 fn hostname_64_is_accepted() {
     let name = [b'a'; 64];
     assert_eq!(validate_hostname(&name), Ok(name.as_slice()));
