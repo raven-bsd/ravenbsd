@@ -2150,7 +2150,7 @@ tests = "none"
 n = 117
 name = "harfbuzz"
 tier = 3
-build = "me"
+build = "cm"
 version = "10.2.0"
 url = "https://github.com/harfbuzz/harfbuzz/archive/refs/tags/10.2.0.tar.gz"
 sha256 = "11749926914fd488e08e744538f19329332487a6243eec39ef3c63efa154a578"
@@ -2158,8 +2158,8 @@ tarball = "harfbuzz-10.2.0.tar.gz"
 needs = []
 optional = false
 stresses = "C++ runtime"
-configure = []
-flag_notes = {}
+configure = ["-DBUILD_SHARED_LIBS=ON"]
+flag_notes = { "-DBUILD_SHARED_LIBS=ON" = "platform: DR-74 shared runtime; harfbuzz installs the shared library the pool links" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2338,8 +2338,8 @@ tarball = "benchmark-1.10.0.tar.gz"
 needs = []
 optional = false
 stresses = "`clock_gettime`, `sched_getaffinity`"
-configure = []
-flag_notes = {}
+configure = ["-DBENCHMARK_ENABLE_TESTING=OFF", "-DBENCHMARK_ENABLE_WERROR=OFF", "-DCMAKE_CXX_FLAGS=-fPIC"]
+flag_notes = { "-DBENCHMARK_ENABLE_TESTING=OFF" = "platform: the package tests need gtest, which is not a staged input of this row; the lane builds and installs the benchmark libraries.", "-DBENCHMARK_ENABLE_WERROR=OFF" = "platform: the package's -Werror policy turns the staged libc++ filesystem header sign-conversion diagnostic into a build failure.", "-DCMAKE_CXX_FLAGS=-fPIC" = "platform: the Raven target link is PIE, so the package objects are compiled PIC." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2702,6 +2702,7 @@ version = "0.27.0"
 url = "https://github.com/sharkdp/bat/archive/refs/tags/v0.27.0.tar.gz"
 sha256 = "e7da57c30a7bf3c731bbc95d0be29ef14bab9e26ef8f0871df8ccaee241678dc"
 tarball = "bat-0.27.0.tar.gz"
+overlay = "bat-0.27.0-vendor.tar.gz"
 needs = []
 optional = false
 stresses = "`iconv`, libgit2"

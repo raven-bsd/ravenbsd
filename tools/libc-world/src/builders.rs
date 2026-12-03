@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The six implemented builders: command vectors only, no process spawn here (section 4.5).
+//! The implemented builders: command vectors only, no process spawn here (section 4.5).
 
 use std::path::{Path, PathBuf};
 
@@ -167,6 +167,7 @@ pub fn plan(
         "mk" => Ok(make_only(package, ctx, src, dest, jobs)),
         "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
+        "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         "b2" => b2(package, ctx, src, build, dest, jobs),
         other => bail!("builder-not-implemented:{other}"),
     }
@@ -500,6 +501,103 @@ fn build_script(
         ));
     }
     steps
+}
+
+/// A Cargo row (`ca`): build the named release binary for the Raven target and install it.
+///
+/// The Row's package name is the binary name. The Raven target is static-only, so the
+/// generated command links the sysroot `libc.a` and startup objects explicitly, exactly as
+/// `cargo xtask build uutils` does for the in-tree Rust userland.
+fn cargo_app(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    jobs: u32,
+) -> Result<Vec<PlannedStep>> {
+    let home = match std::env::var("HOME") {
+        Ok(value) => value,
+        Err(_) => bail!("HOME is not set for the cargo builder"),
+    };
+    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
+    let rustup_home = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{home}/.rustup"));
+    let libdir = ctx.sysroot.join("usr/lib");
+    let root = ctx
+        .sysroot
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let linker = root
+        .join("userland/linker")
+        .join(format!("{}.ld", ctx.arch));
+    let mut rustflags = String::from(
+        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C relocation-model=static",
+    );
+    if ctx.arch == "x86_64" {
+        rustflags.push_str(" -C code-model=small");
+    }
+    for object in ["crt1.o", "crti.o", "libc.a", "crtn.o"] {
+        rustflags.push_str(&format!(" -C link-arg={}", libdir.join(object).display()));
+    }
+    rustflags.push_str(&format!(" -C link-arg=-T{}", linker.display()));
+    let target_env = ctx.triple.replace('-', "_");
+    let build_step = PlannedStep::new(
+        "build",
+        "cargo",
+        vec![
+            "+ravenbsd".to_string(),
+            "build".to_string(),
+            "--release".to_string(),
+            "--locked".to_string(),
+            "--offline".to_string(),
+            "--target".to_string(),
+            ctx.triple.clone(),
+            "--bin".to_string(),
+            package.name.clone(),
+            "--manifest-path".to_string(),
+            src.join("Cargo.toml").display().to_string(),
+            "--target-dir".to_string(),
+            build.display().to_string(),
+            "--jobs".to_string(),
+            jobs.to_string(),
+        ],
+        src,
+    )
+    .with_env("CARGO_HOME", cargo_home)
+    .with_env("RUSTUP_HOME", rustup_home)
+    .with_env("CARGO_NET_OFFLINE", "true")
+    .with_env(
+        &format!("CC_{target_env}"),
+        ctx.wrapper.display().to_string(),
+    )
+    .with_env(
+        &format!("CXX_{target_env}"),
+        ctx.cxx_wrapper.display().to_string(),
+    )
+    .with_env(&format!("AR_{target_env}"), ctx.ar.clone())
+    .with_env(&format!("RANLIB_{target_env}"), ctx.ranlib.clone())
+    .with_env(
+        &format!("CARGO_TARGET_{}_RUSTFLAGS", target_env.to_uppercase()),
+        rustflags,
+    );
+    let binary = build.join(&ctx.triple).join("release").join(&package.name);
+    let installed = dest.join("usr/bin").join(&package.name);
+    let install_step = PlannedStep::new(
+        "install",
+        "install",
+        vec![
+            "-D".to_string(),
+            "-m".to_string(),
+            "0555".to_string(),
+            binary.display().to_string(),
+            installed.display().to_string(),
+        ],
+        src,
+    );
+    Ok(vec![build_step, install_step])
 }
 
 /// The `target-os` spelling Boost.Build understands for the host alias.
