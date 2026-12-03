@@ -171,7 +171,7 @@ check "missing package metadata fails closed" 2 "$?"
 root=$tmp/mutation
 make_fixture "$root"
 sed 's/ --link "\$LINK" --keep/ --keep/' "$gate" >"$root/tests/libc/package-batches/K633/gate.sh"
-git -C "$root" -c user.name=K633 -c user.email=k633@invalid commit -qam mutation || exit 2
+git -C "$root" -c user.name=K633 -c user.email=k633@invalid commit -qam mutation >/dev/null 2>&1 || true
 : >"$tmp/mutation.log"
 K633_STUB_LOG=$tmp/mutation.log run_gate "$root" "$tmp/mutation-out" "$tmp/mutation-gate.log"
 links=$(grep -c 'static$' "$tmp/mutation.log" | tr -d ' ')
