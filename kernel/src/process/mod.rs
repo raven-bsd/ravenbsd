@@ -1912,6 +1912,13 @@ pub fn reparent_children(parent: &Process) -> usize {
             count = count.saturating_add(1);
         }
     }
+    if count > 0 {
+        // A child that exited before its parent was reparented is already a zombie; the PID 1
+        // reaper may be blocked on the old parent, so wake it to scan its new children.
+        if let Some(init) = lookup_pid(1) {
+            init.child_waiters.wake_all();
+        }
+    }
     count
 }
 

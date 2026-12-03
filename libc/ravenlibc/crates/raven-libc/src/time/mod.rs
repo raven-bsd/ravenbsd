@@ -248,6 +248,7 @@ pub unsafe extern "C" fn mktime_z(handle: *mut TzHandle, tm: *mut AbiTm) -> c_lo
     }
 }
 
+mod adjfreq;
 pub(crate) mod alarm;
 mod asctime;
 mod asctime_r;
