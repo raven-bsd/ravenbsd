@@ -682,12 +682,14 @@ fn row_robust_owner_died(state: &mut State) {
         );
         return;
     };
-    let waited = spin_until(|| ROBUST_WAIT_RC.load(Ordering::SeqCst) != i32::MIN);
+    // The waiter publishes its result before returning, so joining it is the exact completion
+    // barrier; a timed spin here raced the scheduler under four-CPU load.
     join(waiter);
     // The owner never returns through libc; it leaves through THREAD_EXIT_EX, so it is not
     // joined.  Its pthread control block is process-lifetime state in this one-shot probe.
     let _ = owner;
     let wait_rc = ROBUST_WAIT_RC.load(Ordering::SeqCst);
+    let waited = wait_rc != i32::MIN;
     let word = robust_word().load(Ordering::SeqCst);
     let extra = futex(robust_word(), FUTEX_WAKE, 1, 0);
     let pass = owner_armed && waited && wait_rc == 0 && word == OWNER_DIED && extra == 0;
