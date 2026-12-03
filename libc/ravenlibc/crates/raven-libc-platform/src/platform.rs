@@ -2128,13 +2128,17 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     /// Write one `sys:` file, appending a newline for the decimal text protocol.
+    ///
+    /// The `sys:` provider refuses an open without `OPEN_READ` (`sysd` returns `EACCES`), so the
+    /// write handle is opened read-write even though only the write side is used.
     pub(crate) fn write_sys(&self, path: &[u8], value: &[u8]) -> Result<(), Errno> {
         let mut full = Vec::with_capacity(path.len() + 4);
         full.extend_from_slice(b"sys:");
         full.extend_from_slice(path);
-        let handle = self
-            .backend
-            .open(&full, u32::from(raven_proto_fs::WIRE_OPEN_WRITE))?;
+        let handle = self.backend.open(
+            &full,
+            u32::from(raven_proto_fs::WIRE_OPEN_READ | raven_proto_fs::WIRE_OPEN_WRITE),
+        )?;
         let mut payload = value.to_vec();
         if !payload.ends_with(b"\n") {
             payload.push(b'\n');
