@@ -1,0 +1,16 @@
+Reason: platform: dovecot's autoconf epoll probe runs a target program and aborts a cross build; link the same probe against the target sysroot when cross_compiling, so epoll_create presence decides the ioloop and no target code is executed
+Class: platform
+--- a/configure
++++ b/configure
+@@ -21418,6 +21418,7 @@
+       if test "$cross_compiling" = yes; then :
+-  { { $as_echo "$as_me:${as_lineno-$LINENO}: error: in \`$ac_pwd':" >&5
+-$as_echo "$as_me: error: in \`$ac_pwd':" >&2;}
+-as_fn_error $? "cannot run test program while cross compiling
+-See \`config.log' for more details" "$LINENO" 5; }
++  if ac_fn_c_try_link "$LINENO"; then :
++  i_cv_epoll_works=yes
++else
++  i_cv_epoll_works=no
++fi
+ else
