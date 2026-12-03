@@ -601,6 +601,15 @@ fn cargo_app(
     Ok(vec![build_step, install_step])
 }
 
+/// The `GOOS` the pinned toolchain can emit for an image the Raven ABI can execute.
+///
+/// The pinned Go toolchain has no `ravenbsd` target; `GOOS=linux` is the only static image it
+/// produces and that image calls the Linux syscall numbers, which the native ABI does not serve.
+/// The Go-port ticket replaces this with the ported target.
+fn raven_go_target() -> Option<&'static str> {
+    None
+}
+
 /// A Go row (`go`): build the named main package and install the binary.
 ///
 /// The Go runtime is self-contained, so the build sets `CGO_ENABLED=0` and targets the Linux
@@ -613,6 +622,18 @@ fn go_app(
     build: &Path,
     dest: &Path,
 ) -> Result<Vec<PlannedStep>> {
+    // OBSERVED 2026-12-03 on the 0.1.0 UFS image: a `GOOS=linux CGO_ENABLED=0` Go image calls
+    // raw Linux syscall numbers. The native ABI answers number 158 (`arch_prctl`, the Go TLS
+    // setup) with `ENOSYS` and then the runtime faults at cr2=0xf1; Raven's native numbers are a
+    // different space (`EXIT=1`, `READ=0x62`, `WRITE=0x63`, `FUTEX=0x22`), so no Go package can
+    // run until a Raven Go runtime target exists. The builder must not report a `built` image it
+    // cannot execute; the Go-port ticket flips this gate.
+    let Some(goos) = raven_go_target() else {
+        bail!(
+            "go-builder-no-raven-go-runtime: GOOS=linux raw syscalls are not served by the \
+             Raven ABI (arch_prctl 158 ARCH_SET_FS is ENOSYS); a Go runtime port is required"
+        );
+    };
     let goarch = match ctx.arch.as_str() {
         "x86_64" => "amd64",
         "aarch64" => "arm64",
@@ -640,7 +661,7 @@ fn go_app(
     }
     let build_step = PlannedStep::new("build", "go", args, src)
         .with_env("CGO_ENABLED", "0")
-        .with_env("GOOS", "linux")
+        .with_env("GOOS", goos)
         .with_env("GOARCH", goarch)
         .with_env("GOMODCACHE", cache.join("pkg/mod").display().to_string())
         .with_env("GOCACHE", cache.join("build").display().to_string());
