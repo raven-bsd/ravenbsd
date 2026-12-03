@@ -79,3 +79,11 @@ fn user_copy_raw_seam_is_frozen_and_does_not_alias_wait6() {
     assert_eq!(USER_COPY, 0x8F);
     assert_ne!(USER_COPY, PROC_WAIT6);
 }
+
+#[test]
+fn sysinfo_raw_seam_does_not_alias_clock_set() {
+    // PG-21's sketch named 0x09, which S72 assigned to CLOCK_SET; SYSINFO uses the next free
+    // basic number and must never shadow the clock write.
+    assert_eq!(SYSINFO, 0x0A);
+    assert_ne!(SYSINFO, 0x09);
+}

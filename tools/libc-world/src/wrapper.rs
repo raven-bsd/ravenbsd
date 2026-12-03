@@ -220,7 +220,7 @@ pub fn toolchain_cmake(
          set(CMAKE_CXX_COMPILER {cxx})\n\
          set(CMAKE_CXX_COMPILER_TARGET {triple})\n\
          set(CMAKE_SYSROOT {sysroot})\n\
-         set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)\n\
+         set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n\
          {find_roots}{suffixes}set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n\
          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\n\
