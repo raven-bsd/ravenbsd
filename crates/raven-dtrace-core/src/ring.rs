@@ -12,12 +12,22 @@ use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+/// Bytes of decoded path carried by one record (S57 extension, K600-150).
+pub const PATH_BYTES: usize = 64;
+
+/// The path field is truncated: the user string is longer than [`PATH_BYTES`].
+pub const PATH_TRUNCATED: u8 = 1 << 0;
+/// The path field is a fault-safe empty value: the user pointer could not be read.
+pub const PATH_FAULT: u8 = 1 << 1;
+
 /// One trace record.
 ///
 /// The layout is the wire format shared by the kernel and the consumer; the fixed size lets a
-/// consumer index a buffer without per-record metadata.
+/// consumer index a buffer without per-record metadata. The first 64 bytes are the original S57
+/// record; K600-150 appends the process id and the bounded decoded path, so an older reader that
+/// only knows the first 64 bytes keeps working.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
     /// Monotonic record sequence number (assigned before the push).
     pub sequence: u64,
@@ -39,9 +49,65 @@ pub struct Record {
     pub cpu: u16,
     /// Probe identifier.
     pub probe: u16,
+    /// Process identifier of the probe site.
+    pub pid: u32,
+    /// Parent process identifier of the probe site.
+    pub ppid: u32,
+    /// Decoded path length in bytes (`path[..path_len]`).
+    pub path_len: u8,
+    /// [`PATH_TRUNCATED`] or [`PATH_FAULT`] when the path is not an exact copy; zero otherwise.
+    pub path_flags: u8,
+    /// Reserved; zero.
+    pub reserved: u16,
+    /// Bounded decoded first string argument for the path syscalls.
+    pub path: [u8; PATH_BYTES],
 }
 
-const _: () = assert!(size_of::<Record>() == 64);
+const _: () = assert!(size_of::<Record>() == 136);
+
+impl Record {
+    /// The zero record.
+    pub const EMPTY: Self = Self {
+        sequence: 0,
+        timestamp_ns: 0,
+        arg0: 0,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        syscall: 0,
+        tid: 0,
+        cpu: 0,
+        probe: 0,
+        pid: 0,
+        ppid: 0,
+        path_len: 0,
+        path_flags: 0,
+        reserved: 0,
+        path: [0; PATH_BYTES],
+    };
+
+    /// The decoded path as text; an empty string when no path was copied.
+    #[allow(dead_code)] // the kernel records paths; the consumer crate renders them
+    #[must_use]
+    pub fn path_text(&self) -> &str {
+        let end = usize::from(self.path_len).min(PATH_BYTES);
+        core::str::from_utf8(self.path.get(..end).unwrap_or(&[])).unwrap_or("")
+    }
+
+    /// True when the path copy was truncated.
+    #[allow(dead_code)] // the consumer crate renders the truncation marker
+    #[must_use]
+    pub const fn path_truncated(&self) -> bool {
+        self.path_flags & PATH_TRUNCATED != 0
+    }
+
+    /// True when the user pointer could not be read.
+    #[allow(dead_code)] // the consumer crate renders the fault marker
+    #[must_use]
+    pub const fn path_faulted(&self) -> bool {
+        self.path_flags & PATH_FAULT != 0
+    }
+}
 
 /// Per-CPU ring statistics.
 #[repr(C)]
@@ -86,20 +152,7 @@ impl<const N: usize> Ring<N> {
     pub const fn new() -> Self {
         assert!(N.is_power_of_two());
         Self {
-            slots: UnsafeCell::new(
-                [Record {
-                    sequence: 0,
-                    timestamp_ns: 0,
-                    arg0: 0,
-                    arg1: 0,
-                    arg2: 0,
-                    arg3: 0,
-                    syscall: 0,
-                    tid: 0,
-                    cpu: 0,
-                    probe: 0,
-                }; N],
-            ),
+            slots: UnsafeCell::new([Record::EMPTY; N]),
             head: AtomicU64::new(0),
             tail: AtomicU64::new(0),
             produced: AtomicU64::new(0),
@@ -174,6 +227,12 @@ impl<const N: usize> Ring<N> {
 impl<const N: usize> Default for Ring<N> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self::EMPTY
     }
 }
 

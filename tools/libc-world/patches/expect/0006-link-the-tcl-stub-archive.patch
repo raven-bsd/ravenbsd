@@ -1,0 +1,12 @@
+Reason: platform: expect defines USE_TCL_STUBS but its executable link rule only names TCL_LIB_SPEC; link the Tcl stub archive from tclConfig.sh as well so tclStubsPtr, tclIntStubsPtr and Tcl_InitStubs resolve in the static executable
+Class: platform
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -393,6 +393,7 @@
+ 		@LDFLAGS_DEFAULT@ \
+ 		-o expect exp_main_exp.o \
+ 		@EXP_BUILD_LIB_SPEC@ \
++		@TCL_STUB_LIB_SPEC@ \
+ 		@TCL_LIB_SPEC@ \
+ 		@TCL_DL_LIBS@ @PKG_LIBS@ @MATH_LIBS@ \
+ 		@TCL_CC_SEARCH_FLAGS@ \

@@ -1,0 +1,14 @@
+Reason: platform: the Raven target cannot link or run a try-compile executable; the cross-compile feature checks are compile-only checks, so build them as static archives instead of PIE executables
+Class: platform
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-03 00:00:00.000000000 +0100
++++ b/CMakeLists.txt	2026-12-03 00:00:00.000000000 +0100
+@@ -2,6 +2,8 @@
+ cmake_minimum_required (VERSION 3.13...3.22)
+ 
+ project (benchmark VERSION 1.10.0 LANGUAGES CXX)
++# RavenBSD: a cross-compile feature check proves compilation, not a target run.
++set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+ 
+ option(BENCHMARK_ENABLE_TESTING "Enable testing of the benchmark library." ON)
+ option(BENCHMARK_ENABLE_EXCEPTIONS "Enable the use of exceptions in the benchmark library." ON)

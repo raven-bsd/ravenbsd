@@ -1,0 +1,18 @@
+Reason: platform: the RavenBSD wrapper links position-independent executables, so the OpenVPN objects must be compiled with -fPIE or the final link rejects the local-symbol relocations
+Class: platform
+--- a/src/openvpn/Makefile.am
++++ b/src/openvpn/Makefile.am
+@@ -24,4 +24,5 @@
+ AM_CFLAGS = \
++	-fPIE \
+ 	$(TAP_CFLAGS) \
+ 	$(OPTIONAL_CRYPTO_CFLAGS) \
+ 	$(OPTIONAL_LIBCAPNG_CFLAGS) \
+--- a/src/openvpn/Makefile.in
++++ b/src/openvpn/Makefile.in
+@@ -557,4 +557,4 @@
+-AM_CFLAGS = $(TAP_CFLAGS) $(OPTIONAL_CRYPTO_CFLAGS) \
++AM_CFLAGS = -fPIE $(TAP_CFLAGS) $(OPTIONAL_CRYPTO_CFLAGS) \
+ 	$(OPTIONAL_LIBCAPNG_CFLAGS) $(OPTIONAL_LIBNL_GENL_CFLAGS) \
+ 	$(OPTIONAL_LZO_CFLAGS) $(OPTIONAL_LZ4_CFLAGS) \
+ 	$(OPTIONAL_SYSTEMD_CFLAGS) $(OPTIONAL_PKCS11_HELPER_CFLAGS) \

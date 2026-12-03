@@ -1,0 +1,12 @@
+Reason: platform: socket2 selects IovLen from the target_os list; RavenBSD's libc msghdr keeps the donor size_t msg_iovlen, so RavenBSD must use the usize branch like the 64-bit Linux/Android rows
+Class: platform
+--- a/vendor/socket2/src/sys/unix.rs
++++ b/vendor/socket2/src/sys/unix.rs
+@@ -317,6 +317,7 @@
+         )
+     ),
++    target_os = "ravenbsd",
+     target_os = "android",
+ ))]
+ type IovLen = usize;
+ 

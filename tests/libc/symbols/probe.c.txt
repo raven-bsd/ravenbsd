@@ -17,6 +17,9 @@ extern void utime(void);
 extern void asctime_r(void);
 extern void __assert_fail(void);
 extern void fallocate(void);
+extern void fallocate64(void);
+extern void posix_fadvise64(void);
+extern void recallocarray(void);
 extern void getprogname(void);
 extern void _doprnt(void);
 extern void setfsuid(void);
@@ -40,6 +43,10 @@ extern void vsyslog_r(void);
 extern void getwd(void);
 extern void mktemp(void);
 extern void mkdtemp(void);
+extern void tzalloc(void);
+extern void tzfree(void);
+extern void localtime_rz(void);
+extern void mktime_z(void);
 extern void argz_create(void);
 extern void argz_create_sep(void);
 extern void argz_count(void);
@@ -72,6 +79,22 @@ extern void vwarnc(void);
 extern void vwarnx(void);
 extern unsigned long __fpending(void *);
 extern int __fpurge(void *);
+extern char *__gnu_strerror_r(int, char *, unsigned long);
+extern unsigned int stdc_leading_zeros_ul(unsigned long);
+extern unsigned int stdc_leading_zeros_ull(unsigned long long);
+extern unsigned int stdc_trailing_zeros_ul(unsigned long);
+extern unsigned int stdc_bit_width_ul(unsigned long);
+extern unsigned long strftime_z(void *, char *, unsigned long, const char *, const void *);
+extern int __sched_cpucount(unsigned long, const void *);
+extern const char *getlocalename_l(int, void *);
+extern long splice(int, void *, int, void *, unsigned long, unsigned int);
+extern unsigned long __freadahead(void *);
+extern const char *__freadptr(void *, unsigned long *);
+extern void __freadptrinc(void *, unsigned long);
+extern int __freading(void *);
+extern int __fwriting(void *);
+extern int fpurge(void *);
+extern int __fsetlocking(void *, int);
 
 static void *const symbols[] __attribute__((used)) = {
     (void *)fgetxattr, (void *)getxattr, (void *)lgetxattr,
@@ -95,10 +118,19 @@ static void *const symbols[] __attribute__((used)) = {
     (void *)sigvec, (void *)sigsetmask,
     (void *)sigblock,
     (void *)ether_hostton, (void *)err, (void *)errc, (void *)errx,
+    (void *)recallocarray, (void *)fallocate64, (void *)posix_fadvise64,
     (void *)warn, (void *)warnc, (void *)warnx,
     (void *)verr, (void *)verrc, (void *)verrx,
     (void *)vwarn, (void *)vwarnc, (void *)vwarnx,
-    (void *)__fpending, (void *)__fpurge,
+    (void *)__fpending, (void *)__fpurge, (void *)__gnu_strerror_r,
+    (void *)__freadahead, (void *)__freading, (void *)__fwriting,
+    (void *)__freadptr, (void *)__freadptrinc,
+    (void *)fpurge, (void *)__fsetlocking,
+    (void *)stdc_leading_zeros_ul, (void *)stdc_leading_zeros_ull,
+    (void *)stdc_trailing_zeros_ul, (void *)stdc_bit_width_ul,
+    (void *)strftime_z, (void *)__sched_cpucount, (void *)getlocalename_l,
+    (void *)splice,
+    (void *)tzalloc, (void *)tzfree, (void *)localtime_rz, (void *)mktime_z,
 };
 
 int main(void) {

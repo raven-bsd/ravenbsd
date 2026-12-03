@@ -36,6 +36,8 @@ pub mod thread;
 /// `TRACE_SET` (R-OBS-6): the calling thread's current trace id.
 pub mod trace;
 pub mod tty;
+/// `USER_COPY` (S173b): fault-safe copy between two ranges of the caller's address space.
+pub mod user_copy;
 
 use core::sync::atomic::Ordering;
 
@@ -49,6 +51,9 @@ use crate::process;
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     let start = crate::time::now_ns();
     let result = dispatch_inner(frame);
+    // S57/K660: the return probe observes the same result the caller receives. A call that never
+    // returns (process or thread exit) never reaches this point and has no return record.
+    dtrace::syscall_return_probe(frame, &result);
     if let Some(caller) = process::current() {
         let elapsed = crate::time::now_ns().saturating_sub(start);
         caller.system_ns.fetch_add(elapsed, Ordering::AcqRel);
@@ -332,6 +337,10 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::syscall::KLOG_READ {
         return klog::read(frame);
     }
+    // S173b: USER_COPY (raw number 0x8F; not a Syscall variant). 0x8E is PROC_WAIT6 (C21).
+    if number == raven_abi::syscall::USER_COPY {
+        return user_copy::user_copy(frame);
+    }
     match Syscall::from_usize(number) {
         // EXIT is process-wide: every thread of the process terminates.
         Some(Syscall::EXIT) => {
@@ -391,6 +400,19 @@ fn result_value(result: Result<usize, Errno>) -> u64 {
     match result {
         Ok(value) => value as isize as u64,
         Err(error) => error.to_ret() as u64,
+    }
+}
+
+/// Exit the calling thread at the syscall-return boundary when its process is terminal.
+///
+/// A blocking syscall of a terminal process returns `EINTR` from `sched::block_current` so the
+/// handler frames unwind and drop every `Arc<Process>` they hold. Doing the exit here, on the
+/// last frame, frees those references through normal destructors; exiting inside the blocking
+/// frame abandoned them on a dead stack (S170: `refs=2` per terminated `sshd-session`). The
+/// process still never returns to user mode.
+fn exit_if_terminal() {
+    if crate::sched::current_process_exiting() {
+        crate::sched::exit_thread(0);
     }
 }
 
@@ -460,6 +482,7 @@ pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::T
             Ok(value) => frame.rax = value as u64,
             Err(error) => process::exit_process(error.to_ret() as i32),
         }
+        exit_if_terminal();
         crate::arch::x86_64::syscall::deliver_signal(frame);
         crate::sched::syscall_return();
         return;
@@ -478,13 +501,18 @@ pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::T
             Ok(()) => crate::arch::x86_64::syscall::deliver_signal(frame),
             Err(error) => frame.rax = error.to_ret() as u64,
         }
+        exit_if_terminal();
+        crate::sched::syscall_return();
+        return;
+    }
+    frame.rax = result_value(dispatch(&registers));
+    // A blocking syscall of a terminal process unwound with `EINTR`: leave here, before a
+    // signal frame or a fresh exec image is installed, so no handler frame is abandoned.
+    exit_if_terminal();
+    if let Some(context) = process::exec::take_pending() {
+        apply_exec_context(frame, context);
     } else {
-        frame.rax = result_value(dispatch(&registers));
-        if let Some(context) = process::exec::take_pending() {
-            apply_exec_context(frame, context);
-        } else {
-            crate::arch::x86_64::syscall::deliver_signal(frame);
-        }
+        crate::arch::x86_64::syscall::deliver_signal(frame);
     }
     crate::sched::syscall_return();
 }
@@ -515,16 +543,21 @@ pub fn svc_dispatch(frame: &mut crate::arch::aarch64::vectors::TrapFrame) {
                 }
             }
         }
+        exit_if_terminal();
+        crate::sched::syscall_return();
+        return;
+    }
+    let value = result_value(dispatch(&registers));
+    if let Some(slot) = frame.x.get_mut(0) {
+        *slot = value;
+    }
+    // The terminal-process exit runs on the syscall-boundary frame, after the handler has
+    // unwound and released its process references (S778).
+    exit_if_terminal();
+    if let Some(context) = process::exec::take_pending() {
+        apply_exec_context(frame, context);
     } else {
-        let value = result_value(dispatch(&registers));
-        if let Some(slot) = frame.x.get_mut(0) {
-            *slot = value;
-        }
-        if let Some(context) = process::exec::take_pending() {
-            apply_exec_context(frame, context);
-        } else {
-            crate::arch::aarch64::vectors::deliver_signal(frame);
-        }
+        crate::arch::aarch64::vectors::deliver_signal(frame);
     }
     crate::sched::syscall_return();
 }

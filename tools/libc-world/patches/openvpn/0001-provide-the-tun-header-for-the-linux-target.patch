@@ -1,0 +1,90 @@
+Reason: platform: the RavenBSD sysroot does not install the Linux tun UAPI header and the kernel exposes no tun driver; provide the request numbers and flags OpenVPN's Linux target compiles against, and put the source include directory on the header search path for the tap probe
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -610,13 +610,16 @@
+ AC_ARG_VAR([TAP_CFLAGS], [C compiler flags for tap])
+ old_CFLAGS="${CFLAGS}"
++old_CPPFLAGS="${CPPFLAGS}"
+ CFLAGS="${CFLAGS} ${TAP_CFLAGS}"
++CPPFLAGS="${CPPFLAGS} -I${srcdir}/include"
+ AC_CHECK_HEADERS(
+ 	[ \
+ 		net/if_tun.h net/tun/if_tun.h \
+ 		linux/if_tun.h \
+ 		tap-windows.h \
+ 	],
+ 	[have_tap_header="yes"]
+ )
+ CFLAGS="${old_CFLAGS}"
++CPPFLAGS="${old_CPPFLAGS}"
+ test "${have_tap_header}" = "yes" || AC_MSG_ERROR([no tap header could be found])
+--- a/configure
++++ b/configure
+@@ -16493,18 +16493,21 @@
+ old_CFLAGS="${CFLAGS}"
++old_CPPFLAGS="${CPPFLAGS}"
+ CFLAGS="${CFLAGS} ${TAP_CFLAGS}"
++CPPFLAGS="${CPPFLAGS} -I${srcdir}/include"
+        for ac_header in net/if_tun.h net/tun/if_tun.h linux/if_tun.h tap-windows.h
+ do :
+   as_ac_Header=`printf "%s\n" "ac_cv_header_$ac_header" | $as_tr_sh`
+ ac_fn_c_check_header_compile "$LINENO" "$ac_header" "$as_ac_Header" "$ac_includes_default"
+ if eval test \"x\$"$as_ac_Header"\" = x"yes"
+ then :
+   cat >>confdefs.h <<_ACEOF
+ #define `printf "%s\n" "HAVE_$ac_header" | $as_tr_cpp` 1
+ _ACEOF
+  have_tap_header="yes"
+ 
+ fi
+ 
+ done
+ CFLAGS="${old_CFLAGS}"
++CPPFLAGS="${old_CPPFLAGS}"
+ test "${have_tap_header}" = "yes" || as_fn_error $? "no tap header could be found" "$LINENO" 5
+--- /dev/null
++++ b/include/linux/if_tun.h
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++ *
++ * RavenBSD: the tun device interface that OpenVPN's Linux target compiles
++ * against.  The C library follows the Linux interface records but does not
++ * install this UAPI header, and the kernel exposes no tun driver, so the
++ * request numbers and flags are provided here for the build.  The names and
++ * numeric values are the Linux UAPI interface facts; the request encoding is
++ * the target's sys/ioctl.h one.
++ */
++#ifndef OPENVPN_RAVEN_LINUX_IF_TUN_H
++#define OPENVPN_RAVEN_LINUX_IF_TUN_H
++
++#include <sys/ioctl.h>
++
++#ifndef IFF_TUN
++#define IFF_TUN		0x0001
++#endif
++#ifndef IFF_TAP
++#define IFF_TAP		0x0002
++#endif
++#ifndef IFF_NO_PI
++#define IFF_NO_PI	0x1000
++#endif
++#ifndef IFF_MULTI_QUEUE
++#define IFF_MULTI_QUEUE	0x0100
++#endif
++
++#ifndef TUNSETIFF
++#define TUNSETIFF	_IOW('T', 202, int)
++#endif
++#ifndef TUNSETPERSIST
++#define TUNSETPERSIST	_IOW('T', 203, int)
++#endif
++#ifndef TUNSETOWNER
++#define TUNSETOWNER	_IOW('T', 204, int)
++#endif
++#ifndef TUNSETGROUP
++#define TUNSETGROUP	_IOW('T', 206, int)
++#endif
++
++#endif /* OPENVPN_RAVEN_LINUX_IF_TUN_H */

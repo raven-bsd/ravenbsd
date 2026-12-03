@@ -106,7 +106,7 @@
 #define PRIVSEP_LOG_FD			(STDERR_FILENO + 2)
 #define PRIVSEP_MIN_FREE_FD		(STDERR_FILENO + 3)
 
-extern char *__progname;
+extern const char *__progname;
 
 /* Server configuration options. */
 ServerOptions options;

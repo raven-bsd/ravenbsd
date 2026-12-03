@@ -1,0 +1,169 @@
+Reason: platform: the frozen offline dependency set has no PCRE2 crate or C library, and the default ripgrep build does not enable the optional pcre2 feature; remove the optional feature from the workspace and declare the package-named binary the ca row installs
+Class: platform
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -30,6 +30,11 @@
+ path = "crates/core/main.rs"
+ name = "rg"
+ 
++[[bin]]
++bench = false
++path = "crates/core/main.rs"
++name = "ripgrep"
++
+ [[test]]
+ name = "integration"
+ path = "tests/tests.rs"
+@@ -40,7 +45,6 @@
+   "crates/grep",
+   "crates/cli",
+   "crates/matcher",
+-  "crates/pcre2",
+   "crates/printer",
+   "crates/regex",
+   "crates/searcher",
+@@ -71,7 +75,6 @@
+ walkdir = "2"
+ 
+ [features]
+-pcre2 = ["grep/pcre2"]
+ 
+ [profile.release]
+ debug = 1
+--- a/crates/grep/Cargo.toml
++++ b/crates/grep/Cargo.toml
+@@ -16,7 +16,6 @@
+ [dependencies]
+ grep-cli = { version = "0.1.13", path = "../cli" }
+ grep-matcher = { version = "0.1.10", path = "../matcher" }
+-grep-pcre2 = { version = "0.1.11", path = "../pcre2", optional = true }
+ grep-printer = { version = "0.3.2", path = "../printer" }
+ grep-regex = { version = "0.1.15", path = "../regex" }
+ grep-searcher = { version = "0.1.18", path = "../searcher" }
+@@ -26,8 +25,6 @@
+ walkdir = "2.2.7"
+ 
+ [features]
+-pcre2 = ["grep-pcre2"]
+-
+ # These features are DEPRECATED. Runtime dispatch is used for SIMD now.
+ simd-accel = []
+ avx-accel = []
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -44,8 +44,6 @@
+ checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
+ dependencies = [
+  "find-msvc-tools",
+- "jobserver",
+- "libc",
+  "shlex",
+ ]
+ 
+@@ -136,17 +134,6 @@
+ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+ 
+ [[package]]
+-name = "getrandom"
+-version = "0.4.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+-dependencies = [
+- "cfg-if",
+- "libc",
+- "r-efi",
+-]
+-
+-[[package]]
+ name = "glob"
+ version = "0.3.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -173,7 +160,6 @@
+ dependencies = [
+  "grep-cli",
+  "grep-matcher",
+- "grep-pcre2",
+  "grep-printer",
+  "grep-regex",
+  "grep-searcher",
+@@ -202,15 +188,6 @@
+ ]
+ 
+ [[package]]
+-name = "grep-pcre2"
+-version = "0.1.11"
+-dependencies = [
+- "grep-matcher",
+- "log",
+- "pcre2",
+-]
+-
+-[[package]]
+ name = "grep-printer"
+ version = "0.3.2"
+ dependencies = [
+@@ -273,16 +250,6 @@
+ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+ 
+ [[package]]
+-name = "jobserver"
+-version = "0.1.35"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+-dependencies = [
+- "getrandom",
+- "libc",
+-]
+-
+-[[package]]
+ name = "lexopt"
+ version = "0.3.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -322,34 +289,6 @@
+ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+ 
+ [[package]]
+-name = "pcre2"
+-version = "0.2.11"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9e970b0fcce0c7ee6ef662744ff711f21ccd6f11b7cf03cd187a80e89797fc67"
+-dependencies = [
+- "libc",
+- "log",
+- "pcre2-sys",
+-]
+-
+-[[package]]
+-name = "pcre2-sys"
+-version = "0.2.10"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "18b9073c1a2549bd409bf4a32c94d903bb1a09bf845bc306ae148897fa0760a4"
+-dependencies = [
+- "cc",
+- "libc",
+- "pkg-config",
+-]
+-
+-[[package]]
+-name = "pkg-config"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+-
+-[[package]]
+ name = "proc-macro2"
+ version = "1.0.107"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -368,12 +307,6 @@
+ ]
+ 
+ [[package]]
+-name = "r-efi"
+-version = "6.0.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+-
+-[[package]]
+ name = "regex"
+ version = "1.13.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"

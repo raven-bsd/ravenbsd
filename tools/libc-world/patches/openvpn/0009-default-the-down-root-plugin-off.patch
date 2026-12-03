@@ -1,0 +1,18 @@
+Reason: platform: RavenBSD builds static executables and the libtool configuration does not build shared plugin modules, so the down-root plugin defaults off on the Linux target
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -194,4 +194,5 @@
+ 		case "$host" in
+ 			*-mingw*) enable_plugin_down_root="no";;
++			*-*-linux*) enable_plugin_down_root="no";;
+ 			*) enable_plugin_down_root="yes";;
+ 		esac
+--- a/configure
++++ b/configure
+@@ -5414,4 +5414,5 @@
+ 		case "$host" in
+ 			*-mingw*) enable_plugin_down_root="no";;
++			*-*-linux*) enable_plugin_down_root="no";;
+ 			*) enable_plugin_down_root="yes";;
+ 		esac

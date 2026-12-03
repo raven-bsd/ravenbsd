@@ -1,0 +1,24 @@
+Reason: platform: the bundled yat2m treats --html as a dummy option and never creates gnupg.7.html, so install-manh must not list the unbuilt html page
+Class: platform
+--- a/doc/Makefile.in
++++ b/doc/Makefile.in
+@@ -538,7 +538,7 @@
+                 gpg-wks-server.1.html \
+ 		dirmngr-client.1.html gpg-card.1.html gpg-check-pattern.1.html
+ 
+-man_MANS = $(myman_pages) gnupg.7 gnupg.7.html
++man_MANS = $(myman_pages) gnupg.7
+ watchgnupg_SOURCE = gnupg.texi
+ CLEANFILES = yat2m mkdefsinc defs.inc
+ DISTCLEANFILES = gnupg.tmp gnupg.ops yat2m-stamp.tmp yat2m-stamp \
+--- a/doc/Makefile.am
++++ b/doc/Makefile.am
+@@ -95,7 +95,7 @@
+                 gpg-wks-server.1.html \
+ 		dirmngr-client.1.html gpg-card.1.html gpg-check-pattern.1.html
+ 
+-man_MANS = $(myman_pages) gnupg.7 gnupg.7.html
++man_MANS = $(myman_pages) gnupg.7
+ 
+ watchgnupg_SOURCE = gnupg.texi
+ 
