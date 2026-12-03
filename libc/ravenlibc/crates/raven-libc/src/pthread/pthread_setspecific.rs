@@ -7,6 +7,8 @@ use raven_libc_thread::raw::SysKernel;
 use raven_libc_thread::thread::tsd;
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_setspecific(key: pthread_key_t, value: *const c_void) -> c_int {
+    #[cfg(target_os = "none")]
+    crate::stdlib::exit::trace(b"tsd-set-key=", key as usize);
     match tsd::setspecific(&SysKernel, key as u32, value as usize) {
         Ok(()) => 0,
         Err(e) => super::common::err(e),

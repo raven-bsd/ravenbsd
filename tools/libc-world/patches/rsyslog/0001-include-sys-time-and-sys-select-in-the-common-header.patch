@@ -1,0 +1,17 @@
+Reason: platform: rsyslog modules use fd_set and struct timeval through the common header but the header only includes <sys/select.h> on AIX; the Raven pthread.h does not provide either transitively.
+Class: platform
+--- a/runtime/rsyslog.h
++++ b/runtime/rsyslog.h
+@@ -90,6 +90,12 @@
+ /* src end */
+ 
+ #include <pthread.h>
++#if defined(HAVE_SYS_TIME_H)
++#include <sys/time.h>
++#endif
++#if defined(HAVE_SYS_SELECT_H)
++#include <sys/select.h>
++#endif
+ #include "typedefs.h"
+ 
+ #if defined(__GNUC__)

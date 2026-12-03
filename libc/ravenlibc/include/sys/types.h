@@ -27,6 +27,14 @@
 #ifndef	_SYS_TYPES_H
 #define	_SYS_TYPES_H
 #include <sys/cdefs.h>
+
+/* RavenBSD: FreeBSD sys/_types.h defines the internal integer the
+ * <sys/cdefs.h> __DEQUALIFY/__containerof macros cast through (K600-56). */
+#ifndef _SYS_TYPES___UINTPTR_T_DEFINED
+#define _SYS_TYPES___UINTPTR_T_DEFINED
+typedef __UINTPTR_TYPE__ __uintptr_t;
+#endif
+
 __BEGIN_DECLS
 
 #define __NEED_ino_t

@@ -137,7 +137,7 @@ static int session_pty_req(struct ssh *, Session *);
 
 /* import */
 extern ServerOptions options;
-extern char *__progname;
+extern const char *__progname;
 extern int debug_flag;
 extern struct sshbuf *loginmsg;
 extern struct sshauthopt *auth_opts;

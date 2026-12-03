@@ -1,0 +1,69 @@
+Reason: toolchain: mandoc's configure resets the compiler, compile, link and archive settings from the environment and its feature tests execute target programs, which cannot run on the build host; honour the cross compiler environment and select the measured Raven feature set from configure.local
+Class: toolchain
+--- a/configure
++++ b/configure
+@@ -41,12 +41,12 @@
+ OSNAME=
+ UTF8_LOCALE=
+ 
+-AR=ar
+-CC=cc
+-CFLAGS=
++AR=${AR:-ar}
++CC=${CC:-cc}
++CFLAGS=${CFLAGS:-}
+ FATAL=0
+ LDADD=
+-LDFLAGS=
++LDFLAGS=${LDFLAGS:-}
+ LD_NANOSLEEP=
+ LD_OHASH=
+ LD_RECVMSG=
+--- /dev/null
++++ b/configure.local
+@@ -0,0 +1,44 @@
++# SPDX-License-Identifier: ISC
++# RavenBSD cross-build feature set for mandoc 1.14.6.
++#
++# mandoc's configure compiles and runs every feature test. A Raven target
++# program links against the Raven libc but cannot execute on the build host,
++# so the run half of each test fails. Each value is the same test program
++# compiled and linked against the Raven sysroot, together with the header or
++# exported symbol that decides the answer; the package-lane report records the
++# per-feature evidence.
++HAVE_ATTRIBUTE=1
++HAVE_CMSG=1
++HAVE_DIRENT_NAMLEN=1
++HAVE_ENDIAN=1
++HAVE_EFTYPE=1
++HAVE_ERR=1
++HAVE_GETLINE=1
++HAVE_GETSUBOPT=1
++HAVE_ISBLANK=1
++HAVE_MKDTEMP=1
++HAVE_MKSTEMPS=1
++HAVE_NANOSLEEP=1
++HAVE_NTOHL=1
++HAVE_O_DIRECTORY=1
++HAVE_PATH_MAX=1
++HAVE_PLEDGE=1
++HAVE_PROGNAME=1
++HAVE_REALLOCARRAY=1
++HAVE_RECALLOCARRAY=1
++HAVE_RECVMSG=1
++HAVE_REWB_BSD=1
++HAVE_REWB_SYSV=0
++HAVE_STRCASESTR=1
++HAVE_STRINGLIST=1
++HAVE_STRLCAT=1
++HAVE_STRLCPY=1
++HAVE_STRNDUP=1
++HAVE_STRPTIME=1
++HAVE_STRSEP=1
++HAVE_STRTONUM=1
++HAVE_VASPRINTF=1
++# Raven's fts.h takes the const comparator; configure consults this first and
++# then sets HAVE_FTS itself, so HAVE_FTS stays out of this file.
++HAVE_FTS_COMPARE_CONST=1
++HAVE_WCHAR=1
++HAVE_OHASH=0

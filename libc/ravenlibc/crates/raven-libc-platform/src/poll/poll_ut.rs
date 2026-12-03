@@ -28,6 +28,19 @@ fn regular_file_platform() -> Platform<FakeSys> {
 }
 
 #[test]
+fn zero_fds_waits_for_the_timeout() {
+    let platform = regular_file_platform();
+    let before = platform.backend().now_ns();
+    let mut fds: [Pollfd; 0] = [];
+    assert_eq!(poll(&platform, &mut fds, 1000), Ok(0));
+    assert_eq!(
+        platform.backend().now_ns().saturating_sub(before),
+        1_000_000_000,
+        "an empty poll set must sleep for the requested timeout"
+    );
+}
+
+#[test]
 fn regular_file_is_immediately_readable() {
     let platform = regular_file_platform();
     let fd = platform
@@ -204,6 +217,15 @@ fn too_many_fds_is_einval() {
         MAX_POLL_FDS + 1
     ];
     assert_eq!(poll(&platform, &mut fds, 0), Err(Errno::EINVAL));
+}
+
+#[test]
+fn a_timeout_below_minus_one_is_einval() {
+    // FreeBSD libc turns the millisecond timeout into a timespec; `-2` becomes a negative
+    // tv_nsec and `kern_poll_kfds` rejects it with EINVAL. Only `-1` means "no timeout".
+    let platform = regular_file_platform();
+    let mut fds: [Pollfd; 0] = [];
+    assert_eq!(poll(&platform, &mut fds, -2), Err(Errno::EINVAL));
 }
 
 #[test]
@@ -546,4 +568,76 @@ fn user_range_rejects_an_address_that_overflows() {
 #[test]
 fn user_range_allows_an_empty_range_at_the_end() {
     assert_eq!(validate_user_range(USER_END, 0), Ok(()));
+}
+
+/// A tty whose `GET_READY` answers `bits`.
+fn tty_ready_platform(bits: u32) -> (Platform<FakeSys>, i32) {
+    let fake = FakeSys::new();
+    fake.tty(b"/dev/tty");
+    let flags = u32::from(raven_proto_fs::WIRE_OPEN_READ | raven_proto_fs::WIRE_OPEN_WRITE);
+    let handle = fake.open(b"file:/dev/tty", flags).expect("open");
+    fake.tty_ready(handle, bits);
+    let platform = Platform::new(fake);
+    let fd = platform
+        .install(handle, OfdKind::Tty, fcntl::O_RDWR as u32, None, false)
+        .expect("install");
+    (platform, fd)
+}
+
+#[test]
+fn a_terminal_with_no_data_is_not_reported_readable() {
+    // The kernel's scheme-file fallback claims every live scheme file is readable; the tty
+    // level must override it, or a poller issues a read that blocks in the server (S752-4a).
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(0));
+    assert_eq!(fds[0].revents, 0);
+}
+
+#[test]
+fn a_terminal_with_data_is_reported_readable() {
+    let bits = raven_proto_tty::READY_WRITABLE | raven_proto_tty::READY_READABLE;
+    let (platform, fd) = tty_ready_platform(bits);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+}
+
+#[test]
+fn a_terminal_reports_hangup_with_the_readable_level() {
+    let bits = raven_proto_tty::READY_WRITABLE
+        | raven_proto_tty::READY_READABLE
+        | raven_proto_tty::READY_HUP;
+    let (platform, fd) = tty_ready_platform(bits);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN | POLLHUP);
+}
+
+#[test]
+fn a_terminal_without_data_times_out_without_a_spurious_event() {
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let mut fds = [Pollfd {
+        fd,
+        events: POLLIN as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 5), Ok(0));
+    assert_eq!(fds[0].revents, 0);
+    assert!(
+        !platform.backend().sleeps().is_empty(),
+        "the level was re-probed"
+    );
 }
