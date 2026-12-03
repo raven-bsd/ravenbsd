@@ -1861,6 +1861,13 @@ sbrk
 valloc
 b64_ntop
 gettid
+_obstack_begin
+_obstack_newchunk
+getpeerucred
+innetgr
+obstack_alloc
+obstack_finish
+obstack_free
 # private
 __raven_init_main_thread
 __raven_libc_init
