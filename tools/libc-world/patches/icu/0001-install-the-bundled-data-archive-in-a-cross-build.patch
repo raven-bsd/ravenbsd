@@ -1,0 +1,112 @@
+Reason: platform: ICU rejects a cross build that has no host build root, but the pristine data archive is already in the target byte order and the built data tools are target executables; install the bundled archive, skip the target test data and extras, and keep an explicit cross build root authoritative
+Class: platform
+--- a/source/configure
++++ b/source/configure
+@@ -5112,9 +5112,10 @@
+ fi
+ 
+ 
++icu_cross_buildroot_absent=no
+ if test "X$cross_buildroot" = "X"; then
+     if test "$cross_compiling" = "yes"; then
+-        as_fn_error $? "Error! Cross compiling but no --with-cross-build option specified - please supply the path to an executable ICU's build root" "$LINENO" 5
++        icu_cross_buildroot_absent=yes
+ 	    fi
+ else
+     if test -f "${cross_buildroot}/config/icucross.mk"; then
+@@ -8123,7 +8124,7 @@
+ 		*) as_fn_error $? "bad value ${enableval} for --enable-extras" "$LINENO" 5 ;;
+ 		esac
+ else case e in #(
+-  e) extras=true ;;
++  e) if test "$icu_cross_buildroot_absent" = "yes"; then extras=false; else extras=true; fi ;;
+ esac
+ fi
+ 
+@@ -8289,6 +8290,9 @@
+ 			datapackaging=static
+ 		fi
+ 	fi
++	if test "$icu_cross_buildroot_absent" = "yes"; then
++		datapackaging=archive
++	fi
+ fi
+ 
+ datapackaging_dir=`eval echo $thedatadir`"/icu/${VERSION}"
+@@ -8370,7 +8374,7 @@
+ 		*) as_fn_error $? "bad value ${enableval} for --enable-tests" "$LINENO" 5 ;;
+ 		esac
+ else case e in #(
+-  e) tests=true ;;
++  e) if test "$icu_cross_buildroot_absent" = "yes"; then tests=false; else tests=true; fi ;;
+ esac
+ fi
+ 
+--- a/source/configure.ac
++++ b/source/configure.ac
+@@ -208,9 +208,10 @@
+ 	[cross_buildroot="${withval}"],
+         [cross_buildroot=""])
+ 
++icu_cross_buildroot_absent=no
+ if test "X$cross_buildroot" = "X"; then
+     if test "$cross_compiling" = "yes"; then
+-        AC_MSG_ERROR([Error! Cross compiling but no --with-cross-build option specified - please supply the path to an executable ICU's build root])
++        icu_cross_buildroot_absent=yes
+ 	dnl '
+     fi
+ else
+@@ -980,7 +981,7 @@
+ 		no)  extras=false ;;
+ 		*) AC_MSG_ERROR(bad value ${enableval} for --enable-extras) ;;
+ 		esac],
+-	extras=true)
++	[if test "$icu_cross_buildroot_absent" = "yes"; then extras=false; else extras=true; fi])
+ ICU_CONDITIONAL(EXTRAS, test "$extras" = true)
+ AC_ARG_ENABLE(icuio,
+ 	[  --enable-icuio          build ICU's icuio library [default=yes]],
+@@ -1079,6 +1080,9 @@
+ 			datapackaging=static
+ 		fi
+ 	fi
++	if test "$icu_cross_buildroot_absent" = "yes"; then
++		datapackaging=archive
++	fi
+ fi
+ 
+ datapackaging_dir=`eval echo $thedatadir`"/icu/${VERSION}"
+@@ -1150,7 +1154,7 @@
+ 		no)  tests=false ;;
+ 		*) AC_MSG_ERROR(bad value ${enableval} for --enable-tests) ;;
+ 		esac],
+-	tests=true)
++	[if test "$icu_cross_buildroot_absent" = "yes"; then tests=false; else tests=true; fi])
+ ICU_CONDITIONAL(TESTS, test "$tests" = true)
+ 
+ # Enable/disable samples
+--- a/source/data/Makefile.in
++++ b/source/data/Makefile.in
+@@ -150,6 +150,15 @@
+ ICUDATA_SOURCE_IS_NATIVE_TARGET=YES
+ endif
+ endif
++ifeq ($(cross_compiling),yes)
++ifeq ($(cross_buildroot),$(top_builddir))
++ifeq ($(PKGDATA_MODE),common)
++# Without a host ICU build root the target tools cannot run. The pristine
++# data archive is already in the target byte order, so install it directly.
++ICUDATA_SOURCE_IS_NATIVE_TARGET=YES
++endif
++endif
++endif
+ endif
+ 
+ packagedata: icupkg.inc $(PKGDATA_LIST) build-local
+@@ -240,6 +249,7 @@
+ 	@-$(RMV) $@
+ 	$(INVOKE) $(TOOLBINDIR)/icupkg -d $(BUILDDIR) --list -x \* $(ICUDATA_SOURCE_ARCHIVE) -o $@
+ else
++	$(MKINSTALLDIRS) $(OUTTMPDIR) $(BUILDDIR)
+ 	@echo "$@" > $@
+ endif
+ endif
