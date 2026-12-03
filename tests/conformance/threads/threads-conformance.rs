@@ -673,7 +673,9 @@ fn row_robust_owner_died(state: &mut State) {
         );
         return;
     };
-    let owner_armed = spin_until(|| ROBUST_OWNER_ARMED.load(Ordering::SeqCst) != 0);
+    let owner_armed = spin_until(|| ROBUST_OWNER_ARMED.load(Ordering::SeqCst) != 0)
+        .then(|| ROBUST_OWNER_ARMED.load(Ordering::SeqCst))
+        .unwrap_or(0);
     let Some(waiter) = spawn(robust_waiter, 0) else {
         state.check(
             "robust-owner-died",
@@ -692,13 +694,14 @@ fn row_robust_owner_died(state: &mut State) {
     let waited = wait_rc != i32::MIN;
     let word = robust_word().load(Ordering::SeqCst);
     let extra = futex(robust_word(), FUTEX_WAKE, 1, 0);
-    let pass = owner_armed && waited && wait_rc == 0 && word == OWNER_DIED && extra == 0;
+    let pass =
+        owner_armed == 1 && waited && wait_rc == 0 && word == OWNER_DIED && extra == 0;
     state.check(
         "robust-owner-died",
         pass,
         format_args!(
             "owner_armed={} waited={} wait_rc={} word={:#x} expected={:#x} extra_wake={}",
-            flag(owner_armed),
+            owner_armed,
             flag(waited),
             wait_rc,
             word,
