@@ -4,8 +4,8 @@
 #
 # K600-170 xfsprogs lane. Builds exactly one named package per invocation and
 # exits 0 only when the xfsprogs result is status=built. The row's declared
-# libinih, liburcu and e2fsprogs dependencies must already be staged under the
-# out tree; this lane never rebuilds them.
+# libinih and liburcu dependencies must already be staged under the out tree;
+# this lane never rebuilds them.
 
 set -eu
 
@@ -28,7 +28,7 @@ test -f "$packages/xfsprogs/package.toml" || {
     echo "K600-170: missing xfsprogs package input under $packages" >&2
     exit 2
 }
-for dep in e2fsprogs libinih liburcu; do
+for dep in libinih liburcu; do
     if [ ! -d "$out/$arch/$dep/dest" ]; then
         echo "K600-170: declared dependency $dep is not staged under $out/$arch" >&2
         exit 2
