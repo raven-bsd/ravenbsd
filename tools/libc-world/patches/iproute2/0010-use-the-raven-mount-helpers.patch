@@ -1,0 +1,130 @@
+Reason: platform: the Raven C library declares but does not implement mount and umount2, so the package calls its direct-syscall helpers
+Class: platform
+diff -ruN a/ip/ipnetns.c b/ip/ipnetns.c
+--- a/ip/ipnetns.c	2026-12-01 00:00:00.000000000 +0100
++++ b/ip/ipnetns.c	2026-12-01 00:00:00.000000000 +0100
+@@ -691,7 +691,7 @@
+ 	char netns_path[PATH_MAX];
+ 
+ 	snprintf(netns_path, sizeof(netns_path), "%s/%s", NETNS_RUN_DIR, nsname);
+-	umount2(netns_path, MNT_DETACH);
++	raven_umount2(netns_path, MNT_DETACH);
+ 	if (unlink(netns_path) < 0) {
+ 		fprintf(stderr, "Cannot remove namespace file \"%s\": %s\n",
+ 			netns_path, strerror(errno));
+@@ -824,7 +824,7 @@
+ 		close(lock);
+ 		lock = -1;
+ 	}
+-	while (mount("", NETNS_RUN_DIR, "none", MS_SHARED | MS_REC, NULL)) {
++	while (raven_mount("", NETNS_RUN_DIR, "none", MS_SHARED | MS_REC, NULL)) {
+ 		/* Fail unless we need to make the mount point */
+ 		if (errno != EINVAL || made_netns_run_dir_mount) {
+ 			fprintf(stderr, "mount --make-shared %s failed: %s\n",
+@@ -837,7 +837,7 @@
+ 		}
+ 
+ 		/* Upgrade NETNS_RUN_DIR to a mount point */
+-		if (mount(NETNS_RUN_DIR, NETNS_RUN_DIR, "none", MS_BIND | MS_REC, NULL)) {
++		if (raven_mount(NETNS_RUN_DIR, NETNS_RUN_DIR, "none", MS_BIND | MS_REC, NULL)) {
+ 			fprintf(stderr, "mount --bind %s %s failed: %s\n",
+ 				NETNS_RUN_DIR, NETNS_RUN_DIR, strerror(errno));
+ 			if (lock != -1) {
+@@ -876,7 +876,7 @@
+ 	}
+ 
+ 	/* Bind the netns last so I can watch for it */
+-	if (mount(proc_path, netns_path, "none", MS_BIND, NULL) < 0) {
++	if (raven_mount(proc_path, netns_path, "none", MS_BIND, NULL) < 0) {
+ 		fprintf(stderr, "Bind %s -> %s failed: %s\n",
+ 			proc_path, netns_path, strerror(errno));
+ 		goto out_delete;
+diff -ruN a/lib/bpf_legacy.c b/lib/bpf_legacy.c
+--- a/lib/bpf_legacy.c	2026-12-01 00:00:00.000000000 +0100
++++ b/lib/bpf_legacy.c	2026-12-01 00:00:00.000000000 +0100
+@@ -486,14 +486,14 @@
+ {
+ 	bool bind_done = false;
+ 
+-	while (mount("", target, "none", MS_PRIVATE | MS_REC, NULL)) {
++	while (raven_mount("", target, "none", MS_PRIVATE | MS_REC, NULL)) {
+ 		if (errno != EINVAL || bind_done) {
+ 			fprintf(stderr, "mount --make-private %s failed: %s\n",
+ 				target,	strerror(errno));
+ 			return -1;
+ 		}
+ 
+-		if (mount(target, target, "none", MS_BIND, NULL)) {
++		if (raven_mount(target, target, "none", MS_BIND, NULL)) {
+ 			fprintf(stderr, "mount --bind %s %s failed: %s\n",
+ 				target,	target, strerror(errno));
+ 			return -1;
+@@ -502,7 +502,7 @@
+ 		bind_done = true;
+ 	}
+ 
+-	if (mount("bpf", target, "bpf", 0, "mode=0700")) {
++	if (raven_mount("bpf", target, "bpf", 0, "mode=0700")) {
+ 		fprintf(stderr, "mount -t bpf bpf %s failed: %s\n",
+ 			target,	strerror(errno));
+ 		return -1;
+@@ -679,7 +679,7 @@
+ 		return ret;
+ 	}
+ 
+-	ret = mount(full_link, full_name, "none", MS_BIND, NULL);
++	ret = raven_mount(full_link, full_name, "none", MS_BIND, NULL);
+ 	if (ret) {
+ 		rmdir(full_name);
+ 		fprintf(stderr, "mount --bind %s %s failed: %s\n",
+diff -ruN a/lib/fs.c b/lib/fs.c
+--- a/lib/fs.c	2026-12-01 00:00:00.000000000 +0100
++++ b/lib/fs.c	2026-12-01 00:00:00.000000000 +0100
+@@ -109,7 +109,7 @@
+ 		return NULL;
+ 	}
+ 
+-	if (mount("none", mnt, CGROUP2_FS_NAME, 0, NULL)) {
++	if (raven_mount("none", mnt, CGROUP2_FS_NAME, 0, NULL)) {
+ 		/* EBUSY means already mounted */
+ 		if (errno == EBUSY)
+ 			goto out;
+diff -ruN a/lib/namespace.c b/lib/namespace.c
+--- a/lib/namespace.c	2026-12-01 00:00:00.000000000 +0100
++++ b/lib/namespace.c	2026-12-01 00:00:00.000000000 +0100
+@@ -36,7 +36,7 @@
+ 			continue;
+ 		snprintf(netns_name, sizeof(netns_name), "%s/%s", etc_netns_path, entry->d_name);
+ 		snprintf(etc_name, sizeof(etc_name), "/etc/%s", entry->d_name);
+-		if (mount(netns_name, etc_name, "none", MS_BIND, NULL) < 0) {
++		if (raven_mount(netns_name, etc_name, "none", MS_BIND, NULL) < 0) {
+ 			fprintf(stderr, "Bind %s -> %s failed: %s\n",
+ 				netns_name, etc_name, strerror(errno));
+ 		}
+@@ -72,7 +72,7 @@
+ 		return -1;
+ 	}
+ 	/* Don't let any mounts propagate back to the parent */
+-	if (mount("", "/", "none", MS_SLAVE | MS_REC, NULL)) {
++	if (raven_mount("", "/", "none", MS_SLAVE | MS_REC, NULL)) {
+ 		fprintf(stderr, "\"mount --make-rslave /\" failed: %s\n",
+ 			strerror(errno));
+ 		return -1;
+@@ -80,7 +80,7 @@
+ 
+ 	/* Mount a version of /sys that describes the network namespace */
+ 
+-	if (umount2("/sys", MNT_DETACH) < 0) {
++	if (raven_umount2("/sys", MNT_DETACH) < 0) {
+ 		/* If this fails, perhaps there wasn't a sysfs instance mounted. Good. */
+ 		if (statvfs("/sys", &fsstat) == 0) {
+ 			/* We couldn't umount the sysfs, we'll attempt to overlay it.
+@@ -89,7 +89,7 @@
+ 				mountflags = MS_RDONLY;
+ 		}
+ 	}
+-	if (mount(name, "/sys", "sysfs", mountflags, NULL) < 0) {
++	if (raven_mount(name, "/sys", "sysfs", mountflags, NULL) < 0) {
+ 		fprintf(stderr, "mount of /sys failed: %s\n",strerror(errno));
+ 		return -1;
+ 	}
