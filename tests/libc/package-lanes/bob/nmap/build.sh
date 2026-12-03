@@ -3,9 +3,8 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K600-163 nmap lane: build exactly one named package, nmap, against the Raven
-# sysroot. The lane manifest carries the nmap row (pcap, lua, pcre2, zlib and
-# the bundled liblinear overlay) because the shared world row is owned by the
-# K600-122 row integration.
+# sysroot and the shared world row (pcap, lua, pcre2, zlib and the bundled
+# liblinear overlay).
 #
 #   sh tests/libc/package-lanes/bob/nmap/build.sh
 #
@@ -19,7 +18,7 @@ root=$(CDPATH= cd -- "$script_dir/../../../../.." && pwd)
 
 arch=${NMAP_ARCH:-x86_64}
 sysroot=${NMAP_SYSROOT:-$root/build/$arch/sysroot}
-world=${NMAP_WORLD:-$script_dir/world.nmap.toml}
+world=${NMAP_WORLD:-$root/libc/ravenlibc/world.toml}
 packages=${NMAP_PACKAGES:-}
 if [ -z "$packages" ]; then
     directory=$root
