@@ -852,6 +852,7 @@ fn run_build(
     )?;
     let index = SymbolIndex::load(&options.symbols)?;
     let ctx = BuildContext {
+        root: std::env::current_dir()?,
         arch: options.arch.clone(),
         triple: triple(&options.arch).unwrap_or_default(),
         build_triple: build_triple.to_string(),
@@ -992,11 +993,17 @@ fn build_one(
         .and_then(HostAlias::parse)
         .unwrap_or(options.host_alias);
     result.host_alias = effective_host.as_str().to_string();
-    let row_link = package
-        .link
-        .as_deref()
-        .and_then(LinkMode::parse)
-        .unwrap_or(options.link);
+    // The Raven Rust target is static-only; a `ca` row links the static sysroot libc even
+    // when the CLI asks for the C default link mode. A row may also record its own rescue.
+    let row_link = if package.build == "ca" {
+        LinkMode::Static
+    } else {
+        package
+            .link
+            .as_deref()
+            .and_then(LinkMode::parse)
+            .unwrap_or(options.link)
+    };
     result.link = row_link.as_str().to_string();
     if package.version == "PLACEHOLDER" {
         result.failure = Some(libc_world::model::Failure {

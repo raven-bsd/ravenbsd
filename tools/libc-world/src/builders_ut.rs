@@ -48,6 +48,7 @@ fn package(kind: &str) -> Package {
 
 fn context() -> BuildContext {
     BuildContext {
+        root: "/w".into(),
         arch: "x86_64".to_string(),
         triple: "x86_64-unknown-ravenbsd".to_string(),
         build_triple: "x86_64-pc-linux-gnu".to_string(),
@@ -791,6 +792,72 @@ fn a_build_script_runs_sh_build_sh() {
 }
 
 #[test]
+fn a_boost_build_bootstraps_then_installs_with_the_target_toolset() {
+    let temp = TempDir::new("builders-b2");
+    let build = temp.join("build");
+    let mut package = package("b2");
+    package.name = "boost-subset".to_string();
+    package.make_args = vec!["link=static".to_string(), "--with-filesystem".to_string()];
+    let steps = plan(
+        "b2",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        &build,
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "configure");
+    assert_eq!(steps[0].program, "sh");
+    assert_eq!(steps[0].args, vec!["./bootstrap.sh", "--without-icu"]);
+    assert_eq!(steps[1].name, "build");
+    assert_eq!(steps[1].program, "./b2");
+    assert!(steps[1].args.iter().any(|arg| arg == "-j4"));
+    assert!(steps[1].args.iter().any(|arg| arg == "link=static"));
+    assert!(steps[1].args.iter().any(|arg| arg == "--with-filesystem"));
+    assert!(steps[1].args.iter().any(|arg| arg == "toolset=gcc-raven"));
+    assert!(steps[1].args.iter().any(|arg| arg == "target-os=linux"));
+    assert!(
+        steps[1]
+            .args
+            .iter()
+            .any(|arg| arg == "--prefix=/w/dest/usr")
+    );
+    assert!(
+        steps[1]
+            .args
+            .iter()
+            .any(|arg| arg == &format!("--build-dir={}", build.display()))
+    );
+    assert_eq!(steps[1].args.last().expect("last"), "install");
+    let config = std::fs::read_to_string(build.join("user-config.jam")).expect("user config");
+    assert_eq!(
+        config,
+        "using gcc : raven : \"/w/bin/raven-c++\" : <archiver>\"llvm-ar\" <ranlib>\"llvm-ranlib\" ;\n"
+    );
+}
+
+#[test]
+fn a_boost_build_uses_the_freebsd_target_os_for_the_freebsd_alias() {
+    let temp = TempDir::new("builders-b2-freebsd");
+    let mut context = context();
+    context.host_alias = HostAlias::Freebsd;
+    let steps = plan(
+        "b2",
+        &package("b2"),
+        &context,
+        Path::new("/w/src"),
+        &temp.join("build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert!(steps[1].args.iter().any(|arg| arg == "target-os=freebsd"));
+}
+
+#[test]
 fn a_build_script_installs_the_shell_binary() {
     let mut package = package("bs");
     package.name = "mksh".to_string();
@@ -1084,5 +1151,162 @@ fn an_unterminated_dependency_placeholder_is_a_hard_error() {
         error
             .to_string()
             .contains("unterminated dependency placeholder")
+    );
+}
+
+#[test]
+fn a_cargo_row_builds_the_named_binary_and_installs_it() {
+    let temp = TempDir::new("builders-cargo");
+    let src = temp.join("out/x86_64/zlib/src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("Cargo.toml"), "[package]\nname = \"zlib\"\n").expect("manifest");
+    let steps = plan(
+        "ca",
+        &package("ca"),
+        &context(),
+        &src,
+        &temp.join("out/x86_64/zlib/build"),
+        &temp.join("out/x86_64/zlib/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "cargo");
+    for arg in [
+        "+ravenbsd",
+        "build",
+        "--release",
+        "--offline",
+        "--bin",
+        "zlib",
+    ] {
+        assert!(steps[0].args.contains(&arg.to_string()), "missing {arg}");
+    }
+    assert!(
+        steps[0]
+            .args
+            .contains(&"x86_64-unknown-ravenbsd".to_string())
+    );
+    assert_eq!(steps[1].name, "install");
+    assert_eq!(
+        steps[1].args.last().expect("destination"),
+        &temp
+            .join("out/x86_64/zlib/dest/usr/bin/zlib")
+            .display()
+            .to_string()
+    );
+}
+
+#[test]
+fn an_in_tree_cargo_row_builds_the_declared_repository_tree() {
+    let temp = TempDir::new("builders-cargo-in-tree");
+    let root = temp.join("repo");
+    std::fs::create_dir_all(root.join("userland/brush")).expect("source");
+    std::fs::write(root.join("userland/brush/Cargo.toml"), "[workspace]\n").expect("manifest");
+    std::fs::create_dir_all(root.join("xtask")).expect("xtask");
+    std::fs::write(root.join("xtask/brush-x86_64.ld"), "ENTRY(_start)\n").expect("linker");
+    let src = temp.join("out/x86_64/brush/src");
+    std::fs::create_dir_all(&src).expect("src");
+    let mut package = package("ca");
+    package.name = "brush".to_string();
+    package.url = "in-tree:userland/brush".to_string();
+    let mut ctx = context();
+    ctx.root = root.clone();
+    let steps = plan(
+        "ca",
+        &package,
+        &ctx,
+        &src,
+        &temp.join("out/x86_64/brush/build"),
+        &temp.join("out/x86_64/brush/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].cwd, root.join("userland/brush"));
+    let manifest = root.join("userland/brush/Cargo.toml");
+    let index = steps[0]
+        .args
+        .iter()
+        .position(|arg| arg == "--manifest-path")
+        .expect("manifest flag");
+    assert_eq!(steps[0].args[index + 1], manifest.display().to_string());
+    assert_eq!(
+        steps[1].args.last().expect("destination"),
+        &temp
+            .join("out/x86_64/brush/dest/usr/bin/brush")
+            .display()
+            .to_string()
+    );
+}
+
+#[test]
+fn a_cargo_row_builds_and_installs_the_named_binary() {
+    let mut package = package("ca");
+    package.name = "bat".to_string();
+    let steps = plan(
+        "ca",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect("cargo plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "cargo");
+    assert_eq!(steps[0].cwd, Path::new("/w/pkg/src"));
+    for expected in [
+        "+ravenbsd",
+        "build",
+        "--release",
+        "--locked",
+        "--offline",
+        "--target",
+        "x86_64-unknown-ravenbsd",
+        "--bin",
+        "bat",
+        "--target-dir",
+        "/w/pkg/build",
+    ] {
+        assert!(
+            steps[0].args.iter().any(|arg| arg == expected),
+            "missing cargo argument {expected}: {:?}",
+            steps[0].args
+        );
+    }
+    let env = &steps[0].env;
+    let lookup = |key: &str| {
+        env.iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(
+        lookup("CC_x86_64_unknown_ravenbsd"),
+        Some("/w/bin/raven-cc")
+    );
+    assert_eq!(
+        lookup("CXX_x86_64_unknown_ravenbsd"),
+        Some("/w/bin/raven-c++")
+    );
+    assert_eq!(lookup("AR_x86_64_unknown_ravenbsd"), Some("llvm-ar"));
+    assert!(
+        lookup("CARGO_TARGET_X86_64_UNKNOWN_RAVENBSD_RUSTFLAGS")
+            .expect("target rustflags")
+            .contains("-C link-arg=/w/sysroot/usr/lib/libc.a")
+    );
+    assert_eq!(steps[1].name, "install");
+    assert_eq!(steps[1].program, "install");
+    assert_eq!(
+        steps[1].args,
+        vec![
+            "-D",
+            "-m",
+            "0555",
+            "/w/pkg/build/x86_64-unknown-ravenbsd/release/bat",
+            "/w/pkg/dest/usr/bin/bat",
+        ]
     );
 }

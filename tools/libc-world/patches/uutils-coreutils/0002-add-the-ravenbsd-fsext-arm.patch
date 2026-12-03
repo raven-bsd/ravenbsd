@@ -1,0 +1,251 @@
+Reason: platform: map the ravenbsd cfg family onto the FreeBSD statfs/getmntinfo arms so uucore 0.13.0 fsext compiles for the Raven target
+Class: platform
+--- a/src/uucore/src/lib/features/fsext/mod.rs
++++ b/src/uucore/src/lib/features/fsext/mod.rs
+@@ -21,7 +21,8 @@
+     target_vendor = "apple",
+     target_os = "freebsd",
+     target_os = "netbsd",
+-    target_os = "openbsd"
++    target_os = "openbsd",
++    target_os = "ravenbsd"
+ ))]
+ use crate::os_str_from_bytes;
+ 
+@@ -59,7 +60,8 @@
+     target_os = "linux",
+     target_os = "android",
+     target_os = "freebsd",
+-    target_os = "openbsd"
++    target_os = "openbsd",
++    target_os = "ravenbsd"
+ ))]
+ pub use libc::statfs as StatFs;
+ #[cfg(any(
+@@ -79,6 +81,7 @@
+     target_os = "android",
+     target_os = "freebsd",
+     target_os = "openbsd",
++    target_os = "ravenbsd",
+ ))]
+ pub use libc::statfs as statfs_fn;
+ #[cfg(any(
+@@ -247,6 +250,7 @@
+     target_os = "freebsd",
+     target_os = "netbsd",
+     target_os = "openbsd",
++    target_os = "ravenbsd",
+ ))]
+ impl From<StatFs> for MountInfo {
+     fn from(statfs: StatFs) -> Self {
+@@ -340,7 +344,8 @@
+     target_vendor = "apple",
+     target_os = "freebsd",
+     target_os = "netbsd",
+-    target_os = "openbsd"
++    target_os = "openbsd",
++    target_os = "ravenbsd"
+ ))]
+ use crate::error::USimpleError;
+ #[cfg(any(target_os = "linux", target_os = "android", target_os = "cygwin"))]
+@@ -351,14 +356,16 @@
+     target_vendor = "apple",
+     target_os = "freebsd",
+     target_os = "netbsd",
+-    target_os = "openbsd"
++    target_os = "openbsd",
++    target_os = "ravenbsd"
+ ))]
+ use std::ptr;
+ #[cfg(any(
+     target_vendor = "apple",
+     target_os = "freebsd",
+     target_os = "netbsd",
+-    target_os = "openbsd"
++    target_os = "openbsd",
++    target_os = "ravenbsd"
+ ))]
+ use std::slice;
+ 
+@@ -393,7 +400,8 @@
+         target_vendor = "apple",
+         target_os = "freebsd",
+         target_os = "netbsd",
+-        target_os = "openbsd"
++        target_os = "openbsd",
++        target_os = "ravenbsd"
+     ))]
+     {
+         let mut mount_buffer_ptr: *mut StatFs = ptr::null_mut();
+@@ -441,7 +449,7 @@
+     pub fn new(statvfs: StatFs) -> Self {
+         {
+             #[cfg(all(
+-                not(any(target_os = "freebsd", target_os = "openbsd")),
++                not(any(target_os = "freebsd", target_os = "openbsd", target_os = "ravenbsd")),
+                 target_pointer_width = "64"
+             ))]
+             return Self {
+@@ -454,7 +462,7 @@
+                 ffree: statvfs.f_ffree,
+             };
+             #[cfg(all(
+-                not(any(target_os = "freebsd", target_os = "openbsd")),
++                not(any(target_os = "freebsd", target_os = "openbsd", target_os = "ravenbsd")),
+                 not(target_pointer_width = "64")
+             ))]
+             return Self {
+@@ -466,7 +474,7 @@
+                 files: statvfs.f_files.into(),
+                 ffree: statvfs.f_ffree.into(),
+             };
+-            #[cfg(target_os = "freebsd")]
++            #[cfg(any(target_os = "freebsd", target_os = "ravenbsd"))]
+             return Self {
+                 // FreeBSD's `struct statfs` has no fragment size; `f_bsize`
+                 // is the block size the counts are expressed in.
+@@ -537,6 +545,7 @@
+             not(target_vendor = "apple"),
+             not(target_os = "aix"),
+             not(target_os = "freebsd"),
++            not(target_os = "ravenbsd"),
+             not(target_os = "netbsd"),
+             not(target_os = "openbsd"),
+             not(target_os = "illumos"),
+@@ -565,6 +574,7 @@
+             target_env = "musl",
+             target_os = "aix",
+             target_os = "freebsd",
++            target_os = "ravenbsd",
+             target_os = "netbsd",
+             target_os = "illumos",
+             target_os = "solaris",
+@@ -589,16 +599,18 @@
+         #[cfg(all(
+             not(target_os = "freebsd"),
+             not(target_os = "openbsd"),
++            not(target_os = "ravenbsd"),
+             target_pointer_width = "64"
+         ))]
+         return self.f_bavail;
+         #[cfg(all(
+             not(target_os = "freebsd"),
+             not(target_os = "openbsd"),
++            not(target_os = "ravenbsd"),
+             not(target_pointer_width = "64")
+         ))]
+         return self.f_bavail.into();
+-        #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
++        #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "ravenbsd"))]
+         return self.f_bavail.try_into().unwrap();
+     }
+     fn total_file_nodes(&self) -> u64 {
+@@ -608,18 +620,19 @@
+         return self.f_files.into();
+     }
+     fn free_file_nodes(&self) -> u64 {
+-        #[cfg(all(not(target_os = "freebsd"), target_pointer_width = "64"))]
++        #[cfg(all(not(target_os = "freebsd"), not(target_os = "ravenbsd"), target_pointer_width = "64"))]
+         return self.f_ffree;
+-        #[cfg(all(not(target_os = "freebsd"), not(target_pointer_width = "64")))]
++        #[cfg(all(not(target_os = "freebsd"), not(target_os = "ravenbsd"), not(target_pointer_width = "64")))]
+         return self.f_ffree.into();
+-        #[cfg(target_os = "freebsd")]
++        #[cfg(any(target_os = "freebsd", target_os = "ravenbsd"))]
+         return self.f_ffree.try_into().unwrap();
+     }
+     #[cfg(any(
+         target_vendor = "apple",
+         target_os = "linux",
+         target_os = "android",
+-        target_os = "freebsd"
++        target_os = "freebsd",
++        target_os = "ravenbsd"
+     ))]
+     fn fs_type(&self) -> i64 {
+         #[cfg(all(
+@@ -627,6 +640,7 @@
+             not(target_vendor = "apple"),
+             not(target_os = "android"),
+             not(target_os = "freebsd"),
++            not(target_os = "ravenbsd"),
+             not(target_arch = "s390x"),
+             target_pointer_width = "64"
+         ))]
+@@ -637,6 +651,7 @@
+                 target_vendor = "apple",
+                 all(target_os = "android", target_pointer_width = "32"),
+                 target_os = "freebsd",
++                target_os = "ravenbsd",
+                 target_arch = "s390x",
+                 not(target_pointer_width = "64")
+             )
+@@ -653,7 +668,8 @@
+         target_vendor = "apple",
+         target_os = "linux",
+         target_os = "android",
+-        target_os = "freebsd"
++        target_os = "freebsd",
++        target_os = "ravenbsd"
+     )))]
+     fn fs_type(&self) -> i64 {
+         // FIXME: statvfs doesn't have an equivalent, so we need to do something else
+@@ -666,7 +682,7 @@
+     fn io_size(&self) -> u64 {
+         self.f_bsize as u64
+     }
+-    #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "netbsd"))]
++    #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "netbsd", target_os = "ravenbsd"))]
+     #[allow(clippy::unnecessary_cast)]
+     fn io_size(&self) -> u64 {
+         #[cfg(target_os = "freebsd")]
+@@ -681,7 +697,8 @@
+         target_os = "freebsd",
+         target_os = "linux",
+         target_os = "android",
+-        target_os = "netbsd"
++        target_os = "netbsd",
++        target_os = "ravenbsd"
+     )))]
+     #[allow(clippy::unnecessary_cast)]
+     fn io_size(&self) -> u64 {
+@@ -699,7 +716,8 @@
+         target_os = "freebsd",
+         target_os = "linux",
+         target_os = "android",
+-        target_os = "openbsd"
++        target_os = "openbsd",
++        target_os = "ravenbsd"
+     ))]
+     fn fsid(&self) -> u64 {
+         // Use type inference to determine the type of f_fsid
+@@ -713,7 +731,8 @@
+         target_os = "freebsd",
+         target_os = "linux",
+         target_os = "android",
+-        target_os = "openbsd"
++        target_os = "openbsd",
++        target_os = "ravenbsd"
+     )))]
+     #[allow(clippy::unnecessary_cast)]
+     fn fsid(&self) -> u64 {
+@@ -732,7 +751,8 @@
+         target_os = "aix",
+         target_os = "freebsd",
+         target_os = "netbsd",
+-        target_os = "openbsd"
++        target_os = "openbsd",
++        target_os = "ravenbsd"
+     ))]
+     #[allow(clippy::unnecessary_cast)]
+     fn namelen(&self) -> u64 {
+@@ -746,7 +766,8 @@
+         target_os = "linux",
+         target_os = "android",
+         target_os = "netbsd",
+-        target_os = "openbsd"
++        target_os = "openbsd",
++        target_os = "ravenbsd"
+     )))]
+     #[allow(clippy::unnecessary_cast)]
+     fn namelen(&self) -> u64 {

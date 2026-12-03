@@ -464,9 +464,11 @@ ffsl
 ffsll
 fgetc
 fgetc_unlocked
+fgetgrent
 fgetln
 fgetpos
 fgetpos64
+fgetpwent
 fgets
 fgets_unlocked
 fgetspent

@@ -193,6 +193,8 @@ pub mod endutent;
 pub mod endutxent;
 pub mod err;
 pub mod expand_number;
+pub mod fgetgrent;
+pub mod fgetpwent;
 pub mod fmt_scaled;
 pub mod forkpty;
 pub mod fparseln;

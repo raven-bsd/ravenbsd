@@ -1,0 +1,29 @@
+Reason: platform: the RavenBSD C library exports IP_RECVERR and SOL_IP but not the Linux extended socket error record that OpenVPN's Linux target reads from the error queue; provide the record layout
+Class: platform
+--- /dev/null
++++ b/include/linux/errqueue.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++ *
++ * RavenBSD: the extended socket error record that OpenVPN's Linux target
++ * reads from the MSG_ERRQUEUE control message.  The C library exports the
++ * IP_RECVERR request but does not install the Linux UAPI header; the record
++ * layout is the Linux UAPI interface fact.
++ */
++#ifndef OPENVPN_RAVEN_LINUX_ERRQUEUE_H
++#define OPENVPN_RAVEN_LINUX_ERRQUEUE_H
++
++#include <stdint.h>
++
++struct sock_extended_err {
++	uint32_t ee_errno;
++	uint8_t ee_origin;
++	uint8_t ee_type;
++	uint8_t ee_code;
++	uint8_t ee_pad;
++	uint32_t ee_info;
++	uint32_t ee_data;
++};
++
++#endif /* OPENVPN_RAVEN_LINUX_ERRQUEUE_H */

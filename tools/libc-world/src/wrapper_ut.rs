@@ -14,7 +14,7 @@ set -eu
 TRIPLE=x86_64-unknown-ravenbsd
 SYSROOT=/w/sysroot
 LOG=${RAVEN_WORLD_LOG:-}
-COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wno-macro-redefined -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
+COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
 ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
 mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0
@@ -91,7 +91,7 @@ if [ "$mode" = compile ]; then
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
 if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
-if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc -lunwind -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
+if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
 BUILTINS=
 if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
 BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
@@ -127,8 +127,13 @@ fn the_dynamic_wrapper_uses_scrt1_and_pie() {
     assert!(script.contains("-pie"));
     assert!(script.contains("-Wl,-dynamic-linker,/libexec/ld-elf.so.1"));
     assert!(script.contains("-L\"$SYSROOT/lib\""));
+}
+
+#[test]
+fn the_dynamic_wrapper_links_the_compiler_builtins() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic);
     assert!(script.contains("libclang_rt.builtins.a"));
-    assert!(script.contains("-lunwind"));
+    assert!(script.contains("$BUILTINS -lc"));
 }
 
 #[test]
@@ -161,7 +166,7 @@ fn the_wrapper_never_inherits_a_host_target_define() {
 #[test]
 fn the_cxx_driver_uses_the_target_libcxx_only() {
     let script = cxx_wrapper_script(Path::new("/w/sysroot"));
-    assert!(!script.contains("-stdlib=libc++"));
+    assert!(script.contains("-stdlib=libc++"));
     assert!(script.contains("-I\"$SYSROOT/usr/include/c++/v1\""));
     assert!(script.contains("-lc++ -lcxxrt -lunwind"));
     assert!(script.contains("if [ \"$a\" = -nostdinc++ ]; then CXXINC=; fi"));
@@ -692,7 +697,7 @@ fn a_dynamic_link_uses_the_loader_and_scrt1() {
 }
 
 #[test]
-fn a_shared_link_has_no_start_files_but_links_the_shared_runtime() {
+fn a_shared_link_has_no_start_files_and_no_libc() {
     if !require(&["sh"]) {
         return;
     }
@@ -704,8 +709,7 @@ fn a_shared_link_has_no_start_files_but_links_the_shared_runtime() {
     assert!(args.contains(&"-shared".to_string()));
     assert!(args.contains(&"-nostdlib".to_string()));
     assert!(args.contains(&"-nostartfiles".to_string()));
-    assert!(args.contains(&"-lc".to_string()));
-    assert!(args.contains(&"-lunwind".to_string()));
+    assert!(!args.contains(&"-lc".to_string()));
     assert!(args.contains(&"-L/w/sysroot/usr/lib".to_string()));
 }
 

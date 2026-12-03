@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The six implemented builders: command vectors only, no process spawn here (section 4.5).
+//! The implemented builders: command vectors only, no process spawn here (section 4.5).
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::model::linux_triple;
 use crate::world::Package;
@@ -48,6 +48,8 @@ impl HostAlias {
 /// Everything a builder needs to form its command vectors.
 #[derive(Clone, Debug)]
 pub struct BuildContext {
+    /// Repository root (the directory that holds `toolchain/` and `xtask/`).
+    pub root: PathBuf,
     /// Target architecture.
     pub arch: String,
     /// Compiler triple.
@@ -183,6 +185,8 @@ pub fn plan(
         "mk" => Ok(make_only(package, ctx, src, dest, jobs)),
         "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
+        "ca" => cargo_app(package, ctx, src, build, dest, jobs),
+        "b2" => b2(package, ctx, src, build, dest, jobs),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -523,6 +527,185 @@ fn build_script(
         ));
     }
     steps
+}
+
+/// A Cargo row (`ca`): build the named release binary for the Raven target and install it.
+///
+/// The row's package name is the binary name. The Raven target is static-only, so the
+/// command links the sysroot `libc.a` and startup objects explicitly, exactly as the
+/// in-tree Rust userland build does.
+fn cargo_app(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    jobs: u32,
+) -> Result<Vec<PlannedStep>> {
+    let manifest = cargo_manifest(package, ctx, src)?;
+    let cwd = manifest.parent().unwrap_or(src).to_path_buf();
+    let home = std::env::var("HOME").context("HOME is not set for the cargo builder")?;
+    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
+    let rustup_home = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{home}/.rustup"));
+    let libdir = ctx.sysroot.join("usr/lib");
+    let mut rustflags = String::from(
+        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C relocation-model=static",
+    );
+    if ctx.arch == "x86_64" {
+        rustflags.push_str(" -C code-model=small");
+    }
+    for object in ["crt1.o", "crti.o", "libc.a", "crtn.o"] {
+        rustflags.push_str(&format!(" -C link-arg={}", libdir.join(object).display()));
+    }
+    rustflags.push_str(&format!(
+        " -C link-arg=-T{}",
+        cargo_linker(package, ctx).display()
+    ));
+    let target_env = ctx.triple.replace('-', "_");
+    let build_step = PlannedStep::new(
+        "build",
+        "cargo",
+        vec![
+            "+ravenbsd".to_string(),
+            "build".to_string(),
+            "--release".to_string(),
+            "--locked".to_string(),
+            "--offline".to_string(),
+            "--target".to_string(),
+            ctx.triple.clone(),
+            "--bin".to_string(),
+            package.name.clone(),
+            "--manifest-path".to_string(),
+            manifest.display().to_string(),
+            "--target-dir".to_string(),
+            build.display().to_string(),
+            "--jobs".to_string(),
+            jobs.to_string(),
+        ],
+        &cwd,
+    )
+    .with_env("CARGO_HOME", cargo_home)
+    .with_env("RUSTUP_HOME", rustup_home)
+    .with_env("CARGO_NET_OFFLINE", "true")
+    .with_env(
+        &format!("CC_{target_env}"),
+        ctx.wrapper.display().to_string(),
+    )
+    .with_env(
+        &format!("CXX_{target_env}"),
+        ctx.cxx_wrapper.display().to_string(),
+    )
+    .with_env(&format!("AR_{target_env}"), ctx.ar.clone())
+    .with_env(&format!("RANLIB_{target_env}"), ctx.ranlib.clone())
+    .with_env(
+        &format!("CARGO_TARGET_{}_RUSTFLAGS", target_env.to_uppercase()),
+        rustflags,
+    );
+    let binary = build.join(&ctx.triple).join("release").join(&package.name);
+    let installed = dest.join("usr/bin").join(&package.name);
+    let install_step = PlannedStep::new(
+        "install",
+        "install",
+        vec![
+            "-D".to_string(),
+            "-m".to_string(),
+            "0555".to_string(),
+            binary.display().to_string(),
+            installed.display().to_string(),
+        ],
+        src,
+    );
+    Ok(vec![build_step, install_step])
+}
+
+/// The Cargo manifest a row builds.
+///
+/// A row whose frozen URL is `in-tree:<path>` names a tree in this repository that carries
+/// its own workspace and toolchain-relative dependencies (`raven-getrandom`, the vendored
+/// `libc` and `raven-scheme`); build it in place. Every other row builds the extracted
+/// frozen archive. The archive is still verified against the frozen row before planning.
+fn cargo_manifest(package: &Package, ctx: &BuildContext, src: &Path) -> Result<PathBuf> {
+    if let Some(relative) = package.url.strip_prefix("in-tree:") {
+        let manifest = ctx.root.join(relative).join("Cargo.toml");
+        if manifest.is_file() {
+            return Ok(manifest);
+        }
+        bail!(
+            "in-tree package `{}` source is missing: {}",
+            package.name,
+            manifest.display()
+        );
+    }
+    Ok(src.join("Cargo.toml"))
+}
+
+/// The link script for a Cargo row.
+///
+/// An in-tree std program uses `xtask/brush-<arch>.ld` (TLS image and constructor arrays).
+/// Every other Cargo row keeps the generic `userland/linker/<arch>.ld` layout.
+fn cargo_linker(package: &Package, ctx: &BuildContext) -> PathBuf {
+    if package.url.starts_with("in-tree:") {
+        let std_linker = ctx
+            .root
+            .join("xtask")
+            .join(format!("brush-{}.ld", ctx.arch));
+        if std_linker.is_file() {
+            return std_linker;
+        }
+    }
+    ctx.root
+        .join("userland/linker")
+        .join(format!("{}.ld", ctx.arch))
+}
+
+/// The `target-os` spelling Boost.Build understands for the host alias.
+fn boost_target_os(alias: HostAlias) -> &'static str {
+    match alias {
+        HostAlias::Raven | HostAlias::Linux => "linux",
+        HostAlias::Freebsd => "freebsd",
+    }
+}
+
+/// A Boost source tree: `bootstrap.sh` builds the host `b2` driver, then `b2`
+/// builds and installs the target libraries through a generated `user-config.jam`
+/// that points the `gcc` toolset at the generated C++ wrapper.
+fn b2(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    jobs: u32,
+) -> Result<Vec<PlannedStep>> {
+    std::fs::create_dir_all(build).with_context(|| format!("cannot create {}", build.display()))?;
+    let user_config = build.join("user-config.jam");
+    std::fs::write(
+        &user_config,
+        format!(
+            "using gcc : raven : \"{}\" : <archiver>\"{}\" <ranlib>\"{}\" ;\n",
+            ctx.cxx_wrapper.display(),
+            ctx.ar,
+            ctx.ranlib
+        ),
+    )
+    .with_context(|| format!("cannot write {}", user_config.display()))?;
+    let mut args = vec![format!("-j{jobs}")];
+    args.extend(package.make_args.iter().cloned());
+    args.push(format!("--user-config={}", user_config.display()));
+    args.push("toolset=gcc-raven".to_string());
+    args.push(format!("target-os={}", boost_target_os(ctx.host_alias)));
+    args.push(format!("--prefix={}", dest.join("usr").display()));
+    args.push(format!("--build-dir={}", build.display()));
+    args.push("install".to_string());
+    Ok(vec![
+        PlannedStep::new(
+            "configure",
+            "sh",
+            vec!["./bootstrap.sh".to_string(), "--without-icu".to_string()],
+            src,
+        ),
+        PlannedStep::new("build", "./b2", args, src),
+    ])
 }
 
 fn make_only(

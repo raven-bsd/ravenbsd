@@ -259,6 +259,7 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
     let temp = TempDir::new("main-env");
     let options = options(&temp);
     let ctx = BuildContext {
+        root: temp.path().to_path_buf(),
         arch: "x86_64".to_string(),
         triple: "x86_64-unknown-ravenbsd".to_string(),
         build_triple: "x86_64-pc-linux-gnu".to_string(),
