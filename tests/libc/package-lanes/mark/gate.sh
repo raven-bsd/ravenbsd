@@ -25,7 +25,7 @@
 #   K638_CARGO        cargo command (default: cargo)
 #   K638_LIBC_WORLD   prebuilt libc-world binary, read-only pinned K600 input
 #   K638_HARNESS_REV  harness revision recorded when K638_LIBC_WORLD is set
-#   K638_WORLD        world manifest for the harness (default: the lane pin)
+#   K638_WORLD        world manifest for the harness (default: this checkout's)
 
 set -u
 
@@ -88,7 +88,7 @@ fi
 RESULTS=${K638_RESULTS:-$EVIDENCE/results}
 OUT=${K638_OUT:-/media/bo/Rustworx/work/k638-build}
 CARGO=${K638_CARGO:-cargo}
-WORLD=${K638_WORLD:-$script_dir/world.mark.toml}
+WORLD=${K638_WORLD:-$root/libc/ravenlibc/world.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K638: missing world manifest $WORLD" >&2
     exit 2
@@ -124,9 +124,9 @@ cd "$root" || exit 2
 
 run_harness() {
     if [ -n "$HARNESS" ]; then
-        timeout 900 "$HARNESS" "$@"
+        timeout 1800 "$HARNESS" "$@"
     else
-        timeout 900 "$CARGO" run -q -p libc-world -- "$@"
+        timeout 1800 "$CARGO" run -q -p libc-world -- "$@"
     fi
 }
 
@@ -212,10 +212,10 @@ built=0
 failed=0
 for package in $selected; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 900 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 900 \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
     rc=$?

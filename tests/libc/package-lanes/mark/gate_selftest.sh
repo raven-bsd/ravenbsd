@@ -45,7 +45,6 @@ mkdir -p "$tmp/tests/libc/package-lanes/mark" \
     "$tmp/ravenbsd-packages" \
     "$tmp/bin"
 cp "$gate" "$tmp/tests/libc/package-lanes/mark/gate.sh" || exit 2
-cp "$script_dir/world.mark.toml" "$tmp/tests/libc/package-lanes/mark/world.mark.toml" || exit 2
 : >"$tmp/libc/ravenlibc/world.toml"
 : >"$tmp/build/x86_64/libc.stamp"
 : >"$tmp/build/x86_64/libc-dso.stamp"
