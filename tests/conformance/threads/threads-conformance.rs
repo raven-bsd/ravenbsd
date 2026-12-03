@@ -57,8 +57,9 @@ const FUTEX_PRIVATE: u32 = 0x80;
 const OWNER_DIED: u32 = 0x4000_0000;
 const OWNER_TID: u32 = 0x3fff_ffff;
 
-const EAGAIN: i32 = 11;
-const ETIMEDOUT: i32 = 110;
+/// Native `raven-abi` errno values (FreeBSD numbering, DR-69).
+const EAGAIN: i32 = 35;
+const ETIMEDOUT: i32 = 60;
 
 const WAIT_TIMEOUT_NS: u64 = 2_000_000_000;
 const LIMIT_TIMEOUT_NS: u64 = 400_000_000;

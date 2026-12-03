@@ -9,9 +9,9 @@ CPUs under KVM and TCG. The probe prints the shared `CONFORM threads ...` row co
 | Row | Contract | Expected |
 |---|---|---|
 | futex-wait-wake | `FUTEX_WAIT` blocks, one `FUTEX_WAKE(1)` returns 1 | waiter returns 0, wake returns 1 |
-| futex-eagain | `FUTEX_WAIT` with a changed word | `EAGAIN` (11), no block |
+| futex-eagain | `FUTEX_WAIT` with a changed word | `EAGAIN` (35), no block |
 | futex-wake-limit | three waiters, `FUTEX_WAKE(1)` | first nonzero wake is exactly 1; exactly one waiter returns 0 |
-| futex-requeue | `FUTEX_REQUEUE` moves the waiters to the target word | requeue 0, source wake 0, target wake 2 |
+| futex-requeue | `FUTEX_REQUEUE` moves the waiters to the target word | two requeued, source wake 0, target wake 2 |
 | robust-owner-died | owner dies holding a robust futex | word `FUTEX_OWNER_DIED` (0x40000000), one waiter woken with 0 |
 | tls-per-thread | x86-64 `%fs:0` per thread, stable across yields | three distinct bases, each stable |
 | thread-exit-tid | `THREAD_CREATE_EX` tp/tid_out/clear_tid, `THREAD_EXIT` | tid written, clear word 0, no kernel TLS destructor, next tid differs |
