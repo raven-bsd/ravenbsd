@@ -241,6 +241,7 @@ pub fn root_complex(status: u32) -> bool {
 /// Donor `bcmstb_encode_size`: 4 KiB..32 KiB maps to 28..=31, 64 KiB..32 GiB maps to 1..=20, and
 /// everything else is invalid.
 #[must_use]
+#[allow(clippy::arithmetic_side_effects)] // The match narrows `bits`, so neither operation can overflow.
 pub fn inbound_size(bits: u32) -> Option<u32> {
     match bits {
         12..=15 => Some(28 + (bits - 12)),
