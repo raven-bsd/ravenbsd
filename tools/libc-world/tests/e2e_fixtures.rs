@@ -198,7 +198,7 @@ fn build_subset(temp: &Path, subset: &str) -> (std::process::Output, PathBuf, Pa
     let results = temp.join("results");
     let output = Command::new(env!("CARGO_BIN_EXE_libc-world"))
         .current_dir(repo_root())
-        .args(["build", "--subset", subset])
+        .args(["build", "--subset", subset, "--link", "static"])
         .arg("--world")
         .arg(&world_path)
         .arg("--sysroot")
