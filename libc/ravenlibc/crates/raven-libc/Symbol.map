@@ -1962,6 +1962,9 @@ RAVEN_1.0 {
 		obstack_alloc;
 		obstack_finish;
 		obstack_free;
+		# --- K600-172 apk-tools stream passwd/group entries ---
+		fgetgrent;
+		fgetpwent;
 };
 
 RAVENprivate_1.0 {
