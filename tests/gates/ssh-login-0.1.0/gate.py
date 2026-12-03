@@ -52,8 +52,18 @@ PROBE_NOT_LISTENING = "not_listening"
 PROBE_UNKNOWN = "unknown"
 
 BOOT_TIMEOUT = 300
-LISTEN_TIMEOUT = 90
-CLIENT_TIMEOUT = 60
+# S85k: the release sshd starts only after the boot-time `ssh-hostkeys` service and
+# re-execs `sshd-session` for every connection before it writes the banner. Measured
+# on aarch64 TCG under a shared, loaded host: sshd main->listen 36 s (cfg 3 s, host
+# key 6 s, privsep 6 s, pre-daemon 8 s, bind 6 s) and each session child 6-10 s.
+# The cell must cover that without turning a slow host into a false product failure,
+# so the listener window and the client budget scale with it. The ticket's outer
+# 600 s foreground cap still bounds the whole run; a timeout there is a failure.
+LISTEN_TIMEOUT = 180
+CLIENT_TIMEOUT = 90
+# One held banner connection; a session that never answers is abandoned so the
+# next attempt gets a fresh one inside the same LISTEN_TIMEOUT window.
+CONNECT_HOLD = 45
 # S85k rework: the merged master rebuilds uutils, the userland slice and brush-shell
 # in the image path. Measured release image builds were 628 s cold, 337 s at the old
 # 300 s cap, 123 s warm, and 505 s on the aarch64 run that hit a 480 s cap under a
@@ -174,7 +184,7 @@ def client_argv(
         "-o",
         "NumberOfPasswordPrompts=1",
         "-o",
-        "ConnectTimeout=15",
+        "ConnectTimeout=60",
     ]
     if allocate_pty:
         argv.append("-tt")
@@ -426,18 +436,50 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def banner(port: int, deadline: float) -> str | None:
+def banner(port: int, deadline: float, child: pexpect.spawn | None = None) -> str | None:
+    """Return the SSH banner served on `port` before `deadline`.
+
+    Each connection is held for a bounded per-attempt slice instead of a single
+    short read: the release sshd re-execs `sshd-session` per connection and that
+    child writes the banner only after it has started, which takes seconds on TCG.
+    A session that never answers is abandoned after the slice so the next attempt
+    gets a fresh one; the acceptance window itself is unchanged.
+    """
     while time.monotonic() < deadline:
+        drain_serial(child)
+        slice_end = min(deadline, time.monotonic() + CONNECT_HOLD)
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=2) as sock:
-                sock.settimeout(3)
-                data = sock.recv(256)
-                if data.startswith(b"SSH-"):
-                    return data.decode("utf-8", "replace").strip()
+                while time.monotonic() < slice_end:
+                    sock.settimeout(1.0)
+                    try:
+                        data = sock.recv(256)
+                    except socket.timeout:
+                        drain_serial(child)
+                        continue
+                    if not data:
+                        break
+                    if data.startswith(b"SSH-"):
+                        return data.decode("utf-8", "replace").strip()
         except OSError:
             pass
         time.sleep(0.5)
     return None
+
+
+def drain_serial(child: pexpect.spawn | None) -> None:
+    """Keep capturing guest output while the gate waits for the banner.
+
+    pexpect only writes to the logfile for data read by `expect`; without this the
+    serial log stops at the login prompt and a banner failure loses every guest
+    line printed afterwards.
+    """
+    if child is None:
+        return
+    try:
+        child.read_nonblocking(size=65536, timeout=0.05)
+    except (pexpect.TIMEOUT, pexpect.EOF):
+        pass
 
 
 def wait_sshd(child: pexpect.spawn, initial: str) -> tuple[str, str]:
@@ -543,7 +585,7 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
                 f"the release boot report has an sshd row but no 'svcd: sshd up'; see {serial}",
             )
 
-        banner_text = banner(port, time.monotonic() + LISTEN_TIMEOUT) or ""
+        banner_text = banner(port, time.monotonic() + LISTEN_TIMEOUT, child) or ""
         if not banner_text:
             raise GateFailure(
                 SSHD_NOT_LISTENING,
@@ -570,6 +612,7 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
         rc, stdout, stderr = run_client(
             argv=exec_argv, env=env, log_path=client_exec, timeout=CLIENT_TIMEOUT
         )
+        drain_serial(child)
         marker_stdout, marker_stderr = stdout, stderr
         exec_rc = rc
         stage = classify(
@@ -586,6 +629,7 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
         pty_rc, pty_stdout, pty_stderr = run_client(
             argv=pty_argv, env=env, log_path=client_pty, timeout=CLIENT_TIMEOUT
         )
+        drain_serial(child)
         if "PTY allocation request failed" in pty_stderr:
             raise GateFailure(PTY, f"sshd refused the PTY request; see {client_pty}")
         if pty_rc != 0 or not re.search(r"(?m)^/", pty_stdout):
