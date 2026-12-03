@@ -26,7 +26,7 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::fmt;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 #[path = "../harness/conformance.rs"]
 mod conformance;
@@ -41,6 +41,7 @@ const SYS_THREAD_CREATE: usize = 0x20;
 const SYS_THREAD_EXIT: usize = 0x21;
 const SYS_FUTEX: usize = 0x22;
 const SYS_THREAD_SELF: usize = 0x24;
+const SYS_NANOSLEEP: usize = 0x05;
 const SYS_THREAD_EXIT_EX: usize = 0x25;
 const SYS_ROBUST_LIST_SET: usize = 0x26;
 /// `THREAD_CREATE` flag carrying a [`ThreadCreateEx`] payload.
@@ -315,17 +316,11 @@ fn spin_until(condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
-fn settle() -> usize {
-    let start = now_ns();
-    let mut iterations = 0usize;
-    while iterations < SPIN_LIMIT {
-        if now_ns().saturating_sub(start) >= SETTLE_NS {
-            return iterations;
-        }
-        yield_now();
-        iterations = iterations.saturating_add(1);
+fn sleep_ns(ns: u64) {
+    // SAFETY: NANOSLEEP takes a scalar duration and returns after at least `ns`.
+    unsafe {
+        syscall1(SYS_NANOSLEEP, ns as usize);
     }
-    iterations
 }
 
 // --- pthread helpers --------------------------------------------------------------------------
@@ -603,7 +598,7 @@ static ROBUST_OWNER_ARMED: AtomicU32 = AtomicU32::new(0);
 static ROBUST_WAITER_ARMED: AtomicU32 = AtomicU32::new(0);
 static ROBUST_WAIT_RC: AtomicI32 = AtomicI32::new(i32::MIN);
 static ROBUST_OWNER_STAGE: AtomicU32 = AtomicU32::new(0);
-static ROBUST_SETTLE_ITERS: AtomicUsize = AtomicUsize::new(0);
+static ROBUST_CLOCK0: AtomicU64 = AtomicU64::new(0);
 
 fn robust_word() -> &'static AtomicU32 {
     // SAFETY: the structure is static and the reference only ever points at the stable word.
@@ -636,11 +631,13 @@ extern "C" fn robust_owner(_arg: *mut c_void) -> *mut c_void {
         }
     }
     ROBUST_OWNER_STAGE.store(1, Ordering::SeqCst);
+    ROBUST_CLOCK0.store(now_ns(), Ordering::SeqCst);
     // Let the waiter reach FUTEX_WAIT on another CPU before the exit walks the robust list.
     let _ = spin_until(|| ROBUST_WAITER_ARMED.load(Ordering::SeqCst) == 1);
     ROBUST_OWNER_STAGE.store(2, Ordering::SeqCst);
-    let settled = settle();
-    ROBUST_SETTLE_ITERS.store(settled, Ordering::SeqCst);
+    // A timer sleep, not a clock-driven spin: the scheduler guarantees the waiter runs and the
+    // wait is bounded even when the per-CPU TSC is not yet monotonic under TCG.
+    sleep_ns(SETTLE_NS);
     ROBUST_OWNER_STAGE.store(3, Ordering::SeqCst);
     // SAFETY: THREAD_EXIT_EX(code, clear_addr=0, unmap_addr=0, unmap_len=0) walks the robust
     // list, then terminates this thread and never returns.
@@ -665,7 +662,7 @@ fn row_robust_owner_died(state: &mut State) {
     ROBUST_WAITER_ARMED.store(0, Ordering::SeqCst);
     ROBUST_WAIT_RC.store(i32::MIN, Ordering::SeqCst);
     ROBUST_OWNER_STAGE.store(0, Ordering::SeqCst);
-    ROBUST_SETTLE_ITERS.store(0, Ordering::SeqCst);
+    ROBUST_CLOCK0.store(0, Ordering::SeqCst);
     {
         // SAFETY: no worker runs yet; this is the only writer.
         let state = robust_state();
@@ -710,10 +707,10 @@ fn row_robust_owner_died(state: &mut State) {
         "robust-owner-died",
         pass,
         format_args!(
-            "owner_armed={} stage={} settle={} waited={} wait_rc={} word={:#x} expected={:#x} extra_wake={}",
+            "owner_armed={} stage={} clock0={} waited={} wait_rc={} word={:#x} expected={:#x} extra_wake={}",
             owner_armed,
             ROBUST_OWNER_STAGE.load(Ordering::SeqCst),
-            ROBUST_SETTLE_ITERS.load(Ordering::SeqCst),
+            ROBUST_CLOCK0.load(Ordering::SeqCst),
             flag(waited),
             wait_rc,
             word,
