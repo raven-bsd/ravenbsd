@@ -328,7 +328,7 @@ set(CMAKE_C_COMPILER_TARGET x86_64-unknown-ravenbsd)
 set(CMAKE_CXX_COMPILER /w/out/x86_64/bin/raven-c++)
 set(CMAKE_CXX_COMPILER_TARGET x86_64-unknown-ravenbsd)
 set(CMAKE_SYSROOT /w/sysroot)
-set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
 set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
@@ -338,6 +338,10 @@ set(UNIX 1)
 set(CMAKE_PROJECT_INCLUDE ${CMAKE_CURRENT_LIST_FILE})
 "#;
     assert_eq!(text, expected);
+    assert!(
+        !text.contains("set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)"),
+        "a cross try-compile must not link and run a target executable"
+    );
 }
 
 #[test]
