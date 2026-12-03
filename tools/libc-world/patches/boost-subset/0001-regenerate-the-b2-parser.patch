@@ -1,0 +1,17 @@
+Reason: platform: the Debian orig source omits the bison-generated b2 parser that the upstream release tarball ships; regenerate jamgram.cpp before the engine build
+Class: platform
+--- a/tools/build/src/engine/build.sh
++++ b/tools/build/src/engine/build.sh
+@@ -35,6 +35,12 @@
+ # This script needs to operate at engine source directory.
+ SAVED_PWD="${PWD}"
+ cd "${SCRIPT_DIR}"
++
++# RavenBSD: the Debian orig source omits the bison-generated parser that the
++# upstream release tarball ships, so regenerate it before the engine build.
++if [ ! -f jamgram.cpp ]; then
++    bison -d -o jamgram.cpp jamgram.y || exit 1
++fi
+ 
+ test_true ()
+ {

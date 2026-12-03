@@ -64,13 +64,26 @@ pub(crate) mod ucontext;
 #[cfg(any(target_os = "none", test))]
 #[path = "stdlib/atexit.rs"]
 pub(crate) mod exit_registry;
+// The thread-local destructor list's key and C ABI entries are target-only.
+#[cfg(target_os = "none")]
+#[path = "stdlib/atexit_thread.rs"]
+pub(crate) mod atexit_thread;
 // C64d's pure iovec and fcntl-argument helpers are host-tested without the target platform.
 #[cfg(test)]
 #[path = "unistd/fcntl_args.rs"]
 mod fcntl_args_host;
 #[cfg(test)]
+#[path = "platform/mkfifo.rs"]
+mod mkfifo_host;
+#[cfg(test)]
+#[path = "platform/mknod.rs"]
+mod mknod_host;
+#[cfg(test)]
 #[path = "unistd/readv.rs"]
 mod readv_host;
+#[cfg(test)]
+#[path = "process/setrlimit.rs"]
+mod setrlimit_host;
 #[cfg(test)]
 #[path = "unistd/writev.rs"]
 mod writev_host;
@@ -98,8 +111,32 @@ pub(crate) mod math;
 pub(crate) mod netdb;
 #[cfg(target_os = "none")]
 pub(crate) mod panic;
+pub(crate) mod stdbit;
 // P1c's ABI-ready exports. The host build compiles the module for its unit tests too; the
 // `no_mangle` attribute is target-only.
+#[cfg(test)]
+#[path = "arc4random_buf.rs"]
+pub(crate) mod arc4random_buf_host;
+#[cfg(test)]
+#[path = "stdlib/argz.rs"]
+pub(crate) mod argz_host;
+#[cfg(test)]
+#[path = "platform/getwd.rs"]
+pub(crate) mod getwd_host;
+#[cfg(test)]
+#[path = "stdlib/mkdtemp.rs"]
+pub(crate) mod mkdtemp_host;
+#[cfg(test)]
+#[path = "stdlib/mkstemp.rs"]
+pub(crate) mod mkstemp_host;
+#[cfg(test)]
+#[path = "stdlib/mktemp.rs"]
+pub(crate) mod mktemp_host;
+// K621's allocation/advice aliases are target-only exports; their host-test modules are
+// registered here for the same reason as the temporary-file helpers above.
+#[cfg(test)]
+#[path = "stdlib/fallocate64.rs"]
+pub(crate) mod fallocate64_host;
 #[cfg(any(target_os = "none", test))]
 pub(crate) mod p1c_exports;
 #[cfg(target_os = "none")]
@@ -112,6 +149,9 @@ pub(crate) mod personality_linux;
 pub(crate) mod personality_solaris;
 #[cfg(target_os = "none")]
 pub(crate) mod platform;
+#[cfg(test)]
+#[path = "stdlib/posix_fadvise64.rs"]
+pub(crate) mod posix_fadvise64_host;
 #[cfg(target_os = "none")]
 pub(crate) mod process;
 #[cfg(target_os = "none")]
@@ -124,10 +164,22 @@ pub(crate) mod rand;
 #[cfg(any(target_os = "none", test))]
 #[path = "stdlib/realpath.rs"]
 pub(crate) mod realpath;
+#[cfg(test)]
+#[path = "stdlib/recallocarray.rs"]
+pub(crate) mod recallocarray_host;
 #[cfg(target_os = "none")]
 pub(crate) mod regex;
 #[cfg(target_os = "none")]
 pub(crate) mod sched;
+#[cfg(test)]
+#[path = "signal/sigblock.rs"]
+pub(crate) mod sigblock_host;
+#[cfg(test)]
+#[path = "signal/sigsetmask.rs"]
+pub(crate) mod sigsetmask_host;
+#[cfg(test)]
+#[path = "signal/sigvec.rs"]
+pub(crate) mod sigvec_host;
 #[cfg(target_os = "none")]
 pub(crate) mod socket;
 #[cfg(any(target_os = "none", test))]
@@ -138,6 +190,9 @@ pub(crate) mod unwind;
 #[cfg(any(target_os = "none", test))]
 #[path = "__stack_chk_guard.rs"]
 pub(crate) mod stack_guard;
+#[cfg(target_os = "none")]
+#[path = "stack_protector.rs"]
+pub(crate) mod stack_protector;
 #[cfg(target_os = "none")]
 pub(crate) mod start;
 #[cfg(target_os = "none")]
@@ -150,7 +205,8 @@ pub(crate) mod string;
 pub(crate) mod strings;
 #[cfg(target_os = "none")]
 pub(crate) mod symver;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod syslog;
 #[cfg(target_os = "none")]
 pub(crate) mod time;

@@ -51,7 +51,15 @@ struct posix_dent {
 
 typedef struct __dirstream DIR;
 
-#define d_fileno d_ino
+/* RavenBSD: FreeBSD include/dirent.h exposes `d_ino` as the single XSI
+ * compatibility spelling of the `d_fileno` member. bits/dirent.h carries the
+ * member and the spelling; this public header applies the donor visibility
+ * guard and never defines the reciprocal `d_fileno -> d_ino` alias. */
+#if __XSI_VISIBLE || __BSD_VISIBLE
+#define d_ino d_fileno
+#else
+#undef d_ino
+#endif
 
 int            closedir(DIR *);
 DIR           *fdopendir(int);

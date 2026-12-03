@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
+use raven_libc_abi::generated::resource::RLIMIT_NOFILE;
 
 use crate::backend::SysBackend;
 use crate::fd::ofd::OfdKind;
@@ -585,7 +586,7 @@ pub fn getrlimit<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     resource: i32,
 ) -> Result<(u64, u64), Errno> {
-    if resource != 7 {
+    if resource != RLIMIT_NOFILE {
         return Err(Errno::EINVAL);
     }
     let limits = platform.rlimits();
@@ -599,7 +600,7 @@ pub fn setrlimit<B: SysBackend, L: Lock>(
     soft: u64,
     hard: u64,
 ) -> Result<(), Errno> {
-    if resource != 7 || soft > hard || hard > u64::from(u32::MAX) {
+    if resource != RLIMIT_NOFILE || soft > hard || hard > u64::from(u32::MAX) {
         return Err(Errno::EINVAL);
     }
     platform.set_nofile_limits(soft as u32, hard as u32);

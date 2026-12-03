@@ -891,8 +891,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 Err(Errno::EAGAIN) if blocking && (doorbell || pipe) => {
                     // The kernel pipe end is created non-blocking (there is no runtime setter);
                     // POSIX blocking is emulated from the OFD status here. The socket doorbell is
-                    // also a hint: netd may have drained the queue before this read.
-                    let ready = crate::poll::wait_readable(self, fd, -1)?;
+                    // also a hint: netd may have drained the queue before this read. The wait is
+                    // class R too: a restartable handler must not surface as `EINTR` from a read
+                    // that has not accepted bytes (FreeBSD `dofileread`).
+                    let ready = crate::intr::run(
+                        crate::intr::CallClass::Restartable,
+                        crate::intr::restart_wanted(),
+                        || crate::poll::wait_readable(self, fd, -1),
+                    )?;
                     if ready == 0 {
                         continue;
                     }
@@ -954,12 +960,15 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             match result {
                 Ok(0) => break,
                 Ok(count) => done = done.saturating_add(count.min(remaining.len())),
-                Err(Errno::EAGAIN) => {
-                    let ready = crate::poll::wait_writable(self, fd, -1)?;
-                    if ready == 0 {
-                        continue;
-                    }
-                }
+                Err(Errno::EAGAIN) => match crate::poll::wait_writable(self, fd, -1) {
+                    Ok(_) => {}
+                    // A signal interrupted the wait. Never discard bytes the kernel already
+                    // accepted: return them (FreeBSD `dofilewrite`); restart with no bytes only
+                    // when every handler allows it (class R and `SA_RESTART`).
+                    Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
+                    Err(Errno::EINTR) if done != 0 => break,
+                    Err(error) => return Err(error),
+                },
                 Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
                 Err(error) => {
                     if done == 0 {
@@ -1531,6 +1540,25 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         })
     }
 
+    /// `link`: create `new` as a second name for `old`.
+    ///
+    /// Both names resolve against the cwd; the server decides whether the final component of
+    /// `old` is followed (FreeBSD `kern_linkat` passes `AT_SYMLINK_FOLLOW` for `link`).
+    pub fn link(&self, old: &[u8], new: &[u8]) -> Result<(), Errno> {
+        let old = self
+            .cwd
+            .resolve(old, false, &self.limits)
+            .map_err(crate::path::path_errno)?;
+        let new = self
+            .cwd
+            .resolve(new, false, &self.limits)
+            .map_err(crate::path::path_errno)?;
+        self.root_call(Call::Link {
+            path: &new.abs,
+            target: &old.abs,
+        })
+    }
+
     /// `symlink`.
     pub fn symlink(&self, target: &[u8], link: &[u8]) -> Result<(), Errno> {
         if target.is_empty() {
@@ -1860,7 +1888,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 ofd.handle.get().0,
                 ofd.kind,
                 entry.fd_flags,
-                ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                crate::fd::inherit::exec_status(
+                    fd,
+                    ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                ),
             );
             inherited.path = ofd.path.as_ref().map(|path| path.to_vec());
             // The parent may close its accepted fd and event immediately after fork, before the

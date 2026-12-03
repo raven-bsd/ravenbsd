@@ -1,0 +1,13 @@
+Reason: platform: the raven-cc wrapper strips the execute bit from linked target binaries, so perl-cross installperl refuses to install ./perl; chmod it back just for the install step
+Class: platform
+--- /dev/null
++++ b/Install.sh
+@@ -0,0 +1,8 @@
++#!/bin/sh
++# SPDX-License-Identifier: BSD-3-Clause
++# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++set -eu
++DESTDIR=${DESTDIR:?}
++# The target wrapper clears the execute bit; the installed file is mode 0755.
++chmod +x perl
++make install DESTDIR="$DESTDIR" PREFIX=/usr

@@ -214,7 +214,9 @@ RAVEN_1.0 {
 		_Exit;
 		abort;
 		abs;
+		arc4random;
 		arc4random_buf;
+		arc4random_uniform;
 		at_quick_exit;
 		atof;
 		atoi;
@@ -222,6 +224,9 @@ RAVEN_1.0 {
 		atoll;
 		div;
 		ecvt_r;
+		err;
+		errc;
+		errx;
 		exit;
 		fcvt_r;
 		imaxabs;
@@ -231,7 +236,10 @@ RAVEN_1.0 {
 		llabs;
 		lldiv;
 		mbstowcs;
+		mkdtemp;
+		mkostemp;
 		mkstemp;
+		mkstemps;
 		quick_exit;
 		strtod;
 		strtoimax;
@@ -241,6 +249,15 @@ RAVEN_1.0 {
 		strtoul;
 		strtoull;
 		strtoumax;
+		warn;
+		warnc;
+		warnx;
+		verr;
+		verrc;
+		verrx;
+		vwarn;
+		vwarnc;
+		vwarnx;
 		wcstombs;
 		# --- malloc ---
 		aligned_alloc;
@@ -249,20 +266,27 @@ RAVEN_1.0 {
 		free_aligned_sized;
 		free_sized;
 		freezero;
+		mallinfo;
+		mallinfo2;
 		malloc;
+		malloc_trim;
 		malloc_usable_size;
 		memalign;
 		posix_memalign;
 		realloc;
 		reallocarray;
+		valloc;
 		# --- stdio ---
+		__fmtcheck;
 		cuserid;
 		dprintf;
 		fgetln;
+		fmtcheck;
 		fgetwc;
 		fprintf;
 		getdelim;
 		getline;
+		getpass;
 		gets;
 		pclose;
 		popen;
@@ -270,6 +294,7 @@ RAVEN_1.0 {
 		remove;
 		rewind;
 		snprintf;
+		splice;
 		sprintf;
 		tmpfile;
 		tmpfile64;
@@ -420,6 +445,7 @@ RAVEN_1.0 {
 		lstat;
 		mmap;
 		mprotect;
+		mremap;
 		munmap;
 		open;
 		open64;
@@ -471,6 +497,7 @@ RAVEN_1.0 {
 		pwritev;
 		pwritev2;
 		readlinkat;
+		sbrk;
 		select;
 		sethostname;
 		sleep;
@@ -481,6 +508,10 @@ RAVEN_1.0 {
 		usleep;
 		# --- data symbols (C60c) ---
 		environ;
+		stdc_bit_width_ul;
+		stdc_leading_zeros_ul;
+		stdc_leading_zeros_ull;
+		stdc_trailing_zeros_ul;
 		stderr;
 		stdin;
 		stdout;
@@ -515,6 +546,7 @@ RAVEN_1.0 {
 		endmntent;
 		endttyent;
 		endusershell;
+		endutent;
 		endutxent;
 		expand_number;
 		fmt_scaled;
@@ -527,6 +559,8 @@ RAVEN_1.0 {
 		getttyent;
 		getttynam;
 		getusershell;
+		getutent;
+		getutline;
 		getutxent;
 		getutxid;
 		getutxline;
@@ -540,6 +574,7 @@ RAVEN_1.0 {
 		posix_openpt;
 		ptsname;
 		ptsname_r;
+		pututline;
 		pututxline;
 		readpassphrase;
 		scan_scaled;
@@ -547,6 +582,7 @@ RAVEN_1.0 {
 		setmode;
 		setttyent;
 		setusershell;
+		setutent;
 		setutxent;
 		sl_add;
 		sl_find;
@@ -966,6 +1002,7 @@ RAVEN_1.0 {
 		# --- math predicate (P1e) ---
 		isinf;
 		# --- time (C60b) ---
+		adjfreq;
 		asctime;
 		clock;
 		clock_getcpuclockid;
@@ -981,12 +1018,15 @@ RAVEN_1.0 {
 		gmtime_r;
 		localtime;
 		localtime_r;
+		localtime_rz;
 		mktime;
+		mktime_z;
 		nanosleep;
 		setitimer;
 		stime;
 		strftime;
 		strftime_l;
+		strftime_z;
 		strptime;
 		strptime_l;
 		time;
@@ -998,6 +1038,8 @@ RAVEN_1.0 {
 		timer_settime;
 		timespec_get;
 		timespec_getres;
+		tzalloc;
+		tzfree;
 		tzset;
 		wcsftime;
 		wcsftime_l;
@@ -1013,6 +1055,7 @@ RAVEN_1.0 {
 		fileno;
 		fmemopen;
 		fopen;
+		fopencookie;
 		fputc;
 		fputs;
 		fread;
@@ -1048,6 +1091,7 @@ RAVEN_1.0 {
 		ngettext;
 		nl_langinfo;
 		nl_langinfo_l;
+		rpmatch;
 		setlocale;
 		textdomain;
 		uselocale;
@@ -1089,6 +1133,7 @@ RAVEN_1.0 {
 		wcscpy;
 		wcscspn;
 		wcslcat;
+		wcsdup;
 		wcslcpy;
 		wcslen;
 		wcsncasecmp;
@@ -1305,11 +1350,14 @@ RAVEN_1.0 {
 		execlp;
 		execv;
 		execve;
+		exect;
 		execvp;
 		execvpe;
+		execvP;
 		fexecve;
 		# --- process spawn ---
 		posix_spawn;
+		posix_spawn_file_actions_addchdir;
 		posix_spawn_file_actions_addchdir_np;
 		posix_spawn_file_actions_addclose;
 		posix_spawn_file_actions_addclosefrom_np;
@@ -1345,6 +1393,7 @@ RAVEN_1.0 {
 		geteuid;
 		getgid;
 		getgroups;
+		getlocalename_l;
 		getlogin;
 		getlogin_r;
 		getpgid;
@@ -1354,6 +1403,7 @@ RAVEN_1.0 {
 		getresgid;
 		getresuid;
 		getsid;
+		gettid;
 		getuid;
 		initgroups;
 		issetugid;
@@ -1383,6 +1433,7 @@ RAVEN_1.0 {
 		setprogname;
 		system;
 		# --- sched ---
+		__sched_cpucount;
 		sched_get_priority_max;
 		sched_get_priority_min;
 		sched_getaffinity;
@@ -1414,10 +1465,12 @@ RAVEN_1.0 {
 		in6addr_any;
 		in6addr_loopback;
 		# --- netdb text ---
+		ether_hostton;
 		gai_strerror;
 		herror;
 		hstrerror;
 		# --- netdb codec ---
+		b64_ntop;
 		dn_expand;
 		dn_skipname;
 		ns_get16;
@@ -1426,7 +1479,10 @@ RAVEN_1.0 {
 		ns_put32;
 		ns_skiprr;
 		res_init;
+		res_mkquery;
 		res_query;
+		res_search;
+		res_send;
 		# --- pwd ---
 		endpwent;
 		getpwent;
@@ -1436,6 +1492,7 @@ RAVEN_1.0 {
 		getpwuid;
 		getpwuid_r;
 		putpwent;
+		pw_dup;
 		setpassent;
 		setpwent;
 		uid_from_user;
@@ -1457,6 +1514,8 @@ RAVEN_1.0 {
 		# --- exit registry and the stack guard (C61 integration) ---
 		__cxa_atexit;
 		__cxa_finalize;
+		__cxa_thread_atexit;
+		__cxa_thread_atexit_impl;
 		__stack_chk_guard;
 		atexit;
 		# --- dl ---
@@ -1495,6 +1554,7 @@ RAVEN_1.0 {
 		setjmp;
 		sigaction;
 		sigaltstack;
+		sigblock;
 		sighold;
 		sigignore;
 		siginterrupt;
@@ -1506,8 +1566,10 @@ RAVEN_1.0 {
 		sigrelse;
 		sigset;
 		sigsetjmp;
+		sigsetmask;
 		sigsuspend;
 		sigtimedwait;
+		sigvec;
 		sigwait;
 		sigwaitinfo;
 		swapcontext;
@@ -1699,6 +1761,8 @@ RAVEN_1.0 {
 		mkfifoat;
 		mknodat;
 		futimens;
+		futimes;
+		futimesat;
 		getaudit;
 		isatty;
 		link;
@@ -1807,6 +1871,100 @@ RAVEN_1.0 {
 		shmget;
 		shm_open;
 		shm_unlink;
+		# --- K602 package symbol surface ---
+		__assert_fail;
+		_doprnt;
+		asctime_r;
+		asprintf;
+		crypt_checkpass;
+		fallocate;
+		fgetxattr;
+		flistxattr;
+		flock;
+		fremovexattr;
+		fsetxattr;
+		__fseterr;
+		getloadavg;
+		getrandom;
+		getxattr;
+		glob64;
+		lgetxattr;
+		__libc_calloc;
+		listxattr;
+		llistxattr;
+		lremovexattr;
+		lsetxattr;
+		mincore;
+		removexattr;
+		setfsuid;
+		setxattr;
+		statx;
+		utime;
+		vasprintf;
+		# --- K604 runtime symbols ---
+		argz_add;
+		argz_add_sep;
+		argz_append;
+		argz_count;
+		argz_create;
+		argz_create_sep;
+		argz_delete;
+		argz_extract;
+		argz_insert;
+		argz_next;
+		argz_replace;
+		argz_stringify;
+		canonicalize_file_name;
+		ctime_r;
+		getwd;
+		mktemp;
+		vsyslog_r;
+		# --- stack protector (K600 shared fix) ---
+		__chk_fail;
+		__stack_chk_fail;
+		# --- stdio_ext (K600 shared fix) ---
+		_flushlbf;
+		__fbufsize;
+		__flbf;
+		__freadahead;
+		__freadable;
+		__freadptr;
+		__freadptrinc;
+		__freading;
+		__fsetlocking;
+		__fwritable;
+		__fwriting;
+		fpurge;
+		# --- GNU strerror_r (K600 shared fix) ---
+		__gnu_strerror_r;
+		# --- wmempcpy (K600 shared fix) ---
+		wmempcpy;
+		# --- reentrant syslog (K600 shared fix) ---
+		syslog_r;
+		# --- unsupported clock adjustment (K600 chrony fix) ---
+		adjtimex;
+		ntp_adjtime;
+		settimeofday;
+		# --- BSD domain name (K600 sudo fix) ---
+		getdomainname;
+		# --- K621 allocation/advice aliases ---
+		fallocate64;
+		posix_fadvise64;
+		recallocarray;
+		# --- K627 stdio_ext exports ---
+		__fpending;
+		__fpurge;
+		# --- K600-207 package-pool shared gaps ---
+		_obstack_begin;
+		_obstack_newchunk;
+		getpeerucred;
+		innetgr;
+		obstack_alloc;
+		obstack_finish;
+		obstack_free;
+		# --- K600-172 apk-tools stream passwd/group entries ---
+		fgetgrent;
+		fgetpwent;
 };
 
 RAVENprivate_1.0 {

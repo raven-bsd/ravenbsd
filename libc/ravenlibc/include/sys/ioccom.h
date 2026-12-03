@@ -87,9 +87,9 @@
 
 #include <sys/cdefs.h>
 
-__BEGIN_DECLS
-int	ioctl(int, unsigned long, ...);
-__END_DECLS
+/* The public ioctl() prototype lives in <sys/ioctl.h>.  A second
+ * declaration here used a different request type and conflicted when both
+ * headers were included in one translation unit. */
 
 #endif
 

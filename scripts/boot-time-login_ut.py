@@ -43,8 +43,37 @@ def test_parse_loader_mark():
     assert module.parse_loader_mark("RavenBSD kernel 0.1 (x86_64)") is None
 
 
+def test_budget_verdict_pass():
+    module = load_module()
+    ok, worst, over = module.budget_verdict(
+        [4017.1, 3910.8, 3777.2, 4083.6, 3916.9], 5000
+    )
+    assert ok
+    assert worst == 4083.6
+    assert over == []
+
+
+def test_budget_verdict_one_run_over():
+    module = load_module()
+    ok, worst, over = module.budget_verdict([3916.9, 5100.0], 5000)
+    assert not ok
+    assert worst == 5100.0
+    assert over == [5100.0]
+
+
+def test_budget_verdict_exact_budget_fails():
+    module = load_module()
+    ok, worst, over = module.budget_verdict([5000.0], 5000)
+    assert not ok
+    assert worst == 5000.0
+    assert over == [5000.0]
+
+
 if __name__ == "__main__":
     test_parse_service_start()
     test_parse_service_up()
     test_parse_loader_mark()
+    test_budget_verdict_pass()
+    test_budget_verdict_one_run_over()
+    test_budget_verdict_exact_budget_fails()
     print("boot-time-login_ut: PASS")

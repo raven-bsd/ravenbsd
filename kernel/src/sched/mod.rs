@@ -91,6 +91,10 @@ pub struct CpuSched {
     /// to the incoming thread. The incoming context publishes it to `REAP`; freeing it here
     /// would release the stack the dying thread is still executing on.
     reap_handoff: Option<usize>,
+    /// Raw `Arc<Thread>` values filtered out of the run queue before the switch. The filtered
+    /// thread can be the outgoing thread itself, still executing on its stack until the switch
+    /// completes, so the incoming context publishes them to `REAP` after the switch.
+    retire_pending: Vec<usize>,
 }
 
 impl CpuSched {
@@ -104,6 +108,7 @@ impl CpuSched {
             switches: 0,
             next_token: 1,
             reap_handoff: None,
+            retire_pending: Vec::new(),
         }
     }
 }
@@ -604,7 +609,7 @@ fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> A
         // `kick_threads` once the Thread is gone.
         crate::sync::unregister_thread(next.tid);
         let _ = next.process.thread_exited();
-        push_reap(Arc::into_raw(next) as usize);
+        state.retire_pending.push(Arc::into_raw(next) as usize);
         next = match state.runqueue.pop_front() {
             Some(next) => next,
             None => Arc::clone(&state.idle),
@@ -1487,6 +1492,12 @@ pub fn exit_thread(code: i32) -> ! {
     // before the switch would let another CPU free this stack while it is still executing.
     let raw = Arc::into_raw(thread);
     let _guard = sync::critical();
+    // This thread has been running since the previous switch on this CPU, so the previous
+    // handoff and every filtered thread of that switch are off-CPU. Publish and reap them here
+    // too: a chain of newly entered threads never resumes `schedule_locked`, and the dead stacks
+    // must not accumulate until some later switch.
+    publish_reap_handoff();
+    reap_dead();
     let cpu = this_cpu();
     // SAFETY: the raw reference is owned by the handoff until the incoming context publishes it;
     // this thread keeps its own stack alive until the switch below.
@@ -1582,11 +1593,20 @@ fn push_reap(raw: usize) {
 /// The outgoing thread may still be executing on its own stack until `context::switch` completes;
 /// only the resumed thread may queue that stack for the reaper.
 fn publish_reap_handoff() {
-    let handoff = {
+    let (handoff, retired) = {
         let mut slot = lock_cpu(this_cpu());
-        slot.as_mut().and_then(|state| state.reap_handoff.take())
+        match slot.as_mut() {
+            Some(state) => (
+                state.reap_handoff.take(),
+                core::mem::take(&mut state.retire_pending),
+            ),
+            None => (None, Vec::new()),
+        }
     };
     if let Some(raw) = handoff {
+        push_reap(raw);
+    }
+    for raw in retired {
         push_reap(raw);
     }
 }
