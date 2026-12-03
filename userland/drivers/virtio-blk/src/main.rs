@@ -57,11 +57,11 @@ mod program {
     };
     use virtio_blk::{
         BLK_F_FLUSH, BLK_F_RO, BLK_S_OK, BLK_S_UNSUPP, BLK_T_FLUSH, BLK_T_IN, BLK_T_OUT,
-        CAP_COMMON_CFG, CAP_DEVICE_CFG, CAP_ISR_CFG, CAP_NOTIFY_CFG, CHUNK_SECTORS, DESC_F_NEXT,
-        DESC_F_WRITE, Descriptor, F_VERSION_1, Features, Hasher, MAX_SECTORS, RequestError,
-        RingLayout, STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FEATURES_OK,
-        decode_used, encode_descriptor, encode_request, fill_pattern, marker_decode, marker_encode,
-        queue_size, validate_request, verify_pattern,
+        CAP_COMMON_CFG, CAP_DEVICE_CFG, CAP_ISR_CFG, CAP_NOTIFY_CFG, CHUNK_SECTORS, Completion,
+        DESC_F_NEXT, DESC_F_WRITE, Descriptor, F_VERSION_1, Features, Hasher, MAX_SECTORS,
+        RequestError, RingLayout, STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK,
+        STATUS_FEATURES_OK, completion, decode_used, encode_descriptor, encode_request,
+        fill_pattern, marker_decode, marker_encode, queue_size, validate_request, verify_pattern,
     };
 
     entry!(main);
@@ -611,6 +611,8 @@ mod program {
         capacity: u64,
         read_only: bool,
         features: Features,
+        /// MSI-X vector programmed into the queue, or `0xFFFF` for the legacy line.
+        msix_vector: u16,
         avail_seq: u16,
         used_seq: u16,
         broken: bool,
@@ -621,7 +623,7 @@ mod program {
         fn open(
             mut bar: MmioRegion,
             mut config: MmioRegion,
-            mut dma: DmaRegion,
+            dma: DmaRegion,
             data: &'static mut [u8],
             bar_index: usize,
             bar_size: usize,
@@ -684,64 +686,107 @@ mod program {
             if layout.end > dma.len() || data.len() < CHUNK_BYTES {
                 return Err("DMA buffer is too small for the request queue".to_string());
             }
-            bar.write_u16(common(&caps, QUEUE_SIZE), qsize)
-                .map_err(describe)?;
-            bar.write_u16(common(&caps, QUEUE_MSIX_VECTOR), msix_vector)
-                .map_err(describe)?;
-            bar.write_u64(
-                common(&caps, QUEUE_DESC),
-                dma.bus_address() + layout.desc as u64,
-            )
-            .map_err(describe)?;
-            bar.write_u64(
-                common(&caps, QUEUE_AVAIL),
-                dma.bus_address() + layout.avail as u64,
-            )
-            .map_err(describe)?;
-            bar.write_u64(
-                common(&caps, QUEUE_USED),
-                dma.bus_address() + layout.used as u64,
-            )
-            .map_err(describe)?;
-            bar.write_u16(common(&caps, QUEUE_ENABLE), 1)
-                .map_err(describe)?;
-            if bar
-                .read_u16(common(&caps, QUEUE_ENABLE))
-                .map_err(describe)?
-                != 1
-            {
-                return Err("request queue did not enable".to_string());
-            }
-            let notify = bar
-                .read_u16(common(&caps, QUEUE_NOTIFY_OFF))
-                .map_err(describe)?;
-            let notify_offset = usize::from(notify) * caps.notify_multiplier as usize;
-
-            // The queue is programmed; the device is live from here.
-            write_status(
-                &mut bar,
-                &caps,
-                STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
-            )?;
-            // The available-ring flags stay zero and the used ring starts at zero; the data window
-            // is not assumed to be zeroed by the kernel.
-            dma.write_u16(layout.avail, 0).map_err(describe)?;
-            dma.publish();
-            Ok(Self {
+            let mut device = Self {
                 bar,
                 dma,
                 data,
                 caps,
                 layout,
                 qsize,
-                notify_offset,
+                notify_offset: 0,
                 capacity,
                 read_only,
                 features,
+                msix_vector,
                 avail_seq: 0,
                 used_seq: 0,
                 broken: false,
-            })
+            };
+            device.program_queue()?;
+            Ok(device)
+        }
+
+        /// Program the queue registers and bring the device to `DRIVER_OK`.
+        ///
+        /// Used by `open` and by [`Self::recover`] after a reset, so the initial and recovery
+        /// paths program the same addresses, vector and indices.
+        fn program_queue(&mut self) -> Result<(), String> {
+            self.bar
+                .write_u16(common(&self.caps, QUEUE_SELECT), 0)
+                .map_err(describe)?;
+            self.bar
+                .write_u16(common(&self.caps, QUEUE_SIZE), self.qsize)
+                .map_err(describe)?;
+            self.bar
+                .write_u16(common(&self.caps, QUEUE_MSIX_VECTOR), self.msix_vector)
+                .map_err(describe)?;
+            self.bar
+                .write_u64(
+                    common(&self.caps, QUEUE_DESC),
+                    self.dma.bus_address() + self.layout.desc as u64,
+                )
+                .map_err(describe)?;
+            self.bar
+                .write_u64(
+                    common(&self.caps, QUEUE_AVAIL),
+                    self.dma.bus_address() + self.layout.avail as u64,
+                )
+                .map_err(describe)?;
+            self.bar
+                .write_u64(
+                    common(&self.caps, QUEUE_USED),
+                    self.dma.bus_address() + self.layout.used as u64,
+                )
+                .map_err(describe)?;
+            self.bar
+                .write_u16(common(&self.caps, QUEUE_ENABLE), 1)
+                .map_err(describe)?;
+            if self
+                .bar
+                .read_u16(common(&self.caps, QUEUE_ENABLE))
+                .map_err(describe)?
+                != 1
+            {
+                return Err("request queue did not enable".to_string());
+            }
+            let notify = self
+                .bar
+                .read_u16(common(&self.caps, QUEUE_NOTIFY_OFF))
+                .map_err(describe)?;
+            self.notify_offset = usize::from(notify) * self.caps.notify_multiplier as usize;
+
+            write_status(
+                &mut self.bar,
+                &self.caps,
+                STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
+            )?;
+            // A reset leaves the ring indices at arbitrary values in memory; the driver owns the
+            // queue again from index zero.
+            self.dma.write_u16(self.layout.avail, 0).map_err(describe)?;
+            self.dma
+                .write_u16(self.layout.avail_idx(), 0)
+                .map_err(describe)?;
+            self.dma.write_u16(self.layout.used, 0).map_err(describe)?;
+            self.dma
+                .write_u16(self.layout.used_idx(), 0)
+                .map_err(describe)?;
+            self.avail_seq = 0;
+            self.used_seq = 0;
+            self.broken = false;
+            self.dma.publish();
+            Ok(())
+        }
+
+        /// Reset the device and re-program the queue after a lost completion.
+        ///
+        /// A completion timeout or a malformed used entry means the device and driver no longer
+        /// agree on the ring. Reset, re-negotiate and re-program once; the caller retries the
+        /// request. Only a failed recovery leaves the device `broken`.
+        fn recover(&mut self) -> Result<(), Errno> {
+            let features =
+                reset_and_negotiate(&mut self.bar, &self.caps).map_err(|_| Errno::EIO)?;
+            self.features = features;
+            self.program_queue().map_err(|_| Errno::EIO)
         }
 
         fn info(&self) -> BlockInfo {
@@ -799,7 +844,29 @@ mod program {
             Ok(())
         }
 
+        /// Submit one request and recover once if the completion is lost.
+        ///
+        /// A timeout or a malformed used entry means the device and the driver lost the ring
+        /// state. Reset, re-negotiate, re-program the queue and retry the same request once. Only
+        /// a failed recovery, or a second failed completion, leaves the device `broken`; the next
+        /// request tries recovery again instead of returning EIO for the driver's lifetime.
         fn run_request(&mut self, op: u32, sector: u64, buffer: &mut [u8]) -> Result<(), Errno> {
+            if self.broken && self.recover().is_err() {
+                return Err(Errno::EIO);
+            }
+            match self.submit_request(op, sector, buffer) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    if self.broken && self.recover().is_ok() {
+                        return self.submit_request(op, sector, buffer);
+                    }
+                    Err(error)
+                }
+            }
+        }
+
+        /// Put one request on the queue and wait for its completion.
+        fn submit_request(&mut self, op: u32, sector: u64, buffer: &mut [u8]) -> Result<(), Errno> {
             if self.broken {
                 return Err(Errno::EIO);
             }
@@ -867,11 +934,10 @@ mod program {
                     .dma
                     .read_u16(self.layout.used_idx())
                     .map_err(device_errno)?;
-                if used != self.used_seq {
-                    if used.wrapping_sub(self.used_seq) != 1 {
-                        return self.fail();
-                    }
-                    break;
+                match completion(used, self.used_seq) {
+                    Completion::Pending => {}
+                    Completion::Complete => break,
+                    Completion::Malformed => return self.fail(),
                 }
                 polls = polls.saturating_add(1);
                 if polls > POLL_LIMIT {
@@ -888,7 +954,7 @@ mod program {
                 .dma
                 .read_u16(self.layout.used_idx())
                 .map_err(device_errno)?;
-            if used.wrapping_sub(self.used_seq) != 1 {
+            if completion(used, self.used_seq) != Completion::Complete {
                 return self.fail();
             }
             let slot = self.used_seq % self.qsize;
@@ -915,11 +981,10 @@ mod program {
             }
         }
 
-        /// Poll the used ring for up to two seconds; `true` when the request completed.
-        /// A completion timeout or a malformed used entry: reset and refuse further requests.
+        /// Mark the completion as lost. The caller resets and re-programs the queue before the
+        /// retry; a failed recovery leaves `broken` set.
         fn fail(&mut self) -> Result<(), Errno> {
             self.broken = true;
-            let _ = self.reset();
             Err(Errno::EIO)
         }
 
