@@ -13,7 +13,7 @@ if [ "$#" -ne 0 ]; then
     exit 2
 fi
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../../../.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../../../../.." && pwd)
 cd "$root"
 
 packages=${K600_PACKAGES:-/home/bo/work/ravenos-workspace/ravenbsd-packages}
