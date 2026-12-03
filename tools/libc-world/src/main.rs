@@ -829,6 +829,7 @@ fn run_build(
     )?;
     let index = SymbolIndex::load(&options.symbols)?;
     let ctx = BuildContext {
+        root: std::env::current_dir()?,
         arch: options.arch.clone(),
         triple: triple(&options.arch).unwrap_or_default(),
         build_triple: build_triple.to_string(),

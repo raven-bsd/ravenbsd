@@ -47,6 +47,8 @@ impl HostAlias {
 /// Everything a builder needs to form its command vectors.
 #[derive(Clone, Debug)]
 pub struct BuildContext {
+    /// Repository root (the directory that holds `toolchain/` and `xtask/`).
+    pub root: PathBuf,
     /// Target architecture.
     pub arch: String,
     /// Compiler triple.
@@ -505,9 +507,9 @@ fn build_script(
 
 /// A Cargo row (`ca`): build the named release binary for the Raven target and install it.
 ///
-/// The Row's package name is the binary name. The Raven target is static-only, so the
-/// generated command links the sysroot `libc.a` and startup objects explicitly, exactly as
-/// `cargo xtask build uutils` does for the in-tree Rust userland.
+/// The row's package name is the binary name. The Raven target is static-only, so the
+/// command links the sysroot `libc.a` and startup objects explicitly, exactly as the
+/// in-tree Rust userland build does.
 fn cargo_app(
     package: &Package,
     ctx: &BuildContext,
@@ -516,23 +518,12 @@ fn cargo_app(
     dest: &Path,
     jobs: u32,
 ) -> Result<Vec<PlannedStep>> {
-    let home = match std::env::var("HOME") {
-        Ok(value) => value,
-        Err(_) => bail!("HOME is not set for the cargo builder"),
-    };
+    let manifest = cargo_manifest(package, ctx, src)?;
+    let cwd = manifest.parent().unwrap_or(src).to_path_buf();
+    let home = std::env::var("HOME").context("HOME is not set for the cargo builder")?;
     let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
     let rustup_home = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{home}/.rustup"));
     let libdir = ctx.sysroot.join("usr/lib");
-    let root = ctx
-        .sysroot
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("/"));
-    let linker = root
-        .join("userland/linker")
-        .join(format!("{}.ld", ctx.arch));
     let mut rustflags = String::from(
         "--cfg getrandom_backend=\"custom\" -C strip=symbols -C relocation-model=static",
     );
@@ -542,7 +533,10 @@ fn cargo_app(
     for object in ["crt1.o", "crti.o", "libc.a", "crtn.o"] {
         rustflags.push_str(&format!(" -C link-arg={}", libdir.join(object).display()));
     }
-    rustflags.push_str(&format!(" -C link-arg=-T{}", linker.display()));
+    rustflags.push_str(&format!(
+        " -C link-arg=-T{}",
+        cargo_linker(package, ctx).display()
+    ));
     let target_env = ctx.triple.replace('-', "_");
     let build_step = PlannedStep::new(
         "build",
@@ -558,13 +552,13 @@ fn cargo_app(
             "--bin".to_string(),
             package.name.clone(),
             "--manifest-path".to_string(),
-            src.join("Cargo.toml").display().to_string(),
+            manifest.display().to_string(),
             "--target-dir".to_string(),
             build.display().to_string(),
             "--jobs".to_string(),
             jobs.to_string(),
         ],
-        src,
+        &cwd,
     )
     .with_env("CARGO_HOME", cargo_home)
     .with_env("RUSTUP_HOME", rustup_home)
@@ -598,6 +592,46 @@ fn cargo_app(
         src,
     );
     Ok(vec![build_step, install_step])
+}
+
+/// The Cargo manifest a row builds.
+///
+/// A row whose frozen URL is `in-tree:<path>` names a tree in this repository that carries
+/// its own workspace and toolchain-relative dependencies (`raven-getrandom`, the vendored
+/// `libc` and `raven-scheme`); build it in place. Every other row builds the extracted
+/// frozen archive. The archive is still verified against the frozen row before planning.
+fn cargo_manifest(package: &Package, ctx: &BuildContext, src: &Path) -> Result<PathBuf> {
+    if let Some(relative) = package.url.strip_prefix("in-tree:") {
+        let manifest = ctx.root.join(relative).join("Cargo.toml");
+        if manifest.is_file() {
+            return Ok(manifest);
+        }
+        bail!(
+            "in-tree package `{}` source is missing: {}",
+            package.name,
+            manifest.display()
+        );
+    }
+    Ok(src.join("Cargo.toml"))
+}
+
+/// The link script for a Cargo row.
+///
+/// An in-tree std program uses `xtask/brush-<arch>.ld` (TLS image and constructor arrays).
+/// Every other Cargo row keeps the generic `userland/linker/<arch>.ld` layout.
+fn cargo_linker(package: &Package, ctx: &BuildContext) -> PathBuf {
+    if package.url.starts_with("in-tree:") {
+        let std_linker = ctx
+            .root
+            .join("xtask")
+            .join(format!("brush-{}.ld", ctx.arch));
+        if std_linker.is_file() {
+            return std_linker;
+        }
+    }
+    ctx.root
+        .join("userland/linker")
+        .join(format!("{}.ld", ctx.arch))
 }
 
 /// The `target-os` spelling Boost.Build understands for the host alias.

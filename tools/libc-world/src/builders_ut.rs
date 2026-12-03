@@ -47,6 +47,7 @@ fn package(kind: &str) -> Package {
 
 fn context() -> BuildContext {
     BuildContext {
+        root: "/w".into(),
         arch: "x86_64".to_string(),
         triple: "x86_64-unknown-ravenbsd".to_string(),
         build_triple: "x86_64-pc-linux-gnu".to_string(),
@@ -1132,6 +1133,92 @@ fn an_unterminated_dependency_placeholder_is_a_hard_error() {
         error
             .to_string()
             .contains("unterminated dependency placeholder")
+    );
+}
+
+#[test]
+fn a_cargo_row_builds_the_named_binary_and_installs_it() {
+    let temp = TempDir::new("builders-cargo");
+    let src = temp.join("out/x86_64/zlib/src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("Cargo.toml"), "[package]\nname = \"zlib\"\n").expect("manifest");
+    let steps = plan(
+        "ca",
+        &package("ca"),
+        &context(),
+        &src,
+        &temp.join("out/x86_64/zlib/build"),
+        &temp.join("out/x86_64/zlib/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "cargo");
+    for arg in [
+        "+ravenbsd",
+        "build",
+        "--release",
+        "--offline",
+        "--bin",
+        "zlib",
+    ] {
+        assert!(steps[0].args.contains(&arg.to_string()), "missing {arg}");
+    }
+    assert!(
+        steps[0]
+            .args
+            .contains(&"x86_64-unknown-ravenbsd".to_string())
+    );
+    assert_eq!(steps[1].name, "install");
+    assert_eq!(
+        steps[1].args.last().expect("destination"),
+        &temp
+            .join("out/x86_64/zlib/dest/usr/bin/zlib")
+            .display()
+            .to_string()
+    );
+}
+
+#[test]
+fn an_in_tree_cargo_row_builds_the_declared_repository_tree() {
+    let temp = TempDir::new("builders-cargo-in-tree");
+    let root = temp.join("repo");
+    std::fs::create_dir_all(root.join("userland/brush")).expect("source");
+    std::fs::write(root.join("userland/brush/Cargo.toml"), "[workspace]\n").expect("manifest");
+    std::fs::create_dir_all(root.join("xtask")).expect("xtask");
+    std::fs::write(root.join("xtask/brush-x86_64.ld"), "ENTRY(_start)\n").expect("linker");
+    let src = temp.join("out/x86_64/brush/src");
+    std::fs::create_dir_all(&src).expect("src");
+    let mut package = package("ca");
+    package.name = "brush".to_string();
+    package.url = "in-tree:userland/brush".to_string();
+    let mut ctx = context();
+    ctx.root = root.clone();
+    let steps = plan(
+        "ca",
+        &package,
+        &ctx,
+        &src,
+        &temp.join("out/x86_64/brush/build"),
+        &temp.join("out/x86_64/brush/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].cwd, root.join("userland/brush"));
+    let manifest = root.join("userland/brush/Cargo.toml");
+    let index = steps[0]
+        .args
+        .iter()
+        .position(|arg| arg == "--manifest-path")
+        .expect("manifest flag");
+    assert_eq!(steps[0].args[index + 1], manifest.display().to_string());
+    assert_eq!(
+        steps[1].args.last().expect("destination"),
+        &temp
+            .join("out/x86_64/brush/dest/usr/bin/brush")
+            .display()
+            .to_string()
     );
 }
 
