@@ -1478,7 +1478,10 @@ RAVEN_1.0 {
 		ns_put32;
 		ns_skiprr;
 		res_init;
+		res_mkquery;
 		res_query;
+		res_search;
+		res_send;
 		# --- pwd ---
 		endpwent;
 		getpwent;
