@@ -1520,6 +1520,7 @@ RAVEN_1.0 {
 		__cxa_finalize;
 		__cxa_thread_atexit;
 		__cxa_thread_atexit_impl;
+		__tls_get_addr;
 		__stack_chk_guard;
 		atexit;
 		on_exit;

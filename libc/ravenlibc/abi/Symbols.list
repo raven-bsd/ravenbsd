@@ -59,6 +59,7 @@ __sched_cpucount
 __sigsetjmp
 __stack_chk_fail
 __stack_chk_guard
+__tls_get_addr
 __xpg_strerror_r
 _doprnt
 _exit
