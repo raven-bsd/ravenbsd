@@ -1971,6 +1971,10 @@ RAVEN_1.0 {
 		b64_pton;
 		getdtablecount;
 		malloc_conceal;
+		# --- K633 chflags(2) package compatibility ---
+		chflags;
+		fchflags;
+		lchflags;
 };
 
 RAVENprivate_1.0 {

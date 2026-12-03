@@ -148,6 +148,36 @@ int utimensat(int, const char *, const struct timespec [2], int);
 
 #if __BSD_VISIBLE
 int lchmod(const char *, mode_t);
+/*
+ * FreeBSD 133344405 `sys/sys/stat.h` file flags. RavenBSD stores the value in
+ * `struct stat.st_flags`; the UFS2 backend has no flag store yet, so the
+ * chflags family reports EOPNOTSUPP (the FreeBSD unsupported-filesystem
+ * result) instead of silently succeeding. K633.
+ */
+#define UF_SETTABLE 0x0000ffff
+#define UF_NODUMP 0x00000001
+#define UF_IMMUTABLE 0x00000002
+#define UF_APPEND 0x00000004
+#define UF_OPAQUE 0x00000008
+#define UF_NOUNLINK 0x00000010
+#define UF_SYSTEM 0x00000080
+#define UF_SPARSE 0x00000100
+#define UF_OFFLINE 0x00000200
+#define UF_REPARSE 0x00000400
+#define UF_ARCHIVE 0x00000800
+#define UF_READONLY 0x00001000
+#define UF_NOCACHE 0x00002000
+#define UF_HIDDEN 0x00008000
+#define SF_SETTABLE 0xffff0000
+#define SF_ARCHIVED 0x00010000
+#define SF_IMMUTABLE 0x00020000
+#define SF_APPEND 0x00040000
+#define SF_NOUNLINK 0x00100000
+#define SF_SNAPSHOT 0x00200000
+int chflags(const char *, unsigned long);
+int chflagsat(int, const char *, unsigned long, int);
+int fchflags(int, unsigned long);
+int lchflags(const char *, unsigned long);
 #endif
 
 #if __BSD_VISIBLE

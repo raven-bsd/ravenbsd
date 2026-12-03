@@ -566,6 +566,7 @@ mod program {
                 | Call::Symlink { .. }
                 | Call::Readlink { .. }
                 | Call::Lchown { .. }
+                | Call::Lchflags { .. }
                 | Call::Mkfifo { .. }
                 | Call::Mknod { .. }
                 | Call::Lstat { .. } => false,
@@ -622,7 +623,11 @@ mod program {
                         return Err(Errno::EPERM);
                     }
                 }
-                Call::Chown { .. } | Call::Lchown { .. } | Call::Utimens { .. } => {
+                Call::Chown { .. }
+                | Call::Lchown { .. }
+                | Call::Chflags { .. }
+                | Call::Lchflags { .. }
+                | Call::Utimens { .. } => {
                     self.check_traverse(mount_id, parent_bytes(&suffix), creds)?;
                 }
                 _ => {}
@@ -837,6 +842,8 @@ mod program {
             | Call::Chmod { path, .. }
             | Call::Chown { path, .. }
             | Call::Lchown { path, .. }
+            | Call::Chflags { path, .. }
+            | Call::Lchflags { path, .. }
             | Call::Mkfifo { path, .. }
             | Call::Mknod { path, .. }
             | Call::Utimens { path, .. }
@@ -961,6 +968,14 @@ mod program {
             Call::Lchown { uid, gid, .. } => Call::Lchown {
                 uid: *uid,
                 gid: *gid,
+                path,
+            },
+            Call::Chflags { flags, .. } => Call::Chflags {
+                flags: *flags,
+                path,
+            },
+            Call::Lchflags { flags, .. } => Call::Lchflags {
+                flags: *flags,
                 path,
             },
             Call::Mkfifo { mode, .. } => Call::Mkfifo { mode: *mode, path },
@@ -1511,6 +1526,8 @@ mod program {
                 | Call::Chmod { .. }
                 | Call::Chown { .. }
                 | Call::Lchown { .. }
+                | Call::Chflags { .. }
+                | Call::Lchflags { .. }
                 | Call::Mkfifo { .. }
                 | Call::Mknod { .. }
                 | Call::Utimens { .. }

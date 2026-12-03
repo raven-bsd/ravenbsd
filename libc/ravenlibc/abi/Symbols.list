@@ -201,6 +201,7 @@ cgetset
 cgetstr
 cgetustr
 chdir
+chflags
 chmod
 chown
 chroot
@@ -391,6 +392,7 @@ fabsl
 faccessat
 fattach
 fchdir
+fchflags
 fchmod
 fchmodat
 fchown
@@ -823,6 +825,7 @@ kqueue
 kqueue1
 l64a
 labs
+lchflags
 lchmod
 lchown
 lckpwdf

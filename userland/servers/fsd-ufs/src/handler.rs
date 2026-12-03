@@ -595,6 +595,22 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 let result = self.fs.chmod(path, mode);
                 self.result(response, result)
             }
+            Call::Chflags { flags, path } | Call::Lchflags { flags, path } => {
+                // FreeBSD `setfflags` hands the flag word to `VOP_SETATTR`; the
+                // UFS2 backend stores no file flags, so the donor result for a
+                // filesystem without flag support is EOPNOTSUPP. Resolve first
+                // so ENOENT/ENOTDIR keep their normal precedence.
+                let _ = flags;
+                let result = if matches!(decoded.call, Call::Chflags { .. }) {
+                    self.fs.resolve(path)
+                } else {
+                    self.fs.resolve_nofollow(path)
+                };
+                match result {
+                    Ok(_) => self.status(response, -i32::from(Errno::EOPNOTSUPP.0)),
+                    Err(error) => self.status(response, -i32::from(error.0)),
+                }
+            }
             Call::Link { path, target } => {
                 if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
                     return self.status(response, -i32::from(error.0));

@@ -502,6 +502,18 @@ fn chown_variants_round_trip() {
 }
 
 #[test]
+fn chflags_variants_round_trip() {
+    roundtrip(Call::Chflags {
+        flags: 0x0000_ffff,
+        path: b"file",
+    });
+    roundtrip(Call::Lchflags {
+        flags: 0x0002_0000,
+        path: b"link",
+    });
+}
+
+#[test]
 fn special_nodes_round_trip() {
     roundtrip(Call::Mkfifo {
         mode: 0o640,
