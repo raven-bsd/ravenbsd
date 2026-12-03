@@ -149,17 +149,17 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          \x20\x20if [ \"$is_asm\" = 1 ]; then exec clang $ASCOMMON \"$@\"; fi\n\
          \x20\x20if [ \"$mflag\" = 0 ] && [ -n \"$LOG\" ]; then\n\
          \x20\x20\x20\x20mkdir -p \"$LOG/deps\"\n\
-         \x20\x20\x20\x20exec clang $COMMON \"$@\" -MD -MF \"$LOG/deps/$$.d\"\n\
+         \x20\x20\x20\x20exec clang $COMMON \"$@\" -Wno-unused-command-line-argument -MD -MF \"$LOG/deps/$$.d\"\n\
          \x20\x20fi\n\
          \x20\x20if [ -n \"$LOG\" ]; then\n\
-         \x20\x20\x20\x20if clang $COMMON \"$@\"; then rc=0; else rc=$?; fi\n\
+         \x20\x20\x20\x20if clang $COMMON \"$@\" -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi\n\
          \x20\x20\x20\x20dep=$MF\n\
          \x20\x20\x20\x20if [ -z \"$dep\" ] && [ -n \"$OUT\" ]; then dep=${{OUT%.o}}.d; fi\n\
          \x20\x20\x20\x20mkdir -p \"$LOG/deps\"\n\
          \x20\x20\x20\x20if [ -n \"$dep\" ]; then cp \"$dep\" \"$LOG/deps/$$.d\" 2>/dev/null || true; fi\n\
          \x20\x20\x20\x20exit $rc\n\
          \x20\x20fi\n\
-         \x20\x20exec clang $COMMON \"$@\"\n\
+         \x20\x20exec clang $COMMON \"$@\" -Wno-unused-command-line-argument\n\
          fi\n\
          [ -n \"$LOG\" ] && echo \"link $*\" >> \"$LOG/calls.log\"\n\
          if [ \"$partial\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib \"$@\"; fi\n\
