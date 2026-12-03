@@ -63,7 +63,15 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
              \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" $BUILTINS $UNWIND -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n"
             .to_string(),
-        LinkMode::Dynamic => "clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
+        LinkMode::Dynamic => "BUILTINS=\n\
+             if [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ]; then\n\
+               BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a\n\
+             else\n\
+               resource=$(clang -print-resource-dir 2>/dev/null || true)\n\
+               candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a\n\
+               if [ -f \"$candidate\" ]; then BUILTINS=$candidate; fi\n\
+             fi\n\
+             clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" $BUILTINS -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n".to_string(),
     };
     format!(
