@@ -175,6 +175,9 @@ pub(crate) mod sched;
 #[path = "signal/sigblock.rs"]
 pub(crate) mod sigblock_host;
 #[cfg(test)]
+#[path = "signal/signal.rs"]
+pub(crate) mod signal_host;
+#[cfg(test)]
 #[path = "signal/sigsetmask.rs"]
 pub(crate) mod sigsetmask_host;
 #[cfg(test)]
