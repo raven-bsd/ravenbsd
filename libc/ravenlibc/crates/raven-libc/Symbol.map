@@ -1514,6 +1514,8 @@ RAVEN_1.0 {
 		# --- exit registry and the stack guard (C61 integration) ---
 		__cxa_atexit;
 		__cxa_finalize;
+		__cxa_thread_atexit;
+		__cxa_thread_atexit_impl;
 		__stack_chk_guard;
 		atexit;
 		# --- dl ---

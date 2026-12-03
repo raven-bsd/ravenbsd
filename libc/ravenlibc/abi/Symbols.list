@@ -25,6 +25,8 @@ __chk_fail
 __ctype_get_mb_cur_max
 __cxa_atexit
 __cxa_finalize
+__cxa_thread_atexit
+__cxa_thread_atexit_impl
 __errno
 __errno_location
 __error

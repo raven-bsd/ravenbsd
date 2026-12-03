@@ -1,0 +1,43 @@
+Reason: platform: the Debian dfsg source drops the bundled helpers, and MariaDB's documented cross-build contract requires the build-time executables to be built natively first; build them with the host compiler through the CC_FOR_BUILD/CXX_FOR_BUILD the package world already exports
+Class: platform
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -449,6 +449,38 @@
+ 
+ IF(CMAKE_CROSSCOMPILING AND NOT DEFINED CMAKE_CROSSCOMPILING_EMULATOR)
+   SET(IMPORT_EXECUTABLES "IMPORTFILE-NOTFOUND" CACHE FILEPATH "Path to import_executables.cmake from a native build")
++  IF(IMPORT_EXECUTABLES STREQUAL "IMPORTFILE-NOTFOUND")
++    # MariaDB's cross-build contract builds the helper executables (comp_err,
++    # gen_lex_hash, ...) in a native build directory and imports their targets.
++    # The package world exports the host compilers as CC_FOR_BUILD/CXX_FOR_BUILD;
++    # run that step here so the frozen source builds without a manual pre-step.
++    IF(NOT DEFINED ENV{CC_FOR_BUILD} OR NOT DEFINED ENV{CXX_FOR_BUILD})
++      MESSAGE(FATAL_ERROR "RavenBSD cross build needs CC_FOR_BUILD and CXX_FOR_BUILD for the host helper executables")
++    ENDIF()
++    SET(RAVEN_HOST_BUILD_DIR "${CMAKE_BINARY_DIR}/host-tools")
++    EXECUTE_PROCESS(
++      COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_SOURCE_DIR}" -B "${RAVEN_HOST_BUILD_DIR}"
++        "-DCMAKE_C_COMPILER=$ENV{CC_FOR_BUILD}"
++        "-DCMAKE_CXX_COMPILER=$ENV{CXX_FOR_BUILD}"
++        "-DCMAKE_BUILD_TYPE=Release"
++        "-DWITH_UNIT_TESTS=OFF"
++        "-DNOT_FOR_DISTRIBUTION=ON"
++      RESULT_VARIABLE RAVEN_HOST_CONFIGURE_RESULT
++      OUTPUT_VARIABLE RAVEN_HOST_LOG
++      ERROR_VARIABLE RAVEN_HOST_LOG)
++    IF(NOT RAVEN_HOST_CONFIGURE_RESULT EQUAL 0)
++      MESSAGE(FATAL_ERROR "host helper configure failed: ${RAVEN_HOST_LOG}")
++    ENDIF()
++    EXECUTE_PROCESS(
++      COMMAND "${CMAKE_COMMAND}" --build "${RAVEN_HOST_BUILD_DIR}" --target import_executables
++      RESULT_VARIABLE RAVEN_HOST_BUILD_RESULT
++      OUTPUT_VARIABLE RAVEN_HOST_LOG
++      ERROR_VARIABLE RAVEN_HOST_LOG)
++    IF(NOT RAVEN_HOST_BUILD_RESULT EQUAL 0)
++      MESSAGE(FATAL_ERROR "host helper build failed: ${RAVEN_HOST_LOG}")
++    ENDIF()
++    SET(IMPORT_EXECUTABLES "${RAVEN_HOST_BUILD_DIR}/import_executables.cmake")
++  ENDIF()
+   INCLUDE(${IMPORT_EXECUTABLES})
+ ENDIF()
+ 

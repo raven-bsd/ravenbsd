@@ -64,6 +64,10 @@ pub(crate) mod ucontext;
 #[cfg(any(target_os = "none", test))]
 #[path = "stdlib/atexit.rs"]
 pub(crate) mod exit_registry;
+// The thread-local destructor list's key and C ABI entries are target-only.
+#[cfg(target_os = "none")]
+#[path = "stdlib/atexit_thread.rs"]
+pub(crate) mod atexit_thread;
 // C64d's pure iovec and fcntl-argument helpers are host-tested without the target platform.
 #[cfg(test)]
 #[path = "unistd/fcntl_args.rs"]

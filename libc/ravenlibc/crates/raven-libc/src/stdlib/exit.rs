@@ -27,10 +27,13 @@ weak_hook! {
     dummy = crate::stdlib::exit::nothing;
 }
 
-/// Terminate the process after the exit handlers.
+/// Terminate the process after the thread and exit handlers.
 #[unsafe(no_mangle)]
 pub extern "C" fn exit(status: c_int) -> ! {
     trace(b"exit-status=", status as usize);
+    // The donor's order: the calling thread's C++ `thread_local` destructors first, then the
+    // process `atexit` table (which includes the loader finaliser), then the stdio cleanup.
+    crate::atexit_thread::thread_call_dtors();
     __rl_funcs_on_exit();
     __rl_stdio_exit();
     io_core::_exit::_exit(status)

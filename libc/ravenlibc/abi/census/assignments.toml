@@ -167,6 +167,14 @@ area = 3
 status = "EXISTS-donor"
 
 [[assign]]
+name = "__cxa_thread_atexit"
+ring = 2
+personality = "bsd"
+crate = "stdlib"
+area = 3
+status = "EXISTS-donor"
+
+[[assign]]
 name = "__cxa_thread_atexit_impl"
 ring = 1
 crate = "stdlib"
