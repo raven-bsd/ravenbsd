@@ -1251,15 +1251,15 @@ install = true
 n = 68
 name = "lighttpd"
 tier = 4
-build = "me"
+build = "ac"
 version = "1.4.79"
 url = "https://download.lighttpd.net/lighttpd/releases-1.4.x/lighttpd-1.4.79.tar.xz"
 sha256 = "3b29a625b3ad88702d1fea4f5f42bb7d87488f2e4efc977d7f185329ca6084bd"
 tarball = "lighttpd-1.4.79.tar.xz"
-needs = []
+needs = ["zlib", "pcre2"]
 optional = false
 stresses = "`sendfile`, `epoll`, `mmap`"
-configure = []
+configure = ["--with-zlib={dep:zlib}", "--with-pcre2={dep:pcre2}"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1849,8 +1849,8 @@ tarball = "pcre2_10.46.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`malloc`, JIT `mmap`"
-configure = []
-flag_notes = {}
+configure = ["-DBUILD_SHARED_LIBS=ON", "-DPCRE2_BUILD_PCRE2GREP=OFF", "-DPCRE2_BUILD_TESTS=OFF"]
+flag_notes = { "-DBUILD_SHARED_LIBS=ON" = "platform: DR-74 shared runtime; pcre2grep and the test suite remain the only executables that need the PIC object set", "-DPCRE2_BUILD_PCRE2GREP=OFF" = "platform: pcre2grep is a test utility whose non-PIC object cannot link into the PIE target; the lighttpd gate needs libpcre2-8, not the grep tool", "-DPCRE2_BUILD_TESTS=OFF" = "platform: the compatibility gate builds the package library, not the upstream test suite" }
 make_args = []
 jobs_make = 4
 tests = "none"
