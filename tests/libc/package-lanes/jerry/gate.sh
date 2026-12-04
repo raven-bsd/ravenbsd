@@ -32,6 +32,8 @@
 #                     1200 s under a loaded host, so the harness default of
 #                     3600 and the old 300 s cap are not proportional to the
 #                     lane's real build time)
+#   K647_LINK         link mode (default: static, the K600 rev193 matrix mode
+#                     used by the K631/K632/K633 package gates)
 #   K647_BUILD_PYTHON helper that provides python3.13 for the python3 build
 #                     (default: build-python.sh next to this script)
 
@@ -97,6 +99,7 @@ RESULTS=${K647_RESULTS:-$EVIDENCE/results}
 OUT=${K647_OUT:-/media/bo/Rustworx/work/k647-build}
 CARGO=${K647_CARGO:-cargo}
 STEP_TIMEOUT=${K647_STEP_TIMEOUT:-1800}
+LINK=${K647_LINK:-static}
 BUILD_PYTHON=${K647_BUILD_PYTHON:-$script_dir/build-python.sh}
 WORLD=${K647_WORLD:-$root/libc/ravenlibc/world.toml}
 if [ ! -f "$WORLD" ]; then
@@ -241,10 +244,10 @@ for package in $selected; do
         export PATH
     fi
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --link $LINK --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$STEP_TIMEOUT" \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$STEP_TIMEOUT" --link "$LINK" \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
     rc=$?
