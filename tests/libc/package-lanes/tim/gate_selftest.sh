@@ -45,7 +45,12 @@ mkdir -p "$tmp/tests/libc/package-lanes/tim" \
     "$tmp/ravenbsd-packages" \
     "$tmp/bin"
 cp "$gate" "$tmp/tests/libc/package-lanes/tim/gate.sh" || exit 2
-: >"$tmp/libc/ravenlibc/world.toml"
+cat >"$tmp/libc/ravenlibc/world.toml" <<'EOF'
+[[package]]
+n = 1
+name = "nsd"
+needs = ["libevent"]
+EOF
 : >"$tmp/build/x86_64/libc.stamp"
 : >"$tmp/build/x86_64/libc-dso.stamp"
 : >"$tmp/bin/ld.lld"
@@ -119,6 +124,7 @@ run_gate() {
     no_packages=${2:-0}
     fail_package=${3:-}
     package_arg=${4:-}
+    stage_from=${5:-}
     evidence=$tmp_evidence/$label
     : >"$tmp_evidence/$label.calls"
     env PATH=$tmp/bin:$PATH \
@@ -129,6 +135,7 @@ run_gate() {
         K645_RESULTS=$evidence/results \
         K645_OUT=$tmp_evidence/out-$label \
         K645_CARGO=$tmp/bin/cargo \
+        K645_STAGE_FROM=$stage_from \
         K645_STUB_NO_PACKAGES=$no_packages \
         K645_STUB_FAIL_PACKAGE=$fail_package \
         K645_STUB_LOG=$tmp_evidence/$label.calls \
@@ -164,6 +171,19 @@ check "five built packages exit 0" 0 $?
     && [ "$(tr '\n' ' ' <"$tmp_evidence/default-order.calls")" = "$lane_packages " ] \
     && echo "PASS: five separate single-package builds in lane order" \
     || { echo "FAIL: default order or invocation count"; failures=$((failures + 1)); }
+
+mkdir -p "$tmp_evidence/stage/x86_64/libevent/dest/usr/lib"
+: >"$tmp_evidence/stage/x86_64/libevent/dest/usr/lib/libevent.a"
+run_gate staged-dependency 0 "" nsd "$tmp_evidence/stage"
+stage_rc=$?
+if [ "$stage_rc" -ne 0 ]; then
+    cat "$tmp_evidence/staged-dependency.log" >&2
+fi
+check "declared dependency is staged" 0 "$stage_rc"
+[ -f "$tmp_evidence/out-staged-dependency/x86_64/libevent/dest/usr/lib/libevent.a" ] \
+    && grep -q "staged dependency libevent" "$tmp_evidence/staged-dependency.log" \
+    && echo "PASS: the needs list stages exactly that dependency" \
+    || { echo "FAIL: declared dependency staging"; failures=$((failures + 1)); }
 
 rm -rf "$tmp/ravenbsd-packages/iperf3"
 run_gate missing-metadata

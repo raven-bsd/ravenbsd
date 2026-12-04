@@ -249,6 +249,59 @@ needs_for() {
         }
     ' "$WORLD"
 }
+
+# Run one single-package build and leave its exit code in `rc` and its result
+# status in `status`. Exactly one named package is passed per invocation.
+run_build() {
+    package=$1
+    log=$2
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 600 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
+    run_harness build "$package" \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 600 \
+        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+        --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
+    rc=$?
+    status=not-built
+    result=$RESULTS/$ARCH/$package.json
+    if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
+        status=$(grep -o '"status": *"[^"]*"' "$result" | head -n 1 | cut -d '"' -f 4)
+        if [ -z "$status" ]; then
+            status=no-status
+        fi
+    elif [ "$rc" -eq 124 ]; then
+        status=timeout
+    fi
+}
+
+# libpcap is the capture backend this lane proves against the BPF surface. Its
+# build depends on this checkout's sysroot, so a libpcap staged from another
+# libc is not linkable and is rebuilt once here as a declared dependency. It is
+# not one of the five lane packages.
+if [ ! -d "$OUT/$ARCH/libpcap/dest" ]; then
+    need_libpcap=0
+    for package in $selected; do
+        for need in $(needs_for "$package"); do
+            if [ "$need" = "libpcap" ]; then
+                need_libpcap=1
+            fi
+        done
+    done
+    if [ "$need_libpcap" -eq 1 ]; then
+        run_build libpcap "$EVIDENCE/log/build-libpcap.log"
+        if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
+            echo "K645: libc-world infrastructure error for libpcap (exit $rc):" >&2
+            tail -n 5 "$EVIDENCE/log/build-libpcap.log" >&2
+            exit "$rc"
+        fi
+        if [ "$rc" -ne 0 ] || [ "$status" != "built" ]; then
+            echo "K645: libpcap dependency failed (exit $rc, status $status); see log/build-libpcap.log" >&2
+            exit 1
+        fi
+        echo "K645: built dependency libpcap from this sysroot"
+    fi
+fi
+
 if [ -n "$STAGE_FROM" ]; then
     for package in $selected; do
         for need in $(needs_for "$package"); do
@@ -262,25 +315,13 @@ built=0
 failed=0
 for package in $selected; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 600 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
-    printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
-    run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 600 \
-        --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
-        --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
-    rc=$?
+    run_build "$package" "$log"
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
         echo "K645: libc-world infrastructure error for $package (exit $rc):" >&2
         tail -n 5 "$log" >&2
         exit "$rc"
     fi
-    status=not-built
-    result=$RESULTS/$ARCH/$package.json
     if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
-        status=$(grep -o '"status": *"[^"]*"' "$result" | head -n 1 | cut -d '"' -f 4)
-        if [ -z "$status" ]; then
-            status=no-status
-        fi
         mkdir -p "$EVIDENCE/log/$package"
         cp "$result" "$EVIDENCE/log/$package/result.json"
         for extra in "$RESULTS/$ARCH/undef/$package.undef" "$RESULTS/$ARCH/headers/$package.txt"; do
