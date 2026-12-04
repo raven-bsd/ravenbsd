@@ -11,8 +11,9 @@ use raven_abi::types::Handle;
 use crate::Platform;
 use crate::backend::FakeSys;
 use crate::fd::inherit::{
-    ENTRY_LEN_V4, ENTRY_LEN_V5, FDMAP_MAGIC, FDMAP_VERSION, FDMAP_VERSION_V1, FDMAP_VERSION_V4,
-    FdMap, FdMapEntry, HEADER_LEN, NO_PATH, entry_handle, exec_status, transferable,
+    ENTRY_LEN, ENTRY_LEN_V2, ENTRY_LEN_V3, ENTRY_LEN_V4, ENTRY_LEN_V5, FDMAP_MAGIC, FDMAP_VERSION,
+    FDMAP_VERSION_V1, FDMAP_VERSION_V2, FDMAP_VERSION_V3, FDMAP_VERSION_V4, FdMap, FdMapEntry,
+    HEADER_LEN, NO_PATH, entry_handle, entry_len, exec_status, transferable,
 };
 use crate::fd::ofd::{OfdKind, SocketEndpoint, SocketMeta};
 
@@ -388,4 +389,15 @@ fn exec_clears_nonblock_on_standard_descriptors_only() {
     // A non-standard descriptor keeps the exact inherited flags.
     assert_eq!(exec_status(3, status), status);
     assert_eq!(exec_status(9, 2), 2);
+}
+
+#[test]
+fn entry_len_selects_each_block_version() {
+    assert_eq!(entry_len(FDMAP_VERSION_V1), Some(ENTRY_LEN));
+    assert_eq!(entry_len(FDMAP_VERSION_V2), Some(ENTRY_LEN_V2));
+    assert_eq!(entry_len(FDMAP_VERSION_V3), Some(ENTRY_LEN_V3));
+    assert_eq!(entry_len(FDMAP_VERSION_V4), Some(ENTRY_LEN_V4));
+    assert_eq!(entry_len(FDMAP_VERSION), Some(ENTRY_LEN_V5));
+    assert_eq!(entry_len(0), None);
+    assert_eq!(entry_len(6), None);
 }
