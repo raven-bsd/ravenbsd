@@ -10,9 +10,10 @@
 # wall-clock cap, the stop-on-first-failure rule and the result record. No cell is retried: a
 # failure is preserved and the matrix stops, so a flake is never hidden.
 #
-# usage: sh tests/smp/matrix/run.sh [--mode MODES] [--out DIR] [--no-build]
+# usage: sh tests/smp/matrix/run.sh [--mode MODES] [--cell NAMES] [--out DIR] [--no-build]
 #
 #   --mode MODES  comma-separated tcg4, kvm2, kvm4 (default: all three)
+#   --cell NAMES  comma-separated cell subset, for a single-cell rerun (default: all)
 #   --out DIR     output root (default build/smp-matrix/<UTC>)
 #   --no-build    reuse the already built memory fixture and image
 #
@@ -42,13 +43,14 @@ MEM_TIMEBOX=600
 SCHED_ITERATIONS=5
 
 MODES=
+CELLS=
 OUT=
 NO_BUILD=0
 cells=0
 passed=0
 
 usage() {
-    sed -n '6,30p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '6,32p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 add_modes() {
@@ -68,11 +70,41 @@ add_modes() {
     IFS=$old_ifs
 }
 
+add_cells() {
+    old_ifs=$IFS
+    IFS=,
+    for requested in $1; do
+        [ -n "$requested" ] || continue
+        case $requested in
+            lock-time | memory | ipc | libc-threads | libc-concurrency | posix-fs-smp | sched | shootdown) ;;
+            *)
+                echo "smp-matrix: unknown cell $requested" >&2
+                exit 2
+                ;;
+        esac
+        CELLS="${CELLS}${CELLS:+ }$requested"
+    done
+    IFS=$old_ifs
+}
+
+want_cell() {
+    [ -z "$CELLS" ] && return 0
+    case " $CELLS " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --mode)
             [ "$#" -ge 2 ] || { echo "smp-matrix: --mode needs a value" >&2; exit 2; }
             add_modes "$2"
+            shift 2
+            ;;
+        --cell)
+            [ "$#" -ge 2 ] || { echo "smp-matrix: --cell needs a value" >&2; exit 2; }
+            add_cells "$2"
             shift 2
             ;;
         --out)
@@ -212,29 +244,38 @@ run_mode() {
             ;;
     esac
 
-    run_cell "$mode" lock-time cargo xtask qtest --case "$lock_case" --arch x86_64
+    want_cell lock-time &&
+        run_cell "$mode" lock-time cargo xtask qtest --case "$lock_case" --arch x86_64
 
-    if [ "$NO_BUILD" -eq 1 ]; then
-        run_cell "$mode" memory sh tests/smp/memory/run.sh "$mem_mode" \
-            --iterations "$MEM_ITERATIONS" --timebox "$MEM_TIMEBOX" --no-build
-    else
-        run_cell "$mode" memory sh tests/smp/memory/run.sh "$mem_mode" \
-            --iterations "$MEM_ITERATIONS" --timebox "$MEM_TIMEBOX"
+    if want_cell memory; then
+        if [ "$NO_BUILD" -eq 1 ]; then
+            run_cell "$mode" memory sh tests/smp/memory/run.sh "$mem_mode" \
+                --iterations "$MEM_ITERATIONS" --timebox "$MEM_TIMEBOX" --no-build
+        else
+            run_cell "$mode" memory sh tests/smp/memory/run.sh "$mem_mode" \
+                --iterations "$MEM_ITERATIONS" --timebox "$MEM_TIMEBOX"
+        fi
     fi
 
-    run_cell "$mode" ipc sh tests/smp/ipc/run.sh "$ipc_accel" "$ipc_smp"
-    run_cell "$mode" libc-threads cargo xtask qtest --case "libc-threads$kvm_suffix" --arch x86_64
-    run_cell "$mode" libc-concurrency cargo xtask qtest --case "smp-libc-concurrency$kvm_suffix" --arch x86_64
-    run_cell "$mode" posix-fs-smp cargo xtask qtest --case "posix-fs-smp$kvm_suffix" --arch x86_64
-    run_cell "$mode" sched sh tests/smp/sched/run.sh "$sched_mode" --iterations "$SCHED_ITERATIONS"
+    want_cell ipc && run_cell "$mode" ipc sh tests/smp/ipc/run.sh "$ipc_accel" "$ipc_smp"
+    want_cell libc-threads &&
+        run_cell "$mode" libc-threads cargo xtask qtest --case "libc-threads$kvm_suffix" --arch x86_64
+    want_cell libc-concurrency &&
+        run_cell "$mode" libc-concurrency cargo xtask qtest --case "smp-libc-concurrency$kvm_suffix" --arch x86_64
+    want_cell posix-fs-smp &&
+        run_cell "$mode" posix-fs-smp cargo xtask qtest --case "posix-fs-smp$kvm_suffix" --arch x86_64
+    want_cell sched &&
+        run_cell "$mode" sched sh tests/smp/sched/run.sh "$sched_mode" --iterations "$SCHED_ITERATIONS"
 
-    if [ "$mode" = tcg4 ]; then
+    if [ "$mode" = tcg4 ] && want_cell shootdown; then
         run_cell "$mode" shootdown cargo xtask qtest --case smp-shootdown-ack-order --arch x86_64
     fi
 }
 
 record_host "$OUT/host-before.txt"
-printf 'mode\tcell\trc\tduration_ms\tlog\n' > "$OUT/results.tsv"
+if [ ! -f "$OUT/results.tsv" ]; then
+    printf 'mode\tcell\trc\tduration_ms\tlog\n' > "$OUT/results.tsv"
+fi
 
 for mode in $MODES; do
     echo "smp-matrix: mode=$mode"

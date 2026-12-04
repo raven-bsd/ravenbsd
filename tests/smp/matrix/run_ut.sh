@@ -173,6 +173,25 @@ fi
 [ "$(rows "$tmp/out-both/results.tsv")" -eq 14 ] ||
     fail "expected 14 rows for kvm2,kvm4, got $(rows "$tmp/out-both/results.tsv")"
 
+# --- --cell selects one cell; an unknown cell is refused ------------------------------------
+: > "$S85_TEST_CALLS"
+if ! PATH="$tmp/bin:$PATH" sh "$tmp/tests/smp/matrix/run.sh" --mode kvm4 --cell memory \
+    --out "$tmp/out-cell" > "$tmp/cell.out" 2>&1; then
+    fail "single-cell matrix exited nonzero: $(cat "$tmp/cell.out")"
+fi
+[ "$(rows "$tmp/out-cell/results.tsv")" -eq 1 ] ||
+    fail "expected one --cell row, got $(rows "$tmp/out-cell/results.tsv")"
+[ "$(cell_column "$tmp/out-cell/results.tsv")" = "memory" ] ||
+    fail "unexpected --cell selection: $(cell_column "$tmp/out-cell/results.tsv")"
+grep -q 'memory/run.sh kvm4 --iterations 50 --timebox 600$' "$S85_TEST_CALLS" ||
+    fail "--cell memory did not select the kvm4 memory cell"
+
+if PATH="$tmp/bin:$PATH" sh "$tmp/tests/smp/matrix/run.sh" --cell bogus \
+    > "$tmp/bad-cell.out" 2>&1; then
+    fail "unknown cell must be refused"
+fi
+grep -q 'unknown cell bogus' "$tmp/bad-cell.out" || fail "unknown cell has no diagnostic"
+
 # --- refusals -------------------------------------------------------------------------------
 if PATH="$tmp/bin:$PATH" sh "$tmp/tests/smp/matrix/run.sh" --mode bogus \
     > "$tmp/bad-mode.out" 2>&1; then
@@ -187,4 +206,4 @@ fi
 grep -q 'unknown argument: --bogus' "$tmp/bad-option.out" ||
     fail "unknown option has no diagnostic"
 
-echo "smp-matrix-ut: PASS 20"
+echo "smp-matrix-ut: PASS 24"
