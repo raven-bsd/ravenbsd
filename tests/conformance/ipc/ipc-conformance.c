@@ -491,7 +491,7 @@ static void test_fifo(void) {
 
 static void test_seqpacket(int mutation) {
     int sv[2];
-    int type = mutation ? SOCK_STREAM : SOCK_SEQPACKET;
+    int type = mutation ? (SOCK_STREAM | SOCK_NONBLOCK) : SOCK_SEQPACKET;
     char first[8];
     char second[8];
     char detail[160];
