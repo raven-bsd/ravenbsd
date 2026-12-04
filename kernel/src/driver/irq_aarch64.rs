@@ -450,6 +450,7 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
                 armed: AtomicBool::new(false),
                 pending: AtomicU64::new(0),
                 closed: AtomicBool::new(false),
+                waiters: WaitQueue::new(),
             });
             if let Some(slot) = slot(spi) {
                 slot.store(Arc::as_ptr(&state) as u64, Ordering::Release);
