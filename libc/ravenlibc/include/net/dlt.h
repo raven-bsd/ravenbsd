@@ -119,11 +119,7 @@
  */
 #define DLT_ATM_RFC1483	11	/* LLC-encapsulated ATM */
 
-#ifdef __OpenBSD__
-#define DLT_RAW		14	/* raw IP */
-#else
 #define DLT_RAW		12	/* raw IP */
-#endif
 
 /*
  * Given that the only OS that currently generates BSD/OS SLIP or PPP
@@ -131,15 +127,8 @@
  * for DLT_SLIP_BSDOS and DLT_PPP_BSDOS, which are 15 and 16, but they
  * didn't.  So it goes.
  */
-#if defined(__NetBSD__) || defined(__FreeBSD__)
-#ifndef DLT_SLIP_BSDOS
-#define DLT_SLIP_BSDOS	13	/* BSD/OS Serial Line IP */
-#define DLT_PPP_BSDOS	14	/* BSD/OS Point-to-point Protocol */
-#endif
-#else
 #define DLT_SLIP_BSDOS	15	/* BSD/OS Serial Line IP */
 #define DLT_PPP_BSDOS	16	/* BSD/OS Point-to-point Protocol */
-#endif
 
 /*
  * NetBSD uses 15 for HIPPI.
@@ -191,9 +180,6 @@
  * of NetBSD don't appear to be in the main CVS branch, so we may never
  * see a capture with this link-layer type.
  */
-#if defined(__NetBSD__)
-#define DLT_HIPPI	15	/* HIPPI */
-#endif
 
 /*
  * NetBSD uses 16 for DLT_HDLC; see below.
@@ -228,9 +214,6 @@
  * value that we assigned to LINKTYPE_PFSYNC on all remaining
  * platforms.
  */
-#if defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__) || defined(__APPLE__)
-#define DLT_PFSYNC	18
-#endif
 
 #define DLT_ATM_CLIP	19	/* Linux Classical IP over ATM */
 
@@ -318,22 +301,14 @@
  * we don't use 12 for it in OSes other than OpenBSD; instead, we
  * use the same value as LINKTYPE_LOOP.
  */
-#ifdef __OpenBSD__
-#define DLT_LOOP	12
-#else
 #define DLT_LOOP	108
-#endif
 
 /*
  * Encapsulated packets for IPsec; DLT_ENC is 13 in OpenBSD, but that's
  * DLT_SLIP_BSDOS in NetBSD, so we don't use 13 for it in OSes other
  * than OpenBSD; instead, we use the same value as LINKTYPE_ENC.
  */
-#ifdef __OpenBSD__
-#define DLT_ENC		13
-#else
 #define DLT_ENC		109
-#endif
 
 /*
  * Values 110 and 111 are reserved for use in capture file headers
@@ -346,11 +321,7 @@
  * NetBSD uses 16 for (Cisco) "HDLC framing".  For other platforms,
  * we define it to have the same value as LINKTYPE_NETBSD_HDLC.
  */
-#if defined(__NetBSD__)
-#define DLT_HDLC	16	/* Cisco HDLC */
-#else
 #define DLT_HDLC	112
-#endif
 
 /*
  * Linux cooked sockets.
@@ -455,11 +426,7 @@
  * treat pcap files written by any older versions of FreeBSD libpcap that
  * didn't map to 246 as DLT_PFSYNC files.
  */
-#ifdef __FreeBSD__
-#define DLT_PFSYNC		121
-#else
 #define DLT_HHDLC		121
-#endif
 
 /*
  * This is for RFC 2625 IP-over-Fibre Channel.
@@ -1280,9 +1247,7 @@
  * them collide with something used elsewhere.  On platforms that
  * don't already define it, define it as 246.
  */
-#if !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__NetBSD__) && !defined(__DragonFly__) && !defined(__APPLE__)
 #define DLT_PFSYNC		246
-#endif
 
 /*
  * Raw InfiniBand packets, starting with the Local Routing Header.
@@ -1405,11 +1370,7 @@
  * be able to handle the old LINKTYPE_USER2 captures *and* the new
  * LINKTYPE_PKTAP captures.)
  */
-#ifdef __APPLE__
-#define DLT_PKTAP	DLT_USER2
-#else
 #define DLT_PKTAP	258
-#endif
 
 /*
  * Ethernet packets preceded by a header giving the last 6 octets
