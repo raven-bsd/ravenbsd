@@ -489,23 +489,28 @@ static void test_fifo(void) {
     unlink(path);
 }
 
-static void test_seqpacket(void) {
+static void test_seqpacket(int mutation) {
     int sv[2];
+    int type = mutation ? SOCK_STREAM : SOCK_SEQPACKET;
     char first[8];
     char second[8];
-    char detail[128];
+    char detail[160];
     memset(first, 0, sizeof first);
     memset(second, 0, sizeof second);
-    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) < 0) {
-        fail_row("seqpacket", "socketpair SOCK_SEQPACKET failed", errno);
+    if (socketpair(AF_UNIX, type, 0, sv) < 0) {
+        fail_row("seqpacket", "socketpair failed", errno);
         return;
     }
-    (void)send(sv[0], "A", 1, 0);
-    (void)send(sv[0], "B", 1, 0);
+    // Two records of different lengths: a stream may coalesce them into one 3-byte read, while
+    // a seqpacket pair must deliver 2 then 1. The mutation swaps the type for a stream, so a
+    // product that drops the boundary mode turns this row red.
+    (void)send(sv[0], "AB", 2, 0);
+    (void)send(sv[0], "C", 1, 0);
     ssize_t n1 = recv(sv[1], first, sizeof first, 0);
     ssize_t n2 = recv(sv[1], second, sizeof second, 0);
-    int ok = n1 == 1 && first[0] == 'A' && n2 == 1 && second[0] == 'B';
-    snprintf(detail, sizeof detail, "first=%zd second=%zd", n1, n2);
+    int ok = n1 == 2 && first[0] == 'A' && first[1] == 'B' && n2 == 1 && second[0] == 'C';
+    snprintf(detail, sizeof detail, "type=%d first=%zd second=%zd mutation=%d", type, n1, n2,
+             mutation);
     row("seqpacket", ok, detail);
     close(sv[0]);
     close(sv[1]);
@@ -742,16 +747,19 @@ int main(int argc, char **argv) {
         int fd = argc > 2 ? atoi(argv[2]) : -1;
         return fcntl(fd, F_GETFD) < 0 ? 0 : 1;
     }
-    int mutation = strcmp(mode, "--mutation-rights") == 0;
-    if (strcmp(mode, "--all") != 0 && !mutation) {
-        fprintf(stderr, "usage: %s [--all|--mutation-rights|--check-fd FD]\n", argv[0]);
+    int rights_mutation = strcmp(mode, "--mutation-rights") == 0;
+    int seqpacket_mutation = strcmp(mode, "--mutation-seqpacket") == 0;
+    if (strcmp(mode, "--all") != 0 && !rights_mutation && !seqpacket_mutation) {
+        fprintf(stderr,
+                "usage: %s [--all|--mutation-rights|--mutation-seqpacket|--check-fd FD]\n",
+                argv[0]);
         return 64;
     }
-    test_rights(mutation);
+    test_rights(rights_mutation);
     test_credentials();
     test_cloexec(argv[0]);
     test_fifo();
-    test_seqpacket();
+    test_seqpacket(seqpacket_mutation);
     test_stream();
     test_collector_auth();
     test_collector_bounded();
