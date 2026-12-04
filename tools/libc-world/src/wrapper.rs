@@ -59,7 +59,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
              libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)\n\
              if [ -n \"$libgcc\" ] && [ -f \"${libgcc%/*}/libgcc_eh.a\" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi\n\
              fi\n\
-             clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \
+             clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument \\\n  \
              \"$SYSROOT/usr/lib/crt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" $BUILTINS $UNWIND -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n"
             .to_string(),
@@ -71,7 +71,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
                candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a\n\
                if [ -f \"$candidate\" ]; then BUILTINS=$candidate; fi\n\
              fi\n\
-             clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" $BUILTINS -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
+             clang $COMMON $LINKER -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument \\\n  \"$SYSROOT/usr/lib/Scrt1.o\" \"$SYSROOT/usr/lib/crti.o\" \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" $BUILTINS -lc \"$SYSROOT/usr/lib/crtn.o\"\n\
              chmod a-x \"$OUT\" 2>/dev/null || true\n".to_string(),
     };
     let pic = if link == LinkMode::Dynamic {
@@ -162,8 +162,8 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          \x20\x20exec clang $COMMON \"$@\" -Wno-unused-command-line-argument\n\
          fi\n\
          [ -n \"$LOG\" ] && echo \"link $*\" >> \"$LOG/calls.log\"\n\
-         if [ \"$partial\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib \"$@\"; fi\n\
-         if [ \"$shared\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi\n\
+         if [ \"$partial\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib \"$@\" -Wno-unused-command-line-argument; fi\n\
+         if [ \"$shared\" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; fi\n\
          {executable}"
     )
 }

@@ -90,8 +90,8 @@ if [ "$mode" = compile ]; then
   exec clang $COMMON "$@" -Wno-unused-command-line-argument
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
-if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@"; fi
-if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096; fi
+if [ "$partial" = 1 ]; then exec clang $COMMON $LINKER -nostdlib "$@" -Wno-unused-command-line-argument; fi
+if [ "$shared" = 1 ]; then exec clang $COMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; fi
 BUILTINS=
 if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
 BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
@@ -105,7 +105,7 @@ if [ -f "$SYSROOT/usr/lib/libunwind.a" ]; then UNWIND="$SYSROOT/usr/lib/libunwin
 libgcc=$(clang -print-libgcc-file-name 2>/dev/null || true)
 if [ -n "$libgcc" ] && [ -f "${libgcc%/*}/libgcc_eh.a" ]; then UNWIND=${libgcc%/*}/libgcc_eh.a; fi
 fi
-clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 \
+clang $COMMON $LINKER -nostdlib -nostartfiles -static -Wl,--eh-frame-hdr -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument \
   "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" $BUILTINS $UNWIND -lc "$SYSROOT/usr/lib/crtn.o"
 chmod a-x "$OUT" 2>/dev/null || true
 "#;
@@ -717,6 +717,34 @@ fn a_shared_link_has_no_start_files_and_no_libc() {
     assert!(args.contains(&"-nostartfiles".to_string()));
     assert!(!args.contains(&"-lc".to_string()));
     assert!(args.contains(&"-L/w/sysroot/usr/lib".to_string()));
+}
+
+#[test]
+fn a_link_suppresses_unused_driver_flags_from_the_cxx_wrapper() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-unused");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic).expect("write");
+    for args in [
+        vec![
+            "-shared",
+            "-stdlib=libc++",
+            "-nostdinc++",
+            "-o",
+            "libx.so",
+            "a.o",
+        ],
+        vec!["-stdlib=libc++", "-nostdinc++", "-o", "prog", "a.o"],
+    ] {
+        let args = run_wrapper(&temp, &args);
+        assert!(
+            args.contains(&"-Wno-unused-command-line-argument".to_string()),
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
