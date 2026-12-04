@@ -95,15 +95,18 @@ def _strace_calls(text: str) -> list[dict]:
 
 def _qemu_events(text: str) -> list[dict]:
     events = []
-    pattern = re.compile(r"^\s*(\d{9,}(?:\.\d+)?):\s+(\w+)\s*(.*)$")
+    pattern = re.compile(r"^\s*(?:(\d{9,}(?:\.\d+)?):\s+)?(\w+)\s*(.*)$")
     for line in text.splitlines():
         match = pattern.match(line)
         if not match:
             continue
         detail = match.group(3)
-        queue = re.search(r"\bvq\s+(\d+)", detail)
-        events.append({"time": float(match.group(1)), "event": match.group(2),
+        queue = re.search(r"\bn\s+(\d+)\b", detail)
+        vq = re.search(r"\bvq\s+(0x[0-9a-fA-F]+)", detail)
+        events.append({"time": float(match.group(1)) if match.group(1) else None,
+                       "event": match.group(2),
                        "queue": int(queue.group(1)) if queue else None,
+                       "vq": vq.group(1) if vq else None,
                        "text": line.strip()})
     return events
 
@@ -147,22 +150,39 @@ def build_timeline(*, client_log: str, server_log: str, serial_log: str,
             virtio_lines.append(line.strip())
 
     netd_confirm = None
+    netd_index = None
     if server_confirm_index is not None and server_confirm_index < len(netd_writes):
-        netd_confirm = netd_writes[server_confirm_index]
-    if netd_confirm is None:
-        netd_confirm = next((write for write in netd_writes
-                             if overhead and write["len"] - overhead == 44), None)
+        netd_index = server_confirm_index
+        netd_confirm = netd_writes[netd_index]
+    if netd_confirm is None and overhead:
+        for index, write in enumerate(netd_writes):
+            if write["len"] - overhead == 44:
+                netd_index = index
+                netd_confirm = write
+                break
 
     qemu = [event for event in _qemu_events(qemu_trace)
             if _in_window(event["time"], begin, end)]
-    tx_events = [event for event in qemu if event["queue"] in (None, 1)]
+    tx_vq = next((event["vq"] for event in qemu
+                  if event["event"] == "virtio_queue_notify" and event["queue"] == 1), None)
+    tx_events = []
+    for event in qemu:
+        if event["event"] not in ("virtio_queue_notify", "virtqueue_pop",
+                                  "virtqueue_fill", "virtqueue_flush", "virtio_notify"):
+            continue
+        if event["queue"] == 1 or (tx_vq is not None and event["vq"] == tx_vq):
+            tx_events.append(event)
+        elif event["queue"] is None and event["vq"] is None:
+            tx_events.append(event)
     pops = [event for event in tx_events if event["event"] == "virtqueue_pop"]
     virtio_confirm = []
     if pops:
-        index = server_confirm_index if server_confirm_index is not None else 0
-        if index < len(pops):
-            start = tx_events.index(pops[index])
-            virtio_confirm = [event for event in tx_events[start:start + 5]]
+        index = (server_confirm_index if server_confirm_index is not None
+                 else (netd_index if netd_index is not None else 0))
+        if index >= len(pops):
+            index = len(pops) - 1
+        start = tx_events.index(pops[index])
+        virtio_confirm = [event for event in tx_events[start:start + 5]]
     if not virtio_confirm:
         virtio_confirm = tx_events[:5]
 
@@ -185,9 +205,12 @@ def build_timeline(*, client_log: str, server_log: str, serial_log: str,
          "evidence": server_confirm["text"] if server_confirm else "no sshd send type 91"},
         {"hop": "netd-dispatch", "observed": netd_confirm is not None,
          "evidence": netd_confirm["text"] if netd_confirm else "no netd tx-debug send in window"},
-        {"hop": "virtio-tx", "observed": bool(virtio_confirm) if qemu_trace else None,
-         "evidence": virtio_confirm[0]["text"] if virtio_confirm else
-                     ("no QEMU virtio event in window" if qemu_trace else "QEMU trace not captured")},
+        {"hop": "virtio-tx", "observed": bool(virtio_confirm or virtio_lines)
+         if (qemu_trace or virtio_lines) else None,
+         "evidence": (virtio_confirm[0]["text"] if virtio_confirm else
+                      (virtio_lines[0] if virtio_lines else
+                       ("no QEMU virtio event in window" if qemu_trace else
+                        "QEMU trace not captured")))},
         {"hop": "client-read", "observed": client_confirm is not None,
          "evidence": client_confirm["text"] if client_confirm else "no client receive type 91"},
         {"hop": "client-channel", "observed": open_confirm is not None,

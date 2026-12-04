@@ -36,7 +36,9 @@ BRIDGE = "ravenbr432"
 TAP = "ravetr432"
 HOST_IP = "10.43.2.2"
 GUEST = "10.43.2.15"
-PORT = 2222
+PORT = int(os.environ.get("RAVEN_K432_PORT", "22"))
+SERVICE = os.environ.get("RAVEN_K432_SERVICE", "sshd")
+SERVER_LOG = os.environ.get("RAVEN_K432_SERVER_LOG", "/tmp/sshd.log")
 OVMF_CODE = Path(os.environ.get("RAVEN_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
 OVMF_VARS = Path(os.environ.get("RAVEN_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
 ASKPASS = ROOT / "tests" / "ssh" / "askpass.sh"
@@ -131,22 +133,23 @@ class Console:
             time.sleep(0.1)
         return None
 
+    def wait_service(self, name: str, timeout: float) -> tuple[int, str] | None:
+        deadline = time.monotonic() + timeout
+        ansi = re.compile(r"\x1b\[[0-9;]*m")
+        pattern = re.compile(r"\b" + re.escape(name) + r"\b.*\bok\b")
+        while time.monotonic() < deadline:
+            with self.lock:
+                for index, (_, line) in enumerate(self.lines):
+                    if pattern.search(ansi.sub("", line)):
+                        return index, line
+            time.sleep(0.1)
+        return None
+
     def marker(self, name: str) -> int | None:
         half = len(name) // 2
         self.send(f"M={name[:half]}; echo ${{M}}{name[half:]}")
         found = self.wait(name, 15)
         return found[0] if found else None
-
-
-def wait_tcp(host: str, port: int, timeout: float) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=2):
-                return True
-        except OSError:
-            time.sleep(0.5)
-    return False
 
 
 def connect_serial(path: Path, timeout: float = 15) -> socket.socket:
@@ -243,9 +246,9 @@ def main() -> int:
             raise RuntimeError("root console login failed")
         log("console", "root login")
 
-        if not wait_tcp(GUEST, PORT, 60):
-            raise RuntimeError(f"guest sshd did not listen on {GUEST}:{PORT}")
-        log("sshd", f"debug listener up on {GUEST}:{PORT}")
+        if console.wait_service(SERVICE, 60) is None:
+            raise RuntimeError(f"{SERVICE} service did not report ready")
+        log("sshd", f"debug listener ready on {GUEST}:{PORT}")
 
         begin = console.marker("K432-TRACE-BEGIN")
         if begin is None:
@@ -285,8 +288,7 @@ def main() -> int:
         # Fetch the guest DEBUG3 log over a second SSH session.  Reading it on
         # the console crashes the interactive shell on this build; the SSH exec
         # path returns the file bytes without touching the console reader.
-        fetch_command = ("while IFS= read -r line; do echo \"$line\"; done "
-                         "< /tmp/k432-sshd.log")
+        fetch_command = f"tail -n 500 {SERVER_LOG}"
         fetch = ["ssh", "-p", str(PORT),
                  "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                  "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no",

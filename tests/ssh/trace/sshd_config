@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Test-only second sshd for the K432 trace.  It is the upstream binary with the
-# release policy, on port 2222, with packet-level DEBUG3 log to /tmp.  The
-# release listener on port 22 is untouched.
+# K432 test-only sshd policy: the release policy with packet-level DEBUG3
+# logging for the trace.  It is the same listener, port and binaries; only the
+# log level differs.
 
-Port 2222
+Port 22
 ListenAddress 0.0.0.0
-PidFile /tmp/k432-sshd.pid
+PidFile /tmp/sshd.pid
 HostKey /tmp/ssh/ssh_host_ed25519_key
 PermitRootLogin yes
-AllowUsers raven
+AllowUsers root raven
 PasswordAuthentication yes
 PermitEmptyPasswords no
 KbdInteractiveAuthentication no
