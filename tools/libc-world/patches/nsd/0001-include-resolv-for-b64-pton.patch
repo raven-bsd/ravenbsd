@@ -1,0 +1,9 @@
+Reason: platform: nsd finds b64_pton in the target libc but config.h then skips its fallback prototype and the parser does not include resolv.h; include the resolver header in the generated config so the real function is declared
+Class: platform
+--- a/config.h.in
++++ b/config.h.in
+@@ -1,3 +1,4 @@
++#include <resolv.h>
+ /* config.h.in.  Generated from configure.ac by autoheader.  */
+ 
+ /* Define if building universal (internal helper macro) */
