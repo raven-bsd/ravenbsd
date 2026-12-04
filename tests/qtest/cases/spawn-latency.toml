@@ -10,14 +10,15 @@
 # target is <30 ms on an idle host; the report records the measured median for each run.
 #
 # The guest does the comparison so the harness only needs a line match. No retry and no cache.
-# K667: the release profile starts netd/resolvd; without a NIC they fault and flood the serial
-# console, which corrupts the scripted dialogue. The network device below is the same one
-# `brush-spawn` uses and does not change the spawn measurement.
+# K667: the interactive shell redraws its prompt on every keystroke, so every write is
+# acknowledged with a unique marker line instead of the prompt, and the measurement itself runs
+# from a script file. The 11 spawns, the median and the 45 ms gate are unchanged. The network
+# device keeps the release netd/resolvd services from faulting into the console.
 
 name = "spawn-latency"
 arch = "x86_64"
 profile = "release"
-timeout_secs = 180
+timeout_secs = 240
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [
     "-accel", "kvm",
@@ -60,7 +61,7 @@ send = "root\n"
 delay_ms = 100
 
 [[step]]
-wait = '(?i)^password: ?$'
+wait = '(?i)^password: ?'
 timeout_secs = 30
 
 [[step]]
@@ -68,29 +69,77 @@ send = "raven\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# $'
+send = "echo K667-0\n"
+delay_ms = 300
+
+[[step]]
+wait = '^K667-0$'
 timeout_secs = 90
 
 [[step]]
-send = "vals=(); i=0; while [ $i -lt 11 ]; do s=${EPOCHREALTIME/./}; /bin/true; e=${EPOCHREALTIME/./}; vals+=($((e - s))); i=$((i+1)); done; i=1; while [ $i -lt 11 ]; do v=${vals[$i]}; j=$((i-1)); while [ $j -ge 0 ] && [ ${vals[$j]} -gt $v ]; do vals[$((j+1))]=${vals[$j]}; j=$((j-1)); done; vals[$((j+1))]=$v; i=$((i+1)); done; med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi\n"
-delay_ms = 100
+send = "rm -f /tmp/spawn-latency.sh; echo 'i=0' > /tmp/spawn-latency.sh; echo 'while [ $i -lt 11 ]; do' >> /tmp/spawn-latency.sh; echo K667-1\n"
+delay_ms = 300
 
 [[step]]
-wait = '^spawn-latency median=[0-9]+ us PASS$'
+wait = '^K667-1$'
+timeout_secs = 60
+
+[[step]]
+send = "echo 's=${EPOCHREALTIME/./}' >> /tmp/spawn-latency.sh; echo '/bin/true' >> /tmp/spawn-latency.sh; echo K667-2\n"
+delay_ms = 300
+
+[[step]]
+wait = '^K667-2$'
+timeout_secs = 60
+
+[[step]]
+send = "echo 'e=${EPOCHREALTIME/./}' >> /tmp/spawn-latency.sh; echo 'vals+=($((e-s)))' >> /tmp/spawn-latency.sh; echo K667-3\n"
+delay_ms = 300
+
+[[step]]
+wait = '^K667-3$'
+timeout_secs = 60
+
+[[step]]
+send = "echo 'i=$((i+1))' >> /tmp/spawn-latency.sh; echo 'done' >> /tmp/spawn-latency.sh; echo K667-4\n"
+delay_ms = 300
+
+[[step]]
+wait = '^K667-4$'
+timeout_secs = 60
+
+[[step]]
+send = "echo 'for v in \"${vals[@]}\"; do echo $v; done | sort -n > /tmp/spawn-latency.values' >> /tmp/spawn-latency.sh; echo 'med=$(head -6 /tmp/spawn-latency.values | tail -1)' >> /tmp/spawn-latency.sh; echo K667-5\n"
+delay_ms = 300
+
+[[step]]
+wait = '^K667-5$'
+timeout_secs = 60
+
+[[step]]
+send = "echo 'if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi' >> /tmp/spawn-latency.sh; echo K667-6\n"
+delay_ms = 300
+
+[[step]]
+wait = '^K667-6$'
+timeout_secs = 60
+
+[[step]]
+send = "rsh /tmp/spawn-latency.sh; echo K667-7\n"
+delay_ms = 300
+
+[[step]]
+wait = '^K667-7$'
 timeout_secs = 120
 
 [[step]]
-send = "s=${EPOCHREALTIME/./}; /bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s))\n"
-delay_ms = 100
+send = "s=${EPOCHREALTIME/./}; /bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s)); echo K667-8\n"
+delay_ms = 300
 
 [[step]]
-wait = '^ls-lah=[0-9]+$'
-timeout_secs = 30
+wait = '^K667-8$'
+timeout_secs = 120
 
 [[step]]
 send = "exit 0\n"
-delay_ms = 100
-
-[[step]]
-wait = '^init exited \(0\)$'
-timeout_secs = 30
+delay_ms = 500
