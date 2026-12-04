@@ -26,7 +26,7 @@ echo "k432-build: overlay the test-only netd and network drop-ins"
 timeout 120 cargo build -q -p raven-b70-overlay
 overlay=target/debug/raven-b70-overlay
 extra=
-if [ "${RAVEN_K432_DEBUG3:-0}" = 1 ]; then
+if [ "${RAVEN_K432_DEBUG3:-1}" = 1 ]; then
     extra="/etc/ssh/sshd_config=$root/tests/ssh/trace/sshd_config"
 fi
 # shellcheck disable=SC2086

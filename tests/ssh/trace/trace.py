@@ -151,16 +151,6 @@ class Console:
         found = self.wait(name, 15)
         return found[0] if found else None
 
-    def capture(self, command: str, marker: str, timeout: float = 20) -> list[str]:
-        start = len(self.lines)
-        self.send(command)
-        half = len(marker) // 2
-        self.send(f"M={marker[:half]}; echo ${{M}}{marker[half:]}")
-        if self.wait(marker, timeout) is None:
-            return []
-        with self.lock:
-            return [line for _, line in self.lines[start:]]
-
 
 def wait_tcp(host: str, port: int, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
@@ -304,12 +294,6 @@ def main() -> int:
         summary["client_wall_s"] = round(time.monotonic() - client_started, 3)
         log("client", f"exit={client_code} timed_out={timed_out} "
                       f"wall={summary['client_wall_s']}s")
-        if client_code != 0:
-            ansi = re.compile(r"\x1b\[[0-9;]*m")
-            for line in console.capture(f"tail -n 80 {SERVER_LOG}", "K432-DIAG-END", 20):
-                clean = ansi.sub("", line).strip()
-                if clean:
-                    log("diag", clean[:240])
 
         if console.marker("K432-TRACE-END") is None:
             raise RuntimeError("trace end marker not seen")
