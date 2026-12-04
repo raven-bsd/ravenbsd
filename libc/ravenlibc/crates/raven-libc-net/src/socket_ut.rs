@@ -528,6 +528,28 @@ fn so_error_reads_the_deferred_refusal_once() {
     assert_eq!(i32::from_le_bytes(value), 0);
 }
 
+/// S174: a loopback refusal that is already known at `CONNECT` still surfaces through SO_ERROR
+/// for a non-blocking socket, even though the server has torn the socket down.
+#[test]
+fn nonblocking_immediate_refusal_is_deferred_to_so_error() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net
+        .socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0)
+        .expect("socket");
+    fake.fail_next(crate::fake::FakeOp::Call, Errno::ECONNREFUSED);
+    assert_eq!(
+        net.connect(fd, &addr([127, 0, 0, 1], 9)),
+        Err(Errno::EINPROGRESS)
+    );
+    fake.fail_next(crate::fake::FakeOp::Call, Errno::EBADF);
+    let mut value = [0xffu8; 4];
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), i32::from(Errno::ECONNREFUSED.0));
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), 0);
+}
+
 #[test]
 fn udp_sendto_two_destinations_one_open() {
     let net = net_without_unix(Caps::default());

@@ -303,7 +303,18 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             }
             // Opening `net:tcp/<endpoint>` selects the interface; the scheme still needs the
             // explicit `CONNECT` that starts the handshake.
-            self.backend.call(sock, Call::Connect(endpoint))?;
+            if let Err(error) = self.backend.call(sock, Call::Connect(endpoint)) {
+                // A closed loopback port is refused inside the sender's context. FreeBSD
+                // `tcp_usr_connect` still reports EINPROGRESS for a nonblocking connect and
+                // leaves ECONNREFUSED in `so_error` for the next poll/SO_ERROR; keep that
+                // verdict when the server has already torn the socket down.
+                if error == Errno::ECONNREFUSED && (nonblock || rec.nonblock) {
+                    rec.state = SocketState::Connecting;
+                    rec.so_error = i32::from(Errno::ECONNREFUSED.0);
+                    return Err(Errno::EINPROGRESS);
+                }
+                return Err(error);
+            }
             self.fds.event(info.ofd, sock);
             rec.peer = Some(endpoint);
             if nonblock || rec.nonblock {
@@ -954,12 +965,16 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                         Call::GetSockOpt {
                             opt: SockOpt::Error,
                         },
-                    )? {
-                        CallReply::Value(value) => value,
+                    ) {
+                        Ok(CallReply::Value(value)) => value,
+                        // The refusal tore the server socket down; the cached verdict is the
+                        // only remaining copy of `so_error`.
+                        Err(_) if rec.so_error != 0 => rec.so_error,
+                        Err(error) => return Err(error),
                         _ => return Err(Errno::EPROTO),
                     }
                 }
-                None => 0,
+                None => rec.so_error,
             };
             rec.so_error = 0;
             if value != 0 {
