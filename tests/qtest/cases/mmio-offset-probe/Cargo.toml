@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[workspace]
+
+[package]
+name = "raven-mmio-offset-probe"
+version = "0.1.0"
+description = "S792 aarch64 fixture: map the sub-page virtio-mmio transport at 0x0a003e00."
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[[bin]]
+name = "raven-mmio-offset-probe"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-driver = { path = "../../../../crates/raven-driver" }
+raven-rt = { path = "../../../../userland/rt" }
