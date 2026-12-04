@@ -53,7 +53,7 @@ regex = '^blockd: probe ok$'
 regex = '^svcd: settled$'
 
 [[expect]]
-regex = '^init exited \(0\)$'
+regex = '^(?:raven# )?init exited \(0\)$'
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION'

@@ -187,6 +187,16 @@ pub fn map_platform_devices() {
                         reg.virtual_address as usize
                     );
                 }
+                // S790-R02: seed the pool from RNG200 before `platd` owns the device. The seed
+                // path stops the RBG before returning, so the handoff has no double owner.
+                if label == "rng200" {
+                    if let Some(reg) = mapped.first()
+                        && let Ok(length) = usize::try_from(reg.length)
+                        && crate::time::seed_rng200(reg.virtual_address as usize, length)
+                    {
+                        kprintln!("entropy: rng200 seed ok");
+                    }
+                }
             }
             Err(error) => kprintln!("platform: {label} map failed: {error:?}"),
         }

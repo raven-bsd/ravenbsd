@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S798: the product blockd read-handle cache on aarch64. A counting `disk:` provider records
+# every device open, so 100 healthy 4 KiB reads through `block:0` must leave exactly one cached
+# read open. The client then restarts the driver, checks the stale handle fails, and stops/starts
+# it: blockd must invalidate, reacquire with fresh geometry and return the replacement
+# generation's bytes. The fixture is test-only; the product blockd is unmodified.
+#
+# `-cpu max` supplies RNDR: the S790 entropy policy refuses blocking GETRANDOM on an unqualified
+# pool, and spawn needs the qualified AT_RANDOM seed. The weak-jitter QEMU default cannot spawn
+# any service, so it cannot run this cell.
+
+name = "blockd-handle-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/cases/blockd-handle-aarch64-fixture/build.sh"]
+initfs = "build/fixtures/s798-block-handle/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s798: driver generation gen=1$'
+
+[[expect]]
+regex = '^s798: driver serving$'
+
+[[expect]]
+regex = '^s798: driver open gen=1 read=1 write=0$'
+
+[[expect]]
+regex = '^blockd: remote disk=disk:0 sectors=2048 ro=0$'
+
+[[expect]]
+regex = '^blockd: gpt ok partitions=2$'
+
+[[expect]]
+regex = '^svcd: blockd up$'
+
+[[expect]]
+regex = '^s798: phase=1 reads=100 bytes=4096 gen=1 ok$'
+
+[[expect]]
+regex = '^s798: driver opens gen=1 read=1 write=0$'
+
+[[expect]]
+regex = '^s798: phase=1 flushed$'
+
+[[expect]]
+regex = '^s798: driver generation gen=2$'
+
+[[expect]]
+regex = '^s798: restarted gen=2$'
+
+[[expect]]
+regex = '^s798: driver open gen=2 read=1 write=0$'
+
+[[expect]]
+regex = '^s798: phase=2 read gen=2 ok$'
+
+[[expect]]
+regex = '^s798: driver opens gen=2 read=1 write=0$'
+
+[[expect]]
+regex = '^s798: phase=2 flushed$'
+
+[[expect]]
+regex = '^s798: stopped$'
+
+[[expect]]
+regex = '^s798: stale error=(2|5)$'
+
+[[expect]]
+regex = '^s798: driver generation gen=3$'
+
+[[expect]]
+regex = '^s798: started gen=3$'
+
+[[expect]]
+regex = '^s798: driver open gen=3 read=1 write=0$'
+
+[[expect]]
+regex = '^s798: phase=3 read gen=3 ok$'
+
+[[expect]]
+regex = '^s798: driver opens gen=3 read=1 write=0$'
+
+[[expect]]
+regex = '^s798: phase=3 flushed$'
+
+[[expect]]
+regex = '^s798: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s798: fail'

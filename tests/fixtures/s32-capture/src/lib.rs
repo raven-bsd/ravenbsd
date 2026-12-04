@@ -26,7 +26,8 @@ pub const O_WRITE: u32 = 2;
 /// Open flag: read and write.
 pub const O_RDWR: u32 = O_READ | O_WRITE;
 
-/// Raw `syscall` instruction.
+/// Raw x86-64 `syscall` instruction.
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub fn syscall6(
     number: usize,
@@ -57,6 +58,40 @@ pub fn syscall6(
     }
     result
 }
+
+/// Raw aarch64 `svc #0` instruction.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub fn syscall6(
+    number: usize,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+    a5: usize,
+) -> isize {
+    let result: isize;
+    // SAFETY: the caller passes valid registers for the S11 ABI; the kernel validates every
+    // pointer and handle.
+    unsafe {
+        asm!(
+            "svc #0",
+            in("x8") number,
+            inlateout("x0") a0 => result,
+            in("x1") a1,
+            in("x2") a2,
+            in("x3") a3,
+            in("x4") a4,
+            in("x5") a5,
+            options(nostack),
+        );
+    }
+    result
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("s32-capture fixture: unsupported target architecture");
 
 /// One-argument syscall.
 pub fn syscall1(number: usize, a0: usize) -> isize {
@@ -327,6 +362,18 @@ pub fn decode_packet(bytes: &[u8]) -> Result<SchemePacket, Errno> {
     protocol::decode(bytes).map_err(|_| Errno::EPROTO)
 }
 
+/// Wait id type selecting one child pid (FreeBSD `P_PID`, `sys/sys/wait.h`; the same value as
+/// `kernel/src/process/status.rs` and `raven-libc-proc::consts`). `raven-abi` exposes no `P_*`
+/// constants, so the fixture keeps the documented value here.
+const P_PID: u32 = 0;
+/// Do not block when no child state is ready (FreeBSD/NetBSD `WNOHANG`).
+const WNOHANG: u32 = 1;
+/// `proc_handle_info(proc) -> pid` (raw number; not a `raven-abi` [`Syscall`] variant).
+const PROC_HANDLE_INFO: usize = 0x3E;
+/// `proc_wait_ex(idtype, id, options, out_status) -> pid` (raw number; the seam libc's
+/// `waitpid` uses).
+const PROC_WAIT_EX: usize = 0x48;
+
 /// Wait for a process and return its exit code.
 pub fn proc_wait(process: Handle) -> Result<i32, Errno> {
     let mut code = -1i32;
@@ -340,9 +387,17 @@ pub fn proc_wait(process: Handle) -> Result<i32, Errno> {
 
 /// Non-blocking wait: `None` while the child is live, `Some(code)` once it exits.
 pub fn proc_try_wait(process: Handle) -> Result<Option<i32>, Errno> {
-    let pid = result(syscall2(0x3E, process.0 as usize, 0))?;
+    let pid = result(syscall2(PROC_HANDLE_INFO, process.0 as usize, 0))?;
     let mut code = 0i32;
-    let raw = syscall6(0x48, 1, pid, 1, &mut code as *mut i32 as usize, 0, 0);
+    let raw = syscall6(
+        PROC_WAIT_EX,
+        P_PID as usize,
+        pid,
+        WNOHANG as usize,
+        &mut code as *mut i32 as usize,
+        0,
+        0,
+    );
     let waited = result(raw)?;
     if waited == 0 {
         Ok(None)

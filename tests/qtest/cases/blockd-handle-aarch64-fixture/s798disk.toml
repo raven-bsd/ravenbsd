@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S798: the counting `disk:` provider. It is restarted and stopped/started by the client so the
+# product blockd has to invalidate and reacquire its cached handle.
+name = "s798disk"
+exec = "/sbin/s798-block-handle"
+args = ["driver"]
+provides = ["scheme:disk"]
+readiness = "scheme"
+ready_timeout_ms = 60_000
+restart = "on-failure"
+max_restarts = 4

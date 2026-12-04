@@ -97,6 +97,11 @@ typedef char *caddr_t;
 typedef unsigned char u_char;
 typedef unsigned short u_short, ushort;
 typedef unsigned u_int, uint;
+/*
+ * RavenBSD: the Solaris/illumos base type (sys/types.h) the libev port
+ * backend uses; the environment maps __SOLARIS_VISIBLE to __BSD_VISIBLE.
+ */
+typedef unsigned int uint_t;
 typedef unsigned long u_long, ulong;
 typedef long long quad_t;
 typedef unsigned long long u_quad_t;

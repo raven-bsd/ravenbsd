@@ -12,6 +12,11 @@ guard = "_RAVEN_BITS_ERRNO_H"
 rust_type = "i32"
 base = "dec"
 source = ["freebsd:sys/sys/errno.h"]
+# ETIME and EBADFD are the Solaris/STREAMS compatibility names the libev port backend uses.
+# The FreeBSD donor does not define them; their values (62 and 81) are transcribed from
+# picolibc:libc/include/sys/errno.h @ e836bfa62c114414766fdb4b2450af9512860787 (BSD-3-Clause),
+# which matches illumos:usr/src/uts/common/sys/errno.h. They are explicit Raven extensions.
+donor_absent = "ETIME and EBADFD are Solaris/STREAMS compatibility names absent from the FreeBSD donor; values 62 and 81 are transcribed from picolibc libc/include/sys/errno.h @ e836bfa62c114414766fdb4b2450af9512860787 (BSD-3-Clause) and match illumos sys/errno.h"
 prefixes = ["E"]
 
 # FreeBSD numbers 1..97 (`ELAST` is 97 and is not an error itself). `EWOULDBLOCK`, `ENOTSUP`
@@ -80,6 +85,7 @@ consts = [
   { name = "ETOOMANYREFS", value = 59 },
   { name = "ETIMEDOUT", value = 60 },
   { name = "ECONNREFUSED", value = 61 },
+  { name = "ETIME", value = 62 },
   { name = "ELOOP", value = 62 },
   { name = "ENAMETOOLONG", value = 63 },
   { name = "EHOSTDOWN", value = 64 },
@@ -99,6 +105,7 @@ consts = [
   { name = "ENOSYS", value = 78 },
   { name = "EFTYPE", value = 79 },
   { name = "EAUTH", value = 80 },
+  { name = "EBADFD", value = 81 },
   { name = "ENEEDAUTH", value = 81 },
   { name = "EIDRM", value = 82 },
   { name = "ENOMSG", value = 83 },
