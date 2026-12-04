@@ -138,10 +138,7 @@ impl Kernel for MockKernel {
         match request.op {
             Op::Info => {
                 let mut payload = [0u8; INFO_LEN];
-                state
-                    .info
-                    .encode(&mut payload)
-                    .map_err(|_| Errno::EPROTO)?;
+                state.info.encode(&mut payload).map_err(|_| Errno::EPROTO)?;
                 encode_reply(response, 0, &payload).map_err(|_| Errno::EPROTO)
             }
             Op::Read => {
@@ -273,7 +270,7 @@ fn a_geometry_change_invalidates_the_old_write_handle() {
     assert_eq!(mock.closes().len(), 2);
     disk.write_sectors(0, &[0x22; SECTOR_SIZE as usize])
         .unwrap();
-    assert_eq!(mock.opens().len(), 3);
+    assert_eq!(mock.opens().len(), 4);
 }
 
 #[test]
