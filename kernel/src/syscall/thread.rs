@@ -111,7 +111,16 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     }
 
-    let thread = sched::new_user_thread(&target, entry, stack_top, frame.r10)?;
+    let thread = match sched::new_user_thread(&target, entry, stack_top, frame.r10) {
+        Ok(thread) => thread,
+        Err(error) => {
+            crate::kprintln!(
+                "thread: create deny pid={} entry={entry:#x} err={error:?}",
+                target.id
+            );
+            return Err(error);
+        }
+    };
     // POSIX `pthread_create` inherits the creating thread's signal mask (NetBSD
     // `pthread_create.3:131`; FreeBSD `kern_thread.c` `thread_alloc`). A first thread created in
     // a different process (`raven-spawn`) starts with an empty mask, so only the same-process
@@ -170,6 +179,11 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     };
     if !sched::enqueue(Arc::clone(&thread)) {
+        crate::kprintln!(
+            "thread: enqueue deny pid={} tid={} entry={entry:#x}",
+            target.id,
+            thread.tid
+        );
         let _ = crate::event::close_handle(&caller, raw);
         sched::reap_thread(thread);
         return Err(Errno::EAGAIN);
