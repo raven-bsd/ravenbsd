@@ -99,6 +99,7 @@ mod program {
                 handler.expect_open(packet.packet.file_id, path);
             }
             let _ = server.dispatch(packet, &mut handler);
+            handler.close_pending();
         }
     }
 

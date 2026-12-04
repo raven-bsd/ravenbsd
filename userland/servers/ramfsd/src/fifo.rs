@@ -90,6 +90,11 @@ impl<B: FifoBackend> Fifos<B> {
         Ok(())
     }
 
+    /// Close the server's copy of a handle that was attached to a client.
+    pub fn close_client(&mut self, handle: Handle) {
+        self.backend.close(handle);
+    }
+
     #[cfg(test)]
     /// The test backend, for handler tests that need to change reader liveness.
     pub fn backend_mut(&mut self) -> &mut B {

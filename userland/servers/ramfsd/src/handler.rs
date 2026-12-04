@@ -9,8 +9,10 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+use raven_abi::types::Handle;
 use raven_proto_fs::{
     ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials,
     OpenFlags, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFSOCK, SetTime, Stat,
@@ -50,6 +52,8 @@ pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     refs: BTreeMap<u64, u32>,
     dir_generations: BTreeMap<u64, u32>,
     pending: Option<(u64, String)>,
+    /// FIFO pipe handles attached to clients; the server's copy is closed after the reply.
+    pending_closes: Vec<Handle>,
     fifos: Fifos<B>,
     now: fn() -> i64,
     trace: bool,
@@ -90,9 +94,17 @@ impl<B: FifoBackend> RamfsHandler<B> {
             refs: BTreeMap::new(),
             dir_generations: BTreeMap::new(),
             pending: None,
+            pending_closes: Vec::new(),
             fifos: Fifos::new(backend),
             now,
             trace,
+        }
+    }
+
+    /// Close the server's copies of FIFO handles whose attach replies have been sent.
+    pub fn close_pending(&mut self) {
+        for handle in self.pending_closes.drain(..) {
+            self.fifos.close_client(handle);
         }
     }
 
@@ -291,6 +303,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                 ctx.request.0,
                 ctx.trace_id
             ));
+            self.pending_closes.push(handle);
             return Ok(Opened::Attach(handle));
         }
         self.reference(ino)?;
