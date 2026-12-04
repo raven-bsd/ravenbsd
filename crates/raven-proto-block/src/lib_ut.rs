@@ -211,6 +211,45 @@ fn partition_list_rejects_an_oversized_count() {
 }
 
 #[test]
+fn reply_capacity_is_exact_per_operation() {
+    assert_eq!(reply_capacity(Op::Read, 8), Ok(REPLY_HEADER_LEN + 4096));
+    for (count, payload) in [
+        (1u32, SECTOR_SIZE as usize),
+        (8, 8 * SECTOR_SIZE as usize),
+        (127, 127 * SECTOR_SIZE as usize),
+        (128, 128 * SECTOR_SIZE as usize),
+    ] {
+        assert_eq!(
+            reply_capacity(Op::Read, count),
+            Ok(REPLY_HEADER_LEN + payload)
+        );
+    }
+    assert_eq!(
+        reply_capacity(Op::Info, 0),
+        Ok(REPLY_HEADER_LEN + INFO_LEN)
+    );
+    assert_eq!(
+        reply_capacity(Op::List, 0),
+        Ok(REPLY_HEADER_LEN + LIST_HEADER_LEN)
+    );
+    assert_eq!(
+        reply_capacity(Op::List, 2),
+        Ok(REPLY_HEADER_LEN + LIST_HEADER_LEN + 2 * PARTITION_LEN)
+    );
+    assert_eq!(reply_capacity(Op::Write, 0), Ok(REPLY_HEADER_LEN));
+    assert_eq!(reply_capacity(Op::Flush, 0), Ok(REPLY_HEADER_LEN));
+    assert_eq!(reply_capacity(Op::Read, 0), Err(ProtoError::BadLength));
+    assert_eq!(
+        reply_capacity(Op::Read, MAX_SECTORS + 1),
+        Err(ProtoError::BadLength)
+    );
+    assert_eq!(
+        reply_capacity(Op::List, (MAX_PARTITIONS + 1) as u32),
+        Err(ProtoError::BadLength)
+    );
+}
+
+#[test]
 fn crc32_matches_the_standard_check_value() {
     assert_eq!(crate::gpt::crc32(b"123456789"), 0xcbf4_3926);
 }

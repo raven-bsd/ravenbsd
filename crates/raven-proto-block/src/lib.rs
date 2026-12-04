@@ -423,6 +423,13 @@ pub fn decode_partition_list(input: &[u8]) -> Result<Vec<PartitionRecord>, Proto
     Ok(records)
 }
 
+/// Exact reply buffer capacity for one operation and its payload count.
+///
+/// Temporary blanket implementation for the test-first red phase.
+pub fn reply_capacity(_op: Op, _count: u32) -> Result<usize, ProtoError> {
+    Ok(REPLY_HEADER_LEN + MAX_SECTORS as usize * SECTOR_SIZE as usize)
+}
+
 /// Decode a reply into status and payload.
 pub fn decode_reply(input: &[u8]) -> Result<(i32, &[u8]), ProtoError> {
     if input.len() < REPLY_HEADER_LEN {
