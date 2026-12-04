@@ -150,7 +150,9 @@ struct sockaddr_storage {
 	unsigned long __ss_align;
 };
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+/* RavenBSD: FreeBSD <sys/socket.h> declares these unconditionally; keep the
+ * base POSIX calls visible in a strict C99 build (K654 removed this). */
 int socket (int, int, int);
 int socketpair (int, int, int, int [2]);
 

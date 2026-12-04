@@ -852,8 +852,8 @@ tarball = "libgcrypt20_1.11.0.orig.tar.bz2"
 needs = ["libgpg-error"]
 optional = false
 stresses = "`pthread`, locale"
-configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config"]
-flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies the gpg-error-config script and .pc file libgcrypt requires; the prefix is the dependency's install root, not a host path." }
+configure = ["--with-libgpg-error-prefix={dep:libgpg-error}", "GPGRT_CONFIG={dep:libgpg-error}/bin/gpgrt-config", "ac_cv_func_gethrtime=no"]
+flag_notes = { "--with-libgpg-error-prefix={dep:libgpg-error}" = "platform: the staged libgpg-error dependency supplies the gpg-error-config script and .pc file libgcrypt requires; the prefix is the dependency's install root, not a host path.", "ac_cv_func_gethrtime=no" = "platform: gethrtime is an Illumos/Solaris monotonic-nanosecond API; Raven libc does not define it and libgcrypt must use its clock_gettime path." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -963,11 +963,11 @@ needs = []
 optional = false
 stresses = "`adjtime`, `clock_settime`, `getifaddrs`"
 configure = []
-flag_notes = {}
+flag_notes = { "cflags = -fcommon" = "platform: openntpd 6.2p3 has tentative definitions (ibuf_dns, conf) in several translation units and clang 11+ defaults to -fno-common; the BSD build uses -fcommon." }
+cflags = ["-fcommon"]
 make_args = []
 jobs_make = 4
 tests = "none"
-cflags = ["-fcommon"]
 
 [[package]]
 n = 53
@@ -3575,7 +3575,7 @@ needs = ["libevent", "libressl", "zlib"]
 optional = false
 stresses = "imsg, `fork`, `getpwnam`"
 configure = []
-flag_notes = {}
+flag_notes = { "needs = libevent, libressl, zlib" = "platform: opensmtpd needs <event.h> and libevent, libcrypto and zlib for its configure and link; the previous empty needs list left event.h missing." }
 make_args = []
 jobs_make = 4
 tests = "none"

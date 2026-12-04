@@ -1965,7 +1965,6 @@ RAVEN_1.0 {
 		__fpending;
 		__fpurge;
 		# --- K600-122 package-compat exports ---
-		adjtime;
 		klogctl;
 		mount;
 		umount;
@@ -1974,7 +1973,6 @@ RAVEN_1.0 {
 		swapon;
 		swapoff;
 		directio;
-		getdtablecount;
 		getpagesizes;
 		pthread_set_name_np;
 		ulimit;
@@ -1990,6 +1988,10 @@ RAVEN_1.0 {
 		# --- K600-172 apk-tools stream passwd/group entries ---
 		fgetgrent;
 		fgetpwent;
+		# --- K630 package compatibility ---
+		adjtime;
+		getdtablecount;
+		malloc_conceal;
 };
 
 RAVENprivate_1.0 {

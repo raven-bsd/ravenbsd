@@ -126,6 +126,7 @@ fn the_dynamic_wrapper_uses_scrt1_and_pie() {
     assert!(!script.contains("usr/lib/crt1.o"));
     assert!(script.contains("-pie"));
     assert!(script.contains("-fPIC"));
+    assert!(script.contains("ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -fPIC\""));
     assert!(script.contains("-Wl,-dynamic-linker,/libexec/ld-elf.so.1"));
     assert!(script.contains("-L\"$SYSROOT/lib\""));
 }
@@ -339,6 +340,10 @@ set(UNIX 1)
 set(CMAKE_PROJECT_INCLUDE ${CMAKE_CURRENT_LIST_FILE})
 "#;
     assert_eq!(text, expected);
+    assert!(
+        !text.contains("set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)"),
+        "a compile-only try-compile reports every function present; link the target probe instead"
+    );
 }
 
 #[test]

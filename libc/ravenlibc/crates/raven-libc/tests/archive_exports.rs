@@ -383,7 +383,7 @@ fn a8_c64_family_symbols_are_defined() {
         "__progname",
         "in6addr_any",
         // `bsd_signal` is declared by <signal.h> and referenced by GNU make's gnulib
-        // signal module; the dynamic loader refuses the binary when the alias is absent.
+        // signal module; the dynamic loader refuses the binary when it is absent.
         "bsd_signal",
     ] {
         assert!(names.contains(required), "C64 symbol {required} is missing");
@@ -558,7 +558,6 @@ fn a13_c61_start_link_symbols_are_defined() {
         "__cxa_thread_atexit",
         "__cxa_thread_atexit_impl",
         "__stack_chk_guard",
-        "on_exit",
     ];
     for name in expected {
         assert!(

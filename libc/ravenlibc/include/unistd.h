@@ -225,7 +225,6 @@ int syncfs(int);
 int euidaccess(const char *, int);
 int eaccess(const char *, int);
 ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
-int sync_file_range(int, off_t, off_t, unsigned);
 pid_t gettid(void);
 /* FreeBSD/NetBSD <unistd.h> (BSD-3-Clause): the obsolete getpass entry point
  * dropbear's CLI auth uses; the symbol is already in libc.a. */
@@ -233,7 +232,8 @@ char *getpass(const char *);
 /* FreeBSD <unistd.h> (BSD-3-Clause): the crypt(3) entry point sudo's
  * password auth calls; the symbol is already in libc.a. */
 char *crypt(const char *, const char *);
-/* OpenBSD <unistd.h> (BSD-3-Clause): opensmtpd's lka.c password check. */
+/* OpenBSD <unistd.h> (BSD-3-Clause): opensmtpd's lka.c password check.
+ * The symbol is already in libc.a. */
 int crypt_checkpass(const char *, const char *);
 #endif
 
@@ -255,7 +255,6 @@ int setresgid(gid_t, gid_t, gid_t);
 int getresuid(uid_t *, uid_t *, uid_t *);
 int getresgid(gid_t *, gid_t *, gid_t *);
 ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
-int sync_file_range(int, off_t, off_t, unsigned);
 ssize_t pread64(int, void *, size_t, off_t);
 ssize_t pwrite64(int, const void *, size_t, off_t);
 off_t lseek64(int, off_t, int);

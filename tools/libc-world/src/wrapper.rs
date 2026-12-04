@@ -88,7 +88,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          LOG=${{RAVEN_WORLD_LOG:-}}\n\
          COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1{pic} -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
          LINKER=-fuse-ld=lld\n\
-         ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT\"\n\
+         ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT{pic}\"\n\
          mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0\n\
          case \"$1\" in\n\
          \x20\x20-print-multi-os-directory|-print-multiarch) printf '.\\n'; exit 0 ;;\n\

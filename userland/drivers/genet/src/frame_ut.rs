@@ -491,6 +491,23 @@ fn program_rings_writes_the_documented_pi4_setup() {
 }
 
 #[test]
+fn program_rings_enables_the_default_dma_ring_like_the_bsd_donors() {
+    let mut backend = backend();
+    backend.program_rings().expect("rings");
+    // FreeBSD gen_init_rxring()/gen_init_txring() and NetBSD genet_init_rings()
+    // both program GENET_*_DMA_RING_CFG = __BIT(qid) for the default queue.
+    let enable = 1u32 << u32::from(regs::DEFAULT_QUEUE);
+    assert_eq!(
+        backend.controller().seam.register(regs::RX_DMA_RING_CFG),
+        enable
+    );
+    assert_eq!(
+        backend.controller().seam.register(regs::TX_DMA_RING_CFG),
+        enable
+    );
+}
+
+#[test]
 fn sample_link_reads_bmsr_and_auxsts() {
     let mut controller = ready_controller();
     controller.seam.set_mdio(MII_BMSR, BMSR_LINK | BMSR_ACOMP);

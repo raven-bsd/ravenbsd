@@ -30,3 +30,7 @@ pub unsafe extern "C" fn adjtime(delta: *const Timeval, olddelta: *mut Timeval) 
     }
     crate::ffi::ret::int(Err(Errno(EPERM as u16)))
 }
+
+#[cfg(test)]
+#[path = "adjtime_ut.rs"]
+mod tests;

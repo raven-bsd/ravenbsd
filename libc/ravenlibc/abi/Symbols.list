@@ -953,6 +953,7 @@ makecontext
 mallinfo
 mallinfo2
 malloc
+malloc_conceal
 malloc_trim
 malloc_usable_size
 mblen

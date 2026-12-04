@@ -619,6 +619,10 @@ impl<P: PageProvider, L: Lock, E: Entropy, X: Platform> Heap for Hardened<P, L, 
         result
     }
 
+    fn malloc_conceal(&self, size: usize) -> usize {
+        Self::malloc_conceal(self, size)
+    }
+
     fn free(&self, p: usize) {
         if p == 0 {
             return;

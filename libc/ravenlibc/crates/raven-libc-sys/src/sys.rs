@@ -12,6 +12,7 @@ use core::sync::atomic::AtomicU32;
 
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
+use raven_abi::sysinfo::SysInfo;
 use raven_abi::types::fcntl::RecordLock;
 use raven_abi::types::{Handle, Rights, Timespec, futex, map as map_flags, prot};
 use raven_abi::uname::Uname;
@@ -45,6 +46,23 @@ pub fn getrandom(buf: &mut [u8], flags: u32) -> Result<usize, Errno> {
     // it through the fault-safe user layer.
     let raw = unsafe { arch::syscall3(0x08, buf.as_mut_ptr() as usize, buf.len(), flags as usize) };
     crate::errno::ret(raw)
+}
+
+/// Raw `SYSINFO` (`0x0A`): fill the CPU, memory and boot counters (PG-21).
+///
+/// The kernel writes one [`SysInfo`] record to the pointer; the caller owns the storage. The
+/// wrapper returns the record only after a successful copy.
+pub fn sysinfo() -> Result<SysInfo, Errno> {
+    let mut info = SysInfo::default();
+    // SAFETY: `info` is a live writable record; the kernel writes exactly its bytes through the
+    // fault-safe user-copy layer.
+    let raw = unsafe {
+        arch::syscall1(
+            raven_abi::syscall::SYSINFO,
+            core::ptr::addr_of_mut!(info) as usize,
+        )
+    };
+    crate::errno::ret(raw).map(|_| info)
 }
 
 /// Raw `PROC_EXEC` (`0x6a`): replace the caller's image from a flat request.

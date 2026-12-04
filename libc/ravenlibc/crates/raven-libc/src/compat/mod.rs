@@ -46,11 +46,9 @@ pub(crate) mod k602;
 #[path = "../netdb/ether_hostton.rs"]
 pub(crate) mod ether_hostton_host;
 
-#[cfg(target_os = "none")]
 pub(crate) mod adjtime;
 #[cfg(target_os = "none")]
 pub(crate) mod directio;
-#[cfg(target_os = "none")]
 pub(crate) mod getdtablecount;
 #[cfg(target_os = "none")]
 pub(crate) mod getpagesizes;
