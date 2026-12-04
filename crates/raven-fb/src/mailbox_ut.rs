@@ -134,6 +134,41 @@ fn rejects_an_allocation_smaller_than_pitch_times_height() {
     );
 }
 
+/// FreeBSD `bcm2838_memmap` maps ARM 0..1 GiB to the VideoCore legacy master view at
+/// `0xC000_0000..0x1_0000_0000`; the property-buffer address written to mailbox channel 8
+/// is a bus address, not the ARM physical address.
+#[test]
+fn maps_the_property_buffer_to_the_videocore_bus_window() {
+    assert_eq!(armc_to_vcbus(0x0000_0000), Some(0xC000_0000));
+    assert_eq!(armc_to_vcbus(0x0020_0000), Some(0xC020_0000));
+    assert_eq!(armc_to_vcbus(0x3FFF_F000), Some(0xFFFF_F000));
+    assert_eq!(armc_to_vcbus(0x4000_0000), None);
+}
+
+/// FreeBSD `bcm283x_vcbus_to_armc` maps the firmware's allocation address back to ARM
+/// physical and keeps the donor's identity fallback for an address outside the alias.
+#[test]
+fn maps_the_firmware_display_address_back_to_arm_physical() {
+    assert_eq!(vcbus_to_armc(0xC000_0000), 0x0000_0000);
+    assert_eq!(vcbus_to_armc(0xC020_0000), 0x0020_0000);
+    assert_eq!(vcbus_to_armc(0x0020_0000), 0x0020_0000);
+}
+
+/// NetBSD `rpi_fb_init` rejects a mode whose `ALLOCATE_BUFFER` address is zero even when the
+/// size and geometry are valid.
+#[test]
+fn rejects_a_zero_display_address() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_request(&mut buffer, &DisplayRequest::default()).expect("encode");
+    let mut expected = info();
+    expected.address = 0;
+    respond(&mut buffer, len, &expected);
+    assert_eq!(
+        decode_response(&buffer[..len]),
+        Err(MailboxError::MalformedResponse)
+    );
+}
+
 #[test]
 fn rejects_a_short_buffer_and_unsupported_depth() {
     let mut small = [0u8; 16];

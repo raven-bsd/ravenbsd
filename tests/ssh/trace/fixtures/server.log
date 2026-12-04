@@ -1,0 +1,5 @@
+debug3: receive packet: type 90
+debug1: server_input_channel_open: ctype session rchan 0 win 2097152 max 32768
+debug1: confirm session
+debug3: send packet: type 91
+debug1: server_input_channel_request: rtype exec

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Test-only netd service: the release manifest with the bounded `tx-debug`
+# per-write print enabled at the NIC transmit decision.  Nothing else changes.
+
+name = "netd"
+exec = "/sbin/netd"
+args = ["netd", "nic", "tx-debug"]
+needs = ["logd", "scheme:nic"]
+provides = ["scheme:net"]
+readiness = "scheme"
+ready_timeout_ms = 60_000
+restart = "on-failure"

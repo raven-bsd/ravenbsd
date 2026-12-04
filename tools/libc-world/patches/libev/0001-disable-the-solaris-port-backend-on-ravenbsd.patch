@@ -1,0 +1,19 @@
+Reason: platform: Raven exposes a Solaris port.h but not the port_create/port_associate contract, so libev selects ev_port.c and cannot compile. Force libev's own port backend off for Raven and use its existing epoll/poll selection; no Solaris port API is added to libc
+Class: platform
+--- a/ev.c
++++ b/ev.c
+@@ -143,7 +143,12 @@
+ #  undef EV_USE_KQUEUE
+ #  define EV_USE_KQUEUE 0
+ # endif
+-   
++
++# ifdef __ravenbsd__
++#  undef EV_USE_PORT
++#  define EV_USE_PORT 0
++# endif
++
+ # if HAVE_PORT_H && HAVE_PORT_CREATE
+ #  ifndef EV_USE_PORT
+ #   define EV_USE_PORT EV_FEATURE_BACKENDS
+ #  endif
