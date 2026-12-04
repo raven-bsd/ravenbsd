@@ -96,16 +96,12 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi\n"
+send = "med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi; exit 0\n"
 delay_ms = 1000
 
 [[step]]
 wait = '^spawn-latency median=[0-9]+ us PASS$'
 timeout_secs = 120
-
-[[step]]
-send = "exit 0\n"
-delay_ms = 3000
 
 [[step]]
 wait = '^init exited \(0\)$'
