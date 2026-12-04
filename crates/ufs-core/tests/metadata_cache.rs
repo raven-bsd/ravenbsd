@@ -185,7 +185,9 @@ fn record_crossing_the_sector_is_rejected() {
     let dot = find_record(&disk.data.borrow(), block, b".").expect("dot record");
     disk.data.borrow_mut()[dot + 4..dot + 6].copy_from_slice(&516u16.to_le_bytes());
 
-    let error = ufs.lookup(ufs.root(), b"empty").expect_err("oversized reclen");
+    let error = ufs
+        .lookup(ufs.root(), b"empty")
+        .expect_err("oversized reclen");
     assert!(matches!(error, UfsError::Corrupt(_)), "got {error:?}");
 }
 
