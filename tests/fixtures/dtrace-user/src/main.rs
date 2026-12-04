@@ -5,7 +5,7 @@
 //!
 //! Drives the userland consumer end to end without libc:
 //!
-//! 1. `DTRACE_PROBE_LIST` through `Consumer` lists the S57 `syscall::entry` probe.
+//! 1. `DTRACE_PROBE_LIST` through `Consumer` lists the syscall entry and return probes.
 //! 2. Enable, generate records, `DTRACE_READ`, format one record and verify its probe/syscall.
 //! 3. A no-consumer burst wraps a ring; the per-CPU stats and the drained records agree.
 //! 4. The USDT marker helper reports the `raven`/`usdt-test` site and a `nop` opcode.
@@ -16,7 +16,7 @@
 use core::fmt;
 
 use raven_abi::syscall::THREAD_SELF;
-use raven_dtrace_user::abi::provider;
+use raven_dtrace_user::abi::{SYSCALL_RETURN_ID, name, provider};
 use raven_dtrace_user::sys::SyscallKernel;
 use raven_dtrace_user::{
     Consumer, CpuStats, ProbeInfo, Record, USDT_PROBES, format_record, site_opcode,
@@ -56,16 +56,24 @@ fn self_syscall() {
 fn main(_args: raven_rt::Args) -> i32 {
     let consumer = Consumer::new(SyscallKernel);
 
-    // 1. Registry.
+    // 1. Registry: the syscall provider lists the entry and return probes.
     let mut probes = [ProbeInfo::default(); 4];
     let count = match consumer.list_probes(&mut probes) {
         Ok(count) => count,
         Err(error) => return fail(error.description()),
     };
-    if count != 1 || probes[0].id != PROBE || provider(&probes[0]) != "syscall" {
+    if count != 2
+        || probes[0].id != PROBE
+        || provider(&probes[0]) != "syscall"
+        || name(&probes[0]) != "entry"
+        || probes[1].id != SYSCALL_RETURN_ID
+        || provider(&probes[1]) != "syscall"
+        || name(&probes[1]) != "return"
+    {
         return fail("probe-list");
     }
     println!("dtrace-user: probe id=1 provider=syscall");
+    println!("dtrace-user: probe id=2 provider=syscall");
 
     // 2. One enabled probe, records read and formatted through the consumer.
     if consumer.clear().is_err() || consumer.enable(PROBE).is_err() {

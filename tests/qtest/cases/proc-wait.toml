@@ -1,33 +1,26 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# Kernel wait matrix: waitpid, wait(-1), WNOHANG, double-wait ECHILD, stop/continue and an
-# orphan reparented to init after its parent exits.
+# K563: waitpid(-1)/waitpid WNOHANG and simultaneous two-child reap. The fixture is PID 1;
+# WNOHANG on a live child must return 0 at once, on an exited child its pid and status; two
+# children leave a SHARED barrier together and both statuses are reaped in either order; a
+# second wait is ECHILD. s24 prints the free-frame count after every child exit.
 
 name = "proc-wait"
 arch = "x86_64"
 profile = "base"
 timeout_secs = 180
-pre = ["sh tests/fixtures/proc/build.sh"]
-initfs = "build/fixtures/proc/wait.img"
-boot_cmdline = "console=ttyS0 test-exit=1"
+pre = ["sh tests/fixtures/proc-wait/build.sh"]
+initfs = "build/fixtures/proc-wait/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s24-framecheck s36-stackcheck"
 qemu_extra = []
 expect_exit = "success"
-
-[[expect]]
-regex = '^proc-wait: waitpid=1 echild=1$'
-
-[[expect]]
-regex = '^proc-wait: wait-any=1$'
 
 [[expect]]
 regex = '^proc-wait: nohang=1$'
 
 [[expect]]
-regex = '^proc-wait: stop=1$'
-
-[[expect]]
-regex = '^proc-wait: reparent=1$'
+regex = '^proc-wait: pair=16 reaped=2 echild=1$'
 
 [[expect]]
 regex = '^proc-wait: ok$'

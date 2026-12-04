@@ -249,7 +249,7 @@ fn wait_flag(flag: &AtomicU32, what: &str) -> Result<(), Errno> {
         spins = spins.saturating_add(1);
         if spins > POLL_LIMIT {
             println!("smp-aarch64-tlb: {what} timeout");
-            return Err(Errno::ETIME);
+            return Err(Errno::ETIMEDOUT);
         }
     }
     Ok(())
@@ -266,7 +266,7 @@ fn wait_round(done: &AtomicU32, round: u32, what: &str) -> Result<(), Errno> {
         spins = spins.saturating_add(1);
         if spins > POLL_LIMIT {
             println!("smp-aarch64-tlb: {what} timeout round={round}");
-            return Err(Errno::ETIME);
+            return Err(Errno::ETIMEDOUT);
         }
     }
     Ok(())

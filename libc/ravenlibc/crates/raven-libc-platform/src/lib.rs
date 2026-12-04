@@ -46,6 +46,7 @@
 extern crate alloc;
 
 pub mod backend;
+pub mod chflags;
 pub mod compat;
 pub mod conf;
 pub mod dir;

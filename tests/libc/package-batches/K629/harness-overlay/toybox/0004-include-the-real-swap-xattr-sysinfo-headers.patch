@@ -1,0 +1,52 @@
+Reason: platform: the portable toybox applets use the swap, xattr and sysinfo C APIs without including their public headers
+Class: platform
+--- a/toys/other/swapon.c
++++ b/toys/other/swapon.c
+@@ -18,6 +18,7 @@
+ 
+ #define FOR_swapon
+ #include "toys.h"
++#include <sys/swap.h>
+ 
+ GLOBALS(
+   long p;
+--- a/toys/other/swapoff.c
++++ b/toys/other/swapoff.c
+@@ -15,6 +15,7 @@
+ 
+ #define FOR_swapoff
+ #include "toys.h"
++#include <sys/swap.h>
+ 
+ static void xswapoff(char *str)
+ {
+--- a/toys/other/setfattr.c
++++ b/toys/other/setfattr.c
+@@ -22,6 +22,7 @@
+ 
+ #define FOR_setfattr
+ #include "toys.h"
++#include <sys/xattr.h>
+ 
+ GLOBALS(
+   char *x, *v, *n;
+--- a/toys/other/uptime.c
++++ b/toys/other/uptime.c
+@@ -21,6 +21,7 @@
+ 
+ #define FOR_uptime
+ #include "toys.h"
++#include <sys/sysinfo.h>
+ 
+ void uptime_main(void)
+ {
+--- a/toys/posix/ps.c
++++ b/toys/posix/ps.c
+@@ -188,6 +188,7 @@
+ 
+ #define FOR_ps
+ #include "toys.h"
++#include <sys/sysinfo.h>
+ 
+ GLOBALS(
+   union {

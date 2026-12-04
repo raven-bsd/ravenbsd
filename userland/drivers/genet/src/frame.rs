@@ -300,7 +300,9 @@ impl<S: Seam> FrameBackend<S> {
             reg(regs::rx_dma_ring_timeout(queue))?,
             setup.rx_timeout_ticks,
         )?;
-        self.controller.seam.write32(regs::RX_DMA_RING_CFG, 0)?;
+        self.controller
+            .seam
+            .write32(regs::RX_DMA_RING_CFG, regs::ring_cfg_enable(queue))?;
         self.controller.seam.write32(
             regs::RX_DMA_CTRL,
             regs::RX_DMA_CTRL_EN | regs::rx_dma_ctrl_rbuf_en(queue),
@@ -331,7 +333,9 @@ impl<S: Seam> FrameBackend<S> {
             reg(regs::tx_dma_mbuf_done_thres(queue))?,
             setup.tx_threshold,
         )?;
-        self.controller.seam.write32(regs::TX_DMA_RING_CFG, 0)?;
+        self.controller
+            .seam
+            .write32(regs::TX_DMA_RING_CFG, regs::ring_cfg_enable(queue))?;
         self.controller.seam.write32(
             regs::TX_DMA_CTRL,
             regs::TX_DMA_CTRL_EN | regs::tx_dma_ctrl_rbuf_en(queue),

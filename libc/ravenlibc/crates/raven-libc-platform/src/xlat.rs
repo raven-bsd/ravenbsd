@@ -12,7 +12,7 @@ use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
 use raven_proto_fs::{
     OpenFlags, WIRE_OPEN_APPEND, WIRE_OPEN_CREATE, WIRE_OPEN_DIRECTORY, WIRE_OPEN_EXCL,
-    WIRE_OPEN_NOFOLLOW, WIRE_OPEN_READ, WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
+    WIRE_OPEN_NOFOLLOW, WIRE_OPEN_NONBLOCK, WIRE_OPEN_READ, WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
 };
 
 /// The Linux access-mode mask (POSIX `O_ACCMODE`); `O_PATH` is handled separately.
@@ -57,11 +57,7 @@ pub const OPEN_FLAGS: &[(&str, i32, &str)] = &[
     ("O_DIRECTORY", fcntl::O_DIRECTORY, "wire DIRECTORY"),
     ("O_NOFOLLOW", fcntl::O_NOFOLLOW, "wire NOFOLLOW"),
     ("O_CLOEXEC", fcntl::O_CLOEXEC, "fd table only"),
-    (
-        "O_NONBLOCK",
-        fcntl::O_NONBLOCK,
-        "status; wire bit 8 after G-12",
-    ),
+    ("O_NONBLOCK", fcntl::O_NONBLOCK, "status; wire bit 8"),
     ("O_SYNC", fcntl::O_SYNC, "status; wire bit 9 after G-12"),
     ("O_DSYNC", fcntl::O_DSYNC, "status; wire bit 10 after G-12"),
     ("O_NOCTTY", fcntl::O_NOCTTY, "ignored"),
@@ -118,6 +114,9 @@ pub fn open_flags(linux: u32) -> Result<OpenSpec, Errno> {
     }
     if flags & fcntl::O_NOFOLLOW as u32 != 0 {
         wire |= WIRE_OPEN_NOFOLLOW;
+    }
+    if flags & fcntl::O_NONBLOCK as u32 != 0 {
+        wire |= WIRE_OPEN_NONBLOCK;
     }
     for (linux_bit, status_bit) in [
         (fcntl::O_NONBLOCK, fcntl::O_NONBLOCK),

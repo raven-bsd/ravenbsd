@@ -76,7 +76,7 @@ fn current_trace_id() -> u64 {
 
 /// K66 wire open-flag bits (`raven-proto-fs::WIRE_OPEN_*`). The kernel carries the set and
 /// rejects unknown bits; combination checks are the server's typed `OpenFlags` job.
-const WIRE_OPEN_MASK: u32 = 0xFF;
+const WIRE_OPEN_MASK: u32 = 0x1FF;
 /// Read access bit.
 const WIRE_OPEN_READ: u32 = 1;
 /// Write access bit.

@@ -1,0 +1,24 @@
+Reason: platform: Raven's _GNU_SOURCE string header redirects strerror_r to the char-returning __gnu_strerror_r, while the exported entry point is the XSI int form, so the probe must test the raw symbol
+Class: platform
+--- a/config/c-library.m4
++++ b/config/c-library.m4
+@@ -47,7 +47,8 @@
+ [AC_CACHE_CHECK(whether strerror_r returns int,
+ pgac_cv_func_strerror_r_int,
+-[AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <string.h>],
++[AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <string.h>
++#undef strerror_r],
+ [[char buf[100];
+   switch (strerror_r(1, buf, sizeof(buf)))
+   { case 0: break; default: break; }
+ ]])],
+--- a/configure
++++ b/configure
+@@ -11497,6 +11497,7 @@ else
+   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+ #include <string.h>
++#undef strerror_r
+ int
+ main ()
+ {

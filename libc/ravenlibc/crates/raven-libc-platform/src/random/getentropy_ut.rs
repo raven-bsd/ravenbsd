@@ -166,21 +166,44 @@ fn read_rand_returns_the_bytes() {
 #[test]
 fn a_rand_scheme_is_not_a_crypto_fallback() {
     // The kernel GETRANDOM is the only crypto seed. A `rand:` scheme with bytes must not be
-    // used when the kernel call fails; the call fails closed with the kernel error.
+    // used when the kernel pool is unseeded; the call fails closed with the kernel's EAGAIN.
+    raven_libc_sys::fake::reset();
     let fake = FakeSys::new();
     fake.rand(&[0x5a; 16]);
     let platform = Platform::new(fake);
     let mut buffer = [0u8; 16];
-    assert_eq!(getentropy(&platform, &mut buffer), Err(Errno::ENOSYS));
+    assert_eq!(getentropy(&platform, &mut buffer), Err(Errno::EAGAIN));
     assert!(buffer.iter().all(|byte| *byte == 0));
 }
 
 #[test]
-fn getrandom_public_path_also_fails_closed() {
+fn getrandom_public_path_fails_closed_when_the_pool_is_unseeded() {
+    raven_libc_sys::fake::reset();
     let fake = FakeSys::new();
     fake.rand(&[0x5a; 16]);
     let platform = Platform::new(fake);
     let mut buffer = [0u8; 16];
-    assert_eq!(getrandom(&platform, &mut buffer, 0), Err(Errno::ENOSYS));
+    assert_eq!(getrandom(&platform, &mut buffer, 0), Err(Errno::EAGAIN));
     assert!(buffer.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn getentropy_fills_from_the_seeded_fake_pool() {
+    raven_libc_sys::fake::reset();
+    raven_libc_sys::fake::seed_entropy(&[0x5a; 16]);
+    let platform = Platform::new(FakeSys::new());
+    let mut buffer = [0u8; 16];
+    assert_eq!(getentropy(&platform, &mut buffer), Ok(()));
+    assert!(buffer.iter().all(|byte| *byte == 0x5a));
+    assert!(!entropy_weak());
+}
+
+#[test]
+fn getrandom_fills_from_the_seeded_fake_pool() {
+    raven_libc_sys::fake::reset();
+    raven_libc_sys::fake::seed_entropy(&[0x42; 32]);
+    let platform = Platform::new(FakeSys::new());
+    let mut buffer = [0u8; 32];
+    assert_eq!(getrandom(&platform, &mut buffer, 0), Ok(32));
+    assert!(buffer.iter().all(|byte| *byte == 0x42));
 }

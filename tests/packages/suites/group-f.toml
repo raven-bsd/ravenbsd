@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-131 guest smoke suite, group F. One entry per assigned pool package, each
+# with at least one real functional operation on real input in the guest: an
+# archiver round trip (cpio), text substitution (sed), an assembler round trip
+# (yasm), a loopback TCP transfer (netcat-openbsd), a digest of known bytes
+# (openssl), a process listing (procps-ng), a JPEG encode/decode pipeline
+# (libjpeg-turbo), a unit conversion (units), a C compile (gcc) and an LLVM IR
+# compile (llvm). json-c and lzo ship a library and headers only, so their tests
+# record that no consumer exists in the package instead of pretending to run one.
+#
+# The `suite` inventory of every entry records the upstream test suite, whether
+# it can run in the guest, and the exact reason it cannot: the guest has no C
+# toolchain, no make, no cmake and no test data tree for these packages.
+
+[[package]]
+name = "cpio"
+files = ["usr/bin/cpio"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, a C compiler and the cpio test tree, none of which is installed in the guest" }]
+
+[[package.test]]
+name = "archive-roundtrip"
+script = "cpio.sh"
+expect_stdout = "cpio-roundtrip-ok"
+timeout = 60
+
+[[package]]
+name = "sed"
+files = ["usr/bin/sed"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs perl, a C compiler and the sed test tree, none of which is installed in the guest" }]
+
+[[package.test]]
+name = "substitute"
+script = "sed.sh"
+expect_stdout = "sed-ok"
+timeout = 60
+
+[[package]]
+name = "yasm"
+files = ["usr/bin/yasm"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs python and a C compiler, neither of which is installed in the guest" }]
+
+[[package.test]]
+name = "assemble-flat"
+script = "yasm.sh"
+expect_stdout = "AB"
+timeout = 60
+
+[[package]]
+name = "netcat-openbsd"
+files = ["usr/bin/nc"]
+suite = [{ command = "make test", status = "absent", reason = "OpenBSD nc ships no upstream test suite" }]
+
+[[package.test]]
+name = "loopback-transfer"
+script = "nc.sh"
+expect_stdout = "SSH-2.0"
+timeout = 60
+
+[[package]]
+name = "openssl"
+files = ["usr/bin/openssl", "usr/lib/libcrypto.so.3", "usr/lib/libssl.so.3"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs perl, a C compiler and the OpenSSL test recipes, none of which is installed in the guest" }]
+
+[[package.test]]
+name = "sha256-digest"
+script = "openssl.sh"
+expect_stdout = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+timeout = 60
+
+[[package]]
+name = "procps-ng"
+files = ["usr/bin/free", "usr/bin/ps", "usr/lib/libproc2.so.0", "usr/lib/libproc2.so.0.0.2"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs dejagnu, a C compiler and the procps test tree, none of which is installed in the guest" }]
+
+[[package.test]]
+name = "process-list"
+script = "procps.sh"
+expect_stdout = "total"
+timeout = 60
+
+[[package]]
+name = "libjpeg-turbo"
+files = ["usr/bin/cjpeg", "usr/bin/djpeg", "usr/lib/libjpeg.so.62", "usr/lib/libjpeg.so.62.3.0"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs cmake, a C compiler and the libjpeg-turbo test images, none of which is installed in the guest" }]
+
+[[package.test]]
+name = "jpeg-roundtrip"
+script = "libjpeg.sh"
+expect_stdout = "P6"
+timeout = 60
+
+[[package]]
+name = "units"
+files = ["usr/bin/units", "usr/share/units/definitions.units"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs a C compiler and the units test data, neither of which is installed in the guest" }]
+
+[[package.test]]
+name = "conversion"
+script = "units.sh"
+expect_stdout = "5.08"
+timeout = 60
+
+[[package]]
+name = "json-c"
+files = ["usr/lib/libjson-c.so.5", "usr/lib/libjson-c.so.5.4.0", "usr/include/json-c/json.h"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs cmake, a C compiler and the json-c test tree, none of which is installed in the guest" }]
+
+[[package.test]]
+name = "library-consumer"
+script = "json-c.sh"
+timeout = 60
+
+[[package]]
+name = "lzo"
+files = ["usr/lib/liblzo2.so.2", "usr/lib/liblzo2.so.2.0.0", "usr/include/lzo/lzo1x.h"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs a C compiler and the lzo examples, neither of which is installed in the guest" }]
+
+[[package.test]]
+name = "library-consumer"
+script = "lzo.sh"
+timeout = 60
+
+[[package]]
+name = "llvm"
+suite = [{ command = "ninja check-all", status = "absent", reason = "the pool build stopped at link (undefined llvm::cl::GenericOptionValue::anchor) and installed nothing into dest/, so no suite and no tools exist" }]
+
+[[package.test]]
+name = "llc-pipeline"
+script = "llvm.sh"
+expect_stdout = "ret"
+timeout = 60
+
+[[package]]
+name = "gcc"
+files = ["usr/bin/gcc", "usr/libexec/gcc/x86_64-unknown-linux-gnu/14.2.0/cc1"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs make, a built gcc tree and the DejaGnu harness, none of which is installed in the guest" }]
+
+[[package.test]]
+name = "compile-freestanding"
+script = "gcc.sh"
+expect_stdout = "gcc-compile-ok"
+timeout = 120

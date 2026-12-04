@@ -1,0 +1,13 @@
+Reason: platform: the Raven package wrapper links position-independent executables; build the abuild helpers PIC so the final link succeeds, as the iproute2 package patch does
+Class: platform
+--- a/Makefile
++++ b/Makefile
+@@ -32,6 +32,8 @@
+ TAR		:= tar
+ LINK		= $(CC) $(OBJS-$@) -o $@ $(LDFLAGS) $(LDFLAGS-$@) $(LIBS-$@)
+ 
++# RavenBSD: the package wrapper links position-independent executables.
++CFLAGS		+= -fPIC
+ CFLAGS		?= -Wall -Werror -g
+ 
+ SED_REPLACE	:= -e 's:@VERSION@:$(FULL_VERSION):g' \

@@ -241,6 +241,20 @@ mod program {
         let bar_window = raven_rt::map_mmio_mut(BAR_HANDLE, bar_map_size)
             .map_err(|error| format!("bar map: {}", error.description()))?;
         let bar = MmioRegion::new(bar_window);
+        if mmio {
+            // devd launches this driver for the `virtio,mmio` node; the slot is not necessarily a
+            // network device. A clean skip (exit 0) is not a launch failure, so devd does not
+            // restart the driver six times on an empty or foreign slot.
+            let magic = bar.read_u32(mmio::MAGIC_VALUE).map_err(describe)?;
+            let version = bar.read_u32(mmio::VERSION_REG).map_err(describe)?;
+            let device = bar.read_u32(mmio::DEVICE_ID).map_err(describe)?;
+            if !mmio::is_net_device(magic, version, device) {
+                raven_rt::println!(
+                    "virtio-net: no net device at this slot magic={magic:#010x} version={version} device={device}; skipping"
+                );
+                return Ok(());
+            }
+        }
         let (config, dma_handle, irq_handle, msix_bar) = if mmio {
             // `devd dtb launch` grants one MMIO window, then DMA, then the IRQ.
             (None, MMIO_DMA_HANDLE, MMIO_IRQ_HANDLE, None)
@@ -431,8 +445,7 @@ mod program {
                 let magic = bar.read_u32(mmio::MAGIC_VALUE).map_err(describe)?;
                 let version = bar.read_u32(mmio::VERSION_REG).map_err(describe)?;
                 let device = bar.read_u32(mmio::DEVICE_ID).map_err(describe)?;
-                if magic != mmio::MAGIC || version != mmio::VERSION || device != mmio::DEVICE_ID_NET
-                {
+                if !mmio::is_net_device(magic, version, device) {
                     return Err(format!(
                         "unexpected virtio-mmio magic={magic:#010x} version={version} device={device}"
                     ));

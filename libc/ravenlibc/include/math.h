@@ -104,6 +104,15 @@ int issignaling(double);
 int issubnormal(double);
 int iszero(double);
 
+/*
+ * RavenBSD: the C99 type-generic macros are visible from C99 and POSIX.1-2001
+ * onwards, matching freebsd:lib/msun/src/math.h and netbsd:include/math.h.
+ * Before that the addressable declarations above are the interface (SUSv2
+ * defines int isnan(double) and int isinf(double)), so a package fallback such
+ * as json-c's `#ifndef HAVE_DECL_ISNAN #define isnan(x) ...` does not redefine
+ * an existing macro.
+ */
+#if __ISO_C_VISIBLE >= 1999
 /* RavenBSD: compiler built-ins, per doc 14 3.B.2. */
 #define fpclassify(x) __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, (x))
 #define isinf(x)      __builtin_isinf(x)
@@ -118,6 +127,7 @@ int iszero(double);
 #define islessgreater(x, y)     __builtin_islessgreater(x, y)
 #define isgreater(x, y)         __builtin_isgreater(x, y)
 #define isgreaterequal(x, y)    __builtin_isgreaterequal(x, y)
+#endif /* __ISO_C_VISIBLE >= 1999 */
 
 double      acos(double);
 float       acosf(float);

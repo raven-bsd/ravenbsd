@@ -54,11 +54,19 @@ int expand_number(const char *_buf, int64_t *_num);
 int forkpty(int *_amaster, char *_name,
     struct termios *_termp, struct winsize *_winp);
 int flopen(const char *_path, int _flags, ...);
+#if defined(_STDIO_H) || defined(_STDIO_H_)
+/* Raven's <stdio.h> uses the musl _STDIO_H guard; the donor uses _STDIO_H_. */
+char *fparseln(FILE *_fp, size_t *_len, size_t *_lineno,
+    const char _delim[3], int _flags);
+#endif
 int humanize_number(char *_buf, size_t _len, int64_t _number,
     const char *_suffix, int _scale, int _flags);
+int fmt_scaled(long long _number, char *_result);
+int scan_scaled(char *_number_w_scale, long long *_result);
 int login_tty(int _fd);
 int openpty(int *_amaster, int *_aslave, char *_name,
     struct termios *_termp, struct winsize *_winp);
+int pidfile(const char *_basename);
 int pidfile_close(struct pidfh *_pfh);
 int pidfile_fileno(const struct pidfh *_pfh);
 int pidfile_signal(const char *pathp, int sig, pid_t *pidptr);
@@ -66,6 +74,16 @@ struct pidfh *pidfile_open(const char *_path, mode_t _mode, pid_t *_pidptr);
 int pidfile_remove(struct pidfh *_pfh);
 int pidfile_write(struct pidfh *_pfh);
 __END_DECLS
+
+/* Values for fparseln(3)'s flags parameter. */
+#define FPARSELN_UNESCESC 0x01
+#define FPARSELN_UNESCCONT 0x02
+#define FPARSELN_UNESCCOMM 0x04
+#define FPARSELN_UNESCREST 0x08
+#define FPARSELN_UNESCALL 0x0f
+
+/* OpenBSD fmt_scaled(3): the buffer holds a sign, four digits, a suffix and the NUL. */
+#define FMT_SCALED_STRSIZE 7
 
 /* Values for humanize_number(3)'s flags parameter. */
 #define HN_DECIMAL 0x01
