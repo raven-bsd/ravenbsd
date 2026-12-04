@@ -1094,20 +1094,12 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         } else {
             alloc::format!("file:/root{}", manifest.exec)
         };
-        match raven_rt::spawn::read_file_image(&path) {
-            Ok(image) => {
-                let mut sys = GrantSys {
-                    grants: grants.clone(),
-                    prefixes: prefixes.clone(),
-                };
-                return raven_rt::spawn::spawn_image_with(
-                    &image,
-                    &manifest.exec,
-                    &options,
-                    &mut sys,
-                )
-                .map_err(describe_spawn);
-            }
+        let mut sys = GrantSys {
+            grants: grants.clone(),
+            prefixes: prefixes.clone(),
+        };
+        match raven_rt::spawn::spawn_file_image_with(&path, &options, &mut sys) {
+            Ok(child) => return Ok(child),
             Err(SpawnError::FileNotFound) => {
                 raven_rt::println!(
                     "svcd: {}: {} not found, using initfs {}",
