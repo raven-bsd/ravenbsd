@@ -59,7 +59,8 @@ pub enum InitfsError {
 /// A parsed initfs image.
 ///
 /// [`Initfs::parse`] validates every entry's CRC up front; [`Initfs::parse_unchecked`] checks
-/// the structure only, and [`Initfs::get`] verifies each entry it returns.
+/// the structure only, and [`Initfs::get`] verifies each entry it returns unless the image came
+/// from a strict parse.
 #[derive(Clone, Copy, Debug)]
 pub struct Initfs<'a> {
     image: &'a [u8],
@@ -67,6 +68,7 @@ pub struct Initfs<'a> {
     names_offset: usize,
     version: u32,
     image_epoch: u64,
+    crc_validated: bool,
 }
 
 /// Identity of a strictly validated archive.
@@ -343,18 +345,24 @@ impl<'a> Initfs<'a> {
                 names_offset,
                 version,
                 image_epoch,
+                crc_validated: validate_crc,
             },
             identity,
         ))
     }
 
-    /// Look up an exact path and verify the entry's CRC-32.
+    /// Look up an exact path and, for a structurally parsed image, verify the entry's CRC-32.
     ///
-    /// Returns `None` when the path is absent or the entry fails its checksum. Callers that only
-    /// need metadata can use [`Initfs::entries`]; this is the data-returning lookup.
+    /// Returns `None` when the path is absent or the entry fails its checksum. An image from
+    /// [`Initfs::parse`] was validated in full, so the lookup does not rescan the payload; an
+    /// image from [`Initfs::parse_unchecked`] hashes the selected entry each time. Callers that
+    /// only need metadata can use [`Initfs::entries`]; this is the data-returning lookup.
     pub fn get(&self, path: &str) -> Option<Entry<'a>> {
         let index = self.find_index(path)?;
         let entry = self.entry_at(index)?;
+        if self.crc_validated {
+            return Some(entry);
+        }
         let base = HEADER_SIZE.checked_add(index.checked_mul(ENTRY_SIZE)?)?;
         let crc = read_u32(self.image, base.checked_add(ENTRY_CRC_OFFSET)?)?;
         (crc32(entry.data) == crc).then_some(entry)
