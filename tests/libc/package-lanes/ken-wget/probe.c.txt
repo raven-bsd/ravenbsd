@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
+/*
+ * K656 wget lane probe: every residual symbol wget's configure probes for must
+ * resolve from the packed libc. The probe is linked, never run.
+ */
+
+#include <stddef.h>
+#include <stdio.h>
+#include <stdio_ext.h>
+#include <spawn.h>
+#include <wchar.h>
+
+extern int fpurge(FILE *);
+extern wchar_t *wmempcpy(wchar_t *, const wchar_t *, size_t);
+extern int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *,
+    const char *);
+
+int
+main(void)
+{
+	FILE *stream;
+	posix_spawn_file_actions_t actions;
+	wchar_t source[1] = { 0 };
+	wchar_t target[1];
+
+	stream = NULL;
+	(void)__freading(stream);
+	(void)__fsetlocking(stream, FSETLOCKING_QUERY);
+	(void)fpurge(stream);
+	(void)wmempcpy(target, source, 1);
+	(void)posix_spawn_file_actions_addchdir(&actions, ".");
+	return (0);
+}

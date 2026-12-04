@@ -1,0 +1,76 @@
+Reason: platform: the Raven libc does not export the mount and umount wrappers, so the package calls its thin syscall shims
+Class: platform
+diff -ruN a/util-linux/mount.c b/util-linux/mount.c
+--- a/util-linux/mount.c	2026-12-01 00:00:00.000000000 +0100
++++ b/util-linux/mount.c	2026-12-01 00:00:00.000000000 +0100
+@@ -235,5 +235,6 @@
+ #include "libbb.h"
+ #include "common_bufsiz.h"
++#include "bb_raven_compat.h"
+ #if ENABLE_FEATURE_MOUNT_LABEL
+ # include "volume_id.h"
+ #else
+@@ -544,6 +545,6 @@
+ 	int rc;
+ 
+ 	errno = 0;
+-	rc = mount(source, target, filesystemtype, mountflags, data);
++	rc = bb_raven_mount(source, target, filesystemtype, mountflags, data);
+ 	if (verbose >= 2)
+ 		bb_perror_msg("mount('%s','%s','%s',0x%08lx,'%s'):%d",
+@@ -552,6 +553,6 @@
+ 	return rc;
+ }
+ #else
+-#define verbose_mount(...) mount(__VA_ARGS__)
++#define verbose_mount(...) bb_raven_mount(__VA_ARGS__)
+ #endif
+ 
+ /* Append mount options to a string */
+diff -ruN a/util-linux/umount.c b/util-linux/umount.c
+--- a/util-linux/umount.c	2026-12-01 00:00:00.000000000 +0100
++++ b/util-linux/umount.c	2026-12-01 00:00:00.000000000 +0100
+@@ -67,6 +67,7 @@
+ 
+ #include "libbb.h"
+ #include "common_bufsiz.h"
++#include "bb_raven_compat.h"
+ 
+ //usage:#define umount_trivial_usage
+ //usage:       "[OPTIONS] FILESYSTEM|DIRECTORY"
+@@ -192,5 +193,5 @@
+ 			}
+ #endif
+-			curstat = umount2(zapit, doForce);
++			curstat = bb_raven_umount2(zapit, doForce);
+ 
+ 		// If still can't umount, maybe remount read-only?
+@@ -199,6 +200,6 @@
+ 				// free loop device or erase mtab entry!
+ 				const char *msg = "%s busy - remounted read-only";
+-				curstat = mount(m->device, zapit, NULL, MS_REMOUNT|MS_RDONLY, NULL);
++				curstat = bb_raven_mount(m->device, zapit, NULL, MS_REMOUNT|MS_RDONLY, NULL);
+ 				if (curstat) {
+ 					msg = "can't remount %s read-only";
+ 					status = EXIT_FAILURE;
+diff -ruN a/util-linux/switch_root.c b/util-linux/switch_root.c
+--- a/util-linux/switch_root.c	2026-12-01 00:00:00.000000000 +0100
++++ b/util-linux/switch_root.c	2026-12-01 00:00:00.000000000 +0100
+@@ -55,7 +55,8 @@
+ // This way, libcap needs not be installed in build environment.
+ #endif
+ 
+ #include "libbb.h"
++#include "bb_raven_compat.h"
+ 
+ // Make up for header deficiencies
+ #ifndef RAMFS_MAGIC
+@@ -253,7 +254,7 @@
+ 		delete_contents("/", rootdev);
+ 
+ 		// Overmount / with newdir and chroot into it
+-		if (mount(".", "/", NULL, MS_MOVE, NULL)) {
++		if (bb_raven_mount(".", "/", NULL, MS_MOVE, NULL)) {
+ 			// For example, fails when newroot is not a mountpoint
+ 			bb_simple_perror_msg_and_die("error moving root");
+ 		}

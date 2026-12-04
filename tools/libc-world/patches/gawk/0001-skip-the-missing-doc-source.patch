@@ -1,0 +1,13 @@
+Reason: platform: the Debian orig tarball omits doc/gawktexi.in and the other Texinfo sources (only doc/it/gawktexi.in is present), so the doc subdirectory and awklib stamp-eg extraction cannot build; build the program, extensions and translations only
+Class: platform
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -514,7 +514,7 @@
+ 
+ # Build in awklib after in doc, since we want to extract
+ # sample files if doc/gawk.texi changed.
+-SUBDIRS = support . $(am__append_1) extras doc awklib po test
++SUBDIRS = support . $(am__append_1) extras po test
+ bin_SCRIPTS = gawkbug
+ include_HEADERS = gawkapi.h
+ BUILT_SOURCES = $(srcdir)/pc/Makefile.tst

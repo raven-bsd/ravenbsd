@@ -1,0 +1,12 @@
+Reason: platform: Raven keeps the sparse __bitwise/__force annotations in linux/types.h, not asm/types.h; include linux/types.h so the XFS user-space kmem.h annotations parse
+Class: platform
+--- a/include/linux.h
++++ b/include/linux.h
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <uuid/uuid.h>
++#include <linux/types.h>
+ #include <sys/vfs.h>
+ #include <sys/ioctl.h>
+ #include <sys/param.h>

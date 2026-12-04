@@ -1,0 +1,15 @@
+Reason: platform: Raven's libc exposes the unwinder entry points but not _Unwind_Find_FDE, and the harness links the host libgcc_eh whose FDE lookup needs glibc's _dl_find_object; LuaJIT's internal unwinder is the supported mode for a target without the complete external unwinder
+Class: platform
+--- a/src/lj_arch.h
++++ b/src/lj_arch.h
+@@ -697,6 +697,10 @@
+ #endif
+ #endif
+ 
++#if defined(__ravenbsd__)
++#define LUAJIT_NO_UNWIND 1
++#endif
++
+ #if LUAJIT_TARGET == LUAJIT_ARCH_PPC && LJ_ARCH_ENDIAN == LUAJIT_LE
+ #define LJ_NO_UNWIND            0
+ #define LJ_UNWIND_EXT           0

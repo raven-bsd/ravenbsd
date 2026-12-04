@@ -330,7 +330,7 @@ mod program {
             let mut next = None;
             {
                 let mut map = jobs.lock();
-                for (_, list) in map.iter_mut() {
+                for list in map.values_mut() {
                     let mut keep = Vec::new();
                     for job in list.drain(..) {
                         if job.vtime_ns != 0 && now.saturating_sub(job.start_ns) >= job.vtime_ns {
@@ -521,6 +521,15 @@ mod program {
         fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
             let entry = self.file(file)?;
             if entry.role == Role::Root {
+                // The mount root is a namespace node: a generic filesystem Sync has no
+                // persistent state to flush here and must not abort the global sync before
+                // the real filesystems (initfs/ramfs/ufs) are reached. Tty ioctls on the
+                // root still answer ENOTTY below.
+                if let Ok(control) = raven_proto_fs::CallRequest::decode(request)
+                    && control.call == raven_proto_fs::Call::Sync
+                {
+                    return Ok(0);
+                }
                 return Err(Errno::ENOTTY.into());
             }
             let pty = self.pairs.get_mut(entry.pair).ok_or(Errno::EBADF)?;
@@ -568,6 +577,10 @@ mod program {
                     encode_response(reply, &mut body);
                     response[..body.len()].copy_from_slice(&body);
                     Ok(body.len())
+                }
+                raven_proto_tty::OP_GET_READY => {
+                    let bits = pty.readiness(entry.role == Role::Slave);
+                    write_custom(response, raven_proto_tty::OP_GET_READY, bits, 0)
                 }
                 raven_proto_tty::OP_GET_TERMIOS | raven_proto_tty::OP_SET_TERMIOS => {
                     match raven_proto_tty::decode_termios_request(request)
@@ -661,12 +674,17 @@ mod program {
             // then on the master sees EIO (FreeBSD tty_pts.c:223) after any queued data. A
             // deferred slave read is completed with 0, so a hanging reader cannot outlive its
             // pair.
+            let last_master = entry.role == Role::Master
+                && !self
+                    .files
+                    .values()
+                    .any(|other| other.pair == entry.pair && other.role == Role::Master);
             let last_slave = entry.role == Role::Slave
                 && !self
                     .files
                     .values()
                     .any(|other| other.pair == entry.pair && other.role == Role::Slave);
-            if last_slave {
+            if last_master || last_slave {
                 if let Some(pty) = self.pairs.get_mut(entry.pair) {
                     pty.hangup();
                 }

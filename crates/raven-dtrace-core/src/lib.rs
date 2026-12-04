@@ -8,11 +8,19 @@
 //! The ring is a single-producer/single-consumer lock-free queue: each CPU owns one ring and the
 //! consumer serialises its drains.
 
-#![cfg_attr(not(target_os = "none"), no_std)]
+#![cfg_attr(target_os = "none", no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod probe;
 pub mod ring;
+pub mod syscall;
+pub mod target;
 
 pub use probe::{PROBES, Probe, ProbeInfo, probe};
-pub use ring::{CpuStats, Record, Ring};
+// The kernel includes this file as a private module and names items through `model::`; the host
+// consumer crate uses these re-exports, so the kernel build sees them as unused imports.
+#[allow(unused_imports)]
+pub use ring::{CpuStats, PATH_BYTES, PATH_FAULT, PATH_TRUNCATED, Record, Ring};
+#[allow(unused_imports)]
+pub use syscall::{PathSource, SyscallInfo, name, path_source};
+pub use target::Target;

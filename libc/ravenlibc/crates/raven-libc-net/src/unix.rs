@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use crate::ErrnoExt;
 
 use raven_libc_abi::errno::Errno;
+use raven_libc_abi::socket::{SCM_RIGHTS, SOL_SOCKET};
 
 use crate::{NetBackend, ReadDone, Sock, WaitItem};
 
@@ -32,6 +33,89 @@ pub struct UnixRecv {
     pub len: usize,
     /// C `cmsghdr` records (already installed fds in `SCM_RIGHTS` payloads).
     pub control: Vec<u8>,
+    /// Output `MSG_*` flags in the public ABI domain.
+    pub flags: i32,
+}
+
+/// Raw K210 `MSG_CTRUNC` (`0x20`, the FreeBSD/NetBSD bit; not the public ABI bit).
+pub const RAW_MSG_CTRUNC: u32 = 0x20;
+
+/// Translate a raw K210 receive flag word to the public ABI `MSG_*` domain.
+///
+/// K210 returns the FreeBSD/NetBSD `MSG_CTRUNC` bit (`0x20`); the public ABI uses the Linux
+/// numbering, where `MSG_TRUNC` is `0x20` and `MSG_CTRUNC` is `0x08`. Passing the raw bit through
+/// would report lost control data as data truncation.
+#[must_use]
+pub fn public_recv_flags(raw: u32) -> i32 {
+    let mut flags = 0;
+    if raw & RAW_MSG_CTRUNC != 0 {
+        flags |= raven_libc_abi::socket::MSG_CTRUNC;
+    }
+    flags
+}
+
+/// Validate the raw control records and return each record's handle ids.
+///
+/// K210 writes whole records only and preserves the sender's cmsg boundaries (K521). A partial
+/// record, a boundary overflow or a total that disagrees with `handle_count` is a protocol error.
+pub fn parse_raw_records(
+    control: &[u8],
+    used: usize,
+    count: usize,
+) -> Result<Vec<Vec<u32>>, Errno> {
+    if used == 0 || used > control.len() {
+        return Err(Errno::EPROTO);
+    }
+    let mut records = Vec::new();
+    let mut total = 0usize;
+    let mut offset = 0usize;
+    while offset < used {
+        let remaining = used.saturating_sub(offset);
+        if remaining < crate::cmsg::HEADER_LEN {
+            return Err(Errno::EPROTO);
+        }
+        let record = usize::try_from(u32_at(control, offset)?).unwrap_or(usize::MAX);
+        let level = u32_at(control, offset.saturating_add(4))?;
+        let kind = u32_at(control, offset.saturating_add(8))?;
+        let stated =
+            usize::try_from(u32_at(control, offset.saturating_add(12))?).unwrap_or(usize::MAX);
+        if record < crate::cmsg::HEADER_LEN
+            || !record.is_multiple_of(4)
+            || record > remaining
+            || record != crate::cmsg::HEADER_LEN.saturating_add(stated.saturating_mul(4))
+            || level != SOL_SOCKET as u32
+            || kind != SCM_RIGHTS as u32
+        {
+            return Err(Errno::EPROTO);
+        }
+        let mut handles = Vec::with_capacity(stated);
+        for index in 0..stated {
+            handles.push(u32_at(
+                control,
+                offset
+                    .saturating_add(crate::cmsg::HEADER_LEN)
+                    .saturating_add(index.saturating_mul(4)),
+            )?);
+        }
+        total = total.saturating_add(stated);
+        if total > count {
+            return Err(Errno::EPROTO);
+        }
+        records.push(handles);
+        offset = offset.saturating_add(record);
+    }
+    if offset != used || total != count {
+        return Err(Errno::EPROTO);
+    }
+    Ok(records)
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, Errno> {
+    let slice = bytes
+        .get(offset..offset.saturating_add(4))
+        .ok_or(Errno::EPROTO)?;
+    let array: [u8; 4] = slice.try_into().map_err(|_| Errno::EPROTO)?;
+    Ok(u32::from_le_bytes(array))
 }
 
 /// The POSIX `shutdown(2)` selector.

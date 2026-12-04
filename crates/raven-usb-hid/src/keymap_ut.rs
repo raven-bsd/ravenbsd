@@ -55,7 +55,7 @@ fn uk_differs_on_the_iso_keys() {
         Some(0xa3)
     );
     assert_eq!(
-        key_to_ascii_layout(0x28, Layout::Uk, LEFT_SHIFT, false, false),
+        key_to_ascii_layout(0x34, Layout::Uk, LEFT_SHIFT, false, false),
         Some(b'@')
     );
     assert_eq!(
@@ -77,6 +77,38 @@ fn uk_differs_on_the_iso_keys() {
     assert_eq!(
         key_to_ascii_layout(0x1f, Layout::Us, LEFT_SHIFT, false, false),
         Some(b'@')
+    );
+}
+
+// Donor vector: NetBSD sys/dev/hid/hidkbdmap.c v1.17 `hidkbd_keydesc_uk[]`
+// (revision 36eddebcc36cb0775aa2962005b9c05419a6ff01), rows KC(49), KC(50), KC(52), KC(53) and
+// the inherited KC(40) Return row. The UK layout must keep Return as Return and put `@` on the
+// apostrophe key, not on Return.
+#[test]
+fn donor_netbsd_uk_shifted_map() {
+    assert_eq!(
+        key_to_ascii_layout(0x34, Layout::Uk, LEFT_SHIFT, false, false),
+        Some(b'@')
+    );
+    assert_eq!(
+        key_to_ascii_layout(0x34, Layout::Uk, 0, false, false),
+        Some(b'\'')
+    );
+    assert_eq!(
+        key_to_ascii_layout(0x28, Layout::Uk, LEFT_SHIFT, false, false),
+        Some(b'\n')
+    );
+    assert_eq!(
+        key_to_ascii_layout(0x35, Layout::Uk, LEFT_SHIFT, false, false),
+        Some(b'`')
+    );
+    assert_eq!(
+        key_to_ascii_layout(0x31, Layout::Uk, LEFT_SHIFT, false, false),
+        Some(b'~')
+    );
+    assert_eq!(
+        key_to_ascii_layout(0x32, Layout::Uk, LEFT_SHIFT, false, false),
+        Some(b'~')
     );
 }
 

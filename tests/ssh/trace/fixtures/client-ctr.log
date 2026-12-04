@@ -1,0 +1,5 @@
+debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none
+debug1: Authenticated to 10.43.2.15 ([10.43.2.15]:2222) using "password".
+debug3: send packet: type 90
+debug3: receive packet: type 91
+debug2: channel 0: open confirm rwindow 2097152 rmax 32768

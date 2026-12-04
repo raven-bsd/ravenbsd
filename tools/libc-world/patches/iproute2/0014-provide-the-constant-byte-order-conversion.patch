@@ -1,0 +1,15 @@
+Reason: platform: the FreeBSD-profile asm/byteorder.h omits the Linux UAPI constant conversion used by the bundled TCP flags enum; supply the little-endian builtin conversion
+Class: platform
+diff -ruN a/include/utils.h b/include/utils.h
+--- a/include/utils.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/utils.h	2026-12-01 00:00:00.000000000 +0100
+@@ -40,6 +40,9 @@
+ #ifndef __cpu_to_be32
+ #define __cpu_to_be32(x) ((__be32)__builtin_bswap32((__u32)(x)))
+ #endif
++#ifndef __constant_cpu_to_be32
++#define __constant_cpu_to_be32(x) ((__be32)__builtin_bswap32((__u32)(x)))
++#endif
+ 
+ #include "raven_compat.h"
+ 

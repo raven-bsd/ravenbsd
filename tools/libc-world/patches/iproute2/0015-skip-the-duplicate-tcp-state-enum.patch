@@ -1,0 +1,21 @@
+Reason: platform: the FreeBSD-profile TCP state names are already visible through netinet/in.h; skip the duplicate UAPI state enum
+Class: platform
+diff -ruN a/include/uapi/linux/tcp.h b/include/uapi/linux/tcp.h
+--- a/include/uapi/linux/tcp.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/uapi/linux/tcp.h	2026-12-01 00:00:00.000000000 +0100
+@@ -190,6 +190,7 @@
+  * in the last round of packets sent. The state is driven by the ACK
+  * information and timer events.
+  */
++#ifndef TCP_CA_Open
+ enum tcp_ca_state {
+ 	/*
+ 	 * Nothing bad has been observed recently.
+@@ -224,6 +225,7 @@
+ 	TCP_CA_Loss = 4
+ #define TCPF_CA_Loss	(1<<TCP_CA_Loss)
+ };
++#endif /* TCP_CA_Open */
+ 
+ struct tcp_info {
+ 	__u8	tcpi_state;

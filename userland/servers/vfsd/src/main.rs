@@ -57,7 +57,7 @@ mod program {
     };
     use raven_vfs_core::{DEFAULT_MOUNTS, MountTable, normalized, parse_mounts};
 
-    use crate::route::{component_prefixes, mount_suffix, parent_bytes, relative_to_root};
+    use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
 
     entry!(main);
 
@@ -132,6 +132,9 @@ mod program {
         trace: bool,
         diag: [Option<DiagEntry>; 16],
         diag_len: usize,
+        /// FIFO attachments are cloned into the client by `SEND`; the source handle is closed
+        /// after that reply has gone out.
+        pending_closes: Vec<Handle>,
     }
 
     impl VfsHandler {
@@ -145,6 +148,14 @@ mod program {
                 trace,
                 diag: [None; 16],
                 diag_len: 0,
+                pending_closes: Vec::new(),
+            }
+        }
+
+        /// Close the server-side source of a FIFO attachment after its reply was sent.
+        fn close_pending(&mut self) {
+            for handle in self.pending_closes.drain(..) {
+                let _ = raven_rt::handle_close(handle);
             }
         }
 
@@ -261,24 +272,28 @@ mod program {
             suffix: &[u8],
             creds: &Credentials,
             flags: OpenFlags,
-        ) -> Result<(), Errno> {
+        ) -> Result<Option<Stat>, Errno> {
             if flags.create() {
                 // Check the target before its parent: a mount root has an empty suffix, and its
                 // parent lives outside the mounted scheme. `open("/dev/null", O_CREAT)` must
                 // treat the existing device as the target instead of testing `null:` as a
                 // directory.
                 match stat_in(&self.table, mount, suffix) {
-                    Ok(stat) => return check_stat_access(creds, stat, flags),
+                    Ok(stat) => {
+                        check_stat_access(creds, stat, flags)?;
+                        return Ok(Some(stat));
+                    }
                     Err(Errno::ENOENT) => {
                         self.check_parent(mount, suffix, creds)?;
-                        return Ok(());
+                        return Ok(None);
                     }
                     Err(error) => return Err(error),
                 }
             }
             self.check_traverse(mount, suffix, creds)?;
             let stat = stat_in(&self.table, mount, suffix)?;
-            check_stat_access(creds, stat, flags)
+            check_stat_access(creds, stat, flags)?;
+            Ok(Some(stat))
         }
 
         fn mmap_call(
@@ -576,18 +591,37 @@ mod program {
             let (mount_id, suffix) = mount_suffix(&self.table, &path)?;
             let mut creating = false;
             match call {
-                Call::Mkdir { .. }
-                | Call::Symlink { .. }
-                | Call::Mkfifo { .. }
-                | Call::Mknod { .. } => {
+                Call::Mkdir { .. } => {
+                    self.check_parent(mount_id, &suffix, creds)?;
+                    // FreeBSD `kern_mkdirat` resolves the new name with
+                    // `CREATE|FAILIFEXISTS` before `VOP_MKDIR`, so an existing final
+                    // component is EEXIST before the backing filesystem's read-only
+                    // check. Forward only a genuinely new name.
+                    if stat_in(&self.table, mount_id, &suffix).is_ok() {
+                        return Err(Errno::EEXIST);
+                    }
+                    // Creation carries the original caller's credentials and mask to the
+                    // backing filesystem; the request capability is the authority.
+                    creating = true;
+                }
+                Call::Symlink { .. } | Call::Mkfifo { .. } | Call::Mknod { .. } => {
                     self.check_parent(mount_id, &suffix, creds)?;
                     // Creation carries the original caller's credentials and mask to the
                     // backing filesystem; the request capability is the authority.
                     creating = true;
                 }
                 Call::Unlink { .. } | Call::Rmdir { .. } => {
+                    // FreeBSD `kern_funlinkat`: the root of a mounted filesystem cannot
+                    // be deleted, and unlink(2) of a directory is EPERM; rmdir still
+                    // forwards so the backing filesystem decides ENOTEMPTY.
+                    if suffix.is_empty() {
+                        return Err(Errno::EBUSY);
+                    }
                     self.check_parent(mount_id, &suffix, creds)?;
                     let target = stat_in(&self.table, mount_id, &suffix)?;
+                    if matches!(call, Call::Unlink { .. }) && target.mode & S_IFMT == S_IFDIR {
+                        return Err(Errno::EPERM);
+                    }
                     let parent = stat_in(&self.table, mount_id, parent_bytes(&suffix))?;
                     if !creds.sticky_delete_allowed((parent.mode & 0o7777) as u16, target.uid) {
                         return Err(Errno::EPERM);
@@ -635,6 +669,13 @@ mod program {
         ) -> Result<usize, Errno> {
             let (mount_id, suffix) = mount_suffix(&self.table, path)?;
             let (target_mount, target_suffix) = mount_suffix(&self.table, target)?;
+            // FreeBSD `kern_linkat_vp` rejects a directory target with EPERM before it resolves
+            // the new name; the read-only destination mount must not turn that into EROFS.
+            self.check_traverse(target_mount, parent_bytes(&target_suffix), creds)?;
+            let target_stat = stat_in(&self.table, target_mount, &target_suffix)?;
+            if target_stat.mode & S_IFMT == S_IFDIR {
+                return Err(Errno::EPERM);
+            }
             if mount_id != target_mount {
                 return Err(Errno::EXDEV);
             }
@@ -1029,7 +1070,8 @@ mod program {
                 .clone();
             let suffix = core::str::from_utf8(&suffix).map_err(|_| Errno::EINVAL)?;
             let target_path = format!("{scheme}{suffix}");
-            self.check_open(mount_id, suffix.as_bytes(), &ctx.credentials, target_flags)?;
+            let open_stat =
+                self.check_open(mount_id, suffix.as_bytes(), &ctx.credentials, target_flags)?;
             let client = Client::new();
             if flags.create() {
                 // The backing server applies the original caller's mode and owner at inode
@@ -1037,6 +1079,15 @@ mod program {
                 ctx.delegate()?;
             }
             let target = client.open_flags(&target_path, target_flags)?;
+            if open_stat.is_some_and(is_fifo) {
+                // A FIFO opens as a kernel pipe end. Return the backing server's attachment
+                // directly; the kernel replaces the provisional vfsd description with it, so
+                // the caller's read/write reach the pipe (and vfsd never blocks behind it).
+                // The kernel clones the source into the client; drop vfsd's reference after the
+                // reply is sent so the pipe's end count measures client opens only.
+                self.pending_closes.push(target);
+                return Ok(Opened::Attach(target));
+            }
             if directory || path == "/" {
                 let stat = match client.fstat(target) {
                     Ok(stat) => stat,
@@ -1455,7 +1506,8 @@ mod program {
                 Call::Statvfs => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
                 Call::Link { path, target } => {
                     let path = self.call_path(&root, &base, path, false, creds)?;
-                    let target = self.call_path(&root, &base, target, false, creds)?;
+                    // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
+                    let target = self.call_path(&root, &base, target, true, creds)?;
                     Ok(self.forward_link(&path, &target, response, creds)?)
                 }
                 Call::Rename { from, to } => {
@@ -1569,7 +1621,13 @@ mod program {
             }
         };
         let mut handler = VfsHandler::new(table, trace);
-        server.run(&mut handler)
+        loop {
+            let Some(packet) = server.poll(None) else {
+                continue;
+            };
+            let _ = server.dispatch(packet, &mut handler);
+            handler.close_pending();
+        }
     }
 }
 

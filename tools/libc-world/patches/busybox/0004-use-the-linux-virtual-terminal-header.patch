@@ -1,0 +1,14 @@
+Reason: platform: the virtual-terminal records live in the Linux UAPI header on Raven; the C library does not provide the GNU sys/vt.h wrapper
+Class: platform
+diff -ruN a/loginutils/vlock.c b/loginutils/vlock.c
+--- a/loginutils/vlock.c	2026-12-01 00:00:00.000000000 +0100
++++ b/loginutils/vlock.c	2026-12-01 00:00:00.000000000 +0100
+@@ -38,7 +38,7 @@
+ #include "libbb.h"
+ 
+ #ifdef __linux__
+-#include <sys/vt.h>
++#include <linux/vt.h>
+ 
+ static void release_vt(int signo UNUSED_PARAM)
+ {

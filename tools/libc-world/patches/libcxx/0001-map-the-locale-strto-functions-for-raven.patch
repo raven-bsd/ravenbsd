@@ -1,0 +1,23 @@
+Reason: platform: libc++ uses the BSD/glibc locale-specific strto*_l functions, which Raven libc does not provide; map them to the C-locale strto* functions used by the default locale
+Class: platform
+--- a/libcxx/include/locale
++++ b/libcxx/include/locale
+@@ -196,6 +196,18 @@
+ #endif
+ #include <cstdio>
+ #include <cstdlib>
++
++#if defined(__ravenbsd__)
++// RavenBSD: Raven has the C-locale strto* functions but not the BSD/glibc
++// locale-specific _l spellings.  The default locale is the only numeric
++// locale; map the _l calls to the C functions so <locale>/<iostream> build
++// and parse numbers in the C locale.
++#  define strtoll_l(s, e, b, l) strtoll(s, e, b)
++#  define strtoull_l(s, e, b, l) strtoull(s, e, b)
++#  define strtof_l(s, e, l) strtof(s, e)
++#  define strtod_l(s, e, l) strtod(s, e)
++#  define strtold_l(s, e, l) strtold(s, e)
++#endif
+ #include <ctime>
+ #include <ios>
+ #include <iterator>
