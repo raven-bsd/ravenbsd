@@ -262,6 +262,27 @@ cat "$root/build/$ARCH/libc.stamp" "$root/build/$ARCH/libc-dso.stamp" \
     exit 2
 }
 
+# rustc-cargo and llvm need the pinned host LLVM 19.1.7 build tools because the
+# Debian dfsg rustc tarball strips src/llvm-project. Reuse the K600 lane helper
+# instead of duplicating the host build; it prints the directory that contains
+# llvm-config and returns the cached host tool tree when it is already built.
+for wanted in $selected; do
+    case $wanted in
+        rustc-cargo|llvm)
+            helper=$root/tests/libc/package-lanes/steve/build-llvm.sh
+            if [ ! -f "$helper" ]; then
+                echo "K648: missing K600 host LLVM helper $helper" >&2
+                exit 2
+            fi
+            llvm_bin=$(timeout 3600 sh "$helper") || exit 2
+            LLVM_CONFIG=$llvm_bin/llvm-config
+            LLVM_NATIVE_TOOL_DIR=$llvm_bin
+            export LLVM_CONFIG LLVM_NATIVE_TOOL_DIR
+            break
+            ;;
+    esac
+done
+
 printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
 : >"$EVIDENCE/commands.log"
 for package in $selected; do
