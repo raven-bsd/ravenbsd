@@ -76,6 +76,9 @@
 #[cfg(test)]
 extern crate std;
 
+/// The modern virtio-mmio entropy transport used by the QEMU `virt` seed source.
+pub mod virtio_rng;
+
 /// ChaCha20 block size.
 pub const BLOCK_SIZE: usize = 64;
 /// ChaCha20 key length.
