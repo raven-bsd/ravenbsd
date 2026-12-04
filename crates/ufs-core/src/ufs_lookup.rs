@@ -61,7 +61,12 @@ impl<D: BlockIo> Ufs<D> {
         if got == 0 {
             return Ok(None);
         }
-        dir::parse(&buf[..got], want)
+        self.count_directory_sector();
+        let entry = dir::parse(&buf[..got], want)?;
+        if entry.is_some() {
+            self.count_directory_record();
+        }
+        Ok(entry)
     }
 
     /// Linear lookup of `name` in directory `dir`.
