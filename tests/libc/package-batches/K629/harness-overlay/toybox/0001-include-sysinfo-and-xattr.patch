@@ -1,0 +1,33 @@
+Reason: platform: toybox uses sysinfo and xattr without including their headers
+Class: platform
+--- a/toys/lsb/dmesg.c
++++ b/toys/lsb/dmesg.c
+@@ -30,6 +30,7 @@
+ 
+ #define FOR_dmesg
+ #include "toys.h"
++#include <sys/sysinfo.h>
+ #include <sys/klog.h>
+ 
+ GLOBALS(
+--- a/lib/portability.c
++++ b/lib/portability.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "toys.h"
++#include <sys/xattr.h>
+ 
+ // We can't fork() on nommu systems, and vfork() requires an exec() or exit()
+ // before resuming the parent (because they share a heap until then). And no,
+--- a/lib/portability.h
++++ b/lib/portability.h
+@@ -230,7 +230,7 @@
+ #include <xlocale.h>
+ #endif
+ 
+-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
++#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__ravenbsd__)
+ static inline long statfs_bsize(struct statfs *sf) { return sf->f_iosize; }
+ static inline long statfs_frsize(struct statfs *sf) { return sf->f_bsize; }
+ #else
