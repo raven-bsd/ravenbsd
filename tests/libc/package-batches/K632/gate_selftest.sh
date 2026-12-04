@@ -7,6 +7,8 @@
 #
 #   * a checkout without the K600 `--packages` interface fails closed (exit 2);
 #   * ten `built` results exit 0 and print one line per package;
+#   * the K600 static link mode is passed to every package build;
+#   * declared needs are staged before the package that needs them;
 #   * one non-built result exits 1 (mutation: the red row is not hidden);
 #   * missing package metadata fails closed (exit 2).
 #
@@ -99,6 +101,7 @@ for arg in "$@"; do
                 printf '{"name": "%s", "status": "failed"}\n' "$package" >"$results/$arch/$package.json"
             else
                 printf '{"name": "%s", "status": "built"}\n' "$package" >"$results/$arch/$package.json"
+                mkdir -p "${K632_STUB_OUT:?}/$arch/$package/dest"
             fi
             exit 0
             ;;
@@ -123,8 +126,10 @@ run_gate() {
         K632_RESULTS=$evidence/results \
         K632_OUT=$tmp_evidence/out-$label \
         K632_CARGO=$tmp/bin/cargo \
+        K632_WORLD=$tmp/libc/ravenlibc/world.toml \
         K632_STUB_NO_PACKAGES=$no_packages \
         K632_STUB_FAIL_PACKAGE=$fail_package \
+        K632_STUB_OUT=$tmp_evidence/out-$label \
         sh "$tmp/tests/libc/package-batches/K632/gate.sh" >"$tmp_evidence/$label.log" 2>&1
 }
 
@@ -139,7 +144,44 @@ check "ten built packages exit 0" 0 $?
 [ "$(grep -c '	built	exit=0$' "$tmp_evidence/green-all.log")" -eq 10 ] \
     && echo "PASS: ten per-package result lines" \
     || { echo "FAIL: per-package result lines"; failures=$((failures + 1)); }
+[ "$(grep -c -- '--link static' "$tmp_evidence/green-all/commands.log")" -eq 10 ] \
+    && echo "PASS: the K600 static link mode is passed to every build" \
+    || { echo "FAIL: link mode"; failures=$((failures + 1)); }
 
+# Dependency staging: nginx needs zlib, so the zlib invocation must come first.
+cat >"$tmp/libc/ravenlibc/world.toml" <<'EOF'
+[[package]]
+name = "nginx"
+needs = ["zlib"]
+
+[[package]]
+name = "zlib"
+needs = []
+EOF
+mkdir -p "$tmp/ravenbsd-packages/zlib"
+cat >"$tmp/ravenbsd-packages/zlib/package.toml" <<'EOF'
+[package]
+name = "zlib"
+version = "1.0"
+url = "https://example.invalid/zlib.tar.gz"
+license = "Zlib"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+build = "ac"
+EOF
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid add -A || exit 2
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid commit -qm fixture-needs || exit 2
+run_gate dep-stage
+check "dependency staging exits 0" 0 $?
+first_invocation=$(grep -m 1 ' build ' "$tmp_evidence/dep-stage/commands.log")
+case $first_invocation in
+    *" build zlib "*) echo "PASS: declared need is staged before the package" ;;
+    *) echo "FAIL: dependency staging order"; failures=$((failures + 1)) ;;
+esac
+
+# Restore the empty world for the red case.
+: >"$tmp/libc/ravenlibc/world.toml"
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid add -A || exit 2
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid commit -qm fixture-clear || exit 2
 run_gate red-ruby 0 ruby
 check "one failed package exits 1" 1 $?
 grep -q '^ruby	failed	exit=0$' "$tmp_evidence/red-ruby.log" \
@@ -147,6 +189,8 @@ grep -q '^ruby	failed	exit=0$' "$tmp_evidence/red-ruby.log" \
     || { echo "FAIL: failed package row"; failures=$((failures + 1)); }
 
 rm -rf "$tmp/ravenbsd-packages/perl"
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid add -A || exit 2
+git -C "$tmp" -c user.name=K632 -c user.email=k632@invalid commit -qm fixture-missing || exit 2
 run_gate missing-metadata
 check "missing package metadata fails closed" 2 $?
 
