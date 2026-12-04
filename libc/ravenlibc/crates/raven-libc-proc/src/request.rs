@@ -8,13 +8,33 @@
 
 use alloc::vec::Vec;
 
-/// One fd-to-handle pair in a spawn or exec map.
+/// One inherited descriptor in a spawn or exec map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FdMapEntry {
     /// Destination file descriptor.
     pub fd: i32,
     /// Sender's handle value.
     pub handle: u32,
+    /// OFD kind byte, the `FdMap` encoding (`4` is a pipe).
+    pub kind: u8,
+    /// Access mode and status bits from the parent's open-file description.
+    pub status: u32,
+    /// Scheme notification event handle, or zero.
+    pub event: u32,
+}
+
+impl FdMapEntry {
+    /// An entry without a parent kind, status or event (the compatibility default).
+    #[must_use]
+    pub const fn new(fd: i32, handle: u32) -> Self {
+        Self {
+            fd,
+            handle,
+            kind: 255,
+            status: 2,
+            event: 0,
+        }
+    }
 }
 
 /// A request to spawn a new image.

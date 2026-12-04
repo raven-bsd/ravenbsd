@@ -17,7 +17,7 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
-use raven_libc_platform::fd::inherit::{ENTRY_LEN, FdMap, HEADER_LEN};
+use raven_libc_platform::fd::inherit::{FdMap, HEADER_LEN, entry_len};
 use raven_libc_platform::{Lock, OfdKind, Platform, RealSys, SysBackend};
 
 /// The shell's process lock: one spin word.
@@ -154,7 +154,23 @@ fn restore_inherited_fds(platform: &Platform<RealSys, ShellLock>) {
     let pointer = STARTUP_FDMAP.load(Ordering::Acquire);
     let count = STARTUP_FDMAP_N.load(Ordering::Acquire);
     if pointer != 0 && count != 0 && count <= 1024 {
-        let Some(len) = ENTRY_LEN
+        // The mapped block starts with the 8-byte header; its version selects the entry length
+        // (version 1 is 18 bytes, the current version 5 is 53). Slicing with the legacy length
+        // silently rejected every v5 spawn block and let `ensure_standard_fds` replace the
+        // inherited session descriptors with the console.
+        // SAFETY: the start recorded the spawner-mapped block; at least the header is mapped.
+        let header = unsafe { core::slice::from_raw_parts(pointer as *const u8, HEADER_LEN) };
+        let Some(version) = header
+            .get(4..6)
+            .and_then(|value| <[u8; 2]>::try_from(value).ok())
+            .map(u16::from_le_bytes)
+        else {
+            return;
+        };
+        let Some(entry) = entry_len(version) else {
+            return;
+        };
+        let Some(len) = entry
             .checked_mul(count)
             .and_then(|entries| entries.checked_add(HEADER_LEN))
         else {

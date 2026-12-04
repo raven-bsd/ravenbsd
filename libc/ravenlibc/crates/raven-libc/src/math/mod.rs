@@ -10,6 +10,35 @@
 //! The functions are split over small modules because the archive contract allows at most four C
 //! text symbols per object member.
 
+// The libc sysroot is compiled for `x86_64-unknown-none`, a soft-float target: its C ABI
+// passes `double`/`float` in general registers, while a C caller on Raven uses the SysV
+// hard-float ABI (xmm registers). The target marks `soft-float` as non-disableable, so a
+// calling-convention attribute cannot repair it; each x86-64 export is a naked shim that
+// moves the C caller's xmm arguments into the registers the soft-float body reads and the
+// body's `rax` result back into `xmm0`. The shims reserve one stack slot before the call so
+// the body sees the 16-byte-aligned entry state it expects.
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! unary {
+    ($name:ident, $call:path) => {
+        /// Scalar math entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movq rdi, xmm0",
+                "call {f}",
+                "movq xmm0, rax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! unary {
     ($name:ident, $call:path) => {
         /// Scalar math entry point.
@@ -20,6 +49,27 @@ macro_rules! unary {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! unaryf {
+    ($name:ident, $call:path) => {
+        /// Scalar math entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movd edi, xmm0",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! unaryf {
     ($name:ident, $call:path) => {
         /// Scalar math entry point.
@@ -30,6 +80,28 @@ macro_rules! unaryf {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! binary {
+    ($name:ident, $call:path) => {
+        /// Binary scalar math entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movq rdi, xmm0",
+                "movq rsi, xmm1",
+                "call {f}",
+                "movq xmm0, rax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! binary {
     ($name:ident, $call:path) => {
         /// Binary scalar math entry point.
@@ -43,6 +115,28 @@ macro_rules! binary {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! binaryf {
+    ($name:ident, $call:path) => {
+        /// Binary scalar math entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movd edi, xmm0",
+                "movd esi, xmm1",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! binaryf {
     ($name:ident, $call:path) => {
         /// Binary scalar math entry point.
@@ -56,6 +150,28 @@ macro_rules! binaryf {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! scalbn {
+    ($name:ident, $call:path) => {
+        /// `scalbn`-family entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov esi, edi",
+                "movq rdi, xmm0",
+                "call {f}",
+                "movq xmm0, rax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! scalbn {
     ($name:ident, $call:path) => {
         /// `scalbn`-family entry point.
@@ -69,6 +185,28 @@ macro_rules! scalbn {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! scalbnf {
+    ($name:ident, $call:path) => {
+        /// `scalbnf`-family entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov esi, edi",
+                "movd edi, xmm0",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! scalbnf {
     ($name:ident, $call:path) => {
         /// `scalbnf`-family entry point.
@@ -79,6 +217,26 @@ macro_rules! scalbnf {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! unary_i64 {
+    ($name:ident, $call:path) => {
+        /// Integer-returning unary entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movq rdi, xmm0",
+                "call {f}",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! unary_i64 {
     ($name:ident, $call:path) => {
         /// Integer-returning unary entry point.
@@ -89,6 +247,26 @@ macro_rules! unary_i64 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! unaryf_i64 {
+    ($name:ident, $call:path) => {
+        /// Integer-returning f32 entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movd edi, xmm0",
+                "call {f}",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! unaryf_i64 {
     ($name:ident, $call:path) => {
         /// Integer-returning f32 entry point.
@@ -99,6 +277,27 @@ macro_rules! unaryf_i64 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! unary_i32 {
+    ($name:ident, $call:path) => {
+        /// Predicate entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movq rdi, xmm0",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! unary_i32 {
     ($name:ident, $call:path) => {
         /// Predicate entry point.
@@ -109,6 +308,27 @@ macro_rules! unary_i32 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! binary_i32 {
+    ($name:ident, $call:path) => {
+        /// Binary predicate entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "movq rdi, xmm0",
+                "movq rsi, xmm1",
+                "call {f}",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! binary_i32 {
     ($name:ident, $call:path) => {
         /// Binary predicate entry point.
@@ -122,24 +342,108 @@ macro_rules! binary_i32 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! scalbln_i64 {
-    ($name:ident, $call:path, $ty:ty) => {
+    ($name:ident, $call:path) => {
+        /// `scalbln` entry point with a C `long` exponent.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov rsi, rdi",
+                "movq rdi, xmm0",
+                "call {f}",
+                "movq xmm0, rax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! scalbln_i64 {
+    ($name:ident, $call:path) => {
         /// `scalbln` entry point with a C `long` exponent.
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name(x: $ty, n: i64) -> $ty {
+        pub extern "C" fn $name(x: core::ffi::c_double, n: i64) -> core::ffi::c_double {
             $call(x, n)
         }
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! scalbln_i64_f32 {
+    ($name:ident, $call:path) => {
+        /// `scalblnf` entry point with a C `long` exponent.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov rsi, rdi",
+                "movd edi, xmm0",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! scalbln_i64_f32 {
+    ($name:ident, $call:path) => {
+        /// `scalblnf` entry point with a C `long` exponent.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name(x: core::ffi::c_float, n: i64) -> core::ffi::c_float {
+            $call(x, n)
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
 macro_rules! remquo {
-    ($name:ident, $call:path, $ty:ty) => {
+    ($name:ident, $call:path) => {
+        /// `remquo` entry point.
+        ///
+        /// # Safety
+        /// `quo` is a writable `int`.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov rdx, rdi",
+                "movq rdi, xmm0",
+                "movq rsi, xmm1",
+                "call {f}",
+                "movq xmm0, rax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! remquo {
+    ($name:ident, $call:path) => {
         /// `remquo` entry point.
         ///
         /// # Safety
         /// `quo` is a writable `int`.
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $name(x: $ty, y: $ty, quo: *mut core::ffi::c_int) -> $ty {
+        pub unsafe extern "C" fn $name(
+            x: core::ffi::c_double,
+            y: core::ffi::c_double,
+            quo: *mut core::ffi::c_int,
+        ) -> core::ffi::c_double {
             // SAFETY: the C contract requires a writable quotient slot.
             let quotient = unsafe { &mut *quo };
             $call(x, y, quotient)
@@ -147,26 +451,204 @@ macro_rules! remquo {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! remquo_f32 {
+    ($name:ident, $call:path) => {
+        /// `remquof` entry point.
+        ///
+        /// # Safety
+        /// `quo` is a writable `int`.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov rdx, rdi",
+                "movd edi, xmm0",
+                "movd esi, xmm1",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! remquo_f32 {
+    ($name:ident, $call:path) => {
+        /// `remquof` entry point.
+        ///
+        /// # Safety
+        /// `quo` is a writable `int`.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(
+            x: core::ffi::c_float,
+            y: core::ffi::c_float,
+            quo: *mut core::ffi::c_int,
+        ) -> core::ffi::c_float {
+            // SAFETY: the C contract requires a writable quotient slot.
+            let quotient = unsafe { &mut *quo };
+            $call(x, y, quotient)
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
 macro_rules! pown {
-    ($name:ident, $call:path, $ty:ty) => {
+    ($name:ident, $call:path) => {
+        /// `pown` entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov esi, edi",
+                "movq rdi, xmm0",
+                "call {f}",
+                "movq xmm0, rax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! pown {
+    ($name:ident, $call:path) => {
         /// `pown` entry point.
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name(x: $ty, n: core::ffi::c_int) -> $ty {
+        pub extern "C" fn $name(
+            x: core::ffi::c_double,
+            n: core::ffi::c_int,
+        ) -> core::ffi::c_double {
             $call(x, n)
         }
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! pown_f32 {
+    ($name:ident, $call:path) => {
+        /// `pownf` entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov esi, edi",
+                "movd edi, xmm0",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! pown_f32 {
+    ($name:ident, $call:path) => {
+        /// `pownf` entry point.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name(x: core::ffi::c_float, n: core::ffi::c_int) -> core::ffi::c_float {
+            $call(x, n)
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
 macro_rules! compoundn {
-    ($name:ident, $call:path, $ty:ty) => {
+    ($name:ident, $call:path) => {
+        /// `compoundn` entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov rsi, rdi",
+                "movq rdi, xmm0",
+                "call {f}",
+                "movq xmm0, rax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! compoundn {
+    ($name:ident, $call:path) => {
         /// `compoundn` entry point.
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name(x: $ty, n: i64) -> $ty {
+        pub extern "C" fn $name(x: core::ffi::c_double, n: i64) -> core::ffi::c_double {
             $call(x, n)
         }
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+macro_rules! compoundn_f32 {
+    ($name:ident, $call:path) => {
+        /// `compoundnf` entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov rsi, rdi",
+                "movd edi, xmm0",
+                "call {f}",
+                "movd xmm0, eax",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+macro_rules! compoundn_f32 {
+    ($name:ident, $call:path) => {
+        /// `compoundnf` entry point.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name(x: core::ffi::c_float, n: i64) -> core::ffi::c_float {
+            $call(x, n)
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! fromfp {
+    ($name:ident, $call:path, $ty:ty) => {
+        /// `fromfp`/`ufromfp` entry point.
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name() -> ! {
+            core::arch::naked_asm!(
+                "sub rsp, 8",
+                "mov edx, esi",
+                "mov esi, edi",
+                "movq rdi, xmm0",
+                "call {f}",
+                "add rsp, 8",
+                "ret",
+                f = sym $call,
+            )
+        }
+    };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
 macro_rules! fromfp {
     ($name:ident, $call:path, $ty:ty) => {
         /// `fromfp`/`ufromfp` entry point.
@@ -177,25 +659,6 @@ macro_rules! fromfp {
             width: core::ffi::c_uint,
         ) -> $ty {
             $call(x, mode, width)
-        }
-    };
-}
-
-macro_rules! nan {
-    ($name:ident, $call:path, $ty:ty) => {
-        /// `nan` entry point.
-        ///
-        /// # Safety
-        /// `tag` is NULL or a NUL-terminated string.
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $name(tag: *const core::ffi::c_char) -> $ty {
-            let bytes = if tag.is_null() {
-                &[][..]
-            } else {
-                // SAFETY: the caller's string contract.
-                unsafe { crate::ffi::cstr::slice(tag) }
-            };
-            $call(bytes)
         }
     };
 }
