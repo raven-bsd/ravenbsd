@@ -408,9 +408,9 @@ device_printf(device_t dev, const char *fmt, ...)
 	va_list ap;
 	int error;
 
-	printf("%s: ", device_get_nameunit(dev));
+	fdh_printf("%s: ", device_get_nameunit(dev));
 	va_start(ap, fmt);
-	error = vprintf(fmt, ap);
+	error = fdh_vprintf(fmt, ap);
 	va_end(ap);
 	return (error);
 }
@@ -545,6 +545,33 @@ panic(const char *fmt, ...)
 	va_end(ap);
 	printf("\n");
 	exit(2);
+}
+
+int
+fdh_vprintf(const char *fmt, va_list ap)
+{
+	char buf[512];
+	int written;
+
+	written = vsnprintf(buf, sizeof(buf), fmt, ap);
+	if (written < 0)
+		return (written);
+	if ((size_t)written >= sizeof(buf))
+		written = (int)sizeof(buf) - 1;
+	fdh_host_write(buf, (unsigned long)written);
+	return (written);
+}
+
+int
+fdh_printf(const char *fmt, ...)
+{
+	va_list ap;
+	int written;
+
+	va_start(ap, fmt);
+	written = fdh_vprintf(fmt, ap);
+	va_end(ap);
+	return (written);
 }
 
 void *
@@ -826,6 +853,8 @@ fdh_shim_configure(uintptr_t bar, size_t bar_len, uintptr_t config,
 	fdh_dma_bus = dma_bus;
 	fdh_dma_len = dma_len;
 	fdh_dma_used = 0;
+	/* The driver's SDMA bounce buffer must fit the DMA window. */
+	maxphys = (int)(dma_len < 128 * 1024 ? dma_len : 128 * 1024);
 	fdh_irq_handle = irq_handle;
 	fdh_irq_line = irq_line;
 	fdh_bar_resource.type = SYS_RES_MEMORY;

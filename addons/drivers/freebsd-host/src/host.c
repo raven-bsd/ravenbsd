@@ -126,6 +126,12 @@ fdh_host_sleep_us(unsigned long us)
 	(void)raven_syscall1(RAVEN_NANOSLEEP, (long)(us * 1000UL));
 }
 
+void
+fdh_host_write(const char *bytes, unsigned long len)
+{
+	(void)raven_syscall2(0x03, (long)bytes, (long)len);
+}
+
 unsigned long long
 fdh_now_us(void)
 {
@@ -532,6 +538,7 @@ main(int argc, char **argv)
 	const char *device = fdh_argument(argc, argv, "device=");
 	unsigned long bar_size = bar_text != NULL ?
 	    strtoul(bar_text, NULL, 10) : 256;
+	unsigned long bar_map_size = bar_size < 4096 ? 4096 : bar_size;
 	unsigned long dma_size = dma_text != NULL ?
 	    strtoul(dma_text, NULL, 10) : 0;
 	int irq_line = irq_text != NULL ? (int)strtol(irq_text, NULL, 10) : 0;
@@ -553,7 +560,7 @@ main(int argc, char **argv)
 	printf("freebsd-host-sd: device=%s bar_size=%lu irq=%d\n", device,
 	    bar_size, irq_line);
 
-	bar = raven_map((void *)FDH_BAR_HANDLE, bar_size, 1);
+	bar = raven_map((void *)FDH_BAR_HANDLE, bar_map_size, 1);
 	if (bar < 0) {
 		printf("freebsd-host-sd: BAR map failed\n");
 		return (1);
@@ -574,7 +581,7 @@ main(int argc, char **argv)
 	}
 	printf("freebsd-host-sd: bar=0x%lx config=0x%lx dma=0x%lx len=%llu irq_handle=%d\n",
 	    bar, config, dma, (unsigned long long)dma_info.len, FDH_IRQ_HANDLE);
-	fdh_shim_configure((uintptr_t)bar, bar_size, (uintptr_t)config, 4096,
+	fdh_shim_configure((uintptr_t)bar, bar_map_size, (uintptr_t)config, 4096,
 	    (uintptr_t)dma, dma_info.bus_addr, dma_info.len, FDH_IRQ_HANDLE,
 	    irq_line);
 

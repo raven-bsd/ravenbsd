@@ -538,5 +538,11 @@ void fdh_shim_configure(uintptr_t bar, size_t bar_len, uintptr_t config,
     int irq_handle, int irq_line);
 int fdh_shim_irq_handle(void);
 unsigned long long fdh_now_us(void);
+void fdh_host_write(const char *bytes, unsigned long len);
+int fdh_printf(const char *fmt, ...) __printflike(1, 2);
+int fdh_vprintf(const char *fmt, va_list ap);
+
+/* The FreeBSD kernel printf goes to the Raven debug console. */
+#define printf(...) fdh_printf(__VA_ARGS__)
 
 #endif /* _FREEBSD_KPI_H_ */
