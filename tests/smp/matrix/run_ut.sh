@@ -95,7 +95,7 @@ fi
     fail "unexpected tcg4 cell order: $(cell_column "$tmp/out-tcg4/results.tsv")"
 grep -q 'qtest --case tests/smp/lock-time/lock-time-tcg.toml' "$S85_TEST_CALLS" ||
     fail "tcg4 lock-time did not select lock-time-tcg.toml"
-grep -q 'memory/run.sh tcg --iterations 50 --timebox 1200$' "$S85_TEST_CALLS" ||
+grep -q 'memory/run.sh tcg --iterations 50 --timebox 600$' "$S85_TEST_CALLS" ||
     fail "tcg4 memory did not select the tcg 50-iteration cell"
 grep -q 'ipc/run.sh tcg 4$' "$S85_TEST_CALLS" ||
     fail "tcg4 ipc did not select the tcg 4-CPU cell"
@@ -122,7 +122,7 @@ fi
     fail "unexpected kvm2 cell order: $(cell_column "$tmp/out-kvm2/results.tsv")"
 grep -q 'qtest --case tests/smp/lock-time/lock-time-kvm2.toml' "$S85_TEST_CALLS" ||
     fail "kvm2 lock-time did not select lock-time-kvm2.toml"
-grep -q 'memory/run.sh kvm2 --iterations 50 --timebox 1200$' "$S85_TEST_CALLS" ||
+grep -q 'memory/run.sh kvm2 --iterations 50 --timebox 600$' "$S85_TEST_CALLS" ||
     fail "kvm2 memory did not select the kvm2 cell"
 grep -q 'ipc/run.sh kvm 2$' "$S85_TEST_CALLS" ||
     fail "kvm2 ipc did not select the KVM 2-CPU cell"
@@ -158,7 +158,7 @@ if ! PATH="$tmp/bin:$PATH" sh "$tmp/tests/smp/matrix/run.sh" --mode tcg4 --no-bu
     --out "$tmp/out-nobuild" > "$tmp/nobuild.out" 2>&1; then
     fail "no-build matrix exited nonzero: $(cat "$tmp/nobuild.out")"
 fi
-grep -q 'memory/run.sh tcg --iterations 50 --timebox 1200 --no-build$' "$S85_TEST_CALLS" ||
+grep -q 'memory/run.sh tcg --iterations 50 --timebox 600 --no-build$' "$S85_TEST_CALLS" ||
     fail "--no-build was not forwarded to the memory cell"
 if grep -q 'ipc/run.sh tcg 4 --no-build' "$S85_TEST_CALLS"; then
     fail "--no-build leaked into a non-memory cell"

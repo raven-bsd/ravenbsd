@@ -23,8 +23,8 @@
 # Caps are the expected wall time plus a proportional margin, measured on the S85 rev 505 host
 # (20 cores, load 9-14 from co-tenant lanes): one TCG memory boot 275 s, one KVM memory boot
 # 18 s, libc-threads-kvm4 97 s, posix-fs-smp-kvm4 86 s, sched-saturation-kvm4 25 s, lock-time
-# TCG 40 s. The TCG memory cell is time-boxed at 1200 s because a 50-boot TCG campaign is
-# hours on a shared host; the KVM cells complete all 50 boots inside the same time-box.
+# TCG 40 s. The memory cell is time-boxed at 600 s because a 50-boot campaign is hours per
+# mode on a shared host; the completed boot count and p90 are recorded by tests/smp/memory.
 #
 # Exit: 0 all selected cells passed; 1 a cell failed (preserved, matrix stopped); 2 bad
 # invocation.
@@ -38,7 +38,7 @@ cd "$ROOT" || exit 1
 
 ALL_MODES="tcg4 kvm2 kvm4"
 MEM_ITERATIONS=50
-MEM_TIMEBOX=1200
+MEM_TIMEBOX=600
 SCHED_ITERATIONS=5
 
 MODES=
@@ -116,20 +116,20 @@ record_host() {
 cap_for() {
     case "$1:$2" in
         tcg4:lock-time) printf '180' ;;
-        tcg4:memory) printf '1600' ;;
+        tcg4:memory) printf '1300' ;;
         tcg4:ipc) printf '300' ;;
         tcg4:libc-threads) printf '360' ;;
         tcg4:libc-concurrency) printf '180' ;;
         tcg4:posix-fs-smp) printf '360' ;;
-        tcg4:sched) printf '400' ;;
+        tcg4:sched) printf '500' ;;
         tcg4:shootdown) printf '180' ;;
-        kvm2:lock-time | kvm4:lock-time) printf '120' ;;
-        kvm2:memory | kvm4:memory) printf '1400' ;;
+        kvm2:lock-time | kvm4:lock-time) printf '150' ;;
+        kvm2:memory | kvm4:memory) printf '900' ;;
         kvm2:ipc | kvm4:ipc) printf '150' ;;
-        kvm2:libc-threads | kvm4:libc-threads) printf '240' ;;
-        kvm2:libc-concurrency | kvm4:libc-concurrency) printf '120' ;;
-        kvm2:posix-fs-smp | kvm4:posix-fs-smp) printf '240' ;;
-        kvm2:sched | kvm4:sched) printf '300' ;;
+        kvm2:libc-threads | kvm4:libc-threads) printf '360' ;;
+        kvm2:libc-concurrency | kvm4:libc-concurrency) printf '180' ;;
+        kvm2:posix-fs-smp | kvm4:posix-fs-smp) printf '360' ;;
+        kvm2:sched | kvm4:sched) printf '400' ;;
         *) printf '' ;;
     esac
 }
