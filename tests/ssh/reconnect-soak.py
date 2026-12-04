@@ -88,8 +88,11 @@ def parse_args(argv: list[str]) -> dict:
     options = {
         "sessions": 100,
         "batch": 10,
-        "session_timeout": 20.0,
-        "connect_timeout": 8.0,
+        # A loaded host (the ticket's class) can take >8 s to spawn the first
+        # sshd-session child and one measured session took 15.6 s wall. The gate
+        # must still fail a real hang, so both bounds stay finite.
+        "session_timeout": 60.0,
+        "connect_timeout": 30.0,
         "tty_sessions": 0,
         "keep_going": False,
         "image": IMAGE,
@@ -389,11 +392,16 @@ def selftest() -> int:
         False,
     )
     check("utc-format", utc_from_epoch(0).endswith("Z"), True)
-    check("connect-default", parse_args(["--sessions", "1"])["connect_timeout"], 8.0)
+    check("connect-default", parse_args(["--sessions", "1"])["connect_timeout"], 30.0)
+    check(
+        "session-default",
+        parse_args(["--sessions", "1"])["session_timeout"],
+        60.0,
+    )
     check(
         "connect-set",
-        parse_args(["--sessions", "1", "--connect-timeout", "30"])["connect_timeout"],
-        30.0,
+        parse_args(["--sessions", "1", "--connect-timeout", "45"])["connect_timeout"],
+        45.0,
     )
     check("accel-default", parse_args(["--sessions", "1"])["accel"], "tcg")
     check("accel-kvm-opt", parse_args(["--sessions", "1", "--accel", "kvm"])["accel"], "kvm")
