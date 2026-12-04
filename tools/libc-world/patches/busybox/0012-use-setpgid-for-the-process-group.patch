@@ -1,0 +1,18 @@
+Reason: platform: the Raven libc has setpgid but not the obsolete setpgrp entry point, so the package uses the POSIX call it provides
+Class: platform
+diff -ruN a/include/platform.h b/include/platform.h
+--- a/include/platform.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/platform.h	2026-12-01 00:00:00.000000000 +0100
+@@ -326,7 +326,11 @@
+ /* use legacy setpgrp(pid_t, pid_t) for now.  move to platform.c */
+ # define bb_setpgrp() do { pid_t __me = getpid(); setpgrp(__me, __me); } while (0)
+ #else
+-# define bb_setpgrp() setpgrp()
++# if defined(__ravenbsd__)
++#  define bb_setpgrp() setpgid(0, 0)
++# else
++#  define bb_setpgrp() setpgrp()
++# endif
+ #endif
+ 
+ /* fdprintf is more readable, we used it before dprintf was standardized */

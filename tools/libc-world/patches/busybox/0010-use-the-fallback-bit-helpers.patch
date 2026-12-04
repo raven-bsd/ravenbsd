@@ -1,0 +1,16 @@
+Reason: platform: the Raven sys/param.h follows the BSD layout and does not publish the Linux setbit/clrbit helpers, so the package uses its own fallback
+Class: platform
+diff -ruN a/include/platform.h b/include/platform.h
+--- a/include/platform.h	2026-12-01 00:00:00.000000000 +0100
++++ b/include/platform.h	2026-12-01 00:00:00.000000000 +0100
+@@ -431,6 +431,10 @@
+ # endif
+ #endif
+ 
++#if defined(__ravenbsd__)
++# undef HAVE_SETBIT
++#endif
++
+ #if defined(__WATCOMC__)
+ # undef HAVE_DPRINTF
+ # undef HAVE_GETLINE

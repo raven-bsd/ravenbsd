@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-102: the target libc++/libcxxrt/libunwind runtime executes on Raven.
+# The base profile starts /init without file descriptors, so the program writes its
+# iostream output over the kernel debug console and must still reach `main`, run the
+# libc++ static initialisers, throw and catch a std::runtime_error, and exit zero.
+
+name = "cxx-runtime"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["timeout 300 sh tests/fixtures/cxx-runtime/build.sh"]
+initfs = "build/fixtures/cxx-runtime/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^cxx-runtime: hello raven$'
+
+[[expect]]
+regex = '^cxx-runtime: string ravenbsd$'
+
+[[expect]]
+regex = '^cxx-runtime: caught caught-error$'
+
+[[expect]]
+regex = '^cxx-runtime: atomic 1$'
+
+[[expect]]
+regex = '^cxx-runtime: rune R$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|page fault|killed by'

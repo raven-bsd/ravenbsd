@@ -475,11 +475,16 @@ mod program {
                 if size == 0 {
                     return Err(Errno::ENOENT.into());
                 }
+                // A PCI BAR can be smaller than the platform page while the kernel
+                // MMIO contract maps whole pages. Round the length up so a 256-byte
+                // sdhci-pci BAR0 still gets a page-aligned handle.
+                let page = PAGE as u64;
+                let size = (size.checked_add(page - 1).ok_or(Errno::EINVAL)?) & !(page - 1);
                 let phys = bar_phys(device.bars, index).ok_or(Errno::ENOENT)?;
                 let handle = raven_rt::mmio_create(
                     self.root,
                     phys,
-                    usize::try_from(size).unwrap_or(PAGE),
+                    usize::try_from(size).map_err(|_| Errno::EINVAL)?,
                     0,
                 )?;
                 return Ok(Opened::Attach(handle));

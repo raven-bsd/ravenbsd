@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Host harness for the kernel BCM2711 PCIe seam. The kernel module is aarch64-only, so this
+# fixture compiles the same kernel source file on the host against a device-MMIO stub and lets
+# the seam's unit tests run under `cargo nextest -p raven-pi4-pcie`.
+[package]
+name = "raven-pi4-pcie"
+version = "0.1.0"
+description = "P4-PCIE host tests for the kernel BCM2711 PCIe config-window seam."
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[package.metadata.raven]
+target = "none"
+
+[lib]
+name = "raven_pi4_pcie"
+path = "src/lib.rs"
+
+[dependencies]
+raven-pci = { path = "../../../crates/raven-pci" }
+raven-rmm = { path = "../../../crates/raven-rmm" }
+
+[lints]
+workspace = true

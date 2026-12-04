@@ -322,7 +322,8 @@ pub fn spawn_image_with_fdmap<S: Sys>(
 ///
 /// The cwd is written as a NUL-terminated stack string and published as `AT_RAVEN_CWD`; the libc
 /// process start reads it before `main`. An empty, relative, NUL-containing or overlong cwd fails
-/// the spawn instead of silently starting in `/`.
+/// the spawn instead of silently starting in `/`. A `PT_INTERP` image loads its interpreter from
+/// the same file namespace, so a shared application spawns exactly as the kernel executes it.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 pub fn spawn_image_with_fdmap_cwd<S: Sys>(
     image: &[u8],
@@ -336,15 +337,37 @@ pub fn spawn_image_with_fdmap_cwd<S: Sys>(
         return Err(SpawnError::TooLarge);
     }
     let (main, main_steps, main_bias) = plan_image(image, false)?;
-    if main.interp().is_some() {
-        return Err(SpawnError::NotFound);
-    }
+    let interp_path = main.interp();
+    // A shared application is an ordinary exec: read its `PT_INTERP` image from the same file
+    // namespace and hand both plans to the mapping code. Refusing the interpreter here made the
+    // shell report "command not found" for every dynamic `/opt` program.
+    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+    let interpreter_data = match interp_path {
+        Some(path) => Some(read_file_image(path)?),
+        None => None,
+    };
+    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+    let interp = match (interp_path, interpreter_data.as_deref()) {
+        (Some(_), Some(data)) => {
+            let (elf, steps, bias) = plan_image(data, true)?;
+            Some((elf, steps, ImageSource::Bytes(data), bias))
+        }
+        (Some(_), None) => return Err(SpawnError::NotFound),
+        (None, _) => None,
+    };
+    #[cfg(not(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc")))]
+    let interp = {
+        if interp_path.is_some() {
+            return Err(SpawnError::NotFound);
+        }
+        None
+    };
     spawn_elf(
         &main,
         main_steps,
         ImageSource::Bytes(image),
         main_bias,
-        None,
+        interp,
         None,
         cwd,
         path,
@@ -1713,12 +1736,12 @@ fn plan_image<'a>(
             _ => return Err(SpawnError::BadElf(ElfError::BadType)),
         }
     };
-    let mode = if kind == 3 {
-        LoadMode::Copy
-    } else {
-        LoadMode::Strict
-    };
-    let steps = plan_biased(&elf, PAGE, bias, mode).map_err(SpawnError::BadElf)?;
+    // The spawn path always maps into a memory object it can write, and the kernel `PROC_EXEC`
+    // path uses `LoadMode::Copy` for the same image. A file-backed `ET_EXEC` may end in a
+    // partial page (the linker does not pad the last segment), so `Strict` would reject a valid
+    // libc-world binary with `FileTailNotPageAligned` while the kernel executes it. Plan every
+    // image with the kernel's `Copy` rule: the partial tail is copied and zero-filled.
+    let steps = plan_biased(&elf, PAGE, bias, LoadMode::Copy).map_err(SpawnError::BadElf)?;
     Ok((elf, steps, bias))
 }
 

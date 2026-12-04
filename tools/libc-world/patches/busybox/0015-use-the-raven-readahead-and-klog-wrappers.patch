@@ -1,0 +1,69 @@
+Reason: platform: the Raven libc does not export readahead or klogctl, so the applets call the thin syscall shims
+Class: platform
+diff -ruN a/miscutils/readahead.c b/miscutils/readahead.c
+--- a/miscutils/readahead.c	2026-12-01 00:00:00.000000000 +0100
++++ b/miscutils/readahead.c	2026-12-01 00:00:00.000000000 +0100
+@@ -36,6 +36,7 @@
+ //usage:       "Preload FILEs to RAM"
+ 
+ #include "libbb.h"
++#include "bb_raven_compat.h"
+ 
+ int readahead_main(int argc, char **argv) MAIN_EXTERNALLY_VISIBLE;
+ int readahead_main(int argc UNUSED_PARAM, char **argv)
+@@ -55,7 +56,7 @@
+ 			/* fdlength was reported to be unreliable - use seek */
+ 			len = xlseek(fd, 0, SEEK_END);
+ 			xlseek(fd, 0, SEEK_SET);
+-			r = readahead(fd, 0, len);
++			r = bb_raven_readahead(fd, 0, len);
+ 			close(fd);
+ 			if (r >= 0)
+ 				continue;
+diff -ruN a/sysklogd/klogd.c b/sysklogd/klogd.c
+--- a/sysklogd/klogd.c	2026-12-01 00:00:00.000000000 +0100
++++ b/sysklogd/klogd.c	2026-12-01 00:00:00.000000000 +0100
+@@ -68,6 +68,7 @@
+ #if ENABLE_FEATURE_KLOGD_KLOGCTL
+ 
+ # include <sys/klog.h>
++# include "bb_raven_compat.h"
+ 
+ static void klogd_open(void)
+ {
+@@ -72,7 +73,7 @@
+ static void klogd_open(void)
+ {
+ 	/* "Open the log. Currently a NOP" */
+-	klogctl(1, NULL, 0);
++	bb_raven_klogctl(1, NULL, 0);
+ }
+ 
+ static void klogd_setloglevel(int lvl)
+@@ -79,12 +80,12 @@
+ 	/* "printk() prints a message on the console only if it has a loglevel
+ 	 * less than console_loglevel". Here we set console_loglevel = lvl. */
+-	klogctl(8, NULL, lvl);
++	bb_raven_klogctl(8, NULL, lvl);
+ }
+ 
+ static int klogd_read(char *bufp, int len)
+ {
+ 	/* "2 -- Read from the log." */
+-	return klogctl(2, bufp, len);
++	return bb_raven_klogctl(2, bufp, len);
+ }
+ # define READ_ERROR "klogctl(2) error"
+ 
+@@ -93,8 +94,8 @@
+ static void klogd_close(void)
+ {
+ 	/* FYI: cmd 7 is equivalent to setting console_loglevel to 7
+ 	 * via klogctl(8, NULL, 7). */
+-	klogctl(7, NULL, 0); /* "7 -- Enable printk's to console" */
+-	klogctl(0, NULL, 0); /* "0 -- Close the log. Currently a NOP" */
++	bb_raven_klogctl(7, NULL, 0); /* "7 -- Enable printk's to console" */
++	bb_raven_klogctl(0, NULL, 0); /* "0 -- Close the log. Currently a NOP" */
+ }
+ 
+ #else

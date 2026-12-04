@@ -59,6 +59,8 @@ pub const MAX_NAMES: usize = 8;
 pub const MAX_NAME: usize = 128;
 /// The maximum number of direct dependencies.
 pub const MAX_DEPS: usize = 32;
+/// The maximum number of `dlopen` DAG roots one object belongs to.
+pub const MAX_DAGS: usize = 8;
 /// The maximum number of library search directories.
 pub const MAX_DIRS: usize = 8;
 
@@ -118,6 +120,10 @@ pub struct LoadedObject {
     pub deps: [ObjId; MAX_DEPS],
     /// Number of valid dependencies.
     pub dep_count: usize,
+    /// The `dlopen` DAG roots this object belongs to.
+    pub dldags: [ObjId; MAX_DAGS],
+    /// Number of valid `dlopen` DAG roots.
+    pub dldag_count: usize,
     /// `dlopen` references.
     pub refcount: u32,
     /// `DF_1_NODELETE`.
@@ -197,8 +203,12 @@ impl ObjTable for ObjectTable<'_> {
             .unwrap_or(&[])
     }
 
-    fn dldags(&self, _id: ObjId) -> &[ObjId] {
-        &[]
+    fn dldags(&self, id: ObjId) -> &[ObjId] {
+        self.objects
+            .get(usize::try_from(id.0).ok().unwrap_or(usize::MAX))
+            .and_then(|slot| slot.as_ref())
+            .map(|object| object.dldags.get(..object.dldag_count).unwrap_or(&[]))
+            .unwrap_or(&[])
     }
 
     fn deepbind(&self, _id: ObjId) -> bool {
@@ -438,6 +448,8 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             name_count: 0,
             deps: [ObjId(u32::MAX); MAX_DEPS],
             dep_count: 0,
+            dldags: [ObjId(u32::MAX); MAX_DAGS],
+            dldag_count: 0,
             refcount: 0,
             nodelete: false,
             tls_offset: 0,
@@ -510,6 +522,50 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             }
         }
         Ok(())
+    }
+
+    /// Record `root` as a `dlopen` DAG root for `root` and every object in its dependency closure.
+    ///
+    /// FreeBSD `rtld-elf/rtld.c` keeps `obj->dldags` so `symlook_default` searches every group
+    /// an object belongs to. A `RTLD_LOCAL` root is not in the global scope, so its own closure
+    /// is the only place a second-level dependency's symbols can be found.
+    pub fn add_dl_open_dag(&mut self, root: ObjId) {
+        let mut queue = [ObjId(u32::MAX); MAX_OBJECTS];
+        let mut visited = [ObjId(u32::MAX); MAX_OBJECTS];
+        queue[0] = root;
+        let mut queue_len = 1usize;
+        let mut visited_len = 0usize;
+        let mut index = 0usize;
+        while index < queue_len {
+            let id = queue[index];
+            index = index.saturating_add(1);
+            if visited[..visited_len].contains(&id) {
+                continue;
+            }
+            if visited_len < MAX_OBJECTS {
+                visited[visited_len] = id;
+                visited_len = visited_len.saturating_add(1);
+            }
+            let mut deps = [ObjId(u32::MAX); MAX_DEPS];
+            let mut dep_count = 0usize;
+            if let Some(object) = self.object(id) {
+                dep_count = object.dep_count.min(MAX_DEPS);
+                deps[..dep_count].copy_from_slice(&object.deps[..dep_count]);
+            }
+            if let Some(object) = self.object_mut(id)
+                && object.dldag_count < MAX_DAGS
+                && !object.dldags[..object.dldag_count].contains(&root)
+            {
+                object.dldags[object.dldag_count] = root;
+                object.dldag_count = object.dldag_count.saturating_add(1);
+            }
+            for dep in deps.iter().take(dep_count) {
+                if queue_len < MAX_OBJECTS {
+                    queue[queue_len] = *dep;
+                    queue_len = queue_len.saturating_add(1);
+                }
+            }
+        }
     }
 
     /// Load the stored `LD_PRELOAD` names in order and put them at the head of the global scope.

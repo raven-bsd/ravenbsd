@@ -294,6 +294,18 @@ fn mmio_transport_magic_and_version_are_spec_values() {
 }
 
 #[test]
+fn an_empty_virtio_mmio_slot_is_not_a_net_device() {
+    assert!(mmio::is_net_device(
+        mmio::MAGIC,
+        mmio::VERSION,
+        mmio::DEVICE_ID_NET
+    ));
+    assert!(!mmio::is_net_device(mmio::MAGIC, mmio::VERSION, 0));
+    assert!(!mmio::is_net_device(mmio::MAGIC, 1, mmio::DEVICE_ID_NET));
+    assert!(!mmio::is_net_device(0, mmio::VERSION, mmio::DEVICE_ID_NET));
+}
+
+#[test]
 fn mmio_queue_addresses_split_into_low_high_registers() {
     assert_eq!(
         mmio::address_parts(0x1234_5678_9abc_def0),

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Test-only static drop-in for the K432 trace.  A private 10.43.2.0/24 bridge
+# removes the DHCP/DNS server from the measured path and keeps the trace off
+# every other lane's 10.0.2.0/24 network.
+
+[network]
+hostname = "raven-k432"
+mode = "static"
+
+[network.static]
+address = "10.43.2.15"
+prefix = 24
+gateway = "10.43.2.2"
+dns = ["10.43.2.2"]

@@ -12,11 +12,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use raven_libc_abi::errno::Errno;
-use raven_libc_abi::socket::{MSG_CMSG_CLOEXEC, MSG_NOSIGNAL, SCM_RIGHTS, SOCK_DGRAM, SOL_SOCKET};
+use raven_libc_abi::socket::{
+    MSG_CMSG_CLOEXEC, MSG_NOSIGNAL, SCM_RIGHTS, SOCK_DGRAM, SOCK_SEQPACKET, SOL_SOCKET,
+};
 use raven_libc_net::ErrnoExt;
 use raven_libc_net::Sock;
 use raven_libc_net::cmsg;
-use raven_libc_net::unix::{UnixBackend, UnixCred, UnixRecv, UnixShutdown};
+use raven_libc_net::unix::{
+    UnixBackend, UnixCred, UnixRecv, UnixShutdown, parse_raw_records, public_recv_flags,
+};
 use raven_libc_platform::Handle;
 use raven_libc_platform::backend::SysBackend;
 use raven_libc_sys::arch;
@@ -79,7 +83,10 @@ const _: () = assert!(core::mem::size_of::<DuplexCred>() == CRED_BYTES);
 /// Build the kernel pair flag word from the libc socket type and descriptor flags.
 pub(crate) fn duplex_flags(ty: i32, nonblock: bool, cloexec: bool) -> u32 {
     let mut flags = 0;
-    if ty == SOCK_DGRAM {
+    // A connected duplex pair with queued messages is the kernel shape of both SOCK_DGRAM
+    // and SOCK_SEQPACKET: reliable, ordered and boundary-preserving. The socket layer keeps
+    // the public type and only this mode bit decides whether recv returns one record.
+    if ty == SOCK_DGRAM || ty == SOCK_SEQPACKET {
         flags |= DUPLEX_DATAGRAM;
     }
     if nonblock {
@@ -196,87 +203,123 @@ impl UnixBackend for ShellUnix {
         let len = ret(result).map_err(|error| Errno(error.0))?;
         let used = usize::try_from(message.control_len).unwrap_or(0);
         let count = usize::try_from(message.handle_count).unwrap_or(0);
+        let mut out_flags = public_recv_flags(message.flags);
         if count == 0 {
             return Ok(UnixRecv {
                 len,
                 control: Vec::new(),
+                flags: out_flags,
             });
         }
-        let raw = parse_raw_control(&control, used, count)?;
-        let cspace = cmsg::space(count.saturating_mul(4));
-        if cspace > control_capacity {
-            for handle in &raw {
-                close_raw(*handle);
+        let raw = parse_raw_records(&control, used, count)?;
+        // Whole C cmsgs only. The kernel already dropped whole records that did not fit the raw
+        // capacity; a record whose C `CMSG_SPACE` padding does not fit the caller's
+        // `msg_controllen` is likewise not delivered, and its installed handles are released.
+        let mut deliver = 0usize;
+        let mut cspace = 0usize;
+        for record in &raw {
+            let space = cmsg::space(record.len().saturating_mul(4));
+            let Some(next) = cspace.checked_add(space) else {
+                break;
+            };
+            if next > control_capacity {
+                break;
             }
-            return Err(Errno::EMSGSIZE);
+            cspace = next;
+            deliver = deliver.saturating_add(1);
+        }
+        if deliver < raw.len() {
+            close_records(raw.get(deliver..).unwrap_or(&[]));
+            out_flags |= raven_libc_abi::socket::MSG_CTRUNC;
         }
         let platform = crate::ffi::platform::global();
         let mut fds = Vec::with_capacity(count);
-        for (index, handle) in raw.iter().enumerate() {
-            match platform.adopt(
-                Handle(*handle),
-                ADOPT_STATUS,
-                None,
-                (flags & (MSG_CMSG_CLOEXEC as i32)) != 0,
-            ) {
-                Ok(fd) => {
-                    // A net scheme socket is one data handle plus one readiness doorbell. The
-                    // sender's fd table owned both, but `SCM_RIGHTS` carries only the data
-                    // handle, so a blocking read on the received TCP fd would see the scheme's
-                    // `EAGAIN` and never wait. Re-attach the receiver's own event, exactly as
-                    // `socket`/`accept` do. A kernel duplex handle rejects the scheme CALL; the
-                    // error is harmless there because its own handle is pollable.
-                    //
-                    // Donor divergence (recorded for review): NetBSD
-                    // `sys/kern/uipc_usrreq.c:unp_internalize` installs the existing socket
-                    // object, whose receive queue is directly waitable (`sbwait`). Raven's
-                    // scheme ABI splits that object from the client data handle, so the event
-                    // handle must be re-created on adoption.
-                    // `probe_kind` recognises a tty and otherwise reports `Unknown`; a net
-                    // socket is not distinguishable from another scheme handle there. The
-                    // `Call::Event` probe is the discriminator: a net socket returns a valid
-                    // event, a plain file/duplex handle returns an error that is ignored.
-                    if let Ok(reference) = platform.get(fd)
-                        && matches!(
-                            reference.kind(),
-                            raven_libc_platform::OfdKind::Socket
-                                | raven_libc_platform::OfdKind::Unknown
-                        )
-                    {
-                        let index = reference.index();
-                        let data = reference.handle();
-                        drop(reference);
-                        if let Ok(event) = raven_libc_net::backend_platform::event_handle(
-                            platform.backend(),
-                            Sock(data.0),
-                        ) {
-                            let _ = platform.set_ofd_event(index, event);
+        let mut ccontrol = vec![0u8; cspace];
+        let mut base = 0usize;
+        let mut used_control = 0usize;
+        for (record_index, record) in raw.iter().take(deliver).enumerate() {
+            let record_start = fds.len();
+            for (index, handle) in record.iter().enumerate() {
+                match platform.adopt(
+                    Handle(*handle),
+                    ADOPT_STATUS,
+                    None,
+                    (flags & (MSG_CMSG_CLOEXEC as i32)) != 0,
+                ) {
+                    Ok(fd) => {
+                        // A net scheme socket is one data handle plus one readiness doorbell. The
+                        // sender's fd table owned both, but `SCM_RIGHTS` carries only the data
+                        // handle, so a blocking read on the received TCP fd would see the scheme's
+                        // `EAGAIN` and never wait. Re-attach the receiver's own event, exactly as
+                        // `socket`/`accept` do. A kernel duplex handle rejects the scheme CALL; the
+                        // error is harmless there because its own handle is pollable.
+                        //
+                        // Donor divergence (recorded for review): NetBSD
+                        // `sys/kern/uipc_usrreq.c:unp_internalize` installs the existing socket
+                        // object, whose receive queue is directly waitable (`sbwait`). Raven's
+                        // scheme ABI splits that object from the client data handle, so the event
+                        // handle must be re-created on adoption.
+                        // `probe_kind` recognises a tty and otherwise reports `Unknown`; a net
+                        // socket is not distinguishable from another scheme handle there. The
+                        // `Call::Event` probe is the discriminator: a net socket returns a valid
+                        // event, a plain file/duplex handle returns an error that is ignored.
+                        if let Ok(reference) = platform.get(fd)
+                            && matches!(
+                                reference.kind(),
+                                raven_libc_platform::OfdKind::Socket
+                                    | raven_libc_platform::OfdKind::Unknown
+                            )
+                        {
+                            let index = reference.index();
+                            let data = reference.handle();
+                            drop(reference);
+                            if let Ok(event) = raven_libc_net::backend_platform::event_handle(
+                                platform.backend(),
+                                Sock(data.0),
+                            ) {
+                                let _ = platform.set_ofd_event(index, event);
+                            }
                         }
+                        fds.push(fd);
                     }
-                    fds.push(fd);
-                }
-                Err(error) => {
-                    close_raw(*handle);
-                    for rest in raw.get(index.saturating_add(1)..).unwrap_or(&[]) {
-                        close_raw(*rest);
+                    Err(error) => {
+                        close_raw(*handle);
+                        close_handles(record.get(index.saturating_add(1)..).unwrap_or(&[]));
+                        close_records(
+                            raw.get(record_index.saturating_add(1)..deliver)
+                                .unwrap_or(&[]),
+                        );
+                        for fd in &fds {
+                            let _ = platform.close(*fd);
+                        }
+                        return Err(Errno(error.0));
                     }
-                    for fd in &fds {
-                        let _ = platform.close(*fd);
-                    }
-                    return Err(Errno(error.0));
                 }
             }
+            let mut payload = Vec::with_capacity(record.len().saturating_mul(4));
+            for fd in fds.get(record_start..).unwrap_or(&[]) {
+                payload.extend_from_slice(&fd.to_ne_bytes());
+            }
+            let space = cmsg::space(payload.len());
+            let Some(slot) = ccontrol.get_mut(base..base.saturating_add(space)) else {
+                for fd in &fds {
+                    let _ = platform.close(*fd);
+                }
+                return Err(Errno::EPROTO);
+            };
+            let Some(full) = cmsg::encode_cmsg(SOL_SOCKET, SCM_RIGHTS, &payload, slot) else {
+                for fd in &fds {
+                    let _ = platform.close(*fd);
+                }
+                return Err(Errno::EMSGSIZE);
+            };
+            used_control = base.saturating_add(full);
+            base = base.saturating_add(space);
         }
-        let mut payload = Vec::with_capacity(count.saturating_mul(4));
-        for fd in &fds {
-            payload.extend_from_slice(&fd.to_ne_bytes());
-        }
-        let mut ccontrol = vec![0u8; cspace];
-        let used_control = cmsg::encode_cmsg(SOL_SOCKET, SCM_RIGHTS, &payload, &mut ccontrol)
-            .ok_or(Errno::EMSGSIZE)?;
         Ok(UnixRecv {
             len,
             control: ccontrol.get(..used_control).unwrap_or(&[]).to_vec(),
+            flags: out_flags,
         })
     }
 
@@ -344,46 +387,23 @@ fn encode_control(control: &[u8]) -> Result<Vec<u8>, Errno> {
     Ok(out)
 }
 
-/// Validate one raw control record and return its handle ids.
-fn parse_raw_control(control: &[u8], used: usize, count: usize) -> Result<Vec<u32>, Errno> {
-    if used < CONTROL_HEADER || used > control.len() {
-        return Err(Errno::EPROTO);
+/// Close every raw kernel handle in a set of records.
+fn close_records(records: &[Vec<u32>]) {
+    for record in records {
+        close_handles(record);
     }
-    let record = usize::try_from(u32_at(control, 0)?).unwrap_or(usize::MAX);
-    let level = u32_at(control, 4)?;
-    let kind = u32_at(control, 8)?;
-    let stated = usize::try_from(u32_at(control, 12)?).unwrap_or(usize::MAX);
-    if record < CONTROL_HEADER
-        || record > used
-        || record != CONTROL_HEADER.saturating_add(stated.saturating_mul(4))
-        || stated != count
-        || level != SOL_SOCKET as u32
-        || kind != SCM_RIGHTS as u32
-    {
-        return Err(Errno::EPROTO);
+}
+
+/// Close a slice of raw kernel handles.
+fn close_handles(handles: &[u32]) {
+    for handle in handles {
+        close_raw(*handle);
     }
-    let mut handles = Vec::with_capacity(count);
-    for index in 0..count {
-        handles.push(u32_at(
-            control,
-            CONTROL_HEADER.saturating_add(index.saturating_mul(4)),
-        )?);
-    }
-    Ok(handles)
 }
 
 /// Close a raw kernel handle that was not installed as an fd.
 fn close_raw(raw: u32) {
     let _ = crate::ffi::platform::global().backend().close(Handle(raw));
-}
-
-/// Read one little-endian `u32` from a bounded offset.
-fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, Errno> {
-    let slice = bytes
-        .get(offset..offset.saturating_add(4))
-        .ok_or(Errno::EPROTO)?;
-    let array: [u8; 4] = slice.try_into().map_err(|_| Errno::EPROTO)?;
-    Ok(u32::from_le_bytes(array))
 }
 
 #[cfg(test)]

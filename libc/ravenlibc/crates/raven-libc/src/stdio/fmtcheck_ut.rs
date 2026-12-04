@@ -7,6 +7,7 @@
 use std::ffi::CString;
 
 use super::*;
+use crate::stdio::fmtcheck_alias::fmtcheck;
 
 fn c_string(text: &str) -> CString {
     CString::new(text).unwrap()

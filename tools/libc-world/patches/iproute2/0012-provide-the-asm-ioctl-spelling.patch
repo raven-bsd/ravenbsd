@@ -1,0 +1,18 @@
+Reason: platform: the bundled ATM UAPI asks for asm/ioctl.h while the FreeBSD-profile sys/ioctl.h supplies the _IO request macros; provide the alias header
+Class: platform
+diff -ruN /dev/null b/include/uapi/asm/ioctl.h
+--- /dev/null	1970-01-01 00:00:00.000000000 +0000
++++ b/include/uapi/asm/ioctl.h	2026-12-01 00:00:00.000000000 +0100
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++ *
++ * RavenBSD: the FreeBSD-profile sys/ioctl.h supplies the _IO request
++ * macros; this is the asm/ioctl.h spelling the bundled ATM UAPI expects.
++ */
++#ifndef _ASM_IOCTL_H
++#define _ASM_IOCTL_H
++
++#include <sys/ioctl.h>
++
++#endif /* _ASM_IOCTL_H */

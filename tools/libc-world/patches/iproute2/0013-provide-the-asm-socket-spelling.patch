@@ -1,0 +1,18 @@
+Reason: platform: the bundled linux/net.h asks for asm/socket.h while the FreeBSD-profile bits/socket.h supplies the socket-level constants; provide the alias header
+Class: platform
+diff -ruN /dev/null b/include/uapi/asm/socket.h
+--- /dev/null	1970-01-01 00:00:00.000000000 +0000
++++ b/include/uapi/asm/socket.h	2026-12-01 00:00:00.000000000 +0100
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++ *
++ * RavenBSD: the FreeBSD-profile bits/socket.h supplies the socket-level
++ * constants; this is the asm/socket.h spelling the bundled UAPI expects.
++ */
++#ifndef _ASM_SOCKET_H
++#define _ASM_SOCKET_H
++
++#include <bits/socket.h>
++
++#endif /* _ASM_SOCKET_H */

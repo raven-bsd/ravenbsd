@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-129 group D: external package qualification, smoke group D. Every entry
+# runs a real operation on real input in the guest; a `--version` probe is never
+# the only test. The `suite` inventory names the upstream test suite and why it
+# cannot run in the guest. Packages whose build tree has an empty `dest/` carry
+# a real script here and are deferred by the runner with the exact staging error.
+#
+# The candidate image has no package manager and no /usr/lib; a package's shared
+# libraries are installed into the loader's default path (/lib, see
+# `ld/src/search.rs::DEFAULT_DIRS`) by each script before the tool runs.
+
+[[package]]
+name = "c-ares"
+files = ["usr/bin/adig", "usr/lib/libcares.so.2", "usr/lib/libcares.so.2.19.8"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the c-ares test suite is CMake/ctest driven and needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "host-query"
+script = "c-ares.sh"
+timeout = 60
+
+[[package]]
+name = "expat"
+files = ["usr/bin/xmlwf", "usr/lib/libexpat.so.1", "usr/lib/libexpat.so.1.13.0"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the expat test suite needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "well-formed"
+script = "expat-wellformed.sh"
+expect_stdout = "expat-wellformed-ok"
+
+[[package.test]]
+name = "malformed"
+script = "expat-malformed.sh"
+expect_stdout = "expat-malformed-detected"
+
+[[package]]
+name = "iperf3"
+files = ["usr/bin/iperf3", "usr/lib/libiperf.so.0", "usr/lib/libiperf.so.0.0.0"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the iperf3 test suite needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "loopback"
+script = "iperf3.sh"
+timeout = 90
+
+[[package]]
+name = "libevent"
+files = ["usr/bin/event_rpcgen.py"]
+suite = [{ command = "make verify", status = "not-runnable", reason = "the libevent verify suite needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "rpcgen"
+script = "libevent.sh"
+timeout = 60
+
+[[package]]
+name = "libxml2"
+files = ["usr/bin/xmllint", "usr/lib/libxml2.so.2.9.14"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the libxml2 suite is Python driven and needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "parse-xpath"
+script = "libxml2.sh"
+expect_stdout = "libxml2-count-2"
+
+[[package]]
+name = "lz4"
+suite = [{ command = "make test", status = "not-runnable", reason = "the lz4 test target needs a C toolchain in the guest; the installed tree is empty" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "lz4.sh"
+timeout = 60
+
+[[package]]
+name = "mosquitto"
+files = ["usr/sbin/mosquitto", "usr/bin/mosquitto_pub", "usr/bin/mosquitto_sub", "usr/lib/libmosquitto.so.1", "usr/lib/libmosquitto.so.2.0.21"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the mosquitto test target needs a C toolchain and its own broker test harness in the guest" }]
+
+[[package.test]]
+name = "broker-pubsub"
+script = "mosquitto.sh"
+timeout = 90
+
+[[package]]
+name = "ninja"
+files = ["usr/bin/ninja"]
+suite = [{ command = "ninja_test", status = "absent", reason = "the CMake-built ninja_test binary is not installed and the guest has no C++ toolchain" }]
+
+[[package.test]]
+name = "build-graph"
+script = "ninja.sh"
+timeout = 60
+
+[[package]]
+name = "pigz"
+suite = [{ command = "make test", status = "not-runnable", reason = "the pigz test target shells out and needs a C toolchain; the installed tree is empty" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "pigz.sh"
+timeout = 60
+
+[[package]]
+name = "rsync"
+files = ["usr/bin/rsync"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the rsync test harness needs /bin/sh, a C toolchain and the rsync support binaries in the guest" }]
+
+[[package.test]]
+name = "local-copy"
+script = "rsync-copy.sh"
+timeout = 60
+
+[[package.test]]
+name = "daemon"
+script = "rsync-daemon.sh"
+timeout = 90
+
+[[package]]
+name = "tcl"
+files = ["usr/bin/tclsh8.6", "usr/lib/libtcl8.6.so", "usr/lib/tcl8.6/init.tcl", "usr/lib/tcl8.6/clock.tcl", "usr/lib/tcl8.6/tclIndex"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the tcl test target needs the tcltest package, the full test tree and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "evaluate"
+script = "tcl.sh"
+expect_stdout = "tcl-42"
+
+[[package]]
+name = "wolfssl"
+files = ["usr/bin/wolfssl-config"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the wolfssl check target needs the wolfcrypt test binaries and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "configure-flags"
+script = "wolfssl.sh"
+timeout = 60
+
+[[package]]
+name = "zstd"
+suite = [{ command = "make check", status = "not-runnable", reason = "the zstd check target needs a C toolchain and its test suite in the guest; the installed tree is empty" }]
+
+[[package.test]]
+name = "roundtrip"
+script = "zstd.sh"
+timeout = 60
