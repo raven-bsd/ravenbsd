@@ -1,0 +1,33 @@
+Reason: platform: the Raven package world builds LLVM with BUILD_SHARED_LIBS, where the testing-only LINK_INTO_TOOLS object request becomes a shared object carrying the example pass's deliberate Support/Core references, which -Wl,-z,defs rejects; build the build-tree-only example pass as a loadable module on that target, the form a dynamic tool process loads
+Class: platform
+--- a/llvm/examples/IRTransforms/CMakeLists.txt
++++ b/llvm/examples/IRTransforms/CMakeLists.txt
+@@ -9,9 +9,22 @@
+ if (NOT WIN32 AND NOT CYGWIN)
+-  add_llvm_pass_plugin(ExampleIRTransforms
+-    SimplifyCFG.cpp
+-    DEPENDS
+-    intrinsics_gen
+-    BUILDTREE_ONLY
+-    )
++  if(CMAKE_C_COMPILER_TARGET MATCHES "ravenbsd" AND BUILD_SHARED_LIBS)
++    # RavenBSD builds the package world with BUILD_SHARED_LIBS; the testing-only
++    # LINK_INTO_TOOLS object request becomes a shared object here, whose
++    # deliberate Support/Core references are rejected by -Wl,-z,defs. Build
++    # the build-tree-only example pass as a loadable module instead.
++    add_llvm_library(ExampleIRTransforms MODULE
++      SimplifyCFG.cpp
++      DEPENDS
++      intrinsics_gen
++      BUILDTREE_ONLY
++      )
++  else()
++    add_llvm_pass_plugin(ExampleIRTransforms
++      SimplifyCFG.cpp
++      DEPENDS
++      intrinsics_gen
++      BUILDTREE_ONLY
++      )
++  endif()
+ 
+   install(TARGETS ${name} RUNTIME DESTINATION "${LLVM_EXAMPLES_INSTALL_DIR}")

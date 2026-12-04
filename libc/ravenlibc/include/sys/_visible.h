@@ -59,6 +59,15 @@
 #endif
 
 /*
+ * RavenBSD: glibc's <features.h> defines _LARGEFILE64_SOURCE when _GNU_SOURCE
+ * is set. The stdio and uio 64-bit aliases are selected by that macro, so the
+ * GNU environment must imply it here too.
+ */
+#if defined(_GNU_SOURCE) && !defined(_LARGEFILE64_SOURCE)
+#define	_LARGEFILE64_SOURCE	1
+#endif
+
+/*
  * RavenBSD: files are always 64-bit. 32 is a hard error, never a silent
  * downgrade (doc 14 3.A.10 rule 2).
  */

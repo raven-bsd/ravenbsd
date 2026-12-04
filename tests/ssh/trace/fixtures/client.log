@@ -1,0 +1,6 @@
+debug1: kex: server->client cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none
+debug1: Authenticated to 10.43.2.15 ([10.43.2.15]:2222) using "password".
+debug3: send packet: type 90
+debug3: receive packet: type 91
+debug2: channel 0: open confirm rwindow 2097152 rmax 32768
+debug1: channel 0: free: client-session, nchannels 1

@@ -1,0 +1,15 @@
+Reason: platform: the target block header omits the BLKROTATIONAL ioctl number that mkfs reads; the name and value are the published Linux ABI
+Class: platform
+--- a/include/linux.h
++++ b/include/linux.h
+@@ -129,6 +129,10 @@
+ #define BLKDISCARD	_IO(0x12,119)
+ #endif
+ 
++#ifndef BLKROTATIONAL
++#define BLKROTATIONAL	_IO(0x12,126)
++#endif
++
+ static __inline__ int
+ platform_discard_blocks(int fd, uint64_t start, uint64_t len)
+ {

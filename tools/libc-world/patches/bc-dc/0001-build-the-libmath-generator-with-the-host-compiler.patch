@@ -1,0 +1,62 @@
+Reason: platform: bc 1.07.1 generates bc/libmath.h by running the freshly linked target `fbc`, which a cross build cannot execute, and the package cannot build without the generated header; build that generator with the build machine compiler the package world exports as CC_FOR_BUILD, as upstream's build-time helper contract intends.
+Class: platform
+--- a/bc/Makefile.am
++++ b/bc/Makefile.am
+@@ -31,13 +31,20 @@
+ 
+ fbcOBJ = main.o bc.o scan.o execute.o load.o storage.o util.o warranty.o
+ 
+-libmath.h: libmath.b $(fbcOBJ) $(LIBBC)
++CC_FOR_BUILD ?= $(CC)
++
++libmath.h: libmath.b
+ 	echo '{0}' > libmath.h
+-	$(MAKE) global.o
+-	$(LINK) -o fbc $(fbcOBJ) global.o $(LIBBC) $(LIBL) $(READLINELIB) $(LIBS)
++	$(CC_FOR_BUILD) -DHAVE_CONFIG_H -I. -I$(srcdir) -I.. -I$(srcdir)/.. \
++		-I$(srcdir)/../h -funsigned-char -o fbc \
++		$(srcdir)/main.c $(srcdir)/bc.c $(srcdir)/scan.c \
++		$(srcdir)/execute.c $(srcdir)/load.c $(srcdir)/storage.c \
++		$(srcdir)/util.c $(srcdir)/warranty.c $(srcdir)/global.c \
++		$(srcdir)/../lib/getopt.c $(srcdir)/../lib/getopt1.c \
++		$(srcdir)/../lib/vfprintf.c $(srcdir)/../lib/number.c $(LIBL)
+ 	./fbc -c $(srcdir)/libmath.b </dev/null >libmath.h
+ 	$(srcdir)/fix-libmath_h
+-	rm -f ./fbc ./global.o
++	rm -f ./fbc
+ 
+ sbcOBJ = main.o sbc.o scan.o execute.o global.o load.o storage.o util.o \
+          warranty.o
+--- a/bc/Makefile.in
++++ b/bc/Makefile.in
+@@ -178,6 +178,7 @@
+ AWK = @AWK@
+ BC_VERSION = @BC_VERSION@
+ CC = @CC@
++CC_FOR_BUILD ?= $(CC)
+ CCDEPMODE = @CCDEPMODE@
+ CFLAGS = @CFLAGS@
+ CPP = @CPP@
+@@ -624,13 +625,18 @@
+ scan.o: bc.h
+ global.o: libmath.h
+ 
+-libmath.h: libmath.b $(fbcOBJ) $(LIBBC)
++libmath.h: libmath.b
+ 	echo '{0}' > libmath.h
+-	$(MAKE) global.o
+-	$(LINK) -o fbc $(fbcOBJ) global.o $(LIBBC) $(LIBL) $(READLINELIB) $(LIBS)
++	$(CC_FOR_BUILD) -DHAVE_CONFIG_H -I. -I$(srcdir) -I.. -I$(srcdir)/.. \
++		-I$(srcdir)/../h -funsigned-char -o fbc \
++		$(srcdir)/main.c $(srcdir)/bc.c $(srcdir)/scan.c \
++		$(srcdir)/execute.c $(srcdir)/load.c $(srcdir)/storage.c \
++		$(srcdir)/util.c $(srcdir)/warranty.c $(srcdir)/global.c \
++		$(srcdir)/../lib/getopt.c $(srcdir)/../lib/getopt1.c \
++		$(srcdir)/../lib/vfprintf.c $(srcdir)/../lib/number.c $(LIBL)
+ 	./fbc -c $(srcdir)/libmath.b </dev/null >libmath.h
+ 	$(srcdir)/fix-libmath_h
+-	rm -f ./fbc ./global.o
++	rm -f ./fbc
+ sbc.o: sbc.c
+ sbc: $(sbcOBJ) $(LIBBC)
+ 	$(LINK) $(sbcOBJ) $(LIBBC) $(LIBL) $(READLINELIB) $(LIBS)

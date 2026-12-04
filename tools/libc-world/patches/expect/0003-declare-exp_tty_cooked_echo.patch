@@ -1,0 +1,12 @@
+Reason: platform: expect 5.45.4 calls exp_tty_cooked_echo from exp_main_sub.c but never declares it in exp_tty.h; the C99 target compiler requires a visible prototype, so declare the function with its existing definition's signature
+Class: platform
+--- a/exp_tty.h
++++ b/exp_tty.h
+@@ -19,6 +19,7 @@
+ void exp_tty_echo(int set);
+ void exp_tty_break(Tcl_Interp *interp, int fd);
+ int exp_tty_raw_noecho(Tcl_Interp *interp, exp_tty *tty_old, int *was_raw, int *was_echo);
++int exp_tty_cooked_echo(Tcl_Interp *interp, exp_tty *tty_old, int *was_raw, int *was_echo);
+ int exp_israw(void);
+ int exp_isecho(void);
+ 

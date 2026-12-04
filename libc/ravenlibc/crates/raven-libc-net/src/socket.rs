@@ -9,8 +9,9 @@ use alloc::vec::Vec;
 
 use raven_libc_abi::errno::Errno;
 use raven_libc_abi::socket::{
-    AF_INET, AF_INET6, AF_UNIX, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC, MSG_WAITALL,
-    SO_ERROR, SO_PEERCRED, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC,
+    MSG_WAITALL, SO_ERROR, SO_PEERCRED, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM,
+    SOL_SOCKET,
 };
 use raven_proto_net::{Call, Endpoint, Shutdown as WireShutdown, SockOpt};
 
@@ -305,13 +306,51 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             self.backend.call(sock, Call::Connect(endpoint))?;
             self.fds.event(info.ofd, sock);
             rec.peer = Some(endpoint);
-            rec.state = SocketState::Connected;
             if nonblock || rec.nonblock {
                 rec.state = SocketState::Connecting;
                 rec.so_error = 0;
                 return Err(Errno::EINPROGRESS);
             }
-            return Ok(());
+            // A blocking connect waits for the handshake. The scheme CONNECT starts it and may
+            // already know the loopback verdict; a remote or queued handshake becomes writable
+            // when it completes, and SO_ERROR carries a refusal. FreeBSD
+            // `sys/netinet/tcp_usrreq.c:tcp_usr_connect` and NetBSD `tcp_usr_connect` return only
+            // after the state leaves SYN_SENT, or with the connection error.
+            rec.state = SocketState::Connecting;
+            let deadline = Deadline::new(&self.env, rec.sndtimeo_ms);
+            if deadline.expired(&self.env) {
+                rec.state = SocketState::Open;
+                return Err(Errno::ETIMEDOUT);
+            }
+            match self.wait_one(sock, false, deadline.remaining(&self.env)) {
+                Ok(()) => {}
+                Err(Errno::EAGAIN) => {
+                    rec.state = SocketState::Open;
+                    return Err(Errno::ETIMEDOUT);
+                }
+                Err(error) => {
+                    rec.state = SocketState::Open;
+                    return Err(error);
+                }
+            }
+            return match self.backend.call(
+                sock,
+                Call::GetSockOpt {
+                    opt: SockOpt::Error,
+                },
+            ) {
+                Ok(CallReply::Value(0)) => {
+                    rec.state = SocketState::Connected;
+                    Ok(())
+                }
+                Ok(CallReply::Value(value)) => {
+                    rec.so_error = value;
+                    rec.state = SocketState::Open;
+                    Err(error_from_i32(value))
+                }
+                Ok(_) => Err(Errno::EPROTO),
+                Err(error) => Err(error),
+            };
         }
         let sock = rec.sock.ok_or(Errno::EBADF)?;
         let result = self.backend.call(sock, Call::Connect(endpoint));
@@ -620,19 +659,27 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                     flags_in,
                 ) {
                     Ok(received) => {
-                        if received.control.len() > control_out.len() {
-                            return Err(Errno::EMSGSIZE);
-                        }
-                        if let Some(slot) = control_out.get_mut(..received.control.len()) {
-                            slot.copy_from_slice(&received.control);
+                        let mut out_flags = received.flags;
+                        let control_len = if received.control.len() > control_out.len() {
+                            // The adapter must never grow the C buffer; treat a would-be overflow as
+                            // a truncated record rather than reporting success with a short copy.
+                            out_flags |= MSG_CTRUNC;
+                            0
+                        } else {
+                            received.control.len()
+                        };
+                        if let Some(slot) = control_out.get_mut(..control_len) {
+                            slot.copy_from_slice(
+                                received.control.get(..control_len).unwrap_or(&[]),
+                            );
                         }
                         let data = buffer.get(..received.len.min(buffer.len())).unwrap_or(&[]);
                         let used = scatter(data, iov);
                         return Ok(RecvMsg {
                             len: used,
                             name_len: 0,
-                            control_len: received.control.len(),
-                            flags: 0,
+                            control_len,
+                            flags: out_flags,
                         });
                     }
                     Err(Errno::EAGAIN) => {

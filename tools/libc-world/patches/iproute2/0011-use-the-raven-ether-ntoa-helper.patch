@@ -1,0 +1,14 @@
+Reason: platform: the Raven C library declares ether_ntoa_r but does not implement it; the package formats the bridge id with its musl-port helper
+Class: platform
+diff -ruN a/ip/iplink_bridge.c b/ip/iplink_bridge.c
+--- a/ip/iplink_bridge.c	2026-12-01 00:00:00.000000000 +0100
++++ b/ip/iplink_bridge.c	2026-12-01 00:00:00.000000000 +0100
+@@ -76,7 +76,7 @@
+ {
+ 	char eaddr[18];
+ 
+-	ether_ntoa_r((const struct ether_addr *)id->addr, eaddr);
++	raven_ether_ntoa_r((const unsigned char *)id->addr, eaddr);
+ 	snprintf(buf, len, "%.2x%.2x.%s", id->prio[0], id->prio[1], eaddr);
+ }
+ 

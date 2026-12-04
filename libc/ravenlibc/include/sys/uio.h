@@ -55,7 +55,6 @@ ssize_t pwritev (int, const struct iovec *, int, off_t);
 #if defined(_LARGEFILE64_SOURCE)
 #define preadv64 preadv
 #define pwritev64 pwritev
-#define off64_t off_t
 #endif
 #endif
 
