@@ -224,9 +224,37 @@ stage_dependency() {
         echo "K645: staged dependency $need from $STAGE_FROM"
     fi
 }
+
+# Read the `needs` list of a package from the world manifest. The lane gate
+# stages exactly the dependencies the harness will require for the selected
+# packages, so a new package row needs no gate change.
+needs_for() {
+    awk -v want="$1" '
+        /^\[\[package\]\]/ { if (found) exit; found = 0; next }
+        /^name = "/ {
+            value = $0
+            sub(/^name = "/, "", value)
+            sub(/".*$/, "", value)
+            if (value == want) found = 1
+            next
+        }
+        found && /^needs = \[/ {
+            value = $0
+            sub(/^needs = \[/, "", value)
+            sub(/\].*$/, "", value)
+            gsub(/"/, "", value)
+            gsub(/,/, " ", value)
+            print value
+            exit
+        }
+    ' "$WORLD"
+}
 if [ -n "$STAGE_FROM" ]; then
-    stage_dependency openssl
-    stage_dependency libpcap
+    for package in $selected; do
+        for need in $(needs_for "$package"); do
+            stage_dependency "$need"
+        done
+    done
 fi
 
 : >"$EVIDENCE/results.tsv"
