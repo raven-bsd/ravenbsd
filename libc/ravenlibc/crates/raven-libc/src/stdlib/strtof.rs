@@ -10,8 +10,45 @@ use raven_libc_dtoa::{C_NUMERIC, DtoaCtx, RangeFlags, Rounding, strtof as dtoa_s
 ///
 /// # Safety
 /// `s` is NUL-terminated; `endptr` is NULL or writable.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strtof() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "call {f}",
+        "movd xmm0, eax",
+        "add rsp, 8",
+        "ret",
+        f = sym strtof_impl,
+    )
+}
+
+/// `strtof`: parse a decimal/hex/inf/nan string into an `f32`.
+///
+/// # Safety
+/// `s` is NUL-terminated; `endptr` is NULL or writable.
+#[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strtof(s: *const c_char, endptr: *mut *mut c_char) -> c_float {
+    // SAFETY: the caller's string contract.
+    unsafe { strtof_impl(s, endptr) }
+}
+
+/// The ABI-independent `strtof` entry for Rust callers.
+///
+/// # Safety
+/// As `strtof`.
+pub(crate) unsafe fn strtof_c(s: *const c_char, endptr: *mut *mut c_char) -> c_float {
+    // SAFETY: the caller's string contract.
+    unsafe { strtof_impl(s, endptr) }
+}
+
+/// The ABI-independent `strtof` body.
+///
+/// # Safety
+/// As `strtof`.
+unsafe fn strtof_impl(s: *const c_char, endptr: *mut *mut c_char) -> c_float {
     // SAFETY: the caller's string contract.
     let bytes = unsafe { crate::ffi::cstr::slice(s) };
     let mut context = DtoaCtx::new();

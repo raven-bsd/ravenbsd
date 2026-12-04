@@ -10,9 +10,8 @@ use alloc::vec::Vec;
 
 use raven_abi::types::Handle;
 use raven_proto_block::{
-    BlockInfo, INFO_LEN, LIST_HEADER_LEN, MAX_PARTITIONS, MAX_SECTORS, Op, PARTITION_LEN,
-    PartitionRecord, REPLY_HEADER_LEN, REQUEST_HEADER_LEN, Request, SECTOR_SIZE,
-    decode_partition_list, decode_reply,
+    BlockInfo, INFO_LEN, MAX_PARTITIONS, MAX_SECTORS, Op, PartitionRecord, REPLY_HEADER_LEN,
+    REQUEST_HEADER_LEN, Request, SECTOR_SIZE, decode_partition_list, decode_reply, reply_capacity,
 };
 use raven_scheme::Client;
 use ufs_core::{BlockIo, IoError};
@@ -69,6 +68,7 @@ impl BlockIo for RemoteBlock {
             if count == 0 || count > MAX_SECTORS {
                 return Err(IoError);
             }
+            let capacity = reply_capacity(Op::Read, count).map_err(|_| IoError)?;
             let request = Request {
                 op: Op::Read,
                 sector,
@@ -79,8 +79,15 @@ impl BlockIo for RemoteBlock {
             let request_len = request.encode(&mut encoded).map_err(|_| IoError)?;
             let client = Client::new();
             let reply_len = client
-                .call(self.handle, &encoded[..request_len], &mut self.response)
+                .call(
+                    self.handle,
+                    &encoded[..request_len],
+                    self.response.get_mut(..capacity).ok_or(IoError)?,
+                )
                 .map_err(|_| IoError)?;
+            if reply_len > capacity {
+                return Err(IoError);
+            }
             let (status, payload) =
                 decode_reply(&self.response[..reply_len]).map_err(|_| IoError)?;
             if status != 0 {
@@ -149,10 +156,18 @@ impl BlockIo for RemoteBlock {
             };
             let mut encoded = vec![0u8; REQUEST_HEADER_LEN + payload_len];
             let request_len = request.encode(&mut encoded).map_err(|_| IoError)?;
+            let capacity = reply_capacity(Op::Write, count).map_err(|_| IoError)?;
             let client = Client::new();
             let reply_len = client
-                .call(self.handle, &encoded[..request_len], &mut self.response)
+                .call(
+                    self.handle,
+                    &encoded[..request_len],
+                    self.response.get_mut(..capacity).ok_or(IoError)?,
+                )
                 .map_err(|_| IoError)?;
+            if reply_len > capacity {
+                return Err(IoError);
+            }
             let (status, _) = decode_reply(&self.response[..reply_len]).map_err(|_| IoError)?;
             if status != 0 {
                 return Err(IoError);
@@ -171,10 +186,18 @@ impl BlockIo for RemoteBlock {
         };
         let mut encoded = [0u8; REQUEST_HEADER_LEN];
         let request_len = request.encode(&mut encoded).map_err(|_| IoError)?;
+        let capacity = reply_capacity(Op::Flush, 0).map_err(|_| IoError)?;
         let client = Client::new();
         let reply_len = client
-            .call(self.handle, &encoded[..request_len], &mut self.response)
+            .call(
+                self.handle,
+                &encoded[..request_len],
+                self.response.get_mut(..capacity).ok_or(IoError)?,
+            )
             .map_err(|_| IoError)?;
+        if reply_len > capacity {
+            return Err(IoError);
+        }
         let (status, _) = decode_reply(&self.response[..reply_len]).map_err(|_| IoError)?;
         if status != 0 {
             return Err(IoError);
@@ -245,6 +268,9 @@ fn block_info(client: &Client, handle: Handle) -> Result<BlockInfo, String> {
     let reply_len = client
         .call(handle, &encoded[..request_len], &mut response)
         .map_err(|error| format!("block INFO: {}", error.description()))?;
+    if reply_len > response.len() {
+        return Err("block INFO reply exceeds the buffer".to_string());
+    }
     let (status, payload) =
         decode_reply(&response[..reply_len]).map_err(|_| "decode block INFO".to_string())?;
     if status != 0 {
@@ -264,11 +290,15 @@ fn block_partitions(client: &Client, handle: Handle) -> Result<Vec<PartitionReco
     let request_len = request
         .encode(&mut encoded)
         .map_err(|_| "encode block LIST".to_string())?;
-    let mut response =
-        vec![0u8; REPLY_HEADER_LEN + LIST_HEADER_LEN + MAX_PARTITIONS * PARTITION_LEN];
+    let capacity = reply_capacity(Op::List, MAX_PARTITIONS as u32)
+        .map_err(|_| "block LIST capacity".to_string())?;
+    let mut response = vec![0u8; capacity];
     let reply_len = client
         .call(handle, &encoded[..request_len], &mut response)
         .map_err(|error| format!("block LIST: {}", error.description()))?;
+    if reply_len > capacity {
+        return Err("block LIST reply exceeds the buffer".to_string());
+    }
     let (status, payload) =
         decode_reply(&response[..reply_len]).map_err(|_| "decode block LIST".to_string())?;
     if status != 0 {

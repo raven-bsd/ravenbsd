@@ -142,7 +142,6 @@ struct bpf_version {
 #define BIOCGETIF	 _IOR('B', 107, struct ifreq)
 #define BIOCSETIF	 _IOW('B', 108, struct ifreq)
 #ifdef COMPAT_50
-#include <compat/sys/time.h>
 #define BIOCSORTIMEOUT	 _IOW('B', 109, struct timeval50)
 #define BIOCGORTIMEOUT	 _IOR('B', 110, struct timeval50)
 #endif
@@ -451,7 +450,6 @@ struct bpf_ctx {
 #endif
 
 #ifdef _KERNEL
-#include <net/bpfjit.h>
 #include <net/if.h>
 
 struct bpf_if;
