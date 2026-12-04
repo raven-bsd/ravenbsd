@@ -1885,13 +1885,6 @@ standalone = true
 ring = 2
 
 [[header]]
-path = "arpa/telnet.h"
-owner = "C37"
-status = "owned"
-standalone = false
-ring = 1
-
-[[header]]
 path = "asm/param.h"
 owner = "K601"
 status = "owned"
