@@ -453,6 +453,65 @@ pub fn spawn_image(
     spawn_image_with(image, path, options, &mut sys)
 }
 
+/// Read a file image straight into a memory object and spawn it.
+///
+/// This is the persistent-root path: the length comes from `FSTAT` on the same open handle, the
+/// reader fills the final object, and `spawn_elf` maps that object into the child. No whole-file
+/// `Vec` staging buffer and no second full-file copy exist between the file server and the child.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[allow(clippy::too_many_arguments)] // the source, entry state, credential handle and syscall sink
+fn spawn_object_image_with<S, F, I>(
+    size: usize,
+    mut read: F,
+    mut interpreter: I,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    exec: Option<(Handle, bool)>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError>
+where
+    S: Sys,
+    F: FnMut(&mut [u8]) -> Result<usize, Errno>,
+    I: FnMut(&str) -> Result<Vec<u8>, SpawnError>,
+{
+    if size > MAX_FILE_IMAGE {
+        return Err(SpawnError::TooLarge);
+    }
+    let mut image = alloc_crate::vec![0u8; size];
+    read_exact_into(&mut image, &mut read)?;
+    let (main, main_steps, main_bias) = plan_image(&image, false)?;
+    let mut interpreter_data: Option<Vec<u8>> = None;
+    if let Some(interp_path) = main.interp() {
+        let data = interpreter(interp_path)?;
+        if data.len() > MAX_FILE_IMAGE {
+            return Err(SpawnError::TooLarge);
+        }
+        interpreter_data = Some(data);
+    }
+    let interp = match (main.interp(), interpreter_data.as_deref()) {
+        (Some(_), Some(data)) => {
+            let (elf, steps, bias) = plan_image(data, true)?;
+            Some((elf, steps, ImageSource::Bytes(data), bias))
+        }
+        (Some(_), None) => return Err(SpawnError::NotFound),
+        (None, _) => None,
+    };
+    spawn_elf(
+        &main,
+        main_steps,
+        ImageSource::Bytes(&image),
+        main_bias,
+        interp,
+        None,
+        b"/",
+        path,
+        options,
+        &[],
+        exec,
+        sys,
+    )
+}
+
 /// Spawn an image with the setuid/setgid policy applied to its child process.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 pub fn spawn_image_with_exec<S: Sys>(
@@ -618,31 +677,45 @@ fn image_size(client: &Client, handle: Handle) -> Result<usize, SpawnError> {
     Ok(size)
 }
 
-/// Read exactly `size` image bytes through `read` in [`IMAGE_READ_CHUNK`] pieces.
+/// Fill `target` exactly from `read` in [`IMAGE_READ_CHUNK`] maximum pieces.
+///
+/// A zero or oversized return is a short read: the caller asked for `target.len()` exact bytes
+/// from a file whose length was taken from the same open handle, so it fails closed with `EIO`.
 #[cfg(any(
     all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
     test
 ))]
-fn collect_exact<F>(size: usize, mut read: F) -> Result<Vec<u8>, SpawnError>
+fn read_exact_into<F>(target: &mut [u8], mut read: F) -> Result<(), SpawnError>
+where
+    F: FnMut(&mut [u8]) -> Result<usize, Errno>,
+{
+    let mut position = 0usize;
+    while position < target.len() {
+        let remaining = target.len() - position;
+        let want = remaining.min(IMAGE_READ_CHUNK);
+        let read_len = read(&mut target[position..position + want]).map_err(SpawnError::Sys)?;
+        if read_len == 0 || read_len > want {
+            return Err(SpawnError::Sys(Errno::EIO));
+        }
+        position += read_len;
+    }
+    Ok(())
+}
+
+/// Read exactly `size` image bytes into a new buffer through [`read_exact_into`].
+#[cfg(any(
+    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
+    test
+))]
+fn collect_exact<F>(size: usize, read: F) -> Result<Vec<u8>, SpawnError>
 where
     F: FnMut(&mut [u8]) -> Result<usize, Errno>,
 {
     if size > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let mut data = Vec::with_capacity(size);
-    let mut buffer = alloc_crate::vec![0u8; IMAGE_READ_CHUNK.min(size)];
-    while data.len() < size {
-        let remaining = size - data.len();
-        let want = remaining.min(buffer.len());
-        let read_len =
-            read(buffer.get_mut(..want).ok_or(SpawnError::TooLarge)?).map_err(SpawnError::Sys)?;
-        if read_len == 0 || read_len > want {
-            return Err(SpawnError::Sys(Errno::EIO));
-        }
-        let chunk = buffer.get(..read_len).ok_or(SpawnError::TooLarge)?;
-        data.extend_from_slice(chunk);
-    }
+    let mut data = alloc_crate::vec![0u8; size];
+    read_exact_into(&mut data, read)?;
     Ok(data)
 }
 
