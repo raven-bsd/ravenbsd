@@ -42,9 +42,9 @@ mod program {
     const OP_TTYD_SET_SID: u16 = 0x24;
     const OP_TTYD_GET_SID: u16 = 0x25;
     const OP_TTYD_SESSION_ID: u16 = 0x26;
-    const SIGUSR1: u32 = 10;
-    const SIGUSR2: u32 = 12;
-    const SIGCONT: u32 = 18;
+    const SIGUSR1: u32 = 30;
+    const SIGUSR2: u32 = 31;
+    const SIGCONT: u32 = 19;
     const SIGTTIN: u32 = 21;
     const SIGTTOU: u32 = 22;
     const WUNTRACED: u32 = 2;
@@ -56,6 +56,9 @@ mod program {
     const PROC_HANDLE_INFO: usize = 0x3E;
     const PROC_SETPGID: usize = 0x36;
     const PROC_WAIT_EX: usize = 0x48;
+    // FreeBSD `sys/sys/wait.h` `idtype_t`: P_PID = 0, P_PGID = 2, P_ALL = 7. This fixture calls
+    // the raw kernel ABI, so it must use these values, not the Linux ones.
+    const P_PID: u32 = 0;
 
     fn main(_args: raven_rt::Args) -> i32 {
         match run() {
@@ -426,7 +429,7 @@ mod program {
         let result = unsafe {
             raven_rt::sys::syscall4(
                 PROC_WAIT_EX,
-                1,
+                P_PID as usize,
                 pid as usize,
                 options as usize,
                 &mut status as *mut i32 as usize,
