@@ -12,6 +12,7 @@
 
 [[package]]
 name = "bash"
+files = ["usr/bin/bash"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream runtest harness needs make and the unpacked source test tree; the image has neither" }]
 
 [[package.test]]
@@ -21,6 +22,7 @@ expect_stdout = "bash-arith-array-ok"
 
 [[package]]
 name = "binutils"
+files = ["usr/bin/as", "usr/bin/ld", "usr/bin/objdump", "usr/bin/readelf", "usr/bin/ar", "usr/bin/ranlib", "usr/bin/nm", "usr/bin/strip", "usr/bin/c++filt", "usr/bin/size"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream DejaGnu suite builds C test programs, which needs a C toolchain and dejagnu in the guest" }]
 
 [[package.test]]
@@ -39,6 +41,7 @@ expect_stdout = "bison-generate-ok"
 
 [[package]]
 name = "coreutils"
+files = ["usr/bin/sort", "usr/bin/uniq", "usr/bin/wc", "usr/bin/cut", "usr/bin/head", "usr/bin/printf"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs perl, make and a C toolchain; the image has none of them" }]
 
 [[package.test]]
@@ -58,6 +61,7 @@ timeout = 45
 
 [[package]]
 name = "findutils"
+files = ["usr/bin/find", "usr/bin/xargs"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream testsuite needs make and a shell test tree; the image has no make" }]
 
 [[package.test]]
@@ -113,6 +117,7 @@ expect_stdout = "m4-macro-expand-ok"
 
 [[package]]
 name = "make"
+files = ["usr/bin/make"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs perl and a C toolchain in the guest" }]
 
 [[package.test]]
@@ -171,6 +176,7 @@ expect_stdout = "opensmtpd-config-ok"
 
 [[package]]
 name = "openssh"
+files = ["usr/bin/ssh", "usr/bin/ssh-keygen", "usr/sbin/sshd", "usr/libexec/sshd-session", "usr/libexec/sshd-auth"]
 suite = [{ command = "make tests", status = "not-runnable", reason = "the upstream regress suite needs a C toolchain, perl and the source test tree" }]
 
 [[package.test]]
@@ -181,6 +187,7 @@ timeout = 60
 
 [[package]]
 name = "php-cli"
+files = ["usr/bin/php"]
 suite = [{ command = "make test", status = "not-runnable", reason = "the PHP run-tests harness needs the full source tree and many extension test cases; the row builds the CLI only" }]
 
 [[package.test]]
@@ -200,6 +207,7 @@ timeout = 60
 
 [[package]]
 name = "smartmontools"
+files = ["usr/sbin/smartctl"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds C++ test programs, which needs a C++ toolchain in the guest" }]
 
 [[package.test]]
@@ -218,6 +226,7 @@ expect_stdout = "sqlite-sql-ok"
 
 [[package]]
 name = "tcpdump"
+files = ["usr/bin/tcpdump"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check needs make, a C toolchain and the source test tree" }]
 
 [[package.test]]
