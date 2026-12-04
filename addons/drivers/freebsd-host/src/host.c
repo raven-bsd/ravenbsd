@@ -651,21 +651,14 @@ main(int argc, char **argv)
 		block1[i] = (uint8_t)(i * 13 + 9);
 	fdh_sha256_hex(block1, sizeof(block1), hash);
 	printf("freebsd-host-sd: block1 write sha256=%s\n", hash);
-	/*
-	 * Negative-check mutation: skip the block 1 write.  The read-back must
-	 * then fail the expected hash, proving the test catches a missing write.
-	 */
-	if (0) {
-		error = fdh_command(sdhci, card, slot, MMC_WRITE_BLOCK,
-		    fdh_block_arg(high_capacity, 1),
-		    MMC_RSP_R1 | MMC_CMD_ADTC, NULL, block1, FDH_BLOCK_SIZE,
-		    MMC_DATA_WRITE);
-		if (error != MMC_ERR_NONE) {
-			printf("freebsd-host-sd: block 1 write failed %d\n",
-			    error);
-			(void)MMCBR_RELEASE_HOST(sdhci, card);
-			return (1);
-		}
+	error = fdh_command(sdhci, card, slot, MMC_WRITE_BLOCK,
+	    fdh_block_arg(high_capacity, 1),
+	    MMC_RSP_R1 | MMC_CMD_ADTC, NULL, block1, FDH_BLOCK_SIZE,
+	    MMC_DATA_WRITE);
+	if (error != MMC_ERR_NONE) {
+		printf("freebsd-host-sd: block 1 write failed %d\n", error);
+		(void)MMCBR_RELEASE_HOST(sdhci, card);
+		return (1);
 	}
 	error = fdh_wait_ready(sdhci, card, slot, rca);
 	if (error != 0) {
