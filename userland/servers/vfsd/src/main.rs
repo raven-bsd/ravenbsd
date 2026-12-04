@@ -155,7 +155,9 @@ mod program {
         /// Close the server-side source of a FIFO attachment after its reply was sent.
         fn close_pending(&mut self) {
             for handle in self.pending_closes.drain(..) {
-                let _ = raven_rt::handle_close(handle);
+                println!("vfsd: fifo-close-source handle={handle:?}");
+                let result = raven_rt::handle_close(handle);
+                println!("vfsd: fifo-close-source result={result:?}");
             }
         }
 
@@ -1079,6 +1081,10 @@ mod program {
                 ctx.delegate()?;
             }
             let target = client.open_flags(&target_path, target_flags)?;
+            println!(
+                "vfsd: fifo-check path={path} mode={:?}",
+                open_stat.map(|stat| stat.mode)
+            );
             if open_stat.is_some_and(is_fifo) {
                 // A FIFO opens as a kernel pipe end. Return the backing server's attachment
                 // directly; the kernel replaces the provisional vfsd description with it, so
