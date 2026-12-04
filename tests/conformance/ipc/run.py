@@ -4,12 +4,16 @@
 """S180 IPC conformance runner (test-only).
 
 Builds /bin/ipc-conformance, installs it in a release image, boots the image, and runs the probe
-over `ssh`: the normal `--all` run must PASS every row, and the `--mutation-rights` run must
+over `ssh`: the normal `--all` run must PASS every gate row, and the `--mutation-rights` run must
 turn the SCM_RIGHTS rights row red. The mutation is test-only; no product code changes.
+
+The probe also carries the N05 collector rows (authorisation, bounded cost, concurrent collection)
+from the 2026-11-24 re-evaluation note in the S180 ticket.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import signal
@@ -19,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("/media/bo/Rustworx/work/ravenbsd-minions/phil/ravenbsd")
+ROOT = Path(__file__).resolve().parents[3]
 IMAGE = Path(os.environ.get("S180_IPC_IMAGE", ROOT / "build/qtest/s180-ipc.img"))
 OUT = Path(os.environ.get("S180_IPC_OUT", "/tmp/opencode/s180-ipc"))
 OVMF_CODE = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
@@ -38,6 +42,19 @@ def choose_port() -> int:
 
 PORT = choose_port()
 SERIAL = OUT / "serial.log"
+STAMP = OUT / "image.stamp"
+
+
+def image_inputs() -> str:
+    """The inputs that make the guest image: product HEAD and the probe sources."""
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(ROOT), capture_output=True, text=True,
+        check=False,
+    ).stdout.strip()
+    digests = [head]
+    for name in ("ipc-conformance.c", "build.sh"):
+        digests.append(hashlib.sha256((ROOT / "tests/conformance/ipc" / name).read_bytes()).hexdigest())
+    return "\n".join(digests) + "\n"
 
 
 def step(label: str, argv: list[str], timeout: int) -> None:
@@ -76,15 +93,15 @@ def build_image() -> None:
         ],
         900,
     )
+    STAMP.write_text(image_inputs(), encoding="utf-8")
 
 
 def run_probe(command: str, timeout: int = 20) -> tuple[int, str, str, bool]:
     """Run one probe and return (rc, stdout, stderr, timed_out).
 
-    Raven's sshd does not close the session channel after the remote command exits (K448): even
-    `ssh true` stays open. The probe's `S180-IPC done failures=` marker is therefore the completion
-    witness; the client is bounded by the timeout and killed after it, and the row evidence is the
-    captured output.
+    A session-close defect (K448) has been observed on this guest. The probe's
+    `S180-IPC done failures=` marker is therefore the completion witness; the client stays bounded
+    by the timeout in case the session does not close, and the row evidence is the captured output.
     """
     ssh = [
         "ssh", "-p", str(PORT),
@@ -126,10 +143,10 @@ def rows(output: str) -> dict[str, str]:
 
 
 def main() -> int:
-    if not IMAGE.is_file():
-        build_image()
-    else:
+    if IMAGE.is_file() and STAMP.is_file() and STAMP.read_text(encoding="utf-8") == image_inputs():
         print(f"S180-RUN image reuse {IMAGE}", flush=True)
+    else:
+        build_image()
 
     OUT.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(OVMF_VARS, OUT / "vars.fd")
@@ -165,7 +182,17 @@ def main() -> int:
         (OUT / "normal.stderr").write_text(normal_err, encoding="utf-8")
         print(normal, end="", flush=True)
         normal_rows = rows(normal)
-        for name in ("rights", "credentials", "cloexec", "fifo", "seqpacket", "stream"):
+        for name in (
+            "rights",
+            "credentials",
+            "cloexec",
+            "fifo",
+            "seqpacket",
+            "stream",
+            "collector-auth",
+            "collector-bounded",
+            "collector-concurrent",
+        ):
             if normal_rows.get(name) != "PASS":
                 failures.append(f"normal:{name}={normal_rows.get(name)}")
         if "S180-IPC done failures=" not in normal:
@@ -187,8 +214,7 @@ def main() -> int:
             failures.append("mutation:incomplete-output")
 
         print(f"S180-IPC-RUN normal_rc={normal_rc} normal_timed={normal_timed} "
-              f"mutation_rc={mutation_rc} mutation_timed={mutation_timed} "
-              f"ssh_session_close=timeout", flush=True)
+              f"mutation_rc={mutation_rc} mutation_timed={mutation_timed}", flush=True)
         if failures:
             print(f"S180-IPC-RUN FAIL reasons={';'.join(failures)}", flush=True)
             return 1
