@@ -304,9 +304,6 @@ mod program {
                     encode_reply(response, 0, &payload).map_err(|_| Errno::EPROTO.into())
                 }
                 Op::Read => {
-                    // MUTATION (red commit): model the pre-K665 per-transaction open so the
-                    // owned aarch64 cell fails before the fixture reaches its final form.
-                    self.read_opens = self.read_opens.saturating_add(1);
                     if !flags.readable() {
                         return self.reply_error(response, Errno::EBADF);
                     }
