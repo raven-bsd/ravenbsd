@@ -25,10 +25,15 @@ timeout 900 cargo xtask initfs --arch x86_64 --profile release
 echo "k432-build: overlay the test-only netd and network drop-ins"
 timeout 120 cargo build -q -p raven-b70-overlay
 overlay=target/debug/raven-b70-overlay
-timeout 60 "$overlay" build/x86_64/initfs.img "$out/initfs.img" \
+extra=
+if [ "${RAVEN_K432_DEBUG3:-0}" = 1 ]; then
+    extra="/etc/ssh/sshd_config=$root/tests/ssh/trace/sshd_config"
+fi
+# shellcheck disable=SC2086
+timeout 180 "$overlay" build/x86_64/initfs.img "$out/initfs.img" \
     "/etc/services.d/netd.toml=$root/tests/ssh/trace/netd-tx-debug.toml" \
     "/etc/raven/conf.d/network.toml=$root/tests/ssh/trace/network-static.toml" \
-    "/etc/ssh/sshd_config=$root/tests/ssh/trace/sshd_config"
+    $extra
 
 echo "k432-build: image"
 timeout 900 cargo xtask image --arch x86_64 --profile release \
