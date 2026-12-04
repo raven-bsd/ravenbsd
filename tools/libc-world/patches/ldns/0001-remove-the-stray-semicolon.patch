@@ -1,0 +1,21 @@
+Reason: platform: ldns util.c declares ldns_b64_ntop with a stray semicolon and calls b64_ntop without including <resolv.h>
+Class: platform
+--- a/util.c
++++ b/util.c
+@@ -19,6 +19,7 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <sys/time.h>
++#include <resolv.h>
+ #include <time.h>
+ #include <ctype.h>
+ 
+@@ -479,7 +480,7 @@
+  */
+ #ifdef HAVE_B64_NTOP
+ int ldns_b64_ntop(const uint8_t* src, size_t srclength,
+-		char *target, size_t targsize);
++		char *target, size_t targsize)
+ {
+ 	return b64_ntop(src, srclength, target, targsize);
+ }

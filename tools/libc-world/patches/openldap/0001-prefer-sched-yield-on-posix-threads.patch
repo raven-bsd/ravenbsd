@@ -1,0 +1,21 @@
+Reason: platform: configure host link test finds the Solaris thr_yield symbol, but the Raven libc has no Solaris thread API; the POSIX sched_yield branch is the target implementation
+Class: platform
+--- a/libraries/libldap/thr_posix.c	2026-12-02 01:52:42.848839657 +0100
++++ b/libraries/libldap/thr_posix.c	2026-12-02 01:52:42.860839441 +0100
+@@ -241,13 +241,13 @@
+ #endif
+ 	return 0;
+ 
++#elif HAVE_PTHREADS == 10
++	return sched_yield();
++
+ #elif defined(HAVE_THR_YIELD)
+ 	thr_yield();
+ 	return 0;
+ 
+-#elif HAVE_PTHREADS == 10
+-	return sched_yield();
+-
+ #elif defined(_POSIX_THREAD_IS_GNU_PTH)
+ 	sched_yield();
+ 	return 0;

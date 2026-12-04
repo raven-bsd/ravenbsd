@@ -1,0 +1,38 @@
+Reason: platform: the build-time Lua generators load the nlua0 module into the host Lua 5.1; the dynamic target module needs libc.so.1 and the target libraries, so build the same module for the host with CC_FOR_BUILD and the staged static lpeg
+Class: platform
+--- a/src/nvim/CMakeLists.txt
++++ b/src/nvim/CMakeLists.txt
+@@ -709,8 +709,33 @@
+   ${EXTERNAL_HEADERS})
+ 
+ target_sources(nlua0 PUBLIC ${NLUA0_SOURCES})
+ 
++if(CMAKE_CROSSCOMPILING)
++  # The generators run on the build host and require nlua0 (mpack and lpeg).
++  # Build the same module with the host compiler before the target module is
++  # used, then replace it with the host build.
++  set(HOST_NLUA0 ${PROJECT_BINARY_DIR}/lib/libnlua0-host.so)
++  add_custom_command(
++    OUTPUT ${HOST_NLUA0}
++    COMMAND ${CMAKE_COMMAND} -E make_directory ${PROJECT_BINARY_DIR}/lib
++    COMMAND $ENV{CC_FOR_BUILD} -shared -fPIC
++      -I${PROJECT_SOURCE_DIR}/src
++      -I${PROJECT_BINARY_DIR}/cmake.config
++      -I${GENERATED_INCLUDES_DIR}
++      -I${LUAJIT_INCLUDE_DIR}
++      ${NLUA0_SOURCES}
++      ${LPEG_LIBRARY}
++      -o ${HOST_NLUA0}
++    DEPENDS ${NLUA0_SOURCES} ${LPEG_LIBRARY}
++    VERBATIM)
++  add_custom_target(nlua0_host DEPENDS ${HOST_NLUA0})
++  add_dependencies(nlua0 nlua0_host)
++  add_custom_command(TARGET nlua0 POST_BUILD
++    COMMAND ${CMAKE_COMMAND} -E copy ${HOST_NLUA0} $<TARGET_FILE:nlua0>
++    VERBATIM)
++endif()
++
+ target_link_libraries(nvim_bin PRIVATE main_lib PUBLIC libuv)
+ install_helper(TARGETS nvim_bin)
+ if(MSVC)
+ 
