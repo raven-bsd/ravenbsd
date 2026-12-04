@@ -2065,3 +2065,80 @@ owner = "K601"
 status = "owned"
 standalone = true
 ring = 2
+
+[[header]]
+path = "linux/capability.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/filter.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/if_packet.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/input.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/raid/md_u.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/random.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/serial.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/vt.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/watchdog.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "netgroup.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "sys/ucred.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
