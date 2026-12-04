@@ -117,10 +117,6 @@ def _in_window(value: float | None, begin: float | None, end: float | None) -> b
 def build_timeline(*, client_log: str, server_log: str, serial_log: str,
                    qemu_trace: str = "", strace_log: str = "") -> dict:
     """Return the parsed hop timeline for one SSH command attempt."""
-    return {"delivered": False, "stopping_hop": "client-send",
-            "confirmation": {}, "hops": [], "netd": {"writes": []},
-            "strace": {"confirmation_read": None}, "client": {},
-            "virtio": {"confirmation": []}}
     window_lines, begin, end = _window(serial_log)
     cipher, overhead = _cipher(client_log)
 
