@@ -1087,7 +1087,24 @@ impl UserAddressSpace {
     ///
     /// A resolved COW fault returns `Ok(())`; a pager-backed absent page returns a `PagerFault`
     /// token so the caller can drop the address-space lock before the PageIn wait (C18).
+    ///
+    /// This entry point issues the deferred shootdown before returning. The page-fault path calls
+    /// [`Self::resolve_fault`] instead and flushes after it drops the address-space lock: a
+    /// sibling thread that spins on that lock with interrupts masked could never take the SGI.
     pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
+        if let Some((start, len)) = self.resolve_fault(cr2, write)? {
+            let _ = crate::sched::smp::shootdown::flush_range(start, len);
+        }
+        Ok(())
+    }
+
+    /// Resolve a user page fault, returning the range whose remote shootdown must be issued
+    /// after the address-space lock is released.
+    pub fn resolve_fault(
+        &mut self,
+        cr2: u64,
+        write: bool,
+    ) -> Result<Option<(u64, u64)>, FaultError> {
         if !(USER_MIN..USER_END).contains(&cr2) {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
@@ -1131,7 +1148,7 @@ impl UserAddressSpace {
                     if pte_writable {
                         // A protect() callback may make an already-private COW page writable
                         // again. Remapping the object frame here would discard the private copy.
-                        return Ok(());
+                        return Ok(None);
                     }
                     // A write to a private pager page must COW the present frame below.
                 }
@@ -1164,9 +1181,8 @@ impl UserAddressSpace {
             // faulting instruction retry, exactly as NetBSD `uvm_fault` returns to the retry
             // loop when the pmap already satisfies the access and FreeBSD `vm_fault` returns
             // `0` for an already-mapped page.
-            let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
             self.bump_generation();
-            return Ok(());
+            return Ok(Some((page, PAGE_SIZE)));
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
@@ -1175,9 +1191,8 @@ impl UserAddressSpace {
             let flags = leaf_flags(vma.prot(), true);
             let result = mapper.protect(virt, flags).map_err(map_errno);
             result.map_err(FaultError::Errno)?;
-            let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
             self.bump_generation();
-            return Ok(());
+            return Ok(Some((page, PAGE_SIZE)));
         }
         // Copy-on-write: the faulting page points into the initfs, the memory object, or a
         // frame still shared with a forked child.
@@ -1210,13 +1225,15 @@ impl UserAddressSpace {
         if shared {
             frame::release_shared(frame::PhysAddr(physical.0));
         }
-        let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
         self.bump_generation();
-        Ok(())
+        Ok(Some((page, PAGE_SIZE)))
     }
 
     /// Map a supplied pager page into the faulting address space.
-    pub fn map_pager_page(&mut self, cr2: u64) -> Result<(), Errno> {
+    ///
+    /// Returns the range whose remote shootdown must be issued after the address-space lock is
+    /// released.
+    pub fn map_pager_page(&mut self, cr2: u64) -> Result<Option<(u64, u64)>, Errno> {
         let mapping = self
             .objects
             .iter()
@@ -1250,9 +1267,8 @@ impl UserAddressSpace {
         if writable {
             mapping.object.mark_dirty(object_page);
         }
-        let _ = crate::sched::smp::shootdown::flush_range(virt.data(), PAGE_SIZE);
         self.bump_generation();
-        Ok(())
+        Ok(Some((virt.data(), PAGE_SIZE)))
     }
 
     /// Dirty pager pages touched by an unmap range, for PageOut after the address-space lock is
