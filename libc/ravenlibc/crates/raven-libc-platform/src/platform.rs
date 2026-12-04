@@ -262,10 +262,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             self.backend.handle_close(handle)
         } else {
             match self.backend.close(handle) {
+                Ok(()) => Ok(()),
                 // A handle-backed source whose OFD kind was not classified (or whose server is
-                // gone) still owns a kernel handle: `CLOSE` cannot release it.
-                Err(Errno::EBADF) => self.backend.handle_close(handle),
-                other => other,
+                // gone) still owns a kernel handle: `CLOSE` cannot release it. The fd is gone
+                // either way, so release the kernel handle and report that result.
+                Err(_) => self.backend.handle_close(handle),
             }
         };
         match result {
