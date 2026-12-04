@@ -16,7 +16,7 @@ use raven_proto_block::{
     BlockInfo, MAX_SECTORS, Op, REPLY_HEADER_LEN, REQUEST_HEADER_LEN, Request, SECTOR_SIZE,
     decode_reply, reply_capacity,
 };
-use raven_scheme::Client;
+use raven_scheme::{Client, Kernel, RtKernel};
 
 use crate::device::Device;
 
@@ -25,21 +25,28 @@ const OPEN_READ: u32 = 1;
 const OPEN_READ_WRITE: u32 = 3;
 
 /// A block device behind a driver scheme.
-pub struct RemoteDisk {
-    client: Client,
+pub struct RemoteDisk<K: Kernel = RtKernel> {
+    client: Client<K>,
     path: String,
     info: BlockInfo,
     request: Vec<u8>,
     response: Vec<u8>,
 }
 
-impl RemoteDisk {
+impl RemoteDisk<RtKernel> {
     /// Open `path` (for example `disk:0`) and query its geometry.
     pub fn open(path: &str) -> Result<Self, Errno> {
+        Self::open_with(Client::new(), path)
+    }
+}
+
+impl<K: Kernel> RemoteDisk<K> {
+    /// Open `path` over a caller-provided scheme client and query its geometry.
+    pub fn open_with(client: Client<K>, path: &str) -> Result<Self, Errno> {
         let request_len = REQUEST_HEADER_LEN + MAX_SECTORS as usize * SECTOR_SIZE as usize;
         let response_len = REPLY_HEADER_LEN + MAX_SECTORS as usize * SECTOR_SIZE as usize;
         let mut disk = Self {
-            client: Client::new(),
+            client,
             path: path.to_string(),
             info: BlockInfo::default(),
             request: vec![0u8; request_len],
@@ -103,7 +110,7 @@ impl RemoteDisk {
     }
 }
 
-impl Device for RemoteDisk {
+impl<K: Kernel> Device for RemoteDisk<K> {
     fn info(&self) -> BlockInfo {
         self.info
     }
@@ -153,3 +160,7 @@ impl Device for RemoteDisk {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "remote_ut.rs"]
+mod tests;

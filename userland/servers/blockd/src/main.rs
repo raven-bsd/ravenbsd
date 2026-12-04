@@ -16,7 +16,7 @@ extern crate alloc;
 
 mod device;
 mod handler;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 mod remote;
 #[cfg(target_os = "none")]
 mod trace;
