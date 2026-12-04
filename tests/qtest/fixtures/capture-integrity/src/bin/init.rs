@@ -42,7 +42,13 @@ fn spawn_child(initfs: &Initfs<'_>, path: &str) -> Result<Handle, Errno> {
 
 fn spawn_child_args(initfs: &Initfs<'_>, path: &str, args: &[&str]) -> Result<Handle, Errno> {
     let options = SpawnOptions { args, env: &[] };
-    spawn(initfs, path, &options).map_err(|_| Errno::EIO)
+    match spawn(initfs, path, &options) {
+        Ok(handle) => Ok(handle),
+        Err(error) => {
+            println!("ci: spawn {} failed: {:?}", path, error);
+            Err(Errno::EIO)
+        }
+    }
 }
 
 fn wait_ok(child: Handle) -> bool {
