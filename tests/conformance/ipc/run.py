@@ -68,7 +68,7 @@ def step(label: str, argv: list[str], timeout: int) -> None:
 def build_image() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     step("fixture-build", ["sh", "tests/conformance/ipc/build.sh"], 180)
-    step("addon-build", ["sh", "addons/ssh/build.sh"], 300)
+    step("addon-build", ["sh", "addons/ssh/build.sh"], 720)
     # The uutils staging cache can hold a crate built against another clone's toolchain; purge it
     # so the initfs build uses this clone's libc/toolchain.
     shutil.rmtree(ROOT / "build/cargo/uutils-x86_64", ignore_errors=True)
