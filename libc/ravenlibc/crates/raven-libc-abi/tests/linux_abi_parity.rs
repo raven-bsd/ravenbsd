@@ -311,7 +311,9 @@ fn errno_values_are_the_frozen_table() {
         );
     }
     // 97 donor names plus the EWOULDBLOCK and ENOTSUP alias rows.
-    assert_eq!(raven_libc_abi::errno::ALL.len(), 99);
+    // 97 donor names plus the EWOULDBLOCK/ENOTSUP aliases and the K631
+    // ETIME/EBADFD extensions.
+    assert_eq!(raven_libc_abi::errno::ALL.len(), 101);
 }
 
 #[test]
