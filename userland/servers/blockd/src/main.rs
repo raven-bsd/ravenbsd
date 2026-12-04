@@ -5,8 +5,8 @@
 //!
 //! Two backends: the K14 deterministic RAM image loaded from `initfs:/etc/blockd.img`, and a
 //! remote device behind a driver's `disk:` scheme (`BLOCKD_DISK=disk:0`).  In both cases the GPT
-//! is scanned before clients are accepted; the remote path reads at most a 1 MiB prefix, never the
-//! whole disk.
+//! is scanned before clients are accepted; the remote path reads only the metadata sectors it
+//! validates, never a fixed prefix or the whole disk.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
@@ -25,10 +25,9 @@ mod trace;
 mod program {
     use alloc::format;
     use alloc::string::{String, ToString};
-    use alloc::vec;
     use alloc::vec::Vec;
 
-    use raven_proto_block::{Gpt, GptError, MAX_PARTITIONS, MAX_SECTORS, PartitionRecord, gpt};
+    use raven_proto_block::{Gpt, GptError, MAX_PARTITIONS, PartitionRecord, gpt};
     use raven_rt::entry;
     use raven_scheme::{Client, Server};
 
@@ -44,8 +43,6 @@ mod program {
     const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
     /// Default image when the service manifest does not override it.
     const DEFAULT_IMAGE: &str = "initfs:/etc/blockd.img";
-    /// GPT prefix read from a remote device: MBR, headers, entry arrays and the backup copy.
-    const GPT_PREFIX_SECTORS: u64 = 2048;
 
     fn main(args: raven_rt::Args) -> i32 {
         let result = match args.env_get("BLOCKD_DISK") {
@@ -81,32 +78,45 @@ mod program {
             info.sectors,
             info.read_only
         );
-        let sectors = info.sectors.min(GPT_PREFIX_SECTORS);
-        if sectors < 34 {
-            return Err(format!("disk has only {sectors} sectors"));
-        }
-        let mut prefix = vec![0u8; sectors as usize * 512];
-        let mut done = 0u64;
-        while done < sectors {
-            let count = (sectors - done).min(u64::from(MAX_SECTORS));
-            let start = usize::try_from(done)
-                .map_err(|_| "gpt prefix offset".to_string())?
-                .saturating_mul(512);
-            let end = start.saturating_add(count as usize * 512);
-            let target = prefix
-                .get_mut(start..end)
-                .ok_or_else(|| "gpt prefix range".to_string())?;
-            disk.read_sectors(done, target)
-                .map_err(|error| format!("gpt prefix: {}", error.description()))?;
-            done += count;
-        }
-        let gpt = gpt::scan_prefix(&prefix, info.sectors)
-            .map_err(|error| format!("gpt: {}", error_name(error)))?;
+        let (gpt, read_sectors) = {
+            let mut source = DeviceSource {
+                disk: &mut disk,
+                sectors: info.sectors,
+                read_sectors: 0,
+            };
+            let gpt = gpt::scan_device(&mut source)
+                .map_err(|error| format!("gpt: {}", error_name(error)))?;
+            (gpt, source.read_sectors)
+        };
+        raven_rt::println!("blockd: gpt read sectors={read_sectors}");
         let records = partition_records(&gpt)?;
         report(&gpt, &records);
         let handler = BlockHandler::new(disk, records)
             .map_err(|error| format!("handler: {}", error.description()))?;
         serve(handler)
+    }
+
+    /// Bounded sector reader over the driver's `disk:` scheme.
+    struct DeviceSource<'a> {
+        disk: &'a mut RemoteDisk,
+        sectors: u64,
+        read_sectors: u64,
+    }
+
+    impl gpt::SectorSource for DeviceSource<'_> {
+        fn total_sectors(&self) -> u64 {
+            self.sectors
+        }
+
+        fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), GptError> {
+            self.disk.read_sectors(lba, buffer).map_err(|error| {
+                raven_rt::eprintln!("blockd: gpt read {lba}: {}", error.description());
+                GptError::Io
+            })?;
+            let count = (buffer.len() / gpt::GPT_SECTOR) as u64;
+            self.read_sectors = self.read_sectors.saturating_add(count);
+            Ok(())
+        }
     }
 
     /// Open the driver scheme, waiting for it to appear.
@@ -230,6 +240,7 @@ mod program {
             GptError::BadEntry => "bad entry".to_string(),
             GptError::BadName => "bad name".to_string(),
             GptError::BackupMismatch => "backup mismatch".to_string(),
+            GptError::Io => "i/o error".to_string(),
         }
     }
 
