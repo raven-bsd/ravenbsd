@@ -297,16 +297,6 @@ pub unsafe extern "C" fn __fmtcheck(f1: *const c_char, f2: *const c_char) -> *co
     }
 }
 
-/// `fmtcheck`: the public name of [`__fmtcheck`].
-///
-/// # Safety
-/// Both non-NULL pointers are NUL-terminated C strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fmtcheck(f1: *const c_char, f2: *const c_char) -> *const c_char {
-    // SAFETY: the same pointer contract as `__fmtcheck`.
-    unsafe { __fmtcheck(f1, f2) }
-}
-
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,

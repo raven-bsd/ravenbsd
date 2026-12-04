@@ -1061,13 +1061,19 @@ fn fdmap_auxv_and_the_rfdm_block_are_encoded() {
 }
 
 #[test]
-fn strict_tail_is_rejected() {
+fn copy_tail_is_planned_for_non_page_aligned_initfs() {
     let image = initfs_with(&child_elf(false, true));
     let initfs = Initfs::parse(&image).unwrap();
     let mut mock = Mock::default();
-    let error = spawn_with(&initfs, "/child", &options(&[], &[]), &mut mock).unwrap_err();
-    assert_eq!(error, SpawnError::BadElf(ElfError::FileTailNotPageAligned));
-    assert!(mock.calls().is_empty());
+    let child = spawn_with(&initfs, "/child", &options(&[], &[]), &mut mock).unwrap();
+    assert_eq!(child, CHILD);
+    // The partial file page is copied through a scratch memory object, exactly as the kernel
+    // `Copy` rule does for a file-backed ET_EXEC.
+    assert!(
+        mock.calls()
+            .iter()
+            .any(|call| matches!(call, Call::MemobjCreate(_)))
+    );
 }
 
 #[test]

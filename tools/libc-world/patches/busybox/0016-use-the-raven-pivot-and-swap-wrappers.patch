@@ -1,0 +1,50 @@
+Reason: platform: the Raven libc does not export the pivot_root, swapon and swapoff wrappers, so the applets call the thin syscall shims
+Class: platform
+diff -ruN a/util-linux/pivot_root.c b/util-linux/pivot_root.c
+--- a/util-linux/pivot_root.c	2026-12-01 00:00:00.000000000 +0100
++++ b/util-linux/pivot_root.c	2026-12-01 00:00:00.000000000 +0100
+@@ -31,6 +31,7 @@
+ //usage:       "the new root file system"
+ 
+ #include "libbb.h"
++#include "bb_raven_compat.h"
+ 
+ extern int pivot_root(const char *new_root, const char *put_old);
+ 
+@@ -42,7 +43,7 @@
+ 
+ 	/* NOFORK applet. Hardly matters wrt performance, but code is trivial */
+ 
+-	if (pivot_root(argv[1], argv[2]) < 0) {
++	if (bb_raven_pivot_root(argv[1], argv[2]) < 0) {
+ 		/* prints "pivot_root: <strerror text>" */
+ 		bb_perror_nomsg_and_die();
+ 	}
+diff -ruN a/util-linux/swaponoff.c b/util-linux/swaponoff.c
+--- a/util-linux/swaponoff.c	2026-12-01 00:00:00.000000000 +0100
++++ b/util-linux/swaponoff.c	2026-12-01 00:00:00.000000000 +0100
+@@ -78,6 +78,7 @@
+ #ifndef __BIONIC__
+ # include <sys/swap.h>
+ #endif
++#include "bb_raven_compat.h"
+ 
+ #define OPT_ALL         (1 << 0)
+ #define OPT_DISCARD     (1 << 1)
+@@ -154,6 +155,6 @@
+ 	resolve_mount_spec(&device);
+ 
+ 	if (do_swapoff) {
+-		err = swapoff(device);
++		err = bb_raven_swapoff(device);
+ 		/* Don't complain on OPT_ALL if not a swap device or if it doesn't exist */
+ 		quiet = (OPT_ALL && (errno == EINVAL || errno == ENOENT));
+@@ -168,6 +169,6 @@
+ 					return 1;
+ 				}
+ 			}
+-			err = swapon(device, g_flags);
++			err = bb_raven_swapon(device, g_flags);
+ 			/* Don't complain on swapon -a if device is already in use */
+ 			quiet = (OPT_ALL && errno == EBUSY);
+ 		}

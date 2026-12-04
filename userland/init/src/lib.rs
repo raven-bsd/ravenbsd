@@ -13,11 +13,20 @@
 
 extern crate alloc;
 
+pub mod boot_seeds;
 pub mod bootscreen;
 pub mod config;
 pub mod grants;
 pub mod health;
 pub mod state;
+
+#[cfg(test)]
+#[path = "boot_seeds_ut.rs"]
+mod boot_seeds_tests;
+
+#[cfg(test)]
+#[path = "getty_manifest_ut.rs"]
+mod getty_manifest_tests;
 
 #[cfg(target_os = "none")]
 mod boot;

@@ -1,0 +1,10 @@
+Reason: toolchain: the gate environment has pip, setuptools and wheel but not the PEP 517 build frontend module; build and install the same zenmap wheel through pip with the local backend, leaving the GUI feature in place
+Class: toolchain
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -364 +364 @@
+-	$(PYTHON) -m build $(ZENMAPDIR)/
++	$(PYTHON) -m pip wheel --no-build-isolation --no-deps -w $(ZENMAPDIR)/dist $(ZENMAPDIR)/
+@@ -368 +368 @@
+-	$(PYTHON) -m pip install $(ZENMAPDIR)/ $(if $(DESTDIR),--root "$(DESTDIR)")
++	$(PYTHON) -m pip install --no-build-isolation --no-deps $(ZENMAPDIR)/ $(if $(DESTDIR),--root "$(DESTDIR)")

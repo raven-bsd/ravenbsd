@@ -236,6 +236,36 @@ fn a_blocking_socket_read_waits_and_retries_after_eagain() {
 }
 
 #[test]
+fn fifo_open_is_classified_as_pipe() {
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.node(
+        b"/fifo",
+        b"",
+        raven_proto_fs::S_IFIFO | 0o600,
+        OfdKind::Pipe,
+    );
+    let platform = Platform::new(fake);
+    let fd = platform.open(b"/fifo", 0, 0).expect("fifo open");
+    assert_eq!(platform.get(fd).expect("fd").kind(), OfdKind::Pipe);
+    assert_eq!(platform.close(fd), Ok(()));
+}
+
+#[test]
+fn closing_a_pipe_fd_uses_handle_close() {
+    let platform = platform();
+    let fd = platform.open(b"/a", 0, 0).expect("open");
+    let index = platform.get(fd).expect("fd").index();
+    platform.set_ofd_kind(index, OfdKind::Pipe);
+    assert_eq!(platform.close(fd), Ok(()));
+    assert_eq!(
+        platform.backend().handle_close_calls(),
+        1,
+        "a pipe end is released by HANDLE_CLOSE, not the scheme CLOSE"
+    );
+}
+
+#[test]
 fn a_nonblocking_socket_read_returns_eagain() {
     let platform = platform();
     let fd = platform
@@ -255,6 +285,9 @@ fn a_nonblocking_socket_read_returns_eagain() {
 #[test]
 fn closing_an_fd_releases_its_doorbell_with_handle_close() {
     let platform = platform();
+    // The FIFO kind check initialises the cached `file:/` root handle; count it before the
+    // data and doorbell handles so this test still measures only those two.
+    let _ = platform.root_stat(b"/");
     let base = platform.backend().open_handles();
     let fd = platform.open(b"/a", 0, 0).expect("open");
     let doorbell = platform

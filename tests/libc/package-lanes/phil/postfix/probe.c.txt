@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
+
+/*
+ * K600-166: the resolver C symbols postfix links against. res_mkquery is
+ * called (a query has a fixed 29-byte shape for a simple A name) and the
+ * one-shot send/search entry points are named through their addresses, so a
+ * missing export fails this link.
+ */
+
+#include <arpa/nameser.h>
+#include <resolv.h>
+
+static int (*send_entry)(const unsigned char *, int, unsigned char *, int) = res_send;
+static int (*search_entry)(const char *, int, int, unsigned char *, int) = res_search;
+
+int main(void)
+{
+    unsigned char query[512];
+    int length;
+    int ok;
+
+    (void)send_entry;
+    (void)search_entry;
+    length = res_mkquery(ns_o_query, "example.org", ns_c_in, ns_t_a,
+			 (const unsigned char *)0, 0, (const unsigned char *)0,
+			 query, (int)sizeof(query));
+    ok = length == 29 && query[4] == 0 && query[5] == 1 && query[12] == 7;
+    return ok ? 0 : 1;
+}

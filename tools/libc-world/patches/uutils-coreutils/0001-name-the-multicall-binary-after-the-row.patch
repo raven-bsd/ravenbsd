@@ -1,0 +1,22 @@
+Reason: platform: the libc-world `ca` builder builds and installs the world row name as the binary; the uutils 0.13.0 multicall target is named `coreutils`, so name it after the frozen row `uutils-coreutils`
+Class: platform
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,7 +6,7 @@
+ [package]
+ name = "coreutils"
+ description = "coreutils ~ GNU coreutils (updated); implemented as universal (cross-platform) utils, written in Rust"
+-default-run = "coreutils"
++default-run = "uutils-coreutils"
+ repository = "https://github.com/uutils/coreutils"
+ edition.workspace = true
+ rust-version.workspace = true
+@@ -729,7 +729,7 @@
+ workspace = true
+ 
+ [[bin]]
+-name = "coreutils"
++name = "uutils-coreutils"
+ path = "src/bin/coreutils.rs"
+ 
+ [[bin]]

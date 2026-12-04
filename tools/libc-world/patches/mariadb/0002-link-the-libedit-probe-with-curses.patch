@@ -1,0 +1,13 @@
+Reason: platform: libedit's completion probe links only the archive, but the real client link is libedit plus the curses library, so the probe must carry the same curses library or it fails on the termcap symbols and the build falls back to the absent bundled readline
+Class: platform
+--- a/cmake/readline.cmake
++++ b/cmake/readline.cmake
+@@ -153,7 +153,7 @@
+   MARK_AS_ADVANCED(LIBEDIT_INCLUDE_DIR LIBEDIT_LIBRARY)
+ 
+   IF(LIBEDIT_LIBRARY AND LIBEDIT_INCLUDE_DIR)
+-    SET(CMAKE_REQUIRED_LIBRARIES ${LIBEDIT_LIBRARY})
++    SET(CMAKE_REQUIRED_LIBRARIES ${LIBEDIT_LIBRARY} ${CURSES_LIBRARY})
+     SET(CMAKE_REQUIRED_INCLUDES ${LIBEDIT_INCLUDE_DIR})
+     CHECK_CXX_SOURCE_COMPILES("
+     #include <stdio.h>

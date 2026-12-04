@@ -6,7 +6,7 @@
 use super::*;
 use crate::ErrnoExt;
 use raven_libc_abi::socket::{
-    MSG_DONTWAIT, MSG_NOSIGNAL, MSG_OOB, MSG_PEEK, SOCK_RAW, SOCK_STREAM,
+    MSG_DONTWAIT, MSG_NOSIGNAL, MSG_OOB, MSG_PEEK, SOCK_RAW, SOCK_SEQPACKET, SOCK_STREAM,
 };
 
 #[test]
@@ -40,6 +40,7 @@ fn socket_type_split() {
     assert_eq!(split_type(SOCK_STREAM), Ok((1, false, false)));
     assert_eq!(split_type(SOCK_STREAM | SOCK_CLOEXEC), Ok((1, true, false)));
     assert_eq!(split_type(SOCK_DGRAM | SOCK_NONBLOCK), Ok((2, false, true)));
+    assert_eq!(split_type(SOCK_SEQPACKET), Ok((5, false, false)));
     assert_eq!(split_type(SOCK_RAW), Err(Errno::ESOCKTNOSUPPORT));
     assert_eq!(split_type(1 << 10), Err(Errno::EINVAL));
 }

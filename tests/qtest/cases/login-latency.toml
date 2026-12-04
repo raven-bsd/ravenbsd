@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K135/K156: bounded login-latency regression. The target is <300 ms for username->Password and
-# password->shell. K139 makes username->Password pass 5/5 (163-223 ms at load 3.5-4.1). The shell
-# step keeps a 2 s provisional cap: the measured login/getty handoff is ~0.195 s, while brush
-# spawn+startup is ~0.806 s and is handed to the brush owner. Tighten it to 1 s only when the
-# brush stage lands and 5/5 supports it. The K131 image build already purges/verifies the fresh
-# 0x1000 loader, so the case does not repeat that build step.
+# K135/K156/K139: bounded login-latency regression. The target is <300 ms for username->Password
+# and password->shell. K139 maps libc from the initfs zero-copy; the five-run KVM table measured
+# username->Password at 63-337 ms and password->shell at 138-225 ms. K156 reduced the login/getty
+# handoff, so the shell step is bounded at the release 1 s here. The K131 image build already
+# purges/verifies the fresh 0x1000 loader, so the case does not repeat that build step.
 
 name = "login-latency"
 arch = "x86_64"
@@ -32,7 +31,7 @@ regex = '(?i)^.*login: ?root'
 regex = '(?i)^password: ?$'
 
 [[expect]]
-regex = '^raven# '
+regex = '^.*raven# '
 
 [[expect]]
 regex = '^init exited \(0\)$'
@@ -57,8 +56,10 @@ send = "raven\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# $'
-timeout_secs = 2
+# K156 removed the login/getty handoff cost; the loader boundary is K139's initfs mapping.
+# The brush prompt is ANSI-coloured, so match the text before the reset escape.
+wait = '^.*raven# '
+timeout_secs = 1
 
 [[step]]
 send = "exit 0\n"

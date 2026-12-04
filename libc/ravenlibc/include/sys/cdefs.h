@@ -698,6 +698,24 @@
 	((__typeof__(x))((__uintptr_t)(x)&(~((align)-1))))
 #endif
 
+/*
+ * RavenBSD: compile-time assertion macro ported from NetBSD
+ * sys/sys/cdefs.h @ 36eddebcc36cb0775aa2962005b9c05419a6ff01 (BSD-3-Clause).
+ * The NetBSD net/bpf.h used by the dnsmasq package input needs __CTASSERT.
+ */
+#ifdef __COUNTER__
+#define	__CTASSERT(x)		__CTASSERT0(x, __ctassert, __COUNTER__)
+#else
+#define	__CTASSERT(x)		__CTASSERT99(x, __INCLUDE_LEVEL__, __LINE__)
+#define	__CTASSERT99(x, a, b)	__CTASSERT0(x, __CONCAT(__ctassert,a), \
+					       __CONCAT(_,b))
+#endif
+#define	__CTASSERT0(x, y, z)	__CTASSERT1(x, y, z)
+#define	__CTASSERT1(x, y, z)	\
+	struct y ## z ## _struct { \
+		unsigned int y ## z : /*CONSTCOND*/(x) ? 1 : -1; \
+	}
+
 #define __align_up(x, y) __builtin_align_up(x, y)
 #define __align_down(x, y) __builtin_align_down(x, y)
 #define __is_aligned(x, y) __builtin_is_aligned(x, y)

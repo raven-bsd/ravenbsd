@@ -1,0 +1,5 @@
+1796348147.100100: virtio_queue_notify vdev virtio-net-device vq 1
+1796348147.100200: virtqueue_pop vdev virtio-net-device vq 1 num 1
+1796348147.100300: virtqueue_fill vdev virtio-net-device vq 1 index 0 len 60
+1796348147.100400: virtqueue_flush vdev virtio-net-device vq 1 count 1
+1796348147.100500: virtio_notify vdev virtio-net-device vq 1

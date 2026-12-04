@@ -16,12 +16,16 @@ mod program {
     use raven_proto_fs::OpenFlags;
     use raven_rt::entry;
     use raven_scheme::Client;
+    use raven_tty_fixture::block_signal;
 
     const PROC_SIGRECV: usize = 0x4B;
 
     entry!(main);
 
     fn main(_args: raven_rt::Args) -> i32 {
+        // SIGINT is consumed synchronously below; mask it first so the kernel defers the pty
+        // interrupt to the pending queue instead of applying the default terminate action.
+        let _ = block_signal(2);
         let client = Client::new();
         let _ = client.open("pty:slave", u32::from(OpenFlags::READ_WRITE.to_wire()));
         raven_rt::println!("tty-child: ready");

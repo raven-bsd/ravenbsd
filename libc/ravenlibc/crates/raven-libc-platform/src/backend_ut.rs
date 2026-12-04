@@ -583,6 +583,19 @@ fn platform_fchmod_changes_the_open_handle_mode() {
 }
 
 #[test]
+fn platform_chflags_family_reports_eopnotsupp() {
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.file(b"/a", b"x");
+    let platform = Platform::new(fake);
+    let fd = platform.open(b"/a", fcntl::O_RDWR as u32, 0).expect("open");
+    assert_eq!(platform.chflags(b"/a", 0x1), Err(Errno::EOPNOTSUPP));
+    assert_eq!(platform.lchflags(b"/a", 0x1), Err(Errno::EOPNOTSUPP));
+    assert_eq!(platform.fchflags(fd, 0x1), Err(Errno::EOPNOTSUPP));
+    assert_eq!(platform.fchflags(99, 0x1), Err(Errno::EBADF));
+}
+
+#[test]
 fn platform_fchmod_without_a_remembered_path_is_eopnotsupp() {
     let fake = FakeSys::new();
     fake.dir(b"/");
