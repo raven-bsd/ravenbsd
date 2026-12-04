@@ -141,8 +141,23 @@ if ! command -v ld.lld >/dev/null 2>&1; then
     fi
 fi
 
-mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" "$EVIDENCE/cache" || exit 2
 cd "$root" || exit 2
+
+# The harness may run from another directory (a pinned checkout adapter), so
+# every harness input is resolved to an absolute path.
+absolute() {
+    case $1 in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s\n' "$PWD/$1" ;;
+    esac
+}
+WORLD=$(absolute "$WORLD")
+SYSROOT=$(absolute "$SYSROOT")
+PACKAGES_DIR=$(absolute "$PACKAGES_DIR")
+OUT=$(absolute "$OUT")
+RESULTS=$(absolute "$RESULTS")
+EVIDENCE=$(absolute "$EVIDENCE")
+mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" "$EVIDENCE/cache" || exit 2
 
 run_harness() {
     if [ -n "$HARNESS" ]; then
@@ -231,7 +246,10 @@ needs_of() {
             sub(/^needs = \[/, "", line)
             sub(/\]$/, "", line)
             gsub(/[",]/, " ", line)
-            print line
+            count = split(line, names, " ")
+            for (i = 1; i <= count; i++) {
+                if (names[i] != "") print names[i]
+            }
             exit
         }
     ' "$WORLD"
