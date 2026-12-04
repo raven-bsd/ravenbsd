@@ -52,6 +52,8 @@ pub enum Kind {
     Atexit,
     /// `__cxa_atexit(fn, arg, dso)`.
     Cxa,
+    /// `on_exit(fn, arg)`: the handler also receives the process status.
+    OnExit,
 }
 
 /// One exit handler; all addresses are opaque words.

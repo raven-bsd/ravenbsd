@@ -8,6 +8,7 @@
 //! table is an error; the caller must not guess partitions.
 
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// GPT sector size.
@@ -37,6 +38,8 @@ pub enum GptError {
     BadName,
     /// The primary and backup headers disagree.
     BackupMismatch,
+    /// A device read failed or returned a short result.
+    Io,
 }
 
 /// One partition from a validated GPT.
@@ -70,6 +73,17 @@ pub struct Gpt {
     pub partitions: Vec<Partition>,
 }
 
+/// A whole-device source for bounded GPT discovery.
+///
+/// `read_sectors` must fill `buffer` completely with whole sectors starting at
+/// `lba`, or return an error. A short read is an I/O failure.
+pub trait SectorSource {
+    /// Total device length in 512-byte sectors.
+    fn total_sectors(&self) -> u64;
+    /// Read whole sectors starting at `lba` into `buffer`.
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), GptError>;
+}
+
 struct Header {
     current_lba: u64,
     backup_lba: u64,
@@ -80,6 +94,58 @@ struct Header {
     entry_count: u32,
     entry_size: u32,
     entries_crc: u32,
+}
+
+/// Discover a GPT by reading only the sectors it validates.
+///
+/// The read set is the protective MBR, the primary header, the primary entry
+/// array at its declared LBA, the backup header at the last LBA and the backup
+/// entry array at its declared LBA. A 128-entry table with both copies reads
+/// 67 sectors regardless of device size; a 256-entry table reads 131.
+pub fn scan_device<S: SectorSource + ?Sized>(source: &mut S) -> Result<Gpt, GptError> {
+    let total_sectors = source.total_sectors();
+    if total_sectors < 34 {
+        return Err(GptError::TooShort);
+    }
+
+    let mut sector = [0u8; GPT_SECTOR];
+    source.read_sectors(0, &mut sector)?;
+    validate_protective_mbr(&sector)?;
+
+    source.read_sectors(1, &mut sector)?;
+    let primary = parse_header_sector(&sector, 1, total_sectors)?;
+    if primary.backup_lba != total_sectors - 1 {
+        return Err(GptError::BadHeader);
+    }
+    validate_geometry(&primary, total_sectors)?;
+    let primary_entries = read_array(source, &primary, total_sectors)?;
+
+    source.read_sectors(primary.backup_lba, &mut sector)?;
+    let backup = parse_header_sector(&sector, primary.backup_lba, total_sectors)?;
+    if !headers_agree(&primary, &backup) {
+        return Err(GptError::BackupMismatch);
+    }
+    let array_sectors = u64::from(primary.entry_count)
+        .checked_mul(u64::from(primary.entry_size))
+        .ok_or(GptError::BadHeader)?
+        .div_ceil(GPT_SECTOR as u64);
+    let backup_array = primary
+        .backup_lba
+        .checked_sub(array_sectors)
+        .ok_or(GptError::BadHeader)?;
+    if backup.entries_lba != backup_array {
+        return Err(GptError::BadHeader);
+    }
+    let backup_entries = read_array(source, &backup, total_sectors)?;
+    if primary_entries != backup_entries {
+        return Err(GptError::BackupMismatch);
+    }
+
+    let partitions = collect_partitions(&primary, &primary_entries)?;
+    Ok(Gpt {
+        disk_guid: primary.disk_guid,
+        partitions,
+    })
 }
 
 /// Scan a GPT image.
@@ -96,15 +162,7 @@ pub fn scan(disk: &[u8]) -> Result<Gpt, GptError> {
         return Err(GptError::BadHeader);
     }
     let backup = parse_header(disk, primary.backup_lba, total_sectors)?;
-    if backup.current_lba != primary.backup_lba
-        || backup.backup_lba != 1
-        || backup.disk_guid != primary.disk_guid
-        || backup.first_usable != primary.first_usable
-        || backup.last_usable != primary.last_usable
-        || backup.entry_count != primary.entry_count
-        || backup.entry_size != primary.entry_size
-        || backup.entries_crc != primary.entries_crc
-    {
+    if !headers_agree(&primary, &backup) {
         return Err(GptError::BackupMismatch);
     }
     if primary.first_usable > primary.last_usable
@@ -150,20 +208,12 @@ pub fn scan_prefix(prefix: &[u8], total_sectors: u64) -> Result<Gpt, GptError> {
     if primary.current_lba != 1 || primary.backup_lba != total_sectors - 1 {
         return Err(GptError::BadHeader);
     }
-    validate_prefix_geometry(&primary, total_sectors)?;
+    validate_geometry(&primary, total_sectors)?;
     let entries = entry_array(prefix, &primary)?;
 
     if primary.backup_lba < prefix_sectors {
         let backup = parse_header(prefix, primary.backup_lba, total_sectors)?;
-        if backup.current_lba != primary.backup_lba
-            || backup.backup_lba != 1
-            || backup.disk_guid != primary.disk_guid
-            || backup.first_usable != primary.first_usable
-            || backup.last_usable != primary.last_usable
-            || backup.entry_count != primary.entry_count
-            || backup.entry_size != primary.entry_size
-            || backup.entries_crc != primary.entries_crc
-        {
+        if !headers_agree(&primary, &backup) {
             return Err(GptError::BackupMismatch);
         }
         let backup_entries = entry_array(prefix, &backup)?;
@@ -190,7 +240,7 @@ fn validate_protective_mbr(disk: &[u8]) -> Result<(), GptError> {
     Ok(())
 }
 
-fn validate_prefix_geometry(header: &Header, total_sectors: u64) -> Result<(), GptError> {
+fn validate_geometry(header: &Header, total_sectors: u64) -> Result<(), GptError> {
     if header.first_usable < 2
         || header.first_usable > header.last_usable
         || header.last_usable >= total_sectors
@@ -261,6 +311,24 @@ fn parse_header(disk: &[u8], lba: u64, total_sectors: u64) -> Result<Header, Gpt
     let sector = disk
         .get(offset..offset + GPT_SECTOR)
         .ok_or(GptError::BadHeader)?;
+    let header = parse_header_sector(sector, lba, total_sectors)?;
+    let array_len = (header.entry_count as usize)
+        .checked_mul(header.entry_size as usize)
+        .ok_or(GptError::BadHeader)?;
+    let array_offset = usize::try_from(header.entries_lba)
+        .map_err(|_| GptError::BadHeader)?
+        .checked_mul(GPT_SECTOR)
+        .ok_or(GptError::BadHeader)?;
+    if array_offset
+        .checked_add(array_len)
+        .is_none_or(|end| end > disk.len())
+    {
+        return Err(GptError::BadHeader);
+    }
+    Ok(header)
+}
+
+fn parse_header_sector(sector: &[u8], lba: u64, total_sectors: u64) -> Result<Header, GptError> {
     if sector.get(..8) != Some(GPT_SIGNATURE) {
         return Err(GptError::BadHeader);
     }
@@ -307,19 +375,6 @@ fn parse_header(disk: &[u8], lba: u64, total_sectors: u64) -> Result<Header, Gpt
     {
         return Err(GptError::BadHeader);
     }
-    let array_len = (entry_count as usize)
-        .checked_mul(entry_size as usize)
-        .ok_or(GptError::BadHeader)?;
-    let array_offset = usize::try_from(entries_lba)
-        .map_err(|_| GptError::BadHeader)?
-        .checked_mul(GPT_SECTOR)
-        .ok_or(GptError::BadHeader)?;
-    if array_offset
-        .checked_add(array_len)
-        .is_none_or(|end| end > disk.len())
-    {
-        return Err(GptError::BadHeader);
-    }
     Ok(Header {
         current_lba,
         backup_lba,
@@ -331,6 +386,42 @@ fn parse_header(disk: &[u8], lba: u64, total_sectors: u64) -> Result<Header, Gpt
         entry_size,
         entries_crc,
     })
+}
+
+fn headers_agree(primary: &Header, backup: &Header) -> bool {
+    backup.current_lba == primary.backup_lba
+        && backup.backup_lba == 1
+        && backup.disk_guid == primary.disk_guid
+        && backup.first_usable == primary.first_usable
+        && backup.last_usable == primary.last_usable
+        && backup.entry_count == primary.entry_count
+        && backup.entry_size == primary.entry_size
+        && backup.entries_crc == primary.entries_crc
+}
+
+fn read_array<S: SectorSource + ?Sized>(
+    source: &mut S,
+    header: &Header,
+    total_sectors: u64,
+) -> Result<Vec<u8>, GptError> {
+    let length = (header.entry_count as usize)
+        .checked_mul(header.entry_size as usize)
+        .ok_or(GptError::BadHeader)?;
+    let sectors = length.div_ceil(GPT_SECTOR);
+    let end = header
+        .entries_lba
+        .checked_add(sectors as u64)
+        .ok_or(GptError::BadHeader)?;
+    if end > total_sectors {
+        return Err(GptError::BadHeader);
+    }
+    let mut array = vec![0u8; sectors * GPT_SECTOR];
+    source.read_sectors(header.entries_lba, &mut array)?;
+    array.truncate(length);
+    if crc32(&array) != header.entries_crc {
+        return Err(GptError::BadEntryCrc);
+    }
+    Ok(array)
 }
 
 fn entry_array<'a>(disk: &'a [u8], header: &Header) -> Result<&'a [u8], GptError> {

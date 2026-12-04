@@ -38,6 +38,7 @@ struct crypt_data {
 char *crypt(const char *, const char *);
 char *crypt_r(const char *, const char *, struct crypt_data *);
 
+
 __END_DECLS
 
 #endif
