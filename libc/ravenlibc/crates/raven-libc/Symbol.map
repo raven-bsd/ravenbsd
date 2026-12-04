@@ -1518,6 +1518,7 @@ RAVEN_1.0 {
 		__cxa_thread_atexit_impl;
 		__stack_chk_guard;
 		atexit;
+		on_exit;
 		# --- dl ---
 		dladdr;
 		dlclose;
@@ -1682,8 +1683,10 @@ RAVEN_1.0 {
 		pthread_rwlock_unlock;
 		pthread_rwlock_wrlock;
 		pthread_rwlockattr_destroy;
+		pthread_rwlockattr_getkind_np;
 		pthread_rwlockattr_getpshared;
 		pthread_rwlockattr_init;
+		pthread_rwlockattr_setkind_np;
 		pthread_rwlockattr_setpshared;
 		pthread_setaffinity_np;
 		pthread_setattr_default_np;
@@ -1975,6 +1978,8 @@ RAVEN_1.0 {
 		chflags;
 		fchflags;
 		lchflags;
+		# --- K641 single-threaded flag ---
+		__libc_single_threaded;
 };
 
 RAVENprivate_1.0 {

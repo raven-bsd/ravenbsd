@@ -1,0 +1,17 @@
+Reason: platform: Raven has no native ENONET; the Linux old-kernel SO_DETACH_FILTER typo workaround does not apply, and the capture path is unchanged
+Class: platform
+--- a/pcap-linux.c
++++ b/pcap-linux.c
+@@ -5707,7 +5707,12 @@
+ 	 * Also ignore ENONET, as a lot of kernel versions had a
+ 	 * typo where ENONET, rather than ENOENT, was returned.
+ 	 */
++#ifdef ENONET
+ 	if (ret == -1 && errno != ENOENT && errno != ENONET)
++#else
++	/* No native ENONET; the old-kernel typo workaround does not apply. */
++	if (ret == -1 && errno != ENOENT)
++#endif
+ 		return -1;
+ 	return 0;
+ }

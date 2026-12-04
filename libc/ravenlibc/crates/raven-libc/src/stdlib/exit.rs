@@ -34,6 +34,7 @@ pub extern "C" fn exit(status: c_int) -> ! {
     // The donor's order: the calling thread's C++ `thread_local` destructors first, then the
     // process `atexit` table (which includes the loader finaliser), then the stdio cleanup.
     crate::atexit_thread::thread_call_dtors();
+    crate::exit_registry::set_exit_status(status);
     __rl_funcs_on_exit();
     __rl_stdio_exit();
     io_core::_exit::_exit(status)

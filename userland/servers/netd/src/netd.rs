@@ -393,6 +393,8 @@ struct SocketFile {
     /// available core; every other socket keeps this empty and uses `interface`/`socket`.
     listeners: Vec<(Interface, SocketId)>,
     listener: bool,
+    /// Backlog requested by `listen`; reused when a wildcard listener reaches a late NIC.
+    listen_backlog: u16,
     path_endpoint: Endpoint,
     local: Endpoint,
     remote: Option<Endpoint>,
@@ -416,6 +418,7 @@ impl SocketFile {
             socket: None,
             listeners: Vec::new(),
             listener: false,
+            listen_backlog: 0,
             path_endpoint,
             local: if icmp {
                 Endpoint::default()
@@ -445,6 +448,7 @@ impl SocketFile {
             socket: Some(accepted.socket),
             listeners: Vec::new(),
             listener: false,
+            listen_backlog: 0,
             path_endpoint: accepted.local,
             local: accepted.local,
             remote: accepted.remote,
@@ -558,6 +562,53 @@ impl<D: Device> Netd<D> {
         self.attach_nic_with_filter(device, config, now_ms, None);
     }
 
+    /// Register every wildcard listener that predates the NIC core.
+    ///
+    /// FreeBSD demultiplexes one wildcard PCB across all interfaces. Raven keeps one core per
+    /// interface, so a listener created before eth0 exists would otherwise stay loopback-only.
+    /// The original `listen` already returned success to the caller, so a late attach has no
+    /// error channel; the same port and `SO_REUSEADDR` flag make the NIC registration identical
+    /// to the one `listen` would have made had the core been present.
+    fn register_late_wildcard_listeners(&mut self) {
+        let pending: Vec<(u64, u16, u16, bool)> = self
+            .files
+            .iter()
+            .filter_map(|(file, state)| match state {
+                File::Socket(socket)
+                    if socket.listener
+                        && socket.local.ip == [0, 0, 0, 0]
+                        && !socket
+                            .listeners
+                            .iter()
+                            .any(|(interface, _)| *interface == Interface::Nic) =>
+                {
+                    Some((
+                        *file,
+                        socket.local.port,
+                        socket.listen_backlog,
+                        socket.reuse_addr,
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        for (file, port, backlog, reuse_addr) in pending {
+            if port == 0 {
+                continue;
+            }
+            let created = self.core_mut(Interface::Nic).tcp_listen_reuse(
+                port,
+                usize::from(backlog),
+                reuse_addr,
+            );
+            if let Ok(id) = created
+                && let Some(File::Socket(socket)) = self.files.get_mut(&file)
+            {
+                socket.listeners.push((Interface::Nic, id));
+            }
+        }
+    }
+
     /// Attach the NIC with a packet-filter policy on `eth0`.
     pub fn attach_nic_with_filter<N: Device + 'static>(
         &mut self,
@@ -582,6 +633,7 @@ impl<D: Device> Netd<D> {
             let _ = core.try_enable_dhcp();
         }
         self.nic = Some(Box::new(core));
+        self.register_late_wildcard_listeners();
         self.nic_config = Some(config);
         self.nic_lease = None;
         self.nic_dns.clear();
@@ -1409,6 +1461,7 @@ impl<D: Device> Netd<D> {
         socket.interface = primary_interface;
         socket.listeners = created;
         socket.listener = true;
+        socket.listen_backlog = backlog;
         socket.local.port = port;
         socket.bound = true;
         self.apply_options(file);

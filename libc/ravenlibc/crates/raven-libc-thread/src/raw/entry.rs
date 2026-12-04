@@ -18,6 +18,7 @@ core::arch::global_asm!(
     .type __rl_thread_entry,@function
 __rl_thread_entry:
     and rsp, -16
+    sub rsp, 8
     xor ebp, ebp
     jmp qword ptr [rdi]
     .size __rl_thread_entry, . - __rl_thread_entry

@@ -145,6 +145,7 @@ pub(crate) const MAX_CSTR: usize = 1024 * 1024;
 /// The maximum size of a caller buffer the shell copies a name into.
 pub(crate) const MAX_NAME: usize = 4096;
 
+pub mod __libc_single_threaded;
 pub mod addmntent;
 pub mod b64_ntop;
 pub mod b64_pton;

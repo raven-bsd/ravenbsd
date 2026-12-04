@@ -15,7 +15,7 @@ use raven_libc_abi::socket::{
 };
 use raven_proto_net::{Call, Endpoint, Shutdown as WireShutdown, SockOpt};
 
-use crate::addr::{SockAddr, parse_sockaddr, write_sockaddr};
+use crate::addr::{SockAddr, parse_sockaddr, write_sockaddr, write_unnamed_unix};
 use crate::block::Deadline;
 use crate::flags;
 use crate::msg::{gather, total_len};
@@ -303,7 +303,18 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             }
             // Opening `net:tcp/<endpoint>` selects the interface; the scheme still needs the
             // explicit `CONNECT` that starts the handshake.
-            self.backend.call(sock, Call::Connect(endpoint))?;
+            if let Err(error) = self.backend.call(sock, Call::Connect(endpoint)) {
+                // A closed loopback port is refused inside the sender's context. FreeBSD
+                // `tcp_usr_connect` still reports EINPROGRESS for a nonblocking connect and
+                // leaves ECONNREFUSED in `so_error` for the next poll/SO_ERROR; keep that
+                // verdict when the server has already torn the socket down.
+                if error == Errno::ECONNREFUSED && (nonblock || rec.nonblock) {
+                    rec.state = SocketState::Connecting;
+                    rec.so_error = i32::from(Errno::ECONNREFUSED.0);
+                    return Err(Errno::EINPROGRESS);
+                }
+                return Err(error);
+            }
             self.fds.event(info.ofd, sock);
             rec.peer = Some(endpoint);
             if nonblock || rec.nonblock {
@@ -825,11 +836,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         let table = self.table.borrow();
         let rec = table.get(info.ofd).ok_or(Errno::ENOTSOCK)?;
         if rec.domain == AF_UNIX {
-            let unnamed = SockAddr::Un {
-                path: [0u8; 108],
-                len: 0,
-            };
-            return Ok(write_sockaddr(&unnamed, out));
+            return Ok(write_unnamed_unix(out));
         }
         let local = if let Some(local) = rec.local {
             Some(local)
@@ -860,11 +867,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             if rec.state != SocketState::Connected {
                 return Err(Errno::ENOTCONN);
             }
-            let unnamed = SockAddr::Un {
-                path: [0u8; 108],
-                len: 0,
-            };
-            return Ok(write_sockaddr(&unnamed, out));
+            return Ok(write_unnamed_unix(out));
         }
         let peer = if let Some(peer) = rec.peer {
             Some(peer)
@@ -952,6 +955,12 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             return Ok(12);
         }
         if level == SOL_SOCKET && name == SO_ERROR {
+            if rec.so_error != 0 {
+                let value = rec.so_error;
+                rec.so_error = 0;
+                rec.state = SocketState::Open;
+                return opts::write_i32(out, value);
+            }
             // The pending error lives in netd/`raven-tcpip`; read it once and let the server
             // clear it (`FreeBSD sogetopt`). The cached value is the blocking-connect result and
             // must not mask a deferred refusal with a zero default.
@@ -962,12 +971,16 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                         Call::GetSockOpt {
                             opt: SockOpt::Error,
                         },
-                    )? {
-                        CallReply::Value(value) => value,
+                    ) {
+                        Ok(CallReply::Value(value)) => value,
+                        // The refusal tore the server socket down; the cached verdict is the
+                        // only remaining copy of `so_error`.
+                        Err(_) if rec.so_error != 0 => rec.so_error,
+                        Err(error) => return Err(error),
                         _ => return Err(Errno::EPROTO),
                     }
                 }
-                None => 0,
+                None => rec.so_error,
             };
             rec.so_error = 0;
             if value != 0 {

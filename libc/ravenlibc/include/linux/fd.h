@@ -72,4 +72,51 @@ struct floppy_max_errors {
 #define FDSETMAXERRS	_IOW(2, 0x4c, struct floppy_max_errors)
 #define FDGETMAXERRS	_IOR(2, 0x0e, struct floppy_max_errors)
 
+#define FDRESET		_IO(2, 0x54)
+#define FDRAWCMD	_IO(2, 0x58)
+#define FDEJECT		_IO(2, 0x5a)
+
+#define FD_RAW_READ		1
+#define FD_RAW_WRITE		2
+#define FD_RAW_NO_MOTOR		4
+#define FD_RAW_DISK_CHANGE	4
+#define FD_RAW_INTR		8
+#define FD_RAW_SPIN		0x10
+#define FD_RAW_NO_MOTOR_AFTER	0x20
+#define FD_RAW_NEED_DISK	0x40
+#define FD_RAW_NEED_SEEK	0x80
+#define FD_RAW_MORE		0x100
+#define FD_RAW_STOP_IF_FAILURE	0x200
+#define FD_RAW_STOP_IF_SUCCESS	0x400
+#define FD_RAW_SOFTFAILURE	0x800
+#define FD_RAW_FAILURE		0x10000
+#define FD_RAW_HARDFAILURE	0x20000
+#define FD_RAW_CMD_SIZE		16
+#define FD_RAW_REPLY_SIZE	16
+#define FD_RAW_CMD_FULLSIZE	(FD_RAW_CMD_SIZE + 1 + FD_RAW_REPLY_SIZE)
+
+struct floppy_raw_cmd {
+	unsigned int flags;
+	void *data;
+	char *kernel_data;
+	struct floppy_raw_cmd *next;
+	long length;
+	long phys_length;
+	int buffer_length;
+	unsigned char rate;
+	unsigned char cmd_count;
+	union {
+		struct {
+			unsigned char cmd[FD_RAW_CMD_SIZE];
+			unsigned char reply_count;
+			unsigned char reply[FD_RAW_REPLY_SIZE];
+		};
+		unsigned char fullcmd[FD_RAW_CMD_FULLSIZE];
+	};
+	int track;
+	int resultcode;
+	int reserved1;
+	int reserved2;
+};
+
 #endif /* _LINUX_FD_H */
