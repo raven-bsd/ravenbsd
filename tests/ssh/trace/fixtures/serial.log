@@ -1,0 +1,6 @@
+1796348100.000000 svcd: getty up
+1796348100.010000 netd: tx-debug send len=500 free=7 inflight=1 cons_seen=1 tx_cons=2
+1796348147.000000 K432-TRACE-BEGIN
+1796348147.100000 netd: tx-debug send len=60 free=7 inflight=1 cons_seen=12 tx_cons=13
+1796348147.110000 virtio-net: irq tx fired=3 isr=0x1 tx=14 rx=12
+1796348147.200000 K432-TRACE-END
