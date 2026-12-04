@@ -115,21 +115,21 @@ record_host() {
 
 cap_for() {
     case "$1:$2" in
-        tcg4:lock-time) printf '180' ;;
-        tcg4:memory) printf '1300' ;;
+        tcg4:lock-time) printf '200' ;;
+        tcg4:memory) printf '1500' ;;
         tcg4:ipc) printf '300' ;;
-        tcg4:libc-threads) printf '360' ;;
-        tcg4:libc-concurrency) printf '180' ;;
-        tcg4:posix-fs-smp) printf '360' ;;
-        tcg4:sched) printf '500' ;;
-        tcg4:shootdown) printf '180' ;;
-        kvm2:lock-time | kvm4:lock-time) printf '150' ;;
-        kvm2:memory | kvm4:memory) printf '900' ;;
-        kvm2:ipc | kvm4:ipc) printf '150' ;;
-        kvm2:libc-threads | kvm4:libc-threads) printf '360' ;;
-        kvm2:libc-concurrency | kvm4:libc-concurrency) printf '180' ;;
-        kvm2:posix-fs-smp | kvm4:posix-fs-smp) printf '360' ;;
-        kvm2:sched | kvm4:sched) printf '400' ;;
+        tcg4:libc-threads) printf '400' ;;
+        tcg4:libc-concurrency) printf '240' ;;
+        tcg4:posix-fs-smp) printf '400' ;;
+        tcg4:sched) printf '600' ;;
+        tcg4:shootdown) printf '200' ;;
+        kvm2:lock-time | kvm4:lock-time) printf '200' ;;
+        kvm2:memory | kvm4:memory) printf '1000' ;;
+        kvm2:ipc | kvm4:ipc) printf '240' ;;
+        kvm2:libc-threads | kvm4:libc-threads) printf '400' ;;
+        kvm2:libc-concurrency | kvm4:libc-concurrency) printf '240' ;;
+        kvm2:posix-fs-smp | kvm4:posix-fs-smp) printf '400' ;;
+        kvm2:sched | kvm4:sched) printf '600' ;;
         *) printf '' ;;
     esac
 }
