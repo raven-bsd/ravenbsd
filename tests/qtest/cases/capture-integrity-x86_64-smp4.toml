@@ -11,7 +11,6 @@ profile = "base"
 timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/capture-integrity/build.sh"]
 initfs = "build/fixtures/capture-integrity/initfs.img"
-qemu_extra = ["-smp", "4"]
 boot_cmdline = "console=ttyS0 test-exit=1 s32-capturecheck"
 expect_exit = "success"
 
