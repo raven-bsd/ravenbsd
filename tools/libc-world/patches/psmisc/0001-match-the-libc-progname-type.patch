@@ -1,0 +1,13 @@
+Reason: platform: psmisc redeclares __progname with the wrong constness; the libc declares char *
+Class: platform
+--- a/src/pstree.c
++++ b/src/pstree.c
+@@ -62,7 +62,7 @@
+ typedef void* security_context_t; /* DUMMY to remove most ifdefs */
+ #endif /* !WITH_SELINUX && !WITH_APPARMOR  */
+ 
+-extern const char *__progname;
++extern char *__progname;
+ 
+ #define PROC_BASE    "/proc"
+ 

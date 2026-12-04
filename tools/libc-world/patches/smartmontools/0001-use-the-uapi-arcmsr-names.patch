@@ -1,0 +1,30 @@
+Reason: platform: the Linux cciss UAPI spells the ARCMSR ioctl constants without the IOCTL infix
+Class: platform
+--- a/dev_areca.cpp
++++ b/dev_areca.cpp
+@@ -111,11 +111,11 @@
+ 
+   static const unsigned int cmds[ARCMSR_CMD_TOTAL] =
+   {
+-    ARCMSR_IOCTL_READ_RQBUFFER,
+-    ARCMSR_IOCTL_WRITE_WQBUFFER,
+-    ARCMSR_IOCTL_CLEAR_RQBUFFER,
+-    ARCMSR_IOCTL_CLEAR_WQBUFFER,
+-    ARCMSR_IOCTL_RETURN_CODE_3F
++    ARCMSR_READ_RQBUFFER,
++    ARCMSR_WRITE_WQBUFFER,
++    ARCMSR_CLEAR_RQBUFFER,
++    ARCMSR_CLEAR_WQBUFFER,
++    ARCMSR_RETURN_CODE_3F
+   };
+ 
+   int ioctlreturn = 0;
+@@ -229,7 +229,7 @@
+   // Deal with the different error cases
+   if ( arcmsr_cmd == ARCMSR_RETURN_CODE_3F )
+   {
+-    // Silence the ARCMSR_IOCTL_RETURN_CODE_3F's error, no pout(...)
++    // Silence the ARCMSR_RETURN_CODE_3F's error, no pout(...)
+     return -4;
+   }
+ 

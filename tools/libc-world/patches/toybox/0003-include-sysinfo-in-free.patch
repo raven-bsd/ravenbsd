@@ -1,0 +1,12 @@
+Reason: platform: toybox free.c uses struct sysinfo and sysinfo() without including <sys/sysinfo.h>
+Class: platform
+--- a/toys/other/free.c
++++ b/toys/other/free.c
+@@ -19,6 +19,7 @@
+ 
+ #define FOR_free
+ #include "toys.h"
++#include <sys/sysinfo.h>
+ 
+ GLOBALS(
+   unsigned bits;
