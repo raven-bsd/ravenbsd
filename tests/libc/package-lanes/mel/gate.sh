@@ -24,6 +24,7 @@
 #   K648_EVIDENCE     evidence directory (default: prjmgmt .../K648)
 #   K648_RESULTS      libc-world results directory (default: <evidence>/results)
 #   K648_OUT          private build tree (default: /media/bo/Rustworx/work/k648-build)
+#   K648_STEP_TIMEOUT per build-step cap in seconds (default: 1800)
 #   K648_CARGO        cargo command (default: cargo)
 #   K648_LIBC_WORLD   prebuilt libc-world binary, read-only pinned K600 input
 #   K648_HARNESS_REV  harness revision recorded when K648_LIBC_WORLD is set
@@ -32,7 +33,7 @@
 set -u
 
 LANE_PACKAGES="ruby php-cli rustc-cargo llvm"
-STEP_TIMEOUT=600
+STEP_TIMEOUT=${K648_STEP_TIMEOUT:-1800}
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
