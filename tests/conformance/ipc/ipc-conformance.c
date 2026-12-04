@@ -431,14 +431,26 @@ static void test_fifo(void) {
         close(no_reader);
     }
 
+    int sync[2];
+    if (pipe(sync) != 0) {
+        fail_row("fifo", "sync pipe failed", errno);
+        unlink(path);
+        return;
+    }
     pid_t child = fork();
     int status = -1;
     if (child == 0) {
+        close(sync[0]);
         errno = 0;
         int cr = open(path, O_RDONLY);
         if (cr < 0) {
             _exit(64 + (errno & 0x3f));
         }
+        char ready = 'R';
+        if (write(sync[1], &ready, 1) != 1) {
+            _exit(160);
+        }
+        close(sync[1]);
         char received = 0;
         errno = 0;
         if (read(cr, &received, 1) != 1) {
@@ -446,6 +458,16 @@ static void test_fifo(void) {
         }
         _exit(received == 'F' ? 0 : 128);
     }
+    close(sync[1]);
+    char ready = 0;
+    if (child > 0 && read(sync[0], &ready, 1) != 1) {
+        (void)waitpid(child, &status, 0);
+        row("fifo", 0, "child did not reach the read open");
+        close(sync[0]);
+        unlink(path);
+        return;
+    }
+    close(sync[0]);
     errno = 0;
     int pw = open(path, O_WRONLY);
     int pw_errno = errno;
