@@ -272,7 +272,7 @@ build_package() {
         pigz) artifact=$OUT/$ARCH/pigz/src/pigz ;;
         toybox) artifact=$OUT/$ARCH/toybox/src/toybox ;;
     esac
-    if [ "$status" = "built" ] && [ -n "$artifact" ] && [ ! -x "$artifact" ]; then
+    if [ "$status" = "built" ] && [ -n "$artifact" ] && [ ! -s "$artifact" ]; then
         status=missing-binary
     fi
     printf '%s\t%s\texit=%s\n' "$package" "$status" "$rc" | tee -a "$EVIDENCE/results.tsv"
