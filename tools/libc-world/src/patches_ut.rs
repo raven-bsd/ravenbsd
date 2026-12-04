@@ -196,6 +196,26 @@ fn patches_apply_in_order() {
 }
 
 #[test]
+fn a_patch_for_a_missing_target_is_skipped() {
+    if !require(&["patch"]) {
+        return;
+    }
+    let temp = TempDir::new("patch-missing-target");
+    let src = temp.join("src");
+    fs::create_dir_all(&src).expect("src");
+    let patches = temp.join("patches");
+    write(
+        &patches.join("fixture.patch"),
+        &format!(
+            "{}--- a/toys/lsb/missing.c\n+++ b/toys/lsb/missing.c\n@@ -1 +1 @@\n-one\n+two\n",
+            header("fixture package", "platform")
+        ),
+    );
+    let applied = apply_all("patch", &patches, &src).expect("skip");
+    assert!(applied.is_empty());
+}
+
+#[test]
 fn apply_all_counts_classes() {
     if !require(&["patch"]) {
         return;

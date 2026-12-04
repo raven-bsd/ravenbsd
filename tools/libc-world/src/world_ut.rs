@@ -631,3 +631,15 @@ fn the_shipped_world_has_two_hundred_rows() {
     assert_eq!(world.package("pcre2").expect("pcre2").n, 100);
     assert_eq!(world.package("toybox").expect("toybox").n, 7);
 }
+
+#[test]
+fn the_shipped_world_carries_the_recovered_rows() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libc/ravenlibc/world.toml");
+    let world = World::load(&path).expect("world.toml");
+    world.validate().expect("valid world.toml");
+    assert!(world.package("libcap").is_some(), "missing `libcap`");
+    assert!(world.package("popt").is_some(), "missing `popt`");
+    assert_eq!(world.package("libcap").expect("libcap").build, "mk");
+    assert_eq!(world.package("popt").expect("popt").build, "ac");
+}

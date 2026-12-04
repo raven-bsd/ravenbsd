@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_proto_block::{
     BlockInfo, MAX_SECTORS, Op, REPLY_HEADER_LEN, REQUEST_HEADER_LEN, Request, SECTOR_SIZE,
-    decode_reply,
+    decode_reply, reply_capacity,
 };
 use raven_scheme::Client;
 
@@ -79,12 +79,18 @@ impl RemoteDisk {
             .encode(self.request.get_mut(..end).ok_or(Errno::EINVAL)?)
             .map_err(|_| Errno::EINVAL)?;
         let flags = if writable { OPEN_READ_WRITE } else { OPEN_READ };
+        let capacity = reply_capacity(op, count).map_err(|_| Errno::EINVAL)?;
         let handle = self.client.open(&self.path, flags)?;
-        let result = self
-            .client
-            .call(handle, &self.request[..length], &mut self.response);
+        let result = self.client.call(
+            handle,
+            &self.request[..length],
+            self.response.get_mut(..capacity).ok_or(Errno::EINVAL)?,
+        );
         let _ = self.client.close(handle);
         let length = result?;
+        if length > capacity {
+            return Err(Errno::EPROTO);
+        }
         let (status, payload) = decode_reply(self.response.get(..length).ok_or(Errno::EPROTO)?)
             .map_err(|_| Errno::EPROTO)?;
         if status != 0 {

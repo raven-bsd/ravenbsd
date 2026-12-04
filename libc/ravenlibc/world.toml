@@ -4048,3 +4048,42 @@ flag_notes = { "--disable-runtime" = "platform: the target has no IDNA runtime (
 make_args = []
 jobs_make = 4
 tests = "none"
+
+[[package]]
+n = 220
+name = "libcap"
+tier = 2
+build = "mk"
+version = "2.78"
+url = "http://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_2.78.orig.tar.xz"
+sha256 = "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11"
+tarball = "libcap2_2.78.orig.tar.xz"
+needs = []
+optional = false
+stresses = "`capget`, `capset`, `syscall`"
+configure = []
+flag_notes = {}
+make_args = ["BUILD_CC=cc", "prefix=/usr", "lib=lib", "PTHREADS=no"]
+make_dir = "libcap"
+install = true
+install_args = ["prefix=/usr", "lib=lib"]
+jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 221
+name = "popt"
+tier = 2
+build = "ac"
+version = "1.19"
+url = "http://deb.debian.org/debian/pool/p/popt/popt_1.19+dfsg.orig.tar.xz"
+sha256 = "4cd0cd2963d0c4078f65949599d97135c15ee6c09cf3a36a9a1b2753025bb06b"
+tarball = "popt_1.19+dfsg.orig.tar.xz"
+needs = []
+optional = false
+stresses = "option parsing, shared library"
+configure = []
+flag_notes = {}
+make_args = []
+jobs_make = 4
+tests = "none"

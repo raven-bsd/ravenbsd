@@ -1,0 +1,15 @@
+Reason: platform: nmap links its bundled libdnet as a private convenience archive (src/.libs/libdnet.a); the shared-by-default configure flags propagate through AC_CONFIG_SUBDIRS and leave only libdnet.so, so the link cannot find the archive. Keep the bundled sub-build static while the installed product libraries remain shared.
+Class: platform
+--- a/configure
++++ b/configure
+@@ -10226,6 +10226,10 @@
+     fi
+ 
+     # The recursion is here.
++    case "$ac_dir" in
++    libdnet-stripped)
++      ac_sub_configure_args=`printf "%s\n" "$ac_sub_configure_args" | sed -e "s/--enable-shared//g" -e "s/--disable-static//g"`' --enable-static --disable-shared' ;;
++    esac
+     if test -n "$ac_sub_configure"; then
+       # Make the cache file name correct relative to the subdirectory.
+       case $cache_file in
