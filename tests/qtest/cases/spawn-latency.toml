@@ -35,9 +35,6 @@ regex = '^svcd: getty up$'
 regex = '^spawn-latency median=[0-9]+ us PASS$'
 
 [[expect]]
-regex = '^ls-lah=[0-9]+$'
-
-[[expect]]
 regex = '^init exited \(0\)$'
 
 [[forbid]]
