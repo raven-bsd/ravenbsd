@@ -21,8 +21,8 @@ extern crate std;
 // `PROC_WAIT`.
 //
 // Two image sources are supported: the read-only initfs archive (zero-copy segment mapping) and
-// bytes read from a `file:` path (bounded copy into a memory object, then segment mapping). The
-// latter is how root services start from a UFS root.
+// an image read from a `file:` path straight into its memory object (no whole-file staging copy).
+// The latter is how root services start from a UFS root.
 //
 // PG-49 adds `PT_INTERP`: an `ET_DYN` interpreter is loaded at INTERP_BASE, the main image at
 // MAIN_PIE_BASE when it is `ET_DYN`, and the first thread starts at the interpreter entry with
@@ -477,29 +477,106 @@ where
     if size > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let mut image = alloc_crate::vec![0u8; size];
-    read_exact_into(&mut image, &mut read)?;
-    let (main, main_steps, main_bias) = plan_image(&image, false)?;
+    if size == 0 {
+        return Err(SpawnError::BadElf(ElfError::TooShort));
+    }
+    let page_len = size
+        .checked_add(PAGE as usize - 1)
+        .ok_or(SpawnError::TooLarge)?
+        / PAGE as usize
+        * PAGE as usize;
+    let object = sys.memobj_create(page_len).map_err(SpawnError::Sys)?;
+    let scratch_flags = map::pack(prot::READ | prot::WRITE, map::SHARED);
+    let scratch = match sys.map(Handle::SELF_PROC, object, 0, 0, page_len, scratch_flags) {
+        Ok(address) => address,
+        Err(error) => {
+            let _ = sys.handle_close(object);
+            return Err(SpawnError::Sys(error));
+        }
+    };
+    let result = {
+        // SAFETY: `scratch` is a writable `SELF_PROC` mapping of `page_len` bytes in this
+        // process, so the first `size <= page_len` bytes are a live mutable slice. The mapping
+        // stays alive until `spawn_elf` returns because the planned `Elf` borrows it.
+        let data = unsafe { core::slice::from_raw_parts_mut(scratch as *mut u8, size) };
+        spawn_mapped_object_image(
+            data,
+            &mut read,
+            &mut interpreter,
+            object,
+            path,
+            options,
+            exec,
+            sys,
+        )
+    };
+    let _ = sys.unmap(Handle::SELF_PROC, scratch, page_len);
+    result
+}
+
+/// Fill a mapped object from the opened image and spawn it.
+///
+/// `object` ownership passes to [`spawn_elf`] on success; every failure before that closes it.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[allow(clippy::too_many_arguments)] // the mapped bytes, source readers, entry state and syscall sink
+fn spawn_mapped_object_image<S, F, I>(
+    data: &mut [u8],
+    read: &mut F,
+    interpreter: &mut I,
+    object: Handle,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    exec: Option<(Handle, bool)>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError>
+where
+    S: Sys,
+    F: FnMut(&mut [u8]) -> Result<usize, Errno>,
+    I: FnMut(&str) -> Result<Vec<u8>, SpawnError>,
+{
+    if let Err(error) = read_exact_into(data, read) {
+        let _ = sys.handle_close(object);
+        return Err(error);
+    }
+    let (main, main_steps, main_bias) = match plan_image(data, false) {
+        Ok(planned) => planned,
+        Err(error) => {
+            let _ = sys.handle_close(object);
+            return Err(error);
+        }
+    };
     let mut interpreter_data: Option<Vec<u8>> = None;
     if let Some(interp_path) = main.interp() {
-        let data = interpreter(interp_path)?;
-        if data.len() > MAX_FILE_IMAGE {
-            return Err(SpawnError::TooLarge);
+        match interpreter(interp_path) {
+            Ok(data) if data.len() <= MAX_FILE_IMAGE => interpreter_data = Some(data),
+            Ok(_) => {
+                let _ = sys.handle_close(object);
+                return Err(SpawnError::TooLarge);
+            }
+            Err(error) => {
+                let _ = sys.handle_close(object);
+                return Err(error);
+            }
         }
-        interpreter_data = Some(data);
     }
     let interp = match (main.interp(), interpreter_data.as_deref()) {
-        (Some(_), Some(data)) => {
-            let (elf, steps, bias) = plan_image(data, true)?;
-            Some((elf, steps, ImageSource::Bytes(data), bias))
+        (Some(_), Some(data)) => match plan_image(data, true) {
+            Ok((elf, steps, bias)) => Some((elf, steps, ImageSource::Bytes(data), bias)),
+            Err(error) => {
+                let _ = sys.handle_close(object);
+                return Err(error);
+            }
+        },
+        (Some(_), None) => {
+            let _ = sys.handle_close(object);
+            return Err(SpawnError::NotFound);
         }
-        (Some(_), None) => return Err(SpawnError::NotFound),
         (None, _) => None,
     };
     spawn_elf(
         &main,
         main_steps,
-        ImageSource::Bytes(&image),
+        ImageSource::Object(object),
         main_bias,
         interp,
         None,
@@ -584,10 +661,60 @@ pub fn read_file_handle_at(file: Handle) -> Result<Vec<u8>, SpawnError> {
     })
 }
 
+/// Spawn the persistent-root executable at `path` straight into its final memory object.
+///
+/// The path is opened once read-only, `FSTAT` on that handle bounds the image, every byte is
+/// read with `PREAD` into the mapped object, and the ELF plan and mappings are built from that
+/// same object. No whole-file staging buffer is allocated and no second full-file copy is made.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn spawn_file_image_with<S: Sys>(
+    path: &str,
+    options: &SpawnOptions<'_>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let client = Client::new();
+    let file = open_image_file(&client, path)?;
+    let result = spawn_open_image_with(&client, file, path, options, None, sys);
+    let _ = client.close(file);
+    result
+}
+
+/// Spawn an open image handle directly into a memory object.
+///
+/// `FSTAT`, every `PREAD` and the credential transition all use `file`, so the loaded image is
+/// the same open-file description the kernel checks. `nosuid` is present only on the exec path.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+fn spawn_open_image_with<S: Sys>(
+    client: &Client,
+    file: Handle,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    nosuid: Option<bool>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let size = image_size(client, file)?;
+    let mut offset = 0u64;
+    let exec = nosuid.map(|nosuid| (file, nosuid));
+    spawn_object_image_with(
+        size,
+        |buffer| {
+            let read = client.pread(file, offset, buffer)?;
+            offset = offset.saturating_add(read as u64);
+            Ok(read)
+        },
+        read_file_image,
+        path,
+        options,
+        exec,
+        sys,
+    )
+}
+
 /// Spawn an ELF from an open scheme-file handle.
 ///
-/// The handle is stat'ed and read from offset zero; its open-file description keeps the inode
-/// stable while the image is loaded. `nosuid` is the mount policy the caller obtained from the
+/// The handle is stat'ed and read directly into the image memory object from offset zero; its
+/// open-file description keeps the inode stable while the image is loaded, and the same handle
+/// carries the credential transition. `nosuid` is the mount policy the caller obtained from the
 /// mount table. On success the child process has no credential transition until the kernel's
 /// `proc_exec_cred` has checked the execute bit and applied any setuid/setgid bits.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
@@ -597,9 +724,9 @@ pub fn spawn_file(
     options: &SpawnOptions<'_>,
     nosuid: bool,
 ) -> Result<Handle, SpawnError> {
-    let image = read_file_handle(file)?;
+    let client = Client::new();
     let mut sys = RtSys;
-    spawn_image_with_exec(&image, path, options, file, nosuid, &mut sys)
+    spawn_open_image_with(&client, file, path, options, Some(nosuid), &mut sys)
 }
 
 /// Read an open `file:` handle into a bounded image buffer.
@@ -636,21 +763,27 @@ fn image_open_flags() -> Result<raven_proto_fs::OpenFlags, SpawnError> {
         .map_err(|_| SpawnError::Sys(Errno::EINVAL))
 }
 
-/// Open and read a `file:` path into a bounded image buffer.
-///
-/// Every call opens its own handle, so concurrent readers do not share a file cursor.
+/// Open a `file:` image path read-only, mapping a missing file to [`SpawnError::FileNotFound`].
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-pub fn read_file_image(path: &str) -> Result<Vec<u8>, SpawnError> {
+fn open_image_file(client: &Client, path: &str) -> Result<Handle, SpawnError> {
     let scheme_path = image_scheme_path(path);
     let flags = image_open_flags()?;
-    let client = Client::new();
-    let handle = client.open_flags(&scheme_path, flags).map_err(|error| {
+    client.open_flags(&scheme_path, flags).map_err(|error| {
         if error == Errno::ENOENT {
             SpawnError::FileNotFound
         } else {
             SpawnError::Sys(error)
         }
-    })?;
+    })
+}
+
+/// Open and read a `file:` path into a bounded image buffer.
+///
+/// Every call opens its own handle, so concurrent readers do not share a file cursor.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn read_file_image(path: &str) -> Result<Vec<u8>, SpawnError> {
+    let client = Client::new();
+    let handle = open_image_file(&client, path)?;
     let result = read_image_handle(&client, handle);
     let _ = client.close(handle);
     result
@@ -730,6 +863,8 @@ enum ImageSource<'a> {
     },
     /// An in-memory ELF image.
     Bytes(&'a [u8]),
+    /// A memory object already holding the exact file bytes at offset zero.
+    Object(Handle),
 }
 
 /// Where mapped pages read their file data from.
@@ -749,6 +884,9 @@ fn prepare_source<S: Sys>(
 ) -> Result<(MapSource, Option<Handle>), SpawnError> {
     match source {
         ImageSource::Initfs { data_offset } => Ok((MapSource::Initfs { data_offset }, None)),
+        // The object already holds the file bytes; it is not a staging buffer, so the loader
+        // maps it in place and closes it after the child has its own mappings.
+        ImageSource::Object(handle) => Ok((MapSource::Object(handle), Some(handle))),
         ImageSource::Bytes(bytes) => {
             let page_len = bytes
                 .len()

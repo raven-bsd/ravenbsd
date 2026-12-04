@@ -1418,6 +1418,155 @@ fn an_object_image_is_not_staged_through_a_second_full_copy() {
 }
 
 #[test]
+fn an_object_image_read_failure_closes_the_object_without_a_child() {
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        4096,
+        |_buffer| Err(Errno::EIO),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EIO));
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleClose(MEMOBJ.0)), "{calls:?}");
+    assert!(!calls.iter().any(|call| matches!(call, Call::ProcCreate)));
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Unmap { proc, .. } if *proc == Handle::SELF_PROC.0
+    )));
+}
+
+#[test]
+fn a_truncated_object_image_fails_closed() {
+    let mut reads = 0usize;
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        4096,
+        |buffer| {
+            reads += 1;
+            if reads == 1 {
+                buffer[..100].fill(0x7F);
+                Ok(100)
+            } else {
+                Ok(0)
+            }
+        },
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EIO));
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleClose(MEMOBJ.0)), "{calls:?}");
+    assert!(!calls.iter().any(|call| matches!(call, Call::ProcCreate)));
+}
+
+#[test]
+fn an_object_image_over_the_bound_is_rejected_before_any_object() {
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        MAX_FILE_IMAGE + 1,
+        |_buffer| Ok(0),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::TooLarge);
+    assert!(mock.calls().is_empty());
+}
+
+#[test]
+fn an_object_image_applies_credentials_with_the_same_open_handle() {
+    let image = child_elf(true, false);
+    let interpreter = interp_elf();
+    let mut mock = object_mock();
+    let child = spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |path| {
+            assert_eq!(path, "/lib/ld.so");
+            Ok(interpreter.clone())
+        },
+        "/child",
+        &options(&["/child"], &[]),
+        Some((FILE, false)),
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, Call::ExecCred { .. }))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+    assert!(calls.contains(&Call::ExecCred {
+        proc: CHILD.0,
+        file: FILE.0,
+        nosuid: false,
+    }));
+    let exec = calls
+        .iter()
+        .position(|call| matches!(call, Call::ExecCred { .. }))
+        .unwrap();
+    let thread = calls
+        .iter()
+        .position(|call| matches!(call, Call::ThreadCreate { .. }))
+        .unwrap();
+    assert!(exec < thread, "credentials must precede the first thread");
+}
+
+#[test]
+fn an_object_image_keeps_the_copy_tail_and_bss_zero_pages() {
+    let image = child_elf(false, true);
+    let mut mock = object_mock();
+    spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap();
+    let calls = mock.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, Call::CopyMapping { len: 0x800, .. })),
+        "the partial file page keeps its CopyTail fill: {calls:?}"
+    );
+    // The rest of the tail page stays zero because it comes from a fresh, zero-filled object;
+    // only the file bytes are copied into it.
+    assert!(
+        calls.iter().any(|call| matches!(
+            call,
+            Call::Map {
+                proc,
+                memobj,
+                len: 0x1000,
+                ..
+            } if *proc == CHILD.0 && *memobj == MEMOBJ.0
+        )),
+        "the BSS part of the tail page keeps its zero mapping: {calls:?}"
+    );
+}
+
+#[test]
 fn exec_spawn_applies_credentials_before_the_first_thread() {
     let elf = child_elf(false, false);
     let mut mock = Mock::default();
