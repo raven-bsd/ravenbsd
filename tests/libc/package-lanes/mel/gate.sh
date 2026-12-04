@@ -199,10 +199,13 @@ mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
 run_harness() {
+    # The harness caps each step at STEP_TIMEOUT; a package can run configure,
+    # build and install, so the process backstop must cover all three. The
+    # previous fixed 1500 s cap killed the LLVM build mid-step on this host.
     if [ -n "$HARNESS" ]; then
-        timeout 1500 "$HARNESS" "$@"
+        timeout $((STEP_TIMEOUT * 3 + 300)) "$HARNESS" "$@"
     else
-        timeout 1500 "$CARGO" run -q -p libc-world -- "$@"
+        timeout $((STEP_TIMEOUT * 3 + 300)) "$CARGO" run -q -p libc-world -- "$@"
     fi
 }
 
