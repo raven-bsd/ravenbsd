@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2016 Mahdi Mokhtari <mokhi64@gmail.com>
 // Copyright (c) 2016, 2017 The FreeBSD Foundation
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
