@@ -1310,3 +1310,80 @@ fn a_cargo_row_builds_and_installs_the_named_binary() {
         ]
     );
 }
+
+#[test]
+fn a_go_toolchain_row_runs_make_bash_and_installs_the_commands() {
+    let temp = TempDir::new("builders-go-toolchain");
+    let src = temp.join("src");
+    std::fs::create_dir_all(src.join("src")).expect("src");
+    std::fs::write(src.join("src/make.bash"), "#!/usr/bin/env bash\n").expect("make.bash");
+    let mut package = package("go");
+    package.name = "go".to_string();
+    let steps = plan(
+        "go",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/out/x86_64/go/build"),
+        Path::new("/w/out/x86_64/go/dest"),
+        &[],
+    )
+    .expect("go plan");
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "bash");
+    assert_eq!(steps[0].args, vec!["./make.bash"]);
+    assert_eq!(steps[0].cwd, src.join("src"));
+    let env = &steps[0].env;
+    let lookup = |key: &str| {
+        env.iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(lookup("CGO_ENABLED"), Some("0"));
+    assert_eq!(lookup("GOTOOLCHAIN"), Some("local"));
+    assert_eq!(lookup("GOENV"), Some("off"));
+    assert_eq!(lookup("CC"), Some("cc"));
+    assert_eq!(lookup("GOCACHE"), Some("/w/out/x86_64/.go/build"));
+    assert_eq!(lookup("GOMODCACHE"), Some("/w/out/x86_64/.go/pkg/mod"));
+    assert_eq!(steps[1].name, "install-go");
+    assert_eq!(
+        steps[1].args,
+        vec![
+            "-D",
+            "-m",
+            "0555",
+            &src.join("bin/go").display().to_string(),
+            "/w/out/x86_64/go/dest/usr/bin/go",
+        ]
+    );
+    assert_eq!(steps[2].name, "install-gofmt");
+    assert_eq!(
+        steps[2].args,
+        vec![
+            "-D",
+            "-m",
+            "0555",
+            &src.join("bin/gofmt").display().to_string(),
+            "/w/out/x86_64/go/dest/usr/bin/gofmt",
+        ]
+    );
+}
+
+#[test]
+fn a_go_row_without_the_toolchain_source_is_refused() {
+    let error = plan(
+        "go",
+        &package("go"),
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect_err("a module row is not a toolchain source");
+    assert!(
+        error.to_string().contains("go-builder-no-toolchain-source"),
+        "unexpected error: {error}"
+    );
+}
