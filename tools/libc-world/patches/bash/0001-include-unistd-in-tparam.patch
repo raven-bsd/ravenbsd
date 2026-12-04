@@ -1,0 +1,12 @@
+Reason: platform: bash termcap tparam.c calls write without including <unistd.h>; C99 requires the declaration
+Class: platform
+--- a/lib/termcap/tparam.c
++++ b/lib/termcap/tparam.c
+@@ -20,6 +20,7 @@
+ 
+ /* Emacs config.h may rename various library functions such as malloc.  */
+ #ifdef HAVE_CONFIG_H
++#include <unistd.h>
+ #include <config.h>
+ 
+ #ifdef HAVE_STDLIB_H 
