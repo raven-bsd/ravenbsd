@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K142: bounded console multi-line write regression. The login-session image uses the same
-# consd/tty:console path; the 1 s prompt caps fail if `ls /bin` or 20 echoed lines still pay a
-# per-line scheme/UART round trip. The unit test `budgeted_flush_drains_short_bursts` pins the
-# enqueue/flush queue independently of QEMU.
+# K142: bounded console multi-line write regression. The shell-test image drives the same
+# consd/tty:console WRITE path as the login console. `ls /bin` (33 lines) must return a prompt
+# within 1 s and `cat /etc/brush-compat.sh` (52 lines) within 2 s; a per-line scheme/UART round
+# trip fails both bounds. The unit test `budgeted_flush_drains_short_bursts` pins the enqueue/
+# flush queue independently of QEMU.
+#
+# Vehicle: the shell-test rsh console, the same vehicle as `console-input-shell`. The earlier
+# login-session vehicle cannot run on current master: `login` hardcodes `/bin/brush`, and brush
+# faults at startup on the console (`rip=0x8972ea`, `init exited (-11)`); that defect is outside
+# K142 Owns and is reported with its serial. The consd/ttyd/UART path under test is unchanged.
+# The rsh console has no `for` builtin, so the multi-line burst is a file read rather than a loop.
 
 name = "console-write-latency"
 arch = "x86_64"
 profile = "shell-test"
 timeout_secs = 120
-pre = ["sh tests/login/session/build.sh"]
-initfs = "build/login/session/login-initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = []
 expect_exit = "success"
@@ -23,57 +28,47 @@ regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
 regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
 
 [[expect]]
-regex = '^svcd: getty up$'
-
-[[expect]]
-regex = '(?i)^.*login: ?root'
-
-[[expect]]
-regex = '(?i)^password: ?$'
-
-[[expect]]
-regex = '^console-done$'
-
-[[expect]]
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION'
+regex = '(?i)panic|EXCEPTION|command not found'
 
 [[step]]
-wait = '(?i)^.*login: ?$'
-timeout_secs = 90
+wait = '^raven# $'
+timeout_secs = 120
 
+# Warm the `ls` and `cat` image reads (the first exec after boot pays the file-scheme image
+# read, K434/S786); the timed rows below are the steady-state console write path.
 [[step]]
-send = "root\n"
+send = "ls /\n"
 delay_ms = 100
 
 [[step]]
-wait = '(?i)^password: ?$'
-timeout_secs = 30
+wait = '^raven# $'
+timeout_secs = 5
 
 [[step]]
-send = "raven\n"
+send = "cat /etc/motd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^.*# $'
-timeout_secs = 30
+wait = '^raven# $'
+timeout_secs = 5
 
 [[step]]
 send = "ls /bin\n"
 delay_ms = 100
 
 [[step]]
-wait = '^.*# $'
+wait = '^raven# $'
 timeout_secs = 1
 
 [[step]]
-send = "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do echo console-$i; done; echo console-done\n"
+send = "cat /etc/brush-compat.sh\n"
 delay_ms = 100
 
 [[step]]
-wait = '^console-done$'
+wait = '^raven# $'
 timeout_secs = 2
 
 [[step]]
