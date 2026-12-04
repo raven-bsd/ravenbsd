@@ -9810,3 +9810,14 @@ copied = "2026-12-03"
 modified = true
 notes = "K630: userland count over the process descriptor table because Raven exposes no getdtablecount syscall; the outcome matches the donor fd_openfd count."
 
+[[import]]
+path = "crates/raven-plat/src/rng.rs"
+upstream = "netbsd"
+upstream_path = "sys/dev/ic/rng200.c"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-04"
+modified = true
+notes = "S790-R02: RNG200 register offsets from rng200reg.h and the rng200_reset/rng200_get read/health sequence from rng200.c; bus_space accessors became the Registers trait, and a health failure stops the read (EIO) instead of resetting and continuing because callers seed a cryptographic pool. The FreeBSD bcm2835_rng_stop enable-bit clear is used verbatim for the early-kernel handoff."
+
