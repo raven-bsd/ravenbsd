@@ -477,8 +477,7 @@ void skb_free_frag(void *addr)
 
 void *netdev_alloc_frag(unsigned int fragsz)
 {
-	(void)fragsz;
-	return calloc(1, KPI_STREAM_SIZE);
+	return calloc(1, fragsz != 0 ? fragsz : KPI_STREAM_SIZE);
 }
 
 unsigned char *skb_put(struct sk_buff *skb, unsigned int len)

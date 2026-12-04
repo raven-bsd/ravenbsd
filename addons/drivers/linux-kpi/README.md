@@ -1,5 +1,8 @@
 # Linux KPI userland host (P4-KPI)
 
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
 This add-on runs an unmodified upstream Linux network driver as a separate
 userland process. It is not a kernel module loader and it contains no Linux
 kernel code in the base system. The driver source comes from the read-only
