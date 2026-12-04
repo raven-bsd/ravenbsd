@@ -162,6 +162,17 @@ class Console:
             return [line for _, line in self.lines[start:]]
 
 
+def wait_tcp(host: str, port: int, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=2):
+                return True
+        except OSError:
+            time.sleep(0.5)
+    return False
+
+
 def connect_serial(path: Path, timeout: float = 15) -> socket.socket:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -258,6 +269,8 @@ def main() -> int:
 
         if console.wait_service(SERVICE, 60) is None:
             raise RuntimeError(f"{SERVICE} service did not report ready")
+        if not wait_tcp(GUEST, PORT, 60):
+            raise RuntimeError(f"guest listener did not accept on {GUEST}:{PORT}")
         log("sshd", f"debug listener ready on {GUEST}:{PORT}")
 
         begin = console.marker("K432-TRACE-BEGIN")
@@ -309,7 +322,7 @@ def main() -> int:
                  "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                  "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no",
                  "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1",
-                 f"raven@{GUEST}", fetch_command]
+                 f"root@{GUEST}", fetch_command]
         with open(OUT / "guest-sshd.log", "wb") as out_file, \
                 open(OUT / "guest-sshd.stderr", "wb") as err_file:
             try:
