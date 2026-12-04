@@ -118,10 +118,6 @@ pub struct Package {
     /// Extra C/C++ compiler flags for the package build (platform defines).
     #[serde(default)]
     pub cflags: Vec<String>,
-    /// Extra linker flags for the package build (for example a link policy that
-    /// a shared dependency's runtime resolver satisfies).
-    #[serde(default)]
-    pub ldflags: Vec<String>,
     /// Extra environment variables for the configure step (cross-build markers).
     #[serde(default)]
     pub configure_env: BTreeMap<String, String>,

@@ -127,8 +127,10 @@
  * for DLT_SLIP_BSDOS and DLT_PPP_BSDOS, which are 15 and 16, but they
  * didn't.  So it goes.
  */
-#define DLT_SLIP_BSDOS	15	/* BSD/OS Serial Line IP */
-#define DLT_PPP_BSDOS	16	/* BSD/OS Point-to-point Protocol */
+#ifndef DLT_SLIP_BSDOS
+#define DLT_SLIP_BSDOS	13	/* BSD/OS Serial Line IP */
+#define DLT_PPP_BSDOS	14	/* BSD/OS Point-to-point Protocol */
+#endif
 
 /*
  * NetBSD uses 15 for HIPPI.
@@ -180,6 +182,7 @@
  * of NetBSD don't appear to be in the main CVS branch, so we may never
  * see a capture with this link-layer type.
  */
+#define DLT_HIPPI	15	/* HIPPI */
 
 /*
  * NetBSD uses 16 for DLT_HDLC; see below.
@@ -214,6 +217,7 @@
  * value that we assigned to LINKTYPE_PFSYNC on all remaining
  * platforms.
  */
+#define DLT_PFSYNC	18
 
 #define DLT_ATM_CLIP	19	/* Linux Classical IP over ATM */
 
@@ -321,7 +325,7 @@
  * NetBSD uses 16 for (Cisco) "HDLC framing".  For other platforms,
  * we define it to have the same value as LINKTYPE_NETBSD_HDLC.
  */
-#define DLT_HDLC	112
+#define DLT_HDLC	16	/* Cisco HDLC */
 
 /*
  * Linux cooked sockets.
@@ -1247,7 +1251,6 @@
  * them collide with something used elsewhere.  On platforms that
  * don't already define it, define it as 246.
  */
-#define DLT_PFSYNC		246
 
 /*
  * Raw InfiniBand packets, starting with the Local Routing Header.

@@ -6,4 +6,4 @@
 unary!(logb, raven_libc_m::logb);
 unaryf!(logbf, raven_libc_m::logbf);
 unary_i64!(llogb, raven_libc_m::llogb);
-scalbln_i64!(scalbln, raven_libc_m::scalbln, core::ffi::c_double);
+scalbln_i64!(scalbln, raven_libc_m::scalbln);

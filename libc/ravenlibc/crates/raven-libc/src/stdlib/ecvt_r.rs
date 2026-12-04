@@ -11,12 +11,11 @@ fn invalid() -> c_int {
     crate::ffi::ret::int(Err(Errno(EINVAL as u16)))
 }
 
-/// `ecvt_r`: `ndigit` significant digits, the decimal position and the sign.
+/// `ecvt_r` body; the x86-64 export marshals the SysV hard-float value.
 ///
 /// # Safety
 /// `decpt` and `sign` are writable; `buf` holds `ndigit + 1` bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ecvt_r(
+unsafe fn ecvt_r_impl(
     value: c_double,
     ndigit: c_int,
     decpt: *mut c_int,
@@ -71,12 +70,11 @@ pub unsafe extern "C" fn ecvt_r(
     0
 }
 
-/// `fcvt_r`: `ndigit` digits after the decimal point, the decimal position and the sign.
+/// `fcvt_r` body; the x86-64 export marshals the SysV hard-float value.
 ///
 /// # Safety
 /// `decpt` and `sign` are writable; `buf` holds `ndigit + max(decpt, 0) + 1` bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fcvt_r(
+unsafe fn fcvt_r_impl(
     value: c_double,
     ndigit: c_int,
     decpt: *mut c_int,
@@ -172,4 +170,80 @@ pub unsafe extern "C" fn fcvt_r(
         *sign = c_int::from(result.negative);
     }
     0
+}
+
+/// `ecvt_r`: `ndigit` significant digits, the decimal position and the sign.
+///
+/// # Safety
+/// `decpt` and `sign` are writable; `buf` holds `ndigit + 1` bytes.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ecvt_r() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "mov r8, rcx",
+        "mov rcx, rdx",
+        "mov rdx, rsi",
+        "mov rsi, rdi",
+        "movq rdi, xmm0",
+        "call {f}",
+        "add rsp, 8",
+        "ret",
+        f = sym ecvt_r_impl,
+    )
+}
+
+/// `ecvt_r`: `ndigit` significant digits, the decimal position and the sign.
+///
+/// # Safety
+/// `decpt` and `sign` are writable; `buf` holds `ndigit + 1` bytes.
+#[cfg(not(target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ecvt_r(
+    value: c_double,
+    ndigit: c_int,
+    decpt: *mut c_int,
+    sign: *mut c_int,
+    buf: *mut c_char,
+) -> c_int {
+    unsafe { ecvt_r_impl(value, ndigit, decpt, sign, buf) }
+}
+
+/// `fcvt_r`: `ndigit` digits after the decimal point, the decimal position and the sign.
+///
+/// # Safety
+/// `decpt` and `sign` are writable; `buf` holds `ndigit + max(decpt, 0) + 1` bytes.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fcvt_r() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "mov r8, rcx",
+        "mov rcx, rdx",
+        "mov rdx, rsi",
+        "mov rsi, rdi",
+        "movq rdi, xmm0",
+        "call {f}",
+        "add rsp, 8",
+        "ret",
+        f = sym fcvt_r_impl,
+    )
+}
+
+/// `fcvt_r`: `ndigit` digits after the decimal point, the decimal position and the sign.
+///
+/// # Safety
+/// `decpt` and `sign` are writable; `buf` holds `ndigit + max(decpt, 0) + 1` bytes.
+#[cfg(not(target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fcvt_r(
+    value: c_double,
+    ndigit: c_int,
+    decpt: *mut c_int,
+    sign: *mut c_int,
+    buf: *mut c_char,
+) -> c_int {
+    unsafe { fcvt_r_impl(value, ndigit, decpt, sign, buf) }
 }

@@ -257,6 +257,7 @@ mod clock_nanosleep;
 mod clock_settime;
 mod daylight;
 mod futimes;
+pub(crate) use futimes::timespecs;
 mod futimesat;
 mod getdate;
 mod localtime;

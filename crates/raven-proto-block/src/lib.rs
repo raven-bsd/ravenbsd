@@ -423,6 +423,49 @@ pub fn decode_partition_list(input: &[u8]) -> Result<Vec<PartitionRecord>, Proto
     Ok(records)
 }
 
+/// Exact reply buffer capacity for one operation and its payload count.
+///
+/// The capacity always includes the [`REPLY_HEADER_LEN`] header: a `READ` of
+/// `count` sectors needs `REPLY_HEADER_LEN + count * SECTOR_SIZE`, a `LIST`
+/// reply needs the count and its records, `INFO` needs the fixed device record
+/// and `WRITE`/`FLUSH` reply with the header only.
+pub fn reply_capacity(op: Op, count: u32) -> Result<usize, ProtoError> {
+    match op {
+        Op::Read => {
+            if count == 0 || count > MAX_SECTORS {
+                return Err(ProtoError::BadLength);
+            }
+            let payload = usize::try_from(count)
+                .map_err(|_| ProtoError::BadLength)?
+                .checked_mul(SECTOR_SIZE as usize)
+                .ok_or(ProtoError::BadLength)?;
+            REPLY_HEADER_LEN
+                .checked_add(payload)
+                .ok_or(ProtoError::BadLength)
+        }
+        Op::Write | Op::Flush => Ok(REPLY_HEADER_LEN),
+        Op::Info => REPLY_HEADER_LEN
+            .checked_add(INFO_LEN)
+            .ok_or(ProtoError::BadLength),
+        Op::List => {
+            let count = usize::try_from(count).map_err(|_| ProtoError::BadLength)?;
+            if count > MAX_PARTITIONS {
+                return Err(ProtoError::BadLength);
+            }
+            let payload = LIST_HEADER_LEN
+                .checked_add(
+                    count
+                        .checked_mul(PARTITION_LEN)
+                        .ok_or(ProtoError::BadLength)?,
+                )
+                .ok_or(ProtoError::BadLength)?;
+            REPLY_HEADER_LEN
+                .checked_add(payload)
+                .ok_or(ProtoError::BadLength)
+        }
+    }
+}
+
 /// Decode a reply into status and payload.
 pub fn decode_reply(input: &[u8]) -> Result<(i32, &[u8]), ProtoError> {
     if input.len() < REPLY_HEADER_LEN {

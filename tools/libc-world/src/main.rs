@@ -1434,13 +1434,7 @@ fn step_environment(
                 .trim()
                 .to_string(),
         ),
-        (
-            "LDFLAGS".to_string(),
-            [library_paths.join(" "), package.ldflags.join(" ")]
-                .join(" ")
-                .trim()
-                .to_string(),
-        ),
+        ("LDFLAGS".to_string(), library_paths.join(" ")),
         ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
         // The gate links static archives, so pkg-config must report the
         // Libs.private entries (for example libxml2's -lz -llzma) as well.
