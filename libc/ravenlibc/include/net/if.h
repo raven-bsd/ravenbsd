@@ -50,6 +50,10 @@ __BEGIN_DECLS
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+/* RavenBSD: AF_LINK is part of the BSD socket ABI here, so a consumer of
+ * <net/if.h> that handles AF_LINK must also see the complete link-level
+ * sockaddr record.  BSD donors reach the same layout through net/if_dl.h. */
+#include <net/if_dl.h>
 
 /*
  * Length of interface external name, including terminating '\0'.
