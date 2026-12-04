@@ -107,13 +107,23 @@ static int listener(void)
 
 static int accept_one(int listen_fd)
 {
-    struct pollfd pfd;
-    pfd.fd = listen_fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    if (poll(&pfd, 1, 30000) <= 0)
+    int flags = fcntl(listen_fd, F_GETFL, 0);
+    int attempt;
+    if (flags < 0 || fcntl(listen_fd, F_SETFL, flags | O_NONBLOCK) != 0)
         return -1;
-    return accept(listen_fd, NULL, NULL);
+    for (attempt = 0; attempt < 12000; attempt++) {
+        int fd = accept(listen_fd, NULL, NULL);
+        if (fd >= 0) {
+            int accepted = fcntl(fd, F_GETFL, 0);
+            if (accepted >= 0)
+                (void)fcntl(fd, F_SETFL, accepted & ~O_NONBLOCK);
+            return fd;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            return -1;
+        (void)poll(NULL, 0, 10);
+    }
+    return -1;
 }
 
 /* The host probes the listener with aborted row-1 connections while the guest boots.

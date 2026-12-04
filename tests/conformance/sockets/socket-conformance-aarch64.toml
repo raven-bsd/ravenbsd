@@ -7,7 +7,9 @@
 name = "socket-conformance-aarch64"
 arch = "aarch64"
 profile = "network-config-test"
-timeout_secs = 180
+# Measured 3m11s end-to-end on a loaded eight-lane host; 300 s keeps the boot and
+# host-probe window without masking a row failure (rows still assert individually).
+timeout_secs = 300
 pre = [
     "RAVEN_QT_ARCH=aarch64 SOCKET_CONFORMANCE_OUT=build/fixtures/socket-conformance-aarch64 sh tests/conformance/sockets/build.sh",
     "RAVEN_QT_ARCH=aarch64 SOCKET_CONFORMANCE_OUT=build/fixtures/socket-conformance-aarch64 sh tests/conformance/sockets/start-host.sh",
