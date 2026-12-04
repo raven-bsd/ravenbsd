@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the S173c PG-26 copyout fixture and pack
-# build/fixtures/pg26-copyout/initfs.img with it as /init. The qtest boots the normal base
-# kernel with this initfs; the fixture exercises the real libc ppoll()/USER_COPY path, so no
-# staged binary is reused.
+# Build the S173c PG-26 copyout fixture and pack build/fixtures/pg26-copyout/initfs.img
+# with it as /init. The qtest boots the normal base kernel with this initfs; the fixture
+# exercises the real libc poll()/ppoll() USER_COPY path, so no staged binary is reused.
 
 set -eu
 
