@@ -1,16 +1,7 @@
-Reason: platform: the Debian +dfsg source tarball omits doc/bison.texi (GFDL invariant sections) but ships the generated doc/version.texi, doc/stamp-vti, examples/extracted.stamp and the extracted example files; drop only the missing manual from the three prerequisites that make would try to remake, so the shipped generated inputs are used and no documentation file is invented
+Reason: platform: the Debian +dfsg source tarball omits doc/bison.texi and doc/figs (GFDL invariant sections) but ships the generated doc/version.texi, doc/stamp-vti, examples/extracted.stamp and the extracted example files; skip the unbuildable info target and drop only the missing manual from the two remaining prerequisites, so the shipped generated inputs are used and no documentation file is invented
 Class: platform
 --- a/Makefile.in
 +++ b/Makefile.in
-@@ -9578,7 +9578,7 @@
- 	@$(MKDIR_P) doc
- 	@: > doc/$(am__dirstamp)
- 
--$(srcdir)/doc/bison.info: doc/bison.texi $(srcdir)/doc/version.texi $(doc_bison_TEXINFOS)
-+$(srcdir)/doc/bison.info: $(srcdir)/doc/version.texi $(doc_bison_TEXINFOS)
- 	$(AM_V_MAKEINFO)restore=: && backupdir="$(am__leading_dot)am$$$$" && \
- 	am__cwd=`pwd` && $(am__cd) $(srcdir) && \
- 	rm -rf $$backupdir && mkdir $$backupdir && \
 @@ -9622,7 +9622,7 @@
  	  rm -rf $(@:.html=.htp); exit 1; \
  	fi
@@ -20,6 +11,15 @@ Class: platform
  	@test -f doc/$(am__dirstamp) || $(MAKE) $(AM_MAKEFLAGS) doc/$(am__dirstamp)
  	@(dir=.; test -f ./doc/bison.texi || dir=$(srcdir); \
  	set `$(SHELL) $(top_srcdir)/build-aux/mdate-sh $$dir/doc/bison.texi`; \
+@@ -10826,7 +10826,7 @@
+ 	$(MAKE) $(AM_MAKEFLAGS) check-TESTS check-local
+ check: $(BUILT_SOURCES)
+ 	$(MAKE) $(AM_MAKEFLAGS) check-recursive
+-all-am: Makefile $(INFO_DEPS) $(PROGRAMS) $(LIBRARIES) $(SCRIPTS) \
++all-am: Makefile $(PROGRAMS) $(LIBRARIES) $(SCRIPTS) \
+ 		$(MANS) $(DATA) all-local
+ installdirs: installdirs-recursive
+ installdirs-am:
 @@ -11892,7 +11892,7 @@
  # configure, because the former is way faster than the latter.
  doc/Doxyfile: $(top_srcdir)/doc/Doxyfile.in
