@@ -2,25 +2,30 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Self-test for the K629 acceptance gate. It uses a stub cargo command so the
-# gate's contract can be exercised without building the eleven real packages:
+# Self-test for the K629 acceptance gate. It drives the real gate.sh against a
+# stub libc-world harness and a temporary product root, so the gate contract is
+# exercised without building the eleven real packages:
 #
-#   * a checkout without the K600 `--packages` interface fails closed (exit 2);
-#   * eleven `built` results exit 0 and print one line per package;
-#   * one non-built result exits 1 (mutation: the red row is not hidden);
-#   * missing package metadata fails closed (exit 2).
+#   * all eleven built results exit 0 and print one line per package;
+#   * a failed package exits 1 and keeps its red row (mutation: not hidden);
+#   * a built row without the retained binary exits 1 (mutation of the
+#     zero-staged-bytes path);
+#   * missing package metadata and a missing world manifest fail closed (exit 2);
+#   * a dirty product tree fails closed before any sysroot work (exit 2).
 #
-# The stub only imitates the external `cargo`/`libc-world` interface; the gate
-# logic, exit codes and result parsing under test are the real gate.sh.
+# The stub only imitates the external harness/package inputs; gate.sh itself,
+# its result parsing and its exit codes are the code under test.
 
 set -u
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 gate=$script_dir/gate.sh
+overlay=$script_dir/harness-overlay
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/k629-selftest.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 packages="zsh mksh toybox procps-ng psmisc diffutils gawk make xz-utils snappy pigz"
+deps="ncurses zlib libcxxrt libunwind libcxx"
 failures=0
 
 check() {
@@ -35,23 +40,30 @@ check() {
     fi
 }
 
-# Isolated product-root copy: gate resolves ../../../.. to this directory.
-mkdir -p "$tmp/tests/libc/package-batches/K629" \
-    "$tmp/build/x86_64/sysroot" \
-    "$tmp/ravenbsd-packages" \
-    "$tmp/bin"
-cp "$gate" "$tmp/tests/libc/package-batches/K629/gate.sh" || exit 2
-: >"$tmp/build/x86_64/libc.stamp"
-: >"$tmp/build/x86_64/libc-dso.stamp"
-: >"$tmp/bin/ld.lld"
-chmod +x "$tmp/bin/ld.lld"
-git -C "$tmp" init -q || exit 2
-git -C "$tmp" -c user.name=K629 -c user.email=k629@invalid add -A || exit 2
-git -C "$tmp" -c user.name=K629 -c user.email=k629@invalid commit -qm fixture || exit 2
-for package in $packages; do
-    mkdir -p "$tmp/ravenbsd-packages/$package"
-    cat >"$tmp/ravenbsd-packages/$package/package.toml" <<EOF
-[package]
+make_fixture() {
+    name=$1
+    product=$tmp/$name-product
+    run=$tmp/$name-run
+    mkdir -p "$product/tests/libc/package-batches/K629" \
+        "$product/tools/libc-world/patches/example" \
+        "$product/build/x86_64/sysroot" \
+        "$product/ravenbsd-packages" \
+        "$product/bin" "$run"
+    cp "$gate" "$product/tests/libc/package-batches/K629/gate.sh" || exit 2
+    cp -a "$overlay" "$product/tests/libc/package-batches/K629/harness-overlay" || exit 2
+    cat >"$product/tests/libc/package-batches/K629/world.k629.toml" <<'EOF'
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+schema = 1
+freeze = "fixture"
+EOF
+    : >"$product/build/x86_64/libc.stamp"
+    : >"$product/build/x86_64/libc-dso.stamp"
+    : >"$product/bin/ld.lld"
+    chmod +x "$product/bin/ld.lld"
+    for package in $packages $deps; do
+        mkdir -p "$product/ravenbsd-packages/$package"
+        cat >"$product/ravenbsd-packages/$package/package.toml" <<EOF
 name = "$package"
 version = "1.0"
 url = "https://example.invalid/$package.tar.gz"
@@ -59,91 +71,134 @@ license = "BSD-3-Clause"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 build = "ac"
 EOF
-done
+    done
 
-cat >"$tmp/bin/cargo" <<'EOF'
+    cat >"$product/bin/cargo" <<'EOF'
 #!/bin/sh
 for arg in "$@"; do
     case $arg in
-        --help)
-            if [ "${K629_STUB_NO_PACKAGES:-0}" = 1 ]; then
-                echo "libc-world build [--tarballs DIR]"
-            else
-                echo "libc-world build [--packages DIR]"
-            fi
-            exit 0
-            ;;
-        xtask)
-            exit 0
-            ;;
-        build)
-            package=
-            results=
-            arch=
-            previous=
-            for value in "$@"; do
-                case $previous in
-                    --results) results=$value ;;
-                    --arch) arch=$value ;;
-                esac
-                if [ "$previous" = build ]; then
-                    package=$value
-                fi
-                previous=$value
-            done
-            mkdir -p "$results/$arch"
-            if [ "${K629_STUB_FAIL_PACKAGE:-}" = "$package" ]; then
-                printf '{"name": "%s", "status": "failed"}\n' "$package" >"$results/$arch/$package.json"
-            else
-                printf '{"name": "%s", "status": "built"}\n' "$package" >"$results/$arch/$package.json"
-            fi
-            exit 0
-            ;;
+        xtask) exit 0 ;;
     esac
 done
 exit 0
 EOF
-chmod +x "$tmp/bin/cargo"
+    chmod +x "$product/bin/cargo"
 
-run_gate() {
-    label=$1
-    no_packages=${2:-0}
-    fail_package=${3:-}
-    evidence=$tmp/evidence-$label
-    env PATH=$tmp/bin:$PATH \
-        K629_ARCH=x86_64 \
-        K629_SYSROOT=$tmp/build/x86_64/sysroot \
-        K629_PACKAGES=$tmp/ravenbsd-packages \
-        K629_EVIDENCE=$evidence \
-        K629_RESULTS=$evidence/results \
-        K629_OUT=$tmp/out-$label \
-        K629_CARGO=$tmp/bin/cargo \
-        K629_STUB_NO_PACKAGES=$no_packages \
-        K629_STUB_FAIL_PACKAGE=$fail_package \
-        sh "$tmp/tests/libc/package-batches/K629/gate.sh" >"$tmp/$label.log" 2>&1
+    cat >"$product/bin/libc-world" <<'EOF'
+#!/bin/sh
+package=
+arch=
+out=
+results=
+previous=
+for value in "$@"; do
+    case $previous in
+        --arch) arch=$value ;;
+        --out) out=$value ;;
+        --results) results=$value ;;
+    esac
+    if [ "$previous" = "build" ]; then
+        package=$value
+    fi
+    previous=$value
+done
+if [ -z "$package" ] || [ -z "$arch" ] || [ -z "$out" ] || [ -z "$results" ]; then
+    exit 2
+fi
+mkdir -p "$results/$arch" "$out/$arch/$package/src" || exit 2
+case $package in
+    ncurses|zlib|libcxxrt|libunwind|libcxx)
+        mkdir -p "$out/$arch/$package/dest/usr/lib" "$out/$arch/$package/dest/usr/include/c++/v1"
+        : >"$out/$arch/$package/dest/usr/lib/libcxxrt.a"
+        : >"$out/$arch/$package/dest/usr/lib/libunwind.a"
+        : >"$out/$arch/$package/dest/usr/lib/libc++.a"
+        : >"$out/$arch/$package/dest/usr/include/c++/v1/vector"
+        ;;
+esac
+# Every package gets the retained binary the gate may check, except the
+# deliberate no-binary mutation.
+if [ "${K629_STUB_NO_PIGZ:-0}" = 1 ] && [ "$package" = "pigz" ]; then
+    :
+else
+    : >"$out/$arch/$package/src/$package"
+    chmod +x "$out/$arch/$package/src/$package"
+fi
+if [ "${K629_STUB_FAIL:-}" = "$package" ]; then
+    printf '{"name":"%s","status":"failed"}\n' "$package" >"$results/$arch/$package.json"
+else
+    printf '{"name":"%s","status":"built"}\n' "$package" >"$results/$arch/$package.json"
+fi
+exit 0
+EOF
+    chmod +x "$product/bin/libc-world"
+
+    git -C "$product" init -q || exit 2
+    git -C "$product" -c user.name=K629 -c user.email=k629@invalid add -A || exit 2
+    git -C "$product" -c user.name=K629 -c user.email=k629@invalid commit -qm fixture || exit 2
 }
 
-run_gate no-harness 1
-check "missing --packages fails closed" 2 $?
-grep -q "K600 harness is not integrated" "$tmp/no-harness.log" \
-    && echo "PASS: missing harness names the K600 boundary" \
-    || { echo "FAIL: missing harness message"; failures=$((failures + 1)); }
+run_gate() {
+    product=$1
+    run=$2
+    shift 2
+    env PATH=$product/bin:$PATH \
+        K629_ARCH=x86_64 \
+        K629_SYSROOT=$product/build/x86_64/sysroot \
+        K629_PACKAGES=$product/ravenbsd-packages \
+        K629_EVIDENCE=$run/evidence \
+        K629_RESULTS=$run/evidence/results \
+        K629_DEPS_RESULTS=$run/evidence/deps-results \
+        K629_OUT=$run/out \
+        K629_CARGO=$product/bin/cargo \
+        K629_LIBC_WORLD=$product/bin/libc-world \
+        K629_HARNESS_REV=fixture \
+        K629_WORLD=$product/tests/libc/package-batches/K629/world.k629.toml \
+        "$@" sh "$product/tests/libc/package-batches/K629/gate.sh" \
+        >"$run/gate.log" 2>&1
+}
 
-run_gate green-all
+make_fixture green
+run_gate "$tmp/green-product" "$tmp/green-run"
 check "eleven built packages exit 0" 0 $?
-[ "$(grep -c '	built	exit=0$' "$tmp/green-all.log")" -eq 11 ] \
+[ "$(grep -c '	built	exit=0$' "$tmp/green-run/evidence/results.tsv" 2>/dev/null)" -eq 11 ] \
     && echo "PASS: eleven per-package result lines" \
     || { echo "FAIL: per-package result lines"; failures=$((failures + 1)); }
 
-run_gate red-gawk 0 gawk
+make_fixture red
+run_gate "$tmp/red-product" "$tmp/red-run" env K629_STUB_FAIL=gawk
 check "one failed package exits 1" 1 $?
-grep -q '^gawk	failed	exit=0$' "$tmp/red-gawk.log" \
+grep -q '^gawk	failed	exit=0$' "$tmp/red-run/evidence/results.tsv" \
     && echo "PASS: failed package row is printed, not hidden" \
     || { echo "FAIL: failed package row"; failures=$((failures + 1)); }
 
-rm -rf "$tmp/ravenbsd-packages/psmisc"
-run_gate missing-metadata
+make_fixture no-binary
+run_gate "$tmp/no-binary-product" "$tmp/no-binary-run" env K629_STUB_NO_PIGZ=1
+check "a built row without its binary exits 1" 1 $?
+grep -q '^pigz	missing-binary	exit=0$' "$tmp/no-binary-run/evidence/results.tsv" \
+    && echo "PASS: zero-staged-bytes row is not trusted" \
+    || { echo "FAIL: missing-binary row"; failures=$((failures + 1)); }
+
+make_fixture no-metadata
+rm -rf "$tmp/no-metadata-product/ravenbsd-packages/psmisc"
+git -C "$tmp/no-metadata-product" -c user.name=K629 -c user.email=k629@invalid add -A || exit 2
+git -C "$tmp/no-metadata-product" -c user.name=K629 -c user.email=k629@invalid commit -qm no-psmisc || exit 2
+run_gate "$tmp/no-metadata-product" "$tmp/no-metadata-run"
 check "missing package metadata fails closed" 2 $?
+grep -q 'missing package metadata' "$tmp/no-metadata-run/gate.log" \
+    && echo "PASS: missing metadata names the package input" \
+    || { echo "FAIL: missing metadata message"; failures=$((failures + 1)); }
+
+make_fixture no-world
+mv "$tmp/no-world-product/tests/libc/package-batches/K629/world.k629.toml" "$tmp/absent.toml"
+git -C "$tmp/no-world-product" -c user.name=K629 -c user.email=k629@invalid add -A || exit 2
+git -C "$tmp/no-world-product" -c user.name=K629 -c user.email=k629@invalid commit -qm no-world || exit 2
+run_gate "$tmp/no-world-product" "$tmp/no-world-run"
+check "missing world manifest fails closed" 2 $?
+
+make_fixture dirty
+: >"$tmp/dirty-product/untracked"
+run_gate "$tmp/dirty-product" "$tmp/dirty-run"
+check "dirty product tree fails closed" 2 $?
 
 echo "K629 gate self-test: $failures failure(s)"
 [ "$failures" -eq 0 ] || exit 1
