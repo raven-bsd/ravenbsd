@@ -97,8 +97,8 @@ def nm_symbols(path):
     return completed.stdout.decode("utf-8", "replace")
 
 
-def has_driver_symbol(path, prefix="e1000_"):
-    return any(token.startswith(prefix) for token in re.split(r"\s+", nm_symbols(path)))
+def driver_symbols(path):
+    return [token for token in re.split(r"\s+", nm_symbols(path)) if token.startswith("e1000_")]
 
 
 def normalise_mode(text):
@@ -278,6 +278,7 @@ def verify_usage(package, problems):
 def scan_base_tree(repo, problems):
     """Reject GPL driver source, objects and symbols outside the add-on tree."""
     tracked = tracked_files(repo)
+    scanned = 0
     for path in tracked:
         if path.startswith("addons/"):
             continue
@@ -287,11 +288,13 @@ def scan_base_tree(repo, problems):
         full = os.path.join(repo, path)
         if not is_elf(full):
             continue
+        scanned += 1
         try:
-            if has_driver_symbol(full):
+            if driver_symbols(full):
                 problems.append("base tree object %s contains a GPL driver symbol" % path)
         except CheckError as error:
             problems.append("%s: %s" % (path, error))
+    return scanned
 
 
 def verify_boundary(package, repo, problems):
@@ -305,7 +308,8 @@ def verify_boundary(package, repo, problems):
     elif b"EXEC (Executable file)" not in header.stdout:
         problems.append("%s: host binary is not a separate executable" % package)
     dynamic = run(["readelf", "-d", binary])
-    if b"NEEDED" in dynamic.stdout:
+    dynamic_text = dynamic.stdout.decode("utf-8", "replace")
+    if "NEEDED" in dynamic_text:
         problems.append("%s: host binary has a dynamic dependency" % package)
     linked = run(["ldd", binary])
     linked_text = linked.stdout.decode("utf-8", "replace")
@@ -316,11 +320,22 @@ def verify_boundary(package, repo, problems):
     ):
         problems.append("%s: ldd failed: %s" % (package, linked_text.strip()))
     try:
-        if not has_driver_symbol(binary, "e1000_probe"):
+        symbols = driver_symbols(binary)
+        if "e1000_probe" not in symbols:
             problems.append("%s: host binary does not contain the driver probe" % package)
+        print(
+            "boundary: %s: ELF %s, ldd %r, %d e1000 symbols"
+            % (
+                package,
+                "EXEC" if b"EXEC (Executable file)" in header.stdout else "not-EXEC",
+                linked_text.strip(),
+                len(symbols),
+            )
+        )
     except CheckError as error:
         problems.append("%s: %s" % (package, error))
-    scan_base_tree(repo, problems)
+    scanned = scan_base_tree(repo, problems)
+    print("boundary: base tree %d tracked ELF objects scanned" % scanned)
 
 
 def check_pair(a, b, repo, donor):

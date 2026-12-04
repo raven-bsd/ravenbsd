@@ -14,8 +14,8 @@ base.
 sh scripts/host-build.sh --out DIR [--rev REV]
 ```
 
-The wrapper creates a clean `git worktree` of `REV` (default `HEAD`) at
-`build/host-build/worktree`, runs the existing
+The wrapper creates a clean `git worktree` of `REV` (default `HEAD`) beside
+the clone at `../host-build-worktree`, runs the existing
 `addons/drivers/linux-kpi/build.sh` there, and stages the package under
 `DIR`. The worktree is removed afterwards. `DIR` is recreated.
 

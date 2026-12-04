@@ -171,6 +171,10 @@ emit_input() {
         "$kind" "$path" "$digest" "$revision" >>"$inputs_tmp"
 }
 for path in \
+    scripts/host-build.sh \
+    LICENSE \
+    addons/drivers/host-build/linux-kpi-host \
+    addons/drivers/host-build/NOTICE \
     addons/drivers/linux-kpi/build.sh \
     addons/drivers/linux-kpi/include/linux/kpi_all.h \
     addons/drivers/linux-kpi/src/kpi.c \
@@ -209,10 +213,10 @@ done
         "$driver_rev" "$driver_path"
     printf '  "inputs": [\n'
     sed 's/^/    /; $!s/$/,/' "$inputs_tmp"
-    printf '\n  ],\n'
+    printf '  ],\n'
     printf '  "files": [\n'
     sed 's/^/    /; $!s/$/,/' "$files_tmp"
-    printf '\n  ]\n'
+    printf '  ]\n'
     printf '}\n'
 } >"$manifest"
 rm -f "$inputs_tmp" "$files_tmp"
