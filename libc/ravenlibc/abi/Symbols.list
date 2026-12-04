@@ -1886,6 +1886,8 @@ adjtime
 b64_pton
 getdtablecount
 malloc_conceal
+# --- K641 single-threaded flag ---
+__libc_single_threaded
 # private
 __raven_init_main_thread
 __raven_libc_init
