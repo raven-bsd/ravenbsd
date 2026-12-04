@@ -1052,27 +1052,6 @@ tests = "none"
 cflags = ["-D__linux__=1"]
 
 [[package]]
-n = 220
-name = "libcap"
-tier = 2
-build = "mk"
-version = "2.78"
-url = "http://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_2.78.orig.tar.xz"
-sha256 = "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11"
-tarball = "libcap2_2.78.orig.tar.xz"
-needs = []
-optional = false
-stresses = "`capget`, `capset`, `syscall`"
-configure = []
-flag_notes = {}
-make_args = ["BUILD_CC=cc", "prefix=/usr", "lib=lib", "PTHREADS=no"]
-make_dir = "libcap"
-install = true
-install_args = ["prefix=/usr", "lib=lib"]
-jobs_make = 4
-tests = "none"
-
-[[package]]
 n = 57
 name = "libevent"
 tier = 4
