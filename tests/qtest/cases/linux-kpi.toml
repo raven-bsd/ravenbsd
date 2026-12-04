@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# P4-KPI: the unmodified Linux e1000 driver runs in a separate GPL process against
+# the in-process Linux KPI host. devd matches QEMU's e1000 at 00:04.0, transfers
+# BAR0/config/DMA/IRQ, and the host probes the device, transmits one ARP request
+# and receives the reply.
+
+name = "linux-kpi"
+arch = "x86_64"
+profile = "devd-test"
+timeout_secs = 300
+pre = ["sh tests/linux-kpi/build.sh"]
+initfs = "build/fixtures/linux-kpi/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "e1000,netdev=n0,addr=0x4",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^pcid: devices=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^devd: matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=0x8086 device=0x100e irq_line=[0-9]+ irq_pin=[0-9]+$'
+
+[[expect]]
+regex = '^linux-kpi: device=00:04\.0 bar_size=[0-9]+ dma=[0-9]+ irq=[0-9]+$'
+
+[[expect]]
+regex = '^linux-kpi: dma window bus=0x[0-9a-f]+ len=[0-9]+$'
+
+[[expect]]
+regex = '^linux-kpi: dma windows=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^linux-kpi: probe ok mac=[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
+
+[[expect]]
+regex = '^linux-kpi: open ok$'
+
+[[expect]]
+regex = '^linux-kpi: link status=0x[0-9a-f]+ loops=[0-9]+$'
+
+[[expect]]
+regex = '^linux-kpi: tx frame [0-9]+ bytes$'
+
+[[expect]]
+regex = '^linux-kpi: rx frame [0-9]+ bytes$'
+
+[[expect]]
+regex = '^linux-kpi: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

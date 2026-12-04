@@ -100,3 +100,18 @@ fn process_exit_and_exec_drop_copy_back() {
     assert!(!address_space_matches(captured_root, None));
     assert!(!address_space_matches(captured_root, Some(0x2000)));
 }
+
+#[test]
+fn copy_back_window_covers_only_the_requested_bytes() {
+    // A 64-byte FSTAT record at offset 0x1e0 in the first page moves only those bytes; the rest
+    // of the page (including the caller's frame header above the buffer) is left untouched.
+    assert_eq!(copy_window(0, 0x1e0, 64), Some((0x1e0, 64)));
+    assert_eq!(copy_window(1, 0x1e0, 64), None);
+    // A window that crosses a page boundary is split at the boundary.
+    assert_eq!(copy_window(0, 0xff0, 0x20), Some((0xff0, 0x10)));
+    assert_eq!(copy_window(1, 0xff0, 0x20), Some((0, 0x10)));
+    // A whole page followed by a partial tail.
+    assert_eq!(copy_window(0, 0, 0x1800), Some((0, 0x1000)));
+    assert_eq!(copy_window(1, 0, 0x1800), Some((0, 0x800)));
+    assert_eq!(copy_window(2, 0, 0x1800), None);
+}

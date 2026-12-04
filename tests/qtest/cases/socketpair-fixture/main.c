@@ -6,6 +6,7 @@
 // console, so the qtest can match it without a tty.
 
 #include <errno.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -70,6 +71,36 @@ static int send_fd(int sock, int fd, const void *data, size_t len) {
     cmsg->cmsg_level = SOL_SOCKET;
     cmsg->cmsg_type = SCM_RIGHTS;
     memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
+    return (int)sendmsg(sock, &message, 0);
+}
+
+static int send_fds(int sock, const int *fds, size_t count, const void *data,
+                    size_t len) {
+    struct msghdr message;
+    struct iovec iov;
+    union {
+        struct cmsghdr header;
+        char buffer[CMSG_SPACE(2 * sizeof(int))];
+    } control;
+    struct cmsghdr *cmsg;
+
+    if (count > 2) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    memset(&message, 0, sizeof(message));
+    memset(&control, 0, sizeof(control));
+    iov.iov_base = (void *)data;
+    iov.iov_len = len;
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.buffer;
+    message.msg_controllen = CMSG_SPACE(count * sizeof(int));
+    cmsg = CMSG_FIRSTHDR(&message);
+    cmsg->cmsg_len = CMSG_LEN(count * sizeof(int));
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    memcpy(CMSG_DATA(cmsg), fds, count * sizeof(int));
     return (int)sendmsg(sock, &message, 0);
 }
 
@@ -267,14 +298,184 @@ static int control_datagram(void) {
     return 0;
 }
 
+/* raven-abi DUPLEX_PAIR (0x110) with the DUPLEX_DIAGNOSTIC flag (0x80000000) writes
+ * [pairs, ends, pending, controls]. The fixture uses it to prove a truncated receive released
+ * every undelivered handle (pending back to zero). */
+struct duplex_stats {
+    unsigned long pairs;
+    unsigned long ends;
+    unsigned long pending;
+    unsigned long controls;
+};
+
+static int duplex_diagnostic(struct duplex_stats *stats) {
+    register long number asm("rax") = 0x110;
+    register struct duplex_stats *pointer asm("rdi") = stats;
+    register unsigned long flags asm("rsi") = 0x80000000UL;
+    __asm__ volatile("syscall"
+                     : "+r"(number)
+                     : "r"(pointer), "r"(flags)
+                     : "rcx", "r11", "memory");
+    return (int)number;
+}
+
+static int control_truncation(void) {
+    int sv[2];
+    int first[2];
+    int second[2];
+    int third[2];
+    int passed[2];
+    char byte = 'T';
+    char buffer[8];
+    size_t used = 0;
+    ssize_t count;
+    struct msghdr message;
+    struct iovec iov;
+    union {
+        struct cmsghdr header;
+        char buffer[CMSG_SPACE(2 * sizeof(int))];
+    } control;
+    struct duplex_stats stats;
+
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        return fail("truncation socketpair");
+    }
+
+    /* Case 1: two descriptors in one record and a partial cmsghdr (8 bytes). The kernel drops
+     * the whole record; the data and MSG_CTRUNC arrive on the same receive and neither handle
+     * may remain open. */
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, second) != 0 ||
+        socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, third) != 0) {
+        return fail("truncation first pairs");
+    }
+    passed[0] = second[0];
+    passed[1] = third[0];
+    if (send_fds(sv[0], passed, 2, &byte, 1) != 1) {
+        return fail("truncation partial send");
+    }
+    memset(&message, 0, sizeof(message));
+    memset(&control, 0, sizeof(control));
+    iov.iov_base = buffer;
+    iov.iov_len = sizeof(buffer);
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.buffer;
+    message.msg_controllen = 8;
+    count = recvmsg(sv[1], &message, 0);
+    if (count != 1 || buffer[0] != 'T') {
+        return fail("truncation partial data");
+    }
+    if ((message.msg_flags & MSG_CTRUNC) == 0) {
+        return fail("truncation partial flag");
+    }
+    if (message.msg_controllen != 0) {
+        return fail("truncation partial control");
+    }
+    if (close(second[0]) != 0 || close(third[0]) != 0) {
+        return fail("truncation partial close");
+    }
+    errno = 0;
+    if (read(second[1], buffer, 1) != 0) {
+        return fail("truncation partial first leak");
+    }
+    if (read(third[1], buffer, 1) != 0) {
+        return fail("truncation partial second leak");
+    }
+    (void)close(second[1]);
+    (void)close(third[1]);
+
+    /* Case 2: one descriptor whose raw record fits the caller's buffer exactly, but whose C
+     * CMSG_SPACE padding does not. The record is not delivered and its handle is released. */
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, first) != 0) {
+        return fail("truncation record pair");
+    }
+    if (send_fds(sv[0], first, 1, &byte, 1) != 1) {
+        return fail("truncation record send");
+    }
+    memset(&message, 0, sizeof(message));
+    memset(&control, 0, sizeof(control));
+    iov.iov_base = buffer;
+    iov.iov_len = sizeof(buffer);
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.buffer;
+    message.msg_controllen = CMSG_LEN(sizeof(int));
+    count = recvmsg(sv[1], &message, 0);
+    if (count != 1 || buffer[0] != 'T') {
+        return fail("truncation record data");
+    }
+    if ((message.msg_flags & MSG_CTRUNC) == 0) {
+        return fail("truncation record flag");
+    }
+    if (message.msg_controllen != 0) {
+        return fail("truncation record control");
+    }
+    if (close(first[0]) != 0) {
+        return fail("truncation record close");
+    }
+    errno = 0;
+    if (read(first[1], buffer, 1) != 0) {
+        return fail("truncation record leak");
+    }
+    (void)close(first[1]);
+
+    /* Case 3: the truncated message was consumed, so the next receive sees the next message. */
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, first) != 0) {
+        return fail("truncation retry pair");
+    }
+    if (send_fds(sv[0], first, 1, &byte, 1) != 1) {
+        return fail("truncation retry send");
+    }
+    {
+        int received = recv_fd(sv[1], buffer, sizeof(buffer), &used);
+        if (received < 0) {
+            return fail("truncation retry recv");
+        }
+        if (used != 1 || buffer[0] != 'T') {
+            return fail("truncation retry data");
+        }
+        if (write(received, "q", 1) != 1) {
+            return fail("truncation retry write");
+        }
+        if (read(first[1], buffer, 1) != 1 || buffer[0] != 'q') {
+            return fail("truncation retry shared fd");
+        }
+        (void)close(received);
+    }
+    (void)close(first[1]);
+
+    if (duplex_diagnostic(&stats) != 0) {
+        return fail("truncation diagnostic");
+    }
+    if (stats.pending != 0 || stats.controls != 0) {
+        char line[120];
+        int length = snprintf(line, sizeof(line),
+                              "socketpair-control: truncation stats pending=%lu controls=%lu\n",
+                              stats.pending, stats.controls);
+        if (length > 0) {
+            (void)raven_debug_write(line, (size_t)length);
+        }
+        return fail("truncation stats");
+    }
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+    {
+        char line[80];
+        int length = snprintf(line, sizeof(line),
+                              "socketpair-control: truncation pending=%lu\n", stats.pending);
+        if (length > 0) {
+            (void)raven_debug_write(line, (size_t)length);
+        }
+    }
+    return 0;
+}
+
 static int control_negative(void) {
     int sv[2];
     int passed[2];
     int dups[17];
     int index;
     char byte = 'N';
-    char buffer[8];
-    size_t used = 0;
     struct msghdr message;
     struct iovec iov;
     union {
@@ -333,27 +534,6 @@ static int control_negative(void) {
         (void)close(dups[index]);
     }
 
-    if (send_fd(sv[0], passed[0], &byte, 1) != 1) {
-        return fail("control retry send");
-    }
-    memset(&message, 0, sizeof(message));
-    memset(&control, 0, sizeof(control));
-    iov.iov_base = buffer;
-    iov.iov_len = sizeof(buffer);
-    message.msg_iov = &iov;
-    message.msg_iovlen = 1;
-    message.msg_control = control.buffer;
-    message.msg_controllen = 8;
-    if (recvmsg(sv[1], &message, 0) != -1 || errno != EMSGSIZE) {
-        return fail("control small buffer");
-    }
-    {
-        int received = recv_fd(sv[1], buffer, sizeof(buffer), &used);
-        if (received < 0) {
-            return fail("control retry recv");
-        }
-        (void)close(received);
-    }
     (void)close(passed[0]);
     (void)close(passed[1]);
     (void)close(sv[0]);
@@ -554,6 +734,9 @@ static int datagram_pair(void) {
 }
 
 int main(void) {
+    /* The kernel raises SIGPIPE on a write after peer shutdown; the fixture asserts the EPIPE
+     * return, so ignore the signal exactly like the socket conformance probe. */
+    (void)signal(SIGPIPE, SIG_IGN);
     if (datagram_pair() != 0) {
         return 1;
     }
@@ -579,6 +762,9 @@ int main(void) {
         return 1;
     }
     if (control_datagram() != 0) {
+        return 1;
+    }
+    if (control_truncation() != 0) {
         return 1;
     }
     if (control_negative() != 0) {

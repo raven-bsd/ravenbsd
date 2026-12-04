@@ -2,28 +2,30 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-"""K195 host-to-guest SSH gate with failure classification.
+"""K195 host-to-guest SSH gate (the K447 gate definition).
 
 Run through tests/ssh/ssh-login.sh, which owns the K194 bridge up/down cycle and
-needs the prebuilt release image. One command runs the whole gate:
+needs the prebuilt release image. One boot on the tap, no hostfwd, and exactly:
 
-  * ten command sessions `ssh raven@<guest> ls` (RAVEN_SSH_REPEAT overrides),
-  * the wrong-password refusal,
-  * the interactive `ssh -tt` PTY case (`pwd`/`exit`),
-  * a raw byte probe with the K375 fake peer tracer before the sessions.
+  * ten consecutive `ssh raven@<guest> ls /` command sessions; each must exit 0
+    within 5000 ms and return the root namespace listing;
+  * a wrong-password session refused (exit 255 and `Permission denied`);
+  * `ssh -tt raven@<guest> tty`, which must exit 0 and print `/dev/pts/<N>`.
 
-A failure is classified and quoted with its evidence:
+Every attempt records its wall time, exit status and client log. A failure is
+classified and quoted with the exact step and its evidence:
 
-  a  banner not received   - bytes arrived but the client never saw SSH-2.0,
-  b  TX wedge              - the peer read 0 bytes on a fresh connection
-                             (TxError::Busy / no bytes), client stuck at banner,
-  c  auth refused          - the password prompt was reached and the password
-                             was rejected (or the wrong password was accepted),
-  d  session/command       - authenticated but the command/PTY did not complete.
+  a  banner/transport   - the client never authenticated; the banner stage failed,
+  c  auth               - the password prompt was reached and refused, or the
+                          wrong password was accepted,
+  d  session/command    - authenticated, but the command or PTY did not complete.
 
-Exit codes: 0 pass, 2 setup error, 10 class a, 11 class b, 12 class c,
-13 class d. A non-zero exit with class b and the 0-byte evidence is a valid
-partial gate result while K382 (virtio-net TX) is open; login stays unclaimed.
+Exit codes: 0 pass, 2 setup error, 10 class a, 12 class c, 13 class d.
+
+The boot waits for `svcd: getty up` and the DHCP lease, then proves the listener
+with a TCP connection: S786 starts sshd (an optional service) after the getty
+prompt and suppresses its `svcd: sshd up` line, so that line cannot be the
+readiness marker.
 """
 
 from __future__ import annotations
@@ -33,13 +35,10 @@ import re
 import shutil
 import signal
 import socket
-import statistics
 import subprocess
 import sys
 import time
 from pathlib import Path
-
-import pexpect
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = Path(os.environ.get("RAVEN_SSH_IMAGE", ROOT / "build" / "qtest" / "ssh-login.img"))
@@ -48,18 +47,21 @@ if not IMAGE.is_absolute():
 RUN = ROOT / "build" / "ssh" / "login-test"
 OVMF_CODE = Path(os.environ.get("RAVEN_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
 OVMF_VARS = Path(os.environ.get("RAVEN_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
+ASKPASS = ROOT / "tests" / "ssh" / "askpass.sh"
 TAP = os.environ.get("RAVEN_QEMU_TAP", "ravendemo0")
 HOST = os.environ.get("RAVEN_SSH_HOST", "10.0.2.15")
 USER = os.environ.get("RAVEN_SSH_USER", "raven")
 PASSWORD = os.environ.get("RAVEN_SSH_PASSWORD", "raven")
 REPEAT = int(os.environ.get("RAVEN_SSH_REPEAT", "10"))
-PEER_SOURCE = ROOT / "tests" / "fixtures" / "ssh-peer" / "peer.c"
-PEER = Path(os.environ.get("RAVEN_SSH_PEER", RUN / "ssh-peer"))
+WALL_BOUND_MS = 5000.0
+PTY_TIMEOUT_S = 15.0
+WRONG_TIMEOUT_S = 15.0
+ROOT_NAMES = (b"bin", b"dev", b"etc", b"home", b"init", b"lib", b"libexec",
+              b"root", b"sbin", b"tmp", b"usr", b"var")
 
 EXIT_PASS = 0
 EXIT_SETUP = 2
 EXIT_BANNER = 10
-EXIT_TXWEDGE = 11
 EXIT_AUTH = 12
 EXIT_SESSION = 13
 
@@ -68,70 +70,21 @@ def log(kind: str, text: str) -> None:
     print(f"ssh-login: {kind}: {text}", flush=True)
 
 
-def build_peer() -> bool:
-    """Build the K375 fake peer tracer; return True when a binary is usable."""
-    if PEER.is_file() and PEER_SOURCE.is_file():
-        if PEER.stat().st_mtime >= PEER_SOURCE.stat().st_mtime:
-            return True
-    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if cc is None or not PEER_SOURCE.is_file():
-        return False
-    PEER.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        [cc, "-O2", "-Wall", "-Wextra", "-o", str(PEER), str(PEER_SOURCE)],
-        cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
-    if result.returncode != 0:
-        log("warn", f"peer tracer build failed: {result.stderr.strip()[:200]}")
-        return False
-    return True
+def root_listing(out: bytes) -> bool:
+    words = {word.rstrip(b"/") for word in out.split()}
+    return all(name in words for name in ROOT_NAMES)
 
 
-def raw_probe() -> dict:
-    """One raw connection with the full fake-peer exchange.
-
-    The peer sends its banner, KEXINIT and KEX_ECDH_INIT; a healthy guest answers
-    with its banner and at least one record (its KEXINIT). `total == 0` is the
-    no-bytes wedge; `records == 0` after the banner is the same TX wedge (the
-    answer never left the guest).
-    """
-    if build_peer():
-        path = RUN / "raw-probe.log"
-        result = subprocess.run(
-            [str(PEER), "--host", HOST, "--port", "22", "--mode", "client",
-             "--send-banner", "--send-kexinit", "--send-kex-ecdh-init",
-             "--idle-ms", "3000", "--log", str(path)],
-            cwd=ROOT, capture_output=True, text=True, timeout=25, check=False)
-        text = path.read_text(errors="replace") if path.is_file() else result.stdout
-        total_match = re.search(r"total_read=(\d+)", text)
-        records_match = re.search(r"total_records=(\d+)", text)
-        total = int(total_match.group(1)) if total_match else -1
-        records = int(records_match.group(1)) if records_match else -1
-        summary = next((line for line in reversed(text.splitlines())
-                        if "idle" in line or "eof" in line or "error" in line), "")
-        transcript = [line.strip() for line in text.splitlines()
-                      if line.strip() and not line.startswith("0000")]
-        return {"source": "tests/fixtures/ssh-peer", "total": total,
-                "records": records, "summary": summary.strip(),
-                "transcript": transcript[-4:], "log": str(path)}
-    # Fallback: a plain socket read, same 0-byte question.
-    deadline = time.monotonic() + 5
-    while True:
+def wait_serial(path: Path, needle: bytes, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         try:
-            with socket.create_connection((HOST, 22), timeout=2) as sock:
-                sock.settimeout(3)
-                try:
-                    data = sock.recv(4096)
-                except socket.timeout:
-                    data = b""
-                return {"source": "socket", "total": len(data), "records": -1,
-                        "summary": f"socket recv {len(data)} bytes",
-                        "transcript": [], "log": ""}
-        except OSError as error:
-            if time.monotonic() >= deadline:
-                return {"source": "socket", "total": -1, "records": -1,
-                        "summary": f"connect failed: {error}", "transcript": [],
-                        "log": ""}
-            time.sleep(0.3)
+            if needle in path.read_bytes():
+                return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.2)
+    return False
 
 
 def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
@@ -154,12 +107,12 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     ]
     child = subprocess.Popen(argv, cwd=ROOT, start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if not wait_serial(serial, b"svcd: sshd up", 180):
+    if not wait_serial(serial, b"svcd: getty up", 180):
         kill(child)
-        raise RuntimeError(f"sshd service never started; serial {serial}")
-    if not wait_serial(serial, b"netd: interface eth0 10.0.2.15/24", 30):
+        raise RuntimeError(f"guest never reached the getty prompt; serial {serial}")
+    if not wait_serial(serial, f"netd: interface eth0 {HOST}/24".encode(), 30):
         kill(child)
-        raise RuntimeError(f"netd never published 10.0.2.15; serial {serial}")
+        raise RuntimeError(f"netd never published {HOST}; serial {serial}")
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         try:
@@ -169,18 +122,6 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
             time.sleep(0.5)
     kill(child)
     raise RuntimeError(f"guest TCP 22 never listened on {HOST}; serial {serial}")
-
-
-def wait_serial(path: Path, needle: bytes, timeout: float) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            if needle in path.read_bytes():
-                return True
-        except FileNotFoundError:
-            pass
-        time.sleep(0.2)
-    return False
 
 
 def kill(child: subprocess.Popen) -> None:
@@ -204,12 +145,40 @@ def ssh_base() -> list[str]:
     ]
 
 
-def client_evidence(path: Path) -> str:
-    """The client line that names the stage, for the classification evidence."""
-    try:
-        text = path.read_text(errors="replace")
-    except FileNotFoundError:
-        return ""
+def run_row(name: str, argv: list[str], password: str, timeout: float) -> dict:
+    env = dict(os.environ)
+    env["SSH_ASKPASS"] = str(ASKPASS)
+    env["SSH_ASKPASS_REQUIRE"] = "force"
+    env["DISPLAY"] = ":0"
+    env["K434_SSH_PASSWORD"] = password
+    stdout_path = RUN / f"{name}.stdout"
+    stderr_path = RUN / f"{name}.stderr"
+    started = time.monotonic()
+    with open(stdout_path, "wb") as out_file, open(stderr_path, "wb") as err_file:
+        child = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                 stdout=out_file, stderr=err_file, env=env,
+                                 start_new_session=True)
+        timed_out = False
+        try:
+            child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+    elapsed = (time.monotonic() - started) * 1000
+    stdout = stdout_path.read_bytes()
+    stderr = stderr_path.read_bytes()
+    text = (stderr + stdout).decode("utf-8", "replace")
+    auth = "Authenticated to " in text
+    return {"exit": None if timed_out else child.returncode, "timed_out": timed_out,
+            "stdout": stdout, "stderr": stderr, "wall_ms": elapsed, "auth": auth}
+
+
+def client_line(result: dict) -> str:
+    text = (result["stderr"] + result["stdout"]).decode("utf-8", "replace")
     for needle in ("banner exchange", "kex_exchange_identification", "Connection closed",
                    "Permission denied", "Connection timed out", "Connection refused"):
         for line in reversed(text.splitlines()):
@@ -220,91 +189,29 @@ def client_evidence(path: Path) -> str:
 
 
 def command_attempt(index: int) -> dict:
-    path = RUN / f"attempt-{index}.log"
-    started = time.monotonic()
-    child = pexpect.spawn(ssh_base()[0], ssh_base()[1:] + ["ls"], cwd=str(ROOT),
-                          encoding="utf-8", timeout=12)
-    prompt = False
-    kind = "banner"
-    with open(path, "w", encoding="utf-8") as logfile:
-        child.logfile = logfile
-        try:
-            child.expect(r"(?i)password:\s*")
-            prompt = True
-            child.sendline(PASSWORD)
-            match = child.expect([r"RavenBSD", r"(?i)permission denied", r"(?i)bin/",
-                                  pexpect.EOF, pexpect.TIMEOUT], timeout=12)
-            if match == 0 or match == 2:
-                kind = "ok"
-            elif match == 1:
-                kind = "auth-refused"
-            else:
-                kind = "session"
-        except pexpect.TIMEOUT:
-            kind = "banner" if not prompt else "session"
-        except pexpect.EOF:
-            kind = "banner" if not prompt else "session"
-        child.close(force=True)
-    return {"kind": kind, "seconds": time.monotonic() - started,
-            "evidence": client_evidence(path), "log": str(path)}
+    result = run_row(f"attempt-{index}", ssh_base() + ["ls", "/"], PASSWORD, WALL_BOUND_MS / 1000)
+    ok = (not result["timed_out"] and result["exit"] == 0
+          and result["wall_ms"] <= WALL_BOUND_MS and root_listing(result["stdout"]))
+    result["ok"] = ok
+    return result
 
 
-def interactive_attempt() -> dict:
-    path = RUN / "attempt-pty.log"
-    started = time.monotonic()
-    child = pexpect.spawn(ssh_base()[0], ssh_base()[1:] + ["-tt"], cwd=str(ROOT),
-                          encoding="utf-8", timeout=12)
-    prompt = False
-    kind = "banner"
-    with open(path, "w", encoding="utf-8") as logfile:
-        child.logfile = logfile
-        try:
-            child.expect(r"(?i)password:\s*")
-            prompt = True
-            child.sendline(PASSWORD)
-            child.expect(r"[\$#] ", timeout=12)
-            child.sendline("pwd")
-            child.expect(rf"(?m)^/home/{USER}\s*$", timeout=12)
-            child.sendline("exit")
-            child.expect(pexpect.EOF, timeout=12)
-            kind = "ok"
-        except pexpect.TIMEOUT:
-            kind = "banner" if not prompt else "session"
-        except pexpect.EOF:
-            kind = "banner" if not prompt else "session"
-        child.close(force=True)
-    return {"kind": kind, "seconds": time.monotonic() - started,
-            "evidence": client_evidence(path), "log": str(path)}
+def pty_attempt() -> dict:
+    result = run_row("attempt-pty", ssh_base() + ["-tt", "tty"], PASSWORD, PTY_TIMEOUT_S)
+    text = result["stdout"].decode("utf-8", "replace")
+    match = re.search(r"/dev/pts/[0-9]+", text)
+    result["ok"] = (not result["timed_out"] and result["exit"] == 0 and match is not None)
+    result["tty"] = match.group(0) if match else ""
+    return result
 
 
 def wrong_password_attempt() -> dict:
-    path = RUN / "attempt-wrong.log"
-    started = time.monotonic()
-    child = pexpect.spawn(ssh_base()[0], ssh_base()[1:] + ["ls"], cwd=str(ROOT),
-                          encoding="utf-8", timeout=12)
-    prompt = False
-    kind = "banner"
-    with open(path, "w", encoding="utf-8") as logfile:
-        child.logfile = logfile
-        try:
-            child.expect(r"(?i)password:\s*")
-            prompt = True
-            child.sendline("wrong-password")
-            match = child.expect([r"(?i)permission denied", r"[\$#] ", r"(?i)RavenBSD",
-                                  pexpect.EOF, pexpect.TIMEOUT], timeout=12)
-            if match == 0:
-                kind = "refused"
-            elif match == 1 or match == 2:
-                kind = "accepted"
-            else:
-                kind = "session"
-        except pexpect.TIMEOUT:
-            kind = "banner" if not prompt else "session"
-        except pexpect.EOF:
-            kind = "banner" if not prompt else "session"
-        child.close(force=True)
-    return {"kind": kind, "seconds": time.monotonic() - started,
-            "evidence": client_evidence(path), "log": str(path)}
+    result = run_row("attempt-wrong", ssh_base() + ["ls", "/"], "wrong-password", WRONG_TIMEOUT_S)
+    text = (result["stderr"] + result["stdout"]).decode("utf-8", "replace")
+    refused = (not result["timed_out"] and result["exit"] == 255
+               and "Permission denied" in text and not root_listing(result["stdout"]))
+    result["ok"] = refused
+    return result
 
 
 def serial_evidence(path: Path) -> list[str]:
@@ -312,122 +219,116 @@ def serial_evidence(path: Path) -> list[str]:
         text = path.read_text(errors="replace").replace("\r", "")
     except FileNotFoundError:
         return []
-    wanted = ("svcd: sshd up", "netd: interface eth0", "svcd: getty up",
-              "svcd: all services up", "virtio-net: queue1 tx size")
+    wanted = ("svcd: getty up", "netd: interface eth0", "sshd",
+              "svcd: all services up", "virtio-net: queue1 tx size",
+              "fault-regs", "killed by page fault")
     return [line.strip() for line in text.splitlines()
             if any(needle in line for needle in wanted)]
 
 
-def classify(attempts: list[dict], interactive: dict, wrong: dict,
-             probes: list[dict]) -> tuple[str, str]:
-    """Return (class, human line). Class is `pass`, `a`, `b`, `c` or `d`.
-
-    A raw probe that read 0 bytes while the guest accepts the connection is the
-    TX-wedge signature (netd TxError::Busy / dropped segments); it is classified
-    as (b) even when later connections reach auth and then stall, because the
-    transport is provably dropping bytes. A pure session/command failure (d)
-    needs every probe to have received the banner.
-    """
-    ok = all(attempt["kind"] == "ok" for attempt in attempts)
-    if ok and interactive["kind"] == "ok" and wrong["kind"] == "refused":
-        return "pass", "all 10 command sessions, the PTY case and the wrong-password refusal passed"
-    if wrong["kind"] == "accepted":
-        return "c", "the wrong password reached a shell"
-    if (any(attempt["kind"] == "auth-refused" for attempt in attempts)
-            or interactive["kind"] == "auth-refused"):
-        return "c", "the password prompt was reached and the password was refused"
-    wedged = [probe for probe in probes
-              if probe["total"] == 0 or probe["records"] == 0]
-    if wedged:
-        probe = wedged[0]
-        if probe["total"] == 0:
-            detail = "the guest sent 0 bytes on a fresh connection"
-        else:
-            detail = (f"the guest sent only {probe['total']} bytes (banner) and no SSH "
-                      f"record on a fresh connection")
-        return "b", f"{detail} ({probe['source']}): {probe['summary']}"
-    if any(attempt["kind"] == "session" for attempt in attempts) or interactive["kind"] == "session":
-        return "d", "authenticated, but the command or PTY session did not complete"
-    if any(probe["total"] > 0 for probe in probes):
-        return "a", "the guest sent bytes, but the client never received a usable SSH banner"
-    return "a", "no usable SSH banner and no raw byte evidence"
+def serial_fault(lines: list[str]) -> str | None:
+    """Return the first guest child fault line, if a session died in a child."""
+    for line in lines:
+        if "killed by page fault" in line or "fault-regs" in line:
+            return line
+    return None
 
 
-CLASS_EXIT = {"a": EXIT_BANNER, "b": EXIT_TXWEDGE, "c": EXIT_AUTH, "d": EXIT_SESSION}
+def classify(attempts: list[dict], pty: dict, wrong: dict) -> tuple[str, str]:
+    """Return (class, human line); class is `pass`, `a`, `c` or `d`."""
+    if all(item["ok"] for item in attempts) and pty["ok"] and wrong["ok"]:
+        return "pass", (f"10/10 `ssh ... ls /` exit 0 within {WALL_BOUND_MS:.0f} ms, "
+                        f"wrong password refused, `ssh -tt ... tty` -> {pty['tty']}")
+    if not wrong["ok"]:
+        if not wrong["timed_out"] and wrong["exit"] == 255 and root_listing(wrong["stdout"]):
+            return "c", "the wrong password reached a shell"
+        return "c", f"wrong-password check failed: exit {wrong['exit']}, {client_line(wrong)}"
+    if not all(item["ok"] for item in attempts):
+        failed = next(item for item in attempts if not item["ok"])
+        if not failed["auth"]:
+            return "a", (f"command session: exit {failed['exit']} wall={failed['wall_ms']:.0f} ms; "
+                         f"{client_line(failed)}")
+        return "d", (f"command session: exit {failed['exit']} wall={failed['wall_ms']:.0f} ms; "
+                     f"bytes={failed['stdout'][:80]!r}; {client_line(failed)}")
+    return "d", (f"PTY session: exit {pty['exit']} wall={pty['wall_ms']:.0f} ms; "
+                 f"tty={pty['tty']!r}; {client_line(pty)}")
+
+
+CLASS_EXIT = {"a": EXIT_BANNER, "c": EXIT_AUTH, "d": EXIT_SESSION}
+
+
+def write_report(class_name: str, line: str, attempts: list[dict], pty: dict,
+                 wrong: dict, serial: Path, serial_lines: list[str], fault: str | None) -> None:
+    path = RUN / "classification.txt"
+    with open(path, "w", encoding="utf-8") as out:
+        out.write(f"result: {'PASS' if class_name == 'pass' else 'FAIL'}\n")
+        out.write(f"class: {class_name}\n")
+        out.write(f"line: {line}\n")
+        table = " ".join(f"{index + 1}:{'ok' if item['ok'] else 'fail'}"
+                        for index, item in enumerate(attempts))
+        out.write(f"attempts: {table}\n")
+        out.write(f"pty: {'ok' if pty['ok'] else 'fail'} tty={pty['tty'] or '-'} "
+                  f"wall_ms={pty['wall_ms']:.0f} exit={pty['exit']}\n")
+        out.write(f"wrong-password: {'refused' if wrong['ok'] else 'FAIL'} "
+                  f"exit={wrong['exit']} wall_ms={wrong['wall_ms']:.0f}\n")
+        for index, item in enumerate(attempts):
+            out.write(f"attempt {index + 1}: exit={item['exit']} wall_ms={item['wall_ms']:.0f} "
+                      f"timed_out={item['timed_out']} stdout={item['stdout'][:120]!r} "
+                      f"client={client_line(item)!r}\n")
+        out.write(f"pty client: {client_line(pty)!r}\n")
+        out.write(f"wrong client: {client_line(wrong)!r}\n")
+        out.write(f"serial: {serial}\n")
+        for item in serial_lines[:8]:
+            out.write(f"serial line: {item}\n")
+        if fault:
+            out.write(f"guest fault: {fault}\n")
+        out.write(f"logs: {RUN}\n")
 
 
 def main() -> int:
     if not IMAGE.is_file():
         log("error", f"missing {IMAGE}; build it with cargo xtask image --profile release")
         return EXIT_SETUP
-    for path in (OVMF_CODE, OVMF_VARS):
+    for path in (OVMF_CODE, OVMF_VARS, ASKPASS):
         if not path.is_file():
-            log("error", f"missing firmware {path}")
+            log("error", f"missing {path}")
             return EXIT_SETUP
     RUN.mkdir(parents=True, exist_ok=True)
 
     child, serial = qemu_boot(1)
-    probes = []
     try:
-        probes.append(raw_probe())
-        log("raw", f"before: {probes[-1]['summary']} [{probes[-1]['source']}]")
         attempts = []
         for index in range(REPEAT):
             result = command_attempt(index + 1)
             attempts.append(result)
-            log("command", f"{index + 1}/{REPEAT} {result['kind']} "
-                           f"{result['seconds'] * 1000:.0f} ms")
-        interactive = interactive_attempt()
-        log("pty", f"{interactive['kind']} {interactive['seconds'] * 1000:.0f} ms")
+            log("command", f"{index + 1}/{REPEAT} exit {result['exit']} "
+                           f"{result['wall_ms']:.0f} ms"
+                           f"{' TIMEOUT' if result['timed_out'] else ''}")
+        pty = pty_attempt()
+        log("pty", f"exit {pty['exit']} tty={pty['tty'] or '-'} {pty['wall_ms']:.0f} ms")
         wrong = wrong_password_attempt()
-        log("wrong-password", f"{wrong['kind']}")
-        probes.append(raw_probe())
-        log("raw", f"after attempts: {probes[-1]['summary']} [{probes[-1]['source']}]")
-        probes.append(raw_probe())
-        log("raw", f"after pty/wrong: {probes[-1]['summary']} [{probes[-1]['source']}]")
+        log("wrong-password", f"exit {wrong['exit']} "
+                              f"{'refused' if wrong['ok'] else 'FAIL'} "
+                              f"{wrong['wall_ms']:.0f} ms")
     finally:
         kill(child)
 
     serial_lines = serial_evidence(serial)
-    klass, line = classify(attempts, interactive, wrong, probes)
-    table = " ".join(f"{index + 1}:{result['kind']}" for index, result in enumerate(attempts))
-    evidence = [f"raw {probe['source']}: {probe['summary']}" for probe in probes]
-    for probe in probes:
-        for entry in probe["transcript"]:
-            evidence.append(f"raw transcript: {entry}")
-    evidence.append(f"client (first attempt): {attempts[0]['evidence']}" if attempts
-                    else "client: -")
-    evidence.append(f"client (pty): {interactive['evidence']}")
-    report = RUN / "classification.txt"
-    with open(report, "w", encoding="utf-8") as out:
-        out.write(f"result: {'PASS' if klass == 'pass' else 'FAIL'}\n")
-        out.write(f"class: {klass}\n")
-        out.write(f"line: {line}\n")
-        out.write(f"attempts: {table}\n")
-        out.write(f"interactive: {interactive['kind']}\n")
-        out.write(f"wrong-password: {wrong['kind']}\n")
-        for probe in probes:
-            out.write(f"raw: {probe['source']} {probe['summary']}\n")
-        for item in evidence:
-            out.write(f"evidence: {item}\n")
-        out.write(f"serial: {serial}\n")
-        out.write(f"logs: {RUN}\n")
-    log("classification", f"class {klass}: {line}")
-    log("evidence", f"attempts {table}; pty={interactive['kind']}; wrong={wrong['kind']}")
-    for item in evidence:
-        log("evidence", item)
-    for line in serial_lines[:5]:
-        log("serial", line)
-    if klass == "pass":
-        if attempts:
-            ordered = sorted(result["seconds"] for result in attempts)
-            p50 = statistics.median(ordered)
-            p90 = ordered[min(len(ordered) - 1, int(round(0.9 * (len(ordered) - 1))))]
-            log("timing", f"n={len(ordered)} p50={p50 * 1000:.0f} ms p90={p90 * 1000:.0f} ms")
-        log("PASS", "host command sessions, PTY and wrong-password refusal")
+    fault = serial_fault(serial_lines)
+    class_name, line = classify(attempts, pty, wrong)
+    if fault and class_name != "pass":
+        line = f"{line}; guest child fault: {fault}"
+    write_report(class_name, line, attempts, pty, wrong, serial, serial_lines, fault)
+    log("classification", f"class {class_name}: {line}")
+    for item in serial_lines[:5]:
+        log("serial", item)
+    if class_name == "pass":
+        walls = [round(item["wall_ms"]) for item in attempts]
+        log("walls", f"n={len(walls)} ms={walls}")
+        log("PASS", line)
         return EXIT_PASS
-    log("FAIL", f"class {klass} ({line}); see {report}")
-    return CLASS_EXIT[klass]
+    log("FAIL", f"class {class_name} ({line}); see {RUN / 'classification.txt'}")
+    return CLASS_EXIT[class_name]
 
 
 if __name__ == "__main__":

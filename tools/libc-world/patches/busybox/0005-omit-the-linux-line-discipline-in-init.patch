@@ -1,0 +1,15 @@
+Reason: platform: the Raven termios record follows the BSD layout and has no line-discipline member, so the Linux line-discipline assignment is omitted
+Class: platform
+diff -ruN a/init/init.c b/init/init.c
+--- a/init/init.c	2026-12-01 00:00:00.000000000 +0100
++++ b/init/init.c	2026-12-01 00:00:00.000000000 +0100
+@@ -356,7 +356,6 @@
+ 	tty.c_cc[VSUSP] = 26;	/* C-z */
+ 
+ #ifdef __linux__
+-	/* use line discipline 0 */
+-	tty.c_line = 0;
++	/* Raven termios has no line-discipline member; it is fixed. */
+ #endif
+ 
+ 	/* Make it be sane */

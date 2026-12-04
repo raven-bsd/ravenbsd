@@ -13,8 +13,10 @@ pub(crate) mod free;
 pub(crate) mod freezero;
 pub(crate) mod global;
 pub(crate) mod heap;
+pub(crate) mod malloc_conceal;
 #[path = "malloc.rs"]
 pub(crate) mod malloc_fn;
+pub(crate) mod malloc_trim;
 pub(crate) mod malloc_usable_size;
 pub(crate) mod memalign;
 pub(crate) mod posix_memalign;

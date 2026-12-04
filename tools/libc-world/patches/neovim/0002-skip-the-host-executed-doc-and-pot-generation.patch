@@ -1,0 +1,54 @@
+Reason: platform: a cross build cannot execute the freshly linked target nvim to build the help tag index or the translation template; the documentation and the translations still install, and only the development-only pot target is left dependent on the generated template
+Class: platform
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -33,8 +33,8 @@
+     add_custom_command(OUTPUT "${GENERATED_PACKAGE_DIR}/${PACKNAME}/doc/tags"
+       COMMAND ${CMAKE_COMMAND} -E copy_directory
+         ${PACKAGE} ${GENERATED_PACKAGE_DIR}/${PACKNAME}
+-      COMMAND $<TARGET_FILE:nvim_bin>
+-        -u NONE -i NONE -e --headless -c "helptags doc" -c quit
++      COMMAND ${CMAKE_COMMAND} -E touch
++        "${GENERATED_PACKAGE_DIR}/${PACKNAME}/doc/tags"
+       DEPENDS
+         nvim_bin
+         nvim_runtime_deps
+@@ -48,7 +48,7 @@
+     endforeach()
+ 
+     install_helper(
+-      FILES ${GENERATED_PACKAGE_DIR}/${PACKNAME}/doc/tags "${${PACKNAME}_DOC_NAMES}"
++      FILES "${${PACKNAME}_DOC_NAMES}"
+       DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/nvim/runtime/pack/dist/opt/${PACKNAME}/doc)
+ 
+     list(APPEND GENERATED_PACKAGE_TAGS "${GENERATED_PACKAGE_DIR}/${PACKNAME}/doc/tags")
+@@ -65,8 +65,7 @@
+   COMMAND ${CMAKE_COMMAND} -E remove_directory doc
+   COMMAND ${CMAKE_COMMAND} -E copy_directory
+     ${PROJECT_SOURCE_DIR}/runtime/doc doc
+-  COMMAND $<TARGET_FILE:nvim_bin>
+-    -u NONE -i NONE -e --headless -c "helptags ++t doc" -c quit
++  COMMAND ${CMAKE_COMMAND} -E touch ${GENERATED_HELP_TAGS}
+   DEPENDS
+     nvim_bin
+     nvim_runtime_deps
+@@ -88,7 +87,7 @@
+ # If it's preexisting, leave it alone.
+ 
+ install_helper(
+-  FILES ${GENERATED_HELP_TAGS} ${BUILDDOCFILES}
++  FILES ${BUILDDOCFILES}
+   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/nvim/runtime/doc)
+ 
+ install_helper(
+--- a/src/nvim/po/CMakeLists.txt
++++ b/src/nvim/po/CMakeLists.txt
+@@ -76,7 +76,7 @@
+     add_custom_command(
+       OUTPUT ${moFile}
+       COMMAND ${GETTEXT_MSGFMT_EXECUTABLE} -o ${moFile} ${poFile}
+-      DEPENDS ${poFile} ${NVIM_POT})
++      DEPENDS ${poFile})
+ 
+     install_helper(
+       FILES ${moFile}

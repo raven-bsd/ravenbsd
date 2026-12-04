@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-140: a listener in one guest process and a client in another guest process. The C fixture
+# uses ravenlibc socket/bind/listen/connect/accept exactly like the rsync daemon, rsync client,
+# socat and sshd package rows. Round 1 binds 127.0.0.1 (rsync daemon shape); round 2 binds
+# 0.0.0.0 (sshd shape) with the virtio NIC attached. The listener child reports its bound
+# endpoint; the client parent reports the connect result, errno, SO_ERROR and the accepted peer.
+
+name = "loopback"
+arch = "x86_64"
+profile = "network-config-test"
+timeout_secs = 240
+pre = ["sh tests/fixtures/loopback/build.sh"]
+initfs = "build/fixtures/loopback/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+]
+expect_exit = "success"
+
+# The real profile also runs getty, so the console login prompt can share the serial line.
+[[expect]]
+regex = '^.*loopback: poll-timeout ok$'
+
+[[expect]]
+regex = '^.*loopback: poll-zero ok$'
+
+[[expect]]
+regex = '^.*loopback: explicit: listen 127\.0\.0\.1:18730$'
+
+[[expect]]
+regex = '^.*loopback: explicit: client connect result=0 errno=0$'
+
+[[expect]]
+regex = '^.*loopback: explicit: peer 127\.0\.0\.1:18730$'
+
+[[expect]]
+regex = '^.*loopback: explicit: accepted 127\.0\.0\.1:[0-9]+$'
+
+[[expect]]
+regex = '^.*loopback: explicit: listener done$'
+
+[[expect]]
+regex = '^.*loopback: explicit: client reply ok$'
+
+[[expect]]
+regex = '^.*loopback: wildcard: listen 0\.0\.0\.0:22$'
+
+[[expect]]
+regex = '^.*loopback: wildcard: client connect result=0 errno=0$'
+
+[[expect]]
+regex = '^.*loopback: wildcard: peer 127\.0\.0\.1:22$'
+
+[[expect]]
+regex = '^.*loopback: wildcard: accepted 127\.0\.0\.1:[0-9]+$'
+
+[[expect]]
+regex = '^.*loopback: wildcard: listener done$'
+
+[[expect]]
+regex = '^.*loopback: wildcard: client reply ok$'
+
+[[expect]]
+regex = '^.*loopback: exec: listen 0\.0\.0\.0:19878$'
+
+[[expect]]
+regex = '^.*loopback: exec: client connect result=0 errno=0$'
+
+[[expect]]
+regex = '^.*loopback: exec: peer 127\.0\.0\.1:19878$'
+
+[[expect]]
+regex = '^.*banner-child: written$'
+
+[[expect]]
+regex = '^.*loopback: exec: accepted 127\.0\.0\.1:[0-9]+$'
+
+[[expect]]
+regex = '^.*loopback: exec: listener done$'
+
+[[expect]]
+regex = '^.*loopback: exec: client banner ok$'
+
+[[expect]]
+regex = '^loopback: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)loopback: fail|panic|EXCEPTION'

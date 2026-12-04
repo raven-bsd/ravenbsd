@@ -28,6 +28,19 @@ fn regular_file_platform() -> Platform<FakeSys> {
 }
 
 #[test]
+fn zero_fds_waits_for_the_timeout() {
+    let platform = regular_file_platform();
+    let before = platform.backend().now_ns();
+    let mut fds: [Pollfd; 0] = [];
+    assert_eq!(poll(&platform, &mut fds, 1000), Ok(0));
+    assert_eq!(
+        platform.backend().now_ns().saturating_sub(before),
+        1_000_000_000,
+        "an empty poll set must sleep for the requested timeout"
+    );
+}
+
+#[test]
 fn regular_file_is_immediately_readable() {
     let platform = regular_file_platform();
     let fd = platform
@@ -204,6 +217,15 @@ fn too_many_fds_is_einval() {
         MAX_POLL_FDS + 1
     ];
     assert_eq!(poll(&platform, &mut fds, 0), Err(Errno::EINVAL));
+}
+
+#[test]
+fn a_timeout_below_minus_one_is_einval() {
+    // FreeBSD libc turns the millisecond timeout into a timespec; `-2` becomes a negative
+    // tv_nsec and `kern_poll_kfds` rejects it with EINVAL. Only `-1` means "no timeout".
+    let platform = regular_file_platform();
+    let mut fds: [Pollfd; 0] = [];
+    assert_eq!(poll(&platform, &mut fds, -2), Err(Errno::EINVAL));
 }
 
 #[test]

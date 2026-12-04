@@ -22,7 +22,7 @@ mod program {
     use raven_rt::entry;
     use raven_rt::println;
     use raven_scheme::Client;
-    use raven_tty_fixture::{tcsetpgrp, tiocsctty};
+    use raven_tty_fixture::{block_signal, self_pgid, tcsetpgrp, tiocsctty};
 
     const PROC_FORK: usize = 0x39;
     const PROC_SETPGID: usize = 0x36;
@@ -81,7 +81,10 @@ tty_hup_grandchild_entry:
         if tiocsctty(tty).is_err() {
             return 3;
         }
-        if tcsetpgrp(tty, 0).is_err() {
+        let Ok(pgid) = self_pgid() else {
+            return 12;
+        };
+        if tcsetpgrp(tty, pgid).is_err() {
             return 4;
         }
         // Give the grandchild its own stack. Reusing the leader's current stack would overlap
@@ -121,6 +124,9 @@ tty_hup_grandchild_entry:
     /// Grandchild: wait for SIGHUP, then prove the terminal is hung.
     #[unsafe(no_mangle)]
     pub extern "C" fn tty_hup_grandchild_body(handle: usize) -> i32 {
+        // SIGHUP is consumed synchronously below; mask it so the kernel defers the hangup
+        // signal to the pending queue instead of applying the default terminate action.
+        let _ = block_signal(SIGHUP);
         loop {
             match sigrecv() {
                 SIGHUP => break,

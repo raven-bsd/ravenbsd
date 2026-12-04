@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! The clean-mount fast path must not scan the whole image.
+//!
+//! `ffs_mountfs` trusts a clean `fs_clean` superblock with no dirty journal and
+//! leaves the full inode/bitmap scan to fsck. The 256 MiB product root used to
+//! perform 4456 block reads on every mount; this test counts the reads and
+//! requires the clean path to stay at the superblock/journal probes.
+
+mod common;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use common::VecDisk;
+use ufs_core::check::{Recovery, recover};
+use ufs_core::mkfs::{MkfsOptions, format};
+use ufs_core::{BlockIo, IoError};
+
+const MIB: u64 = 1024 * 1024;
+const SBLOCK: usize = 8192;
+const O_CLEAN: usize = 209;
+
+struct CountingDisk {
+    inner: VecDisk,
+    reads: Rc<RefCell<u64>>,
+}
+
+impl BlockIo for CountingDisk {
+    fn size_bytes(&self) -> u64 {
+        self.inner.size_bytes()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        *self.reads.borrow_mut() += 1;
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.inner.write_at(offset, buf)
+    }
+
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.inner.flush()
+    }
+}
+
+fn formatted(size: u64) -> VecDisk {
+    let opts = MkfsOptions {
+        size,
+        version: 2,
+        block_size: 4096,
+        fragment_size: 512,
+        bytes_per_inode: 4096,
+        minfree: 5,
+        label: "s786",
+        timestamp: 1_767_225_600,
+    };
+    let disk = VecDisk::new(vec![0u8; usize::try_from(size).expect("size")]);
+    let ufs = format(disk, &opts).expect("format");
+    ufs.unmount().expect("unmount")
+}
+
+#[test]
+fn clean_superblock_skips_the_full_scan() {
+    let size = 256 * MIB;
+    let mut disk = formatted(size);
+    disk.data[SBLOCK + O_CLEAN] = 0x01;
+    let reads = Rc::new(RefCell::new(0));
+    let mut counting = CountingDisk {
+        inner: disk,
+        reads: Rc::clone(&reads),
+    };
+    let recovery = recover(&mut counting, false).expect("recover");
+    assert_eq!(recovery, Recovery::Clean);
+    assert!(
+        *reads.borrow() <= 8,
+        "clean mount performed {} reads",
+        *reads.borrow()
+    );
+}
+
+#[test]
+fn dirty_superblock_still_scans() {
+    let size = 256 * MIB;
+    let mut disk = formatted(size);
+    disk.data[SBLOCK + O_CLEAN] = 0x00;
+    let reads = Rc::new(RefCell::new(0));
+    let mut counting = CountingDisk {
+        inner: disk,
+        reads: Rc::clone(&reads),
+    };
+    let _ = recover(&mut counting, false).expect("recover");
+    assert!(
+        *reads.borrow() > 1000,
+        "dirty mount only performed {} reads",
+        *reads.borrow()
+    );
+}

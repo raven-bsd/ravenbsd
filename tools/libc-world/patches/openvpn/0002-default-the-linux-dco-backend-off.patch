@@ -1,0 +1,22 @@
+Reason: platform: RavenBSD has no ovpn-dco kernel module and the sysroot carries no libnl-genl, so the Linux target defaults data channel offload off instead of failing configure
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -153,6 +153,6 @@
+ 		case "$host" in
+ 			*-*-linux*)
+-				enable_dco="auto"
++				enable_dco="no"
+ 			;;
+ 			*-*-freebsd*)
+ 				enable_dco="auto"
+--- a/configure
++++ b/configure
+@@ -5372,6 +5372,6 @@
+ 		case "$host" in
+ 			*-*-linux*)
+-				enable_dco="auto"
++				enable_dco="no"
+ 			;;
+ 			*-*-freebsd*)
+ 				enable_dco="auto"

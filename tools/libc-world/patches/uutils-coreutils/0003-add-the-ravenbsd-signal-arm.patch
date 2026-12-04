@@ -1,0 +1,38 @@
+Reason: platform: map ravenbsd onto the unix signal arm so uucore 0.13.0 exports signals and init_startup_state_capture to uu_ls
+Class: platform
+--- a/src/uucore/src/lib/lib.rs
++++ b/src/uucore/src/lib/lib.rs
+@@ -131,6 +131,7 @@
+         target_os = "linux",
+         target_os = "netbsd",
+         target_os = "openbsd",
++        target_os = "ravenbsd",
+         target_os = "redox",
+         target_os = "solaris"
+     )
+--- a/src/uucore/src/lib/features.rs
++++ b/src/uucore/src/lib/features.rs
+@@ -124,6 +124,7 @@
+         target_os = "linux",
+         target_os = "netbsd",
+         target_os = "openbsd",
++        target_os = "ravenbsd",
+         target_os = "redox",
+         target_os = "solaris"
+     )
+--- a/src/uucore/src/lib/features/signals.rs
++++ b/src/uucore/src/lib/features/signals.rs
+@@ -37,7 +37,12 @@
+ */
+ 
+ /// The list of all signals.
+-#[cfg(any(target_os = "linux", target_os = "android", target_os = "redox"))]
++#[cfg(any(
++    target_os = "linux",
++    target_os = "android",
++    target_os = "ravenbsd",
++    target_os = "redox"
++))]
+ pub static ALL_SIGNALS: [&str; 32] = [
+     "EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV",
+     "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU",

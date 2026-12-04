@@ -145,6 +145,11 @@ pub mod percpu {
 pub mod bringup {
     /// Start the secondary CPUs and publish how many completed bring-up.
     pub fn platform_init() {
+        let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+        super::shootdown::set_ack_injections(
+            cmdline.flag("s210-tlb-late-ack"),
+            cmdline.flag("s210a-tlb-ack-lost"),
+        );
         let _ = crate::arch::aarch64::gic::init_cpu();
         let online = crate::arch::aarch64::ap_start::bring_up();
         super::set_online(online);
@@ -173,13 +178,33 @@ pub mod bringup {
 ///   the active shooter's TLB SGI instead of timing out. The acknowledgement wait also enables
 ///   interrupts; the guard restores the caller's original DAIF on every path.
 /// * The 100 ms deadline is diagnostic only. A late acknowledgement is still an acknowledgement:
-///   the pending sequence stays published and the shooter waits for it. `false` is returned only
-///   when a target could not be signalled at all.
+///   the pending sequence stays published, so a target that takes the SGI after the shooter has
+///   moved on still invalidates its own TLB.
+/// * The wait itself is bounded by [`ACK_HOLD_NS`]. aarch64 delivers the shootdown through a
+///   maskable IRQ and `DAIF` is masked for every exception entry, so a target inside a long
+///   kernel path (a page fault or a syscall that waits on the address-space mutex the shooter
+///   holds) cannot acknowledge at all. S210 waited without a bound and that turned the boot into
+///   a hang after `getty up` on a four-CPU machine. When the bound expires the shooter reports
+///   `false`; every caller then leaks the frames instead of recycling them
+///   (`UnmapDeferred::finish`, the IPC capture teardown), so no frame is reused under a possibly
+///   stale translation. The permissive donors avoid an unbounded per-CPU TLB wait the same way:
+///   NetBSD `pmap_tlb` resets the ASID and lets the target re-allocate instead of waiting, and
+///   FreeBSD `pmap_tlb_shootdown_bystanders` sends the IPI and returns.
 ///
 /// Memory ordering: the shooter stores the range and the per-CPU pending sequence with `SeqCst`
 /// before sending the SGI; the handler loads them with `SeqCst`, invalidates the range, then
 /// stores the acknowledgement with `SeqCst`. The shooter's `SeqCst` acknowledgement load
 /// therefore observes the flush before the caller reuses the frames.
+///
+/// # Fault injection
+///
+/// The `s210-tlb-late-ack` boot flag arms a one-shot late acknowledgement: one target delays
+/// inside the SGI handler for longer than the diagnostic bound. It exists so the regression test
+/// can place a real acknowledgement after the deadline; it never fires unless the flag is present.
+/// The `s210a-tlb-ack-lost` flag arms a one-shot lost acknowledgement: every delivery of one
+/// sequence returns without acknowledging it, which models a target that cannot take the maskable
+/// SGI at all. It exists so the boot-path regression can prove that an unacknowledged shootdown
+/// releases the wait instead of stopping the boot.
 pub mod shootdown {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -192,6 +217,11 @@ pub mod shootdown {
 
     /// Diagnostic acknowledgement-delay bound, not a give-up bound.
     const ACK_DELAY_NS: u64 = 100_000_000;
+    /// How long a shooter waits for a target acknowledgement before it releases the wait.
+    ///
+    /// The bound is one second: every resolved late acknowledgement in the recorded aarch64 boot
+    /// runs settled well inside it, while the stalls that hang the boot never resolve at all.
+    const ACK_HOLD_NS: u64 = 1_000_000_000;
 
     /// Save DAIF and mask all interrupts, mirroring `sync::disable_interrupts` without changing
     /// the shared lock module. The guard restores the exact caller state.
@@ -278,12 +308,34 @@ pub mod shootdown {
     static SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
     static IPIS: AtomicU64 = AtomicU64::new(0);
     static DELIVERY_FAILURES: AtomicU64 = AtomicU64::new(0);
+    /// One-shot late-acknowledgement delay armed by `s210-tlb-late-ack`; 0 when disarmed.
+    static INJECT_ACK_DELAY_NS: AtomicU64 = AtomicU64::new(0);
+    /// One-shot lost-acknowledgement injection armed by `s210a-tlb-ack-lost`.
+    static INJECT_LOST_ACK: AtomicBool = AtomicBool::new(false);
+    /// Sequence whose acknowledgement is dropped; every delivery of it is dropped, so a
+    /// duplicate SGI cannot rescue the shooter.
+    static DROP_ACK_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    /// Delay one target's acknowledgement; consumed by the SGI handler.
+    static NEXT_ACK_DELAY_NS: AtomicU64 = AtomicU64::new(0);
+    /// Target delay used by `s210-tlb-late-ack`; past the 100 ms diagnostic, inside the hold bound.
+    const LATE_ACK_DELAY_NS: u64 = 150_000_000;
+
+    /// Arm the one-shot acknowledgement injections from the boot command line.
+    pub fn set_ack_injections(late_ack: bool, lost_ack: bool) {
+        INJECT_ACK_DELAY_NS.store(
+            if late_ack { LATE_ACK_DELAY_NS } else { 0 },
+            Ordering::Release,
+        );
+        INJECT_LOST_ACK.store(lost_ack, Ordering::Release);
+    }
 
     /// Invalidate `start..start + len` on every online CPU.
     ///
     /// The local CPU is always flushed. Remote CPUs receive one SGI and acknowledge after
-    /// executing the invalidation; a missing acknowledgement is counted, logged and reported as
-    /// `false` without hanging the system.
+    /// executing the invalidation. A target that misses the 100 ms diagnostic is reported with its
+    /// sequence; a target that is still silent at the [`ACK_HOLD_NS`] bound is reported with a
+    /// release line and makes the call return `false`, so the caller leaks the frames instead of
+    /// recycling them.
     pub fn flush_range(start: u64, len: u64) -> bool {
         debug_assert!(
             !crate::sched::smp::percpu::unmap_lock_held(),
@@ -322,6 +374,13 @@ pub mod shootdown {
         cpu = 0;
         while cpu < online {
             if cpu != me {
+                if INJECT_LOST_ACK.swap(false, Ordering::AcqRel) {
+                    DROP_ACK_SEQUENCE.store(sequence, Ordering::SeqCst);
+                }
+                let inject = INJECT_ACK_DELAY_NS.swap(0, Ordering::AcqRel);
+                if inject != 0 {
+                    NEXT_ACK_DELAY_NS.store(inject, Ordering::Release);
+                }
                 let ok = gic::send_sgi(cpu, super::SGI_TLB).is_ok();
                 if let Some(slot) = delivered.get_mut(cpu) {
                     *slot = ok;
@@ -338,7 +397,9 @@ pub mod shootdown {
         // A target that is inside this module waiting for the active slot must be able to take
         // the SGI. The guard restores the caller's original DAIF when this function returns.
         enable_local_interrupts();
-        let deadline = time::now_ns().saturating_add(ACK_DELAY_NS);
+        let shot = time::now_ns();
+        let deadline = shot.saturating_add(ACK_DELAY_NS);
+        let release = shot.saturating_add(ACK_HOLD_NS);
         let mut all_acked = true;
         let mut warned = false;
         cpu = 0;
@@ -360,11 +421,25 @@ pub mod shootdown {
                     continue;
                 };
                 while acked.load(Ordering::SeqCst) != sequence {
-                    if time::now_ns() > deadline && !warned {
-                        // The target is late, not lost. Keep the request published and wait for
-                        // the acknowledgement; the SGI remains pending in the GIC.
+                    let now = time::now_ns();
+                    if now > deadline && !warned {
+                        // The target is late. Keep the request published so a target that takes
+                        // the SGI later still invalidates its own TLB, and report the sequence.
                         warned = true;
-                        kprintln!("aarch64-smp: tlb shootdown ack delay on cpu {cpu}");
+                        kprintln!(
+                            "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
+                        );
+                    }
+                    if now > release {
+                        // The target never acknowledged inside the hold bound. A maskable SGI
+                        // cannot reach a CPU that has been in a masked kernel path since the
+                        // send; stop waiting and let the caller leak the frames instead of
+                        // reusing them under a possibly stale translation.
+                        kprintln!(
+                            "aarch64-smp: tlb shootdown ack release on cpu {cpu} seq={sequence}"
+                        );
+                        all_acked = false;
+                        break;
                     }
                     core::hint::spin_loop();
                 }
@@ -378,6 +453,16 @@ pub mod shootdown {
     /// Handle the TLB SGI on this CPU: invalidate the published range and acknowledge it.
     pub fn handle_ipi() {
         let cpu = crate::sched::smp::percpu::this_cpu();
+        let drop = DROP_ACK_SEQUENCE.load(Ordering::SeqCst);
+        if drop != 0 && PENDING.get(cpu).map(|slot| slot.load(Ordering::SeqCst)) == Some(drop) {
+            // Fault injection: model a target that cannot take the maskable SGI. The sequence
+            // stays published and no acknowledgement is written for any delivery of it.
+            return;
+        }
+        let delay = NEXT_ACK_DELAY_NS.swap(0, Ordering::AcqRel);
+        if delay != 0 {
+            time::delay_ns(delay);
+        }
         let Some(pending) = PENDING.get(cpu) else {
             return;
         };

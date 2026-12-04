@@ -63,8 +63,6 @@ pub const STUBS: &[Stub] = &[
     Stub { name: "fremovexattr", gap: "PG-31", errno: ENOTSUP },
     Stub { name: "acl_get_file", gap: "PG-31", errno: ENOTSUP },
     Stub { name: "acl_set_file", gap: "PG-31", errno: ENOTSUP },
-    Stub { name: "chflags", gap: "PG-31", errno: ENOSYS },
-    Stub { name: "fchflags", gap: "PG-31", errno: ENOSYS },
     Stub { name: "flock", gap: "PG-21", errno: ENOSYS },
     Stub { name: "lockf", gap: "PG-21", errno: ENOSYS },
     Stub { name: "lockf64", gap: "PG-21", errno: ENOSYS },

@@ -1,0 +1,28 @@
+Reason: platform: compiler-rt compiles the builtins with strict C11, which hides the POSIX declarations that the Raven default feature set exposes, and the upstream memprof runtime default pulls sanitizer_common and its Linux-only kernel interfaces although this lane builds only the builtins
+Class: platform
+--- a/compiler-rt/CMakeLists.txt
++++ b/compiler-rt/CMakeLists.txt
+@@ -12,6 +12,12 @@
+   set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+ endif()
+ 
++# RavenBSD: the builtins are compiled with strict C11; select the default
++# feature set so the POSIX declarations in the Raven headers stay visible.
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  add_definitions(-D_DEFAULT_SOURCE)
++endif()
++
+ set(LLVM_COMMON_CMAKE_UTILS "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
+ 
+ # Add path for custom compiler-rt modules.
+@@ -46,7 +52,9 @@
+ mark_as_advanced(COMPILER_RT_BUILD_LIBFUZZER)
+ option(COMPILER_RT_BUILD_PROFILE "Build profile runtime" ON)
+ mark_as_advanced(COMPILER_RT_BUILD_PROFILE)
+-option(COMPILER_RT_BUILD_MEMPROF "Build memory profiling runtime" ON)
++# RavenBSD: the lane builds only the builtins; memprof is out of 0.1.0 scope
++# and pulls sanitizer_common with Linux-only kernel interfaces.
++option(COMPILER_RT_BUILD_MEMPROF "Build memory profiling runtime" OFF)
+ mark_as_advanced(COMPILER_RT_BUILD_MEMPROF)
+ option(COMPILER_RT_BUILD_XRAY_NO_PREINIT "Build xray with no preinit patching" OFF)
+ mark_as_advanced(COMPILER_RT_BUILD_XRAY_NO_PREINIT)

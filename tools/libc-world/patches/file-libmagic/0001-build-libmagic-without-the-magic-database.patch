@@ -1,0 +1,12 @@
+Reason: platform: the magic database needs a natively built file of the same version; this gate builds and installs libmagic, not the database
+Class: platform
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -6,1 +6,1 @@
+-SUBDIRS = src magic tests doc python
++SUBDIRS = src
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -367,1 +367,1 @@
+-SUBDIRS = src magic tests doc python
++SUBDIRS = src

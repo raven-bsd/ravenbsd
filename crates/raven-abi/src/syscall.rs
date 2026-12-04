@@ -234,6 +234,17 @@ pub const RECORD_LOCK: usize = 0x0C;
 /// The reviewer signs the final ABI.
 pub const KLOG_READ: usize = 0x0E;
 
+/// `sysinfo(out: *mut crate::sysinfo::SysInfo) -> 0` fills the PG-21 counters.
+///
+/// The record carries the configured and online CPU counts, the frame allocator's total and
+/// free pages, and the boot epoch in nanoseconds. The kernel fills it from its live counters;
+/// no value is cached in user space.
+///
+/// Raw constant, not a [`Syscall`] variant. PG-21's original sketch named `0x09`, but that
+/// number is S72's `CLOCK_SET` (`kernel/src/syscall/basic.rs:28`); `0x0A` is the next free
+/// basic number and keeps the existing clock syscall intact.
+pub const SYSINFO: usize = 0x0A;
+
 /// `proc_chroot(path: *const u8, len: usize) -> 0` sets the calling process's root.
 ///
 /// Root-only (`euid == 0`); the path is resolved inside the current root, must name a directory
@@ -295,6 +306,16 @@ pub const PROC_CREATION_CONTEXT: usize = 0x83;
 /// does not create uses the credentials only for its own permission checks. A raw constant, not a
 /// [`Syscall`] variant.
 pub const PROC_DELEGATE: usize = 0x8D;
+
+/// `user_copy(dst: *mut u8, src: *const u8, len: usize) -> 0` (raw 0x8F).
+///
+/// Fault-safe copy between two ranges in the calling thread's current address space. The
+/// kernel uses the existing `copy_from_user`/`copy_to_user` fixups; an unmapped in-window
+/// page is `EFAULT`, never a kernel fault. Overlapping ranges are `EINVAL` (this is not
+/// `memmove`), `len > 64 KiB` is `EINVAL`, and `len == 0` succeeds without touching either
+/// pointer. The destination is unspecified on `EFAULT`. No process/handle argument exists.
+/// Raw constant, not a [`Syscall`] variant. `0x8E` belongs to `PROC_WAIT6` (contract C21).
+pub const USER_COPY: usize = 0x8F;
 
 /// `thread_set_tls(thread: Handle, tp: usize) -> 0`.
 ///

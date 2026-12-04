@@ -1,0 +1,53 @@
+Reason: platform: the build-time Lua generators run on the host Lua 5.1, which has no LuaJIT `bit` extension; they only need non-negative bitwise AND and OR
+Class: platform
+--- /dev/null
++++ b/src/nvim/bit.lua
+@@ -0,0 +1,48 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++--
++-- RavenBSD: the build-time generators run on the host Lua 5.1, which has no
++-- LuaJIT `bit` extension. They only need non-negative bitwise AND and OR.
++local M = {}
++
++local function fold(a, b, keep)
++  local result = 0
++  local value = 1
++  while a > 0 or b > 0 do
++    local abit = a % 2
++    local bbit = b % 2
++    if keep(abit, bbit) then
++      result = result + value
++    end
++    a = (a - abit) / 2
++    b = (b - bbit) / 2
++    value = value * 2
++  end
++  return result
++end
++
++local function and_bit(x, y)
++  return x == 1 and y == 1
++end
++
++local function or_bit(x, y)
++  return x == 1 or y == 1
++end
++
++function M.band(...)
++  local result = select(1, ...)
++  for index = 2, select('#', ...) do
++    result = fold(result, select(index, ...), and_bit)
++  end
++  return result
++end
++
++function M.bor(...)
++  local result = 0
++  for index = 1, select('#', ...) do
++    result = fold(result, select(index, ...), or_bit)
++  end
++  return result
++end
++
++return M

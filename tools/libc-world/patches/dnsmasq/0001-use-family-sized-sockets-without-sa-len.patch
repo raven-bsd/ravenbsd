@@ -1,0 +1,31 @@
+Reason: platform: RavenBSD has no sa_len in struct sockaddr; dnsmasq already carries a family-sized no-sa_len path (util.c sa_len), and the BSD route provider is absent on Raven
+Class: platform
+--- a/src/bpf.c
++++ b/src/bpf.c
+@@ -90,7 +90,12 @@
+     {
+       rtm = (struct rt_msghdr *)next;
+       sin2 = (struct sockaddr_inarp *)(rtm + 1);
++#ifdef HAVE_SOCKADDR_SA_LEN
+       sdl = (struct sockaddr_dl *)((char *)sin2 + SA_SIZE(sin2));
++#else
++      /* No sa_len: the route record is the fixed-size sockaddr_inarp. */
++      sdl = (struct sockaddr_dl *)((char *)sin2 + sizeof(*sin2));
++#endif
+       if (!callback.af_unspec(AF_INET, &sin2->sin_addr, LLADDR(sdl), sdl->sdl_alen, parm))
+ 	return 0;
+     }
+@@ -414,7 +419,13 @@
+ 	 if (mask & maskvec[i]) 
+ 	   {
+ 	     struct sockaddr *sa = (struct sockaddr *)((char *)msg + of);
++#ifdef HAVE_SOCKADDR_SA_LEN
+ 	     size_t diff = (sa->sa_len != 0) ? sa->sa_len : sizeof(long);
++#else
++	     /* Match util.c sa_len(): family-sized sockets when sa_len is absent. */
++	     size_t diff = (sa->sa_family == AF_INET6) ? sizeof(struct sockaddr_in6) :
++	       ((sa->sa_family == AF_INET) ? sizeof(struct sockaddr_in) : sizeof(long));
++#endif
+ 	     
+ 	     if (maskvec[i] == RTA_IFA)
+ 	       {
