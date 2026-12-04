@@ -14,6 +14,11 @@ use alloc::collections::BTreeMap;
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
 
+/// Client read right plus the transfer right vfsd needs to pass the handle on.
+const CLIENT_READ: Rights = Rights(Rights::READ.0 | Rights::TRANSFER.0);
+/// Client write right plus the transfer right vfsd needs to pass the handle on.
+const CLIENT_WRITE: Rights = Rights(Rights::WRITE.0 | Rights::TRANSFER.0);
+
 /// The kernel operations the FIFO state needs. The target implementation uses `raven_rt`; the
 /// host tests use a fake.
 pub trait FifoBackend {
@@ -112,7 +117,7 @@ impl<B: FifoBackend> Fifos<B> {
                 (pipe.read, pipe.write, pipe.reader_seen)
             };
             if let Some(read) = read {
-                let client = self.backend.dup(read, Rights::READ)?;
+                let client = self.backend.dup(read, CLIENT_READ)?;
                 self.backend.close(read);
                 let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
                 pipe.read = None;
@@ -135,7 +140,7 @@ impl<B: FifoBackend> Fifos<B> {
                 pipe.read = Some(read);
                 pipe.reader_seen = true;
             }
-            let client = self.backend.dup(read, Rights::READ)?;
+            let client = self.backend.dup(read, CLIENT_READ)?;
             self.backend.close(read);
             let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
             pipe.read = None;
@@ -148,7 +153,7 @@ impl<B: FifoBackend> Fifos<B> {
         if nonblock && !(reader_seen && self.backend.readers_present(write)) {
             return Err(Errno::ENXIO);
         }
-        self.backend.dup(write, Rights::WRITE)
+        self.backend.dup(write, CLIENT_WRITE)
     }
 }
 

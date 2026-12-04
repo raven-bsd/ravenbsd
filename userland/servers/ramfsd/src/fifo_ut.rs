@@ -61,7 +61,7 @@ fn first_reader_drops_the_server_template() {
     assert_eq!(client, Handle(3));
     let backend = &fifos.backend;
     assert_eq!(backend.closed, Vec::from([1]));
-    assert_eq!(backend.rights, Vec::from([(1, Rights::READ)]));
+    assert_eq!(backend.rights, Vec::from([(1, CLIENT_READ)]));
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn blocking_writer_without_a_reader_gets_a_write_end() {
     let mut fifos = Fifos::new(Fake::new());
     let handle = fifos.open(7, false, true, false).expect("writer");
     assert_eq!(handle, Handle(3));
-    assert_eq!(fifos.backend.rights, Vec::from([(2, Rights::WRITE)]));
+    assert_eq!(fifos.backend.rights, Vec::from([(2, CLIENT_WRITE)]));
 }
 
 #[test]
