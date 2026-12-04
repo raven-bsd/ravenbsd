@@ -152,10 +152,13 @@ fi
 # The gate depends on the K600 harness interface: an integrated `libc-world`
 # reads the per-package layout through --packages. Fail closed when this
 # checkout has only the placeholder-era harness.
+# `cargo run` may have to build the harness first, which takes longer than the
+# preflight itself under host load; measured 32 s for a rebuild on 20 loaded
+# cores, so allow 300 s before treating it as a real harness failure.
 if [ -n "$HARNESS" ]; then
-    timeout 60 "$HARNESS" --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
+    timeout 300 "$HARNESS" --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
 else
-    timeout 60 "$CARGO" run -q -p libc-world -- --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
+    timeout 300 "$CARGO" run -q -p libc-world -- --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
 fi
 rc=$?
 if [ "$rc" -ne 0 ]; then
