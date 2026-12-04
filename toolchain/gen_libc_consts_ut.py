@@ -3,7 +3,9 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 """Unit tests for toolchain/gen-libc-consts.py (S724)."""
 
+import contextlib
 import importlib.util
+import io
 import pathlib
 import tempfile
 import unittest
@@ -149,6 +151,32 @@ class PatchTest(unittest.TestCase):
         start, end = tool.patch_section(self.patch, tool.RAVENBSD_PATH)
         section = tool.rewritten_section(self.patch[start:end], body)
         self.assertEqual(tool.patch_body(section + "\n", tool.RAVENBSD_PATH), body)
+
+    def test_rewritten_section_keeps_the_file_header(self):
+        body = tool.patch_body(self.patch, tool.RAVENBSD_PATH)
+        start, end = tool.patch_section(self.patch, tool.RAVENBSD_PATH)
+        section = tool.rewritten_section(self.patch[start:end], body)
+        self.assertIn(f"+++ b/{tool.RAVENBSD_PATH}\n", section)
+
+    def test_sync_patch_checks_the_patch_it_wrote(self):
+        with tempfile.TemporaryDirectory() as temp:
+            patch = pathlib.Path(temp) / "0002.patch"
+            patch.write_text(self.patch)
+            stale = tool.patch_body(self.patch, tool.RAVENBSD_PATH).replace(
+                "pub const SIGUSR1: c_int = 30;", "pub const SIGUSR1: c_int = 10;", 1
+            )
+            text = patch.read_text()
+            start, end = tool.patch_section(text, tool.RAVENBSD_PATH)
+            patch.write_text(
+                text[:start] + tool.rewritten_section(text[start:end], stale) + text[end:]
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = tool.main(["sync-patch", "--patch", str(patch)])
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                tool.patch_body(patch.read_text(), tool.RAVENBSD_PATH),
+                tool.patch_body(self.patch, tool.RAVENBSD_PATH),
+            )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,36 @@
+Reason: platform: the Raven termios record follows the BSD layout, so stty must keep its BSD field handling even though the package selects the Linux personality
+Class: platform
+diff -ruN a/coreutils/stty.c b/coreutils/stty.c
+--- a/coreutils/stty.c	2026-12-01 00:00:00.000000000 +0100
++++ b/coreutils/stty.c	2026-12-01 00:00:00.000000000 +0100
+@@ -1024,7 +1024,7 @@
+ 	display_speed(mode, 1);
+ 	if (all)
+ 		display_window_size(1);
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__ravenbsd__)
+ 	wrapf("line = %u;\n", mode->c_line);
+ #else
+ 	newline();
+@@ -1367,10 +1367,10 @@
+ 
+ 		switch (param) {
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__ravenbsd__)
+ 		case param_line:
+ # ifndef TIOCGWINSZ
+ 			xatoul_range_sfx(argnext, 1, INT_MAX, stty_suffixes);
+ 			break;
+ # endif /* else fall-through */
+ #endif
+ #ifdef TIOCGWINSZ
+@@ -1473,7 +1473,7 @@
+ 			++k;
+ 		}
+ 
+ 		switch (param) {
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__ravenbsd__)
+ 		case param_line:
+ 			mode.c_line = xatoul_sfx(argnext, stty_suffixes);
+ 			stty_state |= STTY_require_set_attr;

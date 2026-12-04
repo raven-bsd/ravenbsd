@@ -1,0 +1,13 @@
+Reason: platform: Raven's Linux UAPI types define __s32/__s64 but not __kernel_long_t; on both 64-bit Raven targets __kernel_long_t is long, so use long in the XFS ioctl ABI structure
+Class: platform
+--- a/libxfs/xfs_fs.h
++++ b/libxfs/xfs_fs.h
+@@ -327,7 +327,7 @@
+  * Structures returned from ioctl XFS_IOC_FSBULKSTAT & XFS_IOC_FSBULKSTAT_SINGLE
+  */
+ typedef struct xfs_bstime {
+-	__kernel_long_t tv_sec;		/* seconds		*/
++	long		tv_sec;		/* seconds		*/
+ 	__s32		tv_nsec;	/* and nanoseconds	*/
+ } xfs_bstime_t;
+ 

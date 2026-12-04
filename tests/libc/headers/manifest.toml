@@ -642,6 +642,13 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "arpa/telnet.h"
+owner = "C37"
+status = "owned"
+standalone = false
+ring = 1
+
+[[header]]
 path = "arpa/inet.h"
 owner = "C38"
 status = "owned"
@@ -868,6 +875,13 @@ ring = 2
 [[header]]
 path = "netinet/if_ether.h"
 owner = "C38"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "netinet/in_var.h"
+owner = "K654"
 status = "owned"
 standalone = true
 ring = 2
@@ -1808,6 +1822,20 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "asm/posix_types.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "asm/unistd.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
 path = "sys/disk/bsd.h"
 owner = "C37"
 status = "owned"
@@ -1826,4 +1854,172 @@ path = "sys/ioccom.h"
 owner = "C37"
 status = "owned"
 standalone = true
+ring = 2
+
+[[header]]
+path = "linux/capability.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/fb.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/filter.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/fs.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/hdreg.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/i2c.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/if.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/if_packet.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/if_slip.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/input.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/loop.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/major.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/netlink.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/raid/md_u.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/random.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/serial.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/sockios.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/vt.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "linux/watchdog.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "mtd/mtd-user.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "netgroup.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "netpacket/packet.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "sys/mtio.h"
+owner = "K601"
+status = "pending"
+standalone = false
+ring = 2
+
+[[header]]
+path = "sys/ucred.h"
+owner = "K601"
+status = "pending"
+standalone = false
 ring = 2

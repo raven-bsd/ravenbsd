@@ -15,21 +15,7 @@ use raven_abi::types::{Handle, Timespec};
 /// Every entry in this module is pending a kernel primitive.
 pub const PENDING: bool = true;
 
-/// `SYSINFO` record proposed by PG-21.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SysInfo {
-    /// Configured CPUs.
-    pub cpus_conf: u32,
-    /// Online CPUs.
-    pub cpus_online: u32,
-    /// Total physical pages.
-    pub mem_total_pages: u64,
-    /// Free physical pages.
-    pub mem_free_pages: u64,
-    /// Boot time in nanoseconds since the Unix epoch.
-    pub boot_time_ns: u64,
-}
+pub use raven_abi::sysinfo::SysInfo;
 
 /// Set the calling thread's TLS base (PG-1, proposed `THREAD_SET_TLS` 0x23).
 #[doc = "PG-1"]
@@ -64,12 +50,6 @@ pub fn proc_fork(_src: Handle, _flags: usize) -> Result<Handle, Errno> {
 /// Set a clock (PG-17, proposed `CLOCK_SET` 0x0A).
 #[doc = "PG-17"]
 pub fn clock_set(_clock_id: u32, _time: Timespec) -> Result<(), Errno> {
-    Err(Errno::ENOSYS)
-}
-
-/// Read CPU and memory information (PG-21, proposed `SYSINFO` 0x09).
-#[doc = "PG-21"]
-pub fn sysinfo() -> Result<SysInfo, Errno> {
     Err(Errno::ENOSYS)
 }
 

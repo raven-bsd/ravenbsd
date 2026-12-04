@@ -1,0 +1,15 @@
+Reason: platform: the Raven package wrapper links position-independent executables; default the compiler flags to PIC so squid's C++ atomics probe and objects link, as the iproute2 package does
+Class: platform
+--- a/configure
++++ b/configure
+@@ -5397,6 +5397,10 @@
+   LDFLAGS="-g"
+ fi
+ 
++# RavenBSD: the package wrapper links position-independent executables.
++CFLAGS="$CFLAGS -fPIC"
++CXXFLAGS="$CXXFLAGS -fPIC"
++
+ # check for host OS detail
+ 
+ 

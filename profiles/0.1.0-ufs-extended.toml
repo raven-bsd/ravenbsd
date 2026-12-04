@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132: the 0.1.0 RC1 extended UFS image. It is the qualified 0.1.0 release
+# image plus the package set whose guest smoke rows passed (K600-126..K600-131),
+# staged by `scripts/rc1-image.sh`. The payload lives in the persistent UFS root
+# (profiles/0.1.0-ufs-extended/rootfs.toml); this profile adds no boot service and
+# no login dependency, so the DR-72 budget and the S786 gate rows are unchanged.
+#
+# `xtask/src/profiles.rs` allows exactly one `extends` level, so a profile cannot
+# extend `0.1.0-ufs` (which already extends `shell`). This profile therefore takes
+# the same parent as `0.1.0-ufs` and includes the qualified release fragments by
+# reference: every `profiles/0.1.0-ufs.d/*.toml` fragment is linked from
+# `profiles/0.1.0-ufs-extended.d/` (same name, same content, one source of truth),
+# so the RC1 image is the qualified release layer plus the package payload and
+# cannot drift from it. The link set is asserted by the gate unit tests.
+
+name = "0.1.0-ufs-extended"
+extends = "shell"
+
+[initfs]
+release = true
+dynamic = true
+
+[image]
+release = true
+
+[boot]
+cmdline = "console=ttyS0 loglevel=info"
+log_level = "info"

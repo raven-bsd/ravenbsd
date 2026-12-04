@@ -17,6 +17,11 @@ fn datagram_pair_sets_the_message_mode_bit() {
 }
 
 #[test]
+fn seqpacket_pair_sets_the_message_mode_bit() {
+    assert_eq!(duplex_flags(SOCK_SEQPACKET, false, false), DUPLEX_DATAGRAM);
+}
+
+#[test]
 fn descriptor_flags_are_forwarded_to_the_kernel_pair() {
     assert_eq!(duplex_flags(SOCK_STREAM, true, false), DUPLEX_O_NONBLOCK);
     assert_eq!(duplex_flags(SOCK_STREAM, false, true), DUPLEX_O_CLOEXEC);

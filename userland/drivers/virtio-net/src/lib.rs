@@ -153,6 +153,11 @@ pub mod mmio {
     pub const DEVICE_ID: usize = 0x008;
     /// `VendorID` register.
     pub const VENDOR_ID: usize = 0x00c;
+
+    /// True when the transport identity is the modern virtio-net device this driver binds.
+    pub fn is_net_device(magic: u32, version: u32, device: u32) -> bool {
+        magic == MAGIC && version == VERSION && device == DEVICE_ID_NET
+    }
     /// `DeviceFeatures` (word selected by `DeviceFeaturesSel`).
     pub const DEVICE_FEATURES: usize = 0x010;
     /// `DeviceFeaturesSel`.

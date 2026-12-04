@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# P4-HOST-SD: the unmodified FreeBSD sdhci/sdhci_pci driver runs in a separate
+# userland host.  devd matches QEMU's sdhci-pci at 00:04.0, transfers BAR0,
+# config, DMA and IRQ, and the host probes the controller, reads block 0, writes
+# block 1 and reads it back.  The backing image is checked by run.py afterwards.
+
+name = "freebsd-host-sd"
+arch = "x86_64"
+profile = "devd-test"
+timeout_secs = 300
+pre = ["sh tests/freebsd-host/build.sh"]
+initfs = "build/fixtures/freebsd-host/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-drive", "if=none,id=sdimg,format=raw,file=build/fixtures/freebsd-host/disk.img",
+    "-device", "sdhci-pci,addr=0x4",
+    "-device", "sd-card,drive=sdimg",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^pcid: devices=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^devd: matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=0x1b36 device=0x0007 irq_line=[0-9]+ irq_pin=[0-9]+$'
+
+[[expect]]
+regex = '^freebsd-host-sd: device=00:04\.0 bar_size=[0-9]+ irq=[0-9]+$'
+
+[[expect]]
+regex = '^freebsd-host-sd: bar=0x[0-9a-f]+ config=0x[0-9a-f]+ dma=0x[0-9a-f]+ len=[0-9]+ irq_handle=6$'
+
+[[expect]]
+regex = '^sdhci_pci0: 1 slot\(s\) allocated$'
+
+[[expect]]
+regex = '^freebsd-host-sd: probe ok desc=Generic SD HCI$'
+
+[[expect]]
+regex = '^freebsd-host-sd: card rca=0x[0-9a-f]{4} high_capacity=[01]$'
+
+[[expect]]
+regex = '^freebsd-host-sd: block0 sha256=c9d8e3352f9f790d8b0be13cb1c18ed7963009888be04acc065ee5efbd934076$'
+
+[[expect]]
+regex = '^freebsd-host-sd: block1 write sha256=2de45d3265a60661e7064224ca088a6efad0f10a69747ae20b5276ba4bde834e$'
+
+[[expect]]
+regex = '^freebsd-host-sd: block1 read sha256=2de45d3265a60661e7064224ca088a6efad0f10a69747ae20b5276ba4bde834e$'
+
+[[expect]]
+regex = '^freebsd-host-sd: pass$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

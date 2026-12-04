@@ -57,6 +57,18 @@ __BEGIN_DECLS
 #define	IF_NAMESIZE	16
 #define	IFNAMSIZ	IF_NAMESIZE
 
+/*
+ * The Linux hardware-address requests have no FreeBSD equivalent; the
+ * Linux-personality applets address the link layer through them.  The values
+ * are the published Linux request numbers.
+ */
+#ifndef SIOCSIFHWADDR
+#define	SIOCSIFHWADDR	0x8924
+#endif
+#ifndef SIOCGIFHWADDR
+#define	SIOCGIFHWADDR	0x8927
+#endif
+
 #if __BSD_VISIBLE
 #define	IF_MAXUNIT	0x7fff	/* historical value */
 
@@ -123,6 +135,15 @@ struct if_data {
 #define	IFF_LOOPBACK	0x8		/* is a loopback net */
 #define	IFF_POINTOPOINT	0x10		/* is a point-to-point link */
 #define	IFF_NEEDSEPOCH	0x20		/* calls if_input w/o net epoch */
+#define	IFF_NOTRAILERS	0x20		/* avoid use of trailers, Linux name */
+#define	IFF_MASTER	0x400		/* master of a load balancer, Linux name */
+#define	IFF_SLAVE	0x800		/* slave of a load balancer, Linux name */
+#define	IFF_PORTSEL	0x2000		/* can set media type, Linux name */
+#define	IFF_AUTOMEDIA	0x4000		/* auto media select active, Linux name */
+#define	IFF_DYNAMIC	0x8000		/* address changes, Linux name */
+#define	IFF_LOWER_UP	0x10000		/* driver signals L1 up, Linux name */
+#define	IFF_DORMANT	0x20000		/* driver signals dormant, Linux name */
+#define	IFF_ECHO	0x40000		/* echo sent packets, Linux name */
 #define	IFF_DRV_RUNNING	0x40		/* resources allocated */
 #define	IFF_NOARP	0x80		/* no address resolution protocol */
 #define	IFF_PROMISC	0x100		/* receive all packets */
@@ -262,6 +283,20 @@ struct ifreq_nv_req {
 #define	IFR_CAP_NV_MAXBUFSIZE	(2 * 1024 * 1024)
 
 /*
+ * The Linux hardware-setup record carried by the map member of ifreq.  The
+ * address fields use the 32-bit encoding so the record fits the 16-byte
+ * ifreq union and the pinned 32-byte interface request record.
+ */
+struct ifmap {
+	unsigned int	mem_start;
+	unsigned int	mem_end;
+	unsigned short	base_addr;
+	unsigned char	irq;
+	unsigned char	dma;
+	unsigned char	port;
+};
+
+/*
  * Interface request structure used for socket ioctl's.  All interface ioctl's
  * must have parameter definitions which begin with ifr_name.
  */
@@ -274,6 +309,7 @@ struct ifreq {
 		struct	ifreq_buffer ifru_buffer;
 		short	ifru_flags[2];
 		short	ifru_index;
+		int	ifru_ivalue;
 		int	ifru_jid;
 		int	ifru_metric;
 		int	ifru_mtu;
@@ -284,10 +320,15 @@ struct ifreq {
 		unsigned int	ifru_fib;
 		unsigned char	ifru_vlan_pcp;
 		struct	ifreq_nv_req ifru_nv;
+		struct	ifmap ifru_map;
+		char	ifru_newname[IFNAMSIZ];
+		char	ifru_slave[IFNAMSIZ];
 	} ifr_ifru;
 #define	ifr_addr	ifr_ifru.ifru_addr	/* address */
 #define	ifr_dstaddr	ifr_ifru.ifru_dstaddr	/* other end of p-to-p link */
 #define	ifr_broadaddr	ifr_ifru.ifru_broadaddr	/* broadcast address */
+#define	ifr_netmask	ifr_ifru.ifru_addr	/* network mask, Linux name */
+#define	ifr_hwaddr	ifr_ifru.ifru_addr	/* hardware address, Linux name */
 #define	ifr_buffer	ifr_ifru.ifru_buffer	/* user supplied buffer with its length */
 #define	ifr_flags	ifr_ifru.ifru_flags[0]	/* flags (low 16 bits) */
 #define	ifr_flagshigh	ifr_ifru.ifru_flags[1]	/* flags (high 16 bits) */
@@ -300,10 +341,14 @@ struct ifreq {
 #define	ifr_reqcap	ifr_ifru.ifru_cap[0]	/* requested capabilities */
 #define	ifr_curcap	ifr_ifru.ifru_cap[1]	/* current capabilities */
 #define	ifr_index	ifr_ifru.ifru_index	/* interface index */
+#define	ifr_ifindex	ifr_ifru.ifru_ivalue	/* interface index, Linux name */
 #define	ifr_fib		ifr_ifru.ifru_fib	/* interface fib */
 #define	ifr_vlan_pcp	ifr_ifru.ifru_vlan_pcp	/* VLAN priority */
 #define	ifr_lan_pcp	ifr_ifru.ifru_vlan_pcp	/* VLAN priority */
 #define	ifr_cap_nv	ifr_ifru.ifru_nv	/* nv-based cap interface */
+#define	ifr_map		ifr_ifru.ifru_map	/* hardware setup, Linux name */
+#define	ifr_newname	ifr_ifru.ifru_newname	/* new interface name, Linux name */
+#define	ifr_slave	ifr_ifru.ifru_slave	/* slave interface, Linux name */
 };
 
 #define	_SIZEOF_ADDR_IFREQ(ifr) \
