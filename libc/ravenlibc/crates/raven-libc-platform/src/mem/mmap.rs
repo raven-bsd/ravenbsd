@@ -42,6 +42,8 @@ fn validate(len: usize, offset: i64, protection: i32, flags: i32) -> Result<(), 
         // W^X: the kernel rejects the combination (A-sys-19).
         return Err(Errno::EACCES);
     }
+    // NetBSD `uvm_mmap.c`: only `MAP_SHARED|MAP_PRIVATE` together is EINVAL; a mapping
+    // without either type is private.
     if flags & mman::MAP_SHARED != 0 && flags & mman::MAP_PRIVATE != 0 {
         return Err(Errno::EINVAL);
     }
@@ -63,6 +65,10 @@ pub fn mmap<B: SysBackend, L: Lock>(
         return Err(Errno::EINVAL);
     }
     let anonymous = flags & mman::MAP_ANONYMOUS != 0;
+    // NetBSD uvm_mmap.c:414: an anonymous mapping always has fd == -1.
+    if anonymous && fd != -1 {
+        return Err(Errno::EINVAL);
+    }
     if !anonymous && fd < 0 {
         return Err(Errno::EBADF);
     }
@@ -159,8 +165,9 @@ pub fn msync<B: SysBackend, L: Lock>(
     if len == 0 || !addr.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
     }
-    let allowed = mman::MS_ASYNC | mman::MS_INVALIDATE | mman::MS_SYNC;
-    if flags & !allowed != 0 || flags & (mman::MS_ASYNC | mman::MS_SYNC) == 0 {
+    // FreeBSD MS_SYNC is zero; the explicit bits are ASYNC and INVALIDATE.
+    let allowed = mman::MS_ASYNC | mman::MS_INVALIDATE;
+    if flags & !allowed != 0 {
         return Err(Errno::EINVAL);
     }
     let len = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
@@ -244,14 +251,56 @@ pub fn brk<B: SysBackend, L: Lock>(
     Err(Errno::ENOSYS)
 }
 
-/// `mremap`: only private anonymous growth can be attempted without PG-13; `ENOMEM` otherwise.
+/// `mremap`: the safe shrink/unchanged cases of NetBSD `uvm_mremap`.
+///
+/// An unchanged range is returned as-is. A shrunken range is returned after the
+/// tail is unmapped. Growth and move need the VMA's memory object, which this
+/// interface does not expose; they return the contract-permitted `ENOMEM` and
+/// never replace the mapping with a private copy.
 pub fn mremap<B: SysBackend, L: Lock>(
-    _platform: &Platform<B, L>,
-    _old_address: usize,
-    _old_size: usize,
-    _new_size: usize,
-    _flags: i32,
+    platform: &Platform<B, L>,
+    old_address: usize,
+    old_size: usize,
+    new_size: usize,
+    flags: i32,
 ) -> Result<usize, Errno> {
+    let known = mman::MREMAP_MAYMOVE | mman::MREMAP_FIXED | mman::MREMAP_DONTUNMAP;
+    if flags & !known != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if flags & mman::MREMAP_DONTUNMAP != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let fixed = flags & mman::MREMAP_FIXED != 0;
+    let maymove = flags & mman::MREMAP_MAYMOVE != 0;
+    if fixed && !maymove {
+        return Err(Errno::EINVAL);
+    }
+    if old_address == 0 || !old_address.is_multiple_of(PAGE_SIZE) {
+        return Err(Errno::EINVAL);
+    }
+    if old_size == 0 || new_size == 0 {
+        return Err(Errno::EINVAL);
+    }
+    if new_size >= isize::MAX as usize {
+        return Err(Errno::ENOMEM);
+    }
+    let old_len = old_size
+        .checked_add(PAGE_SIZE - 1)
+        .map(|value| value & !(PAGE_SIZE - 1))
+        .ok_or(Errno::ENOMEM)?;
+    let new_len = new_size
+        .checked_add(PAGE_SIZE - 1)
+        .map(|value| value & !(PAGE_SIZE - 1))
+        .ok_or(Errno::ENOMEM)?;
+    if !fixed && new_size <= old_size {
+        if new_len < old_len {
+            let tail = old_address.checked_add(new_len).ok_or(Errno::ENOMEM)?;
+            let removed = old_len.checked_sub(new_len).ok_or(Errno::EINVAL)?;
+            platform.backend().unmap(tail, removed)?;
+        }
+        return Ok(old_address);
+    }
     Err(Errno::ENOMEM)
 }
 

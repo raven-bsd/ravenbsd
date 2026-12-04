@@ -93,6 +93,24 @@ pub fn zombies() -> usize {
     ZOMBIE_LEN.load(Ordering::Acquire)
 }
 
+/// Push a dead thread's stack on the LIFO cache; return false when the cache is full.
+fn cache_push(base: usize, size: usize) -> bool {
+    spin_lock(&CACHE_LOCK);
+    let length = CACHE_LEN.load(Ordering::Acquire);
+    if length < STACK_CACHE_MAX {
+        if let (Some(base_slot), Some(size_slot)) = (CACHE_BASE.get(length), CACHE_SIZE.get(length))
+        {
+            base_slot.store(base, Ordering::Release);
+            size_slot.store(size, Ordering::Release);
+        }
+        CACHE_LEN.store(length.wrapping_add(1), Ordering::Release);
+        spin_unlock(&CACHE_LOCK);
+        return true;
+    }
+    spin_unlock(&CACHE_LOCK);
+    false
+}
+
 /// Push a freed default-size stack on the cache, or unmap it when it does not belong there.
 ///
 /// # Errors
@@ -106,19 +124,9 @@ pub fn release<K: ThreadKernel>(kernel: &K, alloc: StackAlloc) -> Result<(), Err
         == alloc
             .guard
             .wrapping_add(round_up_or_zero(crate::limits::DEFAULT_STACK_SIZE))
+        && cache_push(alloc.map_base, alloc.map_size)
     {
-        spin_lock(&CACHE_LOCK);
-        let length = CACHE_LEN.load(Ordering::Acquire);
-        if length < STACK_CACHE_MAX {
-            if let (Some(base), Some(size)) = (CACHE_BASE.get(length), CACHE_SIZE.get(length)) {
-                base.store(alloc.map_base, Ordering::Release);
-                size.store(alloc.map_size, Ordering::Release);
-            }
-            CACHE_LEN.store(length.wrapping_add(1), Ordering::Release);
-            spin_unlock(&CACHE_LOCK);
-            return Ok(());
-        }
-        spin_unlock(&CACHE_LOCK);
+        return Ok(());
     }
     kernel.unmap(alloc.map_base, alloc.map_size)
 }
@@ -217,7 +225,9 @@ pub fn reap<K: ThreadKernel>(kernel: &K) {
             && raw::tcb(owner).exit_word.load(Ordering::Acquire) == 1
             && kernel.thread_is_dead(owner);
         if exited {
-            let _ = kernel.unmap(base, size);
+            if !cache_push(base, size) {
+                let _ = kernel.unmap(base, size);
+            }
         } else {
             if write != index - 1
                 && let (Some(base_slot), Some(size_slot), Some(owner_slot)) = (

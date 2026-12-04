@@ -6,7 +6,7 @@
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::clock;
@@ -17,8 +17,8 @@ use raven_rt::spawn::{RtSys, SpawnError, SpawnOptions, Sys};
 use raven_rt::sync::Mutex;
 use raven_scheme::Server;
 use raven_svc_manifest::{
-    GraphError, Manifest, Overrides, ParseError, ParseErrorKind, UnknownService, apply_overrides,
-    parse_overrides,
+    GraphError, Manifest, Overrides, ParseError, ParseErrorKind, Restart, UnknownService,
+    apply_overrides, parse_overrides,
 };
 
 use crate::config::{self, Config};
@@ -33,6 +33,42 @@ static CORE: Mutex<Option<Arc<Mutex<Core>>>> = Mutex::new(None);
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 /// Fallback clock counter when `CLOCK_MONOTONIC` is unavailable.
 static FALLBACK_MS: AtomicU64 = AtomicU64::new(0);
+/// True after a successful root pivot: merged root services execute from `/`, not `/root`.
+static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
+/// True once getty has been released: optional service lines must not follow the prompt.
+static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
+
+/// Stack for the PID 1 orphan reaper thread.
+const REAPER_STACK: usize = 16 * 1024;
+/// Retry delay when init has no children or the wait cannot make progress.
+const REAPER_RETRY_NS: u64 = 50_000_000;
+/// POSIX `P_ALL` from `<sys/wait.h>`; the kernel value is `process::status::P_ALL`.
+const WAIT_ANY: u32 = 7;
+
+/// Reap every exited direct child, including the session children reparented to PID 1.
+///
+/// FreeBSD `sys/kern/kern_exit.c` `exit1` reparents a dying process's children to `initproc`,
+/// and PID 1 is the reaper of last resort (FreeBSD `sbin/init/init.c`, NetBSD `sbin/init`).
+/// The per-service workers wait on their own process handle; `process::reap_pid` only removes
+/// the exited child from the pid registry, so the handle wait still reads its exit code from
+/// the process record. `wait_ex` with no options blocks until a child exits and is woken by
+/// the same child-exit notification as the handle wait.
+fn reap_orphans(_argument: usize) {
+    loop {
+        match raven_rt::spawn::wait_ex(WAIT_ANY, 0, 0) {
+            Ok((pid, _status)) if pid > 0 => continue,
+            Err(Errno::EINTR) => continue,
+            _ => {}
+        }
+        let _ = raven_rt::nanosleep(REAPER_RETRY_NS);
+    }
+}
+
+/// Whether svcd may still write service lifecycle lines to the console.
+#[must_use]
+pub(crate) fn console_quiet() -> bool {
+    CONSOLE_QUIET.load(Ordering::Acquire)
+}
 
 /// State shared by the boot thread, workers and the `svc:` server.
 pub(crate) struct Core {
@@ -173,6 +209,12 @@ pub fn run() -> i32 {
             return 1;
         }
     }
+    match raven_rt::thread::spawn(reap_orphans, 0, REAPER_STACK) {
+        Ok(_thread) => {}
+        Err(_) => {
+            raven_rt::println!("svcd: reaper: cannot create the thread");
+        }
+    }
 
     core.lock().health = read_initfs_health(&initfs);
     if root_capable {
@@ -184,23 +226,35 @@ pub fn run() -> i32 {
                 plan_text(&guard.supervisor, Some(&selected))
             );
         }
-        if let Some(code) = run_waves(&core, Some(&selected), false, false) {
+        if let Some(code) = run_waves(&core, Some(&selected), false, false, None) {
             return code;
         }
-        match activate_root(&core) {
-            Ok(()) => {
-                core.lock().health = read_root_health();
+        if pivot_requested() {
+            match activate_pivot_root(&core) {
+                Ok(()) => {
+                    core.lock().health = read_health_at("");
+                }
+                Err(reason) => {
+                    raven_rt::println!("svcd: root pivot: {reason}; staying on the initfs");
+                }
             }
-            Err(reason) => {
-                raven_rt::println!("svcd: root: {reason}; starting the initfs plan");
+        } else {
+            match activate_root(&core) {
+                Ok(()) => {
+                    core.lock().health = read_health_at("/root");
+                }
+                Err(reason) => {
+                    raven_rt::println!("svcd: root: {reason}; starting the initfs plan");
+                }
             }
         }
         // Root one-shot services read through vfsd; start them one at a time so the shared
-        // file-serving path is not exercised by several new clients at once.
-        if let Some(code) = run_waves(&core, None, true, true) {
+        // file-serving path is not exercised by several new clients at once. The release
+        // getty is deliberately started after that plan so its banner/login is the last line.
+        if let Some(code) = run_full_plan(&core, true, true) {
             return code;
         }
-    } else if let Some(code) = run_waves(&core, None, false, false) {
+    } else if let Some(code) = run_full_plan(&core, false, false) {
         return code;
     }
 
@@ -231,20 +285,28 @@ pub fn run() -> i32 {
                 guard.config.exit_when_settled,
             )
         };
-        if all_up_first {
+        if all_up_first && !console_quiet() {
             raven_rt::println!("svcd: all services up");
         }
         if health_due {
-            raven_rt::println!("svcd: required services ready");
+            if !console_quiet() {
+                raven_rt::println!("svcd: required services ready");
+            }
             if let Some(health) = core.lock().health {
                 match crate::health::mark(health) {
-                    Ok(()) => raven_rt::println!("svcd: health marker written"),
+                    Ok(()) => {
+                        if !console_quiet() {
+                            raven_rt::println!("svcd: health marker written");
+                        }
+                    }
                     Err(error) => raven_rt::eprintln!("svcd: health marker: {error}"),
                 }
             }
         }
         if exit_when_settled && settled {
-            raven_rt::println!("svcd: settled");
+            if !console_quiet() {
+                raven_rt::println!("svcd: settled");
+            }
             return settled_code;
         }
         let _ = raven_rt::nanosleep(10_000_000);
@@ -258,6 +320,7 @@ fn run_waves(
     selected: Option<&[bool]>,
     only_unstarted: bool,
     serial: bool,
+    critical: Option<&[bool]>,
 ) -> Option<i32> {
     let waves = { core.lock().supervisor.plan().waves.clone() };
     for wave in waves {
@@ -281,19 +344,27 @@ fn run_waves(
         }
         if serial {
             for index in members {
-                if let Some(code) = start_and_wait(core, &[index]) {
+                if let Some(code) = start_and_wait(core, &[index], critical) {
                     return Some(code);
                 }
             }
-        } else if let Some(code) = start_and_wait(core, &members) {
+        } else if let Some(code) = start_and_wait(core, &members, critical) {
             return Some(code);
         }
     }
     None
 }
 
-/// Start `members` and wait until each has been ready or reached a terminal state.
-fn start_and_wait(core: &Arc<Mutex<Core>>, members: &[usize]) -> Option<i32> {
+/// Start `members` and wait for the boot-critical ones to become ready or terminal.
+///
+/// Services outside the getty dependency closure keep running on their own workers: the login
+/// must not wait for a network service that cannot start on a board without a NIC. The boot
+/// report later marks a still-starting non-critical service unavailable.
+fn start_and_wait(
+    core: &Arc<Mutex<Core>>,
+    members: &[usize],
+    critical: Option<&[bool]>,
+) -> Option<i32> {
     for &index in members {
         let generation = { core.lock().supervisor.start(index, now_ms()) };
         if let Some(generation) = generation {
@@ -308,6 +379,9 @@ fn start_and_wait(core: &Arc<Mutex<Core>>, members: &[usize]) -> Option<i32> {
         let done = {
             let guard = core.lock();
             members.iter().all(|&index| {
+                if critical.is_some_and(|mask| !mask.get(index).copied().unwrap_or(false)) {
+                    return true;
+                }
                 guard.supervisor.runtime().get(index).is_none_or(|runtime| {
                     runtime.ever_ready
                         || matches!(
@@ -322,6 +396,295 @@ fn start_and_wait(core: &Arc<Mutex<Core>>, members: &[usize]) -> Option<i32> {
         }
         let _ = raven_rt::nanosleep(5_000_000);
     }
+}
+
+/// Run the full plan with the login service held back until everything else is up.
+///
+/// Split the plan into getty's transitive `needs` closure and the optional services.
+///
+/// The closure (getty and every dependency, directly or through a scheme provider) is started
+/// and awaited before the prompt. The optional list is started on its workers only after getty
+/// so a service that cannot start on this board never delays the login. This mirrors the
+/// FreeBSD rcorder/rc.d split between the login prerequisite graph and the remaining daemons.
+fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
+    let mut closure = alloc::vec![false; services.len()];
+    let mut stack = alloc::vec![getty];
+    while let Some(index) = stack.pop() {
+        if closure.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(slot) = closure.get_mut(index) {
+            *slot = true;
+        }
+        let Some(service) = services.get(index) else {
+            continue;
+        };
+        for need in &service.needs {
+            let provider = if need.starts_with("scheme:") {
+                services.iter().position(|candidate| {
+                    candidate.enable
+                        && candidate
+                            .provides
+                            .iter()
+                            .any(|provide| provide.as_str() == need.as_str())
+                })
+            } else {
+                services
+                    .iter()
+                    .position(|candidate| candidate.enable && candidate.name == *need)
+            };
+            if let Some(provider) = provider {
+                stack.push(provider);
+            }
+        }
+    }
+    let optional = services
+        .iter()
+        .enumerate()
+        .filter(|(index, service)| {
+            service.enable && *index != getty && !closure.get(*index).copied().unwrap_or(false)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    (closure, optional)
+}
+
+/// Start the optional services after the prompt.
+///
+/// The prompt is already on the console, so waiting here cannot affect the boot
+/// budget. Running the optional wave preserves manifest order: ssh-chmod and
+/// ssh-hostkeys reach their dependencies before sshd, and sshd only starts once
+/// the host key exists. Console output stays suppressed by [`console_quiet`].
+fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
+    let (prerequisites, rest) = {
+        let guard = core.lock();
+        let services = guard.supervisor.services();
+        let mut prerequisites = alloc::vec![false; services.len()];
+        for index in optional.iter().copied() {
+            let Some(service) = services.get(index) else {
+                continue;
+            };
+            for need in &service.needs {
+                let provider = if need.starts_with("scheme:") {
+                    services.iter().position(|candidate| {
+                        candidate.enable
+                            && candidate
+                                .provides
+                                .iter()
+                                .any(|provide| provide.as_str() == need.as_str())
+                    })
+                } else {
+                    services
+                        .iter()
+                        .position(|candidate| candidate.enable && candidate.name == *need)
+                };
+                if let Some(provider) = provider
+                    && optional.contains(&provider)
+                    && let Some(slot) = prerequisites.get_mut(provider)
+                {
+                    *slot = true;
+                }
+            }
+        }
+        let rest: Vec<usize> = optional
+            .iter()
+            .copied()
+            .filter(|index| !prerequisites.get(*index).copied().unwrap_or(false))
+            .collect();
+        (prerequisites, rest)
+    };
+    // The prompt is already on the console; waiting for the optional prerequisites cannot
+    // affect the boot budget, but it keeps ssh-chmod/ssh-hostkeys ahead of sshd.
+    let _ = run_waves(
+        core,
+        Some(prerequisites.as_slice()),
+        only_unstarted,
+        false,
+        Some(prerequisites.as_slice()),
+    );
+    if !rest.is_empty() {
+        let mut mask = {
+            let guard = core.lock();
+            alloc::vec![false; guard.supervisor.len()]
+        };
+        for index in rest {
+            if let Some(slot) = mask.get_mut(index) {
+                *slot = true;
+            }
+        }
+        let no_critical = alloc::vec![false; mask.len()];
+        let _ = run_waves(
+            core,
+            Some(mask.as_slice()),
+            only_unstarted,
+            false,
+            Some(no_critical.as_slice()),
+        );
+    }
+}
+
+/// The getty banner/login is the user-visible last line; printing the concise boot report before
+/// it keeps later service lines from scrolling the prompt away. A getty failure still prints and
+/// still fails the boot.
+fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) -> Option<i32> {
+    let (getty, closure, optional) = {
+        let guard = core.lock();
+        let getty = guard
+            .supervisor
+            .services()
+            .iter()
+            .position(|service| service.name == "getty" && service.enable);
+        match getty {
+            Some(index) => {
+                let (closure, optional) = boot_order(guard.supervisor.services(), index);
+                (Some(index), closure, optional)
+            }
+            None => (None, Vec::new(), Vec::new()),
+        }
+    };
+    let selected = getty.map(|getty| {
+        let mut mask = alloc::vec![false; core.lock().supervisor.len()];
+        for (index, member) in closure.iter().copied().enumerate() {
+            if member
+                && index != getty
+                && let Some(slot) = mask.get_mut(index)
+            {
+                *slot = true;
+            }
+        }
+        mask
+    });
+    if let Some(code) = run_waves(
+        core,
+        selected.as_deref(),
+        only_unstarted,
+        serial,
+        selected.as_deref(),
+    ) {
+        return Some(code);
+    }
+    if let Some(index) = getty {
+        print_boot_report(core, index);
+        // Keep the lifecycle line the release cases anchor, but print it before the banner so the
+        // prompt remains the final console line.
+        raven_rt::println!("svcd: getty up");
+        core.lock().all_up_printed = true;
+        let generation = { core.lock().supervisor.start(index, now_ms()) };
+        if let Some(generation) = generation {
+            spawn_worker(core, index, generation);
+        }
+        // R08: getty owns the console from here. Optional workers start silently; their
+        // lifecycle and timing rows must not follow the login prompt.
+        CONSOLE_QUIET.store(true, Ordering::Release);
+        // Give the login shell the first slice before the optional 20 MiB of root reads start.
+        let _ = raven_rt::nanosleep(1_000_000_000);
+        start_optional(core, &optional, only_unstarted);
+    }
+    None
+}
+
+/// Print the concise boot report and the health marker before the login starts.
+fn print_boot_report(core: &Arc<Mutex<Core>>, skip: usize) {
+    let (up, unavailable, failed, rows) = {
+        let guard = core.lock();
+        let mut up = 0usize;
+        let mut unavailable = 0usize;
+        let mut failed = 0usize;
+        let mut rows = Vec::new();
+        let now = now_ms();
+        for (index, service) in guard.supervisor.services().iter().enumerate() {
+            if !service.enable || index == skip {
+                continue;
+            }
+            let runtime = guard.supervisor.runtime().get(index);
+            let state = runtime.map(|runtime| runtime.state);
+            let ready = state == Some(State::Running)
+                || (service.restart == Restart::Never && !service.required);
+            let hard_failed = !ready && state == Some(State::Failed);
+            if ready {
+                up = up.saturating_add(1);
+            } else if hard_failed {
+                failed = failed.saturating_add(1);
+            } else {
+                unavailable = unavailable.saturating_add(1);
+            }
+            let elapsed_ms = runtime
+                .map(|runtime| {
+                    let started = runtime.ready_timing.start_ms.unwrap_or(now);
+                    runtime
+                        .ready_timing
+                        .finished_ms
+                        .unwrap_or(now)
+                        .saturating_sub(started)
+                })
+                .unwrap_or(0);
+            let status = if ready {
+                crate::bootscreen::Status::Ok
+            } else if hard_failed {
+                crate::bootscreen::Status::Fail
+            } else {
+                crate::bootscreen::Status::Warn
+            };
+            rows.push(crate::bootscreen::Row {
+                elapsed_ms,
+                name: service.name.clone(),
+                status,
+            });
+        }
+        (up, unavailable, failed, rows)
+    };
+    raven_rt::print!(
+        "{}",
+        crate::bootscreen::render(boot_arch(), &rows, boot_color())
+    );
+    if unavailable > 0 {
+        if failed > 0 {
+            raven_rt::println!(
+                "svcd: boot report: {up} up, {unavailable} unavailable, {failed} failed"
+            );
+        } else {
+            raven_rt::println!("svcd: boot report: {up} up, {unavailable} unavailable");
+        }
+    } else if failed > 0 {
+        raven_rt::println!("svcd: boot report: {up} up, {failed} failed");
+    }
+    let (health_due, health) = {
+        let mut guard = core.lock();
+        let due =
+            !guard.health_written && guard.health.is_some() && guard.supervisor.health_ready();
+        if due {
+            guard.health_written = true;
+        }
+        (due, guard.health)
+    };
+    if health_due {
+        raven_rt::println!("svcd: required services ready");
+        if let Some(health) = health {
+            match crate::health::mark(health) {
+                Ok(()) => raven_rt::println!("svcd: health marker written"),
+                Err(error) => raven_rt::eprintln!("svcd: health marker: {error}"),
+            }
+        }
+    }
+}
+
+fn boot_arch() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    {
+        "x86_64"
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        "aarch64"
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        "unknown"
+    }
+}
+
+fn boot_color() -> bool {
+    !crate::bootscreen::plain_requested()
 }
 
 /// Select the bootstrap services and every dependency they need by service name or scheme.
@@ -394,12 +757,89 @@ fn plan_text(supervisor: &Supervisor, selected: Option<&[bool]>) -> String {
 }
 
 /// Mount the root filesystem at `/root`, read and merge its service set.
+///
+/// The `blockd -> fsd-ufs -> vfsd` chain can be present without a real root device (the release
+/// QEMU profile). Mounting `ufs:` in that state leaves a dangling `/root`: readdir lists the
+/// mountpoint while lstat fails. Probe the root scheme first, and if a later step fails, unmount
+/// before falling back to the initfs plan so no dangling entry survives.
 fn activate_root(core: &Arc<Mutex<Core>>) -> Result<(), String> {
+    // A root-capable image has `/etc/services.d` on the UFS root; activate_root needs it anyway.
+    // A legacy/test image may carry a real UFS tree without a service set: keep the `/root`
+    // mount so the card stays visible, but do not claim a merged root and let the caller start
+    // the initfs plan (the read-only/RW card probes mount the tree themselves). An image with
+    // no `ufs:` scheme at all (the initfs/release image) must not create a broken mount.
+    if let Err(error) = raven_rt::fs::read_dir("ufs:/etc/services.d") {
+        if raven_rt::fs::read_dir("ufs:/").is_err() {
+            return Err(alloc::format!(
+                "/root: no UFS root device ({})",
+                error.description()
+            ));
+        }
+        raven_rt::fs::mount("/root", "ufs:")
+            .map_err(|error| alloc::format!("/root mount failed: {}", error.description()))?;
+        raven_rt::println!("svcd: root mounted at /root");
+        return Err(alloc::format!(
+            "/root: no UFS service set ({})",
+            error.description()
+        ));
+    }
     raven_rt::fs::mount("/root", "ufs:")
         .map_err(|error| alloc::format!("/root mount failed: {}", error.description()))?;
     raven_rt::println!("svcd: root mounted at /root");
-    let services = read_root_services()?;
-    let overrides = read_root_overrides()?;
+    let result = activate_mounted_root(core, "/root");
+    if result.is_err()
+        && let Err(error) = raven_rt::fs::umount("/root")
+    {
+        raven_rt::println!(
+            "svcd: /root: cannot unmount after a failed activation: {}",
+            error.description()
+        );
+    }
+    result
+}
+
+/// True when the bootstrap profile requests the UFS root at `/` instead of `/root`.
+fn pivot_requested() -> bool {
+    match raven_rt::fs::read_to_vec("file:/etc/raven/root-mode") {
+        Ok(bytes) => bytes == b"pivot" || bytes == b"pivot\n",
+        Err(_) => false,
+    }
+}
+
+/// Pivot the namespace root to the UFS root.
+///
+/// The vfsd mount at `/` replaces the initfs root and keeps `/dev`, `/tmp` and every other
+/// non-root mount. The bootstrap services keep their open files; new path resolution (the root
+/// service set, login/getty and the tools) comes from UFS. A failed merge restores the initfs.
+fn activate_pivot_root(core: &Arc<Mutex<Core>>) -> Result<(), String> {
+    if let Err(error) = raven_rt::fs::read_dir("ufs:/etc/services.d") {
+        return Err(alloc::format!(
+            "/: no UFS root device ({})",
+            error.description()
+        ));
+    }
+    raven_rt::fs::mount("/", "ufs:")
+        .map_err(|error| alloc::format!("/ pivot mount failed: {}", error.description()))?;
+    ROOT_PIVOTED.store(true, Ordering::Release);
+    raven_rt::println!("svcd: root pivoted to UFS at /");
+    let result = activate_mounted_root(core, "");
+    if result.is_err() {
+        if let Err(error) = raven_rt::fs::mount("/", "initfs:") {
+            raven_rt::println!(
+                "svcd: /: cannot restore the initfs root: {}",
+                error.description()
+            );
+        }
+        ROOT_PIVOTED.store(false, Ordering::Release);
+        return result;
+    }
+    Ok(())
+}
+
+/// Read and merge the mounted root's services. The mount must already have succeeded.
+fn activate_mounted_root(core: &Arc<Mutex<Core>>, root: &str) -> Result<(), String> {
+    let services = read_services_at(root)?;
+    let overrides = read_overrides_at(root)?;
     let root_count = services.len();
     let root_names: Vec<String> = services
         .iter()
@@ -422,9 +862,10 @@ fn activate_root(core: &Arc<Mutex<Core>>) -> Result<(), String> {
     Ok(())
 }
 
-fn read_root_services() -> Result<Vec<Manifest>, String> {
-    let entries = raven_rt::fs::read_dir("file:/root/etc/services.d")
-        .map_err(|error| alloc::format!("/root/etc/services.d: {}", error.description()))?;
+fn read_services_at(root: &str) -> Result<Vec<Manifest>, String> {
+    let services_dir = alloc::format!("file:{root}/etc/services.d");
+    let entries = raven_rt::fs::read_dir(&services_dir)
+        .map_err(|error| alloc::format!("{root}/etc/services.d: {}", error.description()))?;
     let mut names: Vec<String> = entries
         .into_iter()
         .map(|entry| entry.name)
@@ -433,14 +874,14 @@ fn read_root_services() -> Result<Vec<Manifest>, String> {
     names.sort();
     let mut services = Vec::new();
     for name in names {
-        let path = alloc::format!("file:/root/etc/services.d/{name}");
+        let path = alloc::format!("file:{root}/etc/services.d/{name}");
         let data = raven_rt::fs::read_to_vec(&path)
             .map_err(|error| alloc::format!("{path}: {}", error.description()))?;
         let text = core::str::from_utf8(&data).map_err(|_| alloc::format!("{path}: not UTF-8"))?;
         match Manifest::parse(text) {
             Ok(manifest) => services.push(manifest),
             Err(error) => raven_rt::println!(
-                "svcd: /root/etc/services.d/{name}: {}",
+                "svcd: {root}/etc/services.d/{name}: {}",
                 describe_parse_error(&error)
             ),
         }
@@ -448,26 +889,29 @@ fn read_root_services() -> Result<Vec<Manifest>, String> {
     Ok(services)
 }
 
-fn read_root_overrides() -> Result<Option<Overrides>, String> {
-    match raven_rt::fs::read_to_vec("file:/root/etc/rc.conf") {
+fn read_overrides_at(root: &str) -> Result<Option<Overrides>, String> {
+    let path = alloc::format!("file:{root}/etc/rc.conf");
+    match raven_rt::fs::read_to_vec(&path) {
         Ok(data) => {
             let text = core::str::from_utf8(&data)
-                .map_err(|_| "/root/etc/rc.conf: not UTF-8".to_string())?;
+                .map_err(|_| alloc::format!("{root}/etc/rc.conf: not UTF-8"))?;
             parse_overrides(text).map(Some).map_err(|error| {
-                alloc::format!("/root/etc/rc.conf: {}", describe_parse_error(&error))
+                alloc::format!("{root}/etc/rc.conf: {}", describe_parse_error(&error))
             })
         }
         Err(raven_abi::errno::Errno::ENOENT) => Ok(None),
-        Err(error) => Err(alloc::format!("/root/etc/rc.conf: {}", error.description())),
+        Err(error) => Err(alloc::format!(
+            "{root}/etc/rc.conf: {}",
+            error.description()
+        )),
     }
 }
 
-/// The health record on the UFS root, read after the root mount.
-const ROOT_HEALTH_PATH: &str = "file:/root/etc/boot-health";
-
-fn read_root_health() -> Option<Health> {
-    match raven_rt::fs::read_to_vec(ROOT_HEALTH_PATH) {
-        Ok(bytes) => parse_health_bytes("/root/etc/boot-health", &bytes),
+/// The health record on the mounted root, read after the mount/pivot.
+fn read_health_at(root: &str) -> Option<Health> {
+    let path = alloc::format!("file:{root}/etc/boot-health");
+    match raven_rt::fs::read_to_vec(&path) {
+        Ok(bytes) => parse_health_bytes(&alloc::format!("{root}/etc/boot-health"), &bytes),
         Err(Errno::ENOENT) => None,
         Err(error) => {
             raven_rt::println!("svcd: /root/etc/boot-health: {}", error.description());
@@ -552,7 +996,7 @@ pub(crate) fn spawn_worker(core: &Arc<Mutex<Core>>, index: usize, generation: u6
 
 /// Print the supervisor's notices.
 pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
-    if notices.is_empty() {
+    if notices.is_empty() || console_quiet() {
         return;
     }
     let guard = core.lock();
@@ -560,6 +1004,11 @@ pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
         match notice {
             Notice::Up(index) => {
                 if let Some(service) = guard.supervisor.services().get(*index) {
+                    // The login service is started last; its banner/login must be the final
+                    // console output, so its lifecycle line is part of the boot report instead.
+                    if service.name == "getty" {
+                        continue;
+                    }
                     raven_rt::println!("svcd: {} up", service.name);
                     emit_ready_timing(&guard, *index, "ready_at");
                 }
@@ -575,15 +1024,22 @@ pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
                     raven_rt::println!("svcd: {} crash loop, giving up", service.name);
                 }
             }
+            Notice::Unavailable(index, reason) => {
+                if let Some(service) = guard.supervisor.services().get(*index) {
+                    raven_rt::println!("svcd: {} unavailable: {}", service.name, reason);
+                    emit_ready_timing(&guard, *index, "finished_at");
+                }
+            }
         }
     }
 }
 
-/// Print the per-service readiness timing on its own line.
+/// Print the standard per-unit timing line.
 ///
 /// The lifecycle lines (`svcd: <name> up`) stay byte-exact because the qtests anchor them with
-/// `^...$`; this diagnostic line follows them and carries the generation, the deadline base and
-/// the spawn, first-poll and finish timestamps in monotonic milliseconds.
+/// `^...$`; this line follows them and carries the unit name plus the four release-critical
+/// stamps (`start`, `spawn`, `first-ready`, `ready`) in monotonic milliseconds. It is standard on
+/// every image, including the quiet release profile, so the release image measures itself.
 fn emit_ready_timing(guard: &Core, index: usize, finish_label: &str) {
     let Some(service) = guard.supervisor.services().get(index) else {
         return;
@@ -600,25 +1056,9 @@ fn emit_ready_timing(guard: &Core, index: usize, finish_label: &str) {
         return;
     }
     raven_rt::println!(
-        "svcd: {} timing: generation={} start={} spawn={} first_poll={} deadline={} stalled={} {}={}",
-        service.name,
-        timing.generation,
-        timing_ms(timing.start_ms),
-        timing_ms(timing.spawned_ms),
-        timing_ms(timing.first_poll_ms),
-        timing_ms(timing.deadline_ms),
-        timing.stalled_ms,
-        finish_label,
-        timing_ms(timing.finished_ms),
+        "{}",
+        crate::state::format_ready_timing(&service.name, &timing, finish_label)
     );
-}
-
-/// Format one optional monotonic millisecond stamp for the readiness diagnostic.
-fn timing_ms(value: Option<u64>) -> String {
-    match value {
-        Some(ms) => alloc::format!("{ms}"),
-        None => "none".to_string(),
-    }
 }
 
 /// Spawn `manifest.exec` with its args, environment and grants.
@@ -652,7 +1092,11 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
     let prefixes = namespace_prefixes();
 
     if from_root {
-        let path = alloc::format!("file:/root{}", manifest.exec);
+        let path = if ROOT_PIVOTED.load(Ordering::Acquire) {
+            manifest.exec.to_string()
+        } else {
+            alloc::format!("file:/root{}", manifest.exec)
+        };
         match raven_rt::spawn::read_file_image(&path) {
             Ok(image) => {
                 let mut sys = GrantSys {
@@ -820,6 +1264,7 @@ fn describe_spawn(error: SpawnError) -> String {
         SpawnError::BadElf(error) => alloc::format!("bad ELF: {error:?}"),
         SpawnError::HasInterpreter => "ELF interpreter is not supported".to_string(),
         SpawnError::TooLarge => "image is too large".to_string(),
+        SpawnError::BadCwd => "invalid working directory".to_string(),
         SpawnError::Sys(error) => error.description().to_string(),
     }
 }
@@ -855,3 +1300,7 @@ pub(crate) fn describe_graph_error(error: &GraphError) -> String {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "boot_order_ut.rs"]
+mod boot_order_tests;

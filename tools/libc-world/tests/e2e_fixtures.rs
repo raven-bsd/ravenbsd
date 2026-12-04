@@ -123,20 +123,26 @@ fn fill_row(world: &str, name: &str, version: &str, tarball: &str, sha: &str) ->
     let mut parts: Vec<String> = world.split("[[package]]").map(str::to_string).collect();
     for part in &mut parts {
         if part.contains(&format!("name = \"{name}\"")) {
-            *part = part
-                .replace(
-                    "version = \"PLACEHOLDER\"",
-                    &format!("version = \"{version}\""),
-                )
-                .replace(
-                    "url = \"PLACEHOLDER\"",
-                    &format!("url = \"https://example.invalid/{tarball}\""),
-                )
-                .replace("sha256 = \"PLACEHOLDER\"", &format!("sha256 = \"{sha}\""))
-                .replace(
-                    "tarball = \"PLACEHOLDER\"",
-                    &format!("tarball = \"{tarball}\""),
-                );
+            let mut rebuilt = String::new();
+            for line in part.lines() {
+                let replacement = if line.starts_with("version = ") {
+                    Some(format!("version = \"{version}\""))
+                } else if line.starts_with("url = ") {
+                    Some(format!("url = \"https://example.invalid/{tarball}\""))
+                } else if line.starts_with("sha256 = ") {
+                    Some(format!("sha256 = \"{sha}\""))
+                } else if line.starts_with("tarball = ") {
+                    Some(format!("tarball = \"{tarball}\""))
+                } else {
+                    None
+                };
+                match replacement {
+                    Some(value) => rebuilt.push_str(&value),
+                    None => rebuilt.push_str(line),
+                }
+                rebuilt.push('\n');
+            }
+            *part = rebuilt;
         }
     }
     parts.join("[[package]]")
@@ -192,7 +198,7 @@ fn build_subset(temp: &Path, subset: &str) -> (std::process::Output, PathBuf, Pa
     let results = temp.join("results");
     let output = Command::new(env!("CARGO_BIN_EXE_libc-world"))
         .current_dir(repo_root())
-        .args(["build", "--subset", subset])
+        .args(["build", "--subset", subset, "--link", "static"])
         .arg("--world")
         .arg(&world_path)
         .arg("--sysroot")

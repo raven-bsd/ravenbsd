@@ -1,0 +1,16 @@
+Reason: platform: Raven exports the BSD setproctitle_fast entry point but its unistd header declares only the variadic slow form, so the package declares the entry point it calls
+Class: platform
+--- a/src/backend/utils/misc/ps_status.c
++++ b/src/backend/utils/misc/ps_status.c
+@@ -27,6 +27,11 @@
+ extern char **environ;
+ #endif
+ 
++#ifdef HAVE_SETPROCTITLE_FAST
++/* RavenBSD: the exported setproctitle_fast(3) entry point; <unistd.h> declares only the slow form. */
++extern void setproctitle_fast(const char *, ...);
++#endif
++
+ /* GUC variable */
+ bool		update_process_title = DEFAULT_UPDATE_PROCESS_TITLE;
+ 

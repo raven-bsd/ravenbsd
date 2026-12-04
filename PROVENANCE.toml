@@ -13,6 +13,17 @@
 # notes = "..."
 
 [[import]]
+path = "crates/raven-ipiq/src/lib.rs"
+upstream = "dragonfly"
+upstream_path = "sys/kern/lwkt_ipiq.c"
+upstream_rev = "94448f622a06cde90ba42d688e9cab2448ad9ab3"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-23"
+modified = true
+notes = "Literal port of the lwkt_ipiq FIFO ring, indices, entry layout and lwkt_process_ipiq_core; APIC/critical-section/cpusync layers are outside the pure crate."
+
+[[import]]
 path = "crates/raven-linux-abi/src/sysnums.rs"
 upstream = "linux-raw-sys"
 upstream_path = "src/{x86_64,aarch64,riscv64}/general.rs"
@@ -327,25 +338,25 @@ notes = "DHCPv4 client state machine adapted from smoltcp (0BSD): discover/reque
 
 [[import]]
 path = "libc/ravenlibc/abi/errno.toml"
-upstream = "musl"
-upstream_path = "arch/generic/bits/errno.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/errno.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/errno.toml; deviations in abi/deviations.toml"
+notes = "Native error values transcribed from FreeBSD sys/sys/errno.h (DR-69); generated from abi/errno.toml; Linux numbers stay in raven-linux-abi."
 
 [[import]]
 path = "libc/ravenlibc/abi/fcntl.toml"
-upstream = "musl"
-upstream_path = "include/fcntl.h, arch/generic/bits/fcntl.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/fcntl.h, include/unistd.h, include/stdio.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/fcntl.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/fcntl.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/arch/aarch64/bits/syscall.h"
@@ -382,14 +393,14 @@ notes = "via crates/raven-linux-abi sysnums"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_fcntl.h"
-upstream = "musl"
-upstream_path = "include/fcntl.h, arch/generic/bits/fcntl.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/fcntl.h, include/unistd.h, include/stdio.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/fcntl.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/fcntl.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_limits.h"
@@ -415,14 +426,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_mman.h"
-upstream = "musl"
-upstream_path = "include/sys/mman.h, arch/x86_64/bits/mman.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/mman.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/mman.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/mman.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_netinet.h"
@@ -437,14 +448,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_poll.h"
-upstream = "musl"
-upstream_path = "include/poll.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/poll.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/poll.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/poll.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_pthread.h"
@@ -459,14 +470,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_resource.h"
-upstream = "musl"
-upstream_path = "include/sys/resource.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/resource.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/resource.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/resource.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_socket.h"
@@ -492,47 +503,47 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/abi_time.h"
-upstream = "musl"
-upstream_path = "include/time.h, include/sys/time.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/_clock_id.h, include/time.h, sys/sys/time.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/time.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/time.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/errno.h"
-upstream = "musl"
-upstream_path = "arch/generic/bits/errno.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/errno.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/errno.toml; deviations in abi/deviations.toml"
+notes = "Generated from abi/errno.toml, whose native error values are transcribed from FreeBSD sys/sys/errno.h (DR-69)."
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/signum.h"
-upstream = "musl"
-upstream_path = "include/signal.h, arch/x86_64/bits/signal.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/signal.h, sys/sys/_sigaltstack.h, sys/x86/include/_limits.h, sys/arm64/include/_limits.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/signal.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/signal.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/generated/include/bits/sysconf.h"
-upstream = "musl"
-upstream_path = "include/unistd.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "include/unistd.h, sys/sys/unistd.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/sysconf.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/sysconf.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/limits.toml"
@@ -558,14 +569,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/mman.toml"
-upstream = "musl"
-upstream_path = "include/sys/mman.h, arch/x86_64/bits/mman.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/mman.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/mman.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/mman.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/netinet.toml"
@@ -580,14 +591,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/poll.toml"
-upstream = "musl"
-upstream_path = "include/poll.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/poll.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/poll.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/poll.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/pthread.toml"
@@ -602,25 +613,25 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/resource.toml"
-upstream = "musl"
-upstream_path = "include/sys/resource.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/resource.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/resource.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/resource.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/signal.toml"
-upstream = "musl"
-upstream_path = "include/signal.h, arch/x86_64/bits/signal.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/signal.h, sys/sys/_sigaltstack.h, sys/x86/include/_limits.h, sys/arm64/include/_limits.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/signal.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/signal.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/socket.toml"
@@ -646,47 +657,47 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/abi/sysconf.toml"
-upstream = "musl"
-upstream_path = "include/unistd.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "include/unistd.h, sys/sys/unistd.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/sysconf.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/sysconf.toml"
 
 [[import]]
 path = "libc/ravenlibc/abi/time.toml"
-upstream = "musl"
-upstream_path = "include/time.h, include/sys/time.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/_clock_id.h, include/time.h, sys/sys/time.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/time.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/time.toml"
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/errno.rs"
-upstream = "musl"
-upstream_path = "arch/generic/bits/errno.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/errno.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/errno.toml; deviations in abi/deviations.toml"
+notes = "Generated from abi/errno.toml, whose native error values are transcribed from FreeBSD sys/sys/errno.h (DR-69)."
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/fcntl.rs"
-upstream = "musl"
-upstream_path = "include/fcntl.h, arch/generic/bits/fcntl.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/fcntl.h, include/unistd.h, include/stdio.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/fcntl.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/fcntl.toml"
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/limits.rs"
@@ -712,14 +723,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/mman.rs"
-upstream = "musl"
-upstream_path = "include/sys/mman.h, arch/x86_64/bits/mman.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/mman.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/mman.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/mman.toml"
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/netinet.rs"
@@ -734,14 +745,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/poll.rs"
-upstream = "musl"
-upstream_path = "include/poll.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/poll.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/poll.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/poll.toml"
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/pthread.rs"
@@ -756,25 +767,25 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/resource.rs"
-upstream = "musl"
-upstream_path = "include/sys/resource.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/resource.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/resource.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/resource.toml"
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/signal.rs"
-upstream = "musl"
-upstream_path = "include/signal.h, arch/x86_64/bits/signal.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/signal.h, sys/sys/_sigaltstack.h, sys/x86/include/_limits.h, sys/arm64/include/_limits.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/signal.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/signal.toml"
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/socket.rs"
@@ -800,30 +811,25 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe6
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/sysconf.rs"
-upstream = "musl"
-upstream_path = "include/unistd.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "include/unistd.h, sys/sys/unistd.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/sysconf.toml; deviations in abi/deviations.toml"
+notes = "reviewed freebsd source; constants transcribed into abi/sysconf.toml"
 
 [[import]]
 path = "libc/ravenlibc/crates/raven-libc-abi/src/generated/time.rs"
-upstream = "musl"
-upstream_path = "include/time.h, include/sys/time.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/sys/_clock_id.h, include/time.h, sys/sys/time.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5fe681b6750b8a033a0490bca0941; constants transcribed into abi/time.toml; deviations in abi/deviations.toml"
-
-# ---------------------------------------------------------------------------
-# C37 ravenlibc headers (COPY per architecture/raven-libc/donor-map/14).
-# ---------------------------------------------------------------------------
-
+notes = "reviewed freebsd source; constants transcribed into abi/time.toml"
 [[import]]
 path = "libc/ravenlibc/include/sys/_visible.h"
 upstream = "freebsd"
@@ -2432,14 +2438,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5; R
 
 [[import]]
 path = "libc/ravenlibc/include/net/if.h"
-upstream = "musl"
-upstream_path = "include/net/if.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/net/if.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5; R-H1..R-H8 applied; features.h replaced by sys/cdefs.h, feature tests mapped to __*_VISIBLE, generated bits included, deviations listed in the C38 report."
+notes = "S745: public interface records and IFF_* flags ported from FreeBSD sys/net/if.h (DR-69); userland subset only, no kernel-only members."
 
 [[import]]
 path = "libc/ravenlibc/include/net/if_arp.h"
@@ -2465,14 +2471,14 @@ notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5; R
 
 [[import]]
 path = "libc/ravenlibc/include/net/route.h"
-upstream = "musl"
-upstream_path = "include/net/route.h"
-upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
-license = "MIT"
+upstream = "freebsd"
+upstream_path = "sys/net/route.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
 tier = "A"
-copied = "2026-11-13"
+copied = "2026-11-26"
 modified = true
-notes = "no per-file header; covered by musl/COPYRIGHT; checkout 7813e9119eb5; R-H1..R-H8 applied; features.h replaced by sys/cdefs.h, feature tests mapped to __*_VISIBLE, generated bits included, deviations listed in the C38 report."
+notes = "S745: public routing records and RTF/RTM/RTV/RTA constants ported from FreeBSD sys/net/route.h (DR-69); routing sockets remain unsupported (R31/O-abi-6), so this is a compile-time profile, not a provider claim."
 
 [[import]]
 path = "libc/ravenlibc/include/netinet/in.h"
@@ -7909,6 +7915,17 @@ modified = true
 notes = "lock, mmap/minherit and _rs_forkdetect removed; state is caller-owned; getentropy replaced by Entropy; fork wipe of rs and rsx added (doc 15 3.A.1.1)"
 
 [[import]]
+path = "crates/raven-entropy/src/lib.rs"
+upstream = "openbsd"
+upstream_path = "lib/libc/crypt/arc4random.c"
+upstream_rev = "4ce71f2817f675745b0596aaf04de4a122b1cc52"
+license = "ISC"
+tier = "A"
+copied = "2026-11-22"
+modified = true
+notes = "pure raven-entropy port of _rs_init/_rs_stir/_rs_rekey/_rs_random_buf, plus arc4random.h's _rs_allocate/_rs_forkdetect shape and the 8-byte-IV ChaCha from chacha_private.h (public domain, same revision); getentropy, mmap/minherit and the libc lock replaced by SeedSource, the caller lock and Pool::fork_child"
+
+[[import]]
 path = "libc/ravenlibc/crates/raven-libc-rand/src/platform.rs"
 upstream = "openbsd"
 upstream_path = "lib/libc/crypt/arc4random.h"
@@ -9546,3 +9563,250 @@ tier = "A"
 copied = "2026-11-16"
 modified = true
 notes = "OpenSSL 3.5.0 source tree for the C add-on (DR-45); crypto, build and API source are unmodified. Upstream apps/demos/doc/fuzz/test private-key fixtures (286 files) are excluded because GitHub push protection rejects them; the build uses no-tests and does not need them. The build is out of tree against the RavenBSD libc clang sysroot; the only compatibility code is addons/tls/compat/tls_compat.c."
+
+[[import]]
+path = "addons/ssh/openssh"
+upstream = "openssh-portable"
+upstream_path = "."
+upstream_rev = "d449e662b6b8b8cb20e852d8084c269af1c5e8f1"
+license = "ISC"
+tier = "A"
+copied = "2026-11-20"
+modified = true
+notes = "OpenSSH portable V_10_6_P2 (tag peeled commit) for the C add-on (DR-65); protocol, cipher suites, KEX, key formats and crypto are unmodified. The upstream regress/ test tree (including 45 private-key fixtures) is excluded because GitHub push protection rejects the keys and the build does not use regress. The build is out of tree against the RavenBSD libc clang sysroot and the T1 libcrypto/libssl; portability changes, if any, live only in addons/ssh/compat/."
+
+[[import]]
+path = "crates/raven-tty/src/lib.rs"
+upstream = "netbsd"
+upstream_path = "lib/libc/termios/cfmakeraw.c"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-20"
+modified = true
+notes = "The make_raw flag set is the literal NetBSD cfmakeraw port (IMAXBEL/IGNBRK/BRKINT/PARMRK/ISTRIP/INLCR/IGNCR/ICRNL/IXON, OPOST, ECHO/ECHONL/ICANON/ISIG/IEXTEN, CSIZE/PARENB clear and CS8); the TCSANOW mapping follows netbsd:lib/libc/termios/tcsetattr.c. The Rust termios guard, signal restore and safe API are first-party."
+
+[[import]]
+path = "crates/raven-tcpip/src/tcp_data.rs"
+upstream = "freebsd"
+upstream_path = "sys/netinet/tcp_output.c; sys/netinet/tcp_timer.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-21"
+modified = true
+notes = "tcp_default_output send gate (idle, sendwin=min(snd_wnd,snd_cwnd+SACK), len, closed-window rewind, TF_FORCEDATA one-byte persist probe, Nagle/SWS, sequence advance and ENOBUFS queue semantics), tcp_setpersist and tcp_timer_persist ported to the existing Rust TcpConnection/tx queue. Packet/option building and ACK/SYN output remain the existing send_tcp_packet/send_ack_for/send_syn_ack."
+
+[[import]]
+path = "crates/raven-tcpip/src/sack.rs"
+upstream = "dragonfly"
+upstream_path = "sys/netinet/tcp_sack.c"
+upstream_rev = "94448f622a06cde90ba42d688e9cab2448ad9ab3"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-21"
+modified = true
+notes = "DragonFly RFC 2018/2883/3517/6675 scoreboard functions ported to the existing Raven Rust types: update_lostseq/islost/has_sacked/bytes_below/compute_pipe/nextseg/fill_report plus DSACK and reneging; no C expression copied."
+
+[[import]]
+path = "crates/raven-tcpip/src/ecn.rs"
+upstream = "freebsd"
+upstream_path = "sys/netinet/tcp_ecn.c, sys/netinet/tcp_ecn.h, sys/netinet/tcp.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-21"
+modified = true
+notes = "tcp_ecn_input_syn_sent, tcp_ecn_input_parallel_syn, tcp_ecn_input_segment, tcp_ecn_output_syn_sent, tcp_ecn_output_established, tcp_ecn_get_ace and tcp_ecn_set_ace ported literally onto EcnState; TH_/IPTOS_ECN_ constants from tcp.h and tcp_ecn.h; the cc_ecnpkt_handler_flags callback and the CE handshake initial-window action stay with the caller because cc.rs is another lane."
+
+[[import]]
+path = "crates/raven-tcpip/src/pmtu.rs"
+upstream = "freebsd"
+upstream_path = "sys/netinet/tcp_input.c, sys/netinet/tcp_subr.c, sys/netinet/ip_icmp.c, sys/netinet/tcp_var.h, sys/netinet/tcp.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-21"
+modified = true
+notes = "tcp_mssopt, tcp_mss_update/tcp_mss (path MSS, tcp_minmss round-up, 64-byte floor, SACK prohibition, send-buffer clamp), tcp_next_pmtu and tcp_ctlinput_with_port EMSGSIZE, tcp6_next_pmtu and tcp6_ctlinput_with_port EMSGSIZE, plus the ip_next_mtu RFC 1191 plateaus ported literally; MtuCache and Plpmtud remain first-party RFC 8899 code."
+
+[[import]]
+path = "crates/raven-tcpip/src/socket.rs"
+upstream = "freebsd"
+upstream_path = "sys/netinet/tcp_usrreq.c, sys/netinet/tcp_subr.c, sys/kern/uipc_socket.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-20"
+modified = true
+notes = "FreeBSD TCP usrreq/socket path: tcp_usr_connect address-class rejection, tcp_usr_listen/solisten_proto backlog clamp, solisten_clone 3/2 queue bound, tcp_usr_shutdown TF_NEEDFIN deferral, tcp_usr_close/tcp_disconnect embryonic-vs-established split, soclose/soabort listener teardown, tcp_drop/tcp_close abort/close. Transpiled to Rust against TcpConnection/SocketTable; PCB, locking, TFO and socket-buffer internals are replaced by the Raven state machine. No C."
+
+[[import]]
+path = "crates/raven-tcpip/src/listen.rs"
+upstream = "freebsd"
+upstream_path = "sys/kern/uipc_socket.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-20"
+modified = true
+notes = "HalfOpenQueue::clear models soclose swapping sol_incomp out of a listening socket. The queue types themselves are Raven's bounded VecDeque; no FreeBSD code is copied."
+
+[[import]]
+path = "crates/raven-tcpip/src/readiness.rs"
+upstream = "freebsd"
+upstream_path = "sys/sys/socketvar.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-21"
+modified = true
+notes = "soreadabledata/_soreadable/soreadable/sowriteable predicate mapping ported to Rust; RavenBSD one-source socket_levels and tests; upstream 3-clause notice kept in the file; sopoll register/recheck clean-room; no NetBSD code."
+
+[[import]]
+path = "crates/raven-tcpip/src/syncache.rs"
+upstream = "freebsd"
+upstream_path = "sys/netinet/tcp_syncache.c, sys/netinet/tcp_syncache.h, sys/netinet/tcp_timer.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-20"
+modified = true
+notes = "FreeBSD TCP syncache port: syncache_add/insert/dup-SYN, hash buckets and limits, syncache_timeout/timer and tcp_backoff, syncache_expand ACK/timestamp promotion, syncache_chkrst RST validation, tcps_sc_* counters. The Rust module keeps the donor state machine and returns actions; packet output, TCB allocation and ISS generation stay in the stack. No C."
+
+# ---------------------------------------------------------------------------
+# K273 raven-pf userspace packet filter (donor map: docs/pf.md section 3).
+# ---------------------------------------------------------------------------
+
+[[import]]
+path = "crates/raven-pf/src/abi.rs"
+upstream = "freebsd"
+upstream_path = "sys/netpfil/pf/pf.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-11-21"
+modified = true
+notes = "Action/operation/pool/log/address/PFTM/PFRES constants, PFRES_NAMES, PFTM_*_VAL defaults and the pf_addr/pf_status shapes transcribed; namespaced Rust types, kernel-only fields and pfsync/pfctl ioctl transport omitted (deviation D-pf-abi-ioctl in docs/pf.md)."
+
+[[import]]
+path = "crates/raven-pf/src/nat.rs"
+upstream = "freebsd"
+upstream_path = "sys/netpfil/pf/pf_lb.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-11-21"
+modified = true
+notes = "pf_get_sport() port search and the pf_get_transaddr() redirect destination-port formula transcribed; Rust bounded vectors and deterministic cursors replace arc4random/mbuf/pool plumbing; no address-range, MAP-E or af-to paths."
+
+[[import]]
+path = "crates/raven-cyclic/src/lib.rs"
+upstream = "dragonfly"
+upstream_path = "sys/kern/kern_timeout.c"
+upstream_rev = "94448f622a06cde90ba42d688e9cab2448ad9ab3"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-23"
+modified = true
+notes = "Immediate cancellation in Cyclics::cancel and the O(1) next_deadline ported from DragonFly callout_stop/_callout_cancel_quick and the sleepqueue _tsleep_remove unlink path (sys/kern/kern_synch.c); the rest of the crate is original Raven Rust. No C expression copied."
+
+[[import]]
+path = "crates/raven-chan/src/msgport.rs"
+upstream = "dragonfly"
+upstream_path = "sys/kern/lwkt_msgport.c"
+upstream_rev = "94448f622a06cde90ba42d688e9cab2448ad9ab3"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-23"
+modified = true
+notes = "lwkt_sendmsg() (line 141), lwkt_domsg() (184), lwkt_abortmsg() (231), lwkt_thread_replyport() (591), lwkt_thread_dropmsg() (652) and lwkt_thread_waitmsg() (770) from sys/kern/lwkt_msgport.c, plus lwkt_replymsg()/lwkt_dropmsg() from sys/sys/msgport2.h (50/98) and the MSGF_*/MSGPORTF_* flags from sys/sys/msgport.h, transcribed into a pure bounded state model; no IPI, scheduler, port callback table or kernel glue copied."
+
+[[import]]
+path = "kernel/src/time.rs"
+upstream = "dragonfly"
+upstream_path = "sys/kern/kern_timeout.c"
+upstream_rev = "94448f622a06cde90ba42d688e9cab2448ad9ab3"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-23"
+modified = true
+notes = "Per-CPU wheel selection ported from softclock_pcpu_ary (per-CPU wheels and locks) and callout_reset_bycpu (target-CPU add) into the kernel time integration; the cyclic heap itself is original Raven Rust. No C expression copied."
+
+[[import]]
+path = "libc/ravenlibc/include/sys/disklabel.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/disklabel.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-27"
+modified = true
+notes = "S746 rev393: verbatim FreeBSD disklabel interface; only the RavenBSD provenance comment was prepended; dependencies sys/ioccom.h and sys/disk/bsd.h copied at the same revision."
+
+[[import]]
+path = "libc/ravenlibc/include/sys/ioccom.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/ioccom.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-27"
+modified = true
+notes = "S746 rev393: verbatim FreeBSD ioctl-command encoding required by sys/disklabel.h; only the RavenBSD provenance comment was prepended."
+
+[[import]]
+path = "libc/ravenlibc/include/sys/disk/bsd.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/disk/bsd.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-11-27"
+modified = true
+notes = "S746 rev393: verbatim FreeBSD on-disk BSD label record required by sys/disklabel.h; only the SPDX/RavenBSD provenance comment was prepended."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/locale/rpmatch.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/locale/rpmatch.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-11-29"
+modified = true
+notes = "K652: literal transpile of the donor body; YESEXPR/NOEXPR come from nl_langinfo, both are compiled REG_EXTENDED|REG_NOSUB and matched in yes/no order, a failed compile returns -1. The C string body is unchanged; NULL reads as the empty response instead of reaching regexec."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/compat/b64_pton.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/net/base64.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "ISC"
+tier = "A"
+copied = "2026-12-03"
+modified = true
+notes = "K630: transpiled `b64_pton`; whitespace, padding and trailing-bit buffer rules retained, target is a Rust slice instead of raw pointer arithmetic."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/compat/adjtime.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/sys/adjtime.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-03"
+modified = true
+notes = "K630: clean-room wrapper of the BSD adjtime query/change contract; Raven has no kernel clock-adjust primitive, so a change reports EPERM and a query writes the unadjusted zero delta."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/compat/getdtablecount.rs"
+upstream = "openbsd"
+upstream_path = "sys/kern/kern_descrip.c"
+upstream_rev = "4ce71f2817f675745b0596aaf04de4a122b1cc52"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-03"
+modified = true
+notes = "K630: userland count over the process descriptor table because Raven exposes no getdtablecount syscall; the outcome matches the donor fd_openfd count."
+

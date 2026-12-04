@@ -107,6 +107,29 @@ pub trait FdTable {
         }
         closed
     }
+
+    /// Set `FD_CLOEXEC` on every descriptor in `lo..=hi`.
+    ///
+    /// Additive over ticket C66 4.2; the default loops [`FdTable::set_cloexec`] for fake tables.
+    /// A real table clamps the upper bound to the hard descriptor limit, so a `CLOSE_RANGE_CLOEXEC`
+    /// request over `INT_MAX` never walks two billion integers.
+    fn set_cloexec_range(&mut self, lo: i32, hi: i32) {
+        if lo < 0 || hi < lo {
+            return;
+        }
+        let mut fd = lo;
+        loop {
+            // A closed descriptor is not an error for the range operation.
+            let _ = self.set_cloexec(fd, true);
+            if fd == hi {
+                break;
+            }
+            fd = match fd.checked_add(1) {
+                Some(next) => next,
+                None => break,
+            };
+        }
+    }
 }
 
 /// The event queue.
@@ -185,6 +208,11 @@ pub trait SrcOps {
     fn event_create(&mut self) -> Result<Handle, Errno>;
     /// `EVENT_SIGNAL`.
     fn event_signal(&mut self, handle: Handle, value: u64) -> Result<(), Errno>;
+    /// Release a source handle created by this factory (the knote detach path).
+    ///
+    /// The handle is the process capability that owns the timer, user event or process object;
+    /// dropping the registration without it leaks the kernel object for the life of the process.
+    fn close_source(&mut self, handle: Handle) -> Result<(), Errno>;
     /// The process handle of a pid (`PG-44`); default `ENOSYS`.
     fn process_handle(&mut self, _pid: i32) -> Result<Handle, Errno> {
         Err(Errno::ENOSYS)

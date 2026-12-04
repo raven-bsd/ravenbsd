@@ -18,10 +18,11 @@ use raven_svc_manifest::{
     GraphError, Manifest, Overrides, Plan, Readiness, Restart, apply_overrides, start_order,
 };
 
-/// Readiness timing captured for the per-service diagnostic line.
+/// Readiness timing captured for the standard per-service timing line.
 ///
-/// Diagnostics only: no transition reads this record. It keeps the deadline after
-/// [`Runtime::ready_deadline_ms`] is cleared, so the log still reports what the service raced.
+/// The supervision transitions do not read this record; the boot log reports it. It keeps the
+/// deadline after [`Runtime::ready_deadline_ms`] is cleared, so the log still reports what the
+/// service raced.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadyTiming {
     /// Generation these timestamps belong to.
@@ -38,6 +39,33 @@ pub struct ReadyTiming {
     pub stalled_ms: u64,
     /// Monotonic time readiness succeeded, the service exited, or the deadline fired.
     pub finished_ms: Option<u64>,
+}
+
+/// Format the standard per-unit timing line for the release boot log.
+///
+/// The four required stamps are always present: `start`, `spawn`, `first-ready` and `ready`.
+/// `first-ready` is the first readiness poll; `ready` is the finish stamp (success, exit or
+/// timeout). Missing optional stamps print as `none`. `status` keeps the reason for the finish.
+#[must_use]
+pub fn format_ready_timing(name: &str, timing: &ReadyTiming, status: &str) -> String {
+    alloc::format!(
+        "svcd: {name} timing: generation={} start={} spawn={} first-ready={} ready={} deadline={} stalled={} status={status}",
+        timing.generation,
+        timing_ms(timing.start_ms),
+        timing_ms(timing.spawned_ms),
+        timing_ms(timing.first_poll_ms),
+        timing_ms(timing.finished_ms),
+        timing_ms(timing.deadline_ms),
+        timing.stalled_ms,
+    )
+}
+
+/// Format one optional monotonic millisecond stamp.
+fn timing_ms(value: Option<u64>) -> String {
+    match value {
+        Some(ms) => alloc::format!("{ms}"),
+        None => "none".to_string(),
+    }
 }
 
 /// Per-service runtime state.
@@ -100,6 +128,9 @@ pub enum Notice {
     Failed(usize, String),
     /// `svcd: <name> crash loop, giving up`
     CrashLoop(usize),
+    /// `svcd: <name> unavailable: <reason>`; a service that could not become ready, not a
+    /// running service that crashed.
+    Unavailable(usize, String),
 }
 
 /// A service the caller should start on a new worker thread.
@@ -239,6 +270,36 @@ impl Supervisor {
         self.boot_complete = true;
     }
 
+    /// Mark `root` and every enabled service or scheme provider it transitively needs.
+    ///
+    /// The getty closure is the boot-critical set: services outside it may be started but must
+    /// not hold the login past the boot budget. Scheme needs follow every enabled provider; a
+    /// disabled or absent provider contributes nothing.
+    pub fn dependency_closure(&self, root: usize) -> Vec<bool> {
+        let mut mark = alloc::vec![false; self.services.len()];
+        self.mark_dependencies(root, &mut mark);
+        mark
+    }
+
+    fn mark_dependencies(&self, index: usize, mark: &mut [bool]) {
+        if index >= self.services.len() || mark.get(index).copied().unwrap_or(true) {
+            return;
+        }
+        mark[index] = true;
+        for need in &self.services[index].needs {
+            if let Some(name) = need.strip_prefix("scheme:") {
+                let want = alloc::format!("scheme:{name}");
+                for (provider, service) in self.services.iter().enumerate() {
+                    if service.enable && service.provides.iter().any(|provide| provide == &want) {
+                        self.mark_dependencies(provider, mark);
+                    }
+                }
+            } else if let Some(dependent) = self.find(need) {
+                self.mark_dependencies(dependent, mark);
+            }
+        }
+    }
+
     /// True after [`Supervisor::set_boot_complete`].
     pub const fn boot_complete(&self) -> bool {
         self.boot_complete
@@ -342,9 +403,9 @@ impl Supervisor {
         if runtime.generation != generation || runtime.state != State::Starting {
             return Vec::new();
         }
-        runtime.state = State::Failed;
+        runtime.state = State::GaveUp;
         runtime.ready_deadline_ms = None;
-        alloc::vec![Notice::Failed(index, reason)]
+        alloc::vec![Notice::Unavailable(index, reason)]
     }
 
     /// Credit an unobserved stall to the readiness window.
@@ -387,10 +448,10 @@ impl Supervisor {
         if now < deadline {
             return Vec::new();
         }
-        runtime.state = State::Failed;
+        runtime.state = State::GaveUp;
         runtime.ready_deadline_ms = None;
         runtime.ready_timing.finished_ms = Some(now);
-        alloc::vec![Notice::Failed(index, "readiness timeout".to_string())]
+        alloc::vec![Notice::Unavailable(index, "readiness timeout".to_string())]
     }
 
     /// Record a child exit and apply the restart policy.
@@ -448,13 +509,13 @@ impl Supervisor {
         };
         if !restart {
             if runtime.state == State::Starting && service.readiness != Readiness::None {
-                runtime.state = State::Failed;
+                runtime.state = State::GaveUp;
                 runtime.ready_deadline_ms = None;
                 runtime.ready_timing.finished_ms = Some(now);
                 return ExitOutcome {
                     restart: None,
                     start: None,
-                    notices: alloc::vec![Notice::Failed(
+                    notices: alloc::vec![Notice::Unavailable(
                         index,
                         "exited before it became ready".to_string()
                     )],
@@ -475,10 +536,15 @@ impl Supervisor {
             runtime.state = State::GaveUp;
             runtime.ready_deadline_ms = None;
             runtime.ready_timing.finished_ms = Some(now);
+            let notice = if runtime.ever_ready {
+                Notice::CrashLoop(index)
+            } else {
+                Notice::Unavailable(index, "could not become ready".to_string())
+            };
             return ExitOutcome {
                 restart: None,
                 start: None,
-                notices: alloc::vec![Notice::CrashLoop(index)],
+                notices: alloc::vec![notice],
             };
         }
         runtime.restarts = runtime.restarts.saturating_add(1);

@@ -9,12 +9,14 @@
 //! one-partition GPT disk `blockd` expects. Until the virtio-blk driver lands, the disk is embedded
 //! in the initfs as `/etc/blockd.img` and served by the RAM block device.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Component as PathComponent, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use raven_elf::{Elf as RavenElf, Machine};
 use serde::Deserialize;
 use ufs_mkfs::{MkfsOptions, format_image};
 
@@ -51,6 +53,17 @@ struct RootFile {
     generated: bool,
 }
 
+/// One repository directory staged recursively into the rootfs.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct RootTree {
+    src: String,
+    path: String,
+    /// The source is a generated build artifact tree under `build/`.
+    #[serde(default)]
+    generated: bool,
+}
+
 const fn default_mode() -> u32 {
     0o644
 }
@@ -63,6 +76,8 @@ struct RootSpec {
     programs: Vec<RootProgram>,
     #[serde(default)]
     files: Vec<RootFile>,
+    #[serde(default)]
+    trees: Vec<RootTree>,
 }
 
 /// Create a deterministic UFS2 root image from a staging directory.
@@ -162,6 +177,12 @@ pub fn stage_rootfs_spec(source_root: &Path, spec_path: &Path, staging: &Path) -
             spec_path.display()
         );
     }
+    if !spec.trees.is_empty() {
+        bail!(
+            "{}: tree entries need the full rootfs build path",
+            spec_path.display()
+        );
+    }
     reset_directory(staging)?;
     stage_files(source_root, &spec.files, staging)
 }
@@ -217,6 +238,7 @@ pub fn build_for_profile(
             );
         }
     }
+    validate_tree_paths(&spec_path, &seen, &spec.trees)?;
     let workspace = Workspace::load(root)?;
     let packages: Vec<String> = spec
         .programs
@@ -252,6 +274,7 @@ pub fn build_for_profile(
         set_mode(&destination, 0o755)?;
     }
     stage_files(root, &spec.files, &staging)?;
+    stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
     let ufs = root.join("build").join(arch.as_str()).join("rootfs.ufs");
     build_ufs_root(&staging, spec.size, &ufs)?;
@@ -315,15 +338,21 @@ pub(crate) fn build_sd_root(
             );
         }
     }
+    let mut spec_seen = BTreeSet::new();
     for file in &spec.files {
-        if !seen.insert(file.path.clone()) {
+        if !spec_seen.insert(file.path.clone()) {
             bail!(
                 "{}: duplicate rootfs path `{}`",
                 spec_path.display(),
                 file.path
             );
         }
+        // A spec file may overlay a profile file (for example the post-pivot
+        // /etc/mounts); it is staged after the profile below.
     }
+    let mut tree_paths = seen.clone();
+    tree_paths.extend(spec_seen.iter().cloned());
+    validate_tree_paths(&spec_path, &tree_paths, &spec.trees)?;
 
     let staging = root
         .join("build")
@@ -370,6 +399,7 @@ pub(crate) fn build_sd_root(
             file.generated,
         )?;
     }
+    stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
     let ufs = root.join("build").join(arch.as_str()).join("rootfs.ufs");
     build_ufs_root(&staging, spec.size, &ufs)?;
@@ -406,6 +436,316 @@ fn stage_root_file(
     set_mode(&destination, mode)
 }
 
+/// One entry discovered while walking a source tree.
+struct TreeEntry {
+    relative: PathBuf,
+    kind: TreeEntryKind,
+}
+
+enum TreeEntryKind {
+    Directory,
+    File { mode: u32 },
+    Symlink { target: PathBuf },
+}
+
+/// Mirrors the user address end used by the loader and brush gates.
+const USER_ADDRESS_END: u64 = 0x0000_7FFF_FFFF_F000;
+
+fn machine_for(arch: Arch) -> Machine {
+    match arch {
+        Arch::X86_64 => Machine::X86_64,
+        Arch::Aarch64 => Machine::Aarch64,
+        Arch::Riscv64 => Machine::Riscv64,
+    }
+}
+
+/// Validate the repository-relative source rule shared by `[[files]]` and `[[trees]]`.
+fn repo_relative_source(src: &str) -> Result<&Path> {
+    let source = Path::new(src);
+    if src.is_empty()
+        || source.is_absolute()
+        || source
+            .components()
+            .any(|part| matches!(part, PathComponent::ParentDir))
+    {
+        bail!("rootfs source `{src}` is not repo-relative");
+    }
+    Ok(source)
+}
+
+/// Walk a source tree without following symlinks, in deterministic name order.
+fn scan_tree(root: &Path) -> Result<Vec<TreeEntry>> {
+    let mut entries = Vec::new();
+    scan_tree_directory(root, Path::new(""), &mut entries)?;
+    validate_tree_symlinks(&entries)?;
+    Ok(entries)
+}
+
+fn scan_tree_directory(source: &Path, relative: &Path, entries: &mut Vec<TreeEntry>) -> Result<()> {
+    let mut children = Vec::new();
+    for entry in
+        fs::read_dir(source).with_context(|| format!("cannot list {}", source.display()))?
+    {
+        children.push(entry.with_context(|| format!("cannot read {}", source.display()))?);
+    }
+    children.sort_by_key(|entry| entry.file_name());
+    for entry in children {
+        let child_relative = relative.join(entry.file_name());
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("cannot stat {}", path.display()))?;
+        if file_type.is_dir() {
+            entries.push(TreeEntry {
+                relative: child_relative.clone(),
+                kind: TreeEntryKind::Directory,
+            });
+            scan_tree_directory(&path, &child_relative, entries)?;
+        } else if file_type.is_file() {
+            let metadata = entry
+                .metadata()
+                .with_context(|| format!("cannot stat {}", path.display()))?;
+            entries.push(TreeEntry {
+                relative: child_relative,
+                kind: TreeEntryKind::File {
+                    mode: metadata.permissions().mode() & 0o7777,
+                },
+            });
+        } else if file_type.is_symlink() {
+            let target = fs::read_link(&path)
+                .with_context(|| format!("cannot read symlink {}", path.display()))?;
+            if target.is_absolute() {
+                bail!(
+                    "rootfs tree symlink `{}` has an absolute target `{}`",
+                    child_relative.display(),
+                    target.display()
+                );
+            }
+            entries.push(TreeEntry {
+                relative: child_relative,
+                kind: TreeEntryKind::Symlink { target },
+            });
+        } else {
+            bail!(
+                "rootfs tree entry `{}` is a {} node",
+                child_relative.display(),
+                special_node_kind(&file_type)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn special_node_kind(file_type: &fs::FileType) -> &'static str {
+    if file_type.is_fifo() {
+        "fifo"
+    } else if file_type.is_socket() {
+        "socket"
+    } else if file_type.is_char_device() {
+        "character device"
+    } else if file_type.is_block_device() {
+        "block device"
+    } else {
+        "special file"
+    }
+}
+
+/// Reject symlink chains that loop or resolve outside the staged tree.
+fn validate_tree_symlinks(entries: &[TreeEntry]) -> Result<()> {
+    let mut links = BTreeMap::new();
+    for entry in entries {
+        if let TreeEntryKind::Symlink { target } = &entry.kind {
+            links.insert(entry.relative.clone(), target.clone());
+        }
+    }
+    for (path, target) in &links {
+        let base = path.parent().unwrap_or_else(|| Path::new(""));
+        let start = base.join(target);
+        resolve_tree_path(&start, &links).map_err(|error| {
+            anyhow::anyhow!("rootfs tree symlink `{}`: {error}", path.display())
+        })?;
+    }
+    Ok(())
+}
+
+/// Follow every symlink in a tree-relative path and reject escapes or revisit cycles.
+///
+/// `..` is applied to the already expanded path, so a target that reaches a
+/// symlink and then climbs through it cannot hide a cycle.
+fn resolve_tree_path(start: &Path, links: &BTreeMap<PathBuf, PathBuf>) -> Result<()> {
+    let mut pending: VecDeque<OsString> = start
+        .components()
+        .map(|component| component.as_os_str().to_os_string())
+        .collect();
+    let mut current = PathBuf::new();
+    let mut followed = BTreeSet::new();
+    while let Some(part) = pending.pop_front() {
+        if part == OsStr::new("..") {
+            if !current.pop() {
+                bail!("path escapes the tree root");
+            }
+            continue;
+        }
+        if part == OsStr::new(".") {
+            continue;
+        }
+        current.push(&part);
+        let Some(target) = links.get(&current) else {
+            continue;
+        };
+        if !followed.insert(current.clone()) {
+            bail!("loop detected at `{}`", current.display());
+        }
+        current.pop();
+        let mut next: VecDeque<OsString> = target
+            .components()
+            .map(|component| component.as_os_str().to_os_string())
+            .collect();
+        next.extend(pending.drain(..));
+        pending = next;
+    }
+    Ok(())
+}
+
+/// Check an ELF tree entry against the image target machine; non-ELF data passes.
+fn verify_tree_elf(path: &Path, data: &[u8], arch: Arch) -> Result<()> {
+    if !data.starts_with(b"\x7fELF") {
+        return Ok(());
+    }
+    RavenElf::parse(data, machine_for(arch), 0..USER_ADDRESS_END)
+        .map_err(|error| anyhow::anyhow!("rootfs tree ELF {}: {error}", path.display()))?;
+    Ok(())
+}
+
+/// Stage every `[[trees]]` entry under its destination path.
+fn stage_trees(
+    source_root: &Path,
+    arch: Arch,
+    spec_path: &Path,
+    trees: &[RootTree],
+    staging: &Path,
+) -> Result<()> {
+    for tree in trees {
+        let source = repo_relative_source(&tree.src)?;
+        let source_path = source_root.join(source);
+        let kind = if tree.generated {
+            "generated rootfs tree source"
+        } else {
+            "rootfs tree source"
+        };
+        let metadata = fs::symlink_metadata(&source_path)
+            .with_context(|| format!("cannot read {kind} `{}`", tree.src))?;
+        if !metadata.is_dir() {
+            bail!("{kind} `{}` is not a directory", tree.src);
+        }
+        let destination = staging_path(spec_path, &tree.path, staging)?;
+        let entries = scan_tree(&source_path)?;
+        for entry in &entries {
+            if matches!(entry.kind, TreeEntryKind::File { .. }) {
+                let path = source_path.join(&entry.relative);
+                let data =
+                    fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+                verify_tree_elf(&path, &data, arch)?;
+            }
+        }
+        for entry in entries {
+            let target = destination.join(&entry.relative);
+            match entry.kind {
+                TreeEntryKind::Directory => {
+                    fs::create_dir_all(&target)
+                        .with_context(|| format!("cannot create {}", target.display()))?;
+                }
+                TreeEntryKind::File { mode } => {
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)
+                            .with_context(|| format!("cannot create {}", parent.display()))?;
+                    }
+                    fs::copy(source_path.join(&entry.relative), &target).with_context(|| {
+                        format!("cannot copy rootfs tree file {}", target.display())
+                    })?;
+                    set_mode(&target, mode)?;
+                }
+                TreeEntryKind::Symlink {
+                    target: link_target,
+                } => {
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)
+                            .with_context(|| format!("cannot create {}", parent.display()))?;
+                    }
+                    symlink(&link_target, &target).with_context(|| {
+                        format!(
+                            "cannot create rootfs tree symlink {} -> {}",
+                            target.display(),
+                            link_target.display()
+                        )
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Canonical component form of one rootfs destination path.
+fn destination_key(spec_path: &Path, path: &str) -> Result<String> {
+    let relative = relative_rootfs_path(spec_path, path)?;
+    Ok(relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
+fn destination_overlaps(left: &str, right: &str) -> bool {
+    left == right
+        || left
+            .strip_prefix(right)
+            .is_some_and(|rest| rest.starts_with('/'))
+        || right
+            .strip_prefix(left)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Reject tree destinations that touch a file, program or another tree.
+fn validate_tree_paths(
+    spec_path: &Path,
+    seen: &BTreeSet<String>,
+    trees: &[RootTree],
+) -> Result<()> {
+    let mut destinations = Vec::new();
+    for path in seen {
+        destinations.push((destination_key(spec_path, path)?, path.clone()));
+    }
+    let mut roots: Vec<(String, String)> = Vec::new();
+    for tree in trees {
+        let key = destination_key(spec_path, &tree.path)?;
+        if let Some((_, other)) = destinations
+            .iter()
+            .find(|(other_key, _)| destination_overlaps(&key, other_key))
+        {
+            bail!(
+                "{}: rootfs tree `{}` collides with rootfs path `{}`",
+                spec_path.display(),
+                tree.path,
+                other
+            );
+        }
+        if let Some((_, other)) = roots
+            .iter()
+            .find(|(other_key, _)| destination_overlaps(&key, other_key))
+        {
+            bail!(
+                "{}: rootfs tree `{}` collides with rootfs tree `{}`",
+                spec_path.display(),
+                tree.path,
+                other
+            );
+        }
+        roots.push((key, tree.path.clone()));
+    }
+    Ok(())
+}
+
 fn load_spec(path: &Path) -> Result<RootSpec> {
     let text =
         fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -422,15 +762,7 @@ fn reset_directory(path: &Path) -> Result<()> {
 fn stage_files(source_root: &Path, files: &[RootFile], staging: &Path) -> Result<()> {
     let mut destinations = BTreeSet::new();
     for file in files {
-        let source = Path::new(&file.src);
-        if source.is_absolute()
-            || source
-                .components()
-                .any(|part| matches!(part, PathComponent::ParentDir))
-            || file.src.is_empty()
-        {
-            bail!("rootfs source `{}` is not repo-relative", file.src);
-        }
+        let source = repo_relative_source(&file.src)?;
         if !source_root.join(source).is_file() && !file.generated {
             bail!("rootfs source `{}` does not exist", file.src);
         }
@@ -454,7 +786,7 @@ fn stage_files(source_root: &Path, files: &[RootFile], staging: &Path) -> Result
     Ok(())
 }
 
-fn staging_path(spec_path: &Path, path: &str, staging: &Path) -> Result<PathBuf> {
+fn relative_rootfs_path(spec_path: &Path, path: &str) -> Result<PathBuf> {
     if !path.starts_with('/') || path.contains('\0') {
         bail!(
             "{}: rootfs path `{path}` is not absolute",
@@ -469,7 +801,11 @@ fn staging_path(spec_path: &Path, path: &str, staging: &Path) -> Result<PathBuf>
     {
         bail!("{}: invalid rootfs path `{path}`", spec_path.display());
     }
-    Ok(staging.join(relative))
+    Ok(PathBuf::from(relative))
+}
+
+fn staging_path(spec_path: &Path, path: &str, staging: &Path) -> Result<PathBuf> {
+    Ok(staging.join(relative_rootfs_path(spec_path, path)?))
 }
 
 fn set_mode(path: &Path, mode: u32) -> Result<()> {

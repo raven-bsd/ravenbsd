@@ -203,7 +203,10 @@ fn deliver(
     let reply = match LinuxReplyV1::decode(response.data_bytes()) {
         Ok(reply) => reply,
         Err(_) => {
-            return Ok((isize::from(Errno::EPROTO.0 as i16).saturating_neg(), None));
+            // A malformed reply is a transport failure observed as a Linux syscall error: use
+            // the Linux personality number, not the native EPROTO value.
+            const LINUX_EPROTO: isize = 71;
+            return Ok((-LINUX_EPROTO, None));
         }
     };
     let reply_frame = if response.path.get(..4) == Some(FRAME_MAGIC.as_slice()) {
@@ -277,7 +280,7 @@ fn submit(
     server.scheme_queue.lock().push_back(Arc::clone(request));
     drop(state);
     server.scheme_waiters.wake(server.id, 0, usize::MAX);
-    crate::event::notify_all();
+    crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
     Ok(())
 }
 

@@ -16,11 +16,17 @@ use raven_proto_fs::{
     OpenFlags, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFSOCK, SetTime, Stat,
     StatFs, StatVfs,
 };
-use raven_ramfs_core::{ROOT_INO, Ramfs, SpecialKind};
+use raven_ramfs_core::{Limits, ROOT_INO, Ramfs, SpecialKind};
 use raven_scheme::{CallReply, Ctx, Handler, HandlerError, HandlerResult, OpenTable, Opened};
 
 /// Aggregate open-file-description budget.
-pub const MAX_OPEN_FILES: usize = 256;
+///
+/// The caller's `RLIMIT_NOFILE` soft limit is the per-process bound; this aggregate budget must
+/// not be lower than the maximum any process may set. The kernel handle table is 65,536
+/// (`raven-handles::MAX_HANDLES`), the same shape as FreeBSD `maxfilesperproc`, NetBSD
+/// `maxfiles` and Linux `sysctl_nr_open`; the old 256 constant refused valid opens before the
+/// caller's limit.
+pub const MAX_OPEN_FILES: usize = 65_536;
 
 fn head(bytes: &[u8]) -> [u8; 8] {
     let mut prefix = [0u8; 8];
@@ -47,15 +53,28 @@ pub struct RamfsHandler {
 }
 
 impl RamfsHandler {
+    #[cfg(test)]
     /// Create a handler over a fresh ramfs.
     pub fn new(now: fn() -> i64) -> Self {
         Self::with_trace(now, false)
     }
 
+    #[cfg(test)]
+    /// Create a handler with an explicit root directory mode.
+    pub fn with_root_mode(now: fn() -> i64, root_mode: u16) -> Self {
+        Self::with_trace_root_mode(now, false, root_mode)
+    }
+
+    #[cfg(test)]
     /// Create a handler with the optional request trace enabled.
     pub fn with_trace(now: fn() -> i64, trace: bool) -> Self {
+        Self::with_trace_root_mode(now, trace, 0o755)
+    }
+
+    /// Create a handler with an explicit root mode and optional request trace.
+    pub fn with_trace_root_mode(now: fn() -> i64, trace: bool, root_mode: u16) -> Self {
         Self {
-            fs: Ramfs::new(now()),
+            fs: Ramfs::with_root_mode(Limits::default(), now(), root_mode),
             opens: OpenTable::new(),
             refs: BTreeMap::new(),
             dir_generations: BTreeMap::new(),
@@ -137,6 +156,7 @@ impl RamfsHandler {
         &mut self,
         path: &str,
         flags: OpenFlags,
+        mode: u32,
         creds: &Credentials,
     ) -> Result<(u64, bool), Errno> {
         let now = self.clock();
@@ -165,8 +185,7 @@ impl RamfsHandler {
                 ) {
                     return Err(Errno::EACCES);
                 }
-                let mode = u16::try_from(flags.create_mode().unwrap_or(0o644))
-                    .map_err(|_| Errno::EINVAL)?;
+                let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
                 (
                     self.fs
                         .create_file_at_owned(ROOT_INO, path, mode, creds.euid, creds.egid, now)?,
@@ -232,7 +251,7 @@ impl Handler for RamfsHandler {
         &mut self,
         path: &str,
         flags: OpenFlags,
-        _mode: u32,
+        mode: u32,
         ctx: &Ctx,
     ) -> HandlerResult<Opened> {
         let Some((file_id, expected)) = self.pending.take() else {
@@ -244,7 +263,8 @@ impl Handler for RamfsHandler {
         if self.opens.len() >= MAX_OPEN_FILES {
             return Err(Errno::EMFILE.into());
         }
-        let (ino, created) = self.open_ino(path, flags, &ctx.credentials)?;
+        let mode = raven_abi::types::umask::open_create_mode(mode, ctx.credentials.umask);
+        let (ino, created) = self.open_ino(path, flags, mode, &ctx.credentials)?;
         if created && let Ok(parent) = self.parent_ino(ROOT_INO, path) {
             self.bump_dir(parent);
         }
@@ -515,7 +535,7 @@ impl RamfsHandler {
                     .mkdir_at_owned(
                         dir_ino,
                         path,
-                        u16::try_from(mode).map_err(|_| Errno::EINVAL)?,
+                        u16::try_from((mode & 0o7777) & !creds.umask).map_err(|_| Errno::EINVAL)?,
                         creds.euid,
                         creds.egid,
                         now,
@@ -755,7 +775,7 @@ impl RamfsHandler {
                     .mkfifo_at_owned(
                         dir_ino,
                         path,
-                        u16::try_from(mode).map_err(|_| Errno::EINVAL)?,
+                        u16::try_from((mode & 0o7777) & !creds.umask).map_err(|_| Errno::EINVAL)?,
                         creds.euid,
                         creds.egid,
                         now,
@@ -792,7 +812,8 @@ impl RamfsHandler {
                         dir_ino,
                         path,
                         kind,
-                        u16::try_from(mode).map_err(|_| Errno::EINVAL)?,
+                        u16::try_from((mode & (S_IFMT | 0o7777)) & !creds.umask)
+                            .map_err(|_| Errno::EINVAL)?,
                         creds.euid,
                         creds.egid,
                         now,

@@ -74,6 +74,20 @@ struct ucred {
 	uid_t uid;
 	gid_t gid;
 };
+
+/*
+ * RavenBSD: PF_ROUTE sysctl levels ported from FreeBSD
+ * sys/sys/socket.h @ 133344405f532bd54ff3629a77d4c4e062f01fdb.
+ * Fourth: address family, 0 is wildcard; fifth: type of info; sixth: flag(s)
+ * to mask with for NET_RT_FLAGS.
+ */
+#define NET_RT_DUMP	1		/* dump; may limit to a.f. */
+#define NET_RT_FLAGS	2		/* by flags, e.g. RESOLVING */
+#define NET_RT_IFLIST	3		/* survey interface list */
+#define	NET_RT_IFMALIST	4		/* return multicast address list */
+#define	NET_RT_IFLISTL	5		/* survey interface list, long msghdr */
+#define NET_RT_NHOP	6		/* dump routing nexthops */
+#define NET_RT_NHGRP	7		/* dump routing nexthop groups */
 #endif
 
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
@@ -136,7 +150,9 @@ struct sockaddr_storage {
 	unsigned long __ss_align;
 };
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+/* RavenBSD: FreeBSD <sys/socket.h> declares these unconditionally; keep the
+ * base POSIX calls visible in a strict C99 build (K654 removed this). */
 int socket (int, int, int);
 int socketpair (int, int, int, int [2]);
 
@@ -152,6 +168,9 @@ int accept4(int, struct sockaddr *__restrict, socklen_t *__restrict, int);
 
 int getsockname (int, struct sockaddr *__restrict, socklen_t *__restrict);
 int getpeername (int, struct sockaddr *__restrict, socklen_t *__restrict);
+#if __BSD_VISIBLE
+int getpeereid (int, uid_t *, gid_t *);
+#endif
 
 ssize_t send (int, const void *, size_t, int);
 ssize_t recv (int, void *, size_t, int);

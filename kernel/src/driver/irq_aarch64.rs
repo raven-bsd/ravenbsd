@@ -17,6 +17,8 @@ use raven_abi::types::{Handle, Rights};
 use crate::arch::aarch64::gic;
 use crate::event;
 use crate::process::{self, handle::Object};
+use crate::sched;
+use crate::sched::wait::WaitQueue;
 use crate::syscall::SyscallFrame;
 use crate::time;
 
@@ -54,6 +56,8 @@ struct SpiState {
     armed: AtomicBool,
     pending: AtomicU64,
     closed: AtomicBool,
+    /// Threads blocked in `IRQ_WAIT` on this line, keyed `(0, spi)` as on x86-64.
+    waiters: WaitQueue,
 }
 
 impl SpiState {
@@ -71,6 +75,11 @@ pub struct Irq {
 }
 
 impl Irq {
+    /// Stable watcher key shared with the IRQ_CREATE registration (the SPI state allocation).
+    pub(crate) fn event_key(&self) -> u64 {
+        Arc::as_ptr(&self.state) as usize as u64
+    }
+
     /// Firings accumulated since the last wait/ack.
     pub fn pending(&self) -> u64 {
         self.state.pending.load(Ordering::Acquire)
@@ -78,11 +87,11 @@ impl Irq {
 
     /// Process-exit wait sweeper.
     ///
-    /// aarch64 `IRQ_WAIT` polls with interrupts enabled instead of blocking on a wait queue, so
-    /// there is no queue entry to remove; the socket still exists for the shared process-exit
-    /// sweep.
+    /// The dying thread may be the only holder of this object's `Arc`; without this sweep the
+    /// waiter would stay queued, the object would never drop and the SPI claim would leak.
+    /// Other processes waiting on the same shared interrupt stay queued.
     pub(crate) fn wake_process(&self, process_id: u64) {
-        let _ = process_id;
+        let _ = self.state.waiters.wake_process(process_id);
     }
 
     /// Release the SPI claim once.
@@ -100,6 +109,8 @@ impl Irq {
     fn release_resources(&self) {
         let spi = self.state.spi;
         self.state.closed.store(true, Ordering::Release);
+        // A blocked waiter revalidates `closed` and its handle after the wake and returns EIO.
+        let _ = self.state.waiters.wake_all();
         let _ = gic::disable(spi);
         let _ = gic::clear_pending(spi);
         let published = Arc::as_ptr(&self.state) as u64;
@@ -148,7 +159,8 @@ pub fn handle_spi(spi: u32) -> bool {
         let _ = gic::disable(spi);
     }
     state.pending.fetch_add(1, Ordering::AcqRel);
-    event::notify_all();
+    let _ = state.waiters.wake_one(0, u64::from(spi));
+    event::notify_source(published);
     true
 }
 
@@ -188,6 +200,7 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
                 return Err(Errno::EBUSY);
             }
             let configured = gic::set_priority(number, PRIORITY).is_ok()
+                // CPU 0 is the boot CPU index; the GIC driver converts it to ITARGETSR mask 1.
                 && gic::set_target(number, 0).is_ok()
                 && gic::configure_spi(number, route.level).is_ok()
                 && gic::disable(number).is_ok()
@@ -202,6 +215,7 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
                 armed: AtomicBool::new(false),
                 pending: AtomicU64::new(0),
                 closed: AtomicBool::new(false),
+                waiters: WaitQueue::new(),
             });
             slot.store(Arc::as_ptr(&state) as u64, Ordering::Release);
             let irq = Arc::new(Irq {
@@ -234,15 +248,10 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
     if !state.armed.swap(true, Ordering::AcqRel) {
         gic::enable(state.spi).map_err(|_| Errno::EINVAL)?;
     }
+    let thread_id = sched::current_thread()
+        .map(|thread| thread.id)
+        .ok_or(Errno::ESRCH)?;
     let deadline = (timeout_ns != 0).then(|| time::now_ns().saturating_add(timeout_ns));
-    // The aarch64 idle context is not re-entered after the first context switch, so a blocked
-    // syscall would never be woken by the timer. Poll with interrupts enabled instead: the timer
-    // keeps time advancing and the GIC handler publishes the firing. A scheduler fix can restore
-    // blocking without changing the object or the ABI.
-    // SAFETY: the vector table, GIC and timer are initialised before `/init` runs.
-    unsafe {
-        crate::sync::enable_interrupts();
-    }
     loop {
         if state.closed.load(Ordering::Acquire)
             || caller.handles.lock().get(handle, Rights::READ).is_err()
@@ -257,7 +266,33 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
         {
             return Ok(0);
         }
-        core::hint::spin_loop();
+        let token = sched::begin_block()?;
+        if let Some(deadline) = deadline {
+            sched::add_sleep(token, deadline, Errno::ETIMEDOUT.to_ret());
+        }
+        // The condition runs under the wait-queue lock, so a firing either publishes `pending`
+        // before this enqueue (the condition sees it and does not sleep) or finds the waiter
+        // queued and wakes it (GICv2 delivery in `handle_spi`).
+        let queued = state.waiters.enqueue_if(0, u64::from(state.spi), || {
+            Ok(state.pending.load(Ordering::Acquire) == 0 && !state.closed.load(Ordering::Acquire))
+        });
+        match queued {
+            Ok(true) => {
+                let status = sched::block_current();
+                state.waiters.remove(0, u64::from(state.spi), thread_id);
+                sched::end_block(token);
+                if status == Errno::ETIMEDOUT.to_ret() {
+                    return Ok(0);
+                }
+            }
+            Ok(false) => {
+                sched::end_block(token);
+            }
+            Err(error) => {
+                sched::end_block(token);
+                return Err(error);
+            }
+        }
     }
 }
 

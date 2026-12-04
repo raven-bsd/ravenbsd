@@ -17,6 +17,8 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use raven_abi::errno::Errno;
 
@@ -36,14 +38,102 @@ pub struct Waiter {
 /// A FIFO wait queue.
 pub struct WaitQueue {
     waiters: IrqSpinLock<Vec<Waiter>>,
+    /// Global intrusive list of live queues, used to purge a dying thread's entries.
+    next: AtomicPtr<WaitQueue>,
+    /// True while this queue is on the global list.
+    listed: AtomicBool,
 }
+
+/// Head of the global queue list and its mutation lock.
+static QUEUE_HEAD: AtomicPtr<WaitQueue> = AtomicPtr::new(ptr::null_mut());
+static QUEUE_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
 
 impl WaitQueue {
     /// Create an empty queue.
     pub const fn new() -> Self {
         Self {
             waiters: IrqSpinLock::new(Vec::new()),
+            next: AtomicPtr::new(ptr::null_mut()),
+            listed: AtomicBool::new(false),
         }
+    }
+
+    /// Register this queue for the exit-time purge (idempotent, allocation-free).
+    fn register(&self) {
+        let _guard = QUEUE_LOCK.lock();
+        if self.listed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let head = QUEUE_HEAD.load(Ordering::Acquire);
+        self.next.store(head, Ordering::Release);
+        QUEUE_HEAD.store(
+            self as *const WaitQueue as *mut WaitQueue,
+            Ordering::Release,
+        );
+    }
+
+    /// Remove every entry for `thread_id` from every live queue.
+    ///
+    /// A direct `sched::wake` (signal kick, thread-handle wake) can leave the waiter's entry
+    /// behind; the queue owns the `Arc<Thread>`, so the entry would outlive the thread and hold
+    /// its process. FreeBSD `kern_sleepq.c:sleepq_remove`/`sleepq_abort` removes the thread from
+    /// its sleep queue at exit; this is the equivalent over all Raven wait queues.
+    pub fn purge_thread(thread_id: u64) {
+        let _guard = QUEUE_LOCK.lock();
+        let mut queue = QUEUE_HEAD.load(Ordering::Acquire);
+        while !queue.is_null() {
+            // SAFETY: the registry lock keeps every listed queue alive until its Drop unlinks
+            // it under the same lock.
+            let current = unsafe { &*queue };
+            current.remove_thread(thread_id);
+            queue = current.next.load(Ordering::Acquire);
+        }
+    }
+
+    /// Wake and remove every waiter whose **thread** belongs to `process_id`.
+    ///
+    /// Object queues (pipe, duplex, pager, IRQ, event, console, record lock) key their entries by
+    /// an object id, not by the process id that `wake_process` matches, so the process sweep must
+    /// select on `waiter.thread.process.id`. Removing the entry drops the queue's `Arc<Thread>`;
+    /// the `EIO` wake makes the terminal thread run its normal exit path.
+    pub fn wake_threads_of_process(&self, process_id: u64) -> usize {
+        let mut count = 0usize;
+        loop {
+            let waiter = {
+                let mut waiters = self.waiters.lock();
+                waiters
+                    .iter()
+                    .position(|waiter| waiter.thread.process.id == process_id)
+                    .map(|index| waiters.remove(index).thread)
+            };
+            let Some(thread) = waiter else {
+                break;
+            };
+            if super::wake(thread, None, Errno::EIO.to_ret()) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    /// Wake and remove every waiter of `process_id` from every live queue.
+    ///
+    /// This is the object-queue half of process teardown: a thread can be blocked on a queue
+    /// inside a pipe, duplex or memory object that is no longer in the dying handle table (the
+    /// syscall frame is the last owner). The queue registry reaches it; the wait-queue entry is
+    /// removed and the thread is woken with `EIO` so it runs the terminal exit path.
+    pub fn wake_all_queues_for_process(process_id: u64) -> usize {
+        let _guard = QUEUE_LOCK.lock();
+        let mut count = 0usize;
+        let mut queue = QUEUE_HEAD.load(Ordering::Acquire);
+        while !queue.is_null() {
+            // SAFETY: the registry lock keeps every listed queue alive until its Drop unlinks
+            // it under the same lock.
+            let current = unsafe { &*queue };
+            count = count.saturating_add(current.wake_threads_of_process(process_id));
+            queue = current.next.load(Ordering::Acquire);
+        }
+        count
     }
 
     /// Enqueue the current thread for `key` when `condition` returns true.
@@ -57,6 +147,7 @@ impl WaitQueue {
         condition: impl FnOnce() -> Result<bool, Errno>,
     ) -> Result<bool, Errno> {
         let thread = super::current_thread().ok_or(Errno::ESRCH)?;
+        self.register();
         crate::sched::smp::percpu::note_wait_phase(1);
         let mut waiters = self.waiters.lock();
         crate::sched::smp::percpu::note_wait_phase(2);
@@ -116,6 +207,60 @@ impl WaitQueue {
         count
     }
 
+    /// Wake up to `wake` waiters for `source`, then move up to `max` of the rest to
+    /// `destination`'s key, returning the number woken plus requeued.
+    ///
+    /// This is FreeBSD `umtxq_requeue`/NetBSD `futex_wake`: take both queue locks in address
+    /// order, remove the woken threads and move the rest while the locks are held, then wake the
+    /// removed threads after releasing them. A concurrent wake therefore either sees the waiter
+    /// before the move or after it, never in both queues and never lost.
+    pub fn requeue(
+        &self,
+        source: (u64, u64),
+        destination: &WaitQueue,
+        destination_key: (u64, u64),
+        wake: usize,
+        max: usize,
+    ) -> usize {
+        // A moved waiter must stay on the exit-time purge list even when the destination queue
+        // was empty before this operation.
+        destination.register();
+        let mut woken: Vec<Arc<Thread>> = Vec::new();
+        let requeued = if ptr::eq(self, destination) {
+            let mut waiters = self.waiters.lock();
+            requeue_in_place(&mut waiters, source, destination_key, wake, max, &mut woken)
+        } else if (self as *const WaitQueue) < (destination as *const WaitQueue) {
+            let mut first = self.waiters.lock();
+            let mut second = destination.waiters.lock();
+            requeue_move(
+                &mut first,
+                &mut second,
+                source,
+                destination_key,
+                wake,
+                max,
+                &mut woken,
+            )
+        } else {
+            let mut first = destination.waiters.lock();
+            let mut second = self.waiters.lock();
+            requeue_move(
+                &mut second,
+                &mut first,
+                source,
+                destination_key,
+                wake,
+                max,
+                &mut woken,
+            )
+        };
+        let woken_count = woken.len();
+        for thread in woken {
+            let _ = super::wake(thread, None, 0);
+        }
+        woken_count.saturating_add(requeued)
+    }
+
     /// Wake one waiter for a key without allocating temporary storage.
     ///
     /// Event queues allow exactly one blocking waiter, and timer interrupt delivery must not
@@ -159,6 +304,14 @@ impl WaitQueue {
         count
     }
 
+    /// Key of the oldest registered waiter (K391 diagnostic).
+    pub fn first_key(&self) -> Option<(u64, u64)> {
+        self.waiters
+            .lock()
+            .first()
+            .map(|waiter| (waiter.space, waiter.addr))
+    }
+
     /// Remove a stale waiter after its timeout won the race.
     pub fn remove(&self, space: u64, addr: u64, thread_id: u64) {
         let mut waiters = self.waiters.lock();
@@ -181,6 +334,20 @@ impl WaitQueue {
     pub fn remove_thread(&self, thread_id: u64) {
         let mut waiters = self.waiters.lock();
         waiters.retain(|waiter| waiter.thread.id != thread_id);
+    }
+
+    /// True when `thread_id` still has an entry on this queue (S36 holder diagnostic).
+    pub fn contains_thread(&self, thread_id: u64) -> bool {
+        self.waiters
+            .lock()
+            .iter()
+            .any(|waiter| waiter.thread.id == thread_id)
+    }
+
+    /// Non-blocking [`Self::contains_thread`] for the metrics-thread census.
+    pub fn try_contains_thread(&self, thread_id: u64) -> Option<bool> {
+        let waiters = self.waiters.try_lock()?;
+        Some(waiters.iter().any(|waiter| waiter.thread.id == thread_id))
     }
 
     /// Wake every waiter belonging to `process_id` with `EIO` and remove it from the queue.
@@ -272,6 +439,112 @@ impl WaitQueue {
     #[allow(dead_code)] // diagnostics
     pub fn len(&self) -> usize {
         self.waiters.lock().len()
+    }
+}
+
+/// Requeue waiters when source and destination share one queue lock.
+fn requeue_in_place(
+    waiters: &mut Vec<Waiter>,
+    source: (u64, u64),
+    destination: (u64, u64),
+    wake: usize,
+    max: usize,
+    woken: &mut Vec<Arc<Thread>>,
+) -> usize {
+    let mut woken_count = 0usize;
+    let mut requeued = 0usize;
+    let mut index = 0usize;
+    while index < waiters.len() {
+        let Some(waiter) = waiters.get(index) else {
+            break;
+        };
+        if waiter.space != source.0 || waiter.addr != source.1 {
+            index = index.saturating_add(1);
+            continue;
+        }
+        if woken_count < wake {
+            woken.push(waiters.remove(index).thread);
+            woken_count = woken_count.saturating_add(1);
+            continue;
+        }
+        if requeued < max {
+            let Some(waiter) = waiters.get_mut(index) else {
+                break;
+            };
+            waiter.space = destination.0;
+            waiter.addr = destination.1;
+            requeued = requeued.saturating_add(1);
+            index = index.saturating_add(1);
+            continue;
+        }
+        break;
+    }
+    requeued
+}
+
+/// Requeue waiters from one queue into another.
+fn requeue_move(
+    source_waiters: &mut Vec<Waiter>,
+    destination_waiters: &mut Vec<Waiter>,
+    source: (u64, u64),
+    destination: (u64, u64),
+    wake: usize,
+    max: usize,
+    woken: &mut Vec<Arc<Thread>>,
+) -> usize {
+    let mut woken_count = 0usize;
+    let mut requeued = 0usize;
+    let mut index = 0usize;
+    while index < source_waiters.len() {
+        let Some(waiter) = source_waiters.get(index) else {
+            break;
+        };
+        if waiter.space != source.0 || waiter.addr != source.1 {
+            index = index.saturating_add(1);
+            continue;
+        }
+        if woken_count < wake {
+            woken.push(source_waiters.remove(index).thread);
+            woken_count = woken_count.saturating_add(1);
+            continue;
+        }
+        if requeued < max {
+            let mut waiter = source_waiters.remove(index);
+            waiter.space = destination.0;
+            waiter.addr = destination.1;
+            destination_waiters.push(waiter);
+            requeued = requeued.saturating_add(1);
+            continue;
+        }
+        break;
+    }
+    requeued
+}
+
+impl Drop for WaitQueue {
+    fn drop(&mut self) {
+        let _guard = QUEUE_LOCK.lock();
+        if !self.listed.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let target = self as *const WaitQueue as *mut WaitQueue;
+        let mut previous: *mut WaitQueue = ptr::null_mut();
+        let mut current = QUEUE_HEAD.load(Ordering::Acquire);
+        while !current.is_null() {
+            // SAFETY: every listed queue is live under the registry lock.
+            let next = unsafe { (*current).next.load(Ordering::Acquire) };
+            if current == target {
+                if previous.is_null() {
+                    QUEUE_HEAD.store(next, Ordering::Release);
+                } else {
+                    // SAFETY: `previous` is a live listed queue.
+                    unsafe { (*previous).next.store(next, Ordering::Release) };
+                }
+                break;
+            }
+            previous = current;
+            current = next;
+        }
     }
 }
 

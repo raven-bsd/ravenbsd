@@ -40,6 +40,7 @@ pub(crate) fn fork<B: ProcBackend>(backend: &B) -> Result<i32, ProcErrno> {
         sp: 0,
         arg: 0,
         fork_flags: 0,
+        tp: 0,
     })
 }
 
@@ -182,14 +183,17 @@ pub(crate) fn sched_bounds(policy: c_int) -> Result<(c_int, c_int), ProcErrno> {
     }
 }
 
-/// Report every CPU of the single-CPU system: CPU 0.
-pub(crate) fn fill_affinity(set: &mut [u8]) -> Result<(), ProcErrno> {
+/// Fill `set` with the first `cpus` CPU ids, bounded by the caller's set size.
+pub(crate) fn fill_affinity(set: &mut [u8], cpus: u32) -> Result<(), ProcErrno> {
     if set.len() < core::mem::size_of::<u64>() {
         return Err(EINVAL);
     }
     set.fill(0);
-    if let Some(first) = set.first_mut() {
-        *first = 1;
+    let bits = set.len().saturating_mul(8);
+    for cpu in 0..(cpus as usize).min(bits) {
+        if let Some(byte) = set.get_mut(cpu / 8) {
+            *byte |= 1u8 << (cpu % 8);
+        }
     }
     Ok(())
 }

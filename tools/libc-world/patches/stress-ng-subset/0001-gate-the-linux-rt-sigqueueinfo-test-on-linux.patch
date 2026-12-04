@@ -1,0 +1,9 @@
+Reason: platform: stress-ng enables its Linux-only rt_sigqueueinfo test whenever the Linux syscall number is visible; Raven's native signal domain follows FreeBSD, which has no Linux SI_TKILL siginfo code, so compile that Linux-only test only on Linux
+Class: platform
+--- a/stress-sigq.c
++++ b/stress-sigq.c
+@@ -55,2 +55,3 @@
+-#if defined(__NR_rt_sigqueueinfo) &&	\
++#if defined(__linux__) &&		\
++    defined(__NR_rt_sigqueueinfo) &&	\
+     defined(HAVE_SYSCALL)

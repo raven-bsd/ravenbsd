@@ -33,6 +33,11 @@ const PAGE: u64 = 4096;
 /// Kernel-owned capture frames currently in use (debug leak probe).
 static CAPTURE_FRAMES: AtomicU64 = AtomicU64::new(0);
 
+/// K147 stage-trace counters (first 64 captures each way).
+static K147_CREATE: AtomicU64 = AtomicU64::new(0);
+static K147_DROP: AtomicU64 = AtomicU64::new(0);
+static K147_COPYBACK: AtomicU64 = AtomicU64::new(0);
+
 /// Number of capture frames currently owned by live captures.
 pub fn frames_in_use() -> u64 {
     CAPTURE_FRAMES.load(Ordering::Acquire)
@@ -213,8 +218,11 @@ impl CaptureSlots {
         None
     }
 
-    /// Release a page range. Releasing an already-free range is a no-op, so a double drop
-    /// cannot underflow the counters or hand the same pages to another capture.
+    /// Release a page range.
+    ///
+    /// Releasing an already-free range is a programming error: a `Capture` must release its
+    /// range exactly once. In release builds a second release is a no-op, so a latent double
+    /// drop cannot underflow the counters or hand the same pages to another capture.
     fn release(&mut self, range: SlotRange) {
         let pages = usize::try_from(range.pages).unwrap_or(usize::MAX);
         let mut released = 0usize;
@@ -322,6 +330,10 @@ pub struct Capture {
     base: u64,
     /// Page-aligned client address of the first captured byte.
     client_start: u64,
+    /// Offset of the requested range inside the first captured page.
+    offset: u64,
+    /// Number of requested bytes; copy-back must not touch the rest of the page.
+    len: u64,
     pages: u64,
     frames: OwnedFrames,
     /// Client physical frames observed at create; copy-back only touches the same frame.
@@ -353,6 +365,25 @@ fn page_copy_allowed(original_frame: u64, current_frame: Option<u64>, writable: 
     writable && current_frame == Some(original_frame)
 }
 
+/// Byte range of the requested window inside one captured page.
+///
+/// Returns `(skip, count)`: the first byte and the number of bytes to copy back into that page.
+/// A capture of `len` bytes that starts at `offset` in the first page must never write the page
+/// bytes outside `[offset, offset + len)`; the server did not produce them and the frame's tail
+/// is a kernel-zeroed copy. `None` means the page holds no requested byte.
+fn copy_window(page: u64, offset: u64, len: u64) -> Option<(usize, usize)> {
+    let page_start = page.checked_mul(PAGE)?;
+    let page_end = page_start.checked_add(PAGE)?;
+    let begin = offset.max(page_start);
+    let end = offset.checked_add(len)?.min(page_end);
+    if end <= begin {
+        return None;
+    }
+    let skip = usize::try_from(begin.checked_sub(page_start)?).ok()?;
+    let count = usize::try_from(end.checked_sub(begin)?).ok()?;
+    Some((skip, count))
+}
+
 impl Capture {
     /// Server-side virtual address of the first requested byte.
     pub fn address(&self) -> u64 {
@@ -374,6 +405,8 @@ impl Capture {
             return;
         }
         self.copy_back_pending = false;
+        let trace = crate::ipc::trace_k147() && K147_COPYBACK.fetch_add(1, Ordering::Relaxed) < 64;
+        let trace_start = if trace { crate::time::now_ns() } else { 0 };
         let mut space = self.client.address_space.lock();
         let Some(space) = space.as_mut() else {
             return;
@@ -397,6 +430,10 @@ impl Capture {
         };
         let mut page = 0u64;
         while page < self.pages {
+            let Some((skip, count)) = copy_window(page, self.offset, self.len) else {
+                page = page.saturating_add(1);
+                continue;
+            };
             let Some(virt) =
                 VirtAddr::new(self.client_start.saturating_add(page.saturating_mul(PAGE)))
             else {
@@ -434,11 +471,19 @@ impl Capture {
             };
             // SAFETY: both pointers refer to whole 4 KiB frames; the source is a live
             // kernel-owned capture frame and the destination is the client's current frame of
-            // the original mapping.
+            // the original mapping. Only the bytes the client requested are written back, so a
+            // capture shorter than a page never clobbers the client's neighbouring bytes.
             unsafe {
-                core::ptr::copy_nonoverlapping(source, destination, PAGE as usize);
+                core::ptr::copy_nonoverlapping(source.add(skip), destination.add(skip), count);
             }
             page = page.saturating_add(1);
+        }
+        if trace {
+            crate::kprintln!(
+                "k147 copyback pages={} total={}",
+                self.pages,
+                crate::time::now_ns().saturating_sub(trace_start)
+            );
         }
     }
 
@@ -465,6 +510,8 @@ fn trace_s40() -> bool {
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        let trace = crate::ipc::trace_k147() && K147_DROP.fetch_add(1, Ordering::Relaxed) < 64;
+        let trace_start = if trace { crate::time::now_ns() } else { 0 };
         let mut released = true;
         if self.mapped && self.pages > 0 {
             let mut space = self.server.address_space.lock();
@@ -489,6 +536,7 @@ impl Drop for Capture {
                 }
             }
         }
+        let trace_unmap = if trace { crate::time::now_ns() } else { 0 };
         if self.mapped && self.pages > 0 {
             let size = self.pages.saturating_mul(PAGE);
             let flushed = released && crate::sched::smp::shootdown::flush_range(self.base, size);
@@ -507,12 +555,23 @@ impl Drop for Capture {
                 self.frames.leak();
             }
         }
+        let trace_flush = if trace { crate::time::now_ns() } else { 0 };
         if let Some(slot) = self.slot.take() {
             self.server.capture_slots.lock().release(SlotRange {
                 slot,
                 page: self.slot_page,
                 pages: self.pages,
             });
+        }
+        if trace {
+            let trace_end = crate::time::now_ns();
+            crate::kprintln!(
+                "k147 cap drop pages={} unmap={} flush={} total={}",
+                self.pages,
+                trace_unmap.saturating_sub(trace_start),
+                trace_flush.saturating_sub(trace_unmap),
+                trace_end.saturating_sub(trace_start)
+            );
         }
     }
 }
@@ -553,6 +612,8 @@ pub fn create(
             address: client_addr,
             base: 0,
             client_start: 0,
+            offset: 0,
+            len: 0,
             pages: 0,
             frames: OwnedFrames::empty(),
             client_frames: Vec::new(),
@@ -563,6 +624,8 @@ pub fn create(
         });
     }
 
+    let trace = crate::ipc::trace_k147() && K147_CREATE.fetch_add(1, Ordering::Relaxed) < 64;
+    let trace_start = if trace { crate::time::now_ns() } else { 0 };
     let start = client_addr & !(PAGE - 1);
     let offset = client_addr.saturating_sub(start);
     let span = offset
@@ -639,6 +702,7 @@ pub fn create(
         }
         page = page.saturating_add(1);
     }
+    let trace_copy = if trace { crate::time::now_ns() } else { 0 };
 
     let allocation = match server.capture_slots.lock().acquire(pages) {
         Some(allocation) => allocation,
@@ -671,6 +735,7 @@ pub fn create(
     };
     let slot = allocation.slot;
     let slot_page = allocation.page;
+    let trace_slot = if trace { crate::time::now_ns() } else { 0 };
     let base = capture_window::BASE
         .saturating_add((slot as u64).saturating_mul(capture_window::SLOT_SIZE))
         .saturating_add((slot_page as u64).saturating_mul(PAGE));
@@ -750,6 +815,17 @@ pub fn create(
             mapped = mapped.saturating_add(1);
         }
     }
+    let trace_map = if trace { crate::time::now_ns() } else { 0 };
+    if trace {
+        crate::kprintln!(
+            "k147 cap create pages={} copy={} slot={} map={} total={}",
+            pages,
+            trace_copy.saturating_sub(trace_start),
+            trace_slot.saturating_sub(trace_copy),
+            trace_map.saturating_sub(trace_slot),
+            trace_map.saturating_sub(trace_start)
+        );
+    }
 
     Ok(Capture {
         slot: Some(slot),
@@ -759,6 +835,8 @@ pub fn create(
         address: base.saturating_add(offset),
         base,
         client_start: start,
+        offset,
+        len,
         pages,
         frames,
         client_frames,

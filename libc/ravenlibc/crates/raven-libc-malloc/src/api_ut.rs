@@ -113,6 +113,13 @@ fn malloc_zero_is_non_null_and_too_large_is_enomem() {
 }
 
 #[test]
+fn malloc_conceal_uses_the_heap_allocation_and_checks_the_size() {
+    let api = api();
+    assert_ne!(api.malloc_conceal(16), 0);
+    assert_eq!(api.malloc_conceal(MAX_ALLOC + 1), 0);
+}
+
+#[test]
 fn free_null_does_not_touch_the_heap() {
     let api = api();
     api.free(0);

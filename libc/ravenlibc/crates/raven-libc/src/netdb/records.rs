@@ -414,6 +414,59 @@ fn with_env<R>(f: impl FnOnce(&raven_libc_resolv::Env<'_>, &HostOrder) -> R) -> 
     f(&env, &order)
 }
 
+/// `res_query` over the process resolver seam.
+pub(crate) fn resolver_query(
+    name: &[u8],
+    class: u16,
+    rtype: u16,
+    answer: &mut [u8],
+) -> Result<usize, raven_libc_resolv::ResError> {
+    with_env(|env, _order| raven_libc_resolv::res_query(name, class, rtype, answer, env))
+}
+
+/// `res_mkquery` over the process resolver seam; the query id comes from the
+/// process entropy seam.
+pub(crate) fn resolver_mkquery(
+    op: u8,
+    name: &[u8],
+    class: u16,
+    rtype: u16,
+    buf: &mut [u8],
+) -> Option<usize> {
+    with_env(|env, _order| {
+        let mut id_bytes = [0u8; 2];
+        if !env.random(&mut id_bytes) {
+            return None;
+        }
+        raven_libc_resolv::msg::res_mkquery(
+            op,
+            name,
+            class,
+            rtype,
+            u16::from_be_bytes(id_bytes),
+            buf,
+        )
+    })
+}
+
+/// `res_send` over the process resolver seam.
+pub(crate) fn resolver_send(
+    msg: &[u8],
+    answer: &mut [u8],
+) -> Result<usize, raven_libc_resolv::ResError> {
+    with_env(|env, _order| raven_libc_resolv::res_send(msg, answer, env))
+}
+
+/// `res_search` over the process resolver seam (the C51 musl alias of `res_query`).
+pub(crate) fn resolver_search(
+    name: &[u8],
+    class: u16,
+    rtype: u16,
+    answer: &mut [u8],
+) -> Result<usize, raven_libc_resolv::ResError> {
+    with_env(|env, _order| raven_libc_resolv::res_search(name, class, rtype, answer, env))
+}
+
 /// Look up a host by name.
 pub(crate) fn host_by_name(name: &[u8], af: i32) -> Option<HostEnt> {
     let name = core::str::from_utf8(name).ok()?;

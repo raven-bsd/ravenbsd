@@ -34,6 +34,8 @@ pub struct ExecuteOptions {
     pub runner: Option<Vec<String>>,
     /// Do not invoke `cargo xtask image`; require the image to exist already.
     pub no_build: bool,
+    /// Do not run the case's `pre` commands; the image/fixture must already exist.
+    pub no_pre: bool,
 }
 
 impl ExecuteOptions {
@@ -47,6 +49,7 @@ impl ExecuteOptions {
             ovmf_vars: None,
             runner: None,
             no_build: false,
+            no_pre: false,
         }
     }
 }
@@ -149,11 +152,18 @@ fn run_case(case: &Case, options: &ExecuteOptions) -> CaseOutcome {
             Some(reason.clone()),
             ResultKind::Skipped,
             started,
+            false,
         );
     }
 
-    if let Err(reason) = run_pre_commands(case, &arch) {
-        return finish(report, Vec::new(), Some(reason), ResultKind::Error, started);
+    if !options.no_pre
+        && let Err(error) = run_pre_commands(case, &arch)
+    {
+        let (reason, kind) = match error {
+            PrepareError::Skipped(reason) => (reason, ResultKind::Skipped),
+            PrepareError::Error(reason) => (reason, ResultKind::Error),
+        };
+        return finish(report, Vec::new(), Some(reason), kind, started, false);
     }
 
     let mut cleanup = Vec::new();
@@ -165,6 +175,7 @@ fn run_case(case: &Case, options: &ExecuteOptions) -> CaseOutcome {
                 Some("--runner needs a command".to_string()),
                 ResultKind::Error,
                 started,
+                options.no_pre,
             );
         }
         Some(runner) => (runner[0].clone(), runner[1..].to_vec()),
@@ -180,10 +191,18 @@ fn run_case(case: &Case, options: &ExecuteOptions) -> CaseOutcome {
                     Some(reason),
                     ResultKind::Skipped,
                     started,
+                    options.no_pre,
                 );
             }
             Err(PrepareError::Error(reason)) => {
-                return finish(report, Vec::new(), Some(reason), ResultKind::Error, started);
+                return finish(
+                    report,
+                    Vec::new(),
+                    Some(reason),
+                    ResultKind::Error,
+                    started,
+                    options.no_pre,
+                );
             }
         },
     };
@@ -193,6 +212,7 @@ fn run_case(case: &Case, options: &ExecuteOptions) -> CaseOutcome {
         program,
         args,
         timeout,
+        keep_ansi: case.spec.keep_ansi,
     };
     // Only real QEMU runs need the incremental evidence log; fake `--runner` tests stay
     // side-effect free.
@@ -215,6 +235,7 @@ fn run_case(case: &Case, options: &ExecuteOptions) -> CaseOutcome {
                 Some(format!("could not start case: {error:#}")),
                 ResultKind::Error,
                 started,
+                options.no_pre,
             );
         }
     };
@@ -240,7 +261,7 @@ fn run_case(case: &Case, options: &ExecuteOptions) -> CaseOutcome {
     };
     let passed = exit_ok && report.unmatched.is_empty() && report.forbidden_hits.is_empty();
     let step_failure = run.step_failure;
-    let result = if step_failure.is_some() {
+    let result = if step_failure.is_some() || run.forbidden_failure {
         ResultKind::Fail
     } else if passed {
         ResultKind::Pass
@@ -256,7 +277,7 @@ fn run_case(case: &Case, options: &ExecuteOptions) -> CaseOutcome {
         None if passed => None,
         None => Some(describe_failure(case, &report, run.timed_out, exit)),
     };
-    finish(report, run.lines, detail, result, started)
+    finish(report, run.lines, detail, result, started, options.no_pre)
 }
 
 fn prepare_external(
@@ -296,8 +317,15 @@ fn prepare_external(
         code: firmware.code,
         vars,
     };
-    let command = qemu::qemu_command(arch, &image, &firmware, &case.spec.qemu_extra)
-        .map_err(PrepareError::Error)?;
+    let command = qemu::qemu_command(
+        arch,
+        &image,
+        &firmware,
+        &case.spec.qemu_extra,
+        case.spec.disk_if.as_deref(),
+        case.spec.disk_format.as_deref(),
+    )
+    .map_err(PrepareError::Error)?;
     Ok(Prepared {
         program: command.program,
         args: command.args,
@@ -318,6 +346,16 @@ fn prepare_image(
             )));
         }
         return Ok(image.clone());
+    }
+    if let Some(image) = &case.spec.image {
+        let path = PathBuf::from(image);
+        if !path.is_file() {
+            return Err(PrepareError::Error(format!(
+                "case image not found: {} (set by `image`; the pre step must build it)",
+                path.display()
+            )));
+        }
+        return Ok(path);
     }
     fs::create_dir_all(&options.out_dir).map_err(|error| {
         PrepareError::Error(format!(
@@ -376,15 +414,19 @@ fn last_line(text: &str) -> Option<&str> {
 /// Run the case's `pre` commands in order with `sh -c`.
 ///
 /// They run from the harness working directory (the repository root for `cargo xtask qtest`)
-/// and before the image build. A non-zero exit turns the case into `error`.
-fn run_pre_commands(case: &Case, arch: &str) -> Result<(), String> {
+/// and before the image build. Exit 77 is the preflight's waiting-for-window signal and maps to
+/// `skipped`; any other non-zero exit is an error. Exit 77 is deliberately distinct so a
+/// latency-row preflight cannot silently turn into a pass or a product failure.
+fn run_pre_commands(case: &Case, arch: &str) -> Result<(), PrepareError> {
     for (index, command) in case.spec.pre.iter().enumerate() {
         let output = Command::new("sh")
             .arg("-c")
             .arg(command)
             .env("RAVEN_QT_ARCH", arch)
             .output()
-            .map_err(|error| format!("pre[{index}] `{command}` could not start: {error}"))?;
+            .map_err(|error| {
+                PrepareError::Error(format!("pre[{index}] `{command}` could not start: {error}"))
+            })?;
         if output.status.success() {
             continue;
         }
@@ -393,10 +435,15 @@ fn run_pre_commands(case: &Case, arch: &str) -> Result<(), String> {
         let message = last_line(&stderr)
             .or_else(|| last_line(&stdout))
             .unwrap_or("no output");
-        return Err(format!(
+        let reason = format!(
             "pre[{index}] `{command}` failed with {}: {message}",
             output.status
-        ));
+        );
+        return Err(if output.status.code() == Some(77) {
+            PrepareError::Skipped(reason)
+        } else {
+            PrepareError::Error(reason)
+        });
     }
     Ok(())
 }
@@ -458,7 +505,16 @@ fn finish(
     detail: Option<String>,
     result: ResultKind,
     started: Instant,
+    pre_skipped: bool,
 ) -> CaseOutcome {
+    let detail = if pre_skipped {
+        Some(match detail {
+            Some(existing) => format!("{existing}; pre skipped: --no-pre"),
+            None => "pre skipped: --no-pre".to_string(),
+        })
+    } else {
+        detail
+    };
     report.result = result;
     report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     CaseOutcome {

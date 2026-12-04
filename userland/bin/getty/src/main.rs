@@ -19,19 +19,30 @@ extern crate alloc;
 mod program {
     use alloc::string::String;
 
-    use login::tty::Console;
-    use login::{Profile, parse_profile, parse_root_passwd};
-    use raven_getty::{Session, SessionError, run_session};
+    use login::tty::{Console, PtyPair, forward_console_to_pty};
+    use login::{
+        Autologin, PasswdEntry, Profile, parse_autologin, parse_passwd, parse_profile,
+        parse_root_passwd,
+    };
+    use raven_abi::types::Handle;
+    use raven_getty::{Account, Session, SessionError, run_session};
     use raven_initfs::Initfs;
     use raven_rt::entry;
     use raven_rt::fs;
-    use raven_rt::spawn::{RtSys, SpawnOptions};
+    use raven_rt::spawn::{
+        RtSys, SpawnAttributes, SpawnError, SpawnOptions, spawn_image_with_fdmap,
+        spawn_with_attributes,
+    };
+
+    /// Stack for the console-to-pty forwarder thread.
+    const RELAY_STACK: usize = 16 * 1024;
 
     entry!(main);
 
     struct ConsoleSession {
         console: Console,
         initfs: Initfs<'static>,
+        accounts: alloc::vec::Vec<PasswdEntry>,
     }
 
     impl Session for ConsoleSession {
@@ -61,13 +72,51 @@ mod program {
             env: &[&str],
         ) -> Result<i32, SessionError> {
             let options = SpawnOptions { args, env };
+            // The console scheme reports an idle read as EAGAIN; give the shell a pty slave
+            // whose read waits for the writer and forward console input into the master.
+            if let Ok(pair) = PtyPair::open()
+                && let Ok(_relay) = raven_rt::thread::spawn(
+                    forward_console_to_pty,
+                    pair.master().0 as usize,
+                    RELAY_STACK,
+                )
+            {
+                let process = spawn_shell(&self.initfs, shell, &options, pair.slave())
+                    .map_err(|_| SessionError)?;
+                let mut code = 0i32;
+                let waited = RtSys.proc_wait(process, &mut code);
+                let _ = raven_rt::handle_close(process);
+                // `pair` and `_relay` stay alive until the shell has exited.
+                return waited.map(|()| code).map_err(|_| SessionError);
+            }
+            // A profile without the pty service keeps the pre-S211 direct console session
+            // instead of failing to start the shell; say so on the console.
+            raven_rt::eprintln!("getty: pty unavailable; console stdin is the session");
             spawn_wait(&self.initfs, shell, &options)
+        }
+
+        fn account(&mut self, username: &str) -> Option<Account> {
+            self.accounts
+                .iter()
+                .find(|entry| entry.name == username)
+                .map(|entry| Account {
+                    home: entry.home.clone(),
+                    shell: entry.shell.clone(),
+                })
         }
     }
 
     fn main(_args: raven_rt::Args) -> i32 {
         let profile = read_profile();
-        let shell = read_shell().unwrap_or_else(|| profile.shell.clone());
+        let passwd = read_passwd();
+        let mut accounts = parse_passwd(&passwd);
+        for entry in &mut accounts {
+            if entry.name == login::ROOT_USER {
+                entry.shell = alloc::string::String::from(login::DEFAULT_SHELL);
+            }
+        }
+        let shell = root_shell(&passwd).unwrap_or_else(|| profile.shell.clone());
+        let autologin = read_autologin();
         let Ok(console) = Console::open() else {
             return 1;
         };
@@ -77,8 +126,34 @@ mod program {
         let Ok(initfs) = Initfs::parse(image) else {
             return 1;
         };
-        let mut session = ConsoleSession { console, initfs };
-        run_session(&mut session, &profile, &shell)
+        let mut session = ConsoleSession {
+            console,
+            initfs,
+            accounts,
+        };
+        run_session(&mut session, &profile, &shell, autologin.as_deref())
+    }
+
+    fn read_passwd() -> String {
+        fs::read_to_vec("file:/etc/passwd")
+            .ok()
+            .and_then(|bytes| {
+                core::str::from_utf8(&bytes)
+                    .ok()
+                    .map(alloc::string::String::from)
+            })
+            .unwrap_or_default()
+    }
+
+    fn root_shell(passwd: &str) -> Option<alloc::string::String> {
+        parse_root_passwd(passwd).map(|entry| entry.shell)
+    }
+
+    fn read_autologin() -> Option<alloc::string::String> {
+        let bytes = fs::read_to_vec("file:/etc/raven/autologin.toml").ok()?;
+        let text = core::str::from_utf8(&bytes).ok()?;
+        let Autologin { enabled, user } = parse_autologin(text);
+        (enabled && !user.is_empty()).then_some(user)
     }
 
     fn read_profile() -> Profile {
@@ -88,10 +163,32 @@ mod program {
             .unwrap_or_default()
     }
 
-    fn read_shell() -> Option<String> {
-        let passwd = fs::read_to_vec("file:/etc/passwd").ok()?;
-        let text = core::str::from_utf8(&passwd).ok()?;
-        parse_root_passwd(text).map(|entry| entry.shell)
+    /// Spawn the session shell with `stdin` installed as child fd 0.
+    ///
+    /// The initfs carries the shell in a boot image; after a root pivot it lives on the
+    /// mounted root, so the K176 file-server fallback reads the image and keeps the fd map.
+    fn spawn_shell(
+        initfs: &Initfs<'_>,
+        path: &str,
+        options: &SpawnOptions<'_>,
+        stdin: Handle,
+    ) -> Result<Handle, SpawnError> {
+        let fdmap = [(0i32, stdin.0)];
+        let zero = [0u8; 128];
+        let attributes = SpawnAttributes {
+            fdmap: &fdmap,
+            sigmask: &zero,
+            sigdefault: &zero,
+            ignored: &zero,
+        };
+        match spawn_with_attributes(initfs, path, options, &attributes) {
+            Ok(child) => Ok(child),
+            Err(SpawnError::NotFound) => {
+                let image = raven_rt::spawn::read_file_image(path)?;
+                spawn_image_with_fdmap(&image, path, options, &fdmap, &mut RtSys)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn spawn_wait(

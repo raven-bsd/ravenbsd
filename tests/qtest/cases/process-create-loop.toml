@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S192: 100 fork/wait cycles in one process. The initfs has only /init; no services. A kernel
+# stack overflow in process creation is a double fault. The size row pins the boxed Process: the
+# inline CaptureSlots slot bitmap (1056 B) puts Process at 2568 bytes and enlarges the
+# process-create frame, so a regression to 2568 is caught before it can reach the stack guard.
+# `SigActs` is a heap Vec (24 B on the value) and is not boxed.
+
+name = "process-create-loop"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/cases/process-create-loop-fixture/build.sh"]
+initfs = "build/qtest/process-create-loop/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s192-size=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s192: process=1520 sigacts=24 capture=1056 waitq=48 handle=24 ids=120 namespace=56$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|spawn-loop: fail'
