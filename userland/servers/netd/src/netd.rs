@@ -596,9 +596,11 @@ impl<D: Device> Netd<D> {
             if port == 0 {
                 continue;
             }
-            let created = self
-                .core_mut(Interface::Nic)
-                .tcp_listen_reuse(port, usize::from(backlog), reuse_addr);
+            let created = self.core_mut(Interface::Nic).tcp_listen_reuse(
+                port,
+                usize::from(backlog),
+                reuse_addr,
+            );
             if let Ok(id) = created
                 && let Some(File::Socket(socket)) = self.files.get_mut(&file)
             {
