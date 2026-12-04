@@ -67,6 +67,61 @@ needs_of() {
     ' "$WORLD"
 }
 
+# Print the transitive `needs` of one package, breadth first, one pass per depth.
+dependency_closure() {
+    all=$(needs_of "$1")
+    frontier=$all
+    while [ -n "$frontier" ]; do
+        next=
+        for need in $frontier; do
+            for sub in $(needs_of "$need"); do
+                case " $all " in
+                    *" $sub "*) ;;
+                    *)
+                        all="$all $sub"
+                        next="$next $sub"
+                        ;;
+                esac
+            done
+        done
+        frontier=$next
+    done
+    printf '%s\n' "$all"
+}
+
+# Print the transitive `needs` of one package in staging order: every dependency
+# comes before the package that needs it, so a dependency's own dependencies are
+# already built when its build starts.
+dependency_order() {
+    order=
+    pending=$(dependency_closure "$1")
+    while [ -n "$pending" ]; do
+        progressed=0
+        next=
+        for need in $pending; do
+            ready=1
+            for sub in $(needs_of "$need"); do
+                case " $order " in
+                    *" $sub "*) ;;
+                    *) ready=0 ;;
+                esac
+            done
+            if [ "$ready" -eq 1 ]; then
+                order="$order $need"
+                progressed=1
+            else
+                next="$next $need"
+            fi
+        done
+        if [ "$progressed" -eq 0 ]; then
+            echo "K648: dependency cycle among: $pending" >&2
+            return 1
+        fi
+        pending=$next
+    done
+    printf '%s\n' "$order"
+}
+
 selected=
 if [ "$#" -gt 1 ]; then
     echo "K648: usage: $0 [package]" >&2
@@ -229,7 +284,8 @@ done
 built=0
 failed=0
 for package in $selected; do
-    for need in $(needs_of "$package"); do
+    deps=$(dependency_order "$package") || exit 2
+    for need in $deps; do
         if [ -d "$OUT/$ARCH/$need/dest" ]; then
             continue
         fi

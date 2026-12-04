@@ -179,6 +179,10 @@ needs = ["libxml2"]
 
 [[package]]
 name = "libxml2"
+needs = ["xz-utils"]
+
+[[package]]
+name = "xz-utils"
 needs = []
 EOF
 git -C "$tmp" checkout -q -- ravenbsd-packages/llvm || exit 2
@@ -200,8 +204,8 @@ env PATH=$tmp/bin:$PATH \
     sh "$tmp/tests/libc/package-lanes/mel/gate.sh" php-cli \
     >"$tmp_evidence/dependency.log" 2>&1
 check "dependency then package exits 0" 0 $?
-[ "$(tr '\n' ' ' <"$tmp_evidence/dependency.calls")" = "libxml2 php-cli " ] \
-    && echo "PASS: declared dependency is staged before the package" \
+[ "$(tr '\n' ' ' <"$tmp_evidence/dependency.calls")" = "xz-utils libxml2 php-cli " ] \
+    && echo "PASS: declared dependencies are staged before the package in dependency order" \
     || { echo "FAIL: dependency staging order"; failures=$((failures + 1)); }
 
 depfail_evidence=$tmp_evidence/depfail
@@ -220,7 +224,7 @@ env PATH=$tmp/bin:$PATH \
     sh "$tmp/tests/libc/package-lanes/mel/gate.sh" php-cli \
     >"$tmp_evidence/depfail.log" 2>&1
 check "failed dependency fails the gate" 1 $?
-[ "$(cat "$tmp_evidence/depfail.calls")" = "libxml2" ] \
+[ "$(tr '\n' ' ' <"$tmp_evidence/depfail.calls")" = "xz-utils libxml2 " ] \
     && echo "PASS: the package is not built after a failed dependency" \
     || { echo "FAIL: package built after failed dependency"; failures=$((failures + 1)); }
 
