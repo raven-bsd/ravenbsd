@@ -22,6 +22,9 @@ use crate::arch;
 /// Number of typed wrappers in this module; must equal `Syscall::ALL.len()`.
 pub const WRAPPER_COUNT: usize = 47;
 
+/// Raw `GETRANDOM` number assigned in `kernel/src/syscall/basic.rs` (S72).
+pub const GETRANDOM: usize = 0x08;
+
 /// Raw `PROC_CHROOT` (`0x0D`): set the calling process's root from a bounded path.
 pub fn proc_chroot(path: &[u8]) -> Result<(), Errno> {
     // SAFETY: `path` is a live byte slice; the kernel copies it through the fault-safe user
@@ -44,7 +47,14 @@ pub fn proc_chroot(path: &[u8]) -> Result<(), Errno> {
 pub fn getrandom(buf: &mut [u8], flags: u32) -> Result<usize, Errno> {
     // SAFETY: `buf` is a live writable slice; the kernel copies at most `buf.len()` bytes into
     // it through the fault-safe user layer.
-    let raw = unsafe { arch::syscall3(0x08, buf.as_mut_ptr() as usize, buf.len(), flags as usize) };
+    let raw = unsafe {
+        arch::syscall3(
+            GETRANDOM,
+            buf.as_mut_ptr() as usize,
+            buf.len(),
+            flags as usize,
+        )
+    };
     crate::errno::ret(raw)
 }
 
