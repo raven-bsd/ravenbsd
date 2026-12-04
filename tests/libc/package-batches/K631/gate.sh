@@ -71,7 +71,7 @@ fi
 RESULTS=${K631_RESULTS:-$EVIDENCE/results}
 OUT=${K631_OUT:-/media/bo/Rustworx/work/k631-build}
 STAGE_FROM=${K631_STAGE_FROM:-/media/bo/Rustworx/work/k600-build}
-WORLD=${K631_WORLD:-$root/libc/ravenlibc/world.toml}
+WORLD=${K631_WORLD:-$script_dir/world.k631.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K631: missing world manifest $WORLD" >&2
     exit 2
