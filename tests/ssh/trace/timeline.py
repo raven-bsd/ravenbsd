@@ -151,7 +151,12 @@ def build_timeline(*, client_log: str, server_log: str, serial_log: str,
 
     netd_confirm = None
     netd_index = None
-    if server_confirm_index is not None and server_confirm_index < len(netd_writes):
+    netd_candidates = [write for write in netd_writes if write["len"] - 66 == 44]
+    frame_overhead = 66 if netd_candidates else overhead
+    if netd_candidates:
+        netd_confirm = netd_candidates[0]
+        netd_index = netd_writes.index(netd_confirm)
+    elif server_confirm_index is not None and server_confirm_index < len(netd_writes):
         netd_index = server_confirm_index
         netd_confirm = netd_writes[netd_index]
     if netd_confirm is None and overhead:
@@ -194,7 +199,7 @@ def build_timeline(*, client_log: str, server_log: str, serial_log: str,
                               and (wire_len is None or call["return"] == wire_len)), None)
     if wire_len is None and confirmation_read:
         wire_len = confirmation_read["return"]
-    plaintext = (wire_len - overhead) if wire_len is not None else None
+    plaintext = (wire_len - frame_overhead) if wire_len is not None else None
 
     hops = [
         {"hop": "client-send", "observed": client_open is not None,
@@ -240,12 +245,15 @@ def build_timeline(*, client_log: str, server_log: str, serial_log: str,
                    "receive_types": [item["type"] for item in client_receives]},
         "server": {"send_types": [item["type"] for item in server_sends],
                    "receive_types": [item["type"] for item in server_receives]},
-        "netd": {"writes": netd_writes, "confirmation": netd_confirm},
+        "netd": {"writes": netd_writes, "confirmation": netd_confirm,
+                 "candidates": netd_candidates},
         "virtio": {"events": tx_events, "confirmation": virtio_confirm,
                    "console": virtio_lines},
         "strace": {"calls": calls, "confirmation_read": confirmation_read},
         "confirmation": {"type": CONFIRM_TYPE, "wire_len": wire_len,
-                         "auth_overhead": overhead, "plaintext_len": plaintext},
+                         "auth_overhead": overhead,
+                         "frame_overhead": frame_overhead,
+                         "plaintext_len": plaintext},
         "hops": hops,
         "stopping_hop": stopping,
         "delivered": stopping == "none",
