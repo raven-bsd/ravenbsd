@@ -116,6 +116,28 @@ static int accept_one(int listen_fd)
     return accept(listen_fd, NULL, NULL);
 }
 
+/* The host probes the listener with aborted row-1 connections while the guest boots.
+ * Discard those records until the connection carrying this row's marker arrives. */
+static int accept_marker(int listen_fd, unsigned char marker, char word[5])
+{
+    int attempt;
+    for (attempt = 0; attempt < 32; attempt++) {
+        int fd = accept_one(listen_fd);
+        if (fd < 0)
+            return -1;
+        if (read_exact(fd, word, sizeof(char[5])) != 0) {
+            close(fd);
+            continue;
+        }
+        if ((unsigned char)word[0] != marker) {
+            close(fd);
+            continue;
+        }
+        return fd;
+    }
+    return -1;
+}
+
 static int row_layout(void)
 {
     struct sockaddr_in in;
@@ -184,20 +206,29 @@ static int row_accept(int listen_fd)
     socklen_t peer_len = sizeof(peer);
     unsigned char port[5];
     const unsigned char *ip;
-    int fd = accept_one(listen_fd);
+    int fd = -1;
+    int attempt;
+
+    /* The host's probe loop closes a connection when its ack does not arrive. Accept and
+     * ack until a live peer keeps the connection open; a closed probe fails the ack write. */
+    for (attempt = 0; attempt < 32; attempt++) {
+        const unsigned char ack = 0x5a;
+        int candidate = accept_one(listen_fd);
+        if (candidate < 0)
+            break;
+        if (read_exact(candidate, port, sizeof(port)) != 0 ||
+            port[0] != 1) {
+            close(candidate);
+            continue;
+        }
+        if (write_exact(candidate, &ack, 1) == 0) {
+            fd = candidate;
+            break;
+        }
+        close(candidate);
+    }
     if (fd < 0)
         return fail("accept", "accept timeout");
-    if (read_exact(fd, port, sizeof(port)) != 0) {
-        close(fd);
-        return fail("accept", "peer port read");
-    }
-    {
-        const unsigned char ack = 0x5a;
-        if (write_exact(fd, &ack, 1) != 0) {
-            close(fd);
-            return fail("accept", "ack write");
-        }
-    }
     if (getpeername(fd, (struct sockaddr *)&peer, &peer_len) != 0) {
         close(fd);
         return fail("accept", "getpeername");
@@ -283,11 +314,10 @@ static int row_shutdown(int listen_fd)
 {
     char word[5];
     char pong[4];
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 3, word);
     if (fd < 0)
         return fail("shutdown", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 3 ||
-        memcmp(&word[1], "PING", 4) != 0) {
+    if (word[0] != 3 || memcmp(&word[1], "PING", 4) != 0) {
         close(fd);
         return fail("shutdown", "PING");
     }
@@ -309,11 +339,10 @@ static int row_half(int listen_fd)
     char word[5];
     char fin;
     struct pollfd pfd;
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 6, word);
     if (fd < 0)
         return fail("half", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 6 ||
-        memcmp(&word[1], "DATA", 4) != 0) {
+    if (word[0] != 6 || memcmp(&word[1], "DATA", 4) != 0) {
         close(fd);
         return fail("half", "DATA");
     }
@@ -358,11 +387,10 @@ static int row_shutrd(int listen_fd)
     char word[5];
     char ack[5] = "RDACK";
     char byte;
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 7, word);
     if (fd < 0)
         return fail("shutrd", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 7 ||
-        memcmp(&word[1], "RDAT", 4) != 0) {
+    if (word[0] != 7 || memcmp(&word[1], "RDAT", 4) != 0) {
         close(fd);
         return fail("shutrd", "RDAT");
     }
@@ -386,11 +414,10 @@ static int row_shutrdwr(int listen_fd)
 {
     char word[5];
     char byte;
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 8, word);
     if (fd < 0)
         return fail("shutrdwr", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 8 ||
-        memcmp(&word[1], "RDWR", 4) != 0) {
+    if (word[0] != 8 || memcmp(&word[1], "RDWR", 4) != 0) {
         close(fd);
         return fail("shutrdwr", "RDWR");
     }
