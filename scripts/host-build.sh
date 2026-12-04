@@ -106,7 +106,7 @@ for candidate in \
     "$root/../ravenbsd-resources/linux" \
     "$root/../../../ravenbsd-resources/linux"; do
     if [ -d "$candidate/$driver_path" ]; then
-        donor=$(CDPATH= cd -- "$candidate" && pwd)
+        donor=$(CDPATH= cd -P -- "$candidate" && pwd)
         break
     fi
 done
@@ -126,7 +126,10 @@ manifest=$out/manifest.json
 inputs_tmp=$out/.inputs.jsonl
 files_tmp=$out/.files.jsonl
 
-work=$root/build/host-build/worktree
+# The unchanged P4-KPI build locates ravenbsd-resources relative to its own
+# tree; keep the clean worktree at the sibling depth where the workspace donor
+# checkout is visible.
+work=$(dirname "$root")/host-build-worktree
 cleanup() {
     git -C "$root" worktree remove --force "$work" >/dev/null 2>&1 || true
     rm -rf "$work"
