@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod dtb;
 pub mod pci;
 pub mod platform;
+pub mod virtio_mmio;
 
 #[cfg(test)]
 mod dtb_ut;
