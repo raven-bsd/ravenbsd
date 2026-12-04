@@ -1,4 +1,4 @@
-Reason: platform: the Debian +dfsg source tarball omits doc/bison.texi, doc/figs and doc/bison.info.bak (GFDL invariant sections) but ships the generated doc/version.texi, doc/stamp-vti, examples/extracted.stamp and the extracted example files; there is no info document to build or install, and only the version stamp and example stamp still need the missing manual dropped, so the shipped generated inputs are used and no documentation file is invented
+Reason: platform: the Debian +dfsg source tarball omits doc/bison.texi, doc/figs and doc/bison.info.bak (GFDL invariant sections) but ships the generated doc/version.texi, doc/stamp-vti, examples/extracted.stamp and the extracted example files; there is no info document to build, normalize or install, and only the version stamp and example stamp still need the missing manual dropped, so the shipped generated inputs are used and no documentation file is invented
 Class: platform
 --- a/Makefile.in
 +++ b/Makefile.in
@@ -20,6 +20,15 @@ Class: platform
  	@test -f doc/$(am__dirstamp) || $(MAKE) $(AM_MAKEFLAGS) doc/$(am__dirstamp)
  	@(dir=.; test -f ./doc/bison.texi || dir=$(srcdir); \
  	set `$(SHELL) $(top_srcdir)/build-aux/mdate-sh $$dir/doc/bison.texi`; \
+@@ -11820,7 +11820,7 @@
+ 
+ # Fix Info's @code in @deftype
+ # https://lists.gnu.org/r/help-texinfo/2019-11/msg00004.html
+-all-local: $(srcdir)/$(doc_bison).info.bak
++all-local:
+ $(srcdir)/$(doc_bison).info.bak: $(srcdir)/$(doc_bison).info
+ 	$(AM_V_GEN) $(PERL) -pi.bak -0777	\
+ 	  -e 's{(^ --.*\n(?: {10}.*\n)*)}'	\
 @@ -11892,7 +11892,7 @@
  # configure, because the former is way faster than the latter.
  doc/Doxyfile: $(top_srcdir)/doc/Doxyfile.in
