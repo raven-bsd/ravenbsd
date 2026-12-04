@@ -310,8 +310,10 @@ fn errno_values_are_the_frozen_table() {
             "native errno {value} is missing"
         );
     }
-    // 97 donor names plus the EWOULDBLOCK and ENOTSUP alias rows.
-    assert_eq!(raven_libc_abi::errno::ALL.len(), 99);
+    // 97 donor names plus the EWOULDBLOCK and ENOTSUP alias rows, plus the
+    // ETIME and EBADFD Solaris/STREAMS extensions K631 adds for the libev port
+    // backend.
+    assert_eq!(raven_libc_abi::errno::ALL.len(), 101);
 }
 
 #[test]
