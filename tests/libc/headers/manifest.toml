@@ -2114,3 +2114,17 @@ owner = "K601"
 status = "owned"
 standalone = true
 ring = 2
+
+[[header]]
+path = "net/bpf.h"
+owner = "K601"
+status = "owned"
+standalone = false
+ring = 2
+
+[[header]]
+path = "net/dlt.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
