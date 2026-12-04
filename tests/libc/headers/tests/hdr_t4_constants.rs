@@ -107,9 +107,9 @@ fn family_prefix_scan_matches_the_generator() {
 #[test]
 fn errno_parity_with_c36() {
     let (numbers, aliases) = consts::errno_parity().expect("errno parity");
-    // FreeBSD 1..97 plus EWOULDBLOCK and ENOTSUP, emitted with their donor
-    // number rather than a separate alias slot.
-    assert_eq!(numbers, 99);
+    // FreeBSD 1..97 plus EWOULDBLOCK and ENOTSUP, plus the K631 Solaris/STREAMS
+    // ETIME and EBADFD extensions, all emitted with explicit numbers.
+    assert_eq!(numbers, 101);
     assert_eq!(aliases, 0);
     println!("T4(c): {numbers} errno numbers, {aliases} aliases");
 }

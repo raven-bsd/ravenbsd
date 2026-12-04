@@ -42,6 +42,24 @@ use core::ffi::{c_char, c_int, c_void};
 #[cfg(target_os = "none")]
 pub(crate) mod k602;
 
+#[cfg(target_os = "none")]
+pub(crate) mod directio;
+#[cfg(target_os = "none")]
+pub(crate) mod getpagesizes;
+#[cfg(target_os = "none")]
+pub(crate) mod klogctl;
+#[cfg(target_os = "none")]
+pub(crate) mod mount;
+#[cfg(target_os = "none")]
+pub(crate) mod pthread_set_name_np;
+pub(crate) mod raven_va_ptrace;
+#[cfg(target_os = "none")]
+pub(crate) mod reboot;
+#[cfg(target_os = "none")]
+pub(crate) mod swap;
+#[cfg(target_os = "none")]
+pub(crate) mod ulimit;
+
 #[cfg(all(test, not(target_os = "none")))]
 #[path = "../netdb/ether_hostton.rs"]
 pub(crate) mod ether_hostton_host;
