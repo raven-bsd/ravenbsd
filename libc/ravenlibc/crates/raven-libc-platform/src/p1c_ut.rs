@@ -266,6 +266,24 @@ fn closing_a_pipe_fd_uses_handle_close() {
 }
 
 #[test]
+fn a_blocking_file_read_waits_and_retries_after_eagain() {
+    // A file handle inherited through posix_spawn has no doorbell; it is not a pipe either.
+    // A blocking descriptor must still hide the server's transient EAGAIN instead of leaking it.
+    let platform = platform();
+    let fd = platform
+        .open(b"/a", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    assert_eq!(platform.get(fd).expect("fd").kind(), OfdKind::File);
+    platform
+        .backend()
+        .fail_next(crate::backend::Fault::Read, Errno::EAGAIN);
+    let mut buffer = [0u8; 4];
+    assert_eq!(platform.read(fd, &mut buffer), Ok(1));
+    assert_eq!(buffer[0], b'x');
+    let _ = platform.close(fd);
+}
+
+#[test]
 fn a_nonblocking_socket_read_returns_eagain() {
     let platform = platform();
     let fd = platform
