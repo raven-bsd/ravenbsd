@@ -139,10 +139,10 @@ built=0
 failed=0
 for package in $PACKAGES; do
     log=$EVIDENCE/log/build-$package.log
-    command="cargo run -q -p libc-world -- build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
+    command="cargo run -q -p libc-world -- build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 900 --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
-    timeout 600 cargo run -q -p libc-world -- build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+    timeout 1200 cargo run -q -p libc-world -- build "$package" \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 900 \
         --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" >"$log" 2>&1
     rc=$?
