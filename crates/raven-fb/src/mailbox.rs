@@ -30,6 +30,35 @@ pub const PIXEL_ORDER_BGR: u32 = 0;
 /// `SET_PIXEL_ORDER` value: red, green, blue bytes.
 pub const PIXEL_ORDER_RGB: u32 = 1;
 
+/// VideoCore uncached SDRAM alias base for the legacy master view.
+pub const VCBUS_SDRAM_UNCACHED: u32 = 0xC000_0000;
+/// Size of the SDRAM window the VideoCore legacy master view can address.
+pub const VCBUS_SDRAM_WINDOW: u32 = 0x4000_0000;
+
+/// Convert an ARM physical SDRAM address to the VideoCore bus address the mailbox expects.
+///
+/// The BCM2711 legacy master view exposes only the first 1 GiB of SDRAM, at
+/// `0xC000_0000`; the mailbox doorbell and the firmware's `ALLOCATE_BUFFER`
+/// response use that alias (FreeBSD `bcm2838_memmap`, `bcm283x_armc_to_vcbus`).
+#[must_use]
+pub fn armc_to_vcbus(physical: u32) -> Option<u32> {
+    if physical >= VCBUS_SDRAM_WINDOW {
+        None
+    } else {
+        Some(VCBUS_SDRAM_UNCACHED.wrapping_add(physical))
+    }
+}
+
+/// Convert a VideoCore bus address back to the ARM physical address.
+#[must_use]
+pub fn vcbus_to_armc(vcbus: u32) -> u32 {
+    if vcbus >= VCBUS_SDRAM_UNCACHED {
+        vcbus.wrapping_sub(VCBUS_SDRAM_UNCACHED)
+    } else {
+        vcbus
+    }
+}
+
 /// Firmware response success code.
 const RESPONSE_SUCCESS: u32 = 0x8000_0000;
 /// Tag value-length response bit.
@@ -107,7 +136,7 @@ pub enum MailboxError {
 /// Encode one display request; returns the message length in bytes.
 ///
 /// The caller must place the buffer at a 16-byte-aligned, physically contiguous address and send
-/// that physical address on mailbox channel 8.
+/// its VideoCore bus alias (see [`armc_to_vcbus`]) on mailbox channel 8.
 pub fn encode_request(buffer: &mut [u8], request: &DisplayRequest) -> Result<usize, MailboxError> {
     if request.width == 0
         || request.height == 0
@@ -221,7 +250,12 @@ pub fn decode_response(buffer: &[u8]) -> Result<DisplayInfo, MailboxError> {
     if info.pixel_order != PIXEL_ORDER_RGB && info.pixel_order != PIXEL_ORDER_BGR {
         return Err(MailboxError::MalformedResponse);
     }
-    if info.width == 0 || info.height == 0 || info.depth == 0 || info.pitch == 0 {
+    if info.address == 0
+        || info.width == 0
+        || info.height == 0
+        || info.depth == 0
+        || info.pitch == 0
+    {
         return Err(MailboxError::MalformedResponse);
     }
     let required = u64::from(info.pitch)

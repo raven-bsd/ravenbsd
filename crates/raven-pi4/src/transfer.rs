@@ -291,6 +291,11 @@ impl MultiBlockTransfer {
         };
         let transfer = DataTransfer::new(self.block_size, self.total_blocks, self.direction)
             .map_err(|_| self.fail(TransferErrorKind::BadBlockSize))?;
+        let transfer = if self.total_blocks > 1 {
+            transfer.with_auto_cmd12()
+        } else {
+            transfer
+        };
         self.state = TransferState::Command;
         Ok(TransferStart {
             command: Command::new(command, self.start_lba as u32),

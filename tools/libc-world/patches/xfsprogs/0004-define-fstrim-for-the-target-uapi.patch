@@ -1,0 +1,20 @@
+Reason: platform: the target linux/fs.h does not carry the FITRIM ioctl or struct fstrim_range; reuse the fallback already present in scrub/vfs.c so spaceman trim builds without a new UAPI header
+Class: platform
+--- a/spaceman/trim.c
++++ b/spaceman/trim.c
+@@ -12,6 +12,15 @@
+ #include "space.h"
+ #include "input.h"
+ 
++#ifndef FITRIM
++struct fstrim_range {
++	__u64 start;
++	__u64 len;
++	__u64 minlen;
++};
++#define FITRIM _IOWR('X', 121, struct fstrim_range)
++#endif
++
+ static cmdinfo_t trim_cmd;
+ 
+ /*

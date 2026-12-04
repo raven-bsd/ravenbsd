@@ -6,7 +6,9 @@
 use super::*;
 use crate::ErrnoExt;
 use crate::FakeNetd;
-use raven_libc_abi::socket::{SOCK_DGRAM, SOCK_STREAM};
+use raven_libc_abi::socket::{
+    MSG_CTRUNC, MSG_TRUNC, SCM_RIGHTS, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
+};
 
 #[test]
 fn no_unix_pair_is_eafnosupport() {
@@ -108,5 +110,51 @@ fn getpeereid_rejects_non_unix_sockets() {
             &mut credential
         ),
         Err(Errno::EOPNOTSUPP)
+    );
+}
+
+fn raw_record(handles: &[u32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let length = crate::cmsg::HEADER_LEN.saturating_add(handles.len().saturating_mul(4));
+    out.extend_from_slice(&(length as u32).to_le_bytes());
+    out.extend_from_slice(&(SOL_SOCKET as u32).to_le_bytes());
+    out.extend_from_slice(&(SCM_RIGHTS as u32).to_le_bytes());
+    out.extend_from_slice(&(handles.len() as u32).to_le_bytes());
+    for handle in handles {
+        out.extend_from_slice(&handle.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn raw_ctrunc_is_translated_to_the_public_ctrunc_bit() {
+    assert_eq!(public_recv_flags(RAW_MSG_CTRUNC), MSG_CTRUNC);
+    assert_eq!(public_recv_flags(RAW_MSG_CTRUNC) & MSG_TRUNC, 0);
+    assert_eq!(public_recv_flags(0), 0);
+}
+
+#[test]
+fn raw_control_keeps_each_record_boundary() {
+    let mut control = raw_record(&[7, 8]);
+    control.extend_from_slice(&raw_record(&[9]));
+    let parsed = parse_raw_records(&control, control.len(), 3).expect("parse");
+    assert_eq!(parsed, vec![vec![7, 8], vec![9]]);
+}
+
+#[test]
+fn raw_control_rejects_a_partial_record() {
+    let control = raw_record(&[7]);
+    assert_eq!(
+        parse_raw_records(&control, control.len().saturating_sub(1), 1),
+        Err(Errno::EPROTO)
+    );
+}
+
+#[test]
+fn raw_control_rejects_a_handle_count_mismatch() {
+    let control = raw_record(&[7, 8]);
+    assert_eq!(
+        parse_raw_records(&control, control.len(), 1),
+        Err(Errno::EPROTO)
     );
 }

@@ -1,0 +1,12 @@
+Reason: platform: wsrep-lib's public gtid header uses ssize_t but includes only iosfwd; libstdc++ leaks the type through its own includes while libc++ does not, and POSIX defines ssize_t in sys/types.h
+Class: platform
+--- a/wsrep-lib/include/wsrep/gtid.hpp
++++ b/wsrep-lib/include/wsrep/gtid.hpp
+@@ -24,6 +24,7 @@
+ #include "seqno.hpp"
+ #include "compiler.hpp"
+ 
++#include <sys/types.h>
+ #include <iosfwd>
+ 
+ /**

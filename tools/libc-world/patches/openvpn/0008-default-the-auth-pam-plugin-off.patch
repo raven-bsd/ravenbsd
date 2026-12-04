@@ -1,0 +1,20 @@
+Reason: platform: the RavenBSD sysroot carries no PAM headers, so the auth-pam plugin defaults off on the Linux target instead of failing the build
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -180,5 +180,6 @@
+ 		case "$host" in
+ 			*-*-openbsd*) enable_plugin_auth_pam="no";;
+ 			*-mingw*) enable_plugin_auth_pam="no";;
++			*-*-linux*) enable_plugin_auth_pam="no";;
+ 			*) enable_plugin_auth_pam="yes";;
+ 		esac
+--- a/configure
++++ b/configure
+@@ -5397,5 +5397,6 @@
+ 		case "$host" in
+ 			*-*-openbsd*) enable_plugin_auth_pam="no";;
+ 			*-mingw*) enable_plugin_auth_pam="no";;
++			*-*-linux*) enable_plugin_auth_pam="no";;
+ 			*) enable_plugin_auth_pam="yes";;
+ 		esac

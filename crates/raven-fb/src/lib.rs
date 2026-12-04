@@ -28,7 +28,8 @@ pub use font::{FONT_HEIGHT, FONT_WIDTH, Glyph, glyph};
 pub use mailbox::{
     DisplayInfo, DisplayRequest, MailboxError, PIXEL_ORDER_BGR, PIXEL_ORDER_RGB,
     TAG_ALLOCATE_BUFFER, TAG_GET_PITCH, TAG_SET_DEPTH, TAG_SET_PHYSICAL_WH, TAG_SET_PIXEL_ORDER,
-    TAG_SET_VIRTUAL_WH, decode_response, encode_request,
+    TAG_SET_VIRTUAL_WH, VCBUS_SDRAM_UNCACHED, VCBUS_SDRAM_WINDOW, armc_to_vcbus, decode_response,
+    encode_request, vcbus_to_armc,
 };
 pub use pixel::{Color, PixelFormat};
 pub use text::{DirtyRows, ScreenBuffer, TextConsole, TextError};

@@ -98,10 +98,15 @@ __BEGIN_DECLS
 #define SIOCGIFMTU         0x8921
 #define SIOCSIFMTU         0x8922
 #define SIOCSIFNAME        0x8923
-#define SIOCSIFHWADDR      0x8924
 #define SIOCGIFENCAP       0x8925
 #define SIOCSIFENCAP       0x8926
-#define SIOCGIFHWADDR      0x8927
+/*
+ * FreeBSD has no SIOCSIFHWADDR/SIOCGIFHWADDR: a link address is a
+ * `sockaddr_dl` returned in SIOCGIFCONF (`<net/if_dl.h>`, AF_LINK), not a
+ * field of `struct ifreq`. Advertising the Linux requests made e2fsprogs'
+ * gen_uuid.c take the Linux `ifr_hwaddr` branch, which the BSD record has no
+ * member for.
+ */
 #define SIOCGIFSLAVE       0x8929
 #define SIOCSIFSLAVE       0x8930
 #define SIOCADDMULTI       0x8931

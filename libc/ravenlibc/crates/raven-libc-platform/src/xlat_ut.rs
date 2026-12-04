@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
 use raven_proto_fs::{
-    WIRE_OPEN_APPEND, WIRE_OPEN_CREATE, WIRE_OPEN_DIRECTORY, WIRE_OPEN_NOFOLLOW, WIRE_OPEN_READ,
-    WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
+    WIRE_OPEN_APPEND, WIRE_OPEN_CREATE, WIRE_OPEN_DIRECTORY, WIRE_OPEN_NOFOLLOW,
+    WIRE_OPEN_NONBLOCK, WIRE_OPEN_READ, WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
 };
 
 use crate::xlat::{self, FcntlAction, IoctlAction};
@@ -160,7 +160,7 @@ fn open_append_and_flags() {
     .expect("valid");
     assert_eq!(
         spec.wire,
-        WIRE_OPEN_WRITE | WIRE_OPEN_APPEND | WIRE_OPEN_NOFOLLOW
+        WIRE_OPEN_WRITE | WIRE_OPEN_APPEND | WIRE_OPEN_NOFOLLOW | WIRE_OPEN_NONBLOCK
     );
     assert!(spec.cloexec);
     assert_eq!(
@@ -194,6 +194,26 @@ fn open_tmpfile_is_eopnotsupp() {
 #[test]
 fn open_unknown_bit_is_einval() {
     assert_eq!(xlat::open_flags(1 << 30), Err(Errno::EINVAL));
+}
+
+#[test]
+fn open_cloexec_is_the_native_freebsd_value() {
+    // FreeBSD sys/sys/fcntl.h:130 (pinned donor): O_CLOEXEC 0x00100000.
+    assert_eq!(fcntl::O_CLOEXEC, 0x0010_0000);
+}
+
+#[test]
+fn open_cloexec_is_kept_in_the_fd_table_only() {
+    let spec = xlat::open_flags((fcntl::O_RDONLY | fcntl::O_CLOEXEC) as u32).expect("valid");
+    assert_eq!(spec.wire, WIRE_OPEN_READ);
+    assert_eq!(spec.status, 0);
+    assert!(spec.cloexec);
+}
+
+#[test]
+fn musl_open_cloexec_value_is_rejected() {
+    // The pre-S723 musl value must not be silently accepted as a flag alias.
+    assert_eq!(xlat::open_flags(0o2000000), Err(Errno::EINVAL));
 }
 
 #[test]

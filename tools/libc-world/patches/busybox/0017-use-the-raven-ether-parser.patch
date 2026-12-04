@@ -1,0 +1,63 @@
+Reason: platform: the Raven libc does not export ether_aton_r, so the Ethernet applets call the thin parser shim
+Class: platform
+diff -ruN a/networking/ether-wake.c b/networking/ether-wake.c
+--- a/networking/ether-wake.c	2026-12-01 00:00:00.000000000 +0100
++++ b/networking/ether-wake.c	2026-12-01 00:00:00.000000000 +0100
+@@ -86,6 +86,7 @@
+ #include "libbb.h"
+ #include <netpacket/packet.h>
+ #include <netinet/ether.h>
++#include "bb_raven_compat.h"
+ #include <linux/if.h>
+ 
+ /* Note: PF_INET, SOCK_DGRAM, IPPROTO_UDP would allow SIOCGIFHWADDR to
+@@ -127,7 +128,7 @@
+ {
+ 	struct ether_addr *eap;
+ 
+-	eap = ether_aton_r(hostid, eaddr);
++	eap = bb_raven_ether_aton_r(hostid, eaddr);
+ 	if (eap) {
+ 		bb_debug_msg("The target station address is %s\n\n", ether_ntoa(eap));
+ #if !defined(__UCLIBC__) || UCLIBC_VERSION >= KERNEL_VERSION(0, 9, 30)
+diff -ruN a/networking/nameif.c b/networking/nameif.c
+--- a/networking/nameif.c	2026-12-01 00:00:00.000000000 +0100
++++ b/networking/nameif.c	2026-12-01 00:00:00.000000000 +0100
+@@ -74,7 +74,8 @@
+ #include "libbb.h"
+ #include <syslog.h>
+ #include <net/if.h>
+ #include <netinet/ether.h>
++#include "bb_raven_compat.h"
+ #include <linux/sockios.h>
+ 
+ #ifndef IFNAMSIZ
+@@ -175,7 +176,7 @@
+ 			} else {
+ #endif
+ 			lmac = xmalloc(ETH_ALEN);
+-			ch->mac = ether_aton_r(selector + (is_prefixed_with(selector, "mac=") ? 4 : 0), lmac);
++			ch->mac = bb_raven_ether_aton_r(selector + (is_prefixed_with(selector, "mac=") ? 4 : 0), lmac);
+ 			if (ch->mac == NULL)
+ 				bb_error_msg_and_die("can't parse %s", selector);
+ #if  ENABLE_FEATURE_NAMEIF_EXTENDED
+diff -ruN a/networking/udhcp/dhcpd.c b/networking/udhcp/dhcpd.c
+--- a/networking/udhcp/dhcpd.c	2026-12-01 00:00:00.000000000 +0100
++++ b/networking/udhcp/dhcpd.c	2026-12-01 00:00:00.000000000 +0100
+@@ -43,6 +43,7 @@
+ #include <netinet/ether.h>
+ #include <syslog.h>
+ #include "common.h"
++#include "bb_raven_compat.h"
+ #include "dhcpc.h"
+ #include "dhcpd.h"
+ 
+@@ -364,7 +365,7 @@
+ 	/* Read mac */
+ 	line = (char *) const_line;
+ 	mac_string = strtok_r(line, " \t", &line);
+-	if (!mac_string || !ether_aton_r(mac_string, &mac_bytes))
++	if (!mac_string || !bb_raven_ether_aton_r(mac_string, &mac_bytes))
+ 		return 0;
+ 
+ 	/* Read ip */
