@@ -345,3 +345,278 @@ fn prefix_scan_rejects_bad_entries_and_missing_mbr() {
     prefix[array + 1] ^= 0x40;
     assert_eq!(scan_prefix(&prefix, 4096), Err(GptError::BadEntryCrc));
 }
+
+fn write_table_header(
+    disk: &mut [u8],
+    lba: u64,
+    backup: u64,
+    entries_lba: u64,
+    entry_count: u32,
+    first_usable: u64,
+    last_usable: u64,
+) {
+    let offset = lba as usize * GPT_SECTOR;
+    let length = entry_count as usize * ENTRY_MIN_SIZE;
+    let array_offset = entries_lba as usize * GPT_SECTOR;
+    let entries_crc = crc32(&disk[array_offset..array_offset + length]);
+    let header = &mut disk[offset..offset + GPT_SECTOR];
+    header[..8].copy_from_slice(GPT_SIGNATURE);
+    put_u32(header, 8, GPT_REVISION);
+    put_u32(header, 12, HEADER_SIZE as u32);
+    put_u64(header, 24, lba);
+    put_u64(header, 32, backup);
+    put_u64(header, 40, first_usable);
+    put_u64(header, 48, last_usable);
+    header[56..72].copy_from_slice(&[0x11; 16]);
+    put_u64(header, 72, entries_lba);
+    put_u32(header, 80, entry_count);
+    put_u32(header, 84, ENTRY_MIN_SIZE as u32);
+    put_u32(header, 88, entries_crc);
+    put_u32(header, 16, 0);
+    let checksum = crc32(&header[..HEADER_SIZE]);
+    put_u32(header, 16, checksum);
+}
+
+fn device_image(total_sectors: u64, entry_count: u32, primary_entries: u64) -> Vec<u8> {
+    let entry_bytes = entry_count as usize * ENTRY_MIN_SIZE;
+    let array_sectors = (entry_bytes.div_ceil(GPT_SECTOR)) as u64;
+    let backup_entries = total_sectors - 1 - array_sectors;
+    let first_usable = primary_entries + array_sectors;
+    let last_usable = backup_entries - 1;
+    let mut disk = vec![0u8; total_sectors as usize * GPT_SECTOR];
+    disk[510] = 0x55;
+    disk[511] = 0xaa;
+    disk[450] = 0xee;
+    put_u32(&mut disk, 454, 1);
+    put_u32(
+        &mut disk,
+        458,
+        u32::try_from(total_sectors - 1).expect("total"),
+    );
+    let mut entries = vec![0u8; entry_bytes];
+    write_entry(&mut entries, 0, first_usable, first_usable + 10, "first");
+    write_entry(
+        &mut entries,
+        1,
+        first_usable + 11,
+        first_usable + 20,
+        "second",
+    );
+    for base in [primary_entries, backup_entries] {
+        let offset = base as usize * GPT_SECTOR;
+        disk[offset..offset + entry_bytes].copy_from_slice(&entries);
+    }
+    write_table_header(
+        &mut disk,
+        1,
+        total_sectors - 1,
+        primary_entries,
+        entry_count,
+        first_usable,
+        last_usable,
+    );
+    write_table_header(
+        &mut disk,
+        total_sectors - 1,
+        1,
+        backup_entries,
+        entry_count,
+        first_usable,
+        last_usable,
+    );
+    disk
+}
+
+struct CountingSource {
+    image: Vec<u8>,
+    total: u64,
+    requested: u64,
+    reads: Vec<(u64, u64)>,
+    fail_at: Option<u64>,
+}
+
+impl CountingSource {
+    fn new(image: Vec<u8>, total: u64) -> Self {
+        Self {
+            image,
+            total,
+            requested: 0,
+            reads: Vec::new(),
+            fail_at: None,
+        }
+    }
+
+    fn requested(&self) -> u64 {
+        self.requested
+    }
+}
+
+impl SectorSource for CountingSource {
+    fn total_sectors(&self) -> u64 {
+        self.total
+    }
+
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), GptError> {
+        if buffer.is_empty() || !buffer.len().is_multiple_of(GPT_SECTOR) {
+            return Err(GptError::BadHeader);
+        }
+        if self.fail_at == Some(lba) {
+            return Err(GptError::Io);
+        }
+        let start = usize::try_from(lba)
+            .map_err(|_| GptError::Io)?
+            .checked_mul(GPT_SECTOR)
+            .ok_or(GptError::Io)?;
+        let end = start.checked_add(buffer.len()).ok_or(GptError::Io)?;
+        let bytes = self.image.get(start..end).ok_or(GptError::Io)?;
+        buffer.copy_from_slice(bytes);
+        let count = (buffer.len() / GPT_SECTOR) as u64;
+        self.requested = self.requested.checked_add(count).ok_or(GptError::Io)?;
+        self.reads.push((lba, count));
+        Ok(())
+    }
+}
+
+#[test]
+fn device_scan_reads_67_sectors_for_a_128_entry_table() {
+    let image = valid_image();
+    let mut source = CountingSource::new(image.clone(), TOTAL);
+    let gpt = scan_device(&mut source).expect("device gpt");
+    assert_eq!(source.requested(), 67);
+    assert_eq!(
+        source.reads,
+        vec![
+            (0, 1),
+            (1, 1),
+            (PRIMARY_ENTRIES, 32),
+            (BACKUP_HEADER, 1),
+            (BACKUP_ENTRIES, 32),
+        ]
+    );
+    assert!(!source.reads.iter().any(|(_, count)| *count == 2048));
+    assert_eq!(gpt.partitions, scan(&image).expect("image gpt").partitions);
+}
+
+#[test]
+fn device_scan_bounds_a_256_entry_table() {
+    let image = device_image(4096, 256, 2);
+    let mut source = CountingSource::new(image.clone(), 4096);
+    let gpt = scan_device(&mut source).expect("device gpt");
+    assert_eq!(source.requested(), 131);
+    assert_eq!(gpt.partitions, scan(&image).expect("image gpt").partitions);
+}
+
+#[test]
+fn device_scan_reads_the_declared_entry_lba() {
+    let image = device_image(TOTAL, 128, 40);
+    let mut source = CountingSource::new(image.clone(), TOTAL);
+    let gpt = scan_device(&mut source).expect("device gpt");
+    assert_eq!(source.requested(), 67);
+    assert!(source.reads.contains(&(40, 32)));
+    assert_eq!(gpt.partitions, scan(&image).expect("image gpt").partitions);
+}
+
+#[test]
+fn device_scan_always_validates_the_backup() {
+    let image = valid_image();
+    let array = BACKUP_ENTRIES as usize * GPT_SECTOR;
+    let mut corrupt = image.clone();
+    corrupt[array + 1] ^= 0x40;
+    assert_eq!(
+        scan_device(&mut CountingSource::new(corrupt, TOTAL)),
+        Err(GptError::BadEntryCrc)
+    );
+
+    let mut corrupt = image.clone();
+    corrupt[BACKUP_HEADER as usize * GPT_SECTOR + 56] ^= 0x40;
+    refresh_header_crc(&mut corrupt, BACKUP_HEADER);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(corrupt, TOTAL)),
+        Err(GptError::BackupMismatch)
+    );
+
+    let mut corrupt = image;
+    corrupt[BACKUP_HEADER as usize * GPT_SECTOR + 24 + 7] ^= 0x40;
+    refresh_header_crc(&mut corrupt, BACKUP_HEADER);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(corrupt, TOTAL)),
+        Err(GptError::BadHeader)
+    );
+}
+
+#[test]
+fn device_scan_rejects_a_backup_outside_the_last_lba() {
+    let mut image = valid_image();
+    put_u64(&mut image, 512 + 32, BACKUP_HEADER - 1);
+    refresh_header_crc(&mut image, 1);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(image, TOTAL)),
+        Err(GptError::BadHeader)
+    );
+}
+
+#[test]
+fn device_scan_rejects_impossible_geometry() {
+    let mut image = valid_image();
+    put_u64(&mut image, 512 + 72, TOTAL);
+    refresh_header_crc(&mut image, 1);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(image, TOTAL)),
+        Err(GptError::BadHeader)
+    );
+
+    let mut image = valid_image();
+    put_u64(&mut image, 512 + 40, 33);
+    refresh_header_crc(&mut image, 1);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(image, TOTAL)),
+        Err(GptError::BadHeader)
+    );
+
+    let mut image = valid_image();
+    put_u64(&mut image, 512 + 48, TOTAL);
+    refresh_header_crc(&mut image, 1);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(image, TOTAL)),
+        Err(GptError::BadHeader)
+    );
+
+    let mut image = valid_image();
+    put_u32(&mut image, 512 + 80, 0);
+    refresh_header_crc(&mut image, 1);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(image, TOTAL)),
+        Err(GptError::BadHeader)
+    );
+
+    let mut image = valid_image();
+    put_u32(&mut image, 512 + 80, 257);
+    refresh_header_crc(&mut image, 1);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(image, TOTAL)),
+        Err(GptError::BadHeader)
+    );
+}
+
+#[test]
+fn device_scan_fails_closed_on_short_reads_and_io_errors() {
+    let image = valid_image();
+    let truncated = image[..100 * GPT_SECTOR].to_vec();
+    assert_eq!(
+        scan_device(&mut CountingSource::new(truncated, TOTAL)),
+        Err(GptError::Io)
+    );
+
+    let mut source = CountingSource::new(image, TOTAL);
+    source.fail_at = Some(2);
+    assert_eq!(scan_device(&mut source), Err(GptError::Io));
+}
+
+#[test]
+fn device_scan_stops_after_a_bad_protective_mbr() {
+    let mut image = valid_image();
+    image[450] = 0;
+    let mut source = CountingSource::new(image, TOTAL);
+    assert_eq!(scan_device(&mut source), Err(GptError::NoProtectiveMbr));
+    assert_eq!(source.requested(), 1);
+}

@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K664: blockd discovers the GPT through the bounded sector reader on the
+# virtio-blk `disk:0` scheme. The 1 GiB disk is a standard 128-entry table, so
+# both copies cost 67 sectors instead of the old 2,048-sector prefix.
+
+name = "blockd-remote"
+arch = "x86_64"
+profile = "virtio-blk-test"
+timeout_secs = 360
+pre = ["sh tests/fixtures/k15-blk/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-smp", "1",
+    "-drive", "if=none,id=d0,format=raw,file=build/fixtures/k15-blk/disk.img",
+    "-device", "virtio-blk-pci,drive=d0,disable-legacy=on",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^blockd: remote disk=disk:0 sectors=2097152 ro=0$'
+
+[[expect]]
+regex = '^blockd: gpt read sectors=67$'
+
+[[expect]]
+regex = '^blockd: gpt ok partitions=1$'
+
+[[expect]]
+regex = '^blockd: part 1 pattern 34\.\.1800$'
+
+[[expect]]
+regex = '^svcd: blockd up$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
