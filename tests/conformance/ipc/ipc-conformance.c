@@ -421,9 +421,6 @@ static void test_fifo(void) {
     if (rfd >= 0) {
         close(rfd);
     }
-    // Give a peer server's deferred source close a chance to run before the reader-liveness
-    // check; the kernel close is synchronous, this only exposes an ordering defect.
-    (void)usleep(100000);
     errno = 0;
     int no_reader = open(path, O_WRONLY | O_NONBLOCK);
     int open_errno = errno;

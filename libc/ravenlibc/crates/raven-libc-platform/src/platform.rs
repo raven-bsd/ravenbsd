@@ -242,7 +242,9 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     fn take_close_handles(&self, index: u32) -> ([Handle; 2], bool) {
         let mut arena = self.ofd.borrow_mut();
         if arena.drop_ref(index) {
-            let pipe = arena.get(index).is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
+            let pipe = arena
+                .get(index)
+                .is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
             let handles = arena
                 .release(index)
                 .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()]);
