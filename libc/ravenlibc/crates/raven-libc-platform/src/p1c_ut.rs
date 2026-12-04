@@ -255,6 +255,9 @@ fn a_nonblocking_socket_read_returns_eagain() {
 #[test]
 fn closing_an_fd_releases_its_doorbell_with_handle_close() {
     let platform = platform();
+    // The FIFO kind check initialises the cached `file:/` root handle; count it before the
+    // data and doorbell handles so this test still measures only those two.
+    let _ = platform.root_stat(b"/");
     let base = platform.backend().open_handles();
     let fd = platform.open(b"/a", 0, 0).expect("open");
     let doorbell = platform

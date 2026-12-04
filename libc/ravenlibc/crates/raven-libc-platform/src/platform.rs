@@ -17,7 +17,7 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_libc_abi::fcntl;
 use raven_libc_abi::structs::Stat;
-use raven_proto_fs::{Call, CallRequest, CallResponse, SetTime, Stat as WireStat};
+use raven_proto_fs::{Call, CallRequest, CallResponse, S_IFIFO, S_IFMT, SetTime, Stat as WireStat};
 
 use crate::backend::SysBackend;
 use crate::fd::fdsan::{Action, FdsanState, Mismatch};
@@ -797,13 +797,22 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 || self.backend.open_mode(&wire_path, u32::from(wire), mode),
             )
         })?;
-        let kind = if pty_wire.is_some() || is_tty_path(&resolved.abs) {
+        let mut kind = if pty_wire.is_some() || is_tty_path(&resolved.abs) {
             OfdKind::Tty
         } else if wire & raven_proto_fs::WIRE_OPEN_DIRECTORY != 0 {
             OfdKind::Dir
         } else {
             OfdKind::File
         };
+        // A FIFO is a pipe end, not a regular file: the blocking read/write emulation below is
+        // keyed on `OfdKind::Pipe` (the kernel pipe end itself stays non-blocking). The path
+        // stat is the one-call `Lstat` on the root; it does not recurse through `openat`.
+        if kind == OfdKind::File
+            && let Ok(stat) = self.root_stat(&resolved.abs)
+            && u32::from(stat.st_mode) & S_IFMT == S_IFIFO
+        {
+            kind = OfdKind::Pipe;
+        }
         let path_box: Box<[u8]> = resolved.abs.clone().into_boxed_slice();
         let fd = match self.install(handle, kind, spec.status, Some(path_box), spec.cloexec) {
             Ok(fd) => fd,

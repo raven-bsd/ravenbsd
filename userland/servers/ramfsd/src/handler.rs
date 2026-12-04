@@ -19,6 +19,8 @@ use raven_proto_fs::{
 use raven_ramfs_core::{Limits, ROOT_INO, Ramfs, SpecialKind};
 use raven_scheme::{CallReply, Ctx, Handler, HandlerError, HandlerResult, OpenTable, Opened};
 
+use crate::fifo::{FifoBackend, Fifos, NoFifo};
+
 /// Aggregate open-file-description budget.
 ///
 /// The caller's `RLIMIT_NOFILE` soft limit is the per-process bound; this aggregate budget must
@@ -42,17 +44,18 @@ struct OpenState {
 }
 
 /// The ramfs server handler.
-pub struct RamfsHandler {
+pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     fs: Ramfs,
     opens: OpenTable<OpenState>,
     refs: BTreeMap<u64, u32>,
     dir_generations: BTreeMap<u64, u32>,
     pending: Option<(u64, String)>,
+    fifos: Fifos<B>,
     now: fn() -> i64,
     trace: bool,
 }
 
-impl RamfsHandler {
+impl RamfsHandler<NoFifo> {
     #[cfg(test)]
     /// Create a handler over a fresh ramfs.
     pub fn new(now: fn() -> i64) -> Self {
@@ -71,14 +74,23 @@ impl RamfsHandler {
         Self::with_trace_root_mode(now, trace, 0o755)
     }
 
+    #[cfg(test)]
     /// Create a handler with an explicit root mode and optional request trace.
     pub fn with_trace_root_mode(now: fn() -> i64, trace: bool, root_mode: u16) -> Self {
+        Self::with_backend(now, trace, root_mode, NoFifo)
+    }
+}
+
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Create a handler with a FIFO pipe backend.
+    pub fn with_backend(now: fn() -> i64, trace: bool, root_mode: u16, backend: B) -> Self {
         Self {
             fs: Ramfs::with_root_mode(Limits::default(), now(), root_mode),
             opens: OpenTable::new(),
             refs: BTreeMap::new(),
             dir_generations: BTreeMap::new(),
             pending: None,
+            fifos: Fifos::new(backend),
             now,
             trace,
         }
@@ -234,7 +246,7 @@ impl RamfsHandler {
     fn status_with_ino(
         response: &mut [u8],
         result: Result<u64, Errno>,
-        handler: &mut RamfsHandler,
+        handler: &mut RamfsHandler<B>,
     ) -> HandlerResult<usize> {
         match result {
             Ok(ino) => {
@@ -246,7 +258,7 @@ impl RamfsHandler {
     }
 }
 
-impl Handler for RamfsHandler {
+impl<B: FifoBackend> Handler for RamfsHandler<B> {
     fn open_with(
         &mut self,
         path: &str,
@@ -267,6 +279,19 @@ impl Handler for RamfsHandler {
         let (ino, created) = self.open_ino(path, flags, mode, &ctx.credentials)?;
         if created && let Ok(parent) = self.parent_ino(ROOT_INO, path) {
             self.bump_dir(parent);
+        }
+        let stat = self.fs.stat(ino)?;
+        if stat.mode & S_IFMT == S_IFIFO {
+            let handle =
+                self.fifos
+                    .open(ino, flags.readable(), flags.writable(), flags.nonblock())?;
+            self.trace(core::format_args!(
+                "ramfs-trace: fifo-open path={path} ino={ino} handle={} req={} trace={}",
+                handle.0,
+                ctx.request.0,
+                ctx.trace_id
+            ));
+            return Ok(Opened::Attach(handle));
         }
         self.reference(ino)?;
         if let Err(error) = self.opens.insert_with_id(
@@ -506,7 +531,7 @@ impl Handler for RamfsHandler {
     }
 }
 
-impl RamfsHandler {
+impl<B: FifoBackend> RamfsHandler<B> {
     fn call_checked(
         &mut self,
         file: u64,
