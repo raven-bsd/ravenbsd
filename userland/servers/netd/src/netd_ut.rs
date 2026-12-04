@@ -350,6 +350,56 @@ fn nic_core_serves_non_loopback_paths_and_lists_eth0() {
 }
 
 #[test]
+fn wildcard_listener_created_before_the_nic_reaches_the_late_nic_core() {
+    let mut netd = new_netd();
+    let listener = netd.open("net:tcp/0.0.0.0:7010").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let File::Socket(socket) = netd.files.get(&listener).unwrap() else {
+        panic!("missing listener file");
+    };
+    assert!(
+        !socket
+            .listeners
+            .iter()
+            .any(|(interface, _)| *interface == Interface::Nic),
+        "no NIC core exists yet"
+    );
+
+    netd.attach_nic(Loopback::new(NIC_MAC), NicConfig::qemu(NIC_MAC, 1500), 0);
+
+    let File::Socket(socket) = netd.files.get(&listener).unwrap() else {
+        panic!("missing listener file");
+    };
+    assert!(
+        socket
+            .listeners
+            .iter()
+            .any(|(interface, _)| *interface == Interface::Nic),
+        "late NIC must receive the wildcard listener"
+    );
+    assert_eq!(netd.socket_interface(listener), Some(Interface::Loopback));
+
+    let endpoint = Endpoint {
+        ip: [10, 0, 2, 15],
+        port: 7010,
+    };
+    let client = netd.open("net:tcp/10.0.2.15:7010").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(endpoint)),
+        Response::Ok
+    );
+    let mut now = 0;
+    let accepted = accept(&mut netd, listener, &mut now);
+    assert!(accepted > 0);
+
+    netd.close(client).unwrap();
+    netd.close(listener).unwrap();
+}
+
+#[test]
 fn lease_timers_are_relative_and_static_leases_use_the_sentinel() {
     assert_eq!(lease_timer_ms(Some(5_000), 1_000), 4_000);
     assert_eq!(lease_timer_ms(Some(500), 1_000), 0);

@@ -95,6 +95,119 @@ pub(crate) struct CachedBlock {
     pub(crate) data: Vec<u8>,
 }
 
+/// Metadata-cache and directory-scan counters for one mount.
+///
+/// Counters are monotonic and saturating. They exist for measurement only and are not part of the
+/// on-disk format or the wire protocol.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Inode lookups served from the cache.
+    pub inode_hits: u64,
+    /// Inode lookups that had to read the inode block.
+    pub inode_misses: u64,
+    /// Cached inodes dropped because a mutation changed their block.
+    pub inode_invalidations: u64,
+    /// Block lookups served from the cache.
+    pub block_hits: u64,
+    /// Block lookups that had to read the device.
+    pub block_misses: u64,
+    /// Cached blocks dropped because a mutation covered them.
+    pub block_invalidations: u64,
+    /// Directory sectors read by a scan.
+    pub directory_sectors_read: u64,
+    /// Directory records decoded by a scan.
+    pub directory_records: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct InodeCache {
+    entries: Vec<CachedInode>,
+    hits: u64,
+    misses: u64,
+    invalidations: u64,
+}
+
+impl InodeCache {
+    pub(crate) fn lookup(&mut self, ino: Ino) -> Option<Inode> {
+        match self.entries.iter().find(|entry| entry.ino == ino) {
+            Some(entry) => {
+                self.hits = self.hits.saturating_add(1);
+                Some(entry.inode.clone())
+            }
+            None => {
+                self.misses = self.misses.saturating_add(1);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) -> CachedInode {
+        self.entries.remove(index)
+    }
+
+    pub(crate) fn push(&mut self, entry: CachedInode) {
+        self.entries.push(entry);
+    }
+
+    pub(crate) fn retain<F>(&mut self, keep: F)
+    where
+        F: FnMut(&CachedInode) -> bool,
+    {
+        let before = self.entries.len();
+        self.entries.retain(keep);
+        let removed = before.saturating_sub(self.entries.len()) as u64;
+        self.invalidations = self.invalidations.saturating_add(removed);
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct BlockCache {
+    entries: Vec<CachedBlock>,
+    hits: u64,
+    misses: u64,
+    invalidations: u64,
+}
+
+impl BlockCache {
+    pub(crate) fn find(&self, frag: u64) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.frag == frag)
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&CachedBlock> {
+        self.entries.get(index)
+    }
+
+    pub(crate) fn last(&self) -> Option<&CachedBlock> {
+        self.entries.last()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) -> CachedBlock {
+        self.entries.remove(index)
+    }
+
+    pub(crate) fn push(&mut self, entry: CachedBlock) {
+        self.entries.push(entry);
+    }
+
+    pub(crate) fn retain<F>(&mut self, keep: F)
+    where
+        F: FnMut(&CachedBlock) -> bool,
+    {
+        let before = self.entries.len();
+        self.entries.retain(keep);
+        let removed = before.saturating_sub(self.entries.len()) as u64;
+        self.invalidations = self.invalidations.saturating_add(removed);
+    }
+}
+
 /// A mounted UFS1/UFS2 filesystem.
 ///
 /// The type owns the [`BlockIo`] device. All operations take `&mut self`; there is no global
@@ -106,8 +219,10 @@ pub struct Ufs<D: BlockIo> {
     pub(crate) read_only: bool,
     pub(crate) cs: Vec<Csum32>,
     pub(crate) dirty_cgs: Vec<u32>,
-    pub(crate) inodes: Vec<CachedInode>,
-    pub(crate) blocks: Vec<CachedBlock>,
+    pub(crate) inodes: InodeCache,
+    pub(crate) blocks: BlockCache,
+    pub(crate) directory_sectors_read: u64,
+    pub(crate) directory_records: u64,
     pub(crate) journal: Option<Journal>,
     pub(crate) sync_staging: bool,
 }
@@ -134,8 +249,10 @@ impl<D: BlockIo> Ufs<D> {
                 read_only: true,
                 cs: Vec::new(),
                 dirty_cgs: Vec::new(),
-                inodes: Vec::new(),
-                blocks: Vec::new(),
+                inodes: InodeCache::default(),
+                blocks: BlockCache::default(),
+                directory_sectors_read: 0,
+                directory_records: 0,
                 journal: None,
                 sync_staging: false,
             });
@@ -167,8 +284,10 @@ impl<D: BlockIo> Ufs<D> {
             read_only: false,
             cs,
             dirty_cgs: Vec::new(),
-            inodes: Vec::new(),
-            blocks: Vec::new(),
+            inodes: InodeCache::default(),
+            blocks: BlockCache::default(),
+            directory_sectors_read: 0,
+            directory_records: 0,
             journal: None,
             sync_staging: false,
         };
@@ -262,6 +381,40 @@ impl<D: BlockIo> Ufs<D> {
     /// Filesystem statistics.
     pub fn statfs(&self) -> StatFs {
         ffs_vfsops::statfs(&self.fs)
+    }
+
+    /// Current metadata-cache and directory-scan counters.
+    pub fn cache_stats(&self) -> CacheStats {
+        CacheStats {
+            inode_hits: self.inodes.hits,
+            inode_misses: self.inodes.misses,
+            inode_invalidations: self.inodes.invalidations,
+            block_hits: self.blocks.hits,
+            block_misses: self.blocks.misses,
+            block_invalidations: self.blocks.invalidations,
+            directory_sectors_read: self.directory_sectors_read,
+            directory_records: self.directory_records,
+        }
+    }
+
+    /// Zero the metadata-cache and directory-scan counters.
+    pub fn reset_cache_stats(&mut self) {
+        self.inodes.hits = 0;
+        self.inodes.misses = 0;
+        self.inodes.invalidations = 0;
+        self.blocks.hits = 0;
+        self.blocks.misses = 0;
+        self.blocks.invalidations = 0;
+        self.directory_sectors_read = 0;
+        self.directory_records = 0;
+    }
+
+    pub(crate) fn count_directory_sector(&mut self) {
+        self.directory_sectors_read = self.directory_sectors_read.saturating_add(1);
+    }
+
+    pub(crate) fn count_directory_record(&mut self) {
+        self.directory_records = self.directory_records.saturating_add(1);
     }
 
     /// Whether the filesystem was marked clean when mounted.
@@ -437,8 +590,8 @@ impl<D: BlockIo> Ufs<D> {
         if ino < 2 {
             return Err(UfsError::NotFound);
         }
-        if let Some(entry) = self.inodes.iter().find(|entry| entry.ino == ino) {
-            return Ok(entry.inode.clone());
+        if let Some(inode) = self.inodes.lookup(ino) {
+            return Ok(inode);
         }
         let (fsba, slot) = inode_load::location(&self.fs, ino)?;
         let ufs2 = self.fs.ufs2;
@@ -465,19 +618,14 @@ impl<D: BlockIo> Ufs<D> {
         if frag == 0 {
             return Ok(None);
         }
-        let mut hit = None;
-        for (index, entry) in self.blocks.iter().enumerate() {
-            if entry.frag == frag {
-                hit = Some(index);
-                break;
-            }
-        }
-        if let Some(index) = hit {
+        if let Some(index) = self.blocks.find(frag) {
+            self.blocks.hits = self.blocks.hits.saturating_add(1);
             return match self.blocks.get(index) {
                 Some(entry) => Ok(Some(entry.data.as_slice())),
                 None => Err(UfsError::Corrupt("block cache")),
             };
         }
+        self.blocks.misses = self.blocks.misses.saturating_add(1);
         let offset = self.fs.frag_offset(frag)?;
         let end = offset
             .checked_add(u64::from(self.fs.bsize))

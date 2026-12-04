@@ -5,5 +5,5 @@
 
 binary!(powr, raven_libc_m::powr);
 binaryf!(powrf, raven_libc_m::powrf);
-compoundn!(compoundn, raven_libc_m::compoundn, core::ffi::c_double);
-compoundn!(compoundnf, raven_libc_m::compoundnf, core::ffi::c_float);
+compoundn!(compoundn, raven_libc_m::compoundn);
+compoundn_f32!(compoundnf, raven_libc_m::compoundnf);

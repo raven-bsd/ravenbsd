@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use super::{Entry, Initfs, InitfsError};
+use super::{Entry, Initfs, InitfsError, VerifiedInitfs};
 use crate::format::{
     DEFAULT_EPOCH, ENTRY_DATA_LEN_OFFSET, ENTRY_DATA_OFF_OFFSET, ENTRY_MTIME_OFFSET,
     ENTRY_NAME_OFF_OFFSET, ENTRY_RESERVED_OFFSET, HEADER_ENTRY_COUNT_OFFSET,
@@ -568,4 +568,109 @@ fn legacy_version_one_uses_the_default_epoch() {
     let initfs = Initfs::parse(&image).unwrap();
     assert_eq!(initfs.image_epoch(), DEFAULT_EPOCH);
     assert_eq!(initfs.get("/a").unwrap().mtime, DEFAULT_EPOCH);
+}
+
+#[test]
+fn verified_parse_rejects_arbitrary_and_corrupt_bytes() {
+    let arbitrary = vec![0xA5u8; 8192];
+    assert_eq!(
+        VerifiedInitfs::parse(&arbitrary).unwrap_err(),
+        InitfsError::BadMagic
+    );
+
+    let mut image = one_file(b"trusted payload");
+    let data_offset = Initfs::parse(&image)
+        .unwrap()
+        .get("/init")
+        .unwrap()
+        .data_offset as usize;
+    image[data_offset] ^= 0x80;
+    assert_eq!(
+        VerifiedInitfs::parse(&image).unwrap_err(),
+        InitfsError::BadChecksum(0)
+    );
+    assert!(
+        Initfs::parse_unchecked(&image).is_ok(),
+        "the structural parser still accepts the bytes the witness rejects"
+    );
+}
+
+#[test]
+fn verified_lookup_does_not_rescan_the_archive() {
+    let big = vec![0x5Au8; 1024 * 1024];
+    let image = image(&[
+        File {
+            path: b"/big",
+            data: &big,
+            mode: 0o644,
+        },
+        File {
+            path: b"/small",
+            data: b"ok",
+            mode: 0o644,
+        },
+    ]);
+
+    crate::crc::scan::reset();
+    let verified = VerifiedInitfs::parse(&image).unwrap();
+    assert!(
+        crate::crc::scan::bytes() >= big.len(),
+        "strict parse did not validate every payload"
+    );
+
+    crate::crc::scan::reset();
+    assert_eq!(verified.get("/big").unwrap().data.len(), big.len());
+    assert_eq!(
+        crate::crc::scan::bytes(),
+        0,
+        "verified lookup re-hashed the payload"
+    );
+
+    crate::crc::scan::reset();
+    assert!(verified.get("/missing").is_none());
+    assert_eq!(crate::crc::scan::bytes(), 0);
+}
+
+#[test]
+fn strict_parse_lookup_does_not_rescan_the_archive() {
+    let big = vec![0x33u8; 1024 * 1024];
+    let image = image(&[File {
+        path: b"/big",
+        data: &big,
+        mode: 0o644,
+    }]);
+    let initfs = Initfs::parse(&image).unwrap();
+
+    crate::crc::scan::reset();
+    assert_eq!(initfs.get("/big").unwrap().data.len(), big.len());
+    assert_eq!(
+        crate::crc::scan::bytes(),
+        0,
+        "a validated archive re-hashed the payload on lookup"
+    );
+}
+
+#[test]
+fn verified_identity_binds_the_archive_bytes() {
+    let first_image = image(&[File {
+        path: b"/init",
+        data: b"aaaa",
+        mode: 0o755,
+    }]);
+    let second_image = image(&[File {
+        path: b"/init",
+        data: b"bbbb",
+        mode: 0o755,
+    }]);
+    assert_eq!(first_image.len(), second_image.len());
+
+    let first = VerifiedInitfs::parse(&first_image).unwrap();
+    let second = VerifiedInitfs::parse(&second_image).unwrap();
+    assert_eq!(first.identity().len, first_image.len() as u64);
+    assert_eq!(first.identity().entry_count, 1);
+    assert_eq!(
+        first.identity(),
+        VerifiedInitfs::parse(&first_image).unwrap().identity()
+    );
+    assert_ne!(first.identity(), second.identity());
 }

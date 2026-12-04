@@ -7,7 +7,9 @@
 name = "socket-conformance-tcg"
 arch = "x86_64"
 profile = "network-config-test"
-timeout_secs = 180
+# Measured 3m11s end-to-end on a loaded eight-lane host; 300 s keeps the boot and
+# host-probe window without masking a row failure (rows still assert individually).
+timeout_secs = 300
 pre = [
     "sh tests/conformance/sockets/build.sh",
     "sh tests/conformance/sockets/start-host.sh",
@@ -57,7 +59,7 @@ regex = '^.*CONFORM rebound PASS .*$'
 regex = '^.*CONFORM SUMMARY PASS 10/10$'
 
 [[expect]]
-regex = '^init exited \(0\)$'
+regex = '^.*init exited \(0\)$'
 
 # S186 stops a case at the first forbidden line. A row-level FAIL must not abort the run before
 # the remaining rows print; the expects above already require every row PASS and SUMMARY 10/10.

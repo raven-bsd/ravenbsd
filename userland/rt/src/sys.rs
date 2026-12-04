@@ -1148,7 +1148,8 @@ static INITFS_IMAGE: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 /// The archive is mapped at the fixed [`INITFS_WINDOW`] address for the process lifetime; repeated
 /// calls return the same slice. The first page is checked for the C7 magic and a page-aligned
 /// `total_size` that fits the user window. The slice is not a validated archive: pass it to
-/// `raven_initfs::Initfs::parse` before reading entries.
+/// `raven_initfs::Initfs::parse` before reading entries, or use [`map_initfs_verified`] for a
+/// typed strictly validated view.
 pub fn map_initfs() -> Result<&'static [u8], Errno> {
     let mut cached = INITFS_IMAGE.lock();
     if let Some((address, length)) = *cached {
@@ -1175,6 +1176,17 @@ pub fn map_initfs() -> Result<&'static [u8], Errno> {
     // SAFETY: `image` is the fixed initfs window mapped read-only for `total` bytes; the mapping
     // is never unmapped and stays valid for the process lifetime.
     Ok(unsafe { core::slice::from_raw_parts(image as *const u8, total) })
+}
+
+/// Map and strictly validate the boot initfs, returning the verified view.
+///
+/// A malformed image or a failed loader handoff returns `EINVAL`; untrusted bytes never become
+/// a verified archive. The mapping is the same process-lifetime window as [`map_initfs`], and
+/// lookups on the returned witness do not rescan payloads.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+pub fn map_initfs_verified() -> Result<raven_initfs::VerifiedInitfs<'static>, Errno> {
+    let image = map_initfs()?;
+    raven_initfs::VerifiedInitfs::parse(image).map_err(|_| Errno::EINVAL)
 }
 
 /// Map `len` bytes of the initfs at [`INITFS_WINDOW`] and return the base address.
