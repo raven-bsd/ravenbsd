@@ -47,8 +47,11 @@ const CASES: [(usize, usize); 20] = [
 ];
 
 const STACK: usize = 16 * 1024;
+/// The S32-sized 1 MiB reuse row.
+const BIG: usize = 1024 * 1024;
 
 static WORK_ADDR: AtomicUsize = AtomicUsize::new(0);
+static WORK_LEN: AtomicUsize = AtomicUsize::new(0);
 static WORK_NEW: AtomicUsize = AtomicUsize::new(0);
 static WORK_RESULT: AtomicU32 = AtomicU32::new(0);
 static MAIN_DONE: AtomicU32 = AtomicU32::new(0);
@@ -258,12 +261,13 @@ fn wait_main() {
 /// Unmap the client frame while the request is in flight and remap the address with 0xaa.
 extern "C" fn unmap_worker(_arg: usize) -> ! {
     let _ = nanosleep(30_000_000);
+    let len = WORK_LEN.load(Ordering::Acquire);
     let old = WORK_ADDR.load(Ordering::Acquire);
-    if unmap(old, PAGE).is_err() {
+    if unmap(old, len).is_err() {
         WORK_RESULT.store(2, Ordering::Release);
         thread_exit(0);
     }
-    let new = match map_anonymous(PAGE) {
+    let new = match map_anonymous(len) {
         Ok(buffer) => buffer as usize,
         Err(_) => {
             WORK_RESULT.store(3, Ordering::Release);
@@ -271,13 +275,13 @@ extern "C" fn unmap_worker(_arg: usize) -> ! {
         }
     };
     WORK_NEW.store(new, Ordering::Release);
-    // SAFETY: `new` is a fresh private page.
-    unsafe { fill(new, PAGE, 0xaa) };
+    // SAFETY: `new` is a fresh private mapping.
+    unsafe { fill(new, len, 0xaa) };
     wait_main();
     // The capture's copy-back must not have written into the replacement mapping.
     // SAFETY: `new` is still the private mapping.
-    let intact = unsafe { all_equal(new, PAGE, 0xaa) };
-    let _ = unmap(new, PAGE);
+    let intact = unsafe { all_equal(new, len, 0xaa) };
+    let _ = unmap(new, len);
     WORK_RESULT.store(if intact { 1 } else { 4 }, Ordering::Release);
     thread_exit(0)
 }
@@ -285,48 +289,56 @@ extern "C" fn unmap_worker(_arg: usize) -> ! {
 /// Remove WRITE from the client page while the request is in flight.
 extern "C" fn protect_worker(_arg: usize) -> ! {
     let _ = nanosleep(30_000_000);
+    let len = WORK_LEN.load(Ordering::Acquire);
     let address = WORK_ADDR.load(Ordering::Acquire);
-    if protect(address, PAGE, prot::READ as usize).is_err() {
+    if protect(address, len, prot::READ as usize).is_err() {
         WORK_RESULT.store(2, Ordering::Release);
         thread_exit(0);
     }
     WORK_RESULT.store(1, Ordering::Release);
     wait_main();
-    let _ = protect(address, PAGE, (prot::READ | prot::WRITE) as usize);
+    let _ = protect(address, len, (prot::READ | prot::WRITE) as usize);
     thread_exit(0)
 }
 
 fn run_unmap_read(handle: Handle) -> bool {
-    let buffer = match map_anonymous(PAGE) {
+    let len = BIG;
+    WORK_LEN.store(len, Ordering::Release);
+    let buffer = match map_anonymous(len) {
         Ok(buffer) => buffer,
         Err(_) => return false,
     };
-    // SAFETY: `buffer` is a private page.
-    unsafe { fill(buffer as usize, PAGE, 0xaa) };
+    // SAFETY: `buffer` is a private 1 MiB mapping.
+    unsafe { fill(buffer as usize, len, 0xaa) };
     if !start_worker(unmap_worker, buffer as usize) {
         return false;
     }
-    let result = read(handle, slice_of(buffer, PAGE));
+    let result = read(handle, slice_of(buffer, len));
     MAIN_DONE.store(1, Ordering::Release);
-    result == Ok(PAGE) && wait_worker() == 1
+    let worker = wait_worker();
+    println!("ci: unmap-read result={:?} worker={}", result, worker);
+    result == Ok(len) && worker == 1
 }
 
 fn run_unmap_write(handle: Handle) -> bool {
-    let buffer = match map_anonymous(PAGE) {
+    let len = BIG;
+    WORK_LEN.store(len, Ordering::Release);
+    let buffer = match map_anonymous(len) {
         Ok(buffer) => buffer,
         Err(_) => return false,
     };
-    // SAFETY: `buffer` is a private page.
-    unsafe { pattern_fill(buffer as usize, PAGE, 0x5a) };
+    // SAFETY: `buffer` is a private 1 MiB mapping.
+    unsafe { pattern_fill(buffer as usize, len, 0x5a) };
     if !start_worker(unmap_worker, buffer as usize) {
         return false;
     }
-    let result = write(handle, slice_ref(buffer, PAGE));
+    let result = write(handle, slice_ref(buffer, len));
     MAIN_DONE.store(1, Ordering::Release);
-    result == Ok(PAGE) && wait_worker() == 1
+    result == Ok(len) && wait_worker() == 1
 }
 
 fn run_protect_read(handle: Handle) -> bool {
+    WORK_LEN.store(PAGE, Ordering::Release);
     let buffer = match map_anonymous(PAGE) {
         Ok(buffer) => buffer,
         Err(_) => return false,
