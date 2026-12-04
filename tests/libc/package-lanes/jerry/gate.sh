@@ -131,11 +131,15 @@ fi
 mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
+# One build invocation runs configure, make and install, each bounded by
+# STEP_TIMEOUT, so the wrapper must outlive all three and let the harness
+# report its own per-step timeout instead of being killed mid-step.
+HARNESS_TIMEOUT=$((STEP_TIMEOUT * 3 + 120))
 run_harness() {
     if [ -n "$HARNESS" ]; then
-        timeout 900 "$HARNESS" "$@"
+        timeout "$HARNESS_TIMEOUT" "$HARNESS" "$@"
     else
-        timeout 900 "$CARGO" run -q -p libc-world -- "$@"
+        timeout "$HARNESS_TIMEOUT" "$CARGO" run -q -p libc-world -- "$@"
     fi
 }
 
