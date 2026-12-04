@@ -37,25 +37,49 @@ pub fn syscall6(
     a4: usize,
     a5: usize,
 ) -> isize {
-    let result: isize;
-    // SAFETY: the caller passes valid registers for the S11 ABI; the kernel validates every
-    // pointer and handle.
-    unsafe {
-        asm!(
-            "syscall",
-            inlateout("rax") number => result,
-            in("rdi") a0,
-            in("rsi") a1,
-            in("rdx") a2,
-            in("r10") a3,
-            in("r8") a4,
-            in("r9") a5,
-            lateout("rcx") _,
-            lateout("r11") _,
-            options(nostack),
-        );
+    #[cfg(target_arch = "x86_64")]
+    {
+        let result: isize;
+        // SAFETY: the caller passes valid registers for the S11 ABI; the kernel validates every
+        // pointer and handle.
+        unsafe {
+            asm!(
+                "syscall",
+                inlateout("rax") number => result,
+                in("rdi") a0,
+                in("rsi") a1,
+                in("rdx") a2,
+                in("r10") a3,
+                in("r8") a4,
+                in("r9") a5,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack),
+            );
+        }
+        result
     }
-    result
+    #[cfg(target_arch = "aarch64")]
+    {
+        let result: isize;
+        // SAFETY: the caller passes valid registers for the S11 ABI; the kernel validates every
+        // pointer and handle. Number in x8, arguments in x0..x5, result in x0.
+        unsafe {
+            asm!(
+                "svc 0",
+                in("x8") number,
+                in("x0") a0,
+                in("x1") a1,
+                in("x2") a2,
+                in("x3") a3,
+                in("x4") a4,
+                in("x5") a5,
+                lateout("x0") result,
+                options(nostack),
+            );
+        }
+        result
+    }
 }
 
 /// One-argument syscall.

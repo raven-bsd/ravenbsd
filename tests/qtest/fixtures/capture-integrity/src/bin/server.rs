@@ -154,8 +154,9 @@ fn main(_args: raven_rt::Args) -> i32 {
                             reply.buffer_len = len.saturating_add(1) as u64;
                         }
                         MODE_DELAY_READ | MODE_HOLD => {
+                            // The death row races this reply against the client kill.
                             let _ = nanosleep(if mode == MODE_HOLD {
-                                500_000_000
+                                50_000_000
                             } else {
                                 150_000_000
                             });

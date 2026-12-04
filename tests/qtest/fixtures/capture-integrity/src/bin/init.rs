@@ -100,10 +100,11 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     };
-    let _ = nanosleep(30_000_000);
+    // Kill the victim in the same window as the server reply: one terminal result must win.
+    let _ = nanosleep(45_000_000);
     let _ = proc_terminate(victim, 137);
     let _ = proc_wait(victim);
-    let _ = nanosleep(600_000_000);
+    let _ = nanosleep(200_000_000);
     if call(control, b"alive", None).is_err() {
         println!("ci: server died with the victim");
         return 1;
