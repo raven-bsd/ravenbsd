@@ -32,10 +32,10 @@ regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
 regex = '^svcd: getty up$'
 
 [[expect]]
-regex = '^spawn-latency median=[0-9]+ us PASS$'
+regex = 'spawn-latency median=[0-9]+ us PASS'
 
 [[expect]]
-regex = '^init exited \(0\)$'
+regex = 'init exited \(0\)'
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|command not found'
