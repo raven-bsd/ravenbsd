@@ -88,6 +88,12 @@ class StageTest(unittest.TestCase):
         with self.assertRaises(parser.StageError):
             parser.compute_stages(0, at(0), events, "disk-first")
 
+    def test_boot_selection_timestamp_must_follow_firmware(self):
+        events = healthy_disk_first()
+        events[3] = line(10, "loader: RavenBSD loader 0.1 (x86_64)")
+        with self.assertRaises(parser.StageError):
+            parser.compute_stages(0, at(5), events, "disk-first")
+
     def test_missing_brush_is_rejected(self):
         events = [event for event in healthy_disk_first() if "raven# " not in event[1]]
         with self.assertRaises(parser.StageError):
