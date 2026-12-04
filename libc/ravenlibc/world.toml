@@ -1173,6 +1173,7 @@ needs = ["libpcap"]
 optional = false
 stresses = "`inet_ntop`, `strftime`"
 configure = []
+ldflags = ["-Wl,--allow-shlib-undefined"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -1210,6 +1211,7 @@ overlay = "nmap-liblinear.tar.gz"
 optional = false
 stresses = "raw sockets, `getaddrinfo`"
 configure = ["--with-libpcap={dep:libpcap}", "--with-liblua={dep:lua}", "--with-libpcre={dep:pcre2}", "--with-libz={dep:zlib}"]
+ldflags = ["-Wl,--allow-shlib-undefined"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
