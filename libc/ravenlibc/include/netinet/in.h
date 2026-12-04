@@ -164,6 +164,13 @@ struct ip_opts {
 
 #if __BSD_VISIBLE
 
+/*
+ * RavenBSD: IP_RECVDSTADDR and IP_RECVIF from NetBSD sys/netinet/in.h 1.115
+ * (2023-06-16), BSD-2-Clause, donors.lock 36eddebcc36cb0775aa2962005b9c05419a6ff01.
+ */
+#define	IP_RECVDSTADDR		7	/* bool; receive IP dst addr w/dgram */
+#define	IP_RECVIF		20	/* bool; receive reception if w/dgram */
+
 #define MCAST_JOIN_GROUP   42
 #define MCAST_BLOCK_SOURCE 43
 #define MCAST_UNBLOCK_SOURCE      44

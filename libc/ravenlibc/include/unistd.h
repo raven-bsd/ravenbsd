@@ -191,7 +191,12 @@ void *sbrk(intptr_t);
 pid_t vfork(void);
 int vhangup(void);
 int chroot(const char *);
+int pledge(const char *, const char *);
 int getpagesize(void);
+/* RavenBSD: `getdtablecount` is the OpenBSD BSD-3-Clause declaration
+ * (include/unistd.h, donors.lock 4ce71f28); the pinned FreeBSD checkout
+ * 133344405 does not carry it. */
+int getdtablecount(void);
 int getdtablesize(void);
 int sethostname(const char *, size_t);
 int getdomainname(char *, size_t);
@@ -206,6 +211,7 @@ long syscall(long, ...);
 int execvpe(const char *, char *const [], char *const []);
 int issetugid(void);
 extern int optreset;
+int close_range(unsigned int, unsigned int, int);
 #endif
 
 #if __BSD_VISIBLE
@@ -220,6 +226,15 @@ int euidaccess(const char *, int);
 int eaccess(const char *, int);
 ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
 pid_t gettid(void);
+/* FreeBSD/NetBSD <unistd.h> (BSD-3-Clause): the obsolete getpass entry point
+ * dropbear's CLI auth uses; the symbol is already in libc.a. */
+char *getpass(const char *);
+/* FreeBSD <unistd.h> (BSD-3-Clause): the crypt(3) entry point sudo's
+ * password auth calls; the symbol is already in libc.a. */
+char *crypt(const char *, const char *);
+/* OpenBSD <unistd.h> (BSD-3-Clause): opensmtpd's lka.c password check.
+ * The symbol is already in libc.a. */
+int crypt_checkpass(const char *, const char *);
 #endif
 
 #define POSIX_CLOSE_RESTART     0
@@ -243,6 +258,8 @@ ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
 ssize_t pread64(int, void *, size_t, off_t);
 ssize_t pwrite64(int, const void *, size_t, off_t);
 off_t lseek64(int, off_t, int);
+int truncate64(const char *, off_t);
+int ftruncate64(int, off_t);
 
 #define _XOPEN_VERSION          700
 #define _XOPEN_UNIX             1

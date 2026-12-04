@@ -146,6 +146,10 @@ syscalls! {
     /// `scheme_register(name: &str, handle: Handle) -> 0`; register a scheme server handle under a name.
     SCHEME_REGISTER = 0x60;
     /// `open(path: &str, flags: u32, mode: u32) -> Handle`; scheme-routed open (file/scheme namespace).
+    ///
+    /// `mode` is the requested creation mode for `O_CREAT`; the kernel records it in the request
+    /// packet and the serving filesystem applies the caller's mask with
+    /// [`crate::types::umask::open_create_mode`] at inode creation.
     OPEN = 0x61;
     /// `read(h: Handle, buf: &mut [u8]) -> usize`.
     READ = 0x62;
@@ -230,6 +234,17 @@ pub const RECORD_LOCK: usize = 0x0C;
 /// The reviewer signs the final ABI.
 pub const KLOG_READ: usize = 0x0E;
 
+/// `sysinfo(out: *mut crate::sysinfo::SysInfo) -> 0` fills the PG-21 counters.
+///
+/// The record carries the configured and online CPU counts, the frame allocator's total and
+/// free pages, and the boot epoch in nanoseconds. The kernel fills it from its live counters;
+/// no value is cached in user space.
+///
+/// Raw constant, not a [`Syscall`] variant. PG-21's original sketch named `0x09`, but that
+/// number is S72's `CLOCK_SET` (`kernel/src/syscall/basic.rs:28`); `0x0A` is the next free
+/// basic number and keeps the existing clock syscall intact.
+pub const SYSINFO: usize = 0x0A;
+
 /// `proc_chroot(path: *const u8, len: usize) -> 0` sets the calling process's root.
 ///
 /// Root-only (`euid == 0`); the path is resolved inside the current root, must name a directory
@@ -255,6 +270,52 @@ pub const MSYNC: usize = 0x44;
 /// threads yet. A non-`Handle::NONE` handler must be a transferable scheme
 /// file/server and is duplicated into `proc`.
 pub const PROC_SET_PERSONALITY: usize = 0x34;
+
+/// `proc_umask(mask: u32) -> previous` (raw 0x47).
+///
+/// Atomically swaps the calling process's file-creation mask and returns the previous value. The
+/// stored value is the new mask limited to [`crate::types::umask::ALLPERMS`], exactly FreeBSD
+/// `sys_umask` (`sys/kern/vfs_syscalls.c`). `PROC_CREATE` and `PROC_FORK` inherit the mask;
+/// `PROC_EXEC` preserves it. A raw constant, not a [`Syscall`] variant, so existing exhaustive
+/// matches downstream stay intact.
+pub const PROC_UMASK: usize = 0x47;
+
+/// `proc_creation_context(request: Handle, mode: u32, out: *mut Context, len: usize) -> 0` (raw 0x83).
+///
+/// Returns the kernel-authenticated creation context of the scheme request the caller is serving.
+/// `request` is the server-side handle returned by `RECV`; possession of it is the delegation
+/// right, and it is retired with the request. The kernel reads the request's recorded client
+/// credentials and mask (the original caller's, when a broker delegated the request with
+/// [`PROC_DELEGATE`]) and writes a [`crate::types::creation::Context`] with
+/// [`crate::types::umask::open_create_mode`] applied to `mode`. A handle that is not a live
+/// creation or control (`Open`/`Call`) request this process serves is `EINVAL`. Illumos
+/// `door_ucred` is the behaviour donor: the caller of the operation is the immediate request
+/// caller, never a userspace-supplied identity, and a delegated create keeps that caller.
+/// A raw constant, not a [`Syscall`] variant, so existing exhaustive matches downstream stay
+/// intact.
+pub const PROC_CREATION_CONTEXT: usize = 0x83;
+
+/// `proc_delegate(request: Handle) -> 0` (raw 0x8D).
+///
+/// Records the authenticated creation context of the scheme request the calling server is
+/// serving and applies it to the next scheme request this thread submits. A filesystem broker
+/// (`vfsd`) uses it immediately before forwarding a client's create, so the backing server sees
+/// the original caller's credentials and mask instead of the broker's. Possession of the live
+/// server-side request handle is the delegation right: the kernel requires the caller to serve
+/// the request and to hold it with `WRITE`. The stamp is one-shot and per-thread; a request that
+/// does not create uses the credentials only for its own permission checks. A raw constant, not a
+/// [`Syscall`] variant.
+pub const PROC_DELEGATE: usize = 0x8D;
+
+/// `user_copy(dst: *mut u8, src: *const u8, len: usize) -> 0` (raw 0x8F).
+///
+/// Fault-safe copy between two ranges in the calling thread's current address space. The
+/// kernel uses the existing `copy_from_user`/`copy_to_user` fixups; an unmapped in-window
+/// page is `EFAULT`, never a kernel fault. Overlapping ranges are `EINVAL` (this is not
+/// `memmove`), `len > 64 KiB` is `EINVAL`, and `len == 0` succeeds without touching either
+/// pointer. The destination is unspecified on `EFAULT`. No process/handle argument exists.
+/// Raw constant, not a [`Syscall`] variant. `0x8E` belongs to `PROC_WAIT6` (contract C21).
+pub const USER_COPY: usize = 0x8F;
 
 /// `thread_set_tls(thread: Handle, tp: usize) -> 0`.
 ///
@@ -335,6 +396,13 @@ pub const SIGWAIT: usize = 0x8C;
 
 /// `SIGWAIT` flag: poll once and return `-EAGAIN` when no matching signal is pending.
 pub const SIGWAIT_POLL: u32 = 1;
+
+/// `proc_wait6(idtype, id, options, status, wrusage, siginfo) -> pid` (raw 0x8E).
+///
+/// The six arguments are the FreeBSD `wait6` set in register order. `status` is `*mut i32`,
+/// `wrusage` is the zeroed 288-byte `struct __wrusage` and `siginfo` is the 128-byte product
+/// `siginfo_t`; a null output pointer skips that output. See contract C21.
+pub const PROC_WAIT6: usize = 0x8E;
 
 /// `thread_self() -> tid`.
 ///

@@ -1,0 +1,17 @@
+Reason: platform: Raven's off_t is 64-bit on every target and the library's 64-bit mmap spelling is mmap64, but the public sys/mman.h names only mmap, so the configure probe links the alias while the compiler has no declaration; use mmap, which has the same 64-bit offset contract
+Class: platform
+--- a/configure.cmake
++++ b/configure.cmake
+@@ -368,7 +368,11 @@
+ CHECK_FUNCTION_EXISTS (mlock HAVE_MLOCK)
+ CHECK_FUNCTION_EXISTS (mlockall HAVE_MLOCKALL)
+ CHECK_FUNCTION_EXISTS (mmap HAVE_MMAP)
+-CHECK_FUNCTION_EXISTS (mmap64 HAVE_MMAP64)
++IF(CMAKE_C_COMPILER_TARGET MATCHES "ravenbsd")
++  SET(HAVE_MMAP64 0)
++ELSE()
++  CHECK_FUNCTION_EXISTS (mmap64 HAVE_MMAP64)
++ENDIF()
+ CHECK_FUNCTION_EXISTS (mprotect HAVE_MPROTECT)
+ CHECK_FUNCTION_EXISTS (perror HAVE_PERROR)
+ 

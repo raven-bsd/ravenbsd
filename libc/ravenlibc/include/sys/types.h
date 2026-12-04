@@ -27,6 +27,14 @@
 #ifndef	_SYS_TYPES_H
 #define	_SYS_TYPES_H
 #include <sys/cdefs.h>
+
+/* RavenBSD: FreeBSD sys/_types.h defines the internal integer the
+ * <sys/cdefs.h> __DEQUALIFY/__containerof macros cast through (K600-56). */
+#ifndef _SYS_TYPES___UINTPTR_T_DEFINED
+#define _SYS_TYPES___UINTPTR_T_DEFINED
+typedef __UINTPTR_TYPE__ __uintptr_t;
+#endif
+
 __BEGIN_DECLS
 
 #define __NEED_ino_t
@@ -36,6 +44,7 @@ __BEGIN_DECLS
 #define __NEED_mode_t
 #define __NEED_nlink_t
 #define __NEED_off_t
+#define __NEED_off64_t
 #define __NEED_pid_t
 #define __NEED_size_t
 #define __NEED_ssize_t
@@ -64,8 +73,6 @@ __BEGIN_DECLS
 #define __NEED_pthread_cond_t
 #define __NEED_pthread_rwlock_t
 #define __NEED_pthread_barrier_t
-#define __NEED_pthread_spinlock_t
-#define __NEED_pthread_key_t
 #define __NEED_pthread_once_t
 #define __NEED_useconds_t
 
@@ -80,6 +87,7 @@ __BEGIN_DECLS
 #endif
 
 #include <bits/alltypes.h>
+#include <bits/pthread_types.h>
 
 #if __BSD_VISIBLE
 typedef unsigned char u_int8_t;

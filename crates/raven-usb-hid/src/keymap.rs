@@ -181,7 +181,8 @@ fn shifted(layout: Layout, usage: u8, base: u8) -> u8 {
     match (layout, usage) {
         (Layout::Uk, 0x1f) => b'"',
         (Layout::Uk, 0x20) => 0xa3, // £ (Latin-1)
-        (Layout::Uk, 0x28) => b'@',
+        (Layout::Uk, 0x34) => b'@',
+        (Layout::Uk, 0x35) => b'`',
         (Layout::Uk, 0x31) => b'~',
         (Layout::Uk, 0x32) => b'~',
         (Layout::Uk, 0x64) => b'|',

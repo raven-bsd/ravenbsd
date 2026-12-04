@@ -288,7 +288,7 @@ fn platform_stat_converts_the_record() {
     assert_eq!(stat.st_blksize, 4096);
     assert_eq!(stat.st_blocks, 1);
     assert_eq!(
-        stat.st_mode & raven_libc_abi::stat::S_IFMT,
+        u32::from(stat.st_mode) & raven_libc_abi::stat::S_IFMT,
         raven_libc_abi::stat::S_IFREG
     );
 }
@@ -580,6 +580,19 @@ fn platform_fchmod_changes_the_open_handle_mode() {
     let stat = platform.fstat(fd).expect("fstat");
     assert_eq!(stat.st_mode & 0o7777, 0o644);
     assert_eq!(platform.fchmod(99, 0o600), Err(Errno::EBADF));
+}
+
+#[test]
+fn platform_chflags_family_reports_eopnotsupp() {
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.file(b"/a", b"x");
+    let platform = Platform::new(fake);
+    let fd = platform.open(b"/a", fcntl::O_RDWR as u32, 0).expect("open");
+    assert_eq!(platform.chflags(b"/a", 0x1), Err(Errno::EOPNOTSUPP));
+    assert_eq!(platform.lchflags(b"/a", 0x1), Err(Errno::EOPNOTSUPP));
+    assert_eq!(platform.fchflags(fd, 0x1), Err(Errno::EOPNOTSUPP));
+    assert_eq!(platform.fchflags(99, 0x1), Err(Errno::EBADF));
 }
 
 #[test]

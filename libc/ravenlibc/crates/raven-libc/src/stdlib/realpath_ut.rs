@@ -62,9 +62,9 @@ impl PathOps for Fake {
         if self.dirs.contains(path) || self.files.contains(path) {
             let mut stat = Stat::ZERO;
             stat.st_mode = if self.dirs.contains(path) {
-                S_IFDIR
+                S_IFDIR as u16
             } else {
-                S_IFREG
+                S_IFREG as u16
             };
             return Ok(stat);
         }
@@ -139,4 +139,17 @@ fn a_trailing_slash_on_a_directory_is_kept() {
 #[test]
 fn an_empty_input_is_enoent() {
     assert_eq!(resolve(b""), Err(Errno::ENOENT));
+}
+
+#[test]
+fn canonicalize_file_name_returns_the_canonical_bytes() {
+    // `canonicalize_file_name(path)` is `realpath(path, NULL)`; this is the same walk.
+    let mut ops = Fake::new();
+    assert_eq!(canonicalize(&mut ops, b"/a/./file").unwrap(), b"/a/file");
+}
+
+#[test]
+fn canonicalize_file_name_reports_the_walk_error() {
+    let mut ops = Fake::new();
+    assert_eq!(canonicalize(&mut ops, b"/missing"), Err(Errno::ENOENT));
 }

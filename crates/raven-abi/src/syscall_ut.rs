@@ -66,3 +66,24 @@ fn signal_syscalls_are_frozen() {
     assert_eq!(PROC_SIGQUEUE, 0x86);
     assert_eq!(PROC_SIGRECV_DELIVERABLE, 2);
 }
+
+#[test]
+fn wait6_raw_seam_is_frozen() {
+    // Contract C21: the raw `PROC_WAIT6` number and the six-argument FreeBSD order.
+    assert_eq!(PROC_WAIT6, 0x8E);
+}
+
+#[test]
+fn user_copy_raw_seam_is_frozen_and_does_not_alias_wait6() {
+    // S173b: the fault-safe poll snapshot needs its own raw number; `0x8E` is PROC_WAIT6.
+    assert_eq!(USER_COPY, 0x8F);
+    assert_ne!(USER_COPY, PROC_WAIT6);
+}
+
+#[test]
+fn sysinfo_raw_seam_does_not_alias_clock_set() {
+    // PG-21's sketch named 0x09, which S72 assigned to CLOCK_SET; SYSINFO uses the next free
+    // basic number and must never shadow the clock write.
+    assert_eq!(SYSINFO, 0x0A);
+    assert_ne!(SYSINFO, 0x09);
+}

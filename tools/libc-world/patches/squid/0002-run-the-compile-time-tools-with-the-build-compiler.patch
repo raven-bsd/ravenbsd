@@ -1,0 +1,22 @@
+Reason: platform: cross builds must compile and run cf_gen with the build-host compiler because the target binary cannot run on the build host; the harness supplies CXX_FOR_BUILD for compile-time tools
+Class: platform
+--- a/configure
++++ b/configure
+@@ -8442,7 +8442,16 @@
+ if test "x$BUILDCXX" = "x"
+ then :
+ 
+-  BUILDCXX="$CXX"
++  if test "x$CXX_FOR_BUILD" != "x"
++then :
++
++    BUILDCXX="$CXX_FOR_BUILD"
++
++else
++
++    BUILDCXX="$CXX"
++
++fi
+   if test "x$squid_cv_check_marchnative" = "xyes"
+ then :
+ 

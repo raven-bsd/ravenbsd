@@ -4,7 +4,7 @@
 //! Host tests for the Pi 4 image assembly helpers.
 
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -159,7 +159,7 @@ fn boot_partition_contains_the_required_files() {
     fs::create_dir_all(&firmware).expect("firmware dir");
     fake_firmware(&firmware);
     let kernel8 = kernel8_image(&minimal_elf(), &[1, 2, 3]).expect("kernel8");
-    let esp = build_esp(&kernel8, &firmware).expect("esp");
+    let esp = build_esp(&kernel8, &firmware, Some("console=ttyAMA0 loglevel=info")).expect("esp");
     let fs = fatfs::FileSystem::new(Cursor::new(esp.clone()), fatfs::FsOptions::new())
         .expect("fat filesystem");
     let root = fs.root_dir();
@@ -172,6 +172,7 @@ fn boot_partition_contains_the_required_files() {
         "LICENCE.broadcom",
         "bcm2711-rpi-4-b.dtb",
         "bootcode.bin",
+        "cmdline.txt",
         "config.txt",
         "fixup4.dat",
         "kernel8.img",
@@ -191,9 +192,60 @@ fn boot_partition_contains_the_required_files() {
         overlay_names.contains(&"disable-bt.dtbo".to_string()),
         "missing Bluetooth overlay in {overlay_names:?}"
     );
-    let again = build_esp(&kernel8, &firmware).expect("esp again");
+    let again =
+        build_esp(&kernel8, &firmware, Some("console=ttyAMA0 loglevel=info")).expect("esp again");
     assert_eq!(esp, again, "the FAT boot partition is not deterministic");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn boot_partition_carries_the_kernel_command_line() {
+    let dir = temporary_dir("cmdline");
+    let firmware = dir.join("firmware");
+    fs::create_dir_all(&firmware).expect("firmware dir");
+    fake_firmware(&firmware);
+    let kernel8 = kernel8_image(&minimal_elf(), &[1, 2, 3]).expect("kernel8");
+    let esp = build_esp(&kernel8, &firmware, Some("console=ttyAMA0 loglevel=info")).expect("esp");
+    let fs =
+        fatfs::FileSystem::new(Cursor::new(esp), fatfs::FsOptions::new()).expect("fat filesystem");
+    let mut text = String::new();
+    fs.root_dir()
+        .open_file("cmdline.txt")
+        .expect("cmdline.txt is missing from the Pi boot partition")
+        .read_to_string(&mut text)
+        .expect("read cmdline.txt");
+    assert_eq!(text, "console=ttyAMA0 loglevel=info\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sd_layout_leaves_cmdline_injection_to_the_sd_builder() {
+    let dir = temporary_dir("cmdline-sd");
+    let firmware = dir.join("firmware");
+    fs::create_dir_all(&firmware).expect("firmware dir");
+    fake_firmware(&firmware);
+    let kernel8 = kernel8_image(&minimal_elf(), &[1, 2, 3]).expect("kernel8");
+    let esp = build_esp(&kernel8, &firmware, None).expect("esp");
+    let fs =
+        fatfs::FileSystem::new(Cursor::new(esp), fatfs::FsOptions::new()).expect("fat filesystem");
+    assert!(fs.root_dir().open_file("cmdline.txt").is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn boot_cmdline_uses_the_profile_and_honours_the_override() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repository root");
+    let profile = Profile::load(root, "pi4-release").expect("pi4-release profile");
+    assert_eq!(
+        boot_cmdline(&profile, None),
+        "console=ttyAMA0 loglevel=info"
+    );
+    assert_eq!(
+        boot_cmdline(&profile, Some("console=ttyS0 test-exit=1")),
+        "console=ttyS0 test-exit=1"
+    );
 }
 
 #[test]
@@ -203,7 +255,7 @@ fn missing_firmware_is_a_clear_error() {
     fs::create_dir_all(&firmware).expect("firmware dir");
     fake_firmware(&firmware);
     fs::remove_file(firmware.join("start4.elf")).expect("remove");
-    let error = build_esp(&[1, 2, 3], &firmware).expect_err("missing firmware");
+    let error = build_esp(&[1, 2, 3], &firmware, None).expect_err("missing firmware");
     assert!(error.to_string().contains("start4.elf"), "{error}");
     let _ = fs::remove_dir_all(&dir);
 }

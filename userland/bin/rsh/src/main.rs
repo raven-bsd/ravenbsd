@@ -200,7 +200,10 @@ mod program {
             vars: Table::new(),
             exported: Vec::new(),
             status: 0,
-            cwd: "/".to_string(),
+            // The kernel carries the caller's directory as `AT_RAVEN_CWD` across `execve`
+            // (POSIX keeps the cwd), so the login shell starts where sshd left it instead of
+            // always claiming `/`.
+            cwd: raven_rt::fs::cwd(),
             tty,
             io,
             running: true,
@@ -210,7 +213,7 @@ mod program {
         shell.vars.set("HOME", "/");
         shell.vars.set("USER", "root");
         shell.vars.set("SHELL", "/bin/rsh");
-        shell.vars.set("PWD", "/");
+        shell.vars.set("PWD", &shell.cwd);
         for name in ["PATH", "HOME", "USER", "SHELL", "PWD"] {
             shell.exported.push(name.to_string());
         }

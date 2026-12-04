@@ -1,0 +1,16 @@
+Reason: toolchain: the Raven C++ driver adds -stdlib=libc++ and -nostdinc++ to every link, and squid compiles with -Werror, so clang rejects the driver's own unused command-line arguments; suppress only that diagnostic
+Class: toolchain
+--- a/configure
++++ b/configure
+@@ -26596,6 +26596,11 @@
+ 
+ fi
+ 
++# RavenBSD: the package wrapper passes -stdlib and -nostdinc++ to every link;
++# with -Werror clang rejects its own unused command-line arguments.
++SQUID_CFLAGS="$SQUID_CFLAGS -Wno-unused-command-line-argument"
++SQUID_CXXFLAGS="$SQUID_CXXFLAGS -Wno-unused-command-line-argument"
++
+ if test "x$ac_cv_require_wno_deprecated_register" = "xyes"
+ then :
+ 

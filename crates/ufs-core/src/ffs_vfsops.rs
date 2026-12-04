@@ -275,14 +275,15 @@ pub(crate) fn load_summaries<D: BlockIo>(
     let base = u64::from(fs.csaddr)
         .checked_mul(u64::from(fs.fsize))
         .ok_or(UfsError::BadSuperblock("summary offset overflow"))?;
+    // NetBSD reads one `struct csum` per cylinder group in a loop. Raven's block
+    // server is a synchronous IPC round trip, so the 256 MiB root's 22 groups cost
+    // 22 round trips during the boot-critical mount. The validated summary area is
+    // contiguous; read exactly `count * 16` bytes once and parse the entries.
+    let mut raw = vec![0u8; needed];
+    disk.read_at(base, &mut raw).map_err(|_| UfsError::Io)?;
     let mut out = Vec::with_capacity(count);
-    for cg in 0..count {
-        let offset = base
-            .checked_add((cg as u64) * 16)
-            .ok_or(UfsError::BadSuperblock("summary offset overflow"))?;
-        let mut bytes = [0u8; 16];
-        disk.read_at(offset, &mut bytes).map_err(|_| UfsError::Io)?;
-        out.push(Csum32::from_le_bytes(&bytes)?);
+    for entry in raw.chunks_exact(16) {
+        out.push(Csum32::from_le_bytes(entry)?);
     }
     Ok(out)
 }
