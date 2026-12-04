@@ -16,6 +16,8 @@ use super::*;
 #[test]
 fn kinds_and_empty_tables() {
     assert_ne!(Kind::Atexit, Kind::Cxa);
+    assert_ne!(Kind::Atexit, Kind::OnExit);
+    assert_ne!(Kind::Cxa, Kind::OnExit);
     let mut table = ExitTable::new();
     assert_eq!(table.pending(), 0);
     assert_eq!(table.next_to_run(), None);

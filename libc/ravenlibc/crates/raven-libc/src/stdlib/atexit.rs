@@ -18,6 +18,7 @@
 use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use raven_libc_abi::errno::Errno;
 use raven_libc_stdlib::exit::{DsoRefs, Entry, ExitTable, Kind, ThreadAtexit};
@@ -87,6 +88,14 @@ impl Registry {
 /// The one process registry.
 static REGISTRY: Registry = Registry::new();
 
+/// The status `exit(3)` is terminating with, read by an `on_exit` handler.
+static EXIT_STATUS: AtomicI32 = AtomicI32::new(0);
+
+/// Publish the status before the exit table runs.
+pub(crate) fn set_exit_status(status: c_int) {
+    EXIT_STATUS.store(status, Ordering::Release);
+}
+
 /// Run every exit handler, newest first (`exit`, `__rl_fini_array`'s caller).
 #[allow(dead_code)] // called by the target-only strong hook and the unit tests
 pub(crate) fn run_all() {
@@ -129,6 +138,19 @@ pub(crate) fn cxa_entry(
     }
 }
 
+/// One `on_exit` entry: the handler also receives the process status.
+pub(crate) fn on_exit_entry(
+    handler: Option<extern "C" fn(c_int, *mut c_void)>,
+    arg: *mut c_void,
+) -> Entry {
+    Entry {
+        func: handler.map_or(0, |function| function as usize),
+        arg: arg as usize,
+        dso: 0,
+        kind: Kind::OnExit,
+    }
+}
+
 /// Call one consumed entry with the signature its registration kind implies.
 fn call(entry: Entry) {
     #[cfg(target_os = "none")]
@@ -147,6 +169,16 @@ fn call(entry: Entry) {
             // `extern "C" fn(*mut c_void)`; `arg` is the word supplied at the same time.
             let handler: extern "C" fn(*mut c_void) = unsafe { core::mem::transmute(entry.func) };
             handler(entry.arg as *mut c_void);
+        }
+        Kind::OnExit => {
+            // SAFETY: only `on_exit` stores this address and it registered an
+            // `extern "C" fn(c_int, *mut c_void)`; `arg` is the word supplied at the same time.
+            let handler: extern "C" fn(c_int, *mut c_void) =
+                unsafe { core::mem::transmute(entry.func) };
+            handler(
+                EXIT_STATUS.load(Ordering::Acquire),
+                entry.arg as *mut c_void,
+            );
         }
     }
 }
@@ -199,6 +231,15 @@ pub(crate) fn register_cxa(
     REGISTRY.register(cxa_entry(handler, arg, dso))
 }
 
+/// Register one `on_exit` handler in the process registry.
+#[allow(dead_code)] // the target export and the unit tests drive the registry through `Registry`
+pub(crate) fn register_on_exit(
+    handler: Option<extern "C" fn(c_int, *mut c_void)>,
+    arg: *mut c_void,
+) -> Result<(), Errno> {
+    REGISTRY.register(on_exit_entry(handler, arg))
+}
+
 /// Map a table result to the C convention: 0 on success, -1 with `ENOMEM` on failure.
 pub(crate) fn status(result: Result<(), Errno>) -> c_int {
     crate::ffi::ret::unit(result)
@@ -220,6 +261,16 @@ pub extern "C" fn __cxa_atexit(
     dso: *mut c_void,
 ) -> c_int {
     status(register_cxa(handler, arg, dso))
+}
+
+/// `on_exit(3)`: register a handler that receives the process status.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub extern "C" fn on_exit(
+    handler: Option<extern "C" fn(c_int, *mut c_void)>,
+    arg: *mut c_void,
+) -> c_int {
+    status(register_on_exit(handler, arg))
 }
 
 /// The C++ ABI finaliser (`__cxa_finalize`); a NULL handle runs every handler.
