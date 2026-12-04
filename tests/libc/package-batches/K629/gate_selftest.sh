@@ -120,7 +120,7 @@ esac
 if [ "${K629_STUB_NO_PIGZ:-0}" = 1 ] && [ "$package" = "pigz" ]; then
     :
 else
-    : >"$out/$arch/$package/src/$package"
+    printf '#!/bin/sh\nexit 0\n' >"$out/$arch/$package/src/$package"
     chmod +x "$out/$arch/$package/src/$package"
 fi
 if [ "${K629_STUB_FAIL:-}" = "$package" ]; then
