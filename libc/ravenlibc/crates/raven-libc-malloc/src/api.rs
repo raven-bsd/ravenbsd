@@ -49,6 +49,18 @@ impl<H: Heap, X: Platform> Api<H, X> {
         result
     }
 
+    /// `malloc_conceal(n)`.
+    pub fn malloc_conceal(&self, n: usize) -> usize {
+        if n > MAX_ALLOC {
+            return self.fail(raven_libc_abi::errno::ENOMEM);
+        }
+        let result = self.heap.malloc_conceal(n);
+        if result == 0 {
+            self.platform.set_errno(raven_libc_abi::errno::ENOMEM);
+        }
+        result
+    }
+
     /// `free(p)`; `NULL` is a no-op and leaves `errno` untouched.
     pub fn free(&self, p: usize) {
         if p == 0 {

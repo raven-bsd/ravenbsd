@@ -1,0 +1,124 @@
+Reason: platform: ksh builds through bin/package and its cross build needs host-run feature probes, a host mamake, PIE objects and the spawnveg output block removed; these are build-system adaptations, not libc patches
+Class: platform
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,50 @@
++# SPDX-License-Identifier: BSD-3-Clause
++# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++#
++# libc-world make adapter for ksh. ksh builds through bin/package, not GNU
++# make, and its cross-build needs a native package for the tools and feature
++# results that must run on the build host. This target builds that native
++# package, seeds the target view with the results that cannot run on the
++# target, builds ksh with the Raven compiler, and installs into DESTDIR.
++
++RAVEN_CC = $(CC)
++HOST_CC = $(CC_FOR_BUILD)
++TARGET = $(shell CC=$(RAVEN_CC) bin/package host type 2>/dev/null)
++HOST = $(shell CC=$(HOST_CC) bin/package host type 2>/dev/null)
++TOOLS = crossexec dylink iffe mamake mamprobe mkdeps mkreq mkreq-maplib mktest mprobe probe proto regress
++
++all:
++	chmod +x bin/raven-cc-ksh
++	mkdir -p bin arch/$(HOST)/bin
++	$(HOST_CC) -O -o bin/mamake src/cmd/INIT/mamake.c
++	PATH="$(CURDIR)/bin:$(CURDIR)/arch/$(HOST)/bin:$$PATH" CC="$(HOST_CC)" bin/package make
++	rm -rf arch/$(TARGET)
++	mkdir -p arch/$(TARGET)/bin
++	for tool in $(TOOLS); do cp -a "arch/$(HOST)/bin/$$tool" "arch/$(TARGET)/bin/$$tool"; done
++	cp -a arch/$(HOST)/src arch/$(TARGET)/src
++	find arch/$(TARGET)/src -type f \( -name '*.o' -o -name '*.a' \) -delete
++	rm -f arch/$(TARGET)/src/cmd/ksh93/ksh arch/$(TARGET)/src/cmd/ksh93/shcomp arch/$(TARGET)/src/cmd/builtin/pty
++	rm -f arch/$(TARGET)/src/lib/libast/FEATURE/tty arch/$(TARGET)/src/lib/libast/ast_tty.h
++	rm -f arch/$(TARGET)/src/lib/libast/FEATURE/lib arch/$(TARGET)/src/lib/libast/ast_lib.h
++	rm -f arch/$(TARGET)/src/lib/libast/FEATURE/map arch/$(TARGET)/src/lib/libast/ast_map.h
++	rm -f arch/$(TARGET)/src/cmd/ksh93/FEATURE/math
++	cd arch/$(TARGET)/src/lib/libast && \
++		RAVEN_CC="$(RAVEN_CC)" DEFPATH=/bin:/usr/bin \
++		PATH="$(CURDIR)/arch/$(TARGET)/bin:$(CURDIR)/bin:$$PATH" \
++		"$(CURDIR)/arch/$(TARGET)/bin/iffe" -v -X ast -X std \
++		-c "$(CURDIR)/bin/raven-cc-ksh -D_BLD_DLL -fPIC -D_BLD_ast -Os -fno-strict-aliasing" \
++		run "$(CURDIR)/src/lib/libast/features/lib" >/dev/null
++	cd arch/$(TARGET)/src/lib/libast && \
++		"$(HOST_CC)" -I. -I"$(CURDIR)/src/lib/libast" -Icomp -I"$(CURDIR)/src/lib/libast/comp" \
++		-Iinclude -I"$(CURDIR)/src/lib/libast/include" -Istd -I"$(CURDIR)/src/lib/libast/std" \
++		-o "$(CURDIR)/bin/ksh-map" "$(CURDIR)/src/lib/libast/features/map.c" && \
++		"$(CURDIR)/bin/ksh-map" > FEATURE/map
++	PATH="$(CURDIR)/bin:$(CURDIR)/arch/$(TARGET)/bin:$$PATH" \
++		CC="$(CURDIR)/bin/raven-cc-ksh" RAVEN_CC="$(RAVEN_CC)" bin/package make
++
++install:
++	PATH="$(CURDIR)/bin:$(CURDIR)/arch/$(TARGET)/bin:$$PATH" \
++		CC="$(CURDIR)/bin/raven-cc-ksh" RAVEN_CC="$(RAVEN_CC)" \
++		bin/package install "$(DESTDIR)$(PREFIX)"
++
++.PHONY: all install
+--- /dev/null
++++ b/bin/raven-cc-ksh
+@@ -0,0 +1,21 @@
++#!/bin/sh
++# SPDX-License-Identifier: BSD-3-Clause
++# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++#
++# ksh and libast build position-dependent objects, but libc-world links PIE.
++# Compile with -fPIE so its one-step compiler probes and the final link agree,
++# and restore the execute bit that the libc-world wrapper removes so
++# bin/package's test -x probes see a compiler result.
++
++out=
++prev=
++for arg in "$@"; do
++  if [ "$prev" = "-o" ]; then out=$arg; fi
++  prev=$arg
++done
++"${RAVEN_CC:?}" -fPIE "$@"
++rc=$?
++if [ "$rc" -eq 0 ] && [ -n "$out" ] && [ -f "$out" ]; then
++  chmod +x "$out"
++fi
++exit "$rc"
+--- a/src/lib/libast/features/lib
++++ b/src/lib/libast/features/lib
+@@ -429,21 +429,5 @@ std	strtol note{ stuck with standard strtol }end nostatic{
+ 	int main(void) { printf(""); return (atol("1") + strtol("1",NULL,0)) != 0; }
+ }end
+ 
+-tst	- output{
+-	int
+-	main(void)
+-	{
+-	#if _lib_posix_spawn || _lib_spawn_mode || _lib_spawn && _hdr_spawn && _mem_pgroup_inheritance
+-		printf("#if !_AST_no_spawnveg\n");
+-		printf("#define _use_spawnveg	1\n");
+-		printf("#endif\n");
+-		printf("\n");
+-	#endif
+-
+-		return 0;
+-	}
+-
+-}end fail{
+-	echo "$0: Output block failed to compile. Export IFFEFLAGS=-d1 to debug." >&2
+-	exit 1
+-}end
++# The spawnveg selection above needs a runnable target; without it the
++# fork/exec fallback is used, which is correct for a cross build.
+--- a/src/lib/libast/sfio/sfcvt.c
++++ b/src/lib/libast/sfio/sfcvt.c
+@@ -46,7 +46,7 @@ static char		*Zero = "0";
+ #define isnanl(n)	(memcmp(&n,&_Sflnan,sizeof(n))==0)
+ #endif
+ #else
+-#if !_lib_isnanl
++#if !_lib_isnanl || defined(__ravenbsd__)
+ #undef	isnanl
+ #define isnanl(n)	isnan(n)
+ #elif defined(__HAIKU__) && __STDC_VERSION__ >= 199901L
+--- a/src/lib/libast/std/wctype.h
++++ b/src/lib/libast/std/wctype.h
+@@ -16,4 +16,5 @@
+ *                  Martijn Dekker <martijn@inlv.org>                   *
+ *                                                                      *
+ ***********************************************************************/
++#include <wchar.h>
+ #include <ast_wctype.h>

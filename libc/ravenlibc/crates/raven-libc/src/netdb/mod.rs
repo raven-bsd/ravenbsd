@@ -68,5 +68,8 @@ pub(crate) mod ns_skiprr;
 pub(crate) mod ntohl;
 pub(crate) mod ntohs;
 pub(crate) mod res_init;
+pub(crate) mod res_mkquery;
 pub(crate) mod res_query;
+pub(crate) mod res_search;
+pub(crate) mod res_send;
 pub(crate) mod res_state;

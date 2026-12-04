@@ -1,0 +1,121 @@
+Reason: platform: RavenBSD has no libcap-ng package, so the Linux capability-retention path is not configured and OpenVPN builds without it instead of failing the configure step
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -751,20 +751,11 @@
+ fi
+ 
+ dnl
+-dnl Depend on libcap-ng on Linux
++dnl RavenBSD has no libcap-ng, so the Linux capability-retention path is not built.
+ dnl
+ case "$host" in
+ 	*-*-linux*)
+-		PKG_CHECK_MODULES([LIBCAPNG],
+-				  [libcap-ng],
+-				  [],
+-				  [AC_MSG_ERROR([libcap-ng package not found. Is the development package and pkg-config ${pkg_config_found} installed?])]
+-		)
+ 		AC_CHECK_HEADER([sys/prctl.h],,[AC_MSG_ERROR([sys/prctl.h not found!])])
+-
+-		OPTIONAL_LIBCAPNG_CFLAGS="${LIBCAPNG_CFLAGS}"
+-		OPTIONAL_LIBCAPNG_LIBS="${LIBCAPNG_LIBS}"
+-		AC_DEFINE(HAVE_LIBCAPNG, 1, [Enable libcap-ng support])
+ 	;;
+ esac
+ 
+--- a/configure
++++ b/configure
+@@ -16885,79 +16885,6 @@
+ 
+ case "$host" in
+ 	*-*-linux*)
+-
+-pkg_failed=no
+-{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for libcap-ng" >&5
+-printf %s "checking for libcap-ng... " >&6; }
+-
+-if test -n "$LIBCAPNG_CFLAGS"; then
+-    pkg_cv_LIBCAPNG_CFLAGS="$LIBCAPNG_CFLAGS"
+- elif test -n "$PKG_CONFIG"; then
+-    if test -n "$PKG_CONFIG" && \
+-    { { printf "%s\n" "$as_me:${as_lineno-$LINENO}: \$PKG_CONFIG --exists --print-errors \"libcap-ng\""; } >&5
+-  ($PKG_CONFIG --exists --print-errors "libcap-ng") 2>&5
+-  ac_status=$?
+-  printf "%s\n" "$as_me:${as_lineno-$LINENO}: \$? = $ac_status" >&5
+-  test $ac_status = 0; }; then
+-  pkg_cv_LIBCAPNG_CFLAGS=`$PKG_CONFIG --cflags "libcap-ng" 2>/dev/null`
+-		      test "x$?" != "x0" && pkg_failed=yes
+-else
+-  pkg_failed=yes
+-fi
+- else
+-    pkg_failed=untried
+-fi
+-if test -n "$LIBCAPNG_LIBS"; then
+-    pkg_cv_LIBCAPNG_LIBS="$LIBCAPNG_LIBS"
+- elif test -n "$PKG_CONFIG"; then
+-    if test -n "$PKG_CONFIG" && \
+-    { { printf "%s\n" "$as_me:${as_lineno-$LINENO}: \$PKG_CONFIG --exists --print-errors \"libcap-ng\""; } >&5
+-  ($PKG_CONFIG --exists --print-errors "libcap-ng") 2>&5
+-  ac_status=$?
+-  printf "%s\n" "$as_me:${as_lineno-$LINENO}: \$? = $ac_status" >&5
+-  test $ac_status = 0; }; then
+-  pkg_cv_LIBCAPNG_LIBS=`$PKG_CONFIG --libs "libcap-ng" 2>/dev/null`
+-		      test "x$?" != "x0" && pkg_failed=yes
+-else
+-  pkg_failed=yes
+-fi
+- else
+-    pkg_failed=untried
+-fi
+-
+-
+-
+-if test $pkg_failed = yes; then
+-        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+-printf "%s\n" "no" >&6; }
+-
+-if $PKG_CONFIG --atleast-pkgconfig-version 0.20; then
+-        _pkg_short_errors_supported=yes
+-else
+-        _pkg_short_errors_supported=no
+-fi
+-        if test $_pkg_short_errors_supported = yes; then
+-	        LIBCAPNG_PKG_ERRORS=`$PKG_CONFIG --short-errors --print-errors --cflags --libs "libcap-ng" 2>&1`
+-        else
+-	        LIBCAPNG_PKG_ERRORS=`$PKG_CONFIG --print-errors --cflags --libs "libcap-ng" 2>&1`
+-        fi
+-	# Put the nasty error message in config.log where it belongs
+-	echo "$LIBCAPNG_PKG_ERRORS" >&5
+-
+-	as_fn_error $? "libcap-ng package not found. Is the development package and pkg-config ${pkg_config_found} installed?" "$LINENO" 5
+-
+-elif test $pkg_failed = untried; then
+-        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+-printf "%s\n" "no" >&6; }
+-	as_fn_error $? "libcap-ng package not found. Is the development package and pkg-config ${pkg_config_found} installed?" "$LINENO" 5
+-
+-else
+-	LIBCAPNG_CFLAGS=$pkg_cv_LIBCAPNG_CFLAGS
+-	LIBCAPNG_LIBS=$pkg_cv_LIBCAPNG_LIBS
+-        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+-printf "%s\n" "yes" >&6; }
+-
+-fi
+ 		ac_fn_c_check_header_compile "$LINENO" "sys/prctl.h" "ac_cv_header_sys_prctl_h" "$ac_includes_default"
+ if test "x$ac_cv_header_sys_prctl_h" = xyes
+ then :
+@@ -16966,12 +16893,6 @@
+   as_fn_error $? "sys/prctl.h not found!" "$LINENO" 5
+ fi
+ 
+-
+-		OPTIONAL_LIBCAPNG_CFLAGS="${LIBCAPNG_CFLAGS}"
+-		OPTIONAL_LIBCAPNG_LIBS="${LIBCAPNG_LIBS}"
+-
+-printf "%s\n" "#define HAVE_LIBCAPNG 1" >>confdefs.h
+-
+ 	;;
+ esac
+ 

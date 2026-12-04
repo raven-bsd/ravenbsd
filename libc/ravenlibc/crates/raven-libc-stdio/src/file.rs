@@ -331,6 +331,12 @@ impl<E: Env> File<E> {
         self.st().fd
     }
 
+    /// The whole buffer region `[UNGET area | buffer]`, for the shell's `__freadptr`.
+    #[must_use]
+    pub fn region(&self) -> &[u8] {
+        self.st().buffer.bytes()
+    }
+
     /// Whether this is one of the permanent standard streams.
     #[must_use]
     pub fn is_perm(&self) -> bool {

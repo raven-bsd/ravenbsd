@@ -1,0 +1,16 @@
+Reason: platform: the libc-world cargo builder installs the binary named after the world row (helix) from the target release directory, but helix-term only declares the upstream hx binary target; declare the row-named binary over the same entry point and keep hx unchanged
+Class: platform
+--- a/helix-term/Cargo.toml
++++ b/helix-term/Cargo.toml
+@@ -39,6 +39,10 @@
+ [[bin]]
+ name = "hx"
+ path = "src/main.rs"
+ 
++[[bin]]
++name = "helix"
++path = "src/main.rs"
++
+ [dependencies]
+ helix-stdx = { path = "../helix-stdx" }
+ helix-core = { path = "../helix-core" }

@@ -248,6 +248,7 @@ pub unsafe extern "C" fn mktime_z(handle: *mut TzHandle, tm: *mut AbiTm) -> c_lo
     }
 }
 
+mod adjfreq;
 pub(crate) mod alarm;
 mod asctime;
 mod asctime_r;
@@ -261,7 +262,9 @@ mod getdate;
 mod localtime;
 mod nanosleep;
 mod setitimer;
+mod settimeofday;
 mod strftime;
+mod strftime_z;
 mod time;
 mod timer_create;
 mod timer_getoverrun;

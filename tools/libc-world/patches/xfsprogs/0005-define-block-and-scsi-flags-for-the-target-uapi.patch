@@ -1,0 +1,20 @@
+Reason: platform: the target block and SCSI headers omit the BLKIOMIN/BLKIOOPT ioctl numbers and SG_INFO_CHECK flag that Raid scrub reads; the names and values are the published Linux ABI
+Class: platform
+--- a/scrub/disk.c
++++ b/scrub/disk.c
+@@ -23,6 +23,15 @@
+ #ifndef BLKROTATIONAL
+ # define BLKROTATIONAL	_IO(0x12, 126)
+ #endif
++#ifndef BLKIOMIN
++# define BLKIOMIN	_IO(0x12, 120)
++#endif
++#ifndef BLKIOOPT
++# define BLKIOOPT	_IO(0x12, 121)
++#endif
++#ifndef SG_INFO_CHECK
++# define SG_INFO_CHECK	0x1
++#endif
+ 
+ /*
+  * Disk Abstraction

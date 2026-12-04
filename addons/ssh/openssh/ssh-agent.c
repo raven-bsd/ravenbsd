@@ -187,7 +187,7 @@ int locked = 0;
 u_char lock_pwhash[LOCK_SIZE];
 u_char lock_salt[LOCK_SALT_SIZE];
 
-extern char *__progname;
+extern const char *__progname;
 
 /* Default lifetime in seconds (0 == forever) */
 static int lifetime = 0;
