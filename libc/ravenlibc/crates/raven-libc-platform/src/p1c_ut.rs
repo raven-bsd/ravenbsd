@@ -236,6 +236,22 @@ fn a_blocking_socket_read_waits_and_retries_after_eagain() {
 }
 
 #[test]
+fn fifo_open_is_classified_as_pipe() {
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.node(
+        b"/fifo",
+        b"",
+        raven_proto_fs::S_IFIFO | 0o600,
+        OfdKind::Pipe,
+    );
+    let platform = Platform::new(fake);
+    let fd = platform.open(b"/fifo", 0, 0).expect("fifo open");
+    assert_eq!(platform.get(fd).expect("fd").kind(), OfdKind::Pipe);
+    assert_eq!(platform.close(fd), Ok(()));
+}
+
+#[test]
 fn closing_a_pipe_fd_uses_handle_close() {
     let platform = platform();
     let fd = platform.open(b"/a", 0, 0).expect("open");

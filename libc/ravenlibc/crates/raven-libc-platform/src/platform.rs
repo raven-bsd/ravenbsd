@@ -261,7 +261,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             // would leak the end; `HANDLE_CLOSE` is the single close primitive for it.
             self.backend.handle_close(handle)
         } else {
-            self.backend.close(handle)
+            match self.backend.close(handle) {
+                // A handle-backed source whose OFD kind was not classified (or whose server is
+                // gone) still owns a kernel handle: `CLOSE` cannot release it.
+                Err(Errno::EBADF) => self.backend.handle_close(handle),
+                other => other,
+            }
         };
         match result {
             Err(Errno::EINTR) => Ok(()),
