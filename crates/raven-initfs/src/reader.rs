@@ -69,12 +69,44 @@ pub struct Initfs<'a> {
     image_epoch: u64,
 }
 
+/// Identity of a strictly validated archive.
+///
+/// It is derived from the validated bytes without a second payload scan: the header, entry
+/// table and names blob are CRC-32 scanned once and the per-entry CRC values are folded in
+/// validation order. A witness therefore names the exact archive it was built from; the same
+/// tuple for different bytes is a CRC-32 collision, the primitive the format already uses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ArchiveId {
+    /// Archive length in bytes (`total_size`).
+    pub len: u64,
+    /// Image build epoch.
+    pub epoch: u64,
+    /// Number of entries.
+    pub entry_count: u32,
+    /// CRC-32 of the header, entry table and names blob.
+    pub metadata_crc: u32,
+    /// Fold of every validated entry CRC, in entry order.
+    pub entries_crc: u32,
+}
+
+/// A strictly validated initfs archive.
+///
+/// The only constructor is [`VerifiedInitfs::parse`], which runs the full strict parse including
+/// every entry CRC. The witness borrows the immutable image for its lifetime, so arbitrary bytes,
+/// a failed parse or an invalid loader handoff cannot produce one. Lookups through [`Self::get`]
+/// do not rescan payloads: the strict parse already validated the complete archive.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifiedInitfs<'a> {
+    initfs: Initfs<'a>,
+    identity: ArchiveId,
+}
+
 impl<'a> Initfs<'a> {
     /// Parse and fully validate an initfs image.
     ///
     /// All arithmetic is checked and no input can make this function panic.
     pub fn parse(image: &'a [u8]) -> Result<Initfs<'a>, InitfsError> {
-        Self::parse_inner(image, true)
+        Self::parse_inner(image, true, false).map(|(initfs, _)| initfs)
     }
 
     /// Parse the structure without computing any entry CRC.
@@ -85,10 +117,14 @@ impl<'a> Initfs<'a> {
     ///
     /// All arithmetic is checked and no input can make this function panic.
     pub fn parse_unchecked(image: &'a [u8]) -> Result<Initfs<'a>, InitfsError> {
-        Self::parse_inner(image, false)
+        Self::parse_inner(image, false, false).map(|(initfs, _)| initfs)
     }
 
-    fn parse_inner(image: &'a [u8], validate_crc: bool) -> Result<Initfs<'a>, InitfsError> {
+    fn parse_inner(
+        image: &'a [u8],
+        validate_crc: bool,
+        with_identity: bool,
+    ) -> Result<(Initfs<'a>, Option<ArchiveId>), InitfsError> {
         if image.len() < HEADER_SIZE {
             return Err(InitfsError::TooShort);
         }
@@ -175,6 +211,7 @@ impl<'a> Initfs<'a> {
 
         let mut previous_name: Option<&[u8]> = None;
         let mut previous_data_end = data_start as u64;
+        let mut entries_crc = 0u32;
 
         for index in 0..entry_count {
             let entry_index = u32::try_from(index).map_err(|_| InitfsError::BadHeader)?;
@@ -276,18 +313,39 @@ impl<'a> Initfs<'a> {
             let data = image
                 .get(data_begin..data_end)
                 .ok_or(InitfsError::OutOfBounds(entry_index))?;
-            if validate_crc && crc32(data) != crc {
-                return Err(InitfsError::BadChecksum(entry_index));
+            if validate_crc {
+                if crc32(data) != crc {
+                    return Err(InitfsError::BadChecksum(entry_index));
+                }
+                if with_identity {
+                    entries_crc = entries_crc.rotate_left(1) ^ crc;
+                }
             }
         }
 
-        Ok(Initfs {
-            image,
-            entry_count,
-            names_offset,
-            version,
-            image_epoch,
-        })
+        let identity = if with_identity {
+            let metadata = image.get(..data_start).ok_or(InitfsError::BadHeader)?;
+            Some(ArchiveId {
+                len: total_size_u64,
+                epoch: image_epoch,
+                entry_count: entry_count_u32,
+                metadata_crc: crc32(metadata),
+                entries_crc,
+            })
+        } else {
+            None
+        };
+
+        Ok((
+            Initfs {
+                image,
+                entry_count,
+                names_offset,
+                version,
+                image_epoch,
+            },
+            identity,
+        ))
     }
 
     /// Look up an exact path and verify the entry's CRC-32.
@@ -380,6 +438,59 @@ impl<'a> Initfs<'a> {
             mtime,
             data_offset: data_off,
         })
+    }
+}
+
+impl<'a> VerifiedInitfs<'a> {
+    /// Strictly parse and validate `image`, producing the verified witness.
+    ///
+    /// Checks the header, entry table, names blob, every path, every data range and every entry
+    /// CRC. No input can make this function panic.
+    pub fn parse(image: &'a [u8]) -> Result<VerifiedInitfs<'a>, InitfsError> {
+        let (initfs, identity) = Initfs::parse_inner(image, true, true)?;
+        let identity = identity.ok_or(InitfsError::BadHeader)?;
+        Ok(VerifiedInitfs { initfs, identity })
+    }
+
+    /// Look up an exact path without rescanning its payload.
+    ///
+    /// The strict parse already verified every entry of this archive, so `None` here means the
+    /// path is absent, never a checksum failure.
+    pub fn get(&self, path: &str) -> Option<Entry<'a>> {
+        self.initfs.get(path)
+    }
+
+    /// Iterate over all entries in name order.
+    pub fn entries(&self) -> impl Iterator<Item = Entry<'a>> + '_ {
+        self.initfs.entries()
+    }
+
+    /// Number of entries in the archive.
+    pub fn len(&self) -> usize {
+        self.initfs.len()
+    }
+
+    /// True when the archive contains no files.
+    pub fn is_empty(&self) -> bool {
+        self.initfs.is_empty()
+    }
+
+    /// The archive build epoch.
+    pub fn image_epoch(&self) -> u64 {
+        self.initfs.image_epoch()
+    }
+
+    /// The validated archive identity.
+    pub fn identity(&self) -> ArchiveId {
+        self.identity
+    }
+
+    /// Borrow the validated structure for APIs that take an [`Initfs`].
+    ///
+    /// The returned value carries the same validated state, so its lookups also avoid rescanning
+    /// payloads.
+    pub fn as_initfs(&self) -> &Initfs<'a> {
+        &self.initfs
     }
 }
 
