@@ -96,7 +96,7 @@ def main() -> int:
     try:
         if args.monitor:
             args.port = discover_ports(
-                args.monitor, time.monotonic() + 30.0
+                args.monitor, time.monotonic() + 120.0
             )[23100]
         # The one-shot guest service starts before netd finishes the 10.0.2.15 lease;
         # wait for the boot to settle so the first hostfwd connection reaches the listener.
