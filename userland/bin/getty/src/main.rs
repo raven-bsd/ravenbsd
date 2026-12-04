@@ -174,6 +174,13 @@ mod program {
         stdin: Handle,
     ) -> Result<Handle, SpawnError> {
         let fdmap = [(0i32, stdin.0)];
+        let meta = [raven_rt::spawn::SpawnFd {
+            fd: 0,
+            handle: stdin.0,
+            kind: 2, // OfdKind::Tty: getty hands the session a pty slave
+            status: 2,
+            event: 0,
+        }];
         let zero = [0u8; 128];
         let attributes = SpawnAttributes {
             fdmap: &fdmap,
@@ -185,7 +192,7 @@ mod program {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
-                spawn_image_with_fdmap(&image, path, options, &fdmap, &mut RtSys)
+                spawn_image_with_fdmap(&image, path, options, &meta, &mut RtSys)
             }
             Err(error) => Err(error),
         }

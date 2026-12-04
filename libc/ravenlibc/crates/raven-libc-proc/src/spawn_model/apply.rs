@@ -19,6 +19,12 @@ pub struct FdEntry {
     pub fd: i32,
     /// Scheme handle.
     pub handle: u32,
+    /// OFD kind byte, the `FdMap` encoding.
+    pub kind: u8,
+    /// Access mode and status bits from the parent's open-file description.
+    pub status: u32,
+    /// Scheme notification event handle, or zero.
+    pub event: u32,
     /// Whether the descriptor closes at exec.
     pub cloexec: bool,
 }
@@ -86,9 +92,27 @@ pub fn apply_actions(
         .map(|entry| FdMapEntry {
             fd: entry.fd,
             handle: entry.handle,
+            kind: entry.kind,
+            status: spawn_status(entry.fd, entry.status),
+            event: entry.event,
         })
         .collect();
     Ok(scratch)
+}
+
+/// Status bits to carry into a spawned child for descriptor `fd`.
+///
+/// The SSH server marks its channel descriptors non-blocking for the parent's event loop; the
+/// child's stdin/stdout/stderr are the same channels, so inheriting `O_NONBLOCK` makes a
+/// multi-megabyte stream fail with `EAGAIN` instead of blocking. This mirrors
+/// `raven_libc_platform::fd::inherit::exec_status` for the `posix_spawn` path; the child's table
+/// is its own copy, so clearing the bit here does not change the parent's description.
+fn spawn_status(fd: i32, status: u32) -> u32 {
+    if (0..=2).contains(&fd) {
+        status & !(raven_libc_abi::fcntl::O_NONBLOCK as u32)
+    } else {
+        status
+    }
 }
 
 fn apply_inner(
@@ -112,6 +136,9 @@ fn apply_inner(
                     FdEntry {
                         fd: *fd,
                         handle,
+                        kind: 0,
+                        status: u32::try_from(*oflag & 0o3).unwrap_or_default(),
+                        event: 0,
                         cloexec: false,
                     },
                 );
@@ -127,6 +154,9 @@ fn apply_inner(
                     FdEntry {
                         fd: *newfd,
                         handle: source.handle,
+                        kind: source.kind,
+                        status: source.status,
+                        event: source.event,
                         cloexec: false,
                     },
                 );

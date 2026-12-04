@@ -68,6 +68,9 @@ fn entry(fd: i32, handle: u32, cloexec: bool) -> FdEntry {
     FdEntry {
         fd,
         handle,
+        kind: 255,
+        status: 2,
+        event: 0,
         cloexec,
     }
 }
@@ -80,7 +83,16 @@ fn open_records_a_temp_and_replaces_the_fd() {
     let table = vec![entry(3, 1, true)];
     let scratch = apply_actions(&table, b"/", false, &actions, &mut env).expect("apply");
     assert_eq!(scratch.temp_handles, vec![9]);
-    assert_eq!(scratch.fdmap, vec![FdMapEntry { fd: 3, handle: 9 }]);
+    assert_eq!(
+        scratch.fdmap,
+        vec![FdMapEntry {
+            fd: 3,
+            handle: 9,
+            kind: 0,
+            status: 0,
+            event: 0,
+        }]
+    );
     assert!(env.closed.is_empty());
 }
 
@@ -104,10 +116,7 @@ fn dup2_copies_and_clears_cloexec() {
     let scratch = apply_actions(&table, b"/", false, &actions, &mut env).expect("apply");
     assert_eq!(
         scratch.fdmap,
-        vec![
-            FdMapEntry { fd: 1, handle: 7 },
-            FdMapEntry { fd: 5, handle: 7 }
-        ]
+        vec![FdMapEntry::new(1, 7), FdMapEntry::new(5, 7)]
     );
 }
 
@@ -118,7 +127,7 @@ fn dup2_to_the_same_fd_still_clears_cloexec() {
     actions.add_dup2(1, 1).expect("dup2");
     let table = vec![entry(1, 7, true)];
     let scratch = apply_actions(&table, b"/", false, &actions, &mut env).expect("apply");
-    assert_eq!(scratch.fdmap, vec![FdMapEntry { fd: 1, handle: 7 }]);
+    assert_eq!(scratch.fdmap, vec![FdMapEntry::new(1, 7)]);
 }
 
 #[test]
@@ -139,7 +148,7 @@ fn close_of_a_free_fd_is_a_no_op() {
     actions.add_close(99).expect("close");
     let scratch =
         apply_actions(&[entry(1, 7, false)], b"/", false, &actions, &mut env).expect("apply");
-    assert_eq!(scratch.fdmap, vec![FdMapEntry { fd: 1, handle: 7 }]);
+    assert_eq!(scratch.fdmap, vec![FdMapEntry::new(1, 7)]);
 }
 
 #[test]
@@ -220,7 +229,7 @@ fn closefrom_drops_high_fds() {
     actions.add_closefrom(10).expect("closefrom");
     let table = vec![entry(9, 1, false), entry(10, 2, false), entry(11, 3, false)];
     let scratch = apply_actions(&table, b"/", false, &actions, &mut env).expect("apply");
-    assert_eq!(scratch.fdmap, vec![FdMapEntry { fd: 9, handle: 1 }]);
+    assert_eq!(scratch.fdmap, vec![FdMapEntry::new(9, 1)]);
 }
 
 #[test]
@@ -239,7 +248,16 @@ fn an_open_after_cloexec_default_survives() {
     actions.add_open(3, b"/dev/null", 0, 0).expect("open");
     let table = vec![entry(1, 7, false)];
     let scratch = apply_actions(&table, b"/", true, &actions, &mut env).expect("apply");
-    assert_eq!(scratch.fdmap, vec![FdMapEntry { fd: 3, handle: 9 }]);
+    assert_eq!(
+        scratch.fdmap,
+        vec![FdMapEntry {
+            fd: 3,
+            handle: 9,
+            kind: 0,
+            status: 0,
+            event: 0,
+        }]
+    );
 }
 
 #[test]
@@ -260,9 +278,9 @@ fn the_fdmap_is_sorted_by_fd() {
     assert_eq!(
         scratch.fdmap,
         vec![
-            FdMapEntry { fd: 2, handle: 2 },
-            FdMapEntry { fd: 5, handle: 3 },
-            FdMapEntry { fd: 7, handle: 1 }
+            FdMapEntry::new(2, 2),
+            FdMapEntry::new(5, 3),
+            FdMapEntry::new(7, 1)
         ]
     );
 }
@@ -272,4 +290,55 @@ fn an_empty_cwd_becomes_root() {
     let mut env = FakeEnv::new(vec![]);
     let scratch = apply_actions(&[], b"", false, &FileActions::new(), &mut env).expect("apply");
     assert_eq!(scratch.cwd, b"/".to_vec());
+}
+
+#[test]
+fn spawn_map_carries_the_parent_ofd_kind_status_and_event() {
+    let mut env = FakeEnv::new(vec![]);
+    let table = vec![FdEntry {
+        fd: 0,
+        handle: 7,
+        kind: 4,
+        status: 0,
+        event: 9,
+        cloexec: false,
+    }];
+    let scratch = apply_actions(&table, b"/", false, &FileActions::new(), &mut env).expect("apply");
+    assert_eq!(
+        scratch.fdmap,
+        vec![FdMapEntry {
+            fd: 0,
+            handle: 7,
+            kind: 4,
+            status: 0,
+            event: 9,
+        }]
+    );
+}
+
+#[test]
+fn spawn_clears_nonblock_on_standard_descriptors_only() {
+    let mut env = FakeEnv::new(vec![]);
+    let nonblock = raven_libc_abi::fcntl::O_NONBLOCK as u32;
+    let table = vec![
+        FdEntry {
+            fd: 0,
+            handle: 7,
+            kind: 4,
+            status: nonblock,
+            event: 0,
+            cloexec: false,
+        },
+        FdEntry {
+            fd: 3,
+            handle: 8,
+            kind: 4,
+            status: nonblock,
+            event: 0,
+            cloexec: false,
+        },
+    ];
+    let scratch = apply_actions(&table, b"/", false, &FileActions::new(), &mut env).expect("apply");
+    assert_eq!(scratch.fdmap[0].status, 0);
+    assert_eq!(scratch.fdmap[1].status, nonblock);
 }

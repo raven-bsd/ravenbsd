@@ -1,28 +1,30 @@
-Reason: platform: FreeBSD contrib/libcxxrt has no build system; add a Build.sh that compiles the ABI sources and the bundled ELF demangler with the Raven C/C++ drivers and an Install.sh that stages libcxxrt.a and cxxabi.h
+Reason: platform: FreeBSD contrib/libcxxrt has no build system; add a Build.sh that compiles the ABI sources and the bundled ELF demangler with the Raven C/C++ drivers, links the shared libcxxrt.so.1 ABI library, and an Install.sh that stages the shared library, the static archive and cxxabi.h
 Class: platform
 --- /dev/null
 +++ b/Build.sh
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,19 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: BSD-2-Clause
 +# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 +#
 +# RavenBSD: libcxxrt has no build system in contrib; compile the ABI sources
-+# with the Raven C++ driver and archive them. The sources use only C headers
-+# and the local cxxabi/typeinfo headers, so -nostdinc++ is safe.
++# with the Raven C++ driver, link the shared ABI library, and keep a static
++# archive for build-time consumers.
 +set -eu
 +CXX=${CXX:-c++}
++CC=${CC:-cc}
 +AR=${AR:-ar}
 +for f in auxhelper.cc dynamic_cast.cc exception.cc guard.cc memory.cc \
 +         stdexcept.cc terminate.cc typeinfo.cc; do
-+    $CXX -std=c++17 -O2 -D__ELF__=1 -nostdinc++ -I. -c "$f" -o "${f%.cc}.o"
++    $CXX -std=c++17 -O2 -fPIC -D__ELF__=1 -nostdinc++ -I. -c "$f" -o "${f%.cc}.o"
 +done
-+$CC -O2 -D__ELF__=1 -c libelftc_dem_gnu3.c -o libelftc_dem_gnu3.o
-+rm -f libcxxrt.a
++$CC -O2 -fPIC -D__ELF__=1 -c libelftc_dem_gnu3.c -o libelftc_dem_gnu3.o
++rm -f libcxxrt.a libcxxrt.so.1
 +$AR cr libcxxrt.a *.o
++$CC -shared -Wl,-soname,libcxxrt.so.1 -o libcxxrt.so.1 *.o
 --- /dev/null
 +++ b/Install.sh
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,11 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: BSD-2-Clause
 +# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
@@ -30,5 +32,7 @@ Class: platform
 +DESTDIR=${DESTDIR:?}
 +PREFIX=${PREFIX:-/usr}
 +install -d "$DESTDIR$PREFIX/lib" "$DESTDIR$PREFIX/include/c++/v1"
++install -m 0755 libcxxrt.so.1 "$DESTDIR$PREFIX/lib/"
++ln -sf libcxxrt.so.1 "$DESTDIR$PREFIX/lib/libcxxrt.so"
 +install -m 0644 libcxxrt.a "$DESTDIR$PREFIX/lib/"
 +install -m 0644 cxxabi.h "$DESTDIR$PREFIX/include/c++/v1/"
