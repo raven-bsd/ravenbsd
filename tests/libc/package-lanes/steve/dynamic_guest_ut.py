@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+"""Unit tests for the K600-122 dynamic guest matrix helpers.
+
+Run with: python3 -m unittest tests/libc/package-lanes/steve/dynamic_guest_ut.py
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+sys.path.insert(0, str(HERE))
+import dynamic_guest as dg  # noqa: E402
+
+
+class GroupRowsTest(unittest.TestCase):
+    def test_splits_by_row_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            rows = []
+            for index in range(5):
+                path = base / f"r{index}"
+                path.write_bytes(b"x")
+                rows.append({"name": f"r{index}", "binary": path})
+            groups = dg.group_rows(rows, 2, 1 << 20)
+            self.assertEqual([len(group) for group in groups], [2, 2, 1])
+
+    def test_splits_by_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            rows = []
+            for index in range(3):
+                path = base / f"b{index}"
+                path.write_bytes(b"x" * 10)
+                rows.append({"name": f"b{index}", "binary": path})
+            groups = dg.group_rows(rows, 100, 15)
+            self.assertEqual([len(group) for group in groups], [1, 1, 1])
+
+    def test_uses_the_staged_payload_not_only_the_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            rows = []
+            for index in range(3):
+                path = base / f"p{index}"
+                path.write_bytes(b"x")
+                rows.append(
+                    {"name": f"p{index}", "binary": path, "payload_bytes": 40}
+                )
+            groups = dg.group_rows(rows, 100, 50)
+            self.assertEqual([len(group) for group in groups], [1, 1, 1])
+
+
+class ScriptTest(unittest.TestCase):
+    def test_script_interp_accepts_space_after_hashbang(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#! /usr/bin/perl\nprint 1;\n")
+            path = Path(handle.name)
+        try:
+            self.assertTrue(dg.is_script(path))
+            self.assertEqual(dg.script_interp(path), "/usr/bin/perl")
+        finally:
+            path.unlink()
+
+    def test_script_interp_without_space(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#!/bin/bash\necho hi\n")
+            path = Path(handle.name)
+        try:
+            self.assertEqual(dg.script_interp(path), "/bin/bash")
+        finally:
+            path.unlink()
+
+    def test_non_script_has_no_interp(self):
+        with tempfile.NamedTemporaryFile("wb", delete=False) as handle:
+            handle.write(b"\x7fELF")
+            path = Path(handle.name)
+        try:
+            self.assertFalse(dg.is_script(path))
+        finally:
+            path.unlink()
+
+
+class FakeSerial:
+    expect_after = dg.SerialLite.expect_after
+
+    def __init__(self, text: str):
+        self.text = text
+        self.deadline = time.monotonic() + 60
+        self.process = _Exited(0)
+
+    def drain(self) -> None:
+        return None
+
+
+class _Exited:
+    returncode = 0
+
+    def __init__(self, code: int = 0):
+        self.returncode = code
+
+    def poll(self):
+        return 0
+
+
+class ExpectAfterTest(unittest.TestCase):
+    def test_ignores_echo_before_the_offset(self):
+        serial = FakeSerial(
+            "echo K600-DONE-jq\nraven# real output\nK600-STATUS=127\nK600-DONE-jq\n"
+        )
+        pos = serial.text.index("K600-STATUS=")
+        end = dg.SerialLite.expect_after(
+            serial, pos, r"(?m)^K600-DONE-jq$", 1, "test"
+        )
+        self.assertLess(pos, end)
+        self.assertGreater(end, serial.text.index("K600-DONE-jq", pos))
+
+    def test_does_not_match_echo_before_offset(self):
+        serial = FakeSerial("K600-STATUS=0\nK600-DONE-x\n")
+        end = dg.SerialLite.expect_after(
+            serial, 0, r"(?m)^K600-DONE-x$", 1, "test"
+        )
+        expected = serial.text.index("K600-DONE-x") + len("K600-DONE-x")
+        self.assertEqual(end, expected)
+
+
+class TclCommandTest(unittest.TestCase):
+    def test_tcl_runs_a_script_file_not_an_invalid_option(self):
+        # tclsh8.6 has no -c option.  With -c it finds no startup script,
+        # treats the flag as an argument and enters the interactive loop, so
+        # the row never exits.  The documented form is `tclsh file`.
+        command = dg.COMMANDS["tcl"]
+        self.assertNotIn("-c ", command)
+        self.assertIn("/tmp/k600.tcl", command)
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_an_earlier_prompt_does_not_prove_the_shell_is_back(self):
+        serial = FakeSerial(
+            "raven# first command\napplication-specific initialization failed\n% "
+        )
+        start = len(serial.text)
+        self.assertFalse(dg.shell_is_back(serial, start, 1, "tcl"))
+
+    def test_a_fresh_prompt_proves_the_shell_is_back(self):
+        serial = FakeSerial("raven# first command\n% ^C\nraven# ")
+        start = serial.text.index("% ^C")
+        self.assertTrue(dg.shell_is_back(serial, start, 1, "tcl"))
+
+
+class MatrixRecordTest(unittest.TestCase):
+    def test_counts_and_sorted_rows(self):
+        args = type("Args", (), {"accel": "kvm", "smp": 2})()
+        rows = [
+            {"name": "z", "status": "pass"},
+            {"name": "a", "status": "fail"},
+            {"name": "m", "status": "deferred-artifact"},
+            {"name": "g", "status": "gate-fail"},
+        ]
+        record = dg.matrix_record("candidate", args, rows, 3)
+        self.assertEqual([row["name"] for row in record["rows"]], ["a", "g", "m", "z"])
+        self.assertEqual(record["built"], 1)
+        self.assertEqual(record["failed"], 1)
+        self.assertEqual(record["deferred_artifact"], 1)
+        self.assertEqual(record["gate_fail"], 1)
+        self.assertEqual(record["groups"], 3)
+
+    def test_write_matrix_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            dg.write_matrix(out, {"ticket": "K600-122", "rows": []})
+            loaded = __import__("json").loads((out / "guest-matrix.json").read_text())
+            self.assertEqual(loaded["ticket"], "K600-122")
+
+
+if __name__ == "__main__":
+    unittest.main()

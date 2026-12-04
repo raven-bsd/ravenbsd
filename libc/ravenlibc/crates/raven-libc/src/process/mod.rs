@@ -106,14 +106,24 @@ pub(crate) mod waitpid;
 /// table used to be hardcoded empty, so every `adddup2` returned `EBADF` even for an open
 /// standard descriptor.
 pub(crate) fn parent_fd_table() -> alloc::vec::Vec<raven_libc_proc::spawn_model::FdEntry> {
+    use raven_libc_platform::fd::inherit::{exec_status, kind_byte};
+
     let platform = crate::ffi::platform::global();
     let mut table = alloc::vec::Vec::new();
     let mut fd = 0;
     while fd < 1024 {
         if let Ok(ofd) = platform.get(fd) {
+            let event = if ofd.poll_signaled() {
+                ofd.poll_handle().0
+            } else {
+                0
+            };
             table.push(raven_libc_proc::spawn_model::FdEntry {
                 fd,
                 handle: ofd.handle().0,
+                kind: kind_byte(ofd.kind()),
+                status: exec_status(fd, ofd.status()),
+                event,
                 cloexec: platform.cloexec(fd).unwrap_or(false),
             });
         }
