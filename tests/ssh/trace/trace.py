@@ -131,19 +131,11 @@ class Console:
             time.sleep(0.1)
         return None
 
-    def snapshot(self) -> list[tuple[float, str]]:
-        with self.lock:
-            return list(self.lines)
-
     def marker(self, name: str) -> int | None:
         half = len(name) // 2
         self.send(f"M={name[:half]}; echo ${{M}}{name[half:]}")
         found = self.wait(name, 15)
         return found[0] if found else None
-
-    def slice(self, begin: int, end: int) -> list[str]:
-        lines = self.snapshot()
-        return [line for _, line in lines[begin + 1:end]]
 
 
 def wait_tcp(host: str, port: int, timeout: float) -> bool:
@@ -252,13 +244,6 @@ def main() -> int:
         log("console", "root login")
 
         if not wait_tcp(GUEST, PORT, 60):
-            log_begin = console.marker("K432-LOG-BEGIN")
-            console.send("cat /tmp/k432-sshd.log")
-            log_end = console.marker("K432-LOG-END")
-            if log_begin is not None and log_end is not None:
-                for line in console.slice(log_begin, log_end):
-                    if "sshd" in line.lower() or "error" in line.lower() or "fail" in line.lower():
-                        log("sshd-log", line.strip()[:240])
             raise RuntimeError(f"guest sshd did not listen on {GUEST}:{PORT}")
         log("sshd", f"debug listener up on {GUEST}:{PORT}")
 
@@ -297,24 +282,27 @@ def main() -> int:
         if console.marker("K432-TRACE-END") is None:
             raise RuntimeError("trace end marker not seen")
 
-        log_begin = console.marker("K432-LOG-BEGIN")
-        console.send("cat /tmp/k432-sshd.log")
-        log_end = console.marker("K432-LOG-END")
-        if log_begin is None or log_end is None:
-            raise RuntimeError("sshd log markers not seen")
-        server_lines = []
-        for line in console.slice(log_begin, log_end):
-            stripped = line.strip()
-            if not stripped or "\x1b" in line:
-                continue
-            if stripped.startswith("raven#") or "K432-LOG-" in stripped:
-                continue
-            if "cat /tmp/k432-sshd.log" in stripped:
-                continue
-            server_lines.append(line)
-        (OUT / "guest-sshd.log").write_text("\n".join(server_lines) + "\n",
-                                            encoding="utf-8")
-        log("sshd-log", f"{len(server_lines)} lines")
+        # Fetch the guest DEBUG3 log over a second SSH session.  Reading it on
+        # the console crashes the interactive shell on this build; the SSH exec
+        # path returns the file bytes without touching the console reader.
+        fetch_command = ("while IFS= read -r line; do echo \"$line\"; done "
+                         "< /tmp/k432-sshd.log")
+        fetch = ["ssh", "-p", str(PORT),
+                 "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                 "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no",
+                 "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1",
+                 f"raven@{GUEST}", fetch_command]
+        with open(OUT / "guest-sshd.log", "wb") as out_file, \
+                open(OUT / "guest-sshd.stderr", "wb") as err_file:
+            try:
+                fetched = subprocess.run(fetch, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                         stdout=out_file, stderr=err_file, timeout=30)
+                fetch_code = fetched.returncode
+            except subprocess.TimeoutExpired:
+                fetch_code = None
+        summary["sshd_log_fetch_exit"] = fetch_code
+        server_lines = (OUT / "guest-sshd.log").read_text(errors="replace").splitlines()
+        log("sshd-log", f"fetch_exit={fetch_code} lines={len(server_lines)}")
 
         summary["elapsed_s"] = round(time.monotonic() - started, 3)
         (OUT / "run.json").write_text(json.dumps(summary, indent=2) + "\n",
