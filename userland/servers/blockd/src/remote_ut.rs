@@ -26,6 +26,7 @@ struct MockState {
     read_calls: usize,
     write_calls: usize,
     flush_calls: usize,
+    capacities: Vec<usize>,
     failures: u32,
     fail_open_at: Option<usize>,
     open_error: Errno,
@@ -43,6 +44,7 @@ impl MockState {
             read_calls: 0,
             write_calls: 0,
             flush_calls: 0,
+            capacities: Vec::new(),
             failures: 0,
             fail_open_at: None,
             open_error: Errno::EIO,
@@ -84,6 +86,10 @@ impl MockKernel {
         self.state.borrow().flush_calls
     }
 
+    fn capacities(&self) -> Vec<usize> {
+        self.state.borrow().capacities.clone()
+    }
+
     fn fail_next_call(&self) {
         self.state.borrow_mut().failures = 1;
     }
@@ -121,6 +127,7 @@ impl Kernel for MockKernel {
 
     fn call(&self, _file: Handle, request: &[u8], response: &mut [u8]) -> Result<usize, Errno> {
         let mut state = self.state.borrow_mut();
+        state.capacities.push(response.len());
         let request = Request::decode(request).map_err(|_| Errno::EPROTO)?;
         match request.op {
             Op::Read => state.read_calls += 1,
@@ -191,6 +198,21 @@ fn a_thousand_healthy_reads_keep_one_read_handle() {
     }
     assert_eq!(mock.opens(), vec![(DEVICE.to_string(), OPEN_READ)]);
     assert!(mock.closes().is_empty());
+}
+
+#[test]
+fn a_read_passes_the_exact_reply_capacity() {
+    let mock = MockKernel::new(geometry(4096));
+    let mut disk = open_disk(&mock);
+    let mut buffer = [0u8; 8 * SECTOR_SIZE as usize];
+    disk.read_sectors(0, &mut buffer).unwrap();
+    assert_eq!(
+        mock.capacities(),
+        vec![
+            REPLY_HEADER_LEN + INFO_LEN,
+            REPLY_HEADER_LEN + 8 * SECTOR_SIZE as usize
+        ]
+    );
 }
 
 #[test]
