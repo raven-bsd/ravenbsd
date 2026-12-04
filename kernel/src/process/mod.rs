@@ -2590,9 +2590,9 @@ fn build_stack(
     let mut buffer = vec![0u8; USER_STACK_SIZE as usize];
     let mut cursor = buffer.len();
 
-    // AT_RANDOM comes from the same boot-seeded pool as GETRANDOM. On a platform with no
-    // hardware source the pool is unseeded and the pair is published as zero rather than a
-    // predictable fallback; GETRANDOM reports the documented EAGAIN.
+    // AT_RANDOM comes from the same qualified pool as GETRANDOM. A weak-only or absent pool is
+    // not eligible, so the pair is published as zero rather than a predictable fallback;
+    // GETRANDOM reports the documented EAGAIN.
     let random_address = match random16() {
         Some(random) => {
             let random_start = cursor
@@ -2847,10 +2847,10 @@ fn write_word(buffer: &mut [u8], cursor: &mut usize, value: u64) -> Result<(), P
     Ok(())
 }
 
-/// 16 bytes for `AT_RANDOM` from the boot-seeded ChaCha20 pool.
+/// 16 bytes for `AT_RANDOM` from the qualified ChaCha20 pool.
 ///
-/// `None` means the platform has no hardware entropy source; the auxv pair is then zero and
-/// `GETRANDOM` returns the documented `EAGAIN` instead of serving a predictable fallback.
+/// `None` means the pool has no qualified seed; the auxv pair is then zero and `GETRANDOM`
+/// returns the documented `EAGAIN` instead of serving a predictable fallback.
 fn random16() -> Option<[u8; 16]> {
     let mut bytes = [0u8; 16];
     crate::time::entropy_fill(&mut bytes).ok()?;
