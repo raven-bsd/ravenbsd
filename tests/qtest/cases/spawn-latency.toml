@@ -69,75 +69,75 @@ send = "raven\n"
 delay_ms = 100
 
 [[step]]
-send = "echo K667-0\n"
+send = "echo K667-$((0))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-0$'
+wait = '^K667-0-OK$'
 timeout_secs = 90
 
 [[step]]
-send = "rm -f /tmp/spawn-latency.sh; echo 'i=0' > /tmp/spawn-latency.sh; echo 'while [ $i -lt 11 ]; do' >> /tmp/spawn-latency.sh; echo K667-1\n"
+send = "rm -f /tmp/spawn-latency.sh; echo 'i=0' > /tmp/spawn-latency.sh; echo 'while [ $i -lt 11 ]; do' >> /tmp/spawn-latency.sh; echo K667-$((1))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-1$'
+wait = '^K667-1-OK$'
 timeout_secs = 60
 
 [[step]]
-send = "echo 's=${EPOCHREALTIME/./}' >> /tmp/spawn-latency.sh; echo '/bin/true' >> /tmp/spawn-latency.sh; echo K667-2\n"
+send = "echo 's=${EPOCHREALTIME/./}' >> /tmp/spawn-latency.sh; echo '/bin/true' >> /tmp/spawn-latency.sh; echo K667-$((2))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-2$'
+wait = '^K667-2-OK$'
 timeout_secs = 60
 
 [[step]]
-send = "echo 'e=${EPOCHREALTIME/./}' >> /tmp/spawn-latency.sh; echo 'vals+=($((e-s)))' >> /tmp/spawn-latency.sh; echo K667-3\n"
+send = "echo 'e=${EPOCHREALTIME/./}' >> /tmp/spawn-latency.sh; echo 'vals+=($((e-s)))' >> /tmp/spawn-latency.sh; echo K667-$((3))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-3$'
+wait = '^K667-3-OK$'
 timeout_secs = 60
 
 [[step]]
-send = "echo 'i=$((i+1))' >> /tmp/spawn-latency.sh; echo 'done' >> /tmp/spawn-latency.sh; echo K667-4\n"
+send = "echo 'i=$((i+1))' >> /tmp/spawn-latency.sh; echo 'done' >> /tmp/spawn-latency.sh; echo K667-$((4))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-4$'
+wait = '^K667-4-OK$'
 timeout_secs = 60
 
 [[step]]
-send = "echo 'for v in \"${vals[@]}\"; do echo $v; done | sort -n > /tmp/spawn-latency.values' >> /tmp/spawn-latency.sh; echo 'med=$(head -6 /tmp/spawn-latency.values | tail -1)' >> /tmp/spawn-latency.sh; echo K667-5\n"
+send = "echo 'for v in \"${vals[@]}\"; do echo $v; done | sort -n > /tmp/spawn-latency.values' >> /tmp/spawn-latency.sh; echo 'med=$(head -6 /tmp/spawn-latency.values | tail -1)' >> /tmp/spawn-latency.sh; echo K667-$((5))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-5$'
+wait = '^K667-5-OK$'
 timeout_secs = 60
 
 [[step]]
-send = "echo 'if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi' >> /tmp/spawn-latency.sh; echo K667-6\n"
+send = "echo 'if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi' >> /tmp/spawn-latency.sh; echo K667-$((6))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-6$'
+wait = '^K667-6-OK$'
 timeout_secs = 60
 
 [[step]]
-send = "rsh /tmp/spawn-latency.sh; echo K667-7\n"
+send = "rsh /tmp/spawn-latency.sh; echo K667-$((7))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-7$'
+wait = '^K667-7-OK$'
 timeout_secs = 120
 
 [[step]]
-send = "s=${EPOCHREALTIME/./}; /bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s)); echo K667-8\n"
+send = "s=${EPOCHREALTIME/./}; /bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s)); echo K667-$((8))-OK\n"
 delay_ms = 300
 
 [[step]]
-wait = '^K667-8$'
+wait = '^K667-8-OK$'
 timeout_secs = 120
 
 [[step]]
