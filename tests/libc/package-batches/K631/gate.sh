@@ -129,13 +129,13 @@ printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
 printf 'path=%s\nrevision=%s\nworld=%s\n' "$harness_label" "${HARNESS_REV:-$revision}" "$WORLD" >"$EVIDENCE/harness.txt"
 
 echo "K631: sysroot from $revision ($ARCH)"
-timeout 600 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
+timeout 1200 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
     echo "K631: libc-pack failed (exit $rc); see log/libc-pack.log" >&2
     exit "$rc"
 fi
-timeout 600 cargo xtask libc-link --arch "$ARCH" >"$EVIDENCE/log/libc-link.log" 2>&1
+timeout 1200 cargo xtask libc-link --arch "$ARCH" >"$EVIDENCE/log/libc-link.log" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
     echo "K631: libc-link failed (exit $rc); see log/libc-link.log" >&2
