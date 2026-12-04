@@ -187,6 +187,14 @@ fn user_wake_trace() -> bool {
 /// current, no CPU can switch one in. The loop holds no scheduler lock while spinning and does
 /// not yield: yielding would enqueue the exiting thread for the terminal filter to reap before
 /// `teardown` runs.
+///
+/// On aarch64 the shootdown acknowledgement is a maskable SGI: exception entry masks `DAIF` and
+/// the caller (teardown) holds a critical section, so a wait that never unmasks can never
+/// acknowledge a sibling's address-space release. Each wait iteration therefore opens a bounded
+/// IRQ window after the scan has dropped every scheduler slot lock. FreeBSD `kern_exit.c`
+/// (`exit1`) and NetBSD `kern_exit.c` (`exit_lwps`) wait for the last LWP with interrupts
+/// enabled; the window is the aarch64 equivalent, and the per-CPU slot lock keeps the terminal
+/// check and the `current` publish atomic.
 pub fn quiesce_process(process: &Arc<Process>) {
     let caller_id = current_thread()
         .filter(|thread| Arc::ptr_eq(&thread.process, process))
@@ -196,6 +204,10 @@ pub fn quiesce_process(process: &Arc<Process>) {
         kprintln!("s194: quiesce enter pid={} cpu={}", process.id, this_cpu());
     }
     let mut waited = false;
+    #[cfg(target_arch = "aarch64")]
+    let mut windows = 0u64;
+    #[cfg(target_arch = "aarch64")]
+    let mut irqs = 0u64;
     loop {
         let mut running = false;
         for cpu in 0..online {
@@ -218,6 +230,11 @@ pub fn quiesce_process(process: &Arc<Process>) {
         if !running {
             if waited && crate::process::s194_trace() {
                 kprintln!("s194: quiesce waited pid={}", process.id);
+                #[cfg(target_arch = "aarch64")]
+                kprintln!(
+                    "s194: quiesce irq window pid={} windows={windows} irqs={irqs}",
+                    process.id
+                );
             }
             if crate::process::s194_trace() {
                 kprintln!("s194: quiesce clear pid={} waited={waited}", process.id);
@@ -225,7 +242,64 @@ pub fn quiesce_process(process: &Arc<Process>) {
             return;
         }
         waited = true;
+        // The scan above holds no slot lock now. An IRQ handler may take the per-CPU slot lock
+        // itself, so the window must never overlap the scan.
+        #[cfg(target_arch = "aarch64")]
+        {
+            let window = IrqWindow::open();
+            for _ in 0..IRQ_WINDOW_SPINS {
+                core::hint::spin_loop();
+            }
+            irqs = irqs.saturating_add(window.close());
+            windows = windows.saturating_add(1);
+        }
         core::hint::spin_loop();
+    }
+}
+
+/// Bounded IRQ window for the aarch64 quiesce wait.
+///
+/// `open` saves `DAIF`, clears `PSTATE.I` and snapshots the IRQ counter; `close` restores the
+/// exact caller mask and returns the number of interrupts taken. The spin loop in between ends
+/// at translation-block boundaries, where the pending TLB SGI is delivered.
+#[cfg(target_arch = "aarch64")]
+struct IrqWindow {
+    flags: u64,
+    before: u64,
+}
+
+/// Spin iterations inside one window. Small enough to keep a wait iteration short, long enough
+/// to cross a translation block with `PSTATE.I` clear.
+#[cfg(target_arch = "aarch64")]
+const IRQ_WINDOW_SPINS: u32 = 64;
+
+#[cfg(target_arch = "aarch64")]
+impl IrqWindow {
+    fn open() -> Self {
+        let before = crate::arch::aarch64::irq::count();
+        let flags: u64;
+        // SAFETY: DAIF is an EL1 system register; `close` restores the captured value.
+        unsafe {
+            core::arch::asm!(
+                "mrs {flags}, daif",
+                "msr daifclr, #2",
+                flags = out(reg) flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        Self { flags, before }
+    }
+
+    fn close(self) -> u64 {
+        // SAFETY: the value was captured by `open` on this CPU.
+        unsafe {
+            core::arch::asm!(
+                "msr daif, {flags}",
+                flags = in(reg) self.flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        crate::arch::aarch64::irq::count().saturating_sub(self.before)
     }
 }
 

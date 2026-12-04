@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S798: the product blockd over the fixture's counting `disk:` scheme. The read-handle cache
+# under test is `userland/servers/blockd/src/remote.rs`; the fixture does not modify it.
+name = "blockd"
+exec = "/sbin/blockd"
+needs = ["scheme:disk"]
+provides = ["scheme:block"]
+readiness = "scheme"
+ready_timeout_ms = 60_000
+restart = "never"
+max_restarts = 0
+
+[env]
+BLOCKD_DISK = "disk:0"

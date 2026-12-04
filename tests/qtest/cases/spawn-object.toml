@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K667: a persistent-root executable is read straight into its memory object and leaves the same
+# observable result as any other file image. The release image boots the root service set and the
+# login shell spawns `/bin/true` from its file image before printing the marker.
+
+name = "spawn-object"
+arch = "x86_64"
+profile = "release"
+timeout_secs = 240
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-accel", "kvm", "-cpu", "host", "-smp", "1", "-m", "4096"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = '(?i)^password: ?'
+
+[[expect]]
+regex = '^spawn-object=ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|command not found'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 90
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "/bin/true\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "echo spawn-object=ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^spawn-object=ok$'
+timeout_secs = 120
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60

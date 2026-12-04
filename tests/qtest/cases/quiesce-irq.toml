@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S796: the process-termination quiesce wait must take the maskable TLB shootdown SGI.
+#
+# The init maps a large region and spawns a sibling thread. The main thread calls EXIT while the
+# sibling is inside the unmap syscall. `terminate_once` publishes `exiting` and waits in
+# `sched::quiesce_process`; the sibling's deferred unmap flush then targets the quiescing CPU.
+# Before the fix the quiescing CPU spins with DAIF masked and the shooter releases the wait
+# (`ack release`); with the bounded IRQ window the CPU acknowledges and the wait reports the
+# window and the interrupts it took. The row requires the window evidence and forbids a release;
+# the separate S85i-TLB row owns the page-fault deferral.
+
+name = "quiesce-irq"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/cases/quiesce-irq/build.sh aarch64"]
+initfs = "build/quiesce-irq/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1 s194-trace=1 smp_user=on"
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^quiesce-irq: start pages=4096$'
+
+[[expect]]
+regex = '^quiesce-irq: sibling ready$'
+
+[[expect]]
+regex = '^quiesce-irq: main exit$'
+
+[[expect]]
+regex = '^s194: quiesce enter pid=[0-9]+ cpu=[0-9]+$'
+
+[[expect]]
+regex = '^s194: quiesce waited pid=[0-9]+$'
+
+[[expect]]
+regex = '^s194: quiesce irq window pid=[0-9]+ windows=[1-9][0-9]* irqs=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^s194: quiesce clear pid=[0-9]+ waited=true$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = 'aarch64-smp: tlb shootdown ack release'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
