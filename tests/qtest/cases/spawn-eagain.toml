@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S800: the first spawn on merged master must not fail with EAGAIN. Boots the S32 fixture
+# with a controller that only starts `/server`, so the row is the spawn and not the capture
+# matrix owned by S788.
+
+name = "spawn-eagain"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["S32_SPAWN_EAGAIN=1 sh tests/fixtures/s32-capture/build.sh"]
+initfs = "build/fixtures/s32-capture/spawn-eagain.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^s32: spawn /server ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)spawn /server failed|Errno|panic'

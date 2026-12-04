@@ -15,6 +15,7 @@ pub const EAGAIN: i32 = 35;
 pub const EALREADY: i32 = 37;
 pub const EAUTH: i32 = 80;
 pub const EBADF: i32 = 9;
+pub const EBADFD: i32 = 81;
 pub const EBADMSG: i32 = 89;
 pub const EBADRPC: i32 = 72;
 pub const EBUSY: i32 = 16;
@@ -99,6 +100,7 @@ pub const ESOCKTNOSUPPORT: i32 = 44;
 pub const ESPIPE: i32 = 29;
 pub const ESRCH: i32 = 3;
 pub const ESTALE: i32 = 70;
+pub const ETIME: i32 = 62;
 pub const ETIMEDOUT: i32 = 60;
 pub const ETOOMANYREFS: i32 = 59;
 pub const ETXTBSY: i32 = 26;
@@ -117,6 +119,7 @@ pub const ALL: &[(&str, i128)] = &[
     ("EALREADY", 37i128),
     ("EAUTH", 80i128),
     ("EBADF", 9i128),
+    ("EBADFD", 81i128),
     ("EBADMSG", 89i128),
     ("EBADRPC", 72i128),
     ("EBUSY", 16i128),
@@ -201,6 +204,7 @@ pub const ALL: &[(&str, i128)] = &[
     ("ESPIPE", 29i128),
     ("ESRCH", 3i128),
     ("ESTALE", 70i128),
+    ("ETIME", 62i128),
     ("ETIMEDOUT", 60i128),
     ("ETOOMANYREFS", 59i128),
     ("ETXTBSY", 26i128),
