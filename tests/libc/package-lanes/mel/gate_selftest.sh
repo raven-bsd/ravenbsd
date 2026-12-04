@@ -169,5 +169,60 @@ rm -rf "$tmp/ravenbsd-packages/llvm"
 run_gate missing-metadata
 check "missing package metadata fails closed" 2 $?
 
+# A package's declared world `needs` must be staged with their own single-package
+# build before the package itself; the harness passes a dependency prefix only
+# when that dependency's `dest` tree exists.
+cat >"$tmp/deps-world.toml" <<'EOF'
+[[package]]
+name = "php-cli"
+needs = ["libxml2"]
+
+[[package]]
+name = "libxml2"
+needs = []
+EOF
+git -C "$tmp" checkout -q -- ravenbsd-packages/llvm || exit 2
+git -C "$tmp" -c user.name=K648 -c user.email=k648@invalid add deps-world.toml || exit 2
+git -C "$tmp" -c user.name=K648 -c user.email=k648@invalid commit -qm deps-world || exit 2
+
+dep_evidence=$tmp_evidence/dependency
+: >"$tmp_evidence/dependency.calls"
+env PATH=$tmp/bin:$PATH \
+    K648_ARCH=x86_64 \
+    K648_SYSROOT=$tmp/build/x86_64/sysroot \
+    K648_PACKAGES=$tmp/ravenbsd-packages \
+    K648_EVIDENCE=$dep_evidence \
+    K648_RESULTS=$dep_evidence/results \
+    K648_OUT=$tmp_evidence/out-dependency \
+    K648_CARGO=$tmp/bin/cargo \
+    K648_WORLD=$tmp/deps-world.toml \
+    K648_STUB_LOG=$tmp_evidence/dependency.calls \
+    sh "$tmp/tests/libc/package-lanes/mel/gate.sh" php-cli \
+    >"$tmp_evidence/dependency.log" 2>&1
+check "dependency then package exits 0" 0 $?
+[ "$(tr '\n' ' ' <"$tmp_evidence/dependency.calls")" = "libxml2 php-cli " ] \
+    && echo "PASS: declared dependency is staged before the package" \
+    || { echo "FAIL: dependency staging order"; failures=$((failures + 1)); }
+
+depfail_evidence=$tmp_evidence/depfail
+: >"$tmp_evidence/depfail.calls"
+env PATH=$tmp/bin:$PATH \
+    K648_ARCH=x86_64 \
+    K648_SYSROOT=$tmp/build/x86_64/sysroot \
+    K648_PACKAGES=$tmp/ravenbsd-packages \
+    K648_EVIDENCE=$depfail_evidence \
+    K648_RESULTS=$depfail_evidence/results \
+    K648_OUT=$tmp_evidence/out-depfail \
+    K648_CARGO=$tmp/bin/cargo \
+    K648_WORLD=$tmp/deps-world.toml \
+    K648_STUB_FAIL_PACKAGE=libxml2 \
+    K648_STUB_LOG=$tmp_evidence/depfail.calls \
+    sh "$tmp/tests/libc/package-lanes/mel/gate.sh" php-cli \
+    >"$tmp_evidence/depfail.log" 2>&1
+check "failed dependency fails the gate" 1 $?
+[ "$(cat "$tmp_evidence/depfail.calls")" = "libxml2" ] \
+    && echo "PASS: the package is not built after a failed dependency" \
+    || { echo "FAIL: package built after failed dependency"; failures=$((failures + 1)); }
+
 echo "K648 gate self-test: $failures failure(s)"
 [ "$failures" -eq 0 ] || exit 1
