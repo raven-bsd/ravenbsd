@@ -33,8 +33,9 @@
 #   K633_CXX_STAGE read-only tree with the libcxx/libcxxrt/libunwind packages
 #                  (default: K633_STAGE)
 #   K633_LINK      link mode (default: static, the K600 rev193 matrix)
-#   K633_JOBS      make jobs inside one package (default: 4; the measured
-#                  K600-118/119 builds use parallel make, the host has 20 CPUs)
+#   K633_JOBS      make jobs inside one package (default: 8; the measured
+#                  K600-118/119 builds use parallel make, the host has 20 CPUs
+#                  and the rev510 gate ran under load average 100)
 #   K633_LIBC_WORLD  prebuilt libc-world binary to use instead of `cargo run`;
 #                    pre-integration harness input, paired with K633_HARNESS_REV
 #   K633_HARNESS_REV the harness revision recorded when K633_LIBC_WORLD is set
@@ -42,9 +43,10 @@
 #                    libc/ravenlibc/world.toml)
 #   K633_TIMEOUT_SECS / K633_LLVM_TIMEOUT_SECS / K633_GCC_TIMEOUT_SECS /
 #   K633_CMAKE_TIMEOUT_SECS / K633_JSON_C_TIMEOUT_SECS  per-step cap
-#                    (defaults: llvm 2700, gcc 2400, cmake 1800, json-c 1800,
-#                    the rest 900; measured K600-117/118/160 and the rev510 run
-#                    where gcc/cmake installs and json-c configure outran 900)
+#                    (defaults: llvm 5400, gcc 3600, cmake 3000, json-c 3000,
+#                    the rest 1800; measured under the shared host load average
+#                    100, where the rev510 llvm/gcc/cmake steps outran the
+#                    earlier 900-2700 caps)
 
 set -u
 
@@ -95,7 +97,7 @@ OUT=${K633_OUT:-/media/bo/Rustworx/work/k633-build}
 STAGE=${K633_STAGE:-/media/bo/Rustworx/work/k600-build}
 CXX_STAGE=${K633_CXX_STAGE:-$STAGE}
 LINK=${K633_LINK:-static}
-JOBS=${K633_JOBS:-4}
+JOBS=${K633_JOBS:-8}
 WORLD=${K633_WORLD:-$root/libc/ravenlibc/world.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K633: missing world manifest $WORLD" >&2
@@ -293,7 +295,7 @@ failed=0
 for package in $PACKAGES; do
     case $package in
         llvm)
-            package_timeout=${K633_LLVM_TIMEOUT_SECS:-2700}
+            package_timeout=${K633_LLVM_TIMEOUT_SECS:-5400}
             if [ -z "$llvm_bin" ]; then
                 echo "K633: missing native LLVM tablegen tools under $STAGE/host-llvm" >&2
                 exit 2
@@ -303,7 +305,7 @@ for package in $PACKAGES; do
             export LLVM_NATIVE_TOOL_DIR LLVM_CONFIG
             ;;
         gcc)
-            package_timeout=${K633_GCC_TIMEOUT_SECS:-2400}
+            package_timeout=${K633_GCC_TIMEOUT_SECS:-3600}
             if [ -z "$gcc_bin" ]; then
                 echo "K633: missing host GCC build compiler under $STAGE/host-gcc" >&2
                 exit 2
@@ -319,13 +321,13 @@ for package in $PACKAGES; do
                 GFORTRAN_FOR_TARGET F77_FOR_TARGET FC_FOR_TARGET OBJC_FOR_TARGET
             ;;
         cmake)
-            package_timeout=${K633_CMAKE_TIMEOUT_SECS:-1800}
+            package_timeout=${K633_CMAKE_TIMEOUT_SECS:-3000}
             ;;
         json-c)
-            package_timeout=${K633_JSON_C_TIMEOUT_SECS:-1800}
+            package_timeout=${K633_JSON_C_TIMEOUT_SECS:-3000}
             ;;
         *)
-            package_timeout=${K633_TIMEOUT_SECS:-900}
+            package_timeout=${K633_TIMEOUT_SECS:-1800}
             ;;
     esac
     harness_timeout=$((package_timeout + 600))
