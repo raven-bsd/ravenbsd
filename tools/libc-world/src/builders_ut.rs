@@ -448,12 +448,26 @@ fn autotools_configure_has_the_fixed_flags() {
         "--sysconfdir=/etc",
         "--localstatedir=/var",
         "--disable-dependency-tracking",
-        "--disable-shared",
-        "--enable-static",
-        "--static",
+        "--enable-shared",
+        "--disable-static",
     ] {
         assert!(configure.args.iter().any(|arg| arg == flag), "{flag}");
     }
+}
+
+#[test]
+fn cmake_configure_selects_shared_libraries() {
+    let steps = plan_for("cm");
+    let configure = &steps[0];
+    assert_eq!(configure.name, "configure");
+    assert!(
+        configure
+            .args
+            .iter()
+            .any(|arg| arg == "-DBUILD_SHARED_LIBS=ON"),
+        "{:?}",
+        configure.args
+    );
 }
 
 #[test]
