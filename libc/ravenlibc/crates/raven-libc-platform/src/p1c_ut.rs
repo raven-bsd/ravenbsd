@@ -236,6 +236,20 @@ fn a_blocking_socket_read_waits_and_retries_after_eagain() {
 }
 
 #[test]
+fn closing_a_pipe_fd_uses_handle_close() {
+    let platform = platform();
+    let fd = platform.open(b"/a", 0, 0).expect("open");
+    let index = platform.get(fd).expect("fd").index();
+    platform.set_ofd_kind(index, OfdKind::Pipe);
+    assert_eq!(platform.close(fd), Ok(()));
+    assert_eq!(
+        platform.backend().handle_close_calls(),
+        1,
+        "a pipe end is released by HANDLE_CLOSE, not the scheme CLOSE"
+    );
+}
+
+#[test]
 fn a_nonblocking_socket_read_returns_eagain() {
     let platform = platform();
     let fd = platform

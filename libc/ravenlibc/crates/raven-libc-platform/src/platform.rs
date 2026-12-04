@@ -230,39 +230,48 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     pub(crate) fn release_ofd_ref(&self, index: u32) {
-        let close = {
+        let (close, pipe) = {
             let _guard = guard(&self.lock);
             self.take_close_handles(index)
         };
-        let _ = self.close_handles(close);
+        let _ = self.close_handles(close, pipe);
     }
 
     /// Drop one reference and, at zero, take the data and event handles out of the arena. The
     /// caller must close the returned handles **after** releasing the lock.
-    fn take_close_handles(&self, index: u32) -> [Handle; 2] {
+    fn take_close_handles(&self, index: u32) -> ([Handle; 2], bool) {
         let mut arena = self.ofd.borrow_mut();
         if arena.drop_ref(index) {
-            arena
+            let pipe = arena.get(index).is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
+            let handles = arena
                 .release(index)
-                .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()])
+                .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()]);
+            (handles, pipe)
         } else {
-            [Handle::NONE; 2]
+            ([Handle::NONE; 2], false)
         }
     }
 
-    fn close_handle(&self, handle: Handle) -> Result<(), Errno> {
+    fn close_handle(&self, handle: Handle, pipe: bool) -> Result<(), Errno> {
         if handle == Handle::NONE {
             return Ok(());
         }
-        match self.backend.close(handle) {
+        let result = if pipe {
+            // A pipe end is a kernel object, not a scheme file: `CLOSE` answers `EBADF` and
+            // would leak the end; `HANDLE_CLOSE` is the single close primitive for it.
+            self.backend.handle_close(handle)
+        } else {
+            self.backend.close(handle)
+        };
+        match result {
             Err(Errno::EINTR) => Ok(()),
             other => other,
         }
     }
 
-    fn close_handles(&self, handles: [Handle; 2]) -> Result<(), Errno> {
+    fn close_handles(&self, handles: [Handle; 2], pipe: bool) -> Result<(), Errno> {
         let [data, event] = handles;
-        let mut first = self.close_handle(data);
+        let mut first = self.close_handle(data, pipe);
         // The second handle is a socket's readiness doorbell (a `UserEvent`). `CLOSE` answers
         // `EBADF` for it and leaves it open; only `HANDLE_CLOSE` releases it.
         if event != Handle::NONE {
@@ -451,16 +460,20 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             }
             let close = displaced.and_then(|entry| {
                 if arena.drop_ref(entry.ofd) {
+                    let pipe = arena
+                        .get(entry.ofd)
+                        .is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
                     arena
                         .release(entry.ofd)
-                        .map(|ofd| [ofd.handle.get(), ofd.event.get()])
+                        .map(|ofd| ([ofd.handle.get(), ofd.event.get()], pipe))
                 } else {
                     None
                 }
             });
             (installed, close)
         };
-        self.close_handles(close.unwrap_or([Handle::NONE; 2]))?;
+        let (handles, pipe) = close.unwrap_or(([Handle::NONE; 2], false));
+        self.close_handles(handles, pipe)?;
         Ok(installed as i32)
     }
 
@@ -519,13 +532,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             (displaced, close)
         };
         let _ = displaced;
-        self.close_handles(close.unwrap_or([Handle::NONE; 2]))?;
+        let (handles, pipe) = close.unwrap_or(([Handle::NONE; 2], false));
+        self.close_handles(handles, pipe)?;
         Ok(new)
     }
 
     /// `close`; `EINTR` from the last `CLOSE` is success (A-sys-11).
     pub fn close(&self, fd: i32) -> Result<(), Errno> {
-        let close = {
+        let (close, pipe) = {
             let _guard = guard(&self.lock);
             let entry = {
                 let mut table = self.fd.borrow_mut();
@@ -533,7 +547,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             };
             self.take_close_handles(entry.ofd)
         };
-        self.close_handles(close)
+        self.close_handles(close, pipe)
     }
 
     /// `close` with an expected fdsan tag.
@@ -597,11 +611,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let removed = self.fd.borrow_mut().close_from(first);
             removed
                 .iter()
-                .flat_map(|(_, entry)| self.take_close_handles(entry.ofd))
+                .map(|(_, entry)| self.take_close_handles(entry.ofd))
                 .collect::<Vec<_>>()
         };
-        for handle in handles {
-            self.close_handle(handle)?;
+        for (handles, pipe) in handles {
+            self.close_handles(handles, pipe)?;
         }
         Ok(())
     }
@@ -613,11 +627,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let removed = self.fd.borrow_mut().close_range(first, last);
             removed
                 .iter()
-                .flat_map(|(_, entry)| self.take_close_handles(entry.ofd))
+                .map(|(_, entry)| self.take_close_handles(entry.ofd))
                 .collect::<Vec<_>>()
         };
-        for handle in handles {
-            self.close_handle(handle)?;
+        for (handles, pipe) in handles {
+            self.close_handles(handles, pipe)?;
         }
         Ok(())
     }
