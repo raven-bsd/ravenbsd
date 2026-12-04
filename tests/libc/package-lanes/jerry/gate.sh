@@ -27,6 +27,10 @@
 #   K647_LIBC_WORLD   prebuilt libc-world binary, read-only pinned K600 input
 #   K647_HARNESS_REV  harness revision recorded when K647_LIBC_WORLD is set
 #   K647_WORLD        world manifest for the harness (default: this checkout's)
+#   K647_STEP_TIMEOUT per-step build timeout in seconds (default: 1200; a
+#                     measured python3 configure+make run took 820 s, so the
+#                     harness default of 3600 and the old 300 s cap are not
+#                     proportional to the lane's real build time)
 #   K647_BUILD_PYTHON helper that provides python3.13 for the python3 build
 #                     (default: build-python.sh next to this script)
 
@@ -91,6 +95,7 @@ fi
 RESULTS=${K647_RESULTS:-$EVIDENCE/results}
 OUT=${K647_OUT:-/media/bo/Rustworx/work/k647-build}
 CARGO=${K647_CARGO:-cargo}
+STEP_TIMEOUT=${K647_STEP_TIMEOUT:-1200}
 BUILD_PYTHON=${K647_BUILD_PYTHON:-$script_dir/build-python.sh}
 WORLD=${K647_WORLD:-$root/libc/ravenlibc/world.toml}
 if [ ! -f "$WORLD" ]; then
@@ -228,10 +233,10 @@ for package in $selected; do
         export PATH
     fi
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$STEP_TIMEOUT" \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
     rc=$?
