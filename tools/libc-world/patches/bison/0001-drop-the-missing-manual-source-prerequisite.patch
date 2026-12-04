@@ -1,0 +1,13 @@
+Reason: platform: the Debian +dfsg source tarball omits doc/bison.texi (GFDL invariant sections) but ships examples/extracted.stamp and the extracted example files, so make stops on the missing manual prerequisite before it can use the shipped stamp; drop only that prerequisite
+Class: platform
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -11892,7 +11892,7 @@
+ # configure, because the former is way faster than the latter.
+ doc/Doxyfile: $(top_srcdir)/doc/Doxyfile.in
+ 	$(AM_V_GEN) $(edit) $(top_srcdir)/doc/Doxyfile.in >doc/Doxyfile
+-examples/extracted.stamp: $(doc) doc/version.texi $(extexi)
++examples/extracted.stamp: doc/version.texi $(extexi)
+ 	$(AM_V_GEN)rm -f $@ $@.tmp
+ 	$(AM_V_at)$(MKDIR_P) examples
+ 	$(AM_V_at)touch $@.tmp
