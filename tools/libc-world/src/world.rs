@@ -91,6 +91,11 @@ pub struct Package {
     /// disables Linux-only programs and constants instead of trusting a Linux host.
     #[serde(default)]
     pub host_alias: Option<String>,
+    /// Per-row link mode (`static` or `dynamic`). `None` uses the CLI default. A row whose
+    /// upstream build cannot produce the shared target records its static rescue here with
+    /// the exact reason in `flag_notes`.
+    #[serde(default)]
+    pub link: Option<String>,
     /// Version, or `PLACEHOLDER`.
     pub version: String,
     /// Upstream URL, or `PLACEHOLDER`.

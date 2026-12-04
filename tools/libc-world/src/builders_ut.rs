@@ -13,6 +13,7 @@ fn package(kind: &str) -> Package {
         tier: 1,
         build: kind.to_string(),
         host_alias: None,
+        link: None,
         version: "PLACEHOLDER".to_string(),
         url: "PLACEHOLDER".to_string(),
         sha256: "PLACEHOLDER".to_string(),
@@ -20,7 +21,7 @@ fn package(kind: &str) -> Package {
         needs: Vec::new(),
         optional: false,
         stresses: "off_t width".to_string(),
-        configure: vec!["--static".to_string()],
+        configure: Vec::new(),
         cflags: Vec::new(),
         ldflags: Vec::new(),
         configure_env: std::collections::BTreeMap::new(),
@@ -60,7 +61,10 @@ fn context() -> BuildContext {
         host_cc: "cc".to_string(),
         sysroot: "/w/sysroot".into(),
         toolchain_cmake: "/w/toolchain.cmake".into(),
+        static_toolchain_cmake: "/w/toolchain-static.cmake".into(),
+        static_sysroot: "/w/sysroot-static".into(),
         host_alias: HostAlias::Raven,
+        link: LinkMode::Dynamic,
     }
 }
 
@@ -449,12 +453,26 @@ fn autotools_configure_has_the_fixed_flags() {
         "--sysconfdir=/etc",
         "--localstatedir=/var",
         "--disable-dependency-tracking",
-        "--disable-shared",
-        "--enable-static",
-        "--static",
+        "--enable-shared",
+        "--disable-static",
     ] {
         assert!(configure.args.iter().any(|arg| arg == flag), "{flag}");
     }
+}
+
+#[test]
+fn cmake_configure_selects_shared_libraries() {
+    let steps = plan_for("cm");
+    let configure = &steps[0];
+    assert_eq!(configure.name, "configure");
+    assert!(
+        configure
+            .args
+            .iter()
+            .any(|arg| arg == "-DBUILD_SHARED_LIBS=ON"),
+        "{:?}",
+        configure.args
+    );
 }
 
 #[test]

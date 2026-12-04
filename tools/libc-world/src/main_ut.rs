@@ -181,6 +181,7 @@ fn package() -> Package {
         tier: 1,
         build: "cf".to_string(),
         host_alias: None,
+        link: None,
         version: "1.0".to_string(),
         url: "x".to_string(),
         sha256: "0".repeat(64),
@@ -271,7 +272,10 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
         host_cc: "cc".to_string(),
         sysroot: temp.join("sysroot"),
         toolchain_cmake: temp.join("toolchain.cmake"),
+        static_toolchain_cmake: temp.join("toolchain-static.cmake"),
+        static_sysroot: temp.join("sysroot-static"),
         host_alias: HostAlias::Raven,
+        link: LinkMode::Static,
     };
     let dep = temp.join("depdest");
     let mut package = package();

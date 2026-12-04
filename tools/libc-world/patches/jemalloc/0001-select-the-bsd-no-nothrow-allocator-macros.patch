@@ -1,0 +1,24 @@
+Reason: platform: the Raven C headers declare the allocator without a C++ exception specification and without the nothrow attribute, so the glibc-style JEMALLOC_SYS_NOTHROW and JEMALLOC_CXX_THROW declarations conflict; two explicit build defines select the BSD-compatible branches
+Class: platform
+--- a/include/jemalloc/jemalloc_macros.h.in	2026-12-02 01:40:04.057266300 +0100
++++ b/include/jemalloc/jemalloc_macros.h.in	2026-12-02 01:40:04.073266050 +0100
+@@ -51,7 +51,8 @@
+  */
+ #define MALLCTL_ARENAS_DESTROYED	4097
+ 
+-#if defined(__cplusplus) && defined(JEMALLOC_USE_CXX_THROW)
++#if defined(__cplusplus) && defined(JEMALLOC_USE_CXX_THROW) && \
++    !defined(JEMALLOC_NO_CXX_THROW)
+ #  define JEMALLOC_CXX_THROW throw()
+ #else
+ #  define JEMALLOC_CXX_THROW
+@@ -142,7 +143,8 @@
+ #  define JEMALLOC_COLD
+ #endif
+ 
+-#if (defined(__APPLE__) || defined(__FreeBSD__)) && !defined(JEMALLOC_NO_RENAME)
++#if defined(JEMALLOC_NO_SYS_NOTHROW) || \
++    ((defined(__APPLE__) || defined(__FreeBSD__)) && !defined(JEMALLOC_NO_RENAME))
+ #  define JEMALLOC_SYS_NOTHROW
+ #else
+ #  define JEMALLOC_SYS_NOTHROW JEMALLOC_NOTHROW

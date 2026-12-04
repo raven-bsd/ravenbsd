@@ -114,9 +114,18 @@ fn reference(
     actions: &FileActions,
     env: &mut ScriptedEnv,
 ) -> Result<RefScratch, Errno> {
-    let mut map: BTreeMap<i32, (u32, bool)> = BTreeMap::new();
+    let mut map: BTreeMap<i32, (u32, bool, u8, u32, u32)> = BTreeMap::new();
     for entry in table {
-        map.insert(entry.fd, (entry.handle, entry.cloexec || cloexec_default));
+        map.insert(
+            entry.fd,
+            (
+                entry.handle,
+                entry.cloexec || cloexec_default,
+                entry.kind,
+                entry.status,
+                entry.event,
+            ),
+        );
     }
     let mut cwd = if cwd.is_empty() {
         b"/".to_vec()
@@ -130,7 +139,7 @@ fn reference(
             FileAction::Open { fd, path, .. } => match env.open(path, 0, 0) {
                 Ok(handle) => {
                     temp_handles.push(handle);
-                    map.insert(*fd, (handle, false));
+                    map.insert(*fd, (handle, false, 0, 0, 0));
                 }
                 Err(error) => {
                     close_temps(env, &temp_handles);
@@ -138,11 +147,11 @@ fn reference(
                 }
             },
             FileAction::Dup2 { fd, newfd } => {
-                let Some((handle, _)) = map.get(fd).copied() else {
+                let Some((handle, _, kind, status, event)) = map.get(fd).copied() else {
                     close_temps(env, &temp_handles);
                     return Err(EBADF);
                 };
-                map.insert(*newfd, (handle, false));
+                map.insert(*newfd, (handle, false, kind, status, event));
             }
             FileAction::Close { fd } => {
                 map.remove(fd);
@@ -151,7 +160,7 @@ fn reference(
                 cwd = ref_resolve(&cwd, path);
             }
             FileAction::Fchdir { fd } => {
-                let Some((handle, _)) = map.get(fd).copied() else {
+                let Some((handle, _, _, _, _)) = map.get(fd).copied() else {
                     close_temps(env, &temp_handles);
                     return Err(EBADF);
                 };
@@ -180,12 +189,15 @@ fn reference(
             }
         }
     }
-    map.retain(|_, (_, cloexec)| !*cloexec);
+    map.retain(|_, (_, cloexec, _, _, _)| !*cloexec);
     let fdmap = map
         .iter()
-        .map(|(fd, (handle, _))| FdMapEntry {
+        .map(|(fd, (handle, _, kind, status, event))| FdMapEntry {
             fd: *fd,
             handle: *handle,
+            kind: *kind,
+            status: *status,
+            event: *event,
         })
         .collect();
     Ok(RefScratch {
@@ -269,6 +281,9 @@ fn two_thousand_seeded_action_lists_match_the_reference() {
                 table.push(FdEntry {
                     fd,
                     handle: 10 + fd as u32,
+                    kind: 255,
+                    status: 2,
+                    event: 0,
                     cloexec: rng.next() & 1 == 0,
                 });
             }

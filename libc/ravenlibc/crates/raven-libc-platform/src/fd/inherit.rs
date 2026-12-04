@@ -216,14 +216,7 @@ impl FdMap {
             return Err(Errno::EPROTO);
         }
         let version = read_u16(input, 4).ok_or(Errno::EPROTO)?;
-        let entry_len = match version {
-            FDMAP_VERSION_V1 => ENTRY_LEN,
-            FDMAP_VERSION_V2 => ENTRY_LEN_V2,
-            FDMAP_VERSION_V3 => ENTRY_LEN_V3,
-            FDMAP_VERSION_V4 => ENTRY_LEN_V4,
-            FDMAP_VERSION => ENTRY_LEN_V5,
-            _ => return Err(Errno::EPROTO),
-        };
+        let entry_len = entry_len(version).ok_or(Errno::EPROTO)?;
         let count = usize::from(read_u16(input, 6).ok_or(Errno::EPROTO)?);
         let entries_len = entry_len.checked_mul(count).ok_or(Errno::EPROTO)?;
         let strings_start = HEADER_LEN.checked_add(entries_len).ok_or(Errno::EPROTO)?;
@@ -330,7 +323,9 @@ impl FdMap {
     }
 }
 
-fn kind_byte(kind: OfdKind) -> u8 {
+/// The wire kind byte for one OFD kind (`FdMap` encoding).
+#[must_use]
+pub fn kind_byte(kind: OfdKind) -> u8 {
     match kind {
         OfdKind::File => 0,
         OfdKind::Dir => 1,
@@ -433,6 +428,19 @@ fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 
 fn read_i32(bytes: &[u8], offset: usize) -> Option<i32> {
     read_u32(bytes, offset).map(|value| value as i32)
+}
+
+/// The entry length for one block version, or `None` for an unknown version.
+#[must_use]
+pub const fn entry_len(version: u16) -> Option<usize> {
+    match version {
+        FDMAP_VERSION_V1 => Some(ENTRY_LEN),
+        FDMAP_VERSION_V2 => Some(ENTRY_LEN_V2),
+        FDMAP_VERSION_V3 => Some(ENTRY_LEN_V3),
+        FDMAP_VERSION_V4 => Some(ENTRY_LEN_V4),
+        FDMAP_VERSION => Some(ENTRY_LEN_V5),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
