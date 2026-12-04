@@ -19,6 +19,10 @@ pub mod grants;
 pub mod health;
 pub mod state;
 
+#[cfg(test)]
+#[path = "getty_manifest_ut.rs"]
+mod getty_manifest_tests;
+
 #[cfg(target_os = "none")]
 mod boot;
 #[cfg(target_os = "none")]
