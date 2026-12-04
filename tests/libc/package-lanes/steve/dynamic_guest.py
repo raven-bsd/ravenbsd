@@ -77,6 +77,16 @@ BIN_PREF = {
     "libxml2": "xmllint",
     "xz-utils": "xz",
     "openldap": "ldapsearch",
+    "bats-core": "bats",
+    "exim": "exim",
+    "fossil": "fossil",
+    "iproute2": "ip",
+    "libpng": "libpng16-config",
+    "mandoc": "mandoc",
+    "openrsync": "openrsync",
+    "postfix": "postfix",
+    "redis": "redis-server",
+    "wireguard-tools": "wg",
 }
 # The 0.1.0 UFS image carries only the loader and libc.so.1.  Every other
 # DT_NEEDED name (including the compat sonames the packages link against and
@@ -104,6 +114,15 @@ BUILD_BIN = {
     "tree": "src/tree",
     "unzip": "src/unzip",
     "zstd": "src/programs/zstd",
+    "exim": "src/build-Linux-x86_64/exim",
+    "fossil": "src/fossil",
+    "iproute2": "src/ip/ip",
+    "mandoc": "src/mandoc",
+    "openrsync": "src/openrsync",
+    "postfix": "src/bin/postfix",
+    "redis": "src/src/redis-server",
+    "wireguard-tools": "src/src/wg",
+    "zip": "src/unix/zip",
 }
 
 # A real, documented operation for the common rows.  The default is `--help`,
@@ -193,6 +212,18 @@ COMMANDS = {
     "toybox": "{bin} --help",
     "mbedtls": "{bin}",
     "mtools": "{bin} -V",
+    "bats-core": "{bin} --help",
+    "exim": "{bin} -bV",
+    "fossil": "{bin} help",
+    "iproute2": "{bin} -h",
+    "libpng": "{bin} --cflags",
+    "mandoc": "{bin} -h",
+    "openrsync": "{bin} -h",
+    "postfix": "{bin} -h",
+    "redis": "{bin} -h",
+    "wireguard-tools": "{bin} --help",
+    "fd": "{bin} -1 passwd /etc",
+    "libvterm": "{bin} -h",
 }
 
 
@@ -404,11 +435,11 @@ def find_binary(name: str) -> Path | None:
     preferred = BIN_PREF.get(name)
     for sub in ("usr/bin", "usr/sbin", "bin", "sbin"):
         direct = dest / sub / name
-        if direct.is_file() and os.access(direct, os.X_OK):
+        if direct.is_file():
             return direct
         if preferred:
             chosen = dest / sub / preferred
-            if chosen.is_file() and os.access(chosen, os.X_OK):
+            if chosen.is_file():
                 return chosen
         files = exec_files(dest / sub)
         if files:
