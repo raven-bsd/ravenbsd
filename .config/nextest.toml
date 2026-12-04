@@ -7,3 +7,10 @@
 # env NEXTEST_TEST_THREADS still overrides it for a deliberate full-width run.
 [profile.default]
 test-threads = 4
+
+# The archive-exports tests share one libc-pack build directory and coordinate
+# through a lock. Reserve the full thread budget for that binary so two builds
+# cannot race on the shared directory under the shared-host load (K631).
+[[profile.default.overrides]]
+filter = 'binary(~archive_exports)'
+threads-required = 'num-cpus'

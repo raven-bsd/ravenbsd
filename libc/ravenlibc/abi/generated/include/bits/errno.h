@@ -20,6 +20,7 @@
 #define EALREADY 37
 #define EAUTH 80
 #define EBADF 9
+#define EBADFD 81
 #define EBADMSG 89
 #define EBADRPC 72
 #define EBUSY 16
@@ -104,6 +105,7 @@
 #define ESPIPE 29
 #define ESRCH 3
 #define ESTALE 70
+#define ETIME 62
 #define ETIMEDOUT 60
 #define ETOOMANYREFS 59
 #define ETXTBSY 26
