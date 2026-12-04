@@ -1214,7 +1214,11 @@ fn can_create_child(caller: &Arc<Process>) -> bool {
             process.ids.lock().uid == uid && *process.state.lock() != ProcessState::Exited
         })
         .count();
-    (count as u64) < limit
+    let admitted = (count as u64) < limit;
+    if !admitted {
+        crate::kprintln!("proc: nproc deny uid={uid} count={count} limit={limit}");
+    }
+    admitted
 }
 
 /// Snapshot the children selected by a wait id type.
