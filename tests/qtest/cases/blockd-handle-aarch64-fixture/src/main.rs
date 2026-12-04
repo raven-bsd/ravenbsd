@@ -521,12 +521,15 @@ mod program {
     }
 
     fn wait_generation(client: &Client, previous: u64) -> Result<u64, String> {
+        // A restart briefly removes the service's `svc:` files, so an open error in this
+        // window is expected; the bounded wait still requires the next generation to appear.
         for _ in 0..1000 {
-            let generation = service_generation(client, DISK_SERVICE)
-                .map_err(|error| format!("generation: {}", error.description()))?;
-            let running = service_running(client, DISK_SERVICE)
-                .map_err(|error| format!("state: {}", error.description()))?;
-            if generation != previous && running {
+            if let (Ok(generation), Ok(running)) = (
+                service_generation(client, DISK_SERVICE),
+                service_running(client, DISK_SERVICE),
+            ) && generation != previous
+                && running
+            {
                 return Ok(generation);
             }
             let _ = raven_rt::nanosleep(10_000_000);
@@ -536,9 +539,7 @@ mod program {
 
     fn wait_stopped(client: &Client) -> Result<(), String> {
         for _ in 0..1000 {
-            if !service_running(client, DISK_SERVICE)
-                .map_err(|error| format!("state: {}", error.description()))?
-            {
+            if matches!(service_running(client, DISK_SERVICE), Ok(false)) {
                 return Ok(());
             }
             let _ = raven_rt::nanosleep(10_000_000);
