@@ -1961,7 +1961,7 @@ tarball = "expat_2.9.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`getrandom`, `arc4random`"
-configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON", "-DEXPAT_BUILD_DOCS=OFF"]
+configure = ["-DEXPAT_WITH_ARC4RANDOM_BUF=ON", "-DEXPAT_WITH_GETENTROPY=ON", "-DEXPAT_BUILD_DOCS=OFF", "-DBUILD_SHARED_LIBS=OFF"]
 cflags = ["-D_POSIX_C_SOURCE=200809L"]
 install = true
 flag_notes = { "-DEXPAT_WITH_ARC4RANDOM_BUF=ON" = "platform: Raven exports arc4random_buf; expat CMake AUTO detection does not carry it into the generated config.", "-DEXPAT_WITH_GETENTROPY=ON" = "platform: Raven exports getentropy; expat CMake AUTO detection does not carry it into the generated config.", "-DEXPAT_BUILD_DOCS=OFF" = "platform: the host onsgmls rejects the DocBook entity set; the library and xmlwf are the gate targets", "-D_POSIX_C_SOURCE=200809L" = "platform: expat builds xmlwf with -std=c99; the POSIX.1-2008 feature set is the API it calls" }
