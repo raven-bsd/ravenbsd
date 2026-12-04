@@ -251,16 +251,14 @@ def main() -> int:
             raise RuntimeError("root console login failed")
         log("console", "root login")
 
-        sshd = ("/sbin/sshd -D -p 2222 -f /dev/null -o LogLevel=DEBUG3 "
-                "-o PidFile=/tmp/k432-sshd.pid "
-                "-o HostKey=/tmp/ssh/ssh_host_ed25519_key "
-                "-o PermitRootLogin=yes -o AllowUsers=raven "
-                "-o PasswordAuthentication=yes -o PermitEmptyPasswords=no "
-                "-o KbdInteractiveAuthentication=no "
-                "-o AuthorizedKeysFile=none -o StrictModes=no "
-                "-o PrintMotd=no -o UseDNS=no -E /tmp/k432-sshd.log &")
-        console.send(sshd)
         if not wait_tcp(GUEST, PORT, 60):
+            log_begin = console.marker("K432-LOG-BEGIN")
+            console.send("cat /tmp/k432-sshd.log")
+            log_end = console.marker("K432-LOG-END")
+            if log_begin is not None and log_end is not None:
+                for line in console.slice(log_begin, log_end):
+                    if "sshd" in line.lower() or "error" in line.lower() or "fail" in line.lower():
+                        log("sshd-log", line.strip()[:240])
             raise RuntimeError(f"guest sshd did not listen on {GUEST}:{PORT}")
         log("sshd", f"debug listener up on {GUEST}:{PORT}")
 
@@ -307,9 +305,11 @@ def main() -> int:
         server_lines = []
         for line in console.slice(log_begin, log_end):
             stripped = line.strip()
-            if not stripped or stripped.startswith("raven#") or "K432-LOG-" in stripped:
+            if not stripped or "\x1b" in line:
                 continue
-            if stripped.startswith("cat /tmp/k432-sshd.log"):
+            if stripped.startswith("raven#") or "K432-LOG-" in stripped:
+                continue
+            if "cat /tmp/k432-sshd.log" in stripped:
                 continue
             server_lines.append(line)
         (OUT / "guest-sshd.log").write_text("\n".join(server_lines) + "\n",

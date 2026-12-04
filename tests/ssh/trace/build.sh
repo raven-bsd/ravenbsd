@@ -27,7 +27,9 @@ timeout 120 cargo build -q -p raven-b70-overlay
 overlay=target/debug/raven-b70-overlay
 timeout 60 "$overlay" build/x86_64/initfs.img "$out/initfs.img" \
     "/etc/services.d/netd.toml=$root/tests/ssh/trace/netd-tx-debug.toml" \
-    "/etc/raven/conf.d/network.toml=$root/tests/ssh/trace/network-static.toml"
+    "/etc/raven/conf.d/network.toml=$root/tests/ssh/trace/network-static.toml" \
+    "/etc/ssh/k432-sshd_config=$root/tests/ssh/trace/k432-sshd_config" \
+    "/etc/services.d/k432-sshd.toml=$root/tests/ssh/trace/k432-sshd.service.toml"
 
 echo "k432-build: image"
 timeout 900 cargo xtask image --arch x86_64 --profile release \
