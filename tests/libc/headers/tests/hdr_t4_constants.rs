@@ -109,9 +109,7 @@ fn errno_parity_with_c36() {
     let (numbers, aliases) = consts::errno_parity().expect("errno parity");
     // FreeBSD 1..97 plus EWOULDBLOCK and ENOTSUP, emitted with their donor
     // number rather than a separate alias slot.
-    // FreeBSD 1..97 plus the EWOULDBLOCK/ENOTSUP aliases and the K631
-    // ETIME/EBADFD extensions.
-    assert_eq!(numbers, 101);
+    assert_eq!(numbers, 99);
     assert_eq!(aliases, 0);
     println!("T4(c): {numbers} errno numbers, {aliases} aliases");
 }
