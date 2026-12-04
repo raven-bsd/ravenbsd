@@ -29,6 +29,7 @@ use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
 use crate::process::handle::MemObject;
+use spin::Mutex;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
 #[derive(Clone)]
@@ -192,7 +193,7 @@ impl UnmapDeferred {
                 let physical = frame::PhysAddr(physical);
                 if frame::is_shared(physical) {
                     frame::release_shared(physical);
-                } else {
+                } else if !defer_pinned_free(physical.0) {
                     let _ = frame::free_frame(physical);
                 }
             }
@@ -219,6 +220,101 @@ impl From<Errno> for FaultError {
     fn from(error: Errno) -> Self {
         FaultError::Errno(error)
     }
+}
+
+/// One physical frame held by a live capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CapturePin {
+    /// Physical frame number in bytes.
+    physical: u64,
+    /// Captures pinning this frame.
+    pins: u32,
+    /// A mapping teardown reached this frame while it was pinned; the last unpin frees it.
+    pending_free: bool,
+}
+
+/// Frame pins for copies that outlive the syscall that created them.
+///
+/// A capture copies client bytes under the address-space lock, but an output capture holds the
+/// client's frames across the whole request. A plain physical address is not a lifetime: the
+/// client can unmap, and the allocator could hand the same frame to a replacement mapping at the
+/// same address. The registry keeps that frame out of the allocator until the capture retires,
+/// which is the page-hold `vm_fault_quick_hold_pages` performs for a synchronous copyin/copyout.
+#[derive(Default)]
+pub(crate) struct CapturePins {
+    entries: Vec<CapturePin>,
+}
+
+impl CapturePins {
+    /// Pin `physical` for one more capture.
+    pub(crate) fn pin(&mut self, physical: u64) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.physical == physical)
+        {
+            entry.pins = entry.pins.saturating_add(1);
+            return;
+        }
+        self.entries.push(CapturePin {
+            physical,
+            pins: 1,
+            pending_free: false,
+        });
+    }
+
+    /// Record that the frame's mapping is gone and defer the free to the last unpin.
+    ///
+    /// Returns true when the frame is pinned (the caller must not free it).
+    pub(crate) fn defer_free(&mut self, physical: u64) -> bool {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.physical == physical)
+        else {
+            return false;
+        };
+        entry.pending_free = true;
+        true
+    }
+
+    /// Drop one pin; returns the frame when the last pin also releases a deferred free.
+    pub(crate) fn unpin(&mut self, physical: u64) -> Option<u64> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.physical == physical)?;
+        let entry = self.entries.get_mut(index)?;
+        if entry.pins > 1 {
+            entry.pins = entry.pins.saturating_sub(1);
+            return None;
+        }
+        let pending = entry.pending_free;
+        let _ = self.entries.swap_remove(index);
+        pending.then_some(physical)
+    }
+}
+
+static CAPTURE_PINS: Mutex<CapturePins> = Mutex::new(CapturePins {
+    entries: Vec::new(),
+});
+
+/// Hold `physical` for a live capture until [`unpin_frame`].
+pub fn pin_frame(physical: u64) {
+    CAPTURE_PINS.lock().pin(physical);
+}
+
+/// Release one capture pin, freeing the frame if its mapping already left.
+pub fn unpin_frame(physical: u64) {
+    let free = CAPTURE_PINS.lock().unpin(physical);
+    if let Some(physical) = free {
+        let _ = frame::free_frame(frame::PhysAddr(physical));
+    }
+}
+
+/// True when a mapping teardown must leave `physical` to its capture pin.
+fn defer_pinned_free(physical: u64) -> bool {
+    CAPTURE_PINS.lock().defer_free(physical)
 }
 
 impl UserAddressSpace {
@@ -1348,7 +1444,9 @@ impl UserAddressSpace {
                         let physical = frame::PhysAddr(physical.0);
                         if frame::is_shared(physical) {
                             frame::release_shared(physical);
-                        } else if page_owned(vma, &objects, address, physical.0) {
+                        } else if page_owned(vma, &objects, address, physical.0)
+                            && !defer_pinned_free(physical.0)
+                        {
                             let _ = frame::free_frame(physical);
                         }
                     }

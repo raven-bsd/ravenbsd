@@ -20,7 +20,7 @@ use crate::process::{self, Process};
 use crate::sched;
 use crate::usercopy::{copy_from_user, copy_to_user};
 
-use super::capture;
+use super::capture::{self, Direction};
 use super::model;
 use super::protocol::{
     self, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE, SchemePacket, attachment_rights,
@@ -235,7 +235,7 @@ fn read_at(
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
-    let capture = capture::create(caller, &file.server, address, len, true)?;
+    let capture = capture::create(caller, &file.server, address, len, Direction::Output)?;
     let trace_capture = if trace { crate::time::now_ns() } else { 0 };
     let mut packet = SchemePacket::request(Opcode::Read, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
@@ -317,7 +317,7 @@ fn write_at(
         return Err(Errno::EOVERFLOW);
     }
     ensure_server(&file.server)?;
-    let capture = capture::create(caller, &file.server, address, len, false)?;
+    let capture = capture::create(caller, &file.server, address, len, Direction::Input)?;
     let mut packet = SchemePacket::request(Opcode::Write, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
     packet.buffer_len = len;
@@ -455,7 +455,13 @@ pub fn fstat(
     len: u64,
 ) -> Result<(), Errno> {
     let response = if len > 0 {
-        Some(capture::create(caller, &file.server, address, len, true)?)
+        Some(capture::create(
+            caller,
+            &file.server,
+            address,
+            len,
+            Direction::Output,
+        )?)
     } else {
         None
     };
@@ -529,7 +535,7 @@ pub fn call(
             &file.server,
             request_address,
             request_len,
-            false,
+            Direction::Input,
         )?)
     } else {
         None
@@ -540,7 +546,7 @@ pub fn call(
             &file.server,
             response_address,
             response_len,
-            true,
+            Direction::Output,
         )?)
     } else {
         None

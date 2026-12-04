@@ -133,12 +133,12 @@ pub struct RequestBuffers {
 }
 
 impl RequestBuffers {
-    fn copy_back(&mut self) {
+    fn copy_back(&mut self, status: i32, result_len: u64) {
         if let Some(capture) = self.buffer.as_mut() {
-            capture.copy_back();
+            capture.copy_back(status, result_len);
         }
         if let Some(capture) = self.response.as_mut() {
-            capture.copy_back();
+            capture.copy_back(status, result_len);
         }
     }
 
@@ -205,6 +205,9 @@ pub struct PendingRequest {
     pub response: Mutex<SchemePacket>,
     /// Set when the request completed or was cancelled.
     pub done: AtomicBool,
+    /// Serializes completion so two contenders (a reply and a cancellation/death) produce one
+    /// terminal status, one copy-back and one capture release.
+    completion: Mutex<()>,
     /// Set when the client exited while the request was in flight.
     pub cancelled: AtomicBool,
     /// Response status (0 or positive errno).
@@ -264,6 +267,7 @@ impl PendingRequest {
             buffers: Mutex::new(buffers),
             response: Mutex::new(SchemePacket::default()),
             done: AtomicBool::new(false),
+            completion: Mutex::new(()),
             cancelled: AtomicBool::new(false),
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
@@ -296,29 +300,32 @@ impl PendingRequest {
     }
 
     /// Complete the request, release captures and wake the client.
+    ///
+    /// Exactly one contender claims completion under `completion`; a late reply races a
+    /// cancellation or a peer's teardown but never produces a second status, copy-back or
+    /// release. `done` is published after the terminal values and the buffers are settled, so a
+    /// waiter that observes it also observes the status, the length and the copied-back bytes.
     pub fn complete(&self, status: i32, result_len: u64, response: Option<SchemePacket>) {
-        if self.done.load(Ordering::Acquire) {
-            return;
-        }
-        self.status.store(status, Ordering::Release);
-        self.result_len.store(result_len, Ordering::Release);
-        if let Some(response) = response {
-            *self.response.lock() = response;
-        }
-        if self.cancelled.load(Ordering::Acquire) {
-            // The client is gone. Keep the copy-backed frames mapped until the server retires
-            // the request; a server still touching the buffer must see live kernel-owned memory.
-            self.buffers.lock().cancel_copy_back();
-        } else {
-            self.buffers.lock().copy_back();
-            self.buffers.lock().release();
-        }
-        if self
-            .done
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
         {
-            return;
+            let _claim = self.completion.lock();
+            if self.done.load(Ordering::Acquire) {
+                return;
+            }
+            self.status.store(status, Ordering::Release);
+            self.result_len.store(result_len, Ordering::Release);
+            if let Some(response) = response {
+                *self.response.lock() = response;
+            }
+            if self.cancelled.load(Ordering::Acquire) {
+                // The client is gone. Keep the copy-backed frames mapped until the server retires
+                // the request; a server still touching the buffer must see live kernel-owned
+                // memory.
+                self.buffers.lock().cancel_copy_back();
+            } else {
+                self.buffers.lock().copy_back(status, result_len);
+                self.buffers.lock().release();
+            }
+            self.done.store(true, Ordering::Release);
         }
         // The call is over (reply, cancellation or either side's death): the client's priority no
         // longer donates to the server.

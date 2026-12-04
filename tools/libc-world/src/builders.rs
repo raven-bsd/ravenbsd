@@ -187,6 +187,7 @@ pub fn plan(
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         "b2" => b2(package, ctx, src, build, dest, jobs),
+        "go" => go_toolchain(package, ctx, src, build, dest),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -616,6 +617,61 @@ fn cargo_app(
         src,
     );
     Ok(vec![build_step, install_step])
+}
+
+/// A Go toolchain row (`go`): build the pinned Go source tree with its own `make.bash`.
+///
+/// The source tree is the official `go<version>.src.tar.gz`; its `src/make.bash` builds the
+/// toolchain for the host OS and architecture with a bootstrap Go tree discovered from `PATH`.
+/// `GOTOOLCHAIN=local` keeps the build offline: without it the bootstrap `go` may switch to a
+/// newer toolchain from the module proxy. The Go tree's C parts are not part of this row, so
+/// `CGO_ENABLED=0` and the host C compiler replace the Raven target wrapper.
+fn go_toolchain(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+) -> Result<Vec<PlannedStep>> {
+    if !src.join("src/make.bash").is_file() {
+        bail!(
+            "go-builder-no-toolchain-source: `{}` has no src/make.bash; only the Go toolchain source is built",
+            package.name
+        );
+    }
+    let cache = build
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(build)
+        .join(".go");
+    let build_step = PlannedStep::new(
+        "build",
+        "bash",
+        vec!["./make.bash".to_string()],
+        src.join("src"),
+    )
+    .with_env("CGO_ENABLED", "0")
+    .with_env("GOTOOLCHAIN", "local")
+    .with_env("GOENV", "off")
+    .with_env("CC", ctx.host_cc.clone())
+    .with_env("GOCACHE", cache.join("build").display().to_string())
+    .with_env("GOMODCACHE", cache.join("pkg/mod").display().to_string());
+    let mut steps = vec![build_step];
+    for command in ["go", "gofmt"] {
+        steps.push(PlannedStep::new(
+            &format!("install-{command}"),
+            "install",
+            vec![
+                "-D".to_string(),
+                "-m".to_string(),
+                "0555".to_string(),
+                src.join("bin").join(command).display().to_string(),
+                dest.join("usr/bin").join(command).display().to_string(),
+            ],
+            src,
+        ));
+    }
+    Ok(steps)
 }
 
 /// The Cargo manifest a row builds.

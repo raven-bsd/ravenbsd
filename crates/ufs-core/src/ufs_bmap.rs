@@ -36,6 +36,11 @@
 use crate::dinode::{Inode, UFS_NDADDR};
 use crate::error::UfsError;
 
+/// Largest single device transfer the read path issues.
+///
+/// NetBSD `sys/sys/param.h`: `#define MAXPHYS (64 * 1024)`.
+pub(crate) const MAXPHYS: u64 = 64 * 1024;
+
 /// The indirect path for one logical block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BmapPlan {
@@ -130,237 +135,62 @@ fn nonzero(value: u64) -> Option<u64> {
     if value == 0 { None } else { Some(value) }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::Timespec;
-    use alloc_crate::vec::Vec;
-    use std::collections::BTreeMap;
+/// Additional blocks a read may coalesce after one logical block.
+///
+/// NetBSD `sys/ufs/ufs/ufs_bmap.c` `ufs_bmaparray`:
+/// `maxrun = MAXPHYS / mp->mnt_stat.f_iosize - 1`.
+pub(crate) fn max_run(bsize: u32) -> u32 {
+    if bsize == 0 {
+        return 0;
+    }
+    u32::try_from((MAXPHYS / u64::from(bsize)).saturating_sub(1)).unwrap_or(u32::MAX)
+}
 
-    fn inode(db: [u64; 12], ib: [u64; 3]) -> Inode {
-        Inode {
-            raw: Vec::new(),
-            mode: 0o100644,
-            nlink: 1,
-            uid: 0,
-            gid: 0,
-            size: 0,
-            blocks: 0,
-            atime: Timespec::default(),
-            mtime: Timespec::default(),
-            ctime: Timespec::default(),
-            flags: 0,
-            r#gen: 0,
-            rdev: 0,
-            db,
-            ib,
+/// Whether `next` directly follows `prev` in one contiguous extent.
+///
+/// NetBSD `sys/ufs/ufs/ufs_bmap.c` `ufs_issequential`: a hole (`prev == 0`) starts no
+/// extent, and the next block must start exactly `seqinc` fragments later.
+pub(crate) fn is_sequential(prev: u64, next: u64, seqinc: u64) -> bool {
+    prev != 0 && prev.checked_add(seqinc) == Some(next)
+}
+
+/// Count the contiguous blocks that follow `lbn` in the same extent.
+///
+/// NetBSD `ufs_bmaparray` extends `*runp` while the next pointer is sequential and
+/// `*runp < maxrun`; a hole or a fragment boundary ends the run. Raven has no cached
+/// indirect-buffer handle in this module, so the pointer at each following logical block
+/// comes from `frag_at`, which the caller answers through the existing `bmap` walk. The
+/// rule, the bound and the stop conditions are the donor's.
+pub(crate) fn run_after<F>(
+    lbn: u64,
+    first: Option<u64>,
+    maxrun: u32,
+    seqinc: u64,
+    mut frag_at: F,
+) -> Result<u32, UfsError>
+where
+    F: FnMut(u64) -> Result<Option<u64>, UfsError>,
+{
+    let Some(mut previous) = first else {
+        return Ok(0);
+    };
+    let mut run = 0u32;
+    while run < maxrun {
+        let next_lbn = lbn
+            .checked_add(u64::from(run))
+            .and_then(|value| value.checked_add(1))
+            .ok_or(UfsError::Invalid)?;
+        match frag_at(next_lbn)? {
+            Some(next) if is_sequential(previous, next, seqinc) => {
+                run += 1;
+                previous = next;
+            }
+            _ => break,
         }
     }
-
-    #[test]
-    fn plan_direct_blocks() {
-        assert_eq!(plan(0, 4).expect("direct"), BmapPlan::Direct(0));
-        assert_eq!(plan(11, 4).expect("direct"), BmapPlan::Direct(11));
-    }
-
-    #[test]
-    fn plan_single_indirect_bounds() {
-        assert_eq!(
-            plan(12, 4).expect("single"),
-            BmapPlan::Indirect {
-                level: 1,
-                indices: [0, 0, 0]
-            }
-        );
-        assert_eq!(
-            plan(15, 4).expect("single"),
-            BmapPlan::Indirect {
-                level: 1,
-                indices: [3, 0, 0]
-            }
-        );
-    }
-
-    #[test]
-    fn plan_double_indirect_bounds() {
-        assert_eq!(
-            plan(16, 4).expect("double"),
-            BmapPlan::Indirect {
-                level: 2,
-                indices: [0, 0, 0]
-            }
-        );
-        assert_eq!(
-            plan(31, 4).expect("double"),
-            BmapPlan::Indirect {
-                level: 2,
-                indices: [3, 3, 0]
-            }
-        );
-    }
-
-    #[test]
-    fn plan_triple_indirect_bounds() {
-        assert_eq!(
-            plan(32, 4).expect("triple"),
-            BmapPlan::Indirect {
-                level: 3,
-                indices: [0, 0, 0]
-            }
-        );
-        assert_eq!(
-            plan(95, 4).expect("triple"),
-            BmapPlan::Indirect {
-                level: 3,
-                indices: [3, 3, 3]
-            }
-        );
-    }
-
-    #[test]
-    fn plan_beyond_triple_is_invalid() {
-        assert_eq!(plan(96, 4), Err(UfsError::Invalid));
-    }
-
-    #[test]
-    fn follow_direct_and_hole() {
-        let mut db = [0u64; 12];
-        db[0] = 42;
-        let ip = inode(db, [0; 3]);
-        let mut read = |_frag: u64, _idx: u32| Ok(0u64);
-        assert_eq!(
-            follow(&ip, BmapPlan::Direct(0), &mut read).expect("direct"),
-            Some(42)
-        );
-        assert_eq!(
-            follow(&ip, BmapPlan::Direct(1), &mut read).expect("hole"),
-            None
-        );
-    }
-
-    #[test]
-    fn follow_single_indirect() {
-        let mut ib = [0u64; 3];
-        ib[0] = 100;
-        let ip = inode([0; 12], ib);
-        let mut pointers = BTreeMap::new();
-        pointers.insert((100u64, 0u32), 200u64);
-        let mut read = |frag: u64, idx: u32| Ok(*pointers.get(&(frag, idx)).unwrap_or(&0));
-        assert_eq!(
-            follow(
-                &ip,
-                BmapPlan::Indirect {
-                    level: 1,
-                    indices: [0, 0, 0]
-                },
-                &mut read
-            )
-            .expect("single"),
-            Some(200)
-        );
-    }
-
-    #[test]
-    fn follow_double_indirect() {
-        let mut ib = [0u64; 3];
-        ib[1] = 100;
-        let ip = inode([0; 12], ib);
-        let mut pointers = BTreeMap::new();
-        pointers.insert((100u64, 2u32), 200u64);
-        pointers.insert((200u64, 1u32), 300u64);
-        let mut read = |frag: u64, idx: u32| Ok(*pointers.get(&(frag, idx)).unwrap_or(&0));
-        assert_eq!(
-            follow(
-                &ip,
-                BmapPlan::Indirect {
-                    level: 2,
-                    indices: [2, 1, 0]
-                },
-                &mut read
-            )
-            .expect("double"),
-            Some(300)
-        );
-    }
-
-    #[test]
-    fn follow_triple_indirect() {
-        let mut ib = [0u64; 3];
-        ib[2] = 100;
-        let ip = inode([0; 12], ib);
-        let mut pointers = BTreeMap::new();
-        pointers.insert((100u64, 0u32), 200u64);
-        pointers.insert((200u64, 0u32), 300u64);
-        pointers.insert((300u64, 7u32), 400u64);
-        let mut read = |frag: u64, idx: u32| Ok(*pointers.get(&(frag, idx)).unwrap_or(&0));
-        assert_eq!(
-            follow(
-                &ip,
-                BmapPlan::Indirect {
-                    level: 3,
-                    indices: [0, 0, 7]
-                },
-                &mut read
-            )
-            .expect("triple"),
-            Some(400)
-        );
-    }
-
-    #[test]
-    fn follow_zero_root_is_hole() {
-        let ip = inode([0; 12], [0; 3]);
-        let mut read = |_frag: u64, _idx: u32| Ok(1u64);
-        assert_eq!(
-            follow(
-                &ip,
-                BmapPlan::Indirect {
-                    level: 2,
-                    indices: [0, 0, 0]
-                },
-                &mut read
-            )
-            .expect("hole"),
-            None
-        );
-    }
-
-    #[test]
-    fn follow_zero_pointer_is_hole() {
-        let mut ib = [0u64; 3];
-        ib[0] = 100;
-        let ip = inode([0; 12], ib);
-        let mut read = |_frag: u64, _idx: u32| Ok(0u64);
-        assert_eq!(
-            follow(
-                &ip,
-                BmapPlan::Indirect {
-                    level: 1,
-                    indices: [0, 0, 0]
-                },
-                &mut read
-            )
-            .expect("hole"),
-            None
-        );
-    }
-
-    #[test]
-    fn follow_propagates_pointer_errors() {
-        let mut ib = [0u64; 3];
-        ib[0] = 100;
-        let ip = inode([0; 12], ib);
-        let mut read = |_frag: u64, _idx: u32| Err(UfsError::Corrupt("test"));
-        assert_eq!(
-            follow(
-                &ip,
-                BmapPlan::Indirect {
-                    level: 1,
-                    indices: [0, 0, 0]
-                },
-                &mut read
-            ),
-            Err(UfsError::Corrupt("test"))
-        );
-    }
+    Ok(run)
 }
+
+#[cfg(test)]
+#[path = "ufs_bmap_ut.rs"]
+mod tests;

@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S788 hostile-server capture-integrity matrix: exact range, no disclosure, bounded copy-back,
+# mapping lifetime, death, cancellation and exec. The fixture is standalone under
+# tests/qtest/fixtures.
+
+name = "capture-integrity-aarch64-smp1"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/capture-integrity/build.sh"]
+initfs = "build/fixtures/capture-integrity/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s32-capturecheck"
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 1 cpus online$'
+
+[[expect]]
+regex = '^ci: input-bounds ok$'
+
+[[expect]]
+regex = '^ci: output no-disclosure ok$'
+
+[[expect]]
+regex = '^ci: short copyback ok$'
+
+[[expect]]
+regex = '^ci: zero copyback ok$'
+
+[[expect]]
+regex = '^ci: error copyback ok$'
+
+[[expect]]
+regex = '^ci: oversize copyback ok$'
+
+[[expect]]
+regex = '^ci: call in-out ok$'
+
+[[expect]]
+regex = '^ci: unmap-read ok$'
+
+[[expect]]
+regex = '^ci: unmap-write ok$'
+
+[[expect]]
+regex = '^ci: protect-read ok$'
+
+[[expect]]
+regex = '^ci: exec ok$'
+
+[[expect]]
+regex = '^ci: death ok$'
+
+[[expect]]
+regex = '^ci: cancel ok$'
+
+[[expect]]
+regex = '^ci: matrix ok$'
+
+[[expect]]
+regex = '^s32: capture frames=0 free_bytes=[0-9]+$'
+
+[[forbid]]
+regex = 'ci: server saw a bad capture'
+
+[[forbid]]
+regex = 'ci: exec page corrupted'
+
+[[forbid]]
+regex = '(?i)panic'
