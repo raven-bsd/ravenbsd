@@ -103,7 +103,7 @@ grep -q 'sched/run.sh smp1 --iterations 5$' "$S85_TEST_CALLS" ||
     fail "tcg4 sched did not select the smp1 5-boot cell"
 grep -q 'qtest --case libc-threads ' "$S85_TEST_CALLS" ||
     fail "tcg4 libc-threads selected a KVM case"
-grep -q 'qtest --case smp-shootdown-ack-order' "$S85_TEST_CALLS" ||
+grep -q 'qtest --case tests/smp/shootdown/ack-order.toml' "$S85_TEST_CALLS" ||
     fail "tcg4 did not run the S209 ack-order case"
 grep -q 'smp-matrix: PASSED cells=8 modes=tcg4' "$tmp/tcg4.out" ||
     fail "tcg4 summary is not a clean pass"

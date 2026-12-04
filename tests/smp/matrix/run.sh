@@ -268,7 +268,7 @@ run_mode() {
         run_cell "$mode" sched sh tests/smp/sched/run.sh "$sched_mode" --iterations "$SCHED_ITERATIONS"
 
     if [ "$mode" = tcg4 ] && want_cell shootdown; then
-        run_cell "$mode" shootdown cargo xtask qtest --case smp-shootdown-ack-order --arch x86_64
+        run_cell "$mode" shootdown cargo xtask qtest --case tests/smp/shootdown/ack-order.toml --arch x86_64
     fi
 }
 
