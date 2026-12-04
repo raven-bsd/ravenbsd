@@ -2945,6 +2945,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-pi4-pcie"
+version = "0.1.0"
+dependencies = [
+ "raven-pci",
+ "raven-rmm",
+]
+
+[[package]]
 name = "raven-pi4-platd"
 version = "0.1.0"
 dependencies = [
