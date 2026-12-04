@@ -48,7 +48,7 @@ wait = '^raven# $'
 timeout_secs = 5
 
 [[step]]
-send = "cat /etc/motd\n"
+send = "cat /etc/brush-compat.sh\n"
 delay_ms = 100
 
 [[step]]
