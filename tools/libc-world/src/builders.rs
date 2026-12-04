@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::model::linux_triple;
 use crate::world::Package;
+use crate::wrapper::LinkMode;
 
 /// `--host` spelling for `configure`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,8 +72,14 @@ pub struct BuildContext {
     pub sysroot: PathBuf,
     /// CMake toolchain file.
     pub toolchain_cmake: PathBuf,
+    /// CMake toolchain file for a static row.
+    pub static_toolchain_cmake: PathBuf,
+    /// Sysroot for a static row (the dynamic sysroot plus the staged static inputs).
+    pub static_sysroot: PathBuf,
     /// Host alias.
     pub host_alias: HostAlias,
+    /// Link mode selected for this row.
+    pub link: LinkMode,
 }
 
 /// One command vector of the pipeline.
@@ -147,6 +154,15 @@ pub fn plan(
         .into_iter()
         .map(|flag| {
             Ok(expand_env_with(&flag, |name| std::env::var(name).ok())?
+                .replace("{cc}", &wrapper)
+                .replace("{sysroot}", &sysroot)
+                .replace("{src}", &src.display().to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    resolved.make_args = expand_configure(&package.make_args, deps)?
+        .into_iter()
+        .map(|arg| {
+            Ok(expand_env_with(&arg, |name| std::env::var(name).ok())?
                 .replace("{cc}", &wrapper)
                 .replace("{sysroot}", &sysroot)
                 .replace("{src}", &src.display().to_string()))
@@ -230,9 +246,17 @@ fn autotools(
         "--sysconfdir=/etc".to_string(),
         "--localstatedir=/var".to_string(),
         "--disable-dependency-tracking".to_string(),
-        "--disable-shared".to_string(),
-        "--enable-static".to_string(),
     ];
+    match ctx.link {
+        LinkMode::Dynamic => {
+            args.push("--enable-shared".to_string());
+            args.push("--disable-static".to_string());
+        }
+        LinkMode::Static => {
+            args.push("--disable-shared".to_string());
+            args.push("--enable-static".to_string());
+        }
+    }
     args.extend(package.configure.iter().cloned());
     let mut steps = Vec::new();
     if needs_autoreconf(src) {
@@ -745,6 +769,14 @@ fn cmake(
         format!("-DCMAKE_TOOLCHAIN_FILE={}", ctx.toolchain_cmake.display()),
         "-DCMAKE_INSTALL_PREFIX=/usr".to_string(),
         "-DCMAKE_BUILD_TYPE=Release".to_string(),
+        format!(
+            "-DBUILD_SHARED_LIBS={}",
+            if ctx.link == LinkMode::Dynamic {
+                "ON"
+            } else {
+                "OFF"
+            }
+        ),
     ];
     args.extend(package.configure.iter().cloned());
     if let Some(cache) = &package.cmake_cache {

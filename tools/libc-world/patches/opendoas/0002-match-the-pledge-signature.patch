@@ -1,0 +1,13 @@
+Reason: platform: the local OpenBSD compatibility header declares the old pledge array form while the Raven unistd.h carries the OpenBSD string form; no call to pledge exists in this package
+Class: platform
+--- a/libopenbsd/openbsd.h	2026-12-02 02:14:47.322372547 +0100
++++ b/libopenbsd/openbsd.h	2026-12-02 02:14:47.378371624 +0100
+@@ -42,7 +42,7 @@
+ int setresuid(uid_t, uid_t, uid_t);
+ #endif /* !HAVE_SETRESUID */
+ #ifndef HAVE_PLEDGE
+-int pledge(const char *promises, const char *paths[]);
++int pledge(const char *promises, const char *execpromises);
+ #endif /* !HAVE_PLEDGE */
+ #ifndef HAVE_CLOSEFROM
+ void closefrom(int);

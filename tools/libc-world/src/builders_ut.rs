@@ -13,6 +13,7 @@ fn package(kind: &str) -> Package {
         tier: 1,
         build: kind.to_string(),
         host_alias: None,
+        link: None,
         version: "PLACEHOLDER".to_string(),
         url: "PLACEHOLDER".to_string(),
         sha256: "PLACEHOLDER".to_string(),
@@ -20,7 +21,7 @@ fn package(kind: &str) -> Package {
         needs: Vec::new(),
         optional: false,
         stresses: "off_t width".to_string(),
-        configure: vec!["--static".to_string()],
+        configure: Vec::new(),
         cflags: Vec::new(),
         configure_env: std::collections::BTreeMap::new(),
         make_e: false,
@@ -59,7 +60,10 @@ fn context() -> BuildContext {
         host_cc: "cc".to_string(),
         sysroot: "/w/sysroot".into(),
         toolchain_cmake: "/w/toolchain.cmake".into(),
+        static_toolchain_cmake: "/w/toolchain-static.cmake".into(),
+        static_sysroot: "/w/sysroot-static".into(),
         host_alias: HostAlias::Raven,
+        link: LinkMode::Dynamic,
     }
 }
 
