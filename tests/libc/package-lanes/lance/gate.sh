@@ -15,6 +15,17 @@
 #
 # Inputs (read-only, owned by K600): a `libc-world` with `--packages`, the
 # frozen world manifest and the owner-supplied sources in ravenbsd-packages/.
+# `procps-ng` and `psmisc` declare `needs = ["ncurses"]`, so the gate builds
+# that dependency once before the lane packages; the harness only stages a need
+# whose `dest` tree already exists in the lane build tree.
+#
+# The lane reuses the merged K629 shell/utility platform inputs rather than
+# copying them: `tests/libc/package-batches/K629/world.k629.toml` carries the
+# same five rows with the toybox applet exclusions (the shared world row enables
+# applets that need Linux-only syscalls), and the K629 toybox overlay supplies
+# the RavenBSD platform branches. No shared manifest, patch directory, header or
+# ABI map is edited or duplicated.
+#
 # Override paths when needed:
 #
 #   K642_ARCH         target architecture (default x86_64)
@@ -22,18 +33,27 @@
 #   K642_PACKAGES     ravenbsd-packages directory (default: discovered upward)
 #   K642_EVIDENCE     evidence directory (default: prjmgmt .../K642)
 #   K642_RESULTS      libc-world results directory (default: <evidence>/results)
+#   K642_DEPS_RESULTS results directory for the declared dependencies
 #   K642_OUT          private build tree (default: /media/bo/Rustworx/work/k642-build)
 #   K642_CARGO        cargo command (default: cargo)
 #   K642_LIBC_WORLD   prebuilt libc-world binary, read-only pinned K600 input
 #   K642_HARNESS_REV  harness revision recorded when K642_LIBC_WORLD is set
-#   K642_WORLD        world manifest for the harness (default: this checkout's)
+#   K642_WORLD        world manifest for the harness (default: the K629 lane
+#                     manifest with the toybox applet exclusions)
 
 set -u
 
 LANE_PACKAGES="gzip mksh toybox procps-ng psmisc"
+DEPS="ncurses"
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd)
+# Keep the logical path: a minion clone is reached through the workspace symlink,
+# and the read-only ravenbsd-packages/ravenbsd-prjmgmt siblings live beside that
+# logical path, not beside the physical Rustworx path.
+case $0 in
+    /*) script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -L) ;;
+    *) script_dir=$(CDPATH= cd -- "$PWD/$(dirname -- "$0")" && pwd -L) ;;
+esac
+root=$(CDPATH= cd -- "$script_dir/../../../.." && pwd -L)
 
 find_up() {
     directory=$1
@@ -87,11 +107,17 @@ if [ -z "$EVIDENCE" ]; then
     EVIDENCE=$prjmgmt/tickets/evidence/artifacts/K642
 fi
 RESULTS=${K642_RESULTS:-$EVIDENCE/results}
+DEPS_RESULTS=${K642_DEPS_RESULTS:-$EVIDENCE/deps-results}
 OUT=${K642_OUT:-/media/bo/Rustworx/work/k642-build}
 CARGO=${K642_CARGO:-cargo}
-WORLD=${K642_WORLD:-$root/libc/ravenlibc/world.toml}
+PLATFORM_INPUTS=$root/tests/libc/package-batches/K629
+WORLD=${K642_WORLD:-$PLATFORM_INPUTS/world.k629.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K642: missing world manifest $WORLD" >&2
+    exit 2
+fi
+if [ ! -d "$PLATFORM_INPUTS/harness-overlay/toybox" ]; then
+    echo "K642: missing K629 toybox platform overlay $PLATFORM_INPUTS/harness-overlay/toybox" >&2
     exit 2
 fi
 HARNESS=${K642_LIBC_WORLD:-}
@@ -120,31 +146,53 @@ if ! command -v ld.lld >/dev/null 2>&1; then
     fi
 fi
 
-mkdir -p "$OUT" "$RESULTS" "$EVIDENCE/log" || exit 2
+mkdir -p "$OUT" "$RESULTS" "$DEPS_RESULTS" "$EVIDENCE/log" || exit 2
 cd "$root" || exit 2
 
-run_harness() {
-    if [ -n "$HARNESS" ]; then
-        timeout 900 "$HARNESS" "$@"
-    else
-        timeout 900 "$CARGO" run -q -p libc-world -- "$@"
-    fi
-}
-
 if [ -n "$HARNESS" ]; then
+    harness_bin=$HARNESS
     harness_label=$HARNESS
 else
-    harness_label="$CARGO run -q -p libc-world --"
+    timeout 600 "$CARGO" build -q -p libc-world >"$EVIDENCE/log/libc-world-build.log" 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "K642: candidate libc-world build failed (exit $rc); see log/libc-world-build.log" >&2
+        exit "$rc"
+    fi
+    harness_bin=${CARGO_TARGET_DIR:-$root/target}/debug/libc-world
+    harness_label=$harness_bin
 fi
+if [ ! -x "$harness_bin" ]; then
+    echo "K642: missing harness binary $harness_bin" >&2
+    exit 2
+fi
+
+# The harness resolves its patch directory relative to the process working
+# directory. Run it from an evidence-owned overlay that links every candidate
+# patch directory and reuses the K629 toybox platform patches.
+overlay_root=$EVIDENCE/harness-runtime
+rm -rf "$overlay_root"
+mkdir -p "$overlay_root/tools/libc-world/patches" || exit 2
+for patch_dir in "$root"/tools/libc-world/patches/*; do
+    [ -d "$patch_dir" ] || continue
+    name=$(basename -- "$patch_dir")
+    ln -s "$patch_dir" "$overlay_root/tools/libc-world/patches/$name" || exit 2
+done
+rm -f "$overlay_root/tools/libc-world/patches/toybox"
+ln -s "$PLATFORM_INPUTS/harness-overlay/toybox" \
+    "$overlay_root/tools/libc-world/patches/toybox" || exit 2
+
+run_harness() {
+    (
+        cd "$overlay_root" || exit 2
+        timeout 900 "$harness_bin" "$@"
+    )
+}
 
 # The gate depends on the K600 harness interface: an integrated `libc-world`
 # reads the per-package layout through --packages. Fail closed when this
 # checkout has only the placeholder-era harness.
-if [ -n "$HARNESS" ]; then
-    timeout 60 "$HARNESS" --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
-else
-    timeout 60 "$CARGO" run -q -p libc-world -- --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
-fi
+timeout 60 "$harness_bin" --help >"$EVIDENCE/log/libc-world-help.txt" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
     echo "K642: libc-world --help failed (exit $rc); see log/libc-world-help.txt" >&2
@@ -208,17 +256,17 @@ for package in $selected; do
         "$package" "$version" "$url" "$license" "$sha256" "$build" >>"$EVIDENCE/manifest.tsv"
 done
 
-: >"$EVIDENCE/results.tsv"
-built=0
-failed=0
-for package in $selected; do
-    log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+build_package() {
+    package=$1
+    results_dir=$2
+    log=$3
+    table=$4
+    command="(cd $overlay_root && $harness_label) build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $results_dir --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
-        --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
+        --out "$OUT" --results "$results_dir" --keep >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
         echo "K642: libc-world infrastructure error for $package (exit $rc):" >&2
@@ -226,7 +274,7 @@ for package in $selected; do
         exit "$rc"
     fi
     status=not-built
-    result=$RESULTS/$ARCH/$package.json
+    result=$results_dir/$ARCH/$package.json
     if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
         status=$(grep -o '"status": *"[^"]*"' "$result" | head -n 1 | cut -d '"' -f 4)
         if [ -z "$status" ]; then
@@ -234,7 +282,7 @@ for package in $selected; do
         fi
         mkdir -p "$EVIDENCE/log/$package"
         cp "$result" "$EVIDENCE/log/$package/result.json"
-        for extra in "$RESULTS/$ARCH/undef/$package.undef" "$RESULTS/$ARCH/headers/$package.txt"; do
+        for extra in "$results_dir/$ARCH/undef/$package.undef" "$results_dir/$ARCH/headers/$package.txt"; do
             if [ -f "$extra" ]; then
                 cp "$extra" "$EVIDENCE/log/$package/"
             fi
@@ -245,8 +293,35 @@ for package in $selected; do
     elif [ "$rc" -eq 124 ]; then
         status=timeout
     fi
-    printf '%s\t%s\texit=%s\n' "$package" "$status" "$rc" | tee -a "$EVIDENCE/results.tsv"
-    if [ "$rc" -eq 0 ] && [ "$status" = "built" ]; then
+    # toybox has no install step, so a green harness status alone does not prove
+    # the binary exists; require the retained work-tree binary.
+    if [ "$package" = "toybox" ] && [ "$status" = "built" ] \
+        && [ ! -s "$OUT/$ARCH/toybox/src/toybox" ]; then
+        status=missing-binary
+    fi
+    printf '%s\t%s\texit=%s\n' "$package" "$status" "$rc" | tee -a "$table"
+    return 0
+}
+
+# procps-ng and psmisc declare ncurses; the harness stages a need only when its
+# `dest` tree is already in this lane build tree. Build the dependency once.
+: >"$EVIDENCE/deps.tsv"
+for package in $DEPS; do
+    build_package "$package" "$DEPS_RESULTS" "$EVIDENCE/log/build-dep-$package.log" "$EVIDENCE/deps.tsv"
+    status=$(tail -n 1 "$EVIDENCE/deps.tsv" | cut -f 2)
+    if [ "$status" != "built" ]; then
+        echo "K642: dependency $package did not build ($status); cannot build the lane packages" >&2
+        exit 1
+    fi
+done
+
+: >"$EVIDENCE/results.tsv"
+built=0
+failed=0
+for package in $selected; do
+    build_package "$package" "$RESULTS" "$EVIDENCE/log/build-$package.log" "$EVIDENCE/results.tsv"
+    status=$(tail -n 1 "$EVIDENCE/results.tsv" | cut -f 2)
+    if [ "$status" = "built" ]; then
         built=$((built + 1))
     else
         failed=$((failed + 1))
