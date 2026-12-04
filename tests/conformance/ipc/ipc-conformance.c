@@ -406,11 +406,15 @@ static void test_fifo(void) {
         fail_row("fifo", "mkfifo failed", errno);
         return;
     }
+    errno = 0;
     int rfd = open(path, O_RDONLY | O_NONBLOCK);
+    int reader_errno = errno;
     errno = 0;
     ssize_t read_result = rfd >= 0 ? read(rfd, &byte, 1) : -1;
     int read_errno = errno;
+    errno = 0;
     int wfd = open(path, O_WRONLY | O_NONBLOCK);
+    int wfd_errno = errno;
     if (wfd >= 0) {
         close(wfd);
     }
@@ -427,17 +431,21 @@ static void test_fifo(void) {
     pid_t child = fork();
     int status = -1;
     if (child == 0) {
+        errno = 0;
         int cr = open(path, O_RDONLY);
         if (cr < 0) {
-            _exit(2);
+            _exit(64 + (errno & 0x3f));
         }
         char received = 0;
+        errno = 0;
         if (read(cr, &received, 1) != 1) {
-            _exit(3);
+            _exit(96 + (errno & 0x1f));
         }
-        _exit(received == 'F' ? 0 : 4);
+        _exit(received == 'F' ? 0 : 128);
     }
+    errno = 0;
     int pw = open(path, O_WRONLY);
+    int pw_errno = errno;
     if (pw >= 0) {
         (void)write(pw, "F", 1);
         close(pw);
@@ -449,9 +457,12 @@ static void test_fifo(void) {
                       (read_errno == EAGAIN || read_errno == EWOULDBLOCK) && no_reader == -1 &&
                       (open_errno == ENXIO || open_errno == EAGAIN);
     int blocking = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    int child_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     snprintf(detail, sizeof detail,
-             "reader=%d read=%zd read_errno=%d no_reader=%d open_errno=%d child=%d",
-             rfd, read_result, read_errno, no_reader, open_errno, status);
+             "reader=%d reader_errno=%d read=%zd read_errno=%d wfd=%d wfd_errno=%d no_reader=%d "
+             "open_errno=%d pw=%d pw_errno=%d child=%d child_code=%d",
+             rfd, reader_errno, read_result, read_errno, wfd, wfd_errno, no_reader, open_errno,
+             pw, pw_errno, status, child_code);
     row("fifo", nonblocking && blocking, detail);
     unlink(path);
 }
