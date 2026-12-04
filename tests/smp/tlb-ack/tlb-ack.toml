@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S85i-TLB: aarch64 TLB shootdown acknowledgement on the four-CPU release image.
+#
+# The boot itself is the reproduction: the release userland spawns servers, takes page faults
+# and reads the console on four CPUs. A page fault that issues its shootdown while holding the
+# address-space spin lock stalls the shooter for ACK_HOLD_NS because the sibling that spins on
+# that lock runs with DAIF.I masked and cannot take the maskable SGI. Before the fix this case
+# measured 28..56 `ack release` lines and 57..59 s login-to-brush; after it, zero.
+#
+# The row forbids the release line (the safety path that leaks frames) and the kernel panic /
+# exception paths. The 100 ms `ack delay` diagnostic is not forbidden: it is a bounded late
+# acknowledgement and does not reuse frames.
+name = "tlb-ack"
+arch = "aarch64"
+profile = "release"
+timeout_secs = 240
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^R A V E N   B S D$'
+
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 aarch64$'
+
+[[expect]]
+regex = '(?i)^.*login: ?root'
+
+[[expect]]
+regex = '(?i)^password: ?$'
+
+[[expect]]
+regex = '^raven# '
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = 'aarch64-smp: tlb shootdown ack release'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 150
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 60
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 30
