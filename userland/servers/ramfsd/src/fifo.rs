@@ -111,6 +111,18 @@ impl<B: FifoBackend> Fifos<B> {
             return Err(Errno::EOPNOTSUPP);
         }
         self.ensure(ino)?;
+        #[cfg(target_os = "none")]
+        {
+            let (seen, read, write) = self
+                .pipes
+                .get(&ino)
+                .map(|pipe| (pipe.reader_seen, pipe.read, Some(pipe.write)))
+                .unwrap_or((false, None, None));
+            let present = write.is_some_and(|write| self.backend.readers_present(write));
+            raven_rt::println!(
+                "ramfsd: fifo-open ino={ino} r={readable} w={writable} nb={nonblock} seen={seen} read={read:?} write={write:?} present={present}"
+            );
+        }
         if readable {
             let (read, write, _) = {
                 let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
