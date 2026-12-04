@@ -12,7 +12,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use raven_libc_abi::errno::Errno;
-use raven_libc_abi::socket::{MSG_CMSG_CLOEXEC, MSG_NOSIGNAL, SCM_RIGHTS, SOCK_DGRAM, SOL_SOCKET};
+use raven_libc_abi::socket::{
+    MSG_CMSG_CLOEXEC, MSG_NOSIGNAL, SCM_RIGHTS, SOCK_DGRAM, SOCK_SEQPACKET, SOL_SOCKET,
+};
 use raven_libc_net::ErrnoExt;
 use raven_libc_net::Sock;
 use raven_libc_net::cmsg;
@@ -81,7 +83,10 @@ const _: () = assert!(core::mem::size_of::<DuplexCred>() == CRED_BYTES);
 /// Build the kernel pair flag word from the libc socket type and descriptor flags.
 pub(crate) fn duplex_flags(ty: i32, nonblock: bool, cloexec: bool) -> u32 {
     let mut flags = 0;
-    if ty == SOCK_DGRAM {
+    // A connected duplex pair with queued messages is the kernel shape of both SOCK_DGRAM
+    // and SOCK_SEQPACKET: reliable, ordered and boundary-preserving. The socket layer keeps
+    // the public type and only this mode bit decides whether recv returns one record.
+    if ty == SOCK_DGRAM || ty == SOCK_SEQPACKET {
         flags |= DUPLEX_DATAGRAM;
     }
     if nonblock {
