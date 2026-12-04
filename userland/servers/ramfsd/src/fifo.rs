@@ -177,29 +177,19 @@ mod real {
     use raven_rt::pipe::{O_NONBLOCK, pipe2};
     use raven_rt::{handle_close, handle_dup};
 
-    /// The target backend: kernel pipe ends plus the pipe event source.
-    pub struct RealFifo {
-        queue: EventQueue,
-    }
+    /// The target backend: kernel pipe ends and a fresh readiness query per writer open.
+    pub struct RealFifo;
 
     impl RealFifo {
-        /// Create the FIFO backend and its pipe readiness queue.
+        /// Create the FIFO backend.
         pub fn new() -> Result<Self, Errno> {
-            Ok(Self {
-                queue: EventQueue::create()?,
-            })
+            Ok(Self)
         }
     }
 
     impl FifoBackend for RealFifo {
         fn pipe(&mut self) -> Result<(Handle, Handle), Errno> {
-            let (read, write) = pipe2(O_NONBLOCK)?;
-            if let Err(error) = self.queue.add(write, HUP, u64::from(write.0)) {
-                let _ = handle_close(read);
-                let _ = handle_close(write);
-                return Err(error);
-            }
-            Ok((read, write))
+            pipe2(O_NONBLOCK)
         }
 
         fn dup(&mut self, handle: Handle, rights: Rights) -> Result<Handle, Errno> {
@@ -207,15 +197,20 @@ mod real {
         }
 
         fn close(&mut self, handle: Handle) {
-            let _ = self.queue.delete(handle);
             let _ = handle_close(handle);
         }
 
         fn readers_present(&mut self, write: Handle) -> bool {
+            let Ok(queue) = EventQueue::create() else {
+                return true;
+            };
+            if queue.add(write, HUP, 1).is_err() {
+                return true;
+            }
             let mut events = [EvqEvent::default(); 8];
-            let count = self.queue.wait(&mut events, 1_000_000).unwrap_or(0);
+            let count = queue.wait(&mut events, 1_000_000).unwrap_or(0);
             for event in &events[..count] {
-                if event.cookie == u64::from(write.0) && event.events & HUP != 0 {
+                if event.events & HUP != 0 {
                     return false;
                 }
             }
