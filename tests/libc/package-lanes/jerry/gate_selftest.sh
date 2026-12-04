@@ -111,6 +111,13 @@ done
 exit 0
 EOF
 chmod +x "$tmp/bin/cargo"
+
+cat >"$tmp/bin/build-python" <<'EOF'
+#!/bin/sh
+[ -n "${K647_STUB_PY_LOG:-}" ] && printf 'invoked\n' >>"$K647_STUB_PY_LOG"
+printf '%s\n' "$K647_STUB_PY_PATH"
+EOF
+chmod +x "$tmp/bin/build-python"
 git -C "$tmp" -c user.name=K647 -c user.email=k647@invalid add -A || exit 2
 git -C "$tmp" -c user.name=K647 -c user.email=k647@invalid commit -qm fixture-stub || exit 2
 
@@ -129,6 +136,9 @@ run_gate() {
         K647_RESULTS=$evidence/results \
         K647_OUT=$tmp_evidence/out-$label \
         K647_CARGO=$tmp/bin/cargo \
+        K647_BUILD_PYTHON=$tmp/bin/build-python \
+        K647_STUB_PY_LOG=$tmp_evidence/$label.python \
+        K647_STUB_PY_PATH=$tmp/bin \
         K647_STUB_NO_PACKAGES=$no_packages \
         K647_STUB_FAIL_PACKAGE=$fail_package \
         K647_STUB_LOG=$tmp_evidence/$label.calls \
@@ -148,12 +158,25 @@ check "one built package exits 0" 0 $?
     && [ "$(cat "$tmp_evidence/one-built.calls")" = "python3" ] \
     && echo "PASS: exactly one single-package build invocation" \
     || { echo "FAIL: one-package invocation"; failures=$((failures + 1)); }
+if [ -f "$tmp_evidence/one-built.python" ] \
+    && [ "$(wc -l <"$tmp_evidence/one-built.python")" -eq 1 ]; then
+    echo "PASS: build python staged for python3"
+else
+    echo "FAIL: build python staged for python3"
+    failures=$((failures + 1))
+fi
 
 run_gate one-failed 0 rsync rsync
 check "one failed package exits 1" 1 $?
 grep -q '^rsync	failed	exit=0$' "$tmp_evidence/one-failed.log" \
     && echo "PASS: failed package row is printed, not hidden" \
     || { echo "FAIL: failed package row"; failures=$((failures + 1)); }
+if [ ! -f "$tmp_evidence/one-failed.python" ]; then
+    echo "PASS: build python staged only for python3"
+else
+    echo "FAIL: build python staged for a non-python3 package"
+    failures=$((failures + 1))
+fi
 
 run_gate unknown-package 0 "" not-a-package
 check "unknown package fails closed" 2 $?
