@@ -1145,9 +1145,6 @@ impl SysBackend for FakeSys {
                 },
                 None => raven_proto_fs::CallResponse::Status(-(Errno::ENOENT.0 as i32)),
             },
-            raven_proto_fs::Call::Chflags { .. } | raven_proto_fs::Call::Lchflags { .. } => {
-                raven_proto_fs::CallResponse::Status(-(Errno::EOPNOTSUPP.0 as i32))
-            }
             raven_proto_fs::Call::Truncate { .. }
             | raven_proto_fs::Call::Sync
             | raven_proto_fs::Call::Mount { .. }

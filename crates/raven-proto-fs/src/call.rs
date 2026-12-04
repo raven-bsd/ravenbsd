@@ -65,10 +65,6 @@ pub const OP_STATVFS: u16 = 21;
 pub const OP_LSTAT: u16 = 22;
 /// `MMAP` on the open file; the reply attaches a pager-backed `MemObject`.
 pub const OP_MMAP: u16 = 23;
-/// `CHFLAGS(flags)` followed by one path; follows a final symlink.
-pub const OP_CHFLAGS: u16 = 24;
-/// `LCHFLAGS(flags)` followed by one path; does not follow a final symlink.
-pub const OP_LCHFLAGS: u16 = 25;
 
 /// `MMAP` flag: the mapping is shared with the file.
 pub const MMAP_SHARED: u32 = 1 << 0;
@@ -226,20 +222,6 @@ pub enum Call<'a> {
         /// New group id, or [`ID_NO_CHANGE`].
         gid: u32,
     },
-    /// Change file flags of `path`, following a final symlink.
-    Chflags {
-        /// New file flags (the FreeBSD `UF_*`/`SF_*` mask).
-        flags: u32,
-        /// Path relative to the directory handle.
-        path: &'a [u8],
-    },
-    /// Change file flags of `path`, without following a final symlink.
-    Lchflags {
-        /// New file flags (the FreeBSD `UF_*`/`SF_*` mask).
-        flags: u32,
-        /// Path relative to the directory handle.
-        path: &'a [u8],
-    },
     /// Create a FIFO at `path` with permission bits `mode`.
     Mkfifo {
         /// Permission bits for the new FIFO.
@@ -306,8 +288,6 @@ impl Call<'_> {
             Self::Chown { .. } => OP_CHOWN,
             Self::Lchown { .. } => OP_LCHOWN,
             Self::Fchown { .. } => OP_FCHOWN,
-            Self::Chflags { .. } => OP_CHFLAGS,
-            Self::Lchflags { .. } => OP_LCHFLAGS,
             Self::Mkfifo { .. } => OP_MKFIFO,
             Self::Mknod { .. } => OP_MKNOD,
             Self::Utimens { .. } => OP_UTIMENS,
@@ -327,7 +307,6 @@ impl Call<'_> {
             Self::Chown { uid, gid, .. }
             | Self::Lchown { uid, gid, .. }
             | Self::Fchown { uid, gid } => (*uid, *gid),
-            Self::Chflags { flags, .. } | Self::Lchflags { flags, .. } => (*flags, 0),
             Self::Mkfifo { mode, .. } => (*mode, 0),
             Self::Mknod { mode, dev, .. } => (*mode, *dev),
             Self::Utimens { atime, mtime, .. } => (atime.seconds(), mtime.seconds()),
@@ -366,8 +345,6 @@ impl Call<'_> {
             Self::Access { path, .. }
             | Self::Chown { path, .. }
             | Self::Lchown { path, .. }
-            | Self::Chflags { path, .. }
-            | Self::Lchflags { path, .. }
             | Self::Mkfifo { path, .. }
             | Self::Mknod { path, .. }
             | Self::Utimens { path, .. }
@@ -487,14 +464,6 @@ impl<'a> CallRequest<'a> {
             },
             OP_CHMOD => Call::Chmod {
                 mode: arg0,
-                path: first.ok_or(ProtoError::Truncated)?,
-            },
-            OP_CHFLAGS => Call::Chflags {
-                flags: arg0,
-                path: first.ok_or(ProtoError::Truncated)?,
-            },
-            OP_LCHFLAGS => Call::Lchflags {
-                flags: arg0,
                 path: first.ok_or(ProtoError::Truncated)?,
             },
             OP_SYNC => Call::Sync,
@@ -861,7 +830,7 @@ impl<'a> CallResponse<'a> {
             }
             OP_MKDIR | OP_UNLINK | OP_RMDIR | OP_RENAME | OP_TRUNCATE | OP_SYMLINK | OP_CHMOD
             | OP_SYNC | OP_MOUNT | OP_UMOUNT | OP_ACCESS | OP_LINK | OP_CHOWN | OP_LCHOWN
-            | OP_FCHOWN | OP_CHFLAGS | OP_LCHFLAGS | OP_MKFIFO | OP_MKNOD | OP_UTIMENS => {
+            | OP_FCHOWN | OP_MKFIFO | OP_MKNOD | OP_UTIMENS => {
                 if !reader.is_empty() {
                     return Err(ProtoError::TrailingBytes);
                 }
@@ -875,8 +844,7 @@ impl<'a> CallResponse<'a> {
 const fn path_count(op: u16) -> Option<usize> {
     match op {
         OP_MKDIR | OP_UNLINK | OP_RMDIR | OP_READLINK | OP_CHMOD | OP_UMOUNT | OP_ACCESS
-        | OP_CHOWN | OP_LCHOWN | OP_CHFLAGS | OP_LCHFLAGS | OP_MKFIFO | OP_MKNOD | OP_UTIMENS
-        | OP_LSTAT => Some(1),
+        | OP_CHOWN | OP_LCHOWN | OP_MKFIFO | OP_MKNOD | OP_UTIMENS | OP_LSTAT => Some(1),
         OP_RENAME | OP_SYMLINK | OP_MOUNT | OP_LINK => Some(2),
         OP_TRUNCATE | OP_SYNC | OP_STATFS | OP_FCHOWN | OP_STATVFS | OP_MMAP => Some(0),
         _ => None,

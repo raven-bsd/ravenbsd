@@ -362,35 +362,6 @@ fn readlink_does_not_follow_the_final_symlink() {
 }
 
 #[test]
-fn chflags_family_reports_eopnotsupp() {
-    let mut handler = opened();
-    let mut encoded = [0u8; 64];
-    let mut response = [0u8; 64];
-    for call in [
-        Call::Chflags {
-            flags: 0x0000_0001,
-            path: b"/file",
-        },
-        Call::Lchflags {
-            flags: 0x0002_0000,
-            path: b"/file",
-        },
-    ] {
-        let request = CallRequest::new(call);
-        let length = request.encode(&mut encoded).expect("encode");
-        let length = handler
-            .call(7, &encoded[..length], &mut response)
-            .expect("call");
-        match CallResponse::decode(request.op(), &response[..length]).expect("response") {
-            CallResponse::Status(status) => {
-                assert_eq!(status, -i32::from(Errno::EOPNOTSUPP.0))
-            }
-            other => panic!("unexpected response: {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn write_calls_return_erofs_and_sync_is_a_noop() {
     let mut handler = opened();
     let mut encoded = [0u8; 64];

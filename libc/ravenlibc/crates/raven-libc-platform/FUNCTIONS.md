@@ -150,9 +150,9 @@ C53/C57/C58.
 | `fremovexattr` | none | TBD | PG-31 | dave | musl:src/linux/xattr.c |
 | `acl_get_file` | none | TBD | PG-31 | dave | musl:src/linux/xattr.c |
 | `acl_set_file` | none | TBD | PG-31 | dave | musl:src/linux/xattr.c |
-| `chflags` | CALL(OP_CHFLAGS) | EXISTS | - | dave | freebsd:lib/libsys/chflags.2 |
-| `fchflags` | CALL(OP_CHFLAGS) handle | EXISTS | - | dave | freebsd:lib/libsys/chflags.2 |
-| `lchflags` | CALL(OP_LCHFLAGS) | EXISTS | - | dave | freebsd:lib/libsys/chflags.2 |
+| `chflags` | EOPNOTSUPP | EXISTS | - | dave | freebsd:lib/libsys/chflags.2 |
+| `fchflags` | EOPNOTSUPP handle | EXISTS | - | dave | freebsd:lib/libsys/chflags.2 |
+| `lchflags` | EOPNOTSUPP nofollow | EXISTS | - | dave | freebsd:lib/libsys/chflags.2 |
 
 ## T4. Descriptors, locking, ioctl, terminals
 | function | Raven primitive today | status | PG or G id | owner lane | donor reference |

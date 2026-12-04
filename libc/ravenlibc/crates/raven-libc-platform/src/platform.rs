@@ -1386,38 +1386,6 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         })
     }
 
-    /// `chflags` through `OP_CHFLAGS` on the root handle.
-    pub fn chflags(&self, path: &[u8], flags: u32) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
-        self.root_call(Call::Chflags {
-            flags,
-            path: &resolved.abs,
-        })
-    }
-
-    /// `lchflags` through `OP_LCHFLAGS` on the root handle.
-    pub fn lchflags(&self, path: &[u8], flags: u32) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, true, &self.limits)
-            .map_err(crate::path::path_errno)?;
-        self.root_call(Call::Lchflags {
-            flags,
-            path: &resolved.abs,
-        })
-    }
-
-    /// `fchflags`: use the OFD path and `OP_CHFLAGS`, like `fchmod`.
-    pub fn fchflags(&self, fd: i32, flags: u32) -> Result<(), Errno> {
-        let reference = self.get(fd)?;
-        let path = reference.path().ok_or(Errno::EOPNOTSUPP)?;
-        drop(reference);
-        self.root_call(Call::Chflags { flags, path: &path })
-    }
-
     /// `truncate(path, size)`: open for write, `OP_TRUNCATE`, close.
     pub fn truncate(&self, path: &[u8], size: i64) -> Result<(), Errno> {
         if size < 0 {
@@ -1851,8 +1819,6 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             Call::Chown { .. } => raven_proto_fs::OP_CHOWN,
             Call::Lchown { .. } => raven_proto_fs::OP_LCHOWN,
             Call::Fchown { .. } => raven_proto_fs::OP_FCHOWN,
-            Call::Chflags { .. } => raven_proto_fs::OP_CHFLAGS,
-            Call::Lchflags { .. } => raven_proto_fs::OP_LCHFLAGS,
             Call::Mkfifo { .. } => raven_proto_fs::OP_MKFIFO,
             Call::Mknod { .. } => raven_proto_fs::OP_MKNOD,
             Call::Utimens { .. } => raven_proto_fs::OP_UTIMENS,

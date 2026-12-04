@@ -711,19 +711,6 @@ impl RamfsHandler {
                     ),
                 )
             }
-            Call::Chflags { flags, path } | Call::Lchflags { flags, path } => {
-                // FreeBSD `setfflags` hands the flag word to `VOP_SETATTR`; ramfs
-                // stores no file flags, so the donor result is EOPNOTSUPP after
-                // the normal name lookup.
-                let _ = flags;
-                let path = text(path)?;
-                if matches!(decoded.call, Call::Chflags { .. }) {
-                    let _ = self.fs.lookup_at_checked(dir_ino, path, creds)?;
-                } else {
-                    let _ = self.fs.lookup_no_follow_at_checked(dir_ino, path, creds)?;
-                }
-                Self::status(response, Err(Errno::EOPNOTSUPP))
-            }
             Call::Link { path, target } => {
                 let path = text(path)?;
                 let target = text(target)?;
