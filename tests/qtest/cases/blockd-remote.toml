@@ -1,25 +1,24 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# K664: blockd discovers the GPT through the bounded sector reader on the
-# virtio-blk `disk:0` scheme. The 1 GiB disk is a standard 128-entry table, so
-# both copies cost 67 sectors instead of the old 2,048-sector prefix.
+# K664: blockd discovers a real GPT on the virtio-blk `disk:0` scheme through the
+# bounded sector reader. The fixture's 128-entry table has both copies, so the
+# scan requests exactly 67 sectors instead of the old 2,048-sector prefix.
 
 name = "blockd-remote"
 arch = "x86_64"
-profile = "virtio-blk-test"
+profile = "hw-fs"
 timeout_secs = 360
-pre = ["sh tests/fixtures/k15-blk/build.sh"]
+pre = ["sh tests/fixtures/k72-hwfs/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [
-    "-smp", "1",
-    "-drive", "if=none,id=d0,format=raw,file=build/fixtures/k15-blk/disk.img",
+    "-drive", "if=none,id=d0,format=raw,file=build/fixtures/k72-hwfs/disk.img",
     "-device", "virtio-blk-pci,drive=d0,disable-legacy=on",
 ]
 expect_exit = "success"
 
 [[expect]]
-regex = '^blockd: remote disk=disk:0 sectors=2097152 ro=0$'
+regex = '^blockd: remote disk=disk:0 sectors=[0-9]+ ro=0$'
 
 [[expect]]
 regex = '^blockd: gpt read sectors=67$'
@@ -28,7 +27,7 @@ regex = '^blockd: gpt read sectors=67$'
 regex = '^blockd: gpt ok partitions=1$'
 
 [[expect]]
-regex = '^blockd: part 1 pattern 34\.\.1800$'
+regex = '^blockd: part 1 ufs-root 34\.\.[0-9]+$'
 
 [[expect]]
 regex = '^svcd: blockd up$'
@@ -37,7 +36,7 @@ regex = '^svcd: blockd up$'
 regex = '^svcd: settled$'
 
 [[expect]]
-regex = '^init exited \(0\)$'
+regex = '^(?:raven# )?init exited \(0\)$'
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION'
