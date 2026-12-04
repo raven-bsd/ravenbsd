@@ -8,7 +8,7 @@ name = "aslr-fixed"
 arch = "x86_64"
 profile = "libc-test"
 timeout_secs = 300
-pre = ["sh tests/fixtures/aslr/build.sh"]
+pre = ["sh tests/fixtures/exec-canary/build.sh", "sh tests/fixtures/aslr/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1 aslr=off"
 expect_exit = "success"
 
