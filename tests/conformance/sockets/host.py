@@ -124,6 +124,8 @@ def main() -> int:
             time.sleep(0.1)
         if not accepted:
             raise RuntimeError("guest listener did not ack the accept row")
+        # Let the guest drain the aborted boot probes before the next row connects.
+        time.sleep(1.0)
         # Row 3: the guest shuts down its write side; we send PONG after its FIN.
         with connect(args.host, args.port) as stream:
             stream.settimeout(10.0)

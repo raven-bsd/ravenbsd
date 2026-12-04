@@ -239,6 +239,14 @@ static int row_accept(int listen_fd)
     }
     if (fd < 0)
         return fail("accept", "accept timeout");
+    /* Drop the boot-time probes that were never acked; the host pauses before the next row
+     * so this drain cannot consume a live connection. */
+    for (;;) {
+        int extra = accept(listen_fd, NULL, NULL);
+        if (extra < 0)
+            break;
+        close(extra);
+    }
     if (getpeername(fd, (struct sockaddr *)&peer, &peer_len) != 0) {
         close(fd);
         return fail("accept", "getpeername");
