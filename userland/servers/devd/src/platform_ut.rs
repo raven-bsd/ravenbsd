@@ -252,6 +252,25 @@ fn rounds_a_short_dma_length_up_to_a_page() {
 }
 
 #[test]
+fn parses_the_requested_virtio_device_id() {
+    let parsed = parse_args(&args(&["device_id=1", "bar=0", "transport=mmio"])).expect("args");
+    assert_eq!(parsed.device_id, Some(1));
+    assert!(
+        !parsed
+            .rest
+            .iter()
+            .any(|argument| argument.starts_with("device_id="))
+    );
+}
+
+#[test]
+fn rejects_zero_duplicate_and_malformed_device_ids() {
+    assert!(parse_args(&args(&["device_id=0"])).is_err());
+    assert!(parse_args(&args(&["device_id=1", "device_id=2"])).is_err());
+    assert!(parse_args(&args(&["device_id=net"])).is_err());
+}
+
+#[test]
 fn grants_follow_the_declared_resources_in_transfer_order() {
     let plan = plan(&device(), &args(&["bar=1", "resources=dma+irq"])).expect("plan");
     assert_eq!(

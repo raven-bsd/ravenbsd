@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S85i-VIRTIO: the aarch64 `virt` tree has 32 virtio-mmio transports and QEMU places the
+# `-device virtio-net-device` on `virtio-mmio-bus.8` (0x0a001000). The eight nodes before it
+# are empty device-0 transports. devd must read the identity page of every node and bind the
+# node whose DeviceID is the manifest's `device_id=1`; selecting the first compatible node
+# would hand virtio-net an empty transport. netd readiness after login proves the selected
+# window is the live NIC and that the console starts without the six-generation restart storm.
+
+name = "virtio-mmio"
+arch = "aarch64"
+profile = "release"
+timeout_secs = 420
+pre = ["sh tests/boot/virtio-mmio/stage.sh"]
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(aarch64\)'
+
+[[expect]]
+regex = '^(login: )?devd: dtb virtio-mmio /virtio_mmio@a000000 magic=0x74726976 version=2 device=0$'
+
+[[expect]]
+regex = '^(login: )?devd: dtb virtio-mmio /virtio_mmio@a001000 magic=0x74726976 version=2 device=1$'
+
+[[expect]]
+regex = '^(login: )?devd: dtb driver virtio-net compatible=virtio,mmio device=/virtio_mmio@a001000$'
+
+[[expect]]
+regex = '^(login: )?devd: dtb launch virtio-net bar=0 size=0x200 dma=1048576 irq=[0-9]+$'
+
+[[expect]]
+regex = '^(login: )?virtio-net: transport=mmio id=1 irq=[0-9]+$'
+
+[[expect]]
+regex = '^(login: )?netd: interface eth0 10\.0\.2\.15/24$'
+
+[[expect]]
+regex = '^(login: )?netd: ready$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|devd unavailable|devd: dtb launch virtio-net exit=[1-9]'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 300
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 300
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60

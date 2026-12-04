@@ -160,7 +160,11 @@ fn driver_without_device_id_keeps_the_first_compatible_node() {
     let drivers = vec![driver(None)];
     let matched = match_drivers(&devices, &drivers, |candidate| {
         identity(&registers(MAGIC, VERSION, 1)).map(|found| Identity {
-            device_id: if candidate.path.ends_with("a000000") { 0 } else { 1 },
+            device_id: if candidate.path.ends_with("a000000") {
+                0
+            } else {
+                1
+            },
             ..found
         })
     })

@@ -81,18 +81,14 @@ impl Identity {
 ///
 /// Every `virtio,mmio` node is probed in tree order; a zero/foreign device is skipped and the
 /// scan stops at the first matching node. A node that cannot be probed is skipped as well.
-pub fn select<'a, F>(
-    devices: &'a [DeviceSpec],
-    requested: u32,
-    probe: F,
-) -> Option<&'a DeviceSpec>
+pub fn select<F>(devices: &[DeviceSpec], requested: u32, mut probe: F) -> Option<&DeviceSpec>
 where
     F: FnMut(&DeviceSpec) -> Option<Identity>,
 {
-    let _ = (requested, probe);
-    devices
-        .iter()
-        .find(|device| device.compatibles.iter().any(|value| value == COMPATIBLE))
+    devices.iter().find(|device| {
+        device.compatibles.iter().any(|value| value == COMPATIBLE)
+            && probe(device).is_some_and(|identity| identity.matches(requested))
+    })
 }
 
 /// Match platform drivers to devices.
@@ -103,13 +99,28 @@ where
 pub fn match_drivers<'a, F>(
     devices: &'a [DeviceSpec],
     drivers: &'a [raven_proto_dev::DriverSpec],
-    probe: F,
+    mut probe: F,
 ) -> Result<Vec<(&'a DeviceSpec, &'a raven_proto_dev::DriverSpec)>, PlatformError>
 where
     F: FnMut(&DeviceSpec) -> Option<Identity>,
 {
-    let _ = (devices, drivers, probe);
-    Ok(Vec::new())
+    let mut matched = Vec::new();
+    for driver in drivers {
+        let Some(compatible) = driver.compatible.as_deref() else {
+            continue;
+        };
+        let requested = crate::platform::parse_args(&driver.args)?.device_id;
+        let found = match requested {
+            Some(id) => select(devices, id, &mut probe),
+            None => devices
+                .iter()
+                .find(|device| device.compatibles.iter().any(|value| value == compatible)),
+        };
+        if let Some(device) = found {
+            matched.push((device, driver));
+        }
+    }
+    Ok(matched)
 }
 
 #[cfg(test)]
