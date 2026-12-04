@@ -1892,6 +1892,13 @@ standalone = true
 ring = 2
 
 [[header]]
+path = "asm/unistd.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
 path = "linux/hdreg.h"
 owner = "K601"
 status = "owned"
