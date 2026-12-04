@@ -10,11 +10,14 @@
 # target is <30 ms on an idle host; the report records the measured median for each run.
 #
 # The guest does the comparison so the harness only needs a line match. No retry and no cache.
+# K667: each shell line is short. The full measurement used to be one ~700-byte line; the 0.1
+# line editor redraws the prompt per keystroke and the login shell exited before the measurement
+# completed on clean master. The spawns, the 11-sample median and the 45 ms gate are unchanged.
 
 name = "spawn-latency"
 arch = "x86_64"
 profile = "release"
-timeout_secs = 180
+timeout_secs = 240
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = ["-accel", "kvm", "-cpu", "host", "-smp", "1", "-m", "4096"]
 expect_exit = "success"
@@ -61,7 +64,31 @@ wait = '^raven# $'
 timeout_secs = 90
 
 [[step]]
-send = "vals=(); i=0; while [ $i -lt 11 ]; do s=${EPOCHREALTIME/./}; /bin/true; e=${EPOCHREALTIME/./}; vals+=($((e - s))); i=$((i+1)); done; i=1; while [ $i -lt 11 ]; do v=${vals[$i]}; j=$((i-1)); while [ $j -ge 0 ] && [ ${vals[$j]} -gt $v ]; do vals[$((j+1))]=${vals[$j]}; j=$((j-1)); done; vals[$((j+1))]=$v; i=$((i+1)); done; med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi\n"
+send = "vals=(); i=0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "while [ $i -lt 11 ]; do s=${EPOCHREALTIME/./}; /bin/true; e=${EPOCHREALTIME/./}; vals+=($((e - s))); i=$((i+1)); done\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "i=1; while [ $i -lt 11 ]; do v=${vals[$i]}; j=$((i-1)); while [ $j -ge 0 ] && [ ${vals[$j]} -gt $v ]; do vals[$((j+1))]=${vals[$j]}; j=$((j-1)); done; vals[$((j+1))]=$v; i=$((i+1)); done\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 120
+
+[[step]]
+send = "med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi\n"
 delay_ms = 100
 
 [[step]]
@@ -74,7 +101,7 @@ delay_ms = 100
 
 [[step]]
 wait = '^ls-lah=[0-9]+$'
-timeout_secs = 30
+timeout_secs = 120
 
 [[step]]
 send = "exit 0\n"
@@ -82,4 +109,4 @@ delay_ms = 100
 
 [[step]]
 wait = '^init exited \(0\)$'
-timeout_secs = 30
+timeout_secs = 60
