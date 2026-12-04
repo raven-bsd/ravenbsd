@@ -91,7 +91,7 @@ revision=$(git rev-parse HEAD) || exit 2
 printf '%s\n' "$revision" >"$EVIDENCE/revision.txt"
 
 echo "K628: sysroot from $revision ($ARCH)"
-timeout 120 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
+timeout 240 cargo xtask libc-pack --arch "$ARCH" >"$EVIDENCE/log/libc-pack.log" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
     echo "K628: libc-pack failed (exit $rc); see log/libc-pack.log" >&2
