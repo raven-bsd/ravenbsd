@@ -132,6 +132,9 @@ mod program {
         trace: bool,
         diag: [Option<DiagEntry>; 16],
         diag_len: usize,
+        /// FIFO attachments are cloned into the client by `SEND`; the source handle is closed
+        /// after that reply has gone out.
+        pending_closes: Vec<Handle>,
     }
 
     impl VfsHandler {
@@ -145,6 +148,14 @@ mod program {
                 trace,
                 diag: [None; 16],
                 diag_len: 0,
+                pending_closes: Vec::new(),
+            }
+        }
+
+        /// Close the server-side source of a FIFO attachment after its reply was sent.
+        fn close_pending(&mut self) {
+            for handle in self.pending_closes.drain(..) {
+                let _ = raven_rt::handle_close(handle);
             }
         }
 
@@ -1072,6 +1083,9 @@ mod program {
                 // A FIFO opens as a kernel pipe end. Return the backing server's attachment
                 // directly; the kernel replaces the provisional vfsd description with it, so
                 // the caller's read/write reach the pipe (and vfsd never blocks behind it).
+                // The kernel clones the source into the client; drop vfsd's reference after the
+                // reply is sent so the pipe's end count measures client opens only.
+                self.pending_closes.push(target);
                 return Ok(Opened::Attach(target));
             }
             if directory || path == "/" {
@@ -1607,7 +1621,13 @@ mod program {
             }
         };
         let mut handler = VfsHandler::new(table, trace);
-        server.run(&mut handler)
+        loop {
+            let Some(packet) = server.poll(None) else {
+                continue;
+            };
+            let _ = server.dispatch(packet, &mut handler);
+            handler.close_pending();
+        }
     }
 }
 
