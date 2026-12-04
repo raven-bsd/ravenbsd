@@ -1,0 +1,14 @@
+Reason: platform: the hand-written opendoas configure is not autoconf; it must accept the builder standard install flags it does not use
+Class: platform
+--- a/configure	2026-12-02 01:58:32.194693493 +0100
++++ b/configure	2026-12-02 01:58:32.214693149 +0100
+@@ -67,6 +67,9 @@
+ 	--uid-max) UID_MAX=$var ;;
+ 	--gid-max) UID_MAX=$var ;;
+ 	--help|-h) usage ;;
++	--localstatedir|--enable-shared|--disable-static|--disable-dependency-tracking)
++		# Standard install/build options with no meaning in this tree.
++		;;
+ 	*) die "Error: unknown option $opt" ;;
+ 	esac
+ done

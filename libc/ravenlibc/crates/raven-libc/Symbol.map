@@ -1978,6 +1978,8 @@ RAVEN_1.0 {
 		chflags;
 		fchflags;
 		lchflags;
+		# --- K641 single-threaded flag ---
+		__libc_single_threaded;
 };
 
 RAVENprivate_1.0 {

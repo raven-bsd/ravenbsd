@@ -1,0 +1,21 @@
+Reason: platform: the libcap sys/capability.h includes the Linux capability UAPI header, which the target sysroot does not provide; install the header that ships with the library so consumers compile against the same capability definitions
+Class: platform
+--- a/libcap/Makefile
++++ b/libcap/Makefile
+@@ -214,6 +214,7 @@
+ 
+ install-common-cap: install-common $(LIBTITLE).pc
+ 	install -m 0644 include/sys/capability.h $(FAKEROOT)$(INCDIR)/sys
++	install -m 0644 include/uapi/linux/capability.h $(FAKEROOT)$(INCDIR)/linux/capability.h
+ 	install -m 0644 $(LIBTITLE).pc $(FAKEROOT)$(PKGCONFIGDIR)/$(LIBTITLE).pc
+ 
+ include/sys/psx_syscall.h: ../psx/psx_syscall.h
+@@ -225,7 +226,7 @@
+ 	install -m 0644 $(PSXTITLE).pc $(FAKEROOT)$(PKGCONFIGDIR)/$(PSXTITLE).pc
+ 
+ install-common:
+-	mkdir -p -m 0755 $(FAKEROOT)$(INCDIR)/sys
++	mkdir -p -m 0755 $(FAKEROOT)$(INCDIR)/sys $(FAKEROOT)$(INCDIR)/linux
+ 	mkdir -p -m 0755 $(FAKEROOT)$(PKGCONFIGDIR)
+ 	mkdir -p -m 0755 $(FAKEROOT)$(LIBDIR)
+ 

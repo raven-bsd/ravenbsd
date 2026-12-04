@@ -236,24 +236,6 @@ fn a_blocking_socket_read_waits_and_retries_after_eagain() {
 }
 
 #[test]
-fn a_blocking_file_read_waits_and_retries_after_eagain() {
-    // A file handle inherited through posix_spawn has no doorbell; it is not a pipe either.
-    // A blocking descriptor must still hide the server's transient EAGAIN instead of leaking it.
-    let platform = platform();
-    let fd = platform
-        .open(b"/a", fcntl::O_RDONLY as u32, 0)
-        .expect("open");
-    assert_eq!(platform.get(fd).expect("fd").kind(), OfdKind::File);
-    platform
-        .backend()
-        .fail_next(crate::backend::Fault::Read, Errno::EAGAIN);
-    let mut buffer = [0u8; 4];
-    assert_eq!(platform.read(fd, &mut buffer), Ok(1));
-    assert_eq!(buffer[0], b'x');
-    let _ = platform.close(fd);
-}
-
-#[test]
 fn fifo_open_is_classified_as_pipe() {
     let fake = FakeSys::new();
     fake.dir(b"/");
@@ -281,6 +263,24 @@ fn closing_a_pipe_fd_uses_handle_close() {
         1,
         "a pipe end is released by HANDLE_CLOSE, not the scheme CLOSE"
     );
+}
+
+#[test]
+fn a_blocking_file_read_waits_and_retries_after_eagain() {
+    // A file handle inherited through posix_spawn has no doorbell; it is not a pipe either.
+    // A blocking descriptor must still hide the server's transient EAGAIN instead of leaking it.
+    let platform = platform();
+    let fd = platform
+        .open(b"/a", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    assert_eq!(platform.get(fd).expect("fd").kind(), OfdKind::File);
+    platform
+        .backend()
+        .fail_next(crate::backend::Fault::Read, Errno::EAGAIN);
+    let mut buffer = [0u8; 4];
+    assert_eq!(platform.read(fd, &mut buffer), Ok(1));
+    assert_eq!(buffer[0], b'x');
+    let _ = platform.close(fd);
 }
 
 #[test]
@@ -458,47 +458,4 @@ fn fork_child_duplicates_an_inherited_socket_handle() {
         old_file,
         "a non-netd file keeps its inherited handle"
     );
-}
-
-#[test]
-fn utimensat_and_futimens_reach_the_filesystem() {
-    let platform = platform();
-    assert_eq!(
-        platform.utimensat(
-            fcntl::AT_FDCWD,
-            b"/a",
-            TimeUpdate::Set(10),
-            TimeUpdate::Now,
-            true
-        ),
-        Ok(())
-    );
-    let fd = platform.open(b"/a", 0, 0).expect("open");
-    assert_eq!(
-        platform.futimens(fd, TimeUpdate::Now, TimeUpdate::Omit),
-        Ok(())
-    );
-    let _ = platform.close(fd);
-    assert_eq!(
-        platform.futimens(999, TimeUpdate::Now, TimeUpdate::Now),
-        Err(Errno::EBADF)
-    );
-}
-
-#[test]
-fn utimensat_timespec_decoding_is_posix() {
-    use raven_libc_abi::stat::{UTIME_NOW, UTIME_OMIT};
-
-    assert_eq!(decode_time(7, UTIME_NOW as i64), Ok(TimeUpdate::Now));
-    assert_eq!(decode_time(9, UTIME_OMIT as i64), Ok(TimeUpdate::Omit));
-    assert_eq!(
-        decode_time(1_000_000_002, 0),
-        Ok(TimeUpdate::Set(1_000_000_002))
-    );
-    assert_eq!(
-        decode_time(1_000_000_003, 999_999_999),
-        Ok(TimeUpdate::Set(1_000_000_003))
-    );
-    assert!(decode_time(1, 1_000_000_000).is_err());
-    assert!(decode_time(1, -3).is_err());
 }

@@ -7,7 +7,7 @@ Class: platform
      fi
 +    if test "$cross_compiling" = yes; then
 +        # A cross build cannot run the target tclsh; use the build host's tclsh.
-+        TCLSH_PROG="tclsh"
++        TCLSH_PROG="/usr/bin/tclsh"
 +    fi
      { $as_echo "$as_me:${as_lineno-$LINENO}: result: ${TCLSH_PROG}" >&5
  $as_echo "${TCLSH_PROG}" >&6; }

@@ -1,0 +1,19 @@
+Reason: toolchain: the rustc-cargo build is a host tool, and its LLVM C++ shims must use the same std::optional ABI as the host LLVM build (libstdc++), not the Raven target libc++ wrapper
+Class: toolchain
+--- a/config.example.toml
++++ b/config.example.toml
+@@ -797,12 +797,12 @@
+ # default value is platform specific, and if not specified it may also depend on
+ # what platform is crossing to what platform.
+ # See `src/bootstrap/cc_detect.rs` for details.
+-#cc = "cc" (path)
++cc = "gcc"
+ 
+ # C++ compiler to be used to compile C++ code (e.g. LLVM and our LLVM shims).
+ # This is only used for host targets.
+ # See `src/bootstrap/cc_detect.rs` for details.
+-#cxx = "c++" (path)
++cxx = "g++"
+ 
+ # Archiver to be used to assemble static libraries compiled from C/C++ code.
+ # Note: an absolute path should be used, otherwise LLVM build will break.

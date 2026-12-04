@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# P4-RUMP: the rump host runs as a separate userland process.  devd matches
+# QEMU's edu function, transfers BAR0, the configuration page and the legacy
+# IRQ, and the host attaches the stub NetBSD driver, reads the device ID and
+# takes one interrupt.
+
+name = "rump-host-self-test"
+arch = "x86_64"
+profile = "devd-test"
+timeout_secs = 300
+pre = ["sh tests/rump-host/build.sh"]
+initfs = "build/fixtures/rump-host/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-device", "edu,addr=0x4",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^pcid: devices=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^devd: matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=0x1234 device=0x11e8 irq_line=[0-9]+ irq_pin=[0-9]+$'
+
+[[expect]]
+regex = '^rump-host: device=00:04\.0 bar_size=[0-9]+ bar=0x[0-9a-f]+ config=0x[0-9a-f]+ irq=[0-9]+ irq_handle=[0-9]+$'
+
+[[expect]]
+regex = '^rump-host: fd path=/etc/rump-host\.conf open=2$'
+
+[[expect]]
+regex = '^rump-host: fd path=/dev/null open=2$'
+
+[[expect]]
+regex = '^mainbus0 \(root\)$'
+
+[[expect]]
+regex = '^pci0 at mainbus0: bus 0$'
+
+[[expect]]
+regex = '^rumpstub0 at pci0: QEMU edu stub$'
+
+[[expect]]
+regex = '^rumpstub0: resource bar0 id=0x010000ed size=[0-9]+$'
+
+[[expect]]
+regex = '^rumpstub0: irq line [0-9]+ established$'
+
+[[expect]]
+regex = '^rumpstub0: edu status=0x[0-9a-f]+ intstatus=0x00000001$'
+
+[[expect]]
+regex = '^rumpstub0: interrupt ok count=1$'
+
+[[expect]]
+regex = '^rump-host: pass$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
