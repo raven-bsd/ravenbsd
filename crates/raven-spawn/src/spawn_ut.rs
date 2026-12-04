@@ -346,6 +346,10 @@ enum Call {
         file: u32,
         nosuid: bool,
     },
+    HandleTransfer {
+        dest: u32,
+        source: u32,
+    },
     HandleClose(u32),
     WriteParentMem {
         addr: usize,
@@ -514,6 +518,14 @@ impl Sys for Mock {
         } else {
             Ok(())
         }
+    }
+
+    fn handle_transfer(&mut self, dest: Handle, source: Handle) -> Result<Handle, Errno> {
+        self.push(Call::HandleTransfer {
+            dest: dest.0,
+            source: source.0,
+        });
+        Ok(Handle(source.0.saturating_add(0x1000)))
     }
 
     fn write_parent_mem(&mut self, addr: usize, bytes: &[u8]) {
@@ -1038,7 +1050,13 @@ fn auxv_has_the_pg50_keys_and_at_base() {
 fn no_alloc_fdmap_rejects_inherited_descriptors() {
     assert_eq!(no_alloc_fdmap(&[]), Ok(()));
     assert_eq!(
-        no_alloc_fdmap(&[(1, 7)]),
+        no_alloc_fdmap(&[SpawnFd {
+            fd: 1,
+            handle: 7,
+            kind: 4,
+            status: 2,
+            event: 0,
+        }]),
         Err(SpawnError::Sys(Errno::ENOTSUP))
     );
 }
@@ -1054,10 +1072,66 @@ fn fdmap_auxv_and_the_rfdm_block_are_encoded() {
     assert!(has(0x7004, 2));
     assert!(has(0x7006, raven_abi::ABI_VERSION as usize));
 
-    let block = encode_fdmap(&[(1, 7), (2, 8)]).unwrap();
+    let block = encode_fdmap(&[
+        SpawnFd {
+            fd: 1,
+            handle: 7,
+            kind: 4,
+            status: 0,
+            event: 9,
+        },
+        SpawnFd {
+            fd: 2,
+            handle: 8,
+            kind: 2,
+            status: 2,
+            event: 0,
+        },
+    ])
+    .unwrap();
+    // Version 5, two 53-byte entries, no string table.
     assert_eq!(block.get(..4), Some(b"RFDM".as_slice()));
+    assert_eq!(block.get(4..6), Some(5u16.to_le_bytes().as_slice()));
     assert_eq!(block.get(6..8), Some(2u16.to_le_bytes().as_slice()));
-    assert_eq!(block.len(), 8 + 2 * 18);
+    assert_eq!(block.len(), 8 + 2 * 53);
+    // Entry 1: fd 1, handle 7, kind Pipe (4), blocking status, NO_PATH, event 9.
+    assert_eq!(block.get(8..12), Some(1i32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(12..16), Some(7u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(16), Some(&4u8));
+    assert_eq!(block.get(18..22), Some(0u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(22..26), Some(u32::MAX.to_le_bytes().as_slice()));
+    assert_eq!(block.get(26..30), Some(9u32.to_le_bytes().as_slice()));
+    // Entry 2 starts at 8 + 53: handle 8, kind Tty (2), event 0.
+    assert_eq!(block.get(61..65), Some(2i32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(65..69), Some(8u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(69), Some(&2u8));
+    assert_eq!(block.get(79..83), Some(0u32.to_le_bytes().as_slice()));
+}
+
+#[test]
+fn fdmap_transfers_the_data_and_event_handles() {
+    let elf = child_elf(false, true);
+    let mut mock = Mock::default();
+    let fds = [SpawnFd {
+        fd: 0,
+        handle: 7,
+        kind: 4,
+        status: 0,
+        event: 9,
+    }];
+    let child =
+        spawn_image_with_fdmap(&elf, "/child", &options(&[], &[]), &fds, &mut mock).unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: 7,
+    }));
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: 9,
+    }));
+    assert!(calls.contains(&Call::MemobjCreate(4096)));
 }
 
 #[test]
