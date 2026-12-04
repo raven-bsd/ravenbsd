@@ -66,7 +66,7 @@ self_test() {
             return 1
         fi
     done
-    (cd "$here" && python3 -m unittest dynamic_guest_ut.py) || return 1
+    (cd "$here" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest dynamic_guest_ut.py) || return 1
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     mkdir -p "$work/results/$arch"
