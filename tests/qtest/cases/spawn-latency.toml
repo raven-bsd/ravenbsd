@@ -125,7 +125,7 @@ wait = '^K667-6-OK$'
 timeout_secs = 60
 
 [[step]]
-send = "rsh /tmp/spawn-latency.sh; echo K667-$((7))-OK\n"
+send = "/bin/brush /tmp/spawn-latency.sh; echo K667-$((7))-OK\n"
 delay_ms = 300
 
 [[step]]
