@@ -224,10 +224,7 @@ fn reply_capacity_is_exact_per_operation() {
             Ok(REPLY_HEADER_LEN + payload)
         );
     }
-    assert_eq!(
-        reply_capacity(Op::Info, 0),
-        Ok(REPLY_HEADER_LEN + INFO_LEN)
-    );
+    assert_eq!(reply_capacity(Op::Info, 0), Ok(REPLY_HEADER_LEN + INFO_LEN));
     assert_eq!(
         reply_capacity(Op::List, 0),
         Ok(REPLY_HEADER_LEN + LIST_HEADER_LEN)
