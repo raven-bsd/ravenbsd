@@ -1199,13 +1199,7 @@ fn spawn_elf<S: Sys>(
         identity,
         secure,
     );
-    let random = match random_bytes() {
-        Ok(random) => random,
-        Err(error) => {
-            let _ = sys.handle_close(child);
-            return Err(error);
-        }
-    };
+    let random = random_bytes();
 
     let memobj = match sys.memobj_create(STACK_SIZE) {
         Ok(handle) => handle,
@@ -2376,20 +2370,22 @@ fn align_down(value: u64, align: u64) -> u64 {
 }
 
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-/// Fill 16 bytes for `AT_RANDOM` from the kernel's boot-seeded pool.
+/// Fill 16 bytes for `AT_RANDOM` from the kernel's qualified pool.
 ///
-/// A pool failure aborts the exec with the kernel's error; there is no clock/address
-/// fallback in this crate.
-fn random_bytes() -> Result<[u8; RANDOM_LEN], SpawnError> {
+/// A spawn must start even when the pool has no qualified seed yet: the kernel exec path
+/// (`process::build_stack`/`random16`) publishes a zero `AT_RANDOM` in that case, and this
+/// loader starts the same way. `GETRANDOM` keeps its own fail-closed `EAGAIN` contract for
+/// callers; there is no clock/address fallback in this crate.
+fn random_bytes() -> [u8; RANDOM_LEN] {
     #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
     {
         let mut bytes = [0u8; RANDOM_LEN];
-        crate::sys::getrandom(&mut bytes).map_err(SpawnError::Sys)?;
-        Ok(bytes)
+        let _ = crate::sys::getrandom(&mut bytes);
+        bytes
     }
     #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
     {
-        Ok([0u8; RANDOM_LEN])
+        [0u8; RANDOM_LEN]
     }
 }
 

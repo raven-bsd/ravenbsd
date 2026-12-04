@@ -38,3 +38,11 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     /server="$target_dir/$target/release/raven-s32-server" \
     /client="$target_dir/$target/release/raven-s32-client" \
     /canceller="$target_dir/$target/release/raven-s32-canceller"
+
+# S800: the focused first-spawn image uses a controller that only starts `/server`.
+if [ "${S32_SPAWN_EAGAIN:-0}" = "1" ]; then
+    cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+        "$out/spawn-eagain.img" \
+        /init="$target_dir/$target/release/raven-s32-spawn-eagain" \
+        /server="$target_dir/$target/release/raven-s32-server"
+fi

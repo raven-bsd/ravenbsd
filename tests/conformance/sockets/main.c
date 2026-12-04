@@ -119,7 +119,10 @@ static int accept_one(int listen_fd)
                 (void)fcntl(fd, F_SETFL, accepted & ~O_NONBLOCK);
             return fd;
         }
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+        /* A queued peer that aborted before accept(2) is retryable; the next
+         * connection may already be queued behind it. */
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR &&
+            errno != ECONNABORTED)
             return -1;
         (void)poll(NULL, 0, 10);
     }
