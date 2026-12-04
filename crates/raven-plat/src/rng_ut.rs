@@ -72,6 +72,50 @@ fn init_clears_the_mask_and_enables_the_rbg() {
     );
 }
 
+// S790-R02: NetBSD `rng200_reset` (rng200.c) disables the RBG, clears the status, pulses both
+// reset lines and enables the RBG, in that order. Mutation: drop the write-back pulses and this
+// row fails.
+#[test]
+fn init_follows_the_donor_reset_pulse() {
+    let mut rng = Rng200::new(TestRegisters::new(0));
+    rng.init().expect("init");
+    assert_eq!(
+        rng.registers.writes,
+        alloc::vec![
+            (RNG_CONTROL, 0),
+            (RNG_STATUS, u32::MAX),
+            (RNG_RBG_RESET, 1),
+            (RNG_RNG_RESET, 1),
+            (RNG_RNG_RESET, 0),
+            (RNG_RBG_RESET, 0),
+            (RNG_CONTROL, CONTROL_RBG_ENABLE),
+        ]
+    );
+}
+
+// S790-R02: FreeBSD `bcm2835_rng_stop` clears only the enable bit; the early kernel uses it to
+// leave the device idle before `platd` becomes its owner.
+#[test]
+fn stop_disables_the_rbg_and_preserves_the_rest_of_control() {
+    let mut rng = Rng200::new(TestRegisters::new(0));
+    rng.init().expect("init");
+    rng.registers.control = 0x1234 | CONTROL_RBG_ENABLE;
+    rng.registers.writes.clear();
+    rng.stop().expect("stop");
+    assert_eq!(rng.registers.writes, alloc::vec![(RNG_CONTROL, 0x1234)]);
+}
+
+#[test]
+fn a_health_failure_reads_no_data() {
+    let mut registers = TestRegisters::new(4);
+    registers.status = STATUS_NIST_FAIL;
+    let mut rng = Rng200::new(registers);
+    let mut bytes = [0xa5u8; 4];
+    assert_eq!(rng.fill(&mut bytes), Err(Errno::EIO));
+    assert_eq!(bytes, [0xa5u8; 4]);
+    assert_eq!(rng.registers.next, 0, "health failure must not emit a word");
+}
+
 #[test]
 fn fill_reads_the_fifo_in_little_endian_order() {
     let mut rng = Rng200::new(TestRegisters::new(2));

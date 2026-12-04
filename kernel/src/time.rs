@@ -47,6 +47,20 @@ mod rtc;
 #[path = "../../crates/raven-entropy/src/lib.rs"]
 mod raven_entropy;
 
+/// The pure RNG200 register/health state machine, compiled from the same source as the
+/// host-tested `raven-plat` crate. Only the Pi 4 early seed consumes it in the kernel; `platd`
+/// owns the same device after boot.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+#[path = "../../crates/raven-plat/src/rng.rs"]
+#[allow(dead_code)]
+// The kernel seeds once; the host-tested `FakeRng` and detach helpers stay crate-only.
+mod rng200;
+
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+use rng200::Rng as _;
+
+use raven_abi::errno::Errno;
+
 #[cfg(target_arch = "x86_64")]
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_arch = "x86_64")]
@@ -792,12 +806,114 @@ static ENTROPY_POOL: IrqSpinLock<Option<raven_entropy::Pool>> = IrqSpinLock::new
 /// Whether the boot seed pass has run.
 static ENTROPY_INIT: AtomicBool = AtomicBool::new(false);
 
+/// The qualified Pi 4 RNG200 boot seed, before [`entropy_init`] consumes it.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+static RNG200_SEED: IrqSpinLock<Option<([u8; raven_entropy::SEED_SIZE], EntropySource)>> =
+    IrqSpinLock::new(None);
+/// Whether the kernel has finished with the RNG200 window; after this only `platd` owns it.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+static RNG200_HANDOFF: AtomicBool = AtomicBool::new(false);
+
+/// Bounded 10 ms poll for the RNG200 seed (contract S790-R02).
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+const RNG200_SEED_TIMEOUT_DIVISOR: u64 = 100;
+
+/// Seed the pool from the Pi 4 RNG200 before the first cryptographic consumer, then hand the
+/// device to `platd`.
+///
+/// `base`/`len` are the device-nGnRE mapping of `/soc/rng@7e104000` from
+/// `fdt::map_node_regs`. NetBSD `rng200_reset`/`rng200_get` run through `raven_plat::rng` with a
+/// bounded poll; a health failure or timeout installs no seed and returns `false`. The RBG is
+/// stopped before returning, so the kernel and `platd` never access the window at the same time.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+pub fn seed_rng200(base: usize, len: usize) -> bool {
+    if RNG200_HANDOFF.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let mut rng = rng200::Rng200::new(Rng200Registers { base, len });
+    if rng.init().is_err() {
+        kprintln!("entropy: rng200 init failed");
+        return false;
+    }
+    let timeout = (arch_timer::frequency() / RNG200_SEED_TIMEOUT_DIVISOR).max(1);
+    let deadline = arch_timer::read_counter().saturating_add(timeout);
+    let mut seed = [0u8; raven_entropy::SEED_SIZE];
+    let mut filled = 0usize;
+    while filled < seed.len() {
+        let take = (seed.len() - filled).min(64);
+        let Some(chunk) = seed.get_mut(filled..filled.saturating_add(take)) else {
+            break;
+        };
+        match rng.fill(chunk) {
+            Ok(written) if written > 0 => filled = filled.saturating_add(written),
+            Ok(_) | Err(Errno::EAGAIN) => {
+                if arch_timer::read_counter() >= deadline {
+                    let _ = rng.stop();
+                    kprintln!("entropy: rng200 timeout");
+                    return false;
+                }
+                core::hint::spin_loop();
+            }
+            Err(error) => {
+                let _ = rng.stop();
+                kprintln!("entropy: rng200 failed {error:?}");
+                return false;
+            }
+        }
+    }
+    if rng.stop().is_err() {
+        kprintln!("entropy: rng200 stop failed");
+        return false;
+    }
+    *RNG200_SEED.lock() = Some((seed, EntropySource::Rng200));
+    true
+}
+
+/// The RNG200 register window as a `raven_plat::rng::Registers` backend.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+struct Rng200Registers {
+    base: usize,
+    len: usize,
+}
+
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+impl Rng200Registers {
+    fn address(&self, offset: usize) -> Result<usize, Errno> {
+        let end = offset.checked_add(4).ok_or(Errno::EINVAL)?;
+        if end > self.len {
+            return Err(Errno::EINVAL);
+        }
+        self.base.checked_add(offset).ok_or(Errno::EINVAL)
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+impl rng200::Registers for Rng200Registers {
+    fn read32(&mut self, offset: usize) -> Result<u32, Errno> {
+        let address = self.address(offset)?;
+        // SAFETY: `address` is 4-byte aligned and inside the device-nGnRE window mapped by
+        // `fdt::map_node_regs`; the register map uses 32-bit aligned offsets.
+        Ok(unsafe { core::ptr::read_volatile(address as *const u32) })
+    }
+
+    fn write32(&mut self, offset: usize, value: u32) -> Result<(), Errno> {
+        let address = self.address(offset)?;
+        // SAFETY: `address` is 4-byte aligned and inside the device-nGnRE window mapped by
+        // `fdt::map_node_regs`; the register map uses 32-bit aligned offsets.
+        unsafe {
+            core::ptr::write_volatile(address as *mut u32, value);
+        }
+        Ok(())
+    }
+}
+
 /// The entropy source the pool was seeded from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // Variants are arch-gated, so one is always unused on a given architecture.
 enum EntropySource {
     Rdrand,
     Rndr,
+    Rng200,
     Jitter,
 }
 
@@ -806,6 +922,7 @@ impl EntropySource {
         match self {
             EntropySource::Rdrand => "rdrand",
             EntropySource::Rndr => "rndr",
+            EntropySource::Rng200 => "rng200",
             EntropySource::Jitter => "jitter",
         }
     }
@@ -828,35 +945,93 @@ struct JitterStats {
 
 /// Fill `out` with pool bytes.
 ///
-/// The pool is seeded once at boot from RDRAND/RNDR; a platform without either uses the measured
-/// timer/RTC jitter fallback through [`raven_entropy::Pool::stir_weak`]. A pool that exhausts its
-/// re-key budget is stirred from the same ordered source selection. A truly source-less platform
-/// returns [`raven_entropy::Error::Unseeded`]/[`raven_entropy::Error::NeedsReseed`] and `GETRANDOM`
-/// maps that to `EAGAIN`. The jitter source is explicitly weak and is never reported as
-/// cryptographic.
+/// The pool is seeded once at boot from a qualified hardware source (RDRAND, RNDR or the Pi 4
+/// RNG200). A platform without one mixes measured timer/RTC jitter through
+/// [`raven_entropy::Pool::stir_weak`], which is recorded in the boot log but never makes the pool
+/// eligible for output. A pool that exhausts its re-key budget is stirred from a qualified source
+/// only; when the platform has none left, [`raven_entropy::Error::NeedsReseed`] is returned and
+/// `GETRANDOM` maps it to `EAGAIN`. Weak jitter is never cryptographic input.
+///
+/// This is the kernel-internal (blocking) entry: if the pool is unqualified it makes one bounded
+/// attempt to install a hardware seed first.
 pub fn entropy_fill(out: &mut [u8]) -> Result<usize, raven_entropy::Error> {
+    entropy_fill_inner(out, true)
+}
+
+/// Fill `out` without attempting to qualify an unqualified pool (`GRND_NONBLOCK`).
+pub fn entropy_fill_nonblock(out: &mut [u8]) -> Result<usize, raven_entropy::Error> {
+    entropy_fill_inner(out, false)
+}
+
+/// `GETRANDOM` body: the syscall error contract for both blocking modes.
+///
+/// `Unseeded` and `NeedsReseed` mean "no qualified seed is available" and map to `EAGAIN`
+/// (FreeBSD `read_random_uio` returns `EWOULDBLOCK`, which is `EAGAIN`); a rejected source maps
+/// to `EIO`. No other error can escape the pool.
+pub fn entropy_read(out: &mut [u8], nonblock: bool) -> Result<usize, Errno> {
+    let result = if nonblock {
+        entropy_fill_nonblock(out)
+    } else {
+        entropy_fill(out)
+    };
+    match result {
+        Ok(written) => Ok(written),
+        Err(raven_entropy::Error::Unseeded | raven_entropy::Error::NeedsReseed) => {
+            Err(Errno::EAGAIN)
+        }
+        Err(raven_entropy::Error::WeakSource) => Err(Errno::EIO),
+    }
+}
+
+fn entropy_fill_inner(out: &mut [u8], qualify: bool) -> Result<usize, raven_entropy::Error> {
+    if entropy_disabled() {
+        return Err(raven_entropy::Error::Unseeded);
+    }
     let mut guard = ENTROPY_POOL.lock();
+    if guard.is_none() {
+        if !qualify {
+            return Err(raven_entropy::Error::Unseeded);
+        }
+        let Some((seed, _source)) = qualified_seed() else {
+            return Err(raven_entropy::Error::Unseeded);
+        };
+        let mut pool = raven_entropy::Pool::new();
+        pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
+        *guard = Some(pool);
+    }
     let Some(pool) = guard.as_mut() else {
         return Err(raven_entropy::Error::Unseeded);
     };
     match pool.fill(out) {
         Ok(written) => Ok(written),
+        Err(raven_entropy::Error::Unseeded) => {
+            // A weak-mixed pool has a key but no qualified seed. Only hardware may qualify it;
+            // jitter is never promoted.
+            if !qualify {
+                return Err(raven_entropy::Error::Unseeded);
+            }
+            let Some((seed, _source)) = qualified_seed() else {
+                return Err(raven_entropy::Error::Unseeded);
+            };
+            pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
+            pool.fill(out)
+        }
         Err(raven_entropy::Error::NeedsReseed) => {
-            let Some((seed, source, _stats)) = seed_source() else {
+            let Some((seed, _source)) = qualified_seed() else {
                 return Err(raven_entropy::Error::NeedsReseed);
             };
-            if source.is_weak() {
-                pool.stir_weak(&seed)?;
-            } else {
-                pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
-            }
+            pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
             pool.fill(out)
         }
         Err(error) => Err(error),
     }
 }
 
-/// Seed the pool once at boot; the boot log records the source or `none`.
+/// Seed the pool once at boot; the boot log records the source, or `none`.
+///
+/// A weak-jitter seed is installed with [`raven_entropy::Pool::stir_weak`], so the pool exists and
+/// its `entropy: source=weak` line states the measured bound, but `fill` still refuses until a
+/// qualified seed arrives.
 fn entropy_init() {
     if ENTROPY_INIT.swap(true, Ordering::AcqRel) {
         return;
@@ -871,7 +1046,11 @@ fn entropy_init() {
             };
             if result.is_ok() {
                 *ENTROPY_POOL.lock() = Some(pool);
-                kprintln!("entropy: source={}", source.name());
+                if source.is_weak() {
+                    kprintln!("entropy: source=weak qualified=0");
+                } else {
+                    kprintln!("entropy: source={}", source.name());
+                }
                 if let Some(stats) = stats {
                     kprintln!(
                         "entropy: jitter samples={} nonzero={} distinct={} min={} max={} rtc={}",
@@ -890,27 +1069,38 @@ fn entropy_init() {
     kprintln!("entropy: source=none");
 }
 
-/// `entropy=none` disables both hardware and software seeding for the unseeded contract test.
+/// `entropy=none` disables every seed acquisition, including the on-demand blocking attempt, so
+/// the unseeded contract test exercises the fail-closed path.
 fn entropy_disabled() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "entropy=none")
 }
 
-/// Ordered seed selection: hardware first, then the measured software jitter fallback.
+/// Boot-time ordered seed selection: qualified hardware first, then the measured software jitter
+/// fallback (recorded, never cryptographic).
 fn seed_source() -> Option<(
     [u8; raven_entropy::SEED_SIZE],
     EntropySource,
     Option<JitterStats>,
 )> {
-    if let Some((seed, source)) = hardware_seed() {
+    if let Some((seed, source)) = qualified_seed() {
         return Some((seed, source, None));
     }
     let (seed, stats) = software_seed()?;
     Some((seed, EntropySource::Jitter, Some(stats)))
 }
 
-/// Sample a hardware entropy source and return the first 40 bytes as a seed.
+/// Take a qualified hardware seed: the Pi 4 RNG200 boot seed once, then the architectural probe.
+fn qualified_seed() -> Option<([u8; raven_entropy::SEED_SIZE], EntropySource)> {
+    #[cfg(all(target_arch = "aarch64", raven_pi4))]
+    if let Some(seed) = RNG200_SEED.lock().take() {
+        return Some(seed);
+    }
+    hardware_seed()
+}
+
+/// Sample an architectural hardware entropy source and return the first 40 bytes as a seed.
 fn hardware_seed() -> Option<([u8; raven_entropy::SEED_SIZE], EntropySource)> {
     #[cfg(target_arch = "x86_64")]
     if let Some(bytes) = rdrand_entropy() {

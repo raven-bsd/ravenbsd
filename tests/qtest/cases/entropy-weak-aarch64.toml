@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S790-R04 fail-closed row: QEMU's default cortex-a72 (the Pi 4 CPU; no RNDR) and no RNG200
+# node. The boot must mix the measured jitter, log it as weak, and refuse to serve it: kernel
+# ASLR is fixed, AT_RANDOM is absent, and blocking/nonblocking GETRANDOM are EAGAIN. A green
+# weak-jitter ASLR pass is not accepted (replaces the K565 row).
+
+name = "entropy-weak-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/security/entropy/build.sh"]
+initfs = "build/fixtures/entropy/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^entropy: source=weak qualified=0$'
+unordered = true
+
+[[expect]]
+regex = '^entropy: jitter samples=64 nonzero=\d+ distinct=\d+ min=\d+ max=\d+ rtc=[01]$'
+unordered = true
+
+[[expect]]
+regex = '^aslr: entropy unavailable; fixed layout$'
+unordered = true
+
+[[expect]]
+regex = '^entropy-fixture: zero ok$'
+
+[[expect]]
+regex = '^entropy-fixture: flags EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: oversize EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: at-random absent$'
+
+[[expect]]
+regex = '^entropy-fixture: nonblock EAGAIN unwritten=1$'
+
+[[expect]]
+regex = '^entropy-fixture: blocking EAGAIN unwritten=1$'
+
+[[expect]]
+regex = '^entropy-fixture: random-flag EAGAIN$'
+
+[[expect]]
+regex = '^entropy-fixture: unqualified ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|entropy-fixture: fail|entropy: source=(jitter|none)'
