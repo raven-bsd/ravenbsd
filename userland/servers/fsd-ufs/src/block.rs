@@ -268,6 +268,9 @@ fn block_info(client: &Client, handle: Handle) -> Result<BlockInfo, String> {
     let reply_len = client
         .call(handle, &encoded[..request_len], &mut response)
         .map_err(|error| format!("block INFO: {}", error.description()))?;
+    if reply_len > response.len() {
+        return Err("block INFO reply exceeds the buffer".to_string());
+    }
     let (status, payload) =
         decode_reply(&response[..reply_len]).map_err(|_| "decode block INFO".to_string())?;
     if status != 0 {
@@ -293,6 +296,9 @@ fn block_partitions(client: &Client, handle: Handle) -> Result<Vec<PartitionReco
     let reply_len = client
         .call(handle, &encoded[..request_len], &mut response)
         .map_err(|error| format!("block LIST: {}", error.description()))?;
+    if reply_len > capacity {
+        return Err("block LIST reply exceeds the buffer".to_string());
+    }
     let (status, payload) =
         decode_reply(&response[..reply_len]).map_err(|_| "decode block LIST".to_string())?;
     if status != 0 {
