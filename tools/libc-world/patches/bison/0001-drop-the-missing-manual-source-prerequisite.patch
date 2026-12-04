@@ -1,7 +1,16 @@
-Reason: platform: the Debian +dfsg source tarball omits doc/bison.texi, doc/figs and doc/bison.info.bak (GFDL invariant sections) but ships the generated doc/version.texi, doc/stamp-vti, examples/extracted.stamp and the extracted example files; skip the unbuildable info targets and drop only the missing manual from the two remaining prerequisites, so the shipped generated inputs are used and no documentation file is invented
+Reason: platform: the Debian +dfsg source tarball omits doc/bison.texi, doc/figs and doc/bison.info.bak (GFDL invariant sections) but ships the generated doc/version.texi, doc/stamp-vti, examples/extracted.stamp and the extracted example files; there is no info document to build or install, and only the version stamp and example stamp still need the missing manual dropped, so the shipped generated inputs are used and no documentation file is invented
 Class: platform
 --- a/Makefile.in
 +++ b/Makefile.in
+@@ -1223,7 +1223,7 @@
+ am__v_texidevnull_ = $(am__v_texidevnull_@AM_DEFAULT_V@)
+ am__v_texidevnull_0 = > /dev/null
+ am__v_texidevnull_1 = 
+-INFO_DEPS = $(srcdir)/doc/bison.info
++INFO_DEPS =
+ TEXINFO_TEX = $(top_srcdir)/build-aux/texinfo.tex
+ am__TEXINFO_TEX_DIR = $(top_srcdir)/build-aux
+ DVIS = doc/bison.dvi
 @@ -9622,7 +9622,7 @@
  	  rm -rf $(@:.html=.htp); exit 1; \
  	fi
@@ -11,24 +20,6 @@ Class: platform
  	@test -f doc/$(am__dirstamp) || $(MAKE) $(AM_MAKEFLAGS) doc/$(am__dirstamp)
  	@(dir=.; test -f ./doc/bison.texi || dir=$(srcdir); \
  	set `$(SHELL) $(top_srcdir)/build-aux/mdate-sh $$dir/doc/bison.texi`; \
-@@ -10826,7 +10826,7 @@
- 	$(MAKE) $(AM_MAKEFLAGS) check-TESTS check-local
- check: $(BUILT_SOURCES)
- 	$(MAKE) $(AM_MAKEFLAGS) check-recursive
--all-am: Makefile $(INFO_DEPS) $(PROGRAMS) $(LIBRARIES) $(SCRIPTS) \
-+all-am: Makefile $(PROGRAMS) $(LIBRARIES) $(SCRIPTS) \
- 		$(MANS) $(DATA) all-local
- installdirs: installdirs-recursive
- installdirs-am:
-@@ -11820,7 +11820,7 @@
- 
- # Fix Info's @code in @deftype
- # https://lists.gnu.org/r/help-texinfo/2019-11/msg00004.html
--all-local: $(srcdir)/$(doc_bison).info.bak
-+all-local:
- $(srcdir)/$(doc_bison).info.bak: $(srcdir)/$(doc_bison).info
- 	$(AM_V_GEN) $(PERL) -pi.bak -0777	\
- 	  -e 's{(^ --.*\n(?: {10}.*\n)*)}'	\
 @@ -11892,7 +11892,7 @@
  # configure, because the former is way faster than the latter.
  doc/Doxyfile: $(top_srcdir)/doc/Doxyfile.in
