@@ -68,12 +68,15 @@ fn ensure_archive() {
                 if let Ok(text) = std::fs::read_to_string(dir.join("error")) {
                     panic!("archive_exports: {text}");
                 }
+                // The shared-host build can take several minutes and wait on the cargo
+                // package cache; only a lock older than this is genuinely stale. The
+                // merged tree measured 186 s of compilation plus cargo-lock waits.
                 if let Ok(metadata) = std::fs::metadata(&lock)
                     && let Ok(modified) = metadata.modified()
                     && SystemTime::now()
                         .duration_since(modified)
                         .unwrap_or_default()
-                        > Duration::from_secs(300)
+                        > Duration::from_secs(1800)
                 {
                     let _ = std::fs::remove_dir_all(&lock);
                     continue;
