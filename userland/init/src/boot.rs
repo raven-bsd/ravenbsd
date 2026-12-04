@@ -218,7 +218,7 @@ pub fn run() -> i32 {
 
     core.lock().health = read_initfs_health(&initfs);
     if root_capable {
-        let selected = bootstrap_selection(core.lock().supervisor.services());
+        let selected = bootstrap_selection(core.lock().supervisor.services(), pivot_requested());
         {
             let guard = core.lock();
             raven_rt::println!(
@@ -688,12 +688,9 @@ fn boot_color() -> bool {
 }
 
 /// Select the bootstrap services and every dependency they need by service name or scheme.
-fn bootstrap_selection(services: &[Manifest]) -> Vec<bool> {
-    const SEEDS: &[&str] = &[
-        "logd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "blockd", "fsd-ufs", "vfsd", "devd",
-    ];
+fn bootstrap_selection(services: &[Manifest], pivot: bool) -> Vec<bool> {
     let mut selected = alloc::vec![false; services.len()];
-    for seed in SEEDS {
+    for seed in crate::boot_seeds::bootstrap_seeds(pivot) {
         if let Some(index) = services.iter().position(|service| service.name == *seed) {
             selected[index] = true;
         }
