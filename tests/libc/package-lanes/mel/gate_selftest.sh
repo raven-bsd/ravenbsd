@@ -84,11 +84,13 @@ for arg in "$@"; do
             package=
             results=
             arch=
+            link=
             previous=
             for value in "$@"; do
                 case $previous in
                     --results) results=$value ;;
                     --arch) arch=$value ;;
+                    --link) link=$value ;;
                 esac
                 if [ "$previous" = build ]; then
                     package=$value
@@ -97,6 +99,9 @@ for arg in "$@"; do
             done
             if [ -n "${K648_STUB_LOG:-}" ]; then
                 printf '%s\n' "$package" >>"$K648_STUB_LOG"
+            fi
+            if [ -n "${K648_STUB_LINK_LOG:-}" ]; then
+                printf '%s\n' "$link" >>"$K648_STUB_LINK_LOG"
             fi
             mkdir -p "$results/$arch"
             if [ "${K648_STUB_FAIL_PACKAGE:-}" = "$package" ]; then
@@ -132,6 +137,7 @@ run_gate() {
         K648_STUB_NO_PACKAGES=$no_packages \
         K648_STUB_FAIL_PACKAGE=$fail_package \
         K648_STUB_LOG=$tmp_evidence/$label.calls \
+        K648_STUB_LINK_LOG=$tmp_evidence/$label.link \
         sh "$tmp/tests/libc/package-lanes/mel/gate.sh" $package_arg \
         >"$tmp_evidence/$label.log" 2>&1
 }
@@ -148,6 +154,9 @@ check "one built package exits 0" 0 $?
     && [ "$(cat "$tmp_evidence/one-built.calls")" = "ruby" ] \
     && echo "PASS: exactly one single-package build invocation" \
     || { echo "FAIL: one-package invocation"; failures=$((failures + 1)); }
+[ "$(cat "$tmp_evidence/one-built.link" 2>/dev/null)" = "static" ] \
+    && echo "PASS: the K600 static link mode is passed to every build" \
+    || { echo "FAIL: link mode"; failures=$((failures + 1)); }
 
 run_gate one-failed 0 php-cli php-cli
 check "one failed package exits 1" 1 $?

@@ -12,6 +12,8 @@
 # php-cli, rustc-cargo, llvm. With one argument only that package is built. The
 # exit status is 0 only when every selected package is `built`.
 #
+# The link mode is static, matching the K600 rev193 matrix results.
+#
 # Inputs (read-only, owned by K600): a `libc-world` with `--packages`, the
 # frozen world manifest and the owner-supplied sources in ravenbsd-packages/.
 # Override paths when needed:
@@ -290,12 +292,12 @@ for package in $selected; do
             continue
         fi
         log=$EVIDENCE/log/stage-$need.log
-        command="$harness_label build $need --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+        command="$harness_label build $need --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --link static --keep"
         printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
         run_harness build "$need" \
             --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$STEP_TIMEOUT" \
             --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
-            --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
+            --out "$OUT" --results "$RESULTS" --link static --keep >"$log" 2>&1
         rc=$?
         if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
             echo "K648: libc-world infrastructure error staging $need for $package (exit $rc):" >&2
@@ -321,12 +323,12 @@ for package in $selected; do
         fi
     done
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --keep"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs $STEP_TIMEOUT --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS --link static --keep"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$STEP_TIMEOUT" \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
-        --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
+        --out "$OUT" --results "$RESULTS" --link static --keep >"$log" 2>&1
     rc=$?
     if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
         echo "K648: libc-world infrastructure error for $package (exit $rc):" >&2
