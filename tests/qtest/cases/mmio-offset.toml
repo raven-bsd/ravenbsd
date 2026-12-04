@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S792: QEMU places the virtio-net-device on virtio-mmio-bus.31 at 0x0a003e00, a transport whose
+# registers start 0xe00 bytes into the containing page. The probe creates the region from that
+# exact base, maps the page range and reads the virtio identity at the in-page offset, then pins
+# the aligned path and the invalid/overflow refusals.
+
+name = "mmio-offset"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/cases/mmio-offset-build.sh"]
+initfs = "build/fixtures/mmio-offset/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.31",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^mmio-offset: aligned magic=0x74726976 version=2 device=0$'
+
+[[expect]]
+regex = '^mmio-offset: subpage base=0xa003e00 offset=0xe00 magic=0x74726976 version=2 device=1$'
+
+[[expect]]
+regex = '^mmio-offset: window len=0x2000 short-map=ok$'
+
+[[expect]]
+regex = '^mmio-offset: negatives ok$'
+
+[[expect]]
+regex = '^mmio-offset: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|mmio-offset: .*failed'
