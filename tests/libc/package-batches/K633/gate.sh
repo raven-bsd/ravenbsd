@@ -41,9 +41,10 @@
 #   K633_WORLD     world manifest for the harness (default: this checkout's
 #                    libc/ravenlibc/world.toml)
 #   K633_TIMEOUT_SECS / K633_LLVM_TIMEOUT_SECS / K633_GCC_TIMEOUT_SECS /
-#   K633_CMAKE_TIMEOUT_SECS  per-step cap (defaults: llvm 2700, gcc 2400,
-#                    cmake 1800, the rest 900; measured K600-117/118/160 and
-#                    the rev510 run where gcc/cmake installs outran the old cap)
+#   K633_CMAKE_TIMEOUT_SECS / K633_JSON_C_TIMEOUT_SECS  per-step cap
+#                    (defaults: llvm 2700, gcc 2400, cmake 1800, json-c 1800,
+#                    the rest 900; measured K600-117/118/160 and the rev510 run
+#                    where gcc/cmake installs and json-c configure outran 900)
 
 set -u
 
@@ -319,6 +320,9 @@ for package in $PACKAGES; do
             ;;
         cmake)
             package_timeout=${K633_CMAKE_TIMEOUT_SECS:-1800}
+            ;;
+        json-c)
+            package_timeout=${K633_JSON_C_TIMEOUT_SECS:-1800}
             ;;
         *)
             package_timeout=${K633_TIMEOUT_SECS:-900}
