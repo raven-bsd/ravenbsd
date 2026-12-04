@@ -1091,6 +1091,7 @@ impl UserAddressSpace {
     /// This entry point issues the deferred shootdown before returning. The page-fault path calls
     /// [`Self::resolve_fault`] instead and flushes after it drops the address-space lock: a
     /// sibling thread that spins on that lock with interrupts masked could never take the SGI.
+    #[cfg(target_arch = "x86_64")] // The address-space selftest is the only lock-free caller.
     pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
         if let Some((start, len)) = self.resolve_fault(cr2, write)? {
             let _ = crate::sched::smp::shootdown::flush_range(start, len);
