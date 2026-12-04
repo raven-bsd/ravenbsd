@@ -12,7 +12,7 @@ use raven_capture_integrity::{
     PAGE, all_equal, decode_packet, encode_packet, fill, nanosleep, pattern_fill, recv,
     scheme_register, send,
 };
-use raven_ipc::protocol::{Opcode, PACKET_SIZE};
+use raven_ipc::protocol::{Opcode, PACKET_SIZE, SchemePacket};
 use raven_rt::entry;
 use raven_rt::println;
 
@@ -30,6 +30,9 @@ const MODE_DELAY_WRITE: u64 = 8;
 const MODE_CALL: u64 = 9;
 const MODE_HOLD: u64 = 10;
 const MODE_PAUSE: u64 = 11;
+const MODE_BARRIER: u64 = 12;
+const MODE_ACK: u64 = 13;
+const MODE_GO: u64 = 14;
 
 fn mode_for_path(path: &[u8]) -> u64 {
     match path {
@@ -45,6 +48,9 @@ fn mode_for_path(path: &[u8]) -> u64 {
         b"call" => MODE_CALL,
         b"hold" => MODE_HOLD,
         b"pause" => MODE_PAUSE,
+        b"barrier" => MODE_BARRIER,
+        b"ack" => MODE_ACK,
+        b"go" => MODE_GO,
         _ => MODE_PING,
     }
 }
@@ -100,6 +106,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     println!("ci: server ready");
     let mut packet_bytes = [0u8; PACKET_SIZE];
+    let mut held: Option<(raven_abi::types::Handle, SchemePacket)> = None;
     loop {
         let request = match recv(&mut packet_bytes) {
             Ok(handle) => handle,
@@ -153,6 +160,12 @@ fn main(_args: raven_rt::Args) -> i32 {
                             unsafe { fill(base, pages, 0xa5) };
                             reply.buffer_len = len.saturating_add(1) as u64;
                         }
+                        MODE_BARRIER => {
+                            // Hold the read for the deterministic unmap barrier: the client's
+                            // worker unmaps its buffer after the ack and before the go.
+                            held = Some((request, reply));
+                            continue;
+                        }
                         MODE_DELAY_READ | MODE_HOLD => {
                             // The death row races this reply against the client kill.
                             let _ = nanosleep(if mode == MODE_HOLD {
@@ -201,6 +214,36 @@ fn main(_args: raven_rt::Args) -> i32 {
                             // SAFETY: the response capture span is writable.
                             unsafe { pattern_fill(response_base + response_offset, length, 0x5a) };
                             reply.buffer_len = length as u64;
+                        }
+                    }
+                    MODE_ACK => {
+                        let ready = held.is_some();
+                        if !zero_span(response_base, response_span) {
+                            bad = true;
+                        } else {
+                            // SAFETY: the response capture span is writable.
+                            unsafe { fill(response_base + response_offset, 1, u8::from(ready)) };
+                            reply.buffer_len = 1;
+                        }
+                    }
+                    MODE_GO => {
+                        if let Some((held_request, mut held_reply)) = held.take() {
+                            let hlen =
+                                usize::try_from(held_reply.buffer_len).unwrap_or(usize::MAX);
+                            let (hbase, hoff) = base_of(held_reply.buffer_addr as usize);
+                            if !zero_span(hbase, span(hoff, hlen)) {
+                                held_reply.status = i32::from(Errno::EPROTO.0);
+                            } else {
+                                // SAFETY: the held read capture span is writable.
+                                unsafe { fill(hbase + hoff, hlen, 0x55) };
+                                held_reply.buffer_len = hlen as u64;
+                            }
+                            if let Ok(bytes) = encode_packet(&held_reply) {
+                                let _ = send(held_request, &bytes);
+                            }
+                            reply.buffer_len = 1;
+                        } else {
+                            reply.buffer_len = 0;
                         }
                     }
                     MODE_PAUSE => {

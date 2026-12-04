@@ -52,6 +52,8 @@ const BIG: usize = 1024 * 1024;
 
 static WORK_ADDR: AtomicUsize = AtomicUsize::new(0);
 static WORK_LEN: AtomicUsize = AtomicUsize::new(0);
+static BARRIER_ACK: AtomicUsize = AtomicUsize::new(0);
+static BARRIER_GO: AtomicUsize = AtomicUsize::new(0);
 static WORK_NEW: AtomicUsize = AtomicUsize::new(0);
 static WORK_RESULT: AtomicU32 = AtomicU32::new(0);
 static MAIN_DONE: AtomicU32 = AtomicU32::new(0);
@@ -301,7 +303,63 @@ extern "C" fn protect_worker(_arg: usize) -> ! {
     thread_exit(0)
 }
 
-fn run_unmap_read(handle: Handle) -> bool {
+extern "C" fn barrier_worker(_arg: usize) -> ! {
+    let ack = Handle(BARRIER_ACK.load(Ordering::Acquire) as u32);
+    let go = Handle(BARRIER_GO.load(Ordering::Acquire) as u32);
+    let mut response = [0u8; 1];
+    let mut tries = 0usize;
+    while tries < 4000 {
+        if call(ack, b"ready", Some(&mut response)) == Ok(1) && response[0] == 1 {
+            break;
+        }
+        let _ = nanosleep(1_000_000);
+        tries = tries.saturating_add(1);
+    }
+    if tries >= 4000 {
+        WORK_RESULT.store(2, Ordering::Release);
+        thread_exit(0);
+    }
+    let len = WORK_LEN.load(Ordering::Acquire);
+    let old = WORK_ADDR.load(Ordering::Acquire);
+    if unmap(old, len).is_err() {
+        WORK_RESULT.store(3, Ordering::Release);
+        thread_exit(0);
+    }
+    let new = match map_anonymous(len) {
+        Ok(buffer) => buffer as usize,
+        Err(_) => {
+            WORK_RESULT.store(5, Ordering::Release);
+            thread_exit(0);
+        }
+    };
+    WORK_NEW.store(new, Ordering::Release);
+    // SAFETY: `new` is a fresh private mapping.
+    unsafe { fill(new, len, 0xaa) };
+    let _ = call(go, b"go", None);
+    wait_main();
+    // The server fills only after the go, and the original mapping is gone.
+    // SAFETY: `new` is still the private mapping.
+    let intact = unsafe { all_equal(new, len, 0xaa) };
+    let _ = unmap(new, len);
+    WORK_RESULT.store(if intact { 1 } else { 4 }, Ordering::Release);
+    thread_exit(0)
+}
+
+fn run_barrier_read() -> bool {
+    let barrier = match raven_capture_integrity::open("ci:barrier", O_RDWR) {
+        Ok(handle) => handle,
+        Err(_) => return false,
+    };
+    let ack = match raven_capture_integrity::open("ci:ack", O_RDWR) {
+        Ok(handle) => handle,
+        Err(_) => return false,
+    };
+    let go = match raven_capture_integrity::open("ci:go", O_RDWR) {
+        Ok(handle) => handle,
+        Err(_) => return false,
+    };
+    BARRIER_ACK.store(ack.0 as usize, Ordering::Release);
+    BARRIER_GO.store(go.0 as usize, Ordering::Release);
     let len = BIG;
     WORK_LEN.store(len, Ordering::Release);
     let buffer = match map_anonymous(len) {
@@ -310,13 +368,13 @@ fn run_unmap_read(handle: Handle) -> bool {
     };
     // SAFETY: `buffer` is a private 1 MiB mapping.
     unsafe { fill(buffer as usize, len, 0xaa) };
-    if !start_worker(unmap_worker, buffer as usize) {
+    if !start_worker(barrier_worker, buffer as usize) {
         return false;
     }
-    let result = read(handle, slice_of(buffer, len));
+    let result = read(barrier, slice_of(buffer, len));
     MAIN_DONE.store(1, Ordering::Release);
     let worker = wait_worker();
-    println!("ci: unmap-read result={:?} worker={}", result, worker);
+    println!("ci: barrier-read result={:?} worker={}", result, worker);
     result == Ok(len) && worker == 1
 }
 
@@ -527,7 +585,7 @@ fn main(args: raven_rt::Args) -> i32 {
         return fail("call in-out failed");
     }
     println!("ci: call in-out ok");
-    if !run_unmap_read(delay_read) {
+    if !run_barrier_read() {
         return fail("unmap read failed");
     }
     println!("ci: unmap-read ok");
