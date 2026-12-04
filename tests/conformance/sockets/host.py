@@ -95,8 +95,11 @@ def main() -> int:
     rows: list[str] = []
     try:
         if args.monitor:
+            # The monitor appears only after the qtest image build. Under host load that
+            # build measured 290 s, so the window must cover the case budget, not the
+            # quiet-host boot time.
             args.port = discover_ports(
-                args.monitor, time.monotonic() + 120.0
+                args.monitor, time.monotonic() + 600.0
             )[23100]
         # The one-shot guest service starts before netd finishes the 10.0.2.15 lease;
         # wait for the boot to settle so the first hostfwd connection reaches the listener.
