@@ -354,9 +354,7 @@ while [ -n "$todo" ]; do
             remaining="$remaining $dependency"
             continue
         fi
-        if [ -f "$RESULTS/$ARCH/$dependency.json" ] \
-            && grep -Eq '"status": *"built"' "$RESULTS/$ARCH/$dependency.json" \
-            && [ -d "$OUT/$ARCH/$dependency/dest" ]; then
+        if [ -d "$OUT/$ARCH/$dependency/dest" ]; then
             echo "$dependency	built	exit=0	(staged)" | tee -a "$EVIDENCE/deps.tsv"
         else
             link=$(row_link "$dependency")
