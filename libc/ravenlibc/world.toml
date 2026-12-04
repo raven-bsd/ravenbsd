@@ -1727,8 +1727,8 @@ tarball = "bison_3.8.2+dfsg.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`iconv`, `getopt_long`, locale"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_strerror_r_char_p=no"]
+flag_notes = { "ac_cv_func_strerror_r_char_p=no" = "libc: Raven exports the XSI int strerror_r and maps only the _GNU_SOURCE name to the char* __gnu_strerror_r, so autoconf's char* probe is misled and gnulib builds the GNU replacement branch; the cache answer selects the POSIX int branch that matches the exported symbol." }
 make_args = []
 jobs_make = 4
 tests = "none"
