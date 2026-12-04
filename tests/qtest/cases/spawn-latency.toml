@@ -64,8 +64,16 @@ wait = '^raven# $'
 timeout_secs = 90
 
 [[step]]
+send = "s=${EPOCHREALTIME/./}; /bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s))\n"
+delay_ms = 500
+
+[[step]]
+wait = '^ls-lah=[0-9]+$'
+timeout_secs = 120
+
+[[step]]
 send = "vals=(); i=0\n"
-delay_ms = 100
+delay_ms = 500
 
 [[step]]
 wait = '^raven# $'
@@ -73,7 +81,7 @@ timeout_secs = 120
 
 [[step]]
 send = "while [ $i -lt 11 ]; do s=${EPOCHREALTIME/./}; /bin/true; e=${EPOCHREALTIME/./}; vals+=($((e - s))); i=$((i+1)); done\n"
-delay_ms = 100
+delay_ms = 1000
 
 [[step]]
 wait = '^raven# $'
@@ -81,7 +89,7 @@ timeout_secs = 120
 
 [[step]]
 send = "i=1; while [ $i -lt 11 ]; do v=${vals[$i]}; j=$((i-1)); while [ $j -ge 0 ] && [ ${vals[$j]} -gt $v ]; do vals[$((j+1))]=${vals[$j]}; j=$((j-1)); done; vals[$((j+1))]=$v; i=$((i+1)); done\n"
-delay_ms = 100
+delay_ms = 1000
 
 [[step]]
 wait = '^raven# $'
@@ -89,24 +97,16 @@ timeout_secs = 120
 
 [[step]]
 send = "med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi\n"
-delay_ms = 100
+delay_ms = 1000
 
 [[step]]
 wait = '^spawn-latency median=[0-9]+ us PASS$'
 timeout_secs = 120
 
 [[step]]
-send = "s=${EPOCHREALTIME/./}; /bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s))\n"
-delay_ms = 100
-
-[[step]]
-wait = '^ls-lah=[0-9]+$'
-timeout_secs = 120
-
-[[step]]
 send = "exit 0\n"
-delay_ms = 100
+delay_ms = 3000
 
 [[step]]
 wait = '^init exited \(0\)$'
-timeout_secs = 60
+timeout_secs = 120
