@@ -26,7 +26,7 @@
 
 #define PAGE 4096
 #define WAIT_TIMEOUT_MS 1000
-#define WAIT_TIMEOUT_NS (WAIT_TIMEOUT_MS * 1000L * 1000L)
+#define WAIT_TIMEOUT_SECS 1
 #define UNMAP_DELAY_NS (100L * 1000L * 1000L)
 #define WAIT_MIN_MS 800
 #define WAIT_MAX_MS 10000
@@ -189,13 +189,14 @@ static void *unmap_after_release(void *argument) {
 static int concurrent_case(int use_ppoll) {
     struct pollfd *fds;
     struct unmap_state state;
-    struct timespec timeout = {0, WAIT_TIMEOUT_NS};
+    struct timespec timeout = {WAIT_TIMEOUT_SECS, 0};
     pthread_t thread;
     char *page;
     long long started;
     long long finished;
     int pipe_fds[2];
     int result;
+    int saved_errno;
 
     if (pipe(pipe_fds) != 0) {
         return 17;
@@ -224,6 +225,7 @@ static int concurrent_case(int use_ppoll) {
     } else {
         result = poll(fds, 1, WAIT_TIMEOUT_MS);
     }
+    saved_errno = errno;
     finished = now_ms();
     if (pthread_join(thread, NULL) != 0) {
         return 18;
@@ -231,7 +233,12 @@ static int concurrent_case(int use_ppoll) {
     if (result != -1) {
         return 12;
     }
-    if (errno != EFAULT) {
+    if (saved_errno != EFAULT) {
+        say("pg26-copyout: fail concurrent errno=");
+        say_uint((unsigned long)saved_errno);
+        say(" result=");
+        say_uint((unsigned long)(long)result);
+        say("\n");
         return 13;
     }
     if (state.unmapped != 1) {
