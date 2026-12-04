@@ -243,12 +243,8 @@ fn autotools(
             src,
         ));
     }
-    let mut configure_step = PlannedStep::new(
-        "configure",
-        configure.display().to_string(),
-        args,
-        src,
-    );
+    let mut configure_step =
+        PlannedStep::new("configure", configure.display().to_string(), args, src);
     for (key, value) in &package.configure_env {
         configure_step = configure_step.with_env(key, value.clone());
     }
