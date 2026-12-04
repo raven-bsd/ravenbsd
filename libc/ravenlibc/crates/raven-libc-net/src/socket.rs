@@ -955,6 +955,12 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             return Ok(12);
         }
         if level == SOL_SOCKET && name == SO_ERROR {
+            if rec.so_error != 0 {
+                let value = rec.so_error;
+                rec.so_error = 0;
+                rec.state = SocketState::Open;
+                return opts::write_i32(out, value);
+            }
             // The pending error lives in netd/`raven-tcpip`; read it once and let the server
             // clear it (`FreeBSD sogetopt`). The cached value is the blocking-connect result and
             // must not mask a deferred refusal with a zero default.

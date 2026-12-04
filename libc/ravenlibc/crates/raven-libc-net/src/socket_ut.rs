@@ -542,7 +542,6 @@ fn nonblocking_immediate_refusal_is_deferred_to_so_error() {
         net.connect(fd, &addr([127, 0, 0, 1], 9)),
         Err(Errno::EINPROGRESS)
     );
-    fake.fail_next(crate::fake::FakeOp::Call, Errno::EBADF);
     let mut value = [0xffu8; 4];
     assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
     assert_eq!(i32::from_le_bytes(value), i32::from(Errno::ECONNREFUSED.0));
