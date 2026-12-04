@@ -281,6 +281,26 @@ for wanted in $selected; do
             LLVM_CONFIG=$llvm_bin/llvm-config
             LLVM_NATIVE_TOOL_DIR=$llvm_bin
             export LLVM_CONFIG LLVM_NATIVE_TOOL_DIR
+            if [ "$wanted" = rustc-cargo ]; then
+                # The rustc host-tool stage links the host LLVM 19.1.7, which is
+                # a libstdc++ build. The harness sets CC/CXX to the Raven libc++
+                # wrappers; cc-rs prefers the target-prefixed variables over
+                # both, so point the host-target C++ shim at the host compilers
+                # to keep one C++ ABI (std::__cxx11) with the host LLVM.
+                host_cc=$(command -v cc) || {
+                    echo "K648: host cc not found for rustc-cargo" >&2
+                    exit 2
+                }
+                host_cxx=$(command -v c++) || {
+                    echo "K648: host c++ not found for rustc-cargo" >&2
+                    exit 2
+                }
+                host_triple_u=$(printf '%s-unknown-linux-gnu' "$ARCH" | tr '-' '_')
+                export "CC_$host_triple_u=$host_cc"
+                export "CXX_$host_triple_u=$host_cxx"
+                printf 'host_cc=%s\nhost_cxx=%s\ntarget=%s\n' \
+                    "$host_cc" "$host_cxx" "$host_triple_u" >"$EVIDENCE/host-cxx.txt"
+            fi
             break
             ;;
     esac

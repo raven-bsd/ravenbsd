@@ -121,6 +121,9 @@ for arg in "$@"; do
             if [ -n "${K648_STUB_LLVM_LOG:-}" ]; then
                 printf '%s|%s\n' "${LLVM_CONFIG:-}" "${LLVM_NATIVE_TOOL_DIR:-}" >>"$K648_STUB_LLVM_LOG"
             fi
+            if [ -n "${K648_STUB_HOST_TOOL_LOG:-}" ]; then
+                printf '%s|%s\n' "$(printenv 'CXX_x86_64_unknown_linux_gnu')" "$(printenv 'CC_x86_64_unknown_linux_gnu')" >>"$K648_STUB_HOST_TOOL_LOG"
+            fi
             mkdir -p "$results/$arch"
             if [ "${K648_STUB_FAIL_PACKAGE:-}" = "$package" ]; then
                 printf '{"name": "%s", "status": "failed"}\n' "$package" >"$results/$arch/$package.json"
@@ -160,6 +163,7 @@ run_gate() {
         K648_STUB_LINK_LOG=$tmp_evidence/$label.link \
         K648_STUB_TIMEOUT_LOG=$tmp_evidence/$label.timeout \
         K648_STUB_LLVM_LOG=$tmp_evidence/$label.llvm \
+        K648_STUB_HOST_TOOL_LOG=$tmp_evidence/$label.host-tools \
         K648_STUB_HOST_LLVM_LOG=$tmp_evidence/$label.host-llvm \
         sh "$tmp/tests/libc/package-lanes/mel/gate.sh" $package_arg \
         >"$tmp_evidence/$label.log" 2>&1
@@ -207,12 +211,16 @@ check "host LLVM package exits 0" 0 $?
 [ "$(cat "$tmp_evidence/host-llvm.host-llvm" 2>/dev/null | wc -l)" -eq 1 ] \
     && echo "PASS: the K600 host LLVM helper is reused once" \
     || { echo "FAIL: host LLVM helper reuse"; failures=$((failures + 1)); }
+[ "$(cat "$tmp_evidence/host-llvm.host-tools" 2>/dev/null)" = "$(command -v c++)|$(command -v cc)" ] \
+    && echo "PASS: rustc-cargo's host-tool stage uses the host C++ and C compilers" \
+    || { echo "FAIL: host C++ toolchain environment"; failures=$((failures + 1)); }
 
 run_gate no-host-llvm 0 "" ruby
 check "non-LLVM package exits 0" 0 $?
 [ "$(cat "$tmp_evidence/no-host-llvm.llvm" 2>/dev/null)" = "|" ] \
     && [ ! -s "$tmp_evidence/no-host-llvm.host-llvm" ] \
-    && echo "PASS: the host LLVM helper is not used for other packages" \
+    && [ "$(cat "$tmp_evidence/no-host-llvm.host-tools" 2>/dev/null)" = "|" ] \
+    && echo "PASS: the host LLVM and host C++ tools are not used for other packages" \
     || { echo "FAIL: host LLVM helper used unnecessarily"; failures=$((failures + 1)); }
 
 run_gate default-order
