@@ -179,4 +179,6 @@ fn the_dma_control_and_timeout_registers_are_reachable() {
     assert_eq!(tx_dma_ring_timeout(16), Some(0x50ac));
     assert_eq!(rx_dma_ctrl_rbuf_en(16), 1 << 17);
     assert_eq!(tx_dma_ctrl_rbuf_en(16), 1 << 17);
+    assert_eq!(ring_cfg_enable(16), 1 << 16);
+    assert_eq!(ring_cfg_enable(0), 1);
 }

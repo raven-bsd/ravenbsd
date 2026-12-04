@@ -55,7 +55,9 @@ struct flock {
 	pid_t l_pid;
 };
 
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+/* RavenBSD: FreeBSD <fcntl.h> declares these unconditionally; keep the base
+ * POSIX calls visible in a strict C build. */
 int creat(const char *, mode_t);
 int fcntl(int, int, ...);
 int open(const char *, int, ...);
@@ -68,9 +70,9 @@ int posix_fallocate(int, off_t, off_t);
 #ifndef POSIX_FADV_DONTNEED
 #endif
 
-#undef SEEK_SET
-#undef SEEK_CUR
-#undef SEEK_END
+/* RavenBSD: <stdio.h> defines SEEK_SET, SEEK_CUR and SEEK_END (K601).  A
+ * previous revision undefined them here, which broke zlib's gzlib.c after it
+ * included <fcntl.h> behind <stdio.h>.  Keep the stdio definitions visible. */
 
 #ifndef S_IRUSR
 #define S_ISUID 04000
@@ -139,7 +141,6 @@ int fallocate(int, int, off_t, off_t);
 int name_to_handle_at(int, const char *, struct file_handle *, int *, int);
 int open_by_handle_at(int, struct file_handle *, int);
 ssize_t readahead(int, off_t, size_t);
-int sync_file_range(int, off_t, off_t, unsigned);
 ssize_t vmsplice(int, const struct iovec *, size_t, unsigned);
 ssize_t splice(int, off_t *, int, off_t *, size_t, unsigned);
 ssize_t tee(int, int, size_t, unsigned);

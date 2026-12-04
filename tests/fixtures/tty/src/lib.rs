@@ -14,6 +14,27 @@ const PROC_CTTY_GET: usize = 0x1e1;
 const PROC_CTTY_SET_FG: usize = 0x1e2;
 const PROC_SELF_INFO: usize = 0x35;
 const PROC_SIGNAL: usize = 0x4A;
+const SIGPROCMASK: usize = 0x88;
+const SIG_BLOCK: i32 = 1;
+
+/// Block one signal in the calling thread.
+///
+/// The tty children consume signals synchronously with the legacy `PROC_SIGRECV` entry. POSIX
+/// `sigwait` semantics require the signal to be masked first, otherwise the kernel applies the
+/// default action (terminate) before the process can dequeue it.
+pub fn block_signal(signo: u32) -> Result<(), Errno> {
+    let mask = 1u64 << (signo - 1);
+    // SAFETY: the mask is a live u64; the kernel copies exactly eight bytes from it.
+    let result = unsafe {
+        raven_rt::sys::syscall3(
+            SIGPROCMASK,
+            SIG_BLOCK as usize,
+            &mask as *const u64 as usize,
+            0,
+        )
+    };
+    Errno::from_ret(result).map(|_| ())
+}
 
 /// Acquire `handle` as the calling session leader's controlling terminal.
 pub fn tiocsctty(handle: Handle) -> Result<(), Errno> {

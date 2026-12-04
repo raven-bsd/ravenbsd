@@ -400,6 +400,15 @@ pub fn rx_dma_ring_timeout(queue: u8) -> Option<usize> {
 
 /// TX DMA ring configuration register.
 pub const TX_DMA_RING_CFG: usize = TX_BASE + DMA_CONTROL_OFFSET;
+/// The `RING_CFG` value that enables the DMA ring for `queue`.
+///
+/// FreeBSD `gen_init_rxring`/`gen_init_txring` and NetBSD `genet_init_rings` both program the
+/// default queue's ring configuration register with `__BIT(qid)`.
+#[must_use]
+pub const fn ring_cfg_enable(queue: u8) -> u32 {
+    1 << queue
+}
+
 /// TX DMA control register.
 pub const TX_DMA_CTRL: usize = TX_BASE + DMA_CONTROL_OFFSET + 0x04;
 /// TX DMA control: enable the DMA engine.

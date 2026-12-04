@@ -90,6 +90,12 @@ manifest_check() {
                     fi
                 done
                 ;;
+            cmdline)
+                if ! grep -Fq 'console=ttyAMA0' "$tmp"; then
+                    echo "FAIL cmdline.txt: missing 'console=ttyAMA0'" >&2
+                    failed=1
+                fi
+                ;;
             kernel)
                 first=$(od -An -tx1 -N16 "$tmp" | tr -d ' \n')
                 if [ "$first" = "00000000000000000000000000000000" ]; then

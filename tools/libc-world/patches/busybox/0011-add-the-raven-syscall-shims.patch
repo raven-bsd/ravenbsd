@@ -1,0 +1,86 @@
+Reason: platform: the Raven C library does not export the Linux mount, swap, reboot and accounting wrappers, so the package provides the thin syscall shims it needs
+Class: platform
+diff -ruN /dev/null b/include/bb_raven_compat.h
+--- /dev/null	1970-01-01 00:00:00.000000000 +0000
++++ b/include/bb_raven_compat.h	2026-12-01 00:00:00.000000000 +0100
+@@ -0,0 +1,80 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
++ *
++ * RavenBSD: thin wrappers for the Linux system calls whose C-library
++ * entry points the RavenBSD libc does not export yet.  Every wrapper is a
++ * direct syscall; no behaviour is simulated.
++ */
++#ifndef BB_RAVEN_COMPAT_H
++#define BB_RAVEN_COMPAT_H
++
++#include <sys/types.h>
++#include <unistd.h>
++#include <stdio.h>
++#include <netinet/ether.h>
++#include <asm/unistd.h>
++
++static inline int bb_raven_mount(const char *source, const char *target,
++		const char *fstype, unsigned long flags, const void *data)
++{
++	return (int)syscall(__NR_mount, source, target, fstype, flags, data);
++}
++
++static inline int bb_raven_umount2(const char *target, int flags)
++{
++	return (int)syscall(__NR_umount2, target, flags);
++}
++
++static inline int bb_raven_reboot(int cmd)
++{
++	return (int)syscall(__NR_reboot, 0xfee1dead, 672274793, cmd, 0);
++}
++
++static inline int bb_raven_swapon(const char *path, int flags)
++{
++	return (int)syscall(__NR_swapon, path, flags);
++}
++
++static inline int bb_raven_swapoff(const char *path)
++{
++	return (int)syscall(__NR_swapoff, path);
++}
++
++static inline int bb_raven_pivot_root(const char *new_root, const char *put_old)
++{
++	return (int)syscall(__NR_pivot_root, new_root, put_old);
++}
++
++static inline ssize_t bb_raven_readahead(int fd, off_t offset, size_t count)
++{
++	return (ssize_t)syscall(__NR_readahead, fd, offset, count);
++}
++
++static inline int bb_raven_klogctl(int type, char *buf, int len)
++{
++	return (int)syscall(__NR_syslog, type, buf, len);
++}
++
++/* Parse a colon-separated Ethernet address without the libc helper. */
++static inline struct ether_addr *bb_raven_ether_aton_r(const char *text,
++		struct ether_addr *out)
++{
++	unsigned int byte[6];
++	int used = 0;
++	int i;
++
++	if (sscanf(text, "%x:%x:%x:%x:%x:%x%n",
++			&byte[0], &byte[1], &byte[2],
++			&byte[3], &byte[4], &byte[5], &used) != 6)
++		return 0;
++	if (text[used] != '\0')
++		return 0;
++	for (i = 0; i != 6; i++) {
++		if (byte[i] > 0xff)
++			return 0;
++		out->ether_addr_octet[i] = (unsigned char)byte[i];
++	}
++	return out;
++}
++
++#endif /* BB_RAVEN_COMPAT_H */

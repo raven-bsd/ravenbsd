@@ -1,0 +1,14 @@
+Reason: platform: the Raven struct statfs carries the BSD f_namemax field, not the Linux f_namelen name; the value is the same filesystem name limit
+Class: platform
+diff -ruN a/coreutils/stat.c b/coreutils/stat.c
+--- a/coreutils/stat.c	2026-12-01 00:00:00.000000000 +0100
++++ b/coreutils/stat.c	2026-12-01 00:00:00.000000000 +0100
+@@ -268,7 +268,7 @@
+ 		printf(pformat, get_f_fsid(statfsbuf));
+ 	} else if (m == 'l') {
+ 		strcat(pformat, "lu");
+-		printf(pformat, (unsigned long) statfsbuf->f_namelen);
++		printf(pformat, (unsigned long) statfsbuf->f_namemax);
+ 	} else if (m == 't') {
+ 		strcat(pformat, "lx");
+ 		printf(pformat, (unsigned long) statfsbuf->f_type); /* no equiv */

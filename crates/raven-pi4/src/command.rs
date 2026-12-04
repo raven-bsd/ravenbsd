@@ -269,6 +269,9 @@ impl Command {
         if response.crc_check() {
             command |= COMMAND_CRC_CHECK;
         }
+        if response.index_check() {
+            command |= COMMAND_INDEX_CHECK;
+        }
         if transfer.is_some() {
             command |= COMMAND_DATA_PRESENT;
         }
@@ -279,17 +282,17 @@ impl Command {
                 if transfer.dma {
                     mode |= TRANSFER_DMA_ENABLE;
                 }
-                if transfer.block_count > 1 {
-                    mode |= TRANSFER_BLOCK_COUNT_ENABLE;
+                mode |= TRANSFER_BLOCK_COUNT_ENABLE;
+                if transfer.block_count > 1
+                    || u32::from(transfer.block_size) * u32::from(transfer.block_count) > 512
+                {
+                    mode |= TRANSFER_MULTI_BLOCK;
                 }
                 if transfer.auto_cmd12 {
                     mode |= TRANSFER_AUTO_CMD12_ENABLE;
                 }
                 if transfer.direction == DataDirection::Read {
                     mode |= TRANSFER_READ;
-                }
-                if self.command.multi_block() {
-                    mode |= TRANSFER_MULTI_BLOCK;
                 }
                 (mode, transfer.block_size, transfer.block_count)
             }
@@ -310,6 +313,8 @@ impl Command {
 const COMMAND_DATA_PRESENT: u16 = 1 << 5;
 /// SDHCI command register: CRC check enable.
 const COMMAND_CRC_CHECK: u16 = 1 << 3;
+/// SDHCI command register: command index check enable.
+const COMMAND_INDEX_CHECK: u16 = 1 << 4;
 
 /// SDHCI transfer mode: DMA enable.
 const TRANSFER_DMA_ENABLE: u16 = 1 << 0;

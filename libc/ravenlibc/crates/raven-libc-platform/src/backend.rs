@@ -301,6 +301,10 @@ impl SysBackend for RealSys {
     fn nanosleep(&self, ns: u64) -> Result<(), Errno> {
         raven_libc_sys::sys::nanosleep(ns)
     }
+
+    fn sysinfo(&self) -> Result<SysInfo, Errno> {
+        raven_libc_sys::sys::sysinfo()
+    }
 }
 
 /// A fault injected into [`FakeSys`] by a test.
@@ -356,6 +360,8 @@ struct FakeWorld {
     open_files: BTreeMap<u32, FakeOpen>,
     tty_termios: BTreeMap<Vec<u8>, raven_proto_tty::Termios>,
     tty_winsize: BTreeMap<Vec<u8>, raven_proto_tty::Winsize>,
+    /// `GET_READY` level per fake handle; absent means writable only.
+    tty_ready: BTreeMap<u32, u32>,
     next_handle: u32,
     next_file: u32,
     objects: BTreeMap<u32, Vec<u8>>,
@@ -404,6 +410,7 @@ impl FakeSys {
                 open_files: BTreeMap::new(),
                 tty_termios: BTreeMap::new(),
                 tty_winsize: BTreeMap::new(),
+                tty_ready: BTreeMap::new(),
                 next_handle: 5,
                 next_file: 100,
                 objects: BTreeMap::new(),
@@ -458,7 +465,8 @@ impl FakeSys {
         self
     }
 
-    fn node(&self, path: &[u8], data: &[u8], mode: u32, kind: OfdKind) {
+    /// Install one fake node with an explicit type for the FIFO classification test.
+    pub fn node(&self, path: &[u8], data: &[u8], mode: u32, kind: OfdKind) {
         self.world.borrow_mut().nodes.insert(
             key(path),
             FakeNode {
@@ -569,6 +577,11 @@ impl FakeSys {
     /// Make an event handle readable with `events` until the next wait.
     pub fn ready(&self, handle: Handle, events: u32) {
         self.world.borrow_mut().ready.insert(handle.0, events);
+    }
+
+    /// Set the live `GET_READY` level of a fake terminal handle.
+    pub fn tty_ready(&self, handle: Handle, bits: u32) {
+        self.world.borrow_mut().tty_ready.insert(handle.0, bits);
     }
 
     /// Number of open kernel handles (for leak checks).
@@ -917,6 +930,18 @@ impl SysBackend for FakeSys {
                 )
             {
                 return Err(Errno::ENOSYS);
+            }
+            if op == raven_proto_tty::OP_GET_READY {
+                let Some(bits) = world.tty_ready.get(&handle.0).copied() else {
+                    return Err(Errno::ENOSYS);
+                };
+                let mut body = [0u8; raven_proto_tty::CALL_LEN];
+                raven_proto_tty::encode_get_ready_response(bits, &mut body);
+                let copied = body.len().min(resp.len());
+                resp.get_mut(..copied)
+                    .ok_or(Errno::EINVAL)?
+                    .copy_from_slice(body.get(..copied).unwrap_or(&[]));
+                return Ok(copied);
             }
             if matches!(
                 op,

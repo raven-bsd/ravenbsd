@@ -42,6 +42,14 @@ impl ResponseKind {
         !matches!(self, Self::None | Self::R3)
     }
 
+    /// Whether the host enables the response index check for this kind.
+    ///
+    /// Mirrors the BSD response tables: R1, R1b, R6 and R7 carry a command-index check; R2 and R3
+    /// do not.
+    pub const fn index_check(self) -> bool {
+        matches!(self, Self::R1 | Self::R1b | Self::R6 | Self::R7)
+    }
+
     /// Whether the response is 136 bits wide.
     pub const fn is_long(self) -> bool {
         matches!(self, Self::R2)

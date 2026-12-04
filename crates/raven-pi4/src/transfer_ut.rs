@@ -58,6 +58,30 @@ fn single_and_multi_block_commands_are_selected_by_shape() {
     }
 }
 
+// Donor oracle: NetBSD `sys/dev/sdmmc/sdhc.c` `sdhc_start_command()` (revision
+// 36eddebcc36cb0775aa2962005b9c05419a6ff01, BSD-2-Clause) sets
+// `SDHC_AUTO_CMD12_ENABLE` for every multi-block request unless the request carries `SCF_NO_STOP`.
+// A counted multi-block CMD18/CMD25 must therefore be issued with automatic CMD12.
+#[test]
+fn donor_multi_block_transfers_request_automatic_cmd12() {
+    let mut single = make_transfer(DataDirection::Read, 1);
+    assert!(!single.start().expect("single").transfer.auto_cmd12);
+
+    for (direction, blocks) in [
+        (DataDirection::Read, 2),
+        (DataDirection::Read, 4),
+        (DataDirection::Write, 2),
+        (DataDirection::Write, 8),
+    ] {
+        let mut transfer = make_transfer(direction, blocks);
+        let start = transfer.start().expect("multi-block start");
+        assert!(
+            start.transfer.auto_cmd12,
+            "{direction:?} request of {blocks} blocks must enable automatic CMD12"
+        );
+    }
+}
+
 #[test]
 fn the_full_sequence_tracks_blocks_and_bytes() {
     let mut transfer = make_transfer(DataDirection::Read, 4);

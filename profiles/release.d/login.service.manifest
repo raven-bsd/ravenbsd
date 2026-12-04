@@ -6,6 +6,6 @@
 
 name = "getty"
 exec = "/bin/getty"
-needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:net"]
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
 restart = "on-failure"
 grants = ["initfs"]

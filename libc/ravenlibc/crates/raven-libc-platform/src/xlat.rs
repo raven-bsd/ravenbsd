@@ -12,7 +12,7 @@ use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
 use raven_proto_fs::{
     OpenFlags, WIRE_OPEN_APPEND, WIRE_OPEN_CREATE, WIRE_OPEN_DIRECTORY, WIRE_OPEN_EXCL,
-    WIRE_OPEN_NOFOLLOW, WIRE_OPEN_READ, WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
+    WIRE_OPEN_NOFOLLOW, WIRE_OPEN_NONBLOCK, WIRE_OPEN_READ, WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
 };
 
 /// The Linux access-mode mask (POSIX `O_ACCMODE`); `O_PATH` is handled separately.
@@ -57,11 +57,7 @@ pub const OPEN_FLAGS: &[(&str, i32, &str)] = &[
     ("O_DIRECTORY", fcntl::O_DIRECTORY, "wire DIRECTORY"),
     ("O_NOFOLLOW", fcntl::O_NOFOLLOW, "wire NOFOLLOW"),
     ("O_CLOEXEC", fcntl::O_CLOEXEC, "fd table only"),
-    (
-        "O_NONBLOCK",
-        fcntl::O_NONBLOCK,
-        "status; wire bit 8 after G-12",
-    ),
+    ("O_NONBLOCK", fcntl::O_NONBLOCK, "status; wire bit 8"),
     ("O_SYNC", fcntl::O_SYNC, "status; wire bit 9 after G-12"),
     ("O_DSYNC", fcntl::O_DSYNC, "status; wire bit 10 after G-12"),
     ("O_NOCTTY", fcntl::O_NOCTTY, "ignored"),
@@ -118,6 +114,9 @@ pub fn open_flags(linux: u32) -> Result<OpenSpec, Errno> {
     }
     if flags & fcntl::O_NOFOLLOW as u32 != 0 {
         wire |= WIRE_OPEN_NOFOLLOW;
+    }
+    if flags & fcntl::O_NONBLOCK as u32 != 0 {
+        wire |= WIRE_OPEN_NONBLOCK;
     }
     for (linux_bit, status_bit) in [
         (fcntl::O_NONBLOCK, fcntl::O_NONBLOCK),
@@ -266,39 +265,66 @@ pub enum IoctlAction {
     Fioclex,
     /// Clear `FD_CLOEXEC`.
     Fionclex,
+    /// Acquire the controlling terminal (kernel session operation).
+    TiocSctty,
+    /// Read the foreground process group (kernel session operation).
+    TiocGPgrp,
+    /// Write the foreground process group (kernel session operation).
+    TiocSPgrp,
     /// Unknown request: `ENOTTY`.
     Unknown,
 }
 
-/// Linux ioctl request values fixed by doc 11 section 3.2.
-pub const TCGETS: u32 = 0x5401;
-/// `TCSETS`.
-pub const TCSETS: u32 = 0x5402;
-/// `TCSETSW`.
-pub const TCSETSW: u32 = 0x5403;
-/// `TCSETSF`.
-pub const TCSETSF: u32 = 0x5404;
-/// `TIOCGWINSZ`.
-pub const TIOCGWINSZ: u32 = 0x5413;
-/// `TIOCSWINSZ`.
-pub const TIOCSWINSZ: u32 = 0x5414;
-/// `FIONREAD`.
-pub const FIONREAD: u32 = 0x541B;
-/// `FIONBIO`.
-pub const FIONBIO: u32 = 0x5421;
-/// `FIONCLEX`.
-pub const FIONCLEX: u32 = 0x5450;
-/// `FIOCLEX`.
-pub const FIOCLEX: u32 = 0x5451;
+/// `TIOCGETA`: the FreeBSD `_IOR('t', 19, struct termios)` encoding of the 44-byte record.
+pub const TIOCGETA: u32 = 0x402c_7413;
+/// `TIOCSETA`: the FreeBSD `_IOW('t', 20, struct termios)` encoding.
+pub const TIOCSETA: u32 = 0x802c_7414;
+/// `TIOCSETAW`: write and drain.
+pub const TIOCSETAW: u32 = 0x802c_7415;
+/// `TIOCSETAF`: write and flush.
+pub const TIOCSETAF: u32 = 0x802c_7416;
+/// `TCGETS`: compatibility alias of [`TIOCGETA`].
+pub const TCGETS: u32 = TIOCGETA;
+/// `TCSETS`: compatibility alias of [`TIOCSETA`].
+pub const TCSETS: u32 = TIOCSETA;
+/// `TCSETSW`: compatibility alias of [`TIOCSETAW`].
+pub const TCSETSW: u32 = TIOCSETAW;
+/// `TCSETSF`: compatibility alias of [`TIOCSETAF`].
+pub const TCSETSF: u32 = TIOCSETAF;
+/// `TIOCGWINSZ`: `_IOR('t', 104, struct winsize)`.
+pub const TIOCGWINSZ: u32 = 0x4008_7468;
+/// `TIOCSWINSZ`: `_IOW('t', 103, struct winsize)`.
+pub const TIOCSWINSZ: u32 = 0x8008_7467;
+/// `TIOCGPGRP`: `_IOR('t', 119, int)`.
+pub const TIOCGPGRP: u32 = 0x4004_7477;
+/// `TIOCSPGRP`: `_IOW('t', 118, int)`.
+pub const TIOCSPGRP: u32 = 0x8004_7476;
+/// `TIOCSCTTY`: `_IO('t', 97)`.
+pub const TIOCSCTTY: u32 = 0x2000_7461;
+/// `FIONREAD`: `_IOR('f', 127, int)`.
+pub const FIONREAD: u32 = 0x4004_667f;
+/// `FIONBIO`: `_IOW('f', 126, int)`.
+pub const FIONBIO: u32 = 0x8004_667e;
+/// `FIONCLEX`: `_IO('f', 2)`.
+pub const FIONCLEX: u32 = 0x2000_6602;
+/// `FIOCLEX`: `_IO('f', 1)`.
+pub const FIOCLEX: u32 = 0x2000_6601;
 
-/// `ioctl` request rows as `(name, Linux value, action)`.
+/// `ioctl` request rows as `(name, FreeBSD encoding, action)`.
 pub const IOCTL_REQUESTS: &[(&str, u32, IoctlAction)] = &[
+    ("TIOCGETA", TIOCGETA, IoctlAction::TcGets),
+    ("TIOCSETA", TIOCSETA, IoctlAction::TcSets),
+    ("TIOCSETAW", TIOCSETAW, IoctlAction::TcSetSw),
+    ("TIOCSETAF", TIOCSETAF, IoctlAction::TcSetSf),
     ("TCGETS", TCGETS, IoctlAction::TcGets),
     ("TCSETS", TCSETS, IoctlAction::TcSets),
     ("TCSETSW", TCSETSW, IoctlAction::TcSetSw),
     ("TCSETSF", TCSETSF, IoctlAction::TcSetSf),
     ("TIOCGWINSZ", TIOCGWINSZ, IoctlAction::TiocGWinsz),
     ("TIOCSWINSZ", TIOCSWINSZ, IoctlAction::TiocSWinsz),
+    ("TIOCGPGRP", TIOCGPGRP, IoctlAction::TiocGPgrp),
+    ("TIOCSPGRP", TIOCSPGRP, IoctlAction::TiocSPgrp),
+    ("TIOCSCTTY", TIOCSCTTY, IoctlAction::TiocSctty),
     ("FIONREAD", FIONREAD, IoctlAction::FionRead),
     ("FIONBIO", FIONBIO, IoctlAction::FionBio),
     ("FIONCLEX", FIONCLEX, IoctlAction::Fionclex),
@@ -308,12 +334,15 @@ pub const IOCTL_REQUESTS: &[(&str, u32, IoctlAction)] = &[
 /// Classify an ioctl request.
 pub fn ioctl_action(request: u32) -> IoctlAction {
     match request {
-        TCGETS => IoctlAction::TcGets,
-        TCSETS => IoctlAction::TcSets,
-        TCSETSW => IoctlAction::TcSetSw,
-        TCSETSF => IoctlAction::TcSetSf,
+        TIOCGETA => IoctlAction::TcGets,
+        TIOCSETA => IoctlAction::TcSets,
+        TIOCSETAW => IoctlAction::TcSetSw,
+        TIOCSETAF => IoctlAction::TcSetSf,
         TIOCGWINSZ => IoctlAction::TiocGWinsz,
         TIOCSWINSZ => IoctlAction::TiocSWinsz,
+        TIOCGPGRP => IoctlAction::TiocGPgrp,
+        TIOCSPGRP => IoctlAction::TiocSPgrp,
+        TIOCSCTTY => IoctlAction::TiocSctty,
         FIONREAD => IoctlAction::FionRead,
         FIONBIO => IoctlAction::FionBio,
         FIONCLEX => IoctlAction::Fionclex,

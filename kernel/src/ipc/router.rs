@@ -76,7 +76,7 @@ fn current_trace_id() -> u64 {
 
 /// K66 wire open-flag bits (`raven-proto-fs::WIRE_OPEN_*`). The kernel carries the set and
 /// rejects unknown bits; combination checks are the server's typed `OpenFlags` job.
-const WIRE_OPEN_MASK: u32 = 0xFF;
+const WIRE_OPEN_MASK: u32 = 0x1FF;
 /// Read access bit.
 const WIRE_OPEN_READ: u32 = 1;
 /// Write access bit.
@@ -1216,10 +1216,8 @@ pub(crate) fn withdraw_undelivered_dup(request: &Arc<PendingRequest>) -> bool {
         queue.retain(|queued| !Arc::ptr_eq(queued, request));
         queue.len() != before
     };
-    if removed {
-        if let Some(file) = request.file.as_ref() {
-            file.server_refs.fetch_sub(1, Ordering::AcqRel);
-        }
+    if removed && let Some(file) = request.file.as_ref() {
+        file.server_refs.fetch_sub(1, Ordering::AcqRel);
     }
     removed
 }
@@ -1263,6 +1261,7 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
 }
 
 /// K449 diagnostic: deferred last-close notices still queued.
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn close_notice_count() -> usize {
     CLOSE_NOTICES.lock().len()
 }

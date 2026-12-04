@@ -1,0 +1,21 @@
+RavenBSD Linux KPI host add-on
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+This package is a separate add-on process. It is not linked into the
+BSD-3-Clause base system and nothing in this package is part of the kernel.
+
+Contents and licences:
+
+- bin/linux-kpi: the Linux KPI host process linked with the unmodified Linux
+  e1000 driver. Distributed under GPL-2.0; see licenses/GPL-2.0. It is a
+  distinct executable with no dynamic dependency on the base system.
+- share/linux-kpi/e1000/: the unmodified Linux e1000 driver source,
+  Copyright(c) 1999-2006 Intel Corporation, GPL-2.0.
+- bin/linux-kpi-host: the launcher, BSD-3-Clause.
+- The KPI shim and the host entry point are RavenBSD BSD-3-Clause code; see
+  licenses/BSD-3-Clause.txt.
+
+The driver source is the read-only Linux donor recorded in manifest.json with
+its revision and SHA-256. It is copied at build time and is never committed to
+the product tree. The manifest binds every input and staged file.

@@ -561,6 +561,31 @@ fn driver_calls_are_enosys() {
 }
 
 #[test]
+fn getrandom_fills_from_the_seeded_fake_pool() {
+    let _guard = fresh();
+    seed_entropy(&[0x42; 8]);
+    let mut buffer = [0u8; 8];
+    assert_eq!(sys::getrandom(&mut buffer, 0), Ok(8));
+    assert_eq!(buffer, [0x42; 8]);
+}
+
+#[test]
+fn getrandom_is_eagain_until_the_pool_is_seeded() {
+    let _guard = fresh();
+    let mut buffer = [0u8; 8];
+    assert_eq!(sys::getrandom(&mut buffer, 0), Err(Errno::EAGAIN));
+}
+
+#[test]
+fn getrandom_rejects_unknown_flags_and_zero_length_is_zero() {
+    let _guard = fresh();
+    seed_entropy(&[0x42; 8]);
+    let mut buffer = [0u8; 8];
+    assert_eq!(sys::getrandom(&mut buffer, 0x8000), Err(Errno::EINVAL));
+    assert_eq!(sys::getrandom(&mut [], 0), Ok(0));
+}
+
+#[test]
 fn the_same_script_has_the_same_trace_hash() {
     fn script() {
         let _ = sys::clock_get(raven_abi::types::clock::MONOTONIC).unwrap();

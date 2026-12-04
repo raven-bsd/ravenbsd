@@ -34,6 +34,7 @@ pub(crate) mod getaudit;
 pub(crate) mod getcwd;
 pub(crate) mod getdtablesize;
 pub(crate) mod gethostname;
+pub(crate) mod getwd;
 pub(crate) mod ioctl;
 pub(crate) mod link;
 pub(crate) mod linkat;

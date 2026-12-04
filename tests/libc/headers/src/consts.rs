@@ -206,7 +206,7 @@ pub fn generated_defines() -> Result<BTreeMap<String, String>, String> {
         let path = directory.join(name);
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        for line in text.lines() {
+        for line in unconditional_lines(&text) {
             let Some(rest) = line.strip_prefix("#define ") else {
                 continue;
             };
@@ -224,6 +224,49 @@ pub fn generated_defines() -> Result<BTreeMap<String, String>, String> {
         }
     }
     Ok(defines)
+}
+
+/// Lines outside a per-architecture `#if` block.
+///
+/// The generated signum table carries `MINSIGSTKSZ`/`SIGSTKSZ` with the
+/// FreeBSD per-architecture values, so the same macro legitimately has more
+/// than one definition.  Those blocks are excluded here; the per-architecture
+/// values are checked by the layout/constant matrix instead of by a
+/// single-value map.
+fn unconditional_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut stack: Vec<bool> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#if") {
+            let skip = is_arch_condition(trimmed);
+            let inherited = stack.last().copied().unwrap_or(false);
+            stack.push(inherited || skip);
+            continue;
+        }
+        if trimmed.starts_with("#endif") {
+            stack.pop();
+            continue;
+        }
+        if trimmed.starts_with("#else") || trimmed.starts_with("#elif") {
+            if let Some(top) = stack.last_mut() {
+                // Both branches of an architecture test are architecture-specific.
+                *top = true;
+            }
+            continue;
+        }
+        if stack.last().copied().unwrap_or(false) {
+            continue;
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+fn is_arch_condition(condition: &str) -> bool {
+    ["__aarch64__", "__riscv", "__x86_64__"]
+        .iter()
+        .any(|arch| condition.contains(arch))
 }
 
 fn split_define(text: &str) -> Option<(&str, &str)> {
@@ -351,8 +394,17 @@ pub fn errno_parity() -> Result<(usize, usize), String> {
             aliases, actual_aliases
         ));
     }
-    if expected.contains_key("EWOULDBLOCK") || expected.contains_key("EDEADLOCK") {
-        return Err("the alias slots 41/58 must not be numeric rows".to_string());
+    // The FreeBSD table emits its aliases with the donor number, so each one
+    // must equal the name it aliases rather than occupy a separate slot.
+    for (alias, target) in [("EWOULDBLOCK", "EAGAIN"), ("ENOTSUP", "EOPNOTSUPP")] {
+        match (expected.get(alias), expected.get(target)) {
+            (Some(alias_value), Some(target_value)) if alias_value == target_value => {}
+            _ => {
+                return Err(format!(
+                    "errno alias {alias} must equal {target} in abi/errno.toml"
+                ));
+            }
+        }
     }
     Ok((expected.len(), aliases.len()))
 }

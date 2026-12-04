@@ -21,15 +21,20 @@ mod program {
     use raven_rt::println;
     use raven_rt::sys::{read, write};
     use raven_scheme::Client;
+    use raven_tty_fixture::block_signal;
 
     const PROC_SIGRECV: usize = 0x4B;
-    const SIGUSR1: u32 = 10;
-    const SIGUSR2: u32 = 12;
-    const SIGCONT: u32 = 18;
+    const SIGUSR1: u32 = 30;
+    const SIGUSR2: u32 = 31;
+    const SIGCONT: u32 = 19;
 
     entry!(main);
 
     fn main(args: raven_rt::Args) -> i32 {
+        // SIGUSR1/SIGUSR2 are consumed synchronously below; mask them so the kernel defers
+        // them to the pending queue instead of applying the default terminate action.
+        let _ = block_signal(SIGUSR1);
+        let _ = block_signal(SIGUSR2);
         let Some(sid) = args.get(1) else {
             return 1;
         };
