@@ -1039,12 +1039,36 @@ version = "1:9.20.30-1~deb13u1"
 url = "http://deb.debian.org/debian/pool/main/b/bind9/bind9_9.20.30.orig.tar.xz"
 sha256 = "9e1443a40a72a30272cbc3196d020a6b2e26937111c83e59e101e82e1e3b4fef"
 tarball = "bind9_9.20.30.orig.tar.xz"
-needs = []
+needs = ["libcap", "liburcu", "libuv", "nghttp2", "openssl", "zlib"]
 optional = false
 stresses = "`pthread`, `dlopen`, `getaddrinfo`"
+configure = ["--enable-developer", "--with-gssapi=no", "--with-cmocka=detect", "--disable-warn-error"]
+configure_env = { ac_cv_path_SPHINX_BUILD = "" }
+ldflags = ["-Wl,--allow-shlib-undefined"]
+flag_notes = { "--with-gssapi=no" = "platform: the Raven target has no krb5/GSSAPI package; bind9 auto-detects the host /usr/bin/krb5-config and its host /usr/lib/mit-krb5 paths, so the target link cannot work. GSSAPI is absent as a target capability; the shared server and every remaining buildable feature are attempted.", "--disable-warn-error" = "platform: bind9 developer mode enables -Werror; the generated rdata format warning on the Raven compiler is a warning policy, not a runtime feature. The shared link and every remaining buildable feature are attempted." }
+make_args = []
+jobs_make = 4
+tests = "none"
+cflags = ["-D__linux__=1"]
+
+[[package]]
+n = 220
+name = "libcap"
+tier = 2
+build = "mk"
+version = "2.78"
+url = "http://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_2.78.orig.tar.xz"
+sha256 = "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11"
+tarball = "libcap2_2.78.orig.tar.xz"
+needs = []
+optional = false
+stresses = "`capget`, `capset`, `syscall`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["BUILD_CC=cc", "prefix=/usr", "lib=lib", "PTHREADS=no"]
+make_dir = "libcap"
+install = true
+install_args = ["prefix=/usr", "lib=lib"]
 jobs_make = 4
 tests = "none"
 

@@ -190,6 +190,7 @@ fn package() -> Package {
         stresses: "stdio".to_string(),
         configure: Vec::new(),
         cflags: Vec::new(),
+        ldflags: Vec::new(),
         configure_env: std::collections::BTreeMap::new(),
         make_e: false,
         flag_notes: std::collections::BTreeMap::new(),

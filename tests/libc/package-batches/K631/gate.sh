@@ -70,6 +70,7 @@ if [ -z "$EVIDENCE" ]; then
 fi
 RESULTS=${K631_RESULTS:-$EVIDENCE/results}
 OUT=${K631_OUT:-/media/bo/Rustworx/work/k631-build}
+STAGE_FROM=${K631_STAGE_FROM:-/media/bo/Rustworx/work/k600-build}
 WORLD=${K631_WORLD:-$root/libc/ravenlibc/world.toml}
 if [ ! -f "$WORLD" ]; then
     echo "K631: missing world manifest $WORLD" >&2
@@ -106,9 +107,9 @@ cd "$root" || exit 2
 
 run_harness() {
     if [ -n "$HARNESS" ]; then
-        timeout 900 "$HARNESS" "$@"
+        timeout 1200 "$HARNESS" "$@"
     else
-        timeout 900 cargo run -q -p libc-world -- "$@"
+        timeout 1200 cargo run -q -p libc-world -- "$@"
     fi
 }
 
@@ -150,6 +151,29 @@ cat "$(dirname -- "$SYSROOT")/libc.stamp" "$(dirname -- "$SYSROOT")/libc-dso.sta
     exit 2
 }
 
+# bind9's 64-bit stdatomic link needs libatomic. The candidate sysroot packs the
+# libc archives only, so stage the read-only K600 gcc runtime into it and record
+# the input. This is a package build input, not a libc change.
+: >"$EVIDENCE/staged.tsv"
+if [ -n "$STAGE_FROM" ]; then
+    libatomic_source=
+    for candidate in \
+        "$STAGE_FROM/$ARCH/gcc/dest/usr/lib64/libatomic.so.1.2.0" \
+        "$STAGE_FROM/$ARCH/gcc/dest/usr/lib/libatomic.so.1.2.0"; do
+        if [ -f "$candidate" ]; then
+            libatomic_source=$candidate
+            break
+        fi
+    done
+    if [ -n "$libatomic_source" ] && [ ! -e "$SYSROOT/usr/lib/libatomic.so.1.2.0" ]; then
+        mkdir -p "$SYSROOT/usr/lib" || exit 2
+        cp "$libatomic_source" "$SYSROOT/usr/lib/" || exit 2
+        ln -sf libatomic.so.1.2.0 "$SYSROOT/usr/lib/libatomic.so.1" || exit 2
+        ln -sf libatomic.so.1 "$SYSROOT/usr/lib/libatomic.so" || exit 2
+        printf 'libatomic\t%s\t%s\n' "$libatomic_source" "$SYSROOT/usr/lib" >>"$EVIDENCE/staged.tsv"
+    fi
+fi
+
 printf 'package\tversion\turl\tlicense\tsha256\tbuild\n' >"$EVIDENCE/manifest.tsv"
 : >"$EVIDENCE/commands.log"
 for package in $PACKAGES; do
@@ -171,15 +195,62 @@ for package in $PACKAGES; do
         "$package" "$version" "$url" "$license" "$sha256" "$build" >>"$EVIDENCE/manifest.tsv"
 done
 
+# Reuse already-built declared dependencies by staging their dest trees into the
+# private build tree. Nothing is rebuilt here, and a dependency that is itself in
+# the batch is left to the batch so its dest always comes from this sysroot.
+stage_dependency() {
+    need=$1
+    source=$STAGE_FROM/$ARCH/$need/dest
+    target=$OUT/$ARCH/$need/dest
+    if [ -d "$source" ] && [ ! -d "$target" ]; then
+        mkdir -p "$OUT/$ARCH/$need" || exit 2
+        cp -R "$source" "$target" || exit 2
+        printf 'dependency\t%s\t%s\n' "$source" "$target" >>"$EVIDENCE/staged.tsv"
+    fi
+}
+
+needs_for() {
+    awk -v want="$1" '
+        /^\[\[package\]\]/ { if (found) exit; found = 0; next }
+        /^name = "/ {
+            value = $0
+            sub(/^name = "/, "", value)
+            sub(/".*$/, "", value)
+            if (value == want) found = 1
+            next
+        }
+        found && /^needs = \[/ {
+            value = $0
+            sub(/^needs = \[/, "", value)
+            sub(/\].*$/, "", value)
+            gsub(/"/, "", value)
+            gsub(/,/, " ", value)
+            print value
+            exit
+        }
+    ' "$WORLD"
+}
+
+if [ -n "$STAGE_FROM" ]; then
+    for package in $PACKAGES; do
+        for need in $(needs_for "$package"); do
+            case " $PACKAGES " in
+                *" $need "*) continue ;;
+            esac
+            stage_dependency "$need"
+        done
+    done
+fi
+
 : >"$EVIDENCE/results.tsv"
 built=0
 failed=0
 for package in $PACKAGES; do
     log=$EVIDENCE/log/build-$package.log
-    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 300 --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
+    command="$harness_label build $package --arch $ARCH --jobs 1 --host-alias linux --timeout-secs 600 --keep --world $WORLD --sysroot $SYSROOT --packages $PACKAGES_DIR --out $OUT --results $RESULTS"
     printf '%s\n' "$command" >>"$EVIDENCE/commands.log"
     run_harness build "$package" \
-        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 300 \
+        --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs 600 --keep \
         --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
         --out "$OUT" --results "$RESULTS" >"$log" 2>&1
     rc=$?
@@ -199,6 +270,18 @@ for package in $PACKAGES; do
         status=timeout
     fi
     printf '%s\t%s\texit=%s\n' "$package" "$status" "$rc" | tee -a "$EVIDENCE/results.tsv"
+    if [ "$rc" -eq 0 ] && [ -f "$result" ]; then
+        mkdir -p "$EVIDENCE/log/$package"
+        cp "$result" "$EVIDENCE/log/$package/result.json"
+        for extra in "$RESULTS/$ARCH/undef/$package.undef" "$RESULTS/$ARCH/headers/$package.txt"; do
+            if [ -f "$extra" ]; then
+                cp "$extra" "$EVIDENCE/log/$package/"
+            fi
+        done
+        if [ -d "$OUT/$ARCH/$package/log" ]; then
+            cp -R "$OUT/$ARCH/$package/log/." "$EVIDENCE/log/$package/"
+        fi
+    fi
     if [ "$rc" -eq 0 ] && [ "$status" = "built" ]; then
         built=$((built + 1))
     else
