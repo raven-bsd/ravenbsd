@@ -122,7 +122,7 @@ fingerprint "$image"
 fingerprint "$code"
 
 summary=$evidence/summary.tsv
-printf 'run\tloader_ms\tkernel_boot_ms\tone_shot_ms\tlogin_to_prompt_ms\tcomplete_ms\tkernel_id\tstages\texit\n' >"$summary"
+printf 'run\tload1\tloader_ms\tkernel_boot_ms\tone_shot_ms\tlogin_to_prompt_ms\tcomplete_ms\tkernel_id\tstages\texit\n' >"$summary"
 printf 'load1=%s\n' "$(cut -d' ' -f1 /proc/loadavg)" >"$evidence/host.txt"
 printf 'nproc=%s\n' "$(nproc)" >>"$evidence/host.txt"
 qemu-system-aarch64 --version | head -n 1 >>"$evidence/host.txt"
@@ -137,6 +137,7 @@ while [ "$run" -le "$runs" ]; do
     vars_run=$evidence/vars-$run.fd
     cp "$vars" "$vars_run"
     fingerprint "$vars_run"
+    load1=$(cut -d' ' -f1 /proc/loadavg)
     result=0
     timeout $((timeout_s + 15)) python3 "$here/measure.py" --log "$log" --lines "$lines" \
         --timeout "$timeout_s" -- \
@@ -191,17 +192,17 @@ while [ "$run" -le "$runs" ]; do
     if [ "$verdict" -ne 0 ]; then
         failed=$((failed + 1))
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$run" "${loader_ms:-}" "${kernel_boot_ms:-}" "${one_shot_ms:-}" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$run" "$load1" "${loader_ms:-}" "${kernel_boot_ms:-}" "${one_shot_ms:-}" \
         "${login_to_prompt_ms:-}" "${complete_ms:-}" "${kernel_id:-}" "$stages" "$verdict" \
         >>"$summary"
-    printf 'aarch64-boot-time: run=%s loader_ms=%s kernel_boot_ms=%s one_shot_ms=%s login_to_prompt_ms=%s complete_ms=%s stages=%s verdict=%s\n' \
-        "$run" "${loader_ms:-none}" "${kernel_boot_ms:-none}" "${one_shot_ms:-none}" \
+    printf 'aarch64-boot-time: run=%s load1=%s loader_ms=%s kernel_boot_ms=%s one_shot_ms=%s login_to_prompt_ms=%s complete_ms=%s stages=%s verdict=%s\n' \
+        "$run" "$load1" "${loader_ms:-none}" "${kernel_boot_ms:-none}" "${one_shot_ms:-none}" \
         "${login_to_prompt_ms:-none}" "${complete_ms:-none}" "$stages" "$verdict"
     run=$((run + 1))
 done
 
-kernels=$(awk -F'\t' 'NR > 1 && $3 != "" {print $3}' "$summary" | sort -n)
+kernels=$(awk -F'\t' 'NR > 1 && $4 != "" {print $4}' "$summary" | sort -n)
 count=$(printf '%s\n' "$kernels" | awk 'NF {n++} END {print n+0}')
 if [ "$count" -gt 0 ]; then
     stats=$(printf '%s\n' "$kernels" | awk '{v[NR]=$1} END {
