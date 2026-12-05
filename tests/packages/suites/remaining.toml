@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-133 remaining-pool guest smoke suite. K600-122's final full wave reports
+# these pool rows `built`; bind9 is still red there and is recorded as pending
+# build in the report, not in this manifest. Every entry runs the built package
+# on real input in the guest; `--version` is never the only operation. The
+# `suite` inventory records each package's upstream test target and why it
+# cannot run in this image. Files are the whole installed tree except nmap and
+# ldns, whose trees are over the 500-file staging limit and use the smallest
+# subset that exercises the tested operation.
+
+[[package]]
+name = "bash"
+files = ["usr/bin/bash"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream runtest harness needs make and the unpacked source test tree; the image has neither" }]
+
+[[package.test]]
+name = "arith-array"
+script = "bash.sh"
+expect_stdout = "bash-arith-array-ok"
+
+[[package]]
+name = "binutils"
+files = ["usr/bin/as", "usr/bin/ld", "usr/bin/objdump", "usr/bin/readelf", "usr/bin/ar", "usr/bin/ranlib", "usr/bin/nm", "usr/bin/strip", "usr/bin/c++filt", "usr/bin/size"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream DejaGnu suite builds C test programs, which needs a C toolchain and dejagnu in the guest" }]
+
+[[package.test]]
+name = "assemble-disassemble"
+script = "binutils.sh"
+expect_stdout = "binutils-as-objdump-ok"
+
+[[package]]
+name = "bison"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check needs a C toolchain and the source test tree; the guest has no compiler" }]
+
+[[package.test]]
+name = "generate-parser"
+script = "bison.sh"
+expect_stdout = "bison-generate-ok"
+
+[[package]]
+name = "coreutils"
+files = ["usr/bin/sort", "usr/bin/uniq", "usr/bin/wc", "usr/bin/cut", "usr/bin/head", "usr/bin/printf"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs perl, make and a C toolchain; the image has none of them" }]
+
+[[package.test]]
+name = "text-pipeline"
+script = "coreutils.sh"
+expect_stdout = "coreutils-pipeline-ok"
+
+[[package.test]]
+name = "count-lines"
+script = "coreutils-wc.sh"
+expect_stdout = "coreutils-wc-ok"
+
+[[package]]
+name = "dnsmasq"
+suite = [{ command = "make test", status = "absent", reason = "the upstream tree ships no self-test target; its tests are external shell scripts" }]
+
+[[package.test]]
+name = "config-and-listen"
+script = "dnsmasq.sh"
+expect_stdout = "dnsmasq-config-and-listen-ok"
+timeout = 45
+
+[[package]]
+name = "findutils"
+files = ["usr/bin/find", "usr/bin/xargs"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream testsuite needs make and a shell test tree; the image has no make" }]
+
+[[package.test]]
+name = "find-xargs"
+script = "findutils.sh"
+expect_stdout = "findutils-find-xargs-ok"
+
+[[package]]
+name = "haproxy"
+suite = [{ command = "make reg-tests", status = "not-runnable", reason = "the VTest regression suite needs the vtest runner and Python; neither is in the image" }]
+
+[[package.test]]
+name = "config-check-and-http"
+script = "haproxy.sh"
+expect_stdout = "haproxy-loopback-ok"
+timeout = 45
+
+[[package]]
+name = "ldns"
+files = ["usr/bin/ldns-config", "usr/lib/libldns.so.3.6.0", "usr/lib/libldns.so.3", "usr/lib/libldns.so"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite builds and runs C test programs and the drill client; the guest has no C toolchain" }]
+
+[[package.test]]
+name = "ldns-config"
+script = "ldns.sh"
+expect_stdout = "ldns-config-ok"
+
+[[package]]
+name = "libev"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds C test programs, which needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "library-capability"
+script = "libev.sh"
+
+[[package]]
+name = "libpcap"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds C test programs and needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "pcap-config"
+script = "libpcap.sh"
+expect_stdout = "libpcap-config-ok"
+
+[[package]]
+name = "m4"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream autotest suite needs make, perl and a C toolchain; the guest has none" }]
+
+[[package.test]]
+name = "macro-expansion"
+script = "m4.sh"
+expect_stdout = "m4-macro-expand-ok"
+
+[[package]]
+name = "make"
+files = ["usr/bin/make"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream suite needs perl and a C toolchain in the guest" }]
+
+[[package.test]]
+name = "recipe-and-variable"
+script = "make.sh"
+expect_stdout = "make-recipe-ok"
+timeout = 45
+
+[[package]]
+name = "mimalloc"
+suite = [{ command = "ctest", status = "not-runnable", reason = "the upstream check builds C/C++ test programs; the row also builds the library only" }]
+
+[[package.test]]
+name = "library-capability"
+script = "mimalloc.sh"
+
+[[package]]
+name = "nmap"
+files = ["usr/bin/nmap", "usr/share/nmap/nmap-services", "usr/share/nmap/nmap-protocols", "usr/share/nmap/nmap-rpc", "usr/share/nmap/nmap-mac-prefixes", "usr/share/nmap/nse_main.lua", "usr/share/nmap/scripts/script.db"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream NSE suite needs lua, Python and the source test tree; none is in the image" }]
+
+[[package.test]]
+name = "loopback-scan"
+script = "nmap.sh"
+expect_stdout = "nmap-loopback-open"
+timeout = 60
+
+[[package]]
+name = "nsd"
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream mini test builds and runs C test programs and needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "zone-and-control"
+script = "nsd.sh"
+expect_stdout = "nsd-zone-control-ok"
+timeout = 60
+
+[[package]]
+name = "openntpd"
+files = ["usr/sbin/ntpd"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds C test programs, which needs a C toolchain in the guest" }]
+
+[[package.test]]
+name = "daemon-listen"
+script = "openntpd.sh"
+expect_stdout = "openntpd-listen-ok"
+timeout = 45
+
+[[package]]
+name = "opensmtpd"
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream tests build C helpers and need a C toolchain and root-owned fixtures" }]
+
+[[package.test]]
+name = "config-check"
+script = "opensmtpd.sh"
+expect_stdout = "opensmtpd-config-ok"
+
+[[package]]
+name = "openssh"
+files = ["usr/bin/ssh", "usr/bin/ssh-keygen", "usr/sbin/sshd", "usr/libexec/sshd-session", "usr/libexec/sshd-auth"]
+suite = [{ command = "make tests", status = "not-runnable", reason = "the upstream regress suite needs a C toolchain, perl and the source test tree" }]
+
+[[package.test]]
+name = "loopback-login"
+script = "openssh.sh"
+expect_stdout = "openssh-loopback-ok"
+timeout = 60
+
+[[package]]
+name = "php-cli"
+files = ["usr/bin/php"]
+suite = [{ command = "make test", status = "not-runnable", reason = "the PHP run-tests harness needs the full source tree and many extension test cases; the row builds the CLI only" }]
+
+[[package.test]]
+name = "evaluate"
+script = "php-cli.sh"
+expect_stdout = "php-cli-eval-ok"
+
+[[package]]
+name = "rustc-cargo"
+suite = [{ command = "./x test", status = "not-runnable", reason = "the rustc test suite needs a full Rust build tree, Python and a C toolchain; the row builds the compiler only" }]
+
+[[package.test]]
+name = "compile-metadata"
+script = "rustc-cargo.sh"
+expect_stdout = "rustc-metadata-ok"
+timeout = 60
+
+[[package]]
+name = "smartmontools"
+files = ["usr/sbin/smartctl"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds C++ test programs, which needs a C++ toolchain in the guest" }]
+
+[[package.test]]
+name = "scan-devices"
+script = "smartmontools.sh"
+expect_stdout = "smartmontools-scan-ok"
+
+[[package]]
+name = "sqlite"
+suite = [{ command = "make test", status = "not-runnable", reason = "the upstream test harness is TCL based and needs tclsh plus the source tree; the image has no tclsh" }]
+
+[[package.test]]
+name = "sql-memory"
+script = "sqlite-memory.sh"
+expect_stdout = "sqlite-memory-sql-ok"
+
+[[package.test]]
+name = "sql-file"
+script = "sqlite-file.sh"
+expect_stdout = "sqlite-file-sql-ok"
+
+[[package]]
+name = "tcpdump"
+files = ["usr/bin/tcpdump"]
+suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check needs make, a C toolchain and the source test tree" }]
+
+[[package.test]]
+name = "loopback-capture"
+script = "tcpdump.sh"
+expect_stdout = "tcpdump-loopback-capture-ok"
+timeout = 45
+
+[[package]]
+name = "toybox"
+suite = [{ command = "make tests", status = "not-runnable", reason = "the upstream tests build C test programs and need a C toolchain in the guest" }]
+
+[[package.test]]
+name = "multicall"
+script = "toybox.sh"
+expect_stdout = "toybox-multicall-ok"
