@@ -39,6 +39,18 @@ fail() {
     exit 1
 }
 
+echo "release-loader-test: building the release initfs to resolve the loader mode"
+cargo xtask initfs --arch "$arch" --profile release >/dev/null
+
+# S805/K156: a static release initfs has no dynamic loader to replace. Probe the built
+# initfs first; only a dynamic release is subject to the K131 stale-loader contract.
+probe=$(cargo run -q -p raven-initfs --features std --example lsinitfs -- "$initfs" |
+    awk '$1 == "/libexec/ld-elf.so.1" { print $2 }')
+if [ -z "$probe" ]; then
+    echo "release-loader-test: static release initfs (no /libexec/ld-elf.so.1); stale-loader precheck not applicable"
+    exit 0
+fi
+
 printf 'STALE-NOT-ELF\n' >"$loader"
 rm -f "$manifest"
 
