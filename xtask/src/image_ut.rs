@@ -12,6 +12,16 @@ use crate::fat::FatImageBuilder;
 use super::*;
 
 #[test]
+fn release_initfs_is_static() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profile = Profile::load(root, "release").expect("release profile");
+    assert!(
+        !profile.initfs.dynamic,
+        "the release image must use the static userland, not ld-elf.so.1"
+    );
+}
+
+#[test]
 fn release_esp_uses_the_largest_valid_fat32_cluster_size() {
     const ESP_BYTES: usize = 220 * 1024 * 1024;
     let mut builder = FatImageBuilder::new(ESP_BYTES).unwrap();
