@@ -156,12 +156,15 @@ class RecoveryTest(unittest.TestCase):
 
 
 class RowCommandTest(unittest.TestCase):
-    def test_export_covers_every_segment_of_a_compound_row(self):
-        command = dg.row_command("echo x; /opt/bin/app", "K600-DONE-x")
-        self.assertTrue(command.startswith("export LD_LIBRARY_PATH=/lib; "))
-        self.assertLess(
-            command.index("export LD_LIBRARY_PATH"),
-            command.index("echo x; /opt/bin/app"),
+    def test_environment_stays_on_the_package_binary(self):
+        command = dg.binary_command("echo x; {bin} /tmp/t", "/opt/app")
+        self.assertNotIn("LD_LIBRARY_PATH=/lib echo", command)
+        self.assertIn("echo x; LD_LIBRARY_PATH=/lib /opt/app /tmp/t", command)
+
+    def test_dlopen_rows_take_the_environment_prefix(self):
+        command = dg.binary_command("/opt/k600/bin/k600-dlopen /lib/x", "")
+        self.assertEqual(
+            command, "LD_LIBRARY_PATH=/lib /opt/k600/bin/k600-dlopen /lib/x"
         )
 
     def test_loader_cause_returns_the_last_diagnostic(self):
