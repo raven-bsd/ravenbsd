@@ -633,6 +633,41 @@ fn the_shipped_world_has_two_hundred_rows() {
 }
 
 #[test]
+fn the_shipped_world_builds_the_shared_terminal_runtime() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libc/ravenlibc/world.toml");
+    let world = World::load(&path).expect("world.toml");
+    let ncurses = world.package("ncurses").expect("ncurses");
+    assert!(
+        ncurses.configure.iter().any(|flag| flag == "--with-shared"),
+        "ncurses must install the shared terminal libraries the dynamic rows need"
+    );
+    assert!(
+        ncurses
+            .configure
+            .iter()
+            .any(|flag| flag == "--with-termlib"),
+        "ncurses must install libtinfo for the rows that link the terminfo API"
+    );
+    assert!(
+        ncurses
+            .configure
+            .iter()
+            .any(|flag| flag == "--disable-widec"),
+        "the narrow tree keeps the libtinfo.so.6 soname the dynamic rows link"
+    );
+    for name in ["bash", "zsh", "nano", "psmisc", "vim", "less"] {
+        let consumer = world
+            .package(name)
+            .unwrap_or_else(|| panic!("missing `{name}`"));
+        assert!(
+            consumer.needs.iter().any(|need| need == "ncurses"),
+            "`{name}` must stage the ncurses prefix"
+        );
+    }
+}
+
+#[test]
 fn the_shipped_world_carries_the_recovered_rows() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libc/ravenlibc/world.toml");

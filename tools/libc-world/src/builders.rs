@@ -274,6 +274,14 @@ fn autotools(
         args,
         src,
     ));
+    if !package.configure_env.is_empty() {
+        let step = steps.last_mut().expect("configure step");
+        step.env = package
+            .configure_env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+    }
     steps.push(PlannedStep::new(
         "make",
         ctx.make.clone(),
