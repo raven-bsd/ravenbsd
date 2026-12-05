@@ -117,6 +117,17 @@ def collect(run_dir, image=None):
         "collected_utc": utc_now(),
         "collector": "scripts/tcp-soak-evidence.py",
         "run_dir": str(run_dir.resolve()),
+        "cell": {
+            "arch": summary.get("arch"),
+            "smp": summary.get("smp"),
+            "accel": summary.get("accel"),
+            "cycles": summary.get("cycles"),
+            "expected_cycles": summary.get("expected_cycles"),
+            "errors": summary.get("errors"),
+            "cycle_latency_p50_ms": summary.get("cycle_latency_p50_ms"),
+            "cycle_latency_p90_ms": summary.get("cycle_latency_p90_ms"),
+            "result": summary.get("result"),
+        },
         "run_summary": summary,
         "artifacts": artifacts,
         "image": None,
@@ -287,26 +298,38 @@ def handle_runner_stall(run_dir, proc, monitor, out_root, stall_seconds):
     return EXIT_STALL
 
 
+def soak_command(args, root):
+    """The K285 entry point for one cell, with the B800 selectors passed through."""
+    command = [
+        "sh",
+        str(root / "scripts" / "tcp-soak.sh"),
+        "--arch",
+        args.arch,
+        "--smp",
+        str(args.smp),
+        "--accel",
+        args.accel,
+        "--duration",
+        str(args.duration),
+        "--interval",
+        str(args.interval),
+        "--out",
+        str(args.out),
+    ]
+    if args.port:
+        command += ["--port", str(args.port)]
+    if args.image:
+        command += ["--image", str(args.image)]
+    return command
+
+
 def run_soak(args):
     root = Path(__file__).resolve().parent.parent
     out_root = Path(args.out)
     out_root.mkdir(parents=True, exist_ok=True)
     before = {p.name for p in out_root.glob("run-*") if p.is_dir()}
 
-    command = [
-        "sh",
-        str(root / "scripts" / "tcp-soak.sh"),
-        "--duration",
-        str(args.duration),
-        "--interval",
-        str(args.interval),
-        "--out",
-        str(out_root),
-    ]
-    if args.port:
-        command += ["--port", str(args.port)]
-    if args.image:
-        command += ["--image", str(args.image)]
+    command = soak_command(args, root)
     print(
         f"tcp-soak-evidence: run={' '.join(command)} "
         f"runner_stall={args.stall}s (driver-level stall is set by scripts/tcp-soak.sh)"
@@ -346,9 +369,9 @@ def run_soak(args):
         )
         return EXIT_USAGE
 
-    # Without an explicit --image, hash the default image the K285 entry
+    # Without an explicit --image, hash the default <arch> image the K285 entry
     # point uses, so the evidence names the exact bytes that were booted.
-    image = args.image or str(root / "build" / "tcp-soak" / "image.img")
+    image = args.image or str(root / "build" / "tcp-soak" / f"image-{args.arch}.img")
     evidence, error = collect(run_dir, image=image)
     if error is not None:
         print(
@@ -487,6 +510,35 @@ def selftest():
     else:
         print("selftest: total-silence stall PASS")
 
+    # 7) B800 cell selectors must reach the K285 entry point unchanged.
+    cell = argparse.Namespace(
+        arch="aarch64",
+        smp=2,
+        accel="tcg",
+        duration=600,
+        interval=5,
+        out="build/tcp-soak",
+        port="7000",
+        image="",
+    )
+    command = soak_command(cell, Path("/repo"))
+    for option, value in (
+        ("--arch", "aarch64"),
+        ("--smp", "2"),
+        ("--accel", "tcg"),
+        ("--duration", "600"),
+        ("--interval", "5"),
+        ("--port", "7000"),
+    ):
+        if option not in command or command[command.index(option) + 1] != value:
+            failures.append(f"soak command lost {option} {value}: {command}")
+    cell.image = "build/tcp-soak/image-aarch64.img"
+    command = soak_command(cell, Path("/repo"))
+    if command[-2:] != ["--image", cell.image]:
+        failures.append(f"soak command lost --image: {command}")
+    if not failures:
+        print("selftest: cell selectors pass through PASS")
+
     if failures:
         for failure in failures:
             print(f"tcp-soak-evidence-selftest: FAIL {failure}", file=sys.stderr)
@@ -504,6 +556,9 @@ def parse():
     parser.add_argument("--collect", metavar="RUN_DIR")
     parser.add_argument("--verify", metavar="EVIDENCE_JSON")
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64")
+    parser.add_argument("--smp", type=int, choices=(1, 2, 4), default=4)
+    parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
     parser.add_argument("--duration", type=int, default=600)
     parser.add_argument("--interval", type=int, default=10)
     parser.add_argument("--stall", type=float, default=300.0)
