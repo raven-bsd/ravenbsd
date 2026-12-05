@@ -9,3 +9,7 @@ exec = "/bin/getty"
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
 restart = "on-failure"
 grants = ["initfs"]
+
+# S805: name the brush startup stages in the serial transcript for the login-latency qtest.
+[env]
+BRUSH_STARTUP_TRACE = "1"
