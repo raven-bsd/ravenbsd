@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# P4-READY-EINK fake-panel gate (aarch64). The fixture records the real UC8179 encoder through a
+# Transport/Delay seam, asserts the complete init/frame/refresh/sleep byte sequence, the 800x480
+# 1-bit frame and the bounded BUSY wait, then prints the transcript. No SPI device and no panel
+# are opened; the real Pi 4 transport stays behind the same trait.
+name = "einkd-panel"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 120
+pre = ["sh tests/fixtures/einkd-panel/build.sh"]
+initfs = "build/fixtures/einkd-panel/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^einkd-panel: init 00 1f0f$'
+
+[[expect]]
+regex = '^einkd-panel: init 01 07073f3f$'
+
+[[expect]]
+regex = '^einkd-panel: init 04$'
+
+[[expect]]
+regex = '^einkd-panel: init 06 17172817$'
+
+[[expect]]
+regex = '^einkd-panel: init 30 3c$'
+
+[[expect]]
+regex = '^einkd-panel: init 61 032001e0$'
+
+[[expect]]
+regex = '^einkd-panel: init 50 1107$'
+
+[[expect]]
+regex = '^einkd-panel: init 20 000a0000000160141400000100140000000100130a0b0a083c3c3c3c3c3c0000000000000000000000000000$'
+
+[[expect]]
+regex = '^einkd-panel: init 21 400a0000000190141400000110140000000100130a0b0a083c3c3c3c3c3c000000000000000000000000$'
+
+[[expect]]
+regex = '^einkd-panel: init 22 400a0000000190141400000100140000000100130a0b0a083c3c3c3c3c3c000000000000000000000000$'
+
+[[expect]]
+regex = '^einkd-panel: init 23 800a0000000190141400000110140000000100130a0b0a083c3c3c3c3c3c000000000000000000000000$'
+
+[[expect]]
+regex = '^einkd-panel: init 24 800a0000000190141400000100140000000100130a0b0a083c3c3c3c3c3c000000000000000000000000$'
+
+[[expect]]
+regex = '^einkd-panel: init 60 22$'
+
+[[expect]]
+regex = '^einkd-panel: init bytes=243 fnv=7e138404d2d82b2d commands=13$'
+
+[[expect]]
+regex = '^einkd-panel: frame len=48000 fnv=4fd68f8f80005825 first=7f last=ff$'
+
+[[expect]]
+regex = '^einkd-panel: sleep power_off=02 deep_sleep=07 wake=a5$'
+
+[[expect]]
+regex = '^einkd-panel: busy_timeout polls=1000 delays=1000$'
+
+[[expect]]
+regex = '^einkd-panel: PASS$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|einkd-panel: FAIL'
