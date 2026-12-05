@@ -223,7 +223,7 @@ COMMANDS = {
     "mandoc": "{bin} -h",
     "openrsync": "{bin} -h",
     "postfix": "{bin} -h",
-    "redis": "{bin} -h",
+    "redis": "{bin} --test-memory 1",
     "wireguard-tools": "{bin} --help",
     "fd": "{bin} -1 passwd /etc",
     "libvterm": "{bin} -h",
@@ -514,7 +514,7 @@ def find_binary(name: str) -> Path | None:
             for entry in files:
                 if entry in {name, "a.out"}:
                     candidate = Path(root) / entry
-                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                    if candidate.is_file() and is_elf(candidate):
                         return candidate
     return None
 

@@ -248,6 +248,19 @@ class RunpathStagingTest(unittest.TestCase):
                     nested / "libexpect5.45.4.so",
                 )
 
+    def test_find_binary_accepts_a_non_executable_build_tree_elf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "lua/src/src/lua"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"\x7fELF" + b"\0" * 60)
+            binary.chmod(0o644)
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("lua"), binary)
+
+    def test_redis_uses_the_memory_test_not_usage(self):
+        self.assertIn("--test-memory 1", dg.COMMANDS["redis"])
+
 
 class MatrixRecordTest(unittest.TestCase):
     def test_counts_and_sorted_rows(self):
