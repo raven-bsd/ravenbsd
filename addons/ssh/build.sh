@@ -109,7 +109,7 @@ check_source() {
 }
 
 check_tools() {
-    for tool in clang perl make strings llvm-ar llvm-objcopy; do
+    for tool in clang perl make strings llvm-ar llvm-objcopy readelf; do
         command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
     done
     find_lld || die "ld.lld is required (host PATH or the Rust toolchain)"
@@ -117,7 +117,9 @@ check_tools() {
 
 check_t1() {
     [ -f "$t1/lib/libcrypto.a" ] && [ -f "$t1/lib/libssl.a" ] ||
-        die "T1 libcrypto/libssl missing; run addons/tls/build.sh (currently blocked by the libc stdatomic.h and duplicate-symbol defects)"
+        die "T1 libcrypto/libssl archives missing; run addons/tls/build.sh"
+    [ -f "$t1/lib/libcrypto.so.3" ] && [ -f "$t1/lib/libssl.so.3" ] ||
+        die "T1 shared libraries missing; run addons/tls/build.sh"
 }
 
 check() {
@@ -128,6 +130,21 @@ check() {
     else
         log "check ok version=OpenSSH_10.6p2 source=addons/ssh/openssh t1=missing"
     fi
+}
+
+# B801: the UFS release root is dynamic. Every SSH binary must be a PIE with the
+# Raven loader interpreter and shared libc/OpenSSL dependencies; a static binary
+# loads without the loader and is the regression this check catches.
+check_dynamic_outputs() {
+    for binary in "$build/ssh" "$build/sshd" "$build/sshd-session" \
+        "$build/sshd-auth" "$build/ssh-keygen"; do
+        readelf -d "$binary" | grep -Fq 'Shared library: [libc.so.1]' ||
+            die "${binary##*/} is not linked against libc.so.1"
+        readelf -d "$binary" | grep -Fq 'Shared library: [libcrypto.so.3]' ||
+            die "${binary##*/} is not linked against libcrypto.so.3"
+        readelf -l "$binary" | grep -Fq 'Requesting program interpreter: /libexec/ld-elf.so.1' ||
+            die "${binary##*/} does not request the Raven dynamic loader"
+    done
 }
 
 stage_sysroot() {
@@ -141,6 +158,17 @@ stage_sysroot() {
     cp -a libc/ravenlibc/abi/generated/include/. "$sysroot/usr/include/"
     cp build/$arch/libc.a build/$arch/crt1.o build/$arch/crti.o build/$arch/crtn.o \
         build/$arch/Scrt1.o build/$arch/rcrt1.o "$sysroot/usr/lib/"
+    # B801: the dynamic link resolves `-lc` through the runtime libc, so the loader
+    # pair and the `libc.so` INPUT script must be in the sysroot. The pair is
+    # produced by `libc-link`; a missing pair is a build-order failure, not a
+    # reason to fall back to the static link.
+    [ -f "build/$arch/libc.so.1" ] ||
+        die "missing build/$arch/libc.so.1; run cargo xtask libc-link --arch $arch"
+    [ -f "build/$arch/ld-elf.so.1" ] ||
+        die "missing build/$arch/ld-elf.so.1; run cargo xtask libc-link --arch $arch"
+    cp "build/$arch/libc.so.1" "$sysroot/lib/libc.so.1"
+    cp "build/$arch/ld-elf.so.1" "$sysroot/libexec/ld-elf.so.1"
+    printf 'INPUT ( libc.so.1 )\n' > "$sysroot/usr/lib/libc.so"
     for name in libdl libpthread librt; do
         if [ -f "build/$arch/stubs/$name.a" ]; then
             cp "build/$arch/stubs/$name.a" "$sysroot/usr/lib/"
@@ -165,6 +193,9 @@ stage_sysroot() {
 
     cp -a "$t1/include/openssl/." "$sysroot/usr/include/openssl/"
     cp "$t1/lib/libcrypto.a" "$t1/lib/libssl.a" "$sysroot/usr/lib/"
+    cp "$t1/lib/libcrypto.so.3" "$t1/lib/libssl.so.3" "$sysroot/lib/"
+    ln -sf libcrypto.so.3 "$sysroot/lib/libcrypto.so"
+    ln -sf libssl.so.3 "$sysroot/lib/libssl.so"
 }
 
 configure() {
@@ -189,9 +220,9 @@ configure() {
         ac_cv_func_setresuid=yes ac_cv_func_setresgid=yes ac_cv_func_tcgetpgrp=yes \
         ac_cv_func_snprintf=yes ac_cv_func_vsnprintf=yes ac_cv_func_arc4random_buf=yes \
         ac_cv_func_crypt=yes \
-        CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector $fp_flags -I$t1_stage/include -include $compat/ssh_compat.h" \
-        LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -static -T$ld_script -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/crt1.o $sysroot/usr/lib/crti.o -L$sysroot/usr/lib -L$t1_stage/lib" \
-        LIBS="-L$sysroot/usr/lib -L$t1_stage/lib -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o" \
+        CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector -fPIE $fp_flags -I$t1_stage/include -include $compat/ssh_compat.h" \
+        LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o -L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib" \
+        LIBS="-L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o" \
         "$source/configure" --host="$host_triplet" --build=x86_64-pc-linux-gnu \
             --without-pie \
             --prefix="$install" --sysconfdir="$install/etc/ssh" --libexecdir=/usr/libexec \
@@ -234,6 +265,7 @@ build() {
         die "sshd does not embed the target sshd-session path"
     strings "$build/sshd" | grep -Fq '/usr/libexec/sshd-auth' ||
         die "sshd does not embed the target sshd-auth path"
+    check_dynamic_outputs
     mkdir -p "$install/bin" "$install/libexec"
     cp "$build/ssh" "$build/sshd" "$build/ssh-keygen" "$install/bin/"
     cp "$build/sshd-session" "$build/sshd-auth" "$install/libexec/"
@@ -262,7 +294,7 @@ build_version_wrapper() {
         "$build/fatal.o" "$build/compat.o" "$build/utf8.o" "$build/authfd.o" \
         "$build/canohost.o" "$build/ssh-pkcs11-client.o" "$build/ssh-sk-client.o" \
         -L"$build" -L"$build/openbsd-compat" -L"$sysroot/usr/lib" -L"$t1_stage/lib" \
-        -lssh -lopenbsd-compat -lc -lclang_rt.builtins -lcrypto \
+        -lssh -lopenbsd-compat -lc -lclang_rt.builtins "$t1_stage/lib/libcrypto.a" \
         "$sysroot/usr/lib/crtn.o" -Wl,--allow-multiple-definition -Wl,--error-limit=0 \
         -o "$install/bin/ssh-version" ||
         die "cannot link the ssh-version wrapper"

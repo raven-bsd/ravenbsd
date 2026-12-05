@@ -8,6 +8,24 @@
 # refuses a foreign-arch ELF. sshd and ssh-hostkeys are optional for the boot
 # report, and the gate still waits for sshd readiness. The ptyd program itself
 # is staged by 10-session.toml.
+#
+# B801 (DR-74): the add-on is dynamic PIE. The binaries request
+# /libexec/ld-elf.so.1 and need libc.so.1, libcrypto.so.3 and libssl.so.3 from
+# the root. The libc pair is staged by the image builder for a dynamic profile
+# (stage_dynamic_root); this fragment stages the upstream OpenSSL shared
+# objects that the add-on build produces.
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libcrypto.so.3"
+path = "/lib/libcrypto.so.3"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libssl.so.3"
+path = "/lib/libssl.so.3"
+mode = 0o755
+generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/sshd"
