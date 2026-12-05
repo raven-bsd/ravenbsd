@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pexpect
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 ASKPASS = Path(__file__).resolve().parent / "askpass.sh"
 OVMF_CODE = Path(os.environ.get("RAVEN_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
 OVMF_VARS = Path(os.environ.get("RAVEN_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
@@ -211,6 +211,13 @@ def serial_tail(path: Path, limit: int = 4000) -> str:
         return ""
 
 
+def display(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def interactive_row(*, child: pexpect.spawn, log_path: Path, password: str) -> tuple[int, str]:
     """Drive the interactive `ssh -tt raven@guest` login and return (rc, transcript)."""
     kind = "start"
@@ -342,9 +349,9 @@ def gate(args: argparse.Namespace) -> int:
         record = {
             "ticket": "K704-SSH-RAVEN",
             "arch": "x86_64",
-            "image": str(args.image.relative_to(ROOT)),
+            "image": display(args.image),
             "image_sha256": sha256(args.image),
-            "root_image": str(args.root_image.relative_to(ROOT)),
+            "root_image": display(args.root_image),
             "root_image_sha256": sha256(args.root_image),
             "result": "pass" if stage is None else "fail",
             "stage": stage,
