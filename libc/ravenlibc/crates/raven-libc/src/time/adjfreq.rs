@@ -42,3 +42,7 @@ pub unsafe extern "C" fn adjfreq(freq: *const c_longlong, oldfreq: *mut c_longlo
     }
     0
 }
+
+#[cfg(test)]
+#[path = "adjfreq_ut.rs"]
+mod tests;

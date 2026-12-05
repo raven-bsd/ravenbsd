@@ -17,7 +17,7 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_libc_abi::fcntl;
 use raven_libc_abi::structs::Stat;
-use raven_proto_fs::{Call, CallRequest, CallResponse, SetTime, Stat as WireStat};
+use raven_proto_fs::{Call, CallRequest, CallResponse, S_IFIFO, S_IFMT, SetTime, Stat as WireStat};
 
 use crate::backend::SysBackend;
 use crate::fd::fdsan::{Action, FdsanState, Mismatch};
@@ -31,6 +31,48 @@ use crate::path::resolve::{DEFAULT_LIMITS, Limits, file_path, resolve};
 use crate::path::special::{special_fd, target_fd};
 use crate::stat::StatSource;
 use crate::xlat;
+
+/// One `utimensat` timestamp update.
+///
+/// The filesystem protocol carries whole seconds (`SetTime::Set`) or the server clock
+/// (`SetTime::Now`); a caller's nanosecond field is accepted and truncated to the wire's
+/// second precision, exactly as `Platform::utime` already does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeUpdate {
+    /// Set the timestamp to this many seconds since the Unix epoch.
+    Set(i64),
+    /// Set the timestamp to the server's current clock value.
+    Now,
+    /// Leave the timestamp unchanged.
+    Omit,
+}
+
+impl TimeUpdate {
+    const fn wire(self) -> SetTime {
+        match self {
+            Self::Set(seconds) => SetTime::Set(seconds),
+            Self::Now => SetTime::Now,
+            Self::Omit => SetTime::Omit,
+        }
+    }
+}
+
+/// Decode one POSIX timespec into a [`TimeUpdate`].
+///
+/// `UTIME_NOW`/`UTIME_OMIT` are the FreeBSD `-1`/`-2` sentinels; any other nanosecond
+/// field outside `0..1_000_000_000` is `EINVAL`.
+pub fn decode_time(sec: i64, nsec: i64) -> Result<TimeUpdate, Errno> {
+    if nsec == raven_libc_abi::stat::UTIME_NOW as i64 {
+        return Ok(TimeUpdate::Now);
+    }
+    if nsec == raven_libc_abi::stat::UTIME_OMIT as i64 {
+        return Ok(TimeUpdate::Omit);
+    }
+    if !(0..1_000_000_000).contains(&nsec) {
+        return Err(Errno(raven_libc_abi::errno::EINVAL as u16));
+    }
+    Ok(TimeUpdate::Set(sec))
+}
 
 /// Process resource limits kept in libc (`RLIMIT_NOFILE` for the fd table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,39 +272,56 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     pub(crate) fn release_ofd_ref(&self, index: u32) {
-        let close = {
+        let (close, pipe) = {
             let _guard = guard(&self.lock);
             self.take_close_handles(index)
         };
-        let _ = self.close_handles(close);
+        let _ = self.close_handles(close, pipe);
     }
 
     /// Drop one reference and, at zero, take the data and event handles out of the arena. The
     /// caller must close the returned handles **after** releasing the lock.
-    fn take_close_handles(&self, index: u32) -> [Handle; 2] {
+    fn take_close_handles(&self, index: u32) -> ([Handle; 2], bool) {
         let mut arena = self.ofd.borrow_mut();
         if arena.drop_ref(index) {
-            arena
+            let pipe = arena
+                .get(index)
+                .is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
+            let handles = arena
                 .release(index)
-                .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()])
+                .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()]);
+            (handles, pipe)
         } else {
-            [Handle::NONE; 2]
+            ([Handle::NONE; 2], false)
         }
     }
 
-    fn close_handle(&self, handle: Handle) -> Result<(), Errno> {
+    fn close_handle(&self, handle: Handle, pipe: bool) -> Result<(), Errno> {
         if handle == Handle::NONE {
             return Ok(());
         }
-        match self.backend.close(handle) {
+        let result = if pipe {
+            // A pipe end is a kernel object, not a scheme file: `CLOSE` answers `EBADF` and
+            // would leak the end; `HANDLE_CLOSE` is the single close primitive for it.
+            self.backend.handle_close(handle)
+        } else {
+            match self.backend.close(handle) {
+                Ok(()) => Ok(()),
+                // A handle-backed source whose OFD kind was not classified (or whose server is
+                // gone) still owns a kernel handle: `CLOSE` cannot release it. The fd is gone
+                // either way, so release the kernel handle and report that result.
+                Err(_) => self.backend.handle_close(handle),
+            }
+        };
+        match result {
             Err(Errno::EINTR) => Ok(()),
             other => other,
         }
     }
 
-    fn close_handles(&self, handles: [Handle; 2]) -> Result<(), Errno> {
+    fn close_handles(&self, handles: [Handle; 2], pipe: bool) -> Result<(), Errno> {
         let [data, event] = handles;
-        let mut first = self.close_handle(data);
+        let mut first = self.close_handle(data, pipe);
         // The second handle is a socket's readiness doorbell (a `UserEvent`). `CLOSE` answers
         // `EBADF` for it and leaves it open; only `HANDLE_CLOSE` releases it.
         if event != Handle::NONE {
@@ -451,16 +510,20 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             }
             let close = displaced.and_then(|entry| {
                 if arena.drop_ref(entry.ofd) {
+                    let pipe = arena
+                        .get(entry.ofd)
+                        .is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
                     arena
                         .release(entry.ofd)
-                        .map(|ofd| [ofd.handle.get(), ofd.event.get()])
+                        .map(|ofd| ([ofd.handle.get(), ofd.event.get()], pipe))
                 } else {
                     None
                 }
             });
             (installed, close)
         };
-        self.close_handles(close.unwrap_or([Handle::NONE; 2]))?;
+        let (handles, pipe) = close.unwrap_or(([Handle::NONE; 2], false));
+        self.close_handles(handles, pipe)?;
         Ok(installed as i32)
     }
 
@@ -519,13 +582,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             (displaced, close)
         };
         let _ = displaced;
-        self.close_handles(close.unwrap_or([Handle::NONE; 2]))?;
+        let (handles, pipe) = close.unwrap_or(([Handle::NONE; 2], false));
+        self.close_handles(handles, pipe)?;
         Ok(new)
     }
 
     /// `close`; `EINTR` from the last `CLOSE` is success (A-sys-11).
     pub fn close(&self, fd: i32) -> Result<(), Errno> {
-        let close = {
+        let (close, pipe) = {
             let _guard = guard(&self.lock);
             let entry = {
                 let mut table = self.fd.borrow_mut();
@@ -533,7 +597,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             };
             self.take_close_handles(entry.ofd)
         };
-        self.close_handles(close)
+        self.close_handles(close, pipe)
     }
 
     /// `close` with an expected fdsan tag.
@@ -597,11 +661,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let removed = self.fd.borrow_mut().close_from(first);
             removed
                 .iter()
-                .flat_map(|(_, entry)| self.take_close_handles(entry.ofd))
+                .map(|(_, entry)| self.take_close_handles(entry.ofd))
                 .collect::<Vec<_>>()
         };
-        for handle in handles {
-            self.close_handle(handle)?;
+        for (handles, pipe) in handles {
+            self.close_handles(handles, pipe)?;
         }
         Ok(())
     }
@@ -613,11 +677,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let removed = self.fd.borrow_mut().close_range(first, last);
             removed
                 .iter()
-                .flat_map(|(_, entry)| self.take_close_handles(entry.ofd))
+                .map(|(_, entry)| self.take_close_handles(entry.ofd))
                 .collect::<Vec<_>>()
         };
-        for handle in handles {
-            self.close_handle(handle)?;
+        for (handles, pipe) in handles {
+            self.close_handles(handles, pipe)?;
         }
         Ok(())
     }
@@ -797,13 +861,22 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 || self.backend.open_mode(&wire_path, u32::from(wire), mode),
             )
         })?;
-        let kind = if pty_wire.is_some() || is_tty_path(&resolved.abs) {
+        let mut kind = if pty_wire.is_some() || is_tty_path(&resolved.abs) {
             OfdKind::Tty
         } else if wire & raven_proto_fs::WIRE_OPEN_DIRECTORY != 0 {
             OfdKind::Dir
         } else {
             OfdKind::File
         };
+        // A FIFO is a pipe end, not a regular file: the blocking read/write emulation below is
+        // keyed on `OfdKind::Pipe` (the kernel pipe end itself stays non-blocking). The path
+        // stat is the one-call `Lstat` on the root; it does not recurse through `openat`.
+        if kind == OfdKind::File
+            && let Ok(stat) = self.root_stat(&resolved.abs)
+            && u32::from(stat.st_mode) & S_IFMT == S_IFIFO
+        {
+            kind = OfdKind::Pipe;
+        }
         let path_box: Box<[u8]> = resolved.abs.clone().into_boxed_slice();
         let fd = match self.install(handle, kind, spec.status, Some(path_box), spec.cloexec) {
             Ok(fd) => fd,
@@ -861,11 +934,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         }
         let handle = reference.handle();
         let blocking = reference.status() & fcntl::O_NONBLOCK as u32 == 0;
-        // Any OFD with an attached scheme event is a waitable scheme socket. The kind is not a
-        // sufficient test: `scheme::probe_kind` reports `Unknown` for a net socket adopted from
-        // `SCM_RIGHTS`, even after its readiness event is attached (K438).
-        let doorbell = reference.poll_signaled();
-        let pipe = reference.kind() == OfdKind::Pipe;
+        // The kind is not a sufficient test for a waitable scheme handle: `scheme::probe_kind`
+        // reports `Unknown` for a net socket adopted from `SCM_RIGHTS` (K438), and a file handle
+        // opened by a parent and inherited through `posix_spawn` may not carry a doorbell. A
+        // blocking descriptor must wait on any scheme handle that answers `EAGAIN`; poll's live
+        // readiness query is the authority, not the kind byte.
         loop {
             let result = crate::intr::cancellable(|| {
                 crate::intr::run(
@@ -888,12 +961,13 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 reference.set_eof();
             }
             match result {
-                Err(Errno::EAGAIN) if blocking && (doorbell || pipe) => {
-                    // The kernel pipe end is created non-blocking (there is no runtime setter);
-                    // POSIX blocking is emulated from the OFD status here. The socket doorbell is
-                    // also a hint: netd may have drained the queue before this read. The wait is
-                    // class R too: a restartable handler must not surface as `EINTR` from a read
-                    // that has not accepted bytes (FreeBSD `dofileread`).
+                Err(Errno::EAGAIN) if blocking => {
+                    // The kernel pipe end is created non-blocking (there is no runtime setter),
+                    // so POSIX blocking is emulated from the OFD status here. The same wait is
+                    // what makes a transferred scheme file or socket block instead of leaking
+                    // the server's transient EAGAIN to the caller. The wait is class R too: a
+                    // restartable handler must not surface as `EINTR` from a read that has not
+                    // accepted bytes (FreeBSD `dofileread`).
                     let ready = crate::intr::run(
                         crate::intr::CallClass::Restartable,
                         crate::intr::restart_wanted(),
@@ -1312,6 +1386,37 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             path: &resolved.abs,
             atime: atime.map_or(SetTime::Omit, SetTime::Set),
             mtime: mtime.map_or(SetTime::Omit, SetTime::Set),
+            follow: true,
+        })
+    }
+
+    /// `utimensat` through `OP_UTIMENS` relative to `dirfd`.
+    pub fn utimensat(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        atime: TimeUpdate,
+        mtime: TimeUpdate,
+        follow: bool,
+    ) -> Result<(), Errno> {
+        let resolved = self.absolute_at(dirfd, path)?;
+        self.root_call(Call::Utimens {
+            path: &resolved,
+            atime: atime.wire(),
+            mtime: mtime.wire(),
+            follow,
+        })
+    }
+
+    /// `futimens` through `OP_UTIMENS` on the descriptor's remembered path.
+    pub fn futimens(&self, fd: i32, atime: TimeUpdate, mtime: TimeUpdate) -> Result<(), Errno> {
+        let reference = self.get(fd)?;
+        let path = reference.path().ok_or(Errno::EOPNOTSUPP)?;
+        drop(reference);
+        self.root_call(Call::Utimens {
+            path: &path,
+            atime: atime.wire(),
+            mtime: mtime.wire(),
             follow: true,
         })
     }

@@ -78,7 +78,17 @@ fn map(process: &Arc<Process>, cr2: u64) -> bool {
     let Some(address_space) = guard.as_mut() else {
         return false;
     };
-    address_space.map_pager_page(cr2).is_ok()
+    let result = address_space.map_pager_page(cr2);
+    drop(guard);
+    match result {
+        Ok(Some((start, len))) => {
+            // The fault path must not wait for a remote acknowledgement under the lock.
+            let _ = crate::sched::smp::shootdown::flush_range(start, len);
+            true
+        }
+        Ok(None) => true,
+        Err(_) => false,
+    }
 }
 
 /// Write one dirty page back through the pager after the address-space lock is released.

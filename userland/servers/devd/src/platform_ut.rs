@@ -49,7 +49,30 @@ fn defaults_to_the_first_window_without_resources() {
     assert_eq!(plan.irq, None);
     assert_eq!(
         plan.tokens(),
-        ["bar=0".to_string(), "bar_size=65536".to_string()]
+        [
+            "bar=0".to_string(),
+            "bar_size=65536".to_string(),
+            "bar_offset=0".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn emits_the_in_page_offset_for_an_unaligned_window() {
+    let mut device = device();
+    let Some(first) = device.regs.first_mut() else {
+        panic!("fixture has no first window");
+    };
+    first.base = 0x0a00_3e00;
+    first.size = 0x200;
+    let plan = plan(&device, &[]).expect("plan");
+    assert_eq!(
+        plan.tokens(),
+        [
+            "bar=0".to_string(),
+            "bar_size=512".to_string(),
+            "bar_offset=3584".to_string(),
+        ]
     );
 }
 
@@ -65,6 +88,7 @@ fn selects_the_requested_window_and_resources() {
         [
             "bar=1".to_string(),
             "bar_size=4096".to_string(),
+            "bar_offset=0".to_string(),
             "dma=1048576".to_string(),
             "irq=189".to_string(),
         ]
@@ -249,6 +273,25 @@ fn rounds_a_short_dma_length_up_to_a_page() {
             len: PLATFORM_PAGE_SIZE,
         }
     );
+}
+
+#[test]
+fn parses_the_requested_virtio_device_id() {
+    let parsed = parse_args(&args(&["device_id=1", "bar=0", "transport=mmio"])).expect("args");
+    assert_eq!(parsed.device_id, Some(1));
+    assert!(
+        !parsed
+            .rest
+            .iter()
+            .any(|argument| argument.starts_with("device_id="))
+    );
+}
+
+#[test]
+fn rejects_zero_duplicate_and_malformed_device_ids() {
+    assert!(parse_args(&args(&["device_id=0"])).is_err());
+    assert!(parse_args(&args(&["device_id=1", "device_id=2"])).is_err());
+    assert!(parse_args(&args(&["device_id=net"])).is_err());
 }
 
 #[test]

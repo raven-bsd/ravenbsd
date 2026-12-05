@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::model::linux_triple;
 use crate::world::Package;
+use crate::wrapper::LinkMode;
 
 /// `--host` spelling for `configure`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,8 +72,14 @@ pub struct BuildContext {
     pub sysroot: PathBuf,
     /// CMake toolchain file.
     pub toolchain_cmake: PathBuf,
+    /// CMake toolchain file for a static row.
+    pub static_toolchain_cmake: PathBuf,
+    /// Sysroot for a static row (the dynamic sysroot plus the staged static inputs).
+    pub static_sysroot: PathBuf,
     /// Host alias.
     pub host_alias: HostAlias,
+    /// Link mode selected for this row.
+    pub link: LinkMode,
 }
 
 /// One command vector of the pipeline.
@@ -152,6 +159,15 @@ pub fn plan(
                 .replace("{src}", &src.display().to_string()))
         })
         .collect::<Result<Vec<_>>>()?;
+    resolved.make_args = expand_configure(&package.make_args, deps)?
+        .into_iter()
+        .map(|arg| {
+            Ok(expand_env_with(&arg, |name| std::env::var(name).ok())?
+                .replace("{cc}", &wrapper)
+                .replace("{sysroot}", &sysroot)
+                .replace("{src}", &src.display().to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let package = &resolved;
     let mut ctx = ctx.clone();
     if let Some(value) = package.host_alias.as_deref() {
@@ -171,6 +187,7 @@ pub fn plan(
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         "b2" => b2(package, ctx, src, build, dest, jobs),
+        "go" => go_toolchain(package, ctx, src, build, dest),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -230,9 +247,17 @@ fn autotools(
         "--sysconfdir=/etc".to_string(),
         "--localstatedir=/var".to_string(),
         "--disable-dependency-tracking".to_string(),
-        "--disable-shared".to_string(),
-        "--enable-static".to_string(),
     ];
+    match ctx.link {
+        LinkMode::Dynamic => {
+            args.push("--enable-shared".to_string());
+            args.push("--disable-static".to_string());
+        }
+        LinkMode::Static => {
+            args.push("--disable-shared".to_string());
+            args.push("--enable-static".to_string());
+        }
+    }
     args.extend(package.configure.iter().cloned());
     let mut steps = Vec::new();
     if needs_autoreconf(src) {
@@ -594,6 +619,61 @@ fn cargo_app(
     Ok(vec![build_step, install_step])
 }
 
+/// A Go toolchain row (`go`): build the pinned Go source tree with its own `make.bash`.
+///
+/// The source tree is the official `go<version>.src.tar.gz`; its `src/make.bash` builds the
+/// toolchain for the host OS and architecture with a bootstrap Go tree discovered from `PATH`.
+/// `GOTOOLCHAIN=local` keeps the build offline: without it the bootstrap `go` may switch to a
+/// newer toolchain from the module proxy. The Go tree's C parts are not part of this row, so
+/// `CGO_ENABLED=0` and the host C compiler replace the Raven target wrapper.
+fn go_toolchain(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+) -> Result<Vec<PlannedStep>> {
+    if !src.join("src/make.bash").is_file() {
+        bail!(
+            "go-builder-no-toolchain-source: `{}` has no src/make.bash; only the Go toolchain source is built",
+            package.name
+        );
+    }
+    let cache = build
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(build)
+        .join(".go");
+    let build_step = PlannedStep::new(
+        "build",
+        "bash",
+        vec!["./make.bash".to_string()],
+        src.join("src"),
+    )
+    .with_env("CGO_ENABLED", "0")
+    .with_env("GOTOOLCHAIN", "local")
+    .with_env("GOENV", "off")
+    .with_env("CC", ctx.host_cc.clone())
+    .with_env("GOCACHE", cache.join("build").display().to_string())
+    .with_env("GOMODCACHE", cache.join("pkg/mod").display().to_string());
+    let mut steps = vec![build_step];
+    for command in ["go", "gofmt"] {
+        steps.push(PlannedStep::new(
+            &format!("install-{command}"),
+            "install",
+            vec![
+                "-D".to_string(),
+                "-m".to_string(),
+                "0555".to_string(),
+                src.join("bin").join(command).display().to_string(),
+                dest.join("usr/bin").join(command).display().to_string(),
+            ],
+            src,
+        ));
+    }
+    Ok(steps)
+}
+
 /// The Cargo manifest a row builds.
 ///
 /// A row whose frozen URL is `in-tree:<path>` names a tree in this repository that carries
@@ -745,6 +825,14 @@ fn cmake(
         format!("-DCMAKE_TOOLCHAIN_FILE={}", ctx.toolchain_cmake.display()),
         "-DCMAKE_INSTALL_PREFIX=/usr".to_string(),
         "-DCMAKE_BUILD_TYPE=Release".to_string(),
+        format!(
+            "-DBUILD_SHARED_LIBS={}",
+            if ctx.link == LinkMode::Dynamic {
+                "ON"
+            } else {
+                "OFF"
+            }
+        ),
     ];
     args.extend(package.configure.iter().cloned());
     if let Some(cache) = &package.cmake_cache {

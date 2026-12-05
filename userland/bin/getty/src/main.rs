@@ -26,7 +26,7 @@ mod program {
     };
     use raven_abi::types::Handle;
     use raven_getty::{Account, Session, SessionError, run_session};
-    use raven_initfs::Initfs;
+    use raven_initfs::VerifiedInitfs;
     use raven_rt::entry;
     use raven_rt::fs;
     use raven_rt::spawn::{
@@ -41,7 +41,7 @@ mod program {
 
     struct ConsoleSession {
         console: Console,
-        initfs: Initfs<'static>,
+        initfs: VerifiedInitfs<'static>,
         accounts: alloc::vec::Vec<PasswdEntry>,
     }
 
@@ -120,10 +120,7 @@ mod program {
         let Ok(console) = Console::open() else {
             return 1;
         };
-        let Some(image) = raven_rt::map_initfs().ok() else {
-            return 1;
-        };
-        let Ok(initfs) = Initfs::parse(image) else {
+        let Ok(initfs) = raven_rt::sys::map_initfs_verified() else {
             return 1;
         };
         let mut session = ConsoleSession {
@@ -168,12 +165,19 @@ mod program {
     /// The initfs carries the shell in a boot image; after a root pivot it lives on the
     /// mounted root, so the K176 file-server fallback reads the image and keeps the fd map.
     fn spawn_shell(
-        initfs: &Initfs<'_>,
+        initfs: &VerifiedInitfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
         stdin: Handle,
     ) -> Result<Handle, SpawnError> {
         let fdmap = [(0i32, stdin.0)];
+        let meta = [raven_rt::spawn::SpawnFd {
+            fd: 0,
+            handle: stdin.0,
+            kind: 2, // OfdKind::Tty: getty hands the session a pty slave
+            status: 2,
+            event: 0,
+        }];
         let zero = [0u8; 128];
         let attributes = SpawnAttributes {
             fdmap: &fdmap,
@@ -181,22 +185,23 @@ mod program {
             sigdefault: &zero,
             ignored: &zero,
         };
-        match spawn_with_attributes(initfs, path, options, &attributes) {
+        match spawn_with_attributes(initfs.as_initfs(), path, options, &attributes) {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
-                spawn_image_with_fdmap(&image, path, options, &fdmap, &mut RtSys)
+                spawn_image_with_fdmap(&image, path, options, &meta, &mut RtSys)
             }
             Err(error) => Err(error),
         }
     }
 
     fn spawn_wait(
-        initfs: &Initfs<'_>,
+        initfs: &VerifiedInitfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
     ) -> Result<i32, SessionError> {
-        let process = raven_rt::spawn::spawn(initfs, path, options).map_err(|_| SessionError)?;
+        let process =
+            raven_rt::spawn::spawn(initfs.as_initfs(), path, options).map_err(|_| SessionError)?;
         let mut code = 0i32;
         let waited = RtSys.proc_wait(process, &mut code);
         let _ = raven_rt::handle_close(process);

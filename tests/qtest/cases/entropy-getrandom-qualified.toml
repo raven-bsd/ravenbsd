@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S790-R03: on a qualified board (RDRAND via `-cpu max`) blocking, nonblocking and
+# GRND_RANDOM reads all return full distinct buffers; the error matrix still applies.
+
+name = "entropy-getrandom-qualified"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/security/entropy/build.sh"]
+initfs = "build/fixtures/entropy/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^entropy: source=(rdrand|rndr)$'
+unordered = true
+
+[[expect]]
+regex = '^entropy-fixture: zero ok$'
+
+[[expect]]
+regex = '^entropy-fixture: flags EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: oversize EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: at-random present$'
+
+[[expect]]
+regex = '^entropy-fixture: blocking ok$'
+
+[[expect]]
+regex = '^entropy-fixture: nonblock ok$'
+
+[[expect]]
+regex = '^entropy-fixture: random-flag ok$'
+
+[[expect]]
+regex = '^entropy-fixture: qualified ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|entropy-fixture: fail'

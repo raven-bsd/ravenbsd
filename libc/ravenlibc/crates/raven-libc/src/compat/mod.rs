@@ -42,6 +42,24 @@ use core::ffi::{c_char, c_int, c_void};
 #[cfg(target_os = "none")]
 pub(crate) mod k602;
 
+#[cfg(target_os = "none")]
+pub(crate) mod directio;
+#[cfg(target_os = "none")]
+pub(crate) mod getpagesizes;
+#[cfg(target_os = "none")]
+pub(crate) mod klogctl;
+#[cfg(target_os = "none")]
+pub(crate) mod mount;
+#[cfg(target_os = "none")]
+pub(crate) mod pthread_set_name_np;
+pub(crate) mod raven_va_ptrace;
+#[cfg(target_os = "none")]
+pub(crate) mod reboot;
+#[cfg(target_os = "none")]
+pub(crate) mod swap;
+#[cfg(target_os = "none")]
+pub(crate) mod ulimit;
+
 #[cfg(all(test, not(target_os = "none")))]
 #[path = "../netdb/ether_hostton.rs"]
 pub(crate) mod ether_hostton_host;
@@ -145,6 +163,7 @@ pub(crate) const MAX_CSTR: usize = 1024 * 1024;
 /// The maximum size of a caller buffer the shell copies a name into.
 pub(crate) const MAX_NAME: usize = 4096;
 
+pub mod __libc_single_threaded;
 pub mod addmntent;
 pub mod b64_ntop;
 pub mod b64_pton;

@@ -331,8 +331,14 @@ pub mod shootdown {
 
     /// Invalidate `start..start + len` on every online CPU.
     ///
-    /// The local CPU is always flushed. Remote CPUs receive one SGI and acknowledge after
-    /// executing the invalidation. A target that misses the 100 ms diagnostic is reported with its
+    /// The local CPU is always flushed. Remote CPUs that can hold a translation of the range
+    /// receive one SGI and acknowledge after executing the invalidation. The set is the CPUs
+    /// whose published TTBR0 names the shooter's user root, i.e. the CPUs running the address
+    /// space being changed: FreeBSD `pm_active` and NetBSD `pm_cpus` keep the same set. The
+    /// broadcast `tlbi` already covers every CPU; the acknowledgement is the quiesce that says
+    /// the target can no longer use an older translation. A CPU that later switches to the
+    /// address space invalidates its own ASID in `mmu::switch_ttbr0`, so an inactive CPU cannot
+    /// resurrect a stale entry. A target that misses the 100 ms diagnostic is reported with its
     /// sequence; a target that is still silent at the [`ACK_HOLD_NS`] bound is reported with a
     /// release line and makes the call return `false`, so the caller leaks the frames instead of
     /// recycling them.
@@ -346,6 +352,11 @@ pub mod shootdown {
         }
         let me = crate::sched::smp::percpu::this_cpu();
         let online = super::online_cpus();
+        let local_root = crate::arch::mmu::local_user_root();
+        // A kernel context has no user root to compare; target every CPU so a kernel mapping
+        // change is never assumed to be local.
+        let by_root =
+            crate::sched::current_thread().is_some_and(|thread| thread.user) && local_root != 0;
         crate::arch::mmu::tlb_flush_range(start, len);
         if online <= 1 {
             return true;
@@ -356,9 +367,15 @@ pub mod shootdown {
         ADDRESS.store(start, Ordering::SeqCst);
         LENGTH.store(len, Ordering::SeqCst);
 
+        let mut targeted = [false; MAX_CPUS];
         let mut cpu = 0usize;
         while cpu < online {
-            if cpu != me {
+            let target =
+                cpu != me && (!by_root || crate::arch::mmu::current_user_root(cpu) == local_root);
+            if let Some(slot) = targeted.get_mut(cpu) {
+                *slot = target;
+            }
+            if target {
                 if let Some(acked) = ACKED.get(cpu) {
                     acked.store(0, Ordering::SeqCst);
                 }
@@ -373,7 +390,7 @@ pub mod shootdown {
         let mut sent = 0u64;
         cpu = 0;
         while cpu < online {
-            if cpu != me {
+            if targeted.get(cpu).copied().unwrap_or(false) {
                 if INJECT_LOST_ACK.swap(false, Ordering::AcqRel) {
                     DROP_ACK_SEQUENCE.store(sequence, Ordering::SeqCst);
                 }
@@ -404,7 +421,7 @@ pub mod shootdown {
         let mut warned = false;
         cpu = 0;
         while cpu < online {
-            if cpu != me {
+            if targeted.get(cpu).copied().unwrap_or(false) {
                 if !delivered.get(cpu).copied().unwrap_or(false) {
                     // A target that could not be signalled never acknowledges. Clear its
                     // mailbox and report the failed delivery without waiting for an ack.

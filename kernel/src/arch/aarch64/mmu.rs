@@ -14,10 +14,43 @@
 #![allow(dead_code)]
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use raven_rmm::arch::aarch64::{MAIR_EL1, tcr_el1};
 
 use crate::memory::frame::PAGE_SIZE;
+
+/// Maximum CPUs whose current user root is tracked.
+const MAX_CPUS: usize = 64;
+
+/// Per-CPU published TTBR0 root, updated on every switch.
+///
+/// A remote TLB shootdown only has to wait for the CPUs that can hold a translation of the
+/// address space being changed, i.e. the CPUs whose TTBR0 currently names that root. FreeBSD
+/// tracks the same set as `pm_active` and NetBSD as `pm_cpus`; the mailboxes are our own. A
+/// CPU that later switches to the address space invalidates its own ASID in
+/// [`switch_ttbr0`], so a translation cached while it was inactive cannot survive.
+static CURRENT_ROOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// The TTBR0 root currently installed on `cpu`, or 0 when unknown.
+pub fn current_user_root(cpu: usize) -> u64 {
+    CURRENT_ROOT
+        .get(cpu)
+        .map(|slot| slot.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// The TTBR0 root currently installed on this CPU, or 0 when unknown.
+pub fn local_user_root() -> u64 {
+    current_user_root(crate::arch::percpu::this_cpu())
+}
+
+fn publish_user_root(root: u64) {
+    let cpu = crate::arch::percpu::this_cpu();
+    if let Some(slot) = CURRENT_ROOT.get(cpu) {
+        slot.store(root & 0x0000_FFFF_FFFF_F000, Ordering::Release);
+    }
+}
 
 /// Physical address width from `ID_AA64MMFR0_EL1.PARange`, capped at the 48-bit descriptor layout.
 pub fn physical_bits() -> u32 {
@@ -71,6 +104,7 @@ pub fn init_mair_tcr() {
 /// `ttbr0` must be a zeroed table (the kernel has no user half yet). After this call the loader's
 /// table frames may be reclaimed.
 pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
+    publish_user_root(ttbr0);
     // SAFETY: the caller guarantees the roots; the barrier sequence is the ARMv8-A
     // break-before-make order also used by the S12 loader on this hardware: make the new tables
     // and register writes visible, switch, then invalidate every cached translation before any
@@ -97,6 +131,7 @@ pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
 /// aside1is` drops stale translations for the incoming ASID (the user pages carry `nG`), and the
 /// architectural `dsb`/`isb` sequence orders the register write before the next translation.
 pub fn switch_ttbr0(root: u64, asid: u16) {
+    publish_user_root(root);
     let ttbr0 = (u64::from(asid & 0xff) << 48) | (root & 0x0000_FFFF_FFFF_F000);
     let operand = u64::from(asid & 0xff) << 48;
     // SAFETY: TTBR0_EL1 and TLBI are EL1 operations; the caller passes a root built by the

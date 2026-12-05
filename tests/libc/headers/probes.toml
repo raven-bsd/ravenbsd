@@ -416,8 +416,8 @@ owner = "C38"
 [[probe]]
 header = "sys/socket.h"
 symbol = "socket"
-visible_in = ["default", "gnu", "posix", "xopen", "cxx17", "cxx20"]
-hidden_in = ["c11", "c23", "ansi"]
+visible_in = ["default", "gnu", "posix", "xopen", "c11", "c23", "cxx17", "cxx20"]
+hidden_in = ["ansi"]
 owner = "C38"
 
 [[probe]]
@@ -479,22 +479,22 @@ owner = "C38"
 [[probe]]
 header = "fcntl.h"
 symbol = "openat"
-visible_in = ["default", "gnu", "posix", "xopen", "cxx17", "cxx20"]
-hidden_in = ["c11", "c23", "ansi"]
+visible_in = ["default", "gnu", "posix", "xopen", "c11", "c23", "cxx17", "cxx20"]
+hidden_in = ["ansi"]
 owner = "C38"
 
 [[probe]]
 header = "sys/select.h"
 symbol = "pselect"
-visible_in = ["default", "gnu", "posix", "xopen", "cxx17", "cxx20"]
-hidden_in = ["c11", "c23", "ansi"]
+visible_in = ["default", "gnu", "posix", "xopen", "c11", "c23", "cxx17", "cxx20"]
+hidden_in = ["ansi"]
 owner = "C38"
 
 [[probe]]
 header = "sys/mman.h"
 symbol = "mmap"
-visible_in = ["default", "gnu", "posix", "xopen", "cxx17", "cxx20"]
-hidden_in = ["c11", "c23", "ansi"]
+visible_in = ["default", "gnu", "posix", "xopen", "c11", "c23", "cxx17", "cxx20"]
+hidden_in = ["ansi"]
 owner = "C38"
 
 [[probe]]

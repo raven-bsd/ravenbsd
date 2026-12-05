@@ -169,6 +169,40 @@ pub fn dma_in_use() -> u64 {
 /// Size of one local APIC / IOAPIC window the kernel owns.
 const APIC_WINDOW: u64 = 0x1000;
 
+/// Mask selecting the in-page offset of a device window.
+const MMIO_PAGE_MASK: u64 = 0x0fff;
+
+/// The page-granular mapping that contains a requested device window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MmioWindow {
+    /// Page-aligned physical base of the containing page(s).
+    base: u64,
+    /// Page-rounded mapped length covering the requested offset and length.
+    len: u64,
+}
+
+/// Translate a device window into the page range a mapping must cover.
+///
+/// This follows the BSD sub-page device mapping rule: the mapping starts at the page containing
+/// the requested base and covers every byte up to the end of the requested window. FreeBSD
+/// `sys/kern/subr_devmap.c` `pmap_mapdev_attr` and NetBSD `sys/arch/aarch64/aarch64/bus_space.c`
+/// `generic_bs_map` both truncate the base, round the end and map the containing pages. The
+/// caller's in-page offset (`base & MMIO_PAGE_MASK`) is where the first device register lives
+/// inside the returned page range.
+///
+/// Returns `None` for a zero length or a range whose page-rounded end overflows the physical
+/// address space.
+fn mmio_window(base: u64, len: u64) -> Option<MmioWindow> {
+    if len == 0 {
+        return None;
+    }
+    let offset = base & MMIO_PAGE_MASK;
+    let aligned = base & !MMIO_PAGE_MASK;
+    let len = len.checked_add(offset)?.checked_add(MMIO_PAGE_MASK)? & !MMIO_PAGE_MASK;
+    aligned.checked_add(len)?;
+    Some(MmioWindow { base: aligned, len })
+}
+
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod irq;
 #[cfg(target_arch = "aarch64")]
@@ -240,8 +274,18 @@ pub fn init_aarch64(gicd: u64, gicc: u64, uart: u64) {
             domain.max_bus_addr
         );
     }
+    let acpi = match crate::arch::pcie::acpi_boot_blob() {
+        Some(bytes) => match MemObject::from_bytes(bytes) {
+            Ok(object) => Some(object),
+            Err(error) => {
+                kprintln!("driver: acpi blob frames failed: {error:?}");
+                None
+            }
+        },
+        None => None,
+    };
     *BLOBS.lock() = Some(BlobSet {
-        acpi: None,
+        acpi,
         dtb,
         memory_map: build_memory_map_blob(),
     });
@@ -302,11 +346,12 @@ pub fn create_mmio(frame: &SyscallFrame) -> Result<usize, Errno> {
     if attrs != MMIO_ATTRS_DEFAULT {
         return Err(Errno::EINVAL);
     }
-    if len == 0 || !phys.is_multiple_of(0x1000) || !len.is_multiple_of(0x1000) {
-        return Err(Errno::EINVAL);
-    }
-    let end = phys.checked_add(len).ok_or(Errno::EINVAL)?;
-    refuse_kernel_owned(phys, end)?;
+    // The capability describes the caller's device window, but every mapping is page-granular.
+    // Keep the requested in-page offset inside the containing page and hand `map_mmio` a
+    // page-aligned base and a length that covers the whole window.
+    let window = mmio_window(phys, len).ok_or(Errno::EINVAL)?;
+    let end = window.base.checked_add(window.len).ok_or(Errno::EINVAL)?;
+    refuse_kernel_owned(window.base, end)?;
 
     #[cfg(target_arch = "x86_64")]
     if vtd::available()
@@ -315,7 +360,7 @@ pub fn create_mmio(frame: &SyscallFrame) -> Result<usize, Errno> {
         DEVICE_HINTS.lock().insert(caller.id, bdf);
     }
 
-    let region = Arc::new(MmioRegion::new(phys, len, attrs));
+    let region = Arc::new(MmioRegion::new(window.base, window.len, attrs));
     let rights = Rights::READ
         .union(Rights::WRITE)
         .union(Rights::MAP)
@@ -675,3 +720,7 @@ impl DmaInfoLayout {
         bytes
     }
 }
+
+#[cfg(test)]
+#[path = "mod_ut.rs"]
+mod tests;

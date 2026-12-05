@@ -153,6 +153,11 @@ pub mod mmio {
     pub const DEVICE_ID: usize = 0x008;
     /// `VendorID` register.
     pub const VENDOR_ID: usize = 0x00c;
+
+    /// True when the transport identity is the modern virtio-net device this driver binds.
+    pub fn is_net_device(magic: u32, version: u32, device: u32) -> bool {
+        magic == MAGIC && version == VERSION && device == DEVICE_ID_NET
+    }
     /// `DeviceFeatures` (word selected by `DeviceFeaturesSel`).
     pub const DEVICE_FEATURES: usize = 0x010;
     /// `DeviceFeaturesSel`.
@@ -196,6 +201,43 @@ pub mod mmio {
     /// The `(low, high)` register offsets for a queue address register base.
     pub fn address_offsets(base: usize) -> (usize, usize) {
         (base, base + 4)
+    }
+
+    /// The four MMIO transport regions, shifted by the in-page window offset.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Regions {
+        /// Common configuration region.
+        pub common: usize,
+        /// Queue-notify region.
+        pub notify: usize,
+        /// Interrupt-status region.
+        pub isr: usize,
+        /// Device-specific configuration region.
+        pub device: usize,
+    }
+
+    /// Shift every region by the transport's in-page offset inside the mapped page.
+    #[must_use]
+    pub fn regions(window_offset: usize) -> Regions {
+        Regions {
+            common: window_offset,
+            notify: window_offset.saturating_add(QUEUE_NOTIFY),
+            isr: window_offset.saturating_add(INTERRUPT_STATUS),
+            device: window_offset.saturating_add(CONFIG),
+        }
+    }
+
+    /// Page-rounded length that covers `window_len` bytes at `window_offset` in the page.
+    ///
+    /// Returns `None` when the offset or length overflows. The kernel `create_mmio` keeps the
+    /// requested in-page offset and maps the containing page range, so the driver maps the same
+    /// page-rounded span before applying `regions(window_offset)`.
+    #[must_use]
+    pub fn mapped_window_len(window_offset: usize, window_len: usize) -> Option<usize> {
+        window_offset
+            .checked_add(window_len)?
+            .checked_add(0xfff)
+            .map(|value| value & !0xfff)
     }
 }
 

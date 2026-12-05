@@ -175,3 +175,27 @@ fn thread_cxa_destructors_run_lifo() {
     super::run_thread_atexit(Box::into_raw(list).cast::<c_void>());
     assert_eq!(CALLS.load(Ordering::SeqCst), 11);
 }
+
+#[test]
+fn on_exit_receives_the_status_and_argument() {
+    use core::ffi::{c_int, c_void};
+    use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+    static STATUS: AtomicI32 = AtomicI32::new(0);
+    static ARG: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn handler(status: c_int, arg: *mut c_void) {
+        STATUS.store(status, Ordering::SeqCst);
+        ARG.store(arg as usize, Ordering::SeqCst);
+    }
+
+    let registry = Registry::new();
+    assert_eq!(
+        status(registry.register(on_exit_entry(Some(handler), 0x51 as *mut c_void))),
+        0
+    );
+    set_exit_status(31);
+    registry.run_all();
+    assert_eq!(STATUS.load(Ordering::SeqCst), 31);
+    assert_eq!(ARG.load(Ordering::SeqCst), 0x51);
+}

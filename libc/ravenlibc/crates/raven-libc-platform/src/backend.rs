@@ -465,7 +465,8 @@ impl FakeSys {
         self
     }
 
-    fn node(&self, path: &[u8], data: &[u8], mode: u32, kind: OfdKind) {
+    /// Install one fake node with an explicit type for the FIFO classification test.
+    pub fn node(&self, path: &[u8], data: &[u8], mode: u32, kind: OfdKind) {
         self.world.borrow_mut().nodes.insert(
             key(path),
             FakeNode {

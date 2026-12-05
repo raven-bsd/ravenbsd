@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -85,6 +86,7 @@ static int listener(void)
         return -1;
     }
     memset(&address, 0, sizeof(address));
+    address.sin_len = sizeof(address);
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_ANY);
     address.sin_port = htons(LISTEN_PORT);
@@ -105,36 +107,96 @@ static int listener(void)
 
 static int accept_one(int listen_fd)
 {
-    struct pollfd pfd;
-    pfd.fd = listen_fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    if (poll(&pfd, 1, 30000) <= 0)
+    int flags = fcntl(listen_fd, F_GETFL, 0);
+    int attempt;
+    if (flags < 0 || fcntl(listen_fd, F_SETFL, flags | O_NONBLOCK) != 0)
         return -1;
-    return accept(listen_fd, NULL, NULL);
+    for (attempt = 0; attempt < 12000; attempt++) {
+        int fd = accept(listen_fd, NULL, NULL);
+        if (fd >= 0) {
+            int accepted = fcntl(fd, F_GETFL, 0);
+            if (accepted >= 0)
+                (void)fcntl(fd, F_SETFL, accepted & ~O_NONBLOCK);
+            return fd;
+        }
+        /* A queued peer that aborted before accept(2) is retryable; the next
+         * connection may already be queued behind it. */
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR &&
+            errno != ECONNABORTED)
+            return -1;
+        (void)poll(NULL, 0, 10);
+    }
+    return -1;
+}
+
+/* The host probes the listener with aborted row-1 connections while the guest boots.
+ * Discard those records until the connection carrying this row's marker arrives. */
+static int accept_marker(int listen_fd, unsigned char marker, char word[5])
+{
+    int attempt;
+    for (attempt = 0; attempt < 32; attempt++) {
+        int fd = accept_one(listen_fd);
+        if (fd < 0)
+            return -1;
+        if (read_exact(fd, word, sizeof(char[5])) != 0) {
+            close(fd);
+            continue;
+        }
+        if ((unsigned char)word[0] != marker) {
+            close(fd);
+            continue;
+        }
+        return fd;
+    }
+    return -1;
 }
 
 static int row_layout(void)
 {
     struct sockaddr_in in;
+    struct sockaddr_in6 in6;
     struct sockaddr_un un;
+    struct sockaddr_storage storage;
+    struct msghdr msg;
+    struct cmsghdr cmsg;
+    struct addrinfo ai;
     unsigned short port = htons(0x1234);
     unsigned char wire[2];
     memcpy(wire, &port, sizeof(wire));
-    if (sizeof(in) != 16 || offsetof(struct sockaddr_in, sin_family) != 0 ||
+    /* Literal FreeBSD records at the S700 pin: the length byte is first and the family
+     * is one byte at offset 1. These are independent expectations, not a Raven-to-Raven
+     * comparison. */
+    if (sizeof(in) != 16 || offsetof(struct sockaddr_in, sin_len) != 0 ||
+        offsetof(struct sockaddr_in, sin_family) != 1 ||
         offsetof(struct sockaddr_in, sin_port) != 2 ||
         offsetof(struct sockaddr_in, sin_addr) != 4 ||
-        offsetof(struct sockaddr_un, sun_family) != 0 ||
-        offsetof(struct sockaddr_un, sun_path) != 2 ||
-        sizeof(un) < offsetof(struct sockaddr_un, sun_path) + 1 ||
+        sizeof(in6) != 28 || offsetof(struct sockaddr_in6, sin6_len) != 0 ||
+        offsetof(struct sockaddr_in6, sin6_family) != 1 ||
+        offsetof(struct sockaddr_un, sun_len) != 0 ||
+        offsetof(struct sockaddr_un, sun_family) != 1 ||
+        offsetof(struct sockaddr_un, sun_path) != 2 || sizeof(un) != 106 ||
+        offsetof(struct sockaddr_storage, ss_len) != 0 ||
+        offsetof(struct sockaddr_storage, ss_family) != 1 ||
+        sizeof(storage) != 128 || sizeof(msg) != 48 ||
+        offsetof(struct msghdr, msg_flags) != 44 || sizeof(cmsg) != 12 ||
+        offsetof(struct cmsghdr, cmsg_level) != 4 ||
+        offsetof(struct cmsghdr, cmsg_type) != 8 ||
+        offsetof(struct addrinfo, ai_canonname) != 24 ||
+        offsetof(struct addrinfo, ai_addr) != 32 || AF_INET6 != 28 ||
         wire[0] != 0x12 || wire[1] != 0x34) {
-        char detail[96];
+        char detail[160];
         (void)snprintf(detail, sizeof(detail),
-                       "in=%u un=%u port=%02x%02x", (unsigned)sizeof(in),
-                       (unsigned)sizeof(un), wire[0], wire[1]);
+                       "in=%u in6=%u un=%u storage=%u msg=%u cmsg=%u af6=%d "
+                       "port=%02x%02x",
+                       (unsigned)sizeof(in), (unsigned)sizeof(in6),
+                       (unsigned)sizeof(un), (unsigned)sizeof(storage),
+                       (unsigned)sizeof(msg), (unsigned)sizeof(cmsg), AF_INET6,
+                       wire[0], wire[1]);
         return fail("layout", detail);
     }
-    return pass("layout", "sockaddr_in=16 offset=2 sockaddr_un path=2 be-port");
+    return pass("layout",
+                "freebsd sa_len=0 family=1 in=16 in6=28 un=106 storage=128 "
+                "msg=48 cmsg=12 af6=28 be-port");
 }
 
 static int row_reuseaddr(int listen_fd)
@@ -157,19 +219,36 @@ static int row_accept(int listen_fd)
     socklen_t peer_len = sizeof(peer);
     unsigned char port[5];
     const unsigned char *ip;
-    int fd = accept_one(listen_fd);
+    int fd = -1;
+    int attempt;
+
+    /* The host's probe loop closes a connection when its ack does not arrive. Accept and
+     * ack until a live peer keeps the connection open; a closed probe fails the ack write. */
+    for (attempt = 0; attempt < 32; attempt++) {
+        const unsigned char ack = 0x5a;
+        int candidate = accept_one(listen_fd);
+        if (candidate < 0)
+            break;
+        if (read_exact(candidate, port, sizeof(port)) != 0 ||
+            port[0] != 1) {
+            close(candidate);
+            continue;
+        }
+        if (write_exact(candidate, &ack, 1) == 0) {
+            fd = candidate;
+            break;
+        }
+        close(candidate);
+    }
     if (fd < 0)
         return fail("accept", "accept timeout");
-    if (read_exact(fd, port, sizeof(port)) != 0) {
-        close(fd);
-        return fail("accept", "peer port read");
-    }
-    {
-        const unsigned char ack = 0x5a;
-        if (write_exact(fd, &ack, 1) != 0) {
-            close(fd);
-            return fail("accept", "ack write");
-        }
+    /* Drop the boot-time probes that were never acked; the host pauses before the next row
+     * so this drain cannot consume a live connection. */
+    for (;;) {
+        int extra = accept(listen_fd, NULL, NULL);
+        if (extra < 0)
+            break;
+        close(extra);
     }
     if (getpeername(fd, (struct sockaddr *)&peer, &peer_len) != 0) {
         close(fd);
@@ -208,6 +287,7 @@ static int row_soerror(void)
         return fail("soerror", "nonblock");
     }
     memset(&peer, 0, sizeof(peer));
+    peer.sin_len = sizeof(peer);
     peer.sin_family = AF_INET;
     peer.sin_addr.s_addr = htonl(0x7f000001); /* the guest's own loopback */
     peer.sin_port = htons(9);
@@ -255,11 +335,10 @@ static int row_shutdown(int listen_fd)
 {
     char word[5];
     char pong[4];
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 3, word);
     if (fd < 0)
         return fail("shutdown", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 3 ||
-        memcmp(&word[1], "PING", 4) != 0) {
+    if (word[0] != 3 || memcmp(&word[1], "PING", 4) != 0) {
         close(fd);
         return fail("shutdown", "PING");
     }
@@ -281,11 +360,10 @@ static int row_half(int listen_fd)
     char word[5];
     char fin;
     struct pollfd pfd;
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 6, word);
     if (fd < 0)
         return fail("half", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 6 ||
-        memcmp(&word[1], "DATA", 4) != 0) {
+    if (word[0] != 6 || memcmp(&word[1], "DATA", 4) != 0) {
         close(fd);
         return fail("half", "DATA");
     }
@@ -330,11 +408,10 @@ static int row_shutrd(int listen_fd)
     char word[5];
     char ack[5] = "RDACK";
     char byte;
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 7, word);
     if (fd < 0)
         return fail("shutrd", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 7 ||
-        memcmp(&word[1], "RDAT", 4) != 0) {
+    if (word[0] != 7 || memcmp(&word[1], "RDAT", 4) != 0) {
         close(fd);
         return fail("shutrd", "RDAT");
     }
@@ -358,11 +435,10 @@ static int row_shutrdwr(int listen_fd)
 {
     char word[5];
     char byte;
-    int fd = accept_one(listen_fd);
+    int fd = accept_marker(listen_fd, 8, word);
     if (fd < 0)
         return fail("shutrdwr", "accept timeout");
-    if (read_exact(fd, word, sizeof(word)) != 0 || word[0] != 8 ||
-        memcmp(&word[1], "RDWR", 4) != 0) {
+    if (word[0] != 8 || memcmp(&word[1], "RDWR", 4) != 0) {
         close(fd);
         return fail("shutrdwr", "RDWR");
     }

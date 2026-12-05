@@ -26,13 +26,15 @@ pub const O_APPEND: u32 = 0o2000;
 pub const O_DIRECTORY: u32 = 0o200000;
 /// Do not follow a final symbolic link.
 pub const O_NOFOLLOW: u32 = 0o400000;
+/// Non-blocking I/O (the Raven libc value).
+pub const O_NONBLOCK: u32 = 0x4;
 
 /// Linux-valued mask of every open flag the client API accepts.
 ///
 /// The S11 wire uses the compact [`crate::open::OpenFlags`] bit set, not these
 /// numbers; use that type for protocol work.
 pub const OPEN_FLAGS_MASK: u32 =
-    O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_NOFOLLOW;
+    O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK;
 
 /// File-type mask in a `Stat::mode` value.
 pub const S_IFMT: u32 = 0o170000;
@@ -99,7 +101,8 @@ mod tests {
         assert_eq!(O_APPEND, 0o2000);
         assert_eq!(O_DIRECTORY, 0o200000);
         assert_eq!(O_NOFOLLOW, 0o400000);
-        assert_eq!(OPEN_FLAGS_MASK, 0o603303);
+        assert_eq!(O_NONBLOCK, 0x4);
+        assert_eq!(OPEN_FLAGS_MASK, 0o603307);
     }
 
     #[test]

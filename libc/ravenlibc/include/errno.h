@@ -32,6 +32,12 @@
 
 #include <bits/errno.h>
 
+/* Linux spelling of the BSD missing-attribute error. A package may select the Linux
+ * errno value for its Linux-only sources; keep that definition. */
+#ifndef ENODATA
+#define ENODATA ENOATTR
+#endif
+
 __BEGIN_DECLS
 
 __attribute__((const))

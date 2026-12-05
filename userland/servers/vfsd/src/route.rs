@@ -10,7 +10,13 @@
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+use raven_proto_fs::{S_IFIFO, S_IFMT, Stat};
 use raven_vfs_core::MountTable;
+
+/// A FIFO open is a kernel pipe end, not a vfsd proxy: the caller gets the attached handle.
+pub(crate) fn is_fifo(stat: Stat) -> bool {
+    stat.mode & S_IFMT == S_IFIFO
+}
 
 /// The mount that owns an absolute byte path and the path inside it.
 ///

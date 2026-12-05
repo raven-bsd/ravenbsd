@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
 use raven_proto_fs::{
-    WIRE_OPEN_APPEND, WIRE_OPEN_CREATE, WIRE_OPEN_DIRECTORY, WIRE_OPEN_NOFOLLOW, WIRE_OPEN_READ,
-    WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
+    WIRE_OPEN_APPEND, WIRE_OPEN_CREATE, WIRE_OPEN_DIRECTORY, WIRE_OPEN_NOFOLLOW,
+    WIRE_OPEN_NONBLOCK, WIRE_OPEN_READ, WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
 };
 
 use crate::xlat::{self, FcntlAction, IoctlAction};
@@ -160,7 +160,7 @@ fn open_append_and_flags() {
     .expect("valid");
     assert_eq!(
         spec.wire,
-        WIRE_OPEN_WRITE | WIRE_OPEN_APPEND | WIRE_OPEN_NOFOLLOW
+        WIRE_OPEN_WRITE | WIRE_OPEN_APPEND | WIRE_OPEN_NOFOLLOW | WIRE_OPEN_NONBLOCK
     );
     assert!(spec.cloexec);
     assert_eq!(

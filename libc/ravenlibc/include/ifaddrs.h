@@ -33,6 +33,16 @@ __BEGIN_DECLS
 #include <netinet/in.h>
 #include <sys/socket.h>
 
+#if __BSD_VISIBLE
+/*
+ * RavenBSD: getifaddrs(3) can return AF_LINK addresses; the no-sa_len callers
+ * size the record with struct sockaddr_dl. Illumos ifaddrs.h exposes the
+ * link-level record for the same reason; the record is the NetBSD
+ * net/if_dl.h port.
+ */
+#include <net/if_dl.h>
+#endif
+
 struct ifaddrs {
 	struct ifaddrs *ifa_next;
 	char *ifa_name;

@@ -13,6 +13,7 @@ fn package(kind: &str) -> Package {
         tier: 1,
         build: kind.to_string(),
         host_alias: None,
+        link: None,
         version: "PLACEHOLDER".to_string(),
         url: "PLACEHOLDER".to_string(),
         sha256: "PLACEHOLDER".to_string(),
@@ -20,7 +21,7 @@ fn package(kind: &str) -> Package {
         needs: Vec::new(),
         optional: false,
         stresses: "off_t width".to_string(),
-        configure: vec!["--static".to_string()],
+        configure: Vec::new(),
         cflags: Vec::new(),
         configure_env: std::collections::BTreeMap::new(),
         make_e: false,
@@ -59,7 +60,10 @@ fn context() -> BuildContext {
         host_cc: "cc".to_string(),
         sysroot: "/w/sysroot".into(),
         toolchain_cmake: "/w/toolchain.cmake".into(),
+        static_toolchain_cmake: "/w/toolchain-static.cmake".into(),
+        static_sysroot: "/w/sysroot-static".into(),
         host_alias: HostAlias::Raven,
+        link: LinkMode::Dynamic,
     }
 }
 
@@ -448,12 +452,26 @@ fn autotools_configure_has_the_fixed_flags() {
         "--sysconfdir=/etc",
         "--localstatedir=/var",
         "--disable-dependency-tracking",
-        "--disable-shared",
-        "--enable-static",
-        "--static",
+        "--enable-shared",
+        "--disable-static",
     ] {
         assert!(configure.args.iter().any(|arg| arg == flag), "{flag}");
     }
+}
+
+#[test]
+fn cmake_configure_selects_shared_libraries() {
+    let steps = plan_for("cm");
+    let configure = &steps[0];
+    assert_eq!(configure.name, "configure");
+    assert!(
+        configure
+            .args
+            .iter()
+            .any(|arg| arg == "-DBUILD_SHARED_LIBS=ON"),
+        "{:?}",
+        configure.args
+    );
 }
 
 #[test]
@@ -1290,5 +1308,82 @@ fn a_cargo_row_builds_and_installs_the_named_binary() {
             "/w/pkg/build/x86_64-unknown-ravenbsd/release/bat",
             "/w/pkg/dest/usr/bin/bat",
         ]
+    );
+}
+
+#[test]
+fn a_go_toolchain_row_runs_make_bash_and_installs_the_commands() {
+    let temp = TempDir::new("builders-go-toolchain");
+    let src = temp.join("src");
+    std::fs::create_dir_all(src.join("src")).expect("src");
+    std::fs::write(src.join("src/make.bash"), "#!/usr/bin/env bash\n").expect("make.bash");
+    let mut package = package("go");
+    package.name = "go".to_string();
+    let steps = plan(
+        "go",
+        &package,
+        &context(),
+        &src,
+        Path::new("/w/out/x86_64/go/build"),
+        Path::new("/w/out/x86_64/go/dest"),
+        &[],
+    )
+    .expect("go plan");
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].name, "build");
+    assert_eq!(steps[0].program, "bash");
+    assert_eq!(steps[0].args, vec!["./make.bash"]);
+    assert_eq!(steps[0].cwd, src.join("src"));
+    let env = &steps[0].env;
+    let lookup = |key: &str| {
+        env.iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(lookup("CGO_ENABLED"), Some("0"));
+    assert_eq!(lookup("GOTOOLCHAIN"), Some("local"));
+    assert_eq!(lookup("GOENV"), Some("off"));
+    assert_eq!(lookup("CC"), Some("cc"));
+    assert_eq!(lookup("GOCACHE"), Some("/w/out/x86_64/.go/build"));
+    assert_eq!(lookup("GOMODCACHE"), Some("/w/out/x86_64/.go/pkg/mod"));
+    assert_eq!(steps[1].name, "install-go");
+    assert_eq!(
+        steps[1].args,
+        vec![
+            "-D",
+            "-m",
+            "0555",
+            &src.join("bin/go").display().to_string(),
+            "/w/out/x86_64/go/dest/usr/bin/go",
+        ]
+    );
+    assert_eq!(steps[2].name, "install-gofmt");
+    assert_eq!(
+        steps[2].args,
+        vec![
+            "-D",
+            "-m",
+            "0555",
+            &src.join("bin/gofmt").display().to_string(),
+            "/w/out/x86_64/go/dest/usr/bin/gofmt",
+        ]
+    );
+}
+
+#[test]
+fn a_go_row_without_the_toolchain_source_is_refused() {
+    let error = plan(
+        "go",
+        &package("go"),
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect_err("a module row is not a toolchain source");
+    assert!(
+        error.to_string().contains("go-builder-no-toolchain-source"),
+        "unexpected error: {error}"
     );
 }

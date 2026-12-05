@@ -1,23 +1,23 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S790-R04: QEMU aarch64 uses an explicit qualified source. The default cortex-a72 model has
+# no RNDR (like the Pi 4 CPU), but `-cpu max` implements FEAT_RNG; the kernel's RNDR probe
+# consumes it, so the pool is qualified and the dynamic libc-test/spawn path runs. The pi 4
+# itself seeds from RNG200 in the early kernel path (S790-R02). The weak-jitter case is
+# `entropy-weak-aarch64`.
 
-# K565: aarch64 with QEMU's cortex-a72 has no RNDR. The boot must fall back to the measured
-# timer/RTC jitter source and still produce 20/20 distinct ASLR layouts on each run.
 name = "random-aslr-aarch64"
 arch = "aarch64"
 profile = "libc-test"
 timeout_secs = 300
-pre = ["sh tests/fixtures/aslr/build.sh"]
+pre = ["sh tests/fixtures/exec-canary/build.sh", "sh tests/fixtures/aslr/build.sh"]
 boot_cmdline = "console=ttyAMA0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^entropy: source=jitter$'
-unordered = true
-
-[[expect]]
-regex = '^entropy: jitter samples=64 nonzero=\d+ distinct=\d+ min=\d+ max=\d+ rtc=[01]$'
+regex = '^entropy: source=(rdrand|rndr)$'
 unordered = true
 
 [[expect]]
@@ -39,4 +39,4 @@ regex = '^aslr: pass runs=20$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|aslr: FAIL|aslr: fixed-layout|entropy: source=none'
+regex = '(?i)panic|EXCEPTION|aslr: FAIL|aslr: fixed-layout|entropy: source=(jitter|none|weak)'

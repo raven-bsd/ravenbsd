@@ -1,0 +1,31 @@
+Reason: platform: toybox selects its device-number branches by OS macro; RavenBSD uses the BSD major/minor branch
+Class: platform
+--- a/lib/portability.c
++++ b/lib/portability.c
+@@ -514,7 +514,7 @@
+   return ((dev&0xfff00000)>>12)|(dev&0xff);
+ #elif defined(__APPLE__)
+   return dev&0xffffff;
+-#elif defined(__FreeBSD__) || defined(__OpenBSD__)
++#elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__ravenbsd__)
+   return minor(dev);
+ #else
+ #error
+@@ -527,7 +527,7 @@
+   return (dev&0xfff00)>>8;
+ #elif defined(__APPLE__)
+   return (dev>>24)&0xff;
+-#elif defined(__FreeBSD__) || defined(__OpenBSD__)
++#elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__ravenbsd__)
+   return major(dev);
+ #else
+ #error
+@@ -540,7 +540,7 @@
+   return (minor&0xff)|((major&0xfff)<<8)|((minor&0xfff00)<<12);
+ #elif defined(__APPLE__)
+   return (minor&0xffffff)|((major&0xff)<<24);
+-#elif defined(__FreeBSD__) || defined(__OpenBSD__)
++#elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__ravenbsd__)
+   return makedev(major, minor);
+ #else
+ #error

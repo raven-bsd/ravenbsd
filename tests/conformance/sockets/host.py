@@ -95,12 +95,17 @@ def main() -> int:
     rows: list[str] = []
     try:
         if args.monitor:
+            # The monitor appears only after the qtest image build. Under host load that
+            # build measured 290 s, so the window must cover the case budget, not the
+            # quiet-host boot time.
             args.port = discover_ports(
-                args.monitor, time.monotonic() + 30.0
+                args.monitor, time.monotonic() + 600.0
             )[23100]
         # The one-shot guest service starts before netd finishes the 10.0.2.15 lease;
         # wait for the boot to settle so the first hostfwd connection reaches the listener.
-        time.sleep(8.0)
+        # TCG boot to the netd NIC attach measures over 8 s on a loaded host; a retry that
+        # races the attach leaves aborted connections in the accept queue.
+        time.sleep(20.0)
         # Row 1: accept/getpeername. The guest acks after reading the row, so a
         # connection made before the service/listener is ready is retried instead
         # of being mistaken for the next row.
@@ -108,7 +113,7 @@ def main() -> int:
         for _ in range(300):
             try:
                 stream = connect(args.host, args.port)
-                stream.settimeout(1.0)
+                stream.settimeout(5.0)
                 local = stream.getsockname()[1]
                 stream.sendall(struct.pack("!BHH", 1, local, 0))
                 ack = stream.recv(1)
@@ -122,6 +127,8 @@ def main() -> int:
             time.sleep(0.1)
         if not accepted:
             raise RuntimeError("guest listener did not ack the accept row")
+        # Let the guest drain the aborted boot probes before the next row connects.
+        time.sleep(1.0)
         # Row 3: the guest shuts down its write side; we send PONG after its FIN.
         with connect(args.host, args.port) as stream:
             stream.settimeout(10.0)

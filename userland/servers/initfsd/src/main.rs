@@ -16,7 +16,6 @@ mod program {
     use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
-    use raven_initfs::Initfs;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
     use raven_proto_fs::{
         Call, CallRequest, CallResponse, OpenFlags, S_IFDIR, S_IFMT, Stat, StatFs,
@@ -190,17 +189,10 @@ mod program {
             raven_rt::eprintln!("initfsd: INITFS_HANDLE must be 1, got {value}");
             return 1;
         }
-        let image = match raven_rt::map_initfs() {
-            Ok(image) => image,
+        let initfs = match raven_rt::sys::map_initfs_verified() {
+            Ok(initfs) => initfs,
             Err(error) => {
                 raven_rt::eprintln!("initfsd: initfs map: {}", error.description());
-                return 1;
-            }
-        };
-        let initfs = match Initfs::parse(image) {
-            Ok(initfs) => initfs,
-            Err(_) => {
-                raven_rt::eprintln!("initfsd: invalid initfs");
                 return 1;
             }
         };

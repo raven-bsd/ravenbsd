@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "heap-batching"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 60
+boot_cmdline = "console=ttyS0 test-exit=1 selftest=heap"
+expect_exit = "success"
+
+[[expect]]
+regex = '^heap-batch: mapped=4194304 high-water=4194304 calls=\d+ frames=1024 lock-wait=\d+ lock-hold=\d+ fresh=\d+ single=0 protect=0 remove=0 page-flush=0 range-flush=\d+$'
+
+[[expect]]
+regex = '^selftest: heap ok used=\d+ free=\d+$'
