@@ -87,8 +87,10 @@ timeout_secs = 30
 send = "raven\n"
 delay_ms = 100
 
+# S805/K156: the prompt shares its line with the late service logs on the fast static
+# release image, so match the marker without anchors (the same fix as login-latency).
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 300
 
 [[step]]
@@ -104,7 +106,7 @@ send = "cd /\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
@@ -112,7 +114,7 @@ send = "ls -alh /\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
@@ -132,7 +134,7 @@ wait = '^uname$'
 timeout_secs = 30
 
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
@@ -144,7 +146,7 @@ wait = '^RavenBSD \S+ 0\.1 RavenBSD 0\.1 \(\S+\) #\d+: .+ x86_64$'
 timeout_secs = 30
 
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
@@ -160,7 +162,7 @@ wait = '^[0-9]+ [0-9]+ [0-9]+ [0-9]+ .+$'
 timeout_secs = 30
 
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
@@ -176,7 +178,7 @@ wait = '^ping: [1-9][0-9]* packets transmitted, [1-9][0-9]* received, 0% packet 
 timeout_secs = 60
 
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
