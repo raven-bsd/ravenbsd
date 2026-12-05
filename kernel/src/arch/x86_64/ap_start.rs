@@ -327,11 +327,16 @@ pub fn early_init() -> Result<(), ()> {
     Ok(())
 }
 
-/// Recalibrate the BSP LAPIC timer and return the periodic initial count.
+/// Return the periodic LAPIC initial count for the application processors.
 ///
-/// `timer::init` already calibrated once, but it does not publish the count. Stopping the timer
-/// here is safe: the scheduler has not started and interrupts are still disabled.
+/// `timer::init` calibrated the BSP timer and published the count; every AP shares that LAPIC
+/// bus clock, so reusing it avoids a second 10 ms PIT measurement on the boot path. The fallback
+/// remains for a bring-up path that reaches this before the timer is published.
 fn calibrate_timer() -> u32 {
+    let published = timer::lapic_initial_count();
+    if published != 0 {
+        return published;
+    }
     apic::timer_stop();
     let divisor = raven_timemath::lapic_divisor_bits(16).unwrap_or(0);
     apic::timer_set_divisor(divisor);

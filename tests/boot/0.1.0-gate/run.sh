@@ -216,7 +216,7 @@ fingerprint "$image"
 fingerprint "$code"
 
 summary=$out/summary.tsv
-printf 'run\tboot_ms\tcomplete_ms\tkernel_ms\tstartup_ms\texit\tlog\n' >"$summary"
+printf 'run\tboot_ms\tcomplete_ms\tkernel_ms\tstartup_ms\tload1\texit\tlog\n' >"$summary"
 boots=$out/boot-ms.txt
 completes=$out/complete-ms.txt
 kernels=$out/kernel-ms.txt
@@ -231,13 +231,19 @@ while [ "$run" -le "$runs" ]; do
     vars_run=$out/vars-$run.fd
     cp "$vars" "$vars_run"
     fingerprint "$vars_run"
+    load=$(cut -d' ' -f1 /proc/loadavg)
     result=0
     case "$arch" in
         x86_64)
             if [ "$accel" = kvm ]; then
                 accel_args="-enable-kvm -cpu host"
             else
-                accel_args="-accel tcg"
+                # The release login runs brush, whose startup takes the qualified entropy
+                # source that S790's GETRANDOM contract requires. QEMU's default `qemu64`
+                # model has no RDRAND, so GETRANDOM stays EAGAIN and the shell never reaches
+                # the prompt; `+rdrand` adds the one feature every x86-64 release target has.
+                # The DR-72 budgets stay unchanged.
+                accel_args="-accel tcg -cpu qemu64,+rdrand"
             fi
             # shellcheck disable=SC2086
             output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" \
@@ -251,9 +257,12 @@ while [ "$run" -le "$runs" ]; do
                 result=$?
             ;;
         aarch64)
+            # `max` carries RNDR, the qualified source S790's GETRANDOM contract requires;
+            # `cortex-a72` has no RNDR, so the release shell stays at the failed entropy
+            # contract and never reaches the prompt. The DR-72 budgets stay unchanged.
             output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" \
                 --timeout "$timeout_s" -- \
-                qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -m 512M \
+                qemu-system-aarch64 -M virt,gic-version=2 -cpu max -m 512M \
                 -smp "$smp" -serial @SERIAL@ -display none -monitor none -no-reboot \
                 -semihosting-config enable=on,target=native \
                 -drive "if=pflash,format=raw,readonly=on,file=$code" \
@@ -281,21 +290,21 @@ while [ "$run" -le "$runs" ]; do
             printf '%s\n' "$boot_ms" >>"$boots"
             printf '%s\n' "$complete_ms" >>"$completes"
             printf '%s\n' "$kernel_ms" >>"$kernels"
-            printf 'boot-gate: run=%s boot_ms=%s complete_ms=%s kernel_ms=%s startup_ms=%s kernel_id=%s\n' \
-                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$kernel_id"
-            printf '%s\t%s\t%s\t%s\t%s\t0\t%s\n' \
-                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$log" >>"$summary"
+            printf 'boot-gate: run=%s boot_ms=%s complete_ms=%s kernel_ms=%s startup_ms=%s load1=%s kernel_id=%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$kernel_id"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t0\t%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$log" >>"$summary"
             ;;
         *)
             failed=$((failed + 1))
             case "$boot_ms" in ''|*[!0-9]*) ;; *) printf '%s\n' "$boot_ms" >>"$boots" ;; esac
             case "$complete_ms" in ''|*[!0-9]*) ;; *) printf '%s\n' "$complete_ms" >>"$completes" ;; esac
             case "$kernel_ms" in ''|*[!0-9]*) ;; *) printf '%s\n' "$kernel_ms" >>"$kernels" ;; esac
-            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s complete_ms=%s kernel_ms=%s log=%s\n' \
-                "$run" "$result" "${boot_ms:-none}" "${complete_ms:-none}" "${kernel_ms:-none}" "$log" >&2
+            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s complete_ms=%s kernel_ms=%s load1=%s log=%s\n' \
+                "$run" "$result" "${boot_ms:-none}" "${complete_ms:-none}" "${kernel_ms:-none}" "$load" "$log" >&2
             [ -z "$output" ] || printf '%s\n' "$output" >&2
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$result" "$log" >>"$summary"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$result" "$log" >>"$summary"
             ;;
     esac
     run=$((run + 1))
