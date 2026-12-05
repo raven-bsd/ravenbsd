@@ -1369,7 +1369,7 @@ version = "3.13.5-2+deb13u5"
 url = "http://deb.debian.org/debian/pool/main/p/python3.13/python3.13_3.13.5.orig.tar.xz"
 sha256 = "93e583f243454e6e9e4588ca2c2662206ad961659863277afcdb96801647d640"
 tarball = "python3.13_3.13.5.orig.tar.xz"
-needs = []
+needs = ["bzip2", "libffi", "ncurses", "openssl", "readline", "sqlite", "xz-utils", "zlib"]
 optional = false
 stresses = "hundreds of probes: `ctypes`, `dlopen`, `locale`, `socket`, `fcntl`, `posix_spawn`, `getrandom`"
 configure = ["--with-build-python=python3.13", "--enable-ipv6", "ac_cv_file__dev_ptmx=yes", "ac_cv_file__dev_ptc=no"]
