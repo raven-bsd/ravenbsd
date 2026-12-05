@@ -104,6 +104,7 @@ BUILD_BIN = {
     "bzip2": "src/bzip2",
     "dnsmasq": "src/src/dnsmasq",
     "haproxy": "src/haproxy",
+    "ksh": "src/arch/ravenbsd.i386-64/bin/ksh",
     "lz4": "src/programs/lz4",
     "nginx": "src/objs/nginx",
     "onetrue-awk": "src/a.out",
@@ -451,6 +452,18 @@ def script_interp(path: Path) -> str | None:
     return match.group(1) if match else None
 
 
+def script_program(path: Path) -> str | None:
+    """Return the program named after a `#!/usr/bin/env` shebang."""
+    try:
+        first = path.read_bytes().split(b"\n", 1)[0].decode("utf-8", "replace")
+    except OSError:
+        return None
+    parts = first.split()
+    if len(parts) >= 2 and parts[0].startswith("#!") and parts[1].endswith("/env"):
+        return parts[2] if len(parts) >= 3 else None
+    return None
+
+
 def exec_files(folder: Path) -> list[Path]:
     if not folder.is_dir():
         return []
@@ -488,7 +501,12 @@ def find_binary(name: str) -> Path | None:
         if not base.is_dir():
             continue
         for root, dirs, files in os.walk(base):
-            dirs[:] = [d for d in dirs if d not in {".git", "target", "tests"}]
+            dirs[:] = [
+                d
+                for d in dirs
+                if d not in {".git", "target", "tests"}
+                and not (Path(root).name == "arch" and d.startswith("linux."))
+            ]
             if len(Path(root).relative_to(base).parts) > 4:
                 dirs[:] = []
             for entry in files:
@@ -796,7 +814,12 @@ def stage_group(
                 row["interp"] = interp
                 interpreter: Path | None = None
                 interp_path = interp
-                if interp is not None and interp.endswith("/perl"):
+                if interp is not None and interp.endswith("/env"):
+                    program = script_program(source)
+                    if program in {"bash", "sh"}:
+                        interpreter = find_binary("bash")
+                        interp_path = "/bin/bash"
+                elif interp is not None and interp.endswith("/perl"):
                     interpreter = find_binary("perl")
                     interp_path = "/usr/bin/perl"
                 elif interp is not None and interp.endswith("bash"):
