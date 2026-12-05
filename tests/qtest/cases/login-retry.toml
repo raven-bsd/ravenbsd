@@ -15,7 +15,9 @@ profile = "release"
 timeout_secs = 420
 pre = ["cargo xtask build brush --arch x86_64"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+# S805/K156: the static release brush needs a qualified entropy source under TCG, the same
+# arm as login-latency. Without RDRAND qemu64 never reaches the shell prompt.
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
