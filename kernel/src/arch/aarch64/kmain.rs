@@ -11,6 +11,7 @@
 
 use raven_bootinfo::BootInfo;
 
+use crate::arch::aarch64::boottime::StageTimer;
 use crate::arch::aarch64::{fdt, gic, irq, timer};
 use crate::cmdline::CmdLine;
 use crate::{boot, kprintln, log, memory, sync, time};
@@ -22,6 +23,7 @@ use crate::{boot, kprintln, log, memory, sync, time};
 /// `boot` must be a valid HHDM virtual pointer to a loader-built `raven_bootinfo::BootInfo`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
+    let entry = timer::read_counter();
     crate::arch::serial::init();
     // HDMI1: start the HDMI display console before the first banner line. It fails closed to
     // UART-only when the mailbox or the firmware property response is unavailable.
@@ -57,16 +59,21 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
     if platform.is_raspberry_pi() && platform.fallback {
         kprintln!("platform: Pi 4 fallback for a missing device-tree node");
     }
-    {
+    let boottime = {
         let initial_cmdline = CmdLine::parse(data.cmdline);
         log::init(initial_cmdline.loglevel());
         log::set_test_exit(initial_cmdline.test_exit());
-    }
+        initial_cmdline.flag("boottime")
+    };
+    let mut stages = StageTimer::new(boottime, entry);
+    // Entry, DTB parse and command-line parse, up to the point where the flag is known.
+    stages.mark("entry");
 
     if let Err(error) = memory::frame::init(data.info.hhdm_offset, data.memory_map) {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }
+    stages.mark("frame");
     let boot_info = match memory::paging::init(&data) {
         Ok(boot_info) => boot_info,
         Err(error) => {
@@ -74,31 +81,38 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
             boot::exit_qemu(0x11);
         }
     };
+    stages.mark("paging");
     if let Err(error) = memory::heap::init() {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }
+    stages.mark("heap");
     // The Pi device windows are mapped only after the kernel's own tables and MMIO window exist.
     #[cfg(raven_pi4)]
     crate::arch::aarch64::pi4::map_platform_devices();
     crate::driver::init_aarch64(platform.gicd, platform.gicc, platform.uart);
+    stages.mark("driver");
     crate::initfs::init();
+    stages.mark("initfs");
     if let Err(error) = crate::sched::init() {
         kprintln!("kernel: scheduler init failed: {error:?}");
         boot::exit_qemu(0x11);
     }
+    stages.mark("sched");
 
     // GICv2 and the generic timer. The frames are mapped through the uncached MMIO window.
     if let Err(error) = gic::init(platform.gicd, platform.gicc) {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }
+    stages.mark("gic");
     // K166: route the PL011 receive line before interrupts are enabled, so DEBUG_READ and
     // consd's UART reader can receive login input on aarch64.
     match fdt::uart_irq(&platform) {
         Some(uart_irq) => crate::arch::aarch64::console::init(uart_irq),
         None => kprintln!("console: no PL011 interrupt id; DEBUG_READ stays empty"),
     }
+    stages.mark("console");
     let frequency = match timer::init(platform.timer_ppi) {
         Ok(frequency) => frequency,
         Err(error) => {
@@ -112,9 +126,11 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }
+    stages.mark("timer");
     // Start the application processors after the GIC, timer and scheduler are ready. The BSP
     // keeps interrupts masked until the APs have published their online state.
     crate::sched::smp::platform_init();
+    stages.mark("smp");
     kprintln!("time: generic timer {} MHz", frequency / 1_000_000);
     kprintln!("timer: {} Hz", timer::HZ);
 
@@ -139,6 +155,7 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
             kprintln!("board: {model}");
         }
         boot::print_banner(&printable);
+        stages.mark("banner");
         if let Err(error) = crate::process::start_init(&cmdline) {
             kprintln!("kernel: error: {error}");
             boot::exit_qemu(0x11);

@@ -8,6 +8,14 @@
 name = "release"
 extends = "shell"
 
+[image]
+# The DR-72 boot-time gate builds this profile as the release image on aarch64 as well as
+# x86_64. Without the opt-in, `build::image_build_release` embeds `kernel-debug.elf` and
+# `loader-debug.efi` on aarch64 (`is_release_image_profile` lists only x86_64/release and
+# aarch64/pi4-release), which measured 4494-7633 ms kernel startup instead of the release
+# 733-1830 ms.
+release = true
+
 [initfs]
 release = true
 dynamic = true
