@@ -152,21 +152,45 @@ fn write(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
             return Err(Errno::EBADF);
         }
         caller.handles.lock().get(handle, Rights::WRITE)?;
-        return crate::process::pipe::write(
+        let result = crate::process::pipe::write(
             &end,
             raven_usercopy::UserSlice::new(frame.rsi, frame.rdx)?,
         );
+        if let Err(Errno::EFAULT) = result {
+            crate::kprintln!(
+                "S870-WRITE-EFAULT pipe addr=0x{:x} len=0x{:x}",
+                frame.rsi,
+                frame.rdx
+            );
+        }
+        return result;
     }
     if let Object::Duplex(end) = object {
         caller.handles.lock().get(handle, Rights::WRITE)?;
-        return crate::process::duplex::write(
+        let result = crate::process::duplex::write(
             &end,
             raven_usercopy::UserSlice::new(frame.rsi, frame.rdx)?,
         );
+        if let Err(Errno::EFAULT) = result {
+            crate::kprintln!(
+                "S870-WRITE-EFAULT duplex addr=0x{:x} len=0x{:x}",
+                frame.rsi,
+                frame.rdx
+            );
+        }
+        return result;
     }
     let file = ipc::file_from_handle(caller, handle, Rights::WRITE)?;
     crate::process::tty::check_access(caller, &file, true)?;
-    router::write(caller, &file, frame.rsi, frame.rdx)
+    let result = router::write(caller, &file, frame.rsi, frame.rdx);
+    if let Err(Errno::EFAULT) = result {
+        crate::kprintln!(
+            "S870-WRITE-EFAULT scheme addr=0x{:x} len=0x{:x}",
+            frame.rsi,
+            frame.rdx
+        );
+    }
+    result
 }
 
 /// `pread(handle, buffer, len, offset) -> bytes` (PG-22).
