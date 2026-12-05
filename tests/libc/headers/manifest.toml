@@ -2128,3 +2128,31 @@ owner = "K601"
 status = "owned"
 standalone = true
 ring = 2
+
+[[header]]
+path = "scsi/scsi.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "scsi/sg.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/ptrace.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2
+
+[[header]]
+path = "sys/vt.h"
+owner = "K601"
+status = "owned"
+standalone = true
+ring = 2

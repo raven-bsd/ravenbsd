@@ -1980,6 +1980,23 @@ RAVEN_1.0 {
 		lchflags;
 		# --- K641 single-threaded flag ---
 		__libc_single_threaded;
+		# --- K600-LIBC package compatibility surface ---
+		directio;
+		getpagesizes;
+		klogctl;
+		__libc_free;
+		mount;
+		pthread_set_name_np;
+		ptrace;
+		reboot;
+		swapoff;
+		swapon;
+		sync_file_range;
+		__tls_get_addr;
+		ulimit;
+		umount;
+		umount2;
+		vmsplice;
 };
 
 RAVENprivate_1.0 {
@@ -2015,4 +2032,7 @@ RAVENprivate_1.0 {
 		__rl_tz_load_impl;
 		# --- K25a private aliases ---
 		errno_location;
+		# --- K600-LIBC package compatibility private targets ---
+		__raven_va_ptrace;
+		__raven_va_ulimit;
 };

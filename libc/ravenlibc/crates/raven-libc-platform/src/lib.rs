@@ -82,6 +82,6 @@ mod stubs_tests;
 pub use backend::{FakeSys, PendingCall, RealSys, SysBackend};
 pub use fd::OfdKind;
 pub use lock::{Lock, NoLock};
-pub use platform::Platform;
+pub use platform::{Platform, TimeUpdate, decode_time};
 pub use raven_abi::errno::Errno;
 pub use raven_abi::types::Handle;

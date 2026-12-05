@@ -65,9 +65,9 @@ fn generated_defines_and_errno_parity() {
     assert_eq!(defines.get("EPERM").map(String::as_str), Some("1"));
     assert_eq!(defines.get("O_LARGEFILE").map(String::as_str), Some("0"));
     let (numbers, aliases) = errno_parity().expect("errno");
-    // FreeBSD 1..97 plus EWOULDBLOCK and ENOTSUP, both emitted with their
-    // donor number instead of a separate alias slot.
-    assert_eq!(numbers, 99);
+    // FreeBSD 1..97 plus EWOULDBLOCK and ENOTSUP, plus the K631 Solaris/STREAMS
+    // ETIME and EBADFD extensions, all emitted with explicit numbers.
+    assert_eq!(numbers, 101);
     assert_eq!(aliases, 0);
 }
 
