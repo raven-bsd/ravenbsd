@@ -295,7 +295,42 @@ def main(argv):
         )
         return 0
 
-    return fail(f"stall injection outcome not verified: driver exit {status} evidence={out}")
+    heartbeat = heartbeat_check(out, events, inputs)
+    cleanup = cleanup_check(out)
+    after = git_status()
+    stalls = [event for event in events if event.get("event") == "stall"]
+    last = stalls[-1] if stalls else {}
+    checks = {
+        "heartbeat": heartbeat,
+        "cleanup": cleanup,
+        "outside_writes": before != after,
+        "stall": {
+            "events": len(stalls),
+            "threshold_s": last.get("threshold_s"),
+            "last_cycle": last.get("last_cycle"),
+            "gap_s": last.get("gap_s"),
+        },
+    }
+    write_evidence(out, args, inputs, head, status, summary, checks)
+    write_manifest(out)
+    if status == 0:
+        return fail(f"driver exited 0; the injected stall was not detected evidence={out}")
+    if summary is None or summary.get("result") != "stall":
+        return fail(f"driver did not report a stall: exit {status} summary={summary and summary.get('result')} evidence={out}")
+    if not stalls:
+        return fail(f"stall event missing from soak.jsonl evidence={out}")
+    if last.get("threshold_s") != inputs["stall"] or last.get("last_cycle") != inputs["stall_after"]:
+        return fail(f"stall event does not name the configured state: {last} evidence={out}")
+    if cleanup["orphan"]:
+        return fail(f"child process left behind: {cleanup} evidence={out}")
+    if checks["outside_writes"]:
+        return fail(f"worktree changed outside the evidence directory evidence={out}")
+    print(
+        "soak-readiness: stall injection PASS "
+        f"detected=yes threshold={inputs['stall']}s last_cycle={last.get('last_cycle')} "
+        f"gap={last.get('gap_s')}s cleanup=pass orphan=none outside_writes=none evidence={out}"
+    )
+    return 0
 
 
 if __name__ == "__main__":
