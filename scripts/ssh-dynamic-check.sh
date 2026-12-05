@@ -167,13 +167,16 @@ check_library() {
 }
 
 # A staged binary read out of a UFS image, so the assertion covers the image
-# content and not only the build output.
+# content and not only the build output. Sets `staged_file` on success.
+staged_file=
 staged() {
-    ufs-inject --offset "$offset" --size "$size" "$image" cat "$1" > "$tmp/$2" 2>"$tmp/$2.err" || {
+    staged_file=
+    if ! ufs-inject --offset "$offset" --size "$size" "$image" cat "$1" \
+        > "$tmp/$2" 2>"$tmp/$2.err"; then
         bad "$1: cannot read from $image"
         return 1
-    }
-    echo "$tmp/$2"
+    fi
+    staged_file=$tmp/$2
 }
 
 # OpenSSH links libcrypto only: CHANNELLIBS is `-lcrypto` and libssl is not a
@@ -209,17 +212,25 @@ if [ -n "$image" ]; then
         PATH="$tmp/bin:$PATH"
         export PATH
     }
-    for program in bin/ssh bin/sshd bin/ssh-keygen libexec/sshd-session libexec/sshd-auth; do
-        base=${program##*/}
-        if file=$(staged "/$program" "$base"); then
-            check_program "$base (image)" "$file"
+    for pair in "/sbin/sshd:sshd" "/bin/ssh:ssh" "/bin/ssh-keygen:ssh-keygen" \
+        "/usr/libexec/sshd-session:sshd-session" "/usr/libexec/sshd-auth:sshd-auth"; do
+        path=${pair%%:*}
+        base=${pair##*:}
+        if staged "$path" "$base"; then
+            check_program "$base (image)" "$staged_file"
         fi
     done
     for library in libcrypto.so.3 libssl.so.3; do
-        if file=$(staged "/lib/$library" "$library"); then
-            check_library "$library (image)" "$file" "$library"
+        if staged "/lib/$library" "$library"; then
+            check_library "$library (image)" "$staged_file" "$library"
         fi
     done
+    if ufs-inject --offset "$offset" --size "$size" "$image" \
+        stat /libexec/ld-elf.so.1 >/dev/null 2>&1; then
+        ok "image: /libexec/ld-elf.so.1 staged"
+    else
+        bad "image: /libexec/ld-elf.so.1 is not staged"
+    fi
 fi
 
 echo "ssh-dynamic-check: $PASS passed, $FAIL failed"
