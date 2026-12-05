@@ -148,9 +148,6 @@ impl DmaBuffer {
     }
 
     /// Physical address of byte `offset` inside the buffer.
-    // The raw 0x77 dispatcher seam is reviewer-owned (kernel/src/syscall/mod.rs is reserved by
-    // S755), so `dma_sync` and this helper have no caller until that path lands.
-    #[allow(dead_code)]
     pub fn physical_at(&self, offset: u64) -> Option<u64> {
         let page = offset.checked_div(frame::PAGE_SIZE)?;
         let within = offset.checked_rem(frame::PAGE_SIZE)?;
@@ -720,8 +717,6 @@ pub fn dma_info(frame: &SyscallFrame) -> Result<usize, Errno> {
 }
 
 /// Validate the `dma_sync` byte range and operation against a buffer.
-// The raw 0x77 dispatcher seam is reviewer-owned; see `dma_sync`.
-#[allow(dead_code)]
 fn validate_dma_sync(buffer_len: u64, offset: u64, len: u64, op: u32) -> Result<(), Errno> {
     let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
     if end > buffer_len {
@@ -740,9 +735,6 @@ fn validate_dma_sync(buffer_len: u64, offset: u64, len: u64, op: u32) -> Result<
 /// aarch64 cleans (`TO_DEVICE`), invalidates (`FROM_DEVICE`) or cleans and invalidates
 /// (`BIDIRECTIONAL`) the data cache over the range; x86-64 is coherent and needs a compiler
 /// barrier only.
-// The raw 0x77 dispatcher seam is reviewer-owned: kernel/src/syscall/mod.rs is reserved by the
-// live S755 work, so the reviewer adds the one-line dispatch after that reservation is released.
-#[allow(dead_code)]
 pub fn dma_sync(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let handle = Handle(frame.rdi as u32);
