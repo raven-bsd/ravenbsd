@@ -26,6 +26,7 @@ pub mod procbackend;
 pub mod ret;
 pub mod sockaddr;
 pub mod tcbbuf;
+pub mod unbounded_sink;
 
 /// Serialises the tests that read and write the one process-wide `errno` cell.
 #[cfg(test)]
