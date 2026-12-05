@@ -68,6 +68,14 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     exit_qemu(0x11)
 }
 
+/// Print one loader-stage TSC delta (temporary S805 profiling).
+#[cfg(target_os = "uefi")]
+fn stage_tick(last: &mut u64, name: &str) {
+    let now = handoff::read_counter();
+    serial::log(format_args!("S805-LSTAGE {name} {}", now.wrapping_sub(*last)));
+    *last = now;
+}
+
 #[cfg(target_os = "uefi")]
 #[uefi::entry]
 fn main() -> uefi::Status {
@@ -122,6 +130,7 @@ struct Prepared {
 
 #[cfg(target_os = "uefi")]
 fn run() -> Result<(), String> {
+    let mut stage_last = handoff::read_counter();
     let mut primary = FileSystem::new(
         boot::get_image_file_system(boot::image_handle())
             .map_err(|error| format!("cannot open the boot volume: {error}"))?,
@@ -130,6 +139,7 @@ fn run() -> Result<(), String> {
     for warning in &warnings {
         serial::log(format_args!("warning: {warning}"));
     }
+    stage_tick(&mut stage_last, "config");
 
     // An A/B slot store may be the boot volume itself or a second FAT volume attached to the
     // machine (the QEMU rollback fixture). The legacy single-slot image has no slot keys.
@@ -145,6 +155,7 @@ fn run() -> Result<(), String> {
             serial::log(format_args!("warning: {warning}"));
         }
     }
+    stage_tick(&mut stage_last, "slot-scan");
     let filesystem = slot_store.as_mut().unwrap_or(&mut primary);
 
     let (kernel, initfs_bytes) = if config.has_slot_config {
@@ -156,9 +167,11 @@ fn run() -> Result<(), String> {
             image::load(&kernel_bytes).map_err(|error| format!("cannot load kernel: {error}"))?;
         (kernel, initfs_bytes)
     };
+    stage_tick(&mut stage_last, "read-files");
 
     let verbose = config.log_level == config::LogLevel::Debug;
     let prepared = prepare(kernel, &initfs_bytes, &config.cmdline, verbose)?;
+    stage_tick(&mut stage_last, "prepare");
 
     drop(initfs_bytes);
     drop(config);
@@ -170,7 +183,8 @@ fn run() -> Result<(), String> {
     // the kernel needs was allocated before this call; after it returns the loader only uses
     // memory it already owns and the final memory map it returns.
     let memory_map = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
-    finish(prepared, &memory_map)
+    stage_tick(&mut stage_last, "exit-boot-services");
+    finish(prepared, &memory_map, &mut stage_last)
 }
 
 #[cfg(target_os = "uefi")]
@@ -420,7 +434,7 @@ fn prepare(
 }
 
 #[cfg(target_os = "uefi")]
-fn finish(prepared: Prepared, memory_map: &MemoryMapOwned) -> ! {
+fn finish(prepared: Prepared, memory_map: &MemoryMapOwned, stage_last: &mut u64) -> ! {
     let Prepared {
         kernel,
         initfs,
@@ -455,6 +469,7 @@ fn finish(prepared: Prepared, memory_map: &MemoryMapOwned) -> ! {
         }
         descriptors.push(*descriptor);
     }
+    stage_tick(stage_last, "descriptors");
 
     let tracked = [
         PhysRange {
@@ -470,6 +485,7 @@ fn finish(prepared: Prepared, memory_map: &MemoryMapOwned) -> ! {
     if let Err(error) = raven_bootinfo::validate_memory_map(&regions) {
         fail(format_args!("converted memory map is invalid: {error:?}"));
     }
+    stage_tick(stage_last, "memmap");
     if !kernel.virt_base.is_multiple_of(paging::PAGE_SIZE)
         || !kernel.phys_base.is_multiple_of(paging::PAGE_SIZE)
     {
@@ -521,6 +537,7 @@ fn finish(prepared: Prepared, memory_map: &MemoryMapOwned) -> ! {
     if verbose {
         serial::log(format_args!("page tables: built"));
     }
+    stage_tick(stage_last, "page-tables");
 
     let info = bootinfo::assemble(bootinfo::BootInfoParts {
         kernel_phys_base: kernel.phys_base,
@@ -563,6 +580,7 @@ fn finish(prepared: Prepared, memory_map: &MemoryMapOwned) -> ! {
     core::mem::forget(map_buffers);
     core::mem::forget(kernel);
 
+    stage_tick(stage_last, "bootinfo");
     if verbose {
         serial::log(format_args!("jumping to kernel entry {entry:#x}"));
     }
