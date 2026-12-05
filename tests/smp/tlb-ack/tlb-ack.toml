@@ -17,7 +17,14 @@ arch = "aarch64"
 profile = "release"
 timeout_secs = 240
 boot_cmdline = "console=ttyAMA0 test-exit=1"
-qemu_extra = ["-smp", "4"]
+# S799: the release userland needs a qualified pool before brush starts (S790 refuses weak
+# jitter and GETRANDOM returns EAGAIN, so the shell's getrandom never returns). The modern
+# virtio-mmio transport is selected explicitly, the same device S799's release case uses.
+qemu_extra = [
+    "-smp", "4",
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
 expect_exit = "success"
 
 [[expect]]
