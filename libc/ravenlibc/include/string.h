@@ -106,18 +106,17 @@ void *memmem(const void *, size_t, const void *, size_t);
 #endif
 
 /*
- * RavenBSD: the exported symbol is the XSI `int` form (doc 01 3.6). Under _GNU_SOURCE the name
- * redirects to `__gnu_strerror_r`, which returns `char *` and always fills the buffer.
+ * RavenBSD: the exported symbol is the XSI `int` form (doc 01 3.6). It is the
+ * only `strerror_r`: FreeBSD and musl publish this POSIX signature in every
+ * mode, and autoconf/gnulib probe that exported symbol's return type. A
+ * `_GNU_SOURCE` macro rename would make the probe believe the symbol returns
+ * `char *` and then fail in `#undef strerror_r` replacements (gettext).
  */
 #if __POSIX_VISIBLE >= 200112 || __XSI_VISIBLE || __BSD_VISIBLE
 int strerror_r(int, char *, size_t);
 #endif
 #if __BSD_VISIBLE
 int __xpg_strerror_r(int, char *, size_t);
-#endif
-#if defined(_GNU_SOURCE)
-#define strerror_r __gnu_strerror_r
-char *__gnu_strerror_r(int, char *, size_t);
 #endif
 
 /*
