@@ -176,6 +176,17 @@ fingerprint() {
     printf '%s\t%s\n' "$(sha256sum "$1" | awk '{print $1}')" "$1" >>"$artifact"
 }
 
+# The boot-time rows are sensitive to the host CPU frequency: a thermally
+# throttled cpu0 inflates every stage. Record it next to the load for each run.
+cpu0_mhz() {
+    rate_file=/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
+    if [ -r "$rate_file" ]; then
+        awk '{printf "%.0f", $1 / 1000}' "$rate_file"
+        return
+    fi
+    awk '/^cpu MHz/ {printf "%.0f", $4; exit}' /proc/cpuinfo
+}
+
 case "$arch" in
     x86_64)
         command -v qemu-system-x86_64 >/dev/null 2>&1 ||
@@ -216,7 +227,7 @@ fingerprint "$image"
 fingerprint "$code"
 
 summary=$out/summary.tsv
-printf 'run\tboot_ms\tcomplete_ms\tkernel_ms\tstartup_ms\tload1\texit\tlog\n' >"$summary"
+printf 'run\tboot_ms\tcomplete_ms\tkernel_ms\tstartup_ms\tload1\tcpu0_mhz\texit\tlog\n' >"$summary"
 boots=$out/boot-ms.txt
 completes=$out/complete-ms.txt
 kernels=$out/kernel-ms.txt
@@ -232,6 +243,7 @@ while [ "$run" -le "$runs" ]; do
     cp "$vars" "$vars_run"
     fingerprint "$vars_run"
     load=$(cut -d' ' -f1 /proc/loadavg)
+    cpu0=$(cpu0_mhz)
     result=0
     case "$arch" in
         x86_64)
@@ -290,21 +302,21 @@ while [ "$run" -le "$runs" ]; do
             printf '%s\n' "$boot_ms" >>"$boots"
             printf '%s\n' "$complete_ms" >>"$completes"
             printf '%s\n' "$kernel_ms" >>"$kernels"
-            printf 'boot-gate: run=%s boot_ms=%s complete_ms=%s kernel_ms=%s startup_ms=%s load1=%s kernel_id=%s\n' \
-                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$kernel_id"
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t0\t%s\n' \
-                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$log" >>"$summary"
+            printf 'boot-gate: run=%s boot_ms=%s complete_ms=%s kernel_ms=%s startup_ms=%s load1=%s cpu0_mhz=%s kernel_id=%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$cpu0" "$kernel_id"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t0\t%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$cpu0" "$log" >>"$summary"
             ;;
         *)
             failed=$((failed + 1))
             case "$boot_ms" in ''|*[!0-9]*) ;; *) printf '%s\n' "$boot_ms" >>"$boots" ;; esac
             case "$complete_ms" in ''|*[!0-9]*) ;; *) printf '%s\n' "$complete_ms" >>"$completes" ;; esac
             case "$kernel_ms" in ''|*[!0-9]*) ;; *) printf '%s\n' "$kernel_ms" >>"$kernels" ;; esac
-            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s complete_ms=%s kernel_ms=%s load1=%s log=%s\n' \
-                "$run" "$result" "${boot_ms:-none}" "${complete_ms:-none}" "${kernel_ms:-none}" "$load" "$log" >&2
+            printf 'boot-gate: run=%s FAILED exit=%s boot_ms=%s complete_ms=%s kernel_ms=%s load1=%s cpu0_mhz=%s log=%s\n' \
+                "$run" "$result" "${boot_ms:-none}" "${complete_ms:-none}" "${kernel_ms:-none}" "$load" "$cpu0" "$log" >&2
             [ -z "$output" ] || printf '%s\n' "$output" >&2
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$result" "$log" >>"$summary"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$run" "$boot_ms" "$complete_ms" "$kernel_ms" "$startup_ms" "$load" "$cpu0" "$result" "$log" >>"$summary"
             ;;
     esac
     run=$((run + 1))
