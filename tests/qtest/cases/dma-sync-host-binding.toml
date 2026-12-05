@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# DMA1-R04: the FreeBSD host `bus_dmamap_sync` reaches the raw 0x77 DMA_SYNC
+# contract. The host reports a failed sync once; the forbid rule makes a broken or
+# missing dispatcher red instead of silently passing the DMA round trip.
+
+name = "dma-sync-host-binding"
+arch = "x86_64"
+profile = "devd-test"
+timeout_secs = 300
+pre = ["sh tests/freebsd-host/build.sh"]
+initfs = "build/fixtures/freebsd-host/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-drive", "if=none,id=sdimg,format=raw,file=build/fixtures/freebsd-host/disk.img",
+    "-device", "sdhci-pci,addr=0x4",
+    "-device", "sd-card,drive=sdimg",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^freebsd-host-sd: probe ok desc=Generic SD HCI$'
+
+[[expect]]
+regex = '^freebsd-host-sd: block0 sha256=c9d8e3352f9f790d8b0be13cb1c18ed7963009888be04acc065ee5efbd934076$'
+
+[[expect]]
+regex = '^freebsd-host-sd: pass$'
+
+[[forbid]]
+regex = 'freebsd-host: dma sync op=[0-9]+ failed'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
