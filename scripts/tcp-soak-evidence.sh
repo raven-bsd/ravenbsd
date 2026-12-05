@@ -36,6 +36,9 @@ stall=300
 port=
 out_root=build/tcp-soak
 image=
+arch=x86_64
+smp=4
+accel=auto
 target=
 
 usage() {
@@ -52,6 +55,9 @@ usage: sh scripts/tcp-soak-evidence.sh --check
   --collect RUN_DIR   collect evidence for an already finished run directory
   --verify FILE       re-hash the artifacts recorded in EVIDENCE_JSON;
                       exit non-zero on any missing file or hash mismatch
+  --arch A            x86_64 or aarch64 (default x86_64)
+  --smp N             guest CPUs: 1, 2 or 4 (default 4)
+  --accel A           kvm, tcg or auto (default auto)
   --duration S        workload duration in seconds (default 600)
   --interval S        seconds between cycles (default 10)
   --stall S           runner-level no-progress threshold in seconds
@@ -59,7 +65,11 @@ usage: sh scripts/tcp-soak-evidence.sh --check
                       stall threshold
   --port P            guest echo port (default 7000)
   --out DIR           log root (default build/tcp-soak)
-  --image PATH        case-specific image (default build/tcp-soak/image.img)
+  --image PATH        case-specific image (default build/tcp-soak/image-<arch>.img)
+
+The 24 h owner run for one cell, with the hashed evidence manifest, is:
+  timeout 90000 sh scripts/tcp-soak-evidence.sh --run --accel kvm --smp 4 \
+      --duration 86400 --interval 30 --stall 300
 EOF
 }
 
@@ -74,6 +84,9 @@ while [ "$#" -gt 0 ]; do
         --run) mode=run; shift ;;
         --collect) [ "$#" -ge 2 ] || die "--collect needs RUN_DIR"; mode=collect; target=$2; shift 2 ;;
         --verify) [ "$#" -ge 2 ] || die "--verify needs EVIDENCE_JSON"; mode=verify; target=$2; shift 2 ;;
+        --arch) [ "$#" -ge 2 ] || die "--arch needs a value"; arch=$2; shift 2 ;;
+        --smp) [ "$#" -ge 2 ] || die "--smp needs a value"; smp=$2; shift 2 ;;
+        --accel) [ "$#" -ge 2 ] || die "--accel needs a value"; accel=$2; shift 2 ;;
         --duration) [ "$#" -ge 2 ] || die "--duration needs a value"; duration=$2; shift 2 ;;
         --interval) [ "$#" -ge 2 ] || die "--interval needs a value"; interval=$2; shift 2 ;;
         --stall) [ "$#" -ge 2 ] || die "--stall needs a value"; stall=$2; shift 2 ;;
@@ -89,6 +102,18 @@ case $duration in ''|*[!0-9]*) die "duration must be a positive integer: $durati
 case $interval in ''|*[!0-9]*) die "interval must be a positive integer: $interval" ;; esac
 [ "$duration" -gt 0 ] || die "duration must be positive"
 [ "$interval" -gt 0 ] || die "interval must be positive"
+case $arch in
+    x86_64|aarch64) ;;
+    *) die "arch must be x86_64 or aarch64: $arch" ;;
+esac
+case $smp in
+    1|2|4) ;;
+    *) die "smp must be 1, 2 or 4: $smp" ;;
+esac
+case $accel in
+    auto|kvm|tcg) ;;
+    *) die "accel must be kvm, tcg or auto: $accel" ;;
+esac
 
 case $mode in
     check)
@@ -100,7 +125,7 @@ case $mode in
         echo "tcp-soak-evidence: check PASS (python3, collector selftest, K285 driver selftest)"
         ;;
     run)
-        args="--run --duration $duration --interval $interval --stall $stall --out $out_root"
+        args="--run --arch $arch --smp $smp --accel $accel --duration $duration --interval $interval --stall $stall --out $out_root"
         [ -n "$port" ] && args="$args --port $port"
         [ -n "$image" ] && args="$args --image $image"
         # shellcheck disable=SC2086
