@@ -9,7 +9,7 @@
 //! object with leaked local buffers and a fake bus base, so bounds and alignment are exercised
 //! without a board.
 
-use crate::{Buffer, Seam, SeamError};
+use crate::{Buffer, DmaSyncOp, Seam, SeamError};
 use raven_driver::{AccessError, DmaRegion, MmioRegion};
 use raven_genet::regs;
 
@@ -105,10 +105,23 @@ impl PlatformLayout {
     }
 }
 
+/// Require the cached, sync-maintained DMA domain the Pi 4 GENET path needs.
+///
+/// A non-cacheable window can only be used as a documented fallback by a caller that can prove
+/// no cache maintenance is needed; the board GENET path fails closed instead of running a cached
+/// ring without sync boundaries.
+pub fn require_cached_dma(flags: u32) -> Result<(), SeamError> {
+    if flags & raven_abi::syscall::DMA_INFO_SYNC_REQUIRED == 0 {
+        return Err(SeamError::Uncached);
+    }
+    Ok(())
+}
+
 /// The real board seam.
 pub struct PlatformSeam {
     mmio: MmioRegion,
     dma: DmaRegion,
+    dma_handle: raven_abi::types::Handle,
     layout: PlatformLayout,
 }
 
@@ -120,7 +133,12 @@ impl PlatformSeam {
         layout: PlatformLayout,
     ) -> Result<Self, SeamError> {
         layout.validate(dma.len())?;
-        Ok(Self { mmio, dma, layout })
+        Ok(Self {
+            mmio,
+            dma,
+            dma_handle: raven_abi::types::Handle::NONE,
+            layout,
+        })
     }
 
     /// The pool layout.
@@ -164,15 +182,18 @@ impl PlatformSeam {
         if dma_info.len < dma_len as u64 {
             return Err(SeamError::Bounds);
         }
+        require_cached_dma(dma_info.flags)?;
         let mmio_window =
             raven_rt::map_mmio_mut(mmio_handle, mmio_len).map_err(|_| SeamError::Bounds)?;
         let dma_window =
             raven_rt::map_mmio_mut(dma_handle, dma_len).map_err(|_| SeamError::Bounds)?;
-        Self::new(
+        let mut seam = Self::new(
             MmioRegion::new(mmio_window),
             DmaRegion::new(dma_window, dma_info.bus_addr),
             layout,
-        )
+        )?;
+        seam.dma_handle = dma_handle;
+        Ok(seam)
     }
 }
 
@@ -197,6 +218,26 @@ impl Seam for PlatformSeam {
             bus_addr: self.layout.tx_bus_address(self.dma.bus_address(), index)?,
             len: self.layout.buffer_len,
         })
+    }
+
+    fn dma_sync(&mut self, bus_addr: u64, len: usize, op: DmaSyncOp) -> Result<(), SeamError> {
+        let offset = bus_addr
+            .checked_sub(self.dma.bus_address())
+            .ok_or(SeamError::Bounds)?;
+        let offset = usize::try_from(offset).map_err(|_| SeamError::Bounds)?;
+        if len == 0
+            || offset
+                .checked_add(len)
+                .is_none_or(|end| end > self.dma.len())
+        {
+            return Err(SeamError::Bounds);
+        }
+        #[cfg(target_os = "none")]
+        raven_rt::dma_sync(self.dma_handle, offset as u64, len as u64, op.abi())
+            .map_err(|_| SeamError::Io)?;
+        #[cfg(not(target_os = "none"))]
+        let _ = (offset, self.dma_handle, op);
+        Ok(())
     }
 
     fn delay_us(&mut self, microseconds: u32) {

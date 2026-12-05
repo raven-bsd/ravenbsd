@@ -128,3 +128,39 @@ fn the_seam_reports_its_layout_and_dma_length() {
     assert_eq!(seam.layout(), PlatformLayout::pi4_default());
     assert_eq!(seam.dma_len(), 0x10_0000);
 }
+
+#[test]
+fn the_pi4_path_requires_a_cached_sync_domain() {
+    let sync = raven_abi::syscall::DMA_INFO_SYNC_REQUIRED;
+    assert_eq!(require_cached_dma(sync), Ok(()));
+    assert_eq!(
+        require_cached_dma(sync | raven_abi::syscall::DMA_INFO_UNPROTECTED),
+        Ok(())
+    );
+    assert_eq!(require_cached_dma(0), Err(SeamError::Uncached));
+    assert_eq!(
+        require_cached_dma(raven_abi::syscall::DMA_INFO_ISOLATED),
+        Err(SeamError::Uncached)
+    );
+}
+
+#[test]
+fn a_sync_outside_the_dma_window_is_rejected() {
+    let mut seam = seam();
+    assert_eq!(
+        seam.dma_sync(0x0fff_ffff, 64, DmaSyncOp::ToDevice),
+        Err(SeamError::Bounds)
+    );
+    assert_eq!(
+        seam.dma_sync(0x1000_0000, 0, DmaSyncOp::ToDevice),
+        Err(SeamError::Bounds)
+    );
+    assert_eq!(
+        seam.dma_sync(0x10ff_ffff, 2, DmaSyncOp::ToDevice),
+        Err(SeamError::Bounds)
+    );
+    assert_eq!(
+        seam.dma_sync(0x1000_0000, 0x10_0000, DmaSyncOp::ToDevice),
+        Ok(())
+    );
+}

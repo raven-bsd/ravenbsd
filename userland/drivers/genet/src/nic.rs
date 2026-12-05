@@ -18,7 +18,7 @@ use core::fmt;
 use crate::frame::FrameBackend;
 use crate::platform::{PACKET_BUFFER_LEN, PlatformLayout, PlatformSeam};
 use crate::release::ReleaseSession;
-use crate::{DriverError, Seam, SeamError};
+use crate::{DmaSyncOp, DriverError, Seam, SeamError};
 use raven_genet::b39::{
     BUFFER_SIZE, DESC_ERROR, DESC_FIRST, DESC_LAST, Desc, LayoutError, Ring, RingConsumer,
     RingError, RingHeader, RingLayout, RingProducer,
@@ -397,6 +397,7 @@ impl<S: Seam> NicService<S> {
         let mut posted = 0usize;
         while self.backend.path().rx.posted()? < usize::from(RING_RX_COUNT) {
             let post = self.backend.post_rx_next()?;
+            self.sync_rx(post.index, post.descriptor.address, DmaSyncOp::ToDevice)?;
             self.backend.write_rx_descriptor(post)?;
             posted = posted.saturating_add(1);
             if posted > usize::from(RING_RX_COUNT) {
@@ -460,7 +461,21 @@ impl<S: Seam> NicService<S> {
                 if self.backend.path().rx.posted()? == 0 {
                     break;
                 }
+                let slot = self.backend.path().rx.indices().consumer_slot() as u16;
+                let address = self
+                    .backend
+                    .path()
+                    .rx
+                    .descriptor(slot)
+                    .ok_or(NicError::BadDescriptor)?
+                    .address;
                 let rx_status = self.backend.rx_consumer_status()?;
+                // The status word is device-internal MMIO; the DMA range is invalidated only
+                // when the device has handed the descriptor back, before the CPU reads it.
+                if rx_status.own() {
+                    break;
+                }
+                self.sync_rx(slot, address, DmaSyncOp::FromDevice)?;
                 let completion = match self.backend.complete_rx(rx_status) {
                     Ok(Some(completion)) => completion,
                     Ok(None) => break,
@@ -493,7 +508,23 @@ impl<S: Seam> NicService<S> {
                 if self.tx_inflight == 0 {
                     break;
                 }
+                let slot = self.backend.path().tx.indices().consumer_slot() as u16;
+                let descriptor = self
+                    .backend
+                    .path()
+                    .tx
+                    .descriptor(slot)
+                    .ok_or(NicError::BadDescriptor)?;
                 let tx_status = self.backend.tx_consumer_status()?;
+                if tx_status.own() {
+                    break;
+                }
+                self.sync_tx(
+                    slot,
+                    descriptor.address,
+                    descriptor.status.length(),
+                    DmaSyncOp::FromDevice,
+                )?;
                 match self.backend.reclaim_tx(tx_status) {
                     Ok(Some(_)) => {}
                     Ok(None) => break,
@@ -565,6 +596,7 @@ impl<S: Seam> NicService<S> {
                 .checked_add(addr as u64)
                 .ok_or(NicError::BadDescriptor)?;
             let post = self.backend.queue_tx_address(bus, len)?;
+            self.sync_tx(post.index, bus, len, DmaSyncOp::ToDevice)?;
             self.backend.write_tx_descriptor(post)?;
             self.tx_inflight = self.tx_inflight.saturating_add(1);
             queued = queued.saturating_add(1);
@@ -573,6 +605,44 @@ impl<S: Seam> NicService<S> {
             self.backend.publish_tx_indices()?;
         }
         Ok(queued)
+    }
+
+    /// Sync one B39 ring descriptor and one packet buffer as separate DMA ranges.
+    fn sync_rx(&mut self, index: u16, address: u64, op: DmaSyncOp) -> Result<(), NicError> {
+        self.sync_ring(Ring::Rx, usize::from(index), op)?;
+        self.sync_packet(address, BUFFER_SIZE, op)
+    }
+
+    fn sync_tx(
+        &mut self,
+        index: u16,
+        address: u64,
+        length: usize,
+        op: DmaSyncOp,
+    ) -> Result<(), NicError> {
+        self.sync_ring(Ring::Tx, usize::from(index), op)?;
+        self.sync_packet(address, length, op)
+    }
+
+    fn sync_ring(&mut self, ring: Ring, slot: usize, op: DmaSyncOp) -> Result<(), NicError> {
+        let offset = self
+            .layout
+            .desc_offset(ring, slot)
+            .ok_or(NicError::BadDescriptor)?;
+        let address = self
+            .region_bus
+            .checked_add(offset as u64)
+            .ok_or(NicError::BadDescriptor)?;
+        self.backend.seam_mut().dma_sync(address, Desc::LEN, op)?;
+        Ok(())
+    }
+
+    fn sync_packet(&mut self, address: u64, length: usize, op: DmaSyncOp) -> Result<(), NicError> {
+        if length == 0 {
+            return Err(NicError::BadDescriptor);
+        }
+        self.backend.seam_mut().dma_sync(address, length, op)?;
+        Ok(())
     }
 
     fn publish_rx(&self, region: &mut [u8], index: u16, length: usize) -> Result<(), NicError> {
