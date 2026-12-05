@@ -555,6 +555,7 @@ int rump_host_dma_sync(int handle, uint64_t offset, uint64_t len, int op);
 int rump_dma_in_window(const void *pointer, bus_size_t length, uint64_t *bus);
 void *rump_dma_cluster_alloc(void);
 void rump_dma_cluster_free(void *pointer);
+int rump_bus_dma_selftest(void *tag);
 
 /* Received-frame capture the qtest asserts after the driver delivers it. */
 struct rump_capture {

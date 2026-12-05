@@ -206,6 +206,10 @@ main(int argc, char **argv)
 		    "flags=0x%x\n", RUMP_HOST_DMA_HANDLE,
 		    (unsigned long long)dma_info.bus_addr,
 		    (unsigned long long)dma_info.len, dma_info.flags);
+		if (rump_bus_dma_selftest(dma_tag) != 0) {
+			rump_host_printf("rump-vioif: dma selftest failed\n");
+			return 1;
+		}
 	}
 	rump_host_printf("rump-host: device=%s bar_size=%lu bar=%p config=%p "
 	    "irq=%u irq_handle=%d\n", device_text, bar_size, bar.base, config,

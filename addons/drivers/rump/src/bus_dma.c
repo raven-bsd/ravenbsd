@@ -525,3 +525,54 @@ bus_dmamem_unmap(bus_dma_tag_t tag, void *vaddr, size_t size)
 	(void)vaddr;
 	(void)size;
 }
+
+/*
+ * Exercise the two tag promises the driver depends on: an allocation larger
+ * than the window must fail, a mapping outside the window must fail, and a
+ * range crossing the tag boundary with one segment must fail.  The host prints
+ * the three results so the qtest asserts them.
+ */
+int
+rump_bus_dma_selftest(void *tag_pointer)
+{
+	bus_dma_tag_t tag = tag_pointer;
+	bus_dma_tag_t boundary_tag = NULL;
+	bus_dmamap_t map = NULL;
+	bus_dma_segment_t segment;
+	int rsegs = 0;
+	int oversized, outside, segments, error;
+
+	oversized = bus_dmamem_alloc(tag, window.size + 4096, 0, 0, &segment,
+	    1, &rsegs, 0);
+	error = bus_dmamap_create(tag, 64, 1, 64, 0, 0, &map);
+	if (error != 0) {
+		rump_host_printf("rump-vioif: dma selftest map failed=%d\n",
+		    error);
+		return 1;
+	}
+	outside = bus_dmamap_load(tag, map, (void *)(uintptr_t)0x1000, 16,
+	    NULL, 0);
+	bus_dmamap_destroy(tag, map);
+	map = NULL;
+	error = bus_dma_tag_create(NULL, 0, 4096, 0, BUS_SPACE_MAXADDR,
+	    NULL, NULL, 4096, 1, 4096, 0, NULL, NULL, &boundary_tag);
+	if (error == 0)
+		error = bus_dmamap_create(boundary_tag, 4096, 1, 4096, 0, 0,
+		    &map);
+	if (error != 0)
+		segments = error;
+	else {
+		segments = bus_dmamap_load(boundary_tag, map,
+		    (uint8_t *)window.va + 2048, 4096, NULL, 0);
+		bus_dmamap_destroy(boundary_tag, map);
+	}
+	rump_host_printf("rump-vioif: dma selftest oversized=%s outside=%s "
+	    "segments=%s\n",
+	    oversized == ENOMEM ? "ENOMEM" : "wrong",
+	    outside == EFAULT ? "EFAULT" : "wrong",
+	    segments == E2BIG ? "E2BIG" : "wrong");
+	if (boundary_tag != NULL)
+		bus_dma_tag_destroy(boundary_tag);
+	return oversized == ENOMEM && outside == EFAULT && segments == E2BIG ?
+	    0 : 1;
+}

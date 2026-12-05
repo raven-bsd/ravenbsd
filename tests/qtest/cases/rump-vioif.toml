@@ -31,6 +31,9 @@ regex = '^devd: matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=0x1af4 device=0x10
 regex = '^rump-vioif: dma handle=5 bus=0x[0-9a-f]+ len=65536 flags=0x[0-9a-f]+$'
 
 [[expect]]
+regex = '^rump-vioif: dma selftest oversized=ENOMEM outside=EFAULT segments=E2BIG$'
+
+[[expect]]
 regex = '^rump-host: device=00:04\.0 bar_size=16384 bar=0x[0-9a-f]+ config=0x[0-9a-f]+ irq=[0-9]+ irq_handle=6$'
 
 [[expect]]
