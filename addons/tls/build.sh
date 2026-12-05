@@ -131,11 +131,16 @@ stage_sysroot() {
     cp build/$arch/libc.a build/$arch/crt1.o build/$arch/crti.o build/$arch/crtn.o \
         build/$arch/Scrt1.o build/$arch/rcrt1.o "$sysroot/usr/lib/"
     # B801: the shared link needs the runtime libc so `-lc` records NEEDED libc.so.1
-    # instead of pulling libc.a into the DSO. The pair is produced by `libc-link`.
+    # instead of pulling libc.a into the DSO. `libc-link` builds that pair from the
+    # archive just packed; calling it here keeps the pair current for a clean
+    # checkout instead of depending on an untracked artifact from an earlier run.
+    log "libc: linking the shared loader and DSO"
+    cargo xtask libc-link --arch "$arch" >/dev/null ||
+        die "cargo xtask libc-link --arch $arch failed"
     [ -f "build/$arch/libc.so.1" ] ||
-        die "missing build/$arch/libc.so.1; run cargo xtask libc-link --arch $arch"
+        die "libc-link did not produce build/$arch/libc.so.1"
     [ -f "build/$arch/ld-elf.so.1" ] ||
-        die "missing build/$arch/ld-elf.so.1; run cargo xtask libc-link --arch $arch"
+        die "libc-link did not produce build/$arch/ld-elf.so.1"
     cp "build/$arch/libc.so.1" "$sysroot/lib/libc.so.1"
     cp "build/$arch/ld-elf.so.1" "$sysroot/libexec/ld-elf.so.1"
     printf 'INPUT ( libc.so.1 )\n' > "$sysroot/usr/lib/libc.so"
