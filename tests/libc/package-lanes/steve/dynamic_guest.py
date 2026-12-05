@@ -376,15 +376,22 @@ def shell_is_back(serial: SerialLite, start: int, timeout: int, stage: str) -> b
         return False
 
 
-def row_command(argv: str, marker: str) -> str:
-    """Build one guest row command with the runtime path exported once.
+def binary_command(argv: str, target: str) -> str:
+    """Attach the runtime path to the package binary, not to an earlier segment.
 
-    The export has to cover every segment of a compound row (tcl writes a
-    script and then runs it), so it precedes the whole command instead of
-    prefixing the first simple command only.
+    A compound row such as tcl writes a script and then runs it; a prefix on
+    the whole string would set the variable for the `echo` only.  Replacing
+    `{bin}` keeps the environment on the actual invocation.
     """
+    env = "LD_LIBRARY_PATH=/lib"
+    if "{bin}" in argv:
+        return argv.replace("{bin}", f"{env} {target}")
+    return f"{env} {argv}"
+
+
+def row_command(argv: str, marker: str) -> str:
+    """Build one guest row command."""
     return (
-        "export LD_LIBRARY_PATH=/lib; "
         "/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
         f"{argv}; echo K600-STATUS=$?; "
         "/bin/dtrace -d 1; /bin/dtrace -d 2; "
@@ -926,9 +933,11 @@ def run_group(
             if row["mode"] == "script":
                 runner = row.get("interp_path") or ""
                 target = f"{runner} {row.get('bin_path', '')}".strip()
-                argv = row["argv"].replace("{bin}", target)
+                argv = binary_command(row["argv"], target)
             elif row["mode"] == "exec":
-                argv = row["argv"].replace("{bin}", row.get("bin_path", row["argv"]))
+                argv = binary_command(row["argv"], row.get("bin_path", row["argv"]))
+            else:
+                argv = binary_command(row["argv"], "")
             marker = f"K600-DONE-{re.sub(r'[^A-Za-z0-9]', '-', name)}"
             command = row_command(argv, marker)
             segment = ""
