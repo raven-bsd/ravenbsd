@@ -15,11 +15,11 @@ umask 022
 # non-brush shell that sources this profile ignores the missing builtin.
 complete -W 'help exit' raven-test || true
 
-# The Pi 4 release stages the full brush rc (history and the user@host prompt). The x86_64
-# release keeps this profile-only prompt; both paths load /etc/profile first.
-if [ -r /etc/brush/brushrc ]; then
-    . /etc/brush/brushrc
-fi
+# The x86_64 release keeps this profile-only prompt. The Pi 4 release stages its own full
+# brush rc (history and the user@host prompt) through its own profile, so the shared x86_64
+# profile does not source /etc/brush/brushrc here: the theme's function-based PS1 costs a
+# measurable startup interval under TCG and the stable `raven# ` marker is the gate contract.
+
 
 # K183: interactive-only short listing aliases. `brush -c` does not read this login profile,
 # and the `$-` guard keeps a non-interactive login script from inheriting them.
