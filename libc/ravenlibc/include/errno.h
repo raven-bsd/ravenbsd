@@ -53,7 +53,7 @@ int *__error(void);
 
 #if __BSD_VISIBLE
 extern char *program_invocation_short_name, *program_invocation_name;
-extern char *__progname;
+extern const char *__progname;
 #endif
 
 __END_DECLS
