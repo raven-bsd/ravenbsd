@@ -14,7 +14,8 @@
 
 use raven_abi::errno::Errno;
 use raven_abi::syscall::{
-    DMA_FLAG_NON_CACHEABLE, DMA_FLAG_REQUIRE_ISOLATED, DMA_INFO_SYNC_REQUIRED, Syscall,
+    DMA_FLAG_NON_CACHEABLE, DMA_FLAG_REQUIRE_ISOLATED, DMA_INFO_SYNC_REQUIRED,
+    DMA_SYNC_BIDIRECTIONAL, DMA_SYNC_FROM_DEVICE, DMA_SYNC_TO_DEVICE, Syscall,
 };
 use raven_abi::types::{Handle, map, prot};
 use raven_rt::entry;
@@ -148,9 +149,96 @@ fn isolation_flag() -> bool {
     }
 }
 
+fn raw_dma_sync(handle: Handle, offset: u64, len: u64, op: u32) -> Result<usize, Errno> {
+    // SAFETY: scalar arguments follow the RavenBSD syscall ABI; the kernel validates the handle
+    // and range. DMA_SYNC is the raw C22 number, not a `Syscall` variant.
+    result(unsafe {
+        syscall6(
+            raven_abi::syscall::DMA_SYNC,
+            handle.0 as usize,
+            offset as usize,
+            len as usize,
+            op as usize,
+            0,
+            0,
+        )
+    })
+}
+
+fn sync_ok(name: &str, handle: Handle, offset: u64, len: u64, op: u32) -> bool {
+    match raw_dma_sync(handle, offset, len, op) {
+        Ok(0) => {
+            println!("dma-sync: sync {name} ok");
+            true
+        }
+        Ok(value) => {
+            println!("dma-sync: sync {name} result={value}");
+            false
+        }
+        Err(error) => {
+            println!("dma-sync: sync {name} {error:?}");
+            false
+        }
+    }
+}
+
+fn sync_err(name: &str, handle: Handle, offset: u64, len: u64, op: u32, expected: Errno) -> bool {
+    match raw_dma_sync(handle, offset, len, op) {
+        Err(error) if error == expected => {
+            println!("dma-sync: sync {name} {expected:?}");
+            true
+        }
+        Err(error) => {
+            println!("dma-sync: sync {name} unexpected {error:?}");
+            false
+        }
+        Ok(_) => {
+            println!("dma-sync: sync {name} unexpectedly ok");
+            false
+        }
+    }
+}
+
+/// R01: the raw `0x77` handler. The reviewer's one-line dispatcher seam is the only missing
+/// path; until it lands every call returns `ENOSYS` and the `dma-sync-r01` case is red.
+fn sync_checks() -> bool {
+    let handle = match dma_alloc(ROOT, DMA_LEN, PAGE, DMA_MASK_BITS, 0) {
+        Ok(handle) => handle,
+        Err(error) => {
+            println!("dma-sync: sync alloc failed {error:?}");
+            return false;
+        }
+    };
+    let mut ok = true;
+    ok &= sync_ok("to_device", handle, 0, 4096, DMA_SYNC_TO_DEVICE);
+    ok &= sync_ok("from_device", handle, 0, 4096, DMA_SYNC_FROM_DEVICE);
+    ok &= sync_ok("bidi", handle, 0, 4096, DMA_SYNC_BIDIRECTIONAL);
+    ok &= sync_err(
+        "bad range",
+        handle,
+        DMA_LEN as u64,
+        4096,
+        DMA_SYNC_TO_DEVICE,
+        Errno::EINVAL,
+    );
+    ok &= sync_err("bad op", handle, 0, 4096, 4, Errno::EOPNOTSUPP);
+    ok &= sync_err(
+        "bad handle",
+        Handle(0xffff),
+        0,
+        4096,
+        DMA_SYNC_TO_DEVICE,
+        Errno::EBADF,
+    );
+    ok
+}
+
 fn main(_args: raven_rt::Args) -> i32 {
     println!("dma-sync: start");
-    if !cached_buffer() || !uncached_buffer() || !isolation_flag() {
+    let r02 = cached_buffer() && uncached_buffer() && isolation_flag();
+    // The R02 case ignores the R01 lines; the R01 case asserts them.
+    let _r01 = sync_checks();
+    if !r02 {
         return 1;
     }
     println!("dma-sync: done");
