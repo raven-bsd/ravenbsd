@@ -14,20 +14,27 @@
 #define KPI_MAX_WORKS 32
 #define KPI_ARP_LEN 42
 
+#define KPI_DMA_SYNC_TO_DEVICE 1
+#define KPI_DMA_SYNC_FROM_DEVICE 2
+#define KPI_DMA_SYNC_BIDIRECTIONAL 3
+
 struct kpi_window {
 	unsigned char *cpu;
 	uint64_t bus;
 	uint64_t len;
 	uint64_t used;
+	int handle;
 };
 
 struct kpi_stream {
 	unsigned char *slot;
 	void *cpu;
 	uint64_t bus;
+	uint64_t offset;
 	unsigned int size;
 	int direction;
 	int in_use;
+	int handle;
 };
 
 static struct kpi_window kpi_windows[KPI_MAX_WINDOWS];
@@ -661,7 +668,8 @@ struct sk_buff *napi_get_frags(struct napi_struct *napi)
 /* DMA windows and bounce slots                                            */
 /* ---------------------------------------------------------------------- */
 
-void kpi_add_dma_window(unsigned char *cpu, uint64_t bus, uint64_t len)
+void kpi_add_dma_window(int handle, unsigned char *cpu, uint64_t bus,
+			uint64_t len)
 {
 	if (kpi_window_count >= KPI_MAX_WINDOWS)
 		return;
@@ -669,6 +677,7 @@ void kpi_add_dma_window(unsigned char *cpu, uint64_t bus, uint64_t len)
 	kpi_windows[kpi_window_count].bus = bus;
 	kpi_windows[kpi_window_count].len = len;
 	kpi_windows[kpi_window_count].used = 0;
+	kpi_windows[kpi_window_count].handle = handle;
 	kpi_window_count++;
 }
 
@@ -704,6 +713,48 @@ static struct kpi_stream *kpi_stream_from_bus(dma_addr_t bus)
 	return NULL;
 }
 
+static struct kpi_window *kpi_window_for_bus(uint64_t bus, uint64_t len)
+{
+	int index;
+
+	for (index = 0; index < kpi_window_count; index++) {
+		struct kpi_window *window = &kpi_windows[index];
+		if (bus >= window->bus && bus <= window->bus + window->len &&
+		    len <= window->bus + window->len - bus)
+			return window;
+	}
+	return NULL;
+}
+
+/* Synchronise the slot's real cache lines before or after the device transfer. */
+static void kpi_stream_sync(struct kpi_stream *stream, size_t size, int op)
+{
+	static int reported;
+
+	if (stream == NULL || stream->handle < 0)
+		return;
+	if (size > stream->size)
+		size = stream->size;
+	if (kpi_host_dma_sync(stream->handle, stream->offset, size, op) < 0 &&
+	    !reported) {
+		reported = 1;
+		kpi_log("linux-kpi: dma sync op=%d failed\n", op);
+	}
+}
+
+static void kpi_stream_attach(struct kpi_stream *stream, uint64_t bus,
+			      unsigned int size)
+{
+	struct kpi_window *window = kpi_window_for_bus(bus, size);
+
+	stream->handle = -1;
+	stream->offset = 0;
+	if (window == NULL)
+		return;
+	stream->handle = window->handle;
+	stream->offset = bus - window->bus;
+}
+
 static struct kpi_stream *kpi_stream_alloc(unsigned int size, int direction,
 					   void *cpu)
 {
@@ -715,8 +766,11 @@ static struct kpi_stream *kpi_stream_alloc(unsigned int size, int direction,
 			stream->in_use = 1;
 			stream->direction = direction;
 			stream->cpu = cpu;
-			if (direction == DMA_TO_DEVICE && cpu != NULL)
+			if (direction == DMA_TO_DEVICE && cpu != NULL) {
 				memcpy(stream->slot, cpu, size);
+				kpi_stream_sync(stream, size,
+						KPI_DMA_SYNC_TO_DEVICE);
+			}
 			return stream;
 		}
 	}
@@ -735,9 +789,12 @@ static struct kpi_stream *kpi_stream_alloc(unsigned int size, int direction,
 		stream->direction = direction;
 		stream->in_use = 1;
 		stream->cpu = cpu;
+		kpi_stream_attach(stream, stream->bus, stream->size);
 		kpi_stream_count++;
-		if (direction == DMA_TO_DEVICE && cpu != NULL)
+		if (direction == DMA_TO_DEVICE && cpu != NULL) {
 			memcpy(stream->slot, cpu, size);
+			kpi_stream_sync(stream, size, KPI_DMA_SYNC_TO_DEVICE);
+		}
 		return stream;
 	}
 }
@@ -782,11 +839,13 @@ void dma_unmap_single(struct device *dev, dma_addr_t dma_addr, size_t size,
 	stream = kpi_stream_from_bus(dma_addr);
 	if (stream == NULL)
 		return;
-	if (direction == DMA_FROM_DEVICE && stream->cpu != NULL) {
+	if (direction == DMA_FROM_DEVICE) {
 		size_t copy = size;
+		kpi_stream_sync(stream, size, KPI_DMA_SYNC_FROM_DEVICE);
 		if (copy > stream->size)
 			copy = stream->size;
-		memcpy(stream->cpu, stream->slot, copy);
+		if (stream->cpu != NULL)
+			memcpy(stream->cpu, stream->slot, copy);
 	}
 	stream->in_use = 0;
 	stream->direction = 0;
@@ -811,10 +870,12 @@ void dma_sync_single_for_cpu(struct device *dev, dma_addr_t dma_addr,
 	struct kpi_stream *stream;
 	size_t copy = size;
 	(void)dev;
-	if (direction != DMA_FROM_DEVICE)
-		return;
 	stream = kpi_stream_from_bus(dma_addr);
-	if (stream == NULL || stream->cpu == NULL)
+	if (stream == NULL)
+		return;
+	/* The device may have written the slot; invalidate before the CPU reads it. */
+	kpi_stream_sync(stream, size, KPI_DMA_SYNC_FROM_DEVICE);
+	if (direction != DMA_FROM_DEVICE || stream->cpu == NULL)
 		return;
 	if (copy > stream->size)
 		copy = stream->size;
@@ -824,10 +885,13 @@ void dma_sync_single_for_cpu(struct device *dev, dma_addr_t dma_addr,
 void dma_sync_single_for_device(struct device *dev, dma_addr_t dma_addr,
 				size_t size, int direction)
 {
+	struct kpi_stream *stream;
 	(void)dev;
-	(void)dma_addr;
-	(void)size;
 	(void)direction;
+	stream = kpi_stream_from_bus(dma_addr);
+	if (stream == NULL)
+		return;
+	kpi_stream_sync(stream, size, KPI_DMA_SYNC_TO_DEVICE);
 }
 
 int dma_mapping_error(struct device *dev, dma_addr_t dma_addr)

@@ -705,7 +705,7 @@ pub struct DmaInfo {
     pub bus_addr: u64,
     /// Buffer length in bytes.
     pub len: u64,
-    /// DMA flags (bit 0: unprotected).
+    /// DMA flags: one isolation class plus [`DMA_INFO_SYNC_REQUIRED`] for a cached buffer.
     pub flags: u32,
     /// Reserved padding.
     pub pad: u32,
@@ -725,8 +725,46 @@ pub fn dma_info(buffer: Handle) -> Result<DmaInfo, Errno> {
     Ok(info)
 }
 
-/// The DMA buffer is not cache-coherent.
-pub const DMA_FLAG_NON_CACHEABLE: u32 = 1;
+/// Validate a `DMA_SYNC` operation before entering the kernel.
+fn dma_sync_operation(op: u32) -> Result<(), Errno> {
+    match op {
+        raven_abi::syscall::DMA_SYNC_TO_DEVICE
+        | raven_abi::syscall::DMA_SYNC_FROM_DEVICE
+        | raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL => Ok(()),
+        _ => Err(Errno::EOPNOTSUPP),
+    }
+}
+
+/// Synchronise a cached DMA buffer at an explicit boundary (contract C22, raw `0x77`).
+///
+/// `offset` and `len` are a byte range inside the buffer. `op` is one of
+/// [`raven_abi::syscall::DMA_SYNC_TO_DEVICE`], [`raven_abi::syscall::DMA_SYNC_FROM_DEVICE`] or
+/// [`raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL`]; any other value is `EOPNOTSUPP`.
+pub fn dma_sync(buffer: Handle, offset: u64, len: u64, op: u32) -> Result<(), Errno> {
+    dma_sync_operation(op)?;
+    // SAFETY: DMA_SYNC takes scalar arguments; the kernel validates the handle and range.
+    checked(unsafe {
+        syscall4(
+            raven_abi::syscall::DMA_SYNC,
+            buffer.0 as usize,
+            offset as usize,
+            len as usize,
+            op as usize,
+        )
+    })?;
+    Ok(())
+}
+
+/// `DMA_ALLOC` flag: map the buffer uncached instead of the cached default.
+pub const DMA_FLAG_NON_CACHEABLE: u32 = raven_abi::syscall::DMA_FLAG_NON_CACHEABLE;
+/// `DMA_ALLOC` flag: fail with `ENOTSUP` unless the device's DMA domain is protected.
+pub const DMA_FLAG_REQUIRE_ISOLATED: u32 = raven_abi::syscall::DMA_FLAG_REQUIRE_ISOLATED;
+/// `DmaInfo.flags`: the device DMA domain is not isolated.
+pub const DMA_INFO_UNPROTECTED: u32 = raven_abi::syscall::DMA_INFO_UNPROTECTED;
+/// `DmaInfo.flags`: the hardware enforces the device DMA domain with an IOMMU.
+pub const DMA_INFO_ISOLATED: u32 = raven_abi::syscall::DMA_INFO_ISOLATED;
+/// `DmaInfo.flags`: the cached buffer must be bracketed by [`dma_sync`].
+pub const DMA_INFO_SYNC_REQUIRED: u32 = raven_abi::syscall::DMA_INFO_SYNC_REQUIRED;
 /// Legacy IOAPIC interrupt source.
 pub const IRQ_LEGACY: u32 = 1;
 /// MSI interrupt source.

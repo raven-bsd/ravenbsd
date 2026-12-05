@@ -973,16 +973,18 @@ impl UserAddressSpace {
         } else {
             PageFlags::user_ro()
         };
-        #[cfg(target_arch = "x86_64")]
         if non_cacheable {
-            flags = flags.union(PageFlags::mmio_attribute());
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            // aarch64 devices are not guaranteed to snoop the CPU cache and the ABI has no
-            // cache-maintenance syscall, so every DMA buffer is Normal-NC (MAIR attr2).
-            let _ = non_cacheable;
-            flags = flags.union(PageFlags::from_bits(raven_rmm::page::NON_CACHEABLE));
+            // x86-64 selects the device attributes; aarch64 selects Normal-NC (MAIR attr2).
+            // Without the flag the cached Normal-WB default stays, and the driver must bracket
+            // every transfer with `DMA_SYNC` (contract C22).
+            #[cfg(target_arch = "x86_64")]
+            {
+                flags = flags.union(PageFlags::mmio_attribute());
+            }
+            #[cfg(target_arch = "aarch64")]
+            {
+                flags = flags.union(PageFlags::from_bits(raven_rmm::page::NON_CACHEABLE));
+            }
         }
         let mut mapped = 0u64;
         let mut failure = None;
