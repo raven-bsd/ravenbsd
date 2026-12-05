@@ -237,7 +237,12 @@ while [ "$run" -le "$runs" ]; do
             if [ "$accel" = kvm ]; then
                 accel_args="-enable-kvm -cpu host"
             else
-                accel_args="-accel tcg"
+                # The release login runs brush, whose startup takes the qualified entropy
+                # source that S790's GETRANDOM contract requires. QEMU's default `qemu64`
+                # model has no RDRAND, so GETRANDOM stays EAGAIN and the shell never reaches
+                # the prompt; `max` is the TCG model with RDRAND, the feature every x86-64
+                # release target has. The DR-72 budgets stay unchanged.
+                accel_args="-accel tcg -cpu max"
             fi
             # shellcheck disable=SC2086
             output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" \
@@ -251,9 +256,12 @@ while [ "$run" -le "$runs" ]; do
                 result=$?
             ;;
         aarch64)
+            # `max` carries RNDR, the qualified source S790's GETRANDOM contract requires;
+            # `cortex-a72` has no RNDR, so the release shell stays at the failed entropy
+            # contract and never reaches the prompt. The DR-72 budgets stay unchanged.
             output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" \
                 --timeout "$timeout_s" -- \
-                qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -m 512M \
+                qemu-system-aarch64 -M virt,gic-version=2 -cpu max -m 512M \
                 -smp "$smp" -serial @SERIAL@ -display none -monitor none -no-reboot \
                 -semihosting-config enable=on,target=native \
                 -drive "if=pflash,format=raw,readonly=on,file=$code" \
