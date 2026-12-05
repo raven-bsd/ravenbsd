@@ -148,6 +148,7 @@ impl DmaBuffer {
     }
 
     /// Physical address of byte `offset` inside the buffer.
+    #[cfg(target_arch = "aarch64")]
     pub fn physical_at(&self, offset: u64) -> Option<u64> {
         let page = offset.checked_div(frame::PAGE_SIZE)?;
         let within = offset.checked_rem(frame::PAGE_SIZE)?;
