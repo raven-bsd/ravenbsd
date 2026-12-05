@@ -1623,14 +1623,27 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `rename`: both paths resolve against the cwd; a trailing slash requires a directory.
     pub fn rename(&self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
-        let source = self
-            .cwd
-            .resolve(from, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
-        let target = self
-            .cwd
-            .resolve(to, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        self.renameat(fcntl::AT_FDCWD, from, fcntl::AT_FDCWD, to)
+    }
+
+    /// `renameat`: each path resolves against its own directory descriptor.
+    ///
+    /// `AT_FDCWD` selects the current directory; any other descriptor must name an open
+    /// directory with a remembered path. A trailing slash on `from` requires a directory,
+    /// exactly as [`Self::rename`].
+    pub fn renameat(
+        &self,
+        olddirfd: i32,
+        from: &[u8],
+        newdirfd: i32,
+        to: &[u8],
+    ) -> Result<(), Errno> {
+        let source_base = self.base_for(olddirfd)?;
+        let target_base = self.base_for(newdirfd)?;
+        let source =
+            resolve(&source_base, from, false, &self.limits).map_err(crate::path::path_errno)?;
+        let target =
+            resolve(&target_base, to, false, &self.limits).map_err(crate::path::path_errno)?;
         if source.must_be_dir {
             let stat = self.stat(&source.abs)?;
             if u32::from(stat.st_mode) & raven_libc_abi::stat::S_IFMT

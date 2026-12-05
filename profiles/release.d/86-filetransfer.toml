@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S870: stage the ISC openrsync file-transfer tool in the release initfs. The
+# binary is built from the frozen K600-196 package input by
+# scripts/filetransfer-build.sh; no package source is edited and the GPL rsync
+# is never staged. openrsync is a dynamic PIE: the loader and libc are staged by
+# 85-ssh.toml, which owns the dynamic add-on pair for the static rescue userland.
+
+[[initfs.files]]
+src = "build/filetransfer/{arch}/openrsync"
+path = "/usr/bin/openrsync"
+mode = 0o755
+generated = true

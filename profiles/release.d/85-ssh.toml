@@ -69,6 +69,18 @@ mode = 0o755
 generated = true
 
 [[initfs.files]]
+src = "build/ssh/{arch}/bin/scp"
+path = "/bin/scp"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sftp"
+path = "/bin/sftp"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
 src = "build/ssh/{arch}/libexec/sshd-session"
 path = "/usr/libexec/sshd-session"
 mode = 0o755
@@ -77,6 +89,12 @@ generated = true
 [[initfs.files]]
 src = "build/ssh/{arch}/libexec/sshd-auth"
 path = "/usr/libexec/sshd-auth"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sftp-server"
+path = "/usr/libexec/sftp-server"
 mode = 0o755
 generated = true
 
