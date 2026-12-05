@@ -98,7 +98,7 @@ if [ "$build" -eq 1 ]; then
     mkdir -p "$(dirname -- "$image")"
     echo "ssh-raven-check: building $profile for $head (log: $evidence/image-build.log)" >&2
     set +e
-    timeout 1800 cargo xtask image --arch "$arch" --profile "$profile" --output "$image" \
+    timeout 3600 cargo xtask image --arch "$arch" --profile "$profile" --output "$image" \
         >"$evidence/image-build.log" 2>&1
     code=$?
     set -e
