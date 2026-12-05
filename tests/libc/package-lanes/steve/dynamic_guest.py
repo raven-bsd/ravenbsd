@@ -102,6 +102,16 @@ BASE_LIBS = {
 # `#!/bin/sh` shebang has to name the shell the image actually carries.
 BASE_SHELL = "/bin/brush"
 
+# A static `GOOS=linux` Go image calls raw Linux syscall numbers; the native ABI
+# answers `arch_prctl` 158 (`ARCH_SET_FS`, the runtime TLS setup) with ENOSYS and
+# the runtime aborts at cr2=0xf1.  Such an artifact is a host build, not a Raven
+# app, and must never be staged as one.
+GO_HOST_ABI_CAUSE = (
+    "host Go image (GOOS=linux raw syscalls; arch_prctl 158 ARCH_SET_FS is "
+    "ENOSYS on the native ABI); a Raven Go runtime port or a Linux-personality "
+    "launcher is required"
+)
+
 # The installed app binary, or the build-tree binary when the row has no install
 # step.  These are the rows whose package installs only a build-tree artifact.
 BUILD_BIN = {
@@ -551,13 +561,21 @@ def find_shared(name: str) -> Path | None:
     return None
 
 
-def raven_artifact(needed: list[str], interp: str | None) -> bool:
-    """Whether a built ELF belongs to the Raven target, not the host build."""
+def raven_artifact(
+    needed: list[str], interp: str | None, go_image: bool = False
+) -> bool:
+    """Whether a built ELF belongs to the Raven target, not the host build.
+
+    A `GOOS=linux` Go image is statically linked and carries `.gopclntab`; the
+    native ABI does not serve its raw Linux syscall numbers, so a static Go
+    image with no Raven link is a host artifact.  A Go port that links Raven
+    libc is still accepted through the `libc.so.1`/interpreter check.
+    """
     if "libc.so.1" in needed:
         return True
     if interp is not None:
         return interp == "/libexec/ld-elf.so.1"
-    return not needed
+    return not needed and not go_image
 
 
 def read_interp(path: Path) -> str | None:
@@ -575,8 +593,35 @@ def read_interp(path: Path) -> str | None:
     return match.group(1) if match else None
 
 
+def has_go_pclntab(path: Path) -> bool:
+    """Whether an ELF carries the Go runtime's `.gopclntab` section."""
+    try:
+        output = subprocess.run(
+            ["readelf", "-S", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return ".gopclntab" in output
+
+
+def is_host_go(path: Path) -> bool:
+    """Whether the artifact is a static host Go image the native ABI cannot run."""
+    return (
+        is_elf(path)
+        and not read_needed(path)
+        and read_interp(path) is None
+        and has_go_pclntab(path)
+    )
+
+
 def is_raven_elf(path: Path) -> bool:
-    return is_elf(path) and raven_artifact(read_needed(path), read_interp(path))
+    return is_elf(path) and raven_artifact(
+        read_needed(path), read_interp(path), has_go_pclntab(path)
+    )
 
 
 def read_needed(path: Path) -> list[str]:
@@ -719,6 +764,17 @@ def inject(image: Path, args: list[str]) -> None:
 def probe_row(name: str, index: dict[str, Path]) -> dict:
     binary = find_binary(name)
     if binary is not None:
+        if is_host_go(binary):
+            return {
+                "name": name,
+                "mode": "host-go",
+                "binary": binary,
+                "argv": None,
+                "libs": [],
+                "missing_libs": [],
+                "payload_bytes": 0,
+                "cause": GO_HOST_ABI_CAUSE,
+            }
         mode = "script" if is_script(binary) else "exec"
         argv = COMMANDS.get(name, "{bin} --help")
         libs, missing = collect_libs(binary, index)
@@ -834,7 +890,7 @@ def stage_group(
     staged["k600-dlopen"] = []
     for row in rows:
         name = row["name"]
-        if row["mode"] == "none":
+        if row["mode"] not in {"exec", "script", "dlopen"}:
             continue
         missing: list[str] = []
         if row["mode"] == "dlopen":
@@ -981,7 +1037,10 @@ def run_group(
     fatal: str | None = None
     try:
         boot_to_shell(serial)
-        first = next((row for row in pending if row["mode"] != "none"), None)
+        first = next(
+            (row for row in pending if row["mode"] in {"exec", "script", "dlopen"}),
+            None,
+        )
         if first is not None:
             target = first.get("bin_path") or f"/lib/{first.get('shared').name if first.get('shared') else ''}"
             serial.send(f"ls -l {target} /libexec/ld-elf.so.1 /lib/libc.so.1; echo K600-DIAG")
@@ -990,13 +1049,14 @@ def run_group(
         while pending:
             row = pending[0]
             name = row["name"]
-            if row["mode"] == "none":
+            if row["mode"] in {"none", "host-go"}:
                 results.append(
                     {
                         "name": name,
-                        "mode": "none",
+                        "mode": row["mode"],
                         "status": "deferred-artifact",
-                        "cause": "no executable or shared object in the install or build tree",
+                        "cause": row.get("cause")
+                        or "no executable or shared object in the install or build tree",
                     }
                 )
                 pending.pop(0)

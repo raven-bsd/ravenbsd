@@ -294,6 +294,37 @@ class RunpathStagingTest(unittest.TestCase):
         self.assertIn("--test-memory 1", dg.COMMANDS["redis"])
 
 
+class HostGoAbiTest(unittest.TestCase):
+    def test_a_static_go_image_is_not_a_raven_artifact(self):
+        # GOOS=linux Go images carry `.gopclntab` and call raw Linux syscall
+        # numbers (arch_prctl 158 for TLS); the native ABI answers ENOSYS and
+        # the runtime aborts at cr2=0xf1.  A static image without a Raven link
+        # must not be staged as a Raven app.
+        self.assertFalse(dg.raven_artifact([], None, go_image=True))
+
+    def test_a_raven_static_image_is_still_accepted(self):
+        self.assertTrue(dg.raven_artifact([], None, go_image=False))
+
+    def test_a_linked_go_target_is_accepted_by_its_raven_link(self):
+        # A future Go port that links Raven libc is a Raven artifact.
+        self.assertTrue(
+            dg.raven_artifact(["libc.so.1"], "/libexec/ld-elf.so.1", go_image=True)
+        )
+
+    def test_probe_row_reports_a_host_go_image_with_the_exact_cause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "go"
+            binary.write_bytes(b"\x7fELF" + b"\0" * 60)
+            with (
+                mock.patch.object(dg, "find_binary", return_value=binary),
+                mock.patch.object(dg, "is_host_go", return_value=True),
+            ):
+                row = dg.probe_row("go", {})
+        self.assertEqual(row["mode"], "host-go")
+        self.assertIn("Go runtime port", row["cause"])
+        self.assertIn("arch_prctl 158", row["cause"])
+
+
 class MatrixRecordTest(unittest.TestCase):
     def test_counts_and_sorted_rows(self):
         args = type("Args", (), {"accel": "kvm", "smp": 2})()
