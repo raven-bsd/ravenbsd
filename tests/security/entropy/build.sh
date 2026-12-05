@@ -26,7 +26,7 @@ case "$arch" in
         exit 1
         ;;
 esac
-manifest=tests/security/entropy/Cargo.toml
+manifest=tests/security/entropy/fixture/Cargo.toml
 target_dir=${CARGO_TARGET_DIR:-target}
 
 RUSTFLAGS="$rustflags" \
@@ -38,4 +38,4 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     /init="$target_dir/$target/release/raven-entropy-fixture"
 
 # The fixture is a standalone package; its generated lockfile is not part of the tree.
-rm -f tests/security/entropy/Cargo.lock
+rm -f tests/security/entropy/fixture/Cargo.lock
