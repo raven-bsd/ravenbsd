@@ -4,8 +4,9 @@
 # S786: the unmodified upstream OpenSSH server for the UFS product image.
 #
 # sshd is not boot-critical: getty must not wait for it. The key and
-# /var/empty preparation run in their own non-critical workers; sshd retries
-# on failure until the host key exists.
+# /var/empty preparation run in their own non-critical workers; sshd waits for
+# their declared readiness before it starts, and neither worker is allowed to
+# stay in `starting` (the key one-shot treats an existing key as success).
 #
 # -D keeps the listener in the foreground so svcd supervises the real process.
 # -E writes the daemon log to /tmp. -f pins the target config path because the
