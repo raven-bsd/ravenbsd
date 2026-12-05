@@ -23,6 +23,7 @@ fn profile(files: &[(&str, &str)]) -> Profile {
                 .collect(),
             release: false,
             dynamic: false,
+            dynamic_override: None,
         },
         image: Image::default(),
         boot: Boot {

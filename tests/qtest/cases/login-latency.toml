@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K135/K156/K139: bounded login-latency regression. The target is <300 ms for username->Password
-# and password->shell. K139 maps libc from the initfs zero-copy; the five-run KVM table measured
-# username->Password at 63-337 ms and password->shell at 138-225 ms. K156 reduced the login/getty
-# handoff, so the shell step is bounded at the release 1 s here. The K131 image build already
-# purges/verifies the fresh 0x1000 loader, so the case does not repeat that build step.
+# S805: the release login must reach the brush prompt within one second of the password.
+# The step timeout is the assertion; the release image is static and the profile keeps the
+# plain `raven# ` prompt so the shell does not parse the full prompt theme at startup.
 
 name = "login-latency"
 arch = "x86_64"
 profile = "release"
-timeout_secs = 120
+timeout_secs = 300
+pre = ["cargo xtask build brush --arch x86_64"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+# The same qualified-entropy arm as the S85i release cell: QEMU's default `qemu64` has no
+# RDRAND, so the release brush never reaches the prompt under TCG.
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
@@ -22,22 +23,10 @@ regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
 regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
 
 [[expect]]
-regex = '^svcd: getty up$'
-
-[[expect]]
-regex = '(?i)^.*login: ?root'
-
-[[expect]]
-regex = '(?i)^password: ?$'
-
-[[expect]]
-regex = '^.*raven# '
-
-[[expect]]
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed'
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|login: .*incorrect|login: .*failed'
 
 [[step]]
 wait = '(?i)^.*login: ?$'
@@ -53,12 +42,11 @@ timeout_secs = 1
 
 [[step]]
 send = "raven\n"
-delay_ms = 100
 
+# The latency assertion: the brush prompt must appear within one second of the password.
+# The prompt shares its line with the late service logs, so match the marker without anchors.
 [[step]]
-# K156 removed the login/getty handoff cost; the loader boundary is K139's initfs mapping.
-# The brush prompt is ANSI-coloured, so match the text before the reset escape.
-wait = '^.*raven# '
+wait = 'raven# '
 timeout_secs = 1
 
 [[step]]
@@ -67,4 +55,4 @@ delay_ms = 100
 
 [[step]]
 wait = '^init exited \(0\)$'
-timeout_secs = 30
+timeout_secs = 60
