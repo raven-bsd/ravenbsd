@@ -376,6 +376,33 @@ def shell_is_back(serial: SerialLite, start: int, timeout: int, stage: str) -> b
         return False
 
 
+def row_command(argv: str, marker: str) -> str:
+    """Build one guest row command with the runtime path exported once.
+
+    The export has to cover every segment of a compound row (tcl writes a
+    script and then runs it), so it precedes the whole command instead of
+    prefixing the first simple command only.
+    """
+    return (
+        "export LD_LIBRARY_PATH=/lib; "
+        "/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
+        f"{argv}; echo K600-STATUS=$?; "
+        "/bin/dtrace -d 1; /bin/dtrace -d 2; "
+        "/bin/dtrace -r 8192; /bin/dtrace -r 128; "
+        f"echo {marker}"
+    )
+
+
+def loader_cause(segment: str) -> str | None:
+    """Return the last loader diagnostic in a row segment, if any."""
+    lines = [
+        line.strip()
+        for line in segment.splitlines()
+        if line.strip().startswith("ld-elf.so.1:")
+    ]
+    return lines[-1] if lines else None
+
+
 def shutdown(process: subprocess.Popen, serial: SerialLite) -> None:
     try:
         serial.send("/sbin/poweroff")
@@ -468,12 +495,12 @@ def find_binary(name: str) -> Path | None:
 def find_shared(name: str) -> Path | None:
     for base in (OUT_ROOT / name / "dest/usr/lib", OUT_ROOT / name / "dest/lib"):
         if base.is_dir():
-            for path in sorted(base.glob("*.so*")):
+            for path in sorted(base.rglob("*.so*")):
                 if path.is_file():
                     return path
     for base in (OUT_ROOT / name / "dest/usr/lib", OUT_ROOT / name / "dest/lib"):
         if base.is_dir():
-            for path in sorted(base.glob("lib{name}*.so*")):
+            for path in sorted(base.rglob("lib{name}*.so*")):
                 if path.is_file():
                     return path
     for base in (OUT_ROOT / name / "src", OUT_ROOT / name / "build"):
@@ -508,6 +535,53 @@ def read_needed(path: Path) -> list[str]:
     ]
 
 
+def parse_runpaths(readelf_output: str) -> list[str]:
+    """Return the absolute RPATH/RUNPATH directories of one object.
+
+    The Raven loader searches a RUNPATH before the default directories and
+    chooses the first candidate name without stat-ing it (FreeBSD
+    `rtld-elf`'s `search_path`), so a library that lives only in /lib is not
+    found when the object declares RUNPATH=/usr/lib.  The matrix stages the
+    row's libraries into the directories the object itself declares.
+    """
+    dirs: list[str] = []
+    for match in re.finditer(
+        r"\((?:RUNPATH|RPATH)\)\s+Library (?:runpath|rpath): \[([^\]]*)\]",
+        readelf_output,
+    ):
+        for directory in match.group(1).split(":"):
+            directory = directory.strip()
+            if not directory.startswith("/") or "$ORIGIN" in directory:
+                continue
+            if directory not in dirs:
+                dirs.append(directory)
+    return dirs
+
+
+def read_runpaths(path: Path) -> list[str]:
+    try:
+        output = subprocess.run(
+            ["readelf", "-d", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_runpaths(output)
+
+
+def runtime_dirs(paths: list[Path]) -> list[str]:
+    """Union the RPATH/RUNPATH directories of a binary and its libraries."""
+    dirs: list[str] = []
+    for path in paths:
+        for directory in read_runpaths(path):
+            if directory not in dirs:
+                dirs.append(directory)
+    return dirs
+
+
 def lib_index() -> dict[str, Path]:
     index: dict[str, Path] = {}
     lib_dirs = ("dest/usr/lib", "dest/usr/lib64", "dest/lib", "dest/lib64")
@@ -516,7 +590,7 @@ def lib_index() -> dict[str, Path]:
             continue
         for base in (package / sub for sub in lib_dirs):
             if base.is_dir():
-                for path in base.glob("*.so*"):
+                for path in base.rglob("*.so*"):
                     if path.is_file():
                         index.setdefault(path.name, path)
         for base in (package / "src", package / "build"):
@@ -701,6 +775,7 @@ def stage_group(
             stage_copy(source, dest, "lib")
             libs, missing = collect_libs(shared, index)
             inject(image, ["put", str(dest), f"/lib/{shared.name}", "--mode", "0755", "--parents"])
+            runpath_source = [shared]
         else:
             source = row["binary"]
             dest = probe_dir / f"{name}-{source.name}"
@@ -708,6 +783,7 @@ def stage_group(
             inject(image, ["put", str(dest), f"/opt/k600/bin/{name}/{source.name}", "--mode", "0755", "--parents"])
             row["bin_path"] = f"/opt/k600/bin/{name}/{source.name}"
             libs, missing = collect_libs(source, index)
+            runpath_source = [source]
             if row["mode"] == "script":
                 interp = script_interp(source)
                 row["interp"] = interp
@@ -736,6 +812,7 @@ def stage_group(
                     interp_libs, interp_missing = collect_libs(interpreter, index)
                     libs.extend(interp_libs)
                     missing.extend(interp_missing)
+                    runpath_source.append(interpreter)
                 row["interp_path"] = interp_path
         for lib in libs:
             dest = probe_dir / f"{name}-{lib.name}"
@@ -743,6 +820,33 @@ def stage_group(
                 continue
             stage_copy(lib, dest, "lib")
             inject(image, ["put", str(dest), f"/lib/{lib.name}", "--mode", "0755", "--parents"])
+        # The loader searches a declared RPATH/RUNPATH before /lib and takes
+        # the first candidate name without stat-ing it, so a copy at /lib only
+        # is invisible to an object whose RUNPATH is /usr/lib.  Stage the
+        # runtime into every directory the row's objects declare.
+        for directory in runtime_dirs(runpath_source + libs):
+            inject(image, ["mkdir", directory, "--parents"])
+            inject(
+                image,
+                [
+                    "put",
+                    str(sysroot / "lib/libc.so.1"),
+                    f"{directory}/libc.so.1",
+                    "--mode",
+                    "0755",
+                ],
+            )
+            for lib in libs:
+                inject(
+                    image,
+                    [
+                        "put",
+                        str(probe_dir / f"{name}-{lib.name}"),
+                        f"{directory}/{lib.name}",
+                        "--mode",
+                        "0755",
+                    ],
+                )
         row["missing_libs"] = sorted(set(missing))
         staged[name] = sorted(set(lib.name for lib in libs))
     return image, staged
@@ -826,14 +930,7 @@ def run_group(
             elif row["mode"] == "exec":
                 argv = row["argv"].replace("{bin}", row.get("bin_path", row["argv"]))
             marker = f"K600-DONE-{re.sub(r'[^A-Za-z0-9]', '-', name)}"
-            env = "LD_LIBRARY_PATH=/lib"
-            command = (
-                "/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
-                f"{env} {argv}; echo K600-STATUS=$?; "
-                "/bin/dtrace -d 1; /bin/dtrace -d 2; "
-                "/bin/dtrace -r 8192; /bin/dtrace -r 128; "
-                f"echo {marker}"
-            )
+            command = row_command(argv, marker)
             segment = ""
             failure = None
             try:
@@ -882,28 +979,30 @@ def run_group(
             dtrace = [
                 line for line in segment.splitlines() if line.startswith("dtrace:")
             ]
-            results.append(
-                {
-                    "name": name,
-                    "mode": row["mode"],
-                    "probe": row.get("bin_path") or row["argv"],
-                    "argv": argv,
-                    "exit": exit_status,
-                    "status": (
-                        "pass"
-                        if exit_status == 0 and failure is None
-                        else "fail"
-                        if failure is None or failure.startswith("timeout ")
-                        else "gate-fail"
-                    ),
-                    "missing_libs": row.get("missing_libs", []),
-                    "loader_lines": len(loader),
-                    "trace": str((row_dir / "serial.trace").relative_to(out)),
-                    "loader_trace": str((row_dir / "loader-trace.txt").relative_to(out)),
-                    "dtrace": dtrace,
-                    "failure": failure,
-                }
-            )
+            cause = loader_cause(segment) if exit_status != 0 else None
+            record = {
+                "name": name,
+                "mode": row["mode"],
+                "probe": row.get("bin_path") or row["argv"],
+                "argv": argv,
+                "exit": exit_status,
+                "status": (
+                    "pass"
+                    if exit_status == 0 and failure is None
+                    else "fail"
+                    if failure is None or failure.startswith("timeout ")
+                    else "gate-fail"
+                ),
+                "missing_libs": row.get("missing_libs", []),
+                "loader_lines": len(loader),
+                "trace": str((row_dir / "serial.trace").relative_to(out)),
+                "loader_trace": str((row_dir / "loader-trace.txt").relative_to(out)),
+                "dtrace": dtrace,
+                "failure": failure,
+            }
+            if cause is not None:
+                record["cause"] = cause
+            results.append(record)
             pending.pop(0)
             if fatal is not None:
                 break
