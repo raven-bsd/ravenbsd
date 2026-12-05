@@ -5,9 +5,9 @@
 # next attempt reaches a full brush session. The session proves the profile environment, the
 # colored prompt text, completion and that `--help` is plain when stdout is a pipe.
 #
-# K159: the banner rows are the K374 styled release screen that `release-login` asserts, and the
-# PS1 rows are the exact two-line value from etc/brush/bobtheshell.sh (`segments` + `raven# `).
-# The pre-K374 single-line banner row and the `ps1=...raven#...` single-line row were stale.
+# K159/K156: the banner rows are the K374 styled release screen that `release-login` asserts.
+# S805 made the release profile prompt the single-line `\[\e[38;5;183m\]raven# \[\e[0m\]`, so the
+# PS1 row and prompt wait assert that plain prompt; the bobtheshell `segments` PS1 is gone.
 
 name = "login-retry"
 arch = "x86_64"
@@ -57,10 +57,10 @@ regex = '^logname=root$'
 regex = '^profile=loaded$'
 
 [[expect]]
-regex = '^ps1=\\\[\\e\[38;5;183m\\\]/\\\[\\e\[0m\\\]$'
+regex = '^ps1=\\\[\\e\[38;5;183m\\\]raven# \\\[\\e\[0m\\\]$'
 
 [[expect]]
-regex = '^\\\[\\e\[38;5;183m\\\]raven# \\\[\\e\[0m\\\]$'
+regex = 'raven# '
 
 [[expect]]
 regex = "^complete -W 'help exit' raven-test$"
@@ -191,7 +191,7 @@ send = "printf 'ps1=%s\\n' \"$PS1\"\n"
 delay_ms = 100
 
 [[step]]
-wait = '^ps1=\\\[\\e\[38;5;183m\\\]/\\\[\\e\[0m\\\]$'
+wait = '^ps1=\\\[\\e\[38;5;183m\\\]raven# \\\[\\e\[0m\\\]$'
 timeout_secs = 30
 
 [[step]]
