@@ -106,13 +106,7 @@ fn cached_buffer() -> bool {
 }
 
 fn uncached_buffer() -> bool {
-    let handle = match dma_alloc(
-        ROOT,
-        DMA_LEN,
-        PAGE,
-        DMA_MASK_BITS,
-        DMA_FLAG_NON_CACHEABLE,
-    ) {
+    let handle = match dma_alloc(ROOT, DMA_LEN, PAGE, DMA_MASK_BITS, DMA_FLAG_NON_CACHEABLE) {
         Ok(handle) => handle,
         Err(error) => {
             println!("dma-sync: uncached alloc failed {error:?}");
@@ -138,13 +132,7 @@ fn uncached_buffer() -> bool {
 }
 
 fn isolation_flag() -> bool {
-    match dma_alloc(
-        ROOT,
-        PAGE,
-        PAGE,
-        DMA_MASK_BITS,
-        DMA_FLAG_REQUIRE_ISOLATED,
-    ) {
+    match dma_alloc(ROOT, PAGE, PAGE, DMA_MASK_BITS, DMA_FLAG_REQUIRE_ISOLATED) {
         Err(Errno::EOPNOTSUPP) => {
             println!("dma-sync: isolated refused");
             true
