@@ -44,8 +44,9 @@ timeout_secs = 30
 send = "raven\n"
 
 # The latency assertion: the brush prompt must appear within one second of the password.
+# The prompt shares its line with the late service logs, so match the marker without anchors.
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 1
 
 [[step]]
