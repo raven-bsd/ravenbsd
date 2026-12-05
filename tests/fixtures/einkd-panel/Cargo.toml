@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Standalone fake-panel fixture: it is built next to the product workspace and stages the pinned
+# ravenbsd-rpi eink crate under build/fixtures/einkd-panel/bsp. It is not a product dependency.
+
+[workspace]
+
+[package]
+name = "einkd-panel-fixture"
+version = "0.1.0"
+description = "Fake-panel UC8179 transcript fixture for the Pi 4 E-Ink qtest."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97"
+publish = false
+
+[lib]
+name = "einkd_panel_fixture"
+path = "src/lib.rs"
+
+[[bin]]
+name = "einkd-panel"
+path = "src/main.rs"
+
+[dependencies]
+ravenbsd-eink = { path = "../../../build/fixtures/einkd-panel/bsp/crates/eink" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+raven-rt = { path = "../../../userland/rt" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
