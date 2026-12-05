@@ -82,6 +82,7 @@ struct rt_metrics {
 #define	RTF_DYNAMIC	0x10		/* created dynamically (by redirect) */
 #define	RTF_MODIFIED	0x20		/* modified dynamically (by redirect) */
 #define RTF_DONE	0x40		/* message confirmed */
+#define RTF_REINSTATE	0x100		/* route was created by a redirect (4.4BSD) */
 #define RTF_XRESOLVE	0x200		/* external daemon resolves name */
 #define RTF_LLINFO	0x400		/* DEPRECATED - exists ONLY for backward compatibility */
 #define RTF_LLDATA	0x400		/* used by apps to add/del L2 entries */

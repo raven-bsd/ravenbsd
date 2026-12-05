@@ -225,6 +225,7 @@ int syncfs(int);
 int euidaccess(const char *, int);
 int eaccess(const char *, int);
 ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
+int sync_file_range(int, off_t, off_t, unsigned);
 pid_t gettid(void);
 /* FreeBSD/NetBSD <unistd.h> (BSD-3-Clause): the obsolete getpass entry point
  * dropbear's CLI auth uses; the symbol is already in libc.a. */

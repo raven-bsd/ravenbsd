@@ -1161,10 +1161,10 @@ source = "doc 14 3.A.6 / 12 O-12.11"
 
 [[constant]]
 name = "AF_INET6"
-value = "10"
+value = "28"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6 / 12 O-12.11"
+source = "DR-69/FreeBSD sys/sys/socket.h:256"
 
 [[constant]]
 name = "AF_MAX"

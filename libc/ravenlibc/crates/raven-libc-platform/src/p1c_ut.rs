@@ -459,3 +459,46 @@ fn fork_child_duplicates_an_inherited_socket_handle() {
         "a non-netd file keeps its inherited handle"
     );
 }
+
+#[test]
+fn utimensat_and_futimens_reach_the_filesystem() {
+    let platform = platform();
+    assert_eq!(
+        platform.utimensat(
+            fcntl::AT_FDCWD,
+            b"/a",
+            TimeUpdate::Set(10),
+            TimeUpdate::Now,
+            true
+        ),
+        Ok(())
+    );
+    let fd = platform.open(b"/a", 0, 0).expect("open");
+    assert_eq!(
+        platform.futimens(fd, TimeUpdate::Now, TimeUpdate::Omit),
+        Ok(())
+    );
+    let _ = platform.close(fd);
+    assert_eq!(
+        platform.futimens(999, TimeUpdate::Now, TimeUpdate::Now),
+        Err(Errno::EBADF)
+    );
+}
+
+#[test]
+fn utimensat_timespec_decoding_is_posix() {
+    use raven_libc_abi::stat::{UTIME_NOW, UTIME_OMIT};
+
+    assert_eq!(decode_time(7, UTIME_NOW as i64), Ok(TimeUpdate::Now));
+    assert_eq!(decode_time(9, UTIME_OMIT as i64), Ok(TimeUpdate::Omit));
+    assert_eq!(
+        decode_time(1_000_000_002, 0),
+        Ok(TimeUpdate::Set(1_000_000_002))
+    );
+    assert_eq!(
+        decode_time(1_000_000_003, 999_999_999),
+        Ok(TimeUpdate::Set(1_000_000_003))
+    );
+    assert!(decode_time(1, 1_000_000_000).is_err());
+    assert!(decode_time(1, -3).is_err());
+}

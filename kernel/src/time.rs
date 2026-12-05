@@ -56,6 +56,11 @@ mod raven_entropy;
 // The kernel seeds once; the host-tested `FakeRng` and detach helpers stay crate-only.
 mod rng200;
 
+/// The QEMU `virt` virtio-rng seed source. The Pi 4 board keeps its RNG200 path instead.
+#[cfg(all(target_arch = "aarch64", not(raven_pi4)))]
+#[path = "arch/aarch64/qemu_rng.rs"]
+mod qemu_rng;
+
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
 use rng200::Rng as _;
 
@@ -914,6 +919,7 @@ enum EntropySource {
     Rdrand,
     Rndr,
     Rng200,
+    Virtio,
     Jitter,
 }
 
@@ -923,6 +929,7 @@ impl EntropySource {
             EntropySource::Rdrand => "rdrand",
             EntropySource::Rndr => "rndr",
             EntropySource::Rng200 => "rng200",
+            EntropySource::Virtio => "virtio",
             EntropySource::Jitter => "jitter",
         }
     }
@@ -1096,6 +1103,10 @@ fn qualified_seed() -> Option<([u8; raven_entropy::SEED_SIZE], EntropySource)> {
     #[cfg(all(target_arch = "aarch64", raven_pi4))]
     if let Some(seed) = RNG200_SEED.lock().take() {
         return Some(seed);
+    }
+    #[cfg(all(target_arch = "aarch64", not(raven_pi4)))]
+    if let Some(seed) = qemu_rng::seed() {
+        return Some((seed, EntropySource::Virtio));
     }
     hardware_seed()
 }
