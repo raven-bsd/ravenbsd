@@ -18,6 +18,9 @@ qemu_extra = [
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-global", "virtio-mmio.force-legacy=false",
+    # S799: the release shell needs a qualified pool before it reaches the brush prompt.
+    # Put the RNG on bus 9 so the asserted a000000/a001000 order is unchanged.
+    "-device", "virtio-rng-device,bus=virtio-mmio-bus.9",
     "-device", "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8",
 ]
 expect_exit = "success"
