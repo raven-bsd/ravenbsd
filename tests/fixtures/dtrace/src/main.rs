@@ -38,7 +38,8 @@ const STACK_BASE: usize = 0x6000_0000;
 const STACK_STRIDE: usize = 0x8000;
 const STACK_LEN: usize = 0x8000;
 const READ_BUF: usize = 0x7000_0000;
-const READ_PAGES: usize = 4;
+/// Enough pages for `READ_RECORDS` 136-byte records: 256 * 136 = 34,816 bytes, so nine pages.
+const READ_PAGES: usize = 9;
 const READ_RECORDS: usize = 256;
 
 const MAX_CPUS: usize = 8;
@@ -68,7 +69,7 @@ static PRODUCER_CLEAR: [AtomicU32; 4] = [
 ];
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Record {
     sequence: u64,
     timestamp_ns: u64,
@@ -80,6 +81,12 @@ struct Record {
     tid: u32,
     cpu: u16,
     probe: u16,
+    pid: u32,
+    ppid: u32,
+    path_len: u8,
+    path_flags: u8,
+    reserved: u16,
+    path: [u8; 64],
 }
 
 #[repr(C)]
@@ -99,7 +106,7 @@ struct ProbeInfo {
     name: [u8; 32],
 }
 
-const _: () = assert!(core::mem::size_of::<Record>() == 64);
+const _: () = assert!(core::mem::size_of::<Record>() == 136);
 const _: () = assert!(core::mem::size_of::<CpuStats>() == 32);
 const _: () = assert!(core::mem::size_of::<ProbeInfo>() == 52);
 
