@@ -258,6 +258,15 @@ class RunpathStagingTest(unittest.TestCase):
             with mock.patch.object(dg, "OUT_ROOT", root):
                 self.assertEqual(dg.find_binary("lua"), binary)
 
+    def test_find_binary_accepts_a_build_tree_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "lmbench/src/bin/lmbench"
+            script.parent.mkdir(parents=True)
+            script.write_text("#!/bin/sh\necho hi\n")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("lmbench"), script)
+
     def test_fresh_stage_dir_drops_stale_payload(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "stage-0"

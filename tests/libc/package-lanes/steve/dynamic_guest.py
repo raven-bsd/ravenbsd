@@ -518,7 +518,9 @@ def find_binary(name: str) -> Path | None:
             for entry in files:
                 if entry in {name, "a.out"}:
                     candidate = Path(root) / entry
-                    if candidate.is_file() and is_elf(candidate):
+                    if candidate.is_file() and (
+                        is_elf(candidate) or is_script(candidate)
+                    ):
                         return candidate
     return None
 
