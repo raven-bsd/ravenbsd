@@ -222,6 +222,10 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             .ok_or(Errno::ENOMEM)?
     };
 
+    let paged = match &object {
+        MappedObject::MemObject(object) => object.is_paged(),
+        _ => false,
+    };
     let mapped = match object {
         MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
         MappedObject::Initfs => address_space.map_initfs(vaddr, len, offset, protection),
@@ -270,6 +274,14 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     if let Some(deferred) = deferred {
         deferred.finish();
     }
+    crate::kprintln!(
+        "S870-MAP addr=0x{:x} len=0x{:x} prot=0x{:x} flags=0x{:x} paged={}",
+        vaddr,
+        len,
+        protection,
+        flags,
+        paged
+    );
     Ok(vaddr as usize)
 }
 
