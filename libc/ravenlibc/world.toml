@@ -39,7 +39,7 @@ version = "5.2.37-2"
 url = "http://deb.debian.org/debian/pool/main/b/bash/bash_5.2.37.orig.tar.xz"
 sha256 = "370704c9c859f4060b7df19055e43bb9b5fa09d887699cf6ba87885c5485d36a"
 tarball = "bash_5.2.37.orig.tar.xz"
-needs = []
+needs = ["ncurses"]
 optional = false
 stresses = "`fork`, signals, job control, `termios`, `glob`, `regex`, `strftime`"
 configure = []
@@ -1907,8 +1907,8 @@ tarball = "ncurses_6.5+20250216.orig.tar.gz"
 needs = []
 optional = false
 stresses = "terminfo, `ioctl TIOCGWINSZ`, `mbrtowc`, `setlocale`"
-configure = ["--without-cxx-binding", "--disable-widec", "--enable-pc-files", "--with-pkg-config-libdir=/usr/lib/pkgconfig"]
-flag_notes = { "--without-cxx-binding" = "platform: the C++ binding demo links its static archives with the host g++ default PIE, which the target static libraries do not support; the C ncursesw library and its tools are still built", "--disable-widec" = "platform: the C library is built in its narrow ABI so dependents that link the conventional -lncurses spelling resolve the installed archive; the wide ABI is not required by the gate rows", "--enable-pc-files" = "platform: consumers such as procps-ng locate ncurses only through pkg-config; the default build did not install ncurses.pc", "--with-pkg-config-libdir=/usr/lib/pkgconfig" = "platform: the harness PKG_CONFIG_LIBDIR is a sysroot path; force the staged prefix-relative pkgconfig directory" }
+configure = ["--without-cxx-binding", "--disable-widec", "--with-shared", "--with-termlib", "--enable-pc-files", "--with-pkg-config-libdir=/usr/lib/pkgconfig"]
+flag_notes = { "--without-cxx-binding" = "platform: the C++ binding demo links its static archives with the host g++ default PIE, which the target static libraries do not support; the C ncurses library and its tools are still built", "--disable-widec" = "platform: the terminal rows link the narrow terminfo ABI; ncurses builds either the wide or the narrow tree in one configure, and the narrow libtinfo.so.6 is the soname the dynamic rows already link", "--with-shared" = "platform: the dynamic rows link libncurses.so.6/libtinfo.so.6 at run time; ncurses defaults to static archives only, which made the linker fall back to the host shared libraries", "--with-termlib" = "platform: the terminfo API is its own library on this upstream; without it bash and the other terminal rows have no target libtinfo.so.6 to link or stage", "--enable-pc-files" = "platform: consumers such as procps-ng locate ncurses only through pkg-config; the default build did not install ncurses.pc", "--with-pkg-config-libdir=/usr/lib/pkgconfig" = "platform: the harness PKG_CONFIG_LIBDIR is a sysroot path; force the staged prefix-relative pkgconfig directory" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2496,6 +2496,7 @@ needs = ["ncurses"]
 optional = false
 stresses = "ncurses, `wchar`, `regex`, `glob`"
 configure = ["gl_cv_func_strcasecmp_works=yes"]
+configure_env = { LIBS = "-ltinfo", NCURSESW_CONFIG = "no" }
 flag_notes = { "gl_cv_func_strcasecmp_works=yes" = "platform: the target cannot run configure's locale probe; in the C locale strcasecmp compares ASCII case only and the C locale is the process default." }
 make_args = []
 jobs_make = 4

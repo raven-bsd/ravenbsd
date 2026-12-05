@@ -460,6 +460,32 @@ fn autotools_configure_has_the_fixed_flags() {
 }
 
 #[test]
+fn autotools_configure_applies_the_row_configure_environment() {
+    let mut package = package("ac");
+    package
+        .configure_env
+        .insert("LIBS".to_string(), "-ltinfo".to_string());
+    let steps = plan(
+        "ac",
+        &package,
+        &context(),
+        Path::new("/w/src"),
+        Path::new("/w/build"),
+        Path::new("/w/dest"),
+        &[],
+    )
+    .expect("plan");
+    assert_eq!(steps[0].name, "configure");
+    assert!(
+        steps[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "LIBS" && value == "-ltinfo")
+    );
+    assert!(steps[1].env.iter().all(|(key, _)| key != "LIBS"));
+}
+
+#[test]
 fn cmake_configure_selects_shared_libraries() {
     let steps = plan_for("cm");
     let configure = &steps[0];
