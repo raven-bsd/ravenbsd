@@ -44,14 +44,24 @@ class CommandRowTest(unittest.TestCase):
 
 class PtyRowTest(unittest.TestCase):
     def test_home_directory_and_clean_close_pass(self) -> None:
-        self.assertTrue(check.pty_row_ok(rc=0, transcript="pwd\r\n/home/raven\r\n"))
+        self.assertTrue(
+            check.pty_row_ok(rc=0, stdout="/home/raven\n", stderr=STATUS_OK)
+        )
 
     def test_missing_home_directory_is_not_a_pass(self) -> None:
-        self.assertFalse(check.pty_row_ok(rc=0, transcript="pwd\r\n/\r\n"))
+        self.assertFalse(check.pty_row_ok(rc=0, stdout="/\n", stderr=STATUS_OK))
 
-    def test_shell_error_in_the_transcript_is_not_a_pass(self) -> None:
-        transcript = "rsh: /bin/pwd: initfs is not mapped\n/home/raven\n"
-        self.assertFalse(check.pty_row_ok(rc=0, transcript=transcript))
+    def test_missing_remote_status_is_not_a_pass(self) -> None:
+        self.assertFalse(check.pty_row_ok(rc=0, stdout="/home/raven\n", stderr=""))
+
+    def test_shell_error_in_the_output_is_not_a_pass(self) -> None:
+        self.assertFalse(
+            check.pty_row_ok(
+                rc=0,
+                stdout="/home/raven\n",
+                stderr="rsh: /bin/pwd: initfs is not mapped\n",
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -28,8 +28,6 @@ import sys
 import time
 from pathlib import Path
 
-import pexpect
-
 ROOT = Path(__file__).resolve().parents[3]
 ASKPASS = Path(__file__).resolve().parent / "askpass.sh"
 OVMF_CODE = Path(os.environ.get("RAVEN_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
@@ -108,13 +106,19 @@ def command_row_ok(*, rc: int, stdout: str, stderr: str, expected: int = 0) -> b
     )
 
 
-def pty_row_ok(*, rc: int, transcript: str) -> bool:
-    """The interactive row must reach the account's home and close cleanly."""
-    return rc == 0 and "/home/raven" in transcript and not shell_error(transcript, "")
+def pty_row_ok(*, rc: int, stdout: str, stderr: str) -> bool:
+    """The PTY-allocated login row must reach the account home and close cleanly."""
+    return (
+        rc == 0
+        and remote_status(stderr) == 0
+        and "/home/raven" in stdout
+        and not shell_error(stdout, stderr)
+    )
 
 
-def ssh_base(*, user: str, guest: str, known_hosts: Path) -> list[str]:
-    return [
+def ssh_base(*, user: str, guest: str, known_hosts: Path,
+             allocate_pty: bool = False) -> list[str]:
+    argv = [
         "ssh",
         "-v",
         "-o", "StrictHostKeyChecking=no",
@@ -124,8 +128,11 @@ def ssh_base(*, user: str, guest: str, known_hosts: Path) -> list[str]:
         "-o", "PubkeyAuthentication=no",
         "-o", "NumberOfPasswordPrompts=1",
         "-o", "ConnectTimeout=30",
-        f"{user}@{guest}",
     ]
+    if allocate_pty:
+        argv.append("-tt")
+    argv.append(f"{user}@{guest}")
+    return argv
 
 
 def client_env(password: str) -> dict[str, str]:
@@ -218,44 +225,6 @@ def display(path: Path) -> str:
         return str(path)
 
 
-def interactive_row(*, child: pexpect.spawn, log_path: Path, password: str) -> tuple[int, str]:
-    """Drive the interactive `ssh -tt raven@guest` login and return (rc, transcript)."""
-    kind = "start"
-    with open(log_path, "w", encoding="utf-8") as logfile:
-        child.logfile = logfile
-        try:
-            child.expect(r"(?i)password:\s*")
-            child.sendline(password)
-            match = child.expect(
-                [r"[$#] ", r"(?i)permission denied", pexpect.EOF, pexpect.TIMEOUT],
-                timeout=CLIENT_TIMEOUT,
-            )
-            if match == 0:
-                child.sendline("pwd")
-                if child.expect([r"(?m)^/home/raven\s*$", pexpect.TIMEOUT],
-                                timeout=CLIENT_TIMEOUT) == 0:
-                    child.sendline("exit")
-                    child.expect(pexpect.EOF, timeout=CLIENT_TIMEOUT)
-                    kind = "ok"
-                else:
-                    kind = "pwd"
-            elif match == 1:
-                kind = "auth"
-            else:
-                kind = "shell"
-        except pexpect.TIMEOUT:
-            kind = "timeout"
-        except pexpect.EOF:
-            kind = "eof"
-        finally:
-            child.close(force=True)
-    try:
-        transcript = log_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        transcript = ""
-    return (0 if kind == "ok" else 1), transcript
-
-
 def gate(args: argparse.Namespace) -> int:
     evidence = args.evidence_dir
     evidence.mkdir(parents=True, exist_ok=True)
@@ -282,7 +251,7 @@ def gate(args: argparse.Namespace) -> int:
     detail = ""
     raven = {"rc": -1, "stdout": "", "stderr": ""}
     root = {"rc": -1, "stdout": "", "stderr": ""}
-    pty = {"rc": -1, "transcript": ""}
+    pty = {"rc": -1, "stdout": "", "stderr": ""}
     try:
         log(f"booting {tag} on tap {args.tap}, guest {args.guest}")
         child = subprocess.Popen(
@@ -320,22 +289,14 @@ def gate(args: argparse.Namespace) -> int:
                 f"root remote /bin/ls / rc={rc} status={remote_status(stderr)}; see {root_log}",
             )
 
-        base = ssh_base(user="raven", guest=args.guest, known_hosts=known_hosts)
-        pty_child = pexpect.spawn(
-            base[0],
-            base[1:] + ["-tt"],
-            cwd=str(ROOT),
-            encoding="utf-8",
-            codec_errors="replace",
-            timeout=CLIENT_TIMEOUT,
+        base = ssh_base(user="raven", guest=args.guest, known_hosts=known_hosts,
+                        allocate_pty=True)
+        rc, stdout, stderr = run_client(
+            argv=base + ["pwd"], env=env, log_path=pty_log
         )
-        pty_child.setecho(False)
-        rc, transcript = interactive_row(
-            child=pty_child, log_path=pty_log, password=args.password
-        )
-        pty = {"rc": rc, "transcript": transcript}
-        if not pty_row_ok(rc=rc, transcript=transcript):
-            raise GateFailure("pty", f"interactive raven login failed rc={rc}; see {pty_log}")
+        pty = {"rc": rc, "stdout": stdout, "stderr": stderr}
+        if not pty_row_ok(rc=rc, stdout=stdout, stderr=stderr):
+            raise GateFailure("pty", f"PTY-allocated raven login failed rc={rc}; see {pty_log}")
     except GateFailure as failure:
         stage, detail = failure.stage, failure.detail
     finally:

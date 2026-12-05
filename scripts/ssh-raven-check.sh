@@ -6,8 +6,8 @@
 #
 # Build (or reuse a stamped build of) the exact `0.1.0-ufs` image, boot it on the
 # K194 tap, and run the host/guest checks in tests/fixtures/ssh-raven/check.py:
-# `ssh raven@<guest> /bin/ls /`, the same command as root, and an interactive
-# `ssh -tt raven@<guest>` PTY login. Logs and hashes go to the K704 evidence
+# `ssh raven@<guest> /bin/ls /`, the same command as root, and the PTY-allocated
+# `ssh -tt raven@<guest> pwd` login row. Logs and hashes go to the K704 evidence
 # directory in ravenbsd-prjmgmt; nothing is written into the product tree
 # except the build directory.
 #
@@ -35,10 +35,6 @@ for tool in qemu-system-x86_64 ssh python3 sha256sum; do
         exit 2
     }
 done
-python3 -c 'import pexpect' >/dev/null 2>&1 || {
-    echo "ssh-raven-check: the python3 pexpect module is required" >&2
-    exit 2
-}
 
 evidence=${RAVEN_EVIDENCE_DIR:-}
 if [ -z "$evidence" ]; then
