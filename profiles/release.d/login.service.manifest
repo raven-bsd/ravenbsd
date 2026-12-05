@@ -3,10 +3,15 @@
 #
 # One getty on the console. It needs the tty scheme from consd and the
 # initfs/ramfs/vfs services for the account files and /bin/login.
+#
+# K156: the logged-in shell also opens `net:` (ping, ifconfig, resolvd), so getty
+# must carry the net scheme in its namespace before it spawns the session. K546
+# removed it and the shell's `ping` returned EACCES. `scheme:pty` stays for the
+# console tty; the NIC-less login budget is verified by the login-latency case.
 
 name = "getty"
 exec = "/bin/getty"
-needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty", "scheme:net"]
 restart = "on-failure"
 grants = ["initfs"]
 
