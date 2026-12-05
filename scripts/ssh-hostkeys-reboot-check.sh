@@ -52,7 +52,7 @@ usage:
   --smp     vCPU count (default 2)
   --esp     existing 0.1.0-ufs ESP image
   --disk    existing pristine UFS root image
-  --out     artifact directory (default prjmgmt tickets/evidence/artifacts/K705)
+  --out     artifact directory (default prjmgmt tickets/evidence/artifacts/K705-SSH-HOSTKEYS)
 EOF
 }
 
@@ -87,7 +87,7 @@ if [ -z "$out" ]; then
             exit 2
         }
     fi
-    out=$prjmgmt/tickets/evidence/artifacts/K705
+    out=$prjmgmt/tickets/evidence/artifacts/K705-SSH-HOSTKEYS
 fi
 mkdir -p "$out"
 
