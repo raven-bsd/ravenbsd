@@ -266,6 +266,7 @@ def gate(args: argparse.Namespace) -> int:
     pty_log = evidence / f"client-pty-{tag}.log"
     summary_path = evidence / f"summary-{tag}.json"
     known_hosts = evidence / f"known-hosts-{tag}"
+    known_hosts.unlink(missing_ok=True)
 
     run_dir = ROOT / "build" / "ssh-raven" / tag
     run_dir.mkdir(parents=True, exist_ok=True)
