@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -152,6 +153,63 @@ class RecoveryTest(unittest.TestCase):
         serial = FakeSerial("raven# first command\n% ^C\nraven# ")
         start = serial.text.index("% ^C")
         self.assertTrue(dg.shell_is_back(serial, start, 1, "tcl"))
+
+
+class RowCommandTest(unittest.TestCase):
+    def test_export_covers_every_segment_of_a_compound_row(self):
+        command = dg.row_command("echo x; /opt/bin/app", "K600-DONE-x")
+        self.assertTrue(command.startswith("export LD_LIBRARY_PATH=/lib; "))
+        self.assertLess(
+            command.index("export LD_LIBRARY_PATH"),
+            command.index("echo x; /opt/bin/app"),
+        )
+
+    def test_loader_cause_returns_the_last_diagnostic(self):
+        segment = (
+            "ld-elf.so.1: cannot load a needed library\n"
+            "K600-STATUS=127\n"
+            "ld-elf.so.1: relocation failed: non-plt: Undefined(0)\n"
+        )
+        self.assertEqual(
+            dg.loader_cause(segment),
+            "ld-elf.so.1: relocation failed: non-plt: Undefined(0)",
+        )
+        self.assertIsNone(dg.loader_cause("K600-STATUS=0\n"))
+
+
+class RunpathStagingTest(unittest.TestCase):
+    def test_parse_runpaths_keeps_absolute_dirs_and_drops_origin(self):
+        text = (
+            " 0x000000000000001d (RUNPATH) Library runpath: "
+            "[/usr/lib:$ORIGIN/../lib:/opt/x]\n"
+            " 0x000000000000001d (RPATH) Library rpath: [/lib]\n"
+        )
+        self.assertEqual(dg.parse_runpaths(text), ["/usr/lib", "/opt/x", "/lib"])
+
+    def test_parse_runpaths_ignores_unrelated_dynamic_entries(self):
+        text = " 0x0000000000000001 (NEEDED) Shared library: [libc.so.1]\n"
+        self.assertEqual(dg.parse_runpaths(text), [])
+
+    def test_runtime_dirs_unions_the_binary_and_library_runpaths(self):
+        one = Path("/one")
+        two = Path("/two")
+        runpaths = {one: ["/usr/lib"], two: ["/usr/lib", "/opt/x"]}
+        with mock.patch.object(
+            dg, "read_runpaths", side_effect=lambda path: runpaths[path]
+        ):
+            self.assertEqual(dg.runtime_dirs([one, two]), ["/usr/lib", "/opt/x"])
+
+    def test_lib_index_finds_a_nested_shared_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nested = root / "expect/dest/usr/lib/expect5.45.4"
+            nested.mkdir(parents=True)
+            nested.joinpath("libexpect5.45.4.so").write_bytes(b"x")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(
+                    dg.lib_index()["libexpect5.45.4.so"],
+                    nested / "libexpect5.45.4.so",
+                )
 
 
 class MatrixRecordTest(unittest.TestCase):
