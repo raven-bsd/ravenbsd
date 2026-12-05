@@ -4,9 +4,35 @@
 //! Host tests for image assembly helpers.
 
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
+use crate::fat::FatImageBuilder;
+
 use super::*;
+
+#[test]
+fn release_esp_uses_the_largest_valid_fat32_cluster_size() {
+    const ESP_BYTES: usize = 220 * 1024 * 1024;
+    let mut builder = FatImageBuilder::new(ESP_BYTES).unwrap();
+    builder.add_dir("raven").unwrap();
+    builder.add_file("raven/initfs.img", b"initfs").unwrap();
+    let bytes = builder.finish().unwrap();
+
+    let bytes_per_sector = u16::from_le_bytes([bytes[11], bytes[12]]);
+    let sectors_per_cluster = bytes[13];
+    assert_eq!(
+        u32::from(bytes_per_sector) * u32::from(sectors_per_cluster),
+        2048,
+        "the release ESP must not fall back to 512-byte clusters"
+    );
+
+    let filesystem = fatfs::FileSystem::new(Cursor::new(bytes), fatfs::FsOptions::new()).unwrap();
+    let mut file = filesystem.root_dir().open_file("raven/initfs.img").unwrap();
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut data).unwrap();
+    assert_eq!(data, b"initfs");
+}
 
 #[test]
 fn dotted_product_profile_name_loads() {
