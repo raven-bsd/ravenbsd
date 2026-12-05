@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# DMA2 R02/R04 on x86-64 with VT-d off (no intel-iommu): the machine domain is identity, the
+# fixture reports DMA_INFO_UNPROTECTED and DMA_FLAG_REQUIRE_ISOLATED fails with EOPNOTSUPP on
+# both sides of the edu device hint.
+
+name = "dma-isolation-iommu-off"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dma-isolation/build.sh x86_64"]
+initfs = "build/fixtures/dma-isolation/initfs-x86_64.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-device", "edu"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vtd: disabled \(iommu=on not set\); DMA unprotected$'
+
+[[expect]]
+regex = '^driver: dma class=unprotected offset=0x0 max=0xffffffffffffffff$'
+
+[[expect]]
+regex = '^dma-isolation: start$'
+
+[[expect]]
+regex = '^dma-isolation: dtb none$'
+
+[[expect]]
+regex = '^dma-isolation: require-before-hint refused EOPNOTSUPP$'
+
+[[expect]]
+regex = '^dma-isolation: edu bdf=00:[0-9a-f]{2}\.0$'
+
+[[expect]]
+regex = '^dma-isolation: default class=unprotected domain=0$'
+
+[[expect]]
+regex = '^dma-isolation: require-after-hint refused EOPNOTSUPP$'
+
+[[expect]]
+regex = '^dma-isolation: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

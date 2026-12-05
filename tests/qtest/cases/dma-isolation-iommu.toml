@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# DMA2 R01/R02/R03 on x86-64 with VT-d on: a required-isolation allocation before any device
+# hint must fail (a VT-d machine does not silently protect an unknown device); opening the edu
+# BAR binds the hint, so the default allocation and the required allocation report
+# DMA_INFO_ISOLATED with a non-zero domain id.
+
+name = "dma-isolation-iommu"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dma-isolation/build.sh x86_64"]
+initfs = "build/fixtures/dma-isolation/initfs-x86_64.img"
+boot_cmdline = "console=ttyS0 test-exit=1 iommu=on"
+qemu_extra = ["-device", "intel-iommu,pt=off", "-device", "edu"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vtd: dmar units=1 drhd=0x[0-9a-f]+ haw=[0-9]+ levels=[234] flags=0x[0-9a-f]+ rmrr=[0-9]+ atsr=[0-9]+ scopes=[0-9]+ cap=0x[0-9a-f]+ ecap=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^driver: dma class=unprotected offset=0x0 max=0xffffffffffffffff$'
+
+[[expect]]
+regex = '^dma-isolation: start$'
+
+[[expect]]
+regex = '^dma-isolation: dtb none$'
+
+[[expect]]
+regex = '^dma-isolation: require-before-hint refused EOPNOTSUPP$'
+
+[[expect]]
+regex = '^dma-isolation: edu bdf=00:[0-9a-f]{2}\.0$'
+
+[[expect]]
+regex = '^vtd: domain id=[1-9][0-9]* bdf=[0-9a-f]{2}:[0-9a-f]{2}\.[0-9] iova=0x[0-9a-f]+-0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^dma-isolation: default class=isolated domain=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^dma-isolation: require-after-hint granted class=isolated domain=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^dma-isolation: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
