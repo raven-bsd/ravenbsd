@@ -3,20 +3,25 @@
 //! `vsprintf(3)` (and the `sprintf` trampoline target).
 use core::ffi::{c_char, c_int};
 
-use raven_libc_fmt::glue::vsnprintf_core;
+use raven_libc_fmt::{FmtErr, vformat};
 
+use crate::ffi::unbounded_sink::UnboundedSink;
 use crate::stdio::va::{List, reader};
 
-/// Format into an unbounded caller buffer.
+/// Format into the caller's unbounded buffer.
 ///
 /// # Safety
-/// `buffer` is large enough for the result plus a NUL; `format` is NUL terminated.
+/// `buffer` has room for the complete result; `format` is NUL terminated; the trampoline
+/// built `list`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vsprintf(
     buffer: *mut c_char,
     format: *const c_char,
     list: *mut List,
 ) -> c_int {
+    if buffer.is_null() {
+        return crate::ffi::map_fmt::apply(FmtErr::Invalid);
+    }
     // SAFETY: the caller's format contract.
     let format = unsafe { crate::ffi::cstr::slice(format) };
     // SAFETY: the trampoline built the list.
@@ -26,17 +31,19 @@ pub unsafe extern "C" fn vsprintf(
         crate::stdio::vprintf::alloc,
     );
     let options = crate::stdio::vprintf::options();
-    // SAFETY: `vsprintf` promises the buffer holds the result; `usize::MAX` is the C "unbounded".
-    let out = unsafe { crate::ffi::cstr::slice_mut(buffer, usize::MAX) };
-    match vsnprintf_core(
-        out,
-        usize::MAX,
+    let mut sink = UnboundedSink::new(buffer.cast());
+    let result = vformat(
+        &mut sink,
         format,
         &mut env,
         &options,
         &crate::stdio::vprintf::FloatHook,
-    ) {
-        Ok(value) => value,
+    );
+    // SAFETY: the result fits the caller's buffer; the C contract reserves one byte for the
+    // terminating NUL after the formatted characters.
+    unsafe { core::ptr::write(buffer.cast::<u8>().add(sink.len()), 0) };
+    match result {
+        Ok(total) => total,
         Err(error) => crate::ffi::map_fmt::apply(error),
     }
 }
