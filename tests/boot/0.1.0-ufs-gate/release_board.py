@@ -151,11 +151,8 @@ def check_row(cells, root, repo=None, candidate=None):
             evidence = (root / entry).resolve()
             if not evidence.is_file() or evidence.stat().st_size == 0:
                 errors.append("%s: evidence artifact is missing or empty: %s" % (gate, entry))
-    if repo is not None and commit != candidate:
-        if not commit_is_ancestor(repo, commit):
-            trusted = candidate is not None and commit_is_ancestor(repo, commit, candidate)
-            if not trusted:
-                errors.append("%s: commit %s is not on origin/master" % (gate, commit))
+    if repo is not None and commit != candidate and not commit_is_ancestor(repo, commit):
+        errors.append("%s: commit %s is not on origin/master" % (gate, commit))
     return errors
 
 

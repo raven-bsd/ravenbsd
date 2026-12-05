@@ -65,6 +65,15 @@ class BoardFixture(unittest.TestCase):
         errors = release_board.check_board(self.board("m.json", commit="0" * 40), self.root, PRODUCT)
         self.assertTrue(any("not on origin/master" in error for error in errors), errors)
 
+    def test_branch_only_ancestor_of_candidate_is_rejected(self):
+        branch_commit = "d0168941870de9a9d346d5a0cd8046fdd3454ee4"
+        write_manifest(self.root, "m.json", commit=branch_commit)
+        head = subprocess.run(["git", "-C", str(PRODUCT), "rev-parse", "HEAD"],
+                              check=True, text=True, capture_output=True).stdout.strip()
+        errors = release_board.check_board(
+            self.board("m.json", commit=branch_commit), self.root, PRODUCT, head)
+        self.assertTrue(any("not on origin/master" in error for error in errors), errors)
+
     def test_pass_row_requires_exit_zero(self):
         write_manifest(self.root, "m.json", exit=1)
         errors = release_board.check_board(self.board("m.json"), self.root)
