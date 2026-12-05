@@ -4,8 +4,10 @@
 //! Host tests for the B39 `nic:` frame service.
 
 use super::*;
+use crate::DmaSyncOp;
 use crate::frame::FrameBackend;
 use crate::std::string::ToString;
+use crate::std::vec::Vec;
 use crate::tests::ready_controller;
 use raven_genet::b39::{Desc, Ring, RingConsumer, RingHeader, RingProducer};
 use raven_genet::phy::{AUXSTS_RES_1000FD, BMSR_ACOMP, BMSR_LINK, BRGPHY_MII_AUXSTS, MII_BMSR};
@@ -42,6 +44,10 @@ fn started() -> (NicService<crate::tests::FakeSeam>, [u8; RING_REGION_LEN]) {
     service.arm_rx().expect("arm");
     service.start();
     (service, region)
+}
+
+fn syncs(service: &NicService<crate::tests::FakeSeam>) -> Vec<(u64, usize, DmaSyncOp)> {
+    service.backend().seam().syncs().to_vec()
 }
 
 fn push_tx(region: &mut [u8], layout: RingLayout, buffer: usize, len: usize) {
@@ -496,5 +502,114 @@ fn release_feed_rejects_a_ping_before_dhcp() {
                 actual: raven_genet::release::Stage::Link,
             }
         )))
+    );
+}
+
+#[test]
+fn arming_rx_cleans_each_ring_slot_and_buffer() {
+    let mut service = service();
+    let mut region = [0u8; RING_REGION_LEN];
+    service.init_region(&mut region).expect("header");
+    service.arm_rx().expect("arm");
+
+    let layout = service.layout();
+    let mut expected = Vec::new();
+    for index in 0..usize::from(RING_RX_COUNT) {
+        let offset = layout.desc_offset(Ring::Rx, index).expect("rx slot");
+        expected.push((REGION_BUS + offset as u64, Desc::LEN, DmaSyncOp::ToDevice));
+        expected.push((
+            0x1000 + index as u64 * 0x800,
+            BUFFER_SIZE,
+            DmaSyncOp::ToDevice,
+        ));
+    }
+    assert_eq!(syncs(&service), expected);
+}
+
+#[test]
+fn an_rx_completion_invalidates_the_slot_and_buffer_before_the_status() {
+    let (mut service, mut region) = started();
+    let base = syncs(&service).len();
+    let layout = service.layout();
+    service.backend_mut().controller_mut().seam.set_register(
+        raven_genet::regs::rx_desc_status(0).expect("status"),
+        (62u32 << RX_STATUS_BUFLEN_SHIFT) | RX_STATUS_SOP | RX_STATUS_EOP,
+    );
+    service
+        .backend_mut()
+        .controller_mut()
+        .seam
+        .set_register(INTRL2_CPU_STAT, IRQ_RXDMA_DONE);
+
+    assert_eq!(
+        service
+            .service(&mut region, 8)
+            .expect("service")
+            .rx_delivered,
+        1
+    );
+    let offset = layout.desc_offset(Ring::Rx, 0).expect("rx slot");
+    assert_eq!(
+        &syncs(&service)[base..],
+        &[
+            (REGION_BUS + offset as u64, Desc::LEN, DmaSyncOp::FromDevice,),
+            (0x1000, BUFFER_SIZE, DmaSyncOp::FromDevice),
+            (REGION_BUS + offset as u64, Desc::LEN, DmaSyncOp::ToDevice),
+            (0x1000, BUFFER_SIZE, DmaSyncOp::ToDevice),
+        ]
+    );
+}
+
+#[test]
+fn a_tx_descriptor_cleans_the_slot_and_packet_before_the_doorbell() {
+    let (mut service, mut region) = started();
+    let base = syncs(&service).len();
+    let layout = service.layout();
+    push_tx(&mut region, layout, RING_RX_BUFFERS, 64);
+
+    assert_eq!(service.drain_tx(&mut region, 8).expect("drain"), 1);
+    let offset = layout.desc_offset(Ring::Tx, 0).expect("tx slot");
+    let buffer = layout.buffer_offset(RING_RX_BUFFERS).expect("tx buffer");
+    assert_eq!(
+        &syncs(&service)[base..],
+        &[
+            (REGION_BUS + offset as u64, Desc::LEN, DmaSyncOp::ToDevice,),
+            (REGION_BUS + buffer as u64, 64, DmaSyncOp::ToDevice),
+        ]
+    );
+}
+
+#[test]
+fn a_tx_completion_invalidates_the_slot_and_packet_before_the_status() {
+    let (mut service, mut region) = started();
+    let layout = service.layout();
+    push_tx(&mut region, layout, RING_RX_BUFFERS, 64);
+    service.drain_tx(&mut region, 8).expect("drain");
+    let base = syncs(&service).len();
+    service.backend_mut().controller_mut().seam.set_register(
+        raven_genet::regs::tx_desc_status(0).expect("status"),
+        TxStatus::single(64).expect("status").raw(),
+    );
+    service
+        .backend_mut()
+        .controller_mut()
+        .seam
+        .set_register(INTRL2_CPU_STAT, IRQ_TXDMA_DONE);
+
+    assert_eq!(
+        service
+            .service(&mut region, 8)
+            .expect("service")
+            .tx_completed,
+        1
+    );
+    let offset = layout.desc_offset(Ring::Tx, 0).expect("tx slot");
+    let buffer = layout.buffer_offset(RING_RX_BUFFERS).expect("tx buffer");
+    assert_eq!(
+        &syncs(&service)[base..],
+        &[
+            (REGION_BUS + offset as u64, Desc::LEN, DmaSyncOp::FromDevice,),
+            (REGION_BUS + buffer as u64, 64, DmaSyncOp::FromDevice),
+        ]
     );
 }

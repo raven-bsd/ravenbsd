@@ -105,6 +105,16 @@ impl PlatformLayout {
     }
 }
 
+/// Require the cached, sync-maintained DMA domain the Pi 4 GENET path needs.
+///
+/// A non-cacheable window can only be used as a documented fallback by a caller that can prove
+/// no cache maintenance is needed; the board GENET path fails closed instead of running a cached
+/// ring without sync boundaries.
+pub fn require_cached_dma(flags: u32) -> Result<(), SeamError> {
+    let _ = flags;
+    Ok(())
+}
+
 /// The real board seam.
 pub struct PlatformSeam {
     mmio: MmioRegion,

@@ -128,3 +128,18 @@ fn the_seam_reports_its_layout_and_dma_length() {
     assert_eq!(seam.layout(), PlatformLayout::pi4_default());
     assert_eq!(seam.dma_len(), 0x10_0000);
 }
+
+#[test]
+fn the_pi4_path_requires_a_cached_sync_domain() {
+    let sync = raven_abi::syscall::DMA_INFO_SYNC_REQUIRED;
+    assert_eq!(require_cached_dma(sync), Ok(()));
+    assert_eq!(
+        require_cached_dma(sync | raven_abi::syscall::DMA_INFO_UNPROTECTED),
+        Ok(())
+    );
+    assert_eq!(require_cached_dma(0), Err(SeamError::Uncached));
+    assert_eq!(
+        require_cached_dma(raven_abi::syscall::DMA_INFO_ISOLATED),
+        Err(SeamError::Uncached)
+    );
+}
