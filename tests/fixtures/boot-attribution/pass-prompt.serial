@@ -1,0 +1,14 @@
+loader: RavenBSD loader 0.1 (aarch64)
+loader: memory map: 17 regions
+RavenBSD kernel 0.1 (aarch64) deadbeef 2026-12-05
+mem: 355 MiB usable in 6 regions
+sched: running (1 cpu, slice 10 ms)
+svcd: bootstrap plan: logd initfsd nulld ptyd randd tmpfs zerod ramfsd vfsd
+svcd: getty up
+Welcome to RavenBSD 0.1 aarch64
+login:
+Password:
+Welcome to the RavenBSD console.
+
+Type `exit` to close the session.
+raven# 

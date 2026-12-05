@@ -1,0 +1,7 @@
+loader: RavenBSD loader 0.1 (aarch64)
+RavenBSD kernel 0.1 (aarch64) deadbeef 2026-12-05
+svcd: bootstrap plan: logd initfsd nulld ptyd randd tmpfs zerod ramfsd vfsd
+svcd: getty up
+login:
+Password:
+PANIC: brush startup fault at pc=0x401000

@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S802 x86_64 DTrace availability cell.
+#
+# aarch64 DTrace is not available (S801); this cell proves the real x86_64 guest
+# syscall:entry/syscall:return provider is present and enableable.  The reference
+# syscall record transcript for the exec/console chain is driven by the existing
+# K661/K662 diagnostic flow (tests/boot/dtrace-diag/gate.py) into
+# tickets/evidence/artifacts/S802/x86-dtrace-reference/, because a filtered
+# per-thread read needs the probe's runtime tid and a static qtest step cannot
+# interpolate it.  This case never claims a getty/brush trace it did not make.
+
+name = "boot-attribution"
+arch = "x86_64"
+profile = "dtrace-diag"
+timeout_secs = 240
+pre = [
+    "python3 tests/boot/boot-attribution/attribution_ut.py",
+    "python3 tests/boot/boot-attribution/measure_ut.py",
+]
+boot_cmdline = "console=ttyS0 loglevel=info test-exit=1"
+qemu_extra = ["-smp", "1"]
+expect_exit = "success"
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 180
+
+[[step]]
+send = "dtrace -l\n"
+delay_ms = 100
+
+[[step]]
+wait = '^1 syscall entry$'
+timeout_secs = 30
+
+[[step]]
+wait = '^2 syscall return$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "dtrace -e 1\n"
+delay_ms = 100
+
+[[step]]
+wait = '^dtrace: probe 1 enabled$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "dtrace -e 2\n"
+delay_ms = 100
+
+[[step]]
+wait = '^dtrace: probe 2 enabled$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "dtrace -s\n"
+delay_ms = 100
+
+[[step]]
+wait = '^cpu 0: produced=[0-9]+ consumed=[0-9]+ dropped=[0-9]+ capacity=4096$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(x86_64\) '
+
+[[expect]]
+regex = '^1 syscall entry$'
+
+[[expect]]
+regex = '^2 syscall return$'
+
+[[expect]]
+regex = '^dtrace: probe 1 enabled$'
+
+[[expect]]
+regex = '^dtrace: probe 2 enabled$'
+
+[[expect]]
+regex = '^cpu 0: produced=[0-9]+ consumed=[0-9]+ dropped=[0-9]+ capacity=4096$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace: cannot|fatal runtime error'
