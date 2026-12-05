@@ -386,7 +386,7 @@ run_one() {
             login_s=$(awk -v ms="$login_ms" 'BEGIN { printf "%.3f", ms / 1000 }')
             load1=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)
             record_host_row "$mode" "$i" "$host_start" "$host_end" "$host_before" "$host_after" pass "$login_s"
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$i" "$load1" \
+            printf '%s\t%s\t%s\t%s\t%s\t%s\tpass\n' "$mode" "$i" "$load1" \
                 "$loader_ms" "$login_ms" "$complete_ms" >> "$aarch64_tsv"
             printf '%s\n' "$complete_ms" >> "$durations"
             printf '%s\n' "$loader_ms" >> "$loaders"
