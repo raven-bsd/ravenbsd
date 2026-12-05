@@ -38,6 +38,53 @@ fn strips_crlf_and_ansi_escapes() {
 }
 
 #[test]
+fn a_line_editor_redraw_does_not_merge_with_the_uname_output() {
+    // S862 kvm-chain: brush redraws `/bin/uname -a` one key at a time. Each frame is
+    // `\r\x1b[J` + the coloured prompt and buffer + `\r\x1b[20C`; the shell starts the row with
+    // `start_on_own_row` (80 spaces + `\r`). The uname output then returns to column zero with
+    // `\r` and overwrites the drawn row.
+    let frames = [
+        "/",
+        "/b",
+        "/bi",
+        "/bin",
+        "/bin/",
+        "/bin/u",
+        "/bin/un",
+        "/bin/una",
+        "/bin/unam",
+        "/bin/uname",
+        "/bin/uname ",
+        "/bin/uname -",
+        "/bin/uname -a",
+    ];
+    let mut bytes = vec![b' '; 80];
+    bytes.push(b'\r');
+    for frame in frames {
+        bytes.extend_from_slice(b"\r\x1b[J\x1b[38;5;183mraven# \x1b[0m");
+        bytes.extend_from_slice(frame.as_bytes());
+        bytes.extend_from_slice(b"\r\x1b[20C");
+    }
+    bytes.extend_from_slice(
+        b"\rRavenBSD raven 0.1 RavenBSD 0.1 (BASE) #1: 7a1d106a6 2026-12-05 x86_64",
+    );
+    let line = clean_bytes(&bytes, false);
+    assert_eq!(
+        line, "RavenBSD raven 0.1 RavenBSD 0.1 (BASE) #1: 7a1d106a6 2026-12-05 x86_64",
+        "the redraw frames and their pad spaces merged into the output row"
+    );
+}
+
+#[test]
+fn a_carriage_return_output_overwrites_the_prompt_row() {
+    // KVM -smp 4 release-login: the shell drew the prompt and the echo of `exi`, then the
+    // kernel's exit line returned to column zero and overwrote the row on the same line.
+    let bytes = b"\r\x1b[J\x1b[38;5;183mraven# \x1b[0m\x1b[1;39mexi\x1b[0m\rinit exited (0)";
+    let line = clean_bytes(bytes, false);
+    assert_eq!(line, "init exited (0)");
+}
+
+#[test]
 fn flushes_a_partial_last_line() {
     let output = run(&spec("printf 'tail'", Duration::from_secs(5))).unwrap();
     assert_eq!(output.lines, vec!["tail"]);
