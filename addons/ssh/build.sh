@@ -9,7 +9,8 @@
 # Usage:
 #   sh addons/ssh/build.sh [--arch x86_64|aarch64] --check   verify the pinned source, provenance
 #   sh addons/ssh/build.sh [--arch x86_64|aarch64]           build ssh, sshd, sshd-session,
-#                                                            sshd-auth and ssh-keygen
+#                                                            sshd-auth, ssh-keygen, scp, sftp
+#                                                            and sftp-server
 #   sh addons/ssh/build.sh [--arch x86_64|aarch64] --qtest   stage a minimal initfs
 #
 # The aarch64 build uses the aarch64 libc sysroot, userland/linker/aarch64.ld, the cross aarch64
@@ -20,6 +21,9 @@
 # OpenSSH 10.6 splits the server into `sshd` (the listener), `sshd-session` and `sshd-auth`.
 # The target runtime paths are `/usr/libexec/sshd-session` and `/usr/libexec/sshd-auth`; the
 # build outputs are staged at `build/ssh/<arch>/libexec/` so K195 can install them there.
+# S870 adds the upstream file-transfer tools: `scp` and `sftp` under `/bin`, and
+# `sftp-server` under `/usr/libexec`. They use the same configure, dynamic PIE LDFLAGS and
+# shared OpenSSL stage as the B801 server binaries; no transfer source is modified.
 # No SSH protocol, crypto or privilege-separation source is changed.
 
 set -eu
@@ -133,17 +137,29 @@ check() {
 }
 
 # B801: the UFS release root is dynamic. Every SSH binary must be a PIE with the
-# Raven loader interpreter and shared libc/OpenSSL dependencies; a static binary
+# Raven loader interpreter and shared libc; the server/keygen programs also use
+# libcrypto directly, while scp, sftp and sftp-server link libssh.a and only need
+# libc (their link line carries the same shared-OpenSSL flags). A static binary
 # loads without the loader and is the regression this check catches.
-check_dynamic_outputs() {
-    for binary in "$build/ssh" "$build/sshd" "$build/sshd-session" \
-        "$build/sshd-auth" "$build/ssh-keygen"; do
-        readelf -d "$binary" | grep -Fq 'Shared library: [libc.so.1]' ||
-            die "${binary##*/} is not linked against libc.so.1"
+check_dynamic_binary() {
+    binary=$1
+    crypto=$2
+    readelf -d "$binary" | grep -Fq 'Shared library: [libc.so.1]' ||
+        die "${binary##*/} is not linked against libc.so.1"
+    if [ "$crypto" = yes ]; then
         readelf -d "$binary" | grep -Fq 'Shared library: [libcrypto.so.3]' ||
             die "${binary##*/} is not linked against libcrypto.so.3"
-        readelf -l "$binary" | grep -Fq 'Requesting program interpreter: /libexec/ld-elf.so.1' ||
-            die "${binary##*/} does not request the Raven dynamic loader"
+    fi
+    readelf -l "$binary" | grep -Fq 'Requesting program interpreter: /libexec/ld-elf.so.1' ||
+        die "${binary##*/} does not request the Raven dynamic loader"
+}
+
+check_dynamic_outputs() {
+    for binary in ssh sshd sshd-session sshd-auth ssh-keygen; do
+        check_dynamic_binary "$build/$binary" yes
+    done
+    for binary in scp sftp sftp-server; do
+        check_dynamic_binary "$build/$binary" no
     done
 }
 
@@ -213,13 +229,17 @@ configure() {
     mkdir -p "$build" "$t1_stage"
     cp -a "$t1/lib" "$t1_stage/lib"
     cp -a "$t1/include" "$t1_stage/include"
+    # Raven libc declares `pid_t getpgrp(void)`. Autoconf's AC_CHECK_FUNCS probe
+    # redeclares it as `char getpgrp()` and fails, so defines.h falls back to the
+    # one-argument macro and progressmeter.c does not compile. Supply the known
+    # answer; configure then takes its zero-argument branch.
     (
         cd "$build"
         CC=clang \
         ac_cv_func_getline=yes ac_cv_func_getdelim=yes ac_cv_func_setsid=yes ac_cv_func_getcwd=yes \
         ac_cv_func_setresuid=yes ac_cv_func_setresgid=yes ac_cv_func_tcgetpgrp=yes \
         ac_cv_func_snprintf=yes ac_cv_func_vsnprintf=yes ac_cv_func_arc4random_buf=yes \
-        ac_cv_func_crypt=yes \
+        ac_cv_func_crypt=yes ac_cv_func_getpgrp=yes \
         CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector -fPIE $fp_flags -I$t1_stage/include -include $compat/ssh_compat.h" \
         LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o -L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib" \
         LIBS="-L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o" \
@@ -258,7 +278,7 @@ build() {
     log "build: compiling (jobs=$jobs)"
     (
         cd "$build"
-        make -j"$jobs" ssh sshd sshd-session sshd-auth ssh-keygen \
+        make -j"$jobs" ssh sshd sshd-session sshd-auth ssh-keygen scp sftp sftp-server \
             EX_LIBS="-L$sysroot/usr/lib -L$t1/lib -lssl -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o -Wl,--error-limit=0"
     )
     strings "$build/sshd" | grep -Fq '/usr/libexec/sshd-session' ||
@@ -267,12 +287,16 @@ build() {
         die "sshd does not embed the target sshd-auth path"
     check_dynamic_outputs
     mkdir -p "$install/bin" "$install/libexec"
-    cp "$build/ssh" "$build/sshd" "$build/ssh-keygen" "$install/bin/"
-    cp "$build/sshd-session" "$build/sshd-auth" "$install/libexec/"
-    chmod 0755 "$install/libexec/sshd-session" "$install/libexec/sshd-auth"
+    cp "$build/ssh" "$build/sshd" "$build/ssh-keygen" "$build/scp" "$build/sftp" "$install/bin/"
+    cp "$build/sshd-session" "$build/sshd-auth" "$build/sftp-server" "$install/libexec/"
+    chmod 0755 "$install/libexec/sshd-session" "$install/libexec/sshd-auth" \
+        "$install/libexec/sftp-server"
     log "built: $install/bin/ssh $install/bin/sshd $install/bin/ssh-keygen"
+    log "built: $install/bin/scp $install/bin/sftp"
     log "built: $install/libexec/sshd-session $install/libexec/sshd-auth"
+    log "built: $install/libexec/sftp-server"
     log "K195 staging: install libexec/sshd-session -> /usr/libexec/sshd-session; install libexec/sshd-auth -> /usr/libexec/sshd-auth"
+    log "S870 staging: install bin/scp -> /bin/scp; install bin/sftp -> /bin/sftp; install libexec/sftp-server -> /usr/libexec/sftp-server"
 }
 
 build_version_wrapper() {
