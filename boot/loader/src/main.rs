@@ -27,7 +27,7 @@ use raven_bootinfo::{BootInfo, Framebuffer, MemoryRegion, PhysRange};
 #[cfg(target_os = "uefi")]
 use raven_loader::layout::HHDM_BASE;
 #[cfg(target_os = "uefi")]
-use raven_loader::{bootinfo, config, fs, handoff, health, image, memmap, paging, serial};
+use raven_loader::{bootinfo, config, filebuf, fs, handoff, health, image, memmap, paging, serial};
 #[cfg(target_os = "uefi")]
 use uefi::boot::{self, AllocateType, MemoryType};
 #[cfg(target_os = "uefi")]
@@ -750,39 +750,32 @@ fn read_initfs_to_pages() -> Result<PhysRange, String> {
     if size == 0 {
         return Ok(PhysRange { base: 0, len: 0 });
     }
-    let (base, pointer) = allocate_pages_unzeroed(size)?;
+    let (base, pointer, capacity) = allocate_pages_unzeroed(size)?;
     let length =
         usize::try_from(size).map_err(|_| String::from("initfs size does not fit usize"))?;
-    // SAFETY: the allocation covers `length` bytes and is owned by the loader.
-    let buffer = unsafe { core::slice::from_raw_parts_mut(pointer, length) };
-    let read = file
-        .read(buffer)
-        .map_err(|error| format!("cannot read {}: {error}", fs::INITFS_PATH))?;
-    if read != length {
-        return Err(format!("{} read {read} of {length} bytes", fs::INITFS_PATH));
-    }
-    let page = paging::PAGE_SIZE as usize;
-    let used = length % page;
-    if used != 0 {
-        // SAFETY: the allocation is page-rounded, so the tail of the last page is in bounds.
-        unsafe {
-            core::ptr::write_bytes(pointer.add(length), 0, page - used);
-        }
-    }
+    // SAFETY: the allocation covers `capacity` bytes and is owned by the loader.
+    let buffer = unsafe { core::slice::from_raw_parts_mut(pointer, capacity) };
+    filebuf::read_exact_padded(buffer, length, |destination| {
+        file.read(destination)
+            .map_err(|error| format!("cannot read {}: {error}", fs::INITFS_PATH))
+    })?;
     Ok(PhysRange { base, len: size })
 }
 
-/// Allocate page-rounded loader memory without clearing it first.
+/// Allocate page-rounded loader memory without clearing it first and return its capacity.
 #[cfg(target_os = "uefi")]
-fn allocate_pages_unzeroed(bytes: u64) -> Result<(u64, *mut u8), String> {
+fn allocate_pages_unzeroed(bytes: u64) -> Result<(u64, *mut u8, usize), String> {
     let pages = usize::try_from(bytes.div_ceil(paging::PAGE_SIZE))
         .map_err(|_| String::from("allocation size does not fit usize"))?;
     if pages == 0 {
         return Err(String::from("zero-sized allocation"));
     }
+    let capacity = pages
+        .checked_mul(paging::PAGE_SIZE as usize)
+        .ok_or_else(|| String::from("allocation size overflow"))?;
     let pointer = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages)
         .map_err(|error| format!("cannot allocate {pages} page(s): {error}"))?;
-    Ok((pointer.as_ptr() as usize as u64, pointer.as_ptr()))
+    Ok((pointer.as_ptr() as usize as u64, pointer.as_ptr(), capacity))
 }
 
 #[cfg(target_os = "uefi")]
