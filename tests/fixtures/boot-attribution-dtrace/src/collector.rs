@@ -49,7 +49,7 @@ const READ_BATCH: usize = 64;
 /// Records retained while the getty parent is still unknown.
 const BUFFER_RECORDS: usize = 8192;
 /// Collector wall-clock deadline.
-const DEADLINE_MS: u64 = 60_000;
+const DEADLINE_MS: u64 = 45_000;
 /// Sleep between empty drains.
 const POLL_NS: u64 = 2_000_000;
 /// Maximum record lines printed before the collector stops rendering and only drains.

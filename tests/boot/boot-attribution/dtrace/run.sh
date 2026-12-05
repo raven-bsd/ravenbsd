@@ -30,7 +30,7 @@ arch=aarch64
 smp=1
 runs=3
 trace=both
-timeout_on=95
+timeout_on=80
 timeout_off=35
 evidence=${RAVEN_EVIDENCE_DIR:-}
 no_build=0
@@ -133,7 +133,7 @@ run_cell() {
     image=build/fixtures/boot-attribution-dtrace/aarch64-trace-$cell.img
     [ -f "$image" ] || refuse "image not found: $image"
     cell_log=$evidence/aarch64-$cell-smp$smp.log
-    cell_cap=$((runs * (cap + 20) + 60))
+    cell_cap=$((runs * (cap + 30) + 60))
     # shellcheck disable=SC2086
     timeout "$cell_cap" python3 "$here/cell.py" \
         --cell "$cell" --smp "$smp" --runs "$runs" --image "$image" \
