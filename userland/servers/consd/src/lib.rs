@@ -59,6 +59,34 @@ pub enum OutputError {
     Io,
 }
 
+/// The single output path `consd` attaches at startup.
+///
+/// The userspace `fb:console` provider is the primary sink: it emits through `DEBUG_WRITE`, so
+/// the same stream reaches HDMI and UART exactly once. UART is the fallback when the provider is
+/// absent or lost; keeping both live would duplicate every console byte on the UART.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputPlan {
+    /// Attach the direct UART sink.
+    pub uart: bool,
+    /// Attach the `fb:console` scheme sink.
+    pub framebuffer: bool,
+}
+
+/// Choose the startup output path from provider availability.
+#[must_use]
+pub fn initial_output_plan(framebuffer_present: bool) -> OutputPlan {
+    OutputPlan {
+        uart: !framebuffer_present,
+        framebuffer: framebuffer_present,
+    }
+}
+
+/// Whether a lost provider sink requires attaching the UART fallback.
+#[must_use]
+pub fn attach_uart_fallback(live_outputs: usize, uart_attached: bool) -> bool {
+    live_outputs == 0 && !uart_attached
+}
+
 struct OutputChannel {
     sink: Box<dyn ConsoleOutput>,
     pending: VecDeque<u8>,
