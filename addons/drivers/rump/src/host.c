@@ -14,14 +14,37 @@
  */
 
 #include <rump_kpi.h>
+#include <sys/bus.h>
 #include <dev/pci/pcivar.h>
 
 #include <rump/rumpuser.h>
 
 #define RUMP_HOST_BAR_HANDLE 3
 #define RUMP_HOST_CONFIG_HANDLE 4
+#define RUMP_HOST_DMA_HANDLE 5
 #define RUMP_HOST_IRQ_HANDLE_NO_DMA 5
 #define RUMP_HOST_IRQ_HANDLE_DMA 6
+
+#define RAVEN_SYSCALL_DMA_INFO 0x73
+
+struct raven_dma_info {
+	uint64_t bus_addr;
+	uint64_t len;
+	uint32_t flags;
+	uint32_t pad;
+};
+
+static long
+raven_syscall2(long nr, long a0, long a1)
+{
+	long ret;
+
+	__asm__ __volatile__("syscall"
+	    : "=a"(ret)
+	    : "a"(nr), "D"(a0), "S"(a1)
+	    : "rcx", "r11", "memory");
+	return ret;
+}
 
 #define RUMP_HOST_CONFIG_SIZE 4096
 #define RUMP_HOST_CONF_PATH "/etc/rump-host.conf"
@@ -107,8 +130,10 @@ main(int argc, char **argv)
 {
 	const char *device_text = host_argument(argc, argv, "device=");
 	const char *bar_text = host_argument(argc, argv, "bar_size=");
+	const char *bar_index_text = host_argument(argc, argv, "bar=");
 	const char *irq_text = host_argument(argc, argv, "irq=");
 	const char *dma_text = host_argument(argc, argv, "dma=");
+	int vioif_mode = host_argument(argc, argv, "vioif=1") != NULL;
 	unsigned long bar_size = bar_text != NULL ?
 	    strtoul(bar_text, NULL, 10) : 0;
 	unsigned int irq_line = irq_text != NULL ?
@@ -117,8 +142,10 @@ main(int argc, char **argv)
 	struct rump_host_bar bar;
 	struct pci_attach_args pa;
 	struct pcibus_attach_args pba;
-	device_t mainbus, pci;
-	void *config;
+	struct raven_dma_info dma_info;
+	bus_dma_tag_t dma_tag = NULL;
+	device_t mainbus, pci, attached;
+	void *config, *dma = NULL;
 	int irq_handle, error;
 
 	if (device_text == NULL)
@@ -138,6 +165,8 @@ main(int argc, char **argv)
 	}
 	irq_handle = dma_text != NULL ? RUMP_HOST_IRQ_HANDLE_DMA :
 	    RUMP_HOST_IRQ_HANDLE_NO_DMA;
+	if (bar_index_text != NULL)
+		rump_host_set_bar((int)strtoul(bar_index_text, NULL, 10));
 
 	bar.base = rump_host_map(RUMP_HOST_BAR_HANDLE, (bus_size_t)bar_size, 1);
 	if (bar.base == NULL) {
@@ -148,6 +177,35 @@ main(int argc, char **argv)
 	config = rump_host_map(RUMP_HOST_CONFIG_HANDLE, RUMP_HOST_CONFIG_SIZE, 1);	if (config == NULL) {
 		rump_host_printf("rump-host: config map failed\n");
 		return 1;
+	}
+	if (dma_text != NULL) {
+		unsigned long dma_len = strtoul(dma_text, NULL, 10);
+
+		dma = rump_host_map(RUMP_HOST_DMA_HANDLE, (bus_size_t)dma_len, 1);
+		if (dma == NULL) {
+			rump_host_printf("rump-host: DMA map failed\n");
+			return 1;
+		}
+		memset(&dma_info, 0, sizeof(dma_info));
+		if (raven_syscall2(RAVEN_SYSCALL_DMA_INFO,
+		    RUMP_HOST_DMA_HANDLE, (long)&dma_info) < 0) {
+			rump_host_printf("rump-host: DMA info failed\n");
+			return 1;
+		}
+		rump_host_dma_configure(RUMP_HOST_DMA_HANDLE, dma,
+		    (bus_size_t)dma_info.len, dma_info.bus_addr);
+		error = bus_dma_tag_create(NULL, 0, 0, 0, BUS_SPACE_MAXADDR,
+		    NULL, NULL, (bus_size_t)dma_info.len, 64,
+		    (bus_size_t)dma_info.len, 0, NULL, NULL, &dma_tag);
+		if (error != 0) {
+			rump_host_printf("rump-host: DMA tag failed error=%d\n",
+			    error);
+			return 1;
+		}
+		rump_host_printf("rump-vioif: dma handle=%d bus=0x%llx len=%llu "
+		    "flags=0x%x\n", RUMP_HOST_DMA_HANDLE,
+		    (unsigned long long)dma_info.bus_addr,
+		    (unsigned long long)dma_info.len, dma_info.flags);
 	}
 	rump_host_printf("rump-host: device=%s bar_size=%lu bar=%p config=%p "
 	    "irq=%u irq_handle=%d\n", device_text, bar_size, bar.base, config,
@@ -188,12 +246,17 @@ main(int argc, char **argv)
 	}
 
 	host_fill_attach_args(&pa, bus, device_no, function, irq_line);
+	pa.pa_dmat = dma_tag;
+	pa.pa_dmat64 = dma_tag;
 	rump_host_printf("rump-host: pci id=0x%08x class=0x%08x\n", pa.pa_id,
 	    pa.pa_class);
-	if (config_found(pci, &pa, NULL) == NULL) {
-		rump_host_printf("rump-host: stub driver did not attach\n");
+	attached = config_found(pci, &pa, NULL);
+	if (attached == NULL) {
+		rump_host_printf("rump-host: driver did not attach\n");
 		return 1;
 	}
+	if (vioif_mode)
+		return rump_vioif_prove();
 	if (rump_host_interrupts() != 1) {
 		rump_host_printf("rump-host: interrupt count=%d\n",
 		    rump_host_interrupts());

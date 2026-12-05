@@ -28,8 +28,44 @@
 
 #include <dev/pci/pcireg.h>
 
+#ifndef PRIuBUSSIZE
+#define PRIuBUSSIZE "zu"
+#endif
+#ifndef PRIxBUSSIZE
+#define PRIxBUSSIZE "zx"
+#endif
+#ifndef PRIxBUSADDR
+#define PRIxBUSADDR "llx"
+#endif
+#ifndef PRIuBUSADDR
+#define PRIuBUSADDR "llu"
+#endif
+#ifndef PRIxPADDR
+#define PRIxPADDR "llx"
+#endif
+
+#ifndef LITTLE_ENDIAN
+#define LITTLE_ENDIAN 1234
+#endif
+#ifndef BIG_ENDIAN
+#define BIG_ENDIAN 4321
+#endif
+#ifndef BYTE_ORDER
+#define BYTE_ORDER LITTLE_ENDIAN
+#endif
+
+static __inline uint16_t bswap16(uint16_t v) { return __builtin_bswap16(v); }
+static __inline uint32_t bswap32(uint32_t v) { return __builtin_bswap32(v); }
+static __inline uint64_t bswap64(uint64_t v) { return __builtin_bswap64(v); }
+
 #ifndef __unused
 #define __unused __attribute__((unused))
+#endif
+#ifndef __packed
+#define __packed __attribute__((packed))
+#endif
+#ifndef __aligned
+#define __aligned(n) __attribute__((aligned(n)))
 #endif
 #ifndef __used
 #define __used __attribute__((used))
@@ -66,6 +102,15 @@
 #endif
 #ifndef __BIT
 #define __BIT(n) (1UL << (n))
+#endif
+#ifndef SET
+#define SET(t, f) ((t) |= (f))
+#endif
+#ifndef CLR
+#define CLR(t, f) ((t) &= ~(f))
+#endif
+#ifndef ISSET
+#define ISSET(t, f) (((t) & (f)) != 0)
 #endif
 #ifndef __BITS
 #define __BITS(hi, lo) ((~0UL << (lo)) & (~0UL >> (sizeof(unsigned long) * 8 - 1 - (hi))))
@@ -219,6 +264,8 @@ void device_register(device_t, void *);
 
 void config_init(struct cfdata *);
 void config_register_cfattach(const char *name, struct cfattach *ca);
+int config_finalize_register(device_t, int (*)(device_t));
+int config_detach_children(device_t, int);
 
 /* ---------------------------------------------------------------------- */
 /* device accessors                                                        */
@@ -256,6 +303,12 @@ device_class(device_t dev)
 
 static __inline void *
 device_get_softc(device_t dev)
+{
+	return dev->dv_private;
+}
+
+static __inline void *
+device_private(device_t dev)
 {
 	return dev->dv_private;
 }
@@ -315,13 +368,14 @@ typedef struct kcondvar {
 	void *cv_obj;
 } kcondvar_t;
 
-void mutex_init(kmutex_t *, int);
+void mutex_init(kmutex_t *, int, int);
 void mutex_destroy(kmutex_t *);
 void mutex_enter(kmutex_t *);
 void mutex_exit(kmutex_t *);
 bool mutex_owned(kmutex_t *);
 int mutex_tryenter(kmutex_t *);
 #define MUTEX_DEFAULT 0
+#define MUTEX_SPIN 1
 
 void cv_init(kcondvar_t *, const char *);
 void cv_destroy(kcondvar_t *);
@@ -484,9 +538,39 @@ void rump_host_printf(const char *format, ...) __printflike(1, 2);
 int rump_host_attach_backend(const char *name, const char *bus,
     unsigned int device, unsigned int function, unsigned int irq_line,
     struct rump_host_bar *bar, void *config, bus_size_t config_size);
+void rump_host_set_bar(int index);
+int rump_host_bar_index(void);
+volatile uint8_t *rump_host_config_base(void);
+bus_size_t rump_host_config_size(void);
 void rump_host_set_irq_handle(int handle);
 int rump_host_intr_wait(int timeout_ns);
 int rump_host_interrupts(void);
 const char *rump_host_device_name(void);
+
+/* DMA window and the host services the bus_dma and mbuf glue use. */
+void rump_host_dma_configure(int handle, void *va, bus_size_t size,
+    uint64_t bus);
+int rump_host_dma_ready(void);
+int rump_host_dma_sync(int handle, uint64_t offset, uint64_t len, int op);
+int rump_dma_in_window(const void *pointer, bus_size_t length, uint64_t *bus);
+void *rump_dma_cluster_alloc(void);
+void rump_dma_cluster_free(void *pointer);
+
+/* Received-frame capture the qtest asserts after the driver delivers it. */
+struct rump_capture {
+	int valid;
+	uint16_t ether_type;
+	int arp_op;
+	uint8_t source[6];
+	uint32_t sender;
+	uint32_t target;
+	size_t length;
+};
+
+void rump_host_capture_clear(void);
+int rump_host_capture_ready(void);
+const struct rump_capture *rump_host_capture(void);
+extern struct ifnet *rump_host_ifnet;
+int rump_vioif_prove(void);
 
 #endif /* _RUMP_KPI_H_ */

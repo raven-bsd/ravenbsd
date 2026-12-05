@@ -31,6 +31,7 @@
 #define RAVEN_SYSCALL_MAP 0x40
 #define RAVEN_SYSCALL_DEBUG_WRITE 0x03
 #define RAVEN_SYSCALL_NANOSLEEP 0x05
+#define RAVEN_SYSCALL_DMA_SYNC 0x77
 #define RAVEN_SYSCALL_IRQ_WAIT 0x75
 #define RAVEN_SYSCALL_IRQ_ACK 0x76
 #define RAVEN_SELF_PROC 0
@@ -49,6 +50,7 @@ struct rump_intr_handle {
 struct rump_host_state {
 	volatile uint8_t *bar;
 	bus_size_t bar_size;
+	int bar_index;
 	volatile uint8_t *config;
 	bus_size_t config_size;
 	int irq_handle;
@@ -418,9 +420,10 @@ wakeup(void *ident)
 }
 
 void
-mutex_init(kmutex_t *mtx, int type)
+mutex_init(kmutex_t *mtx, int type, int ipl)
 {
 	(void)type;
+	(void)ipl;
 	rumpuser_mutex_init((struct rumpuser_mtx **)&mtx->mtx_obj,
 	    RUMPUSER_MTX_KMUTEX);
 }
@@ -507,9 +510,11 @@ static struct cfdriver *
 config_cfdriver_lookup(const char *name)
 {
 	struct cfdriver *cd;
-	extern struct cfdriver mainbus_cd, pci_cd, rumpstub_cd;
+	extern struct cfdriver mainbus_cd, pci_cd, rumpstub_cd, virtio_cd,
+	    vioif_cd;
 	struct cfdriver *const drivers[] = {
-		&mainbus_cd, &pci_cd, &rumpstub_cd, NULL
+		&mainbus_cd, &pci_cd, &rumpstub_cd, &virtio_cd, &vioif_cd,
+		NULL
 	};
 	int i;
 
@@ -708,6 +713,30 @@ config_detach(device_t dev, int flags)
 	return 0;
 }
 
+int
+config_finalize_register(device_t dev, int (*callback)(device_t))
+{
+	(void)dev;
+	(void)callback;
+	return 0;
+}
+
+int
+config_detach_children(device_t dev, int flags)
+{
+	device_t child, next;
+	int error;
+
+	for (child = dev->dv_child; child != NULL; child = next) {
+		next = child->dv_sibling;
+		error = config_detach(child, flags);
+		if (error != 0)
+			return error;
+	}
+	dev->dv_child = NULL;
+	return 0;
+}
+
 void
 device_register(device_t dev, void *aux)
 {
@@ -895,7 +924,7 @@ pci_mapreg_info(pci_chipset_tag_t pc, pcitag_t tag, int reg, pcireg_t type,
 	(void)pc;
 	(void)tag;
 	(void)type;
-	if (reg != PCI_MAPREG_START || host.bar == NULL)
+	if (reg != PCI_BAR(host.bar_index) || host.bar == NULL)
 		return ENOENT;
 	if (basep != NULL)
 		*basep = 0;
@@ -914,7 +943,7 @@ pci_mapreg_map(const struct pci_attach_args *pa, int reg, pcireg_t type,
 	(void)pa;
 	(void)type;
 	(void)flags;
-	if (reg != PCI_MAPREG_START || host.bar == NULL)
+	if (reg != PCI_BAR(host.bar_index) || host.bar == NULL)
 		return ENOENT;
 	if (tagp != NULL)
 		*tagp = &host_memt;
@@ -998,6 +1027,46 @@ rump_host_attach_backend(const char *name, const char *bus, unsigned int device,
 }
 
 void
+rump_host_set_bar(int index)
+{
+	host.bar_index = index;
+}
+
+int
+rump_host_bar_index(void)
+{
+	return host.bar_index;
+}
+
+volatile uint8_t *
+rump_host_config_base(void)
+{
+	return host.config;
+}
+
+bus_size_t
+rump_host_config_size(void)
+{
+	return host.config_size;
+}
+
+int
+rump_host_dma_sync(int handle, uint64_t offset, uint64_t len, int op)
+{
+	long result;
+
+	result = raven_syscall6(RAVEN_SYSCALL_DMA_SYNC, handle, (long)offset,
+	    (long)len, op, 0, 0);
+	if (result < 0) {
+		rump_host_printf("rump-vioif: dma sync handle=%d "
+		    "offset=0x%lx len=%lu op=%d failed=%ld\n", handle,
+		    (unsigned long)offset, (unsigned long)len, op, result);
+		return -1;
+	}
+	return 0;
+}
+
+void
 rump_host_set_irq_handle(int handle)
 {
 	host.irq_handle = handle;
@@ -1012,11 +1081,13 @@ rump_host_intr_wait(int timeout_ns)
 		return -1;
 	delivered = raven_syscall2(RAVEN_SYSCALL_IRQ_WAIT, host.irq_handle,
 	    (long)timeout_ns);
-	if (delivered <= 0) {
+	if (delivered < 0) {
 		rump_host_printf("rump-host: irq wait handle=%d rc=%ld\n",
 		    host.irq_handle, delivered);
 		return 0;
 	}
+	if (delivered == 0)
+		return 0;
 	(void)raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, host.irq_handle);
 	if (host.irq_func != NULL)
 		(void)(*host.irq_func)(host.irq_arg);
