@@ -87,8 +87,8 @@ pub fn probe_syscall(frame: &SyscallFrame) {
     let mut record = model::Record {
         sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
         timestamp_ns: crate::time::now_ns(),
-        arg0: frame.rdi,
-        arg1: frame.rsi,
+        arg0: frame.rsi,
+        arg1: frame.rdi,
         arg2: frame.rdx,
         arg3: frame.r10,
         syscall: frame.rax as u32,
