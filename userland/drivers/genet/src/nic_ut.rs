@@ -527,7 +527,7 @@ fn arming_rx_cleans_each_ring_slot_and_buffer() {
 }
 
 #[test]
-fn an_rx_completion_invalidates_the_slot_and_buffer_before_the_status() {
+fn an_rx_completion_invalidates_the_slot_and_buffer_before_the_packet() {
     let (mut service, mut region) = started();
     let base = syncs(&service).len();
     let layout = service.layout();
@@ -561,6 +561,22 @@ fn an_rx_completion_invalidates_the_slot_and_buffer_before_the_status() {
 }
 
 #[test]
+fn a_still_owned_rx_descriptor_is_not_synced() {
+    let (mut service, mut region) = started();
+    let base = syncs(&service).len();
+    service
+        .backend_mut()
+        .controller_mut()
+        .seam
+        .set_register(INTRL2_CPU_STAT, IRQ_RXDMA_DONE);
+
+    let report = service.service(&mut region, 8).expect("service");
+    assert_eq!(report.rx_delivered, 0);
+    assert_eq!(report.rx_errors, 0);
+    assert!(syncs(&service)[base..].is_empty());
+}
+
+#[test]
 fn a_tx_descriptor_cleans_the_slot_and_packet_before_the_doorbell() {
     let (mut service, mut region) = started();
     let base = syncs(&service).len();
@@ -580,7 +596,7 @@ fn a_tx_descriptor_cleans_the_slot_and_packet_before_the_doorbell() {
 }
 
 #[test]
-fn a_tx_completion_invalidates_the_slot_and_packet_before_the_status() {
+fn a_tx_completion_invalidates_the_slot_and_packet_before_the_completion() {
     let (mut service, mut region) = started();
     let layout = service.layout();
     push_tx(&mut region, layout, RING_RX_BUFFERS, 64);

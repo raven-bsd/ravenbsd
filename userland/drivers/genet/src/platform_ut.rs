@@ -143,3 +143,24 @@ fn the_pi4_path_requires_a_cached_sync_domain() {
         Err(SeamError::Uncached)
     );
 }
+
+#[test]
+fn a_sync_outside_the_dma_window_is_rejected() {
+    let mut seam = seam();
+    assert_eq!(
+        seam.dma_sync(0x0fff_ffff, 64, DmaSyncOp::ToDevice),
+        Err(SeamError::Bounds)
+    );
+    assert_eq!(
+        seam.dma_sync(0x1000_0000, 0, DmaSyncOp::ToDevice),
+        Err(SeamError::Bounds)
+    );
+    assert_eq!(
+        seam.dma_sync(0x10ff_ffff, 2, DmaSyncOp::ToDevice),
+        Err(SeamError::Bounds)
+    );
+    assert_eq!(
+        seam.dma_sync(0x1000_0000, 0x10_0000, DmaSyncOp::ToDevice),
+        Ok(())
+    );
+}
