@@ -1,0 +1,31 @@
+s804-collector: armed target=1 follow=1 probes=1,2
+s804-collector: ready target=13 tid=44 follow=1 probes=1
+s804: E seq=1 pid=13 ppid=1 tid=44 cpu=0 syscall=98 name=read args=0x8,0x1000,0x100,0x0 path="" path_flags=0
+s804: R seq=2 pid=13 ppid=1 tid=44 cpu=0 syscall=98 name=read ret=5 errno=0
+s804: E seq=3 pid=13 ppid=1 tid=44 cpu=0 syscall=48 name=proc_create args=0x0,0x0,0x0,0x0 path="" path_flags=0
+s804: R seq=4 pid=13 ppid=1 tid=44 cpu=0 syscall=48 name=proc_create ret=5 errno=0
+s804: E seq=5 pid=13 ppid=1 tid=44 cpu=0 syscall=32 name=thread_create args=0x5,0x0,0x0,0x0 path="" path_flags=0
+s804: R seq=6 pid=13 ppid=1 tid=44 cpu=0 syscall=32 name=thread_create ret=0 errno=0
+s804: E seq=7 pid=25 ppid=13 tid=72 cpu=0 syscall=97 name=open args=0x0,0x0,0x0,0x0 path="file:/etc/shadow" path_flags=0
+s804: R seq=8 pid=25 ppid=13 tid=72 cpu=0 syscall=97 name=open ret=4 errno=0
+s804: E seq=9 pid=25 ppid=13 tid=72 cpu=0 syscall=99 name=write args=0x3,0x0,0xa,0x0 path="" path_flags=0
+s804: R seq=10 pid=25 ppid=13 tid=72 cpu=0 syscall=99 name=write ret=10 errno=0
+s804: E seq=11 pid=25 ppid=13 tid=72 cpu=0 syscall=98 name=read args=0x3,0x0,0x40,0x0 path="" path_flags=0
+s804: R seq=12 pid=25 ppid=13 tid=72 cpu=0 syscall=98 name=read ret=6 errno=0
+s804: E seq=13 pid=25 ppid=13 tid=72 cpu=0 syscall=1 name=exit args=0x0,0x0,0x0,0x0 path="" path_flags=0
+s804: E seq=14 pid=13 ppid=1 tid=44 cpu=0 syscall=48 name=proc_create args=0x0,0x0,0x0,0x0 path="" path_flags=0
+s804: R seq=15 pid=13 ppid=1 tid=44 cpu=0 syscall=48 name=proc_create ret=9 errno=0
+s804: E seq=16 pid=13 ppid=1 tid=44 cpu=0 syscall=32 name=thread_create args=0x9,0x0,0x0,0x0 path="" path_flags=0
+s804: R seq=17 pid=13 ppid=1 tid=44 cpu=0 syscall=32 name=thread_create ret=0 errno=0
+s804: E seq=18 pid=27 ppid=13 tid=75 cpu=0 syscall=64 name=map args=0x0,0xffffffff,0x0,0x0 path="" path_flags=0
+s804: R seq=19 pid=27 ppid=13 tid=75 cpu=0 syscall=64 name=map ret=1 errno=0
+s804: E seq=20 pid=27 ppid=13 tid=75 cpu=0 syscall=97 name=open args=0x0,0x0,0x0,0x0 path="tty:console" path_flags=0
+s804: R seq=21 pid=27 ppid=13 tid=75 cpu=0 syscall=97 name=open ret=4 errno=0
+s804: E seq=22 pid=27 ppid=13 tid=75 cpu=0 syscall=97 name=open args=0x0,0x0,0x0,0x0 path="file:/__RAVEN_FDMAPRSH_FD0" path_flags=0
+s804: R seq=23 pid=27 ppid=13 tid=75 cpu=0 syscall=97 name=open ret=7 errno=0
+s804: E seq=24 pid=27 ppid=13 tid=75 cpu=0 syscall=103 name=call args=0x7,0x0,0x1e,0x0 path="" path_flags=0
+s804: R seq=25 pid=27 ppid=13 tid=75 cpu=0 syscall=103 name=call ret=-22 errno=22
+s804: E seq=26 pid=27 ppid=13 tid=75 cpu=0 syscall=98 name=read args=0x6,0x0,0x10,0xffffffff path="" path_flags=0
+s804: R seq=27 pid=27 ppid=13 tid=75 cpu=0 syscall=98 name=read ret=-35 errno=35
+s804-collector: ring cpu=0 produced=27 consumed=27 dropped=0 capacity=4096
+s804-collector: done target=13 records=27 entries=14 returns=13 errors=2 printed=27

@@ -15,6 +15,10 @@ use crate::pwd::source::ShellFiles;
 static FILES: ShellFiles = ShellFiles;
 
 /// The C `struct addrinfo`.
+///
+/// The field order is the FreeBSD public header order (`include/netdb.h`):
+/// `ai_canonname` precedes `ai_addr`, and C consumers read the address from
+/// that offset.
 #[repr(C)]
 pub struct AddrInfo {
     pub(crate) ai_flags: c_int,
@@ -22,8 +26,8 @@ pub struct AddrInfo {
     pub(crate) ai_socktype: c_int,
     pub(crate) ai_protocol: c_int,
     pub(crate) ai_addrlen: u32,
-    pub(crate) ai_addr: *mut c_void,
     pub(crate) ai_canonname: *mut c_char,
+    pub(crate) ai_addr: *mut c_void,
     pub(crate) ai_next: *mut AddrInfo,
 }
 
