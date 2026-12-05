@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-"""S85k 0.1.0 SSH login gate.
+"""K700 0.1.0 SSH login gate.
 
-Boot the release profile image in QEMU, prove that the guest sshd is listening,
-log in with the host OpenSSH client, run a marker command and a PTY command, and
-assert a clean session close. Every failure is reported with the exact stage and
-with the serial and client logs preserved under the prjmgmt evidence root.
+Boot the release profile image in QEMU with the requested CPU count, prove that the
+guest sshd is listening, log in with the host OpenSSH client, run a marker command,
+an external command that exits 7, and a PTY command, and assert a clean session
+close. Every failure is reported with the exact stage and with the serial and client
+logs preserved under the prjmgmt evidence root.
 
 The gate never uses the console shell as an SSH result: the console is only used
 to prove whether the release image carries sshd, sshd-session and sshd-auth.
@@ -116,6 +117,26 @@ def clean_close(stderr: str) -> bool:
     return "Exit status 0" in stderr and "channel 0: free: client-session" in stderr
 
 
+def remote_status(stderr: str) -> int | None:
+    """Return OpenSSH's reported remote command status, or None when it is absent."""
+    match = re.search(r"^debug1: Exit status (\d+)$", stderr, re.MULTILINE)
+    return int(match.group(1)) if match else None
+
+
+def remote_exit_ok(*, rc: int, stderr: str, expected: int) -> bool:
+    """Prove a remote command status: the client exit and the server's report agree.
+
+    OpenSSH reports the status the server sent at -v and frees the session channel on
+    a clean close. A client that returns a constant, or a server that never sends the
+    status, does not satisfy both.
+    """
+    return (
+        rc == expected
+        and remote_status(stderr) == expected
+        and "channel 0: free: client-session" in stderr
+    )
+
+
 def classify(
     *,
     serial: str,
@@ -213,6 +234,7 @@ def write_hashes(evidence: Path, tag: str) -> None:
     for name in (
         f"serial-{tag}.log",
         f"client-exec-{tag}.log",
+        f"client-nonzero-{tag}.log",
         f"client-pty-{tag}.log",
         f"summary-{tag}.json",
     ):
@@ -398,14 +420,16 @@ def firmware(arch: str) -> tuple[Path, Path]:
     return code, var
 
 
-def qemu_argv(arch: str, accel: str, image: Path, code: Path, var: Path, port: int) -> list[str]:
+def qemu_argv(
+    arch: str, accel: str, image: Path, code: Path, var: Path, port: int, *, smp: int = 4
+) -> list[str]:
     net = [
         "-nic", "none",
         "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:22",
     ]
     if arch == "x86_64":
         argv = [
-            "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-smp", "4",
+            "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-smp", str(smp),
             "-serial", "stdio", "-display", "none", "-monitor", "none", "-no-reboot",
         ]
         argv += ["-enable-kvm", "-cpu", "host"] if accel == "kvm" else ["-cpu", "max"]
@@ -521,10 +545,11 @@ def serial_tail(path: Path, limit: int = 4000) -> str:
         return ""
 
 
-def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> int:
-    tag = f"{arch}-{accel}"
+def gate(arch: str, accel: str, image: Path, evidence: Path, password: str, smp: int = 4) -> int:
+    tag = f"{arch}-{accel}-smp{smp}"
     serial = evidence / f"serial-{tag}.log"
     client_exec = evidence / f"client-exec-{tag}.log"
+    client_nonzero = evidence / f"client-nonzero-{tag}.log"
     client_pty = evidence / f"client-pty-{tag}.log"
     summary = evidence / f"summary-{tag}.json"
     code, var_source = firmware(arch)
@@ -540,13 +565,16 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
     exec_rc = -1
     marker_stdout = ""
     marker_stderr = ""
+    nonzero_rc = -1
+    nonzero_stdout = ""
+    nonzero_stderr = ""
     pty_rc = -1
     pty_stdout = ""
     pty_stderr = ""
     started = time.monotonic()
     try:
         log(f"booting {arch}/{accel} image {image.relative_to(ROOT)} on port {port}")
-        argv = qemu_argv(arch, accel, image, code, vars_copy, port)
+        argv = qemu_argv(arch, accel, image, code, vars_copy, port, smp=smp)
         logfile = serial.open("w", encoding="utf-8", errors="replace")
         child = pexpect.spawn(
             argv[0],
@@ -622,6 +650,22 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
         if stage is not None:
             raise GateFailure(stage, f"host OpenSSH exec row failed; see {client_exec}")
 
+        nonzero_argv = client_argv(
+            ssh=ssh, port=port, user="raven", known_hosts=str(known_hosts),
+            command="/bin/rsh -c 'exit 7'", allocate_pty=False,
+        )
+        nonzero_rc, nonzero_stdout, nonzero_stderr = run_client(
+            argv=nonzero_argv, env=env, log_path=client_nonzero, timeout=CLIENT_TIMEOUT
+        )
+        drain_serial(child)
+        if not remote_exit_ok(rc=nonzero_rc, stderr=nonzero_stderr, expected=7):
+            raise GateFailure(
+                SESSION,
+                f"host OpenSSH did not propagate the remote exit 7 "
+                f"(client rc {nonzero_rc}, reported {remote_status(nonzero_stderr)}); "
+                f"see {client_nonzero}",
+            )
+
         pty_argv = client_argv(
             ssh=ssh, port=port, user="raven", known_hosts=str(known_hosts),
             command="pwd", allocate_pty=True,
@@ -654,9 +698,10 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
         elapsed = round(time.monotonic() - started, 3)
         status = "PASS" if stage is None else f"FAIL stage={stage}"
         record = {
-            "ticket": "S85k",
+            "ticket": "K700-SSH-E2E",
             "arch": arch,
             "accel": accel,
+            "smp": smp,
             "image": str(image.relative_to(ROOT)),
             "image_sha256": sha256(image) if image.is_file() else "",
             "result": "pass" if stage is None else "fail",
@@ -666,9 +711,12 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
             "banner": banner_text,
             "marker": MARKER,
             "elapsed_seconds": elapsed,
+            "load_average": list(os.getloadavg()),
             "serial_tail": serial_tail(serial, 2000),
             "client_exec": {"rc": exec_rc, "stdout": marker_stdout,
                             "stderr": marker_stderr},
+            "client_nonzero": {"rc": nonzero_rc, "stdout": nonzero_stdout,
+                               "stderr": nonzero_stderr},
             "client_pty": {"rc": pty_rc, "stdout": pty_stdout, "stderr": pty_stderr},
         }
         write_text(summary, json.dumps(record, indent=2, sort_keys=True) + "\n")
@@ -680,13 +728,16 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str) -> i
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="S85k 0.1.0 SSH login gate")
+    parser = argparse.ArgumentParser(description="K700 0.1.0 SSH login gate")
     parser.add_argument("--arch", choices=("x86_64", "aarch64"), required=True)
     parser.add_argument("--accel", choices=("kvm", "tcg"), required=True)
+    parser.add_argument("--smp", type=int, default=4)
     parser.add_argument("--image", type=Path)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--password", default="raven")
     args = parser.parse_args(argv)
+    if args.smp < 1:
+        parser.error("--smp must be at least 1")
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     image = args.image.resolve() if args.image else None
@@ -703,7 +754,7 @@ def main(argv: list[str]) -> int:
         log(f"FAIL stage={IMAGE}")
         log(f"detail: release image build exceeded {IMAGE_TIMEOUT}s")
         return EXIT_STAGE[IMAGE]
-    return gate(args.arch, args.accel, image, evidence, args.password)
+    return gate(args.arch, args.accel, image, evidence, args.password, smp=args.smp)
 
 
 if __name__ == "__main__":
