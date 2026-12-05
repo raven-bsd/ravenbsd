@@ -260,12 +260,19 @@ fn unknown_show_modifier_is_refused() {
 
 #[test]
 fn show_rules_without_a_ruleset_fails_closed() {
-    let outcome = run(&args(&["-sr"]), &MemoryLoader {
-        files: BTreeMap::new(),
-    });
+    let outcome = run(
+        &args(&["-sr"]),
+        &MemoryLoader {
+            files: BTreeMap::new(),
+        },
+    );
     assert_eq!(outcome.exit_code, 1);
     assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
-    assert!(outcome.stderr.contains("/etc/pf.conf"), "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("/etc/pf.conf"),
+        "{}",
+        outcome.stderr
+    );
 }
 
 #[test]
@@ -284,5 +291,9 @@ fn show_rules_parse_errors_are_line_numbered() {
 fn show_requires_a_modifier_value() {
     let outcome = run(&args(&["-s"]), &loader());
     assert_eq!(outcome.exit_code, 1);
-    assert!(outcome.stderr.contains("needs a value"), "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("needs a value"),
+        "{}",
+        outcome.stderr
+    );
 }
