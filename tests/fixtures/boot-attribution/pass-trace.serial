@@ -1,0 +1,15 @@
+loader: RavenBSD loader 0.1 (aarch64)
+RavenBSD kernel 0.1 (aarch64) deadbeef 2026-12-05
+svcd: bootstrap plan: logd initfsd nulld ptyd randd tmpfs zerod ramfsd vfsd
+svcd: vfsd up
+svcd: getty up
+login:
+Password:
+Welcome to the RavenBSD console.
+raven# 
+k147 rt op=read len=12 capture=1 new=2 submit=3 wait=4 total=10
+k147 rt op=call req=8 resp=8 capture=2 new=3 submit=4 wait=5 total=14
+k147 send id=7 status=0 result=0 total=6
+s125: call pair id=7 req_slot=0 reply_slot=1 active=2 peak=3
+s125: call done id=7 status=0 result=0 active=1 peak=3 acquires=4 releases=3
+s40: exit client=1 active=0 queued=0 wait=0 scheme=1 captures=2
