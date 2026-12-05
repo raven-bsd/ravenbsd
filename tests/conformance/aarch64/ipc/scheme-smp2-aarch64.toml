@@ -49,4 +49,7 @@ regex = '^b47a: done$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
+regex = 'aarch64-smp: tlb shootdown ack release'
+
+[[forbid]]
 regex = '(?i)panic|EXCEPTION'
