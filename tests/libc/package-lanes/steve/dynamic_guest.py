@@ -133,6 +133,7 @@ COMMANDS = {
     "dash": "{bin} -c 'echo k600-dash-ok'",
     "zsh": "{bin} -c 'echo k600-zsh-ok'",
     "mksh": "{bin} -c 'echo k600-mksh-ok'",
+    "ksh": "{bin} -c 'echo k600-ksh-ok'",
     "coreutils": "{bin} --help",
     "grep": "{bin} -E root /etc/passwd",
     "sed": "{bin} -n 1p /etc/passwd",
@@ -819,6 +820,9 @@ def stage_group(
                     if program in {"bash", "sh"}:
                         interpreter = find_binary("bash")
                         interp_path = "/bin/bash"
+                    elif program == "perl":
+                        interpreter = find_binary("perl")
+                        interp_path = "/usr/bin/perl"
                 elif interp is not None and interp.endswith("/perl"):
                     interpreter = find_binary("perl")
                     interp_path = "/usr/bin/perl"

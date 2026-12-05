@@ -106,6 +106,18 @@ class ScriptTest(unittest.TestCase):
         finally:
             path.unlink()
 
+    def test_env_perl_is_named(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#!/usr/bin/env perl\nprint 1;\n")
+            path = Path(handle.name)
+        try:
+            self.assertEqual(dg.script_program(path), "perl")
+        finally:
+            path.unlink()
+
+    def test_ksh_runs_a_command_not_usage(self):
+        self.assertIn("-c 'echo k600-ksh-ok'", dg.COMMANDS["ksh"])
+
 
 class FakeSerial:
     expect_after = dg.SerialLite.expect_after
