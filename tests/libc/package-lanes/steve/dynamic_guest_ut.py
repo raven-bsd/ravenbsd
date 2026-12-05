@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -86,6 +87,40 @@ class ScriptTest(unittest.TestCase):
         finally:
             path.unlink()
 
+    def test_env_shebang_names_the_real_program(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#!/usr/bin/env bash\necho hi\n")
+            path = Path(handle.name)
+        try:
+            self.assertEqual(dg.script_interp(path), "/usr/bin/env")
+            self.assertEqual(dg.script_program(path), "bash")
+        finally:
+            path.unlink()
+
+    def test_a_direct_shebang_has_no_env_program(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#!/bin/bash\necho hi\n")
+            path = Path(handle.name)
+        try:
+            self.assertIsNone(dg.script_program(path))
+        finally:
+            path.unlink()
+
+    def test_env_perl_is_named(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#!/usr/bin/env perl\nprint 1;\n")
+            path = Path(handle.name)
+        try:
+            self.assertEqual(dg.script_program(path), "perl")
+        finally:
+            path.unlink()
+
+    def test_ksh_runs_a_command_not_usage(self):
+        self.assertIn("-c 'echo k600-ksh-ok'", dg.COMMANDS["ksh"])
+
+    def test_parallel_runs_a_job_not_usage(self):
+        self.assertIn("echo ::: a b", dg.COMMANDS["parallel"])
+
 
 class FakeSerial:
     expect_after = dg.SerialLite.expect_after
@@ -152,6 +187,111 @@ class RecoveryTest(unittest.TestCase):
         serial = FakeSerial("raven# first command\n% ^C\nraven# ")
         start = serial.text.index("% ^C")
         self.assertTrue(dg.shell_is_back(serial, start, 1, "tcl"))
+
+
+class RowCommandTest(unittest.TestCase):
+    def test_environment_stays_on_the_package_binary(self):
+        command = dg.binary_command("echo x; {bin} /tmp/t", "/opt/app")
+        self.assertNotIn("LD_LIBRARY_PATH=/lib echo", command)
+        self.assertIn("echo x; LD_LIBRARY_PATH=/lib /opt/app /tmp/t", command)
+
+    def test_dlopen_rows_take_the_environment_prefix(self):
+        command = dg.binary_command("/opt/k600/bin/k600-dlopen /lib/x", "")
+        self.assertEqual(
+            command, "LD_LIBRARY_PATH=/lib /opt/k600/bin/k600-dlopen /lib/x"
+        )
+
+    def test_loader_cause_returns_the_last_diagnostic(self):
+        segment = (
+            "ld-elf.so.1: cannot load a needed library\n"
+            "K600-STATUS=127\n"
+            "ld-elf.so.1: relocation failed: non-plt: Undefined(0)\n"
+        )
+        self.assertEqual(
+            dg.loader_cause(segment),
+            "ld-elf.so.1: relocation failed: non-plt: Undefined(0)",
+        )
+        self.assertIsNone(dg.loader_cause("K600-STATUS=0\n"))
+
+
+class RunpathStagingTest(unittest.TestCase):
+    def test_parse_runpaths_keeps_absolute_dirs_and_drops_origin(self):
+        text = (
+            " 0x000000000000001d (RUNPATH) Library runpath: "
+            "[/usr/lib:$ORIGIN/../lib:/opt/x]\n"
+            " 0x000000000000001d (RPATH) Library rpath: [/lib]\n"
+        )
+        self.assertEqual(dg.parse_runpaths(text), ["/usr/lib", "/opt/x", "/lib"])
+
+    def test_parse_runpaths_ignores_unrelated_dynamic_entries(self):
+        text = " 0x0000000000000001 (NEEDED) Shared library: [libc.so.1]\n"
+        self.assertEqual(dg.parse_runpaths(text), [])
+
+    def test_runtime_dirs_unions_the_binary_and_library_runpaths(self):
+        one = Path("/one")
+        two = Path("/two")
+        runpaths = {one: ["/usr/lib"], two: ["/usr/lib", "/opt/x"]}
+        with mock.patch.object(
+            dg, "read_runpaths", side_effect=lambda path: runpaths[path]
+        ):
+            self.assertEqual(dg.runtime_dirs([one, two]), ["/usr/lib", "/opt/x"])
+
+    def test_lib_index_finds_a_nested_shared_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nested = root / "expect/dest/usr/lib/expect5.45.4"
+            nested.mkdir(parents=True)
+            nested.joinpath("libexpect5.45.4.so").write_bytes(b"x")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(
+                    dg.lib_index()["libexpect5.45.4.so"],
+                    nested / "libexpect5.45.4.so",
+                )
+
+    def test_find_binary_accepts_a_non_executable_build_tree_elf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "lua/src/src/lua"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"\x7fELF" + b"\0" * 60)
+            binary.chmod(0o644)
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("lua"), binary)
+
+    def test_raven_artifact_rejects_a_host_linked_binary(self):
+        self.assertFalse(
+            dg.raven_artifact(
+                ["libc.so.6", "libstdc++.so.6"], "/lib64/ld-linux-x86-64.so.2"
+            )
+        )
+        self.assertTrue(dg.raven_artifact(["libc.so.1"], "/libexec/ld-elf.so.1"))
+        self.assertTrue(dg.raven_artifact([], None))
+
+    def test_find_binary_accepts_a_build_tree_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "lmbench/src/bin/lmbench"
+            script.parent.mkdir(parents=True)
+            script.write_text("#!/bin/sh\necho hi\n")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("lmbench"), script)
+
+    def test_fresh_stage_dir_drops_stale_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage-0"
+            stage.mkdir()
+            stage.joinpath("stale-lib.so").write_bytes(b"x")
+            dg.fresh_stage_dir(stage)
+            self.assertEqual(list(stage.iterdir()), [])
+
+    def test_openrsync_copies_a_file_not_usage(self):
+        self.assertIn("k600-src", dg.COMMANDS["openrsync"])
+
+    def test_the_base_shell_is_the_image_shell(self):
+        self.assertEqual(dg.BASE_SHELL, "/bin/brush")
+
+    def test_redis_uses_the_memory_test_not_usage(self):
+        self.assertIn("--test-memory 1", dg.COMMANDS["redis"])
 
 
 class MatrixRecordTest(unittest.TestCase):

@@ -23,6 +23,20 @@ dynamic = true
 [image]
 release = true
 
+# B800: the soak driver logs in and runs the guest workload through the console. getty
+# gives the session shell a pty slave only when the pty: scheme is registered; without
+# it getty falls back to a direct console session whose shell has no stdin, so the
+# workload command is never received. The release profile gets ptyd from its SSH
+# fragment, which the soak profile does not stage, so stage the same ptyd service here.
+[[initfs.programs]]
+package = "raven-ptyd"
+path = "/sbin/ptyd"
+
+[[initfs.files]]
+src = "profiles/ssh.d/ptyd.service.manifest"
+path = "/etc/services.d/ptyd.toml"
+mode = 0o644
+
 [boot]
 cmdline = "console=ttyS0 loglevel=info"
 log_level = "info"

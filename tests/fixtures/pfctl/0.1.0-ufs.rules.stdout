@@ -1,0 +1,6 @@
+pass quick on lo all flags any keep state
+pass out quick on eth0 proto udp from any to any port = 53 keep state
+pass out quick on eth0 proto icmp all keep state
+pass in quick on eth0 proto icmp all keep state
+pass in quick on eth0 proto tcp from any to any port = 22 flags any keep state
+block drop all
