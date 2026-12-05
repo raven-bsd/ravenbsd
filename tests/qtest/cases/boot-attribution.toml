@@ -16,8 +16,8 @@ arch = "x86_64"
 profile = "dtrace-diag"
 timeout_secs = 240
 pre = [
-    "python3 tests/boot/boot-attribution/attribution_ut.py",
-    "python3 tests/boot/boot-attribution/measure_ut.py",
+    "PYTHONDONTWRITEBYTECODE=1 python3 tests/boot/boot-attribution/attribution_ut.py",
+    "PYTHONDONTWRITEBYTECODE=1 python3 tests/boot/boot-attribution/measure_ut.py",
 ]
 boot_cmdline = "console=ttyS0 loglevel=info test-exit=1"
 qemu_extra = ["-smp", "1"]

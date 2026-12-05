@@ -7,7 +7,10 @@ Run: python3 tests/boot/boot-attribution/attribution_ut.py
 """
 
 import importlib.util
+import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 HERE = Path(__file__).with_name("attribution.py")
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "boot-attribution"

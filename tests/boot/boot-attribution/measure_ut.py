@@ -4,7 +4,10 @@
 """Unit tests for the S802 serial capture helpers."""
 
 import importlib.util
+import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 
 def load_module():
