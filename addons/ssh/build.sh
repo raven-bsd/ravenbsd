@@ -279,12 +279,17 @@ build() {
     (
         cd "$build"
         make -j"$jobs" ssh sshd sshd-session sshd-auth ssh-keygen scp sftp sftp-server \
+            SSH_PROGRAM=/bin/ssh \
             EX_LIBS="-L$sysroot/usr/lib -L$t1/lib -lssl -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o -Wl,--error-limit=0"
     )
     strings "$build/sshd" | grep -Fq '/usr/libexec/sshd-session' ||
         die "sshd does not embed the target sshd-session path"
     strings "$build/sshd" | grep -Fq '/usr/libexec/sshd-auth' ||
         die "sshd does not embed the target sshd-auth path"
+    for client in scp sftp; do
+        strings "$build/$client" | grep -Fxq '/bin/ssh' ||
+            die "$client does not embed the target /bin/ssh path"
+    done
     check_dynamic_outputs
     mkdir -p "$install/bin" "$install/libexec"
     cp "$build/ssh" "$build/sshd" "$build/ssh-keygen" "$build/scp" "$build/sftp" "$install/bin/"

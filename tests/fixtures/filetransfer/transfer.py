@@ -42,10 +42,10 @@ OVMF_VARS = Path(os.environ.get("RAVEN_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M
 PASSWORD = os.environ.get("RAVEN_SSH_PASSWORD", "raven")
 LOGIN_PROMPT = r"(?m)^login: ?"
 PASSWORD_PROMPT = r"(?m)^Password: ?"
-SHELL_PROMPT = r"(?m)^raven# ?"
+SHELL_PROMPT = r"raven# "
 FIXTURE_TEXT = "S870 filetransfer fixture\n"
-OPENRSYNC_TEXT = "S870-OPENRSYNC-COPY\n"
-SCP_LOCAL_TEXT = "S870-SCP-LOCAL\n"
+OPENRSYNC_TEXT = "S870-OPENRSYNC-COPY"
+SCP_LOCAL_TEXT = "S870-SCP-LOCAL"
 
 
 class ProofFailure(Exception):
@@ -144,6 +144,25 @@ def run_host(argv, log_path, env, timeout=120):
     return result
 
 
+def run_host_stdin(argv, log_path, env, stdin_text, timeout=120):
+    result = subprocess.run(
+        argv,
+        cwd=ROOT,
+        env=env,
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    write_text(
+        log_path,
+        "$ " + " ".join(argv) + "\n\nSTDIN\n" + stdin_text +
+        "\nSTDOUT\n" + result.stdout + "\nSTDERR\n" + result.stderr,
+    )
+    return result
+
+
 def ssh_command(port, known_hosts, command, log_path, env, timeout=120):
     argv = ["ssh", *ssh_options(known_hosts), "-p", str(port), "root@127.0.0.1", command]
     result = run_host(argv, log_path, env, timeout)
@@ -177,7 +196,7 @@ def serial_send(serial, line):
 
 def wait_shell(serial, timeout=240):
     serial.expect(r"(?m)^RavenBSD kernel 0\.1 \(x86_64\)", timeout)
-    serial.expect(r"(?m)^svcd: root pivoted to UFS at /$", 180)
+    serial.expect(r"(?m)^svcd: root pivoted to UFS at /\r*$", 180)
     serial.expect(LOGIN_PROMPT, 180)
     serial_send(serial, "root")
     serial.expect(PASSWORD_PROMPT, 30)
@@ -218,19 +237,22 @@ def prove(serial, port, known_hosts, env, work, out):
         raise ProofFailure("guest->host scp content mismatch")
     results["guest_to_host"] = {"exit": 0, "sha256": sha256(download)}
 
-    # sftp batch: put and get through the staged /usr/libexec/sftp-server.
+    # sftp batch: a scripted put/get stream through the staged sftp-server.
+    # `-b` implies BatchMode, which disables the image password; the same
+    # command batch is fed on stdin so the K434 askpass helper can authenticate.
     batch = work / "s870-batch.txt"
     sftp_get = work / "s870-sftp-get.txt"
-    write_text(
-        batch,
+    batch_text = (
         f"put {fixture} /tmp/s870-sftp-put.txt\n"
-        f"get {upload} {sftp_get}\n",
+        f"get {upload} {sftp_get}\n"
+        "quit\n"
     )
+    write_text(batch, batch_text)
     argv = [
         "sftp", *ssh_options(known_hosts), "-P", str(port),
-        "-b", str(batch), "-s", "/usr/libexec/sftp-server", "root@127.0.0.1",
+        "-s", "/usr/libexec/sftp-server", "root@127.0.0.1",
     ]
-    result = run_host(argv, out / "sftp-batch.log", env)
+    result = run_host_stdin(argv, out / "sftp-batch.log", env, batch_text)
     if result.returncode != 0:
         raise ProofFailure(f"sftp batch failed (exit {result.returncode})")
     if not sftp_get.is_file() or sha256(sftp_get) != fixture_sha:
@@ -242,17 +264,22 @@ def prove(serial, port, known_hosts, env, work, out):
         raise ProofFailure("sftp batch put content mismatch")
     results["sftp_batch"] = {"exit": 0, "sha256": sha256(sftp_get)}
 
-    # Guest scp client: a local copy exercises the staged /bin/scp binary.
-    output = ssh_command(
-        port,
-        known_hosts,
-        f"printf '{SCP_LOCAL_TEXT}' > /tmp/s870-scp-a; "
-        "/bin/scp /tmp/s870-scp-a /tmp/s870-scp-b; cat /tmp/s870-scp-b",
-        out / "guest-scp.log",
-        env,
+    # Guest scp client: copy through the guest's own sshd with an askpass helper,
+    # so the staged /bin/scp and /usr/libexec/sftp-server are both exercised.
+    guest_script = (
+        "printf '%s\\n' '#!/bin/sh' 'printf \"%s\\n\" raven' > /tmp/s870-askpass\n"
+        "chmod 0755 /tmp/s870-askpass\n"
+        f"printf '%s' '{SCP_LOCAL_TEXT}' > /tmp/s870-scp-a\n"
+        "DISPLAY=:0 SSH_ASKPASS=/tmp/s870-askpass SSH_ASKPASS_REQUIRE=force "
+        "/bin/scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+        "-o PreferredAuthentications=password -o PubkeyAuthentication=no "
+        "-o NumberOfPasswordPrompts=1 "
+        "/tmp/s870-scp-a root@127.0.0.1:/tmp/s870-scp-b\n"
+        "cat /tmp/s870-scp-b\n"
     )
+    output = ssh_command(port, known_hosts, guest_script, out / "guest-scp.log", env)
     if output != SCP_LOCAL_TEXT:
-        raise ProofFailure("guest scp local copy content mismatch")
+        raise ProofFailure("guest scp content mismatch")
     results["guest_scp"] = {"exit": 0}
 
     # openrsync from the image: a local tree copy inside the guest.
@@ -260,7 +287,7 @@ def prove(serial, port, known_hosts, env, work, out):
         port,
         known_hosts,
         "mkdir -p /tmp/s870-rs-src /tmp/s870-rs-dst; "
-        f"printf '{OPENRSYNC_TEXT}' > /tmp/s870-rs-src/file; "
+        f"printf '%s' '{OPENRSYNC_TEXT}' > /tmp/s870-rs-src/file; "
         "/usr/bin/openrsync -a /tmp/s870-rs-src/ /tmp/s870-rs-dst/; "
         "cat /tmp/s870-rs-dst/file",
         out / "guest-openrsync.log",
@@ -274,7 +301,7 @@ def prove(serial, port, known_hosts, env, work, out):
     # every dynamic transfer tool must fail in the loader, not run statically.
     hidden = "/tmp/s870-libc-hidden.so.1"
     serial_send(serial, f"mv /lib/libc.so.1 {hidden} && echo S870-LIBC-HIDDEN")
-    serial.expect(r"(?m)^S870-LIBC-HIDDEN$", 30)
+    serial.expect(r"(?m)^S870-LIBC-HIDDEN\r*$", 30)
     negative = {}
     for name, command in (
         ("scp", "/bin/scp --version"),
@@ -284,7 +311,7 @@ def prove(serial, port, known_hosts, env, work, out):
         marker = f"S870-MISSING-{name}-EXIT"
         before = serial.before or ""
         serial_send(serial, f"{command}; echo {marker}-$?")
-        serial.expect(rf"(?m)^{marker}-[0-9]+$", 30)
+        serial.expect(rf"(?m)^{marker}-[0-9]+\r*$", 30)
         segment = before + (serial.before or "")
         if "ld-elf.so.1: cannot load a needed library" not in segment:
             raise ProofFailure(f"{name} did not fail in the loader after libc removal")
