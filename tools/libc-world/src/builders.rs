@@ -566,10 +566,7 @@ fn cargo_app(
     for object in ["crt1.o", "crti.o", "libc.a", "crtn.o"] {
         rustflags.push_str(&format!(" -C link-arg={}", libdir.join(object).display()));
     }
-    rustflags.push_str(&format!(
-        " -C link-arg=-T{}",
-        cargo_linker(package, ctx).display()
-    ));
+    rustflags.push_str(&format!(" -C link-arg=-T{}", cargo_linker(ctx).display()));
     let target_env = ctx.triple.replace('-', "_");
     let build_step = PlannedStep::new(
         "build",
@@ -705,17 +702,18 @@ fn cargo_manifest(package: &Package, ctx: &BuildContext, src: &Path) -> Result<P
 
 /// The link script for a Cargo row.
 ///
-/// An in-tree std program uses `xtask/brush-<arch>.ld` (TLS image and constructor arrays).
-/// Every other Cargo row keeps the generic `userland/linker/<arch>.ld` layout.
-fn cargo_linker(package: &Package, ctx: &BuildContext) -> PathBuf {
-    if package.url.starts_with("in-tree:") {
-        let std_linker = ctx
-            .root
-            .join("xtask")
-            .join(format!("brush-{}.ld", ctx.arch));
-        if std_linker.is_file() {
-            return std_linker;
-        }
+/// Every Cargo row is a std program: it carries a `PT_TLS` image (Rust `#[thread_local]`)
+/// and constructor arrays, so it links with `xtask/brush-<arch>.ld` like the in-tree
+/// userland. The generic `userland/linker/<arch>.ld` layout has no TLS segment; a std
+/// program linked with it addresses the thread control block instead of its TLS image.
+/// Architectures without the std-program script keep the generic layout.
+fn cargo_linker(ctx: &BuildContext) -> PathBuf {
+    let std_linker = ctx
+        .root
+        .join("xtask")
+        .join(format!("brush-{}.ld", ctx.arch));
+    if std_linker.is_file() {
+        return std_linker;
     }
     ctx.root
         .join("userland/linker")

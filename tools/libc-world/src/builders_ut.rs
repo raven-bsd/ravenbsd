@@ -1266,6 +1266,96 @@ fn an_in_tree_cargo_row_builds_the_declared_repository_tree() {
     );
 }
 
+/// Whether an ELF executable carries a `PT_TLS` program header.
+fn has_pt_tls(path: &Path) -> bool {
+    let bytes = std::fs::read(path).expect("read linked program");
+    let phoff = u64::from_le_bytes(bytes[32..40].try_into().expect("e_phoff"));
+    let phentsize = u16::from_le_bytes(bytes[54..56].try_into().expect("e_phentsize"));
+    let phnum = u16::from_le_bytes(bytes[56..58].try_into().expect("e_phnum"));
+    (0..u64::from(phnum)).any(|index| {
+        let offset = usize::try_from(phoff + index * u64::from(phentsize)).expect("offset");
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("p_type")) == 7
+    })
+}
+
+/// A static Rust program keeps its `#[thread_local]` state in the executable's `PT_TLS`
+/// image. The generic user linker script has no TLS segment, so the program's local-exec
+/// TLS offsets address the thread control block instead of the image.
+#[test]
+fn an_external_cargo_row_links_a_tls_image_with_pt_tls() {
+    if !crate::testutil::require(&["cc", "ld"]) {
+        return;
+    }
+    let temp = TempDir::new("builders-cargo-tls");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root");
+    let root = temp.join("repo");
+    std::fs::create_dir_all(root.join("xtask")).expect("xtask");
+    std::fs::create_dir_all(root.join("userland/linker")).expect("linker directory");
+    std::fs::copy(
+        repo.join("xtask/brush-x86_64.ld"),
+        root.join("xtask/brush-x86_64.ld"),
+    )
+    .expect("std linker script");
+    std::fs::copy(
+        repo.join("userland/linker/x86_64.ld"),
+        root.join("userland/linker/x86_64.ld"),
+    )
+    .expect("generic linker script");
+    let source = temp.join("tls.c");
+    crate::testutil::write(
+        &source,
+        "_Thread_local int tls_var = 7;\nint _start(void) { return tls_var; }\n",
+    );
+    let object = temp.join("tls.o");
+    let compiled = std::process::Command::new("cc")
+        .args(["-c", "-fno-pie", "-fno-stack-protector", "-o"])
+        .arg(&object)
+        .arg(&source)
+        .status()
+        .expect("cc");
+    assert!(compiled.success(), "cc failed");
+    let mut package = package("ca");
+    package.name = "ripgrep".to_string();
+    package.url = "https://example.invalid/ripgrep.tar.gz".to_string();
+    let mut ctx = context();
+    ctx.root = root.clone();
+    let steps = plan(
+        "ca",
+        &package,
+        &ctx,
+        &temp.join("src"),
+        &temp.join("build"),
+        &temp.join("dest"),
+        &[],
+    )
+    .expect("cargo plan");
+    let rustflags = steps[0]
+        .env
+        .iter()
+        .find(|(key, _)| key == "CARGO_TARGET_X86_64_UNKNOWN_RAVENBSD_RUSTFLAGS")
+        .map(|(_, value)| value.as_str())
+        .expect("target rustflags");
+    let script = rustflags
+        .split_whitespace()
+        .find_map(|flag| flag.strip_prefix("link-arg=-T"))
+        .expect("linker script");
+    let program = temp.join("program");
+    let linked = std::process::Command::new("ld")
+        .args(["-static", "-T", script, "-o"])
+        .arg(&program)
+        .arg(&object)
+        .status()
+        .expect("ld");
+    assert!(linked.success(), "ld failed with {script}");
+    assert!(
+        has_pt_tls(&program),
+        "a Cargo row linked with {script} has no PT_TLS image"
+    );
+}
+
 #[test]
 fn a_cargo_row_builds_and_installs_the_named_binary() {
     let mut package = package("ca");
