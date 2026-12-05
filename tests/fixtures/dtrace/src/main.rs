@@ -39,7 +39,7 @@ const STACK_STRIDE: usize = 0x8000;
 const STACK_LEN: usize = 0x8000;
 const READ_BUF: usize = 0x7000_0000;
 /// Enough pages for `READ_RECORDS` 136-byte records: 256 * 136 = 34,816 bytes, so nine pages.
-const READ_PAGES: usize = 4;
+const READ_PAGES: usize = 9;
 const READ_RECORDS: usize = 256;
 
 const MAX_CPUS: usize = 8;
