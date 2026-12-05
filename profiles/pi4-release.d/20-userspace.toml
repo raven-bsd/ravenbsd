@@ -45,6 +45,10 @@ package = "raven-consd"
 path = "/sbin/consd"
 
 [[initfs.programs]]
+package = "raven-fbconsd"
+path = "/sbin/fbconsd"
+
+[[initfs.programs]]
 package = "raven-rsh"
 path = "/bin/rsh"
 
@@ -163,6 +167,10 @@ path = "/etc/services.d/vfsd.toml"
 [[initfs.files]]
 src = "profiles/pi4-release.d/consd.manifest"
 path = "/etc/services.d/consd.toml"
+
+[[initfs.files]]
+src = "profiles/pi4-release.d/fbconsd.manifest"
+path = "/etc/services.d/fbconsd.toml"
 
 [[initfs.files]]
 src = "etc/services.d/rsh.toml"

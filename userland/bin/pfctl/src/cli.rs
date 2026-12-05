@@ -6,8 +6,10 @@
 //! `pfctl` is split like the rest of the Raven userland: [`run`] is pure and
 //! host-testable, `main.rs` only wires the file loader and the process exit.
 //! Until the pf ABI lands (K273) every mutating action is refused and `-n`
-//! (dry run) is required; `-nv -f pf.conf` is the supported invocation. Exit
-//! codes follow the host tool convention: 0 success, 1 any parse/usage error.
+//! (dry run) is required; `-nv -f pf.conf` is the supported invocation. The
+//! read-only `-s` view prints the loaded ruleset file, and the views that need
+//! a kernel state/status dump (`-ss`, `-si`) fail closed. Exit codes follow the
+//! host tool convention: 0 success, 1 any parse/usage error.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -20,12 +22,13 @@ use crate::table::parse_table_file;
 
 /// Usage text.
 pub const USAGE: &str = "\
-usage: pfctl [-n] [-v] [-f file] [-D macro=value] [-t table [-T command [-f file]]]
+usage: pfctl [-n] [-v] [-f file] [-D macro=value] [-s modifier] [-t table [-T command [-f file]]]
 
   -n   dry run (parse only; required: this build has no pf ABI yet)
   -v   print the normalized configuration
   -f   configuration file
   -D   define a macro (name=value, repeatable)
+  -s   show: rules, states, info (states/info need the pf ABI)
   -t   table name for -T
   -T   table command: add, delete, replace, test (show/flush need the pf ABI)
 ";
@@ -64,10 +67,26 @@ struct Options {
     verbose: bool,
     file: Option<String>,
     macros: Vec<(String, String)>,
+    show: Option<ShowKind>,
     table: Option<String>,
     table_op: Option<TableOp>,
     help: bool,
 }
+
+/// A read-only view selected with `-s`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShowKind {
+    /// The filter ruleset (`-sr`).
+    Rules,
+    /// The connection states (`-ss`).
+    States,
+    /// The status block (`-si`).
+    Info,
+}
+
+/// The ruleset file netd loads at boot. The pf ABI has no rule-dump ioctl yet,
+/// so this file is the only durable source of the active ruleset.
+const ACTIVE_RULESET: &str = "/etc/pf.conf";
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut options = Options::default();
@@ -93,7 +112,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                 'n' => options.no_action = true,
                 'v' => options.verbose = true,
                 'h' => options.help = true,
-                'f' | 'D' | 't' | 'T' => {
+                'f' | 'D' | 's' | 't' | 'T' => {
                     let value = if at + 1 < chars.len() {
                         chars[at + 1..].iter().collect::<String>()
                     } else {
@@ -112,6 +131,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                             };
                             options.macros.push((name.to_string(), value.to_string()));
                         }
+                        's' => options.show = Some(parse_show(&value)?),
                         't' => options.table = Some(value),
                         'T' => options.table_op = Some(parse_table_op(&value)?),
                         _ => unreachable!("option letters are matched above"),
@@ -126,6 +146,23 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         index += 1;
     }
     Ok(options)
+}
+
+/// Donor `pfctl_lookup_option()`: the argument must be a nonempty prefix of the
+/// long name, so `-sr`, `-s ru` and `-s rules` all select the rules view.
+fn parse_show(value: &str) -> Result<ShowKind, String> {
+    for (name, kind) in [
+        ("rules", ShowKind::Rules),
+        ("states", ShowKind::States),
+        ("info", ShowKind::Info),
+    ] {
+        if !value.is_empty() && name.starts_with(value) {
+            return Ok(kind);
+        }
+    }
+    Err(format!(
+        "unknown show modifier `{value}' (rules, states, info)"
+    ))
 }
 
 fn parse_table_op(value: &str) -> Result<TableOp, String> {
@@ -171,6 +208,9 @@ pub fn run(args: &[String], loader: &dyn FileLoader) -> Outcome {
             stderr: String::new(),
         };
     }
+    if let Some(show) = options.show {
+        return run_show(&options, show, loader);
+    }
     if let Some(op) = options.table_op {
         return run_table(&options, op, loader);
     }
@@ -202,6 +242,50 @@ pub fn run(args: &[String], loader: &dyn FileLoader) -> Outcome {
     } else {
         String::new()
     };
+    Outcome {
+        exit_code: 0,
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn run_show(options: &Options, show: ShowKind, loader: &dyn FileLoader) -> Outcome {
+    match show {
+        ShowKind::Rules => {}
+        ShowKind::States => {
+            return fail(
+                "showing states requires the pf state ABI (K273); this build has no state dump",
+            );
+        }
+        ShowKind::Info => {
+            return fail(
+                "showing info requires the pf status ABI (K273); this build has no status block",
+            );
+        }
+    }
+    let file = options.file.as_deref().unwrap_or(ACTIVE_RULESET);
+    let text = match loader.read(file) {
+        Ok(text) => text,
+        Err(error) => return fail(format!("{file}: {error}")),
+    };
+    let config = match parse_with(
+        &text,
+        ParseOptions {
+            source: Some(file),
+            loader: Some(loader),
+            macros: options.macros.clone(),
+        },
+    ) {
+        Ok(config) => config,
+        Err(error) => return fail(error.display()),
+    };
+    let mut stdout = String::new();
+    for statement in &config.statements {
+        if matches!(statement, Statement::Rule(_) | Statement::Anchor(_)) {
+            stdout.push_str(&print_statement(statement));
+            stdout.push('\n');
+        }
+    }
     Outcome {
         exit_code: 0,
         stdout,

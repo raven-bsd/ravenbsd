@@ -294,3 +294,22 @@ fn kbd_console_bytes_reach_the_console_reader() {
     assert_eq!(take(&mut console, 8), b"root\n");
     assert_eq!(state.lock().unwrap().log, b"root\r\n");
 }
+
+#[test]
+fn output_plan_prefers_the_provider_and_never_duplicates_uart() {
+    let with_provider = initial_output_plan(true);
+    assert!(with_provider.framebuffer);
+    assert!(!with_provider.uart);
+
+    let without_provider = initial_output_plan(false);
+    assert!(!without_provider.framebuffer);
+    assert!(without_provider.uart);
+}
+
+#[test]
+fn uart_fallback_is_attached_only_after_the_last_provider_sink_is_lost() {
+    assert!(attach_uart_fallback(0, false));
+    assert!(!attach_uart_fallback(1, false));
+    assert!(!attach_uart_fallback(0, true));
+    assert!(!attach_uart_fallback(2, true));
+}

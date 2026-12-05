@@ -1908,6 +1908,7 @@ ulimit
 umount
 umount2
 vmsplice
+readahead
 # private
 __raven_init_main_thread
 __raven_libc_init

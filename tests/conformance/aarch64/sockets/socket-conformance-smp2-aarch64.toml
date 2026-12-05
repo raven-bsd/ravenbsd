@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S755: the S740 aarch64 socket CONFORM row with a second CPU. The S740 case is -smp 1;
+# this variant keeps its assertions and fixture identical and only raises the CPU count, so
+# the same 10/10 CONFORM contract is exercised with the netd peer scheduled on two CPUs.
+# It uses a separate fixture directory so the -smp 1 run's image, monitor socket and pcap
+# are never reused.
+name = "socket-conformance-smp2-aarch64"
+arch = "aarch64"
+profile = "network-config-test"
+# Measured 3m11s end-to-end for the -smp 1 row; 300 s keeps the same boot and host-probe
+# window without masking a row failure (rows still assert individually).
+timeout_secs = 300
+pre = [
+    "RAVEN_QT_ARCH=aarch64 SOCKET_CONFORMANCE_OUT=build/fixtures/socket-conformance-aarch64-smp2 sh tests/conformance/sockets/build.sh",
+    "RAVEN_QT_ARCH=aarch64 SOCKET_CONFORMANCE_OUT=build/fixtures/socket-conformance-aarch64-smp2 sh tests/conformance/sockets/start-host.sh",
+]
+initfs = "build/fixtures/socket-conformance-aarch64-smp2/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = [
+    "-accel", "tcg", "-smp", "2",
+    "-nic", "none",
+    "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:0-:23100",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-monitor", "unix:build/fixtures/socket-conformance-aarch64-smp2/monitor.sock,server=on,wait=off",
+    "-object", "filter-dump,id=f0,netdev=n0,file=build/fixtures/socket-conformance-aarch64-smp2/qemu.pcap",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 2 cpus online$'
+
+[[expect]]
+regex = '^.*CONFORM layout PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM reuseaddr PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM accept PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM soerror PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM shutdown PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM half PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM shutrd PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM shutrdwr PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM rebound PASS .*$'
+
+[[expect]]
+regex = '^.*CONFORM SUMMARY PASS 10/10$'
+
+[[expect]]
+regex = '^.*init exited \(0\)$'
+
+[[forbid]]
+regex = 'aarch64-smp: tlb shootdown ack release'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

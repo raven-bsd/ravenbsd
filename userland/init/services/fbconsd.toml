@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Userspace framebuffer console provider. It serves `fb:console`; `consd` selects it as its
+# output sink when it is live and falls back to UART when it is absent or lost. The service is
+# optional: a missing provider must never block boot or the UART login.
+name = "fbconsd"
+exec = "/sbin/fbconsd"
+provides = ["scheme:fb"]
+readiness = "scheme"
+ready_timeout_ms = 60_000
+restart = "never"
+max_restarts = 0
+required = false
+enable = true
