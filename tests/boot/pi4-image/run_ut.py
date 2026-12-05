@@ -191,7 +191,7 @@ class LoginTests(unittest.TestCase):
     def setUp(self):
         self.run = load_runner()
         self.payload = {
-            "/etc/passwd": b"root:x:0:0:root:/root:/bin/rsh\nraven:x:1000:1000:raven:/home/raven:/bin/rsh\n",
+            "/etc/passwd": b"root:x:0:0:root:/root:/bin/brush\nraven:x:1000:1000:raven:/home/raven:/bin/rsh\n",
             "/etc/group": b"root:x:0:root\nraven:x:1000:raven\n",
             "/etc/shadow": b"root:$6$rounds=5000$abc$def:20000:0:99999:7:::\n",
             "/etc/profile": b"PATH=/bin:/sbin\nRAVEN_PROFILE=loaded\n",
@@ -231,6 +231,14 @@ class LoginTests(unittest.TestCase):
         self.add_executables()
         self.payload["/etc/passwd"] = b"root:x:0:0:root:/root:/bin/sh\n"
         with self.assertRaisesRegex(self.run.VerifyError, "/etc/passwd"):
+            self.run.verify_login(self.payload, self.modes)
+
+    def test_old_rsh_root_shell_is_rejected(self):
+        # Mutation check for the current contract: profiles/ssh.d/passwd installs /bin/brush,
+        # so the previous /bin/rsh value must not satisfy the login gate.
+        self.add_executables()
+        self.payload["/etc/passwd"] = b"root:x:0:0:root:/root:/bin/rsh\n"
+        with self.assertRaisesRegex(self.run.VerifyError, "/bin/brush"):
             self.run.verify_login(self.payload, self.modes)
 
     def test_getty_service_is_required(self):

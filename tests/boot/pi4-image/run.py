@@ -286,8 +286,10 @@ def _lines(text: str) -> list[str]:
 
 def verify_login(payload: dict[str, bytes], modes: dict[str, int]) -> dict:
     passwd = _lines(_text(payload, "/etc/passwd"))
-    if "root:x:0:0:root:/root:/bin/rsh" not in passwd:
-        raise VerifyError("/etc/passwd has no root entry with the /bin/rsh login shell")
+    # profiles/0.1.0-ufs.d/10-session.toml stages profiles/ssh.d/passwd, whose root shell is
+    # brush. The Pi 4 login gate must assert what that profile installs, not an older rsh value.
+    if "root:x:0:0:root:/root:/bin/brush" not in passwd:
+        raise VerifyError("/etc/passwd has no root entry with the /bin/brush login shell")
     if not any(line.startswith("raven:") and line.endswith(":/bin/rsh") for line in passwd):
         raise VerifyError("/etc/passwd has no raven account with a login shell")
 
