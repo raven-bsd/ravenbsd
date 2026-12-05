@@ -40,7 +40,6 @@ timeout_secs = 30
 
 [[step]]
 send = "raven\n"
-delay_ms = 100
 
 # The latency assertion: the brush prompt must appear within one second of the password.
 [[step]]
