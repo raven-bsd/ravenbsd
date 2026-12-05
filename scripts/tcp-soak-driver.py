@@ -241,6 +241,11 @@ class Driver:
             command += ["-enable-kvm"]
             if self.arch == "x86_64":
                 command += ["-cpu", "host"]
+        elif self.arch == "x86_64":
+            # QEMU's qemu64 baseline lacks features the session shell needs; with it the
+            # guest prints the login welcome and never reaches the shell prompt under TCG.
+            # -cpu max exposes the TCG-supported x86_64 model instead.
+            command += ["-cpu", "max"]
         command += [
             "-serial",
             "stdio",
@@ -384,6 +389,12 @@ class Driver:
             f"/bin/brush /etc/tcp-soak-workload.sh "
             f"{self.expected} {self.args.interval} {self.args.port}\n"
         )
+        # getty is started before the net services, so the shell prompt is not the end of
+        # boot. The workload opens loopback TCP sockets; wait for netd's declared readiness
+        # before the first listener, or cycle 1 races the net: scheme and fails.
+        if not self.serial.wait_text("netd: ready", ready_timeout, self.proc):
+            self.fail("boot", "guest netd did not reach ready before the workload")
+            return self.finish()
         self.serial.send(command)
         if not self.serial.wait_line("tcp-ready", ready_timeout, self.proc):
             self.fail("workload", "guest did not print tcp-ready")
@@ -633,6 +644,8 @@ def selector_selftest():
                 failures.append(f"{name}: aarch64 cpu is not cortex-a72")
         elif pair_after(command, "-machine") != "q35":
             failures.append(f"{name}: x86_64 machine is not q35")
+        elif not want_kvm and pair_after(command, "-cpu") != "max":
+            failures.append(f"{name}: tcg cpu is not max")
 
     for bad in ("0", "3", "8"):
         try:
