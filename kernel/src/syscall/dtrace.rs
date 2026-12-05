@@ -40,7 +40,7 @@ pub const CLEAR: usize = 0x95;
 pub const TARGET: usize = 0x96;
 
 /// Largest number of records one `DTRACE_READ` returns.
-const MAX_READ_RECORDS: usize = 1024;
+const MAX_READ_RECORDS: usize = 2048;
 
 /// True for a DTrace control syscall. The syscall probe skips these.
 #[must_use]
