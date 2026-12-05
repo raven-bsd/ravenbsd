@@ -274,14 +274,16 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     if let Some(deferred) = deferred {
         deferred.finish();
     }
-    crate::kprintln!(
-        "S870-MAP addr=0x{:x} len=0x{:x} prot=0x{:x} flags=0x{:x} paged={}",
-        vaddr,
-        len,
-        protection,
-        flags,
-        paged
-    );
+    if paged {
+        crate::kprintln!(
+            "S870-MAP addr=0x{:x} len=0x{:x} prot=0x{:x} flags=0x{:x} paged={}",
+            vaddr,
+            len,
+            protection,
+            flags,
+            paged
+        );
+    }
     Ok(vaddr as usize)
 }
 
