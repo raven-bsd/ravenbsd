@@ -1,28 +1,27 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# Standalone package: the S790 GETRANDOM contract fixture, not part of the product workspace.
+# Standalone host package: the S866-R02 GETRANDOM fail-closed contract. The bare-target guest
+# fixture that the qtests boot lives in `fixture/` and is built by `build.sh`; it is a separate
+# package because a no_std `#![no_main]` binary cannot be built as a host test harness.
 [workspace]
 
 [package]
-name = "raven-entropy-fixture"
+name = "raven-entropy-contract"
 version = "0.1.0"
-description = "S790 fixture: GETRANDOM blocking/nonblocking/error contract."
+description = "S866-R02 host contract: the kernel entropy pool fails closed."
 edition = "2024"
 license = "BSD-3-Clause"
 authors = ["Bo Maryniuk and RavenBSD contributors"]
 rust-version = "1.97"
+publish = false
 
-[package.metadata.raven]
-target = "none"
+[[test]]
+name = "contract"
+path = "tests/contract.rs"
 
-[[bin]]
-name = "raven-entropy-fixture"
-path = "src/main.rs"
-
-[dependencies]
-raven-abi = { path = "../../../crates/raven-abi" }
-raven-rt = { path = "../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
+[dev-dependencies]
+raven-entropy = { path = "../../../crates/raven-entropy" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
