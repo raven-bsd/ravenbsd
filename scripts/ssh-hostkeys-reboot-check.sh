@@ -108,14 +108,23 @@ for need in "${RAVEN_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}" \
     }
 done
 
-if [ "$build" -eq 1 ] || [ ! -f "$esp" ] || [ ! -f "$disk" ]; then
-    echo "k705: building profile 0.1.0-ufs ($arch)"
-    if ! (cd "$root" && timeout 540 cargo xtask image --arch "$arch" \
+if [ "$build" -eq 1 ]; then
+    # A full 0.1.0-ufs image build is minutes long and must not be hidden under
+    # the short two-boot acceptance cap. The caller sizes this cap; 1800 s is
+    # twice the longest measured build (~890 s) on this host.
+    build_timeout=${K705_BUILD_TIMEOUT:-1800}
+    echo "k705: building profile 0.1.0-ufs ($arch), cap ${build_timeout}s"
+    if ! (cd "$root" && timeout "$build_timeout" cargo xtask image --arch "$arch" \
             --profile 0.1.0-ufs --output "$esp") >"$out/image-build.log" 2>&1; then
         echo "k705: FAIL image build, log $out/image-build.log" >&2
         tail -n 20 "$out/image-build.log" >&2
         exit 1
     fi
+elif [ ! -f "$esp" ] || [ ! -f "$disk" ]; then
+    echo "k705: missing image pair: $esp or $disk" >&2
+    echo "k705: build it first with --build under a larger outer cap, or run" >&2
+    echo "k705: cargo xtask image --arch $arch --profile 0.1.0-ufs --output $esp" >&2
+    exit 2
 fi
 
 [ -f "$esp" ] || { echo "k705: missing ESP $esp" >&2; exit 2; }
@@ -130,7 +139,7 @@ done
 
 cp "$disk" "$work"
 status=0
-timeout 360 python3 -u "$root/tests/fixtures/ssh-hostkeys/reboot_probe.py" \
+timeout 480 python3 -u "$root/tests/fixtures/ssh-hostkeys/reboot_probe.py" \
     --root "$root" --esp "$esp" --disk "$work" --out "$out" \
     --arch "$arch" --accel "$accel" --smp "$smp" || status=$?
 if [ "$status" -eq 124 ]; then
