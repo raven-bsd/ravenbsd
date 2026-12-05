@@ -91,6 +91,12 @@ impl PlatformPlan {
         if let Some((index, reg)) = self.bars.first().zip(self.regs.first()) {
             tokens.push(format!("bar={index}"));
             tokens.push(format!("bar_size={}", reg.size));
+            // The kernel maps the page containing the device window; the driver needs the
+            // in-page offset to reach the first register (S792/S85i-VIRTIO).
+            tokens.push(format!(
+                "bar_offset={}",
+                reg.base & (PLATFORM_PAGE_SIZE as u64 - 1)
+            ));
         }
         if let Some(len) = self.dma {
             tokens.push(format!("dma={len}"));
