@@ -102,8 +102,8 @@ int sched_setaffinity(pid_t, size_t, const cpu_set_t *);
 
 int (memcmp)(const void *, const void *, size_t);
 void *(memset)(void *, int, size_t);
-void *(calloc)(size_t, size_t);
-void (free)(void *);
+void *(calloc)(size_t, size_t) __noexcept;
+void (free)(void *) __noexcept;
 
 #define __CPU_op_S(i, size, set, op) ( (i)/8U >= (size) ? 0 : \
 	(((unsigned long *)(set))[(i)/8/sizeof(long)] op (1UL<<((i)%(8*sizeof(long))))) )

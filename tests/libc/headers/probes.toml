@@ -276,8 +276,8 @@ owner = "C37"
 [[probe]]
 header = "errno.h"
 symbol = "__progname"
-visible_in = ["default", "gnu", "cxx17", "cxx20"]
-hidden_in = ["posix", "xopen", "c11", "c23", "ansi"]
+visible_in = []
+hidden_in = ["default", "posix", "xopen", "gnu", "c11", "c23", "ansi", "cxx17", "cxx20"]
 owner = "C37"
 
 [[probe]]
@@ -430,8 +430,8 @@ owner = "C38"
 [[probe]]
 header = "pthread.h"
 symbol = "pthread_create"
-visible_in = ["default", "gnu", "posix", "xopen", "cxx17", "cxx20"]
-hidden_in = ["c11", "c23", "ansi"]
+visible_in = ["default", "gnu", "posix", "xopen", "c11", "c23", "ansi", "cxx17", "cxx20"]
+hidden_in = []
 owner = "C38"
 
 [[probe]]

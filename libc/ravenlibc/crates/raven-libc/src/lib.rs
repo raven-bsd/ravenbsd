@@ -161,6 +161,9 @@ pub(crate) mod pwd;
 #[cfg(target_os = "none")]
 #[path = "arc4random_buf.rs"]
 pub(crate) mod rand;
+#[cfg(test)]
+#[path = "personality_linux/readahead.rs"]
+pub(crate) mod readahead_host;
 #[cfg(any(target_os = "none", test))]
 #[path = "stdlib/realpath.rs"]
 pub(crate) mod realpath;
