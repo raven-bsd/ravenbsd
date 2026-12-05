@@ -3721,10 +3721,13 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
         // non-preemptible while the address-space state is locked, then restore IF after the
         // lock is released.
         let hold = crate::sync::critical();
-        let outcome = match guard.as_mut() {
+        let (outcome, pending) = match guard.as_mut() {
             Some(address_space) => {
                 crate::sched::smp::percpu::note_page_fault_phase(4);
-                address_space.handle_fault(cr2, write)
+                match address_space.resolve_fault(cr2, write) {
+                    Ok(range) => (Ok(()), range),
+                    Err(error) => (Err(error), None),
+                }
             }
             None => {
                 drop(guard);
@@ -3734,6 +3737,11 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
         };
         drop(guard);
         drop(hold);
+        // The shootdown must not run while the address-space lock is held: a sibling thread of
+        // this process spins on that lock with interrupts masked and could never take the SGI.
+        if let Some((start, len)) = pending {
+            let _ = crate::sched::smp::shootdown::flush_range(start, len);
+        }
         outcome
     };
     crate::sched::smp::percpu::note_page_fault_phase(5);
