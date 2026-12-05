@@ -667,12 +667,6 @@ pub fn pager_call(
     );
     submit(&request)?;
     let (status, _) = wait(client, &request)?;
-    crate::kprintln!(
-        "S870-PAGER-CALL page=0x{:x} kind=0x{:x} status={}",
-        page,
-        kind,
-        status
-    );
     Ok(status)
 }
 

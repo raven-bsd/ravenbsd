@@ -115,16 +115,8 @@ pub fn pager_supply(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let mut buffer = alloc::vec![0u8; data_len];
     let source = UserSlice::new(frame.rdx, data_len as u64)?;
-    let result = copy_from_user(&mut buffer, source)
-        .and_then(|()| object.supply_page(offset / PAGE_SIZE, &buffer));
-    crate::kprintln!(
-        "S870-PAGER-SUPPLY object=0x{:x} offset=0x{:x} len=0x{:x} result={:?}",
-        handle.0,
-        offset,
-        data_len,
-        result
-    );
-    result?;
+    copy_from_user(&mut buffer, source)?;
+    object.supply_page(offset / PAGE_SIZE, &buffer)?;
     Ok(0)
 }
 
@@ -222,10 +214,6 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             .ok_or(Errno::ENOMEM)?
     };
 
-    let paged = match &object {
-        MappedObject::MemObject(object) => object.is_paged(),
-        _ => false,
-    };
     let mapped = match object {
         MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
         MappedObject::Initfs => address_space.map_initfs(vaddr, len, offset, protection),
@@ -273,16 +261,6 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     drop(probe);
     if let Some(deferred) = deferred {
         deferred.finish();
-    }
-    if paged {
-        crate::kprintln!(
-            "S870-MAP addr=0x{:x} len=0x{:x} prot=0x{:x} flags=0x{:x} paged={}",
-            vaddr,
-            len,
-            protection,
-            flags,
-            paged
-        );
     }
     Ok(vaddr as usize)
 }

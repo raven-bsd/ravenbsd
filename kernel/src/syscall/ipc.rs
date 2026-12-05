@@ -117,6 +117,31 @@ fn fault_in_read_buffer(address: u64, len: u64) {
     }
 }
 
+/// Fault in a user-to-kernel source buffer before an endpoint copy takes its state lock.
+///
+/// `copy_from_user` runs under the pipe/duplex state lock and its fixup reports a read fault as
+/// `EFAULT` without resolving it. A pager-backed page that has never been read, such as an
+/// openrsync `mmap`ed source file, is absent at that point; resolve each page here, in the shallow
+/// write-syscall context, so the locked copy only touches present pages. Bounded: the endpoint
+/// protocol buffers are 64 KiB, and the read path uses the same window.
+fn fault_in_source_buffer(address: u64, len: u64) {
+    const PAGE: u64 = 4096;
+    const MAX_FAULT_IN: u64 = 1 << 20;
+    if len == 0 || len > MAX_FAULT_IN {
+        return;
+    }
+    let end = address.saturating_add(len);
+    let mut page = address & !(PAGE - 1);
+    while page < end {
+        #[cfg(target_arch = "x86_64")]
+        let _ = crate::process::handle_page_fault_access(page, false);
+        // aarch64 exposes only the write-access entry; it still resolves COW before the lock.
+        #[cfg(target_arch = "aarch64")]
+        let _ = crate::process::handle_page_fault(page);
+        page = page.saturating_add(PAGE);
+    }
+}
+
 fn read(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let object = caller.handles.lock().get(handle, Rights::NONE)?.clone();
@@ -152,61 +177,23 @@ fn write(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
             return Err(Errno::EBADF);
         }
         caller.handles.lock().get(handle, Rights::WRITE)?;
-        let result = crate::process::pipe::write(
+        fault_in_source_buffer(frame.rsi, frame.rdx);
+        return crate::process::pipe::write(
             &end,
             raven_usercopy::UserSlice::new(frame.rsi, frame.rdx)?,
         );
-        if let Err(Errno::EFAULT) = result {
-            crate::kprintln!(
-                "S870-WRITE-EFAULT pipe addr=0x{:x} len=0x{:x}",
-                frame.rsi,
-                frame.rdx
-            );
-        }
-        return result;
     }
     if let Object::Duplex(end) = object {
         caller.handles.lock().get(handle, Rights::WRITE)?;
-        let result = crate::process::duplex::write(
+        fault_in_source_buffer(frame.rsi, frame.rdx);
+        return crate::process::duplex::write(
             &end,
             raven_usercopy::UserSlice::new(frame.rsi, frame.rdx)?,
         );
-        if let Err(Errno::EFAULT) = result {
-            let mut prot = 0xffu8;
-            let mut backing = alloc::format!("none");
-            let mut present = false;
-            {
-                let mut space = caller.address_space.lock();
-                if let Some(address_space) = space.as_mut() {
-                    if let Some(vma) = address_space.vmas().find(frame.rsi) {
-                        prot = vma.prot();
-                        backing = alloc::format!("{:?}", vma.backing());
-                        present = true;
-                    }
-                }
-            }
-            crate::kprintln!(
-                "S870-WRITE-EFAULT duplex addr=0x{:x} len=0x{:x} vma={} prot=0x{:x} backing={}",
-                frame.rsi,
-                frame.rdx,
-                present,
-                prot,
-                backing
-            );
-        }
-        return result;
     }
     let file = ipc::file_from_handle(caller, handle, Rights::WRITE)?;
     crate::process::tty::check_access(caller, &file, true)?;
-    let result = router::write(caller, &file, frame.rsi, frame.rdx);
-    if let Err(Errno::EFAULT) = result {
-        crate::kprintln!(
-            "S870-WRITE-EFAULT scheme addr=0x{:x} len=0x{:x}",
-            frame.rsi,
-            frame.rdx
-        );
-    }
-    result
+    router::write(caller, &file, frame.rsi, frame.rdx)
 }
 
 /// `pread(handle, buffer, len, offset) -> bytes` (PG-22).
