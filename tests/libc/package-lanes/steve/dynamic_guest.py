@@ -183,7 +183,7 @@ COMMANDS = {
     "rsync": "echo hi > /tmp/k600-src; {bin} /tmp/k600-src /tmp/k600-dst",
     "ncurses": "{bin} -V",
     "memcached": "{bin} -h",
-    "socat": "echo hi > /tmp/k600-s; {bin} -u FILE:/tmp/k600-s FILE:/tmp/k600-d",
+    "socat": "echo hi > /tmp/k600-s; {bin} -u FILE:/tmp/k600-s CREATE:/tmp/k600-d; echo P=$?; cat /tmp/k600-d",
     "netcat-openbsd": "{bin} -h",
     "vim": "{bin} -h",
     "nano": "{bin} --help",
