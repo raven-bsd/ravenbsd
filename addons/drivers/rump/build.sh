@@ -69,7 +69,7 @@ fi
 
 rm -rf "$out"
 mkdir -p "$sysroot/usr/include" "$sysroot/usr/lib" "$inc" "$src/rumpuser" \
-    "$obj" "$out/bin" "$out/licenses"
+    "$src/drivers" "$obj" "$out/bin" "$out/licenses"
 
 cp -a libc/ravenlibc/include/. "$sysroot/usr/include/"
 cp -a libc/ravenlibc/arch/x86_64/include/. "$sysroot/usr/include/"
@@ -89,10 +89,20 @@ cp "$donor/sys/rump/include/rump/rumpuser.h" "$inc/rumpuser.h.tmp"
 mkdir -p "$inc/rump"
 mv "$inc/rumpuser.h.tmp" "$inc/rump/rumpuser.h"
 
-# The host shim headers and the unmodified PCI register header.
+# The host shim headers and the unmodified PCI/virtio headers.
 cp -a addons/drivers/rump/include/. "$inc/"
 mkdir -p "$inc/dev/pci"
 cp "$donor/sys/dev/pci/pcireg.h" "$inc/dev/pci/pcireg.h"
+cp "$donor/sys/dev/pci/pcidevs.h" "$inc/dev/pci/pcidevs.h"
+cp "$donor/sys/dev/pci/virtioreg.h" "$inc/dev/pci/virtioreg.h"
+cp "$donor/sys/dev/pci/virtio_pcireg.h" "$inc/dev/pci/virtio_pcireg.h"
+cp "$donor/sys/dev/pci/virtiovar.h" "$inc/dev/pci/virtiovar.h"
+cp "$donor/sys/sys/queue.h" "$inc/sys/queue.h"
+cp "$donor/sys/sys/null.h" "$inc/sys/null.h"
+
+# The NetBSD virtqueue layer and the vioif driver, taken as-is.
+cp "$donor/sys/dev/pci/virtio.c" "$src/drivers/virtio.c"
+cp "$donor/sys/dev/pci/if_vioif.c" "$src/drivers/if_vioif.c"
 
 cp "$root/LICENSE" "$out/licenses/BSD-3-Clause.txt"
 cp addons/drivers/rump/licenses/BSD-2-Clause.txt \
@@ -103,7 +113,8 @@ target=x86_64-unknown-ravenbsd
 common="--target=$target --sysroot=$sysroot -std=gnu11 -O2 -g \
     -fno-stack-protector -fno-pic -fno-pie -ffunction-sections \
     -fdata-sections -Wno-macro-redefined -I$inc -I$src/rumpuser"
-rumpcflags="$common -DLIBRUMPUSER=1 -DRUMPUSER_CONFIG=1 -include stdbool.h"
+rumpcflags="$common -DLIBRUMPUSER=1 -DRUMPUSER_CONFIG=1 -include stdbool.h \
+    -include rumpuser_errno.h"
 kerncflags="$common -D_KERNEL=1 -include rump_kpi.h"
 ldflags="--target=$target --sysroot=$sysroot -fuse-ld=lld -nostdlib \
     -nostartfiles -static -T$root/tests/libc/target/x86_64.ld \
@@ -117,11 +128,16 @@ for file in rumpuser rumpuser_mem rumpuser_file rumpuser_random \
 done
 
 echo "rump-host: compile host shim and stub driver"
-for file in kpi ioconf mainbus pci host; do
+for file in kpi bus_dma mbuf net host_services virtio_glue vioif_glue \
+    ioconf mainbus pci host; do
     clang $kerncflags -c "addons/drivers/rump/src/$file.c" -o "$obj/$file.o"
 done
 clang $kerncflags -c addons/drivers/rump/drivers/stub_pci.c \
     -o "$obj/stub_pci.o"
+
+echo "rump-host: compile NetBSD virtqueue layer and vioif driver"
+clang $kerncflags -c "$src/drivers/virtio.c" -o "$obj/virtio.o"
+clang $kerncflags -c "$src/drivers/if_vioif.c" -o "$obj/if_vioif.o"
 
 echo "rump-host: link"
 clang $ldflags "$obj"/*.o -L"$sysroot/usr/lib" -lc \
@@ -165,6 +181,8 @@ inputs = []
 for name in (
     "addons/drivers/rump/include/rump_kpi.h",
     "addons/drivers/rump/include/rumpuser_config.h",
+    "addons/drivers/rump/include/rumpuser_errno.h",
+    "addons/drivers/rump/include/ioconf.h",
     "addons/drivers/rump/include/sys/device.h",
     "addons/drivers/rump/include/sys/bus.h",
     "addons/drivers/rump/include/sys/systm.h",
@@ -172,9 +190,34 @@ for name in (
     "addons/drivers/rump/include/sys/kernel.h",
     "addons/drivers/rump/include/sys/mutex.h",
     "addons/drivers/rump/include/sys/condvar.h",
+    "addons/drivers/rump/include/sys/param.h",
+    "addons/drivers/rump/include/sys/atomic.h",
+    "addons/drivers/rump/include/sys/kmem.h",
+    "addons/drivers/rump/include/sys/cpu.h",
+    "addons/drivers/rump/include/sys/intr.h",
+    "addons/drivers/rump/include/sys/evcnt.h",
+    "addons/drivers/rump/include/sys/pcq.h",
+    "addons/drivers/rump/include/sys/workqueue.h",
+    "addons/drivers/rump/include/sys/xcall.h",
+    "addons/drivers/rump/include/sys/module.h",
+    "addons/drivers/rump/include/sys/paravirt_membar.h",
+    "addons/drivers/rump/include/sys/sockio.h",
+    "addons/drivers/rump/include/sys/syslog.h",
+    "addons/drivers/rump/include/sys/mbuf.h",
+    "addons/drivers/rump/include/net/if.h",
+    "addons/drivers/rump/include/net/if_dl.h",
+    "addons/drivers/rump/include/net/if_ether.h",
+    "addons/drivers/rump/include/net/if_media.h",
+    "addons/drivers/rump/include/net/bpf.h",
     "addons/drivers/rump/include/machine/bus.h",
     "addons/drivers/rump/include/dev/pci/pcivar.h",
     "addons/drivers/rump/src/kpi.c",
+    "addons/drivers/rump/src/bus_dma.c",
+    "addons/drivers/rump/src/mbuf.c",
+    "addons/drivers/rump/src/net.c",
+    "addons/drivers/rump/src/host_services.c",
+    "addons/drivers/rump/src/virtio_glue.c",
+    "addons/drivers/rump/src/vioif_glue.c",
     "addons/drivers/rump/src/ioconf.c",
     "addons/drivers/rump/src/mainbus.c",
     "addons/drivers/rump/src/pci.c",
@@ -216,6 +259,25 @@ inputs.append({
     "sha256": sha256(os.path.join(donor, "sys/dev/pci/pcireg.h")),
     "revision": revision,
 })
+for name in (
+    "pcidevs.h", "virtioreg.h", "virtio_pcireg.h", "virtiovar.h",
+    "virtio.c", "if_vioif.c",
+):
+    inputs.append({
+        "kind": "donor",
+        "source": "donor",
+        "path": "sys/dev/pci/" + name,
+        "sha256": sha256(os.path.join(donor, "sys/dev/pci", name)),
+        "revision": revision,
+    })
+for name in ("queue.h", "null.h"):
+    inputs.append({
+        "kind": "donor",
+        "source": "donor",
+        "path": "sys/sys/" + name,
+        "sha256": sha256(os.path.join(donor, "sys/sys", name)),
+        "revision": revision,
+    })
 inputs.sort(key=lambda item: (item["kind"], item["path"]))
 
 files = []

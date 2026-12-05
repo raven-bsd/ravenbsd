@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# P4-RUMP-DMA: the unmodified NetBSD vioif driver runs in the rump host as a
+# separate userland process.  devd matches QEMU's virtio-net-pci, transfers
+# BAR4, the configuration page, one 64 KiB DMA window and the legacy IRQ.  The
+# host attaches vioif, sends one ARP request and receives the reply; the DMA
+# sync trace is asserted by direction.
+
+name = "rump-vioif"
+arch = "x86_64"
+profile = "devd-test"
+timeout_secs = 300
+pre = ["sh tests/rump-host/vioif/build.sh"]
+initfs = "build/fixtures/rump-vioif/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,vectors=0,disable-legacy=on,indirect_desc=off,ctrl_vq=off,ctrl_rx=off,ctrl_mac_addr=off,addr=0x4",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^pcid: devices=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^devd: matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=0x1af4 device=0x1041 irq_line=[0-9]+ irq_pin=[0-9]+$'
+
+[[expect]]
+regex = '^rump-vioif: dma handle=5 bus=0x[0-9a-f]+ len=65536 flags=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^rump-vioif: dma selftest oversized=ENOMEM outside=EFAULT segments=E2BIG$'
+
+[[expect]]
+regex = '^rump-host: device=00:04\.0 bar_size=16384 bar=0x[0-9a-f]+ config=0x[0-9a-f]+ irq=[0-9]+ irq_handle=6$'
+
+[[expect]]
+regex = '^pci0 at mainbus0: bus 0$'
+
+[[expect]]
+regex = '^virtio0 at pci0$'
+
+[[expect]]
+regex = '^rump-vioif: virtio modern common=0x[0-9a-f]+ notify=0x[0-9a-f]+ isr=0x[0-9a-f]+ device=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^vioif0 at virtio0: features: 0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^vioif0: Ethernet address 52:54:00:12:34:56$'
+
+[[expect]]
+regex = '^vioif0: link state up$'
+
+[[expect]]
+regex = '^rump-vioif: tx arp request len=60$'
+
+[[expect]]
+regex = '^rump-vioif: dma sync handle=5 offset=0x[0-9a-f]+ len=60 op=to-device$'
+
+[[expect]]
+regex = '^rump-vioif: dma sync handle=5 offset=0x[0-9a-f]+ len=2046 op=from-device$'
+
+[[expect]]
+regex = '^rump-vioif: rx vioif0 len=[0-9]+ ethertype=0x0806 op=2 src=[0-9a-f:]+ sender=0x[0-9a-f]+ target=0x0a00020f$'
+
+[[expect]]
+regex = '^rump-vioif: arp reply sender=0x[0-9a-f]+ target=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^rump-vioif: pass$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
