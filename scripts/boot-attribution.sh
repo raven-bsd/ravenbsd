@@ -133,7 +133,8 @@ unit_log=$evidence/unit-tests.log
     printf 'boot-attribution: unit tests commit=%s arch=%s smp=%s trace=%s\n' \
         "$commit" "$arch" "$smp" "$trace"
     timeout 60 env PYTHONDONTWRITEBYTECODE=1 python3 "$attribution_ut"
-    timeout 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$measure_ut"} >"$unit_log" 2>&1 || {
+    timeout 30 env PYTHONDONTWRITEBYTECODE=1 python3 "$measure_ut"
+} >"$unit_log" 2>&1 || {
     cat "$unit_log" >&2
     printf 'boot-attribution: UNIT FAIL (log %s)\n' "$unit_log" >&2
     exit 1
