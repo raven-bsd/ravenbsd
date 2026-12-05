@@ -87,6 +87,25 @@ class ScriptTest(unittest.TestCase):
         finally:
             path.unlink()
 
+    def test_env_shebang_names_the_real_program(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#!/usr/bin/env bash\necho hi\n")
+            path = Path(handle.name)
+        try:
+            self.assertEqual(dg.script_interp(path), "/usr/bin/env")
+            self.assertEqual(dg.script_program(path), "bash")
+        finally:
+            path.unlink()
+
+    def test_a_direct_shebang_has_no_env_program(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write("#!/bin/bash\necho hi\n")
+            path = Path(handle.name)
+        try:
+            self.assertIsNone(dg.script_program(path))
+        finally:
+            path.unlink()
+
 
 class FakeSerial:
     expect_after = dg.SerialLite.expect_after
