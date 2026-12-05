@@ -74,12 +74,16 @@ m_adj(struct mbuf *m, int len)
 
 			m->m_data = (uint8_t *)m->m_data + take;
 			m->m_len -= take;
+			if ((m->m_flags & M_PKTHDR) != 0)
+				m->m_pkthdr.len -= take;
 			len -= take;
 		} else {
 			int give = -len;
 
 			m->m_data = (uint8_t *)m->m_data - give;
 			m->m_len += give;
+			if ((m->m_flags & M_PKTHDR) != 0)
+				m->m_pkthdr.len += give;
 			len = 0;
 		}
 		m = m->m_next;
