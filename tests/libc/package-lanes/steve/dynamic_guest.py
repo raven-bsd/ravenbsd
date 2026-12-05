@@ -459,8 +459,8 @@ def script_program(path: Path) -> str | None:
     except OSError:
         return None
     parts = first.split()
-    if len(parts) >= 2 and parts[0].startswith("#!") and parts[1].endswith("/env"):
-        return parts[2] if len(parts) >= 3 else None
+    if len(parts) >= 2 and parts[0].endswith("/env") and parts[0].startswith("#!"):
+        return parts[1]
     return None
 
 
