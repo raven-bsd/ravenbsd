@@ -39,6 +39,8 @@ use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
 #[cfg(target_os = "uefi")]
 use uefi::proto::loaded_image::LoadedImage;
 #[cfg(target_os = "uefi")]
+use uefi::proto::media::file::{File, FileAttribute, FileInfo, FileMode};
+#[cfg(target_os = "uefi")]
 use uefi::table::cfg::ConfigTableEntry;
 
 #[cfg(all(target_os = "uefi", target_arch = "x86_64"))]
@@ -72,7 +74,10 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
 #[cfg(target_os = "uefi")]
 fn stage_tick(last: &mut u64, name: &str) {
     let now = handoff::read_counter();
-    serial::log(format_args!("S805-LSTAGE {name} {}", now.wrapping_sub(*last)));
+    serial::log(format_args!(
+        "S805-LSTAGE {name} {}",
+        now.wrapping_sub(*last)
+    ));
     *last = now;
 }
 
@@ -131,11 +136,11 @@ struct Prepared {
 #[cfg(target_os = "uefi")]
 fn run() -> Result<(), String> {
     let mut stage_last = handoff::read_counter();
-    let mut primary = FileSystem::new(
+    let mut primary = Some(FileSystem::new(
         boot::get_image_file_system(boot::image_handle())
             .map_err(|error| format!("cannot open the boot volume: {error}"))?,
-    );
-    let (mut config, warnings) = read_config(&mut primary)?;
+    ));
+    let (mut config, warnings) = read_config(primary.as_mut().unwrap())?;
     for warning in &warnings {
         serial::log(format_args!("warning: {warning}"));
     }
@@ -156,24 +161,34 @@ fn run() -> Result<(), String> {
         }
     }
     stage_tick(&mut stage_last, "slot-scan");
-    let filesystem = slot_store.as_mut().unwrap_or(&mut primary);
 
-    let (kernel, initfs_bytes) = if config.has_slot_config {
-        boot_with_slots(filesystem, &mut config)?
+    // The legacy single-slot release image reads the initfs straight into the page allocation
+    // the kernel receives. The generic path keeps the heap copy because a slot store is a
+    // separate volume whose protocol the direct reader would have to re-open.
+    let (kernel, initfs) = if config.has_slot_config {
+        let filesystem = slot_store.as_mut().or(primary.as_mut()).unwrap();
+        let (kernel, initfs_bytes) = boot_with_slots(filesystem, &mut config)?;
+        (kernel, copy_to_pages(&initfs_bytes)?)
+    } else if slot_store.is_none() {
+        let kernel_bytes = fs::read_file(primary.as_mut().unwrap(), fs::KERNEL_PATH)?;
+        let kernel =
+            image::load(&kernel_bytes).map_err(|error| format!("cannot load kernel: {error}"))?;
+        primary = None;
+        (kernel, read_initfs_to_pages()?)
     } else {
+        let filesystem = slot_store.as_mut().unwrap();
         let kernel_bytes = fs::read_file(filesystem, fs::KERNEL_PATH)?;
         let initfs_bytes = fs::read_file(filesystem, fs::INITFS_PATH)?;
         let kernel =
             image::load(&kernel_bytes).map_err(|error| format!("cannot load kernel: {error}"))?;
-        (kernel, initfs_bytes)
+        (kernel, copy_to_pages(&initfs_bytes)?)
     };
     stage_tick(&mut stage_last, "read-files");
 
     let verbose = config.log_level == config::LogLevel::Debug;
-    let prepared = prepare(kernel, &initfs_bytes, &config.cmdline, verbose)?;
+    let prepared = prepare(kernel, initfs, &config.cmdline, verbose)?;
     stage_tick(&mut stage_last, "prepare");
 
-    drop(initfs_bytes);
     drop(config);
     drop(slot_store);
     drop(primary);
@@ -344,7 +359,7 @@ fn health_matches(config: &config::Config, trial: config::Slot) -> bool {
 #[cfg(target_os = "uefi")]
 fn prepare(
     kernel: image::LoadedKernel,
-    initfs_bytes: &[u8],
+    initfs: PhysRange,
     cmdline: &str,
     verbose: bool,
 ) -> Result<Prepared, String> {
@@ -361,7 +376,6 @@ fn prepare(
     let regions = Vec::with_capacity(max_entries.saturating_mul(4).saturating_add(16));
     let map_buffers = memmap::MemMapBuffers::new(max_entries);
 
-    let initfs = copy_to_pages(initfs_bytes)?;
     let cmdline = copy_to_pages(cmdline.as_bytes())?;
     let (bootinfo_phys, bootinfo_ptr) = allocate_pages(4096)?;
     let bootinfo_ptr = bootinfo_ptr.cast::<BootInfo>();
@@ -726,6 +740,73 @@ fn allocate_pages(bytes: u64) -> Result<(u64, *mut u8), String> {
         core::ptr::write_bytes(pointer, 0, length);
     }
     Ok((pointer as usize as u64, pointer))
+}
+
+/// Read `\raven\initfs.img` directly into the page allocation handed to the kernel.
+///
+/// The generic [`fs::read_file`] path allocates a heap vector, zeroes the whole file size, reads
+/// into it, allocates and zeroes a second page allocation and copies the bytes across. The initfs
+/// is the largest boot file, so the legacy single-slot image reads it once into the final pages.
+#[cfg(target_os = "uefi")]
+fn read_initfs_to_pages() -> Result<PhysRange, String> {
+    let mut volume = boot::get_image_file_system(boot::image_handle())
+        .map_err(|error| format!("cannot open the boot volume: {error}"))?;
+    let mut root = volume
+        .open_volume()
+        .map_err(|error| format!("cannot open the boot volume root: {error}"))?;
+    let file = root
+        .open(fs::INITFS_PATH, FileMode::Read, FileAttribute::empty())
+        .map_err(|error| format!("cannot open {}: {error}", fs::INITFS_PATH))?;
+    let mut file = file
+        .into_regular_file()
+        .ok_or_else(|| format!("{} is not a regular file", fs::INITFS_PATH))?;
+    let info = file
+        .get_boxed_info::<FileInfo>()
+        .map_err(|error| format!("cannot stat {}: {error}", fs::INITFS_PATH))?;
+    let size = info.file_size();
+    if size > fs::MAX_FILE_SIZE {
+        return Err(format!(
+            "{} is {size} bytes, over the {} byte limit",
+            fs::INITFS_PATH,
+            fs::MAX_FILE_SIZE
+        ));
+    }
+    if size == 0 {
+        return Ok(PhysRange { base: 0, len: 0 });
+    }
+    let (base, pointer) = allocate_pages_unzeroed(size)?;
+    let length =
+        usize::try_from(size).map_err(|_| String::from("initfs size does not fit usize"))?;
+    // SAFETY: the allocation covers `length` bytes and is owned by the loader.
+    let buffer = unsafe { core::slice::from_raw_parts_mut(pointer, length) };
+    let read = file
+        .read(buffer)
+        .map_err(|error| format!("cannot read {}: {error}", fs::INITFS_PATH))?;
+    if read != length {
+        return Err(format!("{} read {read} of {length} bytes", fs::INITFS_PATH));
+    }
+    let page = paging::PAGE_SIZE as usize;
+    let used = length % page;
+    if used != 0 {
+        // SAFETY: the allocation is page-rounded, so the tail of the last page is in bounds.
+        unsafe {
+            core::ptr::write_bytes(pointer.add(length), 0, page - used);
+        }
+    }
+    Ok(PhysRange { base, len: size })
+}
+
+/// Allocate page-rounded loader memory without clearing it first.
+#[cfg(target_os = "uefi")]
+fn allocate_pages_unzeroed(bytes: u64) -> Result<(u64, *mut u8), String> {
+    let pages = usize::try_from(bytes.div_ceil(paging::PAGE_SIZE))
+        .map_err(|_| String::from("allocation size does not fit usize"))?;
+    if pages == 0 {
+        return Err(String::from("zero-sized allocation"));
+    }
+    let pointer = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages)
+        .map_err(|error| format!("cannot allocate {pages} page(s): {error}"))?;
+    Ok((pointer.as_ptr() as usize as u64, pointer.as_ptr()))
 }
 
 #[cfg(target_os = "uefi")]
