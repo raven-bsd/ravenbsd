@@ -56,3 +56,53 @@ fn a_page_rounded_end_past_the_address_space_is_refused() {
     assert_eq!(mmio_window(0xffff_ffff_ffff_f000, 0x1000), None);
     assert_eq!(mmio_window(0xffff_ffff_ffff_fe00, 0x200), None);
 }
+
+#[test]
+fn the_identity_domain_reports_unprotected() {
+    assert_eq!(DMA_DOMAIN_IDENTITY.isolation, DmaIsolation::None);
+    assert_eq!(
+        DMA_DOMAIN_IDENTITY.isolation.info_flag(),
+        DMA_INFO_UNPROTECTED
+    );
+}
+
+#[test]
+fn a_synthetic_dma_ranges_window_reports_window() {
+    // The cells are the synthetic dma-ranges entry the aarch64 window proof boots with:
+    // dma-ranges = <0xc0000000 0x0 0x0 0x80000000> under a two-cell parent.
+    let domain = window_domain(0xc000_0000, 0x0, 0x8000_0000);
+    assert_eq!(domain.isolation, DmaIsolation::Window);
+    assert_eq!(domain.isolation.info_flag(), DMA_INFO_WINDOW);
+    assert_eq!(domain.bus_offset, 0xc000_0000);
+    assert_eq!(domain.max_bus_addr, 0x1_4000_0000);
+    assert_eq!(domain.id, 0);
+}
+
+#[test]
+fn an_iommu_domain_reports_isolated() {
+    let domain = DmaDomain {
+        isolation: DmaIsolation::Iommu,
+        ..DMA_DOMAIN_IDENTITY
+    };
+    assert_eq!(domain.isolation.info_flag(), DMA_INFO_ISOLATED);
+}
+
+#[test]
+fn every_class_reports_exactly_one_isolation_bit() {
+    for isolation in [
+        DmaIsolation::None,
+        DmaIsolation::Window,
+        DmaIsolation::Iommu,
+    ] {
+        let flag = isolation.info_flag();
+        assert_eq!(flag & !raven_abi::syscall::DMA_INFO_ISOLATION_MASK, 0);
+        assert_eq!(flag.count_ones(), 1);
+    }
+}
+
+#[test]
+fn require_isolated_accepts_only_an_iommu_domain() {
+    assert_eq!(require_isolated(DmaIsolation::Iommu), Ok(()));
+    assert_eq!(require_isolated(DmaIsolation::Window), Err(Errno::ENOTSUP));
+    assert_eq!(require_isolated(DmaIsolation::None), Err(Errno::ENOTSUP));
+}

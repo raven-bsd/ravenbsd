@@ -62,6 +62,7 @@ members = [
     "tests/fixtures/s21-edu",
     "tests/fixtures/s21d-aarch64",
     "tests/fixtures/dma-sync",
+    "tests/fixtures/dma-isolation",
     "tests/fixtures/b47a-ipc",
     "tests/fixtures/b47-plat",
     "tests/fixtures/k66-fs",
