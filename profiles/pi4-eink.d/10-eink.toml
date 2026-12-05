@@ -1,19 +1,28 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# E4 hardware staging: the binary is built by the separate ravenbsd-rpi BSP repo and staged
-# from its build output; the real-mode manifest stays disabled until a launch path supplies the
-# SPI0 handle and platd can drive DC/RST. No panel access at boot.
+# Reproducible staging: tests/fixtures/einkd-image/build.sh builds both binaries from the
+# pinned ravenbsd-rpi revision and writes the manifest with the source revision and binary
+# SHA-256 values. The image builder runs that fixture build when the staged files are missing;
+# it never stages a prebuilt path from the BSP checkout. The real-mode manifest stays disabled
+# until a launch path supplies the SPI0 handle and platd can drive DC/RST. No panel access at
+# boot.
 [[initfs.files]]
-src = "../ravenbsd-rpi/build/aarch64/einkd"
+src = "build/fixtures/einkd-image/einkd"
 path = "/sbin/einkd"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "../ravenbsd-rpi/build/aarch64/spi0d"
+src = "build/fixtures/einkd-image/spi0d"
 path = "/sbin/spi0d"
 mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/fixtures/einkd-image/manifest"
+path = "/etc/einkd-image.manifest"
+mode = 0o644
 generated = true
 
 [[initfs.files]]
