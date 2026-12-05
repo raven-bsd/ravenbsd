@@ -426,6 +426,11 @@ typedef int bus_dma_lock_t(void *, int);
 #define BUS_DMASYNC_PREWRITE 4
 #define BUS_DMASYNC_POSTWRITE 8
 
+/* Raven `DMA_SYNC` operations (contract C22, raw syscall 0x77). */
+#define FDH_DMA_SYNC_TO_DEVICE 1
+#define FDH_DMA_SYNC_FROM_DEVICE 2
+#define FDH_DMA_SYNC_BIDIRECTIONAL 3
+
 int bus_dma_tag_create(bus_dma_tag_t parent, bus_size_t alignment,
     bus_addr_t boundary, bus_addr_t lowaddr, bus_addr_t highaddr,
     bus_dma_filter_t *filtfunc, void *filtfuncarg, bus_size_t maxsize,
@@ -535,8 +540,11 @@ void sbuf_delete(struct sbuf *s);
 /* Configured by the host process before newbus creation. */
 void fdh_shim_configure(uintptr_t bar, size_t bar_len, uintptr_t config,
     size_t config_len, uintptr_t dma, uint64_t dma_bus, size_t dma_len,
-    int irq_handle, int irq_line);
+    int dma_handle, int irq_handle, int irq_line);
 int fdh_shim_irq_handle(void);
+/* `DMA_SYNC` (raw 0x77, contract C22) over the host DMA window. */
+int fdh_host_dma_sync(int handle, unsigned long offset, unsigned long len,
+    unsigned int op);
 unsigned long long fdh_now_us(void);
 void fdh_host_write(const char *bytes, unsigned long len);
 int fdh_printf(const char *fmt, ...) __printflike(1, 2);

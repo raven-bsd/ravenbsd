@@ -821,6 +821,7 @@ static bus_size_t fdh_config_len;
 static uintptr_t fdh_dma_vaddr;static uint64_t fdh_dma_bus;
 static bus_size_t fdh_dma_len;
 static bus_size_t fdh_dma_used;
+static int fdh_dma_handle = -1;
 static int fdh_irq_handle = -1;
 static int fdh_irq_line;
 
@@ -832,6 +833,7 @@ struct bus_dma_tag {
 struct bus_dmamap {
 	void *vaddr;
 	uint64_t bus_addr;
+	bus_size_t offset;
 	bus_size_t len;
 };
 
@@ -841,7 +843,7 @@ static struct bus_dmamap fdh_dma_map;
 void
 fdh_shim_configure(uintptr_t bar, size_t bar_len, uintptr_t config,
     size_t config_len, uintptr_t dma, uint64_t dma_bus, size_t dma_len,
-    int irq_handle, int irq_line)
+    int dma_handle, int irq_handle, int irq_line)
 {
 	memset(&fdh_bar_resource, 0, sizeof(fdh_bar_resource));
 	memset(&fdh_irq_resource, 0, sizeof(fdh_irq_resource));
@@ -853,6 +855,7 @@ fdh_shim_configure(uintptr_t bar, size_t bar_len, uintptr_t config,
 	fdh_dma_bus = dma_bus;
 	fdh_dma_len = dma_len;
 	fdh_dma_used = 0;
+	fdh_dma_handle = dma_handle;
 	/* The driver's SDMA bounce buffer must fit the DMA window. */
 	maxphys = (int)(dma_len < 128 * 1024 ? dma_len : 128 * 1024);
 	fdh_irq_handle = irq_handle;
@@ -1001,6 +1004,7 @@ bus_dmamem_alloc(bus_dma_tag_t dmat, void **vaddr, int flags,
 		return (ENOMEM);
 	fdh_dma_map.vaddr = (void *)(fdh_dma_vaddr + offset);
 	fdh_dma_map.bus_addr = fdh_dma_bus + offset;
+	fdh_dma_map.offset = offset;
 	fdh_dma_map.len = dmat->maxsize;
 	fdh_dma_used = offset + dmat->maxsize;
 	memset(fdh_dma_map.vaddr, 0, dmat->maxsize);
@@ -1027,13 +1031,16 @@ bus_dmamap_load(bus_dma_tag_t dmat, bus_dmamap_t map, void *buf,
 	uintptr_t offset;
 
 	(void)dmat;
-	(void)map;
 	(void)flags;
 	offset = (uintptr_t)buf - fdh_dma_vaddr;
 	if (offset >= fdh_dma_len || offset + buflen > fdh_dma_len)
 		return (EFAULT);
 	seg.ds_addr = fdh_dma_bus + offset;
 	seg.ds_len = buflen;
+	map->vaddr = buf;
+	map->bus_addr = seg.ds_addr;
+	map->offset = offset;
+	map->len = buflen;
 	callback(callback_arg, &seg, 1, 0);
 	return (0);
 }
@@ -1045,13 +1052,36 @@ bus_dmamap_unload(bus_dma_tag_t dmat, bus_dmamap_t dmamap)
 	(void)dmamap;
 }
 
+/* Map the FreeBSD pre/post operations to the single Raven sync direction (contract C22). */
+static int
+fdh_dma_sync_operation(int op)
+{
+	if ((op & (BUS_DMASYNC_PREREAD | BUS_DMASYNC_POSTWRITE)) != 0)
+		return (FDH_DMA_SYNC_BIDIRECTIONAL);
+	if ((op & BUS_DMASYNC_PREWRITE) != 0)
+		return (FDH_DMA_SYNC_TO_DEVICE);
+	if ((op & BUS_DMASYNC_POSTREAD) != 0)
+		return (FDH_DMA_SYNC_FROM_DEVICE);
+	return (0);
+}
+
 void
 bus_dmamap_sync(bus_dma_tag_t dmat, bus_dmamap_t dmamap, int op)
 {
+	static int reported;
+	int sync_op;
+
 	(void)dmat;
-	(void)dmamap;
-	(void)op;
-	__sync_synchronize();
+	if (dmamap == NULL || fdh_dma_handle < 0 || dmamap->len == 0)
+		return;
+	sync_op = fdh_dma_sync_operation(op);
+	if (sync_op == 0)
+		return;
+	if (fdh_host_dma_sync(fdh_dma_handle, dmamap->offset, dmamap->len,
+	    (unsigned int)sync_op) < 0 && !reported) {
+		reported = 1;
+		fdh_printf("freebsd-host: dma sync op=%d failed\n", sync_op);
+	}
 }
 
 /* ---------------------------------------------------------------------- */

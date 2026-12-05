@@ -30,6 +30,7 @@
 #define RAVEN_DMA_INFO 0x73
 #define RAVEN_IRQ_WAIT 0x75
 #define RAVEN_IRQ_ACK 0x76
+#define RAVEN_DMA_SYNC 0x77
 #define RAVEN_SELF_PROC 0
 #define RAVEN_PROT_READ 1
 #define RAVEN_PROT_WRITE 2
@@ -118,6 +119,14 @@ raven_dma_info(int handle, struct raven_dma_info *info)
 {
 	memset(info, 0, sizeof(*info));
 	return ((int)raven_syscall2(RAVEN_DMA_INFO, handle, (long)info));
+}
+
+int
+fdh_host_dma_sync(int handle, unsigned long offset, unsigned long len,
+    unsigned int op)
+{
+	return ((int)raven_syscall6(RAVEN_DMA_SYNC, handle, (long)offset,
+	    (long)len, (long)op, 0, 0));
 }
 
 void
@@ -582,8 +591,8 @@ main(int argc, char **argv)
 	printf("freebsd-host-sd: bar=0x%lx config=0x%lx dma=0x%lx len=%llu irq_handle=%d\n",
 	    bar, config, dma, (unsigned long long)dma_info.len, FDH_IRQ_HANDLE);
 	fdh_shim_configure((uintptr_t)bar, bar_map_size, (uintptr_t)config, 4096,
-	    (uintptr_t)dma, dma_info.bus_addr, dma_info.len, FDH_IRQ_HANDLE,
-	    irq_line);
+	    (uintptr_t)dma, dma_info.bus_addr, dma_info.len, FDH_DMA_HANDLE,
+	    FDH_IRQ_HANDLE, irq_line);
 
 	newbus_register_driver(newbus_driver_sdhci_pci);
 	pci = device_add_child(NULL, "pci", 0);
