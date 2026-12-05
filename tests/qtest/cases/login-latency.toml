@@ -26,11 +26,11 @@ regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|login: .*incorrect|login: .*failed'
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|login: .*incorrect|login: .*failed'
 
 [[step]]
 wait = '(?i)^.*login: ?$'
-timeout_secs = 300
+timeout_secs = 90
 
 [[step]]
 send = "root\n"
@@ -38,7 +38,7 @@ delay_ms = 100
 
 [[step]]
 wait = '(?i)^password: ?$'
-timeout_secs = 30
+timeout_secs = 1
 
 [[step]]
 send = "raven\n"
