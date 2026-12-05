@@ -14,6 +14,7 @@
 #define RAVEN_MAP 0x40
 #define RAVEN_OPEN 0x61
 #define RAVEN_DMA_INFO 0x73
+#define RAVEN_DMA_SYNC 0x77
 #define RAVEN_SELF_PROC 0
 #define RAVEN_HANDLE_NONE 0xffffffffu
 #define RAVEN_PROT_READ 1
@@ -79,6 +80,12 @@ static long raven_map(void *handle, unsigned long length, int write)
 	return address;
 }
 
+int kpi_host_dma_sync(int handle, uint64_t offset, uint64_t len, int op)
+{
+	return (int)raven_syscall6(RAVEN_DMA_SYNC, handle, (long)offset,
+				   (long)len, op, 0, 0);
+}
+
 static long raven_open(const char *path, int flags)
 {
 	return raven_syscall3(RAVEN_OPEN, (long)path, (long)strlen(path), flags);
@@ -108,7 +115,8 @@ static void add_dma_window(int handle)
 		kpi_log("linux-kpi: dma map failed for handle %d\n", handle);
 		return;
 	}
-	kpi_add_dma_window((unsigned char *)address, info->bus_addr, info->len);
+	kpi_add_dma_window(handle, (unsigned char *)address, info->bus_addr,
+			   info->len);
 	kpi_log("linux-kpi: dma window bus=0x%llx len=%llu\n",
 	       (unsigned long long)info->bus_addr,
 	       (unsigned long long)info->len);

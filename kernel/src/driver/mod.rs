@@ -35,13 +35,19 @@ pub const BLOB_MEMORY_MAP: u32 = 3;
 pub const MMIO_ATTRS_DEFAULT: u32 = 0;
 
 /// `DMA_ALLOC` flag: map the buffer uncached. On x86-64 the default is coherent cached
-/// write-back and this flag selects the device attributes; aarch64 always maps DMA buffers
-/// Normal-NC (MAIR attr2), so the flag is implied there.
-pub const DMA_FLAG_NON_CACHEABLE: u32 = 1;
+/// write-back and this flag selects the device attributes; on aarch64 it selects Normal-NC
+/// (MAIR attr2) instead of the cached Normal-WB default. Contract C22.
+pub const DMA_FLAG_NON_CACHEABLE: u32 = raven_abi::syscall::DMA_FLAG_NON_CACHEABLE;
+/// `DMA_ALLOC` flag: fail with `ENOTSUP` unless the device's DMA domain is protected.
+pub const DMA_FLAG_REQUIRE_ISOLATED: u32 = raven_abi::syscall::DMA_FLAG_REQUIRE_ISOLATED;
 /// All valid `DMA_ALLOC` flags.
-pub const DMA_FLAGS_MASK: u32 = DMA_FLAG_NON_CACHEABLE;
-/// `DmaInfo.flags` bit: the kernel cannot claim DMA isolation today.
-pub const DMA_INFO_UNPROTECTED: u32 = 1;
+pub const DMA_FLAGS_MASK: u32 = raven_abi::syscall::DMA_FLAGS_MASK;
+/// `DmaInfo.flags`: the kernel cannot claim DMA isolation for this buffer.
+pub const DMA_INFO_UNPROTECTED: u32 = raven_abi::syscall::DMA_INFO_UNPROTECTED;
+/// `DmaInfo.flags`: an IOMMU enforces the device's DMA domain.
+pub const DMA_INFO_ISOLATED: u32 = raven_abi::syscall::DMA_INFO_ISOLATED;
+/// `DmaInfo.flags`: the buffer is cached and every transfer must be bracketed by `DMA_SYNC`.
+pub const DMA_INFO_SYNC_REQUIRED: u32 = raven_abi::syscall::DMA_INFO_SYNC_REQUIRED;
 /// Default per-process DMA budget.
 pub const DMA_PER_PROCESS_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -139,6 +145,14 @@ impl DmaBuffer {
         usize::try_from(index)
             .ok()
             .and_then(|index| self.frames.get(index).copied())
+    }
+
+    /// Physical address of byte `offset` inside the buffer.
+    #[cfg(target_arch = "aarch64")]
+    pub fn physical_at(&self, offset: u64) -> Option<u64> {
+        let page = offset.checked_div(frame::PAGE_SIZE)?;
+        let within = offset.checked_rem(frame::PAGE_SIZE)?;
+        self.frame_at(page)?.checked_add(within)
     }
 }
 
@@ -259,15 +273,23 @@ pub fn init_aarch64(gicd: u64, gicc: u64, uart: u64) {
                 }
             }
         });
-    if let Some(window) = crate::arch::aarch64::fdt::platform_dma_window() {
-        let domain = DmaDomain {
+    // aarch64 devices do not snoop the CPU cache. Even without a firmware `dma-ranges` window the
+    // identity domain is non-coherent, so a cached allocation must be bracketed by `DMA_SYNC`.
+    let domain = match crate::arch::aarch64::fdt::platform_dma_window() {
+        Some(window) => DmaDomain {
             bus_offset: window.bus_base.wrapping_sub(window.cpu_base),
             max_bus_addr: window.bus_base.saturating_add(window.size),
             coherent: false,
             protected: false,
             id: 0,
-        };
-        *DMA_DOMAIN.lock() = domain;
+        },
+        None => DmaDomain {
+            coherent: false,
+            ..DMA_DOMAIN_IDENTITY
+        },
+    };
+    *DMA_DOMAIN.lock() = domain;
+    if domain.max_bus_addr != u64::MAX {
         kprintln!(
             "driver: dma offset=0x{:x} max=0x{:x}",
             domain.bus_offset,
@@ -500,10 +522,6 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     if flags & !DMA_FLAGS_MASK != 0 {
         return Err(Errno::EINVAL);
     }
-    // aarch64 has no cache-maintenance syscall for drivers, so the kernel selects Normal-NC
-    // (MAIR attr2) for every DMA buffer regardless of the request flags.
-    #[cfg(target_arch = "aarch64")]
-    let flags = flags | DMA_FLAG_NON_CACHEABLE;
 
     #[cfg(target_arch = "x86_64")]
     let iommu = {
@@ -523,6 +541,9 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     let protected = iommu.is_some();
     #[cfg(not(target_arch = "x86_64"))]
     let protected = false;
+    if flags & DMA_FLAG_REQUIRE_ISOLATED != 0 && !protected {
+        return Err(Errno::ENOTSUP);
+    }
 
     #[cfg(target_arch = "x86_64")]
     let domain = match &iommu {
@@ -674,19 +695,85 @@ pub fn dma_info(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     };
     let domain = buffer.domain();
+    // Exactly one isolation class, plus the cache-coherence bit. A cached allocation on a
+    // non-coherent domain makes `DMA_SYNC` mandatory (contract C22).
+    let mut flags = if domain.protected {
+        DMA_INFO_ISOLATED
+    } else {
+        DMA_INFO_UNPROTECTED
+    };
+    if !domain.coherent && buffer.flags() & DMA_FLAG_NON_CACHEABLE == 0 {
+        flags |= DMA_INFO_SYNC_REQUIRED;
+    }
     let info = DmaInfoLayout {
         bus_addr: buffer.bus_addr(),
         len: buffer.len(),
-        flags: if domain.protected {
-            0
-        } else {
-            DMA_INFO_UNPROTECTED
-        },
+        flags,
         pad: u32::from(domain.id),
     };
     let destination = UserSlice::new(frame.rsi, 24)?;
     let bytes = info.as_bytes();
     copy_to_user(destination, &bytes)?;
+    Ok(0)
+}
+
+/// Validate the `dma_sync` byte range and operation against a buffer.
+fn validate_dma_sync(buffer_len: u64, offset: u64, len: u64, op: u32) -> Result<(), Errno> {
+    let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
+    if end > buffer_len {
+        return Err(Errno::EINVAL);
+    }
+    match op {
+        raven_abi::syscall::DMA_SYNC_TO_DEVICE
+        | raven_abi::syscall::DMA_SYNC_FROM_DEVICE
+        | raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL => Ok(()),
+        _ => Err(Errno::EOPNOTSUPP),
+    }
+}
+
+/// `dma_sync(h, offset, len, op) -> 0` (raw number [`raven_abi::syscall::DMA_SYNC`], C22).
+///
+/// aarch64 cleans (`TO_DEVICE`), invalidates (`FROM_DEVICE`) or cleans and invalidates
+/// (`BIDIRECTIONAL`) the data cache over the range; x86-64 is coherent and needs a compiler
+/// barrier only.
+pub fn dma_sync(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let handle = Handle(frame.rdi as u32);
+    let offset = frame.rsi;
+    let len = frame.rdx;
+    let op = u32::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    let buffer = {
+        let handles = caller.handles.lock();
+        match handles.get(handle, Rights::READ)? {
+            Object::DmaBuffer(buffer) => Arc::clone(buffer),
+            _ => return Err(Errno::EBADF),
+        }
+    };
+    validate_dma_sync(buffer.len(), offset, len, op)?;
+    if len == 0 {
+        return Ok(0);
+    }
+    #[cfg(target_arch = "x86_64")]
+    core::sync::atomic::compiler_fence(Ordering::SeqCst);
+    #[cfg(target_arch = "aarch64")]
+    {
+        let physical = buffer.physical_at(offset).ok_or(Errno::EINVAL)?;
+        let address = frame::phys_to_virt(frame::PhysAddr(physical)) as u64;
+        // SAFETY: the validated range lies inside a live DMA buffer, whose frames are mapped
+        // Normal-WB in the kernel HHDM; the maintenance helpers align to CTR_EL0 lines and
+        // complete with `dsb sy`.
+        unsafe {
+            match op {
+                raven_abi::syscall::DMA_SYNC_TO_DEVICE => {
+                    crate::arch::aarch64::mmu::dcache_clean_range(address, len)
+                }
+                raven_abi::syscall::DMA_SYNC_FROM_DEVICE => {
+                    crate::arch::aarch64::mmu::dcache_invalidate_range(address, len)
+                }
+                _ => crate::arch::aarch64::mmu::dcache_clean_invalidate_range(address, len),
+            }
+        }
+    }
     Ok(0)
 }
 

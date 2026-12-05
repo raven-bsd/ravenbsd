@@ -1638,7 +1638,10 @@ struct kpi_dma_window {
 void kpi_set_resources(unsigned long bar_base, unsigned long bar_len,
 		       unsigned long config_base, unsigned long config_len,
 		       int irq_handle, int irq_line);
-void kpi_add_dma_window(unsigned char *cpu, uint64_t bus, uint64_t len);
+void kpi_add_dma_window(int handle, unsigned char *cpu, uint64_t bus,
+			uint64_t len);
+/* `DMA_SYNC` (raw 0x77, contract C22) over one DMA buffer. */
+int kpi_host_dma_sync(int handle, uint64_t offset, uint64_t len, int op);
 int kpi_run_driver(void);
 void kpi_set_expected_mac(const unsigned char *mac);
 int kpi_tx_rx_result(void);

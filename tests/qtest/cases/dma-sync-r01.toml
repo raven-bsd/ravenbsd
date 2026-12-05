@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# DMA1 R01 on aarch64: the raw 0x77 DMA_SYNC handler validates the handle, range and op and
+# returns EOPNOTSUPP/EINVAL/EBADF. This case is red until the reviewer adds the one-line raw
+# dispatcher seam in kernel/src/syscall/mod.rs (reserved by S755 until it merged); DMA1 does not
+# own that file. The same fixture carries the R02 checks in dma-sync.toml.
+
+name = "dma-sync-r01"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dma-sync/build.sh"]
+initfs = "build/fixtures/dma-sync/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^dma-sync: start$'
+
+[[expect]]
+regex = '^dma-sync: sync to_device ok$'
+
+[[expect]]
+regex = '^dma-sync: sync from_device ok$'
+
+[[expect]]
+regex = '^dma-sync: sync bidi ok$'
+
+[[expect]]
+regex = '^dma-sync: sync bad range EINVAL$'
+
+[[expect]]
+regex = '^dma-sync: sync bad op EOPNOTSUPP$'
+
+[[expect]]
+regex = '^dma-sync: sync bad handle EBADF$'
+
+[[expect]]
+regex = '^dma-sync: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

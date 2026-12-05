@@ -346,6 +346,10 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::syscall::SYSINFO {
         return sysinfo::get(frame);
     }
+    // DMA1-R01: raw 0x77 DMA_SYNC (contract C22) before the enum dispatch.
+    if number == raven_abi::syscall::DMA_SYNC {
+        return crate::driver::dma_sync(frame);
+    }
     match Syscall::from_usize(number) {
         // EXIT is process-wide: every thread of the process terminates.
         Some(Syscall::EXIT) => {
