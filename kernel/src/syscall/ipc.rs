@@ -172,10 +172,26 @@ fn write(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
             raven_usercopy::UserSlice::new(frame.rsi, frame.rdx)?,
         );
         if let Err(Errno::EFAULT) = result {
+            let mut prot = 0xffu8;
+            let mut backing = alloc::format!("none");
+            let mut present = false;
+            {
+                let mut space = caller.address_space.lock();
+                if let Some(address_space) = space.as_mut() {
+                    if let Some(vma) = address_space.vmas().find(frame.rsi) {
+                        prot = vma.prot();
+                        backing = alloc::format!("{:?}", vma.backing());
+                        present = true;
+                    }
+                }
+            }
             crate::kprintln!(
-                "S870-WRITE-EFAULT duplex addr=0x{:x} len=0x{:x}",
+                "S870-WRITE-EFAULT duplex addr=0x{:x} len=0x{:x} vma={} prot=0x{:x} backing={}",
                 frame.rsi,
-                frame.rdx
+                frame.rdx,
+                present,
+                prot,
+                backing
             );
         }
         return result;

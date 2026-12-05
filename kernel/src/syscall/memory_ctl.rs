@@ -115,8 +115,16 @@ pub fn pager_supply(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let mut buffer = alloc::vec![0u8; data_len];
     let source = UserSlice::new(frame.rdx, data_len as u64)?;
-    copy_from_user(&mut buffer, source)?;
-    object.supply_page(offset / PAGE_SIZE, &buffer)?;
+    let result = copy_from_user(&mut buffer, source)
+        .and_then(|()| object.supply_page(offset / PAGE_SIZE, &buffer));
+    crate::kprintln!(
+        "S870-PAGER-SUPPLY object=0x{:x} offset=0x{:x} len=0x{:x} result={:?}",
+        handle.0,
+        offset,
+        data_len,
+        result
+    );
+    result?;
     Ok(0)
 }
 
