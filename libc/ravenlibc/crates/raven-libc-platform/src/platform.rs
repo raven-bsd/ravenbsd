@@ -1640,10 +1640,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     ) -> Result<(), Errno> {
         let source_base = self.base_for(olddirfd)?;
         let target_base = self.base_for(newdirfd)?;
-        let source = resolve(&source_base, from, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
-        let target = resolve(&target_base, to, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let source =
+            resolve(&source_base, from, false, &self.limits).map_err(crate::path::path_errno)?;
+        let target =
+            resolve(&target_base, to, false, &self.limits).map_err(crate::path::path_errno)?;
         if source.must_be_dir {
             let stat = self.stat(&source.abs)?;
             if u32::from(stat.st_mode) & raven_libc_abi::stat::S_IFMT
