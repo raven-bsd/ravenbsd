@@ -2,11 +2,14 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # netd over the persistent `nic:` frame service. devd launches virtio-net in
-# `serve` mode; the driver registers `nic:` before netd starts.
+# `serve` mode and the driver registers `nic:`; netd publishes `net:` for loopback
+# first and retries the NIC from its main loop, so a late driver never delays the
+# login. K546's `scheme:nic` need put devd's NIC-less readiness timeout in front of
+# getty; K156 drops it and keeps the wait in the runtime retry.
 name = "netd"
 exec = "/sbin/netd"
 args = ["netd", "nic"]
-needs = ["logd", "scheme:nic"]
+needs = ["logd"]
 provides = ["scheme:net"]
 readiness = "scheme"
 ready_timeout_ms = 60_000
