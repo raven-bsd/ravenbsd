@@ -28,6 +28,8 @@ mod program {
     use raven_devd::dtb;
     use raven_devd::pci::{Matched, match_drivers};
     use raven_devd::platform;
+    use raven_devd::virtio_mmio;
+    use raven_driver::MmioRegion;
     use raven_initfs::Initfs;
     use raven_proto_dev::{DEVICE_INFO_LEN, DeviceInfo, DriverSpec, parse_drivers};
     use raven_proto_fs::{S_IFREG, Stat};
@@ -230,7 +232,8 @@ mod program {
                 device.irq_label()
             );
         }
-        let matched = dtb::match_drivers(&devices, &drivers);
+        let matched = virtio_mmio::match_drivers(&devices, &drivers, probe_virtio_mmio)
+            .map_err(|error| alloc::format!("/etc/drivers.toml: {error}"))?;
         for (device, driver) in &matched {
             raven_rt::println!(
                 "devd: dtb driver {} compatible={} device={}",
@@ -412,6 +415,42 @@ mod program {
         let mut code = -1i32;
         let _ = RtSys.proc_wait(child.child, &mut code);
         let _ = raven_rt::handle_close(child.child);
+    }
+
+    /// Read one virtio-mmio identity through a page-aligned mapping of its transport page.
+    ///
+    /// QEMU places transport slots every 0x200 bytes, so a slot can share a page with seven
+    /// neighbours. The kernel maps whole pages; the probe maps the page once and reads the
+    /// slot's registers at their offset inside it. The handle is closed after the probe and the
+    /// page mapping is process-lifetime, as every other driver MMIO mapping is.
+    fn probe_virtio_mmio(device: &dtb::DeviceSpec) -> Option<virtio_mmio::Identity> {
+        let base = device.first_reg()?.base;
+        let page = virtio_mmio::IDENTITY_PAGE as u64;
+        let page_base = base & !(page - 1);
+        let offset = usize::try_from(base - page_base).ok()?;
+        let root = Handle::ROOT_DEVICE;
+        let handle = raven_rt::mmio_create(root, page_base, virtio_mmio::IDENTITY_PAGE, 0).ok()?;
+        let identity = match raven_rt::map_mmio_mut(handle, virtio_mmio::IDENTITY_PAGE) {
+            Ok(bytes) => {
+                let region = MmioRegion::new(bytes);
+                virtio_mmio::Identity::read(|register| {
+                    region.read_u32(offset.checked_add(register)?).ok()
+                })
+            }
+            Err(_) => None,
+        };
+        let _ = raven_rt::handle_close(handle);
+        match &identity {
+            Some(identity) => raven_rt::println!(
+                "devd: dtb virtio-mmio {} magic={:#010x} version={} device={}",
+                device.path,
+                identity.magic,
+                identity.version,
+                identity.device_id
+            ),
+            None => raven_rt::println!("devd: dtb virtio-mmio {} probe failed", device.path),
+        }
+        identity
     }
 
     fn page_len(size: u64) -> Result<usize, String> {

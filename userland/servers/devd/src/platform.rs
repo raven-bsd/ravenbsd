@@ -27,6 +27,8 @@ pub const PLATFORM_PAGE_SIZE: usize = 4096;
 pub struct LaunchArgs {
     /// Selected `reg` indices, in declaration order.
     pub bars: Vec<usize>,
+    /// Requested virtio device ID (`device_id=N`); `None` keeps the first-node rule.
+    pub device_id: Option<u32>,
     /// Request a DMA buffer.
     pub dma: bool,
     /// Request the first GIC interrupt.
@@ -89,6 +91,12 @@ impl PlatformPlan {
         if let Some((index, reg)) = self.bars.first().zip(self.regs.first()) {
             tokens.push(format!("bar={index}"));
             tokens.push(format!("bar_size={}", reg.size));
+            // The kernel maps the page containing the device window; the driver needs the
+            // in-page offset to reach the first register (S792/S85i-VIRTIO).
+            tokens.push(format!(
+                "bar_offset={}",
+                reg.base & (PLATFORM_PAGE_SIZE as u64 - 1)
+            ));
         }
         if let Some(len) = self.dma {
             tokens.push(format!("dma={len}"));
@@ -162,12 +170,20 @@ impl core::fmt::Display for PlatformError {
 pub fn parse_args(args: &[String]) -> Result<LaunchArgs, PlatformError> {
     let mut parsed = LaunchArgs {
         bars: Vec::new(),
+        device_id: None,
         dma: false,
         irq: false,
         dma_len: PLATFORM_DMA_LEN,
         rest: Vec::with_capacity(args.len()),
     };
     for argument in args {
+        if let Some(value) = argument.strip_prefix("device_id=") {
+            let id: u32 = value.parse().map_err(|_| PlatformError::BadArgument)?;
+            if id == 0 || parsed.device_id.replace(id).is_some() {
+                return Err(PlatformError::BadArgument);
+            }
+            continue;
+        }
         if let Some(value) = argument.strip_prefix("bar=") {
             parsed
                 .bars
