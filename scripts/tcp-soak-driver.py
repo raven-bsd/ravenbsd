@@ -471,6 +471,86 @@ class Driver:
         )
 
 
+ARCH_QEMU = {"x86_64": "qemu-system-x86_64", "aarch64": "qemu-system-aarch64"}
+
+
+def pair_after(command, option):
+    """Return the value immediately after the last occurrence of option."""
+    for index in range(len(command) - 1, 0, -1):
+        if command[index - 1] == option:
+            return command[index]
+    return None
+
+
+def selector_selftest():
+    """Prove --smp/--accel/--arch change the QEMU command; a bad cell is rejected."""
+    failures = []
+    out = tempfile.mkdtemp(prefix="tcp-soak-selector-")
+    cases = (
+        (
+            "kvm-x86_64-smp1",
+            ["--smp", "1", "--accel", "kvm", "--arch", "x86_64"],
+            "qemu-system-x86_64",
+            "1",
+            True,
+        ),
+        (
+            "tcg-x86_64-smp2",
+            ["--smp", "2", "--accel", "tcg", "--arch", "x86_64"],
+            "qemu-system-x86_64",
+            "2",
+            False,
+        ),
+        (
+            "tcg-aarch64-smp4",
+            ["--smp", "4", "--accel", "tcg", "--arch", "aarch64"],
+            "qemu-system-aarch64",
+            "4",
+            False,
+        ),
+    )
+    for name, extra, qemu, smp, want_kvm in cases:
+        args = parse(
+            [
+                "--selftest",
+                "--image",
+                "selftest",
+                "--out",
+                out,
+                "--qemu",
+                qemu,
+            ]
+            + extra
+        )
+        driver = Driver(args)
+        command = driver.qemu_command()
+        driver.events.close()
+        driver.socket_state.close()
+        if command[0] != qemu:
+            failures.append(f"{name}: qemu {command[0]} != {qemu}")
+        if pair_after(command, "-smp") != smp:
+            failures.append(f"{name}: -smp {pair_after(command, '-smp')} != {smp}")
+        if ("-enable-kvm" in command) != want_kvm:
+            failures.append(f"{name}: kvm flag mismatch")
+        if want_kvm and pair_after(command, "-cpu") != "host":
+            failures.append(f"{name}: kvm cpu is not host")
+        if qemu.endswith("aarch64"):
+            if pair_after(command, "-M") != "virt":
+                failures.append(f"{name}: aarch64 machine is not virt")
+            if pair_after(command, "-cpu") != "cortex-a72":
+                failures.append(f"{name}: aarch64 cpu is not cortex-a72")
+        elif pair_after(command, "-machine") != "q35":
+            failures.append(f"{name}: x86_64 machine is not q35")
+
+    for bad in ("0", "3", "8"):
+        try:
+            parse(["--selftest", "--smp", bad])
+        except SystemExit:
+            continue
+        failures.append(f"--smp {bad} was accepted")
+    return failures
+
+
 def selftest():
     """Monitor proof plus transcript replay (no QEMU)."""
     monitor = Monitor(5.0)
@@ -489,6 +569,12 @@ def selftest():
             "tcp-soak-selftest: FAIL injected 6 s gap was not detected",
             file=sys.stderr,
         )
+        return 1
+
+    selector_failures = selector_selftest()
+    if selector_failures:
+        for failure in selector_failures:
+            print(f"tcp-soak-selftest: FAIL {failure}", file=sys.stderr)
         return 1
 
     args = parse_selftest_args()
@@ -583,7 +669,7 @@ def parse_selftest_args():
     return parser.parse_known_args()[0]
 
 
-def parse():
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--image")
@@ -597,7 +683,12 @@ def parse():
     parser.add_argument("--out", default="build/tcp-soak/run")
     parser.add_argument("--profile", default="tcp-soak")
     parser.add_argument("--commit", default="unknown")
-    args = parser.parse_args()
+    return parser
+
+
+def parse(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.selftest:
         return args
     for name in ("image", "qemu", "code", "vars", "out"):
