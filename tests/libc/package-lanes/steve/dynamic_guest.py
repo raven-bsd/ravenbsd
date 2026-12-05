@@ -169,6 +169,7 @@ COMMANDS = {
     "zip": "{bin} -h",
     "unzip": "{bin} -h",
     "pkgconf": "{bin} --list-all",
+    "parallel": "{bin} echo ::: a b",
     "bison": "{bin} --help",
     "flex": "{bin} --help",
     "autoconf": "{bin} --help",

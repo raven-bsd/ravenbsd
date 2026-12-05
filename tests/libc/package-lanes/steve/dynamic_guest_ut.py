@@ -118,6 +118,9 @@ class ScriptTest(unittest.TestCase):
     def test_ksh_runs_a_command_not_usage(self):
         self.assertIn("-c 'echo k600-ksh-ok'", dg.COMMANDS["ksh"])
 
+    def test_parallel_runs_a_job_not_usage(self):
+        self.assertIn("echo ::: a b", dg.COMMANDS["parallel"])
+
 
 class FakeSerial:
     expect_after = dg.SerialLite.expect_after
