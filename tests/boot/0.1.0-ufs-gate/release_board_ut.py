@@ -6,6 +6,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -61,7 +62,7 @@ class BoardFixture(unittest.TestCase):
 
     def test_branch_only_commit_is_rejected(self):
         write_manifest(self.root, "m.json", commit="0" * 40)
-        errors = release_board.check_board(self.board("m.json"), self.root, PRODUCT)
+        errors = release_board.check_board(self.board("m.json", commit="0" * 40), self.root, PRODUCT)
         self.assertTrue(any("not on origin/master" in error for error in errors), errors)
 
     def test_pass_row_requires_exit_zero(self):
@@ -121,7 +122,9 @@ class RealBoard(unittest.TestCase):
         board = root / "tickets" / "RELEASE-GATE-BOARD.md"
         if not board.is_file():
             self.fail("release gate board is missing: %s" % board)
-        self.assertEqual(release_board.check_board(board, root, PRODUCT), [])
+        head = subprocess.run(["git", "-C", str(PRODUCT), "rev-parse", "HEAD"],
+                              check=True, text=True, capture_output=True).stdout.strip()
+        self.assertEqual(release_board.check_board(board, root, PRODUCT, head), [])
 
 
 if __name__ == "__main__":

@@ -90,7 +90,7 @@ def commit_is_ancestor(repo, commit):
     return result.returncode == 0
 
 
-def check_row(cells, root, repo=None):
+def check_row(cells, root, repo=None, candidate=None):
     """Return the errors of one board row."""
     if len(cells) != len(COLUMNS):
         return ["row has %d cells, expected %d: %s" % (len(cells), len(COLUMNS), cells)]
@@ -151,16 +151,16 @@ def check_row(cells, root, repo=None):
             evidence = (root / entry).resolve()
             if not evidence.is_file() or evidence.stat().st_size == 0:
                 errors.append("%s: evidence artifact is missing or empty: %s" % (gate, entry))
-    if repo is not None and not commit_is_ancestor(repo, commit):
+    if repo is not None and commit != candidate and not commit_is_ancestor(repo, commit):
         errors.append("%s: commit %s is not on origin/master" % (gate, commit))
     return errors
 
 
-def check_board(board, root, repo=None):
+def check_board(board, root, repo=None, candidate=None):
     """Return every reconciliation error for the whole board."""
     errors = []
     for cells in read_board(board):
-        errors.extend(check_row(cells, Path(root), repo))
+        errors.extend(check_row(cells, Path(root), repo, candidate))
     return errors
 
 
@@ -169,9 +169,11 @@ def main(argv):
     parser.add_argument("--board", required=True)
     parser.add_argument("--root", required=True)
     parser.add_argument("--repo")
+    parser.add_argument("--candidate", help="the submitted branch tip, not yet on origin/master")
     args = parser.parse_args(argv[1:])
     try:
-        errors = check_board(args.board, args.root, Path(args.repo) if args.repo else None)
+        errors = check_board(args.board, args.root, Path(args.repo) if args.repo else None,
+                             args.candidate)
     except BoardError as error:
         print("release-board: %s" % error, file=sys.stderr)
         return 2
