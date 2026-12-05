@@ -181,6 +181,40 @@ class QemuArgvTest(unittest.TestCase):
         self.assertNotIn("virtio-net-pci,netdev=n0,disable-legacy=on", argv)
         self.assertIn("virtio-mmio.force-legacy=false", argv)
 
+    def test_qemu_argv_uses_the_requested_smp_count(self) -> None:
+        for smp in (2, 4):
+            argv = gate.qemu_argv(
+                "x86_64", "kvm", Path("/image"), Path("/code"), Path("/vars"), 2222, smp=smp
+            )
+            index = argv.index("-smp")
+            self.assertEqual(argv[index + 1], str(smp))
+
+
+class RemoteExitTest(unittest.TestCase):
+    """K700: the gate must see the remote command status, not a client constant."""
+
+    EXIT7 = (
+        "debug1: client_input_channel_req: channel 0 rtype exit-status reply 0\n"
+        "debug1: channel 0: free: client-session, nchannels 1\n"
+        "debug1: Exit status 7\n"
+    )
+
+    def test_external_command_exit_seven_is_propagated(self) -> None:
+        self.assertTrue(gate.remote_exit_ok(rc=7, stderr=self.EXIT7, expected=7))
+
+    def test_client_that_returns_zero_for_exit_seven_is_a_failure(self) -> None:
+        self.assertFalse(gate.remote_exit_ok(rc=0, stderr=self.EXIT7, expected=7))
+
+    def test_client_that_hides_the_remote_status_is_a_failure(self) -> None:
+        stderr = "debug1: channel 0: free: client-session, nchannels 1\n"
+        self.assertFalse(gate.remote_exit_ok(rc=7, stderr=stderr, expected=7))
+
+    def test_unclean_close_is_a_failure(self) -> None:
+        self.assertFalse(gate.remote_exit_ok(rc=7, stderr="debug1: Exit status 7\n", expected=7))
+
+    def test_zero_exit_with_a_nonzero_status_report_is_a_failure(self) -> None:
+        self.assertFalse(gate.remote_exit_ok(rc=0, stderr=self.EXIT7, expected=0))
+
 
 class ClientArgvTest(unittest.TestCase):
     def test_client_argv_targets_the_hostfwd_port_and_the_guest_user(self) -> None:
