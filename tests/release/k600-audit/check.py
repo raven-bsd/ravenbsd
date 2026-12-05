@@ -61,7 +61,7 @@ DECLARED_STATES = {"green", DEFERRED_GUEST, DEFERRED_BUILD}
 
 PRODUCT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_RETIRED = Path(__file__).resolve().parent / "retired.json"
-DEFAULT_OUT = "tickets/evidence/artifacts/S867/k600-audit"
+DEFAULT_OUT = "tickets/evidence/artifacts/S867-K600-AUDIT/k600-audit"
 
 
 class LedgerError(Exception):
