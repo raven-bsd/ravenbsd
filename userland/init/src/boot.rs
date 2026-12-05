@@ -1086,7 +1086,15 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         args: &args,
         env: &environment,
     };
-    let prefixes = namespace_prefixes();
+    let mut prefixes = namespace_prefixes();
+    // K156: a manifest may name schemes that register after the service starts (a late
+    // `net:` or `nic:` provider). Granting the name prefix before the child's first
+    // thread makes the later registration visible without adding a boot-closure wait.
+    for name in &manifest.namespace {
+        if !prefixes.iter().any(|prefix| prefix == name) {
+            prefixes.push(name.clone());
+        }
+    }
 
     if from_root {
         let path = if ROOT_PIVOTED.load(Ordering::Acquire) {
