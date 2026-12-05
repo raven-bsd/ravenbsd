@@ -3,13 +3,15 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # make K600-133 test: run a real makefile with a variable and a dependency
-# chain; the recipe output proves the built make parsed and executed it.
+# chain. The recipe shell is the image's /bin/brush because this image has no
+# /bin/sh, and the exact make diagnosis is printed when the recipe fails.
 set -eu
 
 work=/tmp/k600-make
 rm -rf "$work"
 mkdir -p "$work"
 cat > "$work/Makefile" <<'EOF'
+SHELL := /bin/brush
 VALUE := 42
 
 all: build
@@ -21,9 +23,16 @@ source:
 	@printf 'source\n'
 EOF
 
-usr/bin/make -C "$work" > "$work/make.out"
-printf '%s\n' "$(cat "$work/make.out")"
-case "$(cat "$work/make.out")" in
+cd "$work"
+status=0
+"$PKG_ROOT/usr/bin/make" > make.out 2> make.err || status=$?
+printf '%s\n' "$(cat make.out)"
+cat make.err >&2 || true
+[ "$status" -eq 0 ] || {
+    echo "make exit $status" >&2
+    exit 1
+}
+case "$(cat make.out)" in
     *'make-recipe-ok 42'*) ;;
     *)
         echo "make did not run the recipe" >&2

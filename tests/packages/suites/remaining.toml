@@ -49,6 +49,11 @@ name = "text-pipeline"
 script = "coreutils.sh"
 expect_stdout = "coreutils-pipeline-ok"
 
+[[package.test]]
+name = "count-lines"
+script = "coreutils-wc.sh"
+expect_stdout = "coreutils-wc-ok"
+
 [[package]]
 name = "dnsmasq"
 suite = [{ command = "make test", status = "absent", reason = "the upstream tree ships no self-test target; its tests are external shell scripts" }]
@@ -157,6 +162,7 @@ timeout = 60
 
 [[package]]
 name = "openntpd"
+files = ["usr/sbin/ntpd"]
 suite = [{ command = "make check", status = "not-runnable", reason = "the upstream check builds C test programs, which needs a C toolchain in the guest" }]
 
 [[package.test]]
@@ -220,9 +226,14 @@ name = "sqlite"
 suite = [{ command = "make test", status = "not-runnable", reason = "the upstream test harness is TCL based and needs tclsh plus the source tree; the image has no tclsh" }]
 
 [[package.test]]
-name = "sql-create-query"
-script = "sqlite.sh"
-expect_stdout = "sqlite-sql-ok"
+name = "sql-memory"
+script = "sqlite-memory.sh"
+expect_stdout = "sqlite-memory-sql-ok"
+
+[[package.test]]
+name = "sql-file"
+script = "sqlite-file.sh"
+expect_stdout = "sqlite-file-sql-ok"
 
 [[package]]
 name = "tcpdump"

@@ -12,11 +12,17 @@ mkdir -p "$work/a/b"
 printf 'x' > "$work/a/one.txt"
 printf 'yy' > "$work/a/b/two.txt"
 printf 'zzz' > "$work/a/b/skip.bin"
-cd "$work"
 
-set -- $(usr/bin/find a -name '*.txt' -print)
-[ "$#" -eq 2 ]
-list=$(usr/bin/find a -name '*.txt' -print | /bin/sort)
+find=$PKG_ROOT/usr/bin/find
+xargs=$PKG_ROOT/usr/bin/xargs
+$find "$work/a" -name '*.txt' > "$work/matches.txt"
+count=$(/bin/wc -l < "$work/matches.txt")
+if [ "$count" -ne 2 ]; then
+    echo "find returned $count matches" >&2
+    cat "$work/matches.txt" >&2
+    exit 1
+fi
+list=$(/bin/sort "$work/matches.txt")
 case "$list" in
     *'a/b/two.txt'*'a/one.txt'*) ;;
     *)
@@ -24,6 +30,10 @@ case "$list" in
         exit 1
         ;;
 esac
-names=$(usr/bin/find a -name '*.txt' -print0 | usr/bin/xargs -0 -n1 /bin/basename | /bin/sort)
-[ "$names" = "$(printf 'one.txt\ntwo.txt')" ]
+$find "$work/a" -name '*.txt' -print0 | $xargs -0 -n1 /bin/basename > "$work/names.txt"
+names=$(/bin/sort "$work/names.txt")
+[ "$names" = "$(printf 'one.txt\ntwo.txt')" ] || {
+    echo "unexpected xargs names: $names" >&2
+    exit 1
+}
 echo findutils-find-xargs-ok
