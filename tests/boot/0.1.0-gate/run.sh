@@ -240,9 +240,9 @@ while [ "$run" -le "$runs" ]; do
                 # The release login runs brush, whose startup takes the qualified entropy
                 # source that S790's GETRANDOM contract requires. QEMU's default `qemu64`
                 # model has no RDRAND, so GETRANDOM stays EAGAIN and the shell never reaches
-                # the prompt; `max` is the TCG model with RDRAND, the feature every x86-64
-                # release target has. The DR-72 budgets stay unchanged.
-                accel_args="-accel tcg -cpu max"
+                # the prompt; `+rdrand` adds the one feature every x86-64 release target has.
+                # The DR-72 budgets stay unchanged.
+                accel_args="-accel tcg -cpu qemu64,+rdrand"
             fi
             # shellcheck disable=SC2086
             output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" \
