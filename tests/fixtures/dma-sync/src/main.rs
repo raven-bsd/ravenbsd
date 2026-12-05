@@ -165,6 +165,20 @@ fn raw_dma_sync(handle: Handle, offset: u64, len: u64, op: u32) -> Result<usize,
     })
 }
 
+fn errno_text(error: Errno) -> &'static str {
+    if error == Errno::EINVAL {
+        "EINVAL"
+    } else if error == Errno::EOPNOTSUPP {
+        "EOPNOTSUPP"
+    } else if error == Errno::EBADF {
+        "EBADF"
+    } else if error == Errno::ENOSYS {
+        "ENOSYS"
+    } else {
+        "ERRNO"
+    }
+}
+
 fn sync_ok(name: &str, handle: Handle, offset: u64, len: u64, op: u32) -> bool {
     match raw_dma_sync(handle, offset, len, op) {
         Ok(0) => {
@@ -176,7 +190,7 @@ fn sync_ok(name: &str, handle: Handle, offset: u64, len: u64, op: u32) -> bool {
             false
         }
         Err(error) => {
-            println!("dma-sync: sync {name} {error:?}");
+            println!("dma-sync: sync {name} {}", errno_text(error));
             false
         }
     }
@@ -185,11 +199,11 @@ fn sync_ok(name: &str, handle: Handle, offset: u64, len: u64, op: u32) -> bool {
 fn sync_err(name: &str, handle: Handle, offset: u64, len: u64, op: u32, expected: Errno) -> bool {
     match raw_dma_sync(handle, offset, len, op) {
         Err(error) if error == expected => {
-            println!("dma-sync: sync {name} {expected:?}");
+            println!("dma-sync: sync {name} {}", errno_text(expected));
             true
         }
         Err(error) => {
-            println!("dma-sync: sync {name} unexpected {error:?}");
+            println!("dma-sync: sync {name} unexpected {}", errno_text(error));
             false
         }
         Ok(_) => {
