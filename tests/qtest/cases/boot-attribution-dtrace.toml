@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S804 aarch64 DTrace getty/login/brush chain cell.
+#
+# The pre step builds the prepared release image: the product release initfs with the
+# S804 collector service and its manifest. The case waits for the collector to arm,
+# sends the getty user and password, then asserts the exact target line, the brush
+# fdmapped console open and the EAGAIN read that follows it. The guest may still be
+# blocked in that read; the collector's bounded `done` line is the end of the trace,
+# so this is an `any` completion case with the full expectation set as the verdict.
+#
+# The chain validator (`tests/boot/boot-attribution/dtrace/chain.py`) runs the exact
+# target/tid correlation over the same transcript in `run.sh`; this qtest is the
+# boot-level availability gate.
+
+name = "boot-attribution-dtrace"
+arch = "aarch64"
+profile = "release"
+timeout_secs = 120
+pre = ["sh tests/fixtures/boot-attribution-dtrace/build.sh --trace on"]
+image = "build/fixtures/boot-attribution-dtrace/aarch64-trace-on.img"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-net-device,netdev=n0",
+]
+expect_exit = "timeout"
+
+[[step]]
+wait = '^s804-collector: armed target=1 follow=1 probes=1,2$'
+timeout_secs = 120
+
+[[step]]
+send = "root\n"
+delay_ms = 200
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 60
+
+[[step]]
+send = "raven\n"
+delay_ms = 200
+
+[[expect]]
+regex = '^s804-collector: armed target=1 follow=1 probes=1,2$'
+
+[[expect]]
+regex = '^s804-collector: ready target=[0-9]+ tid=[0-9]+ follow=1 probes=1,2$'
+
+[[expect]]
+regex = '^s804: E .*__RAVEN_FDMAPRSH.*$'
+
+[[expect]]
+regex = '^s804: R .* errno=35$'
+
+[[expect]]
+regex = '^s804-collector: done target=[0-9]+ records=[0-9]+ entries=[0-9]+ returns=[0-9]+ errors=[0-9]+ printed=[0-9]+$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|s804-collector: fail'
