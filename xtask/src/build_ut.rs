@@ -483,6 +483,17 @@ fn textrel_patch_ignores_non_aarch64_objects() {
 }
 
 #[test]
+fn release_profile_requests_release_artifacts_on_every_arch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let release = Profile::load(root, "release").unwrap();
+    assert!(image_build_release(Arch::X86_64, &release));
+    assert!(
+        image_build_release(Arch::Aarch64, &release),
+        "the aarch64 DR-72 cell must measure the release kernel and loader"
+    );
+}
+
+#[test]
 fn release_image_profiles_are_explicit() {
     assert!(is_release_image_profile(Arch::X86_64, "release"));
     assert!(is_release_image_profile(Arch::Aarch64, "pi4-release"));
