@@ -44,8 +44,12 @@ regex = '(?i)^.*login: ?root'
 [[expect]]
 regex = '(?i)^password: ?'
 
+# S862: the static release boot interleaves the late service log lines (netd registers
+# after getty), so `pwd` output can share its line with the next console write:
+# `/rootnetd: interface lo 127.0.0.1/8`. Match the exact output prefix, as K156 did for
+# the prompt, instead of anchoring end-of-line.
 [[expect]]
-regex = '^/root$'
+regex = '^/root'
 
 [[expect]]
 regex = '^cat$'
@@ -98,7 +102,7 @@ send = "cd && pwd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^/root$'
+wait = '^/root'
 timeout_secs = 30
 
 [[step]]
