@@ -187,6 +187,55 @@ syscalls! {
     IRQ_ACK = 0x76;
 }
 
+/// `DMA_ALLOC` flag: map the buffer uncached. On x86-64 the default is coherent cached
+/// write-back and this flag selects the device attributes; aarch64 uses Normal-NC (MAIR attr2)
+/// for this mapping. Contract C22.
+pub const DMA_FLAG_NON_CACHEABLE: u32 = 1;
+/// `DMA_ALLOC` flag: fail with `ENOTSUP` unless the device's DMA domain is protected.
+/// Contract C22.
+pub const DMA_FLAG_REQUIRE_ISOLATED: u32 = 2;
+/// Every valid `DMA_ALLOC` flag. Contract C22.
+pub const DMA_FLAGS_MASK: u32 = DMA_FLAG_NON_CACHEABLE | DMA_FLAG_REQUIRE_ISOLATED;
+
+/// `DmaInfo.flags` isolation class: the device DMA domain is not isolated. Exactly one of
+/// [`DMA_INFO_ISOLATED`], [`DMA_INFO_WINDOW`] and this value is reported. Contract C22.
+pub const DMA_INFO_UNPROTECTED: u32 = 1;
+/// `DmaInfo.flags` isolation class: the hardware enforces the device's DMA domain with an
+/// IOMMU. Contract C22.
+pub const DMA_INFO_ISOLATED: u32 = 2;
+/// `DmaInfo.flags` isolation class: the hardware confines the device to an inbound window
+/// without a full IOMMU. Contract C22.
+pub const DMA_INFO_WINDOW: u32 = 4;
+/// Mask of the mutually exclusive `DmaInfo.flags` isolation classes. Contract C22.
+pub const DMA_INFO_ISOLATION_MASK: u32 = DMA_INFO_UNPROTECTED | DMA_INFO_ISOLATED | DMA_INFO_WINDOW;
+/// `DmaInfo.flags`: the buffer is mapped cached and the driver must call [`DMA_SYNC`] around
+/// every transfer. Contract C22.
+pub const DMA_INFO_SYNC_REQUIRED: u32 = 8;
+
+/// `dma_sync` operation: clean the CPU's dirty lines so the device sees written data.
+/// Contract C22.
+pub const DMA_SYNC_TO_DEVICE: u32 = 1;
+/// `dma_sync` operation: invalidate stale CPU lines so a device write is visible.
+/// Contract C22.
+pub const DMA_SYNC_FROM_DEVICE: u32 = 2;
+/// `dma_sync` operation: clean and invalidate, for a buffer the device reads and writes.
+/// Contract C22.
+pub const DMA_SYNC_BIDIRECTIONAL: u32 = 3;
+
+/// `dma_sync(h: Handle, offset: u64, len: u64, op: u32) -> 0` (raw 0x77).
+///
+/// Makes a cached DMA buffer coherent at an explicit boundary. `offset` and `len` are a byte
+/// range inside the buffer; the kernel validates the handle, owner, overflow and bounds against
+/// `DmaInfo.len`. `op` is one of [`DMA_SYNC_TO_DEVICE`], [`DMA_SYNC_FROM_DEVICE`] or
+/// [`DMA_SYNC_BIDIRECTIONAL`]; an unknown op is `EOPNOTSUPP`. The kernel aligns the maintenance
+/// to the CTR_EL0 cache line and the driver must not leave dirty data in a shared line outside
+/// the synced range. x86-64 is coherent and performs a compiler barrier only. Contract C22.
+///
+/// A raw constant, not a [`Syscall`] variant, so existing exhaustive matches downstream stay
+/// intact; the kernel dispatches the raw number before [`Syscall::from_usize`]. DMA1 implements
+/// the kernel side.
+pub const DMA_SYNC: usize = 0x77;
+
 /// `proc_reboot(how: u32) -> !` powers off, halts or reboots the machine.
 ///
 /// Root-only (`euid == 0`); `how` is a mask of [`RB_HALT`], [`RB_POWER_OFF`] and
