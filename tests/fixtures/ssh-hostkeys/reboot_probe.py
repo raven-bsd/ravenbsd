@@ -130,6 +130,20 @@ def run_boot(gate, args, tag, disk):
         result["qemu_exit"] = process.wait(timeout=60)
     except Exception as error:  # noqa: BLE001 - the probe records every outcome
         result["error"] = repr(error)
+        # The pre-fix one-shot waits on its overwrite prompt, so the console can
+        # still hold its input reader. Release it, then shut the guest down so
+        # the failing run still leaves a complete artifact set.
+        try:
+            for _ in range(3):
+                serial.send("")
+                serial.send("echo __K705_SYNC__")
+                serial.expect(r"(?m)^__K705_SYNC__$", 15, "sync")
+                break
+            serial.send("/sbin/poweroff")
+            serial.expect(r"(?m)^power: poweroff$", 60, "shutdown")
+            result["qemu_exit"] = process.wait(timeout=60)
+        except Exception as cleanup:  # noqa: BLE001
+            result["cleanup_error"] = repr(cleanup)
     finally:
         if process.poll() is None:
             process.terminate()
@@ -137,7 +151,10 @@ def run_boot(gate, args, tag, disk):
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait(timeout=10)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
         serial._drain()
         with open(serial_path, "wb") as handle:
             handle.write(bytes(serial.raw))
@@ -155,6 +172,8 @@ def verdict(first, second):
         if result["error"] is not None:
             problems.append(f"{tag}: {result['error']}")
             continue
+        if result.get("cleanup_error") is not None:
+            problems.append(f"{tag}: {result['cleanup_error']}")
         if result["qemu_exit"] != 0:
             problems.append(f"{tag}: QEMU exit {result['qemu_exit']}")
         if result["ssh"]["exit"] != 0 or SSH_MARKER not in result["ssh"]["output"]:
