@@ -121,7 +121,7 @@ pub fn require_cached_dma(flags: u32) -> Result<(), SeamError> {
 pub struct PlatformSeam {
     mmio: MmioRegion,
     dma: DmaRegion,
-    dma_handle: u32,
+    dma_handle: raven_abi::types::Handle,
     layout: PlatformLayout,
 }
 
@@ -136,7 +136,7 @@ impl PlatformSeam {
         Ok(Self {
             mmio,
             dma,
-            dma_handle: 0,
+            dma_handle: raven_abi::types::Handle::NONE,
             layout,
         })
     }
@@ -192,7 +192,7 @@ impl PlatformSeam {
             DmaRegion::new(dma_window, dma_info.bus_addr),
             layout,
         )?;
-        seam.dma_handle = dma_handle.0;
+        seam.dma_handle = dma_handle;
         Ok(seam)
     }
 }
@@ -233,13 +233,8 @@ impl Seam for PlatformSeam {
             return Err(SeamError::Bounds);
         }
         #[cfg(target_os = "none")]
-        raven_rt::dma_sync(
-            raven_abi::types::Handle::new(self.dma_handle, 0),
-            offset as u64,
-            len as u64,
-            op.abi(),
-        )
-        .map_err(|_| SeamError::Io)?;
+        raven_rt::dma_sync(self.dma_handle, offset as u64, len as u64, op.abi())
+            .map_err(|_| SeamError::Io)?;
         #[cfg(not(target_os = "none"))]
         let _ = (offset, self.dma_handle, op);
         Ok(())
