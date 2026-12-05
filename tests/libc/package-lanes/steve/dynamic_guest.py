@@ -172,6 +172,7 @@ COMMANDS = {
     "ninja": "{bin} -t list",
     "make": "echo 'all:; echo k600-make-ok' > /tmp/k600.mk; {bin} -f /tmp/k600.mk",
     "rustc-cargo": "{bin} --print target-list",
+    "go": "{bin} version",
     "m4": "echo 'define(x,ok)x' > /tmp/k600.m4; {bin} /tmp/k600.m4",
     "patch": "{bin} --help",
     "diffutils": "{bin} /etc/passwd /etc/passwd",

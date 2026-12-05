@@ -311,6 +311,12 @@ class HostGoAbiTest(unittest.TestCase):
             dg.raven_artifact(["libc.so.1"], "/libexec/ld-elf.so.1", go_image=True)
         )
 
+    def test_the_go_probe_is_the_documented_version_operation(self):
+        # `go --help` exits 2 on every platform; `go version` is the documented
+        # operation and exits 0, so a Go target can meet the pass criterion.
+        self.assertIn(" version", dg.COMMANDS["go"])
+        self.assertNotIn("--help", dg.COMMANDS["go"])
+
     def test_probe_row_reports_a_host_go_image_with_the_exact_cause(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "go"
