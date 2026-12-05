@@ -134,6 +134,7 @@ def test_ipc_stage_counters_are_parsed_read_only():
     assert result["ipc"]["sends"][0]["status"] == 0
     assert result["ipc"]["capture_done"][0]["acquires"] == 4
     assert result["ipc"]["capture_exit"][0]["captures"] == 2
+    assert result["ipc"]["last"]["stage"] == "capture-exit"
     gaps = {gap["counter"] for gap in result["counter_gaps"]}
     assert "ipc-router-stage" not in gaps
     assert "capture-slot-pool" not in gaps

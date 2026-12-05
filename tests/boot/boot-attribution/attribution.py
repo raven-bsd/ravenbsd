@@ -236,6 +236,7 @@ def _ipc(transcript):
     pairs = []
     done = []
     exits = []
+    last = None
     for raw in transcript.lines:
         line = _clean_text(raw)
         match = IPC_READ.match(line)
@@ -251,6 +252,7 @@ def _ipc(transcript):
                     "total": int(match.group(7)),
                 }
             )
+            last = {"stage": "rt-read", "line": line}
             continue
         match = IPC_CALL.match(line)
         if match:
@@ -266,6 +268,7 @@ def _ipc(transcript):
                     "total": int(match.group(8)),
                 }
             )
+            last = {"stage": "rt-call", "line": line}
             continue
         match = IPC_SEND.match(line)
         if match:
@@ -277,6 +280,7 @@ def _ipc(transcript):
                     "total": int(match.group(4)),
                 }
             )
+            last = {"stage": "send", "line": line}
             continue
         match = CAPTURE_PAIR.match(line)
         if match:
@@ -287,6 +291,7 @@ def _ipc(transcript):
                     "peak": int(match.group(3)),
                 }
             )
+            last = {"stage": "capture-pair", "line": line}
             continue
         match = CAPTURE_DONE.match(line)
         if match:
@@ -301,10 +306,12 @@ def _ipc(transcript):
                     "releases": int(match.group(7)),
                 }
             )
+            last = {"stage": "capture-done", "line": line}
             continue
         match = CAPTURE_EXIT.match(line)
         if match:
             exits.append({"captures": int(match.group(1))})
+            last = {"stage": "capture-exit", "line": line}
     return {
         "reads": reads,
         "calls": calls,
@@ -312,6 +319,7 @@ def _ipc(transcript):
         "capture_pairs": pairs,
         "capture_done": done,
         "capture_exit": exits,
+        "last": last,
     }
 
 
