@@ -42,7 +42,6 @@ static struct {
 	void *va;
 	bus_size_t size;
 	uint64_t bus;
-	bus_size_t mem_next;
 	struct dma_block blocks[RUMP_DMA_MAX_BLOCKS];
 	int nblocks;
 	uint8_t cluster_used[RUMP_DMA_MAX_BLOCKS];
@@ -59,7 +58,6 @@ rump_host_dma_configure(int handle, void *va, bus_size_t size, uint64_t bus)
 	window.va = va;
 	window.size = size;
 	window.bus = bus;
-	window.mem_next = 0;
 	window.nblocks = 0;
 	for (i = 0; i < RUMP_DMA_MAX_BLOCKS; i++)
 		window.cluster_used[i] = 0;
@@ -90,19 +88,44 @@ cluster_floor(void)
 	return window.size;
 }
 
+/*
+ * Highest end of a live driver DMA block.  Packet clusters grow down from
+ * the top of the window and must stop before they reach driver memory.
+ */
+static bus_size_t
+mem_ceiling(void)
+{
+	bus_size_t top = 0;
+	int i;
+
+	for (i = 0; i < window.nblocks; i++) {
+		bus_size_t end;
+
+		if (window.blocks[i].used == 0)
+			continue;
+		end = window.blocks[i].offset + window.blocks[i].size;
+		if (end > top)
+			top = end;
+	}
+	return top;
+}
+
 void *
 rump_dma_cluster_alloc(void)
 {
+	bus_size_t ceiling;
 	int i;
-	bus_size_t offset;
 
 	if (!window.configured)
 		return NULL;
+	ceiling = mem_ceiling();
 	for (i = 0; i < window.clusters; i++) {
+		bus_size_t offset;
+
 		if (window.cluster_used[i] != 0)
 			continue;
 		offset = window.size - (bus_size_t)(i + 1) * MCLBYTES;
-		if (offset < window.mem_next)
+		if (offset < ceiling)
 			continue;
 		window.cluster_used[i] = 1;
 		return (void *)((uintptr_t)window.va + offset);
