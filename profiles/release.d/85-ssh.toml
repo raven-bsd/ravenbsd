@@ -13,6 +13,42 @@
 # `{arch}` is the image target, not the host: the add-on is built per arch, and
 # staging a foreign-arch ELF is refused by the initfs builder (the target loader
 # would reject it as `bad ELF: BadMachine`).
+#
+# B801 (DR-74): the add-on is dynamic PIE. The release initfs is the static S805
+# rescue image, so the dynamic loader pair, libc and the OpenSSL shared objects
+# have to be staged explicitly; without them the guest fails at load
+# (`rsh: /sbin/sshd: NotFound`) instead of falling back to a static binary.
+#
+# The loader pair comes from the add-on's build sysroot, not build/{arch}: the
+# release image path purges build/{arch}/libc.so.1 and build/{arch}/ld-elf.so.1
+# (xtask/src/initfs.rs `release_userspace_paths`) and relinks them only for a
+# dynamic profile. `addons/ssh/build.sh` runs `libc-link` and copies the current
+# pair into build/ssh/{arch}/sysroot, so these are the same freshly linked bytes
+# without turning the static rescue userland dynamic.
+
+[[initfs.files]]
+src = "build/ssh/{arch}/sysroot/libexec/ld-elf.so.1"
+path = "/libexec/ld-elf.so.1"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/sysroot/lib/libc.so.1"
+path = "/lib/libc.so.1"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libcrypto.so.3"
+path = "/lib/libcrypto.so.3"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libssl.so.3"
+path = "/lib/libssl.so.3"
+mode = 0o755
+generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/sshd"
