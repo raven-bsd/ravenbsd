@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1872
+# records: 1899
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -49,6 +49,8 @@ __gnu_basename F - all 2 -
 __gnu_strerror_r F - all 2 -
 __h_errno_location F - all 2 -
 __libc_calloc F - all 2 -
+__libc_free F - all 2 -
+__libc_single_threaded D 1 all 2 sys/single_threaded.h
 __progname F - all 2 -
 __progname_full F - all 2 -
 __res_state F - all 1 -
@@ -56,6 +58,7 @@ __sched_cpucount F - all 2 -
 __sigsetjmp F - all 2 -
 __stack_chk_fail F - all 1 -
 __stack_chk_guard F - all 3 -
+__tls_get_addr F - all 3 -
 __xpg_strerror_r F - all 2 -
 _doprnt F - all 2 -
 _exit F - all 0 unistd.h
@@ -81,6 +84,7 @@ acosl F - x86_64,aarch64 1 -
 acospi F - all 0 -
 addmntent F - all 2 mntent.h
 adjfreq F - all 2 -
+adjtime F - all 0 sys/time.h
 adjtimex F - all 2 sys/timex.h
 aio_cancel F - all 0 aio.h
 aio_cancel64 F - all 0 aio.h
@@ -142,6 +146,7 @@ atoi F - all 0 stdlib.h
 atol F - all 0 stdlib.h
 atoll F - all 0 stdlib.h
 b64_ntop F - all 3 -
+b64_pton F - all 3 -
 backtrace F - all 1 execinfo.h
 backtrace_symbols F - all 1 execinfo.h
 backtrace_symbols_fd F - all 1 execinfo.h
@@ -152,6 +157,7 @@ bind F - all 1 sys/socket.h
 bind_textdomain_codeset F - all 0 libintl.h
 bindtextdomain F - all 0 libintl.h
 brk F - all 1 unistd.h
+bsd_signal F - all 1 -
 bsearch F - all 0 stdlib.h
 btowc F - all 0 wchar.h
 bzero F - all 1 string.h
@@ -315,6 +321,7 @@ dcngettext F - all 0 libintl.h
 devname F - all 2 -
 dgettext F - all 0 libintl.h
 difftime F - all 0 time.h
+directio F - all 2 -
 dirfd F - all 1 dirent.h
 dirname F - all 0 libgen.h
 div F - all 0 stdlib.h
@@ -456,9 +463,11 @@ ffsl F - all 1 -
 ffsll F - all 1 -
 fgetc F - all 0 stdio.h
 fgetc_unlocked F - all 0 stdio.h
+fgetgrent F - all 1 grp.h
 fgetln F - all 1 -
 fgetpos F - all 0 stdio.h
 fgetpos64 F - all 0 stdio.h
+fgetpwent F - all 1 pwd.h
 fgets F - all 0 stdio.h
 fgets_unlocked F - all 2 stdio.h
 fgetspent F - all 1 -
@@ -610,6 +619,7 @@ getdate F - all 0 time.h
 getdelim F - all 0 stdio.h
 getdents F - all 1 -
 getdomainname F - all 1 unistd.h
+getdtablecount F - all 2 -
 getdtablesize F - all 1 -
 getegid F - all 0 unistd.h
 getentropy F - all 1 sys/random.h
@@ -657,6 +667,7 @@ getopt F - all 0 unistd.h
 getopt_long F - all 1 getopt.h
 getopt_long_only F - all 1 getopt.h
 getpagesize F - all 1 unistd.h
+getpagesizes F - all 1 -
 getpass F - all 1 unistd.h
 getpayload F - all 3 -
 getpayloadf F - all 3 -
@@ -857,6 +868,7 @@ jrand48 F - all 1 stdlib.h
 kevent F - all 2 -
 kill F - all 0 signal.h
 killpg F - all 0 signal.h
+klogctl F - all 2 -
 kqueue F - all 2 -
 kqueue1 F - all 2 -
 l64a F - all 1 stdlib.h
@@ -940,6 +952,7 @@ makecontext F - all 1 ucontext.h
 mallinfo F - all 2 -
 mallinfo2 F - all 2 malloc.h
 malloc F - all 0 malloc.h
+malloc_conceal F - all 2 -
 malloc_trim F - all 2 -
 malloc_usable_size F - all 1 -
 mblen F - all 0 stdlib.h
@@ -988,6 +1001,7 @@ mmap64 F - all 1 sys/mman.h
 modf F - all 1 -
 modff F - all 1 -
 modfl F - x86_64,aarch64 1 -
+mount F - all 1 sys/mount.h
 mprotect F - all 0 sys/mman.h
 mq_close F - all 0 -
 mq_getattr F - all 0 -
@@ -1055,6 +1069,7 @@ nvis F - all 2 -
 obstack_alloc F - all 2 obstack.h
 obstack_finish F - all 2 obstack.h
 obstack_free F - all 2 obstack.h
+on_exit F - all 2 stdlib.h
 open F - all 0 fcntl.h
 open64 F - all 0 fcntl.h
 open_memstream F - all 1 stdio.h
@@ -1234,10 +1249,13 @@ pthread_rwlock_trywrlock F - all 1 -
 pthread_rwlock_unlock F - all 1 -
 pthread_rwlock_wrlock F - all 1 -
 pthread_rwlockattr_destroy F - all 1 -
+pthread_rwlockattr_getkind_np F - all 1 -
 pthread_rwlockattr_getpshared F - all 1 -
 pthread_rwlockattr_init F - all 1 -
+pthread_rwlockattr_setkind_np F - all 1 -
 pthread_rwlockattr_setpshared F - all 1 -
 pthread_self F - all 1 -
+pthread_set_name_np F - all 2 -
 pthread_setaffinity_np F - all 1 -
 pthread_setattr_default_np F - all 2 pthread.h
 pthread_setcancelstate F - all 1 -
@@ -1257,6 +1275,7 @@ pthread_testcancel F - all 1 -
 pthread_timedjoin_np F - all 1 pthread.h
 pthread_tryjoin_np F - all 1 pthread.h
 pthread_yield F - all 1 -
+ptrace F - all 3 -
 ptsname F - all 0 stdlib.h
 ptsname_r F - all 0 stdlib.h
 putc F - all 0 stdio.h
@@ -1301,6 +1320,7 @@ readv F - all 0 sys/uio.h
 realloc F - all 0 malloc.h
 reallocarray F - all 0 malloc.h
 realpath F - all 0 stdlib.h
+reboot F - all 2 -
 recallocarray F - all 1 -
 recv F - all 1 sys/socket.h
 recvfrom F - all 1 sys/socket.h
@@ -1615,11 +1635,14 @@ suboptarg F - all 3 -
 svis F - all 2 -
 swab F - all 1 -
 swapcontext F - all 1 ucontext.h
+swapoff F - all 1 -
+swapon F - all 1 -
 swprintf F - all 0 wchar.h
 swscanf F - all 0 wchar.h
 symlink F - all 0 unistd.h
 symlinkat F - all 0 -
 sync F - all 0 unistd.h
+sync_file_range F - all 2 -
 syncfs F - all 1 -
 syscall F - all 1 unistd.h
 sysconf F - all 0 unistd.h
@@ -1739,8 +1762,11 @@ ufromfp F - all 0 -
 ufromfpx F - all 0 -
 uid_from_user F - all 2 -
 ulckpwdf F - all 1 -
+ulimit F - all 0 ulimit.h
 umask F - all 0 sys/stat.h
 umaxabs F - all 0 inttypes.h
+umount F - all 1 sys/mount.h
+umount2 F - all 1 sys/mount.h
 uname F - all 0 sys/utsname.h
 ungetc F - all 0 stdio.h
 ungetwc F - all 0 wchar.h
@@ -1783,6 +1809,7 @@ vfscanf F - all 0 stdio.h
 vfwprintf F - all 0 wchar.h
 vfwscanf F - all 0 wchar.h
 vis F - all 2 -
+vmsplice F - all 2 -
 vprintf F - all 0 stdio.h
 vscanf F - all 0 stdio.h
 vsnprintf F - all 1 stdio.h

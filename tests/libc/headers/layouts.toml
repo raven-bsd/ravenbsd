@@ -301,8 +301,8 @@ arches = ["x86_64", "aarch64", "riscv64"]
 [[type]]
 name = "sa_family_t"
 headers = ["sys/types.h"]
-size = 2
-align = 2
+size = 1
+align = 1
 arches = ["x86_64", "aarch64", "riscv64"]
 
 [[type]]
@@ -1299,7 +1299,7 @@ offset = 16
 [[type]]
 name = "struct msghdr"
 headers = ["sys/socket.h"]
-size = 56
+size = 48
 align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
@@ -1328,13 +1328,13 @@ offset = 40
 
 [[type.field]]
 name = "msg_flags"
-offset = 48
+offset = 44
 
 
 [[type]]
 name = "struct cmsghdr"
 headers = ["sys/socket.h"]
-size = 16
+size = 12
 align = 4
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
@@ -1343,22 +1343,22 @@ offset = 0
 
 [[type.field]]
 name = "cmsg_level"
-offset = 8
+offset = 4
 
 [[type.field]]
 name = "cmsg_type"
-offset = 12
+offset = 8
 
 
 [[type]]
 name = "struct sockaddr"
 headers = ["sys/socket.h"]
 size = 16
-align = 2
+align = 1
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sa_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sa_data"
@@ -1380,7 +1380,7 @@ align = 4
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sin_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sin_port"
@@ -1403,7 +1403,7 @@ align = 4
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sin6_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sin6_port"
@@ -1425,12 +1425,12 @@ offset = 24
 [[type]]
 name = "struct sockaddr_un"
 headers = ["sys/un.h"]
-size = 110
-align = 2
+size = 106
+align = 1
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sun_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sun_path"
@@ -1464,11 +1464,11 @@ name = "ai_addrlen"
 offset = 16
 
 [[type.field]]
-name = "ai_addr"
+name = "ai_canonname"
 offset = 24
 
 [[type.field]]
-name = "ai_canonname"
+name = "ai_addr"
 offset = 32
 
 [[type.field]]

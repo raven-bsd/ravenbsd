@@ -695,3 +695,34 @@ fn a20_c65_settimeofday_is_defined() {
         "`settimeofday` is not defined in libc.a"
     );
 }
+
+#[test]
+fn a21_k600_libc_package_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in [
+        "__libc_free",
+        "__tls_get_addr",
+        "directio",
+        "getpagesizes",
+        "klogctl",
+        "mount",
+        "pthread_set_name_np",
+        "ptrace",
+        "reboot",
+        "swapoff",
+        "swapon",
+        "sync_file_range",
+        "ulimit",
+        "umount",
+        "umount2",
+        "vmsplice",
+    ] {
+        assert!(
+            names.contains(name),
+            "K600-LIBC package symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
