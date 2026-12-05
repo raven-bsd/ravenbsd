@@ -221,7 +221,7 @@ COMMANDS = {
     "iproute2": "{bin} -h",
     "libpng": "{bin} --cflags",
     "mandoc": "{bin} -h",
-    "openrsync": "{bin} -h",
+    "openrsync": "echo hi > /tmp/k600-src; {bin} /tmp/k600-src /tmp/k600-dst",
     "postfix": "{bin} -h",
     "redis": "{bin} --test-memory 1",
     "wireguard-tools": "{bin} --help",
@@ -633,6 +633,14 @@ def lib_index() -> dict[str, Path]:
     return index
 
 
+def fresh_stage_dir(path: Path) -> Path:
+    """Recreate the per-group staging directory so no stale row payload remains."""
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+    return path
+
+
 def stage_copy(source: Path, dest: Path, kind: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if kind == "lib":
@@ -785,7 +793,7 @@ def stage_group(
     inject(image, ["put", str(sysroot / "libexec/ld-elf.so.1"), "/libexec/ld-elf.so.1", "--mode", "0755", "--parents"])
     inject(image, ["put", str(sysroot / "lib/libc.so.1"), "/lib/libc.so.1", "--mode", "0755", "--parents"])
     probe_dir = out / f"stage-{group_index}"
-    probe_dir.mkdir(parents=True, exist_ok=True)
+    fresh_stage_dir(probe_dir)
     staged: dict[str, list[str]] = {}
     stage_copy(dlopen, probe_dir / "k600-dlopen", "bin")
     inject(image, ["put", str(probe_dir / "k600-dlopen"), "/opt/k600/bin/k600-dlopen", "--mode", "0755"])

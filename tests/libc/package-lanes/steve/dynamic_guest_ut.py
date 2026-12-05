@@ -258,6 +258,17 @@ class RunpathStagingTest(unittest.TestCase):
             with mock.patch.object(dg, "OUT_ROOT", root):
                 self.assertEqual(dg.find_binary("lua"), binary)
 
+    def test_fresh_stage_dir_drops_stale_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage-0"
+            stage.mkdir()
+            stage.joinpath("stale-lib.so").write_bytes(b"x")
+            dg.fresh_stage_dir(stage)
+            self.assertEqual(list(stage.iterdir()), [])
+
+    def test_openrsync_copies_a_file_not_usage(self):
+        self.assertIn("k600-src", dg.COMMANDS["openrsync"])
+
     def test_redis_uses_the_memory_test_not_usage(self):
         self.assertIn("--test-memory 1", dg.COMMANDS["redis"])
 
