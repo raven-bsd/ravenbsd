@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "retired": [
+    {
+      "name": "mercurial",
+      "ticket": "K600-193",
+      "reason": "retired/out-of-target by owner direction (S867-K600-AUDIT section 1)"
+    },
+    {
+      "name": "meson",
+      "ticket": "K600-194",
+      "reason": "retired/out-of-target by owner direction (S867-K600-AUDIT section 1)"
+    }
+  ]
+}
