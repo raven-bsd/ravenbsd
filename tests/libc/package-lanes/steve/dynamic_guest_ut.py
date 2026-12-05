@@ -258,6 +258,15 @@ class RunpathStagingTest(unittest.TestCase):
             with mock.patch.object(dg, "OUT_ROOT", root):
                 self.assertEqual(dg.find_binary("lua"), binary)
 
+    def test_raven_artifact_rejects_a_host_linked_binary(self):
+        self.assertFalse(
+            dg.raven_artifact(
+                ["libc.so.6", "libstdc++.so.6"], "/lib64/ld-linux-x86-64.so.2"
+            )
+        )
+        self.assertTrue(dg.raven_artifact(["libc.so.1"], "/libexec/ld-elf.so.1"))
+        self.assertTrue(dg.raven_artifact([], None))
+
     def test_find_binary_accepts_a_build_tree_script(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

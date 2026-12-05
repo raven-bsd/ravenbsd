@@ -519,7 +519,7 @@ def find_binary(name: str) -> Path | None:
                 if entry in {name, "a.out"}:
                     candidate = Path(root) / entry
                     if candidate.is_file() and (
-                        is_elf(candidate) or is_script(candidate)
+                        is_script(candidate) or is_raven_elf(candidate)
                     ):
                         return candidate
     return None
@@ -549,6 +549,34 @@ def find_shared(name: str) -> Path | None:
                     if candidate.is_file():
                         return candidate
     return None
+
+
+def raven_artifact(needed: list[str], interp: str | None) -> bool:
+    """Whether a built ELF belongs to the Raven target, not the host build."""
+    if "libc.so.1" in needed:
+        return True
+    if interp is not None:
+        return interp == "/libexec/ld-elf.so.1"
+    return not needed
+
+
+def read_interp(path: Path) -> str | None:
+    try:
+        output = subprocess.run(
+            ["readelf", "-l", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"Requesting program interpreter: ([^\]]+)\]", output)
+    return match.group(1) if match else None
+
+
+def is_raven_elf(path: Path) -> bool:
+    return is_elf(path) and raven_artifact(read_needed(path), read_interp(path))
 
 
 def read_needed(path: Path) -> list[str]:
