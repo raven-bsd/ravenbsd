@@ -324,6 +324,7 @@ members = [
     "userland/servers/coretest",
     "userland/servers/consd",
     "userland/servers/consd-probe",
+    "userland/servers/fbconsd",
     "userland/servers/audiod",
     "userland/servers/linuxd",
     "tests/net/packetdrill-harness",

@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1899
+# records: 1903
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -228,6 +228,7 @@ cgetset F - all 2 -
 cgetstr F - all 2 -
 cgetustr F - all 2 -
 chdir F - all 0 unistd.h
+chflags F - all 3 -
 chmod F - all 0 sys/stat.h
 chown F - all 0 unistd.h
 chroot F - all 1 -
@@ -422,6 +423,7 @@ fallocate F - all 2 -
 fallocate64 F - all 2 -
 fattach F - all 1 -
 fchdir F - all 0 unistd.h
+fchflags F - all 3 -
 fchmod F - all 0 sys/stat.h
 fchmodat F - all 0 -
 fchown F - all 0 unistd.h
@@ -873,6 +875,7 @@ kqueue F - all 2 -
 kqueue1 F - all 2 -
 l64a F - all 1 stdlib.h
 labs F - all 1 -
+lchflags F - all 3 -
 lchmod F - all 1 -
 lchown F - all 0 -
 lckpwdf F - all 1 -
@@ -1310,6 +1313,7 @@ rand_r F - all 0 stdlib.h
 random F - all 1 stdlib.h
 rawmemchr F - all 2 string.h
 read F - all 0 unistd.h
+readahead F - all 2 -
 readdir F - all 0 dirent.h
 readdir64 F - all 1 dirent.h
 readdir_r F - all 1 dirent.h

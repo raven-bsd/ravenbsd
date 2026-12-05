@@ -1719,6 +1719,16 @@ name = "raven-fb"
 version = "0.1.0"
 
 [[package]]
+name = "raven-fbconsd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-rt",
+ "raven-scheme",
+]
+
+[[package]]
 name = "raven-fdt-lite"
 version = "0.1.0"
 
