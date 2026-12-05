@@ -82,6 +82,8 @@ for accel in kvm tcg; do
         log=$out/run-$run.log
         vars_run=$out/vars-$run.fd
         cp "$vars" "$vars_run"
+        run_load=$(cut -d' ' -f1 /proc/loadavg)
+        run_freq=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo 0)
         result=0
         output=$(timeout $((timeout_s + 15)) python3 "$measure" --log "$log" \
             --timeout "$timeout_s" -- \
@@ -103,12 +105,13 @@ for accel in kvm tcg; do
             result=1
         fi
         if [ "$result" -ne 0 ]; then
-            printf 'x86-boot-time: %s run %s FAILED exit %s\n' "$accel" "$run" "$result" >&2
+            printf 'x86-boot-time: %s run %s FAILED exit %s load1=%s cpu0_khz=%s\n' \
+                "$accel" "$run" "$result" "$run_load" "$run_freq" >&2
             [ -z "$output" ] || printf '%s\n' "$output" >&2
             failed=$((failed + 1))
         else
-            printf 'x86-boot-time: %s run=%s boot_ms=%s kernel_ms=%s startup_ms=%s complete_ms=%s\n' \
-                "$accel" "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$complete_ms"
+            printf 'x86-boot-time: %s run=%s boot_ms=%s kernel_ms=%s startup_ms=%s complete_ms=%s load1=%s cpu0_khz=%s\n' \
+                "$accel" "$run" "$boot_ms" "$kernel_ms" "$startup_ms" "$complete_ms" "$run_load" "$run_freq"
             case "$boot_ms" in ''|*[!0-9]*) printf 'x86-boot-time: %s run %s has no boot_ms\n' "$accel" "$run" >&2; failed=$((failed + 1)) ;; esac
             case "$complete_ms" in ''|*[!0-9]*) printf 'x86-boot-time: %s run %s has no complete_ms\n' "$accel" "$run" >&2; failed=$((failed + 1)) ;; esac
             case "$kernel_ms" in ''|*[!0-9]*) printf 'x86-boot-time: %s run %s has no kernel_ms\n' "$accel" "$run" >&2; failed=$((failed + 1)) ;; esac
