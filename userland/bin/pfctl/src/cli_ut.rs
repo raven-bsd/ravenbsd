@@ -172,3 +172,117 @@ fn unknown_options_are_refused() {
         outcome.stderr
     );
 }
+
+fn active_loader(text: &str) -> MemoryLoader {
+    let mut files = BTreeMap::new();
+    files.insert(String::from("/etc/pf.conf"), String::from(text));
+    MemoryLoader { files }
+}
+
+#[test]
+fn show_rules_prints_the_active_ruleset() {
+    let outcome = run(
+        &args(&["-sr"]),
+        &active_loader("pass in on lo all\nblock out all\n"),
+    );
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "pass in on lo all flags any keep state\nblock drop out all\n"
+    );
+    assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
+}
+
+#[test]
+fn show_rules_accepts_a_separate_modifier_argument() {
+    let outcome = run(
+        &args(&["-s", "rules"]),
+        &active_loader("pass out quick on eth0 proto udp all keep state\n"),
+    );
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "pass out quick on eth0 proto udp all keep state\n"
+    );
+}
+
+#[test]
+fn show_rules_uses_an_explicit_file_as_the_source() {
+    let outcome = run(&args(&["-sr", "-f", "pf.conf"]), &loader());
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "pass in all flags any keep state\nblock drop out all\n"
+    );
+}
+
+#[test]
+fn show_rules_keeps_anchor_calls_in_load_order() {
+    let outcome = run(
+        &args(&["-sr"]),
+        &active_loader("anchor \"spam\"\npass in all\n"),
+    );
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "anchor \"spam\"\npass in all flags any keep state\n"
+    );
+}
+
+#[test]
+fn show_states_requires_the_state_abi() {
+    let outcome = run(&args(&["-ss"]), &loader());
+    assert_eq!(outcome.exit_code, 1);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+    assert!(outcome.stderr.contains("states"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("K273"), "{}", outcome.stderr);
+}
+
+#[test]
+fn show_info_requires_the_status_abi() {
+    let outcome = run(&args(&["-si"]), &loader());
+    assert_eq!(outcome.exit_code, 1);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+    assert!(outcome.stderr.contains("info"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("K273"), "{}", outcome.stderr);
+}
+
+#[test]
+fn unknown_show_modifier_is_refused() {
+    let outcome = run(&args(&["-sn"]), &loader());
+    assert_eq!(outcome.exit_code, 1);
+    assert!(
+        outcome.stderr.contains("unknown show modifier"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn show_rules_without_a_ruleset_fails_closed() {
+    let outcome = run(&args(&["-sr"]), &MemoryLoader {
+        files: BTreeMap::new(),
+    });
+    assert_eq!(outcome.exit_code, 1);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+    assert!(outcome.stderr.contains("/etc/pf.conf"), "{}", outcome.stderr);
+}
+
+#[test]
+fn show_rules_parse_errors_are_line_numbered() {
+    let outcome = run(&args(&["-sr"]), &active_loader("pass frobnicate\n"));
+    assert_eq!(outcome.exit_code, 1);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+    assert!(
+        outcome.stderr.contains("/etc/pf.conf:1:"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn show_requires_a_modifier_value() {
+    let outcome = run(&args(&["-s"]), &loader());
+    assert_eq!(outcome.exit_code, 1);
+    assert!(outcome.stderr.contains("needs a value"), "{}", outcome.stderr);
+}

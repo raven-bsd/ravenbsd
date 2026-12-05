@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use raven_pfctl::{FileLoader, parse_config, parse_config_with_loader, print_config};
+use raven_pfctl::{FileLoader, parse_config, parse_config_with_loader, print_config, run};
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/pfctl")
@@ -24,6 +24,28 @@ impl FileLoader for IncludeLoader {
         fs::read_to_string(fixture_dir().join("includes").join(path))
             .map_err(|error| error.to_string())
     }
+}
+
+struct FixtureLoader;
+
+impl FileLoader for FixtureLoader {
+    fn read(&self, path: &str) -> Result<String, String> {
+        fs::read_to_string(fixture_dir().join(path)).map_err(|error| error.to_string())
+    }
+}
+
+#[test]
+fn show_rules_prints_the_filter_ruleset_oracle() {
+    let outcome = run(
+        &[
+            String::from("-sr"),
+            String::from("-f"),
+            String::from("pf.conf"),
+        ],
+        &FixtureLoader,
+    );
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, read("pf.rules.stdout"));
 }
 
 #[test]
