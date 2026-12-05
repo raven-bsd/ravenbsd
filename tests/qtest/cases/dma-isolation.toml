@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# DMA2 R04 on aarch64: the UEFI image has no DTB (AAVMF exposes no EFI DTB table), so the
+# machine domain is identity. The fixture must report DMA_INFO_UNPROTECTED, refuse the
+# required-isolation allocation with EOPNOTSUPP before and after the (absent) PCI hint, and
+# stay consistent. The synthetic dma-ranges WINDOW case is the dma-isolation-window case.
+
+name = "dma-isolation"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dma-isolation/build.sh aarch64"]
+initfs = "build/fixtures/dma-isolation/initfs-aarch64.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^driver: dma class=unprotected offset=0x0 max=0xffffffffffffffff$'
+
+[[expect]]
+regex = '^dma-isolation: start$'
+
+[[expect]]
+regex = '^dma-isolation: dtb none$'
+
+[[expect]]
+regex = '^dma-isolation: require-before-hint refused EOPNOTSUPP$'
+
+[[expect]]
+regex = '^dma-isolation: default class=unprotected domain=0$'
+
+[[expect]]
+regex = '^dma-isolation: require-after-hint refused EOPNOTSUPP$'
+
+[[expect]]
+regex = '^dma-isolation: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
