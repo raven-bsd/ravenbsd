@@ -13,6 +13,35 @@
 # `{arch}` is the image target, not the host: the add-on is built per arch, and
 # staging a foreign-arch ELF is refused by the initfs builder (the target loader
 # would reject it as `bad ELF: BadMachine`).
+#
+# B801 (DR-74): the add-on is dynamic PIE. The release initfs is the static S805
+# rescue image, so the dynamic loader pair, libc and the OpenSSL shared objects
+# have to be staged explicitly; without them the guest fails at load
+# (`rsh: /sbin/sshd: NotFound`) instead of falling back to a static binary.
+
+[[initfs.files]]
+src = "build/{arch}/ld-elf.so.1"
+path = "/libexec/ld-elf.so.1"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/libc.so.1"
+path = "/lib/libc.so.1"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libcrypto.so.3"
+path = "/lib/libcrypto.so.3"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libssl.so.3"
+path = "/lib/libssl.so.3"
+mode = 0o755
+generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/sshd"
