@@ -98,6 +98,10 @@ BASE_LIBS = {
     "ld-elf.so.1",
 }
 
+# The UFS image's POSIX shell.  It has no /bin/sh link, so a row script with a
+# `#!/bin/sh` shebang has to name the shell the image actually carries.
+BASE_SHELL = "/bin/brush"
+
 # The installed app binary, or the build-tree binary when the row has no install
 # step.  These are the rows whose package installs only a build-tree artifact.
 BUILD_BIN = {
@@ -832,6 +836,8 @@ def stage_group(
                     elif program == "perl":
                         interpreter = find_binary("perl")
                         interp_path = "/usr/bin/perl"
+                elif interp == "/bin/sh":
+                    interp_path = BASE_SHELL
                 elif interp is not None and interp.endswith("/perl"):
                     interpreter = find_binary("perl")
                     interp_path = "/usr/bin/perl"

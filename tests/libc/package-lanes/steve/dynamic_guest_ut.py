@@ -269,6 +269,9 @@ class RunpathStagingTest(unittest.TestCase):
     def test_openrsync_copies_a_file_not_usage(self):
         self.assertIn("k600-src", dg.COMMANDS["openrsync"])
 
+    def test_the_base_shell_is_the_image_shell(self):
+        self.assertEqual(dg.BASE_SHELL, "/bin/brush")
+
     def test_redis_uses_the_memory_test_not_usage(self):
         self.assertIn("--test-memory 1", dg.COMMANDS["redis"])
 
