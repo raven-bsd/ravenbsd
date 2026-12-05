@@ -3,4 +3,4 @@
 
 //! `scalblnf`.
 
-scalbln_i64!(scalblnf, raven_libc_m::scalblnf, core::ffi::c_float);
+scalbln_i64_f32!(scalblnf, raven_libc_m::scalblnf);

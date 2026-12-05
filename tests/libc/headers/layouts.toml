@@ -301,8 +301,8 @@ arches = ["x86_64", "aarch64", "riscv64"]
 [[type]]
 name = "sa_family_t"
 headers = ["sys/types.h"]
-size = 2
-align = 2
+size = 1
+align = 1
 arches = ["x86_64", "aarch64", "riscv64"]
 
 [[type]]
@@ -463,7 +463,7 @@ bytes = 128
 [[type]]
 name = "struct stat"
 headers = ["sys/types.h"]
-size = 128
+size = 224
 align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
 
@@ -476,60 +476,76 @@ name = "st_ino"
 offset = 8
 
 [[type.field]]
-name = "st_mode"
+name = "st_nlink"
 offset = 16
 
 [[type.field]]
-name = "st_nlink"
-offset = 20
-
-[[type.field]]
-name = "st_uid"
+name = "st_mode"
 offset = 24
 
 [[type.field]]
-name = "st_gid"
+name = "st_bsdflags"
+offset = 26
+
+[[type.field]]
+name = "st_uid"
 offset = 28
 
 [[type.field]]
-name = "st_rdev"
+name = "st_gid"
 offset = 32
 
 [[type.field]]
-name = "__pad"
+name = "st_padding1"
+offset = 36
+
+[[type.field]]
+name = "st_rdev"
 offset = 40
 
 [[type.field]]
-name = "st_size"
+name = "st_atim"
 offset = 48
 
 [[type.field]]
-name = "st_blksize"
-offset = 56
-
-[[type.field]]
-name = "__pad2"
-offset = 60
-
-[[type.field]]
-name = "st_blocks"
+name = "st_mtim"
 offset = 64
 
 [[type.field]]
-name = "st_atim"
-offset = 72
-
-[[type.field]]
-name = "st_mtim"
-offset = 88
-
-[[type.field]]
 name = "st_ctim"
-offset = 104
+offset = 80
 
 [[type.field]]
-name = "__unused"
+name = "st_birthtim"
+offset = 96
+
+[[type.field]]
+name = "st_size"
+offset = 112
+
+[[type.field]]
+name = "st_blocks"
 offset = 120
+
+[[type.field]]
+name = "st_blksize"
+offset = 128
+
+[[type.field]]
+name = "st_flags"
+offset = 132
+
+[[type.field]]
+name = "st_gen"
+offset = 136
+
+[[type.field]]
+name = "st_filerev"
+offset = 144
+
+[[type.field]]
+name = "st_spare"
+offset = 152
 
 [[type]]
 name = "struct dirent"
@@ -539,7 +555,7 @@ align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
 
 [[type.field]]
-name = "d_ino"
+name = "d_fileno"
 offset = 0
 
 [[type.field]]
@@ -551,8 +567,24 @@ name = "d_reclen"
 offset = 16
 
 [[type.field]]
-name = "d_name"
+name = "d_type"
+offset = 18
+
+[[type.field]]
+name = "d_pad0"
 offset = 19
+
+[[type.field]]
+name = "d_namlen"
+offset = 20
+
+[[type.field]]
+name = "d_pad1"
+offset = 22
+
+[[type.field]]
+name = "d_name"
+offset = 24
 bytes = 256
 
 [[type]]
@@ -977,7 +1009,7 @@ offset = 24
 [[type]]
 name = "struct termios"
 headers = ["bits/termios.h"]
-size = 60
+size = 44
 align = 4
 arches = ["x86_64", "aarch64", "riscv64"]
 
@@ -998,21 +1030,17 @@ name = "c_lflag"
 offset = 12
 
 [[type.field]]
-name = "c_line"
-offset = 16
-
-[[type.field]]
 name = "c_cc"
-offset = 17
-bytes = 32
+offset = 16
+bytes = 20
 
 [[type.field]]
-name = "__c_ispeed"
-offset = 52
+name = "c_ispeed"
+offset = 36
 
 [[type.field]]
-name = "__c_ospeed"
-offset = 56
+name = "c_ospeed"
+offset = 40
 
 [[type]]
 name = "stack_t"
@@ -1042,16 +1070,17 @@ arches = ["x86_64", "aarch64", "riscv64"]
 
 [[type]]
 name = "struct statvfs"
-headers = ["sys/statvfs.h"]
-size = 112
+headers = ["sys/types.h"]
+size = 88
 align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
+
 [[type.field]]
-name = "f_bsize"
+name = "f_bavail"
 offset = 0
 
 [[type.field]]
-name = "f_frsize"
+name = "f_bfree"
 offset = 8
 
 [[type.field]]
@@ -1059,11 +1088,11 @@ name = "f_blocks"
 offset = 16
 
 [[type.field]]
-name = "f_bfree"
+name = "f_favail"
 offset = 24
 
 [[type.field]]
-name = "f_bavail"
+name = "f_ffree"
 offset = 32
 
 [[type.field]]
@@ -1071,36 +1100,32 @@ name = "f_files"
 offset = 40
 
 [[type.field]]
-name = "f_ffree"
+name = "f_bsize"
 offset = 48
 
 [[type.field]]
-name = "f_favail"
+name = "f_flag"
 offset = 56
 
 [[type.field]]
-name = "f_fsid"
+name = "f_frsize"
 offset = 64
 
 [[type.field]]
-name = "f_flag"
+name = "f_fsid"
 offset = 72
 
 [[type.field]]
 name = "f_namemax"
 offset = 80
 
-[[type.field]]
-name = "f_type"
-offset = 88
-
-
 [[type]]
 name = "struct passwd"
 headers = ["pwd.h"]
-size = 48
+size = 80
 align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
+
 [[type.field]]
 name = "pw_name"
 offset = 0
@@ -1118,17 +1143,32 @@ name = "pw_gid"
 offset = 20
 
 [[type.field]]
-name = "pw_gecos"
+name = "pw_change"
 offset = 24
 
 [[type.field]]
-name = "pw_dir"
+name = "pw_class"
 offset = 32
 
 [[type.field]]
-name = "pw_shell"
+name = "pw_gecos"
 offset = 40
 
+[[type.field]]
+name = "pw_dir"
+offset = 48
+
+[[type.field]]
+name = "pw_shell"
+offset = 56
+
+[[type.field]]
+name = "pw_expire"
+offset = 64
+
+[[type.field]]
+name = "pw_fields"
+offset = 72
 
 [[type]]
 name = "struct group"
@@ -1259,7 +1299,7 @@ offset = 16
 [[type]]
 name = "struct msghdr"
 headers = ["sys/socket.h"]
-size = 56
+size = 48
 align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
@@ -1288,13 +1328,13 @@ offset = 40
 
 [[type.field]]
 name = "msg_flags"
-offset = 48
+offset = 44
 
 
 [[type]]
 name = "struct cmsghdr"
 headers = ["sys/socket.h"]
-size = 16
+size = 12
 align = 4
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
@@ -1303,22 +1343,22 @@ offset = 0
 
 [[type.field]]
 name = "cmsg_level"
-offset = 8
+offset = 4
 
 [[type.field]]
 name = "cmsg_type"
-offset = 12
+offset = 8
 
 
 [[type]]
 name = "struct sockaddr"
 headers = ["sys/socket.h"]
 size = 16
-align = 2
+align = 1
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sa_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sa_data"
@@ -1340,7 +1380,7 @@ align = 4
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sin_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sin_port"
@@ -1363,7 +1403,7 @@ align = 4
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sin6_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sin6_port"
@@ -1385,12 +1425,12 @@ offset = 24
 [[type]]
 name = "struct sockaddr_un"
 headers = ["sys/un.h"]
-size = 110
-align = 2
+size = 106
+align = 1
 arches = ["x86_64", "aarch64", "riscv64"]
 [[type.field]]
 name = "sun_family"
-offset = 0
+offset = 1
 
 [[type.field]]
 name = "sun_path"
@@ -1424,11 +1464,11 @@ name = "ai_addrlen"
 offset = 16
 
 [[type.field]]
-name = "ai_addr"
+name = "ai_canonname"
 offset = 24
 
 [[type.field]]
-name = "ai_canonname"
+name = "ai_addr"
 offset = 32
 
 [[type.field]]
@@ -1731,33 +1771,29 @@ offset = 24
 [[type]]
 name = "struct utsname"
 headers = ["sys/utsname.h"]
-size = 390
+size = 1280
 align = 1
 arches = ["x86_64", "aarch64", "riscv64"]
+
 [[type.field]]
 name = "sysname"
 offset = 0
 
 [[type.field]]
 name = "nodename"
-offset = 65
+offset = 256
 
 [[type.field]]
 name = "release"
-offset = 130
+offset = 512
 
 [[type.field]]
 name = "version"
-offset = 195
+offset = 768
 
 [[type.field]]
 name = "machine"
-offset = 260
-
-[[type.field]]
-name = "domainname"
-offset = 325
-
+offset = 1024
 
 [[type]]
 name = "struct kevent"
@@ -1797,7 +1833,7 @@ offset = 32
 [[type]]
 name = "struct ifreq"
 headers = ["net/if.h"]
-size = 40
+size = 32
 align = 8
 arches = ["x86_64", "aarch64", "riscv64"]
 
@@ -1808,37 +1844,6 @@ offset = 0
 [[type.field]]
 name = "ifr_ifru"
 offset = 16
-
-[[type]]
-name = "struct rtentry"
-headers = ["net/route.h"]
-size = 120
-align = 8
-arches = ["x86_64", "aarch64", "riscv64"]
-
-[[type.field]]
-name = "rt_pad1"
-offset = 0
-
-[[type.field]]
-name = "rt_dst"
-offset = 8
-
-[[type.field]]
-name = "rt_gateway"
-offset = 24
-
-[[type.field]]
-name = "rt_genmask"
-offset = 40
-
-[[type.field]]
-name = "rt_flags"
-offset = 56
-
-[[type.field]]
-name = "rt_dev"
-offset = 88
 
 [[type]]
 name = "struct ifaddrs"

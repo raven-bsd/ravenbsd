@@ -32,6 +32,12 @@
 
 #include <bits/errno.h>
 
+/* Linux spelling of the BSD missing-attribute error. A package may select the Linux
+ * errno value for its Linux-only sources; keep that definition. */
+#ifndef ENODATA
+#define ENODATA ENOATTR
+#endif
+
 __BEGIN_DECLS
 
 __attribute__((const))
@@ -47,7 +53,7 @@ int *__error(void);
 
 #if __BSD_VISIBLE
 extern char *program_invocation_short_name, *program_invocation_name;
-extern char *__progname;
+extern const char *__progname;
 #endif
 
 __END_DECLS

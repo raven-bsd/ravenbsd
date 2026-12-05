@@ -1,0 +1,23 @@
+RavenBSD rump driver host add-on
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+This package is a separate add-on process.  It is not linked into the
+BSD-3-Clause base system and nothing in this package is part of the kernel.
+
+Contents and licences:
+
+- bin/rump-host: the host process.  It links the unmodified NetBSD
+  lib/librumpuser runtime (BSD-2-Clause, Copyright (c) 2007-2010 Antti Kantee
+  and contributors; see licenses/BSD-2-Clause.txt) with the RavenBSD host shim
+  and the stub PCI driver, both BSD-3-Clause (see
+  licenses/BSD-3-Clause.txt).
+- The host shim provides the NetBSD kernel API surface (autoconf, bus_space,
+  PCI configuration/MMIO and interrupt delivery) that an unmodified NetBSD
+  driver calls.  It is first-party BSD-3-Clause code.
+- licenses/BSD-2-Clause.txt: licence of the NetBSD rump runtime.
+- licenses/BSD-3-Clause.txt: licence of the RavenBSD add-on code.
+
+The NetBSD donor is recorded in manifest.json with its exact revision and the
+SHA-256 of every input.  The NetBSD source is copied at build time and is never
+committed to the product tree.  No CDDL or GPL source is part of this package.

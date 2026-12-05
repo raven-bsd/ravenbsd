@@ -54,6 +54,12 @@
 //!   pure crate has no libc, so the reseed is explicit.
 //! * `getentropy` is the caller's job; [`Pool::stir`] accepts only `GetEntropy`/hardware seeds.
 //!   `SeedSource::TimerJitter` is a defined error, never a cryptographic seed.
+//! * Readiness is split from key installation: [`Pool::stir_weak`] mixes weak material through the
+//!   donor rekey path but never makes the pool eligible for output. [`Pool::fill`] returns
+//!   [`Error::Unseeded`] until a qualified [`Pool::stir`] has run, so a weak-only pool cannot serve
+//!   cryptographic bytes even though it has a key (S790-R01).
+//! * Every method takes `&mut self`; the caller owns the lock, so fill and reseed are serialised
+//!   by that lock and no partially seeded state is observable.
 //!
 //! The crate is `no_std`, allocation-free outside tests and `forbid(unsafe_code)`.
 //!
@@ -69,6 +75,9 @@
 
 #[cfg(test)]
 extern crate std;
+
+/// The modern virtio-mmio entropy transport used by the QEMU `virt` seed source.
+pub mod virtio_rng;
 
 /// ChaCha20 block size.
 pub const BLOCK_SIZE: usize = 64;
@@ -113,7 +122,8 @@ pub enum SeedSource {
 /// Why an operation was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// No seed has been installed; call [`Pool::stir`] first.
+    /// No qualified seed has been installed; call [`Pool::stir`] with a cryptographic source.
+    /// A pool that was only weak-mixed reports this too.
     Unseeded,
     /// The randomized re-key interval is exhausted; the caller must `stir` a fresh seed.
     NeedsReseed,
@@ -243,6 +253,7 @@ pub struct Pool {
     rs_have: usize,
     rs_count: u64,
     seeded: bool,
+    qualified: bool,
 }
 
 impl Pool {
@@ -255,43 +266,52 @@ impl Pool {
             rs_have: 0,
             rs_count: 0,
             seeded: false,
+            qualified: false,
         }
     }
 
-    /// Whether [`Pool::stir`] has installed a seed.
+    /// Whether a seed has been installed (strong or weak).
     #[must_use]
     pub fn is_seeded(&self) -> bool {
         self.seeded
     }
 
+    /// Whether a qualified (cryptographic) seed has been installed.
+    #[must_use]
+    pub fn is_qualified(&self) -> bool {
+        self.qualified
+    }
+
     /// OpenBSD `_rs_stir`: install a 40-byte seed and choose a randomized re-key interval.
     ///
     /// Timer jitter is refused with [`Error::WeakSource`]; the caller must supply `getentropy` or
-    /// hardware seeds.
+    /// hardware seeds. A `GetEntropy`/`Hardware` seed is the only thing that makes the pool
+    /// eligible for cryptographic output ([`Pool::fill`]).
     pub fn stir(&mut self, source: SeedSource, seed: &[u8; SEED_SIZE]) -> Result<(), Error> {
         if source == SeedSource::TimerJitter {
             return Err(Error::WeakSource);
         }
-        self.stir_seed(seed)
+        self.stir_seed(seed, true)
     }
 
-    /// Install an explicitly weak software seed through the same OpenBSD `_rs_stir` construction.
+    /// Mix an explicitly weak software seed through the same OpenBSD `_rs_stir` construction.
     ///
-    /// This exists only for the aarch64 boot fallback where no RDRAND/RNDR is available. The
-    /// caller must log the weak source and the measured jitter bound; this method makes no
-    /// cryptographic-strength claim. [`Pool::stir`] still rejects `SeedSource::TimerJitter`, so
-    /// the strict K523 gate is unchanged.
+    /// This records the weak material in the donor state, but it never qualifies the pool: until a
+    /// [`Pool::stir`] with a qualified source runs, [`Pool::fill`] returns [`Error::Unseeded`].
+    /// A pool that is already qualified stays qualified; weak material is mixed through the
+    /// donor rekey path and never replaces a qualified seed.
     pub fn stir_weak(&mut self, seed: &[u8; SEED_SIZE]) -> Result<(), Error> {
-        self.stir_seed(seed)
+        self.stir_seed(seed, false)
     }
 
-    fn stir_seed(&mut self, seed: &[u8; SEED_SIZE]) -> Result<(), Error> {
+    fn stir_seed(&mut self, seed: &[u8; SEED_SIZE], qualified: bool) -> Result<(), Error> {
         if self.seeded {
             self.rekey(Some(seed));
         } else {
             self.chacha.init(seed);
             self.seeded = true;
         }
+        self.qualified |= qualified;
         // OpenBSD invalidates the keystream buffer after a stir.
         self.rs_have = 0;
         zero(&mut self.rs_buf);
@@ -306,8 +326,11 @@ impl Pool {
 
     /// OpenBSD `_rs_random_buf`, except that an exhausted interval returns [`Error::NeedsReseed`]
     /// so the caller supplies a fresh `getentropy` seed instead of silently stretching the stream.
+    ///
+    /// A pool that has only been weak-mixed is not eligible: it returns [`Error::Unseeded`] and
+    /// leaves `out` untouched, exactly like a pool with no seed at all.
     pub fn fill(&mut self, out: &mut [u8]) -> Result<usize, Error> {
-        if !self.seeded {
+        if !self.seeded || !self.qualified {
             return Err(Error::Unseeded);
         }
         if out.is_empty() {
@@ -365,6 +388,7 @@ impl Pool {
         self.rs_have = 0;
         self.rs_count = 0;
         self.seeded = false;
+        self.qualified = false;
     }
 
     /// Legacy adapter for the existing kernel caller: treat the first 40 bytes as a

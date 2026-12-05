@@ -38,6 +38,19 @@ use crate::limits::{
     ECANCELED, EINTR, EINVAL, ETIMEDOUT, Errno, Timespec, relative_ns, timespec_to_ns,
 };
 
+/// Translate the public FreeBSD clock id to the private kernel wire encoding.
+///
+/// The C ABI uses `CLOCK_REALTIME = 0` and `CLOCK_MONOTONIC = 4`; the kernel clock trap keeps
+/// its existing two-number wire encoding. This is the same representation-only mapping as
+/// `raven-libc-platform::time::wire_clock`.
+fn wire_clock(clock: u32) -> Result<u32, Errno> {
+    match clock as i32 {
+        raven_libc_abi::time::CLOCK_REALTIME => Ok(crate::limits::CLOCK_REALTIME),
+        raven_libc_abi::time::CLOCK_MONOTONIC => Ok(crate::limits::CLOCK_MONOTONIC),
+        _ => Err(EINVAL),
+    }
+}
+
 /// `__timedwait_cp`: the cancellation-point-aware core.
 ///
 /// # Errors
@@ -54,7 +67,7 @@ pub fn timedwait_cp<K: ThreadKernel>(
     let relative = match at {
         Some(ts) => {
             let deadline = timespec_to_ns(ts).ok_or(EINVAL)?;
-            let now = kernel.now_ns(clock);
+            let now = kernel.now_ns(wire_clock(clock)?);
             match relative_ns(now, deadline) {
                 Some(ns) => Some(ns),
                 None => return Err(ETIMEDOUT),

@@ -47,6 +47,8 @@ pub mod errors;
 pub mod exec_path;
 #[cfg(target_os = "none")]
 pub mod exec_raw;
+#[cfg(any(target_os = "none", test))]
+pub mod exec_request;
 pub mod getauxval;
 pub mod getprogname;
 pub mod ids;

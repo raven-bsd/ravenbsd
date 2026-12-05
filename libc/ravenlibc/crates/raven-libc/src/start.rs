@@ -376,18 +376,39 @@ pub unsafe extern "C" fn __raven_libc_start(
 #[unsafe(no_mangle)]
 pub extern "C" fn __raven_libc_init() {
     crate::hooks::install_all();
+    // SAFETY: the restart hook is a static function that only reads the signal area's
+    // `__eintr_valid_flag`; it stays valid for the process lifetime.
+    unsafe { raven_libc_sys::cancel::install_eintr_hook(eintr_restart) };
     install_float_hook();
     // The C `stdin`/`stdout`/`stderr` data symbols must be valid before the program's
     // constructors run; attaching the static buffers does not allocate or open a file.
     crate::stdio::streams::init();
 }
 
-// The float-digit plug-in is an optional member (R-13, mechanism M2): a program requests it
-// with `-u __rl_fmt_float_impl` (or through a float conversion API), and the link pulls the
-// strong member. This weak reference is zero on the bare floor, so the start path installs the
-// hook when it is present without forcing `raven-libc-dtoa` into every program.
-core::arch::global_asm!(".weak __rl_fmt_float_impl");
+/// The class-R restart decision: retry after `EINTR` unless a handler was installed without
+/// `SA_RESTART`.
+///
+/// musl's `__eintr_valid_flag` and FreeBSD's `sigact_flag_test(act, SA_RESTART)` are the same
+/// decision at this boundary: a signal with only restarting handlers does not make a blocking
+/// call return `EINTR`.
+///
+/// # Safety
+///
+/// Installed as a `raven_libc_sys::cancel` function pointer and called from an interrupted
+/// wrapper; it only reads the signal area's static flag.
+unsafe fn eintr_restart() -> raven_libc_sys::cancel::RestartAction {
+    if raven_libc_signal::action::eintr_valid() {
+        raven_libc_sys::cancel::RestartAction::Return
+    } else {
+        raven_libc_sys::cancel::RestartAction::Restart
+    }
+}
 
+// The float-digit plug-in (R-13, mechanism M2) lives in `hooks/fmt_float.rs` and pulls
+// `raven-libc-dtoa`. A weak reference alone lets `--gc-sections` drop the definition, which
+// leaves the hook cell at its dummy and prints `*float*` for every conversion. Reference it
+// strongly: the member is in the libc archive, so a program that links this start object gets
+// the real digits.
 unsafe extern "C" {
     fn __rl_fmt_float_impl();
 }
@@ -468,6 +489,7 @@ unsafe fn stage2(
     let main: extern "C" fn(c_int, *const *const u8, *const *const u8) -> c_int =
         unsafe { core::mem::transmute(entry) };
     let code = main(argc as c_int, argv, envp);
+    crate::stdlib::exit::trace(b"stage2-main=", code as usize);
     crate::stdlib::exit::exit(code)
 }
 

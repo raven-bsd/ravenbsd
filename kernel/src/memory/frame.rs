@@ -135,6 +135,13 @@ static ALLOCATOR: SpinMutex<Option<State>> = SpinMutex::new(None);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static PERCPU_ENABLED: AtomicBool = AtomicBool::new(true);
 
+/// Batched allocation calls, frames returned, and cycles spent waiting for and holding the
+/// allocator lock. These measure the heap's bounded allocation batches, not every caller.
+static BATCH_CALLS: AtomicU64 = AtomicU64::new(0);
+static BATCH_FRAMES: AtomicU64 = AtomicU64::new(0);
+static BATCH_WAIT_CYCLES: AtomicU64 = AtomicU64::new(0);
+static BATCH_HOLD_CYCLES: AtomicU64 = AtomicU64::new(0);
+
 /// Physical frames mapped read-only by more than one address space.
 ///
 /// A frame enters the registry with a count of two on the first fork and leaves it when the
@@ -283,6 +290,102 @@ pub fn alloc_frame() -> Option<PhysAddr> {
         state.buddy.alloc(0).ok()?
     };
     frame.checked_mul(PAGE_SIZE).map(PhysAddr)
+}
+
+/// Cycles from the boot-stable counter; used only to measure the batch lock window.
+#[cfg(target_arch = "x86_64")]
+fn read_cycles() -> u64 {
+    // SAFETY: RDTSC is readable at ring 0 and has no memory operand.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn read_cycles() -> u64 {
+    let value: u64;
+    // SAFETY: CNTPCT_EL0 is readable at EL1; ISB orders the read against prior table writes.
+    unsafe {
+        core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) value,
+            options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn read_cycles() -> u64 {
+    0
+}
+
+/// Batched allocation statistics `(calls, frames, wait_cycles, hold_cycles)`.
+pub fn batch_stats() -> (u64, u64, u64, u64) {
+    (
+        BATCH_CALLS.load(Ordering::Acquire),
+        BATCH_FRAMES.load(Ordering::Acquire),
+        BATCH_WAIT_CYCLES.load(Ordering::Acquire),
+        BATCH_HOLD_CYCLES.load(Ordering::Acquire),
+    )
+}
+
+/// Allocate up to `frames.len()` frames under one allocator lock and zero them afterwards.
+///
+/// Returns how many frames were filled. The lock is held only for the allocation walk; zeroing
+/// happens after it is released so a large batch does not extend the critical section. A partial
+/// result is valid and the caller maps exactly the returned frames (FreeBSD `vm_page_alloc`
+/// batching; NetBSD `uvm_pagealloc`).
+pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
+    if frames.is_empty() {
+        return 0;
+    }
+    let wait_start = read_cycles();
+    let mut guard = ALLOCATOR.lock();
+    let wait_end = read_cycles();
+    let Some(state) = guard.as_mut() else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for slot in frames.iter_mut() {
+        let frame = if state.percpu {
+            let cpu = crate::sched::smp::percpu::this_cpu();
+            state.cache.alloc(&mut state.buddy, cpu)
+        } else {
+            state.buddy.alloc(0)
+        };
+        let Ok(number) = frame else {
+            break;
+        };
+        let Some(physical) = number.checked_mul(PAGE_SIZE).map(PhysAddr) else {
+            let _ = state.free(number);
+            break;
+        };
+        *slot = physical;
+        count = count.saturating_add(1);
+    }
+    let hold_end = read_cycles();
+    drop(guard);
+
+    BATCH_CALLS.fetch_add(1, Ordering::AcqRel);
+    BATCH_WAIT_CYCLES.fetch_add(wait_end.saturating_sub(wait_start), Ordering::AcqRel);
+    BATCH_HOLD_CYCLES.fetch_add(hold_end.saturating_sub(wait_end), Ordering::AcqRel);
+
+    let mut zeroed = 0usize;
+    for frame in frames.iter().take(count) {
+        let pointer = phys_to_virt(*frame);
+        if pointer.is_null() {
+            break;
+        }
+        // SAFETY: `frame` is freshly allocated and the HHDM maps it writable.
+        unsafe {
+            core::ptr::write_bytes(pointer, 0, PAGE_SIZE as usize);
+        }
+        zeroed = zeroed.saturating_add(1);
+    }
+    if zeroed != count {
+        for frame in frames.iter().take(count) {
+            let _ = free_frame(*frame);
+        }
+        return 0;
+    }
+    BATCH_FRAMES.fetch_add(count as u64, Ordering::AcqRel);
+    count
 }
 
 /// Allocate one frame and zero it through the HHDM.

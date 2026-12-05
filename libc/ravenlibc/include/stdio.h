@@ -126,6 +126,19 @@ extern FILE *const stderr;
 
 FILE *fopen(const char *__restrict, const char *__restrict);
 FILE *freopen(const char *__restrict, const char *__restrict, FILE *__restrict);
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#ifndef fopen64
+/* RavenBSD: the 64-bit stdio aliases are real exported symbols; declare them for
+ * packages that use _FILE_OFFSET_BITS=64 without _LARGEFILE64_SOURCE. `off_t`
+ * is visible only in the POSIX/XSI/BSD modes, so the aliases follow it; a
+ * strict C++17 <cstdio> include must not see an undefined off_t. */
+FILE *fopen64(const char *__restrict, const char *__restrict);
+FILE *freopen64(const char *__restrict, const char *__restrict, FILE *__restrict);
+FILE *tmpfile64(void);
+int fseeko64(FILE *, off_t, int);
+off_t ftello64(FILE *);
+#endif
+#endif
 int fclose(FILE *);
 
 int remove(const char *);
@@ -245,6 +258,7 @@ int fileno_unlocked(FILE *);
 int getw(FILE *);
 int putw(int, FILE *);
 char *fgetln(FILE *, size_t *);
+const char *fmtcheck(const char *, const char *) __format_arg(2);
 int asprintf(char **, const char *, ...) __printflike(2, 3);
 int vasprintf(char **, const char *, __isoc_va_list) __printflike(2, 0);
 int fpurge(FILE *);
@@ -287,7 +301,6 @@ FILE *fopencookie(void *, const char *, cookie_io_functions_t);
 #define fgetpos64 fgetpos
 #define fsetpos64 fsetpos
 #define fpos64_t fpos_t
-#define off64_t off_t
 #endif
 
 __END_DECLS

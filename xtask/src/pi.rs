@@ -65,7 +65,7 @@ pub(crate) fn build(
     root: &Path,
     arch: Arch,
     profile_name: &str,
-    _cmdline: Option<&str>,
+    cmdline: Option<&str>,
     initfs_override: Option<&Path>,
     kernel_override: Option<&Path>,
     output: Option<&Path>,
@@ -76,7 +76,10 @@ pub(crate) fn build(
     );
     // The profile still builds the normal initfs; the Pi boot partition only changes the image
     // layout, not the root contents.
-    let _profile = Profile::load(root, profile_name)?;
+    let profile = Profile::load(root, profile_name)?;
+    // The Pi firmware reads the boot partition's `cmdline.txt` and publishes it as
+    // `/chosen/bootargs`; without the file the kernel starts with an empty command line.
+    let cmdline = boot_cmdline(&profile, cmdline);
     let workspace = Workspace::load(root)?;
     let initfs_path = match initfs_override {
         Some(path) => resolve_override(root, path),
@@ -98,7 +101,10 @@ pub(crate) fn build(
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    let esp = build_esp(&kernel8, &firmware)?;
+    // The SD layout (`image::build_pi4_sd`) rebuilds this FAT and appends `cmdline.txt` itself;
+    // the boot-only image writes it here.
+    let cmdline = (!crate::rootfs::profile_exists(root, profile_name)).then_some(cmdline);
+    let esp = build_esp(&kernel8, &firmware, cmdline)?;
     let gpt = GptLayout::new(
         IMAGE_BYTES / SECTOR_SIZE,
         vec![
@@ -317,11 +323,17 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
 }
 
 /// Build the FAT boot partition.
-fn build_esp(kernel8: &[u8], firmware: &Path) -> Result<Vec<u8>> {
+///
+/// `cmdline` is written as `cmdline.txt`, the file the Pi firmware publishes as the kernel
+/// `/chosen/bootargs`; `None` leaves the file to the SD layout, which rebuilds the FAT.
+fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<Vec<u8>> {
     let size = usize::try_from(ESP_SECTORS * SECTOR_SIZE)?;
     let mut fat = FatImageBuilder::new(size)?.with_epoch(source_date_epoch());
     fat.add_file("config.txt", CONFIG_TXT.as_bytes())?;
     fat.add_file("kernel8.img", kernel8)?;
+    if let Some(cmdline) = cmdline {
+        fat.add_file("cmdline.txt", format!("{cmdline}\n").as_bytes())?;
+    }
     for name in FIRMWARE_FILES {
         let path = firmware.join(name);
         let bytes = fs::read(&path).with_context(|| {
@@ -348,6 +360,11 @@ fn build_esp(kernel8: &[u8], firmware: &Path) -> Result<Vec<u8>> {
         esp.len()
     );
     Ok(esp)
+}
+
+/// Resolve the command line the Pi boot partition carries: `--cmdline` overrides the profile.
+fn boot_cmdline<'a>(profile: &'a Profile, override_value: Option<&'a str>) -> &'a str {
+    override_value.unwrap_or(&profile.boot.cmdline)
 }
 
 /// Locate the read-only Pi firmware boot directory.

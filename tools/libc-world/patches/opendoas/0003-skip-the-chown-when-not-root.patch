@@ -1,0 +1,13 @@
+Reason: platform: an unprivileged package install cannot chown the staged binary; ownership is applied by the image builder when the file is put into the image
+Class: platform
+--- a/GNUmakefile	2026-12-02 02:22:43.446547898 +0100
++++ b/GNUmakefile	2026-12-02 02:22:43.454547767 +0100
+@@ -21,7 +21,7 @@
+ 	mkdir -p -m 0755 ${DESTDIR}${MANDIR}/man1
+ 	mkdir -p -m 0755 ${DESTDIR}${MANDIR}/man5
+ 	cp -f ${PROG} ${DESTDIR}${BINDIR}
+-	chown ${BINOWN}:${BINGRP} ${DESTDIR}${BINDIR}/${PROG}
++	[ "$$(id -u)" = 0 ] && chown ${BINOWN}:${BINGRP} ${DESTDIR}${BINDIR}/${PROG} || true
+ 	chmod ${BINMODE} ${DESTDIR}${BINDIR}/${PROG}
+ 	[ -n "${PAM_DOAS}" ] && cp ${PAM_DOAS} ${DESTDIR}${PAMDIR}/doas || true
+ 	[ -n "${PAM_DOAS}" ] && chmod 0644 ${DESTDIR}${PAMDIR}/doas || true

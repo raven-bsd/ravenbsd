@@ -38,6 +38,34 @@ pub fn pututxline(line: &[u8]) -> &[u8] {
     line
 }
 
+/// `setutent`: the legacy spelling of `setutxent`.
+pub fn setutent() {
+    setutxent();
+}
+
+/// `endutent`: the legacy spelling of `endutxent`.
+pub fn endutent() {
+    endutxent();
+}
+
+/// `getutent`: the legacy spelling of `getutxent`; always `None`.
+#[must_use]
+pub fn getutent() -> Option<()> {
+    getutxent()
+}
+
+/// `getutline`: the legacy spelling of `getutxline`; always `None`.
+#[must_use]
+pub fn getutline(_line: &[u8]) -> Option<()> {
+    getutxline(_line)
+}
+
+/// `pututline`: the legacy spelling of `pututxline`; returns its argument.
+#[must_use]
+pub fn pututline(line: &[u8]) -> &[u8] {
+    pututxline(line)
+}
+
 /// `updwtmpx`: a no-op.
 pub fn updwtmpx(_file: &[u8], _line: &[u8]) {}
 

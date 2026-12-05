@@ -16,7 +16,8 @@ use libc_world::builders::{self, BuildContext, HostAlias, PlannedStep};
 use libc_world::classify::{self, StepLog, SymbolIndex};
 use libc_world::extract;
 use libc_world::gate;
-use libc_world::model::{PackageResult, Step, elf_machine, triple};
+use libc_world::model::{IMPLEMENTED_BUILDERS, PackageResult, Step, elf_machine, triple};
+use libc_world::packages;
 use libc_world::patches;
 use libc_world::report;
 use libc_world::run::{self, RunSpec};
@@ -28,15 +29,18 @@ use libc_world::{DEFAULT_OUT, DEFAULT_RESULTS, DEFAULT_WORLD};
 const USAGE: &str = "\
 usage:
   libc-world list    [--world F] [--tier N] [--subset NAME]
-  libc-world check   [--world F] [--tarballs DIR] [--strict]
+  libc-world check   [--world F] [--tarballs DIR] [--packages DIR] [--strict]
   libc-world build   (<name>... | --subset NAME | --tier N | --all) [--arch x86_64|aarch64|riscv64]
-                     [--sysroot DIR] [--tarballs DIR] [--out build/libc-world] [--world F]
+                     [--sysroot DIR] [--tarballs DIR] [--packages DIR] [--out build/libc-world] [--world F]
                      [--jobs N] [--timeout-secs N] [--link static|dynamic]
-                     [--host-alias raven|linux] [--results tools/libc-world/results]
+                     [--host-alias raven|linux|freebsd] [--results tools/libc-world/results]
                      [--symbols libc/ravenlibc/abi/census/symbols.toml] [--keep]
   libc-world report  [--results tools/libc-world/results] [--arch A]
   libc-world missing [--results tools/libc-world/results] [--arch A]
                      [--symbols F] [--resources DIR]
+  libc-world fetch   --packages DIR [--manifest libc/ravenlibc/world.toml] [--licenses F]
+                     [--releases F [--write-world]] [--source DIR]
+                     [--subset NAME | --all | <name>...] [--dry-run]
   libc-world gate    [--results tools/libc-world/results] [--arch A] [--phase 1|2]
                      [--min-built N] [--world F]";
 
@@ -61,6 +65,7 @@ fn run() -> Result<u8> {
         "build" => command_build(&args[1..]),
         "report" => command_report(&args[1..]),
         "missing" => command_missing(&args[1..]),
+        "fetch" => command_fetch(&args[1..]),
         "gate" => command_gate(&args[1..]),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -149,11 +154,13 @@ fn command_check(args: &[String]) -> Result<u8> {
     let mut parser = ValueParser::new(args);
     let mut world_path = root.join(DEFAULT_WORLD);
     let mut tarballs = None;
+    let mut packages_dir = None;
     let mut strict = false;
     while let Some(flag) = parser.next() {
         match flag {
             "--world" => world_path = resolve(&root, parser.value("--world")?),
             "--tarballs" => tarballs = Some(resolve(&root, parser.value("--tarballs")?)),
+            "--packages" => packages_dir = Some(resolve(&root, parser.value("--packages")?)),
             "--strict" => strict = true,
             other => bail!("unknown check flag `{other}`\n{USAGE}"),
         }
@@ -169,6 +176,27 @@ fn command_check(args: &[String]) -> Result<u8> {
             world.freeze
         );
         return Ok(1);
+    }
+    if let Some(directory) = packages_dir {
+        let mut failures = Vec::new();
+        for package in world.packages() {
+            if packages::required(package, IMPLEMENTED_BUILDERS)
+                && let Err(error) = packages::resolve(&directory, package)
+            {
+                failures.push(format!("{}: {error:#}", package.name));
+            }
+        }
+        if !failures.is_empty() {
+            for failure in &failures {
+                eprintln!("package input: {failure}");
+            }
+            eprintln!(
+                "libc-world: {} package input(s) invalid under {}",
+                failures.len(),
+                directory.display()
+            );
+            return Ok(1);
+        }
     }
     if let Some(directory) = tarballs {
         let mut missing = Vec::new();
@@ -192,9 +220,21 @@ fn command_check(args: &[String]) -> Result<u8> {
             return Ok(1);
         }
     }
+    let documented = world
+        .packages()
+        .iter()
+        .filter(|package| package.n <= 200)
+        .count();
+    let extensions = world.packages().len().saturating_sub(documented);
+    let extension_note = if extensions == 0 {
+        String::new()
+    } else {
+        format!(" + {extensions} extension")
+    };
     println!(
-        "libc-world: ok ({} packages, {} weighted, freeze {})",
-        world.packages().len(),
+        "libc-world: ok ({} packages{}, {} weighted, freeze {})",
+        documented,
+        extension_note,
         world.weighted_total(),
         world.freeze
     );
@@ -205,6 +245,7 @@ struct BuildOptions {
     arch: String,
     sysroot: PathBuf,
     tarballs: PathBuf,
+    packages: Option<PathBuf>,
     out: PathBuf,
     results: PathBuf,
     symbols: PathBuf,
@@ -225,13 +266,14 @@ fn command_build(args: &[String]) -> Result<u8> {
     let mut arch = "x86_64".to_string();
     let mut sysroot = None;
     let mut tarballs = None;
+    let mut packages_dir = None;
     let mut out = root.join(DEFAULT_OUT);
     let mut world_path = root.join(DEFAULT_WORLD);
     let mut results = root.join(DEFAULT_RESULTS);
     let mut symbols = root.join("libc/ravenlibc/abi/census/symbols.toml");
     let mut jobs = 1usize;
     let mut timeout_secs = 3600u64;
-    let mut link = LinkMode::Static;
+    let mut link = LinkMode::Dynamic;
     let mut host_alias = HostAlias::Raven;
     let mut keep = false;
     while let Some(flag) = parser.next() {
@@ -240,6 +282,7 @@ fn command_build(args: &[String]) -> Result<u8> {
             "--arch" => arch = parser.value("--arch")?.to_string(),
             "--sysroot" => sysroot = Some(resolve(&root, parser.value("--sysroot")?)),
             "--tarballs" => tarballs = Some(resolve(&root, parser.value("--tarballs")?)),
+            "--packages" => packages_dir = Some(resolve(&root, parser.value("--packages")?)),
             "--out" => out = resolve(&root, parser.value("--out")?),
             "--world" => world_path = resolve(&root, parser.value("--world")?),
             "--results" => results = resolve(&root, parser.value("--results")?),
@@ -290,10 +333,25 @@ fn command_build(args: &[String]) -> Result<u8> {
     } else {
         world.select(&names, tier, subset.as_deref())?
     };
+    if let Some(directory) = &packages_dir {
+        for package in &selection {
+            if package.optional || !IMPLEMENTED_BUILDERS.contains(&package.build.as_str()) {
+                continue;
+            }
+            if package.version == "PLACEHOLDER" {
+                // A fully placeholder row is outside the frozen selection; it is skipped and
+                // never counted. A selected row with missing inputs still fails hard below.
+                continue;
+            }
+            packages::resolve(directory, package)
+                .with_context(|| format!("package input for `{}`", package.name))?;
+        }
+    }
     let options = BuildOptions {
         arch,
         sysroot,
         tarballs,
+        packages: packages_dir,
         out,
         results,
         symbols,
@@ -365,6 +423,212 @@ fn command_missing(args: &[String]) -> Result<u8> {
     print!(
         "{}",
         report::missing_backlog(&results, &arch, &index, &resources)?
+    );
+    Ok(0)
+}
+
+fn command_fetch(args: &[String]) -> Result<u8> {
+    let root = std::env::current_dir()?;
+    let mut parser = ValueParser::new(args);
+    let mut packages = None;
+    let mut world_path = root.join(DEFAULT_WORLD);
+    let mut licenses_path = root.join("tools/libc-world/licenses.toml");
+    let mut releases_path = None;
+    let mut write_world = false;
+    let mut source = None;
+    let mut subset = None;
+    let mut all = false;
+    let mut dry_run = false;
+    let mut names = Vec::new();
+    while let Some(flag) = parser.next() {
+        match flag {
+            "--packages" => packages = Some(resolve(&root, parser.value("--packages")?)),
+            "--manifest" | "--world" => world_path = resolve(&root, parser.value(flag)?),
+            "--licenses" => licenses_path = resolve(&root, parser.value("--licenses")?),
+            "--releases" => releases_path = Some(resolve(&root, parser.value("--releases")?)),
+            "--write-world" => write_world = true,
+            "--source" => source = Some(resolve(&root, parser.value("--source")?)),
+            "--subset" => subset = Some(parser.value("--subset")?.to_string()),
+            "--all" => all = true,
+            "--dry-run" => dry_run = true,
+            value if value.starts_with('-') => bail!("unknown fetch flag `{value}`\n{USAGE}"),
+            value => names.push(value.to_string()),
+        }
+    }
+    let Some(packages) = packages else {
+        bail!("fetch needs --packages DIR\n{USAGE}");
+    };
+    if let Some(releases_path) = releases_path {
+        let releases = packages::releases(&releases_path)?;
+        let selected: Vec<&packages::Release> = if names.is_empty() {
+            releases.values().collect()
+        } else {
+            names
+                .iter()
+                .map(|name| {
+                    releases.get(name).with_context(|| {
+                        format!("no release `{name}` in {}", releases_path.display())
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        let mut frozen = std::collections::BTreeMap::new();
+        for release in selected {
+            if dry_run {
+                println!(
+                    "would fetch\t{}\t{}\t{}",
+                    release.name, release.version, release.url
+                );
+                continue;
+            }
+            let temporary = std::env::temp_dir().join(format!(
+                "k600-fetch-{}-{}",
+                std::process::id(),
+                release.name
+            ));
+            fs::create_dir_all(&temporary)?;
+            let installed = match &source {
+                Some(directory) => packages::install_release(&packages, release, directory),
+                None => {
+                    let status = std::process::Command::new("curl")
+                        .args([
+                            "--fail",
+                            "--silent",
+                            "--show-error",
+                            "--location",
+                            "--output",
+                        ])
+                        .arg(temporary.join(&release.tarball))
+                        .arg(&release.url)
+                        .status()
+                        .with_context(|| format!("cannot run curl for `{}`", release.name))?;
+                    if status.success() {
+                        packages::install_release(&packages, release, &temporary)
+                    } else {
+                        Err(anyhow::anyhow!(
+                            "download failed for `{}` from {}",
+                            release.name,
+                            release.url
+                        ))
+                    }
+                }
+            };
+            let _ = fs::remove_dir_all(&temporary);
+            let digest = installed?;
+            frozen.insert(
+                release.name.clone(),
+                libc_world::freeze::Frozen {
+                    version: release.version.clone(),
+                    url: release.url.clone(),
+                    sha256: digest,
+                    tarball: release.tarball.clone(),
+                },
+            );
+            println!("fetched\t{}\t{}", release.name, release.version);
+        }
+        if write_world && !dry_run {
+            let text = fs::read_to_string(&world_path)
+                .with_context(|| format!("cannot read {}", world_path.display()))?;
+            let output = libc_world::freeze::apply(&text, &frozen)?;
+            fs::write(&world_path, output)
+                .with_context(|| format!("cannot write {}", world_path.display()))?;
+            println!(
+                "libc-world fetch: wrote the freeze to {}",
+                world_path.display()
+            );
+        }
+        println!(
+            "libc-world fetch: {} release(s) {}",
+            frozen.len(),
+            if dry_run { "planned" } else { "installed" }
+        );
+        return Ok(0);
+    }
+    let world = World::load(&world_path)?;
+    world.validate()?;
+    let selection: Vec<&Package> = if all || (names.is_empty() && subset.is_none()) {
+        let mut frozen: Vec<&Package> = world
+            .packages()
+            .iter()
+            .filter(|package| {
+                !package.optional && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
+            })
+            .collect();
+        frozen.sort_by_key(|package| package.n);
+        frozen
+    } else {
+        world.select(&names, None, subset.as_deref())?
+    };
+    let licences = packages::licenses(&licenses_path)?;
+    let mut fetched = 0usize;
+    for package in selection {
+        if package.optional || !IMPLEMENTED_BUILDERS.contains(&package.build.as_str()) {
+            continue;
+        }
+        if package.version == libc_world::world::PLACEHOLDER {
+            bail!(
+                "package `{}` is not frozen in {}",
+                package.name,
+                world_path.display()
+            );
+        }
+        let license = licences.get(&package.name).with_context(|| {
+            format!(
+                "no licence recorded for `{}` in {}",
+                package.name,
+                licenses_path.display()
+            )
+        })?;
+        if dry_run {
+            println!(
+                "would fetch\t{}\t{}\t{}",
+                package.name, package.version, package.url
+            );
+            continue;
+        }
+        match &source {
+            Some(directory) => {
+                packages::install_from_source(&packages, package, directory, license)?;
+            }
+            None => {
+                let temporary = std::env::temp_dir().join(format!(
+                    "k600-fetch-{}-{}",
+                    std::process::id(),
+                    package.n
+                ));
+                fs::create_dir_all(&temporary)?;
+                let status = std::process::Command::new("curl")
+                    .args([
+                        "--fail",
+                        "--silent",
+                        "--show-error",
+                        "--location",
+                        "--output",
+                    ])
+                    .arg(temporary.join(&package.tarball))
+                    .arg(&package.url)
+                    .status()
+                    .with_context(|| format!("cannot run curl for `{}`", package.name))?;
+                if !status.success() {
+                    let _ = fs::remove_dir_all(&temporary);
+                    bail!(
+                        "download failed for `{}` from {}",
+                        package.name,
+                        package.url
+                    );
+                }
+                let installed =
+                    packages::install_from_source(&packages, package, &temporary, license);
+                let _ = fs::remove_dir_all(&temporary);
+                installed?;
+            }
+        }
+        println!("fetched\t{}\t{}", package.name, package.version);
+        fetched += 1;
+    }
+    println!(
+        "libc-world fetch: {fetched} package(s) {}",
+        if dry_run { "planned" } else { "installed" }
     );
     Ok(0)
 }
@@ -446,6 +710,8 @@ struct Tools {
     patch: String,
     make: String,
     host_cc: String,
+    host_cxx: String,
+    pkg_config: String,
     cmake: Option<String>,
     ninja: Option<String>,
     path: String,
@@ -467,6 +733,10 @@ impl Tools {
             patch: find("patch").unwrap_or_else(|| "patch".to_string()),
             make: find("make").unwrap_or_else(|| "make".to_string()),
             host_cc: find("cc").unwrap_or_else(|| "cc".to_string()),
+            host_cxx: find("c++")
+                .or_else(|| find("g++"))
+                .unwrap_or_else(|| "c++".to_string()),
+            pkg_config: find("pkg-config").unwrap_or_else(|| "pkg-config".to_string()),
             cmake: find("cmake"),
             ninja: find("ninja"),
             path,
@@ -528,6 +798,14 @@ fn find_tool(path: &str, name: &str) -> Option<String> {
     None
 }
 
+fn cmake_system_name(alias: HostAlias) -> &'static str {
+    match alias {
+        HostAlias::Linux => "Linux",
+        HostAlias::Freebsd => "FreeBSD",
+        HostAlias::Raven => "Generic",
+    }
+}
+
 fn run_build(
     selection: &[&Package],
     options: &BuildOptions,
@@ -537,21 +815,59 @@ fn run_build(
     let arch_dir = options.out.join(&options.arch);
     let wrapper = arch_dir.join("bin/raven-cc");
     wrapper::write_wrapper(&wrapper, &options.arch, &options.sysroot, options.link)?;
+    let cxx_wrapper = arch_dir.join("bin/raven-c++");
+    wrapper::write_cxx_wrapper(&cxx_wrapper, &options.sysroot)?;
     let toolchain = arch_dir.join("toolchain.cmake");
-    wrapper::write_toolchain_cmake(&toolchain, &options.arch, &wrapper, &options.sysroot)?;
+    wrapper::write_toolchain_cmake(
+        &toolchain,
+        &options.arch,
+        cmake_system_name(options.host_alias),
+        &wrapper,
+        &options.sysroot,
+        &[],
+        options.link,
+    )?;
+    // A row may record a static rescue in `world.toml`. Its wrapper lives in a
+    // separate directory so the C++ driver finds the matching C driver.
+    let static_dir = arch_dir.join("bin-static");
+    let static_wrapper = static_dir.join("raven-cc");
+    let static_sysroot = arch_dir.join("sysroot-static");
+    wrapper::write_wrapper(
+        &static_wrapper,
+        &options.arch,
+        &static_sysroot,
+        LinkMode::Static,
+    )?;
+    let static_cxx_wrapper = static_dir.join("raven-c++");
+    wrapper::write_cxx_wrapper(&static_cxx_wrapper, &static_sysroot)?;
+    let static_toolchain = arch_dir.join("toolchain-static.cmake");
+    wrapper::write_toolchain_cmake(
+        &static_toolchain,
+        &options.arch,
+        cmake_system_name(options.host_alias),
+        &static_wrapper,
+        &static_sysroot,
+        &[],
+        LinkMode::Static,
+    )?;
     let index = SymbolIndex::load(&options.symbols)?;
     let ctx = BuildContext {
+        root: std::env::current_dir()?,
         arch: options.arch.clone(),
         triple: triple(&options.arch).unwrap_or_default(),
         build_triple: build_triple.to_string(),
         wrapper: wrapper.clone(),
+        cxx_wrapper,
         ar: tools.ar.clone(),
         ranlib: tools.ranlib.clone(),
         make: tools.make.clone(),
         host_cc: tools.host_cc.clone(),
         sysroot: options.sysroot.clone(),
         toolchain_cmake: toolchain,
+        static_toolchain_cmake: static_toolchain,
+        static_sysroot,
         host_alias: options.host_alias,
+        link: options.link,
     };
     let selected_names: BTreeSet<&str> = selection
         .iter()
@@ -584,6 +900,10 @@ fn run_build(
         let mut built = std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for package in &chosen {
+                let dep_dests =
+                    dependency_dests(package, &options.out.join(&options.arch), &results);
+                let dep_prefixes =
+                    dependency_prefixes(package, &options.out.join(&options.arch), &results);
                 handles.push(scope.spawn(move || {
                     let blocked = package.needs.iter().find(|need| {
                         selected_ref.contains(need.as_str())
@@ -592,14 +912,37 @@ fn run_build(
                                 .is_some_and(|result| result.is_built())
                     });
                     if let Some(need) = blocked {
-                        return Ok(PackageResult::new(
+                        return PackageResult::new(
                             package.n,
                             &package.name,
                             &package.version,
                             &format!("blocked-by:{need}"),
-                        ));
+                        );
                     }
-                    build_one(package, options, tools, ctx_ref, index_ref)
+                    match build_one(
+                        package,
+                        options,
+                        tools,
+                        ctx_ref,
+                        index_ref,
+                        &dep_dests,
+                        &dep_prefixes,
+                    ) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            let mut result = PackageResult::new(
+                                package.n,
+                                &package.name,
+                                &package.version,
+                                "failed",
+                            );
+                            result.failure = Some(libc_world::model::Failure {
+                                class: "other".to_string(),
+                                detail: format!("{error:#}"),
+                            });
+                            result
+                        }
+                    }
                 }));
             }
             handles
@@ -612,7 +955,7 @@ fn run_build(
         drop(chosen);
         pending.retain(|package| !chosen_names.contains(&package.name));
         for joined in built.drain(..) {
-            let result = joined.map_err(|_| anyhow::anyhow!("a build worker panicked"))??;
+            let result = joined.map_err(|_| anyhow::anyhow!("a build worker panicked"))?;
             report::write_result(&options.results, &options.arch, &result)?;
             results.insert(result.name.clone(), result);
         }
@@ -638,10 +981,30 @@ fn build_one(
     tools: &Tools,
     ctx: &BuildContext,
     index: &SymbolIndex,
+    deps: &[PathBuf],
+    dep_prefixes: &[(String, PathBuf)],
 ) -> Result<PackageResult> {
     let mut result = PackageResult::new(package.n, &package.name, &package.version, "placeholder");
-    result.host_alias = options.host_alias.as_str().to_string();
-    result.link = options.link.as_str().to_string();
+    // The row may pin the configure host (a package with a real BSD path); report the host that
+    // configure actually received, not only the CLI default.
+    let effective_host = package
+        .host_alias
+        .as_deref()
+        .and_then(HostAlias::parse)
+        .unwrap_or(options.host_alias);
+    result.host_alias = effective_host.as_str().to_string();
+    // The Raven Rust target is static-only; a `ca` row links the static sysroot libc even
+    // when the CLI asks for the C default link mode. A row may also record its own rescue.
+    let row_link = if package.build == "ca" {
+        LinkMode::Static
+    } else {
+        package
+            .link
+            .as_deref()
+            .and_then(LinkMode::parse)
+            .unwrap_or(options.link)
+    };
+    result.link = row_link.as_str().to_string();
     if package.version == "PLACEHOLDER" {
         result.failure = Some(libc_world::model::Failure {
             class: "placeholder".to_string(),
@@ -661,7 +1024,14 @@ fn build_one(
     fs::create_dir_all(&dest)?;
     fs::create_dir_all(&log)?;
 
-    let tarball_path = options.tarballs.join(&package.tarball);
+    let tarball_path = match &options.packages {
+        Some(directory) => {
+            packages::resolve(directory, package)
+                .with_context(|| format!("package input for `{}`", package.name))?
+                .archive
+        }
+        None => options.tarballs.join(&package.tarball),
+    };
     if !tarball_path.is_file() {
         result.status = "tarball-missing".to_string();
         result.failure = Some(libc_world::model::Failure {
@@ -688,9 +1058,47 @@ fn build_one(
         });
         return Ok(result);
     }
-    tarball::extract(&tools.tar, &tarball_path, &src)?;
+    tarball::extract(
+        &tools.tar,
+        &tarball_path,
+        &src,
+        tarball::has_single_root(&entries),
+    )?;
+    if let Some(name) = &package.source_archive {
+        let nested = tarball::nested_archive(&src, name)
+            .with_context(|| format!("nested source archive for `{}`", package.name))?;
+        let nested_entries = tarball::list(&tools.tar, &nested)?;
+        if let Err(problem) = tarball::check(&nested_entries) {
+            result.status = problem.status().to_string();
+            result.failure = Some(libc_world::model::Failure {
+                class: problem.status().to_string(),
+                detail: problem.reason().to_string(),
+            });
+            return Ok(result);
+        }
+        tarball::extract(
+            &tools.tar,
+            &nested,
+            &src,
+            tarball::has_single_root(&nested_entries),
+        )?;
+    }
+    if let Some(overlay) = &package.overlay {
+        let overlay_path = match &options.packages {
+            Some(directory) => packages::resolve_extra(&directory.join(&package.name), overlay)
+                .with_context(|| format!("package overlay for `{}`", package.name))?,
+            None => options.tarballs.join(overlay),
+        };
+        let overlay_entries = tarball::list(&tools.tar, &overlay_path)?;
+        tarball::extract(
+            &tools.tar,
+            &overlay_path,
+            &src,
+            tarball::has_single_root(&overlay_entries),
+        )?;
+    }
 
-    let patch_dir = std::path::Path::new("tools/libc-world/patches").join(&package.name);
+    let patch_dir = std::path::absolute(Path::new("tools/libc-world/patches"))?.join(&package.name);
     let applied = patches::apply_all(&tools.patch, &patch_dir, &src)?;
     let counts = patches::account(&applied);
     result.libc_patches = counts.libc;
@@ -714,7 +1122,44 @@ fn build_one(
         .map(|(flag, _)| flag.clone())
         .collect();
 
-    let steps = match builders::plan(&package.build, package, ctx, &src, &build, &dest) {
+    let mut local_ctx = ctx.clone();
+    local_ctx.link = row_link;
+    if row_link == LinkMode::Static && options.link != LinkMode::Static {
+        // The static rescue uses the matching C/C++ driver pair and toolchain file.
+        let arch_dir = ctx
+            .wrapper
+            .parent()
+            .and_then(|bin| bin.parent())
+            .unwrap_or_else(|| Path::new("."));
+        let static_dir = arch_dir.join("bin-static");
+        local_ctx.wrapper = static_dir.join("raven-cc");
+        local_ctx.cxx_wrapper = static_dir.join("raven-c++");
+        local_ctx.toolchain_cmake = ctx.static_toolchain_cmake.clone();
+        local_ctx.sysroot = ctx.static_sysroot.clone();
+    }
+    if package.build == "cm" && !deps.is_empty() {
+        let toolchain = package_dir.join("toolchain.cmake");
+        wrapper::write_toolchain_cmake(
+            &toolchain,
+            &options.arch,
+            cmake_system_name(options.host_alias),
+            &local_ctx.wrapper,
+            &local_ctx.sysroot,
+            deps,
+            row_link,
+        )?;
+        local_ctx.toolchain_cmake = toolchain;
+    }
+    let ctx = &local_ctx;
+    let steps = match builders::plan(
+        &package.build,
+        package,
+        ctx,
+        &src,
+        &build,
+        &dest,
+        dep_prefixes,
+    ) {
         Ok(steps) => steps,
         Err(error) => {
             result.status = "skipped".to_string();
@@ -728,7 +1173,7 @@ fn build_one(
     if package.build == "kc" && !package.config_lines.is_empty() {
         builders::apply_config_lines(&src, &package.config_lines)?;
     }
-    let env = step_environment(package, options, tools, ctx, &log, &dest);
+    let env = step_environment(package, options, tools, ctx, &log, &dest, deps);
     let mut logs = Vec::new();
     let mut timed_out = false;
     for planned in &steps {
@@ -753,11 +1198,14 @@ fn build_one(
             break;
         }
     }
+    if !timed_out && logs.iter().all(|log| matches!(log.exit, Some(0))) {
+        strip_libtool_archives(&dest)?;
+    }
     let extraction = extract::scan(
         &tools.nm,
-        &[src.clone(), build.clone(), dest.clone()],
+        &scan_roots(package, &src, &build, &dest),
         &options.arch,
-        &options.sysroot,
+        &ctx.sysroot,
         &log,
     )?;
     result.undefined_symbols = u32::try_from(extraction.undefined.len()).unwrap_or(u32::MAX);
@@ -824,6 +1272,71 @@ fn build_one(
     Ok(result)
 }
 
+/// Built dependency trees to stage: those built in this invocation and those whose `dest`
+/// tree already exists from an earlier invocation.
+fn dependency_dests(
+    package: &Package,
+    arch_dir: &Path,
+    results: &std::collections::BTreeMap<String, PackageResult>,
+) -> Vec<PathBuf> {
+    package
+        .needs
+        .iter()
+        .filter_map(|need| {
+            let dest = arch_dir.join(need).join("dest");
+            if results.contains_key(need.as_str()) || dest.is_dir() {
+                Some(dest)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Staged dependency prefixes for `{dep:NAME}` configure placeholders, keyed by package name.
+fn dependency_prefixes(
+    package: &Package,
+    arch_dir: &Path,
+    results: &std::collections::BTreeMap<String, PackageResult>,
+) -> Vec<(String, PathBuf)> {
+    package
+        .needs
+        .iter()
+        .filter_map(|need| {
+            let dest = arch_dir.join(need).join("dest");
+            if results.contains_key(need.as_str()) || dest.is_dir() {
+                Some((need.clone(), dest.join("usr")))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// A `pkg-config` wrapper that adds `--static` only for a static build, so both
+/// shell invocations and build scripts that exec the variable as a program get the
+/// `Libs.private` entries there. A bare `pkg-config --static` value breaks
+/// crates that exec the variable as a program. The dynamic wave must not ask
+/// pkg-config for static link lines; it uses the shared `.pc` metadata.
+fn pkg_config_wrapper(log: &Path, real: &str, link: LinkMode) -> String {
+    if link == LinkMode::Dynamic {
+        return real.to_string();
+    }
+    let Some(directory) = log.parent() else {
+        return format!("{real} --static");
+    };
+    let path = directory.join("pkg-config-static");
+    let script = format!("#!/bin/sh\nexec {real} --static \"$@\"\n");
+    if fs::write(&path, script).is_err() {
+        return format!("{real} --static");
+    }
+    use std::os::unix::fs::PermissionsExt;
+    if fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).is_err() {
+        return format!("{real} --static");
+    }
+    path.display().to_string()
+}
+
 fn step_environment(
     package: &Package,
     options: &BuildOptions,
@@ -831,28 +1344,114 @@ fn step_environment(
     ctx: &BuildContext,
     log: &Path,
     dest: &Path,
+    deps: &[PathBuf],
 ) -> Vec<(String, String)> {
-    vec![
+    let mut includes: Vec<String> = Vec::new();
+    if let Some(packages) = &options.packages {
+        let package_headers = packages.join(&package.name).join("include");
+        if package_headers.is_dir() {
+            // A package may ship its own build-time header set (for example the Linux UAPI
+            // headers a Linux-only tool includes); it is external package input, not a libc
+            // contract.
+            includes.push(format!("-isystem {}", package_headers.display()));
+        }
+    }
+    includes.extend(
+        deps.iter()
+            .map(|dep| format!("-I{}/usr/include", dep.display())),
+    );
+    let library_paths: Vec<String> = deps
+        .iter()
+        .flat_map(|dep| {
+            [
+                format!("-L{}/usr/lib", dep.display()),
+                format!("-L{}/usr/lib64", dep.display()),
+            ]
+        })
+        .collect();
+    let pkg_paths: Vec<String> = deps
+        .iter()
+        .flat_map(|dep| {
+            [
+                format!("{}/usr/lib/pkgconfig", dep.display()),
+                format!("{}/usr/lib64/pkgconfig", dep.display()),
+            ]
+        })
+        .collect();
+    let prefixes: Vec<String> = deps
+        .iter()
+        .map(|dep| format!("{}/usr", dep.display()))
+        .collect();
+    let includes_cmake: Vec<String> = deps
+        .iter()
+        .map(|dep| format!("{}/usr/include", dep.display()))
+        .collect();
+    let libraries_cmake: Vec<String> = deps
+        .iter()
+        .flat_map(|dep| {
+            [
+                format!("{}/usr/lib", dep.display()),
+                format!("{}/usr/lib64", dep.display()),
+            ]
+        })
+        .collect();
+    let mut env = vec![
         ("PATH".to_string(), tools.path.clone()),
         ("CC".to_string(), ctx.wrapper.display().to_string()),
-        ("AR".to_string(), tools.ar.clone()),
-        ("RANLIB".to_string(), tools.ranlib.clone()),
+        ("CXX".to_string(), ctx.cxx_wrapper.display().to_string()),
+        (
+            "CC_FOR_TARGET".to_string(),
+            ctx.wrapper.display().to_string(),
+        ),
+        (
+            "CXX_FOR_TARGET".to_string(),
+            ctx.cxx_wrapper.display().to_string(),
+        ),
+        ("CC_FOR_BUILD".to_string(), tools.host_cc.clone()),
+        ("CXX_FOR_BUILD".to_string(), tools.host_cxx.clone()),
+        ("HOST_CC".to_string(), tools.host_cc.clone()),
         ("NM".to_string(), tools.nm.clone()),
         ("STRIP".to_string(), tools.strip.clone()),
         ("RAVEN_WORLD_LOG".to_string(), log.display().to_string()),
-        ("CFLAGS".to_string(), String::new()),
-        ("LDFLAGS".to_string(), String::new()),
         (
-            "PKG_CONFIG_LIBDIR".to_string(),
-            options
-                .sysroot
-                .join("usr/lib/pkgconfig")
-                .display()
+            "CFLAGS".to_string(),
+            [includes.join(" "), package.cflags.join(" ")]
+                .join(" ")
+                .trim()
                 .to_string(),
         ),
         (
-            "PKG_CONFIG_SYSROOT_DIR".to_string(),
-            options.sysroot.display().to_string(),
+            "CPPFLAGS".to_string(),
+            [includes.join(" "), package.cflags.join(" ")]
+                .join(" ")
+                .trim()
+                .to_string(),
+        ),
+        (
+            "CXXFLAGS".to_string(),
+            [includes.join(" "), package.cflags.join(" ")]
+                .join(" ")
+                .trim()
+                .to_string(),
+        ),
+        ("LDFLAGS".to_string(), library_paths.join(" ")),
+        ("PKG_CONFIG_PATH".to_string(), pkg_paths.join(":")),
+        // The gate links static archives, so pkg-config must report the
+        // Libs.private entries (for example libxml2's -lz -llzma) as well.
+        (
+            "PKG_CONFIG".to_string(),
+            pkg_config_wrapper(log, &tools.pkg_config, ctx.link),
+        ),
+        ("CMAKE_PREFIX_PATH".to_string(), prefixes.join(":")),
+        ("CMAKE_INCLUDE_PATH".to_string(), includes_cmake.join(":")),
+        ("CMAKE_LIBRARY_PATH".to_string(), libraries_cmake.join(":")),
+        // Staged dependency .pc files carry absolute target prefixes. Setting
+        // PKG_CONFIG_SYSROOT_DIR would prepend the sysroot to those absolute
+        // paths and break them. Sysroot .pc files use /usr prefixes, which the
+        // compiler already maps through --sysroot; the variable stays unset.
+        (
+            "PKG_CONFIG_LIBDIR".to_string(),
+            ctx.sysroot.join("usr/lib/pkgconfig").display().to_string(),
         ),
         (
             "HOME".to_string(),
@@ -866,8 +1465,56 @@ fn step_environment(
         ),
         ("TZ".to_string(), "UTC".to_string()),
         ("LC_ALL".to_string(), "C".to_string()),
+        ("MAKEINFO".to_string(), "true".to_string()),
+        // The target cannot execute locale probes; these are gnulib's documented
+        // "no usable locale" answers, not a libc capability claim.
+        ("gt_cv_locale_fr".to_string(), "none".to_string()),
+        ("gt_cv_locale_fr_utf8".to_string(), "none".to_string()),
+        ("gt_cv_locale_ja".to_string(), "none".to_string()),
+        ("gt_cv_locale_zh_CN".to_string(), "none".to_string()),
+        ("gt_cv_locale_tr_utf8".to_string(), "none".to_string()),
+        ("gt_cv_locale_en_utf8".to_string(), "none".to_string()),
         ("DESTDIR".to_string(), dest.display().to_string()),
-    ]
+    ];
+    if let Some(openssl) = deps.iter().find(|dep| {
+        dep.parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "openssl")
+    }) {
+        env.push((
+            "OPENSSL_ROOT_DIR".to_string(),
+            openssl.join("usr").display().to_string(),
+        ));
+    }
+    // Make-based source trees such as lua spell `AR` with the archive operation (`ar rcu`);
+    // overriding it with a bare path drops the operation. Leave their defaults, which use the
+    // host `ar` (the archive container is architecture-neutral). Autoconf/CMake get the LLVM
+    // tools explicitly.
+    if package.build != "mk" {
+        env.push(("AR".to_string(), tools.ar.clone()));
+        env.push(("RANLIB".to_string(), tools.ranlib.clone()));
+    }
+    target_tool_overrides(&mut env, |key| std::env::var(key).ok());
+    env
+}
+
+/// A package may supply a GCC build compiler that runs on the build machine (the
+/// Canadian-cross build compiler); its target-tool variables override the
+/// default wrappers for every step of that package.
+fn target_tool_overrides(env: &mut Vec<(String, String)>, lookup: impl Fn(&str) -> Option<String>) {
+    for key in [
+        "CC_FOR_TARGET",
+        "CXX_FOR_TARGET",
+        "GCC_FOR_TARGET",
+        "GFORTRAN_FOR_TARGET",
+        "F77_FOR_TARGET",
+        "FC_FOR_TARGET",
+        "OBJC_FOR_TARGET",
+    ] {
+        if let Some(value) = lookup(key) {
+            env.push((key.to_string(), value));
+        }
+    }
 }
 
 fn execute_step(
@@ -890,6 +1537,16 @@ fn execute_step(
     run::run(&spec)
 }
 
+/// Roots for the symbol scan. A CMake monorepo build stages only its install
+/// tree; walking the whole LLVM source tree for objects is pointless and slow.
+fn scan_roots(package: &Package, src: &Path, build: &Path, dest: &Path) -> Vec<PathBuf> {
+    if package.cmake_source.is_some() {
+        vec![dest.to_path_buf()]
+    } else {
+        vec![src.to_path_buf(), build.to_path_buf(), dest.to_path_buf()]
+    }
+}
+
 fn directory_size(directory: &Path) -> Result<u64> {
     let mut total = 0u64;
     if !directory.is_dir() {
@@ -905,6 +1562,32 @@ fn directory_size(directory: &Path) -> Result<u64> {
         }
     }
     Ok(total)
+}
+
+/// Remove libtool `.la` archives from a staged install.
+///
+/// A package installs with `--prefix=/usr` and `DESTDIR=<dest>`, so a staged
+/// `.la` still names `/usr/lib` as its libdir. A dependent libtool then resolves
+/// that to a missing host file instead of the staged archive. The build link mode
+/// is static, which needs only the `.a`, so the archive records are dropped.
+fn strip_libtool_archives(dest: &Path) -> Result<()> {
+    for directory in [dest.join("usr/lib"), dest.join("usr/lib64")] {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", directory.display()));
+            }
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.is_file() && path.extension().is_some_and(|extension| extension == "la") {
+                fs::remove_file(&path)
+                    .with_context(|| format!("cannot remove {}", path.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

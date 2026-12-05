@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S799-R01/R03: the aarch64 release image on QEMU `virt` must qualify the pool from virtio-rng
+# before services start, boot with every required service up and no `EAGAIN`, and reach the
+# getty login plus the brush prompt. The same case runs at 1/2/4 vCPUs via RAVEN_QT_SMP.
+
+name = "entropy-qemu-release"
+arch = "aarch64"
+profile = "release"
+timeout_secs = 420
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.0",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^entropy: source=virtio$'
+unordered = true
+
+[[expect]]
+regex = '^\d+\.\d+\s+randd\s+ok$'
+unordered = true
+
+[[expect]]
+regex = '^\d+\.\d+\s+ssh-hostkeys\s+ok$'
+unordered = true
+
+[[expect]]
+regex = '^\d+\.\d+\s+sshd\s+ok$'
+unordered = true
+
+[[expect]]
+regex = '^svcd: getty up$'
+unordered = true
+
+[[expect]]
+regex = '^R A V E N   B S D$'
+
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 aarch64$'
+
+[[expect]]
+regex = '(?i)^.*login:'
+
+[[expect]]
+regex = '(?i)^password:'
+
+[[expect]]
+regex = '^RavenBSD 0\.1\.0'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|resource temporarily unavailable|entropy: source=(weak|none)|entropy: virtio (timeout|failed)|getty failed'
+
+[[step]]
+wait = '(?i)^.*login:'
+timeout_secs = 300
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password:'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^RavenBSD 0\.1\.0'
+timeout_secs = 300

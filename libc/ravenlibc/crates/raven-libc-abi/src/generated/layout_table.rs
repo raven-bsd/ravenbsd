@@ -14,6 +14,7 @@ use crate::generated::structs::Flock;
 use crate::generated::structs::Group;
 use crate::generated::structs::Iovec;
 use crate::generated::structs::Itimerspec;
+use crate::generated::structs::Mmsghdr;
 use crate::generated::structs::Msghdr;
 use crate::generated::structs::Passwd;
 use crate::generated::structs::Pollfd;
@@ -24,6 +25,7 @@ use crate::generated::structs::SiginfoT;
 use crate::generated::structs::Sockaddr;
 use crate::generated::structs::SockaddrIn;
 use crate::generated::structs::SockaddrIn6;
+use crate::generated::structs::SockaddrStorage;
 use crate::generated::structs::SockaddrUn;
 use crate::generated::structs::StackT;
 use crate::generated::structs::Stat;
@@ -125,14 +127,19 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 8,
             },
             FieldLayout {
-                name: "st_mode",
-                offset: core::mem::offset_of!(Stat, st_mode),
-                size: 4,
-            },
-            FieldLayout {
                 name: "st_nlink",
                 offset: core::mem::offset_of!(Stat, st_nlink),
-                size: 4,
+                size: 8,
+            },
+            FieldLayout {
+                name: "st_mode",
+                offset: core::mem::offset_of!(Stat, st_mode),
+                size: 2,
+            },
+            FieldLayout {
+                name: "st_bsdflags",
+                offset: core::mem::offset_of!(Stat, st_bsdflags),
+                size: 2,
             },
             FieldLayout {
                 name: "st_uid",
@@ -145,33 +152,13 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 4,
             },
             FieldLayout {
+                name: "st_padding1",
+                offset: core::mem::offset_of!(Stat, st_padding1),
+                size: 4,
+            },
+            FieldLayout {
                 name: "st_rdev",
                 offset: core::mem::offset_of!(Stat, st_rdev),
-                size: 8,
-            },
-            FieldLayout {
-                name: "__pad1",
-                offset: core::mem::offset_of!(Stat, __pad1),
-                size: 8,
-            },
-            FieldLayout {
-                name: "st_size",
-                offset: core::mem::offset_of!(Stat, st_size),
-                size: 8,
-            },
-            FieldLayout {
-                name: "st_blksize",
-                offset: core::mem::offset_of!(Stat, st_blksize),
-                size: 4,
-            },
-            FieldLayout {
-                name: "__pad2",
-                offset: core::mem::offset_of!(Stat, __pad2),
-                size: 4,
-            },
-            FieldLayout {
-                name: "st_blocks",
-                offset: core::mem::offset_of!(Stat, st_blocks),
                 size: 8,
             },
             FieldLayout {
@@ -190,9 +177,44 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 16,
             },
             FieldLayout {
-                name: "__unused",
-                offset: core::mem::offset_of!(Stat, __unused),
+                name: "st_birthtim",
+                offset: core::mem::offset_of!(Stat, st_birthtim),
+                size: 16,
+            },
+            FieldLayout {
+                name: "st_size",
+                offset: core::mem::offset_of!(Stat, st_size),
                 size: 8,
+            },
+            FieldLayout {
+                name: "st_blocks",
+                offset: core::mem::offset_of!(Stat, st_blocks),
+                size: 8,
+            },
+            FieldLayout {
+                name: "st_blksize",
+                offset: core::mem::offset_of!(Stat, st_blksize),
+                size: 4,
+            },
+            FieldLayout {
+                name: "st_flags",
+                offset: core::mem::offset_of!(Stat, st_flags),
+                size: 4,
+            },
+            FieldLayout {
+                name: "st_gen",
+                offset: core::mem::offset_of!(Stat, st_gen),
+                size: 8,
+            },
+            FieldLayout {
+                name: "st_filerev",
+                offset: core::mem::offset_of!(Stat, st_filerev),
+                size: 8,
+            },
+            FieldLayout {
+                name: "st_spare",
+                offset: core::mem::offset_of!(Stat, st_spare),
+                size: 72,
             },
         ],
     },
@@ -203,8 +225,8 @@ pub const STRUCTS: &[StructLayout] = &[
         align: core::mem::align_of::<Dirent>(),
         fields: &[
             FieldLayout {
-                name: "d_ino",
-                offset: core::mem::offset_of!(Dirent, d_ino),
+                name: "d_fileno",
+                offset: core::mem::offset_of!(Dirent, d_fileno),
                 size: 8,
             },
             FieldLayout {
@@ -223,6 +245,21 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 1,
             },
             FieldLayout {
+                name: "d_pad0",
+                offset: core::mem::offset_of!(Dirent, d_pad0),
+                size: 1,
+            },
+            FieldLayout {
+                name: "d_namlen",
+                offset: core::mem::offset_of!(Dirent, d_namlen),
+                size: 2,
+            },
+            FieldLayout {
+                name: "d_pad1",
+                offset: core::mem::offset_of!(Dirent, d_pad1),
+                size: 2,
+            },
+            FieldLayout {
                 name: "d_name",
                 offset: core::mem::offset_of!(Dirent, d_name),
                 size: 256,
@@ -236,9 +273,14 @@ pub const STRUCTS: &[StructLayout] = &[
         align: core::mem::align_of::<Sockaddr>(),
         fields: &[
             FieldLayout {
+                name: "sa_len",
+                offset: core::mem::offset_of!(Sockaddr, sa_len),
+                size: 1,
+            },
+            FieldLayout {
                 name: "sa_family",
                 offset: core::mem::offset_of!(Sockaddr, sa_family),
-                size: 2,
+                size: 1,
             },
             FieldLayout {
                 name: "sa_data",
@@ -254,9 +296,14 @@ pub const STRUCTS: &[StructLayout] = &[
         align: core::mem::align_of::<SockaddrIn>(),
         fields: &[
             FieldLayout {
+                name: "sin_len",
+                offset: core::mem::offset_of!(SockaddrIn, sin_len),
+                size: 1,
+            },
+            FieldLayout {
                 name: "sin_family",
                 offset: core::mem::offset_of!(SockaddrIn, sin_family),
-                size: 2,
+                size: 1,
             },
             FieldLayout {
                 name: "sin_port",
@@ -282,9 +329,14 @@ pub const STRUCTS: &[StructLayout] = &[
         align: core::mem::align_of::<SockaddrIn6>(),
         fields: &[
             FieldLayout {
+                name: "sin6_len",
+                offset: core::mem::offset_of!(SockaddrIn6, sin6_len),
+                size: 1,
+            },
+            FieldLayout {
                 name: "sin6_family",
                 offset: core::mem::offset_of!(SockaddrIn6, sin6_family),
-                size: 2,
+                size: 1,
             },
             FieldLayout {
                 name: "sin6_port",
@@ -315,14 +367,19 @@ pub const STRUCTS: &[StructLayout] = &[
         align: core::mem::align_of::<SockaddrUn>(),
         fields: &[
             FieldLayout {
+                name: "sun_len",
+                offset: core::mem::offset_of!(SockaddrUn, sun_len),
+                size: 1,
+            },
+            FieldLayout {
                 name: "sun_family",
                 offset: core::mem::offset_of!(SockaddrUn, sun_family),
-                size: 2,
+                size: 1,
             },
             FieldLayout {
                 name: "sun_path",
                 offset: core::mem::offset_of!(SockaddrUn, sun_path),
-                size: 108,
+                size: 104,
             },
         ],
     },
@@ -353,11 +410,6 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 4,
             },
             FieldLayout {
-                name: "__pad1",
-                offset: core::mem::offset_of!(Msghdr, __pad1),
-                size: 4,
-            },
-            FieldLayout {
                 name: "msg_control",
                 offset: core::mem::offset_of!(Msghdr, msg_control),
                 size: 8,
@@ -368,14 +420,27 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 4,
             },
             FieldLayout {
-                name: "__pad2",
-                offset: core::mem::offset_of!(Msghdr, __pad2),
-                size: 4,
-            },
-            FieldLayout {
                 name: "msg_flags",
                 offset: core::mem::offset_of!(Msghdr, msg_flags),
                 size: 4,
+            },
+        ],
+    },
+    StructLayout {
+        name: "mmsghdr",
+        c_name: "struct mmsghdr",
+        size: core::mem::size_of::<Mmsghdr>(),
+        align: core::mem::align_of::<Mmsghdr>(),
+        fields: &[
+            FieldLayout {
+                name: "msg_hdr",
+                offset: core::mem::offset_of!(Mmsghdr, msg_hdr),
+                size: 48,
+            },
+            FieldLayout {
+                name: "msg_len",
+                offset: core::mem::offset_of!(Mmsghdr, msg_len),
+                size: 8,
             },
         ],
     },
@@ -388,11 +453,6 @@ pub const STRUCTS: &[StructLayout] = &[
             FieldLayout {
                 name: "cmsg_len",
                 offset: core::mem::offset_of!(Cmsghdr, cmsg_len),
-                size: 4,
-            },
-            FieldLayout {
-                name: "__pad1",
-                offset: core::mem::offset_of!(Cmsghdr, __pad1),
                 size: 4,
             },
             FieldLayout {
@@ -439,19 +499,52 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 4,
             },
             FieldLayout {
-                name: "ai_addr",
-                offset: core::mem::offset_of!(Addrinfo, ai_addr),
+                name: "ai_canonname",
+                offset: core::mem::offset_of!(Addrinfo, ai_canonname),
                 size: 8,
             },
             FieldLayout {
-                name: "ai_canonname",
-                offset: core::mem::offset_of!(Addrinfo, ai_canonname),
+                name: "ai_addr",
+                offset: core::mem::offset_of!(Addrinfo, ai_addr),
                 size: 8,
             },
             FieldLayout {
                 name: "ai_next",
                 offset: core::mem::offset_of!(Addrinfo, ai_next),
                 size: 8,
+            },
+        ],
+    },
+    StructLayout {
+        name: "sockaddr_storage",
+        c_name: "struct sockaddr_storage",
+        size: core::mem::size_of::<SockaddrStorage>(),
+        align: core::mem::align_of::<SockaddrStorage>(),
+        fields: &[
+            FieldLayout {
+                name: "ss_len",
+                offset: core::mem::offset_of!(SockaddrStorage, ss_len),
+                size: 1,
+            },
+            FieldLayout {
+                name: "ss_family",
+                offset: core::mem::offset_of!(SockaddrStorage, ss_family),
+                size: 1,
+            },
+            FieldLayout {
+                name: "__ss_pad1",
+                offset: core::mem::offset_of!(SockaddrStorage, __ss_pad1),
+                size: 6,
+            },
+            FieldLayout {
+                name: "__ss_align",
+                offset: core::mem::offset_of!(SockaddrStorage, __ss_align),
+                size: 8,
+            },
+            FieldLayout {
+                name: "__ss_pad2",
+                offset: core::mem::offset_of!(SockaddrStorage, __ss_pad2),
+                size: 112,
             },
         ],
     },
@@ -661,32 +754,27 @@ pub const STRUCTS: &[StructLayout] = &[
             FieldLayout {
                 name: "sysname",
                 offset: core::mem::offset_of!(Utsname, sysname),
-                size: 65,
+                size: 256,
             },
             FieldLayout {
                 name: "nodename",
                 offset: core::mem::offset_of!(Utsname, nodename),
-                size: 65,
+                size: 256,
             },
             FieldLayout {
                 name: "release",
                 offset: core::mem::offset_of!(Utsname, release),
-                size: 65,
+                size: 256,
             },
             FieldLayout {
                 name: "version",
                 offset: core::mem::offset_of!(Utsname, version),
-                size: 65,
+                size: 256,
             },
             FieldLayout {
                 name: "machine",
                 offset: core::mem::offset_of!(Utsname, machine),
-                size: 65,
-            },
-            FieldLayout {
-                name: "domainname",
-                offset: core::mem::offset_of!(Utsname, domainname),
-                size: 65,
+                size: 256,
             },
         ],
     },
@@ -801,23 +889,18 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 4,
             },
             FieldLayout {
-                name: "c_line",
-                offset: core::mem::offset_of!(Termios, c_line),
-                size: 1,
-            },
-            FieldLayout {
                 name: "c_cc",
                 offset: core::mem::offset_of!(Termios, c_cc),
-                size: 32,
+                size: 20,
             },
             FieldLayout {
-                name: "__c_ispeed",
-                offset: core::mem::offset_of!(Termios, __c_ispeed),
+                name: "c_ispeed",
+                offset: core::mem::offset_of!(Termios, c_ispeed),
                 size: 4,
             },
             FieldLayout {
-                name: "__c_ospeed",
-                offset: core::mem::offset_of!(Termios, __c_ospeed),
+                name: "c_ospeed",
+                offset: core::mem::offset_of!(Termios, c_ospeed),
                 size: 4,
             },
         ],
@@ -829,18 +912,8 @@ pub const STRUCTS: &[StructLayout] = &[
         align: core::mem::align_of::<Statvfs>(),
         fields: &[
             FieldLayout {
-                name: "f_bsize",
-                offset: core::mem::offset_of!(Statvfs, f_bsize),
-                size: 8,
-            },
-            FieldLayout {
-                name: "f_frsize",
-                offset: core::mem::offset_of!(Statvfs, f_frsize),
-                size: 8,
-            },
-            FieldLayout {
-                name: "f_blocks",
-                offset: core::mem::offset_of!(Statvfs, f_blocks),
+                name: "f_bavail",
+                offset: core::mem::offset_of!(Statvfs, f_bavail),
                 size: 8,
             },
             FieldLayout {
@@ -849,18 +922,8 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 8,
             },
             FieldLayout {
-                name: "f_bavail",
-                offset: core::mem::offset_of!(Statvfs, f_bavail),
-                size: 8,
-            },
-            FieldLayout {
-                name: "f_files",
-                offset: core::mem::offset_of!(Statvfs, f_files),
-                size: 8,
-            },
-            FieldLayout {
-                name: "f_ffree",
-                offset: core::mem::offset_of!(Statvfs, f_ffree),
+                name: "f_blocks",
+                offset: core::mem::offset_of!(Statvfs, f_blocks),
                 size: 8,
             },
             FieldLayout {
@@ -869,8 +932,18 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 8,
             },
             FieldLayout {
-                name: "f_fsid",
-                offset: core::mem::offset_of!(Statvfs, f_fsid),
+                name: "f_ffree",
+                offset: core::mem::offset_of!(Statvfs, f_ffree),
+                size: 8,
+            },
+            FieldLayout {
+                name: "f_files",
+                offset: core::mem::offset_of!(Statvfs, f_files),
+                size: 8,
+            },
+            FieldLayout {
+                name: "f_bsize",
+                offset: core::mem::offset_of!(Statvfs, f_bsize),
                 size: 8,
             },
             FieldLayout {
@@ -879,19 +952,19 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 8,
             },
             FieldLayout {
-                name: "f_namemax",
-                offset: core::mem::offset_of!(Statvfs, f_namemax),
+                name: "f_frsize",
+                offset: core::mem::offset_of!(Statvfs, f_frsize),
                 size: 8,
             },
             FieldLayout {
-                name: "f_type",
-                offset: core::mem::offset_of!(Statvfs, f_type),
-                size: 4,
+                name: "f_fsid",
+                offset: core::mem::offset_of!(Statvfs, f_fsid),
+                size: 8,
             },
             FieldLayout {
-                name: "__reserved",
-                offset: core::mem::offset_of!(Statvfs, __reserved),
-                size: 20,
+                name: "f_namemax",
+                offset: core::mem::offset_of!(Statvfs, f_namemax),
+                size: 8,
             },
         ],
     },
@@ -922,6 +995,16 @@ pub const STRUCTS: &[StructLayout] = &[
                 size: 4,
             },
             FieldLayout {
+                name: "pw_change",
+                offset: core::mem::offset_of!(Passwd, pw_change),
+                size: 8,
+            },
+            FieldLayout {
+                name: "pw_class",
+                offset: core::mem::offset_of!(Passwd, pw_class),
+                size: 8,
+            },
+            FieldLayout {
                 name: "pw_gecos",
                 offset: core::mem::offset_of!(Passwd, pw_gecos),
                 size: 8,
@@ -935,6 +1018,16 @@ pub const STRUCTS: &[StructLayout] = &[
                 name: "pw_shell",
                 offset: core::mem::offset_of!(Passwd, pw_shell),
                 size: 8,
+            },
+            FieldLayout {
+                name: "pw_expire",
+                offset: core::mem::offset_of!(Passwd, pw_expire),
+                size: 8,
+            },
+            FieldLayout {
+                name: "pw_fields",
+                offset: core::mem::offset_of!(Passwd, pw_fields),
+                size: 4,
             },
         ],
     },

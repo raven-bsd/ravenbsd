@@ -1,0 +1,14 @@
+Reason: platform: the Raven compiler target is not Linux, but the package is built as the Linux personality and its Linux code paths carry the process, terminal and device interfaces Raven provides
+Class: platform
+diff -ruN a/Makefile.flags b/Makefile.flags
+--- a/Makefile.flags	2026-12-01 00:00:00.000000000 +0100
++++ b/Makefile.flags	2026-12-01 00:00:00.000000000 +0100
+@@ -17,6 +17,8 @@
+ 	$(if $(CONFIG_TIME64),-D_TIME_BITS=64) \
+ 	-DBB_VER=$(squote)$(quote)$(BB_VER)$(quote)$(squote)
+ 
++CPPFLAGS += -D__linux__=1
++
+ CFLAGS += $(call cc-option,-Wall,)
+ CFLAGS += $(call cc-option,-Wshadow,)
+ CFLAGS += $(call cc-option,-Wwrite-strings,)

@@ -3,6 +3,7 @@
 
 # Every value is frozen by doc 14 3.A.2-3.A.6; T4 compiles these asserts.
 
+
 [[constant]]
 name = "PIPE_BUF"
 value = "4096"
@@ -110,7 +111,7 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "EOF"
-value = "-1"
+value = "(-1)"
 headers = ["stdio.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -257,77 +258,77 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_MONOTONIC"
-value = "1"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_PROCESS_CPUTIME_ID"
-value = "2"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_THREAD_CPUTIME_ID"
-value = "3"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_MONOTONIC_RAW"
 value = "4"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
+name = "CLOCK_PROCESS_CPUTIME_ID"
+value = "15"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "CLOCK_THREAD_CPUTIME_ID"
+value = "14"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "CLOCK_MONOTONIC_RAW"
+value = "17"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
 name = "CLOCK_REALTIME_COARSE"
-value = "5"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_MONOTONIC_COARSE"
-value = "6"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_BOOTTIME"
-value = "7"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_REALTIME_ALARM"
-value = "8"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_BOOTTIME_ALARM"
-value = "9"
-headers = ["time.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "CLOCK_SGI_CYCLE"
 value = "10"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
+name = "CLOCK_MONOTONIC_COARSE"
+value = "12"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "CLOCK_BOOTTIME"
+value = "4"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "CLOCK_REALTIME_ALARM"
+value = "18"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "CLOCK_BOOTTIME_ALARM"
+value = "19"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "CLOCK_SGI_CYCLE"
+value = "20"
+headers = ["time.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
 name = "CLOCK_TAI"
-value = "11"
+value = "16"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -348,56 +349,56 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCKS_PER_SEC"
-value = "1000000"
+value = "128L"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_UPTIME"
-value = "CLOCK_BOOTTIME"
+value = "5"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_UPTIME_FAST"
-value = "CLOCK_BOOTTIME"
+value = "8"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_UPTIME_PRECISE"
-value = "CLOCK_BOOTTIME"
+value = "7"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_MONOTONIC_FAST"
-value = "CLOCK_MONOTONIC"
+value = "12"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_MONOTONIC_PRECISE"
-value = "CLOCK_MONOTONIC"
+value = "11"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_REALTIME_FAST"
-value = "CLOCK_REALTIME"
+value = "10"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "CLOCK_REALTIME_PRECISE"
-value = "CLOCK_REALTIME"
+value = "9"
 headers = ["time.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -411,189 +412,210 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MINSIGSTKSZ"
-value = "6144"
+value = "2048"
 headers = ["bits/signum.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
+arches = ["x86_64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "MINSIGSTKSZ"
+value = "4096"
+headers = ["bits/signum.h"]
+arches = ["aarch64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "MINSIGSTKSZ"
+value = "4096"
+headers = ["bits/signum.h"]
+arches = ["riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SIGSTKSZ"
-value = "16384"
+value = "34816"
 headers = ["bits/signum.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
+arches = ["x86_64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
-name = "_NSIG"
-value = "65"
+name = "SIGSTKSZ"
+value = "36864"
 headers = ["bits/signum.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
+arches = ["aarch64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "SIGSTKSZ"
+value = "36864"
+headers = ["bits/signum.h"]
+arches = ["riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SIG_BLOCK"
-value = "0"
+value = "1"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SIG_UNBLOCK"
-value = "1"
+value = "2"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SIG_SETMASK"
-value = "2"
+value = "3"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SA_NOCLDSTOP"
-value = "1"
+value = "0x8"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SA_NOCLDWAIT"
-value = "2"
+value = "0x20"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SA_SIGINFO"
-value = "4"
+value = "0x40"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SA_ONSTACK"
-value = "0x08000000"
+value = "0x1"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SA_RESTART"
-value = "0x10000000"
+value = "0x2"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SA_NODEFER"
-value = "0x40000000"
+value = "0x10"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SA_RESETHAND"
-value = "0x80000000"
+value = "0x4"
 headers = ["bits/signum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_CREAT"
-value = "0100"
+value = "0x200"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_EXCL"
-value = "0200"
+value = "0x800"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NOCTTY"
-value = "0400"
+value = "0x8000"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_TRUNC"
-value = "01000"
+value = "0x400"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_APPEND"
-value = "02000"
+value = "0x8"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NONBLOCK"
-value = "04000"
+value = "0x4"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_DSYNC"
-value = "010000"
+value = "0x1000000"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_SYNC"
-value = "04010000"
+value = "0x80"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_RSYNC"
-value = "04010000"
+value = "0x80"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_DIRECTORY"
-value = "0200000"
+value = "0x20000"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NOFOLLOW"
-value = "0400000"
+value = "0x100"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_CLOEXEC"
-value = "02000000"
+value = "0x100000"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_ASYNC"
-value = "020000"
+value = "0x40"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_DIRECT"
-value = "040000"
+value = "0x10000"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -607,49 +629,49 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NOATIME"
-value = "01000000"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "O_PATH"
-value = "010000000"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "O_TMPFILE"
-value = "020200000"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "O_NDELAY"
-value = "O_NONBLOCK"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "O_EXLOCK"
-value = "0x10000000"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "O_SHLOCK"
 value = "0x20000000"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
+name = "O_PATH"
+value = "0x400000"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "O_TMPFILE"
+value = "0x10000000"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "O_NDELAY"
+value = "0x4"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "O_EXLOCK"
+value = "0x20"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "O_SHLOCK"
+value = "0x10"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
 name = "O_RESOLVE_BENEATH"
-value = "0x40000000"
+value = "0x800000"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -691,70 +713,70 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_GETLK"
-value = "5"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "F_SETLK"
-value = "6"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "F_SETLKW"
-value = "7"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "F_SETOWN"
-value = "8"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "F_GETOWN"
-value = "9"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "F_SETSIG"
-value = "10"
-headers = ["bits/fcntl.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "F_GETSIG"
 value = "11"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
+name = "F_SETLK"
+value = "12"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "F_SETLKW"
+value = "13"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "F_SETOWN"
+value = "6"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "F_GETOWN"
+value = "5"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "F_SETSIG"
+value = "26"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "F_GETSIG"
+value = "25"
+headers = ["bits/fcntl.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
 name = "F_SETOWN_EX"
-value = "15"
+value = "27"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_GETOWN_EX"
-value = "16"
+value = "28"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_GETOWNER_UIDS"
-value = "17"
+value = "29"
 headers = ["bits/fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -775,214 +797,199 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "EDOOFUS"
-value = "1000"
+value = "88"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EFTYPE"
-value = "1001"
+value = "79"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EAUTH"
-value = "1002"
+value = "80"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "ENEEDAUTH"
-value = "1003"
+value = "81"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EPROCLIM"
-value = "1004"
+value = "67"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EBADRPC"
-value = "1005"
+value = "72"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "ERPCMISMATCH"
-value = "1006"
+value = "73"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EPROGUNAVAIL"
-value = "1007"
+value = "74"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EPROGMISMATCH"
-value = "1008"
+value = "75"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EPROCUNAVAIL"
-value = "1009"
+value = "76"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "ENOTCAPABLE"
-value = "1010"
+value = "93"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "ECAPMODE"
-value = "1011"
+value = "94"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EINTEGRITY"
-value = "1012"
-headers = ["bits/errno.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.4"
-
-[[constant]]
-name = "EIPSEC"
-value = "1013"
+value = "97"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4"
 
 [[constant]]
 name = "EWOULDBLOCK"
-value = "EAGAIN"
-headers = ["bits/errno.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.4 aliases"
-
-[[constant]]
-name = "EDEADLOCK"
-value = "EDEADLK"
+value = "35"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4 aliases"
 
 [[constant]]
 name = "ENOTSUP"
-value = "EOPNOTSUPP"
+value = "45"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4 aliases"
 
 [[constant]]
 name = "ENOATTR"
-value = "ENODATA"
+value = "87"
 headers = ["bits/errno.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.4 aliases"
 
 [[constant]]
 name = "_SC_ARG_MAX"
-value = "0"
-headers = ["bits/sysconf.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "_SC_CHILD_MAX"
 value = "1"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
-name = "_SC_CLK_TCK"
+name = "_SC_CHILD_MAX"
 value = "2"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
-name = "_SC_NGROUPS_MAX"
+name = "_SC_CLK_TCK"
 value = "3"
+headers = ["bits/sysconf.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
+name = "_SC_NGROUPS_MAX"
+value = "4"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "_SC_OPEN_MAX"
-value = "4"
+value = "5"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "_SC_PAGESIZE"
-value = "30"
+value = "47"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "_SC_MINSIGSTKSZ"
-value = "249"
+value = "1023"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "_SC_SIGSTKSZ"
-value = "250"
+value = "1024"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "_PC_LINK_MAX"
-value = "0"
+value = "1"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "_PC_NAME_MAX"
-value = "3"
-headers = ["bits/sysconf.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "_PC_PATH_MAX"
 value = "4"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
-name = "_PC_PIPE_BUF"
+name = "_PC_PATH_MAX"
 value = "5"
 headers = ["bits/sysconf.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
+[[constant]]
+name = "_PC_PIPE_BUF"
+value = "6"
+headers = ["bits/sysconf.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SOCK_STREAM"
@@ -1154,10 +1161,10 @@ source = "doc 14 3.A.6 / 12 O-12.11"
 
 [[constant]]
 name = "AF_INET6"
-value = "10"
+value = "28"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6 / 12 O-12.11"
+source = "DR-69/FreeBSD sys/sys/socket.h:256"
 
 [[constant]]
 name = "AF_MAX"
@@ -1385,105 +1392,105 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_OOB"
-value = "0x1"
+value = "1"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_PEEK"
-value = "0x2"
+value = "2"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_DONTROUTE"
-value = "0x4"
+value = "4"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_CTRUNC"
-value = "0x8"
+value = "8"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_TRUNC"
-value = "0x20"
+value = "32"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_DONTWAIT"
-value = "0x40"
+value = "64"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_EOR"
-value = "0x80"
+value = "128"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_WAITALL"
-value = "0x100"
+value = "256"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_CONFIRM"
-value = "0x800"
+value = "2048"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_ERRQUEUE"
-value = "0x2000"
+value = "8192"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_NOSIGNAL"
-value = "0x4000"
+value = "16384"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_MORE"
-value = "0x8000"
+value = "32768"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_WAITFORONE"
-value = "0x10000"
+value = "65536"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_FASTOPEN"
-value = "0x20000000"
+value = "536870912"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MSG_CMSG_CLOEXEC"
-value = "0x40000000"
+value = "1073741824U"
 headers = ["sys/socket.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2022,112 +2029,112 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_CREAT"
-value = "0100"
+value = "0x200"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_EXCL"
-value = "0200"
+value = "0x800"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NOCTTY"
-value = "0400"
+value = "0x8000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_TRUNC"
-value = "01000"
+value = "0x400"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_APPEND"
-value = "02000"
+value = "0x8"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NONBLOCK"
-value = "04000"
+value = "0x4"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_DSYNC"
-value = "010000"
+value = "0x1000000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_ASYNC"
-value = "020000"
+value = "0x40"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_DIRECT"
-value = "040000"
+value = "0x10000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_DIRECTORY"
-value = "0200000"
+value = "0x20000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NOFOLLOW"
-value = "0400000"
+value = "0x100"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_NOATIME"
-value = "01000000"
+value = "0x20000000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_CLOEXEC"
-value = "02000000"
+value = "0x100000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_SYNC"
-value = "04010000"
+value = "0x80"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_PATH"
-value = "010000000"
+value = "0x400000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_TMPFILE"
-value = "020200000"
+value = "0x10000000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2141,21 +2148,21 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_EXLOCK"
-value = "0x10000000"
+value = "0x20"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_SHLOCK"
-value = "0x20000000"
+value = "0x10"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "O_RESOLVE_BENEATH"
-value = "0x40000000"
+value = "0x800000"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2197,28 +2204,28 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_GETLK"
-value = "5"
+value = "11"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_SETLK"
-value = "6"
+value = "12"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_SETLKW"
-value = "7"
+value = "13"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_DUPFD_CLOEXEC"
-value = "1030"
+value = "17"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2232,14 +2239,14 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_RDLCK"
-value = "0"
+value = "1"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "F_WRLCK"
-value = "1"
+value = "3"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2260,49 +2267,49 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "AT_SYMLINK_NOFOLLOW"
-value = "0x100"
+value = "512"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "AT_REMOVEDIR"
-value = "0x200"
+value = "2048"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "AT_EACCESS"
-value = "0x200"
+value = "256"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "AT_SYMLINK_FOLLOW"
-value = "0x400"
+value = "1024"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "AT_NO_AUTOMOUNT"
-value = "0x800"
+value = "65536"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "AT_EMPTY_PATH"
-value = "0x1000"
+value = "16384"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "AT_RESOLVE_BENEATH"
-value = "0x10000"
+value = "8192"
 headers = ["fcntl.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2386,56 +2393,56 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "PROT_NONE"
-value = "0"
+value = "0x0"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "PROT_READ"
-value = "1"
+value = "0x1"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "PROT_WRITE"
-value = "2"
+value = "0x2"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "PROT_EXEC"
-value = "4"
+value = "0x4"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "PROT_GROWSDOWN"
-value = "0x01000000"
+value = "0x1000000"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "PROT_GROWSUP"
-value = "0x02000000"
+value = "0x2000000"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MAP_SHARED"
-value = "1"
+value = "0x1"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MAP_PRIVATE"
-value = "2"
+value = "0x2"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2449,98 +2456,98 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MAP_ANON"
-value = "0x20"
+value = "0x1000"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MAP_NORESERVE"
-value = "0x4000"
+value = "0x4000000"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MAP_NOCORE"
-value = "0x10000000"
+value = "0x20000"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MAP_NOSYNC"
-value = "0x20000000"
+value = "0x800"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MAP_PREFAULT_READ"
-value = "0x40000000"
+value = "0x40000"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MS_ASYNC"
-value = "1"
+value = "0x1"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MS_INVALIDATE"
-value = "2"
+value = "0x2"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MS_SYNC"
-value = "4"
+value = "0x0"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MCL_CURRENT"
-value = "1"
+value = "0x1"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MCL_FUTURE"
-value = "2"
+value = "0x2"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MCL_ONFAULT"
-value = "4"
+value = "0x4"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MADV_NORMAL"
-value = "0"
+value = "0x0"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MADV_DONTNEED"
-value = "4"
+value = "0x4"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "MREMAP_MAYMOVE"
-value = "1"
+value = "0x1"
 headers = ["sys/mman.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2603,14 +2610,14 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "POLLWRNORM"
-value = "0x100"
+value = "0x4"
 headers = ["poll.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "POLLWRBAND"
-value = "0x200"
+value = "0x100"
 headers = ["poll.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2624,28 +2631,28 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "POLLRDHUP"
-value = "0x2000"
+value = "0x4000"
 headers = ["poll.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SIG_BLOCK"
-value = "0"
-headers = ["signal.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.5"
-
-[[constant]]
-name = "SIG_UNBLOCK"
 value = "1"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
-name = "SIG_SETMASK"
+name = "SIG_UNBLOCK"
 value = "2"
+headers = ["signal.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.5"
+
+[[constant]]
+name = "SIG_SETMASK"
+value = "3"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
@@ -2666,49 +2673,49 @@ source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SA_NOCLDSTOP"
-value = "1"
+value = "0x8"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SA_NOCLDWAIT"
-value = "2"
+value = "0x20"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SA_SIGINFO"
-value = "4"
+value = "0x40"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SA_ONSTACK"
-value = "0x8000000"
+value = "0x1"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SA_RESTART"
-value = "0x10000000"
+value = "0x2"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SA_NODEFER"
-value = "0x40000000"
+value = "0x10"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SA_RESETHAND"
-value = "0x80000000"
+value = "0x4"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
@@ -2722,84 +2729,91 @@ source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SS_DISABLE"
-value = "2"
-headers = ["signal.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.5"
-
-[[constant]]
-name = "SS_AUTODISARM"
-value = "0x80000000U"
+value = "4"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "MINSIGSTKSZ"
-value = "6144"
+value = "2048"
 headers = ["signal.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
+arches = ["x86_64"]
+source = "doc 14 3.A.5"
+
+[[constant]]
+name = "MINSIGSTKSZ"
+value = "4096"
+headers = ["signal.h"]
+arches = ["aarch64"]
+source = "doc 14 3.A.5"
+
+[[constant]]
+name = "MINSIGSTKSZ"
+value = "4096"
+headers = ["signal.h"]
+arches = ["riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SIGSTKSZ"
-value = "16384"
+value = "34816"
 headers = ["signal.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
+arches = ["x86_64"]
+source = "doc 14 3.A.5"
+
+[[constant]]
+name = "SIGSTKSZ"
+value = "36864"
+headers = ["signal.h"]
+arches = ["aarch64"]
+source = "doc 14 3.A.5"
+
+[[constant]]
+name = "SIGSTKSZ"
+value = "36864"
+headers = ["signal.h"]
+arches = ["riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SI_USER"
-value = "0"
+value = "0x10001"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SI_QUEUE"
-value = "(-1)"
+value = "0x10002"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SI_TIMER"
-value = "(-2)"
+value = "0x10003"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SI_MESGQ"
-value = "(-3)"
+value = "0x10005"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SI_ASYNCIO"
-value = "(-4)"
-headers = ["signal.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.5"
-
-[[constant]]
-name = "SI_SIGIO"
-value = "(-5)"
-headers = ["signal.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.5"
-
-[[constant]]
-name = "SI_TKILL"
-value = "(-6)"
+value = "0x10004"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
 
 [[constant]]
 name = "SI_KERNEL"
-value = "128"
+value = "0x10006"
 headers = ["signal.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.5"
@@ -2841,28 +2855,28 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "S_IFBLK"
-value = "0060000"
+value = "060000"
 headers = ["sys/stat.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "S_IFDIR"
-value = "0040000"
+value = "040000"
 headers = ["sys/stat.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "S_IFCHR"
-value = "0020000"
+value = "020000"
 headers = ["sys/stat.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "S_IFIFO"
-value = "0010000"
+value = "010000"
 headers = ["sys/stat.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -2953,14 +2967,14 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "UTIME_NOW"
-value = "0x3fffffff"
+value = "(-1)"
 headers = ["sys/stat.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "UTIME_OMIT"
-value = "0x3ffffffe"
+value = "(-2)"
 headers = ["sys/stat.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -3072,77 +3086,77 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIMIT_NPROC"
-value = "6"
-headers = ["sys/resource.h"]
-arches = ["x86_64", "aarch64", "riscv64"]
-source = "doc 14 3.A.6"
-
-[[constant]]
-name = "RLIMIT_NOFILE"
 value = "7"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
-name = "RLIMIT_MEMLOCK"
+name = "RLIMIT_NOFILE"
 value = "8"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
+name = "RLIMIT_MEMLOCK"
+value = "6"
+headers = ["sys/resource.h"]
+arches = ["x86_64", "aarch64", "riscv64"]
+source = "doc 14 3.A.6"
+
+[[constant]]
 name = "RLIMIT_AS"
-value = "9"
+value = "10"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIMIT_SBSIZE"
-value = "16"
+value = "9"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIMIT_NPTS"
-value = "17"
+value = "11"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIMIT_SWAP"
-value = "18"
+value = "12"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIMIT_KQUEUES"
-value = "19"
+value = "13"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIMIT_UMTXP"
-value = "20"
+value = "14"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIMIT_PIPEBUF"
-value = "21"
+value = "15"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "RLIM_INFINITY"
-value = "0xffffffffffffffffULL"
+value = "0x7fffffffffffffffULL"
 headers = ["sys/resource.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -3212,28 +3226,28 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "WEXITED"
-value = "4"
+value = "16"
 headers = ["sys/wait.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "WCONTINUED"
-value = "8"
+value = "4"
 headers = ["sys/wait.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "WNOWAIT"
-value = "16777216"
+value = "8"
 headers = ["sys/wait.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "NCCS"
-value = "32"
+value = "20"
 headers = ["termios.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -3261,35 +3275,35 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "B9600"
-value = "0000015"
+value = "9600"
 headers = ["termios.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "ECHO"
-value = "0000010"
+value = "0x00000008"
 headers = ["termios.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "ICANON"
-value = "0000002"
+value = "0x00000100"
 headers = ["termios.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "NOFLSH"
-value = "0000200"
+value = "0x80000000"
 headers = ["termios.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "TOSTOP"
-value = "0000400"
+value = "0x00400000"
 headers = ["termios.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -3730,28 +3744,28 @@ source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SFD_CLOEXEC"
-value = "02000000"
+value = "0x100000"
 headers = ["sys/signalfd.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "SFD_NONBLOCK"
-value = "04000"
+value = "0x4"
 headers = ["sys/signalfd.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "TFD_CLOEXEC"
-value = "02000000"
+value = "0x100000"
 headers = ["sys/timerfd.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
 
 [[constant]]
 name = "TFD_NONBLOCK"
-value = "04000"
+value = "0x4"
 headers = ["sys/timerfd.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 14 3.A.6"
@@ -3800,7 +3814,7 @@ source = "C23 7.18.4; the three Raven arches are little-endian"
 
 [[constant]]
 name = "__STDC_VERSION_STDBIT_H__"
-value = "202311"
+value = "202311L"
 headers = ["stdbit.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "C23 7.18.4 header version macro"
@@ -3821,7 +3835,7 @@ source = "ISO C 7.22"
 
 [[constant]]
 name = "RAND_MAX"
-value = "2147483647"
+value = "0x7fffffff"
 headers = ["stdlib.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "doc 03 3.4 / T-8 (0x7fffffff)"
@@ -3849,120 +3863,119 @@ source = "doc 03 3.9"
 
 [[constant]]
 name = "CAP_READ"
-value = "144115188075855873"
+value = "((1ULL << (57 + (0))) | (0x0000000000000001ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 76; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_WRITE"
-value = "144115188075855874"
+value = "((1ULL << (57 + (0))) | (0x0000000000000002ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 78; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_SEEK_TELL"
-value = "144115188075855876"
+value = "((1ULL << (57 + (0))) | (0x0000000000000004ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 85; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_SEEK"
-value = "144115188075855884"
+value = "(((1ULL << (57 + (0))) | (0x0000000000000004ULL)) | 0x0000000000000008ULL)"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 87; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_PREAD"
-value = "144115188075855885"
+value = "((((1ULL << (57 + (0))) | (0x0000000000000004ULL)) | 0x0000000000000008ULL) | ((1ULL << (57 + (0))) | (0x0000000000000001ULL)))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 89; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_PWRITE"
-value = "144115188075855886"
+value = "((((1ULL << (57 + (0))) | (0x0000000000000004ULL)) | 0x0000000000000008ULL) | ((1ULL << (57 + (0))) | (0x0000000000000002ULL)))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 94; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_MMAP"
-value = "144115188075855888"
+value = "((1ULL << (57 + (0))) | (0x0000000000000010ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 96; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_MMAP_R"
-value = "144115188075855901"
+value = "(((1ULL << (57 + (0))) | (0x0000000000000010ULL)) | (((1ULL << (57 + (0))) | (0x0000000000000004ULL)) | 0x0000000000000008ULL) | ((1ULL << (57 + (0))) | (0x0000000000000001ULL)))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 98; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_MMAP_W"
-value = "144115188075855902"
+value = "(((1ULL << (57 + (0))) | (0x0000000000000010ULL)) | (((1ULL << (57 + (0))) | (0x0000000000000004ULL)) | 0x0000000000000008ULL) | ((1ULL << (57 + (0))) | (0x0000000000000002ULL)))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 100; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_MMAP_X"
-value = "144115188075855932"
+value = "(((1ULL << (57 + (0))) | (0x0000000000000010ULL)) | (((1ULL << (57 + (0))) | (0x0000000000000004ULL)) | 0x0000000000000008ULL) | 0x0000000000000020ULL)"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 102; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_CREATE"
-value = "144115188075855936"
+value = "((1ULL << (57 + (0))) | (0x0000000000000040ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 125; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_FEXECVE"
-value = "144115188075856000"
+value = "((1ULL << (57 + (0))) | (0x0000000000000080ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 130; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_FSYNC"
-value = "144115188075856128"
+value = "((1ULL << (57 + (0))) | (0x0000000000000100ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 137; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_FTRUNCATE"
-value = "144115188075856384"
+value = "((1ULL << (57 + (0))) | (0x0000000000000200ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 143; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_FSTAT"
-value = "144115188076380160"
+value = "((1ULL << (57 + (0))) | (0x0000000000080000ULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 150; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_ALL0"
-value = "144132780261900287"
+value = "((1ULL << (57 + (0))) | (0x00000FFFFFFFFFFFULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 237; doc 15 3.A.7"
 
 [[constant]]
 name = "CAP_ALL1"
-value = "288230376185266175"
+value = "((1ULL << (57 + (1))) | (0x0000000001FFFFFFULL))"
 headers = ["sys/capsicum.h"]
 arches = ["x86_64", "aarch64", "riscv64"]
 source = "FreeBSD capsicum.h line 339; doc 15 3.A.7"
-

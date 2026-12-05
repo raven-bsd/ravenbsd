@@ -27,7 +27,9 @@ use crate::memory::aslr;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
+use crate::memory::program_break::{BreakAction, BreakChange};
 use crate::process::handle::MemObject;
+use spin::Mutex;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
 #[derive(Clone)]
@@ -191,7 +193,7 @@ impl UnmapDeferred {
                 let physical = frame::PhysAddr(physical);
                 if frame::is_shared(physical) {
                     frame::release_shared(physical);
-                } else {
+                } else if !defer_pinned_free(physical.0) {
                     let _ = frame::free_frame(physical);
                 }
             }
@@ -218,6 +220,101 @@ impl From<Errno> for FaultError {
     fn from(error: Errno) -> Self {
         FaultError::Errno(error)
     }
+}
+
+/// One physical frame held by a live capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CapturePin {
+    /// Physical frame number in bytes.
+    physical: u64,
+    /// Captures pinning this frame.
+    pins: u32,
+    /// A mapping teardown reached this frame while it was pinned; the last unpin frees it.
+    pending_free: bool,
+}
+
+/// Frame pins for copies that outlive the syscall that created them.
+///
+/// A capture copies client bytes under the address-space lock, but an output capture holds the
+/// client's frames across the whole request. A plain physical address is not a lifetime: the
+/// client can unmap, and the allocator could hand the same frame to a replacement mapping at the
+/// same address. The registry keeps that frame out of the allocator until the capture retires,
+/// which is the page-hold `vm_fault_quick_hold_pages` performs for a synchronous copyin/copyout.
+#[derive(Default)]
+pub(crate) struct CapturePins {
+    entries: Vec<CapturePin>,
+}
+
+impl CapturePins {
+    /// Pin `physical` for one more capture.
+    pub(crate) fn pin(&mut self, physical: u64) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.physical == physical)
+        {
+            entry.pins = entry.pins.saturating_add(1);
+            return;
+        }
+        self.entries.push(CapturePin {
+            physical,
+            pins: 1,
+            pending_free: false,
+        });
+    }
+
+    /// Record that the frame's mapping is gone and defer the free to the last unpin.
+    ///
+    /// Returns true when the frame is pinned (the caller must not free it).
+    pub(crate) fn defer_free(&mut self, physical: u64) -> bool {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.physical == physical)
+        else {
+            return false;
+        };
+        entry.pending_free = true;
+        true
+    }
+
+    /// Drop one pin; returns the frame when the last pin also releases a deferred free.
+    pub(crate) fn unpin(&mut self, physical: u64) -> Option<u64> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.physical == physical)?;
+        let entry = self.entries.get_mut(index)?;
+        if entry.pins > 1 {
+            entry.pins = entry.pins.saturating_sub(1);
+            return None;
+        }
+        let pending = entry.pending_free;
+        let _ = self.entries.swap_remove(index);
+        pending.then_some(physical)
+    }
+}
+
+static CAPTURE_PINS: Mutex<CapturePins> = Mutex::new(CapturePins {
+    entries: Vec::new(),
+});
+
+/// Hold `physical` for a live capture until [`unpin_frame`].
+pub fn pin_frame(physical: u64) {
+    CAPTURE_PINS.lock().pin(physical);
+}
+
+/// Release one capture pin, freeing the frame if its mapping already left.
+pub fn unpin_frame(physical: u64) {
+    let free = CAPTURE_PINS.lock().unpin(physical);
+    if let Some(physical) = free {
+        let _ = frame::free_frame(frame::PhysAddr(physical));
+    }
+}
+
+/// True when a mapping teardown must leave `physical` to its capture pin.
+fn defer_pinned_free(physical: u64) -> bool {
+    CAPTURE_PINS.lock().defer_free(physical)
 }
 
 impl UserAddressSpace {
@@ -428,6 +525,32 @@ impl UserAddressSpace {
         }
         self.bump_generation();
         Ok(())
+    }
+
+    /// Apply one validated process-break change to this address space.
+    ///
+    /// Growth maps fresh zero-filled writable pages through [`Self::map_anonymous`], which
+    /// releases every page it mapped and removes the VMA when allocation fails, so a failed
+    /// grow leaves the address space unchanged. A collision with any existing VMA is reported
+    /// as `ENOMEM`, the break contract's allocation failure (Illumos `as_map` and Linux
+    /// `do_brk` both fail that way). Shrink returns the deferred frame release the caller must
+    /// finish after dropping the address-space lock.
+    pub fn set_break(&mut self, change: BreakChange) -> Result<Option<UnmapDeferred>, Errno> {
+        match change.action() {
+            BreakAction::None => Ok(None),
+            BreakAction::Grow { start, len } => {
+                self.map_anonymous(start, len, (prot::READ | prot::WRITE) as u8)
+                    .map_err(|error| {
+                        if error == Errno::EEXIST {
+                            Errno::ENOMEM
+                        } else {
+                            error
+                        }
+                    })?;
+                Ok(None)
+            }
+            BreakAction::Shrink { start, len } => self.unmap(start, len).map(Some),
+        }
     }
 
     /// Map a private copy-on-write view of initfs bytes at `offset`.
@@ -1060,14 +1183,31 @@ impl UserAddressSpace {
     ///
     /// A resolved COW fault returns `Ok(())`; a pager-backed absent page returns a `PagerFault`
     /// token so the caller can drop the address-space lock before the PageIn wait (C18).
+    ///
+    /// This entry point issues the deferred shootdown before returning. The page-fault path calls
+    /// [`Self::resolve_fault`] instead and flushes after it drops the address-space lock: a
+    /// sibling thread that spins on that lock with interrupts masked could never take the SGI.
+    #[cfg(target_arch = "x86_64")] // The address-space selftest is the only lock-free caller.
     pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
+        if let Some((start, len)) = self.resolve_fault(cr2, write)? {
+            let _ = crate::sched::smp::shootdown::flush_range(start, len);
+        }
+        Ok(())
+    }
+
+    /// Resolve a user page fault, returning the range whose remote shootdown must be issued
+    /// after the address-space lock is released.
+    pub fn resolve_fault(
+        &mut self,
+        cr2: u64,
+        write: bool,
+    ) -> Result<Option<(u64, u64)>, FaultError> {
         if !(USER_MIN..USER_END).contains(&cr2) {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
-        let vma = self
-            .vmas
-            .find(cr2)
-            .ok_or(FaultError::Errno(Errno::EFAULT))?;
+        let Some(vma) = self.vmas.find(cr2) else {
+            return Err(FaultError::Errno(Errno::EFAULT));
+        };
         let writable_vma = vma.prot() & (prot::WRITE as u8) != 0;
         if let Some(mapping) = self
             .objects
@@ -1105,7 +1245,7 @@ impl UserAddressSpace {
                     if pte_writable {
                         // A protect() callback may make an already-private COW page writable
                         // again. Remapping the object frame here would discard the private copy.
-                        return Ok(());
+                        return Ok(None);
                     }
                     // A write to a private pager page must COW the present frame below.
                 }
@@ -1124,22 +1264,32 @@ impl UserAddressSpace {
         }
         let page = cr2 & !(PAGE_SIZE - 1);
         let virt = VirtAddr::new(page).ok_or(FaultError::Errno(Errno::EFAULT))?;
-        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-        let Some((physical, flags, _)) = mapper.translate(virt) else {
-            return Err(FaultError::Errno(Errno::EFAULT));
+        let (physical, leaf) = {
+            let mut probe = self.aspace.mapper().map_err(map_errno)?;
+            let Some((physical, flags, _)) = probe.translate(virt) else {
+                return Err(FaultError::Errno(Errno::EFAULT));
+            };
+            (physical, flags)
         };
-        if flags.is_writable() {
-            return Err(FaultError::Errno(Errno::EFAULT));
+        if leaf.is_writable() {
+            // The leaf already grants this access, so the fault cannot be a permission
+            // violation: this CPU holds a translation the page table no longer describes.
+            // Invalidate the entry on every CPU that can run this address space and let the
+            // faulting instruction retry, exactly as NetBSD `uvm_fault` returns to the retry
+            // loop when the pmap already satisfies the access and FreeBSD `vm_fault` returns
+            // `0` for an already-mapped page.
+            self.bump_generation();
+            return Ok(Some((page, PAGE_SIZE)));
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
+        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         if private && !shared {
             let flags = leaf_flags(vma.prot(), true);
             let result = mapper.protect(virt, flags).map_err(map_errno);
             result.map_err(FaultError::Errno)?;
-            let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
             self.bump_generation();
-            return Ok(());
+            return Ok(Some((page, PAGE_SIZE)));
         }
         // Copy-on-write: the faulting page points into the initfs, the memory object, or a
         // frame still shared with a forked child.
@@ -1172,13 +1322,15 @@ impl UserAddressSpace {
         if shared {
             frame::release_shared(frame::PhysAddr(physical.0));
         }
-        let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
         self.bump_generation();
-        Ok(())
+        Ok(Some((page, PAGE_SIZE)))
     }
 
     /// Map a supplied pager page into the faulting address space.
-    pub fn map_pager_page(&mut self, cr2: u64) -> Result<(), Errno> {
+    ///
+    /// Returns the range whose remote shootdown must be issued after the address-space lock is
+    /// released.
+    pub fn map_pager_page(&mut self, cr2: u64) -> Result<Option<(u64, u64)>, Errno> {
         let mapping = self
             .objects
             .iter()
@@ -1212,9 +1364,8 @@ impl UserAddressSpace {
         if writable {
             mapping.object.mark_dirty(object_page);
         }
-        let _ = crate::sched::smp::shootdown::flush_range(virt.data(), PAGE_SIZE);
         self.bump_generation();
-        Ok(())
+        Ok(Some((virt.data(), PAGE_SIZE)))
     }
 
     /// Dirty pager pages touched by an unmap range, for PageOut after the address-space lock is
@@ -1310,7 +1461,9 @@ impl UserAddressSpace {
                         let physical = frame::PhysAddr(physical.0);
                         if frame::is_shared(physical) {
                             frame::release_shared(physical);
-                        } else if page_owned(vma, &objects, address, physical.0) {
+                        } else if page_owned(vma, &objects, address, physical.0)
+                            && !defer_pinned_free(physical.0)
+                        {
                             let _ = frame::free_frame(physical);
                         }
                     }

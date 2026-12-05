@@ -294,6 +294,18 @@ fn mmio_transport_magic_and_version_are_spec_values() {
 }
 
 #[test]
+fn an_empty_virtio_mmio_slot_is_not_a_net_device() {
+    assert!(mmio::is_net_device(
+        mmio::MAGIC,
+        mmio::VERSION,
+        mmio::DEVICE_ID_NET
+    ));
+    assert!(!mmio::is_net_device(mmio::MAGIC, mmio::VERSION, 0));
+    assert!(!mmio::is_net_device(mmio::MAGIC, 1, mmio::DEVICE_ID_NET));
+    assert!(!mmio::is_net_device(0, mmio::VERSION, mmio::DEVICE_ID_NET));
+}
+
+#[test]
 fn mmio_queue_addresses_split_into_low_high_registers() {
     assert_eq!(
         mmio::address_parts(0x1234_5678_9abc_def0),
@@ -308,6 +320,33 @@ fn mmio_queue_addresses_split_into_low_high_registers() {
         mmio::address_offsets(mmio::QUEUE_DEVICE_LOW),
         (0x0a0, 0x0a4)
     );
+}
+
+#[test]
+fn mmio_regions_apply_the_in_page_offset() {
+    let aligned = mmio::regions(0);
+    assert_eq!(
+        (aligned.common, aligned.notify, aligned.isr, aligned.device),
+        (0, 0x050, 0x060, 0x100)
+    );
+    let unaligned = mmio::regions(0xe00);
+    assert_eq!(
+        (
+            unaligned.common,
+            unaligned.notify,
+            unaligned.isr,
+            unaligned.device
+        ),
+        (0xe00, 0xe50, 0xe60, 0xf00)
+    );
+}
+
+#[test]
+fn mmio_mapped_window_covers_the_offset_and_window() {
+    assert_eq!(mmio::mapped_window_len(0, 0x200), Some(0x1000));
+    assert_eq!(mmio::mapped_window_len(0xe00, 0x200), Some(0x1000));
+    assert_eq!(mmio::mapped_window_len(0xe00, 0x400), Some(0x2000));
+    assert_eq!(mmio::mapped_window_len(usize::MAX, 1), None);
 }
 
 #[test]

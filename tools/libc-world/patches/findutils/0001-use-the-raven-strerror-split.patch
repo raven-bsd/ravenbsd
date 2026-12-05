@@ -1,0 +1,24 @@
+Reason: platform: the Raven libc exposes the POSIX int strerror_r as __xpg_strerror_r and the GNU char* spelling as __gnu_strerror_r; use each explicit spelling in the bundled gnulib fallbacks
+Class: platform
+--- a/gl/lib/perror.c
++++ b/gl/lib/perror.c
+@@ -38,7 +38,7 @@
+   /* Our implementation guarantees that this will be a non-empty
+      string, even if it returns EINVAL; and stackbuf should be sized
+      large enough to avoid ERANGE.  */
+-  ret = strerror_r (errno, stackbuf, sizeof stackbuf);
++  ret = __xpg_strerror_r (errno, stackbuf, sizeof stackbuf);
+   if (ret == ERANGE)
+     abort ();
+ 
+--- a/gl/lib/strerror_r.c
++++ b/gl/lib/strerror_r.c
+@@ -178,7 +178,7 @@
+              allow us to determine whether to return ERANGE or 0.  Thus we
+              need to pass a sufficiently large buffer.  */
+           char stackbuf[80];
+-          char *errstring = strerror_r (errnum, stackbuf, sizeof stackbuf);
++          char *errstring = __gnu_strerror_r (errnum, stackbuf, sizeof stackbuf);
+           ret = errstring ? safe_copy (buf, buflen, errstring) : errno;
+         }
+     }

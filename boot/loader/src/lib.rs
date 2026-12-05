@@ -14,6 +14,7 @@ pub mod arch;
 pub mod bootinfo;
 pub mod config;
 pub mod console_mirror;
+pub mod filebuf;
 #[cfg(target_os = "uefi")]
 pub mod fs;
 #[cfg(target_os = "uefi")]

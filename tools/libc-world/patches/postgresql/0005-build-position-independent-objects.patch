@@ -1,0 +1,12 @@
+Reason: platform: the wrapper links position-independent executables, so the archive objects PostgreSQL links into postgres must be built position-independent as well
+Class: platform
+--- a/src/Makefile.global.in
++++ b/src/Makefile.global.in
+@@ -257,5 +257,7 @@
+ CXX = @CXX@
+ CFLAGS = @CFLAGS@
++# RavenBSD: the wrapper links position-independent executables.
++override CFLAGS += -fPIC
+ CFLAGS_SL = @CFLAGS_SL@
+ # *_MODULE are for flags applied to extension libraries
+ CFLAGS_SL_MODULE = @CFLAGS_SL_MODULE@

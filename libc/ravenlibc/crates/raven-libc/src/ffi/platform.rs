@@ -17,7 +17,7 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
-use raven_libc_platform::fd::inherit::{ENTRY_LEN, FdMap, HEADER_LEN};
+use raven_libc_platform::fd::inherit::{FdMap, HEADER_LEN, entry_len};
 use raven_libc_platform::{Lock, OfdKind, Platform, RealSys, SysBackend};
 
 /// The shell's process lock: one spin word.
@@ -143,29 +143,10 @@ fn apply_startup_cwd(platform: &Platform<RealSys, ShellLock>) {
 
 /// Install the spawner's descriptors and adopt standard descriptors on the first use.
 fn apply_startup(platform: &Platform<RealSys, ShellLock>) {
-    #[cfg(target_os = "none")]
-    restore_exec_umask(platform);
     restore_inherited_fds(platform);
     if !EXEC_INHERITED.load(Ordering::Acquire) {
         ensure_standard_fds(platform);
     }
-}
-
-/// Restore the caller's process mask from the `execve` environment hand-off, once.
-///
-/// The kernel keeps no umask; the BSD donor keeps it in the process credential where exec cannot
-/// clear it (`p_pd->pd_cmask`, FreeBSD `kern_descrip.c:2707`). Raven's libc passes it through the
-/// exec metadata channel and removes the entry here, so it never becomes a user-visible variable.
-#[cfg(target_os = "none")]
-fn restore_exec_umask(platform: &Platform<RealSys, ShellLock>) {
-    let name = raven_libc_platform::exec_umask::ENV_NAME;
-    let Some(value) = crate::stdlib::env_support::get(name) else {
-        return;
-    };
-    if let Some(mask) = raven_libc_platform::exec_umask::decode(value) {
-        platform.set_umask(mask);
-    }
-    let _ = crate::stdlib::env_support::unset(name);
 }
 
 /// Install the `RFDM` block the spawner mapped into this process.
@@ -173,7 +154,23 @@ fn restore_inherited_fds(platform: &Platform<RealSys, ShellLock>) {
     let pointer = STARTUP_FDMAP.load(Ordering::Acquire);
     let count = STARTUP_FDMAP_N.load(Ordering::Acquire);
     if pointer != 0 && count != 0 && count <= 1024 {
-        let Some(len) = ENTRY_LEN
+        // The mapped block starts with the 8-byte header; its version selects the entry length
+        // (version 1 is 18 bytes, the current version 5 is 53). Slicing with the legacy length
+        // silently rejected every v5 spawn block and let `ensure_standard_fds` replace the
+        // inherited session descriptors with the console.
+        // SAFETY: the start recorded the spawner-mapped block; at least the header is mapped.
+        let header = unsafe { core::slice::from_raw_parts(pointer as *const u8, HEADER_LEN) };
+        let Some(version) = header
+            .get(4..6)
+            .and_then(|value| <[u8; 2]>::try_from(value).ok())
+            .map(u16::from_le_bytes)
+        else {
+            return;
+        };
+        let Some(entry) = entry_len(version) else {
+            return;
+        };
+        let Some(len) = entry
             .checked_mul(count)
             .and_then(|entries| entries.checked_add(HEADER_LEN))
         else {

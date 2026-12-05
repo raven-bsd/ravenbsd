@@ -56,6 +56,23 @@ fn every_owned_header_compiles_standalone() {
 }
 
 #[test]
+fn strict_cxx17_stdio_compiles_without_feature_macros() {
+    let toolchain = clang::locate_toolchain().expect("clang must be installed");
+    let tu = Tu {
+        arch: Arch::X86_64,
+        lang: Lang::Cxx17,
+        vis: Vis::Default,
+        source: "#include <stdio.h>\nint main(void) { return 0; }\n".to_string(),
+    };
+    let outcome = clang::compile(&toolchain, &tu);
+    assert!(
+        outcome.ok,
+        "strict C++17 <stdio.h> must see off_t without a feature macro:\n{}",
+        outcome.stderr
+    );
+}
+
+#[test]
 fn t1_result_order_is_deterministic() {
     let toolchain = clang::locate_toolchain().expect("clang");
     let rows = manifest::load().expect("manifest");

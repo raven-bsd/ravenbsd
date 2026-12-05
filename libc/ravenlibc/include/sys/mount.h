@@ -28,6 +28,10 @@
 #define _SYS_MOUNT_H
 #include <sys/cdefs.h>
 
+/* RavenBSD: FreeBSD defines struct statfs in <sys/mount.h>; Raven keeps the
+ * donor layout in <sys/statfs.h> and re-exposes it from the donor header. */
+#include <sys/statfs.h>
+
 __BEGIN_DECLS
 
 #include <sys/ioctl.h>

@@ -19,9 +19,12 @@ pub mod usdt;
 #[cfg(target_os = "none")]
 pub mod sys;
 
-pub use abi::{CpuStats, PROBE_LIST, ProbeInfo, Record};
+pub use abi::{
+    CpuStats, PATH_BYTES, PATH_FAULT, PATH_TRUNCATED, PROBE_LIST, PathSource, ProbeInfo, Record,
+    SYSCALL_ENTRY_ID, SYSCALL_RETURN_ID, TARGET, Target, path_source, syscall_name,
+};
 pub use args::{ArgError, Options, parse_args};
-pub use consumer::{Consumer, TraceKernel, format_record};
+pub use consumer::{Consumer, TraceKernel, TraceTally, format_record, format_strace};
 pub use usdt::{
     NoteError, USDT_PROBES, UsdtNote, UsdtProbe, parse_note, site_address, site_opcode,
 };

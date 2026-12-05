@@ -25,6 +25,16 @@ use super::{gic, percpu, psci};
 
 /// Maximum secondary CPUs.
 pub const MAX_CPUS: usize = 64;
+/// How long the boot processor waits for one accepted `CPU_ON` to reach `mark_online`.
+///
+/// S200 established the same shape on x86-64 from the NetBSD donor (`cpu_boot_secondary`): one
+/// start request and one bounded wait, never a repeated start sequence. The aarch64 donor
+/// (`sys/arch/arm/arm/cpu_subr.c::cpu_boot_secondary_processors`) does not give up at all; the
+/// bound here is a diagnostic that only trips on a genuinely stalled AP. The measured worst case
+/// on this tree is far below it (see the `started after` line and the S210a report).
+pub const AP_START_WAIT_NS: u64 = 1_000_000_000;
+/// A start slower than this is reported so a loaded host is visible in the serial evidence.
+pub const AP_START_SLOW_NS: u64 = 100_000_000;
 /// Per-CPU bring-up stack.
 const STACK_SIZE: usize = 16 * 1024;
 /// Mailbox slots: kernel root, empty user root, identity root, MAIR, TCR, `ap_entry`.
@@ -217,16 +227,28 @@ pub fn bring_up() -> usize {
             if psci::cpu_on(cpu as u64, stub_phys, cpu as u64).is_err() {
                 break;
             }
-            let deadline = time::now_ns().saturating_add(500_000_000);
+            // One accepted CPU_ON is never re-sent. PSCI has already committed the AP to the
+            // stub, so the only correct action is to wait for it: S200 fixed the same defect on
+            // x86-64 by replacing a short per-attempt budget with one 1 s wait, and the aarch64
+            // donor never abandons a started AP at all.
+            let started = time::now_ns();
+            let deadline = started.saturating_add(AP_START_WAIT_NS);
             while !percpu::is_online(cpu) {
                 if time::now_ns() > deadline {
                     break;
                 }
                 core::hint::spin_loop();
             }
+            let waited = time::now_ns().saturating_sub(started);
             if !percpu::is_online(cpu) {
-                kprintln!("smp: cpu {cpu} did not start");
+                kprintln!(
+                    "smp: cpu {cpu} did not start after {} ms",
+                    waited / 1_000_000
+                );
                 break;
+            }
+            if waited >= AP_START_SLOW_NS {
+                kprintln!("smp: cpu {cpu} started after {} ms", waited / 1_000_000);
             }
             online = cpu.saturating_add(1);
             cpu = cpu.saturating_add(1);

@@ -346,6 +346,10 @@ enum Call {
         file: u32,
         nosuid: bool,
     },
+    HandleTransfer {
+        dest: u32,
+        source: u32,
+    },
     HandleClose(u32),
     WriteParentMem {
         addr: usize,
@@ -371,6 +375,10 @@ struct Mock {
     maps: usize,
     image: RefCell<Vec<u8>>,
     child_stack: RefCell<Vec<u8>>,
+    /// Return a real writable buffer for `SELF_PROC` scratch maps so a direct reader has memory
+    /// to fill. The default returns the fixed [`SCRATCH`] sentinel the call-sequence tests assert.
+    real_self_map: bool,
+    scratch: RefCell<Vec<u8>>,
 }
 
 impl Mock {
@@ -439,7 +447,13 @@ impl Sys for Mock {
             *self.child_stack.borrow_mut() = self.image.borrow().clone();
         }
         if proc == Handle::SELF_PROC && addr == 0 {
-            Ok(SCRATCH)
+            if self.real_self_map {
+                let mut scratch = self.scratch.borrow_mut();
+                scratch.resize(len, 0);
+                Ok(scratch.as_mut_ptr() as usize)
+            } else {
+                Ok(SCRATCH)
+            }
         } else {
             Ok(addr)
         }
@@ -514,6 +528,14 @@ impl Sys for Mock {
         } else {
             Ok(())
         }
+    }
+
+    fn handle_transfer(&mut self, dest: Handle, source: Handle) -> Result<Handle, Errno> {
+        self.push(Call::HandleTransfer {
+            dest: dest.0,
+            source: source.0,
+        });
+        Ok(Handle(source.0.saturating_add(0x1000)))
     }
 
     fn write_parent_mem(&mut self, addr: usize, bytes: &[u8]) {
@@ -1038,7 +1060,13 @@ fn auxv_has_the_pg50_keys_and_at_base() {
 fn no_alloc_fdmap_rejects_inherited_descriptors() {
     assert_eq!(no_alloc_fdmap(&[]), Ok(()));
     assert_eq!(
-        no_alloc_fdmap(&[(1, 7)]),
+        no_alloc_fdmap(&[SpawnFd {
+            fd: 1,
+            handle: 7,
+            kind: 4,
+            status: 2,
+            event: 0,
+        }]),
         Err(SpawnError::Sys(Errno::ENOTSUP))
     );
 }
@@ -1054,20 +1082,82 @@ fn fdmap_auxv_and_the_rfdm_block_are_encoded() {
     assert!(has(0x7004, 2));
     assert!(has(0x7006, raven_abi::ABI_VERSION as usize));
 
-    let block = encode_fdmap(&[(1, 7), (2, 8)]).unwrap();
+    let block = encode_fdmap(&[
+        SpawnFd {
+            fd: 1,
+            handle: 7,
+            kind: 4,
+            status: 0,
+            event: 9,
+        },
+        SpawnFd {
+            fd: 2,
+            handle: 8,
+            kind: 2,
+            status: 2,
+            event: 0,
+        },
+    ])
+    .unwrap();
+    // Version 5, two 53-byte entries, no string table.
     assert_eq!(block.get(..4), Some(b"RFDM".as_slice()));
+    assert_eq!(block.get(4..6), Some(5u16.to_le_bytes().as_slice()));
     assert_eq!(block.get(6..8), Some(2u16.to_le_bytes().as_slice()));
-    assert_eq!(block.len(), 8 + 2 * 18);
+    assert_eq!(block.len(), 8 + 2 * 53);
+    // Entry 1: fd 1, handle 7, kind Pipe (4), blocking status, NO_PATH, event 9.
+    assert_eq!(block.get(8..12), Some(1i32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(12..16), Some(7u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(16), Some(&4u8));
+    assert_eq!(block.get(18..22), Some(0u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(22..26), Some(u32::MAX.to_le_bytes().as_slice()));
+    assert_eq!(block.get(26..30), Some(9u32.to_le_bytes().as_slice()));
+    // Entry 2 starts at 8 + 53: handle 8, kind Tty (2), event 0.
+    assert_eq!(block.get(61..65), Some(2i32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(65..69), Some(8u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(69), Some(&2u8));
+    assert_eq!(block.get(79..83), Some(0u32.to_le_bytes().as_slice()));
 }
 
 #[test]
-fn strict_tail_is_rejected() {
+fn fdmap_transfers_the_data_and_event_handles() {
+    let elf = child_elf(false, true);
+    let mut mock = Mock::default();
+    let fds = [SpawnFd {
+        fd: 0,
+        handle: 7,
+        kind: 4,
+        status: 0,
+        event: 9,
+    }];
+    let child =
+        spawn_image_with_fdmap(&elf, "/child", &options(&[], &[]), &fds, &mut mock).unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: 7,
+    }));
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: 9,
+    }));
+    assert!(calls.contains(&Call::MemobjCreate(4096)));
+}
+
+#[test]
+fn copy_tail_is_planned_for_non_page_aligned_initfs() {
     let image = initfs_with(&child_elf(false, true));
     let initfs = Initfs::parse(&image).unwrap();
     let mut mock = Mock::default();
-    let error = spawn_with(&initfs, "/child", &options(&[], &[]), &mut mock).unwrap_err();
-    assert_eq!(error, SpawnError::BadElf(ElfError::FileTailNotPageAligned));
-    assert!(mock.calls().is_empty());
+    let child = spawn_with(&initfs, "/child", &options(&[], &[]), &mut mock).unwrap();
+    assert_eq!(child, CHILD);
+    // The partial file page is copied through a scratch memory object, exactly as the kernel
+    // `Copy` rule does for a file-backed ET_EXEC.
+    assert!(
+        mock.calls()
+            .iter()
+            .any(|call| matches!(call, Call::MemobjCreate(_)))
+    );
 }
 
 #[test]
@@ -1276,6 +1366,206 @@ fn image_spawn_rejects_an_oversized_image() {
     assert!(mock.calls().is_empty());
 }
 
+/// A mock whose `SELF_PROC` scratch mapping is real memory the direct reader can fill.
+fn object_mock() -> Mock {
+    Mock {
+        real_self_map: true,
+        scratch: RefCell::new(Vec::with_capacity(2 * STACK_SIZE)),
+        ..Mock::default()
+    }
+}
+
+/// A reader that hands `image` out in whatever pieces the loader asks for.
+fn elf_reader(image: &[u8]) -> impl FnMut(&mut [u8]) -> Result<usize, Errno> + '_ {
+    let mut offset = 0usize;
+    move |buffer| {
+        let take = (image.len() - offset).min(buffer.len());
+        buffer[..take].copy_from_slice(&image[offset..offset + take]);
+        offset += take;
+        Ok(take)
+    }
+}
+
+#[test]
+fn an_object_image_is_not_staged_through_a_second_full_copy() {
+    let image = child_elf(false, false);
+    let mut mock = object_mock();
+    let child = spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&["/child"], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    let image_copy_bytes: usize = calls
+        .iter()
+        .take_while(|call| !matches!(call, Call::ProcCreate))
+        .map(|call| match call {
+            Call::WriteParentMem { len, .. } | Call::CopyMapping { len, .. } => *len,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(
+        image_copy_bytes, 0,
+        "the file bytes must reach the memory object without a whole-image staging copy: {calls:?}"
+    );
+    assert_eq!(calls.first(), Some(&Call::MemobjCreate(4096)));
+}
+
+#[test]
+fn an_object_image_read_failure_closes_the_object_without_a_child() {
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        4096,
+        |_buffer| Err(Errno::EIO),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EIO));
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleClose(MEMOBJ.0)), "{calls:?}");
+    assert!(!calls.iter().any(|call| matches!(call, Call::ProcCreate)));
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Unmap { proc, .. } if *proc == Handle::SELF_PROC.0
+    )));
+}
+
+#[test]
+fn a_truncated_object_image_fails_closed() {
+    let mut reads = 0usize;
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        4096,
+        |buffer| {
+            reads += 1;
+            if reads == 1 {
+                buffer[..100].fill(0x7F);
+                Ok(100)
+            } else {
+                Ok(0)
+            }
+        },
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EIO));
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleClose(MEMOBJ.0)), "{calls:?}");
+    assert!(!calls.iter().any(|call| matches!(call, Call::ProcCreate)));
+}
+
+#[test]
+fn an_object_image_over_the_bound_is_rejected_before_any_object() {
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        MAX_FILE_IMAGE + 1,
+        |_buffer| Ok(0),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::TooLarge);
+    assert!(mock.calls().is_empty());
+}
+
+#[test]
+fn an_object_image_applies_credentials_with_the_same_open_handle() {
+    let image = child_elf(true, false);
+    let interpreter = interp_elf();
+    let mut mock = object_mock();
+    let child = spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |path| {
+            assert_eq!(path, "/lib/ld.so");
+            Ok(interpreter.clone())
+        },
+        "/child",
+        &options(&["/child"], &[]),
+        Some((FILE, false)),
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, Call::ExecCred { .. }))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+    assert!(calls.contains(&Call::ExecCred {
+        proc: CHILD.0,
+        file: FILE.0,
+        nosuid: false,
+    }));
+    let exec = calls
+        .iter()
+        .position(|call| matches!(call, Call::ExecCred { .. }))
+        .unwrap();
+    let thread = calls
+        .iter()
+        .position(|call| matches!(call, Call::ThreadCreate { .. }))
+        .unwrap();
+    assert!(exec < thread, "credentials must precede the first thread");
+}
+
+#[test]
+fn an_object_image_keeps_the_copy_tail_and_bss_zero_pages() {
+    let image = child_elf(false, true);
+    let mut mock = object_mock();
+    spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        None,
+        &mut mock,
+    )
+    .unwrap();
+    let calls = mock.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, Call::CopyMapping { len: 0x800, .. })),
+        "the partial file page keeps its CopyTail fill: {calls:?}"
+    );
+    // The rest of the tail page stays zero because it comes from a fresh, zero-filled object;
+    // only the file bytes are copied into it.
+    assert!(
+        calls.iter().any(|call| matches!(
+            call,
+            Call::Map {
+                proc,
+                memobj,
+                len: 0x1000,
+                ..
+            } if *proc == CHILD.0 && *memobj == MEMOBJ.0
+        )),
+        "the BSS part of the tail page keeps its zero mapping: {calls:?}"
+    );
+}
+
 #[test]
 fn exec_spawn_applies_credentials_before_the_first_thread() {
     let elf = child_elf(false, false);
@@ -1449,4 +1739,65 @@ fn a_short_read_is_an_io_error() {
     });
     assert!(matches!(result, Err(SpawnError::Sys(Errno::EIO))));
     assert_eq!(calls, 2);
+}
+
+/// CONTRACTS C8: `_start` receives `sp0` in `rdi` (x86-64), `x0` (aarch64) or `a0` (riscv64).
+///
+/// The trampoline may copy the argument register into the stack register and align that stack
+/// register before the Rust entry, but it must not write the argument register. If it derives
+/// `sp0` from `rsp`/`sp` instead, it overwrites the C8 carrier and `__raven_start` receives a
+/// value the kernel did not put there. This asserts the real trampoline source, the same way the
+/// C4 kernel-entry conformance test pins its `rdi`. A runtime comparison of the two registers
+/// cannot catch this, because the kernel sets both to `sp0`.
+#[test]
+fn c8_start_keeps_the_argument_register() {
+    let source = include_str!("../../../userland/rt/src/entry.rs");
+    for (arch, branch, carrier, writes) in [
+        (
+            "x86_64",
+            "call __raven_start",
+            "mov %rdi, %rsp",
+            &["mov %rsp, %rdi", "mov %esp, %edi"][..],
+        ),
+        (
+            "aarch64",
+            "bl __raven_start",
+            "mov sp, x0",
+            &["mov x0, sp", "and x0, x0"][..],
+        ),
+        (
+            "riscv64",
+            "call __raven_start",
+            "mv sp, a0",
+            &["mv a0, sp"][..],
+        ),
+    ] {
+        let trampoline = start_trampoline(source, arch, branch);
+        for write in writes {
+            assert!(
+                !trampoline.contains(write),
+                "C8: the {arch} `_start` must pass the argument register through to \
+                 __raven_start, but it writes it: {write:?} in {trampoline}"
+            );
+        }
+        assert!(
+            trampoline.contains(carrier),
+            "C8: the {arch} `_start` must load the stack register from the argument register \
+             with {carrier:?}, got: {trampoline}"
+        );
+    }
+}
+
+fn start_trampoline<'a>(source: &'a str, arch: &str, branch: &str) -> &'a str {
+    let marker = format!("target_arch = \"{arch}\"");
+    let guard = source.find(&marker).expect("architecture asm block");
+    let start = source[guard..]
+        .find("\"_start:\"")
+        .map(|at| guard + at)
+        .expect("`_start` label");
+    let end = source[start..]
+        .find(branch)
+        .map(|at| start + at)
+        .expect("__raven_start call");
+    &source[start..end]
 }

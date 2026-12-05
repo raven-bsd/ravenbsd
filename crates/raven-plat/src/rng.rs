@@ -1,5 +1,40 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-2-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+//
+// RavenBSD: register map and reset/FIFO sequence transpiled from
+// netbsd:sys/dev/ic/rng200.c, rng200reg.h and rng200var.h @
+// 36eddebcc36cb0775aa2962005b9c05419a6ff01. The `Registers` trait replaces the
+// bus_space accessors; the health failure stops the read instead of resetting and
+// continuing, because every caller here seeds a cryptographic pool (S790-R02).
+
+/*
+ * Copyright (c) 2019 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by Michael van Elst
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
 
 //! RNG200 health/read state machine.
 //!
@@ -64,18 +99,33 @@ impl<R: Registers> Rng200<R> {
     }
 
     /// Reset and enable the RBG. Call once before [`Rng::fill`].
+    ///
+    /// NetBSD `rng200_reset`: disable the RBG, clear the status, pulse `RBG_RESET` and
+    /// `RNG_RESET`, then enable the RBG.
     pub fn init(&mut self) -> Result<(), Errno> {
         let control = self.registers.read32(RNG_CONTROL)?;
         self.registers
             .write32(RNG_CONTROL, control & !CONTROL_RBG_MASK)?;
         self.registers.write32(RNG_STATUS, u32::MAX)?;
         let rbg = self.registers.read32(RNG_RBG_RESET)?;
-        self.registers.write32(RNG_RBG_RESET, rbg | 1)?;
         let rng = self.registers.read32(RNG_RNG_RESET)?;
+        self.registers.write32(RNG_RBG_RESET, rbg | 1)?;
         self.registers.write32(RNG_RNG_RESET, rng | 1)?;
+        self.registers.write32(RNG_RNG_RESET, rng)?;
+        self.registers.write32(RNG_RBG_RESET, rbg)?;
         let control = self.registers.read32(RNG_CONTROL)?;
         self.registers
             .write32(RNG_CONTROL, control | CONTROL_RBG_ENABLE)
+    }
+
+    /// Disable the RBG, leaving the device idle for the next owner.
+    ///
+    /// FreeBSD `bcm2835_rng_stop`: clear only the enable bit, so the FIFO and control
+    /// configuration are preserved.
+    pub fn stop(&mut self) -> Result<(), Errno> {
+        let control = self.registers.read32(RNG_CONTROL)?;
+        self.registers
+            .write32(RNG_CONTROL, control & !CONTROL_RBG_ENABLE)
     }
 
     fn healthy(&mut self) -> Result<bool, Errno> {

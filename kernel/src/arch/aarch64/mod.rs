@@ -4,6 +4,7 @@
 //! aarch64 architecture support.
 
 pub mod ap_start;
+pub mod boottime;
 #[allow(dead_code)] // `feed_byte`/diagnostic accessors are ready for the USB/kbd path.
 pub mod console;
 #[cfg(raven_pi4)]

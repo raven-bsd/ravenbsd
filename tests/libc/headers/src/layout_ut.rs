@@ -62,9 +62,9 @@ fn assert_source_uses_expected_macros() {
     let rows = load().expect("layouts");
     let headers = crate::manifest::load().expect("manifest");
     let source = assert_source(&rows, Arch::X86_64, &headers);
-    assert!(source.contains("_Static_assert(sizeof(struct stat) == 128"));
+    assert!(source.contains("_Static_assert(sizeof(struct stat) == 224"));
     assert!(source.contains("_Alignof(jmp_buf) == 8"));
-    assert!(source.contains("offsetof(struct dirent, d_name) == 19"));
+    assert!(source.contains("offsetof(struct dirent, d_name) == 24"));
     assert!(source.contains("sizeof(struct statvfs)"));
     assert!(source.contains("sizeof(regex_t) == 64"));
 }

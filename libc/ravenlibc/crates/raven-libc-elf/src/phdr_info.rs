@@ -54,6 +54,33 @@ impl PhdrInfo {
     }
 }
 
+/// The load bias of the main image from the auxiliary-vector program headers.
+///
+/// `phdr_address` is `AT_PHDR` (already relocated for a PIE), `headers` is the raw
+/// program-header array and `phent` is the entry size (`AT_PHENT`). A non-PIE executable
+/// has a zero bias. Returns 0 when the array is malformed or has no `PT_PHDR`.
+#[must_use]
+pub fn main_image_bias(phdr_address: u64, headers: &[u8], phent: usize) -> u64 {
+    /// One ELF64 program header is 56 bytes.
+    const PHDR_SIZE: usize = 56;
+    if phent < PHDR_SIZE {
+        return 0;
+    }
+    for entry in headers.chunks_exact(phent) {
+        let Some(kind) = entry.get(0..4).and_then(|bytes| bytes.try_into().ok()) else {
+            continue;
+        };
+        if u32::from_le_bytes(kind) != crate::consts::PT_PHDR {
+            continue;
+        }
+        let Some(vaddr) = entry.get(16..24).and_then(|bytes| bytes.try_into().ok()) else {
+            continue;
+        };
+        return phdr_address.wrapping_sub(u64::from_le_bytes(vaddr));
+    }
+    0
+}
+
 /// The iteration order: the main program first, then the global scope's DAG in order, each
 /// object once.
 pub fn phdr_info_list(

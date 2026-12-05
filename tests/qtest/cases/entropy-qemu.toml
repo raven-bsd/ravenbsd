@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S799-R01/R02: the aarch64 QEMU `virt` release cell carries a virtio-rng device. The kernel
+# must qualify the pool from that device before any consumer, log the source, and serve the full
+# GETRANDOM matrix. Without the device the same image stays weak/fail-closed (S790-R04 row). The
+# modern transport is selected explicitly; the device is attached to a runtime-chosen mmio slot.
+
+name = "entropy-qemu"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/security/entropy/build.sh"]
+initfs = "build/fixtures/entropy/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^entropy: source=virtio$'
+unordered = true
+
+[[expect]]
+regex = '^entropy-fixture: zero ok$'
+
+[[expect]]
+regex = '^entropy-fixture: flags EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: oversize EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: at-random present$'
+
+[[expect]]
+regex = '^entropy-fixture: blocking ok$'
+
+[[expect]]
+regex = '^entropy-fixture: nonblock ok$'
+
+[[expect]]
+regex = '^entropy-fixture: random-flag ok$'
+
+[[expect]]
+regex = '^entropy-fixture: qualified ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|entropy-fixture: fail|entropy: source=(weak|none)|entropy: virtio (timeout|failed)'

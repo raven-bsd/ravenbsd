@@ -157,6 +157,46 @@ fn tcp_loopback_echo_and_orderly_close() {
     assert_eq!(netd.socket_files(), 0);
 }
 
+#[test]
+fn tcp_loopback_connect_completes_before_the_call_returns() {
+    let mut netd = new_netd();
+    let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let client = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(SERVER)),
+        Response::Ok
+    );
+    // The loopback device delivers the SYN inside connect on FreeBSD/NetBSD: the completed
+    // connection must be accept-able before netd runs another poll turn.
+    let id = match call_socket(&mut netd, listener, Call::Accept) {
+        Response::Socket { id } => id,
+        other => panic!("accept immediately after connect: {other:?}"),
+    };
+    let accepted = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+    netd.close(accepted).unwrap();
+    netd.close(client).unwrap();
+    netd.close(listener).unwrap();
+}
+
+#[test]
+fn tcp_loopback_connect_to_an_unbound_port_reports_econnrefused() {
+    let mut netd = new_netd();
+    let client = netd.open("net:tcp/127.0.0.1:7099").unwrap();
+    let target = Endpoint {
+        ip: [127, 0, 0, 1],
+        port: 7099,
+    };
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(target)),
+        Response::Err(Errno::ECONNREFUSED)
+    );
+    netd.close(client).unwrap();
+}
+
 fn read_to_eof(netd: &mut Netd<Loopback>, file: u64, now: &mut i64) -> Vec<u8> {
     let mut output = Vec::new();
     let mut buffer = [0u8; 2048];
@@ -305,6 +345,56 @@ fn nic_core_serves_non_loopback_paths_and_lists_eth0() {
     assert_eq!(eth.mtu, 1500);
 
     netd.close(accepted).unwrap();
+    netd.close(client).unwrap();
+    netd.close(listener).unwrap();
+}
+
+#[test]
+fn wildcard_listener_created_before_the_nic_reaches_the_late_nic_core() {
+    let mut netd = new_netd();
+    let listener = netd.open("net:tcp/0.0.0.0:7010").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let File::Socket(socket) = netd.files.get(&listener).unwrap() else {
+        panic!("missing listener file");
+    };
+    assert!(
+        !socket
+            .listeners
+            .iter()
+            .any(|(interface, _)| *interface == Interface::Nic),
+        "no NIC core exists yet"
+    );
+
+    netd.attach_nic(Loopback::new(NIC_MAC), NicConfig::qemu(NIC_MAC, 1500), 0);
+
+    let File::Socket(socket) = netd.files.get(&listener).unwrap() else {
+        panic!("missing listener file");
+    };
+    assert!(
+        socket
+            .listeners
+            .iter()
+            .any(|(interface, _)| *interface == Interface::Nic),
+        "late NIC must receive the wildcard listener"
+    );
+    assert_eq!(netd.socket_interface(listener), Some(Interface::Loopback));
+
+    let endpoint = Endpoint {
+        ip: [10, 0, 2, 15],
+        port: 7010,
+    };
+    let client = netd.open("net:tcp/10.0.2.15:7010").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(endpoint)),
+        Response::Ok
+    );
+    let mut now = 0;
+    let accepted = accept(&mut netd, listener, &mut now);
+    assert!(accepted > 0);
+
     netd.close(client).unwrap();
     netd.close(listener).unwrap();
 }
@@ -658,16 +748,25 @@ fn a_time_wait_port_rebinds_only_with_so_reuseaddr() {
     netd.close(reuse).unwrap();
 }
 
-/// S174: `SO_ERROR` reports the pending `ECONNREFUSED` once, then 0.
+/// S174: `SO_ERROR` reports a pending reset once, then 0. K600-140 made a loopback connect to
+/// an unbound port refuse inside connect, so the asynchronous path is exercised by a listener
+/// that closes before it accepts the completed connection.
 #[test]
-fn so_error_reports_connection_refused_once_then_zero() {
+fn so_error_reports_connection_reset_once_then_zero() {
     let mut netd = new_netd();
     let mut now = 0i64;
+    let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
     let client = netd.open("net:tcp/127.0.0.1:7000").unwrap();
     assert_eq!(
         call_socket(&mut netd, client, Call::Connect(SERVER)),
         Response::Ok
     );
+    netd.close(listener).unwrap();
+    let reset = i32::try_from(-Errno::ECONNRESET.to_ret()).unwrap_or(0);
     let refused = i32::try_from(-Errno::ECONNREFUSED.to_ret()).unwrap_or(0);
     let mut first = Response::Value(0);
     for _ in 0..100 {
@@ -683,7 +782,10 @@ fn so_error_reports_connection_refused_once_then_zero() {
             break;
         }
     }
-    assert_eq!(first, Response::Value(refused));
+    assert!(
+        first == Response::Value(refused) || first == Response::Value(reset),
+        "expected a pending reset, got {first:?}"
+    );
     assert_eq!(
         call_socket(
             &mut netd,

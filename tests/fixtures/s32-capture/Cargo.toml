@@ -33,6 +33,10 @@ path = "src/bin/client.rs"
 name = "raven-s32-canceller"
 path = "src/bin/canceller.rs"
 
+[[bin]]
+name = "raven-s32-spawn-eagain"
+path = "src/bin/spawn_eagain.rs"
+
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-elf = { path = "../../../crates/raven-elf" }

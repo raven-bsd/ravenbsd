@@ -1,0 +1,16 @@
+Reason: platform: upstream bats-core ships no makefile, only install.sh, so the make-only builder has no default target; add a makefile that wraps the upstream installer unchanged
+Class: platform
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,11 @@
++PREFIX ?= /usr
++DESTDIR ?=
++
++.PHONY: all install
++
++all:
++	@test -x bin/bats
++	@test -f lib/bats-core/common.bash
++
++install:
++	bash "$(CURDIR)/install.sh" "$(DESTDIR)$(PREFIX)"

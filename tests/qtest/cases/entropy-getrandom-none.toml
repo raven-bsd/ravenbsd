@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S790-R03: with no qualified source the pool never serves weak or partial output. The
+# blocking and nonblocking calls are both EAGAIN and leave the buffer untouched; invalid
+# flags and impossible lengths are EINVAL; zero length is Ok(0); GRND_RANDOM is accepted.
+# `-cpu max` proves `entropy=none` also disables the RDRAND path.
+
+name = "entropy-getrandom-none"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/security/entropy/build.sh"]
+initfs = "build/fixtures/entropy/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 entropy=none"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^entropy: source=none$'
+unordered = true
+
+[[expect]]
+regex = '^entropy-fixture: zero ok$'
+
+[[expect]]
+regex = '^entropy-fixture: flags EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: oversize EINVAL$'
+
+[[expect]]
+regex = '^entropy-fixture: at-random absent$'
+
+[[expect]]
+regex = '^entropy-fixture: nonblock EAGAIN unwritten=1$'
+
+[[expect]]
+regex = '^entropy-fixture: blocking EAGAIN unwritten=1$'
+
+[[expect]]
+regex = '^entropy-fixture: random-flag EAGAIN$'
+
+[[expect]]
+regex = '^entropy-fixture: unqualified ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|entropy-fixture: fail'

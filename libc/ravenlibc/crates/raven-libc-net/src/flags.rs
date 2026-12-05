@@ -8,7 +8,7 @@ use raven_libc_abi::errno::Errno;
 use raven_libc_abi::socket::{
     MSG_CMSG_CLOEXEC, MSG_CONFIRM, MSG_CTRUNC, MSG_DONTROUTE, MSG_DONTWAIT, MSG_EOR, MSG_MORE,
     MSG_NOSIGNAL, MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL, SOCK_CLOEXEC, SOCK_DGRAM,
-    SOCK_NONBLOCK, SOCK_STREAM,
+    SOCK_NONBLOCK, SOCK_SEQPACKET, SOCK_STREAM,
 };
 
 /// Every `MSG_*` bit the crate understands.
@@ -43,7 +43,7 @@ pub fn split_type(ty: i32) -> Result<(i32, bool, bool), Errno> {
         return Err(Errno::EINVAL);
     }
     let base = ty & 0xf;
-    if base != SOCK_STREAM && base != SOCK_DGRAM {
+    if base != SOCK_STREAM && base != SOCK_DGRAM && base != SOCK_SEQPACKET {
         return Err(Errno::ESOCKTNOSUPPORT);
     }
     Ok((base, ty & SOCK_CLOEXEC != 0, ty & SOCK_NONBLOCK != 0))

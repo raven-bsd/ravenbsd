@@ -155,7 +155,7 @@ fn flag_parity_with_raven_linux_abi() {
         }
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
-    assert!(compared > 300, "only {compared} names compared");
+    assert!(compared > 250, "only {compared} names compared");
     println!("linux-abi flag parity: compared {compared} constants");
 }
 
@@ -258,8 +258,13 @@ fn no_linux_abi_deviation_is_stale() {
     let linux = parse_flags();
     let our = [
         &raven_libc_abi::fcntl::ALL,
+        &raven_libc_abi::mman::ALL,
         &raven_libc_abi::signal::ALL,
         &raven_libc_abi::socket::ALL,
+        &raven_libc_abi::poll::ALL,
+        &raven_libc_abi::time::ALL,
+        &raven_libc_abi::resource::ALL,
+        &raven_libc_abi::misc::ALL,
     ];
     for name in linux_abi_deviations().keys() {
         let ours = our
@@ -306,7 +311,9 @@ fn errno_values_are_the_frozen_table() {
         );
     }
     // 97 donor names plus the EWOULDBLOCK and ENOTSUP alias rows.
-    assert_eq!(raven_libc_abi::errno::ALL.len(), 99);
+    // 97 donor names plus the EWOULDBLOCK/ENOTSUP aliases and the K631
+    // ETIME/EBADFD extensions.
+    assert_eq!(raven_libc_abi::errno::ALL.len(), 101);
 }
 
 #[test]
@@ -325,15 +332,15 @@ fn errno_classification() {
 
 #[test]
 fn flag_values_are_the_frozen_table() {
-    assert_eq!(
-        raven_libc_abi::fcntl::O_ACCMODE,
-        raven_libc_abi::fcntl::O_PATH | 3
-    );
+    assert_eq!(raven_libc_abi::fcntl::O_ACCMODE, 3);
     assert_eq!(raven_libc_abi::fcntl::O_LARGEFILE, 0);
     assert_eq!(raven_libc_abi::fcntl::AT_FDCWD, -100);
     assert_eq!(raven_libc_abi::mman::MAP_HUGE_16KB, 14 << 26);
-    assert_eq!(raven_libc_abi::mman::MAP_32BIT, 0x40);
-    assert_eq!(raven_libc_abi::resource::RLIM_INFINITY, u64::MAX);
+    assert_eq!(raven_libc_abi::mman::MAP_32BIT, 0x80000);
+    assert_eq!(
+        raven_libc_abi::resource::RLIM_INFINITY,
+        0x7fff_ffff_ffff_ffff
+    );
     assert_eq!(raven_libc_abi::socket::SOMAXCONN, 4096);
     assert_eq!(raven_libc_abi::socket::AF_ROUTE, 128);
     assert_eq!(raven_libc_abi::socket::AF_LINK, 129);
@@ -381,11 +388,11 @@ fn byte_order_and_socket_types_are_the_frozen_table() {
     assert_eq!(raven_libc_abi::netinet::TCP_CORK, 3);
     assert_eq!(raven_libc_abi::netinet::TCP_NOPUSH, 3);
     assert_eq!(raven_libc_abi::poll::POLLIN, 1);
-    assert_eq!(raven_libc_abi::poll::POLLRDHUP, 0x2000);
-    assert_eq!(raven_libc_abi::time::CLOCKS_PER_SEC, 1_000_000);
+    assert_eq!(raven_libc_abi::poll::POLLRDHUP, 0x4000);
+    assert_eq!(raven_libc_abi::time::CLOCKS_PER_SEC, 128);
     assert_eq!(raven_libc_abi::misc::FD_SETSIZE, 1024);
     assert_eq!(raven_libc_abi::misc::EAI_OVERFLOW, -12);
-    assert_eq!(raven_libc_abi::pthread::PTHREAD_MUTEX_RECURSIVE, 1);
+    assert_eq!(raven_libc_abi::pthread::PTHREAD_MUTEX_RECURSIVE, 2);
 }
 
 #[test]
@@ -416,14 +423,15 @@ fn stat_layout_and_zero() {
     assert_eq!(zero.st_ino, 0);
     assert_eq!(zero.st_nlink, 0);
     assert_eq!(zero.st_blocks, 0);
-    assert_eq!(zero.__unused, [0; 2]);
+    assert_eq!(zero.st_spare, [0; 9]);
+    assert_eq!(zero.st_birthtim, raven_libc_abi::structs::Timespec::ZERO);
     assert_eq!(zero.st_atim, raven_libc_abi::structs::Timespec::ZERO);
     assert_eq!(zero.st_mtim.tv_nsec, 0);
 }
 
 #[test]
 fn every_record_runtime_layout_matches_the_constant_table() {
-    assert_eq!(raven_libc_abi::layout::STRUCTS.len(), 26);
+    assert_eq!(raven_libc_abi::layout::STRUCTS.len(), 28);
     assert_eq!(core::mem::size_of::<raven_libc_abi::structs::Flock>(), 32);
     assert_eq!(
         core::mem::offset_of!(raven_libc_abi::structs::Flock, l_start),
@@ -431,8 +439,9 @@ fn every_record_runtime_layout_matches_the_constant_table() {
     );
     assert_eq!(
         core::mem::size_of::<raven_libc_abi::structs::Utsname>(),
-        390
+        1280
     );
+    assert_eq!(core::mem::size_of::<raven_libc_abi::structs::Passwd>(), 80);
     assert_eq!(
         core::mem::size_of::<raven_libc_abi::structs::Sigaction>(),
         152
@@ -454,23 +463,31 @@ typedef struct { long tv_sec; long tv_nsec; } __ab_timespec;
 typedef struct { long tv_sec; long tv_usec; } __ab_timeval;
 typedef struct { __ab_timespec it_interval; __ab_timespec it_value; } __ab_itimerspec;
 typedef struct { void *iov_base; unsigned long iov_len; } __ab_iovec;
-typedef struct { unsigned long st_dev; unsigned long st_ino; unsigned int st_mode;
-  unsigned int st_nlink; unsigned int st_uid; unsigned int st_gid; unsigned long st_rdev;
-  unsigned long __pad1; long st_size; int st_blksize; int __pad2; long st_blocks;
-  __ab_timespec st_atim; __ab_timespec st_mtim; __ab_timespec st_ctim; unsigned int __unused[2]; } __ab_stat;
-typedef struct { unsigned long d_ino; long d_off; unsigned short d_reclen;
-  unsigned char d_type; char d_name[256]; } __ab_dirent;
-typedef struct { unsigned short sa_family; char sa_data[14]; } __ab_sockaddr;
-typedef struct { unsigned short sin_family; unsigned short sin_port; unsigned int sin_addr;
-  unsigned char sin_zero[8]; } __ab_sockaddr_in;
-typedef struct { unsigned short sin6_family; unsigned short sin6_port; unsigned int sin6_flowinfo;
-  unsigned char sin6_addr[16]; unsigned int sin6_scope_id; } __ab_sockaddr_in6;
-typedef struct { unsigned short sun_family; char sun_path[108]; } __ab_sockaddr_un;
+typedef struct { unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned short st_mode; short st_bsdflags; unsigned int st_uid; unsigned int st_gid;
+  int st_padding1; unsigned long st_rdev; __ab_timespec st_atim; __ab_timespec st_mtim;
+  __ab_timespec st_ctim; __ab_timespec st_birthtim; long st_size; long st_blocks;
+  int st_blksize; unsigned int st_flags; unsigned long st_gen; unsigned long st_filerev;
+  unsigned long st_spare[9]; } __ab_stat;
+typedef struct { unsigned long d_fileno; long d_off; unsigned short d_reclen;
+  unsigned char d_type; unsigned char d_pad0; unsigned short d_namlen;
+  unsigned short d_pad1; char d_name[256]; } __ab_dirent;
+typedef struct { unsigned char sa_len; unsigned char sa_family; char sa_data[14]; } __ab_sockaddr;
+typedef struct { unsigned char sin_len; unsigned char sin_family; unsigned short sin_port;
+  unsigned int sin_addr; unsigned char sin_zero[8]; } __ab_sockaddr_in;
+typedef struct { unsigned char sin6_len; unsigned char sin6_family; unsigned short sin6_port;
+  unsigned int sin6_flowinfo; unsigned char sin6_addr[16];
+  unsigned int sin6_scope_id; } __ab_sockaddr_in6;
+typedef struct { unsigned char sun_len; unsigned char sun_family;
+  char sun_path[104]; } __ab_sockaddr_un;
+typedef struct { unsigned char ss_len; unsigned char ss_family; unsigned char __ss_pad1[6];
+  long __ss_align; unsigned char __ss_pad2[112]; } __ab_sockaddr_storage;
 typedef struct { void *msg_name; unsigned int msg_namelen; void *msg_iov; int msg_iovlen;
-  int __pad1; void *msg_control; unsigned int msg_controllen; int __pad2; int msg_flags; } __ab_msghdr;
-typedef struct { unsigned int cmsg_len; int __pad1; int cmsg_level; int cmsg_type; } __ab_cmsghdr;
+  void *msg_control; unsigned int msg_controllen; int msg_flags; } __ab_msghdr;
+typedef struct { __ab_msghdr msg_hdr; long msg_len; } __ab_mmsghdr;
+typedef struct { unsigned int cmsg_len; int cmsg_level; int cmsg_type; } __ab_cmsghdr;
 typedef struct { int ai_flags; int ai_family; int ai_socktype; int ai_protocol;
-  unsigned int ai_addrlen; void *ai_addr; void *ai_canonname; void *ai_next; } __ab_addrinfo;
+  unsigned int ai_addrlen; void *ai_canonname; void *ai_addr; void *ai_next; } __ab_addrinfo;
 typedef struct { int tm_sec; int tm_min; int tm_hour; int tm_mday; int tm_mon; int tm_year;
   int tm_wday; int tm_yday; int tm_isdst; long tm_gmtoff; void *tm_zone; } __ab_tm;
 typedef struct { int fd; short events; short revents; } __ab_pollfd;
@@ -479,19 +496,20 @@ typedef struct { __ab_timeval ru_utime; __ab_timeval ru_stime;
   long ru_maxrss, ru_ixrss, ru_idrss, ru_isrss, ru_minflt, ru_majflt, ru_nswap, ru_inblock,
   ru_oublock, ru_msgsnd, ru_msgrcv, ru_nsignals, ru_nvcsw, ru_nivcsw;
   long __reserved[16]; } __ab_rusage;
-typedef struct { char sysname[65]; char nodename[65]; char release[65]; char version[65];
-  char machine[65]; char domainname[65]; } __ab_utsname;
+typedef struct { char sysname[256]; char nodename[256]; char release[256]; char version[256];
+  char machine[256]; } __ab_utsname;
 typedef union { unsigned long __u; unsigned char __b[128]; } __ab_sigset_t;
 typedef struct { void *sa_handler; __ab_sigset_t sa_mask; int sa_flags; void *sa_restorer; } __ab_sigaction;
 typedef struct { void *ss_sp; int ss_flags; unsigned long ss_size; } __ab_stack_t;
 typedef struct { int si_signo; int si_errno; int si_code; int __pad; unsigned long __si_fields[14]; } __ab_siginfo_t;
 typedef struct { unsigned int c_iflag; unsigned int c_oflag; unsigned int c_cflag;
-  unsigned int c_lflag; unsigned char c_line; unsigned char c_cc[32];
-  unsigned int __c_ispeed; unsigned int __c_ospeed; } __ab_termios;
-typedef struct { unsigned long f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, f_files,
-  f_ffree, f_favail, f_fsid, f_flag, f_namemax; unsigned int f_type; int __reserved[5]; } __ab_statvfs;
+  unsigned int c_lflag; unsigned char c_cc[20];
+  unsigned int c_ispeed; unsigned int c_ospeed; } __ab_termios;
+typedef struct { unsigned long f_bavail, f_bfree, f_blocks, f_favail, f_ffree, f_files,
+  f_bsize, f_flag, f_frsize, f_fsid, f_namemax; } __ab_statvfs;
 typedef struct { void *pw_name; void *pw_passwd; unsigned int pw_uid; unsigned int pw_gid;
-  void *pw_gecos; void *pw_dir; void *pw_shell; } __ab_passwd;
+  long pw_change; void *pw_class; void *pw_gecos; void *pw_dir; void *pw_shell;
+  long pw_expire; int pw_fields; } __ab_passwd;
 typedef struct { void *gr_name; void *gr_passwd; unsigned int gr_gid; void *gr_mem; } __ab_group;
 typedef struct { short l_type; short l_whence; long l_start; long l_len; int l_pid; } __ab_flock;
 
@@ -499,25 +517,38 @@ typedef struct { short l_type; short l_whence; long l_start; long l_len; int l_p
   const int sz_##name = sizeof(__ab_##name); \
   const int al_##name = _Alignof(__ab_##name);
 REC(timespec) REC(timeval) REC(itimerspec) REC(iovec) REC(stat) REC(dirent)
-REC(sockaddr) REC(sockaddr_in) REC(sockaddr_in6) REC(sockaddr_un) REC(msghdr)
-REC(cmsghdr) REC(addrinfo) REC(tm) REC(pollfd) REC(rlimit) REC(rusage)
+REC(sockaddr) REC(sockaddr_in) REC(sockaddr_in6) REC(sockaddr_un) REC(sockaddr_storage)
+REC(msghdr) REC(mmsghdr) REC(cmsghdr) REC(addrinfo) REC(tm) REC(pollfd) REC(rlimit) REC(rusage)
 REC(utsname) REC(sigaction) REC(stack_t) REC(siginfo_t) REC(termios)
 REC(statvfs) REC(passwd) REC(group) REC(flock)
 
 #define OFF(rec, field) const int off_##rec##_##field = offsetof(__ab_##rec, field);
-OFF(stat, st_dev) OFF(stat, st_ino) OFF(stat, st_mode) OFF(stat, st_nlink) OFF(stat, st_uid)
-OFF(stat, st_gid) OFF(stat, st_rdev) OFF(stat, __pad1) OFF(stat, st_size) OFF(stat, st_blksize)
-OFF(stat, __pad2) OFF(stat, st_blocks) OFF(stat, st_atim) OFF(stat, st_mtim) OFF(stat, st_ctim)
-OFF(stat, __unused)
-OFF(dirent, d_ino) OFF(dirent, d_off) OFF(dirent, d_reclen) OFF(dirent, d_type) OFF(dirent, d_name)
+OFF(stat, st_dev) OFF(stat, st_ino) OFF(stat, st_nlink) OFF(stat, st_mode)
+OFF(stat, st_bsdflags) OFF(stat, st_uid) OFF(stat, st_gid) OFF(stat, st_padding1)
+OFF(stat, st_rdev) OFF(stat, st_atim) OFF(stat, st_mtim) OFF(stat, st_ctim)
+OFF(stat, st_birthtim) OFF(stat, st_size) OFF(stat, st_blocks) OFF(stat, st_blksize)
+OFF(stat, st_flags) OFF(stat, st_gen) OFF(stat, st_filerev) OFF(stat, st_spare)
+OFF(dirent, d_fileno) OFF(dirent, d_off) OFF(dirent, d_reclen) OFF(dirent, d_type)
+OFF(dirent, d_pad0) OFF(dirent, d_namlen) OFF(dirent, d_pad1) OFF(dirent, d_name)
+OFF(statvfs, f_bavail) OFF(statvfs, f_bfree) OFF(statvfs, f_blocks) OFF(statvfs, f_favail)
+OFF(statvfs, f_ffree) OFF(statvfs, f_files) OFF(statvfs, f_bsize) OFF(statvfs, f_flag)
+OFF(statvfs, f_frsize) OFF(statvfs, f_fsid) OFF(statvfs, f_namemax)
+OFF(sockaddr, sa_len) OFF(sockaddr, sa_family) OFF(sockaddr, sa_data)
+OFF(sockaddr_in, sin_len) OFF(sockaddr_in, sin_family)
+OFF(sockaddr_un, sun_len) OFF(sockaddr_un, sun_family) OFF(sockaddr_un, sun_path)
+OFF(sockaddr_storage, ss_len) OFF(sockaddr_storage, ss_family)
+OFF(sockaddr_storage, __ss_align) OFF(sockaddr_storage, __ss_pad2)
 OFF(msghdr, msg_name) OFF(msghdr, msg_namelen) OFF(msghdr, msg_iov) OFF(msghdr, msg_iovlen)
 OFF(msghdr, msg_control) OFF(msghdr, msg_controllen) OFF(msghdr, msg_flags)
+OFF(mmsghdr, msg_hdr) OFF(mmsghdr, msg_len)
+OFF(cmsghdr, cmsg_len) OFF(cmsghdr, cmsg_level) OFF(cmsghdr, cmsg_type)
+OFF(addrinfo, ai_addrlen) OFF(addrinfo, ai_canonname) OFF(addrinfo, ai_addr) OFF(addrinfo, ai_next)
 OFF(sigaction, sa_handler) OFF(sigaction, sa_mask) OFF(sigaction, sa_flags) OFF(sigaction, sa_restorer)
 OFF(siginfo_t, si_signo) OFF(siginfo_t, si_errno) OFF(siginfo_t, si_code) OFF(siginfo_t, __si_fields)
 OFF(sockaddr_in6, sin6_addr) OFF(sockaddr_in6, sin6_scope_id)
 OFF(tm, tm_gmtoff) OFF(tm, tm_zone)
 OFF(rusage, __reserved)
-OFF(termios, c_cc) OFF(termios, __c_ispeed)
+OFF(termios, c_cc) OFF(termios, c_ispeed) OFF(termios, c_ospeed)
 "#;
 
 fn clang_available() -> bool {

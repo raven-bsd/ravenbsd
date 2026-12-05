@@ -1,0 +1,14 @@
+Reason: platform: a cross build finds only the target tclsh in the tcl dependency and cannot run it to generate the install scripts; use the build host tclsh for that generation step
+Class: platform
+--- a/configure
++++ b/configure
+@@ -10046,5 +10046,9 @@
+         TCLSH_PROG="${REAL_TCL_BIN_DIR}${TCLSH_PROG}"
+     fi
++    if test "$cross_compiling" = yes; then
++        # A cross build cannot run the target tclsh; use the build host's tclsh.
++        TCLSH_PROG="/usr/bin/tclsh"
++    fi
+     { $as_echo "$as_me:${as_lineno-$LINENO}: result: ${TCLSH_PROG}" >&5
+ $as_echo "${TCLSH_PROG}" >&6; }
+ 

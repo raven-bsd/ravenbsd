@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Launcher of the Linux KPI host add-on. It prints the add-on usage without a
+# device and otherwise executes the separately linked GPL-2.0 host process.
+
+set -eu
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+
+usage() {
+    cat <<'EOF'
+usage: linux-kpi-host [device=BB:SS.F] [bar_size=BYTES] [dma=BYTES] [irq=LINE]
+
+Run the Linux KPI driver host as a separate add-on process. devd passes the
+device address, BAR size, DMA window size and legacy IRQ line of the matched
+PCI function; the host maps the device and runs the unmodified Linux driver.
+
+  -h, --help    print this usage and exit
+EOF
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+esac
+exec "$here/linux-kpi" "$@"

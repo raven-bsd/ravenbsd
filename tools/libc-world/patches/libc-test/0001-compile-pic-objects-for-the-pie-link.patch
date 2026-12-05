@@ -1,0 +1,13 @@
+Reason: platform: the Raven link is PIE, so an object compiled without position-independent code cannot be linked; compile every test object with -fPIC like the existing .lo rule does
+Class: platform
+--- a/Makefile
++++ b/Makefile
+@@ -5,7 +5,7 @@
+ DIRS:=$(patsubst src/%/,%,$(sort $(dir $(SRCS))))
+ BDIRS:=$(DIRS:%=$(B)/%)
+ NAMES:=$(SRCS:src/%.c=%)
+-CFLAGS:=-I$(B)/common -Isrc/common
++CFLAGS:=-fPIC -I$(B)/common -Isrc/common
+ LDLIBS:=$(B)/common/libtest.a
+ AR = $(CROSS_COMPILE)ar
+ RANLIB = $(CROSS_COMPILE)ranlib

@@ -5,14 +5,16 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use super::*;
 use crate::ErrnoExt;
 use crate::fake::{FakeNetd, WireLog};
+use crate::unix::{UnixBackend, UnixRecv};
 use raven_libc_abi::socket::{
-    AF_INET, AF_INET6, AF_UNIX, MSG_NOSIGNAL, MSG_OOB, SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR,
-    SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM,
-    SOL_SOCKET,
+    AF_INET, AF_INET6, AF_ROUTE, AF_UNIX, MSG_CTRUNC, MSG_NOSIGNAL, MSG_OOB, MSG_TRUNC, PF_ROUTE,
+    SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE, SOCK_DGRAM,
+    SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
 };
 use raven_libc_platform::Handle;
 use raven_libc_platform::fd::{InheritedSocket, SocketEndpoint, SocketMeta};
@@ -228,6 +230,20 @@ fn type_flags_and_errors() {
 }
 
 #[test]
+fn route_sockets_are_explicitly_unsupported() {
+    // R31/O-abi-6 and PG-42: AF_ROUTE is a public constant, but this milestone has no route
+    // provider. Every route socket request must fail EAFNOSUPPORT and must not open a dummy
+    // descriptor or reach the backend.
+    let net = net(Caps::default());
+    for domain in [AF_ROUTE, PF_ROUTE] {
+        for ty in [SOCK_RAW, SOCK_DGRAM] {
+            assert_eq!(net.socket(domain, ty, 0), Err(Errno::EAFNOSUPPORT));
+        }
+    }
+    assert_eq!(logs(&net), Vec::new());
+}
+
+#[test]
 fn socketpair_default_and_fake() {
     let net = net(Caps::default());
     let pair = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
@@ -311,7 +327,10 @@ fn tcp_client_wire_sequence() {
             WireLog::Call(Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            }))
+            })),
+            WireLog::Call(Call::GetSockOpt {
+                opt: SockOpt::Error
+            })
         ]
     );
     let mut out = [0u8; 16];
@@ -319,6 +338,18 @@ fn tcp_client_wire_sequence() {
     assert_eq!(
         crate::parse_sockaddr(&out).expect("parse").ipv4(),
         Some([10, 0, 0, 2])
+    );
+}
+
+#[test]
+fn blocking_connect_on_a_fresh_handle_reports_the_refusal() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
+    fake.refuse_next_connect();
+    assert_eq!(
+        net.connect(fd, &addr([10, 0, 0, 2], 80)),
+        Err(Errno::ECONNREFUSED)
     );
 }
 
@@ -488,6 +519,27 @@ fn so_error_reads_the_deferred_refusal_once() {
     fake.refuse_next_connect();
     assert_eq!(
         net.connect(fd, &addr([10, 0, 0, 2], 80)),
+        Err(Errno::EINPROGRESS)
+    );
+    let mut value = [0xffu8; 4];
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), i32::from(Errno::ECONNREFUSED.0));
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), 0);
+}
+
+/// S174: a loopback refusal that is already known at `CONNECT` still surfaces through SO_ERROR
+/// for a non-blocking socket, even though the server has torn the socket down.
+#[test]
+fn nonblocking_immediate_refusal_is_deferred_to_so_error() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net
+        .socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0)
+        .expect("socket");
+    fake.fail_next(crate::fake::FakeOp::Call, Errno::ECONNREFUSED);
+    assert_eq!(
+        net.connect(fd, &addr([127, 0, 0, 1], 9)),
         Err(Errno::EINPROGRESS)
     );
     let mut value = [0xffu8; 4];
@@ -918,11 +970,13 @@ fn probe_route_failure_and_loopback() {
 fn unix_named_bind_and_control_are_unsupported() {
     let net = net(Caps::default());
     let fd = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
-    let mut path = [0u8; 110];
+    let mut path_bytes = [0u8; crate::addr::SUN_PATH_LEN];
+    path_bytes[..4].copy_from_slice(b"/tmp");
+    let mut path = [0u8; 6];
     crate::write_sockaddr(
         &crate::SockAddr::Un {
-            path: [0u8; 108],
-            len: 0,
+            path: path_bytes,
+            len: 4,
         },
         &mut path,
     );
@@ -963,7 +1017,7 @@ fn getsockname_truncation_and_unconnected_peer() {
     net.bind(fd, &addr([10, 0, 0, 1], 1234)).expect("bind");
     let mut small = [0u8; 4];
     assert_eq!(net.getsockname(fd, &mut small), Ok(16));
-    assert_eq!(small, [2, 0, 4, 210]);
+    assert_eq!(small, [16, 2, 4, 210]);
     assert_eq!(net.getpeername(fd, &mut small), Err(Errno::ENOTCONN));
 }
 
@@ -1095,7 +1149,10 @@ fn all_wire_options_reach_the_backend_in_call_order() {
             Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            })
+            }),
+            Call::GetSockOpt {
+                opt: SockOpt::Error
+            }
         ]
     );
 }
@@ -1176,4 +1233,59 @@ fn refresh_handles_replaces_a_stale_socket_cache() {
         net.table.borrow().get(info.ofd).expect("record").sock,
         Some(live)
     );
+}
+
+/// An `AF_UNIX` backend that returns one canned receive result.
+struct FixedUnix {
+    inner: FakeNetd,
+    next: RefCell<Option<UnixRecv>>,
+}
+
+impl UnixBackend for FixedUnix {
+    fn pair(&self, ty: i32) -> Result<(Sock, Sock), Errno> {
+        self.inner.pair(ty)
+    }
+
+    fn bind(&self, _path: &[u8]) -> Result<Sock, Errno> {
+        Err(Errno::EAFNOSUPPORT)
+    }
+
+    fn connect(&self, _path: &[u8]) -> Result<Sock, Errno> {
+        Err(Errno::EAFNOSUPPORT)
+    }
+
+    fn unix_recvmsg<B: crate::NetBackend + ?Sized>(
+        &self,
+        _backend: &B,
+        _sock: Sock,
+        _data: &mut [u8],
+        _control_capacity: usize,
+        _flags: i32,
+    ) -> Result<UnixRecv, Errno> {
+        self.next.borrow_mut().take().ok_or(Errno::EAGAIN)
+    }
+}
+
+#[test]
+fn unix_receive_propagates_control_truncation() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let unix = FixedUnix {
+        inner: fake.clone(),
+        next: RefCell::new(Some(UnixRecv {
+            len: 1,
+            control: Vec::new(),
+            flags: MSG_CTRUNC,
+        })),
+    };
+    let net = Net::with_unix(fake.clone(), fake.clone(), fake.clone(), Some(unix));
+    let pair = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
+    let mut data = [0u8; 4];
+    let mut iov = [&mut data[..]];
+    let mut control = [0u8; 24];
+    let reply = net
+        .recvmsg(pair[1], &mut [], &mut iov, &mut control, 0)
+        .expect("recv");
+    assert_eq!(reply.len, 1);
+    assert_eq!(reply.flags, MSG_CTRUNC);
+    assert_eq!(reply.flags & MSG_TRUNC, 0);
 }

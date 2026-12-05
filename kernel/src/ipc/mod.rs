@@ -133,12 +133,12 @@ pub struct RequestBuffers {
 }
 
 impl RequestBuffers {
-    fn copy_back(&mut self) {
+    fn copy_back(&mut self, status: i32, result_len: u64) {
         if let Some(capture) = self.buffer.as_mut() {
-            capture.copy_back();
+            capture.copy_back(status, result_len);
         }
         if let Some(capture) = self.response.as_mut() {
-            capture.copy_back();
+            capture.copy_back(status, result_len);
         }
     }
 
@@ -157,6 +157,32 @@ impl RequestBuffers {
     }
 }
 
+/// Kernel-recorded caller context stamped onto one request packet.
+///
+/// It is captured when the request is submitted, so a later `umask` change cannot alter a create
+/// already in flight (FreeBSD computes `cmode` in `kern_openat` before `vn_open_cred`). A broker
+/// that delegated its served request (`PROC_DELEGATE`) replaces this stamp with the original
+/// client's, which is how a backing filesystem authenticates the proxied create.
+#[derive(Clone, Copy)]
+pub struct CreationStamp {
+    /// Client real user id.
+    pub uid: u32,
+    /// Client effective user id.
+    pub euid: u32,
+    /// Client real group id.
+    pub gid: u32,
+    /// Client effective group id.
+    pub egid: u32,
+    /// Number of valid supplementary groups.
+    pub group_count: u32,
+    /// Supplementary groups.
+    pub groups: [u32; MAX_GROUPS],
+    /// File-creation mask at submit time.
+    pub umask: u32,
+    /// Requested creation mode (zero when the opcode carries none).
+    pub mode: u32,
+}
+
 /// One in-flight request.
 pub struct PendingRequest {
     /// Kernel request id echoed by the server.
@@ -171,12 +197,17 @@ pub struct PendingRequest {
     pub opcode: Opcode,
     /// Request packet template.
     pub packet: Mutex<SchemePacket>,
+    /// Authenticated caller context stamped onto the packet at delivery.
+    pub stamp: Mutex<CreationStamp>,
     /// Captured buffers, released when the request completes.
     pub buffers: Mutex<RequestBuffers>,
     /// Server's response packet.
     pub response: Mutex<SchemePacket>,
     /// Set when the request completed or was cancelled.
     pub done: AtomicBool,
+    /// Serializes completion so two contenders (a reply and a cancellation/death) produce one
+    /// terminal status, one copy-back and one capture release.
+    completion: Mutex<()>,
     /// Set when the client exited while the request was in flight.
     pub cancelled: AtomicBool,
     /// Response status (0 or positive errno).
@@ -212,6 +243,19 @@ impl PendingRequest {
             thread.tid
         });
         LIVE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+        let stamp = router::take_delegation(client_tid).unwrap_or_else(|| {
+            let ids = client.ids.lock();
+            CreationStamp {
+                uid: ids.uid,
+                euid: ids.euid,
+                gid: ids.gid,
+                egid: ids.egid,
+                group_count: ids.group_count.min(MAX_GROUPS as u32),
+                groups: ids.groups,
+                umask: client.umask(),
+                mode: packet.mode,
+            }
+        });
         Arc::new(Self {
             id: packet.request_id,
             client,
@@ -219,9 +263,11 @@ impl PendingRequest {
             file,
             opcode,
             packet: Mutex::new(packet),
+            stamp: Mutex::new(stamp),
             buffers: Mutex::new(buffers),
             response: Mutex::new(SchemePacket::default()),
             done: AtomicBool::new(false),
+            completion: Mutex::new(()),
             cancelled: AtomicBool::new(false),
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
@@ -241,46 +287,45 @@ impl PendingRequest {
         if let Some(response) = buffers.response.as_ref() {
             packet.response_addr = response.address();
         }
-        let ids = self.client.ids.lock();
-        packet.uid = ids.uid;
-        packet.euid = ids.euid;
-        packet.gid = ids.gid;
-        packet.egid = ids.egid;
-        packet.group_count = ids.group_count.min(MAX_GROUPS as u32);
-        for (slot, group) in packet
-            .groups
-            .iter_mut()
-            .zip(ids.groups.iter().copied().take(MAX_GROUPS))
-        {
-            *slot = group;
-        }
+        let stamp = *self.stamp.lock();
+        packet.uid = stamp.uid;
+        packet.euid = stamp.euid;
+        packet.gid = stamp.gid;
+        packet.egid = stamp.egid;
+        packet.group_count = stamp.group_count;
+        packet.groups = stamp.groups;
+        packet.mode = stamp.mode;
+        packet.umask = stamp.umask;
         packet
     }
 
     /// Complete the request, release captures and wake the client.
+    ///
+    /// Exactly one contender claims completion under `completion`; a late reply races a
+    /// cancellation or a peer's teardown but never produces a second status, copy-back or
+    /// release. `done` is published after the terminal values and the buffers are settled, so a
+    /// waiter that observes it also observes the status, the length and the copied-back bytes.
     pub fn complete(&self, status: i32, result_len: u64, response: Option<SchemePacket>) {
-        if self.done.load(Ordering::Acquire) {
-            return;
-        }
-        self.status.store(status, Ordering::Release);
-        self.result_len.store(result_len, Ordering::Release);
-        if let Some(response) = response {
-            *self.response.lock() = response;
-        }
-        if self.cancelled.load(Ordering::Acquire) {
-            // The client is gone. Keep the copy-backed frames mapped until the server retires
-            // the request; a server still touching the buffer must see live kernel-owned memory.
-            self.buffers.lock().cancel_copy_back();
-        } else {
-            self.buffers.lock().copy_back();
-            self.buffers.lock().release();
-        }
-        if self
-            .done
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
         {
-            return;
+            let _claim = self.completion.lock();
+            if self.done.load(Ordering::Acquire) {
+                return;
+            }
+            self.status.store(status, Ordering::Release);
+            self.result_len.store(result_len, Ordering::Release);
+            if let Some(response) = response {
+                *self.response.lock() = response;
+            }
+            if self.cancelled.load(Ordering::Acquire) {
+                // The client is gone. Keep the copy-backed frames mapped until the server retires
+                // the request; a server still touching the buffer must see live kernel-owned
+                // memory.
+                self.buffers.lock().cancel_copy_back();
+            } else {
+                self.buffers.lock().copy_back(status, result_len);
+                self.buffers.lock().release();
+            }
+            self.done.store(true, Ordering::Release);
         }
         // The call is over (reply, cancellation or either side's death): the client's priority no
         // longer donates to the server.
@@ -376,6 +421,7 @@ fn pop_request(
 }
 
 /// K449 diagnostic: total request entries in the per-process scheme, active and client queues.
+#[cfg(target_arch = "x86_64")]
 pub fn pending_counts() -> (usize, usize, usize) {
     let mut queued = 0usize;
     let mut active = 0usize;

@@ -4,6 +4,7 @@
 //! `compat` alias tests.
 
 use raven_libc_abi::fcntl;
+use raven_libc_abi::generated::resource::RLIMIT_NOFILE;
 
 use crate::backend::FakeSys;
 use crate::compat::{
@@ -54,19 +55,29 @@ fn umask_returns_the_previous_value() {
 #[test]
 fn rlimits_round_trip() {
     let platform = platform();
-    assert_eq!(getrlimit(&platform, 7), Ok((1024, 32768)));
-    setrlimit(&platform, 7, 256, 512).expect("setrlimit");
-    assert_eq!(getrlimit64(&platform, 7), Ok((256, 512)));
-    assert_eq!(prlimit(&platform, 0, 7, None), Ok((256, 512)));
+    assert_eq!(getrlimit(&platform, RLIMIT_NOFILE), Ok((1024, 32768)));
+    setrlimit(&platform, RLIMIT_NOFILE, 256, 512).expect("setrlimit");
+    assert_eq!(getrlimit64(&platform, RLIMIT_NOFILE), Ok((256, 512)));
+    assert_eq!(prlimit(&platform, 0, RLIMIT_NOFILE, None), Ok((256, 512)));
+}
+
+#[test]
+fn nofile_is_the_freebsd_selector() {
+    assert_eq!(RLIMIT_NOFILE, 8);
+    let platform = platform();
+    setrlimit(&platform, RLIMIT_NOFILE, 10, 10).expect("setrlimit NOFILE");
+    // The table keeps its 128 inline slots as the minimum hard limit; the soft limit is 10.
+    assert_eq!(getrlimit(&platform, RLIMIT_NOFILE), Ok((10, 128)));
+    assert_eq!(getrlimit(&platform, 7), Err(crate::Errno::EINVAL));
 }
 
 #[test]
 fn setrlimit64_matches_setrlimit() {
     let platform = platform();
-    setrlimit64(&platform, 7, 128, 256).expect("setrlimit64");
-    assert_eq!(getrlimit64(&platform, 7), Ok((128, 256)));
+    setrlimit64(&platform, RLIMIT_NOFILE, 128, 256).expect("setrlimit64");
+    assert_eq!(getrlimit64(&platform, RLIMIT_NOFILE), Ok((128, 256)));
     assert_eq!(
-        setrlimit64(&platform, 7, 256, 128),
+        setrlimit64(&platform, RLIMIT_NOFILE, 256, 128),
         Err(crate::Errno::EINVAL)
     );
 }
@@ -75,7 +86,10 @@ fn setrlimit64_matches_setrlimit() {
 fn invalid_rlimit_is_einval() {
     let platform = platform();
     assert_eq!(getrlimit(&platform, 1), Err(crate::Errno::EINVAL));
-    assert_eq!(setrlimit(&platform, 7, 10, 5), Err(crate::Errno::EINVAL));
+    assert_eq!(
+        setrlimit(&platform, RLIMIT_NOFILE, 10, 5),
+        Err(crate::Errno::EINVAL)
+    );
 }
 
 #[test]

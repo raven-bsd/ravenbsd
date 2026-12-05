@@ -9,12 +9,13 @@ use alloc::vec::Vec;
 
 use raven_libc_abi::errno::Errno;
 use raven_libc_abi::socket::{
-    AF_INET, AF_INET6, AF_UNIX, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC, MSG_WAITALL,
-    SO_ERROR, SO_PEERCRED, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC,
+    MSG_WAITALL, SO_ERROR, SO_PEERCRED, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM,
+    SOL_SOCKET,
 };
 use raven_proto_net::{Call, Endpoint, Shutdown as WireShutdown, SockOpt};
 
-use crate::addr::{SockAddr, parse_sockaddr, write_sockaddr};
+use crate::addr::{SockAddr, parse_sockaddr, write_sockaddr, write_unnamed_unix};
 use crate::block::Deadline;
 use crate::flags;
 use crate::msg::{gather, total_len};
@@ -49,13 +50,15 @@ pub struct SendErr {
 impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
     /// `socket`.
     pub fn socket(&self, domain: i32, ty: i32, proto: i32) -> Result<i32, Errno> {
-        let (base, cloexec, nonblock) = flags::split_type(ty)?;
+        // FreeBSD kern_socket() strips the descriptor flags and then lets socreate() look
+        // up the domain; an unknown family is EAFNOSUPPORT before any type validation.
         if domain != AF_INET && domain != AF_INET6 {
             return Err(Errno::EAFNOSUPPORT);
         }
         if domain == AF_INET6 && !self.backend.caps().ipv6 {
             return Err(Errno::EAFNOSUPPORT);
         }
+        let (base, cloexec, nonblock) = flags::split_type(ty)?;
         validate_proto(base, proto)?;
         let caps = self.backend.caps();
         let mptcp = proto == crate::mptcp::IPPROTO_MPTCP;
@@ -300,16 +303,65 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             }
             // Opening `net:tcp/<endpoint>` selects the interface; the scheme still needs the
             // explicit `CONNECT` that starts the handshake.
-            self.backend.call(sock, Call::Connect(endpoint))?;
+            if let Err(error) = self.backend.call(sock, Call::Connect(endpoint)) {
+                // A closed loopback port is refused inside the sender's context. FreeBSD
+                // `tcp_usr_connect` still reports EINPROGRESS for a nonblocking connect and
+                // leaves ECONNREFUSED in `so_error` for the next poll/SO_ERROR; keep that
+                // verdict when the server has already torn the socket down.
+                if error == Errno::ECONNREFUSED && (nonblock || rec.nonblock) {
+                    rec.state = SocketState::Connecting;
+                    rec.so_error = i32::from(Errno::ECONNREFUSED.0);
+                    return Err(Errno::EINPROGRESS);
+                }
+                return Err(error);
+            }
             self.fds.event(info.ofd, sock);
             rec.peer = Some(endpoint);
-            rec.state = SocketState::Connected;
             if nonblock || rec.nonblock {
                 rec.state = SocketState::Connecting;
                 rec.so_error = 0;
                 return Err(Errno::EINPROGRESS);
             }
-            return Ok(());
+            // A blocking connect waits for the handshake. The scheme CONNECT starts it and may
+            // already know the loopback verdict; a remote or queued handshake becomes writable
+            // when it completes, and SO_ERROR carries a refusal. FreeBSD
+            // `sys/netinet/tcp_usrreq.c:tcp_usr_connect` and NetBSD `tcp_usr_connect` return only
+            // after the state leaves SYN_SENT, or with the connection error.
+            rec.state = SocketState::Connecting;
+            let deadline = Deadline::new(&self.env, rec.sndtimeo_ms);
+            if deadline.expired(&self.env) {
+                rec.state = SocketState::Open;
+                return Err(Errno::ETIMEDOUT);
+            }
+            match self.wait_one(sock, false, deadline.remaining(&self.env)) {
+                Ok(()) => {}
+                Err(Errno::EAGAIN) => {
+                    rec.state = SocketState::Open;
+                    return Err(Errno::ETIMEDOUT);
+                }
+                Err(error) => {
+                    rec.state = SocketState::Open;
+                    return Err(error);
+                }
+            }
+            return match self.backend.call(
+                sock,
+                Call::GetSockOpt {
+                    opt: SockOpt::Error,
+                },
+            ) {
+                Ok(CallReply::Value(0)) => {
+                    rec.state = SocketState::Connected;
+                    Ok(())
+                }
+                Ok(CallReply::Value(value)) => {
+                    rec.so_error = value;
+                    rec.state = SocketState::Open;
+                    Err(error_from_i32(value))
+                }
+                Ok(_) => Err(Errno::EPROTO),
+                Err(error) => Err(error),
+            };
         }
         let sock = rec.sock.ok_or(Errno::EBADF)?;
         let result = self.backend.call(sock, Call::Connect(endpoint));
@@ -618,19 +670,27 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                     flags_in,
                 ) {
                     Ok(received) => {
-                        if received.control.len() > control_out.len() {
-                            return Err(Errno::EMSGSIZE);
-                        }
-                        if let Some(slot) = control_out.get_mut(..received.control.len()) {
-                            slot.copy_from_slice(&received.control);
+                        let mut out_flags = received.flags;
+                        let control_len = if received.control.len() > control_out.len() {
+                            // The adapter must never grow the C buffer; treat a would-be overflow as
+                            // a truncated record rather than reporting success with a short copy.
+                            out_flags |= MSG_CTRUNC;
+                            0
+                        } else {
+                            received.control.len()
+                        };
+                        if let Some(slot) = control_out.get_mut(..control_len) {
+                            slot.copy_from_slice(
+                                received.control.get(..control_len).unwrap_or(&[]),
+                            );
                         }
                         let data = buffer.get(..received.len.min(buffer.len())).unwrap_or(&[]);
                         let used = scatter(data, iov);
                         return Ok(RecvMsg {
                             len: used,
                             name_len: 0,
-                            control_len: received.control.len(),
-                            flags: 0,
+                            control_len,
+                            flags: out_flags,
                         });
                     }
                     Err(Errno::EAGAIN) => {
@@ -776,11 +836,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         let table = self.table.borrow();
         let rec = table.get(info.ofd).ok_or(Errno::ENOTSOCK)?;
         if rec.domain == AF_UNIX {
-            let unnamed = SockAddr::Un {
-                path: [0u8; 108],
-                len: 0,
-            };
-            return Ok(write_sockaddr(&unnamed, out));
+            return Ok(write_unnamed_unix(out));
         }
         let local = if let Some(local) = rec.local {
             Some(local)
@@ -811,11 +867,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             if rec.state != SocketState::Connected {
                 return Err(Errno::ENOTCONN);
             }
-            let unnamed = SockAddr::Un {
-                path: [0u8; 108],
-                len: 0,
-            };
-            return Ok(write_sockaddr(&unnamed, out));
+            return Ok(write_unnamed_unix(out));
         }
         let peer = if let Some(peer) = rec.peer {
             Some(peer)
@@ -903,6 +955,12 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             return Ok(12);
         }
         if level == SOL_SOCKET && name == SO_ERROR {
+            if rec.so_error != 0 {
+                let value = rec.so_error;
+                rec.so_error = 0;
+                rec.state = SocketState::Open;
+                return opts::write_i32(out, value);
+            }
             // The pending error lives in netd/`raven-tcpip`; read it once and let the server
             // clear it (`FreeBSD sogetopt`). The cached value is the blocking-connect result and
             // must not mask a deferred refusal with a zero default.
@@ -913,12 +971,16 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                         Call::GetSockOpt {
                             opt: SockOpt::Error,
                         },
-                    )? {
-                        CallReply::Value(value) => value,
+                    ) {
+                        Ok(CallReply::Value(value)) => value,
+                        // The refusal tore the server socket down; the cached verdict is the
+                        // only remaining copy of `so_error`.
+                        Err(_) if rec.so_error != 0 => rec.so_error,
+                        Err(error) => return Err(error),
                         _ => return Err(Errno::EPROTO),
                     }
                 }
-                None => 0,
+                None => rec.so_error,
             };
             rec.so_error = 0;
             if value != 0 {

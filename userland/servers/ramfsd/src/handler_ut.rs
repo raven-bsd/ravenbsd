@@ -4,12 +4,15 @@
 //! Host tests for the ramfs handler and its S11 dispatch.
 
 use super::*;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use raven_abi::types::Handle;
+use raven_abi::types::{Handle, Rights};
 use raven_ipc::protocol::{Opcode, SchemePacket};
 use raven_proto_fs::{DT_FIFO, DirEntryIter};
 use raven_scheme::testing::FakeKernel;
 use raven_scheme::{HandlerError, Packet, Server};
+
+use crate::fifo::FifoBackend;
 
 const O_RDONLY: u32 = 0;
 const O_WRONLY: u32 = 1;
@@ -20,6 +23,7 @@ const O_TRUNC: u32 = 0o1000;
 const O_APPEND: u32 = 0o2000;
 const O_DIRECTORY: u32 = 0o200000;
 const O_NOFOLLOW: u32 = 0o400000;
+const O_NONBLOCK: u32 = 0x4;
 
 fn flags(linux: u32) -> OpenFlags {
     OpenFlags::from_linux(linux).expect("valid flags")
@@ -115,6 +119,55 @@ fn create_write_read_round_trip() {
     assert_eq!(handler.fstat(file).expect("stat").size, 5);
     close(&mut handler, reader).expect("close reader");
     close(&mut handler, file).expect("close");
+}
+
+#[test]
+fn create_applies_the_requested_mode() {
+    let mut handler = RamfsHandler::new(|| 1000);
+    handler.expect_open(10, "m");
+    let opened = handler
+        .open_with("m", flags(O_RDWR | O_CREAT), 0o600, &ctx())
+        .expect("create");
+    let Opened::File(file) = opened else {
+        panic!("create must open a file");
+    };
+    assert_eq!(handler.fstat(file).expect("stat").mode & 0o7777, 0o600);
+}
+
+#[test]
+fn create_applies_the_caller_umask() {
+    let mut handler = RamfsHandler::new(|| 1000);
+    handler.expect_open(10, "umasked");
+    let mut ctx = ctx();
+    ctx.credentials.umask = 0o027;
+    let opened = handler
+        .open_with("umasked", flags(O_RDWR | O_CREAT), 0o666, &ctx)
+        .expect("create");
+    let Opened::File(file) = opened else {
+        panic!("create must open a file");
+    };
+    assert_eq!(handler.fstat(file).expect("stat").mode & 0o7777, 0o640);
+}
+
+#[test]
+fn create_uses_the_authenticated_owner() {
+    let mut handler = RamfsHandler::new(|| 1000);
+    handler
+        .fs
+        .mkdir_at_owned(ROOT_INO, "home", 0o755, 1000, 1000, 0)
+        .expect("home");
+    handler.expect_open(10, "home/owned");
+    let mut ctx = ctx();
+    ctx.credentials.euid = 1000;
+    ctx.credentials.egid = 1000;
+    let opened = handler
+        .open_with("home/owned", flags(O_RDWR | O_CREAT), 0o644, &ctx)
+        .expect("create");
+    let Opened::File(file) = opened else {
+        panic!("create must open a file");
+    };
+    let stat = handler.fstat(file).expect("stat");
+    assert_eq!((stat.uid, stat.gid), (1000, 1000));
 }
 
 #[test]
@@ -822,4 +875,75 @@ fn statvfs_reports_capacity_and_fragment_size() {
         }
         other => panic!("unexpected response: {other:?}"),
     }
+}
+
+struct TestFifo {
+    next: u32,
+    readers: BTreeMap<u32, bool>,
+}
+
+impl TestFifo {
+    fn new() -> Self {
+        Self {
+            next: 1,
+            readers: BTreeMap::new(),
+        }
+    }
+}
+
+impl FifoBackend for TestFifo {
+    fn pipe(&mut self) -> Result<(Handle, Handle), Errno> {
+        let read = Handle(self.next);
+        let write = Handle(self.next + 1);
+        self.next += 2;
+        self.readers.insert(write.0, true);
+        Ok((read, write))
+    }
+
+    fn dup(&mut self, _handle: Handle, _rights: Rights) -> Result<Handle, Errno> {
+        let duplicate = Handle(self.next);
+        self.next += 1;
+        Ok(duplicate)
+    }
+
+    fn close(&mut self, _handle: Handle) {}
+
+    fn readers_present(&mut self, write: Handle) -> bool {
+        self.readers.get(&write.0).copied().unwrap_or(false)
+    }
+}
+
+#[test]
+fn fifo_open_attaches_a_pipe_and_enxio_without_a_reader() {
+    let mut handler = RamfsHandler::with_backend(|| 1000, false, 0o755, TestFifo::new());
+    handler.expect_open(1, "");
+    let root = match handler.open_with("", flags(O_RDONLY), 0, &ctx()) {
+        Ok(Opened::File(id)) => id,
+        other => panic!("root open: {other:?}"),
+    };
+    let request = CallRequest::new(Call::Mkfifo {
+        mode: 0o640,
+        path: b"pipe",
+    });
+    let mut encoded = [0u8; 640];
+    let length = request.encode(&mut encoded).expect("encode mkfifo");
+    let mut response = [0u8; 640];
+    handler
+        .call(root, &encoded[..length], &mut response)
+        .expect("mkfifo");
+
+    handler.expect_open(2, "pipe");
+    let read = OpenFlags::from_linux(O_RDONLY | O_NONBLOCK).expect("read flags");
+    match handler.open_with("pipe", read, 0, &ctx()) {
+        Ok(Opened::Attach(handle)) => assert_eq!(handle, Handle(3)),
+        other => panic!("fifo read open: {other:?}"),
+    }
+
+    handler.fifos.backend_mut().readers.insert(2, false);
+    handler.expect_open(3, "pipe");
+    let write = OpenFlags::from_linux(O_WRONLY | O_NONBLOCK).expect("write flags");
+    assert_eq!(
+        handler.open_with("pipe", write, 0, &ctx()),
+        Err(HandlerError::Errno(Errno::ENXIO))
+    );
 }

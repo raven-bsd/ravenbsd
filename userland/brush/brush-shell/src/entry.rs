@@ -24,6 +24,39 @@ use winnow_args::Args as _;
 static TRACE_EVENT_CONFIG: LazyLock<Arc<tokio::sync::Mutex<Option<events::TraceEventConfig>>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(None)));
 
+/// S805 startup-stage trace, enabled by `BRUSH_STARTUP_TRACE`.
+///
+/// The release login qtest measures the login-to-prompt interval; this trace names the brush
+/// stage that owns it without changing normal shell output. The lines go to stderr, which is the
+/// same console the prompt uses.
+struct StartupTrace {
+    start: std::time::Instant,
+    last: std::time::Instant,
+}
+
+impl StartupTrace {
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            start: now,
+            last: now,
+        }
+    }
+
+    fn stage(&mut self, name: &str) {
+        if std::env::var_os("BRUSH_STARTUP_TRACE").is_none() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        eprintln!(
+            "brush-timing: {name} total_ms={} delta_ms={}",
+            now.duration_since(self.start).as_millis(),
+            now.duration_since(self.last).as_millis()
+        );
+        self.last = now;
+    }
+}
+
 type BrushShellExtensions = brush_core::extensions::ShellExtensionsImpl<error_formatter::Formatter>;
 type BrushShell = brush_core::Shell<BrushShellExtensions>;
 
@@ -154,6 +187,9 @@ impl CommandLineArgs {
 
 /// Main entry point for the `brush` shell.
 pub fn run() {
+    let mut trace = StartupTrace::new();
+    trace.stage("entry");
+
     //
     // Install the bundled-command registry so it's available both for
     // bundled dispatch (handled next) and for builtin shim registration
@@ -161,6 +197,7 @@ pub fn run() {
     // the registry is empty and both code paths become no-ops.
     //
     bundled::install_default_providers();
+    trace.stage("providers");
 
     //
     // If we were invoked as `brush <DISPATCH_FLAG> <name> [args...]`, run the
@@ -170,11 +207,13 @@ pub fn run() {
     if let Some(code) = bundled::maybe_dispatch() {
         std::process::exit(code);
     }
+    trace.stage("dispatch");
 
     //
     // Install panic handlers to clean up on panic.
     //
     install_panic_handlers();
+    trace.stage("panic");
 
     //
     // Answer a request from a generated completion script (`brush __complete_word__ ...`)
@@ -192,7 +231,10 @@ pub fn run() {
     let args: Vec<_> = std::env::args().collect();
 
     let parsed_args = match CommandLineArgs::parse_shell_args(args.iter().cloned()) {
-        Ok(parsed_args) => parsed_args,
+        Ok(parsed_args) => {
+            trace.stage("args");
+            parsed_args
+        }
         Err(error) => {
             // Help and version requests succeed, so they go to stdout like any
             // other requested output; real failures go to stderr. Help already
@@ -217,6 +259,7 @@ pub fn run() {
 
     builder.enable_all();
 
+    trace.stage("runtime-build");
     let runtime = match builder.build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -226,7 +269,8 @@ pub fn run() {
         }
     };
 
-    let result = runtime.block_on(run_async(&args, parsed_args));
+    trace.stage("runtime");
+    let result = runtime.block_on(run_async(&args, parsed_args, &mut trace));
 
     let exit_code = match result {
         Ok(code) => code,
@@ -287,7 +331,9 @@ pub(crate) const DEFAULT_ENABLE_HIGHLIGHTING: bool = false;
 async fn run_async(
     cli_args: &[String],
     args: CommandLineArgs,
+    trace: &mut StartupTrace,
 ) -> Result<u8, brush_interactive::ShellError> {
+    trace.stage("run-async");
     // Initializing tracing.
     let mut event_config = TRACE_EVENT_CONFIG.lock().await;
     *event_config = Some(events::TraceEventConfig::init(
@@ -300,11 +346,13 @@ async fn run_async(
     let file_config = config::load_config(args.no_config, args.config_file.as_deref())
         .into_config_or_log()
         .map_err(|e| brush_interactive::ShellError::IoError(std::io::Error::other(e)))?;
+    trace.stage("config");
 
     // Instantiate an appropriately configured shell and wrap it in an `Arc`. Note that we do
     // *not* run any code in the shell yet. We'll delay loading profiles and such until after
     // we've set up everything else (in `run_in_shell`).
     let shell: BrushShell = instantiate_shell(&args, cli_args).await?;
+    trace.stage("shell");
     let shell = Arc::new(Mutex::new(shell));
 
     // Run with the selected input backend. Each branch instantiates the concrete
@@ -321,7 +369,8 @@ async fn run_async(
         InputBackendType::Reedline => {
             let mut input_backend =
                 brush_interactive::ReedlineInputBackend::new(&ui_options, &shell)?;
-            run_in_shell(&shell, args, &mut input_backend, &ui_options).await
+            trace.stage("backend");
+            run_in_shell(&shell, args, &mut input_backend, &ui_options, trace).await
         }
         #[cfg(not(reedline_backend))]
         InputBackendType::Reedline => Err(brush_interactive::ShellError::InputBackendNotSupported),
@@ -332,7 +381,8 @@ async fn run_async(
             let mut locked_shell = shell.lock().await;
             input_backend.install_key_bindings(&mut locked_shell);
             drop(locked_shell);
-            run_in_shell(&shell, args, &mut input_backend, &ui_options).await
+            trace.stage("backend");
+            run_in_shell(&shell, args, &mut input_backend, &ui_options, trace).await
         }
         #[cfg(not(basic_backend))]
         InputBackendType::Basic => Err(brush_interactive::ShellError::InputBackendNotSupported),
@@ -340,7 +390,8 @@ async fn run_async(
         #[cfg(minimal_backend)]
         InputBackendType::Minimal => {
             let mut input_backend = brush_interactive::MinimalInputBackend;
-            run_in_shell(&shell, args, &mut input_backend, &ui_options).await
+            trace.stage("backend");
+            run_in_shell(&shell, args, &mut input_backend, &ui_options, trace).await
         }
         #[cfg(not(minimal_backend))]
         InputBackendType::Minimal => Err(brush_interactive::ShellError::InputBackendNotSupported),
@@ -352,7 +403,8 @@ async fn run_async(
             let mut locked_shell = shell.lock().await;
             input_backend.install_key_bindings(&mut locked_shell);
             drop(locked_shell);
-            run_in_shell(&shell, args, &mut input_backend, &ui_options).await
+            trace.stage("backend");
+            run_in_shell(&shell, args, &mut input_backend, &ui_options, trace).await
         }
         #[cfg(not(vt_backend))]
         InputBackendType::Vt => Err(brush_interactive::ShellError::InputBackendNotSupported),
@@ -391,7 +443,9 @@ async fn run_in_shell(
     args: CommandLineArgs,
     input_backend: &mut impl brush_interactive::InputBackend,
     ui_options: &brush_interactive::UIOptions,
+    trace: &mut StartupTrace,
 ) -> Result<u8, brush_interactive::ShellError> {
+    trace.stage("in-shell");
     let read_commands_from_stdin = args.will_read_commands_from_stdin();
     let interactive_options: brush_interactive::InteractiveOptions = ui_options.into();
 
@@ -407,6 +461,7 @@ async fn run_in_shell(
 
     // Load profile and rc files as appropriate.
     initialize_shell(shell_ref, &args).await?;
+    trace.stage("profile");
 
     // If a command was specified via -c, then run that command and then exit. Its result
     // is also the shell's last exit status, which is what's returned below for every mode.
@@ -416,9 +471,11 @@ async fn run_in_shell(
     // Otherwise read commands interactively: -s was given (positional args become parameters;
     // a script named among them is *not* run), or nothing to run was specified.
     } else if read_commands_from_stdin {
-        brush_interactive::InteractiveShell::new(shell_ref, input_backend, &interactive_options)?
-            .run_interactively()
-            .await?;
+        let mut interactive =
+            brush_interactive::InteractiveShell::new(shell_ref, input_backend, &interactive_options)?;
+        trace.stage("interactive");
+        trace.stage("prompt");
+        interactive.run_interactively().await?;
 
     // Otherwise a script path was given; run it. As with -c, its status is returned below.
     } else {

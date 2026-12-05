@@ -1,0 +1,28 @@
+Reason: platform: Raven exports the sync_file_range syscall number but no libc wrapper; call SYS_sync_file_range directly so the xfs_io sync_range command keeps the same writeback request
+Class: platform
+--- a/io/sync_file_range.c
++++ b/io/sync_file_range.c
+@@ -8,6 +8,14 @@
+ #include "input.h"
+ #include "init.h"
+ #include "io.h"
++#include <sys/syscall.h>
++#include <unistd.h>
++
++static int
++xfs_sync_file_range(int fd, off_t offset, off_t nbytes, unsigned int flags)
++{
++	return syscall(SYS_sync_file_range, fd, offset, nbytes, flags);
++}
+ 
+ static cmdinfo_t sync_range_cmd;
+ 
+@@ -76,7 +84,7 @@
+ 		return 0;
+ 	}
+ 
+-	if (sync_file_range(file->fd, offset, length, sync_mode) < 0) {
++	if (xfs_sync_file_range(file->fd, offset, length, sync_mode) < 0) {
+ 		perror("sync_file_range");
+ 		exitcode = 1;
+ 		return 0;

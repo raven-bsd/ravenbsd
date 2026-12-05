@@ -20,13 +20,43 @@ use crate::process::{self, Process};
 use crate::sched;
 use crate::usercopy::{copy_from_user, copy_to_user};
 
-use super::capture;
+use super::capture::{self, Direction};
 use super::model;
 use super::protocol::{
     self, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE, SchemePacket, attachment_rights,
 };
 use super::{PendingRequest, RequestBuffers, SchemeFile};
 use super::{next_file_id, next_request_id, registry};
+
+/// One-shot delegated creation contexts, keyed by the submitting thread id.
+///
+/// A broker records the context of the request it is serving with `PROC_DELEGATE`; the next
+/// request that thread submits consumes it. Keeping this out of the process or thread struct
+/// leaves the scheduler and process model untouched; the slot is bounded by the thread count and
+/// a stale entry can only lower the credentials of a later request, never raise them.
+static DELEGATIONS: Mutex<Vec<(u32, super::CreationStamp)>> = Mutex::new(Vec::new());
+
+/// Record `stamp` as the next request context for the calling thread.
+pub fn set_delegation(stamp: super::CreationStamp) -> Result<(), Errno> {
+    let tid = sched::current_thread().map_or(0, |thread| thread.tid);
+    if tid == 0 {
+        return Err(Errno::ESRCH);
+    }
+    let mut slots = DELEGATIONS.lock();
+    slots.retain(|(slot, _)| *slot != tid);
+    slots.push((tid, stamp));
+    Ok(())
+}
+
+/// Take the delegated context queued for `tid`, if any.
+pub fn take_delegation(tid: u32) -> Option<super::CreationStamp> {
+    if tid == 0 {
+        return None;
+    }
+    let mut slots = DELEGATIONS.lock();
+    let index = slots.iter().position(|(slot, _)| *slot == tid)?;
+    Some(slots.swap_remove(index).1)
+}
 
 /// Maximum outstanding client requests one process may hold.
 const MAX_CLIENT_REQUESTS: usize = 1024;
@@ -46,11 +76,13 @@ fn current_trace_id() -> u64 {
 
 /// K66 wire open-flag bits (`raven-proto-fs::WIRE_OPEN_*`). The kernel carries the set and
 /// rejects unknown bits; combination checks are the server's typed `OpenFlags` job.
-const WIRE_OPEN_MASK: u32 = 0xFF;
+const WIRE_OPEN_MASK: u32 = 0x1FF;
 /// Read access bit.
 const WIRE_OPEN_READ: u32 = 1;
 /// Write access bit.
 const WIRE_OPEN_WRITE: u32 = 2;
+/// Create a missing file (`O_CREAT`) bit.
+const WIRE_OPEN_CREATE: u32 = 4;
 /// Access-mode mask.
 const WIRE_OPEN_ACCESS: u32 = WIRE_OPEN_READ | WIRE_OPEN_WRITE;
 
@@ -78,6 +110,7 @@ pub fn open(
     path: &str,
     root: Option<&str>,
     flags: u32,
+    mode: u32,
 ) -> Result<Handle, Errno> {
     if flags & !WIRE_OPEN_MASK != 0 {
         return Err(Errno::EINVAL);
@@ -102,6 +135,14 @@ pub fn open(
     let mut packet = SchemePacket::request(Opcode::Open, next_request_id(), file.id);
     packet.trace_id = current_trace_id();
     packet.flags = flags as u16;
+    // Pre-S731 callers pass no mode (zero) with `O_CREAT`; keep the historical 0666 request for
+    // them instead of silently creating mode 0000. `libc` always supplies the caller's mode.
+    let mode = if flags & WIRE_OPEN_CREATE != 0 && mode == 0 {
+        0o666
+    } else {
+        mode
+    };
+    packet.mode = mode & raven_abi::types::umask::ALLPERMS;
     if packet.set_path(path.as_bytes()).is_err() {
         // The server never saw an OPEN, so no CLOSE is owed.
         file.server_refs.store(0, Ordering::Release);
@@ -194,7 +235,7 @@ fn read_at(
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
-    let capture = capture::create(caller, &file.server, address, len, true)?;
+    let capture = capture::create(caller, &file.server, address, len, Direction::Output)?;
     let trace_capture = if trace { crate::time::now_ns() } else { 0 };
     let mut packet = SchemePacket::request(Opcode::Read, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
@@ -276,7 +317,7 @@ fn write_at(
         return Err(Errno::EOVERFLOW);
     }
     ensure_server(&file.server)?;
-    let capture = capture::create(caller, &file.server, address, len, false)?;
+    let capture = capture::create(caller, &file.server, address, len, Direction::Input)?;
     let mut packet = SchemePacket::request(Opcode::Write, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
     packet.buffer_len = len;
@@ -414,7 +455,13 @@ pub fn fstat(
     len: u64,
 ) -> Result<(), Errno> {
     let response = if len > 0 {
-        Some(capture::create(caller, &file.server, address, len, true)?)
+        Some(capture::create(
+            caller,
+            &file.server,
+            address,
+            len,
+            Direction::Output,
+        )?)
     } else {
         None
     };
@@ -488,7 +535,7 @@ pub fn call(
             &file.server,
             request_address,
             request_len,
-            false,
+            Direction::Input,
         )?)
     } else {
         None
@@ -499,7 +546,7 @@ pub fn call(
             &file.server,
             response_address,
             response_len,
-            true,
+            Direction::Output,
         )?)
     } else {
         None
@@ -1175,10 +1222,8 @@ pub(crate) fn withdraw_undelivered_dup(request: &Arc<PendingRequest>) -> bool {
         queue.retain(|queued| !Arc::ptr_eq(queued, request));
         queue.len() != before
     };
-    if removed {
-        if let Some(file) = request.file.as_ref() {
-            file.server_refs.fetch_sub(1, Ordering::AcqRel);
-        }
+    if removed && let Some(file) = request.file.as_ref() {
+        file.server_refs.fetch_sub(1, Ordering::AcqRel);
     }
     removed
 }
@@ -1222,6 +1267,7 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
 }
 
 /// K449 diagnostic: deferred last-close notices still queued.
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn close_notice_count() -> usize {
     CLOSE_NOTICES.lock().len()
 }

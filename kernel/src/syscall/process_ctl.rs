@@ -106,6 +106,7 @@ pub fn chroot(frame: &SyscallFrame) -> Result<usize, Errno> {
         &target,
         context,
         WIRE_OPEN_READ | WIRE_OPEN_DIRECTORY,
+        0,
     )?;
     router::close(&caller, handle)?;
     *caller.root.lock() = target;
@@ -557,11 +558,7 @@ pub fn creation_context(frame: &SyscallFrame) -> Result<usize, Errno> {
         frame.rdx,
         u64::try_from(raven_abi::types::creation::SIZE).map_err(|_| Errno::EINVAL)?,
     )?;
-    let object = caller
-        .handles
-        .lock()
-        .get(handle, Rights::NONE)
-        .map(|object| object.clone())?;
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
     let Object::SchemeRequest(request) = object else {
         return Err(Errno::EINVAL);
     };
@@ -576,29 +573,27 @@ pub fn creation_context(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EPERM);
     }
     if request.opcode != crate::ipc::protocol::Opcode::Open
+        && request.opcode != crate::ipc::protocol::Opcode::Call
         || request.done.load(Ordering::Acquire)
         || request.cancelled.load(Ordering::Acquire)
     {
         return Err(Errno::EINVAL);
     }
-    let ids = *request.client.ids.lock();
-    let mask = request.client.umask();
+    let stamp = *request.stamp.lock();
     let context = raven_abi::types::creation::Context {
         version: raven_abi::types::creation::VERSION,
         size: raven_abi::types::creation::SIZE as u32,
         request_id: request.id,
         pid: request.client.id,
-        uid: ids.uid,
-        euid: ids.euid,
-        gid: ids.gid,
-        egid: ids.egid,
-        umask: mask,
-        mode: raven_abi::types::umask::open_create_mode(requested, mask),
-        group_count: ids
-            .group_count
-            .min(raven_abi::types::creation::MAX_GROUPS as u32),
+        uid: stamp.uid,
+        euid: stamp.euid,
+        gid: stamp.gid,
+        egid: stamp.egid,
+        umask: stamp.umask,
+        mode: raven_abi::types::umask::open_create_mode(requested, stamp.umask),
+        group_count: stamp.group_count,
         reserved: 0,
-        groups: ids.groups,
+        groups: stamp.groups,
     };
     // Encode in the record's declared little-endian field order; the layout asserts in
     // `raven-abi` keep the offsets and `SIZE` fixed.
@@ -631,7 +626,39 @@ pub fn creation_context(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(0)
 }
 
-/// `proc_getgroups(out: *mut u32, size: usize) -> count`.
+/// `proc_delegate(request: Handle) -> 0` (raw 0x8D).
+///
+/// Records the authenticated context of the live creation request the caller serves and applies
+/// it to the next scheme request this thread submits. The caller must hold the server-side request
+/// handle with `WRITE` and be the request's serving process, exactly like
+/// [`creation_context`]. This is the broker hop: `vfsd` delegates the client's `Open`/`Call`
+/// immediately before forwarding the create, so the backing filesystem applies the original
+/// caller's uid/gid and mask instead of the broker's. A request capability that another process
+/// holds is refused; delegation cannot be borrowed.
+pub fn delegate(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
+    let Object::SchemeRequest(request) = object else {
+        return Err(Errno::EINVAL);
+    };
+    if caller.handles.lock().get(handle, Rights::WRITE).is_err() {
+        return Err(Errno::EPERM);
+    }
+    if request.server.id != caller.id {
+        return Err(Errno::EPERM);
+    }
+    if request.opcode != crate::ipc::protocol::Opcode::Open
+        && request.opcode != crate::ipc::protocol::Opcode::Call
+        || request.done.load(Ordering::Acquire)
+        || request.cancelled.load(Ordering::Acquire)
+    {
+        return Err(Errno::EINVAL);
+    }
+    let stamp = *request.stamp.lock();
+    router::set_delegation(stamp)?;
+    Ok(0)
+}
 ///
 /// `size == 0` returns the count without touching user memory. A smaller buffer is `EINVAL`;
 /// a larger buffer receives exactly `count` entries in kernel storage order.
@@ -1030,7 +1057,9 @@ pub fn set_personality(frame: &SyscallFrame) -> Result<usize, Errno> {
 /// the `SIGNAL` right; an unprivileged caller gets `EPERM`, a terminal target `ESRCH`.
 pub fn terminate(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let handle = Handle(frame.rdi as u32);
+    // A register value outside the 32-bit Handle encoding is an invalid handle, not a
+    // truncation: `0x1_0000_0000` must not alias `SELF_PROC` (C16 EBADF).
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let code = frame.rsi as i32;
     let target = {
         let handles = caller.handles.lock();
@@ -1099,7 +1128,8 @@ pub fn namespace(frame: &SyscallFrame) -> Result<usize, Errno> {
 /// `proc_wait(proc, out_code) -> 0`.
 pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let handle = Handle(frame.rdi as u32);
+    // Same invalid-handle rule as `terminate`: do not truncate a raw register to 32 bits.
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let target = {
         let handles = caller.handles.lock();
         match handles.get(handle, Rights::READ)? {
@@ -1184,7 +1214,11 @@ fn can_create_child(caller: &Arc<Process>) -> bool {
             process.ids.lock().uid == uid && *process.state.lock() != ProcessState::Exited
         })
         .count();
-    (count as u64) < limit
+    let admitted = (count as u64) < limit;
+    if !admitted {
+        crate::kprintln!("proc: nproc deny uid={uid} count={count} limit={limit}");
+    }
+    admitted
 }
 
 /// Snapshot the children selected by a wait id type.
@@ -1248,56 +1282,55 @@ fn take_event(child: &Process, event: WaitEvent) {
     }
 }
 
-/// Consume one ready child event, if any.
+/// One ready child event, not yet consumed.
+struct ReadyChild {
+    child: Arc<Process>,
+    event: WaitEvent,
+}
+
+/// Select one ready child event without consuming it.
 ///
 /// The caller's selection is re-checked at every pass: a child exit may race a signal kick
 /// (`SIGCHLD`), and the status must win over `EINTR` when both are ready. This mirrors the
 /// FreeBSD `kern_wait6` loop, which re-scans the child list after `msleep` before returning the
 /// interrupted error.
-fn take_ready_event(
+fn ready_child(
     caller: &Arc<Process>,
     idtype: u32,
     id: i32,
     options: u32,
-    destination: UserSlice,
-) -> Result<Option<usize>, Errno> {
+) -> Result<Option<ReadyChild>, Errno> {
     let children = children_for(caller, idtype, id)?;
     if children.is_empty() {
         return Err(Errno::ECHILD);
     }
-    for child in &children {
-        if let Some(event) = peek_event(child, options) {
-            let status = event.status();
-            take_event(child, event);
-            let pid = usize::try_from(child.id).map_err(|_| Errno::EINVAL)?;
-            copy_to_user(destination, &status.to_le_bytes())?;
-            return Ok(Some(pid));
+    for child in children {
+        if let Some(event) = peek_event(&child, options) {
+            return Ok(Some(ReadyChild { child, event }));
         }
     }
     Ok(None)
 }
 
-/// `proc_wait_ex(idtype, id, options, out_status) -> pid`.
+/// Blocking wait loop shared by `PROC_WAIT_EX` and `PROC_WAIT6`.
 ///
-/// `P_PID`, `P_PGID` and `P_ALL` select children; `WNOHANG` returns 0 when no
-/// event is ready. Exit, stop and continue statuses use the POSIX encoding from
-/// [`crate::process::status`]. A blocking wait sleeps on the caller's child queue
-/// and is woken by exit/stop/continue notifications. A caught signal that
-/// interrupts the sleep returns `EINTR` (FreeBSD `kern_wait6` `msleep(... PCATCH)`,
-/// NetBSD `find_stopped_child`); the caller retries and the status stays queued.
-pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
-    let caller = process::current().ok_or(Errno::ESRCH)?;
-    let idtype = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
-    let id = frame.rsi as u32 as i32;
-    let options = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
-    if options & !WAIT_OPTIONS != 0 {
-        return Err(Errno::EINVAL);
-    }
-    let destination = UserSlice::new(frame.r10, 4)?;
-
+/// `deliver` consumes the selected event and returns the child pid. The loop sleeps on the
+/// caller's child queue and is woken by exit/stop/continue notifications; a caught signal that
+/// interrupts the sleep returns `EINTR` (FreeBSD `kern_wait6` `msleep(... PCATCH)`, NetBSD
+/// `find_stopped_child`), and the status stays queued.
+fn wait_loop<F>(
+    caller: &Arc<Process>,
+    idtype: u32,
+    id: i32,
+    options: u32,
+    mut deliver: F,
+) -> Result<usize, Errno>
+where
+    F: FnMut(Arc<Process>, WaitEvent) -> Result<usize, Errno>,
+{
     loop {
-        if let Some(pid) = take_ready_event(&caller, idtype, id, options, destination)? {
-            return Ok(pid);
+        if let Some(ready) = ready_child(caller, idtype, id, options)? {
+            return deliver(ready.child, ready.event);
         }
         if options & WNOHANG != 0 {
             return Ok(0);
@@ -1309,7 +1342,7 @@ pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
             return Err(Errno::EINTR);
         }
         let queued = caller.child_waiters.enqueue_if(caller.id, 0, || {
-            let children = children_for(&caller, idtype, id)?;
+            let children = children_for(caller, idtype, id)?;
             if children.is_empty() {
                 return Ok(false);
             }
@@ -1335,12 +1368,131 @@ pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
             // A child-exit notification is a plain wake, but its `SIGCHLD` queue entry kicks
             // this thread through the PG-7 bridge. If the status is already ready, return it;
             // only a signal with no child event is an interruption.
-            if let Some(pid) = take_ready_event(&caller, idtype, id, options, destination)? {
-                return Ok(pid);
+            if let Some(ready) = ready_child(caller, idtype, id, options)? {
+                return deliver(ready.child, ready.event);
             }
             return Err(Errno::EINTR);
         }
     }
+}
+
+/// `proc_wait_ex(idtype, id, options, out_status) -> pid`.
+///
+/// `P_PID`, `P_PGID` and `P_ALL` select children; `WNOHANG` returns 0 when no
+/// event is ready. Exit, stop and continue statuses use the POSIX encoding from
+/// [`crate::process::status`]. A blocking wait sleeps on the caller's child queue
+/// and is woken by exit/stop/continue notifications. A caught signal that
+/// interrupts the sleep returns `EINTR` (FreeBSD `kern_wait6` `msleep(... PCATCH)`,
+/// NetBSD `find_stopped_child`); the caller retries and the status stays queued.
+pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let idtype = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
+    let id = frame.rsi as u32 as i32;
+    let options = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if options & !WAIT_OPTIONS != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let destination = UserSlice::new(frame.r10, 4)?;
+
+    wait_loop(&caller, idtype, id, options, |child, event| {
+        let status = event.status();
+        take_event(&child, event);
+        let pid = usize::try_from(child.id).map_err(|_| Errno::EINVAL)?;
+        copy_to_user(destination, &status.to_le_bytes())?;
+        Ok(pid)
+    })
+}
+
+/// Validate one optional `PROC_WAIT6` output pointer.
+fn wait6_output(pointer: u64, length: usize) -> Result<Option<UserSlice>, Errno> {
+    if pointer == 0 {
+        Ok(None)
+    } else {
+        let length = u64::try_from(length).map_err(|_| Errno::EOVERFLOW)?;
+        UserSlice::new(pointer, length).map(Some)
+    }
+}
+
+/// True when the child's death is a core dump under its own `RLIMIT_CORE`.
+fn wait6_core_dump(child: &Process, event: WaitEvent) -> bool {
+    let WaitEvent::Exited(code) = event else {
+        return false;
+    };
+    if code >= 0 {
+        return false;
+    }
+    let signo = code.unsigned_abs() & 0x7f;
+    let limit = child
+        .limits
+        .lock()
+        .get(status::RLIMIT_CORE)
+        .map_or(0, |limit| limit.cur);
+    status::core_dump(signo, limit)
+}
+
+/// Zero the outputs of a `WNOHANG` miss as contract C21 requires.
+fn write_wait6_miss(
+    status_out: Option<UserSlice>,
+    wrusage_out: Option<UserSlice>,
+    siginfo_out: Option<UserSlice>,
+) -> Result<(), Errno> {
+    if let Some(destination) = status_out {
+        copy_to_user(destination, &0i32.to_le_bytes())?;
+    }
+    if let Some(destination) = siginfo_out {
+        copy_to_user(destination, &[0u8; status::SIGINFO_SIZE])?;
+    }
+    if let Some(destination) = wrusage_out {
+        copy_to_user(destination, &[0u8; status::WAIT6_WRUSAGE_SIZE])?;
+    }
+    Ok(())
+}
+
+/// `proc_wait6(idtype, id, options, status, wrusage, siginfo) -> pid` (contract C21).
+///
+/// The option word is validated before any child scan (`options == 0`, an unknown bit or no
+/// `WEXITED`/`WUNTRACED`/`WCONTINUED` selector is `EINVAL`). Each non-null output pointer is
+/// written with the fault-safe copyout; a null pointer skips that output. `WNOWAIT` reports the
+/// event without reaping it, and a `WNOHANG` miss returns 0 with zeroed outputs.
+pub fn wait6(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let idtype = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
+    let id = frame.rsi as u32 as i32;
+    let options = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if !status::wait6_options_valid(options) {
+        return Err(Errno::EINVAL);
+    }
+    let status_out = wait6_output(frame.r10, 4)?;
+    let wrusage_out = wait6_output(frame.r8, status::WAIT6_WRUSAGE_SIZE)?;
+    let siginfo_out = wait6_output(frame.r9, status::SIGINFO_SIZE)?;
+
+    let pid = wait_loop(&caller, idtype, id, options, |child, event| {
+        let pid = i32::try_from(child.id).map_err(|_| Errno::EOVERFLOW)?;
+        let uid = child.ids.lock().uid;
+        let core = wait6_core_dump(&child, event);
+        if let Some(destination) = status_out {
+            copy_to_user(
+                destination,
+                &status::wait6_status(event, core).to_le_bytes(),
+            )?;
+        }
+        if let Some(destination) = siginfo_out {
+            copy_to_user(destination, &status::wait6_siginfo(event, pid, uid, core))?;
+        }
+        if let Some(destination) = wrusage_out {
+            // Resource accounting is not wired yet; the 288-byte product record is a documented
+            // zero gap, not a stub of the wait itself.
+            copy_to_user(destination, &[0u8; status::WAIT6_WRUSAGE_SIZE])?;
+        }
+        if options & status::WNOWAIT == 0 {
+            take_event(&child, event);
+        }
+        usize::try_from(pid).map_err(|_| Errno::EINVAL)
+    })?;
+    if pid == 0 {
+        write_wait6_miss(status_out, wrusage_out, siginfo_out)?;
+    }
+    Ok(pid)
 }
 
 /// `proc_getpgid(pid) -> pgid`. Zero means the caller.
@@ -1429,7 +1581,10 @@ fn terminate_by_signal(
     core: bool,
 ) -> Result<(), Errno> {
     let raw = (signo & 0x7f) | if core { 0x80 } else { 0 };
-    let code = -(raw as i32);
+    let code = i32::try_from(raw)
+        .ok()
+        .and_then(i32::checked_neg)
+        .unwrap_or(i32::MIN);
     if Arc::ptr_eq(caller, target) {
         process::exit_process(code);
     }
@@ -1738,7 +1893,11 @@ fn signal_bit(signo: u32) -> u64 {
 /// Shared receive path for the legacy three-word and the extended six-word call.
 fn receive(frame: &SyscallFrame, words: usize, extended: bool) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let destination = UserSlice::new(frame.rdi, (words * 8) as u64)?;
+    let byte_len = words.saturating_mul(8);
+    let destination = UserSlice::new(
+        frame.rdi,
+        u64::try_from(byte_len).map_err(|_| Errno::EINVAL)?,
+    )?;
     let flags = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
     let allowed = if extended {
         WNOHANG | SIGRECV_DELIVERABLE
@@ -1773,7 +1932,8 @@ fn receive(frame: &SyscallFrame, words: usize, extended: bool) -> Result<usize, 
             for (chunk, value) in bytes.chunks_exact_mut(8).zip(values).take(words) {
                 chunk.copy_from_slice(&value.to_le_bytes());
             }
-            copy_to_user(destination, &bytes[..words * 8])?;
+            let written = bytes.get(..byte_len).ok_or(Errno::EINVAL)?;
+            copy_to_user(destination, written)?;
             return Ok(signal.signo as usize);
         }
         if flags & WNOHANG != 0 {

@@ -1,0 +1,17 @@
+loader: RavenBSD loader 0.1 (aarch64)
+loader: memory map: 17 regions
+RavenBSD kernel 0.1 (aarch64) deadbeef 2026-12-05
+mem: 355 MiB usable in 6 regions
+sched: running (1 cpu, slice 10 ms)
+svcd: bootstrap plan: logd initfsd nulld ptyd randd tmpfs zerod ramfsd vfsd
+svcd: logd timing: generation=1 start=822 spawn=865 first-ready=872 ready=907 deadline=5865 stalled=0 status=ready_at
+svcd: logd up
+svcd: getty up
+Welcome to RavenBSD 0.1 aarch64
+svcd: boot report: 14 up, 4 unavailable
+login:
+Password:
+Welcome to the RavenBSD console.
+This is a root-only login for the 0.1.0 release image.
+
+Type `exit` to close the session.

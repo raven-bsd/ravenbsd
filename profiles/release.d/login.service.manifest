@@ -3,9 +3,20 @@
 #
 # One getty on the console. It needs the tty scheme from consd and the
 # initfs/ramfs/vfs services for the account files and /bin/login.
+#
+# K156: the logged-in shell opens `net:` (ping, ifconfig, resolvd), but the login
+# must not wait for a NIC. The `net` namespace prefix lets the shell see netd
+# when it registers after the prompt, so `scheme:net` stays out of the boot
+# closure and the NIC-less login keeps its budget. K546 removed net visibility
+# and the shell's `ping` returned EACCES.
 
 name = "getty"
 exec = "/bin/getty"
-needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:net"]
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
+namespace = ["net"]
 restart = "on-failure"
 grants = ["initfs"]
+
+# S805: name the brush startup stages in the serial transcript for the login-latency qtest.
+[env]
+BRUSH_STARTUP_TRACE = "1"

@@ -4,6 +4,7 @@
 //! LAPIC timer calibration and the timer interrupt stubs.
 
 use core::fmt;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arch::x86_64::{apic, idt, pic, tsc, tsc::TscSource};
 use crate::kprintln;
@@ -17,6 +18,18 @@ pub const TIMER_VECTOR: u8 = 0x20;
 pub const SPURIOUS_VECTOR: u8 = 0xFF;
 /// LAPIC timer input divisor used during calibration and at run time.
 const LAPIC_DIVISOR: u32 = 16;
+
+/// Periodic initial count published for the application processors.
+static LAPIC_INITIAL: AtomicU32 = AtomicU32::new(0);
+
+/// Periodic LAPIC initial count calibrated by [`init`], or zero before calibration.
+///
+/// The BSP and every AP share one LAPIC bus clock, so the AP bring-up reuses this count instead
+/// of taking a second PIT measurement. NetBSD `sys/arch/x86/x86/cpu.c` keeps one `lapic` timer
+/// frequency for the whole machine (`lapic_calibrate` on the BSP, `lapic_initclocks` on the AP).
+pub fn lapic_initial_count() -> u32 {
+    LAPIC_INITIAL.load(Ordering::Acquire)
+}
 
 /// Why timer initialisation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +95,7 @@ pub fn init() -> Result<(), TimerError> {
 
     let initial = raven_timemath::lapic_initial_count(calibration.lapic_counts_per_sec, HZ)
         .ok_or(TimerError::CalibrationRate)?;
+    LAPIC_INITIAL.store(initial, Ordering::Release);
     install_handlers()?;
     let divisor = raven_timemath::lapic_divisor_bits(LAPIC_DIVISOR).ok_or(TimerError::Divisor)?;
     apic::timer_set_divisor(divisor);

@@ -66,3 +66,81 @@ fn signal_syscalls_are_frozen() {
     assert_eq!(PROC_SIGQUEUE, 0x86);
     assert_eq!(PROC_SIGRECV_DELIVERABLE, 2);
 }
+
+#[test]
+fn wait6_raw_seam_is_frozen() {
+    // Contract C21: the raw `PROC_WAIT6` number and the six-argument FreeBSD order.
+    assert_eq!(PROC_WAIT6, 0x8E);
+}
+
+#[test]
+fn user_copy_raw_seam_is_frozen_and_does_not_alias_wait6() {
+    // S173b: the fault-safe poll snapshot needs its own raw number; `0x8E` is PROC_WAIT6.
+    assert_eq!(USER_COPY, 0x8F);
+    assert_ne!(USER_COPY, PROC_WAIT6);
+}
+
+#[test]
+fn sysinfo_raw_seam_does_not_alias_clock_set() {
+    // PG-21's sketch named 0x09, which S72 assigned to CLOCK_SET; SYSINFO uses the next free
+    // basic number and must never shadow the clock write.
+    assert_eq!(SYSINFO, 0x0A);
+    assert_ne!(SYSINFO, 0x09);
+}
+
+#[test]
+fn dma_sync_raw_seam_is_frozen_and_not_a_variant() {
+    // Contract C22: DMA_SYNC is the next free driver number after IRQ_ACK and stays a raw
+    // seam so every existing exhaustive `Syscall` match compiles unchanged.
+    assert_eq!(DMA_SYNC, 0x77);
+    assert_eq!(Syscall::IRQ_ACK as usize, 0x76);
+    assert_eq!(Syscall::from_usize(DMA_SYNC), None);
+    assert!(!Syscall::ALL.iter().any(|call| *call as usize == DMA_SYNC));
+}
+
+#[test]
+fn dma_sync_operations_are_distinct_and_frozen() {
+    // Contract C22: one operation value per direction; a driver must never guess a bitmask.
+    assert_eq!(DMA_SYNC_TO_DEVICE, 1);
+    assert_eq!(DMA_SYNC_FROM_DEVICE, 2);
+    assert_eq!(DMA_SYNC_BIDIRECTIONAL, 3);
+    assert_ne!(DMA_SYNC_TO_DEVICE, DMA_SYNC_FROM_DEVICE);
+    assert_ne!(DMA_SYNC_TO_DEVICE, DMA_SYNC_BIDIRECTIONAL);
+    assert_ne!(DMA_SYNC_FROM_DEVICE, DMA_SYNC_BIDIRECTIONAL);
+}
+
+#[test]
+fn dma_allocation_flags_are_disjoint_and_masked() {
+    // Contract C22: the two allocation flags are independent bits and the mask is exactly
+    // those bits so the kernel never rejects a defined flag as unknown.
+    assert_eq!(DMA_FLAG_NON_CACHEABLE, 1);
+    assert_eq!(DMA_FLAG_REQUIRE_ISOLATED, 2);
+    assert_eq!(DMA_FLAG_NON_CACHEABLE & DMA_FLAG_REQUIRE_ISOLATED, 0);
+    assert_eq!(
+        DMA_FLAGS_MASK,
+        DMA_FLAG_NON_CACHEABLE | DMA_FLAG_REQUIRE_ISOLATED
+    );
+    assert_eq!(
+        DMA_FLAGS_MASK & !(DMA_FLAG_NON_CACHEABLE | DMA_FLAG_REQUIRE_ISOLATED),
+        0
+    );
+}
+
+#[test]
+fn dma_info_reports_one_isolation_class_and_the_sync_bit() {
+    // Contract C22: the isolation classes are mutually exclusive bits; reporting two at once is
+    // a kernel contract violation, not an extra capability.
+    assert_eq!(DMA_INFO_UNPROTECTED, 1);
+    assert_eq!(DMA_INFO_ISOLATED, 2);
+    assert_eq!(DMA_INFO_WINDOW, 4);
+    assert_eq!(DMA_INFO_SYNC_REQUIRED, 8);
+    assert_eq!(DMA_INFO_ISOLATION_MASK, 7);
+    for first in [DMA_INFO_UNPROTECTED, DMA_INFO_ISOLATED, DMA_INFO_WINDOW] {
+        for second in [DMA_INFO_UNPROTECTED, DMA_INFO_ISOLATED, DMA_INFO_WINDOW] {
+            if first != second {
+                assert_eq!(first & second, 0);
+            }
+        }
+    }
+    assert_eq!(DMA_INFO_SYNC_REQUIRED & DMA_INFO_ISOLATION_MASK, 0);
+}

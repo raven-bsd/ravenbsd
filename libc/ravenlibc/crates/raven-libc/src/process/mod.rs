@@ -22,7 +22,9 @@ pub(crate) mod exec_common;
 pub(crate) mod execl;
 pub(crate) mod execle;
 pub(crate) mod execlp;
+pub(crate) mod exect;
 pub(crate) mod execv;
+pub(crate) mod execvP;
 pub(crate) mod execve;
 pub(crate) mod execvp;
 pub(crate) mod execvpe;
@@ -48,6 +50,7 @@ pub(crate) mod initgroups;
 pub(crate) mod issetugid;
 pub(crate) mod nice;
 pub(crate) mod posix_spawn;
+pub(crate) mod posix_spawn_file_actions_addchdir;
 pub(crate) mod posix_spawn_file_actions_addchdir_np;
 pub(crate) mod posix_spawn_file_actions_addclose;
 pub(crate) mod posix_spawn_file_actions_addclosefrom_np;
@@ -93,6 +96,7 @@ pub(crate) mod vfork;
 pub(crate) mod wait;
 pub(crate) mod wait3;
 pub(crate) mod wait4;
+pub(crate) mod wait6;
 pub(crate) mod waitid;
 pub(crate) mod waitpid;
 
@@ -102,18 +106,89 @@ pub(crate) mod waitpid;
 /// table used to be hardcoded empty, so every `adddup2` returned `EBADF` even for an open
 /// standard descriptor.
 pub(crate) fn parent_fd_table() -> alloc::vec::Vec<raven_libc_proc::spawn_model::FdEntry> {
+    use raven_libc_platform::fd::inherit::{exec_status, kind_byte};
+
     let platform = crate::ffi::platform::global();
     let mut table = alloc::vec::Vec::new();
     let mut fd = 0;
     while fd < 1024 {
         if let Ok(ofd) = platform.get(fd) {
+            let event = if ofd.poll_signaled() {
+                ofd.poll_handle().0
+            } else {
+                0
+            };
             table.push(raven_libc_proc::spawn_model::FdEntry {
                 fd,
                 handle: ofd.handle().0,
+                kind: kind_byte(ofd.kind()),
+                status: exec_status(fd, ofd.status()),
+                event,
                 cloexec: platform.cloexec(fd).unwrap_or(false),
             });
         }
         fd += 1;
     }
     table
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod k616_tests {
+    use core::ffi::c_char;
+    use std::ffi::CString;
+
+    use raven_libc_abi::errno::{EFAULT, ENOENT, ENOSYS};
+
+    #[test]
+    fn execvp_rejects_null_arguments() {
+        let path = CString::new("/bin").unwrap();
+        let argument = CString::new("probe").unwrap();
+        let argv = [argument.as_ptr(), core::ptr::null()];
+        let result =
+            unsafe { super::execvP::execvP(core::ptr::null(), path.as_ptr(), argv.as_ptr()) };
+        assert_eq!(result, -1);
+        assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
+
+        let result =
+            unsafe { super::execvP::execvP(argument.as_ptr(), core::ptr::null(), argv.as_ptr()) };
+        assert_eq!(result, -1);
+        assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
+    }
+
+    #[test]
+    fn execvp_empty_name_is_enoent() {
+        let name = CString::new("").unwrap();
+        let path = CString::new("/bin").unwrap();
+        let argument = CString::new("probe").unwrap();
+        let argv = [argument.as_ptr(), core::ptr::null()];
+        let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
+        assert_eq!(result, -1);
+        assert_eq!(crate::ffi::errno::get(), i32::from(ENOENT));
+    }
+
+    #[test]
+    fn execvp_missing_program_fails() {
+        let name = CString::new("k616-no-such-program").unwrap();
+        let path = CString::new("/nonexistent-k616").unwrap();
+        let argument = CString::new("probe").unwrap();
+        let argv = [argument.as_ptr() as *const c_char, core::ptr::null()];
+        let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
+        assert_eq!(result, -1);
+        assert_ne!(crate::ffi::errno::get(), 0);
+    }
+
+    #[test]
+    fn exect_fails_closed_without_ptrace() {
+        let result =
+            unsafe { super::exect::exect(core::ptr::null(), core::ptr::null(), core::ptr::null()) };
+        assert_eq!(result, -1);
+        assert_eq!(crate::ffi::errno::get(), i32::from(ENOSYS));
+    }
 }

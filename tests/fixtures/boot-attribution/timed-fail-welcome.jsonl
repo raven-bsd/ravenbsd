@@ -1,0 +1,18 @@
+{"t_ns": 100000000, "line": "loader: RavenBSD loader 0.1 (aarch64)"}
+{"t_ns": 110000000, "line": "loader: memory map: 17 regions"}
+{"t_ns": 200000000, "line": "RavenBSD kernel 0.1 (aarch64) deadbeef 2026-12-05"}
+{"t_ns": 210000000, "line": "mem: 355 MiB usable in 6 regions"}
+{"t_ns": 220000000, "line": "sched: running (1 cpu, slice 10 ms)"}
+{"t_ns": 300000000, "line": "svcd: bootstrap plan: logd initfsd nulld ptyd randd tmpfs zerod ramfsd vfsd"}
+{"t_ns": 310000000, "line": "svcd: logd timing: generation=1 start=822 spawn=865 first-ready=872 ready=907 deadline=5865 stalled=0 status=ready_at"}
+{"t_ns": 320000000, "line": "svcd: logd up"}
+{"t_ns": 500000000, "line": "svcd: getty up"}
+{"t_ns": 510000000, "line": "Welcome to RavenBSD 0.1 aarch64"}
+{"t_ns": 520000000, "line": "svcd: boot report: 14 up, 4 unavailable"}
+{"t_ns": 700000000, "line": "login:"}
+{"t_ns": 900000000, "line": "Password:"}
+{"t_ns": 1100000000, "line": "Welcome to the RavenBSD console."}
+{"t_ns": 1110000000, "line": "This is a root-only login for the 0.1.0 release image."}
+{"t_ns": 1120000000, "line": ""}
+{"t_ns": 1130000000, "line": "Type `exit` to close the session."}
+{"t_ns": 2000000000, "line": ""}

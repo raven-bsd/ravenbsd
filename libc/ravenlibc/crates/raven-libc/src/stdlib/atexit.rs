@@ -15,11 +15,13 @@
 //! The module is declared from `lib.rs` (not `stdlib/mod.rs`) because `stdlib` is target-only
 //! while the host unit tests of the registry must build; the C exports are target-only.
 
+use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use raven_libc_abi::errno::Errno;
-use raven_libc_stdlib::exit::{Entry, ExitTable, Kind};
+use raven_libc_stdlib::exit::{DsoRefs, Entry, ExitTable, Kind, ThreadAtexit};
 
 use crate::ffi::lock::SpinLock;
 
@@ -86,6 +88,14 @@ impl Registry {
 /// The one process registry.
 static REGISTRY: Registry = Registry::new();
 
+/// The status `exit(3)` is terminating with, read by an `on_exit` handler.
+static EXIT_STATUS: AtomicI32 = AtomicI32::new(0);
+
+/// Publish the status before the exit table runs.
+pub(crate) fn set_exit_status(status: c_int) {
+    EXIT_STATUS.store(status, Ordering::Release);
+}
+
 /// Run every exit handler, newest first (`exit`, `__rl_fini_array`'s caller).
 #[allow(dead_code)] // called by the target-only strong hook and the unit tests
 pub(crate) fn run_all() {
@@ -115,7 +125,7 @@ fn atexit_entry(handler: extern "C" fn()) -> Entry {
 }
 
 /// One `__cxa_atexit` entry; all three words are opaque to this layer.
-fn cxa_entry(
+pub(crate) fn cxa_entry(
     handler: Option<extern "C" fn(*mut c_void)>,
     arg: *mut c_void,
     dso: *mut c_void,
@@ -128,8 +138,23 @@ fn cxa_entry(
     }
 }
 
+/// One `on_exit` entry: the handler also receives the process status.
+pub(crate) fn on_exit_entry(
+    handler: Option<extern "C" fn(c_int, *mut c_void)>,
+    arg: *mut c_void,
+) -> Entry {
+    Entry {
+        func: handler.map_or(0, |function| function as usize),
+        arg: arg as usize,
+        dso: 0,
+        kind: Kind::OnExit,
+    }
+}
+
 /// Call one consumed entry with the signature its registration kind implies.
 fn call(entry: Entry) {
+    #[cfg(target_os = "none")]
+    crate::stdlib::exit::trace(b"exit-handler=", entry.func);
     if entry.func == 0 {
         return;
     }
@@ -145,6 +170,48 @@ fn call(entry: Entry) {
             let handler: extern "C" fn(*mut c_void) = unsafe { core::mem::transmute(entry.func) };
             handler(entry.arg as *mut c_void);
         }
+        Kind::OnExit => {
+            // SAFETY: only `on_exit` stores this address and it registered an
+            // `extern "C" fn(c_int, *mut c_void)`; `arg` is the word supplied at the same time.
+            let handler: extern "C" fn(c_int, *mut c_void) =
+                unsafe { core::mem::transmute(entry.func) };
+            handler(
+                EXIT_STATUS.load(Ordering::Acquire),
+                entry.arg as *mut c_void,
+            );
+        }
+    }
+}
+
+/// The dynamic-linker reference seam for a thread destructor list.
+///
+/// The loader table has no `dlctl(DL_REFERENCE)` operation yet, so the DSO word is retained in
+/// the entry for the future loader callback and no reference can be taken. This is the donor's
+/// own model (FreeBSD keeps `dso` and checks the address when the destructor runs, without
+/// taking a reference).
+pub(crate) struct NoDso;
+
+impl DsoRefs for NoDso {
+    fn add_ref(&mut self, _dso: usize) {}
+    fn drop_ref(&mut self, _dso: usize) {}
+}
+
+/// Run one thread's `__cxa_thread_atexit` list newest first and release it.
+///
+/// The caller owns the only pointer to the list. A pthread-key destructor receives it after the
+/// TSD slot has been cleared; `__cxa_thread_call_dtors` clears the slot before calling this, so
+/// a destructor that registers another thread-local destructor creates a fresh list.
+pub(crate) fn run_thread_atexit(list: *mut c_void) {
+    if list.is_null() {
+        return;
+    }
+    // SAFETY: `__cxa_thread_atexit` allocates this list with `Box`, publishes the only pointer
+    // in the owning thread's TSD slot, and that slot is cleared before this call. No other
+    // thread can reach the list.
+    let mut owned = unsafe { Box::from_raw(list.cast::<ThreadAtexit>()) };
+    let mut dso = NoDso;
+    while let Some(entry) = owned.pop(&mut dso) {
+        call(entry);
     }
 }
 
@@ -164,8 +231,17 @@ pub(crate) fn register_cxa(
     REGISTRY.register(cxa_entry(handler, arg, dso))
 }
 
+/// Register one `on_exit` handler in the process registry.
+#[allow(dead_code)] // the target export and the unit tests drive the registry through `Registry`
+pub(crate) fn register_on_exit(
+    handler: Option<extern "C" fn(c_int, *mut c_void)>,
+    arg: *mut c_void,
+) -> Result<(), Errno> {
+    REGISTRY.register(on_exit_entry(handler, arg))
+}
+
 /// Map a table result to the C convention: 0 on success, -1 with `ENOMEM` on failure.
-fn status(result: Result<(), Errno>) -> c_int {
+pub(crate) fn status(result: Result<(), Errno>) -> c_int {
     crate::ffi::ret::unit(result)
 }
 
@@ -185,6 +261,16 @@ pub extern "C" fn __cxa_atexit(
     dso: *mut c_void,
 ) -> c_int {
     status(register_cxa(handler, arg, dso))
+}
+
+/// `on_exit(3)`: register a handler that receives the process status.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub extern "C" fn on_exit(
+    handler: Option<extern "C" fn(c_int, *mut c_void)>,
+    arg: *mut c_void,
+) -> c_int {
+    status(register_on_exit(handler, arg))
 }
 
 /// The C++ ABI finaliser (`__cxa_finalize`); a NULL handle runs every handler.

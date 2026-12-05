@@ -5,7 +5,7 @@
 //!
 //! Exercises the kernel DTrace provider without libc:
 //!
-//! 1. `DTRACE_PROBE_LIST` returns the static `syscall::entry` probe.
+//! 1. `DTRACE_PROBE_LIST` returns the static `syscall::entry` and `syscall::return` probes.
 //! 2. `DTRACE_ENABLE` with an event handle delivers a consumer wakeup through `EVQ_WAIT`.
 //! 3. A no-consumer burst wraps a per-CPU ring; the retained records and the drop count agree.
 //! 4. Four producer threads generate 100k `THREAD_SELF` records under `-smp 4`; the consumer
@@ -38,7 +38,8 @@ const STACK_BASE: usize = 0x6000_0000;
 const STACK_STRIDE: usize = 0x8000;
 const STACK_LEN: usize = 0x8000;
 const READ_BUF: usize = 0x7000_0000;
-const READ_PAGES: usize = 4;
+/// Enough pages for `READ_RECORDS` 136-byte records: 256 * 136 = 34,816 bytes, so nine pages.
+const READ_PAGES: usize = 9;
 const READ_RECORDS: usize = 256;
 
 const MAX_CPUS: usize = 8;
@@ -68,7 +69,7 @@ static PRODUCER_CLEAR: [AtomicU32; 4] = [
 ];
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Record {
     sequence: u64,
     timestamp_ns: u64,
@@ -80,6 +81,12 @@ struct Record {
     tid: u32,
     cpu: u16,
     probe: u16,
+    pid: u32,
+    ppid: u32,
+    path_len: u8,
+    path_flags: u8,
+    reserved: u16,
+    path: [u8; 64],
 }
 
 #[repr(C)]
@@ -99,7 +106,7 @@ struct ProbeInfo {
     name: [u8; 32],
 }
 
-const _: () = assert!(core::mem::size_of::<Record>() == 64);
+const _: () = assert!(core::mem::size_of::<Record>() == 136);
 const _: () = assert!(core::mem::size_of::<CpuStats>() == 32);
 const _: () = assert!(core::mem::size_of::<ProbeInfo>() == 52);
 
@@ -341,7 +348,7 @@ fn main(_args: raven_rt::Args) -> i32 {
         return 1;
     }
 
-    // Probe registry.
+    // Probe registry: the syscall provider lists the entry and return probes.
     let probes = match dtrace_probe_list(0, 0) {
         Ok(count) => count,
         Err(error) => {
@@ -349,16 +356,24 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     };
-    let mut info = ProbeInfo::default();
-    if probes != 1 || dtrace_probe_list(&mut info as *mut ProbeInfo as usize, 1) != Ok(1) {
+    let mut infos = [ProbeInfo::default(); 2];
+    if probes != 2 || dtrace_probe_list(infos.as_mut_ptr() as usize, infos.len()) != Ok(2) {
         println!("dtrace: fail probe-list");
         return 1;
     }
-    if info.id != 1 || &info.provider[..7] != b"syscall" || &info.name[..5] != b"entry" {
+    let entry = infos[0];
+    let returned = infos[1];
+    if entry.id != 1 || &entry.provider[..7] != b"syscall" || &entry.name[..5] != b"entry" {
+        println!("dtrace: fail probe-info");
+        return 1;
+    }
+    if returned.id != 2 || &returned.provider[..7] != b"syscall" || &returned.name[..6] != b"return"
+    {
         println!("dtrace: fail probe-info");
         return 1;
     }
     println!("dtrace: probe id=1 provider=syscall");
+    println!("dtrace: probe id=2 provider=syscall");
 
     // Ring wrap: one producer, no consumer, then drain the retained records.
     if dtrace_enable(1, Handle::NONE).is_err()

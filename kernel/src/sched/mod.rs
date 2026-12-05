@@ -91,6 +91,10 @@ pub struct CpuSched {
     /// to the incoming thread. The incoming context publishes it to `REAP`; freeing it here
     /// would release the stack the dying thread is still executing on.
     reap_handoff: Option<usize>,
+    /// Raw `Arc<Thread>` values filtered out of the run queue before the switch. The filtered
+    /// thread can be the outgoing thread itself, still executing on its stack until the switch
+    /// completes, so the incoming context publishes them to `REAP` after the switch.
+    retire_pending: Vec<usize>,
 }
 
 impl CpuSched {
@@ -104,6 +108,7 @@ impl CpuSched {
             switches: 0,
             next_token: 1,
             reap_handoff: None,
+            retire_pending: Vec::new(),
         }
     }
 }
@@ -123,7 +128,6 @@ unsafe impl Sync for GlobalCell {}
 static GLOBAL: GlobalCell = GlobalCell(UnsafeCell::new(None));
 static CPUS: [SpinMutex<Option<CpuSched>>; MAX_CPUS] = [const { SpinMutex::new(None) }; MAX_CPUS];
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
-
 /// User threads are scheduled on application processors by default. `smp_user=off` is the
 /// emergency disable (bringing a machine up while a default-on failure is being fixed);
 /// `smp_user=on` remains accepted as an explicit default.
@@ -183,6 +187,14 @@ fn user_wake_trace() -> bool {
 /// current, no CPU can switch one in. The loop holds no scheduler lock while spinning and does
 /// not yield: yielding would enqueue the exiting thread for the terminal filter to reap before
 /// `teardown` runs.
+///
+/// On aarch64 the shootdown acknowledgement is a maskable SGI: exception entry masks `DAIF` and
+/// the caller (teardown) holds a critical section, so a wait that never unmasks can never
+/// acknowledge a sibling's address-space release. Each wait iteration therefore opens a bounded
+/// IRQ window after the scan has dropped every scheduler slot lock. FreeBSD `kern_exit.c`
+/// (`exit1`) and NetBSD `kern_exit.c` (`exit_lwps`) wait for the last LWP with interrupts
+/// enabled; the window is the aarch64 equivalent, and the per-CPU slot lock keeps the terminal
+/// check and the `current` publish atomic.
 pub fn quiesce_process(process: &Arc<Process>) {
     let caller_id = current_thread()
         .filter(|thread| Arc::ptr_eq(&thread.process, process))
@@ -191,14 +203,11 @@ pub fn quiesce_process(process: &Arc<Process>) {
     if crate::process::s194_trace() {
         kprintln!("s194: quiesce enter pid={} cpu={}", process.id, this_cpu());
     }
-    // The wait polls other CPUs and can only end after a sibling's address-space release, whose
-    // TLB shootdown acknowledgement is an IRQ on aarch64. Keep IRQ delivery open for the wait so
-    // this CPU can acknowledge it; the preemption count stays raised, so no thread is switched in.
-    #[cfg(target_arch = "aarch64")]
-    let _irq_window = smp::irq_window::Guard::new();
     let mut waited = false;
     #[cfg(target_arch = "aarch64")]
-    let mut dump_at = 0u64;
+    let mut windows = 0u64;
+    #[cfg(target_arch = "aarch64")]
+    let mut irqs = 0u64;
     loop {
         let mut running = false;
         for cpu in 0..online {
@@ -221,6 +230,11 @@ pub fn quiesce_process(process: &Arc<Process>) {
         if !running {
             if waited && crate::process::s194_trace() {
                 kprintln!("s194: quiesce waited pid={}", process.id);
+                #[cfg(target_arch = "aarch64")]
+                kprintln!(
+                    "s194: quiesce irq window pid={} windows={windows} irqs={irqs}",
+                    process.id
+                );
             }
             if crate::process::s194_trace() {
                 kprintln!("s194: quiesce clear pid={} waited={waited}", process.id);
@@ -228,46 +242,64 @@ pub fn quiesce_process(process: &Arc<Process>) {
             return;
         }
         waited = true;
+        // The scan above holds no slot lock now. An IRQ handler may take the per-CPU slot lock
+        // itself, so the window must never overlap the scan.
         #[cfg(target_arch = "aarch64")]
-        if crate::process::s194_trace() {
-            let now = time::now_ns();
-            if dump_at == 0 {
-                dump_at = now.saturating_add(1_000_000_000);
-            } else if now >= dump_at {
-                dump_at = now.saturating_add(1_000_000_000);
-                dump_quiesce_cpus(process, online);
+        {
+            let window = IrqWindow::open();
+            for _ in 0..IRQ_WINDOW_SPINS {
+                core::hint::spin_loop();
             }
+            irqs = irqs.saturating_add(window.close());
+            windows = windows.saturating_add(1);
         }
         core::hint::spin_loop();
     }
 }
 
-/// One `s194-trace` line per waiting second: the thread each CPU runs.
+/// Bounded IRQ window for the aarch64 quiesce wait.
 ///
-/// The quiesce loop can only end when a sibling leaves its CPU, so a stall names every CPU's
-/// current process/thread, state and last syscall instead of only the waited-for process.
+/// `open` saves `DAIF`, clears `PSTATE.I` and snapshots the IRQ counter; `close` restores the
+/// exact caller mask and returns the number of interrupts taken. The spin loop in between ends
+/// at translation-block boundaries, where the pending TLB SGI is delivered.
 #[cfg(target_arch = "aarch64")]
-fn dump_quiesce_cpus(process: &Arc<Process>, online: usize) {
-    for cpu in 0..online {
-        let raw = crate::arch::percpu::block(cpu)
-            .current_thread
-            .load(Ordering::Acquire);
-        if raw == 0 {
-            kprintln!("s194: wait pid={} cpu={cpu} idle", process.id);
-            continue;
+struct IrqWindow {
+    flags: u64,
+    before: u64,
+}
+
+/// Spin iterations inside one window. Small enough to keep a wait iteration short, long enough
+/// to cross a translation block with `PSTATE.I` clear.
+#[cfg(target_arch = "aarch64")]
+const IRQ_WINDOW_SPINS: u32 = 64;
+
+#[cfg(target_arch = "aarch64")]
+impl IrqWindow {
+    fn open() -> Self {
+        let before = crate::arch::aarch64::irq::count();
+        let flags: u64;
+        // SAFETY: DAIF is an EL1 system register; `close` restores the captured value.
+        unsafe {
+            core::arch::asm!(
+                "mrs {flags}, daif",
+                "msr daifclr, #2",
+                flags = out(reg) flags,
+                options(nomem, nostack, preserves_flags),
+            );
         }
-        // SAFETY: the per-CPU block publishes the running thread, which the scheduler keeps
-        // alive until it is switched out; the fields read here are atomics.
-        let thread = unsafe { &*(raw as *const Thread) };
-        kprintln!(
-            "s194: wait pid={} cpu={cpu} target={} tid={} state={:?} user={} syscall={}",
-            process.id,
-            thread.process.id,
-            thread.tid,
-            thread.state(),
-            thread.user,
-            thread.process.last_syscall.load(Ordering::Relaxed)
-        );
+        Self { flags, before }
+    }
+
+    fn close(self) -> u64 {
+        // SAFETY: the value was captured by `open` on this CPU.
+        unsafe {
+            core::arch::asm!(
+                "msr daif, {flags}",
+                flags = in(reg) self.flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        crate::arch::aarch64::irq::count().saturating_sub(self.before)
     }
 }
 
@@ -406,6 +438,14 @@ pub fn current_thread() -> Option<Arc<Thread>> {
 /// The process owning the current thread.
 pub fn current_process() -> Option<Arc<Process>> {
     current_thread().map(|thread| Arc::clone(&thread.process))
+}
+
+/// True when the calling thread belongs to a terminal process.
+///
+/// The syscall-return boundary uses this to exit the thread after a blocking syscall of a
+/// terminal process has unwound; the temporary `Arc<Thread>` never escapes.
+pub fn current_process_exiting() -> bool {
+    current_thread().is_some_and(|thread| thread.process.exiting.load(Ordering::Acquire))
 }
 
 /// True once [`init`] published the scheduler.
@@ -571,6 +611,25 @@ pub fn start() -> ! {
     idle::run()
 }
 
+/// True when a terminal user thread is parked inside a system call.
+///
+/// Such a thread must resume only to unwind its syscall handler frames; a thread preempted in
+/// user mode (or blocked outside a syscall) is reaped instead, so it can never run user code
+/// again.
+fn parked_in_syscall(thread: &Thread) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Set by `sched_syscall_enter` and cleared by `sched_syscall_exit`.
+        thread.user && thread.fpu_saved.load(Ordering::Acquire)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // aarch64 has no user-mode pager wait; a user thread is off-CPU in a syscall only while
+        // it holds a block token.
+        thread.user && thread.block_token.load(Ordering::SeqCst) != 0
+    }
+}
+
 /// Reap a runnable thread of a terminal process before it is switched in.
 ///
 /// Called under the per-CPU slot lock from both `schedule_locked` and `exit_thread`. It performs
@@ -580,6 +639,28 @@ pub fn start() -> ! {
 fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> Arc<Thread> {
     loop {
         if next.idle || !next.process.exiting.load(Ordering::Acquire) {
+            return next;
+        }
+        // A terminal user thread that is parked in a syscall still owns the handler frames
+        // above `block_current`/`sleep_until`, including their `Arc<Process>` caller. Reaping
+        // it frees that stack without running its destructors and leaks one process reference
+        // (S170: `refs=2` per killed `sshd-session`). Return it so it resumes, unwinds through
+        // the handler and exits at the syscall-return boundary; `begin_block` refuses a new
+        // block meanwhile. A thread preempted in user mode has no syscall frame and is still
+        // reaped here, so it can never run user code again.
+        if parked_in_syscall(&next) {
+            // The unwinding thread has only kernel frames left, and the exiting process's user
+            // frames may be released by the concurrent teardown. Run it on the kernel page
+            // tables: a user access then fails closed through the usercopy fixup instead of
+            // touching released frames.
+            if let Some(root) = kernel_cr3() {
+                // SAFETY: the thread is not current and is queued to this CPU only; the slot
+                // lock above serialises the switch, the sole reader of `cr3`. The write mirrors
+                // the raw install in `process::exec` when it adopts a new address space.
+                unsafe {
+                    (*(Arc::as_ptr(&next) as *mut Thread)).cr3 = root;
+                }
+            }
             return next;
         }
         next.set_state(ThreadState::Dead);
@@ -602,7 +683,7 @@ fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> A
         // `kick_threads` once the Thread is gone.
         crate::sync::unregister_thread(next.tid);
         let _ = next.process.thread_exited();
-        push_reap(Arc::into_raw(next) as usize);
+        state.retire_pending.push(Arc::into_raw(next) as usize);
         next = match state.runqueue.pop_front() {
             Some(next) => next,
             None => Arc::clone(&state.idle),
@@ -695,6 +776,8 @@ fn schedule_locked() {
     }
     // Resumed: reclaim the self-reference parked above. A filter-reaped thread never reaches this
     // point; `reap_dead` takes the parked reference instead.
+    // SAFETY: `from_ptr` is kept alive by the self-reference stored above, and no other context
+    // clears the field while this frame is switched out.
     let parked = unsafe { (*from_ptr).parked.swap(0, Ordering::AcqRel) };
     debug_assert_eq!(parked, from_raw as usize);
     // SAFETY: `parked` is the owning reference stored by this frame before the switch.
@@ -776,6 +859,12 @@ pub fn timer_return(from_user: bool) {
 /// restores the EL0 frame. A switch here is safe on both: the trap frame lives on the current
 /// thread's kernel stack, which the context switch preserves.
 pub fn syscall_return() {
+    // A terminal process must never reach `sysret`/`eret`: close the window between the
+    // dispatch-boundary check and this return, so the thread exits on the syscall frame that
+    // still owns its handler references.
+    if current_process_exiting() {
+        exit_thread(0);
+    }
     if !sync::preemption_enabled() {
         return;
     }
@@ -926,14 +1015,16 @@ pub fn sleep_until(deadline: u64) -> isize {
     let Some(current) = current_thread() else {
         return 0;
     };
-    // A woken thread of a terminal process must not return to user mode: exit at the next
-    // scheduling point instead (its stack is reaped by the next schedule on another thread).
+    // A woken thread of a terminal process must not return to user mode and must not exit on
+    // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
+    // caller, and a dead stack is freed without running destructors (S170: one surviving
+    // `caller` per terminated blocked thread, `refs=2`). Return an interruption so the handler
+    // unwinds to the syscall-return boundary, which drops those references and exits the thread
+    // there (FreeBSD `exit1`/`thread_single(SINGLE_EXIT)` stops siblings through their syscall
+    // return, never by abandoning the frame).
     if current.process.exiting.load(Ordering::Acquire) {
-        // Drop the frame's strong reference before diverging: the dead stack is freed without
-        // running destructors, so a live `Arc<Thread>` here would keep the Thread and its
-        // Process alive forever.
         drop(current);
-        exit_thread(0);
+        return Errno::EINTR.to_ret();
     }
     note_unblock(&current);
     current.interruptible.store(false, Ordering::SeqCst);
@@ -986,11 +1077,11 @@ pub fn cancel_process_sleepers(process_id: u64) {
 /// Remove an exiting thread from every per-CPU timeout sleeper list.
 ///
 /// The donor removes a woken sleeper before the thread runs (NetBSD `sleepq_remove`,
-/// FreeBSD `sleepq_abort`/`thread_unlink`). Raven defers that cleanup to the blocked caller's
-/// `end_block`, but `block_current` and `sleep_until` exit a terminal-process thread before the
-/// caller can run it, so the entry (which owns an `Arc<Thread>`) would stay until its deadline
-/// and keep the dead Thread and its Process alive. Exit removes it explicitly; the scan is
-/// bounded by the online CPU count and the queued sleeper count.
+/// FreeBSD `sleepq_abort`/`thread_unlink`). Raven removes the entry in the blocked caller's
+/// `end_block`; a terminal process leaves through the syscall boundary instead, so a woken
+/// handler that never reaches `end_block` would keep the entry (and its `Arc<Thread>`) until
+/// its deadline and keep the dead Thread and its Process alive. Exit removes it explicitly; the
+/// scan is bounded by the online CPU count and the queued sleeper count.
 fn cancel_thread_sleepers(thread_id: u64) {
     let _guard = sync::critical();
     for cpu in 0..smp::online_cpus() {
@@ -1051,6 +1142,13 @@ fn begin_block_inner(interruptible: bool) -> Result<u64, Errno> {
         return Err(Errno::ESRCH);
     };
     let current = state.current.clone().ok_or(Errno::ESRCH)?;
+    // A terminal process must not start another blocking operation. A woken handler is
+    // unwinding to the syscall boundary so its frame references are dropped and the address
+    // space is released only after this thread leaves the CPU; re-blocking would strand it
+    // off-CPU on freed state. Report the block as interrupted so the handler returns.
+    if current.process.exiting.load(Ordering::Acquire) {
+        return Err(Errno::EINTR);
+    }
     let token = state.next_token;
     state.next_token = token.wrapping_add(1);
     if token == 0 {
@@ -1168,14 +1266,16 @@ pub fn block_current() -> isize {
     let Some(current) = current_thread() else {
         return 0;
     };
-    // A woken thread of a terminal process must not return to user mode: exit at the next
-    // scheduling point instead (its stack is reaped by the next schedule on another thread).
+    // A woken thread of a terminal process must not return to user mode and must not exit on
+    // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
+    // caller, and a dead stack is freed without running destructors (S170: one surviving
+    // `caller` per terminated blocked thread, `refs=2`). Return an interruption so the handler
+    // unwinds to the syscall-return boundary, which drops those references and exits the thread
+    // there (FreeBSD `exit1`/`thread_single(SINGLE_EXIT)` stops siblings through their syscall
+    // return, never by abandoning the frame).
     if current.process.exiting.load(Ordering::Acquire) {
-        // Drop the frame's strong reference before diverging: the dead stack is freed without
-        // running destructors, so a live `Arc<Thread>` here would keep the Thread and its
-        // Process alive forever.
         drop(current);
-        exit_thread(0);
+        return Errno::EINTR.to_ret();
     }
     note_unblock(&current);
     current.interruptible.store(false, Ordering::SeqCst);
@@ -1342,14 +1442,13 @@ pub fn exiting_current() -> usize {
     let mut total = 0usize;
     for cpu in 0..smp::online_cpus() {
         let slot = lock_cpu(cpu);
-        if let Some(state) = slot.as_ref() {
-            if state
+        if let Some(state) = slot.as_ref()
+            && state
                 .current
                 .as_ref()
                 .is_some_and(|thread| thread.process.exiting.load(Ordering::Acquire))
-            {
-                total = total.saturating_add(1);
-            }
+        {
+            total = total.saturating_add(1);
         }
     }
     total
@@ -1467,6 +1566,12 @@ pub fn exit_thread(code: i32) -> ! {
     // before the switch would let another CPU free this stack while it is still executing.
     let raw = Arc::into_raw(thread);
     let _guard = sync::critical();
+    // This thread has been running since the previous switch on this CPU, so the previous
+    // handoff and every filtered thread of that switch are off-CPU. Publish and reap them here
+    // too: a chain of newly entered threads never resumes `schedule_locked`, and the dead stacks
+    // must not accumulate until some later switch.
+    publish_reap_handoff();
+    reap_dead();
     let cpu = this_cpu();
     // SAFETY: the raw reference is owned by the handoff until the incoming context publishes it;
     // this thread keeps its own stack alive until the switch below.
@@ -1562,11 +1667,20 @@ fn push_reap(raw: usize) {
 /// The outgoing thread may still be executing on its own stack until `context::switch` completes;
 /// only the resumed thread may queue that stack for the reaper.
 fn publish_reap_handoff() {
-    let handoff = {
+    let (handoff, retired) = {
         let mut slot = lock_cpu(this_cpu());
-        slot.as_mut().and_then(|state| state.reap_handoff.take())
+        match slot.as_mut() {
+            Some(state) => (
+                state.reap_handoff.take(),
+                core::mem::take(&mut state.retire_pending),
+            ),
+            None => (None, Vec::new()),
+        }
     };
     if let Some(raw) = handoff {
+        push_reap(raw);
+    }
+    for raw in retired {
         push_reap(raw);
     }
 }

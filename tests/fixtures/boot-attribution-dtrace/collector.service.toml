@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S804: start the aarch64 DTrace collector after the real getty is up. getty directly
+# spawns login and brush, so the follow target covers the whole authentication/exec/
+# brush chain. The collector exits after its bounded window; a restart would only
+# duplicate the trace.
+
+name = "dtrace-collector"
+exec = "/bin/dtrace-collector"
+needs = ["getty"]
+restart = "never"

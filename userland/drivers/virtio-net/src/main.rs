@@ -134,6 +134,7 @@ mod program {
     fn run(args: raven_rt::Args) -> Result<(), String> {
         let mut bar_index = 0usize;
         let mut bar_size = 0usize;
+        let mut bar_offset = 0usize;
         let mut dma_size = 0usize;
         let mut irq_line = 0u32;
         let mut test = false;
@@ -155,6 +156,10 @@ mod program {
                 bar_size = value
                     .parse()
                     .map_err(|_| format!("bad bar_size argument `{argument}`"))?;
+            } else if let Some(value) = argument.strip_prefix("bar_offset=") {
+                bar_offset = value
+                    .parse()
+                    .map_err(|_| format!("bad bar_offset argument `{argument}`"))?;
             } else if let Some(value) = argument.strip_prefix("dma=") {
                 dma_size = value
                     .parse()
@@ -230,17 +235,43 @@ mod program {
         if bar_size == 0 || dma_size < RING_REGION_OFFSET + RING_REGION_LEN {
             return Err("devd did not pass a usable BAR and DMA buffer".to_string());
         }
-
-        // The virtio-mmio window is 0x200 bytes, but the kernel maps page-granular objects; map
-        // the whole page the devd platform grant created (0x1000) and keep the register offsets.
+        // The virtio-mmio node can start inside the mapped page (S792 keeps the in-page offset).
+        // The driver maps the same page-rounded span and shifts every region by `bar_offset`.
+        if mmio && (bar_size < mmio::WINDOW_LEN || bar_offset >= raven_driver::PAGE) {
+            return Err(format!(
+                "invalid virtio-mmio window size={bar_size:#x} offset={bar_offset:#x}"
+            ));
+        }
         let bar_map_size = if mmio {
-            bar_size.saturating_add(0xfff) & !0xfff
+            mmio::mapped_window_len(bar_offset, bar_size).ok_or_else(|| {
+                format!("virtio-mmio window overflows: offset={bar_offset:#x} size={bar_size:#x}")
+            })?
         } else {
             bar_size
         };
         let bar_window = raven_rt::map_mmio_mut(BAR_HANDLE, bar_map_size)
             .map_err(|error| format!("bar map: {}", error.description()))?;
         let bar = MmioRegion::new(bar_window);
+        if mmio {
+            // devd launches this driver for the `virtio,mmio` node; the slot is not necessarily a
+            // network device. A clean skip (exit 0) is not a launch failure, so devd does not
+            // restart the driver six times on an empty or foreign slot.
+            let magic = bar
+                .read_u32(bar_offset + mmio::MAGIC_VALUE)
+                .map_err(describe)?;
+            let version = bar
+                .read_u32(bar_offset + mmio::VERSION_REG)
+                .map_err(describe)?;
+            let device = bar
+                .read_u32(bar_offset + mmio::DEVICE_ID)
+                .map_err(describe)?;
+            if !mmio::is_net_device(magic, version, device) {
+                raven_rt::println!(
+                    "virtio-net: no net device at this slot magic={magic:#010x} version={version} device={device}; skipping"
+                );
+                return Ok(());
+            }
+        }
         let (config, dma_handle, irq_handle, msix_bar) = if mmio {
             // `devd dtb launch` grants one MMIO window, then DMA, then the IRQ.
             (None, MMIO_DMA_HANDLE, MMIO_IRQ_HANDLE, None)
@@ -269,8 +300,8 @@ mod program {
         let irq = Irq::new(irq_handle);
 
         let mut nic = Nic::open(
-            bar, config, dma, region, irq, bar_index, bar_size, dma_size, irq_line, msix, msix_bar,
-            mmio,
+            bar, config, dma, region, irq, bar_index, bar_size, bar_offset, dma_size, irq_line,
+            msix, msix_bar, mmio,
         )?;
         if !test && !serve {
             // B13b compatibility: the old one-shot qtest profile passes no mode token.
@@ -418,6 +449,7 @@ mod program {
             irq: Irq,
             bar_index: usize,
             bar_size: usize,
+            bar_offset: usize,
             dma_len: usize,
             irq_line: u32,
             msix: Option<MsixInfo>,
@@ -428,32 +460,38 @@ mod program {
                 if msix.is_some() {
                     return Err("MSI-X is not part of virtio-mmio".to_string());
                 }
-                let magic = bar.read_u32(mmio::MAGIC_VALUE).map_err(describe)?;
-                let version = bar.read_u32(mmio::VERSION_REG).map_err(describe)?;
-                let device = bar.read_u32(mmio::DEVICE_ID).map_err(describe)?;
-                if magic != mmio::MAGIC || version != mmio::VERSION || device != mmio::DEVICE_ID_NET
-                {
+                let magic = bar
+                    .read_u32(bar_offset + mmio::MAGIC_VALUE)
+                    .map_err(describe)?;
+                let version = bar
+                    .read_u32(bar_offset + mmio::VERSION_REG)
+                    .map_err(describe)?;
+                let device = bar
+                    .read_u32(bar_offset + mmio::DEVICE_ID)
+                    .map_err(describe)?;
+                if !mmio::is_net_device(magic, version, device) {
                     return Err(format!(
                         "unexpected virtio-mmio magic={magic:#010x} version={version} device={device}"
                     ));
                 }
                 raven_rt::println!("virtio-net: transport=mmio id={device} irq={irq_line}");
+                let transport = mmio::regions(bar_offset);
                 let caps = Caps {
                     mmio: true,
                     common: Region {
-                        offset: 0,
+                        offset: transport.common,
                         length: mmio::WINDOW_LEN,
                     },
                     notify: Region {
-                        offset: mmio::QUEUE_NOTIFY,
+                        offset: transport.notify,
                         length: 4,
                     },
                     isr: Region {
-                        offset: mmio::INTERRUPT_STATUS,
+                        offset: transport.isr,
                         length: 8,
                     },
                     device: Region {
-                        offset: mmio::CONFIG,
+                        offset: transport.device,
                         length: 0x10,
                     },
                     notify_multiplier: 1,
@@ -531,7 +569,7 @@ mod program {
                 return Err(format!("device offers {queues} queues, need 2"));
             }
             let maximum = if is_mmio {
-                queue_maximum_mmio(&mut bar, 0)?
+                queue_maximum_mmio(&mut bar, bar_offset, 0)?
             } else {
                 queue_maximum(&mut bar, &caps, 0)?
             };
@@ -545,8 +583,8 @@ mod program {
             let bus = dma.bus_address();
             let (rx_notify, tx_notify) = if is_mmio {
                 (
-                    program_queue_mmio(&mut bar, 0, &rx_layout, bus)?,
-                    program_queue_mmio(&mut bar, 1, &tx_layout, bus)?,
+                    program_queue_mmio(&mut bar, bar_offset, 0, &rx_layout, bus)?,
+                    program_queue_mmio(&mut bar, bar_offset, 1, &tx_layout, bus)?,
                 )
             } else {
                 (
@@ -672,7 +710,7 @@ mod program {
             if self.caps.mmio {
                 return self
                     .bar
-                    .write_u32(mmio::QUEUE_NOTIFY, u32::from(queue))
+                    .write_u32(self.caps.notify.offset, u32::from(queue))
                     .map_err(describe);
             }
             let address = self.caps.notify.offset + notify_offset;
@@ -743,9 +781,12 @@ mod program {
                 let isr = self.bar.read_u8(self.caps.isr.offset).map_err(describe)?;
                 self.last_isr = isr;
                 if self.caps.mmio {
-                    self.bar
-                        .write_u32(mmio::INTERRUPT_ACK, u32::from(isr))
-                        .map_err(describe)?;
+                    let ack = self
+                        .caps
+                        .isr
+                        .offset
+                        .saturating_add(mmio::INTERRUPT_ACK - mmio::INTERRUPT_STATUS);
+                    self.bar.write_u32(ack, u32::from(isr)).map_err(describe)?;
                 }
                 let _ = self.irq.ack();
                 let tx = TX_FRAMES.load(Ordering::Acquire);
@@ -1662,38 +1703,51 @@ mod program {
     }
 
     /// `QueueNumMax` after selecting `queue` in the virtio-mmio transport.
-    fn queue_maximum_mmio(bar: &mut MmioRegion, queue: u16) -> Result<u16, String> {
-        bar.write_u32(mmio::QUEUE_SEL, u32::from(queue))
+    fn queue_maximum_mmio(
+        bar: &mut MmioRegion,
+        bar_offset: usize,
+        queue: u16,
+    ) -> Result<u16, String> {
+        bar.write_u32(bar_offset + mmio::QUEUE_SEL, u32::from(queue))
             .map_err(describe)?;
-        let maximum = bar.read_u32(mmio::QUEUE_NUM_MAX).map_err(describe)?;
+        let maximum = bar
+            .read_u32(bar_offset + mmio::QUEUE_NUM_MAX)
+            .map_err(describe)?;
         Ok(u16::try_from(maximum).unwrap_or(u16::MAX))
     }
 
     /// Program one split queue through the virtio-mmio register window.
     fn program_queue_mmio(
         bar: &mut MmioRegion,
+        bar_offset: usize,
         queue: u16,
         layout: &SplitLayout,
         bus: u64,
     ) -> Result<usize, String> {
-        bar.write_u32(mmio::QUEUE_SEL, u32::from(queue))
+        bar.write_u32(bar_offset + mmio::QUEUE_SEL, u32::from(queue))
             .map_err(describe)?;
-        bar.write_u32(mmio::QUEUE_NUM, u32::from(layout.size))
+        bar.write_u32(bar_offset + mmio::QUEUE_NUM, u32::from(layout.size))
             .map_err(describe)?;
         let (desc_lo, desc_hi) = mmio::address_parts(bus + layout.desc as u64);
         let (avail_lo, avail_hi) = mmio::address_parts(bus + layout.avail as u64);
         let (used_lo, used_hi) = mmio::address_parts(bus + layout.used as u64);
-        let (desc_lo_reg, desc_hi_reg) = mmio::address_offsets(mmio::QUEUE_DESC_LOW);
-        let (avail_lo_reg, avail_hi_reg) = mmio::address_offsets(mmio::QUEUE_DRIVER_LOW);
-        let (used_lo_reg, used_hi_reg) = mmio::address_offsets(mmio::QUEUE_DEVICE_LOW);
+        let (desc_lo_reg, desc_hi_reg) = mmio::address_offsets(bar_offset + mmio::QUEUE_DESC_LOW);
+        let (avail_lo_reg, avail_hi_reg) =
+            mmio::address_offsets(bar_offset + mmio::QUEUE_DRIVER_LOW);
+        let (used_lo_reg, used_hi_reg) = mmio::address_offsets(bar_offset + mmio::QUEUE_DEVICE_LOW);
         bar.write_u32(desc_lo_reg, desc_lo).map_err(describe)?;
         bar.write_u32(desc_hi_reg, desc_hi).map_err(describe)?;
         bar.write_u32(avail_lo_reg, avail_lo).map_err(describe)?;
         bar.write_u32(avail_hi_reg, avail_hi).map_err(describe)?;
         bar.write_u32(used_lo_reg, used_lo).map_err(describe)?;
         bar.write_u32(used_hi_reg, used_hi).map_err(describe)?;
-        bar.write_u32(mmio::QUEUE_READY, 1).map_err(describe)?;
-        if bar.read_u32(mmio::QUEUE_READY).map_err(describe)? != 1 {
+        bar.write_u32(bar_offset + mmio::QUEUE_READY, 1)
+            .map_err(describe)?;
+        if bar
+            .read_u32(bar_offset + mmio::QUEUE_READY)
+            .map_err(describe)?
+            != 1
+        {
             return Err(format!("queue {queue} did not become ready"));
         }
         Ok(0)

@@ -100,6 +100,8 @@ const INITIAL_HEAP_SIZE: u64 = 4 * 1024 * 1024;
 const GROW_SIZE: u64 = 1024 * 1024;
 /// Last heap-growth failure: 0 none, 1 limit, 2 map, 3 import exhausted, 4 import no tags.
 static GROW_FAIL: AtomicUsize = AtomicUsize::new(0);
+/// Highest mapped heap size reached, in bytes.
+static HEAP_HIGH_WATER: AtomicUsize = AtomicUsize::new(0);
 /// Failed frees and the layout of the last rejected block (K434 diagnostic).
 static FREE_FAILS: AtomicUsize = AtomicUsize::new(0);
 static FREE_FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -143,8 +145,32 @@ pub fn init() -> Result<(), paging::PagingError> {
         heap,
         mapped: INITIAL_HEAP_SIZE,
     });
+    HEAP_HIGH_WATER.fetch_max(INITIAL_HEAP_SIZE as usize, Ordering::AcqRel);
     kprintln!("heap: {} KiB", INITIAL_HEAP_SIZE >> 10);
+    let (calls, frames, wait, hold) = crate::memory::frame::batch_stats();
+    let mapping = raven_rmm::mapping_stats();
+    kprintln!(
+        "heap-batch: mapped={} high-water={} calls={} frames={} lock-wait={} lock-hold={} \
+         fresh={} single={} protect={} remove={} page-flush={} range-flush={}",
+        INITIAL_HEAP_SIZE,
+        high_water(),
+        calls,
+        frames,
+        wait,
+        hold,
+        mapping.fresh_leaves,
+        mapping.single_leaves,
+        mapping.protected_leaves,
+        mapping.removed_leaves,
+        mapping.page_invalidations,
+        mapping.range_invalidations,
+    );
     Ok(())
+}
+
+/// Highest mapped heap size in bytes.
+pub fn high_water() -> usize {
+    HEAP_HIGH_WATER.load(Ordering::Acquire)
 }
 
 /// Heap statistics as `(used, free)` bytes at the arena level.
@@ -276,6 +302,9 @@ fn grow(state: &mut State) -> bool {
     }
     let base = KERNEL_HEAP_BASE.saturating_add(state.mapped);
     if let Err(error) = state.heap.arena_mut().import(base, GROW_SIZE) {
+        // The range is already mapped. Return it before reporting the failure so a later growth
+        // attempt can map the same offset again instead of failing with AlreadyMapped.
+        let _ = paging::unmap_heap_range(state.mapped, GROW_SIZE);
         GROW_FAIL.store(
             if error == raven_vmem::VmemError::NoTags {
                 4
@@ -287,6 +316,13 @@ fn grow(state: &mut State) -> bool {
         return false;
     }
     state.mapped = next;
+    HEAP_HIGH_WATER.fetch_max(next as usize, Ordering::AcqRel);
+    let high_water = high_water();
+    let (calls, frames, wait, hold) = crate::memory::frame::batch_stats();
+    kprintln!(
+        "heap-grow: mapped={next} high-water={high_water} calls={calls} frames={frames} \
+         lock-wait={wait} lock-hold={hold}"
+    );
     GROW_FAIL.store(0, Ordering::Release);
     true
 }
@@ -297,11 +333,13 @@ fn grow(state: &mut State) -> bool {
 // so no allocation re-enters this lock.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let (mut ra0, mut ra1) = (0usize, 0usize);
         #[cfg(target_arch = "x86_64")]
-        unsafe {
-            // The allocator is built with a frame pointer: `[rbp + 8]` is this call's return
-            // address and `[rbp]` the caller's frame pointer.
+        let (ra0, ra1) = unsafe {
+            // SAFETY: the allocator is built with a frame pointer; `[rbp + 8]` is this call's
+            // return address and `[rbp]` the caller's frame pointer. Both reads are register
+            // loads with no memory side effects.
+            let mut ra0 = 0usize;
+            let mut ra1 = 0usize;
             core::arch::asm!(
                 "mov {}, [rbp + 8]",
                 out(reg) ra0,
@@ -312,7 +350,10 @@ unsafe impl GlobalAlloc for Allocator {
                 out(reg) ra1,
                 options(nomem, nostack, preserves_flags)
             );
-        }
+            (ra0, ra1)
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let (ra0, ra1) = (0usize, 0usize);
         if layout.size() == 0 {
             // A zero-size allocation still needs a non-null, aligned address.
             return layout.align() as *mut u8;
@@ -340,17 +381,16 @@ unsafe impl GlobalAlloc for Allocator {
             return;
         }
         let mut guard = HEAP.lock();
-        if let Some(state) = guard.as_mut() {
-            if state
+        if let Some(state) = guard.as_mut()
+            && state
                 .heap
                 .free(pointer as usize as u64, layout.size(), layout.align())
                 .is_err()
-            {
-                FREE_FAILS.fetch_add(1, Ordering::AcqRel);
-                FREE_FAIL_SIZE.store(layout.size(), Ordering::Release);
-                FREE_FAIL_ALIGN.store(layout.align(), Ordering::Release);
-                FREE_FAIL_PTR.store(pointer as usize, Ordering::Release);
-            }
+        {
+            FREE_FAILS.fetch_add(1, Ordering::AcqRel);
+            FREE_FAIL_SIZE.store(layout.size(), Ordering::Release);
+            FREE_FAIL_ALIGN.store(layout.align(), Ordering::Release);
+            FREE_FAIL_PTR.store(pointer as usize, Ordering::Release);
         }
     }
 }
