@@ -72,6 +72,7 @@ BIN_PREF = {
     "unzip": "unzip",
     "zip": "zip",
     "unbound": "unbound-checkconf",
+    "nsd": "nsd-checkconf",
     "gzip": "gzip",
     "bzip2": "bzip2",
     "tar": "tar",
@@ -147,9 +148,15 @@ NGINX_CONF = "/opt/k600/bin/nginx/nginx.conf"
 # pidfile paths and resolves the run-as user, without starting a listener.
 UNBOUND_FIXTURE = "tests/fixtures/package-unbound/unbound.conf"
 UNBOUND_CONF = "/opt/k600/bin/unbound/unbound.conf"
+# The nsd row runs the package's own config checker against a minimal
+# configuration: it parses the server options and validates the paths and
+# port without starting a daemon or opening a listener.
+NSD_FIXTURE = "tests/fixtures/package-nsd/nsd.conf"
+NSD_CONF = "/opt/k600/bin/nsd/nsd.conf"
 ROW_CONFIGS = {
     "nginx": (NGINX_FIXTURE, NGINX_CONF),
     "unbound": (UNBOUND_FIXTURE, UNBOUND_CONF),
+    "nsd": (NSD_FIXTURE, NSD_CONF),
 }
 
 # A real, documented operation for the common rows.  The default is `--help`,
@@ -230,6 +237,7 @@ COMMANDS = {
     "mosquitto": "{bin} -h",
     "tinyproxy": "{bin} -h",
     "unbound": f"{{bin}} {UNBOUND_CONF}",
+    "nsd": f"{{bin}} -v {NSD_CONF}",
     "haproxy": "{bin} -v",
     "dnsmasq": "{bin} --test --conf-file=/dev/null",
     "bind9": "{bin} -h",

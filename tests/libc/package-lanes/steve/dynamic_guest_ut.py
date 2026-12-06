@@ -230,6 +230,30 @@ class UnboundCommandTest(unittest.TestCase):
                 self.assertEqual(dg.find_binary("unbound"), sbin / "unbound-checkconf")
 
 
+class NsdCommandTest(unittest.TestCase):
+    def test_nsd_checks_a_real_config_not_usage(self):
+        # Row 54 accepts a configuration check, not the usage banner: the
+        # package's documented operation is nsd-checkconf on a config file.
+        command = dg.COMMANDS["nsd"]
+        self.assertNotIn(" -h", command)
+        self.assertNotIn("--help", command)
+        self.assertIn(dg.NSD_CONF, command)
+        self.assertEqual(dg.BIN_PREF["nsd"], "nsd-checkconf")
+
+    def test_nsd_config_is_staged_next_to_the_binary(self):
+        fixture, guest_path = dg.ROW_CONFIGS["nsd"]
+        self.assertEqual(guest_path, dg.NSD_CONF)
+        config = (ROOT / fixture).read_text(encoding="utf-8")
+        self.assertIn("ip-address:", config)
+        self.assertIn("username:", config)
+
+    def test_nsd_probe_prints_the_parsed_config(self):
+        # nsd-checkconf prints nothing and exits 0 on a valid file, so the
+        # probe runs verbose to leave the parsed server options in the serial
+        # evidence instead of an empty acknowledgement.
+        self.assertIn(" -v", dg.COMMANDS["nsd"])
+
+
 class TclCommandTest(unittest.TestCase):
     def test_tcl_runs_a_script_file_not_an_invalid_option(self):
         # tclsh8.6 has no -c option.  With -c it finds no startup script,
