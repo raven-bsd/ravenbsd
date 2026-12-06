@@ -11,84 +11,45 @@
 //! absences in the K600-122 report, not hidden stubs.
 
 use core::ffi::{c_int, c_void};
+use core::sync::atomic::Ordering;
 
 use raven_libc_abi::structs::Iovec;
 use raven_libc_thread::raw::SysKernel;
 
+use super::misc5::LOADER_TLS_RESOLVER;
 use super::*;
 
-/// `__tls_get_addr`: the dynamic TLS resolver body.
+/// `__tls_get_addr`: the dynamic TLS resolver as a libc export.
 ///
-/// The loader exports the strong resolver and its per-thread lazy allocator; the libc
-/// definition exists only so a shared object links with `-Wl,-z,defs` (the loader is not a
-/// link input). On the target the exported name is a weak alias, so the dynamic lookup
-/// prefers the loader's strong copy and a DSO's general-dynamic TLS is grown on the thread
-/// instead of being resolved against libc's executable-only DTV.
+/// The loader exports the strong resolver with the per-thread lazy DTV allocator, but the
+/// runtime lookup finds this libc copy first in the main DAG. The loader installs its address
+/// here before the program entry, so a shared object's general-dynamic TLS is grown on the
+/// thread instead of being resolved against libc's executable-only DTV. The libc fallback
+/// keeps a static binary (and a call before the loader's hook) working.
 ///
 /// # Safety
 /// `index` is NULL or points to the two-word `{ module, offset }` TLS descriptor.
-unsafe extern "C" fn tls_get_addr_impl(index: *mut usize) -> *mut u8 {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
     if index.is_null() {
         crate::ffi::errno::set(raven_libc_abi::errno::Errno(
             raven_libc_abi::errno::EFAULT as u16,
         ));
         return core::ptr::null_mut();
     }
+    let resolver = LOADER_TLS_RESOLVER.load(Ordering::Acquire);
+    if resolver != 0 {
+        // SAFETY: the loader installed a function with this exact C ABI before the entry.
+        let resolve: unsafe extern "C" fn(*mut usize) -> *mut u8 =
+            unsafe { core::mem::transmute(resolver) };
+        // SAFETY: the descriptor contract is the same as this function's.
+        return unsafe { resolve(index) };
+    }
     // SAFETY: the caller passes the ABI descriptor; both words are readable.
     let module = unsafe { *index };
     // SAFETY: the offset is the second descriptor word.
     let offset = unsafe { *index.add(1) };
     raven_libc_thread::tls_access::tls_get_addr(&SysKernel, module, offset) as *mut u8
-}
-
-/// The host build keeps the strong export; the target export is the weak alias below.
-#[cfg(not(target_os = "none"))]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
-    // SAFETY: the caller contract is [`tls_get_addr_impl`]'s.
-    unsafe { tls_get_addr_impl(index) }
-}
-
-/// The target's weak `__tls_get_addr` alias.
-///
-/// A weak definition still satisfies the link (`-z defs`), but the loader's strong copy wins
-/// the runtime symbol lookup: with the loader's `dynamic_weak` default a weak hit is not
-/// final, so `symlook_default` keeps searching and prefers the strong definition
-/// (raven-libc-elf `scope::symlook_default`). The alias keeps the same body, so a static
-/// binary without a loader still resolves its own references.
-#[cfg(target_os = "none")]
-mod weak_tls_get_addr {
-    use super::tls_get_addr_impl;
-
-    #[cfg(target_arch = "x86_64")]
-    core::arch::global_asm!(
-        ".weak __tls_get_addr",
-        ".type __tls_get_addr,@function",
-        "__tls_get_addr:",
-        "jmp {implementation}",
-        ".size __tls_get_addr, .-__tls_get_addr",
-        implementation = sym tls_get_addr_impl,
-    );
-
-    #[cfg(target_arch = "aarch64")]
-    core::arch::global_asm!(
-        ".weak __tls_get_addr",
-        ".type __tls_get_addr,%function",
-        "__tls_get_addr:",
-        "b {implementation}",
-        ".size __tls_get_addr, .-__tls_get_addr",
-        implementation = sym tls_get_addr_impl,
-    );
-
-    #[cfg(target_arch = "riscv64")]
-    core::arch::global_asm!(
-        ".weak __tls_get_addr",
-        ".type __tls_get_addr,@function",
-        "__tls_get_addr:",
-        "tail {implementation}",
-        ".size __tls_get_addr, .-__tls_get_addr",
-        implementation = sym tls_get_addr_impl,
-    );
 }
 
 /// `__libc_free`: the glibc allocation alias.

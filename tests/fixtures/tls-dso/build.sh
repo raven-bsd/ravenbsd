@@ -28,8 +28,11 @@ esac
 out=build/fixtures/tls-dso
 mkdir -p "$out"
 
-# Refresh the generated sysroot, the shared libc and the profile files when they are missing
-# or older than the libc sources (the same staging the other dynamic libc cases use).
+# Refresh the generated sysroot, the shared libc and the profile files. The shared helper
+# tracks the libc crates, abi and crt but not libc/ravenlibc/ld, so relink explicitly before
+# it stages the profile copies; otherwise a loader change is packed stale.
+cargo xtask libc-pack --arch "$arch" >/dev/null
+cargo xtask libc-link --arch "$arch" >/dev/null
 sh tests/libc/target/build.sh dynamic "$arch" >/dev/null
 
 sysroot=${RAVENLIBC_SYSROOT:-$root/build/$arch/sysroot}

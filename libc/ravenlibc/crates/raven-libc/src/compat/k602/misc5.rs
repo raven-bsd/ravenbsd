@@ -3,6 +3,23 @@
 
 use super::*;
 use core::ffi::c_int;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+/// The loader's lazy `__tls_get_addr`, installed before the program entry.
+pub(crate) static LOADER_TLS_RESOLVER: AtomicUsize = AtomicUsize::new(0);
+
+/// `__raven_tls_set_get_addr`: install the loader's lazy TLS resolver.
+///
+/// The loader calls this once it has loaded and relocated the closure, before the program
+/// entry. A static binary has no loader, so the slot stays zero and libc keeps its own DTV
+/// lookup.
+///
+/// # Safety
+/// `resolver` is zero or the address of a function with the `__tls_get_addr` C ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __raven_tls_set_get_addr(resolver: usize) {
+    LOADER_TLS_RESOLVER.store(resolver, Ordering::Release);
+}
 
 /// `fallocate`: no Raven primitive; `posix_fallocate` is the documented `EOPNOTSUPP`.
 ///
