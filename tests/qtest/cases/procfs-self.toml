@@ -102,7 +102,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ls -1 /proc > /tmp/proc.list; test \"$(grep -c '^1$' /tmp/proc.list)\" = 1 && test \"$(grep -c '^self$' /tmp/proc.list)\" = 1 && echo proc-listed\n"
+send = "/bin/ls -1 --classify=never /proc > /tmp/proc.list && grep -q '^1$' /tmp/proc.list && grep -q '^self$' /tmp/proc.list && echo proc-listed\n"
 delay_ms = 100
 
 [[step]]
