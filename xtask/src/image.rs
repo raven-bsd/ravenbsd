@@ -554,7 +554,12 @@ fn build_release_initfs(
         builder.add_file(&file.path, &data, file.mode)?;
     }
     let image = builder.build();
-    crate::initfs::verify_dynamic_payload(&image, root, arch, profile.initfs.dynamic)?;
+    crate::initfs::verify_dynamic_payload(
+        &image,
+        root,
+        arch,
+        crate::initfs::stages_dynamic_runtime(profile),
+    )?;
     Ok(image)
 }
 
