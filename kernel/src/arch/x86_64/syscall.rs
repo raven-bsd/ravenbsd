@@ -673,9 +673,21 @@ fn enter_signal(
     frame.rsp = stack;
 }
 
-/// S752-4a: check the frame after `sched_syscall_exit` and before the register pops.
+/// Check the frame after `sched_syscall_exit` and before the register pops.
+///
+/// This is the last point before `sysretq`, so it is also the terminal-process check: a thread
+/// resumed from the preemption point in `syscall_return` has already passed the dispatch-boundary
+/// check, and `retire_terminal` hands such a thread the kernel page tables. Returning that frame
+/// to ring 3 would execute user code on released frames (S863: `FUTEX_WAKE` returning at the
+/// post-syscall RIP after the sibling thread's `EXIT` tore the address space down). FreeBSD
+/// `thread_single(SINGLE_EXIT)` stops a sibling "attempting to return to userland" from `ast()`
+/// (`sys/kern/kern_exit.c`), and NetBSD sets `LW_WEXIT` and calls `lwp_need_userret`
+/// (`sys/kern/kern_exit.c:exit_lwps`); both act at this user-return boundary.
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
+    if crate::sched::current_process_exiting() {
+        crate::sched::exit_thread(0);
+    }
     if frame.rip == 0
         && let Some(process) = process::current()
     {
