@@ -99,6 +99,18 @@ mod program {
             result
         }
 
+        fn account(&mut self, username: &str) -> Option<Account> {
+            self.accounts
+                .iter()
+                .find(|entry| entry.name == username)
+                .map(|entry| Account {
+                    home: entry.home.clone(),
+                    shell: entry.shell.clone(),
+                })
+        }
+    }
+
+    impl ConsoleSession {
         /// Run the session shell on `pair`; the caller owns the console echo state.
         fn run_pty_shell(
             &self,
@@ -131,16 +143,6 @@ mod program {
             let _ = raven_rt::handle_close(process);
             // `pair`, `relay` and `output` stay alive until the shell has exited.
             waited.map(|()| code).map_err(|_| SessionError)
-        }
-
-        fn account(&mut self, username: &str) -> Option<Account> {
-            self.accounts
-                .iter()
-                .find(|entry| entry.name == username)
-                .map(|entry| Account {
-                    home: entry.home.clone(),
-                    shell: entry.shell.clone(),
-                })
         }
     }
 
