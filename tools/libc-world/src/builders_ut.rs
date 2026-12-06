@@ -1503,3 +1503,114 @@ fn a_go_row_without_the_toolchain_source_is_refused() {
         "unexpected error: {error}"
     );
 }
+
+#[test]
+fn a_python_row_installs_into_the_staged_target_site_packages() {
+    let temp = TempDir::new("builders-py");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("setup.py"), "from setuptools import setup\n").expect("setup");
+    let prefix = temp.join("python3/usr");
+    std::fs::create_dir_all(prefix.join("lib/python3.13/site-packages")).expect("site");
+    let dest = temp.join("dest");
+    let steps = plan(
+        "py",
+        &package("py"),
+        &context(),
+        &src,
+        &temp.join("build"),
+        &dest,
+        &[("python3".to_string(), prefix)],
+    )
+    .expect("py plan");
+    assert_eq!(steps.len(), 1);
+    let install = &steps[0];
+    assert_eq!(install.name, "install");
+    assert_eq!(install.program, "python3");
+    assert_eq!(install.cwd, src);
+    assert_eq!(install.args[0], "setup.py");
+    assert_eq!(install.args[1], "install");
+    assert!(install.args.contains(&format!("--root={}", dest.display())));
+    assert!(
+        install
+            .args
+            .contains(&"--install-lib=/usr/lib/python3.13/site-packages".to_string())
+    );
+    assert!(install.args.contains(&"--no-compile".to_string()));
+    assert!(install.args.contains(&format!(
+        "--record={}",
+        temp.join("build/install-record.txt").display()
+    )));
+}
+
+#[test]
+fn a_python_site_packages_path_follows_the_staged_interpreter() {
+    let temp = TempDir::new("builders-py-version");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("setup.py"), "from setuptools import setup\n").expect("setup");
+    let prefix = temp.join("python3/usr");
+    std::fs::create_dir_all(prefix.join("lib64/python3.12/site-packages")).expect("site");
+    let steps = plan(
+        "py",
+        &package("py"),
+        &context(),
+        &src,
+        &temp.join("build"),
+        &temp.join("dest"),
+        &[("python3".to_string(), prefix)],
+    )
+    .expect("py plan");
+    assert!(
+        steps[0]
+            .args
+            .contains(&"--install-lib=/usr/lib64/python3.12/site-packages".to_string()),
+        "{:?}",
+        steps[0].args
+    );
+}
+
+#[test]
+fn a_python_row_without_setup_py_is_refused() {
+    let temp = TempDir::new("builders-py-no-setup");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    let prefix = temp.join("python3/usr");
+    std::fs::create_dir_all(prefix.join("lib/python3.13/site-packages")).expect("site");
+    let error = plan(
+        "py",
+        &package("py"),
+        &context(),
+        &src,
+        &temp.join("build"),
+        &temp.join("dest"),
+        &[("python3".to_string(), prefix)],
+    )
+    .expect_err("a py row needs setup.py");
+    assert!(
+        error.to_string().contains("py-builder-no-setup"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn a_python_row_without_a_staged_target_python_is_refused() {
+    let temp = TempDir::new("builders-py-no-python");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("setup.py"), "from setuptools import setup\n").expect("setup");
+    let error = plan(
+        "py",
+        &package("py"),
+        &context(),
+        &src,
+        &temp.join("build"),
+        &temp.join("dest"),
+        &[],
+    )
+    .expect_err("a py row needs the target python");
+    assert!(
+        error.to_string().contains("py-builder-missing-python3"),
+        "unexpected error: {error}"
+    );
+}

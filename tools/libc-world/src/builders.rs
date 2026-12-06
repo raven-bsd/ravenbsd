@@ -188,6 +188,7 @@ pub fn plan(
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         "b2" => b2(package, ctx, src, build, dest, jobs),
         "go" => go_toolchain(package, ctx, src, build, dest),
+        "py" => python_package(src, build, dest, deps),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -677,6 +678,100 @@ fn go_toolchain(
         ));
     }
     Ok(steps)
+}
+
+/// A pure-Python package (`py`): install the frozen source tree into the staged target
+/// Python's site-packages with the host interpreter.
+///
+/// The target Python is the row's declared `python3` dependency. Its staged
+/// `lib/python3.X/site-packages` is the installation directory, so the files land where the
+/// target interpreter looks for them. The package's own `setup.py install` runs under the host
+/// python and only copies pure-Python files; no target code runs and no target compiler is
+/// involved. The generated console scripts use `/usr/bin/python3`, the target interpreter.
+fn python_package(
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    deps: &[(String, PathBuf)],
+) -> Result<Vec<PlannedStep>> {
+    let root = python_source_root(src);
+    if !root.join("setup.py").is_file() {
+        bail!("py-builder-no-setup: `{}` has no setup.py", root.display());
+    }
+    let site_packages = target_site_packages(deps)?;
+    std::fs::create_dir_all(build).with_context(|| format!("cannot create {}", build.display()))?;
+    let record = build.join("install-record.txt");
+    Ok(vec![PlannedStep::new(
+        "install",
+        "python3",
+        vec![
+            "setup.py".to_string(),
+            "install".to_string(),
+            format!("--root={}", dest.display()),
+            "--prefix=/usr".to_string(),
+            format!("--install-lib=/usr/{}", site_packages.display()),
+            "--no-compile".to_string(),
+            format!("--record={}", record.display()),
+        ],
+        root,
+    )])
+}
+
+/// The directory that holds a Python package's `setup.py`: the source root or its single
+/// child, because a pristine upstream may wrap the project one level down.
+fn python_source_root(src: &Path) -> PathBuf {
+    if src.join("setup.py").is_file() {
+        return src.to_path_buf();
+    }
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(src)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir() && path.join("setup.py").is_file())
+                .collect()
+        })
+        .unwrap_or_default();
+    if candidates.len() == 1 {
+        return candidates.remove(0);
+    }
+    src.to_path_buf()
+}
+
+/// The target Python's site-packages directory relative to `/usr`, from the staged
+/// `python3` dependency. A `py` row without a staged target Python cannot place its files.
+fn target_site_packages(deps: &[(String, PathBuf)]) -> Result<PathBuf> {
+    let Some((_, prefix)) = deps.iter().find(|(name, _)| name == "python3") else {
+        bail!("py-builder-missing-python3: the row needs a staged python3 dependency");
+    };
+    for lib in ["lib", "lib64"] {
+        let directory = prefix.join(lib);
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        let mut found: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.file_name()?.to_str()?;
+                (name.starts_with("python3") && path.join("site-packages").is_dir())
+                    .then(|| PathBuf::from(lib).join(name).join("site-packages"))
+            })
+            .collect();
+        found.sort();
+        match found.len() {
+            0 => continue,
+            1 => return Ok(found.remove(0)),
+            _ => bail!(
+                "py-builder-ambiguous-python3: `{}` has several site-packages trees",
+                directory.display()
+            ),
+        }
+    }
+    bail!(
+        "py-builder-no-site-packages: `{}` has no python3 site-packages tree",
+        prefix.display()
+    )
 }
 
 /// The Cargo manifest a row builds.
