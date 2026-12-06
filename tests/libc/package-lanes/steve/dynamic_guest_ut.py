@@ -296,6 +296,17 @@ class MosquittoCommandTest(unittest.TestCase):
         self.assertIn(f" -m {dg.MOSQUITTO_MESSAGE}", command)
         self.assertIn(dg.MOSQUITTO_OK, command)
 
+    def test_mosquitto_reads_the_pid_and_message_without_substitution(self):
+        # The guest shell returns an empty value for an external command
+        # substitution: `A=$(cat file)` leaves A empty while the text reaches
+        # the console, so the message check would fail even when the payload
+        # arrived.  Read the pid file and the recorded message with the POSIX
+        # `read` builtin instead.
+        command = dg.COMMANDS["mosquitto"]
+        self.assertNotIn("$(cat", command)
+        self.assertIn(f"read PID < {dg.MOSQUITTO_PID}", command)
+        self.assertIn(f"read MSG < {dg.MOSQUITTO_OK}", command)
+
     def test_mosquitto_stops_the_broker_after_the_message(self):
         # A daemon left running would leak into the next row on the shared
         # guest; the pid file the config declares is the stop path.

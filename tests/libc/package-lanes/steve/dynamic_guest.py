@@ -261,7 +261,9 @@ COMMANDS = {
         # the listener accepts, the retained known message, a one-shot
         # subscriber that records it, then the pid-file stop.  The final test
         # makes the row status mean "message received", not merely "commands
-        # ran".
+        # ran".  The guest shell returns an empty value for an external command
+        # substitution (`A=$(cat file)` yields an empty A), so the pid and the
+        # message are read with the POSIX `read` builtin instead.
         f"{{bin}} -c {MOSQUITTO_CONF} -d; "
         "i=0; while [ $i -lt 3 ]; do "
         f"LD_LIBRARY_PATH=/lib {MOSQUITTO_PUB} -k 5 -h {MOSQUITTO_HOST} -p {MOSQUITTO_PORT} "
@@ -271,9 +273,10 @@ COMMANDS = {
         f"-t {MOSQUITTO_TOPIC} -m {MOSQUITTO_MESSAGE}; "
         f"LD_LIBRARY_PATH=/lib {MOSQUITTO_SUB} -C 1 -W 10 -k 5 -h {MOSQUITTO_HOST} -p {MOSQUITTO_PORT} "
         f"-t {MOSQUITTO_TOPIC} > {MOSQUITTO_OK}; S=$?; "
-        f"kill $(cat {MOSQUITTO_PID}) 2>/dev/null; /bin/sleep 1; "
+        f"read PID < {MOSQUITTO_PID}; kill $PID 2>/dev/null; /bin/sleep 1; "
         f"cat {MOSQUITTO_OK}; "
-        f'[ $S -eq 0 ] && [ "$(cat {MOSQUITTO_OK})" = {MOSQUITTO_MESSAGE} ]'
+        f"read MSG < {MOSQUITTO_OK}; "
+        f'[ $S -eq 0 ] && [ "$MSG" = {MOSQUITTO_MESSAGE} ]'
     ),
     "tinyproxy": "{bin} -h",
     "unbound": f"{{bin}} {UNBOUND_CONF}",
