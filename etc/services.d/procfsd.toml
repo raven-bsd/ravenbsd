@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Read-only procfs over `vfsd`. The server registers `proc:` and attaches it at `/proc`;
+# no network service and no login dependency, so login still works when it is unavailable.
+name = "procfsd"
+exec = "/sbin/procfsd"
+needs = ["scheme:file"]
+provides = ["scheme:proc"]
+readiness = "scheme"
+restart = "on-failure"
