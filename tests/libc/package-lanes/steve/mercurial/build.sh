@@ -8,6 +8,12 @@
 # own named single-package invocation first, so the mercurial invocation itself
 # never selects a second package.
 #
+# The build uses a copy of the frozen input plus a setup.cfg overlay that selects
+# mercurial's upstream pure-Python install: setup.py otherwise builds optional C
+# extensions for the host interpreter's ABI, which the target compiler cannot
+# link into the staged target Python. The overlay is a verified package overlay,
+# not a change to the frozen input.
+#
 #   sh tests/libc/package-lanes/steve/mercurial/build.sh
 #   sh tests/libc/package-lanes/steve/mercurial/build.sh --dry-run
 #
@@ -25,6 +31,7 @@
 #   K600_PY_OUT            package build tree (default /tmp/opencode/k600-py-inputs/mercurial/out)
 #   K600_PY_RESULTS        libc-world results directory (default .../results)
 #   K600_PY_EVIDENCE       evidence directory for the logs (default $K600_PY_OUT/evidence)
+#   K600_PY_DEPS           prebuilt dependency tree (default /media/bo/Rustworx/work/k600-build)
 #   K600_PY_LIBC_WORLD     prebuilt libc-world binary
 #   K600_PY_BUILD_TIMEOUT  package build cap in seconds (default 900)
 
@@ -72,6 +79,7 @@ WORLD=${K600_PY_WORLD:-$root/libc/ravenlibc/world.toml}
 OUT=${K600_PY_OUT:-/tmp/opencode/k600-py-inputs/$name/out}
 RESULTS=${K600_PY_RESULTS:-/tmp/opencode/k600-py-inputs/$name/results}
 EVIDENCE=${K600_PY_EVIDENCE:-$OUT/evidence}
+DEPS=${K600_PY_DEPS:-/media/bo/Rustworx/work/k600-build}
 HARNESS=${K600_PY_LIBC_WORLD:-}
 BUILD_TIMEOUT=${K600_PY_BUILD_TIMEOUT:-900}
 
@@ -113,6 +121,16 @@ stage_dependency() {
     if [ -d "$OUT/$ARCH/$dependency/dest" ]; then
         return 0
     fi
+    # Reuse a dependency already staged by the shared package-world tree instead
+    # of rebuilding it; the tree is read-only input, the link lives under OUT.
+    if [ -d "$DEPS/$ARCH/$dependency/dest" ]; then
+        mkdir -p "$OUT/$ARCH"
+        if [ -e "$OUT/$ARCH/$dependency" ] || [ -L "$OUT/$ARCH/$dependency" ]; then
+            rm -f "$OUT/$ARCH/$dependency"
+        fi
+        ln -s "$DEPS/$ARCH/$dependency" "$OUT/$ARCH/$dependency"
+        return 0
+    fi
     log=$EVIDENCE/build-$dependency.log
     run_harness build "$dependency" \
         --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$BUILD_TIMEOUT" \
@@ -135,14 +153,64 @@ stage_dependency() {
     fi
 }
 
+# Build from a lane copy of the frozen input with one verified overlay that
+# replaces setup.cfg. The shipped input and world manifest stay unchanged.
+prepare_build_inputs() {
+    build_packages=$OUT/packages
+    build_package=$build_packages/$name
+    build_world=$OUT/world.toml
+    overlay=mercurial-pure.tar.gz
+    rm -rf "$build_packages" "$OUT/overlay" "$build_world"
+    mkdir -p "$build_package" "$OUT/overlay/overlay"
+    cp -a "$PACKAGES_DIR/$name/." "$build_package/" || return 1
+    cp "$script_dir/pure-setup.cfg" "$OUT/overlay/overlay/setup.cfg" || return 1
+    tar -czf "$build_package/$overlay" -C "$OUT/overlay" overlay || return 1
+    sha=$(sha256sum "$build_package/$overlay" | cut -d ' ' -f 1)
+    printf '%s  %s\n' "$sha" "$overlay" >>"$build_package/SHA256SUMS"
+    python3 - "$WORLD" "$build_world" "$name" "$overlay" <<'PY' || return 1
+import re
+import sys
+
+source, target, name, overlay = sys.argv[1:5]
+text = open(source, encoding="utf-8").read()
+blocks = text.split("[[package]]")
+patched = 0
+for index, block in enumerate(blocks):
+    if not re.search(r'^name = "%s"$' % re.escape(name), block, re.M):
+        continue
+    updated, count = re.subn(
+        r'^(build = "[^"]*"\n)',
+        r'\1overlay = "%s"\n' % overlay,
+        block,
+        count=1,
+        flags=re.M,
+    )
+    if count != 1:
+        sys.exit(f"mercurial world: no build key for {name}")
+    blocks[index] = updated
+    patched += 1
+if patched != 1:
+    sys.exit(f"mercurial world: {name} matched {patched} rows")
+open(target, "w", encoding="utf-8").write("[[package]]".join(blocks))
+PY
+}
+
+build_packages=$PACKAGES_DIR
+build_world=$WORLD
 if [ "$dry_run" = 0 ]; then
     stage_dependency python3
+    prepare_build_inputs || {
+        echo "K600-PY-INPUTS: cannot prepare the mercurial build input" >&2
+        exit 2
+    }
+    build_packages=$OUT/packages
+    build_world=$OUT/world.toml
 fi
 
 log=$EVIDENCE/build-$name.log
 run_harness build "$name" \
     --arch "$ARCH" --jobs 1 --host-alias linux --timeout-secs "$BUILD_TIMEOUT" \
-    --world "$WORLD" --sysroot "$SYSROOT" --packages "$PACKAGES_DIR" \
+    --world "$build_world" --sysroot "$SYSROOT" --packages "$build_packages" \
     --out "$OUT" --results "$RESULTS" --keep >"$log" 2>&1
 rc=$?
 if [ "$rc" -eq 2 ] || [ "$rc" -eq 77 ]; then
@@ -167,6 +235,11 @@ fi
 if [ "$dry_run" = 1 ] && [ "$status" = "skipped" ] \
     && grep -q '"detail":"builder-not-implemented:py"' "$result"; then
     echo "K600-PY-INPUTS: $name inputs resolved; py builder pending K600-PY-BUILDER"
+    exit 0
+fi
+if [ "$dry_run" = 1 ] && [ "$status" = "skipped" ] \
+    && grep -q '"detail":"py-builder-missing-python3' "$result"; then
+    echo "K600-PY-INPUTS: $name inputs resolved; python3 is staged at build time"
     exit 0
 fi
 echo "K600-PY-INPUTS: $name $status (harness exit $rc)" >&2
