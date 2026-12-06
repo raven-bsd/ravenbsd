@@ -37,6 +37,7 @@ fn program(package: &str, path: &str) -> Program {
     Program {
         package: package.to_string(),
         path: path.to_string(),
+        mode: 0o755,
     }
 }
 
@@ -507,6 +508,67 @@ fn source_path_resolves_arch_in_any_position() {
         source_path(root, Arch::X86_64, "build/{arch}/uutils/ls"),
         root.join("build/x86_64/uutils/ls")
     );
+}
+
+/// Write one temporary profile and return its repository root.
+fn temp_profile(name: &str, programs: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "raven-k600-privilege-{}-{}",
+        std::process::id(),
+        name
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("profiles")).expect("mkdir profiles");
+    std::fs::write(
+        root.join("profiles").join(format!("{name}.toml")),
+        format!(
+            "name = \"{name}\"\n\n[initfs]\n{programs}\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n"
+        ),
+    )
+    .expect("write profile");
+    root
+}
+
+#[test]
+fn program_mode_defaults_to_0755_and_an_explicit_setuid_mode_round_trips() {
+    let root = temp_profile(
+        "program-mode",
+        "[[initfs.programs]]\npackage = \"raven-init\"\npath = \"/init\"\n\n\
+         [[initfs.programs]]\npackage = \"su\"\npath = \"/bin/su\"\nmode = 0o4755\n",
+    );
+    let profile = Profile::load(&root, "program-mode").expect("profile");
+    assert_eq!(profile.initfs.programs[0].mode, 0o755);
+    assert_eq!(profile.initfs.programs[1].mode, 0o4755);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_initfs_packer_carries_each_program_mode() {
+    let mut builder = InitfsBuilder::new();
+    pack_program(
+        &mut builder,
+        &Program {
+            package: "raven-init".to_string(),
+            path: "/init".to_string(),
+            mode: 0o755,
+        },
+        b"init",
+    )
+    .expect("pack init");
+    pack_program(
+        &mut builder,
+        &Program {
+            package: "su".to_string(),
+            path: "/bin/su".to_string(),
+            mode: 0o4755,
+        },
+        b"su",
+    )
+    .expect("pack su");
+    let image = builder.build();
+    let initfs = Initfs::parse(&image).expect("parse");
+    assert_eq!(initfs.get("/init").expect("init").mode, 0o755);
+    assert_eq!(initfs.get("/bin/su").expect("su").mode, 0o4755);
 }
 
 fn elf_header(machine: u16) -> Vec<u8> {

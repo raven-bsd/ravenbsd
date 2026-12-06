@@ -373,7 +373,7 @@ pub(crate) fn build_sd_root(
                 destination.display()
             )
         })?;
-        set_mode(&destination, 0o755)?;
+        set_mode(&destination, program.mode)?;
     }
     for file in &profile.initfs.files {
         stage_root_file(

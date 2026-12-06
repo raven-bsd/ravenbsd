@@ -67,6 +67,15 @@ pub(crate) struct Image {
 pub(crate) struct Program {
     pub(crate) package: String,
     pub(crate) path: String,
+    /// Installed file mode, permission and set-id bits included (`0o4755` for `su`).
+    ///
+    /// Defaults to `0o755`, so every existing program entry keeps its installed mode.
+    #[serde(default = "default_program_mode")]
+    pub(crate) mode: u32,
+}
+
+const fn default_program_mode() -> u32 {
+    0o755
 }
 
 /// One repository file copied into the initial filesystem.

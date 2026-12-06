@@ -129,7 +129,7 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
                 program.package
             )
         })?;
-        builder.add_file(&program.path, &data, 0o755)?;
+        pack_program(&mut builder, program, &data)?;
     }
     for (path, source) in dynamic_stage_files(arch, profile.initfs.dynamic) {
         let data = fs::read(root.join(&source)).with_context(|| {
@@ -162,6 +162,14 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
     }
     fs::write(&output, image).with_context(|| format!("cannot write {}", output.display()))?;
     Ok(output)
+}
+
+/// Add one profile program to the image with its declared file mode.
+fn pack_program(builder: &mut InitfsBuilder, program: &Program, data: &[u8]) -> Result<()> {
+    builder
+        .add_file(&program.path, data, program.mode)
+        .with_context(|| format!("cannot pack program {} ({})", program.path, program.package))?;
+    Ok(())
 }
 
 /// Resolve the user-program profile from the profile's `[initfs] release` switch and
