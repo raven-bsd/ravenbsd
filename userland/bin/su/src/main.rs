@@ -108,10 +108,45 @@ mod program {
             .write(prompt.as_bytes())
             .map_err(|error| error.description().to_string())?;
         console.set_echo(false);
-        let result = console.read_line();
+        // The console getty runs the session shell on a `pty:` pair and forwards console input
+        // into its master (K536/S211). The password therefore has to be read from that session
+        // tty, not from a second `tty:console` handle, or the getty relay consumes the line.
+        // A profile without the pty service keeps the direct console session.
+        let result = match raven_rt::fs::open("pty:slave", raven_proto_fs::O_RDWR) {
+            Ok(mut session) => read_session_line(&mut session),
+            Err(_) => console.read_line(),
+        };
         console.set_echo(true);
         let _ = console.write(b"\n");
         result.map_err(|error| error.description().to_string())
+    }
+
+    /// Read one canonical line from the getty session pty.
+    fn read_session_line(
+        session: &mut raven_rt::fs::File,
+    ) -> Result<String, raven_abi::errno::Errno> {
+        let mut line: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 64];
+        loop {
+            match session.read(&mut buffer) {
+                Ok(0) => return Err(raven_abi::errno::Errno::EIO),
+                Ok(count) => {
+                    for &byte in &buffer[..count] {
+                        if byte == b'\n' {
+                            return Ok(String::from_utf8_lossy(&line).into_owned());
+                        }
+                        if line.len() < login::tty::MAX_LINE {
+                            line.push(byte);
+                        }
+                    }
+                }
+                Err(raven_abi::errno::Errno::EAGAIN) => {
+                    let _ = raven_rt::nanosleep(10_000_000);
+                }
+                Err(raven_abi::errno::Errno::EINTR) => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
