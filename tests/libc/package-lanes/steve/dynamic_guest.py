@@ -240,6 +240,11 @@ COMMANDS = {
     "nsd": f"{{bin}} -v {NSD_CONF}",
     "haproxy": "{bin} -v",
     "dnsmasq": "{bin} --test --conf-file=/dev/null",
+    # The tcpdump row enumerates the packet devices libpcap can open
+    # (`tcpdump -D`, pcap_findalldevs -> getifaddrs) instead of printing the
+    # usage banner; the interface list is the package's real packet-device
+    # probe and needs no capture privilege.
+    "tcpdump": "{bin} -D",
     "bind9": "{bin} -h",
     "nginx": f"{{bin}} -e stderr -v; {{bin}} -e stderr -t -c {NGINX_CONF}",
     "ldns": "{bin} --help",

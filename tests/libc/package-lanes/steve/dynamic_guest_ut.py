@@ -254,6 +254,31 @@ class NsdCommandTest(unittest.TestCase):
         self.assertIn(" -v", dg.COMMANDS["nsd"])
 
 
+class TcpdumpCommandTest(unittest.TestCase):
+    def test_tcpdump_enumerates_packet_devices_not_usage(self):
+        # Row 63 accepts a packet-device operation, not the usage banner:
+        # `-D` enumerates the interfaces libpcap can open
+        # (`pcap_findalldevs` -> `getifaddrs`), which is the package's
+        # documented device probe.
+        command = dg.COMMANDS["tcpdump"]
+        self.assertNotIn("--help", command)
+        self.assertNotIn(" -h", command)
+        self.assertIn(" -D", command)
+
+    def test_tcpdump_row_prefers_the_canonical_binary(self):
+        # The package installs both `tcpdump` and the versioned
+        # `tcpdump.4.99.5`; the row must run the canonical path, not the first
+        # directory entry.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "tcpdump/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            (bindir / "tcpdump.4.99.5").write_bytes(b"\x7fELF")
+            (bindir / "tcpdump").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("tcpdump"), bindir / "tcpdump")
+
+
 class TclCommandTest(unittest.TestCase):
     def test_tcl_runs_a_script_file_not_an_invalid_option(self):
         # tclsh8.6 has no -c option.  With -c it finds no startup script,
