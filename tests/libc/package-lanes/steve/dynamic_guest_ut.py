@@ -529,6 +529,104 @@ class RubyCommandTest(unittest.TestCase):
                 self.assertEqual(dg.find_binary("ruby"), bindir / "ruby")
 
 
+class BinutilsCommandTest(unittest.TestCase):
+    def test_binutils_reads_a_known_elf_not_usage(self):
+        # The package installs many tools; without a configured command the row
+        # falls back to `addr2line --help`, which only prints usage.  The
+        # acceptance is readelf parsing a known guest ELF and printing its
+        # header, so the row must name the file and never `--help`.
+        command = dg.COMMANDS["binutils"]
+        self.assertNotIn("--help", command)
+        self.assertIn("-h", command)
+        self.assertIn("/lib/libc.so.1", command)
+
+    def test_binutils_row_prefers_readelf(self):
+        # `addr2line` sorts before `readelf`, so the fallback would pick the
+        # wrong tool even though both are real binutils executables.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "binutils/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            (bindir / "addr2line").write_bytes(b"\x7fELF")
+            (bindir / "readelf").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("binutils"), bindir / "readelf")
+
+
+class LibpngCommandTest(unittest.TestCase):
+    def test_libpng_runs_the_package_pngtest_round_trip(self):
+        # Row 114 accepts a real decode/round trip, not the compiler flags the
+        # `libpng16-config` tool prints.  The upstream pngtest reads the known
+        # image, writes it out again and compares the decoded result.
+        command = dg.COMMANDS["libpng"]
+        self.assertNotIn("--cflags", command)
+        self.assertNotIn("--help", command)
+        self.assertIn("{bin}", command)
+        self.assertIn(dg.LIBPNG_PNG, command)
+        self.assertIn(dg.LIBPNG_OUTPUT, command)
+        self.assertIn("-v", command)
+
+    def test_libpng_row_uses_the_built_pngtest_runner(self):
+        # The package installs only `libpng16-config`; the decode is done by the
+        # pngtest compiled against the built libpng16, so the row binary must be
+        # that staged runner rather than the config tool.
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Path(tmp) / "pngtest"
+            runner.write_bytes(b"\x7fELF" + b"\0" * 60)
+            with mock.patch.object(dg, "collect_libs", return_value=([], [])):
+                row = dg.probe_row("libpng", {}, runner)
+        self.assertEqual(row["binary"], runner)
+        self.assertEqual(row["mode"], "exec")
+        self.assertEqual(row["argv"], dg.COMMANDS["libpng"])
+
+    def test_build_pngtest_links_the_built_libpng_and_zlib(self):
+        # pngtest must be compiled from the package's own source against the
+        # built libpng16.a and zlib archive; no host libpng may leak in.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "libpng/src/pngtest.c"
+            source.parent.mkdir(parents=True)
+            source.write_text("int main(void) { return 0; }\n")
+            (root / "libpng/src/pngtest.png").write_bytes(b"\x89PNG")
+            (root / "libpng/dest/usr/include").mkdir(parents=True)
+            (root / "libpng/dest/usr/lib").mkdir(parents=True)
+            (root / "libpng/dest/usr/lib/libpng16.a").write_bytes(b"a")
+            (root / "zlib/dest/usr/include").mkdir(parents=True)
+            (root / "zlib/dest/usr/lib").mkdir(parents=True)
+            (root / "zlib/dest/usr/lib/libz.a").write_bytes(b"a")
+            out = root / "out"
+            out.mkdir()
+            called = {}
+
+            def run(argv, **kwargs):
+                called["argv"] = argv
+                Path(argv[argv.index("-o") + 1]).write_bytes(b"\x7fELF")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(dg, "OUT_ROOT", root),
+                mock.patch.object(dg.subprocess, "run", side_effect=run),
+            ):
+                binary, image = dg.build_pngtest(out)
+        argv = called["argv"]
+        self.assertIn(str(source), argv)
+        self.assertIn(str(root / "libpng/dest/usr/lib/libpng16.a"), argv)
+        self.assertIn(str(root / "zlib/dest/usr/lib/libz.a"), argv)
+        self.assertEqual(binary, out / "pngtest")
+        self.assertEqual(image, root / "libpng/src/pngtest.png")
+        self.assertNotIn("-lpng16", argv)
+
+    def test_build_pngtest_reports_a_missing_package_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            out.mkdir()
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                with self.assertRaises(dg.GuestFailure) as caught:
+                    dg.build_pngtest(out)
+        self.assertIn("pngtest.c", str(caught.exception))
+
+
 class MatrixRecordTest(unittest.TestCase):
     def test_counts_and_sorted_rows(self):
         args = type("Args", (), {"accel": "kvm", "smp": 2})()
