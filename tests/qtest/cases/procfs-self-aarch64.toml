@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-PROCFS-R03 aarch64: the same read-only procfs mount as `procfs-self`, on the PL011
+# console. The UFS root and ESP are the aarch64 build of the 0.1.0-ufs profile.
+
+name = "procfs-self-aarch64"
+arch = "aarch64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+pre = ["sh tests/fixtures/procfs/stage.sh"]
+image = "build/qtest/procfs-esp.img"
+boot_cmdline = "console=ttyAMA0 loglevel=info"
+qemu_extra = [
+    # The 0.1.0-ufs aarch64 board has no RNDR; the kernel qemu_rng driver is the qualified
+    # entropy source (K600-AARCH64-UFS-LOGIN), and brush's getrandom backend blocks without it.
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/procfs-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \(aarch64\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(aarch64\)'
+
+[[expect]]
+regex = '^svcd: root pivoted to UFS at /$'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 120
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 120
+
+# `/proc` is attached by the boot mount table before the login prompt, so the first /proc
+# access below proves the mount is ready; there is no post-login service to wait for.
+[[step]]
+send = "test -d /proc/self && echo self-dir-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^self-dir-ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "test -r /proc/self/stat && test -r /proc/self/status && echo self-files-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^self-files-ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "cat /proc/self/stat\n"
+delay_ms = 100
+
+[[step]]
+wait = '^[0-9]+ \([^)]*\)$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "test -r /proc/1/stat && test -r /proc/1/status && echo pid1-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^pid1-ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/bin/ls -1 --classify=never /proc > /tmp/proc.list && grep -q '^1$' /tmp/proc.list && grep -q '^self$' /tmp/proc.list && echo proc-listed\n"
+delay_ms = 100
+
+[[step]]
+wait = '^proc-listed$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
+
+[[step]]
+wait = '^power: poweroff$'
+timeout_secs = 60
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|procfsd: mount /proc:'
