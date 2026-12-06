@@ -18,7 +18,7 @@ use raven_libc_signal::SigSet;
 
 /// The legacy `struct sigvec` layout of `<signal.h>` (`sv_handler`, 32-bit `sv_mask`, flags).
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SigVec {
     /// `SV_INTERRUPT`-style handler (`SIG_DFL`, `SIG_IGN` or a function pointer).
     pub sv_handler: *mut c_void,

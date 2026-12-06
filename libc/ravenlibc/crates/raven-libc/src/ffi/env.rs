@@ -32,7 +32,7 @@ const PADCHAR: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno
 ///
 /// `uniform_with` is the donor's rejection distribution; the caller supplies the
 /// draw source so the tests can script it.
-fn suffix_with(out: &mut [u8; 6], next: &mut dyn FnMut() -> u32) {
+fn suffix_with<F: FnMut() -> u32>(out: &mut [u8; 6], next: &mut F) {
     for slot in out.iter_mut() {
         let draw = raven_libc_rand::uniform_with(PADCHAR.len() as u32, next);
         *slot = PADCHAR.get(draw as usize).copied().unwrap_or(b'0');

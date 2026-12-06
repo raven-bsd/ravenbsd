@@ -281,55 +281,23 @@ pub fn split_paths<'a>(value: &'a [u8], out: &'a mut [Name]) -> usize {
     count
 }
 
+// The envp reader is raw-pointer code, so it lives in `src/raw/` (the DR-39 allow-listed
+// directory). It is declared here, not in `raw/mod.rs`, because the start-stack reader is
+// host-testable and `raw` itself is target-only.
+#[path = "raw/env.rs"]
+mod env;
+
 /// The maximum number of environment entries scanned at start-up.
-pub const MAX_ENV_ENTRIES: usize = 4096;
+pub use env::MAX_ENV_ENTRIES;
 /// The maximum length of one environment string scanned at start-up.
-pub const MAX_ENV_STRING: usize = 4096;
+pub use env::MAX_ENV_STRING;
 
 /// Find `<name>=<value>` in a NUL-terminated environment pointer array.
 ///
 /// FreeBSD `rtld-elf/rtld.c` scans the start-stack environment for `LD_LIBRARY_PATH` and
 /// `LD_PRELOAD` before the dependency closure; this is the bounded value reader it needs.
-/// The unsafe scope is deliberate: the start stack is a raw kernel-owned array, and keeping the
-/// reader here lets the host tests pin its bounds and matching rules.
-///
-/// # Safety
-///
-/// `envp` must point at a NUL-terminated array of NUL-terminated strings that stays readable
-/// for `'a`. At most [`MAX_ENV_ENTRIES`] entries and [`MAX_ENV_STRING`] bytes of each entry
-/// are read.
-#[allow(unsafe_code)]
-pub unsafe fn env_value<'a>(envp: *const *const u8, name: &[u8]) -> Option<&'a [u8]> {
-    if envp.is_null() || name.is_empty() {
-        return None;
-    }
-    for index in 0..MAX_ENV_ENTRIES {
-        // SAFETY: the caller guarantees a NUL-terminated pointer array.
-        let entry = unsafe { *envp.add(index) };
-        if entry.is_null() {
-            return None;
-        }
-        let mut length = 0usize;
-        while length < MAX_ENV_STRING {
-            // SAFETY: the caller guarantees NUL-terminated strings.
-            if unsafe { *entry.add(length) } == 0 {
-                break;
-            }
-            length = length.saturating_add(1);
-        }
-        if length == MAX_ENV_STRING {
-            continue;
-        }
-        // SAFETY: `length` was just measured inside the string.
-        let text = unsafe { core::slice::from_raw_parts(entry, length) };
-        if let Some(rest) = text.strip_prefix(name)
-            && let Some(value) = rest.strip_prefix(b"=")
-        {
-            return Some(value);
-        }
-    }
-    None
-}
+/// The unsafe reader lives in `raw/env.rs`, the crate's audited raw-pointer module.
+pub use env::env_value;
 
 /// The parsed direct-execution command line (`ld-elf.so.1 prog args`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

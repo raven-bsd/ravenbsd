@@ -3,8 +3,8 @@
 // Copyright (c) 1982, 1985, 1993 The Regents of the University of California.
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //
-// RavenBSD: table mechanism transpiled from musl:src/errno/__strerror.h @ 7813e9119eb5fe681b6750b8a033a0490bca0941
-// (no per-file header; covered by musl/COPYRIGHT, H-1). Message strings are the FreeBSD native
+// RavenBSD: transpiled from musl:src/errno/__strerror.h @ 7813e9119eb5fe681b6750b8a033a0490bca0941
+// (table mechanism; no per-file header; covered by musl/COPYRIGHT, H-1). Message strings are the FreeBSD native
 // domain texts transcribed from freebsd:lib/libc/gen/errlst.c @ 133344405f532bd54ff3629a77d4c4e062f01fdb
 // (BSD-3-Clause, DR-69); slot 0 keeps the RD-13 "Success" deviation.
 //

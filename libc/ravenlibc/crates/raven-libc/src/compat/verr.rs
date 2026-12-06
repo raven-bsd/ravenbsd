@@ -94,7 +94,7 @@ unsafe fn format_message(
 /// # Safety
 /// `format` is NULL or NUL terminated; `list` was built by the matching trampoline.
 #[cfg(target_os = "none")]
-unsafe fn emit(
+pub(crate) unsafe fn emit(
     format: *const c_char,
     list: *mut List,
     error: Option<i32>,
@@ -169,63 +169,6 @@ mod verrc {
     ) {
         // SAFETY: forwarded caller/trampoline contract.
         unsafe { emit(format, list, Some(code), Some(eval)) };
-    }
-}
-
-/// `vwarn`: print `progname: format: strerror(errno)` and keep `errno`.
-#[cfg(target_os = "none")]
-mod vwarn {
-    use super::{List, emit};
-    use core::ffi::c_char;
-
-    crate::raven_variadic!(prefix: "", export: "warn", target: vwarn, named: 1);
-
-    /// # Safety
-    /// `format` is NULL or NUL terminated; `list` was built by the `warn` trampoline.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn vwarn(format: *const c_char, list: *mut List) {
-        let saved = crate::ffi::errno::get();
-        // SAFETY: forwarded caller/trampoline contract.
-        unsafe { emit(format, list, Some(saved), None) };
-        crate::ffi::errno::set_raw(saved);
-    }
-}
-
-/// `vwarnx`: print `progname: format` and keep `errno`.
-#[cfg(target_os = "none")]
-mod vwarnx {
-    use super::{List, emit};
-    use core::ffi::c_char;
-
-    crate::raven_variadic!(prefix: "", export: "warnx", target: vwarnx, named: 1);
-
-    /// # Safety
-    /// `format` is NULL or NUL terminated; `list` was built by the `warnx` trampoline.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn vwarnx(format: *const c_char, list: *mut List) {
-        let saved = crate::ffi::errno::get();
-        // SAFETY: forwarded caller/trampoline contract.
-        unsafe { emit(format, list, None, None) };
-        crate::ffi::errno::set_raw(saved);
-    }
-}
-
-/// `vwarnc`: print `progname: format: strerror(code)` and keep `errno`.
-#[cfg(target_os = "none")]
-mod vwarnc {
-    use super::{List, emit};
-    use core::ffi::{c_char, c_int};
-
-    crate::raven_variadic!(prefix: "", export: "warnc", target: vwarnc, named: 2);
-
-    /// # Safety
-    /// `format` is NULL or NUL terminated; `list` was built by the `warnc` trampoline.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn vwarnc(code: c_int, format: *const c_char, list: *mut List) {
-        let saved = crate::ffi::errno::get();
-        // SAFETY: forwarded caller/trampoline contract.
-        unsafe { emit(format, list, Some(code), None) };
-        crate::ffi::errno::set_raw(saved);
     }
 }
 

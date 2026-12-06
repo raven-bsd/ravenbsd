@@ -35,10 +35,7 @@ fn sockaddr_in(ip: [u8; 4]) -> *mut c_void {
     let mut bytes = Box::new([0u8; 16]);
     let net = NetSockAddr::In { ip, port: 0 };
     let written = addr::write_sockaddr(&net, bytes.as_mut_slice());
-    debug_assert_eq!(
-        written, 16,
-        "sockaddr_in writer must fill the 16-byte record"
-    );
+    debug_assert!(written == 16);
     Box::into_raw(bytes).cast()
 }
 

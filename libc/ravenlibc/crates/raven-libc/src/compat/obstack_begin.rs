@@ -370,5 +370,5 @@ pub(crate) unsafe fn free_impl(obstack: *mut Obstack, obj: *mut c_void) {
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects
 )]
-#[path = "obstack_ut.rs"]
+#[path = "obstack_begin_ut.rs"]
 mod tests;

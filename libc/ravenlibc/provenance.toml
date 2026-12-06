@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Provenance fragment read by `cargo xtask libc-lint`, which walks every
+# `provenance.toml` under `libc/ravenlibc`. The root `PROVENANCE.toml` carries the
+# bulk of the import table; this fragment records an import that was missing there.
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/stdlib/cxa_thread_atexit.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/stdlib/cxa_thread_atexit.c, lib/libc/stdlib/cxa_thread_atexit_impl.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-06"
+modified = true
+notes = "K600-161: transpiled the C++ thread-local destructor ABI; exported as __cxa_thread_atexit and __cxa_thread_atexit_impl."

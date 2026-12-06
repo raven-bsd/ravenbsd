@@ -71,6 +71,7 @@ pub unsafe extern "C" fn frexp() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frexp(x: f64, exp: *mut i32) -> f64 {
+    // SAFETY: the caller's C contract: `exp` is NULL or writable; the impl checks NULL.
     unsafe { frexp_impl(x, exp) }
 }
 
@@ -101,6 +102,7 @@ pub unsafe extern "C" fn frexpf() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frexpf(x: f32, exp: *mut i32) -> f32 {
+    // SAFETY: the caller's C contract: `exp` is NULL or writable; the impl checks NULL.
     unsafe { frexpf_impl(x, exp) }
 }
 
@@ -131,6 +133,7 @@ pub unsafe extern "C" fn modf() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn modf(x: f64, iptr: *mut f64) -> f64 {
+    // SAFETY: the caller's C contract: `iptr` is NULL or writable; the impl checks NULL.
     unsafe { modf_impl(x, iptr) }
 }
 
@@ -161,5 +164,6 @@ pub unsafe extern "C" fn modff() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn modff(x: f32, iptr: *mut f32) -> f32 {
+    // SAFETY: the caller's C contract: `iptr` is NULL or writable; the impl checks NULL.
     unsafe { modff_impl(x, iptr) }
 }

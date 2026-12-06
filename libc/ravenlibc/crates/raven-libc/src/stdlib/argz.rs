@@ -133,11 +133,11 @@ fn find_from(haystack: &[u8], needle: &[u8], from: usize) -> Option<(usize, usiz
     None
 }
 
-#[path = "argz1.rs"]
+#[path = "argz_create.rs"]
 mod argz1;
-#[path = "argz2.rs"]
+#[path = "argz_stringify.rs"]
 mod argz2;
-#[path = "argz3.rs"]
+#[path = "argz_delete.rs"]
 mod argz3;
 
 pub(crate) use argz1::*;

@@ -18,7 +18,7 @@ use crate::stdio::va::{List, reader};
 use crate::va::VaReaderExt;
 
 /// What the third `ioctl` argument is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Argument {
     /// The request takes no third argument.
     None,

@@ -66,6 +66,7 @@ pub unsafe extern "C" fn lgamma_r() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lgamma_r(x: f64, sign: *mut i32) -> f64 {
+    // SAFETY: the caller's C contract: `sign` is NULL or writable; the entry checks NULL.
     unsafe { lgamma_r_entry(x, sign) }
 }
 
@@ -96,6 +97,7 @@ pub unsafe extern "C" fn lgammaf_r() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lgammaf_r(x: f32, sign: *mut i32) -> f32 {
+    // SAFETY: the caller's C contract: `sign` is NULL or writable; the entry checks NULL.
     unsafe { lgammaf_r_entry(x, sign) }
 }
 

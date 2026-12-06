@@ -32,14 +32,23 @@ pub(crate) fn xattr_unsupported() -> isize {
     unsupported() as isize
 }
 
+#[path = "tls_get_addr.rs"]
 mod linux1;
+#[path = "utime.rs"]
 mod misc1;
+#[path = "libc_calloc.rs"]
 mod misc2;
+#[path = "getloadavg.rs"]
 mod misc3;
+#[path = "crypt_checkpass.rs"]
 mod misc4;
+#[path = "raven_tls_set_get_addr.rs"]
 mod misc5;
+#[path = "getxattr.rs"]
 mod xattr1;
+#[path = "llistxattr.rs"]
 mod xattr2;
+#[path = "flistxattr.rs"]
 mod xattr3;
 
 pub(crate) use misc4::vasprintf;

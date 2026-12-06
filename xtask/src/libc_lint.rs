@@ -146,6 +146,7 @@ pub fn run_checks(root: &Path, checks: &[String]) -> Result<Vec<Violation>> {
         };
         let is_crate = is_s_crate(&rel, &crates);
         let is_libc_source = is_s_libc(&rel, &rules.scope.libc);
+        let mask = test_line_mask(&rel, &text);
         if selected.contains(&"header") && rel.ends_with(".rs") {
             check_header(root, &rel, &text, &provenance, &mut violations);
         }
@@ -154,12 +155,13 @@ pub fn run_checks(root: &Path, checks: &[String]) -> Result<Vec<Violation>> {
         }
         if rel.ends_with(".rs") {
             if selected.contains(&"unsafe-scope") && is_crate {
-                check_unsafe(&rel, &text, &crates, &allow, &mut violations);
+                check_unsafe(&rel, &text, &mask, &crates, &allow, &mut violations);
             }
             if selected.contains(&"no-std") && is_crate {
                 check_no_std(
                     &rel,
                     &text,
+                    &mask,
                     &crates,
                     &rules.no_std.allow_files,
                     &mut violations,
@@ -172,6 +174,7 @@ pub fn run_checks(root: &Path, checks: &[String]) -> Result<Vec<Violation>> {
                 check_no_alloc(
                     &rel,
                     &text,
+                    &mask,
                     &crates,
                     &rules.no_alloc.allow_files,
                     &mut violations,
@@ -263,6 +266,101 @@ fn is_s_crate(rel: &str, crates: &Crates) -> bool {
         .is_some_and(|rest| rest.contains('/') && !rest.starts_with('/'))
 }
 
+/// True when `rel` is a unit-test file or a test fixture, which the shipped-crate
+/// rules must not scan.
+pub(crate) fn is_test_file(rel: &str) -> bool {
+    rel.ends_with("_ut.rs")
+        || rel.contains("/tests/")
+        || rel.contains("/probes/")
+        || rel.contains("/examples/")
+}
+
+/// One-based-test mask: `true` for every line inside a `#[cfg(test)]` item, and for
+/// every line of a `*_ut.rs`, `/tests/` or `/probes/` file. Shipped-crate rules
+/// skip those lines because test-only code is not linked into libc.
+pub(crate) fn test_line_mask(rel: &str, text: &str) -> Vec<bool> {
+    let scanned = libc_lint_scan::scan(text);
+    let len = scanned.len();
+    let file_is_test = is_test_file(rel);
+    let mut mask = vec![file_is_test; len];
+    if file_is_test {
+        return mask;
+    }
+    let raw: Vec<&str> = text.lines().collect();
+    let mut index = 0;
+    while index < len {
+        let trimmed = raw.get(index).map_or("", |line| line.trim());
+        if !(trimmed == "#[cfg(test)]" || trimmed.starts_with("#[cfg(test)]")) {
+            index += 1;
+            continue;
+        }
+        // The attribute decorates the next non-attribute, non-comment line.
+        let mut item = index + 1;
+        while item < len {
+            let text = raw[item].trim();
+            if text.is_empty()
+                || text.starts_with("//")
+                || text.starts_with("/*")
+                || text.starts_with('*')
+            {
+                item += 1;
+                continue;
+            }
+            if text.starts_with("#[") || text.starts_with("#![") {
+                // An attribute may span several lines (`#[allow(\n ... \n)]`).
+                while item < len && !raw[item].contains(']') {
+                    item += 1;
+                }
+                item += 1;
+                continue;
+            }
+            break;
+        }
+        if item >= len {
+            mask[index] = true;
+            break;
+        }
+        let end = if scanned[item].code.contains('{') {
+            let mut depth = 0i32;
+            let mut started = false;
+            let mut cursor = item;
+            loop {
+                for ch in scanned[cursor].code.chars() {
+                    if ch == '{' {
+                        depth += 1;
+                        started = true;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                cursor += 1;
+                if (started && depth <= 0) || cursor >= len {
+                    break;
+                }
+            }
+            cursor
+        } else {
+            let mut cursor = item;
+            loop {
+                if scanned[cursor].code.contains(';') {
+                    cursor += 1;
+                    break;
+                }
+                cursor += 1;
+                if cursor >= len {
+                    break;
+                }
+            }
+            cursor
+        };
+        for line in mask.iter_mut().take(end.min(len)).skip(index) {
+            *line = true;
+        }
+        index = end.max(index + 1);
+    }
+    mask
+}
+
 /// Whether `rel` names or lives under the crate directory `path`.
 fn in_crate(rel: &str, path: &str) -> bool {
     let base = format!("libc/ravenlibc/{path}");
@@ -348,9 +446,11 @@ fn check_provenance(
     imports: &[libc_lint_data::Import],
     violations: &mut Vec<Violation>,
 ) {
-    let has_marker = libc_lint_scan::scan(text)
-        .iter()
-        .any(|line| line.comment.contains("RavenBSD: transpiled from"));
+    // The tree uses a hand-port marker and a generated-file marker; accept both.
+    let has_marker = libc_lint_scan::scan(text).iter().any(|line| {
+        line.comment.contains("RavenBSD: transpiled from")
+            || line.comment.contains("RavenBSD: derived from")
+    });
     let entry = imports.iter().find(|entry| entry.path == rel);
     if has_marker && entry.is_none() {
         violations.push(error(
@@ -375,6 +475,7 @@ fn check_provenance(
 fn check_unsafe(
     rel: &str,
     text: &str,
+    mask: &[bool],
     crates: &Crates,
     allow: &libc_lint_data::Allowlist,
     violations: &mut Vec<Violation>,
@@ -413,6 +514,9 @@ fn check_unsafe(
         }
     }
     for (index, line) in lines.iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if !contains_unsafe_token(&line.code) {
             continue;
         }
@@ -506,9 +610,24 @@ fn uses_alloc_path(code: &str) -> bool {
     false
 }
 
+/// True when `code` names the `std` crate (`std::...`), not merely a path that
+/// contains `std::` as a suffix such as `unistd::`.
+fn uses_std_path(code: &str) -> bool {
+    let mut rest = code;
+    while let Some(pos) = rest.find("std::") {
+        let before = rest[..pos].chars().next_back();
+        if !matches!(before, Some(c) if c.is_alphanumeric() || c == '_') {
+            return true;
+        }
+        rest = &rest[pos + "std".len()..];
+    }
+    false
+}
+
 fn check_no_std(
     rel: &str,
     text: &str,
+    mask: &[bool],
     crates: &Crates,
     allow_files: &[String],
     violations: &mut Vec<Violation>,
@@ -521,10 +640,10 @@ fn check_no_std(
     };
     let lines = libc_lint_scan::scan(text);
     for (index, line) in lines.iter().enumerate() {
-        if rel.ends_with("_ut.rs") || rel.contains("/tests/") || rel.contains("/examples/") {
+        if mask.get(index).copied().unwrap_or(false) {
             continue;
         }
-        if line.code.contains("std::") || line.code.contains("use std") {
+        if uses_std_path(&line.code) || line.code.contains("use std;") {
             violations.push(error(
                 "no-std",
                 "std-path",
@@ -551,14 +670,12 @@ fn check_no_std(
 fn check_no_alloc(
     rel: &str,
     text: &str,
+    mask: &[bool],
     crates: &Crates,
     allow_files: &[String],
     violations: &mut Vec<Violation>,
 ) {
     if allow_files.iter().any(|allowed| allowed == rel) {
-        return;
-    }
-    if rel.ends_with("_ut.rs") || rel.contains("/tests/") || rel.contains("/examples/") {
         return;
     }
     let Some(row) = crates.rows.iter().find(|row| in_crate(rel, &row.path)) else {
@@ -569,6 +686,9 @@ fn check_no_alloc(
     }
     let lines = libc_lint_scan::scan(text);
     for (index, line) in lines.iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if uses_alloc_path(&line.code) || line.code.contains("extern crate alloc") {
             violations.push(error(
                 "no-alloc",
@@ -592,6 +712,9 @@ fn check_cfg(
         let mut in_features = false;
         for (index, line) in text.lines().enumerate() {
             let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                continue;
+            }
             if trimmed.starts_with('[') {
                 in_features = trimmed == "[features]";
                 continue;
@@ -611,8 +734,8 @@ fn check_cfg(
             }
         }
     }
-    for (index, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
+    for (index, line) in libc_lint_scan::scan(text).iter().enumerate() {
+        let trimmed = line.code.trim();
         if trimmed.starts_with("feature = \"")
             && let Some(name) = trimmed.split('"').nth(1)
             && !allowed.contains(&name)

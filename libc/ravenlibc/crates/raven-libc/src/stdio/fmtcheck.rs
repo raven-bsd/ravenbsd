@@ -16,7 +16,7 @@ use core::ffi::c_char;
 
 /// The donor's `enum __e_fmtcheck_types`, in donor order.
 #[allow(dead_code)] // `Short` is present in the donor enum but never returned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Eft {
     Start,
     Short,
@@ -295,6 +295,19 @@ pub unsafe extern "C" fn __fmtcheck(f1: *const c_char, f2: *const c_char) -> *co
             return f2;
         }
     }
+}
+
+/// `fmtcheck`: return `f1` when the two format strings agree, otherwise `f2`.
+///
+/// The public BSD alias of `__fmtcheck`; both are aliases of one function, so R-1 keeps them
+/// in the one source file.
+///
+/// # Safety
+/// Both non-NULL pointers are NUL-terminated C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fmtcheck(f1: *const c_char, f2: *const c_char) -> *const c_char {
+    // SAFETY: the same pointer contract as `__fmtcheck`.
+    unsafe { __fmtcheck(f1, f2) }
 }
 
 #[cfg(test)]

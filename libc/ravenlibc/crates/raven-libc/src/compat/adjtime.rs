@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+//
+// RavenBSD: derived from freebsd:lib/libc/sys/adjtime.c @ 133344405f532bd54ff3629a77d4c4e062f01fdb
+// (clean-room wrapper of the BSD query/change contract; Raven has no clock-adjust primitive)
 //!
 //! `adjtime`: the BSD clock-offset contract. The Raven kernel has no clock
 //! adjustment primitive, so a requested change reports `EPERM`; a query returns

@@ -34,5 +34,5 @@ pub unsafe extern "C" fn ntp_adjtime(_timex: *mut c_void) -> c_int {
 }
 
 #[cfg(test)]
-#[path = "ntp_adjtime_ut.rs"]
+#[path = "adjtimex_ut.rs"]
 mod tests;
