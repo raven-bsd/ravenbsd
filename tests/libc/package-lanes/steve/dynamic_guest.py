@@ -95,6 +95,7 @@ BIN_PREF = {
     "curl": "curl",
     "openssl": "openssl",
     "bind9": "dig",
+    "binutils": "readelf",
     "libdeflate": "libdeflate-gzip",
     "mbedtls": "selftest",
     "mtools": "mtools",
@@ -221,6 +222,9 @@ COMMANDS = {
     "ninja": "{bin} -t list",
     "make": "echo 'all:; echo k600-make-ok' > /tmp/k600.mk; {bin} -f /tmp/k600.mk",
     "rustc-cargo": "{bin} --print target-list",
+    # readelf parses a known guest ELF (the base libc) and prints its header;
+    # the default `addr2line --help` is usage text, not a toolchain operation.
+    "binutils": "{bin} -h /lib/libc.so.1",
     "ruby": "{bin} --disable-gems -e 'puts 1 + 1'",
     "m4": "echo 'define(x,ok)x' > /tmp/k600.m4; {bin} /tmp/k600.m4",
     "patch": "{bin} --help",

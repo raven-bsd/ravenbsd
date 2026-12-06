@@ -529,6 +529,30 @@ class RubyCommandTest(unittest.TestCase):
                 self.assertEqual(dg.find_binary("ruby"), bindir / "ruby")
 
 
+class BinutilsCommandTest(unittest.TestCase):
+    def test_binutils_reads_a_known_elf_not_usage(self):
+        # The package installs many tools; without a configured command the row
+        # falls back to `addr2line --help`, which only prints usage.  The
+        # acceptance is readelf parsing a known guest ELF and printing its
+        # header, so the row must name the file and never `--help`.
+        command = dg.COMMANDS["binutils"]
+        self.assertNotIn("--help", command)
+        self.assertIn("-h", command)
+        self.assertIn("/lib/libc.so.1", command)
+
+    def test_binutils_row_prefers_readelf(self):
+        # `addr2line` sorts before `readelf`, so the fallback would pick the
+        # wrong tool even though both are real binutils executables.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "binutils/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            (bindir / "addr2line").write_bytes(b"\x7fELF")
+            (bindir / "readelf").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("binutils"), bindir / "readelf")
+
+
 class MatrixRecordTest(unittest.TestCase):
     def test_counts_and_sorted_rows(self):
         args = type("Args", (), {"accel": "kvm", "smp": 2})()
