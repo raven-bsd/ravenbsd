@@ -685,9 +685,6 @@ fn enter_signal(
 /// (`sys/kern/kern_exit.c:exit_lwps`); both act at this user-return boundary.
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
-    if crate::sched::current_process_exiting() {
-        crate::sched::exit_thread(0);
-    }
     if frame.rip == 0
         && let Some(process) = process::current()
     {
