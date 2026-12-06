@@ -2,9 +2,11 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K600-RELEASE-SU-DOAS R03: the 0.1.0-ufs release image carries `su` installed setuid
-# root (NetBSD `usr.bin/su/Makefile`: BINOWN=root, BINMODE=4555). Logged in as the
-# non-root `raven` account: a wrong password is refused and the shell survives, the
-# correct password runs `id` as root, and no other privilege tool is present.
+# root (NetBSD `usr.bin/su/Makefile`: BINOWN=root, BINMODE=4555). From a real non-root
+# `raven` session (the console login verifies raven's password but the current getty
+# starts the shell as root, so the case drops with the product's own `su raven -c`):
+# a wrong password is refused and the shell survives, the correct password runs `id`
+# as root, and `su` is the only setuid file in the image.
 #
 # The case builds the two-disk preflight pair with `cargo xtask image --profile
 # 0.1.0-ufs`; the ESP is the case image and the persistent UFS root is the sibling
@@ -30,6 +32,9 @@ regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
 
 [[expect]]
 regex = '^-rwsr-xr-x .* /bin/su$'
+
+[[expect]]
+regex = '^uid=1000\(raven\) gid=1000\(raven\)'
 
 [[expect]]
 regex = '(?i)^su: incorrect password$'
@@ -73,9 +78,22 @@ timeout_secs = 30
 wait = 'raven# '
 timeout_secs = 30
 
-# A wrong password is denied and the shell survives.
+# A real raven session: uid 1000 with raven's primary group.
 [[step]]
-send = "su root -c id\n"
+send = "su raven -c id\n"
+delay_ms = 100
+
+[[step]]
+wait = '^uid=1000\(raven\) gid=1000\(raven\)'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+# From that non-root session, a wrong root password is denied and the shell survives.
+[[step]]
+send = "su raven -c 'su root -c id'\n"
 delay_ms = 100
 
 [[step]]
@@ -96,7 +114,7 @@ timeout_secs = 30
 
 # The correct password elevates to root.
 [[step]]
-send = "su root -c id\n"
+send = "su raven -c 'su root -c id'\n"
 delay_ms = 100
 
 [[step]]
