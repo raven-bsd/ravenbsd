@@ -39,11 +39,6 @@ path = "/etc/mounts"
 mode = 0o644
 
 [[trees]]
-src = "build/rc1/payload/usr/bin"
-path = "/usr/bin"
-generated = true
-
-[[trees]]
 src = "build/rc1/payload/usr/include"
 path = "/usr/include"
 generated = true
@@ -54,18 +49,8 @@ path = "/usr/lib/cmake"
 generated = true
 
 [[trees]]
-src = "build/rc1/payload/usr/lib/lua"
-path = "/usr/lib/lua"
-generated = true
-
-[[trees]]
 src = "build/rc1/payload/usr/lib/pkgconfig"
 path = "/usr/lib/pkgconfig"
-generated = true
-
-[[trees]]
-src = "build/rc1/payload/usr/man"
-path = "/usr/man"
 generated = true
 
 [[trees]]
@@ -86,11 +71,6 @@ generated = true
 [[trees]]
 src = "build/rc1/payload/usr/share/libtool"
 path = "/usr/share/libtool"
-generated = true
-
-[[trees]]
-src = "build/rc1/payload/usr/share/lua"
-path = "/usr/share/lua"
 generated = true
 
 [[trees]]

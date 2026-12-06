@@ -380,7 +380,12 @@ class MergeReport:
 
 
 def read_exclusions(path: Path) -> dict[str, str]:
-    """Read `path<TAB>reason` rows for payload files that no package owns."""
+    """Read `item<TAB>reason` rows for payload files and packages that are not staged.
+
+    A row whose item starts with `/` names a payload file no package owns. A row without a
+    slash names a whole package whose build tree must not be merged (an empty install tree
+    cannot be staged). Every item must match something or the list is stale.
+    """
     rows: dict[str, str] = {}
     if not path.is_file():
         return rows
@@ -388,8 +393,8 @@ def read_exclusions(path: Path) -> dict[str, str]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != 2 or not fields[0].startswith("/") or not fields[1].strip():
-            raise BuilderError(f"{path}:{number}: expected `/path<TAB>reason`")
+        if len(fields) != 2 or not fields[0].strip() or not fields[1].strip():
+            raise BuilderError(f"{path}:{number}: expected `/path<TAB>reason` or `package<TAB>reason`")
         if fields[0] in rows:
             raise BuilderError(f"{path}:{number}: duplicate exclusion {fields[0]}")
         rows[fields[0]] = fields[1].strip()
@@ -408,6 +413,9 @@ def merge_packages(build_tree: Path, arch: str, names: list[str], payload_root: 
     owner: dict[str, str] = {}
 
     for name in sorted(names):
+        if name in excluded:
+            used.add(name)
+            continue
         source = build_tree / arch / name / "dest"
         if not source.is_dir():
             raise BuilderError(f"package `{name}` has no installed tree at {source}")
@@ -699,14 +707,20 @@ def stage(args) -> int:
 
     out = (root / args.out).resolve() if not Path(args.out).is_absolute() else Path(args.out)
     results = (root / args.results).resolve() if not Path(args.results).is_absolute() else Path(args.results)
+    excluded = read_exclusions(root / "profiles" / PROFILE / "payload-exclude.tsv")
+    staged = [name for name in green if name not in excluded]
+    if not staged:
+        raise BuilderError("every green package is excluded; nothing to stage")
     if not args.no_build:
         build_packages(root, args, green, out / "log")
-    versions = {name: package_version(results, args.arch, name) for name in green}
+    versions = {name: package_version(results, args.arch, name) for name in staged}
 
     payload_root = root / "build" / "rc1" / "payload"
-    excluded = read_exclusions(root / "profiles" / PROFILE / "payload-exclude.tsv")
     report = merge_packages(out, args.arch, green, payload_root, excluded)
-    log(f"payload: {report.files} files, {report.bytes} bytes from {len(green)} package(s)")
+    log(
+        f"payload: {report.files} files, {report.bytes} bytes from "
+        f"{len(staged)} of {len(green)} green package(s)"
+    )
     for path, reason in report.excluded:
         log(f"excluded: {path} ({reason})")
 
@@ -721,7 +735,7 @@ def stage(args) -> int:
     log(f"spec: {len(plan.trees)} tree root(s), {len(plan.injected)} injected file(s), cap {size} B")
 
     rows = []
-    for name in green:
+    for name in staged:
         rows.append(
             {
                 "name": name,

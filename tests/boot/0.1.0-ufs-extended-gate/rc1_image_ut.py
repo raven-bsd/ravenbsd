@@ -429,6 +429,29 @@ class MergeTest(unittest.TestCase):
             builder.merge_packages(self.build, "x86_64", ["grep"], self.payload)
         self.assertIn("installed no file", str(raised.exception))
 
+    def test_a_package_exclusion_leaves_the_tree_and_records_the_reason(self):
+        self.package("grep", {"usr/bin/grep": b"grep"})
+        (self.build / "x86_64" / "lua" / "dest").mkdir(parents=True)
+        report = builder.merge_packages(
+            self.build, "x86_64", ["grep", "lua"], self.payload,
+            {"lua": "empty install tree with no install step"},
+        )
+        self.assertEqual(report.files, 1)
+        self.assertTrue((self.payload / "usr/bin/grep").is_file())
+        self.assertEqual(report.per_package["grep"], {"files": 1, "bytes": 4})
+        self.assertNotIn("lua", report.per_package)
+        self.assertEqual(
+            report.excluded, [("lua", "empty install tree with no install step")]
+        )
+
+    def test_a_stale_package_exclusion_is_an_error(self):
+        self.package("grep", {"usr/bin/grep": b"grep"})
+        with self.assertRaises(builder.BuilderError) as raised:
+            builder.merge_packages(
+                self.build, "x86_64", ["grep"], self.payload, {"lua": "stale"}
+            )
+        self.assertIn("lua", str(raised.exception))
+
     def test_symlinks_are_recreated_relative(self):
         target = self.build / "x86_64" / "grep" / "dest" / "usr" / "bin" / "egrep"
         target.parent.mkdir(parents=True)
