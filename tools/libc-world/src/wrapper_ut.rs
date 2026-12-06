@@ -14,6 +14,7 @@ set -eu
 TRIPLE=x86_64-unknown-ravenbsd
 LINKTRIPLE=x86_64-unknown-linux-gnu
 SYSROOT=/w/sysroot
+OBJCOPY=
 LOG=${RAVEN_WORLD_LOG:-}
 COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1 -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types"
 LINKER=-fuse-ld=lld
@@ -93,7 +94,49 @@ if [ "$mode" = compile ]; then
 fi
 [ -n "$LOG" ] && echo "link $*" >> "$LOG/calls.log"
 if [ "$partial" = 1 ]; then exec clang $LINKCOMMON $LINKER -nostdlib "$@" -Wno-unused-command-line-argument; fi
-if [ "$shared" = 1 ]; then exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; fi
+if [ "$shared" = 1 ]; then
+  SHARED_BUILTINS=
+  if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
+    SHARED_BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
+  else
+    resource=$(clang -print-resource-dir 2>/dev/null || true)
+    candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a
+    if [ -f "$candidate" ]; then SHARED_BUILTINS=$candidate; fi
+  fi
+  SHARED_RUNTIME=
+  if [ -n "$SHARED_BUILTINS" ]; then
+    objcopy=${LLVM_OBJCOPY:-$OBJCOPY}
+    if [ -z "$objcopy" ] || ! "$objcopy" --help 2>/dev/null | grep -q -- '--set-symbol-visibility'; then
+      objcopy=$(command -v llvm-objcopy 2>/dev/null || true)
+    fi
+    if [ -z "$objcopy" ] || ! "$objcopy" --help 2>/dev/null | grep -q -- '--set-symbol-visibility'; then
+      echo "raven-cc: llvm-objcopy with --set-symbol-visibility is required for shared links" >&2
+      exit 1
+    fi
+    nm=$(dirname "$objcopy")/llvm-nm
+    if [ ! -x "$nm" ]; then nm=$(command -v llvm-nm 2>/dev/null || true); fi
+    if [ -z "$nm" ]; then
+      echo "raven-cc: llvm-nm is required for shared links" >&2
+      exit 1
+    fi
+    SHARED_RUNTIME=$(mktemp "${TMPDIR:-/tmp}/raven-builtins.XXXXXX")
+    opts=
+    for sym in $("$nm" --defined-only --extern-only --format=posix "$SHARED_BUILTINS" 2>/dev/null | awk '$1 !~ /:$/ && $1 != "" {print $1}' | sort -u); do
+      opts="$opts --set-symbol-visibility=$sym=default"
+    done
+    if [ -z "$opts" ] || ! "$objcopy" $opts "$SHARED_BUILTINS" "$SHARED_RUNTIME"; then
+      rm -f "$SHARED_RUNTIME"
+      echo "raven-cc: cannot make the compiler builtins global for a shared link" >&2
+      exit 1
+    fi
+  fi
+  if [ -n "$SHARED_RUNTIME" ]; then
+    if clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" "$SHARED_RUNTIME" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi
+    rm -f "$SHARED_RUNTIME"
+    exit $rc
+  fi
+  exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument
+fi
 BUILTINS=
 if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
 BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
@@ -115,7 +158,7 @@ chmod a-x "$OUT" 2>/dev/null || true
 #[test]
 fn the_link_uses_a_target_the_driver_can_drive_without_host_libraries() {
     for mode in [LinkMode::Static, LinkMode::Dynamic] {
-        let script = wrapper_script("x86_64", Path::new("/w/sysroot"), mode);
+        let script = wrapper_script("x86_64", Path::new("/w/sysroot"), mode, None);
         assert!(
             script.contains("LINKTRIPLE=x86_64-unknown-linux-gnu"),
             "the link driver must be a triple clang can drive itself, so it honours the sysroot"
@@ -130,14 +173,14 @@ fn the_link_uses_a_target_the_driver_can_drive_without_host_libraries() {
 #[test]
 fn the_static_x86_64_wrapper_matches_the_golden() {
     assert_eq!(
-        wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static),
+        wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static, None),
         STATIC_GOLDEN
     );
 }
 
 #[test]
 fn the_dynamic_wrapper_uses_scrt1_and_pie() {
-    let script = wrapper_script("aarch64", Path::new("/w/sysroot"), LinkMode::Dynamic);
+    let script = wrapper_script("aarch64", Path::new("/w/sysroot"), LinkMode::Dynamic, None);
     assert!(script.contains("TRIPLE=aarch64-unknown-ravenbsd"));
     assert!(script.contains("Scrt1.o"));
     assert!(!script.contains("usr/lib/crt1.o"));
@@ -150,14 +193,34 @@ fn the_dynamic_wrapper_uses_scrt1_and_pie() {
 
 #[test]
 fn the_dynamic_wrapper_links_the_compiler_builtins() {
-    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic);
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic, None);
     assert!(script.contains("libclang_rt.builtins.a"));
     assert!(script.contains("$BUILTINS -lc"));
 }
 
 #[test]
+fn the_shared_link_promotes_the_compiler_builtins() {
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic, None);
+    assert!(script.contains("SHARED_RUNTIME=$(mktemp"));
+    assert!(script.contains("--set-symbol-visibility=$sym=default"));
+    assert!(script.contains("\"$SHARED_RUNTIME\" -Wl,--error-limit=0"));
+}
+
+#[test]
+fn the_wrapper_uses_an_explicit_objcopy() {
+    let script = wrapper_script(
+        "x86_64",
+        Path::new("/w/sysroot"),
+        LinkMode::Dynamic,
+        Some("/w/tools/llvm-objcopy"),
+    );
+    assert!(script.contains("OBJCOPY=/w/tools/llvm-objcopy\n"));
+    assert!(script.contains("objcopy=${LLVM_OBJCOPY:-$OBJCOPY}"));
+}
+
+#[test]
 fn the_static_wrapper_has_the_builtins_guard() {
-    let script = wrapper_script("riscv64", Path::new("/w/sysroot"), LinkMode::Static);
+    let script = wrapper_script("riscv64", Path::new("/w/sysroot"), LinkMode::Static, None);
     assert!(script.contains("libclang_rt.builtins.a"));
     assert!(script.contains("-static"));
     assert!(script.contains("\"$SYSROOT/usr/lib/crt1.o\""));
@@ -165,7 +228,7 @@ fn the_static_wrapper_has_the_builtins_guard() {
 
 #[test]
 fn the_wrapper_header_says_generated() {
-    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static, None);
     assert_eq!(script.lines().next(), Some("#!/bin/sh"));
     assert_eq!(
         script.lines().nth(1),
@@ -175,7 +238,7 @@ fn the_wrapper_header_says_generated() {
 
 #[test]
 fn the_wrapper_never_inherits_a_host_target_define() {
-    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static, None);
     assert!(script.contains("-D__unix__=1"));
     assert!(script.contains("-D__ELF__=1"));
     assert!(script.contains("-D__ravenbsd__=1"));
@@ -283,14 +346,14 @@ fn nostdincxx_suppresses_the_cxx_driver_default_include() {
 
 #[test]
 fn the_wrapper_defines_reentrant_for_pthread() {
-    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static, None);
     assert!(script.contains("-pthread|-pthreads"));
     assert!(script.contains("-D_REENTRANT"));
 }
 
 #[test]
 fn the_wrapper_forces_the_two_warnings() {
-    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static, None);
     assert!(script.contains("-Werror=implicit-function-declaration"));
     assert!(script.contains("-Werror=int-conversion"));
     assert!(script.contains("-Wno-error=incompatible-pointer-types"));
@@ -298,7 +361,7 @@ fn the_wrapper_forces_the_two_warnings() {
 
 #[test]
 fn the_wrapper_has_all_five_invocation_classifiers() {
-    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static, None);
     for token in [
         "-c|-S|-E",
         "-M|-MM",
@@ -318,7 +381,10 @@ fn write_wrapper_sets_the_executable_bit() {
     write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
     let mode = fs::metadata(&path).expect("meta").permissions().mode();
     assert_eq!(mode & 0o111, 0o111);
-    assert_eq!(fs::read_to_string(&path).expect("read"), STATIC_GOLDEN);
+    let script = fs::read_to_string(&path).expect("read");
+    assert!(script.contains("TRIPLE=x86_64-unknown-ravenbsd"));
+    assert!(script.contains("SYSROOT=/w/sysroot"));
+    assert!(script.contains("\nOBJCOPY="));
 }
 
 #[test]
@@ -453,7 +519,7 @@ fn a_compile_invocation_gets_md_and_mf() {
 
 #[test]
 fn the_wrapper_never_defines_linux_or_freebsd() {
-    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static);
+    let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Static, None);
     for forbidden in ["-D__linux__", "-D__linux", "-D__FreeBSD__", "-D__FreeBSD"] {
         assert!(!script.contains(forbidden), "{forbidden}");
     }
