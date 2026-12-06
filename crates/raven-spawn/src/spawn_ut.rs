@@ -1586,7 +1586,9 @@ fn a_file_image_spawn_carries_cwd_fdmap_and_exec_credential() {
     assert!(exec < thread, "credentials must precede the first thread");
     let stack = mock.image.borrow();
     assert!(
-        stack.windows(b"/home/raven".len()).any(|word| word == b"/home/raven"),
+        stack
+            .windows(b"/home/raven".len())
+            .any(|word| word == b"/home/raven"),
         "the child cwd must reach the stack image"
     );
 }

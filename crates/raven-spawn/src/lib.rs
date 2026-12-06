@@ -704,8 +704,7 @@ pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
 ) -> Result<Handle, SpawnError> {
     let client = Client::new();
     let file = open_image_file(&client, path)?;
-    let result =
-        spawn_open_image_with(&client, file, path, options, cwd, fdmap, Some(nosuid), sys);
+    let result = spawn_open_image_with(&client, file, path, options, cwd, fdmap, Some(nosuid), sys);
     let _ = client.close(file);
     result
 }
@@ -715,6 +714,7 @@ pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
 /// `FSTAT`, every `PREAD` and the credential transition all use `file`, so the loaded image is
 /// the same open-file description the kernel checks. `nosuid` is present only on the exec path.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+#[allow(clippy::too_many_arguments)] // the opened image, cwd/fdmap entry state and syscall sink
 fn spawn_open_image_with<S: Sys>(
     client: &Client,
     file: Handle,
