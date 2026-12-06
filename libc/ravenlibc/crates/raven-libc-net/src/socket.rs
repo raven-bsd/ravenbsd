@@ -713,6 +713,12 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         // read from that buffer (FreeBSD `soreceive` with `MSG_PEEK` returns
         // the receive queue without advancing it).
         if flags_in & MSG_PEEK != 0 && !self.backend.caps().peek_flag {
+            // Only the stream path can be reproduced by reading ahead: a
+            // datagram peek must not consume the datagram, and the scheme has
+            // no atomic peek for it.
+            if rec.ty != SOCK_STREAM {
+                return Err(Errno::EOPNOTSUPP);
+            }
             loop {
                 if rec.ty == SOCK_DGRAM || rec.peek_buf.len() >= max_read {
                     break;
