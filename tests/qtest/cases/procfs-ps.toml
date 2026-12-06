@@ -75,7 +75,7 @@ wait = '^raven# '
 timeout_secs = 60
 
 [[step]]
-send = "LD_LIBRARY_PATH=/lib /opt/k600/bin/procps-ng/ps -e -o pid,comm | grep -c '^ *1 ' \n"
+send = "LD_LIBRARY_PATH=/lib /opt/k600/bin/procps-ng/ps -e -o pid,comm > /tmp/ps.list && grep -c '^ *1 ' /tmp/ps.list\n"
 delay_ms = 100
 
 [[step]]
