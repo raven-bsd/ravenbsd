@@ -44,6 +44,7 @@ const STATIC_SHELL_PACKAGES: &[&str] = &[
     "ed",
     "man",
     "raven-date",
+    "raven-grep",
     "raven-hostname",
     "raven-ps",
     "raven-rsh",
