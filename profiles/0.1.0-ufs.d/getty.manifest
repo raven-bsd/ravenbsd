@@ -3,10 +3,16 @@
 #
 # K234: the UFS demo keeps a console getty alive. Unlike the release gate
 # (one-shot test-exit), a normal shell exit must respawn getty, not end init.
+#
+# S876: getty starts before netd registers `net:`, so the first login shell's
+# namespace snapshot has no `net` and its network clients return EACCES. Grant
+# the prefix to the getty process like the release login service; the shell
+# inherits it and sees netd when it registers later, without a boot-closure wait.
 
 name = "getty"
 exec = "/bin/getty"
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
+namespace = ["net"]
 restart = "always"
 restart_delay_ms = 200
 max_restarts = 1000
