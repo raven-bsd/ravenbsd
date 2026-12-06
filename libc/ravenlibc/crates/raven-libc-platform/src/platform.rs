@@ -1149,22 +1149,46 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(total_written)
     }
 
-    /// `pread`: `ENOSYS` until PG-22; `ESPIPE` on pipes.
-    pub fn pread(&self, fd: i32, _buf: &mut [u8], _offset: i64) -> Result<usize, Errno> {
+    /// `pread`: positional read at `offset`; the shared file cursor does not move.
+    pub fn pread(&self, fd: i32, buf: &mut [u8], offset: i64) -> Result<usize, Errno> {
         let reference = self.get(fd)?;
         if reference.kind() == OfdKind::Pipe {
             return Err(Errno::ESPIPE);
         }
-        Err(Errno::ENOSYS)
+        if !reference.snapshot_readable() {
+            return Err(Errno::EBADF);
+        }
+        let handle = reference.handle();
+        drop(reference);
+        let offset = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        crate::intr::cancellable(|| {
+            crate::intr::run(
+                crate::intr::CallClass::Restartable,
+                crate::intr::restart_wanted(),
+                || self.backend.pread(handle, buf, offset),
+            )
+        })
     }
 
-    /// `pwrite`: `ENOSYS` until PG-22; `ESPIPE` on pipes.
-    pub fn pwrite(&self, fd: i32, _buf: &[u8], _offset: i64) -> Result<usize, Errno> {
+    /// `pwrite`: positional write at `offset`; the shared file cursor does not move.
+    pub fn pwrite(&self, fd: i32, buf: &[u8], offset: i64) -> Result<usize, Errno> {
         let reference = self.get(fd)?;
         if reference.kind() == OfdKind::Pipe {
             return Err(Errno::ESPIPE);
         }
-        Err(Errno::ENOSYS)
+        if !reference.snapshot_writable() {
+            return Err(Errno::EBADF);
+        }
+        let handle = reference.handle();
+        drop(reference);
+        let offset = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        crate::intr::cancellable(|| {
+            crate::intr::run(
+                crate::intr::CallClass::Restartable,
+                crate::intr::restart_wanted(),
+                || self.backend.pwrite(handle, buf, offset),
+            )
+        })
     }
 
     /// `lseek`: move the server cursor and return the new offset.

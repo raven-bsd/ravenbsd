@@ -914,6 +914,45 @@ pub fn write(handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
     })
 }
 
+/// Raw `PREAD` syscall number (`pread(handle, buffer, len, offset)`); the kernel
+/// owns the number because `crates/raven-abi` is a contract crate.
+const PREAD: usize = 0x6b;
+
+/// Raw `PWRITE` syscall number (`pwrite(handle, buffer, len, offset)`).
+const PWRITE: usize = 0x6c;
+
+/// Read from a handle at an explicit offset without moving the file cursor (PG-22).
+pub fn pread(handle: Handle, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+    let offset = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
+    // SAFETY: PREAD writes at most `buf.len()` bytes into the valid buffer; the
+    // offset is a scalar.
+    crate::errno::ret(unsafe {
+        arch::syscall4(
+            PREAD,
+            handle.0 as usize,
+            buf.as_mut_ptr() as usize,
+            buf.len(),
+            offset,
+        )
+    })
+}
+
+/// Write to a handle at an explicit offset without moving the file cursor (PG-22).
+pub fn pwrite(handle: Handle, buf: &[u8], offset: u64) -> Result<usize, Errno> {
+    let offset = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
+    // SAFETY: PWRITE reads `buf.len()` bytes from the valid buffer; the offset is
+    // a scalar.
+    crate::errno::ret(unsafe {
+        arch::syscall4(
+            PWRITE,
+            handle.0 as usize,
+            buf.as_ptr() as usize,
+            buf.len(),
+            offset,
+        )
+    })
+}
+
 /// Close a scheme file.
 pub fn close(handle: Handle) -> Result<(), Errno> {
     // SAFETY: CLOSE takes a scalar handle.

@@ -117,7 +117,7 @@ pub fn truncate64<B: SysBackend, L: Lock>(
     platform.truncate(path, size)
 }
 
-/// `pread64`: `ENOSYS` until PG-22.
+/// `pread64`: the 64-bit `off_t` spelling of [`crate::platform::Platform::pread`].
 pub fn pread64<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
@@ -127,7 +127,7 @@ pub fn pread64<B: SysBackend, L: Lock>(
     platform.pread(fd, buf, offset)
 }
 
-/// `pwrite64`: `ENOSYS` until PG-22.
+/// `pwrite64`: the 64-bit `off_t` spelling of [`crate::platform::Platform::pwrite`].
 pub fn pwrite64<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
