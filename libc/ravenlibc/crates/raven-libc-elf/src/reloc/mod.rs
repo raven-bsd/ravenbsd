@@ -351,16 +351,24 @@ fn apply_one(
             Ok(Outcome::Written)
         }
         RelocAction::DtpMod64 => {
-            let definition = resolve(ctx, rela.sym())?;
-            if definition.is_ifunc {
-                return Err(RelocError::IfuncForTls);
-            }
             check_offset(ctx.obj, place, 8)?;
             let previous = ctx.app.read64(place).ok_or(RelocError::BadOffset)?;
-            let module = if definition.weak_undef {
-                0
+            // `STN_UNDEF` names the module that contains this relocation, so
+            // the general-dynamic TLS module id needs no symbol lookup.  The
+            // donor binds every local reference to the referencing object
+            // (`netbsd:libexec/ld.elf_so/symbol.c` `_rtld_find_symdef`).
+            let module = if rela.sym() == 0 {
+                ctx.app.tls_module_id(ctx.id)
             } else {
-                ctx.app.tls_module_id(definition.obj)
+                let definition = resolve(ctx, rela.sym())?;
+                if definition.is_ifunc {
+                    return Err(RelocError::IfuncForTls);
+                }
+                if definition.weak_undef {
+                    0
+                } else {
+                    ctx.app.tls_module_id(definition.obj)
+                }
             };
             ctx.app
                 .write64(place, previous.wrapping_add(module))
