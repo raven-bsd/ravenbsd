@@ -83,7 +83,7 @@ mod program {
         let image = raven_rt::map_initfs().map_err(|error| error.description().to_string())?;
         let initfs = Initfs::parse(image).map_err(|error| error.to_string())?;
         let shell = su::shell_path(user);
-        let arguments = su::shell_arguments(options);
+        let arguments = su::shell_arguments(&shell, options);
         let mut environment: Vec<String> = su::environment(user, options.login);
         if let Some(term) = args.env_get("TERM") {
             environment.push(format!("TERM={term}"));
