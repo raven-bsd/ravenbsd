@@ -237,6 +237,11 @@ if [ "$dry_run" = 1 ] && [ "$status" = "skipped" ] \
     echo "K600-PY-INPUTS: $name inputs resolved; py builder pending K600-PY-BUILDER"
     exit 0
 fi
+if [ "$dry_run" = 1 ] && [ "$status" = "skipped" ] \
+    && grep -q '"detail":"py-builder-missing-python3' "$result"; then
+    echo "K600-PY-INPUTS: $name inputs resolved; python3 is staged at build time"
+    exit 0
+fi
 echo "K600-PY-INPUTS: $name $status (harness exit $rc)" >&2
 tail -n 20 "$log" >&2
 exit 1
