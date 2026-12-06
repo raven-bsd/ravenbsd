@@ -12,7 +12,16 @@ timeout_secs = 420
 pre = ["sh tests/fixtures/aarch64-ufs-login/stage.sh"]
 image = "build/qtest/aarch64-ufs-login-esp.img"
 boot_cmdline = "console=ttyAMA0 loglevel=info"
+# The 0.1.0-ufs aarch64 board is QEMU `virt` on the Pi 4 class cortex-a72 CPU, which has no
+# RNDR. The kernel `qemu_rng` driver is the qualified entropy source for this board
+# (`kernel/src/arch/aarch64/qemu_rng.rs`), and it speaks the modern virtio-mmio transport, so
+# the cell attaches that device exactly as the x86_64 release cell attaches RDRAND. Without it
+# the boot logs `entropy: source=weak qualified=0`, brush's getrandom backend reads `rand:`,
+# and the kernel GETRANDOM returns EAGAIN for the unqualified pool; the first shell then never
+# reaches its prompt.
 qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
@@ -23,6 +32,9 @@ expect_exit = "any"
 
 [[expect]]
 regex = '^loader: RavenBSD loader 0\.1 \(aarch64\)$'
+
+[[expect]]
+regex = '^entropy: source=virtio$'
 
 [[expect]]
 regex = '^RavenBSD kernel 0\.1 \(aarch64\)'
