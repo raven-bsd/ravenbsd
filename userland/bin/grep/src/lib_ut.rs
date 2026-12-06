@@ -46,6 +46,22 @@ fn parse_flags_and_files() {
 }
 
 #[test]
+fn demo_argv_parses_color_always() {
+    let options = match parse(["--color=always", "root", "/etc/passwd"]) {
+        Ok(options) => options,
+        Err(error) => panic!("demo argv rejected: {error:?}"),
+    };
+    assert_eq!(options.pattern, "root");
+    assert_eq!(options.files, vec!["/etc/passwd"]);
+}
+
+#[test]
+fn bare_color_and_colour_alias_parse() {
+    assert!(parse(["--color", "root", "/etc/passwd"]).is_ok());
+    assert!(parse(["--colour=never", "root", "/etc/passwd"]).is_ok());
+}
+
+#[test]
 fn basic_regex_matches_and_reports_lines() {
     let options = opts("b");
     let regex = compile_ok(&options);
