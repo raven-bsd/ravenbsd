@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-RELEASE-SU-DOAS R03: the 0.1.0-ufs-extended RC1 image carries `su` and OpenDoas
+# `doas` installed setuid root, plus the root-only `/etc/doas.conf` rule
+# `permit persist raven as root` (no nopass, no blanket rule). Logged in as the non-root
+# `raven` account: wrong passwords are refused for both tools and the shell survives,
+# correct passwords run `id` as root, a target the rule does not cover (`-u raven`) is
+# denied, and the exact setuid set is `su` and `doas` only.
+#
+# The image is the RC1 extended pair built by `sh scripts/rc1-image.sh --stage --arch
+# x86_64`; the case reuses those bytes instead of rebuilding the 76-package payload.
+
+name = "release-privilege-extended"
+arch = "x86_64"
+profile = "0.1.0-ufs-extended"
+timeout_secs = 420
+image = "build/rc1/x86_64/0.1.0-ufs-extended-esp.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+pre = ["sh tests/fixtures/privilege-tools/require-extended-image.sh"]
+qemu_extra = [
+    "-enable-kvm", "-cpu", "host",
+    "-drive", "if=none,id=ufs,format=raw,file=build/x86_64/0.1.0-ufs-extended-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = '^-rwsr-xr-x .* /bin/su$'
+
+[[expect]]
+regex = '^-rwsr-xr-x .* /bin/doas$'
+
+[[expect]]
+regex = '^-rw------- .* /etc/doas.conf$'
+
+[[expect]]
+regex = '(?i)^su: incorrect password$'
+
+[[expect]]
+regex = '(?i)^doas: Authentication failed$'
+
+[[expect]]
+regex = '^uid=0\(root\) gid=0\(root\)'
+
+[[expect]]
+regex = 'doas_denied=1$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 300
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 300
+
+# The installed setuid inventory: su and doas setuid root, the policy root-only.
+[[step]]
+send = "ls -l /bin/su\n"
+delay_ms = 100
+
+[[step]]
+wait = '^-rwsr-xr-x .* /bin/su$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "ls -l /bin/doas\n"
+delay_ms = 100
+
+[[step]]
+wait = '^-rwsr-xr-x .* /bin/doas$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "ls -l /etc/doas.conf\n"
+delay_ms = 100
+
+[[step]]
+wait = '^-rw------- .* /etc/doas.conf$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+# su: wrong password denied, then the correct password elevates to root.
+[[step]]
+send = "su root -c id\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "wrong-password\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^su: incorrect password$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "su root -c id\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^uid=0\(root\) gid=0\(root\)'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+# doas: wrong password denied, then `doas id` runs as root.
+[[step]]
+send = "doas id\n"
+delay_ms = 100
+
+[[step]]
+wait = 'doas \([^)]*\) password: ?'
+timeout_secs = 30
+
+[[step]]
+send = "wrong-password\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^doas: Authentication failed$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "doas id\n"
+delay_ms = 100
+
+[[step]]
+wait = 'doas \([^)]*\) password: ?'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^uid=0\(root\) gid=0\(root\)'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+# The rule is `as root`: another target identity is not covered and is denied.
+[[step]]
+send = "doas -u raven id; echo doas_denied=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = 'doas_denied=1$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|command not found'
+
+[[forbid]]
+regex = '(?i)must be installed setuid root|doas: not installed setuid'

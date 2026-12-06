@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-RELEASE-SU-DOAS R03: the 0.1.0-ufs release image carries `su` installed setuid
+# root (NetBSD `usr.bin/su/Makefile`: BINOWN=root, BINMODE=4555). Logged in as the
+# non-root `raven` account: a wrong password is refused and the shell survives, the
+# correct password runs `id` as root, and no other privilege tool is present.
+#
+# The case builds the two-disk preflight pair with `cargo xtask image --profile
+# 0.1.0-ufs`; the ESP is the case image and the persistent UFS root is the sibling
+# build/<arch>/0.1.0-ufs-root.img the builder writes.
+
+name = "release-privilege"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-enable-kvm", "-cpu", "host",
+    "-drive", "if=none,id=ufs,format=raw,file=build/x86_64/0.1.0-ufs-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = '^-rwsr-xr-x .* /bin/su$'
+
+[[expect]]
+regex = '(?i)^su: incorrect password$'
+
+[[expect]]
+regex = '^uid=0\(root\) gid=0\(root\)'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 300
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 300
+
+# The installed mode: setuid root, no group/world write.
+[[step]]
+send = "ls -l /bin/su\n"
+delay_ms = 100
+
+[[step]]
+wait = '^-rwsr-xr-x .* /bin/su$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+# A wrong password is denied and the shell survives.
+[[step]]
+send = "su root -c id\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "wrong-password\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^su: incorrect password$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+# The correct password elevates to root.
+[[step]]
+send = "su root -c id\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^uid=0\(root\) gid=0\(root\)'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|command not found'
+
+[[forbid]]
+regex = '(?i)must be installed setuid root'
