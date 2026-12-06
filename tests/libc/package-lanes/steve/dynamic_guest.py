@@ -216,6 +216,7 @@ COMMANDS = {
     "onetrue-awk": "{bin} 'BEGIN { print \"k600-awk-ok\" }'",
     "opendoas": "{bin} -L",
     "openldap": "{bin} -x -H ldap://127.0.0.1:1 -b '' -s base < /dev/null",
+    "ripgrep": "{bin} root /etc/passwd",
     "toybox": "{bin} --help",
     "mbedtls": "{bin}",
     "mtools": "{bin} -V",
