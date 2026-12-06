@@ -86,6 +86,16 @@ mkdir -p "$artifacts"
 manifest=$artifacts/qualification.tsv
 : >"$manifest"
 
+# dynamic_guest.py stages each group into a copy of the UFS root with the
+# host-side ufs-inject tool; build the lane prerequisite before the rows.
+echo "=== prerequisite: ufs-inject"
+if ! (cd "$root" && timeout 300 cargo build -q -p ufs-inject) \
+    >"$artifacts/build-ufs-inject.log" 2>&1; then
+    echo "postmerge-qualify: ufs-inject build failed" >&2
+    cat "$artifacts/build-ufs-inject.log" >&2
+    exit 2
+fi
+
 for package in $packages; do
     case $package in
         socat) row=66 ;;
