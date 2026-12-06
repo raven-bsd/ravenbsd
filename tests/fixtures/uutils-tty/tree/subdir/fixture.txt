@@ -1,0 +1,1 @@
+K702 colour fixture: the parent directory entry is coloured by ls --color=always.

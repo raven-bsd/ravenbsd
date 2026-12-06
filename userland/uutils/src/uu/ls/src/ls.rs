@@ -174,7 +174,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    uucore::raven::style(
+    let command = uucore::raven::style(
         uucore::clap_localization::configure_localized_command(
             Command::new("ls")
                 .version(uucore::crate_version!())
@@ -816,7 +816,28 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::SetTrue),
         )
         .after_help(translate!("ls-after-help")),
-    )
+    );
+    if clicolor_suppresses(
+        std::env::var("CLICOLOR_FORCE").ok().as_deref(),
+        std::env::var("CLICOLOR").ok().as_deref(),
+    ) {
+        command
+            .color(clap::ColorChoice::Never)
+            .help_template(uucore::localized_help_template_with_colors("ls", false))
+    } else {
+        command
+    }
+}
+
+/// Whether the profile's `CLICOLOR` policy keeps the help plain.
+///
+/// `CLICOLOR=0` is the profile's colour-off switch. `CLICOLOR_FORCE` (and
+/// `NO_COLOR`/`TERM=dumb`, applied by `uucore::raven::style`) overrides it.
+fn clicolor_suppresses(force: Option<&str>, clicolor: Option<&str>) -> bool {
+    if force.is_some_and(|value| value != "0") {
+        return false;
+    }
+    clicolor.is_some_and(|value| value == "0")
 }
 
 /// Represents the possible values of [`PathData::display_name`]. The reason this is a
@@ -1800,3 +1821,7 @@ fn get_security_context<'a>(
 
     Cow::Borrowed(SUBSTITUTE_STRING)
 }
+
+#[cfg(test)]
+#[path = "ls_ut.rs"]
+mod tests;

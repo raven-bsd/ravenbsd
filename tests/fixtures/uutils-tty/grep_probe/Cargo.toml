@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K702 host/PTY probe for the first-party grep. The shipped `raven-grep` binary is
+# a no_std target tool whose host `main` is intentionally empty, so this test-only
+# binary links the same public library surface (`parse`, `compile`, `process`) and
+# reads the real file to give the PTY test something to exec and observe.
+
+[workspace]
+
+[package]
+name = "uutils-tty-grep-probe"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[[bin]]
+name = "grep_probe"
+path = "src/main.rs"
+
+[dependencies]
+raven-grep = { path = "../../../../userland/bin/grep" }
