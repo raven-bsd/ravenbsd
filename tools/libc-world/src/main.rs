@@ -1178,6 +1178,15 @@ fn build_one(
         if planned.name == "oldconfig" {
             builders::apply_config_lines(&src, &package.config_lines)?;
         }
+        if planned.name == "configure" && package.build == "ac" {
+            // GNU config.sub has no ravenbsd OS entry in any released copy; answer the
+            // canonical host triple from the harness instead of patching 100 sources.
+            for path in libc_world::config_sub::prepare(&src, &ctx.triple)
+                .with_context(|| format!("config.sub preparation for `{}`", package.name))?
+            {
+                eprintln!("config-sub: {} {}", package.name, path.display());
+            }
+        }
         let output = execute_step(planned, &env, options.timeout_secs, &log)?;
         logs.push(StepLog {
             name: planned.name.clone(),

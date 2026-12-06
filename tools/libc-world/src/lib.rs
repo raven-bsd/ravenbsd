@@ -12,6 +12,7 @@
 pub mod builders;
 pub mod census_out;
 pub mod classify;
+pub mod config_sub;
 pub mod extract;
 pub mod freeze;
 pub mod gate;
