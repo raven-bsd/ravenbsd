@@ -71,8 +71,6 @@ pub struct Options<'a> {
     pub color: ColorWhen,
     /// `GREP_COLORS`; its `ms` field selects the match SGR.
     pub grep_colors: Option<&'a str>,
-    /// Whether the output is a terminal, for `--color=auto`.
-    pub is_tty: bool,
     /// `NO_COLOR` is set, for `--color=auto`.
     pub no_color: bool,
     /// `TERM=dumb`, for `--color=auto`.
@@ -162,12 +160,11 @@ pub fn compile(options: &Options<'_>) -> Result<Regex, RegError> {
 
 /// Whether ANSI escapes may be emitted.
 ///
-/// `Always` overrides the environment; `Auto` follows the same policy as
-/// `userland/bin/man/src/lib.rs` (`is_tty`, `NO_COLOR`, `TERM=dumb`) plus `CLICOLOR=0`.
+/// `Always` overrides the environment; `Auto` follows the product policy: no `NO_COLOR`,
+/// `TERM` is not `dumb`, and `CLICOLOR` is not `0`.
 #[must_use]
 pub const fn color_enabled(
     when: ColorWhen,
-    is_tty: bool,
     no_color: bool,
     term_dumb: bool,
     clicolor_zero: bool,
@@ -175,7 +172,7 @@ pub const fn color_enabled(
     match when {
         ColorWhen::Always => true,
         ColorWhen::Never => false,
-        ColorWhen::Auto => is_tty && !no_color && !term_dumb && !clicolor_zero,
+        ColorWhen::Auto => !no_color && !term_dumb && !clicolor_zero,
     }
 }
 
@@ -268,7 +265,6 @@ pub fn process(
     };
     let color = color_enabled(
         options.color,
-        options.is_tty,
         options.no_color,
         options.term_dumb,
         options.clicolor_zero,

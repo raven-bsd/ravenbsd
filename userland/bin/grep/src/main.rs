@@ -35,9 +35,7 @@ mod program {
             }
         };
         options.grep_colors = args.env_get("GREP_COLORS");
-        let term = args.env_get("TERM");
-        options.term_dumb = term == Some("dumb");
-        options.is_tty = term.is_some_and(|value| !value.is_empty());
+        options.term_dumb = args.env_get("TERM") == Some("dumb");
         options.no_color = args.env_get("NO_COLOR").is_some();
         options.clicolor_zero = args.env_get("CLICOLOR") == Some("0");
         if options.files.is_empty() {

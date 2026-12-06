@@ -101,13 +101,12 @@ fn double_dash_keeps_the_color_text_as_a_pattern() {
 
 #[test]
 fn auto_color_follows_the_terminal_policy() {
-    assert!(color_enabled(ColorWhen::Auto, true, false, false, false));
-    assert!(!color_enabled(ColorWhen::Auto, false, false, false, false));
-    assert!(!color_enabled(ColorWhen::Auto, true, true, false, false));
-    assert!(!color_enabled(ColorWhen::Auto, true, false, true, false));
-    assert!(!color_enabled(ColorWhen::Auto, true, false, false, true));
-    assert!(color_enabled(ColorWhen::Always, false, true, true, true));
-    assert!(!color_enabled(ColorWhen::Never, true, false, false, false));
+    assert!(color_enabled(ColorWhen::Auto, false, false, false));
+    assert!(!color_enabled(ColorWhen::Auto, true, false, false));
+    assert!(!color_enabled(ColorWhen::Auto, false, true, false));
+    assert!(!color_enabled(ColorWhen::Auto, false, false, true));
+    assert!(color_enabled(ColorWhen::Always, true, true, true));
+    assert!(!color_enabled(ColorWhen::Never, false, false, false));
 }
 
 #[test]
@@ -211,6 +210,51 @@ fn always_defaults_the_match_sgr_to_01_31() {
         &options,
     );
     assert_eq!(report.output, vec!["\x1b[01;31mroot\x1b[0m:x:0:0"]);
+}
+
+#[test]
+fn grep_colors_selects_the_ms_field() {
+    let options = super::Options {
+        pattern: "root",
+        color: ColorWhen::Always,
+        grep_colors: Some("sl=:ms=01;33:cx="),
+        ..super::Options::default()
+    };
+    let regex = compile_ok(&options);
+    let report = process_ok(&regex, None, false, b"root\n", &options);
+    assert_eq!(report.output, vec!["\x1b[01;33mroot\x1b[0m"]);
+
+    let options = super::Options {
+        pattern: "root",
+        color: ColorWhen::Always,
+        grep_colors: Some("ms=:sl=01;30"),
+        ..super::Options::default()
+    };
+    let regex = compile_ok(&options);
+    let report = process_ok(&regex, None, false, b"root\n", &options);
+    assert_eq!(report.output, vec!["\x1b[01;31mroot\x1b[0m"]);
+}
+
+#[test]
+fn auto_color_renders_only_when_the_policy_allows_it() {
+    let options = super::Options {
+        pattern: "root",
+        color: ColorWhen::Auto,
+        ..super::Options::default()
+    };
+    let regex = compile_ok(&options);
+    let report = process_ok(&regex, None, false, b"root\n", &options);
+    assert_eq!(report.output, vec!["\x1b[01;31mroot\x1b[0m"]);
+
+    let options = super::Options {
+        pattern: "root",
+        color: ColorWhen::Auto,
+        term_dumb: true,
+        ..super::Options::default()
+    };
+    let regex = compile_ok(&options);
+    let report = process_ok(&regex, None, false, b"root\n", &options);
+    assert_eq!(report.output, vec!["root"]);
 }
 
 #[test]
