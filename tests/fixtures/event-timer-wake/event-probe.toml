@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-PTHREAD-TIMER-WAKE one-shot service. The server profile supplies init and
+# the UFS-free base services; this probe needs no scheme dependency. The test
+# svcd.conf propagates its exit status through `exit_when_exits`.
+name = "event-probe"
+exec = "/sbin/event-probe"
+needs = []
+readiness = "exit"
+restart = "never"
+max_restarts = 0
+ready_timeout_ms = 60_000

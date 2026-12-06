@@ -135,7 +135,24 @@ out_row!(
     EPOLLIN | EPOLLET,
     EPOLLIN
 );
-out_row!(out_signal_not_reported, EV_SIGNALED, EPOLLIN, 0);
+out_row!(
+    out_signal_reports_read_direction,
+    EV_SIGNALED,
+    EPOLLIN,
+    EPOLLIN
+);
+out_row!(
+    out_signal_reports_write_direction,
+    EV_SIGNALED,
+    EPOLLOUT,
+    EPOLLOUT
+);
+out_row!(
+    out_signal_without_a_requested_direction,
+    EV_SIGNALED,
+    EPOLLET,
+    0
+);
 
 #[test]
 fn cookie_roundtrip() {
@@ -336,6 +353,118 @@ fn add_uses_epoch_cookie_and_hup_mask() {
         EV_READABLE | EV_HUP | EV_EDGE
     );
     assert_eq!(cookie_value, cookie(10, epoch));
+}
+
+#[test]
+fn add_eventfd_registers_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(10, Handle(710), FdKind::EventFd);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let (op, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(op, EvqCtl::Add);
+    assert_eq!(
+        mask & EV_SIGNALED,
+        EV_SIGNALED,
+        "an eventfd reports the kernel SIGNALED bit, as poll already registers it"
+    );
+}
+
+#[test]
+fn add_timerfd_registers_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(10, Handle(710), FdKind::TimerFd);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let (_, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(
+        mask & EV_SIGNALED,
+        EV_SIGNALED,
+        "a timerfd reports the kernel SIGNALED bit, as poll already registers it"
+    );
+}
+
+#[test]
+fn add_pipe_does_not_register_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    add_pipe(&mut table, 10);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let (_, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(mask & EV_SIGNALED, 0, "a pipe has no notification bit");
+}
+
+#[test]
+fn mod_eventfd_registers_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(10, Handle(710), FdKind::EventFd);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let changed = EpollEvent {
+        events: EPOLLIN | EPOLLOUT,
+        data: 1,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_MOD,
+        10,
+        Some(&changed),
+    )
+    .unwrap();
+    let (op, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(op, EvqCtl::Mod);
+    assert_eq!(mask & EV_SIGNALED, EV_SIGNALED);
 }
 
 #[test]
@@ -1048,6 +1177,43 @@ fn a_kernel_source_still_reports_through_the_event_queue() {
     assert_eq!(count, 1);
     let delivered_events = out[0].events;
     assert_eq!(delivered_events, EPOLLIN);
+}
+
+#[test]
+fn a_signaled_eventfd_wakes_epoll_wait_with_epollin() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(5, Handle(705), FdKind::EventFd);
+    let interest = EpollEvent {
+        events: EPOLLIN,
+        data: 0x99,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        5,
+        Some(&interest),
+    )
+    .expect("add");
+    let epoch = table.epoch(5);
+    evq.push(cookie(5, epoch), EV_SIGNALED);
+    let live = FakeLive {
+        readable: false,
+        bell: None,
+        now: 0,
+    };
+    let mut out = [EpollEvent { events: 0, data: 0 }; 4];
+    let count = wait_live(&mut evq, &table, &live, &mut ep, epfd, &mut out, 2000).expect("wait");
+    assert_eq!(count, 1, "the Ruby timer-thread shape must wake");
+    let delivered_events = out[0].events;
+    let delivered_data = out[0].data;
+    assert_eq!(
+        delivered_events, EPOLLIN,
+        "SIGNALED reports the requested bit"
+    );
+    assert_eq!(delivered_data, 0x99);
 }
 
 #[test]
