@@ -11,6 +11,10 @@ profile = "0.1.0-ufs"
 timeout_secs = 420
 boot_cmdline = "console=ttyS0 loglevel=info"
 qemu_extra = [
+    # The static release brush needs a qualified entropy source under TCG
+    # (the same flag release-login carries); without it the first shell never
+    # reaches its prompt and no first-login network step can run.
+    "-cpu", "qemu64,+rdrand",
     "-action", "reboot=reset",
     "-nic", "none",
     "-netdev", "user,id=n0",
@@ -73,6 +77,20 @@ delay_ms = 100
 [[step]]
 wait = '^raven# $'
 timeout_secs = 120
+
+# S876: the first login shell, before netd finishes registering and before any
+# re-login, must run a network client through the getty net namespace.
+[[step]]
+send = "ping 127.0.0.1 && echo first-login-net-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ping: [1-9][0-9]* packets transmitted, [1-9][0-9]* received, 0% packet loss$'
+timeout_secs = 60
+
+[[step]]
+wait = '^first-login-net-ok$'
+timeout_secs = 30
 
 [[step]]
 send = "/sbin/mount\n"
