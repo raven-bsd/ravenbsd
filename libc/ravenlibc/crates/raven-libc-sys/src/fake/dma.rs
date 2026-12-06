@@ -13,6 +13,9 @@ use raven_abi::errno::Errno;
 use raven_abi::syscall::{DMA_SYNC_BIDIRECTIONAL, DMA_SYNC_FROM_DEVICE, DMA_SYNC_TO_DEVICE};
 use raven_abi::types::Handle;
 
+/// Base of the deterministic fake bus-address range.
+pub const BASE: u64 = 0x0000_0001_0000_0000;
+
 /// One allocated fake DMA buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Buffer {
