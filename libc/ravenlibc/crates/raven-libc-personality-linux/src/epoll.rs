@@ -157,13 +157,33 @@ pub const fn translate_in(epoll_events: u32) -> u32 {
     mask
 }
 
+/// `translate_in` for a known descriptor kind.
+///
+/// An eventfd or timerfd reports through the kernel `SIGNALED` readiness bit, exactly as
+/// `poll` registers it (`raven-libc-platform/src/poll/poll.rs`, `EV_SIGNALED` for
+/// `OfdKind::EventFd | OfdKind::Timer`). Without the bit the queue filters the readiness out
+/// (`raven-evq-core`, `readiness & entry.events`) and the wait never completes.
+#[must_use]
+pub const fn translate_in_kind(epoll_events: u32, kind: FdKind) -> u32 {
+    let mask = translate_in(epoll_events);
+    if matches!(kind, FdKind::EventFd | FdKind::TimerFd) {
+        mask | EV_SIGNALED
+    } else {
+        mask
+    }
+}
+
 /// `translate_out`: delivered `EVQ` bits to reported `EPOLL*` bits (`5.G`).
 ///
 /// `EPOLLERR` is never invented: `EVQ` has no error bit (documented gap).
 #[must_use]
 pub const fn translate_out(evq_events: u32, registered: u32) -> u32 {
     let mut out = 0u32;
-    if evq_events & EV_READABLE != 0 {
+    // A user event, eventfd or timerfd reports the notification bit, not a data direction:
+    // report the directions the caller registered, exactly as `poll` maps `EV_SIGNALED` to
+    // `POLLIN`/`POLLOUT` (`raven-libc-platform/src/poll/poll.rs`, `delivered_revents`).
+    let signaled = evq_events & EV_SIGNALED != 0;
+    if evq_events & EV_READABLE != 0 || signaled {
         if registered & (EPOLLIN | EPOLLPRI | EPOLLRDNORM | EPOLLRDBAND) != 0 {
             out |= EPOLLIN;
         }
@@ -171,7 +191,7 @@ pub const fn translate_out(evq_events: u32, registered: u32) -> u32 {
             out |= EPOLLRDNORM;
         }
     }
-    if evq_events & EV_WRITABLE != 0 {
+    if evq_events & EV_WRITABLE != 0 || signaled {
         if registered & (EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND) != 0 {
             out |= EPOLLOUT;
         }
@@ -261,7 +281,7 @@ pub fn ctl<E: EvqOps, T: FdTable>(
             let event = ev.ok_or(Errno::EFAULT)?;
             let epoch = t.epoch(fd);
             let handle = t.handle_of(fd)?;
-            let mask = translate_in(event.events);
+            let mask = translate_in_kind(event.events, target_kind);
             e.ctl(queue, EvqCtl::Add, handle, mask, cookie(fd, epoch))?;
             ep.instances.entry(epfd).or_default().insert(
                 fd,
@@ -288,7 +308,7 @@ pub fn ctl<E: EvqOps, T: FdTable>(
                 return Err(Errno::EINVAL);
             }
             let handle = t.handle_of(fd)?;
-            let mask = translate_in(event.events);
+            let mask = translate_in_kind(event.events, target_kind);
             e.ctl(queue, EvqCtl::Mod, handle, mask, cookie(fd, reg.epoch))?;
             if let Some(regs) = ep.instances.get_mut(&epfd)
                 && let Some(slot) = regs.get_mut(&fd)

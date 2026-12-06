@@ -374,6 +374,18 @@ class BatCommandTest(unittest.TestCase):
         self.assertIn("/etc/passwd", command)
 
 
+class ProcpsProbeTest(unittest.TestCase):
+    def test_procps_lists_processes_not_help(self):
+        # Row 9 needs procps's real process-listing operation; the default
+        # `--help` is usage text, not the installed app's documented output.
+        self.assertEqual(dg.BIN_PREF["procps-ng"], "ps")
+        command = dg.COMMANDS["procps-ng"]
+        self.assertNotIn("--help", command)
+        self.assertIn("-e", command)
+        self.assertIn("pid", command)
+        self.assertIn("comm", command)
+
+
 class RecoveryTest(unittest.TestCase):
     def test_an_earlier_prompt_does_not_prove_the_shell_is_back(self):
         serial = FakeSerial(
@@ -491,6 +503,30 @@ class RunpathStagingTest(unittest.TestCase):
 
     def test_redis_uses_the_memory_test_not_usage(self):
         self.assertIn("--test-memory 1", dg.COMMANDS["redis"])
+
+
+class RubyCommandTest(unittest.TestCase):
+    def test_ruby_evaluates_an_expression_not_usage(self):
+        # The default `--help` row only prints the interpreter banner.  The
+        # acceptance is a real Ruby expression; gems are disabled because the
+        # package row stages the interpreter and its shared libraries, not the
+        # 1155-file standard library tree, and `puts`/`Integer#+` are core.
+        command = dg.COMMANDS["ruby"]
+        self.assertNotIn("--help", command)
+        self.assertIn("--disable-gems", command)
+        self.assertIn("-e 'puts 1 + 1'", command)
+
+    def test_ruby_row_prefers_the_interpreter(self):
+        # The package installs many executables whose names sort before
+        # `ruby` (bundle, gem, irb, ...); the row must run the interpreter.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "ruby/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            (bindir / "bundle").write_bytes(b"\x7fELF")
+            (bindir / "ruby").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("ruby"), bindir / "ruby")
 
 
 class MatrixRecordTest(unittest.TestCase):

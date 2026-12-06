@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Read-only procfs over the boot mount table. `vfsd` attaches `proc:` at `/proc`, so this
+# service only registers the scheme; it needs the log server and nothing in the login closure,
+# so login still works when it is unavailable.
+name = "procfsd"
+exec = "/sbin/procfsd"
+needs = ["logd"]
+provides = ["scheme:proc"]
+readiness = "scheme"
+restart = "on-failure"
