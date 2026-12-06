@@ -71,6 +71,7 @@ BIN_PREF = {
     "tree": "tree",
     "unzip": "unzip",
     "zip": "zip",
+    "unbound": "unbound-checkconf",
     "gzip": "gzip",
     "bzip2": "bzip2",
     "tar": "tar",
@@ -141,7 +142,15 @@ BUILD_BIN = {
 # temp paths and the listening socket, not just the usage banner.
 NGINX_FIXTURE = "tests/fixtures/package-nginx/nginx.conf"
 NGINX_CONF = "/opt/k600/bin/nginx/nginx.conf"
-ROW_CONFIGS = {"nginx": (NGINX_FIXTURE, NGINX_CONF)}
+# The unbound row runs the package's own config checker against a minimal
+# configuration: it parses server options, validates the chroot/directory/
+# pidfile paths and resolves the run-as user, without starting a listener.
+UNBOUND_FIXTURE = "tests/fixtures/package-unbound/unbound.conf"
+UNBOUND_CONF = "/opt/k600/bin/unbound/unbound.conf"
+ROW_CONFIGS = {
+    "nginx": (NGINX_FIXTURE, NGINX_CONF),
+    "unbound": (UNBOUND_FIXTURE, UNBOUND_CONF),
+}
 
 # A real, documented operation for the common rows.  The default is `--help`,
 # which is a real output operation, never a bare `--version`.
@@ -220,7 +229,7 @@ COMMANDS = {
     "opensmtpd": "{bin} -n",
     "mosquitto": "{bin} -h",
     "tinyproxy": "{bin} -h",
-    "unbound": "{bin} -h",
+    "unbound": f"{{bin}} {UNBOUND_CONF}",
     "haproxy": "{bin} -v",
     "dnsmasq": "{bin} --test --conf-file=/dev/null",
     "bind9": "{bin} -h",
@@ -525,13 +534,13 @@ def find_binary(name: str) -> Path | None:
     dest = OUT_ROOT / name / "dest"
     preferred = BIN_PREF.get(name)
     for sub in ("usr/bin", "usr/sbin", "bin", "sbin"):
-        direct = dest / sub / name
-        if direct.is_file():
-            return direct
         if preferred:
             chosen = dest / sub / preferred
             if chosen.is_file():
                 return chosen
+        direct = dest / sub / name
+        if direct.is_file():
+            return direct
         files = exec_files(dest / sub)
         if files:
             return files[0]

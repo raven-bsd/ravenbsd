@@ -199,6 +199,37 @@ class NginxCommandTest(unittest.TestCase):
         self.assertLess(command.index(" -v"), command.index(" -t"))
 
 
+class UnboundCommandTest(unittest.TestCase):
+    def test_unbound_checks_a_real_config_not_usage(self):
+        # Row 53 accepts a config check, not the usage banner: `-h` exits 1
+        # and proves nothing about the package's documented operation.
+        command = dg.COMMANDS["unbound"]
+        self.assertNotIn(" -h", command)
+        self.assertNotIn("--help", command)
+        self.assertIn(dg.UNBOUND_CONF, command)
+        self.assertEqual(dg.BIN_PREF["unbound"], "unbound-checkconf")
+
+    def test_unbound_config_is_staged_next_to_the_binary(self):
+        fixture, guest_path = dg.ROW_CONFIGS["unbound"]
+        self.assertEqual(guest_path, dg.UNBOUND_CONF)
+        config = (ROOT / fixture).read_text(encoding="utf-8")
+        self.assertIn("username:", config)
+        self.assertIn("chroot:", config)
+
+    def test_find_binary_prefers_the_configured_tool(self):
+        # The package carries several sbin tools; the row's documented
+        # operation is the config checker, so the `BIN_PREF` choice wins over
+        # the package-name fallback when both exist.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sbin = root / "unbound/dest/usr/sbin"
+            sbin.mkdir(parents=True)
+            (sbin / "unbound").write_bytes(b"\x7fELF")
+            (sbin / "unbound-checkconf").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("unbound"), sbin / "unbound-checkconf")
+
+
 class TclCommandTest(unittest.TestCase):
     def test_tcl_runs_a_script_file_not_an_invalid_option(self):
         # tclsh8.6 has no -c option.  With -c it finds no startup script,
