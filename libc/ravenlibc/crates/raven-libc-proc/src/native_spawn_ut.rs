@@ -10,8 +10,6 @@ use crate::errors::{EBADF, ECHILD};
 use core::cell::{Cell, RefCell};
 
 struct FakeLoader {
-    image: RefCell<Vec<u8>>,
-    read_path: RefCell<String>,
     load_path: RefCell<String>,
     argv: RefCell<Vec<String>>,
     cwd: RefCell<Vec<u8>>,
@@ -25,8 +23,6 @@ struct FakeLoader {
 impl FakeLoader {
     fn new(handle: u32, code: i32) -> Self {
         Self {
-            image: RefCell::new(vec![0x7f, b'E', b'L', b'F']),
-            read_path: RefCell::new(String::new()),
             load_path: RefCell::new(String::new()),
             argv: RefCell::new(Vec::new()),
             cwd: RefCell::new(Vec::new()),
@@ -40,21 +36,14 @@ impl FakeLoader {
 }
 
 impl Loader for FakeLoader {
-    fn read_image(&self, path: &str) -> Result<Vec<u8>, Errno> {
-        *self.read_path.borrow_mut() = path.into();
-        Ok(self.image.borrow().clone())
-    }
-
     fn load(
         &self,
-        image: &[u8],
         path: &str,
         argv: &[&str],
         _env: &[&str],
         cwd: &[u8],
         _fdmap: &[raven_spawn::SpawnFd],
     ) -> Result<u32, Errno> {
-        assert_eq!(image, self.image.borrow().as_slice());
         *self.load_path.borrow_mut() = path.into();
         *self.cwd.borrow_mut() = cwd.to_vec();
         *self.argv.borrow_mut() = argv.iter().map(|value| (*value).into()).collect();
@@ -130,7 +119,6 @@ fn spawn_resolves_a_relative_path_and_records_the_pid() {
         ))
         .expect("spawn");
     assert_eq!(pid, 42);
-    assert_eq!(*spawner.loader.read_path.borrow(), "/bin/ls");
     assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
     assert_eq!(*spawner.loader.cwd.borrow(), b"/bin");
     assert_eq!(
@@ -176,11 +164,11 @@ fn spawn_keeps_an_absolute_path_and_a_scheme_path() {
     spawner
         .spawn(&request(b"/bin/ls", b"/tmp", &[]))
         .expect("absolute spawn");
-    assert_eq!(*spawner.loader.read_path.borrow(), "/bin/ls");
+    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
     spawner
         .spawn(&request(b"file:/root/bin/ls", b"/tmp", &[]))
         .expect("scheme spawn");
-    assert_eq!(*spawner.loader.read_path.borrow(), "file:/root/bin/ls");
+    assert_eq!(*spawner.loader.load_path.borrow(), "file:/root/bin/ls");
 }
 
 #[test]
@@ -192,7 +180,7 @@ fn spawn_closes_the_handle_when_pid_conversion_fails() {
 }
 
 #[test]
-fn non_utf8_arguments_are_rejected_before_the_image_is_read() {
+fn non_utf8_arguments_are_rejected_before_the_loader() {
     let loader = FakeLoader::new(7, 0);
     let spawner = NativeSpawner::new(
         loader,
@@ -205,7 +193,7 @@ fn non_utf8_arguments_are_rejected_before_the_image_is_read() {
         spawner.spawn(&request(b"/bin/ls", b"/", &[b"\xff".as_slice()])),
         Err(EINVAL)
     );
-    assert_eq!(*spawner.loader.read_path.borrow(), "");
+    assert_eq!(*spawner.loader.load_path.borrow(), "");
 }
 
 #[test]

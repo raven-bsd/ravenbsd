@@ -51,12 +51,10 @@ type Slot = AtomicU64;
 ///
 /// The real implementation lives in `raven-spawn`; host tests supply a fake.
 pub trait Loader {
-    /// Read one executable image into a bounded buffer.
-    fn read_image(&self, path: &str) -> Result<Vec<u8>, Errno>;
-    /// Load `image` and start the first thread; return the child process handle.
+    /// Open `path`, read it and start the first thread, using the same open file description as
+    /// the exec credential source; return the child process handle.
     fn load(
         &self,
-        image: &[u8],
         path: &str,
         argv: &[&str],
         env: &[&str],
@@ -146,7 +144,6 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
         let envp = strings(&request.envp)?;
         let slot = self.reserve()?;
         let result = (|| {
-            let image = self.loader.read_image(&resolved)?;
             let fds: Vec<raven_spawn::SpawnFd> = request
                 .fdmap
                 .iter()
@@ -160,7 +157,7 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
                 .collect();
             let handle = self
                 .loader
-                .load(&image, &resolved, &argv, &envp, &request.cwd, &fds)?;
+                .load(&resolved, &argv, &envp, &request.cwd, &fds)?;
             let pid = match self.info.pid_for_handle(handle) {
                 Ok(pid) => pid,
                 Err(error) => {
@@ -343,13 +340,8 @@ pub struct RtLoader;
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 impl Loader for RtLoader {
-    fn read_image(&self, path: &str) -> Result<Vec<u8>, Errno> {
-        raven_spawn::read_file_image(path).map_err(map_spawn_error)
-    }
-
     fn load(
         &self,
-        image: &[u8],
         path: &str,
         argv: &[&str],
         env: &[&str],
@@ -361,7 +353,10 @@ impl Loader for RtLoader {
             inner: raven_spawn::RtSys,
             command: command_name(argv, path),
         };
-        raven_spawn::spawn_image_with_fdmap_cwd(image, path, &options, cwd, fdmap, &mut sys)
+        // The release root is not mounted `nosuid` and the file servers publish no mount flags;
+        // the product `spawn_file` callers pass `false` too. The opened image is the credential
+        // source, so the kernel's `proc_exec_cred` applies its setuid/setgid bits.
+        raven_spawn::spawn_file_image_with_fdmap_cwd(path, &options, cwd, fdmap, false, &mut sys)
             .map(|handle| handle.0)
             .map_err(map_spawn_error)
     }

@@ -466,6 +466,8 @@ fn spawn_object_image_with<S, F, I>(
     mut interpreter: I,
     path: &str,
     options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
     exec: Option<(Handle, bool)>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError>
@@ -506,6 +508,8 @@ where
             object,
             path,
             options,
+            cwd,
+            fdmap,
             exec,
             sys,
         )
@@ -526,6 +530,8 @@ fn spawn_mapped_object_image<S, F, I>(
     object: Handle,
     path: &str,
     options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
     exec: Option<(Handle, bool)>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError>
@@ -580,10 +586,10 @@ where
         main_bias,
         interp,
         None,
-        b"/",
+        cwd,
         path,
         options,
-        &[],
+        fdmap,
         exec,
         sys,
     )
@@ -674,7 +680,32 @@ pub fn spawn_file_image_with<S: Sys>(
 ) -> Result<Handle, SpawnError> {
     let client = Client::new();
     let file = open_image_file(&client, path)?;
-    let result = spawn_open_image_with(&client, file, path, options, None, sys);
+    let result = spawn_open_image_with(&client, file, path, options, b"/", &[], None, sys);
+    let _ = client.close(file);
+    result
+}
+
+/// Spawn a file image from a path with an explicit child cwd and inherited descriptors.
+///
+/// The image is opened once, read from that handle into its final memory object and passed to
+/// `PROC_EXEC_CRED` as the same open-file description, so the kernel checks and applies the
+/// setuid/setgid bits of exactly the bytes that were loaded. `nosuid` is the mount policy the
+/// caller obtained for the image's filesystem: the release root is not mounted `nosuid`, so the
+/// product spawn callers pass `false` (the `spawn_file` contract) until the mount table publishes
+/// its flags.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    nosuid: bool,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let client = Client::new();
+    let file = open_image_file(&client, path)?;
+    let result =
+        spawn_open_image_with(&client, file, path, options, cwd, fdmap, Some(nosuid), sys);
     let _ = client.close(file);
     result
 }
@@ -689,6 +720,8 @@ fn spawn_open_image_with<S: Sys>(
     file: Handle,
     path: &str,
     options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
     nosuid: Option<bool>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
@@ -705,6 +738,8 @@ fn spawn_open_image_with<S: Sys>(
         read_file_image,
         path,
         options,
+        cwd,
+        fdmap,
         exec,
         sys,
     )
@@ -726,7 +761,16 @@ pub fn spawn_file(
 ) -> Result<Handle, SpawnError> {
     let client = Client::new();
     let mut sys = RtSys;
-    spawn_open_image_with(&client, file, path, options, Some(nosuid), &mut sys)
+    spawn_open_image_with(
+        &client,
+        file,
+        path,
+        options,
+        b"/",
+        &[],
+        Some(nosuid),
+        &mut sys,
+    )
 }
 
 /// Read an open `file:` handle into a bounded image buffer.
