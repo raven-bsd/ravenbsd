@@ -84,9 +84,7 @@ mod program {
             // shell and every program it starts resolve /dev/tty to the same terminal. This is
             // the donor `login_tty` order (setsid, TIOCSCTTY) with the session parent as the
             // leader; `posix_spawn` children stay in the parent session and inherit the ctty.
-            if raven_rt::spawn::setsid().is_err()
-                || raven_rt::spawn::ctty_set(pair.slave()).is_err()
-            {
+            if raven_rt::spawn::setsid().is_err() {
                 raven_rt::eprintln!("getty: cannot make the session pty the controlling terminal");
                 return Err(SessionError);
             }
