@@ -12,7 +12,7 @@
 #[cfg(target_os = "none")]
 use raven_abi::errno::Errno;
 #[cfg(target_os = "none")]
-use raven_abi::syscall::Syscall;
+use raven_abi::syscall::{PROC_CTTY_HANDLE, PROC_CTTY_SET, PROC_SETSID, Syscall};
 #[cfg(target_os = "none")]
 use raven_abi::types::Handle;
 
@@ -568,18 +568,6 @@ pub fn close_handle(handle: u32) -> Result<(), Errno> {
     let raw = unsafe { syscall1(Syscall::HANDLE_CLOSE as usize, handle as usize) };
     Errno::from_ret(raw).map(|_| ())
 }
-
-/// Raw `proc_setsid()`: make the caller a session and process-group leader.
-#[cfg(target_os = "none")]
-pub const PROC_SETSID: usize = 0x37;
-
-/// Raw `TIOCSCTTY(handle)`: adopt a tty as the caller session's controlling terminal.
-#[cfg(target_os = "none")]
-pub const PROC_CTTY_SET: usize = 0x1e0;
-
-/// Raw `proc_ctty_handle()`: a handle for the caller session's controlling terminal.
-#[cfg(target_os = "none")]
-pub const PROC_CTTY_HANDLE: usize = 0x1e3;
 
 /// Create a new session with the caller as its leader.
 ///
