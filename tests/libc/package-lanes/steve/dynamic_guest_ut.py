@@ -505,6 +505,30 @@ class RunpathStagingTest(unittest.TestCase):
         self.assertIn("--test-memory 1", dg.COMMANDS["redis"])
 
 
+class RubyCommandTest(unittest.TestCase):
+    def test_ruby_evaluates_an_expression_not_usage(self):
+        # The default `--help` row only prints the interpreter banner.  The
+        # acceptance is a real Ruby expression; gems are disabled because the
+        # package row stages the interpreter and its shared libraries, not the
+        # 1155-file standard library tree, and `puts`/`Integer#+` are core.
+        command = dg.COMMANDS["ruby"]
+        self.assertNotIn("--help", command)
+        self.assertIn("--disable-gems", command)
+        self.assertIn("-e 'puts 1 + 1'", command)
+
+    def test_ruby_row_prefers_the_interpreter(self):
+        # The package installs many executables whose names sort before
+        # `ruby` (bundle, gem, irb, ...); the row must run the interpreter.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "ruby/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            (bindir / "bundle").write_bytes(b"\x7fELF")
+            (bindir / "ruby").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("ruby"), bindir / "ruby")
+
+
 class MatrixRecordTest(unittest.TestCase):
     def test_counts_and_sorted_rows(self):
         args = type("Args", (), {"accel": "kvm", "smp": 2})()
