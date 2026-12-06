@@ -175,6 +175,18 @@ class TclCommandTest(unittest.TestCase):
         self.assertIn("/tmp/k600.tcl", command)
 
 
+class BatCommandTest(unittest.TestCase):
+    def test_bat_renders_a_file_not_the_help_text(self):
+        # The default `--help` probe is a large single write that can hit the
+        # guest console EAGAIN seen on rg --help.  Row 147 needs a real,
+        # checkable render of /etc/passwd with paging and colour disabled.
+        command = dg.COMMANDS["bat"]
+        self.assertNotIn("--help", command)
+        self.assertIn("--paging=never", command)
+        self.assertIn("--color=never", command)
+        self.assertIn("/etc/passwd", command)
+
+
 class RecoveryTest(unittest.TestCase):
     def test_an_earlier_prompt_does_not_prove_the_shell_is_back(self):
         serial = FakeSerial(

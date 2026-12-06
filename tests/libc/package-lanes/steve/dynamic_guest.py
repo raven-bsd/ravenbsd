@@ -217,6 +217,7 @@ COMMANDS = {
     "opendoas": "{bin} -L",
     "openldap": "{bin} -x -H ldap://127.0.0.1:1 -b '' -s base < /dev/null",
     "ripgrep": "{bin} root /etc/passwd",
+    "bat": "{bin} --paging=never --color=never --style=plain --number /etc/passwd",
     "toybox": "{bin} --help",
     "mbedtls": "{bin}",
     "mtools": "{bin} -V",
