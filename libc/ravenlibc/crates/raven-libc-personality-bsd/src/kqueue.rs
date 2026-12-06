@@ -447,7 +447,10 @@ fn sync(
         .copied();
     match existing {
         Some(watch) if count == 0 => {
-            match e.ctl(queue, EvqCtl::Del, handle, 0, watch.cookie) {
+            // The kernel DEL arm deletes by source handle and accepts only a zero events
+            // mask and a zero cookie (kernel/src/syscall/event.rs, `ctl`); the watch cookie
+            // identifies the registration to the libc, never to the kernel delete.
+            match e.ctl(queue, EvqCtl::Del, handle, 0, 0) {
                 Ok(()) | Err(Errno::ENOENT) => {}
                 Err(error) => return Err(error),
             }

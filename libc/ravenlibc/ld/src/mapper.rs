@@ -191,6 +191,11 @@ pub trait Platform: Mapper {
     ) -> bool {
         false
     }
+    /// Call `__raven_tls_set_get_addr(resolver)` at `address`; the target/host supplies the
+    /// unsafe call.
+    fn install_tls_resolver(&mut self, _address: usize, _resolver: usize) -> bool {
+        false
+    }
     /// Call a no-argument destructor at `address`; the target/host supplies the unsafe call.
     fn call_function(&mut self, _address: usize) -> bool {
         false

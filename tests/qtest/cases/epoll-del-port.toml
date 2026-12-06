@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-EPOLL-DEL-PORT: the BSD kqueue and Solaris port deletion must reach
+# the kernel with the zero cookie the EVQ DEL arm requires. The probe prints
+# each measured step first, then registers a kqueue read filter, deletes it,
+# associates/dissociates/re-associates a port descriptor and repeats the
+# association after a one-shot delivery. A rejected delete leaves the EVQ
+# registration behind, so the next association fails with EEXIST. Each
+# personality runs in its own child process so the two measurements cannot
+# share descriptor or handle state.
+
+name = "epoll-del-port"
+arch = "x86_64"
+profile = "server"
+timeout_secs = 300
+pre = ["timeout 900 sh tests/fixtures/epoll-del-port/build.sh"]
+initfs = "build/fixtures/epoll-del-port/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^epoll-del-port: kqueue-del=0 errno=0$'
+
+[[expect]]
+regex = '^epoll-del-port: port-dissociate=0$'
+
+[[expect]]
+regex = '^epoll-del-port: port-reassociate=0 errno=0$'
+
+[[expect]]
+regex = '^epoll-del-port: port-get=0 errno=0 events=0x1$'
+
+[[expect]]
+regex = '^epoll-del-port: port-reassociate-after-delivery=0 errno=0$'
+
+[[expect]]
+regex = '^epoll-del-port: kqueue-status=0 port-status=0$'
+
+[[expect]]
+regex = '^epoll-del-port: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|epoll-del-port: FAIL|failed errno'

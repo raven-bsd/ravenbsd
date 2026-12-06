@@ -16,8 +16,26 @@ pub mod poll;
 pub mod select;
 
 pub use epoll::{EpollEvent, epoll_create1, epoll_ctl, epoll_pwait, epoll_pwait2, epoll_wait};
-pub use poll::{poll, ppoll, validate_user_range, wait_readable, wait_writable};
+pub use poll::{
+    doorbell, live_readiness, monotonic_ns, poll, ppoll, validate_user_range, wait_readable,
+    wait_writable,
+};
 pub use select::{KernelMasks, MaskOps, pselect, select};
+
+/// The live level of one descriptor, as its owning scheme server reports it.
+///
+/// `poll` and the Linux-personality `epoll_wait` treat this live query as the verdict and
+/// the attached notification event (`doorbell`) as the wake hint; the kernel reports level 0
+/// for a scheme file by design.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveReadiness {
+    /// The server reports the source readable (`Call::Poll` `READY_READABLE`).
+    pub readable: bool,
+    /// The server reports the source writable (`Call::Poll` `READY_WRITABLE`).
+    pub writable: bool,
+    /// The server reports a hangup (`Call::Poll` `READY_HUP`).
+    pub hup: bool,
+}
 
 /// Maximum registrations in one event queue (`raven-evq-core MAX_REGISTRATIONS`).
 pub const MAX_POLL_FDS: usize = 4096;
