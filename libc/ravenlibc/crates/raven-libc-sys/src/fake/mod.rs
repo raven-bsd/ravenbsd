@@ -16,6 +16,7 @@
 )]
 
 pub mod clock;
+pub mod dma;
 pub mod event;
 pub mod futex;
 pub mod handle;
@@ -65,6 +66,8 @@ pub struct Kernel {
     pub events: EventWorld,
     /// Scheme world.
     pub schemes: SchemeWorld,
+    /// DMA buffers and recorded DMA calls.
+    pub dma: dma::World,
     /// Debug console output.
     pub debug_output: Vec<u8>,
     /// Exit code recorded by `EXIT`.
@@ -96,6 +99,7 @@ impl Kernel {
             clock: Clock::new(),
             events: EventWorld::default(),
             schemes: SchemeWorld::default(),
+            dma: dma::World::default(),
             debug_output: Vec::new(),
             exit_code: 0,
             threads: 1,
@@ -981,6 +985,11 @@ pub fn register_scheme(name: &[u8], handler: Arc<dyn SchemeHandler>) {
 /// Character-device output written by `DEBUG_WRITE`.
 pub fn debug_output() -> Vec<u8> {
     with_kernel(|kernel| kernel.debug_output.clone())
+}
+
+/// DMA calls recorded by the fake kernel, in issue order.
+pub fn dma_calls() -> Vec<dma::Call> {
+    with_kernel(|kernel| kernel.dma.calls.clone())
 }
 
 /// Deterministic `FUTEX` waiters on `addr`.
