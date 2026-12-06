@@ -158,6 +158,27 @@ host_checks() {
     require_file scripts/board-pi4-check.sh
     require_file scripts/pi4-serial.sh
     require_file scripts/pi4-eink-evidence.sh
+    require_file scripts/pi4-eink-revision.env
+    require_file tests/fixtures/einkd-image/build.sh
+    require_file tests/fixtures/einkd-panel/build.sh
+    require_file tests/qtest/cases/einkd-panel.toml
+    if grep -Fq '../ravenbsd-rpi/build/' profiles/pi4-eink.d/10-eink.toml; then
+        echo "pi4-eink-evidence: image profile still stages a prebuilt BSP path" >&2
+        exit 2
+    fi
+    if ! grep -Fq 'src = "build/fixtures/einkd-image/einkd"' profiles/pi4-eink.d/10-eink.toml; then
+        echo "pi4-eink-evidence: image profile does not stage the source-bound einkd" >&2
+        exit 2
+    fi
+    if ! grep -Fq 'path = "/etc/einkd-image.manifest"' profiles/pi4-eink.d/10-eink.toml; then
+        echo "pi4-eink-evidence: image profile does not stage the source/hash manifest" >&2
+        exit 2
+    fi
+    if [ -f build/fixtures/einkd-image/manifest ]; then
+        sh tests/fixtures/einkd-image/build.sh --check || exit 2
+    else
+        echo "pi4-eink-evidence: image is not staged yet; run scripts/pi4-eink-build.sh"
+    fi
     if [ -e "$out" ]; then
         echo "pi4-eink-evidence: evidence file present: $out"
         echo "pi4-eink-evidence: host check does not authenticate it; no board PASS claimed"
@@ -177,11 +198,29 @@ fi
 if [ "$dry_run" -eq 1 ]; then
     host_checks
     cat <<EOF
-pi4-eink-evidence: dry run; the board command is:
-  sh scripts/pi4-eink-evidence.sh --serial /dev/ttyUSB0 --log build/pi4/eink.serial.log \\
-      --duration $duration --image $image --photo board-eink.jpg --panel '<SKU>' \\
-      --url 'https://<host>/<content>' --ntp '<YYYY-MM-DDTHH:MM:SSZ>' --refresh 60
-pi4-eink-evidence: no serial port opened; no evidence file written
+pi4-eink-evidence: dry run; no serial port opened; no evidence file written
+pi4-eink-evidence: 1. image: sh scripts/pi4-eink-build.sh
+pi4-eink-evidence:    builds einkd/spi0d from the pinned ravenbsd-rpi revision, records the BSP
+pi4-eink-evidence:    revision/tree and binary SHA-256 values in /etc/einkd-image.manifest, then
+pi4-eink-evidence:    builds build/aarch64/ravenbsd-pi4.img
+pi4-eink-evidence: 2. flash: dd if=build/aarch64/ravenbsd-pi4.img of=/dev/<sdX> bs=4M conv=fsync
+pi4-eink-evidence:    record sha256sum of the image before and after the write
+pi4-eink-evidence: 3. boot: attach the UART, run scripts/pi4-serial.sh, and wait for the Pi 4
+pi4-eink-evidence:    board marker and a brush login on the serial console
+pi4-eink-evidence: 4. network fetch: set url=... in /etc/einkd.conf, confirm DHCP/resolver
+pi4-eink-evidence:    readiness, and fetch the exact content URL from the board
+pi4-eink-evidence: 5. einkd --once: /sbin/einkd --config=/etc/einkd.conf --once (or
+pi4-eink-evidence:    svcctl start einkd); record the one-shot refresh and next_at line
+pi4-eink-evidence: 6. photo: photograph the panel, then sha256sum the photo and the serial log
+pi4-eink-evidence: 7. capture: sh scripts/pi4-eink-evidence.sh --serial /dev/ttyUSB0 \\
+pi4-eink-evidence:    --log build/pi4/eink.serial.log --duration $duration --image $image \\
+pi4-eink-evidence:    --photo board-eink.jpg --panel '<SKU>' --url 'https://<host>/<content>' \\
+pi4-eink-evidence:    --ntp '<YYYY-MM-DDTHH:MM:SSZ>' --refresh 60
+pi4-eink-evidence: failure/rollback: on a failed boot or refresh keep the serial log and photo,
+pi4-eink-evidence:    reflash the previous image, verify its SHA-256, and re-run steps 3-6;
+pi4-eink-evidence:    never substitute a QEMU, dry-run or synthetic capture
+pi4-eink-evidence: host/source/image checks only; the panel photo and real refresh stay
+pi4-eink-evidence: owner-hardware blocked and are not claimed here
 EOF
     exit 0
 fi
@@ -305,6 +344,13 @@ fi
 image_sha=$(sha256sum "$image" | awk '{print $1}')
 photo_sha=$(sha256sum "$photo" | awk '{print $1}')
 log_sha=$(sha256sum "$log" | awk '{print $1}')
+manifest=build/fixtures/einkd-image/manifest
+manifest_sha=missing
+bsp_revision=missing
+if [ -f "$manifest" ]; then
+    manifest_sha=$(sha256sum "$manifest" | awk '{print $1}')
+    bsp_revision=$(sed -n 's/^bsp_revision=//p' "$manifest")
+fi
 commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 mkdir -p "$(dirname -- "$out")"
 tmp="$out.tmp.$$"
@@ -316,6 +362,9 @@ trap 'rm -f "$tmp"' EXIT HUP INT TERM
     echo "- Commit: \`$commit\`"
     echo "- Image: \`$image\`"
     echo "- Image SHA-256: \`$image_sha\`"
+    echo "- E-Ink image manifest: \`$manifest\`"
+    echo "- E-Ink image manifest SHA-256: \`$manifest_sha\`"
+    echo "- BSP revision: \`$bsp_revision\`"
     echo "- Serial log: \`$log\`"
     echo "- Serial SHA-256: \`$log_sha\`"
     echo "- Photo: \`$photo\`"
@@ -326,6 +375,14 @@ trap 'rm -f "$tmp"' EXIT HUP INT TERM
     echo "- Refresh seconds: \`$refresh\`"
     echo "- Owner attestation: **PENDING** — the owner must confirm the photo and serial are from the"
     echo "  physical Pi 4 and panel; this file is not a board PASS by itself."
+    echo
+    echo "## Rollback"
+    echo
+    echo "1. Keep the failed serial log and photo; do not overwrite them."
+    echo "2. Reflash the previous image file, verify its SHA-256, and re-run the boot, network"
+    echo "   fetch and \`einkd --once\` steps."
+    echo "3. Record the failed and restored image hashes in the evidence file; no QEMU, dry-run or"
+    echo "   synthetic capture may replace a board transcript."
 } > "$tmp"
 mv "$tmp" "$out"
 trap - EXIT HUP INT TERM

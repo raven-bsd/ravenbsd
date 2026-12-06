@@ -26,11 +26,12 @@ strict=0
 plan=0
 capture=0
 verify=0
+host_only=0
 
 usage() {
     cat <<'EOF'
 usage:
-  scripts/pi4-ui-evidence.sh --check [-i IMAGE] [--strict]
+  scripts/pi4-ui-evidence.sh --check [-i IMAGE] [--strict] [--host-only]
   scripts/pi4-ui-evidence.sh --plan
   scripts/pi4-ui-evidence.sh --capture [-d TTY] [-l LOG] [-i IMAGE]
   scripts/pi4-ui-evidence.sh --verify --log LOG --photo PHOTO [-i IMAGE]
@@ -40,16 +41,17 @@ usage:
   -l, --log PATH     serial log path (default: build/pi4/ui1-serial.log)
   -p, --photo PATH   owner photo/screenshot of the HDMI monitor
       --check        host image/manifest/provider checks; no board
-      --strict       make --check exit 2 when a provider blocker exists (board absence alone is
-                     reported but does not fail strict mode)
+      --strict       make --check exit 2 when a required provider or profile wiring is missing
+      --host-only    run the source/profile/provider checks without an image or a board
       --plan         print the board sequence
       --capture      capture the UART log; requires the owner's board and adapter
       --verify       verify a real serial log and photo; no fake generated
   -h, --help         show this help
 
 Host check:
-  sh scripts/pi4-ui-evidence.sh --check
-  sh scripts/pi4-ui-evidence.sh --check --strict   # provider check; board absence is separate
+  sh scripts/pi4-ui-evidence.sh --strict --host-only   # source/profile/provider checks only
+  sh scripts/pi4-ui-evidence.sh --check                # plus the built image/manifest checks
+  sh scripts/pi4-ui-evidence.sh --check --strict       # fail on a missing provider
 
 Board sequence:
   sh scripts/pi4-ui-evidence.sh --plan
@@ -77,6 +79,7 @@ while [ "$#" -gt 0 ]; do
         -p|--photo) use_value "$@"; photo=$2; shift 2 ;;
         --check) check=1; shift ;;
         --strict) strict=1; shift ;;
+        --host-only) host_only=1; shift ;;
         --plan) plan=1; shift ;;
         --capture) capture=1; shift ;;
         --verify) verify=1; shift ;;
@@ -107,6 +110,7 @@ adapter, image SHA and the exact log path.
      RAVEN_RPI_FIRMWARE=/path/to/ravenbsd-resources/rpi-firmware/boot \
        SOURCE_DATE_EPOCH=1700000000 \
        cargo xtask image --arch aarch64 --platform pi4 --profile pi4-rootfs
+     sh scripts/pi4-ui-evidence.sh --strict --host-only
      sh scripts/pi4-ui-evidence.sh --check
      make check-fast
 
@@ -119,14 +123,16 @@ adapter, image SHA and the exact log path.
      sh scripts/pi4-ui-evidence.sh --capture -d /dev/ttyUSB0 \
        -l build/pi4/ui1-serial.log
 
-4. HDMI/keyboard session (record a photo when the monitor shows the login/prompt):
+4. HDMI text login and USB keyboard login (record a photo when the monitor shows the prompt):
      - kernel banner text on the monitor
-     - wrong password once, then the correct root/raven login:
+     - USB keyboard login: type `root`, then the correct password `raven`
+     - wrong-password refusal once, then the correct login:
          login: root
          Password: wrong
          Login incorrect
          login: root
          Password: raven
+     - brush prompt `raven#`
      - raven# echo UI1-HDMI-OK
      - raven# echo "UI1-TERM=$TERM"
      - raven# echo "UI1-PS1=$PS1"
@@ -144,57 +150,75 @@ adapter, image SHA and the exact log path.
      sh scripts/pi4-ui-evidence.sh --verify --log build/pi4/ui1-serial.log \
        --photo /path/to/monitor.jpg
 
-Current host-only blockers (see --check for the exact lines):
-  * no HDMI/login userspace fb:console provider: HDMI shows kernel text, getty/login stays on UART;
-  * no board/UART adapter attached on this host.
-The kbd:console provider is aligned: usb-hid serves the `console` instance and consd opens it;
-UART remains the recovery input.
-Hand the first failure to HDMI1 (fb provider) or the owner hardware.
+Host-side status (see --strict --host-only for the exact lines):
+  * the userspace fb:console provider (`fbconsd`) and the kbd:console provider are required;
+  * the kernel DEBUG_WRITE mirror keeps HDMI text on the UART fallback;
+  * no board/UART adapter/photo exists on this host, so board evidence stays owner-blocked.
 No fixture, generated log or borrowed photo substitutes for the owner capture.
 EOF
 }
 
 host_check() {
-    [ -f "$image" ] || fail "image missing: $image (build it first; see --plan)"
-    command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
-        fail "sha256sum or shasum is required"
-
-    echo "pi4-ui-evidence: image=$image"
-    echo "pi4-ui-evidence: commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
-    echo "pi4-ui-evidence: image_sha256=$(sha256_file "$image")"
-
-    sh scripts/pi4-release.sh --check -i "$image" > "$root/build/ui1-release-check.log" 2>&1 ||
-        { tail -20 "$root/build/ui1-release-check.log" >&2; fail "pi4-release --check failed"; }
-    tail -6 "$root/build/ui1-release-check.log"
-    sh scripts/pi4-serial.sh --check -i "$image" > "$root/build/ui1-serial-check.log" 2>&1 ||
-        { tail -20 "$root/build/ui1-serial-check.log" >&2; fail "pi4-serial --check failed"; }
-    tail -4 "$root/build/ui1-serial-check.log"
-
-    board_blocked=0
     provider_blocked=0
-    if ls /dev/ttyUSB* /dev/ttyACM* >/dev/null 2>&1; then
-        echo "pi4-ui-evidence: uart=$(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null | tr '\n' ' ')"
-    else
-        echo "pi4-ui-evidence: board BLOCKED: no /dev/ttyUSB* or /dev/ttyACM* adapter"
-        board_blocked=1
-    fi
-    echo "pi4-ui-evidence: block devices (owner chooses the SD card; do not guess):"
-    lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS 2>/dev/null | sed -n '1,20p' || true
+    board_blocked=0
+    echo "pi4-ui-evidence: commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
+    if [ "$host_only" -eq 0 ]; then
+        [ -f "$image" ] || fail "image missing: $image (build it first; see --plan)"
+        command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
+            fail "sha256sum or shasum is required"
+        echo "pi4-ui-evidence: image=$image"
+        echo "pi4-ui-evidence: image_sha256=$(sha256_file "$image")"
+
+        sh scripts/pi4-release.sh --check -i "$image" > "$root/build/ui1-release-check.log" 2>&1 ||
+            { tail -20 "$root/build/ui1-release-check.log" >&2; fail "pi4-release --check failed"; }
+        tail -6 "$root/build/ui1-release-check.log"
+        sh scripts/pi4-serial.sh --check -i "$image" > "$root/build/ui1-serial-check.log" 2>&1 ||
+            { tail -20 "$root/build/ui1-serial-check.log" >&2; fail "pi4-serial --check failed"; }
+        tail -4 "$root/build/ui1-serial-check.log"
+
+        if ls /dev/ttyUSB* /dev/ttyACM* >/dev/null 2>&1; then
+            echo "pi4-ui-evidence: uart=$(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null | tr '\n' ' ')"
+        else
+            echo "pi4-ui-evidence: board BLOCKED: no /dev/ttyUSB* or /dev/ttyACM* adapter"
+            board_blocked=1
+        fi
+        echo "pi4-ui-evidence: block devices (owner chooses the SD card; do not guess):"
+        lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS 2>/dev/null | sed -n '1,20p' || true
+    else
+        echo "pi4-ui-evidence: host-only: image and board checks skipped"
+    fi
+
+    userspace=profiles/pi4-release.d/20-userspace.toml
     consd=userland/servers/consd/src/main.rs
     usbhid=userland/drivers/usb-hid/src/main.rs
     usbhid_lib=userland/drivers/usb-hid/src/lib.rs
-    if grep -Fq 'fb:console' "$consd"; then
-        if grep -R -Fq 'register("fb' userland 2>/dev/null; then
-            echo "pi4-ui-evidence: provider fb:console present (userspace)"
-        elif grep -Fq 'super::fb::write_text' kernel/src/arch/aarch64/serial.rs 2>/dev/null &&
-             grep -Fq 'pub fn write_text' kernel/src/arch/aarch64/fb.rs 2>/dev/null; then
-            echo "pi4-ui-evidence: provider fb:console present (kernel DEBUG_WRITE mirror)"
-        else
-            echo "pi4-ui-evidence: provider BLOCKED: no fb:console provider and no DEBUG_WRITE mirror; login stays on UART"
-            provider_blocked=1
-        fi
+
+    if grep -Fq 'package = "raven-fbconsd"' "$userspace" &&
+       grep -Fq 'path = "/sbin/fbconsd"' "$userspace" &&
+       grep -Fq 'src = "profiles/pi4-release.d/fbconsd.manifest"' "$userspace" &&
+       grep -Fq 'path = "/etc/services.d/fbconsd.toml"' "$userspace" &&
+       grep -Fq 'provides = ["scheme:fb"]' profiles/pi4-release.d/fbconsd.manifest &&
+       grep -Fq 'scheme:fb' profiles/pi4-release.d/consd.manifest; then
+        echo "pi4-ui-evidence: profile wiring fbconsd present"
+    else
+        echo "pi4-ui-evidence: provider BLOCKED: pi4-release does not stage the fb:console provider"
+        provider_blocked=1
     fi
+
+    if grep -Fq 'fb:console' "$consd" &&
+       grep -Fq 'Server::register("fb")' userland/servers/fbconsd/src/main.rs &&
+       grep -Fq 'raven_rt::debug_write' userland/servers/fbconsd/src/main.rs; then
+        echo "pi4-ui-evidence: provider fb:console present (userspace)"
+    elif [ "$strict" -eq 0 ] &&
+         grep -Fq 'super::fb::write_text' kernel/src/arch/aarch64/serial.rs 2>/dev/null &&
+         grep -Fq 'pub fn write_text' kernel/src/arch/aarch64/fb.rs 2>/dev/null; then
+        echo "pi4-ui-evidence: provider fb:console absent (userspace); kernel DEBUG_WRITE mirror present"
+    else
+        echo "pi4-ui-evidence: provider BLOCKED: no userspace fb:console provider; login stays on UART"
+        provider_blocked=1
+    fi
+
     if grep -Fq 'kbd:console' "$consd"; then
         if grep -Fq 'KBD_CONSOLE_PATH' "$usbhid_lib" && grep -Fq 'accepts_console_path' "$usbhid"; then
             echo "pi4-ui-evidence: provider kbd:console present"
@@ -208,10 +232,14 @@ host_check() {
     fi
 
     if [ "$provider_blocked" -ne 0 ]; then
-        echo "pi4-ui-evidence: host image checks PASS; provider BLOCKED (see lines above)"
+        echo "pi4-ui-evidence: provider checks FAIL (see lines above)"
         if [ "$strict" -eq 1 ]; then
             return 2
         fi
+        return 0
+    fi
+    if [ "$host_only" -eq 1 ]; then
+        echo "pi4-ui-evidence: host-only source/profile/provider checks PASS; board evidence BLOCKED (owner hardware/photo)"
         return 0
     fi
     if [ "$board_blocked" -ne 0 ]; then
@@ -276,7 +304,7 @@ if [ "$plan" -eq 1 ]; then
     print_plan
     exit 0
 fi
-if [ "$check" -eq 1 ]; then
+if [ "$check" -eq 1 ] || [ "$host_only" -eq 1 ]; then
     host_check
     exit $?
 fi

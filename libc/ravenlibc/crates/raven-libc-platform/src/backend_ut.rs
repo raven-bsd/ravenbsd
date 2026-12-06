@@ -334,6 +334,27 @@ fn platform_mkdir_rmdir_unlink_rename() {
 }
 
 #[test]
+fn platform_renameat_resolves_each_dirfd() {
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.dir(b"/dir");
+    fake.dir(b"/other");
+    fake.file(b"/dir/a", b"x");
+    let platform = Platform::new(fake);
+    let source = platform
+        .open(b"/dir", fcntl::O_RDONLY as u32, 0)
+        .expect("open source directory");
+    let target = platform
+        .open(b"/other", fcntl::O_RDONLY as u32, 0)
+        .expect("open target directory");
+    platform
+        .renameat(source, b"a", target, b"b")
+        .expect("renameat");
+    assert_eq!(platform.stat(b"/dir/a"), Err(Errno::ENOENT));
+    assert!(platform.stat(b"/other/b").is_ok());
+}
+
+#[test]
 fn platform_unlink_trailing_slash_is_eisdir() {
     let fake = FakeSys::new();
     fake.dir(b"/d");

@@ -550,9 +550,7 @@ fn command_fetch(args: &[String]) -> Result<u8> {
         let mut frozen: Vec<&Package> = world
             .packages()
             .iter()
-            .filter(|package| {
-                !package.optional && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
-            })
+            .filter(|package| fetch_all_eligible(package))
             .collect();
         frozen.sort_by_key(|package| package.n);
         frozen
@@ -1311,6 +1309,15 @@ fn dependency_prefixes(
             }
         })
         .collect()
+}
+
+/// A row is in the `fetch --all` selection when its builder is implemented, the row is
+/// non-optional and its freeze is real. A fully placeholder row stays outside the frozen
+/// selection, exactly as `check` and `build` treat it.
+fn fetch_all_eligible(package: &Package) -> bool {
+    !package.optional
+        && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
+        && package.version != libc_world::world::PLACEHOLDER
 }
 
 /// A `pkg-config` wrapper that adds `--static` only for a static build, so both

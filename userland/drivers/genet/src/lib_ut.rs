@@ -8,6 +8,7 @@ use raven_genet::dtb::DmaMap;
 use raven_genet::phy::{
     BRGPHY_MII_AUXCTL, BRGPHY_MII_SHADOW_1C, MII_PHYIDR1, MII_PHYIDR2, PhyMode,
 };
+use std::vec::Vec;
 
 const REG_WORDS: usize = 0x8000 / 4;
 
@@ -17,6 +18,7 @@ pub(crate) struct FakeSeam {
     fail_reads: bool,
     mdio: [u16; 32],
     mdio_busy: bool,
+    syncs: Vec<(u64, usize, DmaSyncOp)>,
 }
 
 impl FakeSeam {
@@ -31,7 +33,12 @@ impl FakeSeam {
             fail_reads: false,
             mdio,
             mdio_busy: false,
+            syncs: Vec::new(),
         }
+    }
+
+    pub(crate) fn syncs(&self) -> &[(u64, usize, DmaSyncOp)] {
+        &self.syncs
     }
 
     pub(crate) fn set_mdio_busy(&mut self, busy: bool) {
@@ -127,6 +134,11 @@ impl Seam for FakeSeam {
         } else {
             None
         }
+    }
+
+    fn dma_sync(&mut self, bus_addr: u64, len: usize, op: DmaSyncOp) -> Result<(), SeamError> {
+        self.syncs.push((bus_addr, len, op));
+        Ok(())
     }
 }
 

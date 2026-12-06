@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K702: stage the first-party grep. The binary is linked static because libc
+# posix_spawn refuses an interpreter image; the package is listed in
+# xtask/src/initfs.rs STATIC_SHELL_PACKAGES.
+
+[[initfs.programs]]
+package = "raven-grep"
+path = "/bin/grep"

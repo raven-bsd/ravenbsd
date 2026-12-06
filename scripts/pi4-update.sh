@@ -383,6 +383,11 @@ confirm_device() {
 }
 
 backup_target() {
+    # --dry-run is read-only: a backup is a write and must not be created when
+    # the update itself is only being planned.
+    if [ "$dry_run" -eq 1 ]; then
+        return 0
+    fi
     if [ "$backup" -eq 0 ] && [ -z "$backup_dir" ]; then
         return 0
     fi

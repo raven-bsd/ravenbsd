@@ -117,6 +117,31 @@ fn fault_in_read_buffer(address: u64, len: u64) {
     }
 }
 
+/// Fault in a user-to-kernel source buffer before an endpoint copy takes its state lock.
+///
+/// `copy_from_user` runs under the pipe/duplex state lock and its fixup reports a read fault as
+/// `EFAULT` without resolving it. A pager-backed page that has never been read, such as an
+/// openrsync `mmap`ed source file, is absent at that point; resolve each page here, in the shallow
+/// write-syscall context, so the locked copy only touches present pages. Bounded: the endpoint
+/// protocol buffers are 64 KiB, and the read path uses the same window.
+fn fault_in_source_buffer(address: u64, len: u64) {
+    const PAGE: u64 = 4096;
+    const MAX_FAULT_IN: u64 = 1 << 20;
+    if len == 0 || len > MAX_FAULT_IN {
+        return;
+    }
+    let end = address.saturating_add(len);
+    let mut page = address & !(PAGE - 1);
+    while page < end {
+        #[cfg(target_arch = "x86_64")]
+        let _ = crate::process::handle_page_fault_access(page, false);
+        // aarch64 exposes only the write-access entry; it still resolves COW before the lock.
+        #[cfg(target_arch = "aarch64")]
+        let _ = crate::process::handle_page_fault(page);
+        page = page.saturating_add(PAGE);
+    }
+}
+
 fn read(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let object = caller.handles.lock().get(handle, Rights::NONE)?.clone();
@@ -152,6 +177,7 @@ fn write(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
             return Err(Errno::EBADF);
         }
         caller.handles.lock().get(handle, Rights::WRITE)?;
+        fault_in_source_buffer(frame.rsi, frame.rdx);
         return crate::process::pipe::write(
             &end,
             raven_usercopy::UserSlice::new(frame.rsi, frame.rdx)?,
@@ -159,6 +185,7 @@ fn write(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     if let Object::Duplex(end) = object {
         caller.handles.lock().get(handle, Rights::WRITE)?;
+        fault_in_source_buffer(frame.rsi, frame.rdx);
         return crate::process::duplex::write(
             &end,
             raven_usercopy::UserSlice::new(frame.rsi, frame.rdx)?,

@@ -87,6 +87,7 @@ fn implemented_builders_are_a_subset_of_all_keys() {
         assert!(BUILDERS.contains(key), "{key}");
     }
     assert!(!IMPLEMENTED_BUILDERS.contains(&"me"));
+    assert!(IMPLEMENTED_BUILDERS.contains(&"py"));
 }
 
 #[test]

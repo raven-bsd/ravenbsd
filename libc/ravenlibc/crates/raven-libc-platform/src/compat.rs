@@ -367,10 +367,7 @@ pub fn renameat<B: SysBackend, L: Lock>(
     newdir: i32,
     to: &[u8],
 ) -> Result<(), Errno> {
-    if olddir != fcntl::AT_FDCWD || newdir != fcntl::AT_FDCWD {
-        return Err(Errno::ENOSYS);
-    }
-    platform.rename(from, to)
+    platform.renameat(olddir, from, newdir, to)
 }
 
 /// `mkdirat`.

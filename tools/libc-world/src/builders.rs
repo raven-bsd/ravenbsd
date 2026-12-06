@@ -188,6 +188,7 @@ pub fn plan(
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         "b2" => b2(package, ctx, src, build, dest, jobs),
         "go" => go_toolchain(package, ctx, src, build, dest),
+        "py" => python_package(src, build, dest, deps),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -566,10 +567,7 @@ fn cargo_app(
     for object in ["crt1.o", "crti.o", "libc.a", "crtn.o"] {
         rustflags.push_str(&format!(" -C link-arg={}", libdir.join(object).display()));
     }
-    rustflags.push_str(&format!(
-        " -C link-arg=-T{}",
-        cargo_linker(package, ctx).display()
-    ));
+    rustflags.push_str(&format!(" -C link-arg=-T{}", cargo_linker(ctx).display()));
     let target_env = ctx.triple.replace('-', "_");
     let build_step = PlannedStep::new(
         "build",
@@ -682,6 +680,100 @@ fn go_toolchain(
     Ok(steps)
 }
 
+/// A pure-Python package (`py`): install the frozen source tree into the staged target
+/// Python's site-packages with the host interpreter.
+///
+/// The target Python is the row's declared `python3` dependency. Its staged
+/// `lib/python3.X/site-packages` is the installation directory, so the files land where the
+/// target interpreter looks for them. The package's own `setup.py install` runs under the host
+/// python and only copies pure-Python files; no target code runs and no target compiler is
+/// involved. The generated console scripts use `/usr/bin/python3`, the target interpreter.
+fn python_package(
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    deps: &[(String, PathBuf)],
+) -> Result<Vec<PlannedStep>> {
+    let root = python_source_root(src);
+    if !root.join("setup.py").is_file() {
+        bail!("py-builder-no-setup: `{}` has no setup.py", root.display());
+    }
+    let site_packages = target_site_packages(deps)?;
+    std::fs::create_dir_all(build).with_context(|| format!("cannot create {}", build.display()))?;
+    let record = build.join("install-record.txt");
+    Ok(vec![PlannedStep::new(
+        "install",
+        "python3",
+        vec![
+            "setup.py".to_string(),
+            "install".to_string(),
+            format!("--root={}", dest.display()),
+            "--prefix=/usr".to_string(),
+            format!("--install-lib=/usr/{}", site_packages.display()),
+            "--no-compile".to_string(),
+            format!("--record={}", record.display()),
+        ],
+        root,
+    )])
+}
+
+/// The directory that holds a Python package's `setup.py`: the source root or its single
+/// child, because a pristine upstream may wrap the project one level down.
+fn python_source_root(src: &Path) -> PathBuf {
+    if src.join("setup.py").is_file() {
+        return src.to_path_buf();
+    }
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(src)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir() && path.join("setup.py").is_file())
+                .collect()
+        })
+        .unwrap_or_default();
+    if candidates.len() == 1 {
+        return candidates.remove(0);
+    }
+    src.to_path_buf()
+}
+
+/// The target Python's site-packages directory relative to `/usr`, from the staged
+/// `python3` dependency. A `py` row without a staged target Python cannot place its files.
+fn target_site_packages(deps: &[(String, PathBuf)]) -> Result<PathBuf> {
+    let Some((_, prefix)) = deps.iter().find(|(name, _)| name == "python3") else {
+        bail!("py-builder-missing-python3: the row needs a staged python3 dependency");
+    };
+    for lib in ["lib", "lib64"] {
+        let directory = prefix.join(lib);
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        let mut found: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.file_name()?.to_str()?;
+                (name.starts_with("python3") && path.join("site-packages").is_dir())
+                    .then(|| PathBuf::from(lib).join(name).join("site-packages"))
+            })
+            .collect();
+        found.sort();
+        match found.len() {
+            0 => continue,
+            1 => return Ok(found.remove(0)),
+            _ => bail!(
+                "py-builder-ambiguous-python3: `{}` has several site-packages trees",
+                directory.display()
+            ),
+        }
+    }
+    bail!(
+        "py-builder-no-site-packages: `{}` has no python3 site-packages tree",
+        prefix.display()
+    )
+}
+
 /// The Cargo manifest a row builds.
 ///
 /// A row whose frozen URL is `in-tree:<path>` names a tree in this repository that carries
@@ -705,17 +797,18 @@ fn cargo_manifest(package: &Package, ctx: &BuildContext, src: &Path) -> Result<P
 
 /// The link script for a Cargo row.
 ///
-/// An in-tree std program uses `xtask/brush-<arch>.ld` (TLS image and constructor arrays).
-/// Every other Cargo row keeps the generic `userland/linker/<arch>.ld` layout.
-fn cargo_linker(package: &Package, ctx: &BuildContext) -> PathBuf {
-    if package.url.starts_with("in-tree:") {
-        let std_linker = ctx
-            .root
-            .join("xtask")
-            .join(format!("brush-{}.ld", ctx.arch));
-        if std_linker.is_file() {
-            return std_linker;
-        }
+/// Every Cargo row is a std program: it carries a `PT_TLS` image (Rust `#[thread_local]`)
+/// and constructor arrays, so it links with `xtask/brush-<arch>.ld` like the in-tree
+/// userland. The generic `userland/linker/<arch>.ld` layout has no TLS segment; a std
+/// program linked with it addresses the thread control block instead of its TLS image.
+/// Architectures without the std-program script keep the generic layout.
+fn cargo_linker(ctx: &BuildContext) -> PathBuf {
+    let std_linker = ctx
+        .root
+        .join("xtask")
+        .join(format!("brush-{}.ld", ctx.arch));
+    if std_linker.is_file() {
+        return std_linker;
     }
     ctx.root
         .join("userland/linker")

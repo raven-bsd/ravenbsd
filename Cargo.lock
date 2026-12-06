@@ -1605,6 +1605,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-dma-isolation"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
+name = "raven-dma-sync"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-dmesg"
 version = "0.1.0"
 dependencies = [
@@ -1709,6 +1725,16 @@ dependencies = [
 [[package]]
 name = "raven-fb"
 version = "0.1.0"
+
+[[package]]
+name = "raven-fbconsd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-rt",
+ "raven-scheme",
+]
 
 [[package]]
 name = "raven-fdt-lite"

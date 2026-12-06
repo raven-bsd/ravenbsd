@@ -44,6 +44,7 @@ const STATIC_SHELL_PACKAGES: &[&str] = &[
     "ed",
     "man",
     "raven-date",
+    "raven-grep",
     "raven-hostname",
     "raven-ps",
     "raven-rsh",
@@ -153,7 +154,7 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
         builder.add_file(&file.path, &data, file.mode)?;
     }
     let image = builder.build();
-    verify_dynamic_payload(&image, root, arch, profile.initfs.dynamic)?;
+    verify_dynamic_payload(&image, root, arch, stages_dynamic_runtime(&profile))?;
     let output = root.join("build").join(arch.as_str()).join("initfs.img");
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)
@@ -210,6 +211,21 @@ pub(crate) fn dynamic_stage_files(arch: Arch, dynamic: bool) -> Vec<(&'static st
             format!("build/{}/ld-elf.so.1", arch.as_str()),
         ),
     ]
+}
+
+/// Whether the profile packs the dynamic loader pair into its initfs.
+///
+/// A profile can stage the pair explicitly without enabling the dynamic `/bin` userland: the
+/// release profile keeps `/bin` static for early boot but stages the dynamic add-on pair
+/// (`85-ssh.toml`) for the ssh/openrsync programs. The pair still has to be relinked from the
+/// current sources after the release purge, so a staged loader is a dynamic-runtime profile.
+pub(crate) fn stages_dynamic_runtime(profile: &Profile) -> bool {
+    profile.initfs.dynamic
+        || profile
+            .initfs
+            .files
+            .iter()
+            .any(|file| file.path == "/libexec/ld-elf.so.1")
 }
 
 fn libc_outputs(arch: Arch, dynamic: bool) -> Vec<String> {
@@ -289,7 +305,7 @@ pub(crate) fn prerequisite_plan(
     arch: Arch,
     exists: impl Fn(&str) -> bool,
 ) -> PrerequisitePlan {
-    let dynamic = profile.initfs.dynamic && build::dynamic_supported(arch);
+    let dynamic = stages_dynamic_runtime(profile) && build::dynamic_supported(arch);
     let needs_libc = brush_requested(profile, arch) || uutils_requested(profile, arch) || dynamic;
     PrerequisitePlan {
         libc: if needs_libc {
@@ -350,7 +366,7 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
         purge_release_userspace(root, arch)?;
     }
     let plan = prerequisite_plan(profile, arch, |source| root.join(source).is_file());
-    let dynamic = profile.initfs.dynamic && build::dynamic_supported(arch);
+    let dynamic = stages_dynamic_runtime(profile) && build::dynamic_supported(arch);
     let needs_libc = brush_requested(profile, arch) || uutils_requested(profile, arch) || dynamic;
     let manifest_stale = dynamic && !crate::libc_link::loader_manifest_matches(root, arch.as_str());
     let sources_stale = needs_libc && !libc_stamp_current(root, arch);

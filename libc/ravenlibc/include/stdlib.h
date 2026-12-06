@@ -87,14 +87,14 @@ unsigned long long strtoull (const char *__restrict, char **__restrict, int);
 int rand (void);
 void srand (unsigned);
 
-void *malloc (size_t);
-void *calloc (size_t, size_t);
-void *realloc (void *, size_t);
-void *reallocarray (void *, size_t, size_t);
-void free (void *);
-void free_sized (void *, size_t);
-void free_aligned_sized (void *, size_t, size_t);
-void *aligned_alloc (size_t, size_t);
+void *malloc (size_t) __noexcept;
+void *calloc (size_t, size_t) __noexcept;
+void *realloc (void *, size_t) __noexcept;
+void *reallocarray (void *, size_t, size_t) __noexcept;
+void free (void *) __noexcept;
+void free_sized (void *, size_t) __noexcept;
+void free_aligned_sized (void *, size_t, size_t) __noexcept;
+void *aligned_alloc (size_t, size_t) __noexcept;
 
 _Noreturn void abort (void);
 int atexit (void (*) (void));
@@ -126,7 +126,7 @@ size_t mbstowcs (wchar_t *__restrict, const char *__restrict, size_t);
 size_t wcstombs (char *__restrict, const wchar_t *__restrict, size_t);
 
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
-int posix_memalign (void **, size_t, size_t);
+int posix_memalign (void **, size_t, size_t) __noexcept;
 int rand_r (unsigned *);
 char *realpath (const char *__restrict, char *__restrict);
 #if defined(_GNU_SOURCE) || __BSD_VISIBLE

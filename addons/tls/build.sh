@@ -130,6 +130,20 @@ stage_sysroot() {
     cp -a libc/ravenlibc/abi/generated/include/. "$sysroot/usr/include/"
     cp build/$arch/libc.a build/$arch/crt1.o build/$arch/crti.o build/$arch/crtn.o \
         build/$arch/Scrt1.o build/$arch/rcrt1.o "$sysroot/usr/lib/"
+    # B801: the shared link needs the runtime libc so `-lc` records NEEDED libc.so.1
+    # instead of pulling libc.a into the DSO. `libc-link` builds that pair from the
+    # archive just packed; calling it here keeps the pair current for a clean
+    # checkout instead of depending on an untracked artifact from an earlier run.
+    log "libc: linking the shared loader and DSO"
+    cargo xtask libc-link --arch "$arch" >/dev/null ||
+        die "cargo xtask libc-link --arch $arch failed"
+    [ -f "build/$arch/libc.so.1" ] ||
+        die "libc-link did not produce build/$arch/libc.so.1"
+    [ -f "build/$arch/ld-elf.so.1" ] ||
+        die "libc-link did not produce build/$arch/ld-elf.so.1"
+    cp "build/$arch/libc.so.1" "$sysroot/lib/libc.so.1"
+    cp "build/$arch/ld-elf.so.1" "$sysroot/libexec/ld-elf.so.1"
+    printf 'INPUT ( libc.so.1 )\n' > "$sysroot/usr/lib/libc.so"
     for name in libdl libpthread librt; do
         if [ -f "build/$arch/stubs/$name.a" ]; then
             cp "build/$arch/stubs/$name.a" "$sysroot/usr/lib/"
@@ -159,8 +173,8 @@ configure() {
         cd "$build"
         CC=clang \
         CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector $fp_flags" \
-        LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -static -T$ld_script -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/crt1.o $sysroot/usr/lib/crti.o" \
-        "$source/Configure" "$openssl_target" no-shared no-tests no-asm no-dso no-engine no-async \
+        LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096" \
+        "$source/Configure" "$openssl_target" shared enable-pie no-tests no-asm no-dso no-engine no-async \
             no-threads no-legacy no-ssl3 no-comp \
             --prefix="$install" --openssldir="$install/ssl"
     )
@@ -174,15 +188,27 @@ build() {
     clang --target="$target" --sysroot="$sysroot" $fp_flags \
         -std=gnu11 -O1 -D__ravenbsd__=1 -D__unix__=1 \
         -c "$compat" -o "$root/build/tls/tls_compat.o"
+    # B801: the shared libraries are the product (DR-74). The library link takes
+    # Configure's `-shared` and the common LDFLAGS; the apps stay dynamic PIE with the
+    # Raven loader interpreter, so `openssl` exercises the same runtime as the SSH
+    # binaries. The static archives remain staged for the rescue qtest wrapper.
     log "build: compiling (jobs=$jobs)"
     (
         cd "$build"
         make -j"$jobs" build_sw \
-            EX_LIBS="-L$sysroot/usr/lib -lc -lclang_rt.builtins $root/build/tls/tls_compat.o $sysroot/usr/lib/crtn.o -Wl,--error-limit=0"
+            EX_LIBS="-L$sysroot/lib -L$sysroot/usr/lib -lc -lclang_rt.builtins $root/build/tls/tls_compat.o -Wl,--error-limit=0" \
+            BIN_LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o" \
+            BIN_EX_LIBS="-L$sysroot/lib -L$sysroot/usr/lib -lc -lclang_rt.builtins $root/build/tls/tls_compat.o $sysroot/usr/lib/crtn.o -Wl,--error-limit=0"
     )
     mkdir -p "$install/bin" "$install/lib" "$install/include"
     cp "$build/apps/openssl" "$install/bin/openssl"
     cp "$build/libcrypto.a" "$build/libssl.a" "$install/lib/"
+    cp "$build/libcrypto.so.3" "$build/libssl.so.3" "$install/lib/"
+    ln -sf libcrypto.so.3 "$install/lib/libcrypto.so"
+    ln -sf libssl.so.3 "$install/lib/libssl.so"
+    cp "$build/libcrypto.so.3" "$build/libssl.so.3" "$sysroot/lib/"
+    ln -sf libcrypto.so.3 "$sysroot/lib/libcrypto.so"
+    ln -sf libssl.so.3 "$sysroot/lib/libssl.so"
     cp -a "$build/include/openssl/." "$install/include/openssl/"
     # The generated include tree does not contain every public source header (for example
     # openssl/macros.h). Add the upstream public headers without clobbering generated files.
@@ -200,13 +226,13 @@ build() {
             "$root/build/tls/openssl_version_main.o" \
             "$build/apps/openssl-bin-version.o" "$build/apps/libapps.a" \
             -L"$build" -L"$sysroot/usr/lib" \
-            -lssl -lcrypto -lc -lclang_rt.builtins \
+            "$build/libssl.a" "$build/libcrypto.a" -lc -lclang_rt.builtins \
             "$root/build/tls/tls_compat.o" "$sysroot/usr/lib/crtn.o" \
             -o "$install/bin/openssl-version"
-        log "built: $install/bin/openssl $install/bin/openssl-version libcrypto.a libssl.a"
+        log "built: $install/bin/openssl $install/bin/openssl-version libcrypto.so.3 libssl.so.3 libcrypto.a libssl.a"
     else
         # The qtest wrapper uses x86 syscall registers; the aarch64 lane only needs the libraries.
-        log "built: $install/bin/openssl libcrypto.a libssl.a (aarch64; x86-only wrapper skipped)"
+        log "built: $install/bin/openssl libcrypto.so.3 libssl.so.3 libcrypto.a libssl.a (aarch64; x86-only wrapper skipped)"
     fi
 }
 

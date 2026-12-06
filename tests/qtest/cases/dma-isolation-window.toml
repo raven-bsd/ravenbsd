@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# DMA2 R04 synthetic dma-ranges on aarch64. The qtest harness always boots the UEFI image with
+# pflash firmware and AAVMF publishes no EFI DTB table (S15b), so a custom -dtb cannot reach the
+# kernel through that path. The pre step boots the Pi 4 flat image on QEMU virt with the synthetic
+# tree (docs/pi4.md) and asserts the WINDOW serial lines; a missing line fails this case before the
+# UEFI identity boot runs.
+
+name = "dma-isolation-window"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/fixtures/dma-isolation/window-proof.sh"]
+initfs = "build/fixtures/dma-isolation/initfs-aarch64.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^driver: dma class=unprotected offset=0x0 max=0xffffffffffffffff$'
+
+[[expect]]
+regex = '^dma-isolation: default class=unprotected domain=0$'
+
+[[expect]]
+regex = '^dma-isolation: require-after-hint refused EOPNOTSUPP$'
+
+[[expect]]
+regex = '^dma-isolation: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

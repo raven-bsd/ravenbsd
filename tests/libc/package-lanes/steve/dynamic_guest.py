@@ -98,12 +98,17 @@ BASE_LIBS = {
     "ld-elf.so.1",
 }
 
+# The UFS image's POSIX shell.  It has no /bin/sh link, so a row script with a
+# `#!/bin/sh` shebang has to name the shell the image actually carries.
+BASE_SHELL = "/bin/brush"
+
 # The installed app binary, or the build-tree binary when the row has no install
 # step.  These are the rows whose package installs only a build-tree artifact.
 BUILD_BIN = {
     "bzip2": "src/bzip2",
     "dnsmasq": "src/src/dnsmasq",
     "haproxy": "src/haproxy",
+    "ksh": "src/arch/ravenbsd.i386-64/bin/ksh",
     "lz4": "src/programs/lz4",
     "nginx": "src/objs/nginx",
     "onetrue-awk": "src/a.out",
@@ -132,6 +137,7 @@ COMMANDS = {
     "dash": "{bin} -c 'echo k600-dash-ok'",
     "zsh": "{bin} -c 'echo k600-zsh-ok'",
     "mksh": "{bin} -c 'echo k600-mksh-ok'",
+    "ksh": "{bin} -c 'echo k600-ksh-ok'",
     "coreutils": "{bin} --help",
     "grep": "{bin} -E root /etc/passwd",
     "sed": "{bin} -n 1p /etc/passwd",
@@ -167,6 +173,7 @@ COMMANDS = {
     "zip": "{bin} -h",
     "unzip": "{bin} -h",
     "pkgconf": "{bin} --list-all",
+    "parallel": "{bin} echo ::: a b",
     "bison": "{bin} --help",
     "flex": "{bin} --help",
     "autoconf": "{bin} --help",
@@ -176,7 +183,7 @@ COMMANDS = {
     "rsync": "echo hi > /tmp/k600-src; {bin} /tmp/k600-src /tmp/k600-dst",
     "ncurses": "{bin} -V",
     "memcached": "{bin} -h",
-    "socat": "echo hi > /tmp/k600-s; {bin} -u FILE:/tmp/k600-s FILE:/tmp/k600-d",
+    "socat": "echo hi > /tmp/k600-s; {bin} -u FILE:/tmp/k600-s CREATE:/tmp/k600-d; echo P=$?; cat /tmp/k600-d",
     "netcat-openbsd": "{bin} -h",
     "vim": "{bin} -h",
     "nano": "{bin} --help",
@@ -209,6 +216,7 @@ COMMANDS = {
     "onetrue-awk": "{bin} 'BEGIN { print \"k600-awk-ok\" }'",
     "opendoas": "{bin} -L",
     "openldap": "{bin} -x -H ldap://127.0.0.1:1 -b '' -s base < /dev/null",
+    "ripgrep": "{bin} root /etc/passwd",
     "toybox": "{bin} --help",
     "mbedtls": "{bin}",
     "mtools": "{bin} -V",
@@ -218,9 +226,9 @@ COMMANDS = {
     "iproute2": "{bin} -h",
     "libpng": "{bin} --cflags",
     "mandoc": "{bin} -h",
-    "openrsync": "{bin} -h",
+    "openrsync": "echo hi > /tmp/k600-src; {bin} /tmp/k600-src /tmp/k600-dst",
     "postfix": "{bin} -h",
-    "redis": "{bin} -h",
+    "redis": "{bin} --test-memory 1",
     "wireguard-tools": "{bin} --help",
     "fd": "{bin} -1 passwd /etc",
     "libvterm": "{bin} -h",
@@ -376,6 +384,40 @@ def shell_is_back(serial: SerialLite, start: int, timeout: int, stage: str) -> b
         return False
 
 
+def binary_command(argv: str, target: str) -> str:
+    """Attach the runtime path to the package binary, not to an earlier segment.
+
+    A compound row such as tcl writes a script and then runs it; a prefix on
+    the whole string would set the variable for the `echo` only.  Replacing
+    `{bin}` keeps the environment on the actual invocation.
+    """
+    env = "LD_LIBRARY_PATH=/lib"
+    if "{bin}" in argv:
+        return argv.replace("{bin}", f"{env} {target}")
+    return f"{env} {argv}"
+
+
+def row_command(argv: str, marker: str) -> str:
+    """Build one guest row command."""
+    return (
+        "/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
+        f"{argv}; echo K600-STATUS=$?; "
+        "/bin/dtrace -d 1; /bin/dtrace -d 2; "
+        "/bin/dtrace -r 8192; /bin/dtrace -r 128; "
+        f"echo {marker}"
+    )
+
+
+def loader_cause(segment: str) -> str | None:
+    """Return the last loader diagnostic in a row segment, if any."""
+    lines = [
+        line.strip()
+        for line in segment.splitlines()
+        if line.strip().startswith("ld-elf.so.1:")
+    ]
+    return lines[-1] if lines else None
+
+
 def shutdown(process: subprocess.Popen, serial: SerialLite) -> None:
     try:
         serial.send("/sbin/poweroff")
@@ -417,6 +459,18 @@ def script_interp(path: Path) -> str | None:
     return match.group(1) if match else None
 
 
+def script_program(path: Path) -> str | None:
+    """Return the program named after a `#!/usr/bin/env` shebang."""
+    try:
+        first = path.read_bytes().split(b"\n", 1)[0].decode("utf-8", "replace")
+    except OSError:
+        return None
+    parts = first.split()
+    if len(parts) >= 2 and parts[0].endswith("/env") and parts[0].startswith("#!"):
+        return parts[1]
+    return None
+
+
 def exec_files(folder: Path) -> list[Path]:
     if not folder.is_dir():
         return []
@@ -454,13 +508,20 @@ def find_binary(name: str) -> Path | None:
         if not base.is_dir():
             continue
         for root, dirs, files in os.walk(base):
-            dirs[:] = [d for d in dirs if d not in {".git", "target", "tests"}]
+            dirs[:] = [
+                d
+                for d in dirs
+                if d not in {".git", "target", "tests"}
+                and not (Path(root).name == "arch" and d.startswith("linux."))
+            ]
             if len(Path(root).relative_to(base).parts) > 4:
                 dirs[:] = []
             for entry in files:
                 if entry in {name, "a.out"}:
                     candidate = Path(root) / entry
-                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                    if candidate.is_file() and (
+                        is_script(candidate) or is_raven_elf(candidate)
+                    ):
                         return candidate
     return None
 
@@ -468,12 +529,12 @@ def find_binary(name: str) -> Path | None:
 def find_shared(name: str) -> Path | None:
     for base in (OUT_ROOT / name / "dest/usr/lib", OUT_ROOT / name / "dest/lib"):
         if base.is_dir():
-            for path in sorted(base.glob("*.so*")):
+            for path in sorted(base.rglob("*.so*")):
                 if path.is_file():
                     return path
     for base in (OUT_ROOT / name / "dest/usr/lib", OUT_ROOT / name / "dest/lib"):
         if base.is_dir():
-            for path in sorted(base.glob("lib{name}*.so*")):
+            for path in sorted(base.rglob("lib{name}*.so*")):
                 if path.is_file():
                     return path
     for base in (OUT_ROOT / name / "src", OUT_ROOT / name / "build"):
@@ -489,6 +550,34 @@ def find_shared(name: str) -> Path | None:
                     if candidate.is_file():
                         return candidate
     return None
+
+
+def raven_artifact(needed: list[str], interp: str | None) -> bool:
+    """Whether a built ELF belongs to the Raven target, not the host build."""
+    if "libc.so.1" in needed:
+        return True
+    if interp is not None:
+        return interp == "/libexec/ld-elf.so.1"
+    return not needed
+
+
+def read_interp(path: Path) -> str | None:
+    try:
+        output = subprocess.run(
+            ["readelf", "-l", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"Requesting program interpreter: ([^\]]+)\]", output)
+    return match.group(1) if match else None
+
+
+def is_raven_elf(path: Path) -> bool:
+    return is_elf(path) and raven_artifact(read_needed(path), read_interp(path))
 
 
 def read_needed(path: Path) -> list[str]:
@@ -508,6 +597,53 @@ def read_needed(path: Path) -> list[str]:
     ]
 
 
+def parse_runpaths(readelf_output: str) -> list[str]:
+    """Return the absolute RPATH/RUNPATH directories of one object.
+
+    The Raven loader searches a RUNPATH before the default directories and
+    chooses the first candidate name without stat-ing it (FreeBSD
+    `rtld-elf`'s `search_path`), so a library that lives only in /lib is not
+    found when the object declares RUNPATH=/usr/lib.  The matrix stages the
+    row's libraries into the directories the object itself declares.
+    """
+    dirs: list[str] = []
+    for match in re.finditer(
+        r"\((?:RUNPATH|RPATH)\)\s+Library (?:runpath|rpath): \[([^\]]*)\]",
+        readelf_output,
+    ):
+        for directory in match.group(1).split(":"):
+            directory = directory.strip()
+            if not directory.startswith("/") or "$ORIGIN" in directory:
+                continue
+            if directory not in dirs:
+                dirs.append(directory)
+    return dirs
+
+
+def read_runpaths(path: Path) -> list[str]:
+    try:
+        output = subprocess.run(
+            ["readelf", "-d", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_runpaths(output)
+
+
+def runtime_dirs(paths: list[Path]) -> list[str]:
+    """Union the RPATH/RUNPATH directories of a binary and its libraries."""
+    dirs: list[str] = []
+    for path in paths:
+        for directory in read_runpaths(path):
+            if directory not in dirs:
+                dirs.append(directory)
+    return dirs
+
+
 def lib_index() -> dict[str, Path]:
     index: dict[str, Path] = {}
     lib_dirs = ("dest/usr/lib", "dest/usr/lib64", "dest/lib", "dest/lib64")
@@ -516,7 +652,7 @@ def lib_index() -> dict[str, Path]:
             continue
         for base in (package / sub for sub in lib_dirs):
             if base.is_dir():
-                for path in base.glob("*.so*"):
+                for path in base.rglob("*.so*"):
                     if path.is_file():
                         index.setdefault(path.name, path)
         for base in (package / "src", package / "build"):
@@ -530,6 +666,14 @@ def lib_index() -> dict[str, Path]:
                     if ".so" in entry and entry.startswith("lib"):
                         index.setdefault(entry, Path(root) / entry)
     return index
+
+
+def fresh_stage_dir(path: Path) -> Path:
+    """Recreate the per-group staging directory so no stale row payload remains."""
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+    return path
 
 
 def stage_copy(source: Path, dest: Path, kind: str) -> None:
@@ -684,7 +828,7 @@ def stage_group(
     inject(image, ["put", str(sysroot / "libexec/ld-elf.so.1"), "/libexec/ld-elf.so.1", "--mode", "0755", "--parents"])
     inject(image, ["put", str(sysroot / "lib/libc.so.1"), "/lib/libc.so.1", "--mode", "0755", "--parents"])
     probe_dir = out / f"stage-{group_index}"
-    probe_dir.mkdir(parents=True, exist_ok=True)
+    fresh_stage_dir(probe_dir)
     staged: dict[str, list[str]] = {}
     stage_copy(dlopen, probe_dir / "k600-dlopen", "bin")
     inject(image, ["put", str(probe_dir / "k600-dlopen"), "/opt/k600/bin/k600-dlopen", "--mode", "0755"])
@@ -701,6 +845,7 @@ def stage_group(
             stage_copy(source, dest, "lib")
             libs, missing = collect_libs(shared, index)
             inject(image, ["put", str(dest), f"/lib/{shared.name}", "--mode", "0755", "--parents"])
+            runpath_source = [shared]
         else:
             source = row["binary"]
             dest = probe_dir / f"{name}-{source.name}"
@@ -708,12 +853,23 @@ def stage_group(
             inject(image, ["put", str(dest), f"/opt/k600/bin/{name}/{source.name}", "--mode", "0755", "--parents"])
             row["bin_path"] = f"/opt/k600/bin/{name}/{source.name}"
             libs, missing = collect_libs(source, index)
+            runpath_source = [source]
             if row["mode"] == "script":
                 interp = script_interp(source)
                 row["interp"] = interp
                 interpreter: Path | None = None
                 interp_path = interp
-                if interp is not None and interp.endswith("/perl"):
+                if interp is not None and interp.endswith("/env"):
+                    program = script_program(source)
+                    if program in {"bash", "sh"}:
+                        interpreter = find_binary("bash")
+                        interp_path = "/bin/bash"
+                    elif program == "perl":
+                        interpreter = find_binary("perl")
+                        interp_path = "/usr/bin/perl"
+                elif interp == "/bin/sh":
+                    interp_path = BASE_SHELL
+                elif interp is not None and interp.endswith("/perl"):
                     interpreter = find_binary("perl")
                     interp_path = "/usr/bin/perl"
                 elif interp is not None and interp.endswith("bash"):
@@ -736,6 +892,7 @@ def stage_group(
                     interp_libs, interp_missing = collect_libs(interpreter, index)
                     libs.extend(interp_libs)
                     missing.extend(interp_missing)
+                    runpath_source.append(interpreter)
                 row["interp_path"] = interp_path
         for lib in libs:
             dest = probe_dir / f"{name}-{lib.name}"
@@ -743,6 +900,33 @@ def stage_group(
                 continue
             stage_copy(lib, dest, "lib")
             inject(image, ["put", str(dest), f"/lib/{lib.name}", "--mode", "0755", "--parents"])
+        # The loader searches a declared RPATH/RUNPATH before /lib and takes
+        # the first candidate name without stat-ing it, so a copy at /lib only
+        # is invisible to an object whose RUNPATH is /usr/lib.  Stage the
+        # runtime into every directory the row's objects declare.
+        for directory in runtime_dirs(runpath_source + libs):
+            inject(image, ["mkdir", directory, "--parents"])
+            inject(
+                image,
+                [
+                    "put",
+                    str(sysroot / "lib/libc.so.1"),
+                    f"{directory}/libc.so.1",
+                    "--mode",
+                    "0755",
+                ],
+            )
+            for lib in libs:
+                inject(
+                    image,
+                    [
+                        "put",
+                        str(probe_dir / f"{name}-{lib.name}"),
+                        f"{directory}/{lib.name}",
+                        "--mode",
+                        "0755",
+                    ],
+                )
         row["missing_libs"] = sorted(set(missing))
         staged[name] = sorted(set(lib.name for lib in libs))
     return image, staged
@@ -822,18 +1006,13 @@ def run_group(
             if row["mode"] == "script":
                 runner = row.get("interp_path") or ""
                 target = f"{runner} {row.get('bin_path', '')}".strip()
-                argv = row["argv"].replace("{bin}", target)
+                argv = binary_command(row["argv"], target)
             elif row["mode"] == "exec":
-                argv = row["argv"].replace("{bin}", row.get("bin_path", row["argv"]))
+                argv = binary_command(row["argv"], row.get("bin_path", row["argv"]))
+            else:
+                argv = binary_command(row["argv"], "")
             marker = f"K600-DONE-{re.sub(r'[^A-Za-z0-9]', '-', name)}"
-            env = "LD_LIBRARY_PATH=/lib"
-            command = (
-                "/bin/dtrace -c; /bin/dtrace -e 1; /bin/dtrace -e 2; "
-                f"{env} {argv}; echo K600-STATUS=$?; "
-                "/bin/dtrace -d 1; /bin/dtrace -d 2; "
-                "/bin/dtrace -r 8192; /bin/dtrace -r 128; "
-                f"echo {marker}"
-            )
+            command = row_command(argv, marker)
             segment = ""
             failure = None
             try:
@@ -882,28 +1061,30 @@ def run_group(
             dtrace = [
                 line for line in segment.splitlines() if line.startswith("dtrace:")
             ]
-            results.append(
-                {
-                    "name": name,
-                    "mode": row["mode"],
-                    "probe": row.get("bin_path") or row["argv"],
-                    "argv": argv,
-                    "exit": exit_status,
-                    "status": (
-                        "pass"
-                        if exit_status == 0 and failure is None
-                        else "fail"
-                        if failure is None or failure.startswith("timeout ")
-                        else "gate-fail"
-                    ),
-                    "missing_libs": row.get("missing_libs", []),
-                    "loader_lines": len(loader),
-                    "trace": str((row_dir / "serial.trace").relative_to(out)),
-                    "loader_trace": str((row_dir / "loader-trace.txt").relative_to(out)),
-                    "dtrace": dtrace,
-                    "failure": failure,
-                }
-            )
+            cause = loader_cause(segment) if exit_status != 0 else None
+            record = {
+                "name": name,
+                "mode": row["mode"],
+                "probe": row.get("bin_path") or row["argv"],
+                "argv": argv,
+                "exit": exit_status,
+                "status": (
+                    "pass"
+                    if exit_status == 0 and failure is None
+                    else "fail"
+                    if failure is None or failure.startswith("timeout ")
+                    else "gate-fail"
+                ),
+                "missing_libs": row.get("missing_libs", []),
+                "loader_lines": len(loader),
+                "trace": str((row_dir / "serial.trace").relative_to(out)),
+                "loader_trace": str((row_dir / "loader-trace.txt").relative_to(out)),
+                "dtrace": dtrace,
+                "failure": failure,
+            }
+            if cause is not None:
+                record["cause"] = cause
+            results.append(record)
             pending.pop(0)
             if fatal is not None:
                 break

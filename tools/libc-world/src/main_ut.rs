@@ -215,6 +215,18 @@ fn package() -> Package {
 }
 
 #[test]
+fn a_placeholder_py_row_is_not_in_the_fetch_all_selection() {
+    let mut package = package();
+    package.build = "py".to_string();
+    package.version = "PLACEHOLDER".to_string();
+    assert!(!fetch_all_eligible(&package));
+    package.version = "1.7.0-1".to_string();
+    assert!(fetch_all_eligible(&package));
+    package.optional = true;
+    assert!(!fetch_all_eligible(&package));
+}
+
+#[test]
 fn a_dependency_built_in_an_earlier_invocation_is_still_staged() {
     let temp = TempDir::new("main-dep-dest");
     let arch = temp.join("x86_64");

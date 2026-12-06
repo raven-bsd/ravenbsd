@@ -1,4 +1,4 @@
-Reason: platform: the OpenBSD source assumes its headers provide the BSD types, the stdio declarations and the unveil entry point, and its Makefile does not request position-independent code for a PIE link
+Reason: platform: the OpenBSD source assumes its headers provide the BSD types, the stdio declarations and the unveil entry point, its Makefile does not request position-independent code for a PIE link, and the server branch narrows the pledge set without getpw before the receiver/sender add it
 Class: platform
 --- a/extern.h
 +++ b/extern.h
@@ -45,3 +45,10 @@ Class: platform
  CFLAGS	+= -O0 -g -W -Wall -Wextra -Wno-unused-parameter
  MANDIR	 = $(PREFIX)/man
  BINDIR	 = $(PREFIX)/bin
+--- a/main.c
++++ b/main.c
+@@ -355,3 +355,3 @@
+-		if (pledge("stdio rpath wpath cpath fattr unveil", NULL) == -1)
++		if (pledge("stdio rpath wpath cpath fattr getpw unveil", NULL) == -1)
+ 			err(EXIT_FAILURE, "pledge");
+ 		c = rsync_server(&opts, (size_t)argc, argv);

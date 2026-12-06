@@ -35,21 +35,66 @@ pub const BLOB_MEMORY_MAP: u32 = 3;
 pub const MMIO_ATTRS_DEFAULT: u32 = 0;
 
 /// `DMA_ALLOC` flag: map the buffer uncached. On x86-64 the default is coherent cached
-/// write-back and this flag selects the device attributes; aarch64 always maps DMA buffers
-/// Normal-NC (MAIR attr2), so the flag is implied there.
-pub const DMA_FLAG_NON_CACHEABLE: u32 = 1;
+/// write-back and this flag selects the device attributes; on aarch64 it selects Normal-NC
+/// (MAIR attr2) instead of the cached Normal-WB default. Contract C22.
+pub const DMA_FLAG_NON_CACHEABLE: u32 = raven_abi::syscall::DMA_FLAG_NON_CACHEABLE;
+/// `DMA_ALLOC` flag: fail with `ENOTSUP` unless the device's DMA domain is protected.
+pub const DMA_FLAG_REQUIRE_ISOLATED: u32 = raven_abi::syscall::DMA_FLAG_REQUIRE_ISOLATED;
 /// All valid `DMA_ALLOC` flags.
-pub const DMA_FLAGS_MASK: u32 = DMA_FLAG_NON_CACHEABLE;
-/// `DmaInfo.flags` bit: the kernel cannot claim DMA isolation today.
-pub const DMA_INFO_UNPROTECTED: u32 = 1;
+pub const DMA_FLAGS_MASK: u32 = raven_abi::syscall::DMA_FLAGS_MASK;
+/// `DmaInfo.flags`: the kernel cannot claim DMA isolation for this buffer.
+pub const DMA_INFO_UNPROTECTED: u32 = raven_abi::syscall::DMA_INFO_UNPROTECTED;
+/// `DmaInfo.flags`: an IOMMU enforces the device's DMA domain.
+pub const DMA_INFO_ISOLATED: u32 = raven_abi::syscall::DMA_INFO_ISOLATED;
+/// `DmaInfo.flags`: a hardware inbound window bounds the device's bus address range.
+pub const DMA_INFO_WINDOW: u32 = raven_abi::syscall::DMA_INFO_WINDOW;
+/// `DmaInfo.flags`: the buffer is cached and every transfer must be bracketed by `DMA_SYNC`.
+pub const DMA_INFO_SYNC_REQUIRED: u32 = raven_abi::syscall::DMA_INFO_SYNC_REQUIRED;
 /// Default per-process DMA budget.
 pub const DMA_PER_PROCESS_LIMIT: u64 = 64 * 1024 * 1024;
 
+/// How the hardware confines a device's DMA domain.
+///
+/// Contract C22 names exactly three classes. `Window` is a range limit, not per-device
+/// translation: the donor NetBSD `bcm2838_pcie.c` `bus_dmatag_subregion` confines the device to
+/// a 3 GiB region but gives no per-device address space; only a real IOMMU domain is `Iommu`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaIsolation {
+    /// No enforceable confinement: the device sees CPU physical addresses.
+    None,
+    /// A machine-wide hardware inbound window bounds the bus address range.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    // Built only by the aarch64 dma-ranges path.
+    Window,
+    /// A per-device IOMMU translation domain enforces the mapping.
+    Iommu,
+}
+
+impl DmaIsolation {
+    /// The single `DmaInfo.flags` isolation class for this domain.
+    pub const fn info_flag(self) -> u32 {
+        match self {
+            Self::None => DMA_INFO_UNPROTECTED,
+            Self::Window => DMA_INFO_WINDOW,
+            Self::Iommu => DMA_INFO_ISOLATED,
+        }
+    }
+
+    /// Stable text for the boot log and the qtest serial evidence.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "unprotected",
+            Self::Window => "window",
+            Self::Iommu => "isolated",
+        }
+    }
+}
+
 /// The DMA domain of a device capability.
 ///
-/// x86-64 uses the identity domain; the IOMMU (S18) ticket will introduce protected domains
-/// through the same record. On aarch64 the Pi 4 domain is derived from the live device tree's
-/// `/soc` `dma-ranges`; QEMU `virt` has no `dma-ranges` and stays identity.
+/// x86-64 uses the identity domain or a per-device VT-d domain. On aarch64 the machine domain is
+/// derived from the live device tree's `dma-ranges`; QEMU `virt` has no `dma-ranges` (and AAVMF
+/// exposes no DTB) and stays identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmaDomain {
     /// Added to physical addresses to produce bus addresses.
@@ -58,9 +103,9 @@ pub struct DmaDomain {
     pub max_bus_addr: u64,
     /// Device accesses are coherent with the CPU without cache maintenance.
     pub coherent: bool,
-    /// An IOMMU protects the device's accesses.
-    pub protected: bool,
-    /// Domain id reported through `DMA_INFO` (0 for the identity domain).
+    /// The confinement class the live hardware enforces for this domain.
+    pub isolation: DmaIsolation,
+    /// Domain id reported through `DMA_INFO` (0 for the identity and window domains).
     pub id: u16,
 }
 
@@ -69,9 +114,24 @@ pub const DMA_DOMAIN_IDENTITY: DmaDomain = DmaDomain {
     bus_offset: 0,
     max_bus_addr: u64::MAX,
     coherent: true,
-    protected: false,
+    isolation: DmaIsolation::None,
     id: 0,
 };
+
+/// Build the aarch64 machine domain from a `dma-ranges` window.
+///
+/// The window is a range limit, so the resulting class is `Window`; it is never `Iommu`. The
+/// function is compiled for the aarch64 kernel and for host unit tests of the derivation.
+#[cfg(any(target_arch = "aarch64", test))]
+fn window_domain(bus_base: u64, cpu_base: u64, size: u64) -> DmaDomain {
+    DmaDomain {
+        bus_offset: bus_base.wrapping_sub(cpu_base),
+        max_bus_addr: bus_base.saturating_add(size),
+        coherent: false,
+        isolation: DmaIsolation::Window,
+        id: 0,
+    }
+}
 
 /// The domain every allocation on this machine uses when no per-device IOMMU
 /// domain applies. Initialised to identity and replaced once by the platform
@@ -139,6 +199,14 @@ impl DmaBuffer {
         usize::try_from(index)
             .ok()
             .and_then(|index| self.frames.get(index).copied())
+    }
+
+    /// Physical address of byte `offset` inside the buffer.
+    #[cfg(target_arch = "aarch64")]
+    pub fn physical_at(&self, offset: u64) -> Option<u64> {
+        let page = offset.checked_div(frame::PAGE_SIZE)?;
+        let within = offset.checked_rem(frame::PAGE_SIZE)?;
+        self.frame_at(page)?.checked_add(within)
     }
 }
 
@@ -239,6 +307,13 @@ pub fn init() {
         memory_map: build_memory_map_blob(),
     });
     vtd::init();
+    let domain = *DMA_DOMAIN.lock();
+    kprintln!(
+        "driver: dma class={} offset=0x{:x} max=0x{:x}",
+        domain.isolation.as_str(),
+        domain.bus_offset,
+        domain.max_bus_addr
+    );
 }
 
 /// Build the boot blobs and derive the DMA domain on aarch64.
@@ -259,21 +334,22 @@ pub fn init_aarch64(gicd: u64, gicc: u64, uart: u64) {
                 }
             }
         });
-    if let Some(window) = crate::arch::aarch64::fdt::platform_dma_window() {
-        let domain = DmaDomain {
-            bus_offset: window.bus_base.wrapping_sub(window.cpu_base),
-            max_bus_addr: window.bus_base.saturating_add(window.size),
+    // aarch64 devices do not snoop the CPU cache. Even without a firmware `dma-ranges` window the
+    // identity domain is non-coherent, so a cached allocation must be bracketed by `DMA_SYNC`.
+    let domain = match crate::arch::aarch64::fdt::platform_dma_window() {
+        Some(window) => window_domain(window.bus_base, window.cpu_base, window.size),
+        None => DmaDomain {
             coherent: false,
-            protected: false,
-            id: 0,
-        };
-        *DMA_DOMAIN.lock() = domain;
-        kprintln!(
-            "driver: dma offset=0x{:x} max=0x{:x}",
-            domain.bus_offset,
-            domain.max_bus_addr
-        );
-    }
+            ..DMA_DOMAIN_IDENTITY
+        },
+    };
+    *DMA_DOMAIN.lock() = domain;
+    kprintln!(
+        "driver: dma class={} offset=0x{:x} max=0x{:x}",
+        domain.isolation.as_str(),
+        domain.bus_offset,
+        domain.max_bus_addr
+    );
     let acpi = match crate::arch::pcie::acpi_boot_blob() {
         Some(bytes) => match MemObject::from_bytes(bytes) {
             Ok(object) => Some(object),
@@ -477,6 +553,17 @@ fn overlaps(a: u64, a_end: u64, b: u64, b_len: u64) -> bool {
     a < b_end && b < a_end
 }
 
+/// Enforce `DMA_FLAG_REQUIRE_ISOLATED`: only a real per-device IOMMU domain qualifies.
+///
+/// A hardware inbound window and the identity domain both fail `ENOTSUP`; the caller must never
+/// receive a buffer it cannot have isolated.
+fn require_isolated(isolation: DmaIsolation) -> Result<(), Errno> {
+    match isolation {
+        DmaIsolation::Iommu => Ok(()),
+        DmaIsolation::None | DmaIsolation::Window => Err(Errno::ENOTSUP),
+    }
+}
+
 /// `dma_alloc(root_dev, len, align, mask_bits, flags) -> Handle`.
 pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
@@ -500,10 +587,6 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     if flags & !DMA_FLAGS_MASK != 0 {
         return Err(Errno::EINVAL);
     }
-    // aarch64 has no cache-maintenance syscall for drivers, so the kernel selects Normal-NC
-    // (MAIR attr2) for every DMA buffer regardless of the request flags.
-    #[cfg(target_arch = "aarch64")]
-    let flags = flags | DMA_FLAG_NON_CACHEABLE;
 
     #[cfg(target_arch = "x86_64")]
     let iommu = {
@@ -519,10 +602,6 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
             None => None,
         }
     };
-    #[cfg(target_arch = "x86_64")]
-    let protected = iommu.is_some();
-    #[cfg(not(target_arch = "x86_64"))]
-    let protected = false;
 
     #[cfg(target_arch = "x86_64")]
     let domain = match &iommu {
@@ -530,7 +609,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
             bus_offset: 0,
             max_bus_addr: iommu_domain.iova_end(),
             coherent: true,
-            protected: true,
+            isolation: DmaIsolation::Iommu,
             id: iommu_domain.id(),
         },
         None => *DMA_DOMAIN.lock(),
@@ -538,12 +617,18 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     #[cfg(not(target_arch = "x86_64"))]
     let domain = *DMA_DOMAIN.lock();
 
+    // Fail closed: a driver that asked for isolation never falls back to a window or identity
+    // domain, including a VT-d machine where this allocation has no device hint.
+    if flags & DMA_FLAG_REQUIRE_ISOLATED != 0 {
+        require_isolated(domain.isolation)?;
+    }
+
     let bus_limit = if mask_bits >= 64 {
         u64::MAX
     } else {
         1u64 << mask_bits
     };
-    let max_frame = if protected {
+    let max_frame = if domain.isolation == DmaIsolation::Iommu {
         u64::MAX / frame::PAGE_SIZE
     } else {
         let device_limit = domain.max_bus_addr.min(bus_limit);
@@ -575,7 +660,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
             Errno::ENOMEM
         })?;
 
-    let align_pages = if protected {
+    let align_pages = if domain.isolation == DmaIsolation::Iommu {
         1
     } else {
         align / frame::PAGE_SIZE
@@ -674,19 +759,81 @@ pub fn dma_info(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     };
     let domain = buffer.domain();
+    // Exactly one isolation class, plus the cache-coherence bit. A cached allocation on a
+    // non-coherent domain makes `DMA_SYNC` mandatory (contract C22).
+    let mut flags = domain.isolation.info_flag();
+    if !domain.coherent && buffer.flags() & DMA_FLAG_NON_CACHEABLE == 0 {
+        flags |= DMA_INFO_SYNC_REQUIRED;
+    }
     let info = DmaInfoLayout {
         bus_addr: buffer.bus_addr(),
         len: buffer.len(),
-        flags: if domain.protected {
-            0
-        } else {
-            DMA_INFO_UNPROTECTED
-        },
+        flags,
         pad: u32::from(domain.id),
     };
     let destination = UserSlice::new(frame.rsi, 24)?;
     let bytes = info.as_bytes();
     copy_to_user(destination, &bytes)?;
+    Ok(0)
+}
+
+/// Validate the `dma_sync` byte range and operation against a buffer.
+fn validate_dma_sync(buffer_len: u64, offset: u64, len: u64, op: u32) -> Result<(), Errno> {
+    let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
+    if end > buffer_len {
+        return Err(Errno::EINVAL);
+    }
+    match op {
+        raven_abi::syscall::DMA_SYNC_TO_DEVICE
+        | raven_abi::syscall::DMA_SYNC_FROM_DEVICE
+        | raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL => Ok(()),
+        _ => Err(Errno::EOPNOTSUPP),
+    }
+}
+
+/// `dma_sync(h, offset, len, op) -> 0` (raw number [`raven_abi::syscall::DMA_SYNC`], C22).
+///
+/// aarch64 cleans (`TO_DEVICE`), invalidates (`FROM_DEVICE`) or cleans and invalidates
+/// (`BIDIRECTIONAL`) the data cache over the range; x86-64 is coherent and needs a compiler
+/// barrier only.
+pub fn dma_sync(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let handle = Handle(frame.rdi as u32);
+    let offset = frame.rsi;
+    let len = frame.rdx;
+    let op = u32::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    let buffer = {
+        let handles = caller.handles.lock();
+        match handles.get(handle, Rights::READ)? {
+            Object::DmaBuffer(buffer) => Arc::clone(buffer),
+            _ => return Err(Errno::EBADF),
+        }
+    };
+    validate_dma_sync(buffer.len(), offset, len, op)?;
+    if len == 0 {
+        return Ok(0);
+    }
+    #[cfg(target_arch = "x86_64")]
+    core::sync::atomic::compiler_fence(Ordering::SeqCst);
+    #[cfg(target_arch = "aarch64")]
+    {
+        let physical = buffer.physical_at(offset).ok_or(Errno::EINVAL)?;
+        let address = frame::phys_to_virt(frame::PhysAddr(physical)) as u64;
+        // SAFETY: the validated range lies inside a live DMA buffer, whose frames are mapped
+        // Normal-WB in the kernel HHDM; the maintenance helpers align to CTR_EL0 lines and
+        // complete with `dsb sy`.
+        unsafe {
+            match op {
+                raven_abi::syscall::DMA_SYNC_TO_DEVICE => {
+                    crate::arch::aarch64::mmu::dcache_clean_range(address, len)
+                }
+                raven_abi::syscall::DMA_SYNC_FROM_DEVICE => {
+                    crate::arch::aarch64::mmu::dcache_invalidate_range(address, len)
+                }
+                _ => crate::arch::aarch64::mmu::dcache_clean_invalidate_range(address, len),
+            }
+        }
+    }
     Ok(0)
 }
 

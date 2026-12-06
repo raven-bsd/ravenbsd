@@ -1997,6 +1997,8 @@ RAVEN_1.0 {
 		umount;
 		umount2;
 		vmsplice;
+		# --- K600-LIBC foundation: Linux readahead hint ---
+		readahead;
 };
 
 RAVENprivate_1.0 {
