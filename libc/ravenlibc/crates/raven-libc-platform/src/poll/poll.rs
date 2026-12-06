@@ -191,7 +191,7 @@ pub fn poll<B: SysBackend, L: Lock>(
             // K409: the attached event is only the wake hint. The live level query must go to
             // the socket's data handle, not `poll_handle()` (which becomes the event once
             // attached), or a POLLOUT-only request never sees the socket's writable level.
-            let Some(bits) = live_readiness(backend, registration.reference.handle()) else {
+            let Some(bits) = live_bits(backend, registration.reference.handle()) else {
                 continue;
             };
             ready = ready.saturating_add(apply_bits(registration, fds, bits));
@@ -331,7 +331,7 @@ pub fn poll<B: SysBackend, L: Lock>(
                 continue;
             };
             if registration.scheme
-                && let Some(bits) = live_readiness(backend, registration.reference.handle())
+                && let Some(bits) = live_bits(backend, registration.reference.handle())
             {
                 // Only the current live directions are a verdict; a delivered event is a
                 // wake hint and may be stale.
@@ -423,7 +423,7 @@ fn apply_mask<B: SysBackend, L: Lock>(
 }
 
 /// Non-consuming readiness query for a scheme socket (`Call::Poll`, K244).
-fn live_readiness<B: SysBackend>(backend: &B, handle: Handle) -> Option<i32> {
+fn live_bits<B: SysBackend>(backend: &B, handle: Handle) -> Option<i32> {
     let mut request = [0u8; 8];
     let used = SocketRequest::Call(Call::Poll).encode(&mut request).ok()?;
     let mut response = [0u8; 16];
@@ -436,8 +436,38 @@ fn live_readiness<B: SysBackend>(backend: &B, handle: Handle) -> Option<i32> {
     }
 }
 
+/// The live level of `fd` for a scheme-backed socket, as `poll` obtains it.
+///
+/// `None` means the source has no attached notification event, so its level is the kernel
+/// event queue's and not a server answer. The Linux-personality `epoll_wait` uses this same
+/// query so a pending connection is reported exactly as `poll` reports it.
+pub fn live_readiness<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    fd: i32,
+) -> Option<super::LiveReadiness> {
+    let reference = platform.get(fd).ok()?;
+    if !reference.poll_signaled() {
+        return None;
+    }
+    let bits = live_bits(platform.backend(), reference.handle())?;
+    Some(super::LiveReadiness {
+        readable: bits & READY_READABLE != 0,
+        writable: bits & READY_WRITABLE != 0,
+        hup: bits & READY_HUP != 0,
+    })
+}
+
+/// The attached notification event that wakes a wait for `fd`, if the source has one.
+///
+/// This is the wake hint, never the readiness verdict: the caller re-queries
+/// [`live_readiness`] after the wait.
+pub fn doorbell<B: SysBackend, L: Lock>(platform: &Platform<B, L>, fd: i32) -> Option<Handle> {
+    let reference = platform.get(fd).ok()?;
+    reference.poll_signaled().then(|| reference.poll_handle())
+}
+
 /// Monotonic nanoseconds, used for the remaining poll deadline.
-fn monotonic_ns<B: SysBackend>(backend: &B) -> u64 {
+pub fn monotonic_ns<B: SysBackend>(backend: &B) -> u64 {
     // The public CLOCK_MONOTONIC is 4; the kernel seam keeps its private 0/1 encoding.
     const KERNEL_CLOCK_MONOTONIC: u32 = 1;
     let Ok(time) = backend.clock_get(KERNEL_CLOCK_MONOTONIC) else {

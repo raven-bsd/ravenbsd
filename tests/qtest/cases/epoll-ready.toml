@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-EPOLL-READY: a pending loopback connection on a listening scheme socket
+# must be reported by epoll_wait(EPOLLIN) exactly as poll(POLLIN) reports it.
+# The probe prints the measured split first (poll=1 revents=0x1 on the buggy
+# path is followed by epoll_wait=0 events=0), then fails. On the fix both the
+# poll and epoll_wait lines report one readable event.
+
+name = "epoll-ready"
+arch = "x86_64"
+profile = "server"
+timeout_secs = 300
+pre = ["timeout 900 sh tests/fixtures/epoll/build.sh"]
+initfs = "build/fixtures/epoll/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^epoll-ready: connected$'
+
+[[expect]]
+regex = '^epoll-ready: poll=1 revents=0x1$'
+
+[[expect]]
+regex = '^epoll-ready: epoll_wait=1 events=0x1$'
+
+[[expect]]
+regex = '^epoll-ready: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|epoll-ready: FAIL|failed errno'
