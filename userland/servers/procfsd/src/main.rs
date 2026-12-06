@@ -84,8 +84,16 @@ mod program {
             _mode: u32,
             ctx: &Ctx,
         ) -> HandlerResult<Opened> {
-            let file = self.fs.open(path, flags, ctx.request)?;
-            Ok(Opened::File(file))
+            match self.fs.open(path, flags, ctx.request) {
+                Ok(file) => {
+                    raven_rt::println!("procfsd: open {path:?} ok file={file}");
+                    Ok(Opened::File(file))
+                }
+                Err(error) => {
+                    raven_rt::println!("procfsd: open {path:?} err={}", error.description());
+                    Err(error.into())
+                }
+            }
         }
 
         fn read(&mut self, file: u64, _offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
@@ -115,8 +123,13 @@ mod program {
             response: &mut [u8],
             ctx: &Ctx,
         ) -> HandlerResult<CallReply> {
-            let written = self.fs.call(file, request, response, ctx.request)?;
-            Ok(CallReply::new(written))
+            match self.fs.call(file, request, response, ctx.request) {
+                Ok(written) => Ok(CallReply::new(written)),
+                Err(error) => {
+                    raven_rt::println!("procfsd: call file={file} err={}", error.description());
+                    Err(error.into())
+                }
+            }
         }
     }
 
@@ -138,6 +151,7 @@ mod program {
             }
         }
         log_started();
+        raven_rt::println!("procfsd: mounted /proc");
         let mut handler = ProcHandler {
             fs: ProcFs::new(KernelSource),
         };
