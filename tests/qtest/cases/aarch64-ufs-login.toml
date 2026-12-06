@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-AARCH64-UFS-LOGIN-R01/R03: the 0.1.0-ufs aarch64 first login must reach the brush
+# prompt and execute a real command. The ESP and the writable UFS root are the aarch64
+# build of the 0.1.0-ufs profile, the same pair K600-PROCFS used to observe the failure.
+
+name = "aarch64-ufs-login"
+arch = "aarch64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+pre = ["sh tests/fixtures/aarch64-ufs-login/stage.sh"]
+image = "build/qtest/aarch64-ufs-login-esp.img"
+boot_cmdline = "console=ttyAMA0 loglevel=info"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/aarch64-ufs-login-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \(aarch64\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(aarch64\)'
+
+[[expect]]
+regex = '^svcd: root pivoted to UFS at /$'
+
+[[expect]]
+regex = '^aarch64-ufs-login-ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|login: unable to start'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 180
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 120
+
+[[step]]
+send = "echo aarch64-ufs-login-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^aarch64-ufs-login-ok$'
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
+
+[[step]]
+wait = '^power: poweroff$'
+timeout_secs = 60
