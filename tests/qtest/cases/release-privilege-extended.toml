@@ -171,9 +171,19 @@ timeout_secs = 30
 wait = 'raven# '
 timeout_secs = 30
 
-# doas from the same non-root session: wrong password denied, then `doas id` as root.
+# doas from a real non-root session with a controlling terminal. The console getty
+# session has no controlling terminal yet, so `/dev/tty` (which OpenDoas opens with
+# RPP_REQUIRE_TTY) is the SSH server pty; `ssh -tt` is the release's non-root login path.
 [[step]]
-send = "su raven -c 'doas id'\n"
+send = "ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=password -o PubkeyAuthentication=no raven@127.0.0.1 doas id\n"
+delay_ms = 100
+
+[[step]]
+wait = "'s password: ?$"
+timeout_secs = 60
+
+[[step]]
+send = "raven\n"
 delay_ms = 100
 
 [[step]]
@@ -190,10 +200,19 @@ timeout_secs = 30
 
 [[step]]
 wait = 'raven# '
-timeout_secs = 30
+timeout_secs = 60
+
+# The correct password elevates.
+[[step]]
+send = "ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=password -o PubkeyAuthentication=no raven@127.0.0.1 doas id\n"
+delay_ms = 100
 
 [[step]]
-send = "su raven -c 'doas id'\n"
+wait = "'s password: ?$"
+timeout_secs = 60
+
+[[step]]
+send = "raven\n"
 delay_ms = 100
 
 [[step]]
@@ -210,11 +229,27 @@ timeout_secs = 30
 
 [[step]]
 wait = 'raven# '
-timeout_secs = 30
+timeout_secs = 60
 
 # The rule is `as root`: another target identity is not covered and is denied.
 [[step]]
-send = "su raven -c 'doas -u raven id; echo doas_denied=$?'\n"
+send = "ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=password -o PubkeyAuthentication=no raven@127.0.0.1 'doas -u raven id; echo doas_denied=$?'\n"
+delay_ms = 100
+
+[[step]]
+wait = "'s password: ?$"
+timeout_secs = 60
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = 'doas \([^)]*\) password: ?'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
 delay_ms = 100
 
 [[step]]
@@ -223,7 +258,7 @@ timeout_secs = 30
 
 [[step]]
 wait = 'raven# '
-timeout_secs = 30
+timeout_secs = 60
 
 [[step]]
 send = "/sbin/poweroff\n"
