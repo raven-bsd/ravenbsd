@@ -201,7 +201,7 @@ send = ". /bin/uutils-inventory\n"
 delay_ms = 100
 
 [[step]]
-wait = '^uutils: total=108 staged=32 gaps=76$'
+wait = '^uutils: total=108 staged=33 gaps=75$'
 timeout_secs = 60
 
 [[step]]
