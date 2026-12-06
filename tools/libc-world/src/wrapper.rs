@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -42,10 +43,11 @@ impl LinkMode {
 
 /// Render the `raven-cc` POSIX `sh` wrapper.
 #[must_use]
-pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
+pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode, objcopy: Option<&str>) -> String {
     let triple = triple(arch).unwrap_or_else(|| format!("{arch}-unknown-ravenbsd"));
     let link_triple = linux_triple(arch).unwrap_or_else(|| triple.clone());
     let sysroot = sysroot.display();
+    let objcopy = objcopy.unwrap_or_default();
     let shared = r#"if [ "$shared" = 1 ]; then
   SHARED_BUILTINS=
   if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
@@ -57,15 +59,10 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
   fi
   SHARED_RUNTIME=
   if [ -n "$SHARED_BUILTINS" ]; then
-    objcopy=${LLVM_OBJCOPY:-}
-    if [ -z "$objcopy" ]; then
-      toolchain=$(cd "$SYSROOT" 2>/dev/null && rustc --print sysroot 2>/dev/null || true)
-      host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
-      if [ -n "$toolchain" ] && [ -n "$host" ] && [ -x "$toolchain/lib/rustlib/$host/bin/llvm-objcopy" ]; then
-        objcopy=$toolchain/lib/rustlib/$host/bin/llvm-objcopy
-      fi
+    objcopy=${LLVM_OBJCOPY:-$OBJCOPY}
+    if [ -z "$objcopy" ] || ! "$objcopy" --help 2>/dev/null | grep -q -- '--set-symbol-visibility'; then
+      objcopy=$(command -v llvm-objcopy 2>/dev/null || true)
     fi
-    if [ -z "$objcopy" ]; then objcopy=$(command -v llvm-objcopy 2>/dev/null || true); fi
     if [ -z "$objcopy" ] || ! "$objcopy" --help 2>/dev/null | grep -q -- '--set-symbol-visibility'; then
       echo "raven-cc: llvm-objcopy with --set-symbol-visibility is required for shared links" >&2
       exit 1
@@ -136,6 +133,7 @@ fi
          TRIPLE={triple}\n\
          LINKTRIPLE={link_triple}\n\
          SYSROOT={sysroot}\n\
+         OBJCOPY={objcopy}\n\
          LOG=${{RAVEN_WORLD_LOG:-}}\n\
          COMMON=\"--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__unix=1 -D__ELF__=1{pic} -Werror=implicit-function-declaration -Werror=int-conversion -Wno-error=incompatible-pointer-types\"\n\
          LINKER=-fuse-ld=lld\n\
@@ -225,10 +223,43 @@ pub fn write_wrapper(path: &Path, arch: &str, sysroot: &Path, link: LinkMode) ->
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    fs::write(path, wrapper_script(arch, sysroot, link))
-        .with_context(|| format!("cannot write {}", path.display()))?;
+    let objcopy = host_llvm_objcopy();
+    fs::write(
+        path,
+        wrapper_script(arch, sysroot, link, objcopy.as_deref()),
+    )
+    .with_context(|| format!("cannot write {}", path.display()))?;
     set_executable(path)?;
     Ok(())
+}
+
+/// Locate the host `llvm-objcopy` from the toolchain that runs the build.
+///
+/// Package build steps run with a cleared environment, so the wrapper cannot
+/// ask rustup for its toolchain at link time. Resolve the path once here, while
+/// the build orchestrator still has its environment, and fall back to `PATH` in
+/// the wrapper when this lookup fails.
+fn host_llvm_objcopy() -> Option<String> {
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    if !sysroot.status.success() {
+        return None;
+    }
+    let host = Command::new("rustc").args(["-vV"]).output().ok()?;
+    if !host.status.success() {
+        return None;
+    }
+    let host = String::from_utf8_lossy(&host.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))?
+        .to_string();
+    let path = Path::new(String::from_utf8_lossy(&sysroot.stdout).trim())
+        .join("lib/rustlib")
+        .join(host)
+        .join("bin/llvm-objcopy");
+    path.is_file().then(|| path.display().to_string())
 }
 
 fn set_executable(path: &Path) -> Result<()> {
