@@ -210,3 +210,17 @@ fn the_page_tail_is_zero_and_not_remapped() {
         other => panic!("unexpected source: {other:?}"),
     }
 }
+
+#[test]
+fn a_file_read_is_split_at_the_capture_cap() {
+    // The libcrypto RX segment (0x447000 bytes) failed with E2BIG on the guest loader when it
+    // was requested in one `PREAD`.
+    assert_eq!(request_len(0x447000), MAX_TRANSFER);
+}
+
+#[test]
+fn a_file_read_at_the_capture_cap_is_requested_whole() {
+    assert_eq!(request_len(MAX_TRANSFER), MAX_TRANSFER);
+    assert_eq!(request_len(0x214000), 0x214000);
+    assert_eq!(request_len(0), 0);
+}
