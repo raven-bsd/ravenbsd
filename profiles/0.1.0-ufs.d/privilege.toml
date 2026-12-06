@@ -12,4 +12,4 @@
 [[initfs.programs]]
 package = "su"
 path = "/bin/su"
-mode = 0o4755
+mode = 0o755
