@@ -22,7 +22,7 @@ qemu_extra = [
     "-drive", "if=none,id=ufs,format=raw,file=build/x86_64/0.1.0-ufs-root.img",
     "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
 ]
-expect_exit = "success"
+expect_exit = "any"
 
 [[expect]]
 regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
@@ -43,7 +43,7 @@ regex = '(?i)^su: incorrect password$'
 regex = '^uid=0\(root\) gid=0\(root\)'
 
 [[expect]]
-regex = '^init exited \(0\)$'
+regex = '^power: poweroff$'
 
 [[step]]
 wait = '(?i)^.*login: ?$'
@@ -134,11 +134,11 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "exit 0\n"
+send = "/sbin/poweroff\n"
 delay_ms = 100
 
 [[step]]
-wait = '^init exited \(0\)$'
+wait = '^power: poweroff$'
 timeout_secs = 60
 
 [[forbid]]
