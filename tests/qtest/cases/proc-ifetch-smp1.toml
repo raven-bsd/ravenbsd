@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S863: the same short-lived-child exit/futex race on one CPU. Used to make the
+# syscall-return preemption deterministic while the SMP cells remain the gate.
+
+name = "proc-ifetch-smp1"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/fixtures/proc-ifetch/build.sh"]
+initfs = "build/fixtures/proc-ifetch/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-smp", "1"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 1 cpus online$'
+
+[[expect]]
+regex = '^proc-ifetch: ok rounds=300$'
+
+[[forbid]]
+regex = 'process: fault-regs'
+
+[[forbid]]
+regex = 'killed by page fault'
+
+[[forbid]]
+regex = '(?i)panic'
