@@ -87,15 +87,8 @@ fn read_into(handle: u32, offset: u64, destination: usize, len: usize) -> Result
         let remaining = len.saturating_sub(done);
         let request = request_len(remaining);
         // SAFETY: PREAD writes `request` bytes into the caller's writable mapping.
-        let result = unsafe {
-            sys::syscall4(
-                sys::PREAD,
-                handle as usize,
-                address,
-                request,
-                offset + done,
-            )
-        };
+        let result =
+            unsafe { sys::syscall4(sys::PREAD, handle as usize, address, request, offset + done) };
         if result < 0 {
             return Err(map_err(result));
         }
