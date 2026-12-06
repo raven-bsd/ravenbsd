@@ -4667,6 +4667,7 @@ dependencies = [
  "raven-abi",
  "raven-auth",
  "raven-initfs",
+ "raven-proto-fs",
  "raven-rt",
  "raven-userdb",
 ]
