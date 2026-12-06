@@ -64,6 +64,16 @@ pub trait SysBackend {
     fn read(&self, handle: Handle, buf: &mut [u8]) -> Result<usize, Errno>;
     /// Write to a handle.
     fn write(&self, handle: Handle, buf: &[u8]) -> Result<usize, Errno>;
+    /// Read from a handle at an explicit offset without moving its cursor.
+    ///
+    /// The default answers `ENOSYS`; [`RealSys`] forwards to the native `PREAD` path.
+    fn pread(&self, _handle: Handle, _buf: &mut [u8], _offset: u64) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+    /// Write to a handle at an explicit offset without moving its cursor.
+    fn pwrite(&self, _handle: Handle, _buf: &[u8], _offset: u64) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
     /// Close a handle.
     fn close(&self, handle: Handle) -> Result<(), Errno>;
     /// Close a kernel handle that is not a scheme file: an event, queue or timer.
@@ -195,6 +205,14 @@ impl SysBackend for RealSys {
 
     fn write(&self, handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
         raven_libc_sys::sys::write(handle, buf)
+    }
+
+    fn pread(&self, handle: Handle, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        raven_libc_sys::sys::pread(handle, buf, offset)
+    }
+
+    fn pwrite(&self, handle: Handle, buf: &[u8], offset: u64) -> Result<usize, Errno> {
+        raven_libc_sys::sys::pwrite(handle, buf, offset)
     }
 
     fn close(&self, handle: Handle) -> Result<(), Errno> {
@@ -813,6 +831,49 @@ impl SysBackend for FakeSys {
         }
         if let Some(entry) = world.open_files.get_mut(&file) {
             entry.cursor = end;
+        }
+        Ok(buf.len())
+    }
+
+    fn pread(&self, handle: Handle, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        self.take_fault(Fault::Read)?;
+        self.record(0x5052_4541);
+        let world = self.world.borrow();
+        let file = *world.handles.get(&handle.0).ok_or(Errno::EBADF)?;
+        let open = world.open_files.get(&file).ok_or(Errno::EBADF)?;
+        if open.kind == OfdKind::Dir {
+            return Err(Errno::EISDIR);
+        }
+        let node = world.nodes.get(&open.path).ok_or(Errno::ENOENT)?;
+        let start = usize::try_from(offset)
+            .map_err(|_| Errno::EOVERFLOW)?
+            .min(node.data.len());
+        let available = node.data.get(start..).unwrap_or(&[]);
+        let count = available.len().min(buf.len());
+        buf.get_mut(..count)
+            .ok_or(Errno::EINVAL)?
+            .copy_from_slice(available.get(..count).unwrap_or(&[]));
+        Ok(count)
+    }
+
+    fn pwrite(&self, handle: Handle, buf: &[u8], offset: u64) -> Result<usize, Errno> {
+        self.take_fault(Fault::Write)?;
+        self.record(0x5057_5249);
+        let mut world = self.world.borrow_mut();
+        let file = *world.handles.get(&handle.0).ok_or(Errno::EBADF)?;
+        let open = world.open_files.get(&file).cloned().ok_or(Errno::EBADF)?;
+        if !open.writable {
+            return Err(Errno::EBADF);
+        }
+        let start = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
+        let end = start.checked_add(buf.len()).ok_or(Errno::EOVERFLOW)?;
+        let node = world.nodes.get_mut(&open.path).ok_or(Errno::ENOENT)?;
+        if end > node.data.len() {
+            node.data.resize(end, 0);
+        }
+        match node.data.get_mut(start..end) {
+            Some(slice) => slice.copy_from_slice(buf),
+            None => return Err(Errno::EIO),
         }
         Ok(buf.len())
     }

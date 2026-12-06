@@ -136,6 +136,13 @@ BUILD_BIN = {
     "zip": "src/unix/zip",
 }
 
+# Row configuration files staged next to the package binary.  The nginx row
+# needs a real config so `-t` exercises the parser, the pid/lock files, the
+# temp paths and the listening socket, not just the usage banner.
+NGINX_FIXTURE = "tests/fixtures/package-nginx/nginx.conf"
+NGINX_CONF = "/opt/k600/bin/nginx/nginx.conf"
+ROW_CONFIGS = {"nginx": (NGINX_FIXTURE, NGINX_CONF)}
+
 # A real, documented operation for the common rows.  The default is `--help`,
 # which is a real output operation, never a bare `--version`.
 COMMANDS = {
@@ -217,7 +224,7 @@ COMMANDS = {
     "haproxy": "{bin} -v",
     "dnsmasq": "{bin} --test --conf-file=/dev/null",
     "bind9": "{bin} -h",
-    "nginx": "{bin} -h",
+    "nginx": f"{{bin}} -e stderr -v; {{bin}} -e stderr -t -c {NGINX_CONF}",
     "ldns": "{bin} --help",
     "pcre2": "{bin} --help",
     "libarchive": "{bin} --help",
@@ -944,6 +951,10 @@ def stage_group(
                     missing.extend(interp_missing)
                     runpath_source.append(interpreter)
                 row["interp_path"] = interp_path
+        config = ROW_CONFIGS.get(name)
+        if config is not None:
+            fixture, guest_path = config
+            inject(image, ["put", str(ROOT / fixture), guest_path, "--mode", "0644", "--parents"])
         for lib in libs:
             dest = probe_dir / f"{name}-{lib.name}"
             if dest.exists():
