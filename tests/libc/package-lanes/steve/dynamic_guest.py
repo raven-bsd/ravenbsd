@@ -106,7 +106,6 @@ BIN_PREF = {
     "exim": "exim",
     "fossil": "fossil",
     "iproute2": "ip",
-    "libpng": "libpng16-config",
     "mandoc": "mandoc",
     "openrsync": "openrsync",
     "postfix": "postfix",
@@ -170,6 +169,14 @@ UNBOUND_CONF = "/opt/k600/bin/unbound/unbound.conf"
 # port without starting a daemon or opening a listener.
 NSD_FIXTURE = "tests/fixtures/package-nsd/nsd.conf"
 NSD_CONF = "/opt/k600/bin/nsd/nsd.conf"
+# The libpng row runs the package's own upstream self-test: pngtest decodes
+# `pngtest.png`, encodes it again and compares the result, which is the
+# documented libpng round trip.  `libpng16-config --cflags` only prints compiler
+# flags and never loads the library.  The runner is compiled from the package
+# source against the built libpng16.a and libz.a, so the guest payload is the
+# runner plus the known image, with libc.so.1 as the only DT_NEEDED library.
+LIBPNG_PNG = "/opt/k600/bin/libpng/pngtest.png"
+LIBPNG_OUTPUT = "/tmp/k600-pngout.png"
 # Rows whose documented operation needs more than the main binary.  The
 # mosquitto probe starts the broker and drives it with both clients, so all
 # three executables and their shared libraries are staged together.
@@ -317,7 +324,7 @@ COMMANDS = {
     "exim": "{bin} -bV",
     "fossil": "{bin} help",
     "iproute2": "{bin} -h",
-    "libpng": "{bin} --cflags",
+    "libpng": f"{{bin}} -v {LIBPNG_PNG} {LIBPNG_OUTPUT}",
     "mandoc": "{bin} -h",
     "openrsync": "echo hi > /tmp/k600-src; {bin} /tmp/k600-src /tmp/k600-dst",
     "postfix": "{bin} -h",
@@ -840,8 +847,12 @@ def inject(image: Path, args: list[str]) -> None:
         raise GuestFailure("inject", (result.stderr or result.stdout).strip())
 
 
-def probe_row(name: str, index: dict[str, Path]) -> dict:
-    binary = find_binary(name)
+def probe_row(
+    name: str, index: dict[str, Path], pngtest: Path | None = None
+) -> dict:
+    # libpng installs only the `libpng16-config` tool; the decode row runs the
+    # pngtest compiled against the built library instead.
+    binary = pngtest if name == "libpng" else find_binary(name)
     if binary is not None:
         mode = "script" if is_script(binary) else "exec"
         argv = COMMANDS.get(name, "{bin} --help")
@@ -959,6 +970,48 @@ def build_http_server(out: Path) -> Path:
     return binary
 
 
+def build_pngtest(out: Path) -> tuple[Path, Path]:
+    """Compile the package's upstream pngtest against the built libpng16.
+
+    The row acceptance is a real decode/round trip, so the probe is the
+    package's own `pngtest` and its known image.  The link is static against the
+    built `libpng16.a` and zlib's `libz.a`; the guest therefore needs only the
+    base `libc.so.1`, and no host libpng can be picked up.
+    """
+    source = OUT_ROOT / "libpng/src/pngtest.c"
+    image = OUT_ROOT / "libpng/src/pngtest.png"
+    include = OUT_ROOT / "libpng/dest/usr/include"
+    library = OUT_ROOT / "libpng/dest/usr/lib/libpng16.a"
+    zlib_include = OUT_ROOT / "zlib/dest/usr/include"
+    zlib_library = OUT_ROOT / "zlib/dest/usr/lib/libz.a"
+    for path in (source, image, include, library, zlib_include, zlib_library):
+        if not path.exists():
+            raise GuestFailure("pngtest-build", f"missing {path}")
+    binary = out / "pngtest"
+    wrapper = OUT_ROOT / "bin/raven-cc"
+    result = subprocess.run(
+        [
+            str(wrapper),
+            "-O2",
+            "-I",
+            str(include),
+            "-I",
+            str(zlib_include),
+            str(source),
+            str(library),
+            str(zlib_library),
+            "-o",
+            str(binary),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise GuestFailure("pngtest-build", (result.stderr or result.stdout)[-2000:])
+    return binary, image
+
+
 def stage_group(
     out: Path,
     group_index: int,
@@ -967,6 +1020,7 @@ def stage_group(
     index: dict[str, Path],
     dlopen: Path,
     httpd: Path,
+    pngtest_png: Path | None,
 ) -> tuple[Path, dict[str, list[str]]]:
     image = out / f"root-group-{group_index}.img"
     shutil.copyfile(base_disk, image)
@@ -1012,6 +1066,15 @@ def stage_group(
             stage_copy(source, dest, "script" if row["mode"] == "script" else "bin")
             inject(image, ["put", str(dest), f"/opt/k600/bin/{name}/{source.name}", "--mode", "0755", "--parents"])
             row["bin_path"] = f"/opt/k600/bin/{name}/{source.name}"
+            if name == "libpng":
+                if pngtest_png is None:
+                    raise GuestFailure(
+                        "pngtest-stage", "the pngtest image was not built"
+                    )
+                inject(
+                    image,
+                    ["put", str(pngtest_png), LIBPNG_PNG, "--mode", "0644", "--parents"],
+                )
             libs, missing = collect_libs(source, index)
             runpath_source = [source]
             for tool in row.get("tools", []):
@@ -1405,7 +1468,12 @@ def main(argv: list[str]) -> int:
                 if row.get("status") in ("pass", "fail", "deferred-artifact"):
                     done_rows[row["name"]] = row
         built = [name for name in built if name not in done_rows]
-    rows = [probe_row(name, index) for name in built]
+    # The pngtest runner needs the built libpng and zlib package trees, so it is
+    # only compiled when the libpng row is selected.
+    pngtest = pngtest_png = None
+    if "libpng" in built:
+        pngtest, pngtest_png = build_pngtest(out)
+    rows = [probe_row(name, index, pngtest) for name in built]
     groups = group_rows(rows, args.rows_per_group, args.max_group_mb * 1024 * 1024)
 
     matrix: list[dict] = list(done_rows.values())
@@ -1429,7 +1497,14 @@ def main(argv: list[str]) -> int:
         )
         try:
             image, staged = stage_group(
-                group_dir, group_index, Path(args.disk), group, index, dlopen, httpd
+                group_dir,
+                group_index,
+                Path(args.disk),
+                group,
+                index,
+                dlopen,
+                httpd,
+                pngtest_png,
             )
         except GuestFailure as error:
             for row in group:
