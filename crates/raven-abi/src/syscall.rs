@@ -329,6 +329,47 @@ pub const PROC_SET_PERSONALITY: usize = 0x34;
 /// matches downstream stay intact.
 pub const PROC_UMASK: usize = 0x47;
 
+/// `proc_setsid() -> sid` (raw 0x37).
+///
+/// Creates a new session with the caller as its leader: the process group and session ids both
+/// become the caller's pid and the caller's controlling terminal is cleared. A process-group
+/// leader cannot create a session (`EPERM`). A raw constant, not a [`Syscall`] variant, so
+/// existing exhaustive matches downstream stay intact. The caller then acquires its session
+/// terminal with [`PROC_CTTY_SET`].
+pub const PROC_SETSID: usize = 0x37;
+
+/// `proc_ctty_set(handle) -> 0` (raw 0x1e0, native `TIOCSCTTY`).
+///
+/// Acquires the terminal open file `handle` as the calling session leader's controlling
+/// terminal and records the session and foreground process group. `handle` must name a live
+/// tty scheme file and the caller's session id must be its pid. Errors: `EBADF` for a non-file
+/// handle, `ENOTTY` when the file is not a tty, `EPERM` for a non-leader or an already-owned
+/// different terminal, `EBUSY` when the terminal belongs to another session. A raw constant,
+/// not a [`Syscall`] variant.
+pub const PROC_CTTY_SET: usize = 0x1e0;
+
+/// `proc_ctty_get(handle, out: *mut i32) -> 0` (raw 0x1e1, native `tcgetpgrp`).
+///
+/// Writes the foreground process group of the terminal `handle` to `out`. A non-root caller
+/// must be in the terminal's session (`ENOTTY` otherwise). A raw constant, not a [`Syscall`]
+/// variant.
+pub const PROC_CTTY_GET: usize = 0x1e1;
+
+/// `proc_ctty_set_fg(handle, pgrp: i32) -> 0` (raw 0x1e2, native `tcsetpgrp`).
+///
+/// Makes `pgrp` (zero means the caller's group) the foreground process group of the terminal
+/// `handle`. The caller must be in the terminal's session, the group must exist in that
+/// session, and a non-root caller already in the foreground may not change it (`EPERM`). A raw
+/// constant, not a [`Syscall`] variant.
+pub const PROC_CTTY_SET_FG: usize = 0x1e2;
+
+/// `proc_ctty_handle() -> handle` (raw 0x1e3).
+///
+/// Returns a new handle for the calling session's controlling terminal, the object `/dev/tty`
+/// names. The session keeps the terminal alive; `ENXIO` when the session has no controlling
+/// terminal. A raw constant, not a [`Syscall`] variant.
+pub const PROC_CTTY_HANDLE: usize = 0x1e3;
+
 /// `proc_creation_context(request: Handle, mode: u32, out: *mut Context, len: usize) -> 0` (raw 0x83).
 ///
 /// Returns the kernel-authenticated creation context of the scheme request the caller is serving.

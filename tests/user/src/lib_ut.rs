@@ -207,7 +207,10 @@ fn su_environment_and_command_arguments_are_stable() {
     let options = su::parse_args(["-c", "id", "root"]).expect("parse");
     assert_eq!(options.user, "root");
     assert_eq!(options.command, Some("id"));
-    assert_eq!(su::shell_arguments(&options), vec!["-c", "id"]);
+    assert_eq!(
+        su::shell_arguments("/bin/brush", &options),
+        vec!["/bin/brush", "-c", "id"]
+    );
     let environment = su::environment(root, false);
     assert!(environment.contains(&"HOME=/root".to_string()));
     assert!(environment.contains(&"SHELL=/bin/brush".to_string()));

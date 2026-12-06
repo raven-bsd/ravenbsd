@@ -123,11 +123,16 @@ pub fn environment(user: &PasswdEntry, login: bool) -> Vec<String> {
 }
 
 /// The arguments passed to the shell for this command.
+///
+/// The first element is the child `argv[0]`: `raven_rt::spawn` uses the first argument as the
+/// child program name and does not prepend the shell path itself (`userland/rt/src/spawn.rs`,
+/// `command_name`). Omitting it made the shell treat `-c` as its own name and the command as a
+/// script file to source (`brush: error: failed to source file: id`).
 #[must_use]
-pub fn shell_arguments<'a>(options: &'a Options<'a>) -> Vec<&'a str> {
+pub fn shell_arguments<'a>(shell: &'a str, options: &'a Options<'a>) -> Vec<&'a str> {
     match options.command {
-        Some(command) => alloc::vec!["-c", command],
-        None => Vec::new(),
+        Some(command) => alloc::vec![shell, "-c", command],
+        None => alloc::vec![shell],
     }
 }
 

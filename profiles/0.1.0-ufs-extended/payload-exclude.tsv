@@ -11,4 +11,12 @@
 # error (stale list), and any other conflicting file still fails the merge.
 #
 # path<TAB>reason
+#
+# A row may instead name a whole package when its build tree must not be merged.
+# `lua` qualified in K600-127 but its build row has an empty install tree and no
+# install step in `make.log`; staging zero files is refused, so the package is
+# left out of the payload while its green qualification stays recorded in
+# initial-green.tsv. The exclusion that matches nothing is still a hard error.
 /usr/share/info/dir	install-info regenerates the info index; no package owns it
+/usr/libexec/rmt	cpio and tar ship different rmt helpers at one path; the RC1 payload uses neither
+lua	K600-127 green row, but the build produced an empty install tree with no install step

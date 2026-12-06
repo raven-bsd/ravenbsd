@@ -1396,6 +1396,8 @@ fn an_object_image_is_not_staged_through_a_second_full_copy() {
         |_| Err(SpawnError::NotFound),
         "/child",
         &options(&["/child"], &[]),
+        b"/",
+        &[],
         None,
         &mut mock,
     )
@@ -1426,6 +1428,8 @@ fn an_object_image_read_failure_closes_the_object_without_a_child() {
         |_| Err(SpawnError::NotFound),
         "/child",
         &options(&[], &[]),
+        b"/",
+        &[],
         None,
         &mut mock,
     )
@@ -1458,6 +1462,8 @@ fn a_truncated_object_image_fails_closed() {
         |_| Err(SpawnError::NotFound),
         "/child",
         &options(&[], &[]),
+        b"/",
+        &[],
         None,
         &mut mock,
     )
@@ -1477,6 +1483,8 @@ fn an_object_image_over_the_bound_is_rejected_before_any_object() {
         |_| Err(SpawnError::NotFound),
         "/child",
         &options(&[], &[]),
+        b"/",
+        &[],
         None,
         &mut mock,
     )
@@ -1499,6 +1507,8 @@ fn an_object_image_applies_credentials_with_the_same_open_handle() {
         },
         "/child",
         &options(&["/child"], &[]),
+        b"/",
+        &[],
         Some((FILE, false)),
         &mut mock,
     )
@@ -1530,6 +1540,60 @@ fn an_object_image_applies_credentials_with_the_same_open_handle() {
 }
 
 #[test]
+fn a_file_image_spawn_carries_cwd_fdmap_and_exec_credential() {
+    let image = child_elf(false, false);
+    let mut mock = object_mock();
+    let child = spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&["/child"], &[]),
+        b"/home/raven",
+        &[SpawnFd {
+            fd: 1,
+            handle: FILE.0,
+            kind: 3,
+            status: 1,
+            event: 0,
+        }],
+        Some((FILE, false)),
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: FILE.0,
+    }));
+    let exec = calls
+        .iter()
+        .position(|call| matches!(call, Call::ExecCred { .. }))
+        .expect("the opened image is the exec credential source");
+    assert_eq!(
+        calls[exec],
+        Call::ExecCred {
+            proc: CHILD.0,
+            file: FILE.0,
+            nosuid: false,
+        }
+    );
+    let thread = calls
+        .iter()
+        .position(|call| matches!(call, Call::ThreadCreate { .. }))
+        .expect("first thread");
+    assert!(exec < thread, "credentials must precede the first thread");
+    let stack = mock.image.borrow();
+    assert!(
+        stack
+            .windows(b"/home/raven".len())
+            .any(|word| word == b"/home/raven"),
+        "the child cwd must reach the stack image"
+    );
+}
+
+#[test]
 fn an_object_image_keeps_the_copy_tail_and_bss_zero_pages() {
     let image = child_elf(false, true);
     let mut mock = object_mock();
@@ -1539,6 +1603,8 @@ fn an_object_image_keeps_the_copy_tail_and_bss_zero_pages() {
         |_| Err(SpawnError::NotFound),
         "/child",
         &options(&[], &[]),
+        b"/",
+        &[],
         None,
         &mut mock,
     )

@@ -25,6 +25,9 @@
 #   --results DIR      libc-world result rows (default the K600-122 full-gate rows)
 #   --jobs N           parallel package builds (default 3)
 #   --seed-green FILE  initial green candidate file
+#   --doas-src PATH    OpenDoas binary from the K600 package lane (default:
+#                      ${K600_LANE_OUT:-/media/bo/Rustworx/work/k600-build}/<arch>/
+#                      opendoas/dest/usr/bin/doas)
 #   --candidate SHA    candidate recorded in the manifest
 #
 # Exit codes: 0 pass; 1 a builder rule failed (the message names the package,

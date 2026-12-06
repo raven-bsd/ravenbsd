@@ -6,12 +6,14 @@ One cell runs, on the exact extended image:
 
 1. `payload`  - every staged package file is present in the raw UFS root with the
    exact bytes the package built;
-2. `s786`     - the existing 0.1.0 UFS release gate (boot, UFS read-write mount,
+2. `privilege`- the exact setuid inventory (`/bin/su`, `/bin/doas`), their modes,
+   the `/etc/doas.conf` mode and rule, and the absence of any other setuid file;
+3. `s786`     - the existing 0.1.0 UFS release gate (boot, UFS read-write mount,
    brush login, session, host SSH command, wrong-password refusal, clean
    poweroff, DR-72 budget on KVM), unmodified;
-3. `trace`    - the K600-124 DTrace cell (finite syscall trace with entry,
+4. `trace`    - the K600-124 DTrace cell (finite syscall trace with entry,
    return and errno, read to completion, invalid-probe negative control);
-4. `installed`- the K600-123 `--installed` smoke for the staged set, from the
+5. `installed`- the K600-123 `--installed` smoke for the staged set, from the
    image's installed paths (never SSH-copied results).
 
 The stage verdicts and every artifact path land in `cell-<arch>-<accel>-smpN.json`.
@@ -224,6 +226,107 @@ def read_manifest(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+def _ufs_tool_argv(tool: Path, disk: Path, ufs_size: int, *rest: str) -> list[str]:
+    return [str(tool), "--offset", str(ROOT_IN_DISK_OFFSET), "--size", str(ufs_size),
+            str(disk), *rest]
+
+
+def ufs_stat(tool: Path, disk: Path, ufs_size: int, path: str) -> tuple[str, int, int, int]:
+    """One no-follow stat from the built image: (type, mode, uid, gid)."""
+    completed = subprocess.run(
+        _ufs_tool_argv(tool, disk, ufs_size, "stat", "--no-follow", path),
+        capture_output=True, text=True,
+    )
+    if completed.returncode != 0:
+        raise GateFailure(
+            "privilege",
+            f"cannot stat {path} in the image: {completed.stderr.strip()}",
+        )
+    fields = completed.stdout.split()
+    attributes = {}
+    for field in fields[1:]:
+        if "=" in field:
+            key, value = field.split("=", 1)
+            attributes[key] = value
+    try:
+        return fields[0], int(attributes["mode"], 8), int(attributes["uid"]), int(attributes["gid"])
+    except (KeyError, ValueError) as error:
+        raise GateFailure("privilege", f"unexpected stat output for {path}: {completed.stdout!r}") from error
+
+
+def ufs_list(tool: Path, disk: Path, ufs_size: int, path: str) -> list[str]:
+    completed = subprocess.run(
+        _ufs_tool_argv(tool, disk, ufs_size, "list", path),
+        capture_output=True, text=True,
+    )
+    if completed.returncode != 0:
+        raise GateFailure(
+            "privilege", f"cannot list {path} in the image: {completed.stderr.strip()}"
+        )
+    return [line for line in completed.stdout.splitlines() if line]
+
+
+def setuid_inventory(tool: Path, disk: Path, ufs_size: int) -> list[tuple[str, int]]:
+    """Every setuid file in the image, measured, not asserted from the staging tree."""
+    found: list[tuple[str, int]] = []
+
+    def walk(path: str) -> None:
+        for name in ufs_list(tool, disk, ufs_size, path):
+            child = f"/{name}" if path == "/" else f"{path}/{name}"
+            kind, mode, _uid, _gid = ufs_stat(tool, disk, ufs_size, child)
+            if mode & 0o4000:
+                found.append((child, mode))
+            if kind == "directory":
+                walk(child)
+
+    walk("/")
+    return found
+
+
+def verify_privilege(root: Path, tool: Path, disk: Path, ufs_size: int) -> dict:
+    """Assert the exact setuid set, its modes/owners and the doas policy."""
+    expected = {
+        "/bin/su": (0o4755, 0, 0),
+        "/bin/doas": (0o4755, 0, 0),
+        "/etc/doas.conf": (0o600, 0, 0),
+    }
+    measured = {}
+    for path, (mode, uid, gid) in expected.items():
+        kind, actual_mode, actual_uid, actual_gid = ufs_stat(tool, disk, ufs_size, path)
+        if kind != "file":
+            raise GateFailure("privilege", f"{path} is a {kind}, not a regular file")
+        if (actual_mode, actual_uid, actual_gid) != (mode, uid, gid):
+            raise GateFailure(
+                "privilege",
+                f"{path} is mode {oct(actual_mode)} {actual_uid}:{actual_gid}, "
+                f"expected {oct(mode)} {uid}:{gid}",
+            )
+        measured[path] = {"mode": oct(actual_mode), "uid": actual_uid, "gid": actual_gid}
+
+    completed = subprocess.run(
+        _ufs_tool_argv(tool, disk, ufs_size, "cat", "/etc/doas.conf"),
+        capture_output=True, text=True,
+    )
+    if completed.returncode != 0:
+        raise GateFailure("privilege", f"cannot read /etc/doas.conf: {completed.stderr.strip()}")
+    rules = [line.strip() for line in completed.stdout.splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    if rules != ["permit persist raven as root"]:
+        raise GateFailure("privilege", f"/etc/doas.conf rules are {rules!r}, expected the "
+                                        "single `permit persist raven as root` rule")
+
+    inventory = setuid_inventory(tool, disk, ufs_size)
+    paths = sorted(path for path, _mode in inventory)
+    if paths != ["/bin/doas", "/bin/su"]:
+        raise GateFailure(
+            "privilege",
+            f"setuid inventory is {inventory!r}, expected exactly /bin/su and /bin/doas",
+        )
+    log(f"privilege: {measured}, setuid inventory {inventory}")
+    return {"modes": measured, "setuid": [{"path": path, "mode": oct(mode)} for path, mode in inventory],
+            "doas_rules": rules}
+
+
 def installed_selection(root: Path, staged: list[str]) -> list[tuple[str, list[str]]]:
     runner = root / "tests" / "packages" / "run.py"
     try:
@@ -285,6 +388,9 @@ def main(argv: list[str]) -> int:
         require_inputs([tool], "payload")
         verify_payload(tool, disk, manifest["ufs_size"], staged)
         cell["stages"]["payload"] = {"status": "pass", "files": len(staged)}
+
+        privilege = verify_privilege(root, tool, disk, manifest["ufs_size"])
+        cell["stages"]["privilege"] = {"status": "pass", **privilege}
 
         # Boot a private copy of the ESP: another lane may be qualifying the same
         # built image at the same time, and QEMU takes a write lock on the file.

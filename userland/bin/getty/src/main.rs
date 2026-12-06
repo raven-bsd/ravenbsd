@@ -74,25 +74,29 @@ mod program {
             let options = SpawnOptions { args, env };
             // The console scheme reports an idle read as EAGAIN; give the shell a pty slave
             // whose read waits for the writer and forward console input into the master.
-            if let Ok(pair) = PtyPair::open()
-                && let Ok(_relay) = raven_rt::thread::spawn(
-                    forward_console_to_pty,
-                    pair.master().0 as usize,
-                    RELAY_STACK,
-                )
+            let Ok(pair) = PtyPair::open() else {
+                // A profile without the pty service keeps the pre-S211 direct console session
+                // instead of failing to start the shell; say so on the console.
+                raven_rt::eprintln!("getty: pty unavailable; console stdin is the session");
+                return spawn_wait(&self.initfs, shell, &options);
+            };
+            // The session leader acquires the session pty as its controlling terminal, so the
+            // shell and every program it starts resolve /dev/tty to the same terminal. This is
+            // the donor `login_tty` order (setsid, TIOCSCTTY) with the session parent as the
+            // leader; `posix_spawn` children stay in the parent session and inherit the ctty.
+            if raven_rt::spawn::setsid().is_err()
+                || raven_rt::spawn::ctty_set(pair.slave()).is_err()
             {
-                let process = spawn_shell(&self.initfs, shell, &options, pair.slave())
-                    .map_err(|_| SessionError)?;
-                let mut code = 0i32;
-                let waited = RtSys.proc_wait(process, &mut code);
-                let _ = raven_rt::handle_close(process);
-                // `pair` and `_relay` stay alive until the shell has exited.
-                return waited.map(|()| code).map_err(|_| SessionError);
+                raven_rt::eprintln!("getty: cannot make the session pty the controlling terminal");
+                return Err(SessionError);
             }
-            // A profile without the pty service keeps the pre-S211 direct console session
-            // instead of failing to start the shell; say so on the console.
-            raven_rt::eprintln!("getty: pty unavailable; console stdin is the session");
-            spawn_wait(&self.initfs, shell, &options)
+            // The session pty owns echo for the shell; a program that reads `/dev/tty`
+            // disables it on the same terminal. The console is only the byte transport, so its
+            // own echo must stay off or a password typed at `doas` would be printed by consd.
+            self.console.set_echo(false);
+            let result = self.run_pty_shell(&pair, shell, &options);
+            self.console.set_echo(true);
+            result
         }
 
         fn account(&mut self, username: &str) -> Option<Account> {
@@ -103,6 +107,42 @@ mod program {
                     home: entry.home.clone(),
                     shell: entry.shell.clone(),
                 })
+        }
+    }
+
+    impl ConsoleSession {
+        /// Run the session shell on `pair`; the caller owns the console echo state.
+        fn run_pty_shell(
+            &self,
+            pair: &PtyPair,
+            shell: &str,
+            options: &SpawnOptions<'_>,
+        ) -> Result<i32, SessionError> {
+            let relay = raven_rt::thread::spawn(
+                forward_console_to_pty,
+                pair.master().0 as usize,
+                RELAY_STACK,
+            );
+            if relay.is_err() {
+                raven_rt::eprintln!("getty: cannot start the console relay");
+                return Err(SessionError);
+            }
+            let output = raven_rt::thread::spawn(
+                forward_pty_to_console,
+                pair.master().0 as usize,
+                RELAY_STACK,
+            );
+            if output.is_err() {
+                raven_rt::eprintln!("getty: cannot start the session output relay");
+                return Err(SessionError);
+            }
+            let process = spawn_shell(&self.initfs, shell, options, pair.slave())
+                .map_err(|_| SessionError)?;
+            let mut code = 0i32;
+            let waited = RtSys.proc_wait(process, &mut code);
+            let _ = raven_rt::handle_close(process);
+            // `pair`, `relay` and `output` stay alive until the shell has exited.
+            waited.map(|()| code).map_err(|_| SessionError)
         }
     }
 
@@ -120,6 +160,9 @@ mod program {
         let Ok(console) = Console::open() else {
             return 1;
         };
+        // A previous getty may have exited with the console echo off; restore the prompt state
+        // before the first `login:` read, then the session pty owns echo while the shell runs.
+        console.set_echo(true);
         let Ok(initfs) = raven_rt::sys::map_initfs_verified() else {
             return 1;
         };
@@ -192,6 +235,40 @@ mod program {
                 spawn_image_with_fdmap(&image, path, options, &meta, &mut RtSys)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Copy bytes written to the session pty back to the console.
+    ///
+    /// The shell's stdout and stderr are the console, but a program that opens `/dev/tty`
+    /// (OpenDoas) writes its prompt and diagnostics to the session terminal. The pty slave's
+    /// output arrives on the master; getty owns the pair, so it forwards it to the console.
+    fn forward_pty_to_console(argument: usize) {
+        let Ok(raw) = u32::try_from(argument) else {
+            return;
+        };
+        let Ok(console) = Console::open() else {
+            return;
+        };
+        let master = Handle(raw);
+        let mut buffer = [0u8; 256];
+        loop {
+            match raven_rt::sys::read(master, &mut buffer) {
+                Ok(0) => return,
+                Ok(count) => {
+                    let Some(chunk) = buffer.get(..count) else {
+                        return;
+                    };
+                    if console.write(chunk).is_err() {
+                        return;
+                    }
+                }
+                Err(raven_abi::errno::Errno::EAGAIN) => {
+                    let _ = raven_rt::nanosleep(10_000_000);
+                }
+                Err(raven_abi::errno::Errno::EINTR) => {}
+                Err(_) => return,
+            }
         }
     }
 

@@ -380,7 +380,12 @@ class MergeReport:
 
 
 def read_exclusions(path: Path) -> dict[str, str]:
-    """Read `path<TAB>reason` rows for payload files that no package owns."""
+    """Read `item<TAB>reason` rows for payload files and packages that are not staged.
+
+    A row whose item starts with `/` names a payload file no package owns. A row without a
+    slash names a whole package whose build tree must not be merged (an empty install tree
+    cannot be staged). Every item must match something or the list is stale.
+    """
     rows: dict[str, str] = {}
     if not path.is_file():
         return rows
@@ -388,8 +393,8 @@ def read_exclusions(path: Path) -> dict[str, str]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != 2 or not fields[0].startswith("/") or not fields[1].strip():
-            raise BuilderError(f"{path}:{number}: expected `/path<TAB>reason`")
+        if len(fields) != 2 or not fields[0].strip() or not fields[1].strip():
+            raise BuilderError(f"{path}:{number}: expected `/path<TAB>reason` or `package<TAB>reason`")
         if fields[0] in rows:
             raise BuilderError(f"{path}:{number}: duplicate exclusion {fields[0]}")
         rows[fields[0]] = fields[1].strip()
@@ -408,6 +413,9 @@ def merge_packages(build_tree: Path, arch: str, names: list[str], payload_root: 
     owner: dict[str, str] = {}
 
     for name in sorted(names):
+        if name in excluded:
+            used.add(name)
+            continue
         source = build_tree / arch / name / "dest"
         if not source.is_dir():
             raise BuilderError(f"package `{name}` has no installed tree at {source}")
@@ -552,10 +560,45 @@ def sha256_file(path: Path) -> str:
 ROOT_IN_DISK_OFFSET = 34 * 512
 PROFILE = "0.1.0-ufs-extended"
 SPEC = Path("profiles") / PROFILE / "rootfs.toml"
+PRIVILEGE_DIR = Path("build") / "rc1" / "privilege"
+DOAS_MODE = 0o4755
 
 
 def log(message: str) -> None:
     print(f"rc1: {message}", flush=True)
+
+
+def stage_privilege_tool(root: Path, doas_src: Path) -> dict:
+    """Stage the read-only OpenDoas package input with its setuid install mode.
+
+    The binary is the pinned OpenDoas 6.8.2 package artifact built by the existing K600
+    package lane; the package tree installs it `0o4755` (OpenBSD `usr.bin/doas/Makefile`,
+    `BINMODE=4555`). The extended profile stages this file at `/bin/doas` with the same
+    mode, so the stager's mode is what the image build carries.
+    """
+    source = Path(doas_src)
+    if not source.is_file():
+        raise BuilderError(
+            f"OpenDoas binary {source} is missing; build it with "
+            "`sh tests/libc/package-lanes/steve/build.sh opendoas`"
+        )
+    data = source.read_bytes()
+    if not data:
+        raise BuilderError(f"OpenDoas binary {source} is empty")
+    destination = root / PRIVILEGE_DIR / "doas"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+    os.chmod(destination, DOAS_MODE)
+    staged = stat.S_IMODE(destination.stat().st_mode)
+    if staged != DOAS_MODE:
+        raise BuilderError(
+            f"staged {destination} is {oct(staged)}, expected {oct(DOAS_MODE)}"
+        )
+    return {
+        "path": destination.relative_to(root).as_posix(),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "mode": oct(DOAS_MODE)[2:],
+    }
 
 
 def run(argv: list[str], root: Path, log_path: Path | None = None) -> None:
@@ -597,6 +640,18 @@ def find_prjmgmt(root: Path) -> Path:
         if (candidate / "Makefile").is_file():
             return candidate
     raise BuilderError("cannot locate ravenbsd-prjmgmt; pass --prjmgmt")
+
+
+def default_doas_source(arch: str) -> Path:
+    """The OpenDoas binary the K600 package lane leaves in its build tree.
+
+    `tests/libc/package-lanes/steve/build.sh` builds one package into
+    `K600_LANE_OUT` (default `/media/bo/Rustworx/work/k600-build`) and keeps the
+    installed tree, so the extended stager consumes that read-only artifact
+    instead of rebuilding or modifying the package lane.
+    """
+    lane = os.environ.get("K600_LANE_OUT") or "/media/bo/Rustworx/work/k600-build"
+    return Path(lane) / arch / "opendoas" / "dest" / "usr" / "bin" / "doas"
 
 
 def build_packages(root: Path, args, names: list[str], log_dir: Path) -> None:
@@ -652,14 +707,20 @@ def stage(args) -> int:
 
     out = (root / args.out).resolve() if not Path(args.out).is_absolute() else Path(args.out)
     results = (root / args.results).resolve() if not Path(args.results).is_absolute() else Path(args.results)
+    excluded = read_exclusions(root / "profiles" / PROFILE / "payload-exclude.tsv")
+    staged = [name for name in green if name not in excluded]
+    if not staged:
+        raise BuilderError("every green package is excluded; nothing to stage")
     if not args.no_build:
         build_packages(root, args, green, out / "log")
-    versions = {name: package_version(results, args.arch, name) for name in green}
+    versions = {name: package_version(results, args.arch, name) for name in staged}
 
     payload_root = root / "build" / "rc1" / "payload"
-    excluded = read_exclusions(root / "profiles" / PROFILE / "payload-exclude.tsv")
     report = merge_packages(out, args.arch, green, payload_root, excluded)
-    log(f"payload: {report.files} files, {report.bytes} bytes from {len(green)} package(s)")
+    log(
+        f"payload: {report.files} files, {report.bytes} bytes from "
+        f"{len(staged)} of {len(green)} green package(s)"
+    )
     for path, reason in report.excluded:
         log(f"excluded: {path} ({reason})")
 
@@ -674,7 +735,7 @@ def stage(args) -> int:
     log(f"spec: {len(plan.trees)} tree root(s), {len(plan.injected)} injected file(s), cap {size} B")
 
     rows = []
-    for name in green:
+    for name in staged:
         rows.append(
             {
                 "name": name,
@@ -690,6 +751,14 @@ def stage(args) -> int:
 
     if args.no_image:
         return 0
+
+    if args.doas_src is None:
+        raise BuilderError(
+            "the extended image needs the OpenDoas package input; pass --doas-src "
+            "with the binary built by `sh tests/libc/package-lanes/steve/build.sh opendoas`"
+        )
+    privilege = stage_privilege_tool(root, Path(args.doas_src))
+    log(f"privilege: {privilege['path']} mode {privilege['mode']} sha256 {privilege['sha256']}")
 
     esp = root / "build" / "rc1" / args.arch / f"{PROFILE}-esp.img"
     esp.parent.mkdir(parents=True, exist_ok=True)
@@ -730,6 +799,7 @@ def stage(args) -> int:
         "staged_bytes": report.bytes,
         "staged_files": report.files,
         "excluded": [{"path": path, "reason": reason} for path, reason in report.excluded],
+        "privilege": privilege,
         "trees": [{"src": src, "path": dest} for src, dest in plan.trees],
         "injected": plan.injected,
     }
@@ -799,6 +869,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--seed-green", default=None,
                         help="initial green candidate file: `name<TAB>source` rows")
+    parser.add_argument("--doas-src", default=None,
+                        help="OpenDoas binary built by the K600 package lane, staged at "
+                             "/bin/doas with mode 4755")
     parser.add_argument("--candidate", default="unknown")
     args = parser.parse_args(argv)
     if not args.stage:
@@ -808,6 +881,10 @@ def main(argv: list[str]) -> int:
         args.prjmgmt = str(find_prjmgmt(Path(args.root).resolve()))
     if args.packages is None:
         args.packages = str(find_packages_input(Path(args.root).resolve()))
+    if args.doas_src is None:
+        args.doas_src = os.environ.get("RC1_DOAS_SRC") or str(
+            default_doas_source(args.arch)
+        )
     try:
         return stage(args)
     except BuilderError as error:

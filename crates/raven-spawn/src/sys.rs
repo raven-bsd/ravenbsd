@@ -12,9 +12,63 @@
 #[cfg(target_os = "none")]
 use raven_abi::errno::Errno;
 #[cfg(target_os = "none")]
-use raven_abi::syscall::Syscall;
+use raven_abi::syscall::{PROC_CTTY_HANDLE, PROC_CTTY_SET, PROC_SETSID, Syscall};
 #[cfg(target_os = "none")]
 use raven_abi::types::Handle;
+
+/// Raw syscall with no arguments.
+///
+/// # Safety
+///
+/// Uses the same register convention as the other raw wrappers.
+#[cfg(target_os = "none")]
+pub unsafe fn syscall0(nr: usize) -> isize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let ret: isize;
+        // SAFETY: `syscall` follows the raven-abi convention: number in `rax`, arguments
+        // in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, and the result in `rax`.
+        unsafe {
+            core::arch::asm!(
+                "syscall",
+                inlateout("rax") nr as isize => ret,
+                clobber_abi("C"),
+                options(nostack),
+            );
+        }
+        ret
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let ret: usize;
+        // SAFETY: `svc #0` follows the raven-abi convention: number in `x8`, arguments
+        // in `x0..x5`, and the result in `x0`.
+        unsafe {
+            core::arch::asm!(
+                "svc 0",
+                in("x8") nr,
+                lateout("x0") ret,
+                options(nostack),
+            );
+        }
+        ret as isize
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        let ret: usize;
+        // SAFETY: `ecall` follows the raven-abi convention: number in `a7`, arguments
+        // in `a0..a5`, and the result in `a0`.
+        unsafe {
+            core::arch::asm!(
+                "ecall",
+                in("a7") nr,
+                lateout("a0") ret,
+                options(nostack),
+            );
+        }
+        ret as isize
+    }
+}
 
 /// Raw syscall with one argument.
 ///
@@ -513,4 +567,40 @@ pub fn close_handle(handle: u32) -> Result<(), Errno> {
     // SAFETY: HANDLE_CLOSE takes a scalar handle.
     let raw = unsafe { syscall1(Syscall::HANDLE_CLOSE as usize, handle as usize) };
     Errno::from_ret(raw).map(|_| ())
+}
+
+/// Create a new session with the caller as its leader.
+///
+/// # Errors
+/// [`Errno`] from `PROC_SETSID`; the kernel rejects a process-group leader with `EPERM`.
+#[cfg(target_os = "none")]
+pub fn setsid() -> Result<i32, Errno> {
+    // SAFETY: PROC_SETSID takes no arguments and returns the new session id.
+    let raw = unsafe { syscall0(PROC_SETSID) };
+    let value = Errno::from_ret(raw)?;
+    i32::try_from(value).map_err(|_| Errno::EINVAL)
+}
+
+/// Adopt `handle`'s terminal as the session controlling terminal (`TIOCSCTTY`).
+///
+/// # Errors
+/// [`Errno`] from `PROC_CTTY_SET`; the kernel requires a tty file and a session leader.
+#[cfg(target_os = "none")]
+pub fn ctty_set(handle: Handle) -> Result<(), Errno> {
+    // SAFETY: PROC_CTTY_SET reads the caller-owned scheme-file handle and no pointer.
+    let raw = unsafe { syscall1(PROC_CTTY_SET, handle.0 as usize) };
+    Errno::from_ret(raw).map(|_| ())
+}
+
+/// A handle for the caller session's controlling terminal (`/dev/tty`).
+///
+/// # Errors
+/// [`Errno::ENXIO`] when the session has no controlling terminal.
+#[cfg(target_os = "none")]
+pub fn ctty_handle() -> Result<Handle, Errno> {
+    // SAFETY: PROC_CTTY_HANDLE takes no arguments and returns a new handle.
+    let raw = unsafe { syscall0(PROC_CTTY_HANDLE) };
+    let value = Errno::from_ret(raw)?;
+    let raw = u32::try_from(value).map_err(|_| Errno::EINVAL)?;
+    Ok(Handle(raw))
 }

@@ -8,6 +8,7 @@ Every test pins one builder rule that the acceptance rows depend on.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -394,6 +395,13 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(oct(os.stat(self.payload / "usr/bin/grep").st_mode & 0o777)[2:], "755")
         self.assertEqual(report.per_package["grep"], {"files": 1, "bytes": 4})
 
+    def test_merge_preserves_a_package_setuid_mode(self):
+        self.package("opendoas", {"usr/bin/doas": b"doas"}, mode=0o4755)
+        builder.merge_packages(self.build, "x86_64", ["opendoas"], self.payload)
+        self.assertEqual(
+            os.stat(self.payload / "usr/bin/doas").st_mode & 0o7777, 0o4755
+        )
+
     def test_two_packages_with_different_bytes_at_one_path_is_an_error(self):
         self.package("grep", {"usr/share/info/dir": b"one"})
         self.package("sed", {"usr/share/info/dir": b"two"})
@@ -420,6 +428,29 @@ class MergeTest(unittest.TestCase):
         with self.assertRaises(builder.BuilderError) as raised:
             builder.merge_packages(self.build, "x86_64", ["grep"], self.payload)
         self.assertIn("installed no file", str(raised.exception))
+
+    def test_a_package_exclusion_leaves_the_tree_and_records_the_reason(self):
+        self.package("grep", {"usr/bin/grep": b"grep"})
+        (self.build / "x86_64" / "lua" / "dest").mkdir(parents=True)
+        report = builder.merge_packages(
+            self.build, "x86_64", ["grep", "lua"], self.payload,
+            {"lua": "empty install tree with no install step"},
+        )
+        self.assertEqual(report.files, 1)
+        self.assertTrue((self.payload / "usr/bin/grep").is_file())
+        self.assertEqual(report.per_package["grep"], {"files": 1, "bytes": 4})
+        self.assertNotIn("lua", report.per_package)
+        self.assertEqual(
+            report.excluded, [("lua", "empty install tree with no install step")]
+        )
+
+    def test_a_stale_package_exclusion_is_an_error(self):
+        self.package("grep", {"usr/bin/grep": b"grep"})
+        with self.assertRaises(builder.BuilderError) as raised:
+            builder.merge_packages(
+                self.build, "x86_64", ["grep"], self.payload, {"lua": "stale"}
+            )
+        self.assertIn("lua", str(raised.exception))
 
     def test_symlinks_are_recreated_relative(self):
         target = self.build / "x86_64" / "grep" / "dest" / "usr" / "bin" / "egrep"
@@ -565,6 +596,69 @@ class ManifestTest(unittest.TestCase):
                 "--parents",
             ],
         )
+
+
+class PrivilegeTest(unittest.TestCase):
+    """K600-RELEASE-SU-DOAS: the read-only OpenDoas input and its staged mode."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="k600-su-doas-ut-")
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_staged_doas_carries_the_setuid_mode(self):
+        source = touch(
+            self.root / "lane/x86_64/opendoas/dest/usr/bin/doas", b"\x7fELFdoas", 0o755
+        )
+        staged = builder.stage_privilege_tool(self.root, source)
+        destination = self.root / builder.PRIVILEGE_DIR / "doas"
+        self.assertEqual(destination.read_bytes(), b"\x7fELFdoas")
+        self.assertEqual(os.stat(destination).st_mode & 0o7777, 0o4755)
+        self.assertEqual(staged["mode"], "4755")
+        self.assertEqual(staged["sha256"], hashlib.sha256(b"\x7fELFdoas").hexdigest())
+
+    def test_a_missing_doas_input_is_a_hard_error(self):
+        with self.assertRaises(builder.BuilderError):
+            builder.stage_privilege_tool(self.root, self.root / "missing/doas")
+
+    def test_an_empty_doas_input_is_a_hard_error(self):
+        source = touch(self.root / "doas", b"", 0o4755)
+        with self.assertRaises(builder.BuilderError):
+            builder.stage_privilege_tool(self.root, source)
+
+    def test_the_extended_profile_stages_doas_and_its_policy(self):
+        root = Path(__file__).resolve().parents[3]
+        fragment = builder.toml_module.loads(
+            (root / "profiles/0.1.0-ufs-extended.d/privilege-doas.toml").read_text()
+        )
+        files = {item["path"]: item for item in fragment["initfs"]["files"]}
+        self.assertEqual(files["/bin/doas"]["src"], "build/rc1/privilege/doas")
+        self.assertEqual(files["/bin/doas"]["mode"], 0o4755)
+        self.assertEqual(
+            files["/etc/doas.conf"]["src"],
+            "profiles/0.1.0-ufs-extended.d/privilege-doas.conf",
+        )
+        self.assertEqual(files["/etc/doas.conf"]["mode"], 0o600)
+        conf = (root / "profiles/0.1.0-ufs-extended.d/privilege-doas.conf").read_text()
+        rules = [
+            line.strip()
+            for line in conf.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertEqual(rules, ["permit persist raven as root"])
+
+    def test_the_release_profile_stages_su_setuid(self):
+        root = Path(__file__).resolve().parents[3]
+        fragment = builder.toml_module.loads(
+            (root / "profiles/0.1.0-ufs.d/privilege.toml").read_text()
+        )
+        programs = {
+            item["path"]: item for item in fragment["initfs"].get("programs") or []
+        }
+        self.assertEqual(programs["/bin/su"]["package"], "su")
+        self.assertEqual(programs["/bin/su"]["mode"], 0o4755)
 
 
 if __name__ == "__main__":
