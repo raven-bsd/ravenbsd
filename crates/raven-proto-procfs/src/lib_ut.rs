@@ -85,6 +85,27 @@ fn a_command_without_a_nul_stops_at_the_window() {
 }
 
 #[test]
+fn a_command_path_is_rendered_as_the_executable_basename() {
+    // Linux `task->comm` and BSD `p_comm` carry the executable's last path component, while the
+    // kernel record carries `argv[0]`; procps prints the stat comm, so a path must not leak.
+    let info = PidInfo::decode(&words(
+        [28, 1, 28, 28, 0, 0, 0, 0],
+        b"/opt/k600/bin/procps-ng/ps",
+    ));
+    assert_eq!(info.comm(), b"ps");
+    assert_eq!(info.stat_text(), b"28 (ps)\n".to_vec());
+}
+
+#[test]
+fn a_long_basename_is_capped_at_the_linux_comm_width() {
+    let info = PidInfo::decode(&words(
+        [7, 0, 7, 7, 0, 0, 0, 0],
+        b"/usr/bin/an-extremely-long-command-name",
+    ));
+    assert_eq!(info.comm(), b"an-extremely-lo");
+}
+
+#[test]
 fn an_empty_command_is_an_empty_comm() {
     let info = PidInfo::decode(&words([7, 0, 7, 7, 0, 0, 0, 0], b""));
     assert_eq!(info.comm(), b"");

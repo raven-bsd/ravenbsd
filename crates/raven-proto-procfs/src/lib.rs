@@ -199,10 +199,15 @@ impl PidInfo {
     }
 
     /// The command name as Linux `comm` records it.
+    ///
+    /// Linux `task->comm` and BSD `p_comm` hold the executable's last path component, while the
+    /// kernel record carries `argv[0]`; the path prefix must not leak into the procps view.
     #[must_use]
     pub fn comm(&self) -> &[u8] {
-        let length = self.command_len.min(COMM_LEN);
-        self.command.get(..length).unwrap_or(&[])
+        let name = self.command.get(..self.command_len).unwrap_or(&[]);
+        let base = name.rsplit(|byte| *byte == b'/').next().unwrap_or(name);
+        let length = base.len().min(COMM_LEN);
+        base.get(..length).unwrap_or(&[])
     }
 
     /// Render the `/proc/<pid>/stat` line.
