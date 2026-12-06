@@ -8,7 +8,9 @@
 //! memory object. The reservation probe and the final fixed mappings are the same
 //! `MAP`/`UNMAP`/`PROTECT` sequence spawn uses for a child.
 
-use crate::mapper::{FileId, LoaderFile, MapErrKind, MapSource, Mapper, Platform, Prot};
+use crate::mapper::{
+    FileId, LoaderFile, MapErrKind, MapSource, Mapper, Platform, Prot, request_len,
+};
 use crate::raw::sys;
 use crate::table::RtldTable;
 
@@ -83,16 +85,10 @@ fn read_into(handle: u32, offset: u64, destination: usize, len: usize) -> Result
     while done < len {
         let address = destination.checked_add(done).ok_or(MapErrKind::Inval)?;
         let remaining = len.saturating_sub(done);
-        // SAFETY: PREAD writes `remaining` bytes into the caller's writable mapping.
-        let result = unsafe {
-            sys::syscall4(
-                sys::PREAD,
-                handle as usize,
-                address,
-                remaining,
-                offset + done,
-            )
-        };
+        let request = request_len(remaining);
+        // SAFETY: PREAD writes `request` bytes into the caller's writable mapping.
+        let result =
+            unsafe { sys::syscall4(sys::PREAD, handle as usize, address, request, offset + done) };
         if result < 0 {
             return Err(map_err(result));
         }
