@@ -11,16 +11,21 @@
 //! absences in the K600-122 report, not hidden stubs.
 
 use core::ffi::{c_int, c_void};
+use core::sync::atomic::Ordering;
 
 use raven_libc_abi::structs::Iovec;
 use raven_libc_thread::raw::SysKernel;
 
+use super::misc5::LOADER_TLS_RESOLVER;
 use super::*;
 
 /// `__tls_get_addr`: the dynamic TLS resolver as a libc export.
 ///
-/// The loader also exports this name and interposes it for its own relocations; the libc copy
-/// lets a shared object link with `-Wl,-z,defs`, because the loader is not a link input.
+/// The loader exports the strong resolver with the per-thread lazy DTV allocator, but the
+/// runtime lookup finds this libc copy first in the main DAG. The loader installs its address
+/// here before the program entry, so a shared object's general-dynamic TLS is grown on the
+/// thread instead of being resolved against libc's executable-only DTV. The libc fallback
+/// keeps a static binary (and a call before the loader's hook) working.
 ///
 /// # Safety
 /// `index` is NULL or points to the two-word `{ module, offset }` TLS descriptor.
@@ -31,6 +36,14 @@ pub unsafe extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
             raven_libc_abi::errno::EFAULT as u16,
         ));
         return core::ptr::null_mut();
+    }
+    let resolver = LOADER_TLS_RESOLVER.load(Ordering::Acquire);
+    if resolver != 0 {
+        // SAFETY: the loader installed a function with this exact C ABI before the entry.
+        let resolve: unsafe extern "C" fn(*mut usize) -> *mut u8 =
+            unsafe { core::mem::transmute(resolver) };
+        // SAFETY: the descriptor contract is the same as this function's.
+        return unsafe { resolve(index) };
     }
     // SAFETY: the caller passes the ABI descriptor; both words are readable.
     let module = unsafe { *index };

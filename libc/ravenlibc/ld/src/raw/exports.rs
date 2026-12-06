@@ -381,6 +381,9 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
     if !loader.install_table(&TABLE) {
         fail(b"ld-elf.so.1: cannot install the dl table\n");
     }
+    if !loader.install_tls_resolver(__tls_get_addr as *const () as usize) {
+        sys::debug_write(b"ld-elf.so.1: libc TLS resolver hook missing; using the libc DTV\n");
+    }
     record_tls_modules(loader);
     // Dependency-first constructors run before the program entry; the main program's own
     // constructors are the libc start path's job.
