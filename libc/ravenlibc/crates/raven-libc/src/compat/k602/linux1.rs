@@ -37,14 +37,6 @@ pub unsafe extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
         ));
         return core::ptr::null_mut();
     }
-    let resolver = LOADER_TLS_RESOLVER.load(Ordering::Acquire);
-    if resolver != 0 {
-        // SAFETY: the loader installed a function with this exact C ABI before the entry.
-        let resolve: unsafe extern "C" fn(*mut usize) -> *mut u8 =
-            unsafe { core::mem::transmute(resolver) };
-        // SAFETY: the descriptor contract is the same as this function's.
-        return unsafe { resolve(index) };
-    }
     // SAFETY: the caller passes the ABI descriptor; both words are readable.
     let module = unsafe { *index };
     // SAFETY: the offset is the second descriptor word.
