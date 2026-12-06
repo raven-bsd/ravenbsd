@@ -556,6 +556,42 @@ fn delete_removes_and_notifies_the_queue() {
 }
 
 #[test]
+fn delete_sends_a_zero_cookie_to_the_kernel_del_arm() {
+    let (mut evq, mut table, mut source, mut kqueue, kqfd) = setup();
+    table.insert(10, Handle(710), FdKind::Pipe);
+    let mut events = [Kevent::default(); 1];
+    kevent(
+        &mut evq,
+        &table,
+        &mut source,
+        &mut kqueue,
+        kqfd,
+        &[change(10, EVFILT_READ, EV_ADD, 0, 0)],
+        &mut events,
+        None,
+    )
+    .unwrap();
+    let registered = evq.cookie_of(Handle(710)).unwrap();
+    assert_ne!(registered, 0);
+    kevent(
+        &mut evq,
+        &table,
+        &mut source,
+        &mut kqueue,
+        kqfd,
+        &[change(10, EVFILT_READ, EV_DELETE, 0, 0)],
+        &mut events,
+        None,
+    )
+    .unwrap();
+    let (op, handle, mask, cookie) = evq.ops.last().unwrap();
+    assert_eq!(*op, EvqCtl::Del);
+    assert_eq!(*handle, Handle(710));
+    assert_eq!(*mask, 0);
+    assert_eq!(*cookie, 0, "DEL must send a zero cookie");
+}
+
+#[test]
 fn receipt_echoes_success() {
     let (mut evq, mut table, mut source, mut kqueue, kqfd) = setup();
     table.insert(10, Handle(710), FdKind::Pipe);
