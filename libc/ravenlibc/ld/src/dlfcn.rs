@@ -241,6 +241,18 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         }
     }
 
+    /// Install the loader's lazy TLS resolver into libc's `__raven_tls_set_get_addr`.
+    ///
+    /// libc exports `__tls_get_addr` for `-Wl,-z,defs`, and that copy wins the main-DAG
+    /// lookup over the loader's strong definition. The hook makes the libc copy forward to
+    /// this loader's per-thread lazy allocator instead of libc's executable-only DTV.
+    pub fn install_tls_resolver(&mut self, resolver: usize) -> bool {
+        let Some(address) = self.dlsym(None, b"__raven_tls_set_get_addr", 0) else {
+            return false;
+        };
+        self.platform.install_tls_resolver(address, resolver)
+    }
+
     /// The last error, returned once.
     pub fn dlerror(&mut self) -> Option<&[u8]> {
         self.error.take_once()

@@ -300,16 +300,17 @@ pub fn ctl<E: EvqOps, T: FdTable>(
             Ok(())
         }
         EPOLL_CTL_DEL => {
-            let Some(reg) = ep
+            if !ep
                 .instances
                 .get(&epfd)
-                .and_then(|regs| regs.get(&fd))
-                .copied()
-            else {
+                .is_some_and(|regs| regs.contains_key(&fd))
+            {
                 return Err(Errno::ENOENT);
-            };
+            }
             let handle = t.handle_of(fd)?;
-            e.ctl(queue, EvqCtl::Del, handle, 0, cookie(fd, reg.epoch))?;
+            // The kernel DEL arm accepts only `events == 0 && cookie == 0` and removes the
+            // registration by handle, so no cookie is sent (`kernel/src/syscall/event.rs`, `ctl`).
+            e.ctl(queue, EvqCtl::Del, handle, 0, 0)?;
             if let Some(regs) = ep.instances.get_mut(&epfd) {
                 regs.remove(&fd);
             }

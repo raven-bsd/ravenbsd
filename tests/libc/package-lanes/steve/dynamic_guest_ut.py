@@ -279,6 +279,79 @@ class TcpdumpCommandTest(unittest.TestCase):
                 self.assertEqual(dg.find_binary("tcpdump"), bindir / "tcpdump")
 
 
+class MosquittoCommandTest(unittest.TestCase):
+    def test_mosquitto_runs_a_broker_pub_sub_probe_not_usage(self):
+        # Row 71 accepts a broker exchange, not the usage banner: the broker
+        # starts with the staged loopback config, mosquitto_pub publishes the
+        # known message and mosquitto_sub records it before the broker stops.
+        command = dg.COMMANDS["mosquitto"]
+        self.assertNotIn("--help", command)
+        self.assertNotIn("mosquitto_passwd", command)
+        self.assertIn(dg.MOSQUITTO_CONF, command)
+        self.assertIn("mosquitto_pub", command)
+        self.assertIn("mosquitto_sub", command)
+        self.assertIn(f" -h {dg.MOSQUITTO_HOST}", command)
+        self.assertIn(f" -p {dg.MOSQUITTO_PORT}", command)
+        self.assertIn(f" -t {dg.MOSQUITTO_TOPIC}", command)
+        self.assertIn(f" -m {dg.MOSQUITTO_MESSAGE}", command)
+        self.assertIn(dg.MOSQUITTO_OK, command)
+
+    def test_mosquitto_reads_the_pid_and_message_without_substitution(self):
+        # The guest shell returns an empty value for an external command
+        # substitution: `A=$(cat file)` leaves A empty while the text reaches
+        # the console, so the message check would fail even when the payload
+        # arrived.  Read the pid file and the recorded message with the POSIX
+        # `read` builtin instead.
+        command = dg.COMMANDS["mosquitto"]
+        self.assertNotIn("$(cat", command)
+        self.assertIn(f"read PID < {dg.MOSQUITTO_PID}", command)
+        self.assertIn(f"read MSG < {dg.MOSQUITTO_OK}", command)
+
+    def test_mosquitto_stops_the_broker_after_the_message(self):
+        # A daemon left running would leak into the next row on the shared
+        # guest; the pid file the config declares is the stop path.
+        command = dg.COMMANDS["mosquitto"]
+        self.assertIn(dg.MOSQUITTO_PID, command)
+        self.assertLess(
+            command.index("mosquitto_sub"), command.index("kill")
+        )
+
+    def test_mosquitto_config_is_staged_next_to_the_broker(self):
+        fixture, guest_path = dg.ROW_CONFIGS["mosquitto"]
+        self.assertEqual(guest_path, dg.MOSQUITTO_CONF)
+        config = (ROOT / fixture).read_text(encoding="utf-8")
+        self.assertIn(f"listener {dg.MOSQUITTO_PORT} {dg.MOSQUITTO_HOST}", config)
+        self.assertIn("allow_anonymous true", config)
+        self.assertIn(f"pid_file {dg.MOSQUITTO_PID}", config)
+
+    def test_mosquitto_row_stages_the_broker_and_both_clients(self):
+        # The broker installs into sbin and the clients into bin; the probe
+        # needs all three executables, so the row declares the extra tools.
+        self.assertEqual(dg.BIN_PREF["mosquitto"], "mosquitto")
+        self.assertEqual(
+            dg.ROW_TOOLS["mosquitto"], ("mosquitto_pub", "mosquitto_sub")
+        )
+
+    def test_mosquitto_row_prefers_the_broker_over_the_first_client(self):
+        # mosquitto_passwd sorts first in usr/bin; the row must run the broker
+        # in usr/sbin, not the first executable in the first directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sbin = root / "mosquitto/dest/usr/sbin"
+            sbin.mkdir(parents=True)
+            (sbin / "mosquitto").write_bytes(b"\x7fELF")
+            bindir = root / "mosquitto/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            for tool in ("mosquitto_passwd", "mosquitto_pub", "mosquitto_sub"):
+                (bindir / tool).write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("mosquitto"), sbin / "mosquitto")
+                self.assertEqual(
+                    dg.find_installed("mosquitto", "mosquitto_pub"),
+                    bindir / "mosquitto_pub",
+                )
+
+
 class TclCommandTest(unittest.TestCase):
     def test_tcl_runs_a_script_file_not_an_invalid_option(self):
         # tclsh8.6 has no -c option.  With -c it finds no startup script,

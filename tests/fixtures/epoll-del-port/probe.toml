@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-EPOLL-DEL-PORT one-shot service. The server profile stages it as the
+# netd probe binary; needs scheme:net keeps the service start after the
+# readiness gate. exit_when_exits in the test svcd.conf propagates its status.
+name = "netd-probe"
+exec = "/sbin/netd-probe"
+needs = ["scheme:net"]
+readiness = "exit"
+restart = "never"
+max_restarts = 0
+ready_timeout_ms = 60_000
