@@ -180,6 +180,25 @@ class ExpectAfterTest(unittest.TestCase):
         self.assertEqual(end, expected)
 
 
+class NginxCommandTest(unittest.TestCase):
+    def test_nginx_tests_a_real_config_not_help(self):
+        # Row 69 accepts a config test, not the usage banner: `-t -c` parses
+        # the staged minimal config, creates the pid and lock files and opens
+        # the listener; `-v` only prints the version as a secondary check.
+        command = dg.COMMANDS["nginx"]
+        self.assertNotIn("--help", command)
+        self.assertNotIn(" -h", command)
+        self.assertIn(" -t", command)
+        self.assertIn("-c " + dg.NGINX_CONF, command)
+        self.assertTrue((ROOT / dg.NGINX_FIXTURE).is_file())
+
+    def test_nginx_version_runs_before_the_config_test(self):
+        # The row's exit status is the last command in the shell line, so the
+        # config test must run last; a version banner must not mask a failure.
+        command = dg.COMMANDS["nginx"]
+        self.assertLess(command.index(" -v"), command.index(" -t"))
+
+
 class TclCommandTest(unittest.TestCase):
     def test_tcl_runs_a_script_file_not_an_invalid_option(self):
         # tclsh8.6 has no -c option.  With -c it finds no startup script,
