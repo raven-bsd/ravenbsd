@@ -285,6 +285,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         }
         let was_pending = rec.sock.is_none();
         if was_pending {
+            rec.peek_buf.clear();
             let mut buffer = [0u8; 64];
             let path = crate::msg::socket_path_proto(rec.proto, rec.ty, endpoint, &mut buffer)?;
             let sock = self.backend.open(path)?;
@@ -637,9 +638,6 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         flags_in: i32,
     ) -> Result<RecvMsg, Errno> {
         flags::recv_supported(flags_in)?;
-        if flags_in & MSG_PEEK != 0 && !self.backend.caps().peek_flag {
-            return Err(Errno::EOPNOTSUPP);
-        }
         let info = self.fds.resolve(fd)?;
         let mut table = self.table.borrow_mut();
         let rec = table.get_mut(info.ofd).ok_or(Errno::ENOTSOCK)?;
@@ -710,7 +708,75 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         let want_all = flags_in & MSG_WAITALL != 0 && rec.ty == SOCK_STREAM;
         let max_read = total_len_iov(iov).min(raven_proto_net::MAX_DATAGRAM);
         let deadline = Deadline::new(&self.env, rec.rcvtimeo_ms);
+        // The net scheme has no `READ_PEEK`; emulate POSIX `MSG_PEEK` by reading
+        // ahead once into the record and serving both the peek and the next
+        // read from that buffer (FreeBSD `soreceive` with `MSG_PEEK` returns
+        // the receive queue without advancing it).
+        if flags_in & MSG_PEEK != 0 && !self.backend.caps().peek_flag {
+            // Only the stream path can be reproduced by reading ahead: a
+            // datagram peek must not consume the datagram, and the scheme has
+            // no atomic peek for it.
+            if rec.ty != SOCK_STREAM {
+                return Err(Errno::EOPNOTSUPP);
+            }
+            loop {
+                if rec.ty == SOCK_DGRAM || rec.peek_buf.len() >= max_read {
+                    break;
+                }
+                let mut buffer = vec![0u8; max_read.saturating_sub(rec.peek_buf.len())];
+                let read_len = buffer.len();
+                match self.backend.read(sock, &mut buffer) {
+                    Ok(done) => {
+                        rec.peek_buf
+                            .extend_from_slice(buffer.get(..done.len.min(read_len)).unwrap_or(&[]));
+                        if done.len == 0 || !want_all {
+                            break;
+                        }
+                    }
+                    Err(Errno::EAGAIN) if !rec.peek_buf.is_empty() => break,
+                    Err(Errno::EAGAIN) => {
+                        if nonblock || deadline.expired(&self.env) {
+                            return Err(Errno::EAGAIN);
+                        }
+                        self.wait_one(sock, true, deadline.remaining(&self.env))?;
+                    }
+                    Err(error) => {
+                        rec.state = SocketState::Closed;
+                        return Err(error);
+                    }
+                }
+            }
+            let len = rec.peek_buf.len().min(max_read);
+            let used = scatter(rec.peek_buf.get(..len).unwrap_or(&[]), iov);
+            let name_len = match rec.peer {
+                Some(endpoint) => write_sockaddr(&SockAddr::from_endpoint(endpoint), name_out),
+                None => 0,
+            };
+            return Ok(RecvMsg {
+                len: used,
+                name_len,
+                control_len: 0,
+                flags: 0,
+            });
+        }
         let mut collected = Vec::new();
+        if !rec.peek_buf.is_empty() {
+            let take = rec.peek_buf.len().min(max_read);
+            collected.extend(rec.peek_buf.drain(..take));
+        }
+        if !collected.is_empty() && (!want_all || collected.len() >= max_read) {
+            let used = scatter(&collected, iov);
+            let name_len = match rec.peer {
+                Some(endpoint) => write_sockaddr(&SockAddr::from_endpoint(endpoint), name_out),
+                None => 0,
+            };
+            return Ok(RecvMsg {
+                len: used,
+                name_len,
+                control_len: 0,
+                flags: 0,
+            });
+        }
         let mut first_from = None;
         let mut first_truncated = false;
         loop {
@@ -1168,6 +1234,22 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
     #[must_use]
     pub fn poll_revents(&self, _fd: i32, events: i16, ev: &WaitItem) -> i16 {
         ready::revents(events, ev)
+    }
+
+    /// Whether `fd` holds bytes read ahead by `MSG_PEEK`.
+    ///
+    /// `read(2)` is translated by the platform layer, not by this table, so the
+    /// C `read` wrapper asks here first and drains the peek buffer through
+    /// `recvmsg` when it is non-empty.
+    #[must_use]
+    pub fn peek_pending(&self, fd: i32) -> bool {
+        let Ok(info) = self.fds.resolve(fd) else {
+            return false;
+        };
+        let table = self.table.borrow();
+        table
+            .get(info.ofd)
+            .is_some_and(|rec| !rec.peek_buf.is_empty())
     }
 
     /// `if_nametoindex`; unknown names are `ENODEV`.

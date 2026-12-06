@@ -37,6 +37,12 @@ OUT_ROOT = Path("/media/bo/Rustworx/work/k600-build/x86_64")
 UFS_OFFSET = 34 * 512
 UFS_SIZE = 268435456
 STRIP = Path("/media/bo/Rustworx/work/k600-build/host-llvm/19.1.7/bin/llvm-strip")
+# The UFS image's fail-closed `pf.conf` admits loopback only for a package
+# probe, so the wget row fetches from a one-shot loopback source
+# (`wget/k600-httpd.c`) that returns the guest's own /etc/passwd.
+WGET_PROBE_PORT = 18081
+WGET_PROBE_URL = f"http://127.0.0.1:{WGET_PROBE_PORT}/passwd"
+WGET_HTTPD = "/opt/k600/bin/k600-httpd"
 SPECIAL_BIN = {
     "libcxx": Path("/tmp/opencode/cxx-smoke"),
     "libcxxrt": Path("/tmp/opencode/cxx-smoke"),
@@ -152,6 +158,13 @@ COMMANDS = {
     "tar": "{bin} -cf /tmp/k600.tar /etc/passwd; {bin} -tf /tmp/k600.tar",
     "cpio": "{bin} --help",
     "curl": "{bin} file:///etc/passwd",
+    # GNU wget has no `file:` scheme (src/url.c supported_schemes: http, https,
+    # ftp, ftps only), so the real fetch is an HTTP GET of the guest's own
+    # /etc/passwd from the one-shot loopback source.
+    "wget": (
+        f"{WGET_HTTPD} {WGET_PROBE_PORT} /etc/passwd; "
+        "{bin} -t 1 -O - " + WGET_PROBE_URL
+    ),
     "openssl": "{bin} dgst -sha256 /etc/passwd",
     "sqlite": "{bin} :memory: 'select 1;'",
     "jq": "{bin} -n '1+1'",
@@ -352,6 +365,22 @@ def boot_to_shell(serial: SerialLite, timeout: int = 240) -> None:
     serial.expect(S786.SHELL_PROMPT, 120, "session")
     serial.send("echo K600-SESSION-OK")
     serial.expect(r"(?m)^K600-SESSION-OK$", 30, "session")
+    # The kernel gives every child a snapshot of the scheme names that are
+    # registered when it is spawned (`Namespace::child_snapshot`).  The UFS
+    # profile starts netd after getty, so the first login shell's snapshot has
+    # no `net` and any `net:` open is denied until getty is spawned again.
+    # Wait for the network service to report ready, then log in again; getty
+    # restarts on shell exit, so the second shell carries the complete set.
+    serial.expect(r"(?m)^netd: ready$", 180, "boot")
+    start = len(serial.text)
+    serial.send("exit")
+    end = serial.expect_after(start, S786.LOGIN_PROMPT, 60, "login")
+    serial.send("root")
+    end = serial.expect_after(end, S786.PASSWORD_PROMPT, 30, "login")
+    serial.send(S786.SSH_PASSWORD)
+    end = serial.expect_after(end, S786.SHELL_PROMPT, 120, "session")
+    serial.send("echo K600-SESSION-OK")
+    serial.expect_after(end, r"(?m)^K600-SESSION-OK$", 30, "session")
 
 
 def guest_run(serial: SerialLite, command: str, marker: str, timeout: int, stage: str) -> str:
@@ -804,6 +833,22 @@ def build_dlopen(out: Path) -> Path:
     return binary
 
 
+def build_http_server(out: Path) -> Path:
+    """Compile the one-shot loopback HTTP source for the wget row."""
+    source = ROOT / "tests/libc/package-lanes/steve/wget/k600-httpd.c"
+    binary = out / "k600-httpd"
+    wrapper = OUT_ROOT / "bin/raven-cc"
+    result = subprocess.run(
+        [str(wrapper), "-O2", str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise GuestFailure("httpd-build", (result.stderr or result.stdout)[-2000:])
+    return binary
+
+
 def stage_group(
     out: Path,
     group_index: int,
@@ -811,6 +856,7 @@ def stage_group(
     rows: list[dict],
     index: dict[str, Path],
     dlopen: Path,
+    httpd: Path,
 ) -> tuple[Path, dict[str, list[str]]]:
     image = out / f"root-group-{group_index}.img"
     shutil.copyfile(base_disk, image)
@@ -834,6 +880,9 @@ def stage_group(
     stage_copy(dlopen, probe_dir / "k600-dlopen", "bin")
     inject(image, ["put", str(probe_dir / "k600-dlopen"), "/opt/k600/bin/k600-dlopen", "--mode", "0755"])
     staged["k600-dlopen"] = []
+    stage_copy(httpd, probe_dir / "k600-httpd", "bin")
+    inject(image, ["put", str(probe_dir / "k600-httpd"), WGET_HTTPD, "--mode", "0755"])
+    staged["k600-httpd"] = []
     for row in rows:
         name = row["name"]
         if row["mode"] == "none":
@@ -1203,6 +1252,7 @@ def main(argv: list[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
     index = lib_index()
     dlopen = build_dlopen(out)
+    httpd = build_http_server(out)
     built: list[str] = []
     for path in sorted(results_dir.glob("x86_64/*.json")):
         try:
@@ -1256,7 +1306,7 @@ def main(argv: list[str]) -> int:
         )
         try:
             image, staged = stage_group(
-                group_dir, group_index, Path(args.disk), group, index, dlopen
+                group_dir, group_index, Path(args.disk), group, index, dlopen, httpd
             )
         except GuestFailure as error:
             for row in group:

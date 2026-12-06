@@ -24,5 +24,24 @@ pub unsafe extern "C" fn read(fd: c_int, buffer: *mut c_void, count: usize) -> i
             )
         }));
     }
-    crate::ffi::ret::platform_ssize(crate::ffi::platform::global().read(fd, slice))
+    // A POSIX `MSG_PEEK` on a net socket reads ahead and keeps the bytes in
+    // the socket table (the net scheme has no peek).  `read` is normally the
+    // platform streaming path, which does not see that table, so drain the
+    // buffered head through the socket layer first; this keeps read-after-peek
+    // byte-for-byte identical to recv-after-peek.  The OFD kind is checked
+    // before the socket layer so file reads never initialise it.
+    let platform = crate::ffi::platform::global();
+    if platform
+        .get(fd)
+        .is_ok_and(|reference| reference.kind() == raven_libc_platform::fd::OfdKind::Socket)
+        && crate::socket::with_net(|net| net.peek_pending(fd))
+    {
+        return match crate::socket::with_net(|net| {
+            net.recvmsg(fd, &mut [], &mut [slice], &mut [], 0)
+        }) {
+            Ok(message) => isize::try_from(message.len).unwrap_or(isize::MAX),
+            Err(error) => crate::ffi::ret::ssize(Err(error)),
+        };
+    }
+    crate::ffi::ret::platform_ssize(platform.read(fd, slice))
 }
