@@ -543,7 +543,7 @@ fn unknown_syscall_is_enosys() {
 }
 
 #[test]
-fn driver_calls_are_enosys() {
+fn unmodelled_driver_calls_are_enosys() {
     let _guard = fresh();
     assert_eq!(
         sys::mmio_create(Handle::ROOT_DEVICE, 0, 4096, 0),
@@ -551,13 +551,28 @@ fn driver_calls_are_enosys() {
     );
     assert_eq!(sys::boot_blob(Handle::ROOT_DEVICE, 1), Err(Errno::ENOSYS));
     assert_eq!(
-        sys::dma_alloc(Handle::ROOT_DEVICE, 4096, 4096, 32, 0),
-        Err(Errno::ENOSYS)
-    );
-    assert_eq!(
         sys::irq_create(Handle::ROOT_DEVICE, 1, 1, None),
         Err(Errno::ENOSYS)
     );
+}
+
+#[test]
+fn dma_alloc_models_a_buffer_handle() {
+    let _guard = fresh();
+    let handle = sys::dma_alloc(
+        Handle::ROOT_DEVICE,
+        8192,
+        4096,
+        32,
+        raven_abi::syscall::DMA_FLAG_NON_CACHEABLE,
+    )
+    .expect("dma alloc");
+    let kernel = lock();
+    let kernel = kernel.as_ref().unwrap();
+    let entry = kernel.handles.entry(handle).unwrap();
+    assert!(matches!(entry.object, Object::Dma(0)));
+    assert_eq!(kernel.dma.buffers[0].len, 8192);
+    assert_eq!(kernel.dma.calls.len(), 1);
 }
 
 #[test]

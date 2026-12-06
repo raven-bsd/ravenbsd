@@ -19,7 +19,35 @@ use raven_abi::uname::Uname;
 
 use crate::arch;
 
+/// Contract C22 `DMA_ALLOC` flag: map the buffer uncached.
+pub use raven_abi::syscall::DMA_FLAG_NON_CACHEABLE;
+/// Contract C22 `DMA_ALLOC` flag: require a protected DMA domain.
+pub use raven_abi::syscall::DMA_FLAG_REQUIRE_ISOLATED;
+/// Every valid contract C22 `DMA_ALLOC` flag.
+pub use raven_abi::syscall::DMA_FLAGS_MASK;
+/// Contract C22 `DmaInfo.flags` isolation class: no enforceable isolation.
+pub use raven_abi::syscall::DMA_INFO_ISOLATED;
+/// Contract C22 `DmaInfo.flags` isolation-class mask.
+pub use raven_abi::syscall::DMA_INFO_ISOLATION_MASK;
+/// Contract C22 `DmaInfo.flags`: the cached buffer must be bracketed by `dma_sync`.
+pub use raven_abi::syscall::DMA_INFO_SYNC_REQUIRED;
+/// Contract C22 `DmaInfo.flags` isolation class: unprotected domain.
+pub use raven_abi::syscall::DMA_INFO_UNPROTECTED;
+/// Contract C22 `DmaInfo.flags` isolation class: hardware inbound window.
+pub use raven_abi::syscall::DMA_INFO_WINDOW;
+/// Contract C22 raw `dma_sync(h, offset, len, op)` number (`0x77`).
+pub use raven_abi::syscall::DMA_SYNC;
+/// Contract C22 `dma_sync` op: clean and invalidate.
+pub use raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL;
+/// Contract C22 `dma_sync` op: invalidate stale CPU lines.
+pub use raven_abi::syscall::DMA_SYNC_FROM_DEVICE;
+/// Contract C22 `dma_sync` op: clean dirty CPU lines.
+pub use raven_abi::syscall::DMA_SYNC_TO_DEVICE;
+
 /// Number of typed wrappers in this module; must equal `Syscall::ALL.len()`.
+///
+/// Raw seams (`PROC_CHROOT`, `GETRANDOM`, `PIPE2`, `DMA_SYNC`, ...) are not `Syscall`
+/// variants and do not change this count.
 pub const WRAPPER_COUNT: usize = 47;
 
 /// Raw `GETRANDOM` number assigned in `kernel/src/syscall/basic.rs` (S72).
@@ -1057,6 +1085,27 @@ pub fn dma_info(buffer: Handle) -> Result<DmaInfo, Errno> {
         )
     })?;
     Ok(info)
+}
+
+/// Make a cached DMA buffer coherent at `[offset, offset + len)` (contract C22).
+///
+/// `op` is one of [`DMA_SYNC_TO_DEVICE`], [`DMA_SYNC_FROM_DEVICE`] or
+/// [`DMA_SYNC_BIDIRECTIONAL`]. The kernel validates the buffer handle, the overflow, the range
+/// against the recorded length and the operation; an unknown op is `EOPNOTSUPP`, a bad range
+/// `EINVAL` and a stale handle `EBADF`.
+pub fn dma_sync(buffer: Handle, offset: u64, len: u64, op: u32) -> Result<(), Errno> {
+    // SAFETY: DMA_SYNC takes four scalar arguments and the kernel validates the handle, range
+    // and operation before touching the buffer.
+    crate::errno::ret(unsafe {
+        arch::syscall4(
+            DMA_SYNC,
+            buffer.0 as usize,
+            offset as usize,
+            len as usize,
+            op as usize,
+        )
+    })
+    .map(|_| ())
 }
 
 /// Create an interrupt source.
