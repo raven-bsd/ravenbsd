@@ -135,7 +135,12 @@ out_row!(
     EPOLLIN | EPOLLET,
     EPOLLIN
 );
-out_row!(out_signal_reports_read_direction, EV_SIGNALED, EPOLLIN, EPOLLIN);
+out_row!(
+    out_signal_reports_read_direction,
+    EV_SIGNALED,
+    EPOLLIN,
+    EPOLLIN
+);
 out_row!(
     out_signal_reports_write_direction,
     EV_SIGNALED,
@@ -1204,7 +1209,10 @@ fn a_signaled_eventfd_wakes_epoll_wait_with_epollin() {
     assert_eq!(count, 1, "the Ruby timer-thread shape must wake");
     let delivered_events = out[0].events;
     let delivered_data = out[0].data;
-    assert_eq!(delivered_events, EPOLLIN, "SIGNALED reports the requested bit");
+    assert_eq!(
+        delivered_events, EPOLLIN,
+        "SIGNALED reports the requested bit"
+    );
     assert_eq!(delivered_data, 0x99);
 }
 
