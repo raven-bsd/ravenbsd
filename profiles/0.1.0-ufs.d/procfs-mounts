@@ -7,7 +7,6 @@
 # pivot replaces it and keeps every non-root mount.
 
 / initfs:
-/proc proc:
 /tmp ramfs:
 /dev/null null:
 /dev/zero zero:
