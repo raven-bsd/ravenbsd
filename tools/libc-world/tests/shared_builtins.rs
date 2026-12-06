@@ -8,8 +8,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use libc_world::testutil::{TempDir, require};
+use libc_world::testutil::require;
 use libc_world::wrapper::{LinkMode, write_wrapper};
+
+fn target_temp(name: &str) -> PathBuf {
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).expect("temp dir");
+    path
+}
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -50,7 +58,7 @@ fn the_shared_link_exports_the_128_bit_builtins() {
         return;
     }
 
-    let temp = TempDir::new("builtins-shared");
+    let temp = target_temp("builtins-shared");
     let sysroot = temp.join("sysroot");
     fs::create_dir_all(sysroot.join("usr/lib")).expect("sysroot");
     fs::copy(&archive, sysroot.join("usr/lib/libclang_rt.builtins.a")).expect("builtins archive");
@@ -59,14 +67,12 @@ fn the_shared_link_exports_the_128_bit_builtins() {
     write_wrapper(&wrapper, "x86_64", &sysroot, LinkMode::Dynamic).expect("wrapper");
 
     let object = temp.join("div128.o");
-    let compile = run(
-        Command::new(&wrapper)
-            .arg("-fPIC")
-            .arg("-c")
-            .arg(fixture())
-            .arg("-o")
-            .arg(&object),
-    );
+    let compile = run(Command::new(&wrapper)
+        .arg("-fPIC")
+        .arg("-c")
+        .arg(fixture())
+        .arg("-o")
+        .arg(&object));
     assert!(
         compile.status.success(),
         "compile failed:\n{}",
@@ -74,25 +80,21 @@ fn the_shared_link_exports_the_128_bit_builtins() {
     );
 
     let shared = temp.join("libbuiltins-shared.so");
-    let link = run(
-        Command::new(&wrapper)
-            .arg("-shared")
-            .arg("-o")
-            .arg(&shared)
-            .arg(&object),
-    );
+    let link = run(Command::new(&wrapper)
+        .arg("-shared")
+        .arg("-o")
+        .arg(&shared)
+        .arg(&object));
     assert!(
         link.status.success(),
         "shared link failed:\n{}",
         String::from_utf8_lossy(&link.stderr)
     );
 
-    let symbols = run(
-        Command::new("readelf")
-            .arg("--dyn-syms")
-            .arg("--wide")
-            .arg(&shared),
-    );
+    let symbols = run(Command::new("readelf")
+        .arg("--dyn-syms")
+        .arg("--wide")
+        .arg(&shared));
     assert!(
         symbols.status.success(),
         "readelf failed:\n{}",

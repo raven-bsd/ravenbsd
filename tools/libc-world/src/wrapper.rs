@@ -46,6 +46,55 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
     let triple = triple(arch).unwrap_or_else(|| format!("{arch}-unknown-ravenbsd"));
     let link_triple = linux_triple(arch).unwrap_or_else(|| triple.clone());
     let sysroot = sysroot.display();
+    let shared = r#"if [ "$shared" = 1 ]; then
+  SHARED_BUILTINS=
+  if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
+    SHARED_BUILTINS=$SYSROOT/usr/lib/libclang_rt.builtins.a
+  else
+    resource=$(clang -print-resource-dir 2>/dev/null || true)
+    candidate=$resource/lib/linux/libclang_rt.builtins-${TRIPLE%%-*}.a
+    if [ -f "$candidate" ]; then SHARED_BUILTINS=$candidate; fi
+  fi
+  SHARED_RUNTIME=
+  if [ -n "$SHARED_BUILTINS" ]; then
+    objcopy=${LLVM_OBJCOPY:-}
+    if [ -z "$objcopy" ]; then
+      toolchain=$(cd "$SYSROOT" 2>/dev/null && rustc --print sysroot 2>/dev/null || true)
+      host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
+      if [ -n "$toolchain" ] && [ -n "$host" ] && [ -x "$toolchain/lib/rustlib/$host/bin/llvm-objcopy" ]; then
+        objcopy=$toolchain/lib/rustlib/$host/bin/llvm-objcopy
+      fi
+    fi
+    if [ -z "$objcopy" ]; then objcopy=$(command -v llvm-objcopy 2>/dev/null || true); fi
+    if [ -z "$objcopy" ] || ! "$objcopy" --help 2>/dev/null | grep -q -- '--set-symbol-visibility'; then
+      echo "raven-cc: llvm-objcopy with --set-symbol-visibility is required for shared links" >&2
+      exit 1
+    fi
+    nm=$(dirname "$objcopy")/llvm-nm
+    if [ ! -x "$nm" ]; then nm=$(command -v llvm-nm 2>/dev/null || true); fi
+    if [ -z "$nm" ]; then
+      echo "raven-cc: llvm-nm is required for shared links" >&2
+      exit 1
+    fi
+    SHARED_RUNTIME=$(mktemp "${TMPDIR:-/tmp}/raven-builtins.XXXXXX")
+    opts=
+    for sym in $("$nm" --defined-only --extern-only --format=posix "$SHARED_BUILTINS" 2>/dev/null | awk '$1 !~ /:$/ && $1 != "" {print $1}' | sort -u); do
+      opts="$opts --set-symbol-visibility=$sym=default"
+    done
+    if [ -z "$opts" ] || ! "$objcopy" $opts "$SHARED_BUILTINS" "$SHARED_RUNTIME"; then
+      rm -f "$SHARED_RUNTIME"
+      echo "raven-cc: cannot make the compiler builtins global for a shared link" >&2
+      exit 1
+    fi
+  fi
+  if [ -n "$SHARED_RUNTIME" ]; then
+    if clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" "$SHARED_RUNTIME" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi
+    rm -f "$SHARED_RUNTIME"
+    exit $rc
+  fi
+  exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument
+fi
+"#;
     let executable = match link {
         LinkMode::Static => "BUILTINS=\n\
              if [ -f \"$SYSROOT/usr/lib/libclang_rt.builtins.a\" ]; then\n\
@@ -166,8 +215,7 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode) -> String {
          fi\n\
          [ -n \"$LOG\" ] && echo \"link $*\" >> \"$LOG/calls.log\"\n\
          if [ \"$partial\" = 1 ]; then exec clang $LINKCOMMON $LINKER -nostdlib \"$@\" -Wno-unused-command-line-argument; fi\n\
-         if [ \"$shared\" = 1 ]; then exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared \"$@\" -x none -L\"$SYSROOT/lib\" -L\"$SYSROOT/usr/lib\" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; fi\n\
-         {executable}"
+         {shared}{executable}"
     )
 }
 
