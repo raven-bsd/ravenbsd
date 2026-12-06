@@ -302,8 +302,10 @@ pub fn dissociate<E: EvqOps, T: FdTable>(
         return Err(Errno::ENOENT);
     };
     // The registration may already be gone (a stale descriptor); the association is removed
-    // either way, which is the state the caller asked for.
-    let _ = evq.ctl(state.evq, EvqCtl::Del, assoc.handle, 0, assoc.cookie);
+    // either way, which is the state the caller asked for. The kernel DEL arm deletes by
+    // source handle and accepts only a zero events mask and a zero cookie
+    // (kernel/src/syscall/event.rs, `ctl`).
+    let _ = evq.ctl(state.evq, EvqCtl::Del, assoc.handle, 0, 0);
     Ok(())
 }
 
@@ -355,7 +357,9 @@ fn collect<E: EvqOps, T: FdTable>(
             portev_object: object,
             portev_user: assoc.user,
         });
-        let _ = evq.ctl(queue, EvqCtl::Del, assoc.handle, 0, assoc.cookie);
+        // The kernel DEL arm deletes by source handle and accepts only a zero events mask
+        // and a zero cookie (kernel/src/syscall/event.rs, `ctl`).
+        let _ = evq.ctl(queue, EvqCtl::Del, assoc.handle, 0, 0);
     }
     Ok(())
 }
