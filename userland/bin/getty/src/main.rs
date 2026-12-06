@@ -90,6 +90,22 @@ mod program {
                 raven_rt::eprintln!("getty: cannot make the session pty the controlling terminal");
                 return Err(SessionError);
             }
+            // The session pty owns echo for the shell; a program that reads `/dev/tty`
+            // disables it on the same terminal. The console is only the byte transport, so its
+            // own echo must stay off or a password typed at `doas` would be printed by consd.
+            self.console.set_echo(false);
+            let result = self.run_pty_shell(&pair, shell, &options);
+            self.console.set_echo(true);
+            result
+        }
+
+        /// Run the session shell on `pair`; the caller owns the console echo state.
+        fn run_pty_shell(
+            &self,
+            pair: &PtyPair,
+            shell: &str,
+            options: &SpawnOptions<'_>,
+        ) -> Result<i32, SessionError> {
             let relay = raven_rt::thread::spawn(
                 forward_console_to_pty,
                 pair.master().0 as usize,
@@ -108,7 +124,7 @@ mod program {
                 raven_rt::eprintln!("getty: cannot start the session output relay");
                 return Err(SessionError);
             }
-            let process = spawn_shell(&self.initfs, shell, &options, pair.slave())
+            let process = spawn_shell(&self.initfs, shell, options, pair.slave())
                 .map_err(|_| SessionError)?;
             let mut code = 0i32;
             let waited = RtSys.proc_wait(process, &mut code);
@@ -142,6 +158,9 @@ mod program {
         let Ok(console) = Console::open() else {
             return 1;
         };
+        // A previous getty may have exited with the console echo off; restore the prompt state
+        // before the first `login:` read, then the session pty owns echo while the shell runs.
+        console.set_echo(true);
         let Ok(initfs) = raven_rt::sys::map_initfs_verified() else {
             return 1;
         };
