@@ -550,9 +550,7 @@ fn command_fetch(args: &[String]) -> Result<u8> {
         let mut frozen: Vec<&Package> = world
             .packages()
             .iter()
-            .filter(|package| {
-                !package.optional && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
-            })
+            .filter(|package| fetch_all_eligible(package))
             .collect();
         frozen.sort_by_key(|package| package.n);
         frozen
@@ -1311,6 +1309,12 @@ fn dependency_prefixes(
             }
         })
         .collect()
+}
+
+/// A row is in the `fetch --all` selection when its builder is implemented and the row is
+/// non-optional.
+fn fetch_all_eligible(package: &Package) -> bool {
+    !package.optional && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
 }
 
 /// A `pkg-config` wrapper that adds `--static` only for a static build, so both
