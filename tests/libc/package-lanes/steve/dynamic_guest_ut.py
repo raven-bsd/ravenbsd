@@ -374,6 +374,18 @@ class BatCommandTest(unittest.TestCase):
         self.assertIn("/etc/passwd", command)
 
 
+class ProcpsProbeTest(unittest.TestCase):
+    def test_procps_lists_processes_not_help(self):
+        # Row 9 needs procps's real process-listing operation; the default
+        # `--help` is usage text, not the installed app's documented output.
+        self.assertEqual(dg.BIN_PREF["procps-ng"], "ps")
+        command = dg.COMMANDS["procps-ng"]
+        self.assertNotIn("--help", command)
+        self.assertIn("-e", command)
+        self.assertIn("pid", command)
+        self.assertIn("comm", command)
+
+
 class RecoveryTest(unittest.TestCase):
     def test_an_earlier_prompt_does_not_prove_the_shell_is_back(self):
         serial = FakeSerial(

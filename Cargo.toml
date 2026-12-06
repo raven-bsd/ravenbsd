@@ -302,6 +302,7 @@ members = [
     "userland/bin/df",
     "userland/servers/logd",
     "userland/servers/sysd",
+    "userland/servers/procfsd",
     "userland/servers/randd",
     "userland/servers/zerod",
     "userland/servers/nulld",
