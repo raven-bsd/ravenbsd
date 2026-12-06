@@ -262,6 +262,39 @@ fn a_dynamic_profile_requires_the_loader_and_libc_prerequisites() {
 }
 
 #[test]
+fn staged_loader_or_dynamic_userland_needs_the_dynamic_runtime() {
+    let staged = profile(&[("build/x86_64/ld-elf.so.1", "/libexec/ld-elf.so.1")]);
+    assert!(stages_dynamic_runtime(&staged));
+    let mut dynamic = profile(&[]);
+    dynamic.initfs.dynamic = true;
+    assert!(stages_dynamic_runtime(&dynamic));
+    let static_profile = profile(&[("etc/profile", "/etc/profile")]);
+    assert!(!stages_dynamic_runtime(&static_profile));
+}
+
+#[test]
+fn a_staged_loader_requires_the_dynamic_prerequisites() {
+    // 85-ssh stages the dynamic pair for the static release userland. The purge still has to
+    // rebuild the pair and its manifest from the current sources, so a staged loader is a
+    // dynamic-runtime profile even when the `/bin` userland stays static.
+    let staged = profile(&[
+        ("build/x86_64/libc.so.1", "/lib/libc.so.1"),
+        ("build/x86_64/ld-elf.so.1", "/libexec/ld-elf.so.1"),
+    ]);
+    let plan = prerequisite_plan(&staged, Arch::X86_64, |_| false);
+    assert!(
+        plan.libc.contains(&"build/x86_64/libc.so.1".to_string()),
+        "staged loader profile must require libc.so.1: {:?}",
+        plan.libc
+    );
+    assert!(
+        plan.libc.contains(&"build/x86_64/ld-elf.so.1".to_string()),
+        "staged loader profile must require ld-elf.so.1: {:?}",
+        plan.libc
+    );
+}
+
+#[test]
 fn legacy_and_arch_brush_sources_select_the_arch_path() {
     assert!(is_brush_source("build/brush", Arch::X86_64));
     assert!(is_brush_source("build/x86_64/brush", Arch::X86_64));
