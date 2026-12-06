@@ -657,14 +657,16 @@ fn send_errors_and_large_datagram() {
 }
 
 #[test]
-fn recv_rejects_peek_without_capability_and_oob() {
+fn recv_rejects_oob_and_peeks_an_unconnected_socket() {
+    // MSG_PEEK is emulated by the adapter now (see the peek tests below), so the
+    // old capability gate is gone; an unconnected record still has no handle.
     let net = net_without_unix(Caps::default());
     let fd = net.socket(AF_INET, SOCK_DGRAM, 0).expect("socket");
     let mut buffer = [0u8; 8];
     let mut iov = [&mut buffer[..]];
     assert_eq!(
         net.recvmsg(fd, &mut [], &mut iov, &mut [], MSG_PEEK),
-        Err(Errno::EOPNOTSUPP)
+        Err(Errno::ENOTCONN)
     );
     assert_eq!(
         net.recvmsg(fd, &mut [], &mut iov, &mut [], MSG_OOB),
@@ -890,6 +892,46 @@ fn truncation_flag_is_gated_by_the_capability() {
         .expect("recv");
     assert_eq!(received.len, 8);
     assert_ne!(received.flags & MSG_TRUNC, 0);
+}
+
+#[test]
+fn peek_is_emulated_when_the_backend_has_no_peek_capability() {
+    // The net scheme has no READ_PEEK; a POSIX client (GNU wget fd_read_hunk)
+    // still expects MSG_PEEK to return the available bytes without consuming
+    // them.  The adapter buffers them and the next read drains that buffer.
+    let net = net_without_unix(Caps::default());
+    let (_listener, client, server) = connected_pair(&net, 9105);
+    net.sendmsg(client, None, &[b"peek"], &[], 0).expect("send");
+    let mut first = [0u8; 8];
+    let mut iov = [&mut first[..]];
+    let peeked = net
+        .recvmsg(server, &mut [], &mut iov, &mut [], MSG_PEEK)
+        .expect("peek");
+    assert_eq!(peeked.len, 4);
+    assert_eq!(&first[..4], b"peek");
+    let mut second = [0u8; 8];
+    let mut iov = [&mut second[..]];
+    let received = net
+        .recvmsg(server, &mut [], &mut iov, &mut [], 0)
+        .expect("recv");
+    assert_eq!(received.len, 4);
+    assert_eq!(&second[..4], b"peek");
+}
+
+#[test]
+fn a_second_peek_repeats_the_buffered_bytes() {
+    let net = net_without_unix(Caps::default());
+    let (_listener, client, server) = connected_pair(&net, 9106);
+    net.sendmsg(client, None, &[b"peek"], &[], 0).expect("send");
+    for _ in 0..2 {
+        let mut buffer = [0u8; 8];
+        let mut iov = [&mut buffer[..]];
+        let peeked = net
+            .recvmsg(server, &mut [], &mut iov, &mut [], MSG_PEEK)
+            .expect("peek");
+        assert_eq!(peeked.len, 4);
+        assert_eq!(&buffer[..4], b"peek");
+    }
 }
 
 #[test]

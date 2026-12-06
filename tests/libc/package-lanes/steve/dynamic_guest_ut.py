@@ -121,6 +121,21 @@ class ScriptTest(unittest.TestCase):
     def test_parallel_runs_a_job_not_usage(self):
         self.assertIn("echo ::: a b", dg.COMMANDS["parallel"])
 
+    def test_wget_fetches_over_http_not_help(self):
+        # The row-49 acceptance is a real fetch; the default `--help` probe is
+        # not the operation the package was built for.
+        command = dg.COMMANDS["wget"]
+        self.assertNotIn("--help", command)
+        self.assertIn("-O -", command)
+        self.assertIn(dg.WGET_PROBE_URL, command)
+
+    def test_wget_starts_the_loopback_source_first(self):
+        # The UFS pf.conf admits loopback only, so the source fixture has to
+        # listen before the client is invoked in the same shell line.
+        command = dg.COMMANDS["wget"]
+        self.assertIn(dg.WGET_HTTPD, command)
+        self.assertLess(command.index(dg.WGET_HTTPD), command.index("{bin}"))
+
 
 class FakeSerial:
     expect_after = dg.SerialLite.expect_after
