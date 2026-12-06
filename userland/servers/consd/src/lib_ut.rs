@@ -173,10 +173,9 @@ fn output_is_fanned_out_once_per_sink() {
     console.add_output(framebuffer);
 
     assert_eq!(console.write_all(b"login: "), Ok(7));
-    assert!(
-        uart_state.lock().unwrap().log.is_empty(),
-        "write defers I/O"
-    );
+    // The write drains synchronously; one sink is live in production, so its whole burst is
+    // one sink call under the console-lock hold.
+    assert_eq!(uart_state.lock().unwrap().log, b"login: ");
     console.flush_outputs().unwrap();
     assert_eq!(uart_state.lock().unwrap().log, b"login: ");
     assert_eq!(framebuffer_state.lock().unwrap().log, b"login: ");
@@ -214,7 +213,9 @@ fn backpressure_retains_bytes_until_the_sink_drains() {
     console.add_output(output);
 
     assert_eq!(console.write_all(b"abcdef"), Ok(6));
-    assert!(state.lock().unwrap().log.is_empty(), "write defers I/O");
+    // The synchronous drain takes what the sink accepts; the rest stays queued.
+    assert_eq!(state.lock().unwrap().log, b"ab");
+    assert_eq!(console.pending_len(), 4);
     let _ = console.flush_outputs();
     assert_eq!(state.lock().unwrap().log, b"ab");
     state.lock().unwrap().capacity = 16;
@@ -225,14 +226,17 @@ fn backpressure_retains_bytes_until_the_sink_drains() {
 #[test]
 fn budgeted_flush_drains_short_bursts() {
     let mut console = Multiplexer::new();
-    let (output, state) = MockOutput::new(64);
+    let (output, state) = MockOutput::new(3);
     console.add_output(output);
 
     assert_eq!(console.write_all(b"abcdef"), Ok(6));
-    assert_eq!(console.pending_len(), 6);
+    // The synchronous drain wrote what the sink accepted; the flusher takes the leftovers.
+    assert_eq!(state.lock().unwrap().log, b"abc");
+    assert_eq!(console.pending_len(), 3);
+    state.lock().unwrap().capacity = 16;
     assert_eq!(console.flush_outputs_budget(2), Ok(true));
-    assert_eq!(state.lock().unwrap().log, b"ab");
-    assert_eq!(console.pending_len(), 4);
+    assert_eq!(state.lock().unwrap().log, b"abcde");
+    assert_eq!(console.pending_len(), 1);
     assert_eq!(console.flush_outputs_budget(16), Ok(false));
     assert_eq!(state.lock().unwrap().log, b"abcdef");
     assert_eq!(console.pending_len(), 0);
@@ -264,7 +268,11 @@ fn kernel_line_never_splits_one_console_write() {
         Ok(S871_REDRAW_FRAME.len())
     );
     let _ = console.flush_outputs_budget(FLUSH_BUDGET);
-    state.lock().unwrap().log.extend_from_slice(KERNEL_INIT_EXITED);
+    state
+        .lock()
+        .unwrap()
+        .log
+        .extend_from_slice(KERNEL_INIT_EXITED);
     console.flush_outputs().unwrap();
 
     let state = state.lock().unwrap();

@@ -50,8 +50,9 @@ mod program {
     const KBD_POLL_DELAY_NS: u64 = 10_000_000;
     /// Reader thread stack.
     const READER_STACK: usize = 32 * 1024;
-    /// Bytes written to the sinks per flusher lock hold; short bursts keep the scheme `WRITE`
-    /// path from waiting on a slow UART sink.
+    /// Bytes the asynchronous flusher writes to the sinks per lock hold. A scheme `WRITE`
+    /// drains its own burst under the console lock; this bounds leftovers a full sink rejected
+    /// or a burst above the kernel `DEBUG_WRITE` cap.
     const FLUSH_BUDGET: usize = 64;
     /// Flusher idle sleep when no output is queued.
     const FLUSH_IDLE_NS: u64 = 1_000_000;
@@ -198,8 +199,9 @@ mod program {
         }
     }
 
-    /// Output flusher thread: drain the per-sink queues in short bursts, independent of the
-    /// scheme `WRITE` round trip.
+    /// Output flusher thread: drain any bytes a scheme `WRITE` left in the per-sink queues
+    /// (a full sink, a burst above the kernel `DEBUG_WRITE` cap, or echo backlog), independent
+    /// of the scheme `WRITE` round trip.
     ///
     /// The userspace `fb:console` provider is the normal sink. If it dies, the next pass sees no
     /// live output and attaches the UART sink, so recovery output continues without a reboot.

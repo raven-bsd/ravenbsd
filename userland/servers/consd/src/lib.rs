@@ -22,6 +22,12 @@ use raven_tty_core::{Discipline, Event, Output, Settings};
 /// Largest amount of backpressured output retained per sink.
 pub const MAX_PENDING: usize = 64 * 1024;
 
+/// Largest sink write issued synchronously by [`Multiplexer::write_all`].
+///
+/// The kernel `DEBUG_WRITE` syscall rejects a transfer above 4096 bytes
+/// (`kernel/src/syscall/basic.rs`), so a larger queued burst stays for the flusher.
+pub const MAX_WRITE_BURST: usize = 4096;
+
 /// A byte input source.
 pub trait ConsoleInput: Send {
     /// Read available bytes. `WouldBlock` means no byte is ready; `EndOfFile`/`Closed` retire the
@@ -281,12 +287,15 @@ impl Multiplexer {
         fed
     }
 
-    /// Enqueue bytes for every live sink.
+    /// Enqueue one write and drain it before returning.
     ///
-    /// The scheme `WRITE` path only appends to the per-sink queues and replies; the flusher
-    /// thread drains them with [`Multiplexer::flush_outputs_budget`]. This keeps a per-line
-    /// `WRITE` from waiting on the UART sink. Returns the number of bytes accepted; `Closed`
-    /// when no sink is live, `Full` when a sink's bounded queue would overflow.
+    /// The caller holds the console lock for the whole call, so a complete scheme `WRITE`
+    /// reaches the sink under one lock hold and, at or below [`MAX_WRITE_BURST`], in one
+    /// `DEBUG_WRITE`. That is the FreeBSD `ttydisc_write` shape: the user buffer is drained
+    /// before `write` returns, so another console writer cannot land inside the frame. Bytes
+    /// a full sink rejects, or a burst above the kernel transfer cap, stay queued for the
+    /// flusher thread. Returns the number of bytes accepted; `Closed` when no sink is live,
+    /// `Full` when a sink's bounded queue would overflow.
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<usize, OutputError> {
         if !self.outputs.iter().any(|channel| !channel.closed) {
             return Err(OutputError::Closed);
@@ -304,6 +313,9 @@ impl Multiplexer {
                 channel.pending.extend(bytes.iter().copied());
             }
         }
+        // A drain failure only retires a dead sink or leaves a full sink's bytes for the
+        // flusher; the write itself was accepted into the queues above.
+        let _ = self.flush_outputs_budget(bytes.len().min(MAX_WRITE_BURST));
         Ok(bytes.len())
     }
 
