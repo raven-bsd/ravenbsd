@@ -12,6 +12,10 @@ pre = ["sh tests/fixtures/procfs/stage.sh"]
 image = "build/qtest/procfs-esp.img"
 boot_cmdline = "console=ttyAMA0 loglevel=info"
 qemu_extra = [
+    # The 0.1.0-ufs aarch64 board has no RNDR; the kernel qemu_rng driver is the qualified
+    # entropy source (K600-AARCH64-UFS-LOGIN), and brush's getrandom backend blocks without it.
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
