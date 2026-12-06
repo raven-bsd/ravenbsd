@@ -73,7 +73,9 @@ case "$arch" in
         target=aarch64-unknown-ravenbsd
         host_triplet=aarch64-unknown-linux-gnu
         ld_script=$root/userland/linker/aarch64.ld
-        fp_flags=-mgeneral-regs-only
+        # DR-14: the hosted `*-unknown-ravenbsd` libc is hard-float; only the
+        # `*-unknown-none-softfloat` bring-up profile forbids FP/SIMD registers.
+        fp_flags=
         linker_flavor=-Wl,-m,aarch64linux
         ;;
     *)

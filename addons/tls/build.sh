@@ -60,7 +60,11 @@ case "$arch" in
         target=aarch64-unknown-ravenbsd
         ld_script=$root/userland/linker/aarch64.ld
         openssl_target=linux-aarch64
-        fp_flags=-mgeneral-regs-only
+        # DR-14: the hosted `*-unknown-ravenbsd` libc is hard-float, and the aarch64
+        # kernel enables FP/SIMD at EL0 and saves it per thread. `-mgeneral-regs-only`
+        # is a `*-unknown-none-softfloat` flag; with it clang emits the soft-float
+        # helpers (`__adddf3`, `__floatdidf`, ...) that aarch64 libgcc does not provide.
+        fp_flags=
         linker_flavor=-Wl,-m,aarch64linux
         ;;
     *)
