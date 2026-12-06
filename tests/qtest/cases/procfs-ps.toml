@@ -52,11 +52,8 @@ delay_ms = 100
 wait = '^raven# '
 timeout_secs = 120
 
-# svcd starts the payload services after the login prompt; wait for the procfs server before ps.
-[[step]]
-wait = 'procfsd: started'
-timeout_secs = 120
-
+# `/proc` is attached by the boot mount table before the login prompt, so `ps` reads it
+# directly; there is no post-login service to wait for.
 [[step]]
 send = "LD_LIBRARY_PATH=/lib /opt/k600/bin/procps-ng/ps -e -o pid,comm\n"
 delay_ms = 100

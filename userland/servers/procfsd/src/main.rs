@@ -3,9 +3,10 @@
 
 //! RavenBSD read-only procfs server (`proc:` scheme, mounted at `/proc`).
 //!
-//! The server is started by `svcd` from the release profile, registers `proc:` and attaches
-//! itself at `/proc`.  It never writes, creates, truncates or answers an ioctl; every kernel
-//! fact comes from the read-only process-information syscalls.
+//! The server is started by `svcd` from the bootstrap plan, registers `proc:` and serves it;
+//! the boot mount table attaches `proc:` at `/proc` before `vfsd` snapshots its scheme
+//! namespace.  It never writes, creates, truncates or answers an ioctl; every kernel fact comes
+//! from the read-only process-information syscalls.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
@@ -128,15 +129,9 @@ mod program {
                 return 1;
             }
         };
-        match raven_rt::fs::mount("/proc", "proc:") {
-            Ok(()) => {}
-            // A restart after a crash re-registers the scheme but the mount is still attached.
-            Err(Errno::EEXIST) => {}
-            Err(error) => {
-                raven_rt::eprintln!("procfsd: mount /proc: {}", error.description());
-                return 1;
-            }
-        }
+        // The mount is owned by the boot table: `vfsd` attaches `proc:` at `/proc` before it
+        // snapshots the scheme namespace. A self-mount here would need the `file:` scheme,
+        // which is not visible before `vfsd` starts.
         log_started();
         let mut handler = ProcHandler {
             fs: ProcFs::new(KernelSource),

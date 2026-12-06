@@ -51,12 +51,8 @@ delay_ms = 100
 wait = '^raven# '
 timeout_secs = 120
 
-# svcd starts the payload services after the login prompt; wait for the procfs server to
-# register and mount before the first /proc access.
-[[step]]
-wait = 'procfsd: started'
-timeout_secs = 120
-
+# `/proc` is attached by the boot mount table before the login prompt, so the first /proc
+# access below proves the mount is ready; there is no post-login service to wait for.
 [[step]]
 send = "test -d /proc/self && echo self-dir-ok\n"
 delay_ms = 100
