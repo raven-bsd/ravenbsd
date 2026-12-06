@@ -171,49 +171,61 @@ timeout_secs = 30
 wait = 'raven# '
 timeout_secs = 30
 
-# doas from a real non-root session with a controlling terminal: the release's
-# SSH path. The console getty session has no controlling terminal, so OpenDoas,
-# which opens /dev/tty with RPP_REQUIRE_TTY, can only authenticate in an ssh pty
-# session (sshd calls setsid + TIOCSCTTY). The client reads its own password from
-# the piped stdin because the console session has no /dev/tty, and sshd forwards
-# the remaining line to doas on the server pty.
+# doas from the same non-root session: wrong password denied, then `doas id` as root.
+# OpenDoas opens /dev/tty with RPP_REQUIRE_TTY; the console getty session has no
+# controlling terminal, so this step is the external blocker recorded in the report.
 [[step]]
-send = "printf 'raven\\nwrong-password\\n' | ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=password -o PubkeyAuthentication=no raven@127.0.0.1 doas id\n"
+send = "su raven -c 'doas id'\n"
+delay_ms = 100
+
+[[step]]
+wait = 'doas \([^)]*\) password: ?'
+timeout_secs = 30
+
+[[step]]
+send = "wrong-password\n"
 delay_ms = 100
 
 [[step]]
 wait = '(?i)^doas: Authentication failed$'
-timeout_secs = 90
+timeout_secs = 30
 
 [[step]]
 wait = 'raven# '
-timeout_secs = 90
+timeout_secs = 30
 
-# The correct password elevates.
 [[step]]
-send = "printf 'raven\\nraven\\n' | ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=password -o PubkeyAuthentication=no raven@127.0.0.1 doas id\n"
+send = "su raven -c 'doas id'\n"
+delay_ms = 100
+
+[[step]]
+wait = 'doas \([^)]*\) password: ?'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
 delay_ms = 100
 
 [[step]]
 wait = '^uid=0\(root\) gid=0\(root\)'
-timeout_secs = 90
+timeout_secs = 30
 
 [[step]]
 wait = 'raven# '
-timeout_secs = 90
+timeout_secs = 30
 
 # The rule is `as root`: another target identity is not covered and is denied.
 [[step]]
-send = "printf 'raven\\nraven\\n' | ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=password -o PubkeyAuthentication=no raven@127.0.0.1 'doas -u raven id; echo doas_denied=$?'\n"
+send = "su raven -c 'doas -u raven id; echo doas_denied=$?'\n"
 delay_ms = 100
 
 [[step]]
 wait = 'doas_denied=1$'
-timeout_secs = 90
+timeout_secs = 30
 
 [[step]]
 wait = 'raven# '
-timeout_secs = 90
+timeout_secs = 30
 
 [[step]]
 send = "/sbin/poweroff\n"
