@@ -62,7 +62,7 @@ mod weak_tls_get_addr {
 
     #[cfg(target_arch = "x86_64")]
     core::arch::global_asm!(
-        ".weak __tls_get_addr",
+        ".globl __tls_get_addr",
         ".type __tls_get_addr,@function",
         "__tls_get_addr:",
         "jmp {implementation}",
