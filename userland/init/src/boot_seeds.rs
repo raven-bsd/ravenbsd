@@ -6,8 +6,12 @@
 use alloc::vec::Vec;
 
 /// Services that every root-capable image starts before the root pivot and the getty plan.
+///
+/// `procfsd` registers `proc:` before `vfsd` snapshots its scheme namespace, so the boot mount
+/// table can attach `/proc` and `vfsd` can proxy it.  A profile that does not stage `procfsd`
+/// simply skips it.
 pub const BOOTSTRAP_SEEDS: &[&str] = &[
-    "logd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "blockd", "fsd-ufs", "vfsd",
+    "logd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "procfsd", "blockd", "fsd-ufs", "vfsd",
 ];
 
 /// The bootstrap seed list for the current image.
