@@ -180,6 +180,178 @@ class ExpectAfterTest(unittest.TestCase):
         self.assertEqual(end, expected)
 
 
+class NginxCommandTest(unittest.TestCase):
+    def test_nginx_tests_a_real_config_not_help(self):
+        # Row 69 accepts a config test, not the usage banner: `-t -c` parses
+        # the staged minimal config, creates the pid and lock files and opens
+        # the listener; `-v` only prints the version as a secondary check.
+        command = dg.COMMANDS["nginx"]
+        self.assertNotIn("--help", command)
+        self.assertNotIn(" -h", command)
+        self.assertIn(" -t", command)
+        self.assertIn("-c " + dg.NGINX_CONF, command)
+        self.assertTrue((ROOT / dg.NGINX_FIXTURE).is_file())
+
+    def test_nginx_version_runs_before_the_config_test(self):
+        # The row's exit status is the last command in the shell line, so the
+        # config test must run last; a version banner must not mask a failure.
+        command = dg.COMMANDS["nginx"]
+        self.assertLess(command.index(" -v"), command.index(" -t"))
+
+
+class UnboundCommandTest(unittest.TestCase):
+    def test_unbound_checks_a_real_config_not_usage(self):
+        # Row 53 accepts a config check, not the usage banner: `-h` exits 1
+        # and proves nothing about the package's documented operation.
+        command = dg.COMMANDS["unbound"]
+        self.assertNotIn(" -h", command)
+        self.assertNotIn("--help", command)
+        self.assertIn(dg.UNBOUND_CONF, command)
+        self.assertEqual(dg.BIN_PREF["unbound"], "unbound-checkconf")
+
+    def test_unbound_config_is_staged_next_to_the_binary(self):
+        fixture, guest_path = dg.ROW_CONFIGS["unbound"]
+        self.assertEqual(guest_path, dg.UNBOUND_CONF)
+        config = (ROOT / fixture).read_text(encoding="utf-8")
+        self.assertIn("username:", config)
+        self.assertIn("chroot:", config)
+
+    def test_find_binary_prefers_the_configured_tool(self):
+        # The package carries several sbin tools; the row's documented
+        # operation is the config checker, so the `BIN_PREF` choice wins over
+        # the package-name fallback when both exist.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sbin = root / "unbound/dest/usr/sbin"
+            sbin.mkdir(parents=True)
+            (sbin / "unbound").write_bytes(b"\x7fELF")
+            (sbin / "unbound-checkconf").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("unbound"), sbin / "unbound-checkconf")
+
+
+class NsdCommandTest(unittest.TestCase):
+    def test_nsd_checks_a_real_config_not_usage(self):
+        # Row 54 accepts a configuration check, not the usage banner: the
+        # package's documented operation is nsd-checkconf on a config file.
+        command = dg.COMMANDS["nsd"]
+        self.assertNotIn(" -h", command)
+        self.assertNotIn("--help", command)
+        self.assertIn(dg.NSD_CONF, command)
+        self.assertEqual(dg.BIN_PREF["nsd"], "nsd-checkconf")
+
+    def test_nsd_config_is_staged_next_to_the_binary(self):
+        fixture, guest_path = dg.ROW_CONFIGS["nsd"]
+        self.assertEqual(guest_path, dg.NSD_CONF)
+        config = (ROOT / fixture).read_text(encoding="utf-8")
+        self.assertIn("ip-address:", config)
+        self.assertIn("username:", config)
+
+    def test_nsd_probe_prints_the_parsed_config(self):
+        # nsd-checkconf prints nothing and exits 0 on a valid file, so the
+        # probe runs verbose to leave the parsed server options in the serial
+        # evidence instead of an empty acknowledgement.
+        self.assertIn(" -v", dg.COMMANDS["nsd"])
+
+
+class TcpdumpCommandTest(unittest.TestCase):
+    def test_tcpdump_enumerates_packet_devices_not_usage(self):
+        # Row 63 accepts a packet-device operation, not the usage banner:
+        # `-D` enumerates the interfaces libpcap can open
+        # (`pcap_findalldevs` -> `getifaddrs`), which is the package's
+        # documented device probe.
+        command = dg.COMMANDS["tcpdump"]
+        self.assertNotIn("--help", command)
+        self.assertNotIn(" -h", command)
+        self.assertIn(" -D", command)
+
+    def test_tcpdump_row_prefers_the_canonical_binary(self):
+        # The package installs both `tcpdump` and the versioned
+        # `tcpdump.4.99.5`; the row must run the canonical path, not the first
+        # directory entry.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "tcpdump/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            (bindir / "tcpdump.4.99.5").write_bytes(b"\x7fELF")
+            (bindir / "tcpdump").write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("tcpdump"), bindir / "tcpdump")
+
+
+class MosquittoCommandTest(unittest.TestCase):
+    def test_mosquitto_runs_a_broker_pub_sub_probe_not_usage(self):
+        # Row 71 accepts a broker exchange, not the usage banner: the broker
+        # starts with the staged loopback config, mosquitto_pub publishes the
+        # known message and mosquitto_sub records it before the broker stops.
+        command = dg.COMMANDS["mosquitto"]
+        self.assertNotIn("--help", command)
+        self.assertNotIn("mosquitto_passwd", command)
+        self.assertIn(dg.MOSQUITTO_CONF, command)
+        self.assertIn("mosquitto_pub", command)
+        self.assertIn("mosquitto_sub", command)
+        self.assertIn(f" -h {dg.MOSQUITTO_HOST}", command)
+        self.assertIn(f" -p {dg.MOSQUITTO_PORT}", command)
+        self.assertIn(f" -t {dg.MOSQUITTO_TOPIC}", command)
+        self.assertIn(f" -m {dg.MOSQUITTO_MESSAGE}", command)
+        self.assertIn(dg.MOSQUITTO_OK, command)
+
+    def test_mosquitto_reads_the_pid_and_message_without_substitution(self):
+        # The guest shell returns an empty value for an external command
+        # substitution: `A=$(cat file)` leaves A empty while the text reaches
+        # the console, so the message check would fail even when the payload
+        # arrived.  Read the pid file and the recorded message with the POSIX
+        # `read` builtin instead.
+        command = dg.COMMANDS["mosquitto"]
+        self.assertNotIn("$(cat", command)
+        self.assertIn(f"read PID < {dg.MOSQUITTO_PID}", command)
+        self.assertIn(f"read MSG < {dg.MOSQUITTO_OK}", command)
+
+    def test_mosquitto_stops_the_broker_after_the_message(self):
+        # A daemon left running would leak into the next row on the shared
+        # guest; the pid file the config declares is the stop path.
+        command = dg.COMMANDS["mosquitto"]
+        self.assertIn(dg.MOSQUITTO_PID, command)
+        self.assertLess(
+            command.index("mosquitto_sub"), command.index("kill")
+        )
+
+    def test_mosquitto_config_is_staged_next_to_the_broker(self):
+        fixture, guest_path = dg.ROW_CONFIGS["mosquitto"]
+        self.assertEqual(guest_path, dg.MOSQUITTO_CONF)
+        config = (ROOT / fixture).read_text(encoding="utf-8")
+        self.assertIn(f"listener {dg.MOSQUITTO_PORT} {dg.MOSQUITTO_HOST}", config)
+        self.assertIn("allow_anonymous true", config)
+        self.assertIn(f"pid_file {dg.MOSQUITTO_PID}", config)
+
+    def test_mosquitto_row_stages_the_broker_and_both_clients(self):
+        # The broker installs into sbin and the clients into bin; the probe
+        # needs all three executables, so the row declares the extra tools.
+        self.assertEqual(dg.BIN_PREF["mosquitto"], "mosquitto")
+        self.assertEqual(
+            dg.ROW_TOOLS["mosquitto"], ("mosquitto_pub", "mosquitto_sub")
+        )
+
+    def test_mosquitto_row_prefers_the_broker_over_the_first_client(self):
+        # mosquitto_passwd sorts first in usr/bin; the row must run the broker
+        # in usr/sbin, not the first executable in the first directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sbin = root / "mosquitto/dest/usr/sbin"
+            sbin.mkdir(parents=True)
+            (sbin / "mosquitto").write_bytes(b"\x7fELF")
+            bindir = root / "mosquitto/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            for tool in ("mosquitto_passwd", "mosquitto_pub", "mosquitto_sub"):
+                (bindir / tool).write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("mosquitto"), sbin / "mosquitto")
+                self.assertEqual(
+                    dg.find_installed("mosquitto", "mosquitto_pub"),
+                    bindir / "mosquitto_pub",
+                )
+
+
 class TclCommandTest(unittest.TestCase):
     def test_tcl_runs_a_script_file_not_an_invalid_option(self):
         # tclsh8.6 has no -c option.  With -c it finds no startup script,

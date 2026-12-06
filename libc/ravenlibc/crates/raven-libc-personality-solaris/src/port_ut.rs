@@ -288,6 +288,35 @@ fn dissociate_removes_the_association() {
 }
 
 #[test]
+fn dissociate_sends_a_zero_cookie_to_the_kernel_del_arm() {
+    let mut f = fixture();
+    associate_readable(&mut f, 5, 1).unwrap();
+    port::dissociate(&mut f.table, &mut f.evq, &f.fds, f.port, PORT_SOURCE_FD, 5).unwrap();
+    let Some((op, handle, events, cookie)) = f.evq.ops.last() else {
+        panic!("the dissociation must reach the event queue");
+    };
+    assert_eq!(*op, EvqCtl::Del);
+    assert_eq!(*handle, Handle(5));
+    assert_eq!(*events, 0);
+    assert_eq!(*cookie, 0, "DEL must send a zero cookie");
+}
+
+#[test]
+fn delivery_sends_a_zero_cookie_to_the_kernel_del_arm() {
+    let mut f = fixture();
+    associate_readable(&mut f, 5, 1).unwrap();
+    ready(&mut f, 5, EV_READABLE);
+    get_zero(&mut f).unwrap();
+    let Some((op, handle, events, cookie)) = f.evq.ops.last() else {
+        panic!("the one-shot delivery must reach the event queue");
+    };
+    assert_eq!(*op, EvqCtl::Del);
+    assert_eq!(*handle, Handle(5));
+    assert_eq!(*events, 0);
+    assert_eq!(*cookie, 0, "DEL must send a zero cookie");
+}
+
+#[test]
 fn second_dissociate_is_enoent() {
     let mut f = fixture();
     associate_readable(&mut f, 5, 1).unwrap();

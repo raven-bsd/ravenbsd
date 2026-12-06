@@ -53,8 +53,13 @@ pub(crate) fn text_pointer(text: &'static str) -> *const c_char {
 }
 
 /// `inet_pton` with the C return convention (`1`, `0`, `-1` plus `errno`).
+///
+/// `af` is the public ABI family (FreeBSD values: `AF_INET6` is 28), while the
+/// resolver crate keeps the Linux-valued families internally; translate at this
+/// boundary the same way the netdb records do.
 pub(crate) fn pton(af: i32, source: &[u8], out: &mut [u8]) -> i32 {
-    let result = raven_libc_resolv::inet_pton(af, source, out);
+    let resolver_af = raven_libc_net::netdb::resolver_family(af).unwrap_or(af);
+    let result = raven_libc_resolv::inet_pton(resolver_af, source, out);
     if result < 0 {
         crate::ffi::errno::set(Errno(EAFNOSUPPORT as u16));
     }
@@ -63,7 +68,8 @@ pub(crate) fn pton(af: i32, source: &[u8], out: &mut [u8]) -> i32 {
 
 /// `inet_ntop` with the C pointer result and `errno` on failure.
 pub(crate) fn ntop(af: i32, source: &[u8], out: &mut [u8]) -> *mut c_char {
-    match raven_libc_resolv::inet_ntop(af, source, out) {
+    let resolver_af = raven_libc_net::netdb::resolver_family(af).unwrap_or(af);
+    match raven_libc_resolv::inet_ntop(resolver_af, source, out) {
         Ok(_) => out.as_mut_ptr().cast::<c_char>(),
         Err(error) => {
             let value = if error == raven_libc_abi::errno::ENOSPC {

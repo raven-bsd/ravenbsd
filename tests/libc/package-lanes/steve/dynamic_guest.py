@@ -43,6 +43,20 @@ STRIP = Path("/media/bo/Rustworx/work/k600-build/host-llvm/19.1.7/bin/llvm-strip
 WGET_PROBE_PORT = 18081
 WGET_PROBE_URL = f"http://127.0.0.1:{WGET_PROBE_PORT}/passwd"
 WGET_HTTPD = "/opt/k600/bin/k600-httpd"
+# The mosquitto row starts the broker on a loopback listener, publishes the
+# known message with mosquitto_pub and records it with mosquitto_sub.  The
+# retained flag removes the subscriber/publisher start race, and the pid file
+# is the documented stop path for the daemonised broker.
+MOSQUITTO_FIXTURE = "tests/fixtures/package-mosquitto/mosquitto.conf"
+MOSQUITTO_CONF = "/opt/k600/bin/mosquitto/mosquitto.conf"
+MOSQUITTO_HOST = "127.0.0.1"
+MOSQUITTO_PORT = "18883"
+MOSQUITTO_TOPIC = "k600/mosquitto"
+MOSQUITTO_MESSAGE = "k600-mosquitto-ok"
+MOSQUITTO_PID = "/tmp/k600-mosquitto.pid"
+MOSQUITTO_OK = "/tmp/k600-mosquitto.out"
+MOSQUITTO_PUB = "/opt/k600/bin/mosquitto/mosquitto_pub"
+MOSQUITTO_SUB = "/opt/k600/bin/mosquitto/mosquitto_sub"
 SPECIAL_BIN = {
     "libcxx": Path("/tmp/opencode/cxx-smoke"),
     "libcxxrt": Path("/tmp/opencode/cxx-smoke"),
@@ -72,6 +86,9 @@ BIN_PREF = {
     "tree": "tree",
     "unzip": "unzip",
     "zip": "zip",
+    "unbound": "unbound-checkconf",
+    "nsd": "nsd-checkconf",
+    "mosquitto": "mosquitto",
     "gzip": "gzip",
     "bzip2": "bzip2",
     "tar": "tar",
@@ -135,6 +152,34 @@ BUILD_BIN = {
     "redis": "src/src/redis-server",
     "wireguard-tools": "src/src/wg",
     "zip": "src/unix/zip",
+}
+
+# Row configuration files staged next to the package binary.  The nginx row
+# needs a real config so `-t` exercises the parser, the pid/lock files, the
+# temp paths and the listening socket, not just the usage banner.
+NGINX_FIXTURE = "tests/fixtures/package-nginx/nginx.conf"
+NGINX_CONF = "/opt/k600/bin/nginx/nginx.conf"
+# The unbound row runs the package's own config checker against a minimal
+# configuration: it parses server options, validates the chroot/directory/
+# pidfile paths and resolves the run-as user, without starting a listener.
+UNBOUND_FIXTURE = "tests/fixtures/package-unbound/unbound.conf"
+UNBOUND_CONF = "/opt/k600/bin/unbound/unbound.conf"
+# The nsd row runs the package's own config checker against a minimal
+# configuration: it parses the server options and validates the paths and
+# port without starting a daemon or opening a listener.
+NSD_FIXTURE = "tests/fixtures/package-nsd/nsd.conf"
+NSD_CONF = "/opt/k600/bin/nsd/nsd.conf"
+# Rows whose documented operation needs more than the main binary.  The
+# mosquitto probe starts the broker and drives it with both clients, so all
+# three executables and their shared libraries are staged together.
+ROW_TOOLS = {
+    "mosquitto": ("mosquitto_pub", "mosquitto_sub"),
+}
+ROW_CONFIGS = {
+    "nginx": (NGINX_FIXTURE, NGINX_CONF),
+    "unbound": (UNBOUND_FIXTURE, UNBOUND_CONF),
+    "nsd": (NSD_FIXTURE, NSD_CONF),
+    "mosquitto": (MOSQUITTO_FIXTURE, MOSQUITTO_CONF),
 }
 
 # A real, documented operation for the common rows.  The default is `--help`,
@@ -213,13 +258,40 @@ COMMANDS = {
     "chrony": "{bin} --help",
     "openntpd": "{bin} -V",
     "opensmtpd": "{bin} -n",
-    "mosquitto": "{bin} -h",
+    "mosquitto": (
+        # Broker on the staged loopback config, a bounded publish retry until
+        # the listener accepts, the retained known message, a one-shot
+        # subscriber that records it, then the pid-file stop.  The final test
+        # makes the row status mean "message received", not merely "commands
+        # ran".  The guest shell returns an empty value for an external command
+        # substitution (`A=$(cat file)` yields an empty A), so the pid and the
+        # message are read with the POSIX `read` builtin instead.
+        f"{{bin}} -c {MOSQUITTO_CONF} -d; "
+        "i=0; while [ $i -lt 3 ]; do "
+        f"LD_LIBRARY_PATH=/lib {MOSQUITTO_PUB} -k 5 -h {MOSQUITTO_HOST} -p {MOSQUITTO_PORT} "
+        f"-t {MOSQUITTO_TOPIC} -m probe && break; "
+        "i=$((i+1)); /bin/sleep 1; done; "
+        f"LD_LIBRARY_PATH=/lib {MOSQUITTO_PUB} -r -k 5 -h {MOSQUITTO_HOST} -p {MOSQUITTO_PORT} "
+        f"-t {MOSQUITTO_TOPIC} -m {MOSQUITTO_MESSAGE}; "
+        f"LD_LIBRARY_PATH=/lib {MOSQUITTO_SUB} -C 1 -W 10 -k 5 -h {MOSQUITTO_HOST} -p {MOSQUITTO_PORT} "
+        f"-t {MOSQUITTO_TOPIC} > {MOSQUITTO_OK}; S=$?; "
+        f"read PID < {MOSQUITTO_PID}; kill $PID 2>/dev/null; /bin/sleep 1; "
+        f"cat {MOSQUITTO_OK}; "
+        f"read MSG < {MOSQUITTO_OK}; "
+        f'[ $S -eq 0 ] && [ "$MSG" = {MOSQUITTO_MESSAGE} ]'
+    ),
     "tinyproxy": "{bin} -h",
-    "unbound": "{bin} -h",
+    "unbound": f"{{bin}} {UNBOUND_CONF}",
+    "nsd": f"{{bin}} -v {NSD_CONF}",
     "haproxy": "{bin} -v",
     "dnsmasq": "{bin} --test --conf-file=/dev/null",
+    # The tcpdump row enumerates the packet devices libpcap can open
+    # (`tcpdump -D`, pcap_findalldevs -> getifaddrs) instead of printing the
+    # usage banner; the interface list is the package's real packet-device
+    # probe and needs no capture privilege.
+    "tcpdump": "{bin} -D",
     "bind9": "{bin} -h",
-    "nginx": "{bin} -h",
+    "nginx": f"{{bin}} -e stderr -v; {{bin}} -e stderr -t -c {NGINX_CONF}",
     "ldns": "{bin} --help",
     "pcre2": "{bin} --help",
     "libarchive": "{bin} --help",
@@ -519,14 +591,18 @@ def find_binary(name: str) -> Path | None:
         return special
     dest = OUT_ROOT / name / "dest"
     preferred = BIN_PREF.get(name)
+    # A package that installs a broker in sbin and clients in bin must run the
+    # named tool, so resolve the configured/canonical name in every directory
+    # before falling back to the first executable of the first directory.
     for sub in ("usr/bin", "usr/sbin", "bin", "sbin"):
-        direct = dest / sub / name
-        if direct.is_file():
-            return direct
         if preferred:
             chosen = dest / sub / preferred
             if chosen.is_file():
                 return chosen
+        direct = dest / sub / name
+        if direct.is_file():
+            return direct
+    for sub in ("usr/bin", "usr/sbin", "bin", "sbin"):
         files = exec_files(dest / sub)
         if files:
             return files[0]
@@ -555,6 +631,16 @@ def find_binary(name: str) -> Path | None:
                         is_script(candidate) or is_raven_elf(candidate)
                     ):
                         return candidate
+    return None
+
+
+def find_installed(name: str, tool: str) -> Path | None:
+    """Return the installed `tool` of one package, wherever it installs it."""
+    dest = OUT_ROOT / name / "dest"
+    for sub in ("usr/bin", "usr/sbin", "bin", "sbin"):
+        candidate = dest / sub / tool
+        if candidate.is_file():
+            return candidate
     return None
 
 
@@ -754,12 +840,29 @@ def probe_row(name: str, index: dict[str, Path]) -> dict:
     if binary is not None:
         mode = "script" if is_script(binary) else "exec"
         argv = COMMANDS.get(name, "{bin} --help")
+        tools = [
+            tool
+            for tool in (
+                find_installed(name, entry) for entry in ROW_TOOLS.get(name, ())
+            )
+            if tool is not None
+        ]
         libs, missing = collect_libs(binary, index)
-        payload = binary.stat().st_size + sum(lib.stat().st_size for lib in libs)
+        for tool in tools:
+            tool_libs, tool_missing = collect_libs(tool, index)
+            libs.extend(tool_libs)
+            missing.extend(tool_missing)
+        libs = list({lib.name: lib for lib in libs}.values())
+        payload = (
+            binary.stat().st_size
+            + sum(tool.stat().st_size for tool in tools)
+            + sum(lib.stat().st_size for lib in libs)
+        )
         return {
             "name": name,
             "mode": mode,
             "binary": binary,
+            "tools": tools,
             "argv": argv,
             "libs": libs,
             "missing_libs": sorted(set(missing)),
@@ -906,6 +1009,14 @@ def stage_group(
             row["bin_path"] = f"/opt/k600/bin/{name}/{source.name}"
             libs, missing = collect_libs(source, index)
             runpath_source = [source]
+            for tool in row.get("tools", []):
+                tool_dest = probe_dir / f"{name}-{tool.name}"
+                stage_copy(tool, tool_dest, "bin")
+                inject(image, ["put", str(tool_dest), f"/opt/k600/bin/{name}/{tool.name}", "--mode", "0755"])
+                tool_libs, tool_missing = collect_libs(tool, index)
+                libs.extend(tool_libs)
+                missing.extend(tool_missing)
+                runpath_source.append(tool)
             if row["mode"] == "script":
                 interp = script_interp(source)
                 row["interp"] = interp
@@ -946,6 +1057,11 @@ def stage_group(
                     missing.extend(interp_missing)
                     runpath_source.append(interpreter)
                 row["interp_path"] = interp_path
+        config = ROW_CONFIGS.get(name)
+        if config is not None:
+            fixture, guest_path = config
+            inject(image, ["put", str(ROOT / fixture), guest_path, "--mode", "0644", "--parents"])
+        libs = list({lib.name: lib for lib in libs}.values())
         for lib in libs:
             dest = probe_dir / f"{name}-{lib.name}"
             if dest.exists():

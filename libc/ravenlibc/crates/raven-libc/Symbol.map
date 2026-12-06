@@ -2037,4 +2037,6 @@ RAVENprivate_1.0 {
 		# --- K600-LIBC package compatibility private targets ---
 		__raven_va_ptrace;
 		__raven_va_ulimit;
+		# --- K600-TLS-DSO loader resolver hook ---
+		__raven_tls_set_get_addr;
 };

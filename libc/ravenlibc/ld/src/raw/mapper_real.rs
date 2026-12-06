@@ -284,6 +284,17 @@ impl Platform for RealPlatform {
         true
     }
 
+    fn install_tls_resolver(&mut self, address: usize, resolver: usize) -> bool {
+        if address == 0 {
+            return false;
+        }
+        // SAFETY: the symbol lookup returned the ABI of `__raven_tls_set_get_addr`, which
+        // takes the loader's resolver address and stores it for the process lifetime.
+        let install: extern "C" fn(usize) = unsafe { core::mem::transmute(address) };
+        install(resolver);
+        true
+    }
+
     fn call_function(&mut self, address: usize) -> bool {
         if address == 0 {
             return false;

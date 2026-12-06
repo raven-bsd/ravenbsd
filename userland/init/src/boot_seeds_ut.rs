@@ -16,3 +16,20 @@ fn the_platform_launcher_is_seeded_only_for_a_ufs_root() {
         "a UFS pivot boot must seed devd for the block driver"
     );
 }
+
+#[test]
+fn procfs_registers_before_vfsd_snapshots_the_scheme_namespace() {
+    let seeds = bootstrap_seeds(true);
+    let procfsd = seeds
+        .iter()
+        .position(|seed| *seed == "procfsd")
+        .expect("the UFS boot must seed procfsd so proc: exists before vfsd starts");
+    let vfsd = seeds
+        .iter()
+        .position(|seed| *seed == "vfsd")
+        .expect("the UFS boot must seed vfsd");
+    assert!(
+        procfsd < vfsd,
+        "procfsd must start before vfsd, which snapshots the live scheme names at creation"
+    );
+}

@@ -969,6 +969,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "procfsd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-proto-procfs",
+ "raven-rt",
+ "raven-scheme",
+]
+
+[[package]]
 name = "ptr_meta"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3128,6 +3139,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-proc-ifetch"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-initfs",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-proc-orphan"
 version = "0.1.0"
 dependencies = [
@@ -3248,6 +3268,13 @@ name = "raven-proto-net"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+]
+
+[[package]]
+name = "raven-proto-procfs"
+version = "0.1.0"
+dependencies = [
+ "raven-proto-fs",
 ]
 
 [[package]]

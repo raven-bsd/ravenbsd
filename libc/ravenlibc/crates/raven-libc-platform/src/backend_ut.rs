@@ -563,7 +563,42 @@ fn platform_read_short_count() {
 }
 
 #[test]
-fn platform_pread_is_enosys_and_pipe_is_espipe() {
+fn platform_pread_reads_at_the_offset_and_leaves_the_cursor() {
+    let fake = FakeSys::new();
+    fake.file(b"/a", b"abcdef");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/a", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    let mut at_two = [0u8; 2];
+    assert_eq!(platform.pread(fd, &mut at_two, 2), Ok(2));
+    assert_eq!(&at_two, b"cd");
+    // `pread` must not move the shared file offset (POSIX pread(2)).
+    let mut at_cursor = [0u8; 2];
+    assert_eq!(platform.read(fd, &mut at_cursor), Ok(2));
+    assert_eq!(&at_cursor, b"ab");
+    // A read past EOF returns zero bytes, and a negative offset is EINVAL.
+    let mut past = [0u8; 4];
+    assert_eq!(platform.pread(fd, &mut past, 64), Ok(0));
+    assert_eq!(platform.pread(fd, &mut past, -1), Err(Errno::EINVAL));
+}
+
+#[test]
+fn platform_pwrite_writes_at_the_offset_and_leaves_the_cursor() {
+    let fake = FakeSys::new();
+    fake.file(b"/a", b"abcdef");
+    let platform = Platform::new(fake);
+    let fd = platform.open(b"/a", fcntl::O_RDWR as u32, 0).expect("open");
+    assert_eq!(platform.pwrite(fd, b"XY", 2), Ok(2));
+    // The cursor is still zero, so a normal read sees the overwritten bytes.
+    let mut at_cursor = [0u8; 6];
+    assert_eq!(platform.read(fd, &mut at_cursor), Ok(6));
+    assert_eq!(&at_cursor, b"abXYef");
+    assert_eq!(platform.pwrite(fd, b"Z", -1), Err(Errno::EINVAL));
+}
+
+#[test]
+fn platform_pread_and_pwrite_on_a_pipe_are_espipe() {
     let fake = FakeSys::new();
     fake.file(b"/a", b"x");
     let platform = Platform::new(fake);
@@ -571,8 +606,6 @@ fn platform_pread_is_enosys_and_pipe_is_espipe() {
         .open(b"/a", fcntl::O_RDONLY as u32, 0)
         .expect("open");
     let mut buffer = [0u8; 1];
-    assert_eq!(platform.pread(fd, &mut buffer, 0), Err(Errno::ENOSYS));
-    // PG-22 `lseek` is wired through the backend; `pread` above remains the unsupported call.
     assert_eq!(platform.lseek(fd, 0, 0), Ok(0));
     let pipe = platform
         .install(
@@ -587,6 +620,7 @@ fn platform_pread_is_enosys_and_pipe_is_espipe() {
         )
         .expect("install");
     assert_eq!(platform.pread(pipe, &mut buffer, 0), Err(Errno::ESPIPE));
+    assert_eq!(platform.pwrite(pipe, b"x", 0), Err(Errno::ESPIPE));
     assert_eq!(platform.lseek(pipe, 0, 0), Err(Errno::ESPIPE));
 }
 

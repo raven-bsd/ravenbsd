@@ -1942,3 +1942,4 @@ __rl_scan_float_impl
 __rl_stdio_exit_impl
 __rl_tz_load_impl
 errno_location
+__raven_tls_set_get_addr

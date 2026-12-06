@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-TLS-DSO: a general-dynamic TLS variable in a shared object loaded beside the
+# executable. The main program takes the variable's address and reads it directly and
+# through the object's accessors. With libc's executable-only DTV the resolver returns
+# NULL and the first access faults (the ruby Init_native_thread shape); the loader's lazy
+# DTV must return the module block and the initial TLS image.
+
+name = "tls-dso"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/tls-dso/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^tls-dso: start$'
+
+[[expect]]
+regex = '^tls-dso: address ok$'
+
+[[expect]]
+regex = '^tls-dso: initial ok$'
+
+[[expect]]
+regex = '^tls-dso: getter ok$'
+
+[[expect]]
+regex = '^tls-dso: direct write ok$'
+
+[[expect]]
+regex = '^tls-dso: setter ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|tls-dso: FAIL|killed by page fault'
