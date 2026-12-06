@@ -552,10 +552,45 @@ def sha256_file(path: Path) -> str:
 ROOT_IN_DISK_OFFSET = 34 * 512
 PROFILE = "0.1.0-ufs-extended"
 SPEC = Path("profiles") / PROFILE / "rootfs.toml"
+PRIVILEGE_DIR = Path("build") / "rc1" / "privilege"
+DOAS_MODE = 0o4755
 
 
 def log(message: str) -> None:
     print(f"rc1: {message}", flush=True)
+
+
+def stage_privilege_tool(root: Path, doas_src: Path) -> dict:
+    """Stage the read-only OpenDoas package input with its setuid install mode.
+
+    The binary is the pinned OpenDoas 6.8.2 package artifact built by the existing K600
+    package lane; the package tree installs it `0o4755` (OpenBSD `usr.bin/doas/Makefile`,
+    `BINMODE=4555`). The extended profile stages this file at `/bin/doas` with the same
+    mode, so the stager's mode is what the image build carries.
+    """
+    source = Path(doas_src)
+    if not source.is_file():
+        raise BuilderError(
+            f"OpenDoas binary {source} is missing; build it with "
+            "`sh tests/libc/package-lanes/steve/build.sh opendoas`"
+        )
+    data = source.read_bytes()
+    if not data:
+        raise BuilderError(f"OpenDoas binary {source} is empty")
+    destination = root / PRIVILEGE_DIR / "doas"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+    os.chmod(destination, DOAS_MODE)
+    staged = stat.S_IMODE(destination.stat().st_mode)
+    if staged != DOAS_MODE:
+        raise BuilderError(
+            f"staged {destination} is {oct(staged)}, expected {oct(DOAS_MODE)}"
+        )
+    return {
+        "path": destination.relative_to(root).as_posix(),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "mode": oct(DOAS_MODE)[2:],
+    }
 
 
 def run(argv: list[str], root: Path, log_path: Path | None = None) -> None:
@@ -597,6 +632,18 @@ def find_prjmgmt(root: Path) -> Path:
         if (candidate / "Makefile").is_file():
             return candidate
     raise BuilderError("cannot locate ravenbsd-prjmgmt; pass --prjmgmt")
+
+
+def default_doas_source(arch: str) -> Path:
+    """The OpenDoas binary the K600 package lane leaves in its build tree.
+
+    `tests/libc/package-lanes/steve/build.sh` builds one package into
+    `K600_LANE_OUT` (default `/media/bo/Rustworx/work/k600-build`) and keeps the
+    installed tree, so the extended stager consumes that read-only artifact
+    instead of rebuilding or modifying the package lane.
+    """
+    lane = os.environ.get("K600_LANE_OUT") or "/media/bo/Rustworx/work/k600-build"
+    return Path(lane) / arch / "opendoas" / "dest" / "usr" / "bin" / "doas"
 
 
 def build_packages(root: Path, args, names: list[str], log_dir: Path) -> None:
@@ -691,6 +738,14 @@ def stage(args) -> int:
     if args.no_image:
         return 0
 
+    if args.doas_src is None:
+        raise BuilderError(
+            "the extended image needs the OpenDoas package input; pass --doas-src "
+            "with the binary built by `sh tests/libc/package-lanes/steve/build.sh opendoas`"
+        )
+    privilege = stage_privilege_tool(root, Path(args.doas_src))
+    log(f"privilege: {privilege['path']} mode {privilege['mode']} sha256 {privilege['sha256']}")
+
     esp = root / "build" / "rc1" / args.arch / f"{PROFILE}-esp.img"
     esp.parent.mkdir(parents=True, exist_ok=True)
     run(
@@ -730,6 +785,7 @@ def stage(args) -> int:
         "staged_bytes": report.bytes,
         "staged_files": report.files,
         "excluded": [{"path": path, "reason": reason} for path, reason in report.excluded],
+        "privilege": privilege,
         "trees": [{"src": src, "path": dest} for src, dest in plan.trees],
         "injected": plan.injected,
     }
@@ -799,6 +855,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--seed-green", default=None,
                         help="initial green candidate file: `name<TAB>source` rows")
+    parser.add_argument("--doas-src", default=None,
+                        help="OpenDoas binary built by the K600 package lane, staged at "
+                             "/bin/doas with mode 4755")
     parser.add_argument("--candidate", default="unknown")
     args = parser.parse_args(argv)
     if not args.stage:
@@ -808,6 +867,10 @@ def main(argv: list[str]) -> int:
         args.prjmgmt = str(find_prjmgmt(Path(args.root).resolve()))
     if args.packages is None:
         args.packages = str(find_packages_input(Path(args.root).resolve()))
+    if args.doas_src is None:
+        args.doas_src = os.environ.get("RC1_DOAS_SRC") or str(
+            default_doas_source(args.arch)
+        )
     try:
         return stage(args)
     except BuilderError as error:
