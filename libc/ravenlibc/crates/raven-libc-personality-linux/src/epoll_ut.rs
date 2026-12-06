@@ -467,6 +467,33 @@ fn del_removes_the_registration() {
 }
 
 #[test]
+fn del_sends_a_zero_cookie_to_the_kernel_del_arm() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    add_pipe(&mut table, 10);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    ctl(&mut evq, &mut table, &mut ep, epfd, EPOLL_CTL_DEL, 10, None).unwrap();
+    let (op, _, mask, cookie_value) = *evq.ops.last().unwrap();
+    assert_eq!(op, EvqCtl::Del);
+    assert_eq!(mask, 0);
+    // The kernel ctl DEL arm accepts only `events == 0 && cookie == 0`
+    // (`kernel/src/syscall/event.rs`, `ctl`); a nonzero cookie is EINVAL.
+    assert_eq!(cookie_value, 0, "DEL must send a zero cookie");
+}
+
+#[test]
 fn bad_operation_is_einval() {
     let (mut evq, mut table, mut ep, epfd) = setup();
     add_pipe(&mut table, 10);
