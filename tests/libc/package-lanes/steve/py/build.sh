@@ -125,7 +125,7 @@ printf 'py-fixture\t%s\n' "$status"
 cat "$result"
 
 script=$OUT/$arch/py-fixture/dest/usr/bin/py-fixture
-package=$site/py_fixture/__init__.py
+package=$OUT/$arch/py-fixture/dest/usr/lib/python$TARGET_PY/site-packages/py_fixture/__init__.py
 if [ ! -f "$script" ]; then
     echo "K600-PY-BUILDER: missing installed script $script" >&2
     exit 1

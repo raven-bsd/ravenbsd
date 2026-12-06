@@ -1311,10 +1311,13 @@ fn dependency_prefixes(
         .collect()
 }
 
-/// A row is in the `fetch --all` selection when its builder is implemented and the row is
-/// non-optional.
+/// A row is in the `fetch --all` selection when its builder is implemented, the row is
+/// non-optional and its freeze is real. A fully placeholder row stays outside the frozen
+/// selection, exactly as `check` and `build` treat it.
 fn fetch_all_eligible(package: &Package) -> bool {
-    !package.optional && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
+    !package.optional
+        && IMPLEMENTED_BUILDERS.contains(&package.build.as_str())
+        && package.version != libc_world::world::PLACEHOLDER
 }
 
 /// A `pkg-config` wrapper that adds `--static` only for a static build, so both
