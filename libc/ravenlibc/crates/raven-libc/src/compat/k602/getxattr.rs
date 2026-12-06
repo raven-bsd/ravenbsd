@@ -43,6 +43,7 @@ pub unsafe extern "C" fn fgetxattr(
     _value: *mut c_void,
     _size: usize,
 ) -> isize {
+    // SAFETY: the platform global is a process-wide table; `get` only reads the descriptor state.
     if unsafe { crate::ffi::platform::global().get(fd) }.is_err() {
         return fail(Errno::EBADF) as isize;
     }

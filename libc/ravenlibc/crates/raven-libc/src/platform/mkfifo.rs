@@ -33,6 +33,7 @@ fn forward_mkfifo(
 pub unsafe extern "C" fn mkfifo(path: *const c_char, mode: c_uint) -> c_int {
     // The C `mkfifoat` entry point is the same platform call; calling the platform directly keeps
     // the C export's extra frame off the ATF test's small stack (S752-9).
+    // SAFETY: the caller's C contract: `path` is NULL or NUL-terminated; `forward_mkfifo` keeps it.
     unsafe {
         forward_mkfifo(path, mode, |dirfd, path, mode| {
             let path = crate::ffi::cstr::slice(path);

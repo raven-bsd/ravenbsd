@@ -11,6 +11,7 @@ use core::ffi::c_int;
 /// `pages` is NULL or writable for `nelem` `size_t` entries.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getpagesizes(pages: *mut usize, nelem: c_int) -> c_int {
+    // SAFETY: `getpagesize` takes no arguments and reads no caller memory.
     let size = unsafe { crate::p1c_exports::getpagesize() };
     if !pages.is_null() && nelem > 0 {
         // SAFETY: the caller supplies `nelem` writable entries and nelem > 0.

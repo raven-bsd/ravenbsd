@@ -22,6 +22,7 @@ pub unsafe extern "C" fn pw_dup(pw: *const Passwd) -> *mut Passwd {
         crate::ffi::errno::set(Errno::from_generated(EINVAL));
         return ptr::null_mut();
     }
+    // SAFETY: `pw` is non-NULL and the caller guarantees a readable `Passwd` for the call.
     let source = unsafe { &*pw };
     let strings = [
         source.pw_name,

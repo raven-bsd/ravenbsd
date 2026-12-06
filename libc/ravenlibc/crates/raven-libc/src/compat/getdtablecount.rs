@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+//
+// RavenBSD: derived from openbsd:sys/kern/kern_descrip.c @ 4ce71f2817f675745b0596aaf04de4a122b1cc52
+// (userland outcome of the fd_openfd count; Raven exposes no getdtablecount syscall)
 //!
 //! `getdtablecount`: the OpenBSD count of descriptors currently held.
 

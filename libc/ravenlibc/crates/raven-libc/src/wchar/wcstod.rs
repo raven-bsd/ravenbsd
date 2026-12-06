@@ -71,6 +71,7 @@ pub unsafe extern "C" fn wcstod() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wcstod(input: *const u32, endptr: *mut *mut u32) -> c_double {
+    // SAFETY: the caller's C contract: `input` is NUL-terminated and `endptr` is NULL or writable.
     unsafe { wcstod_impl(input, endptr) }
 }
 
@@ -99,6 +100,7 @@ pub unsafe extern "C" fn wcstof() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wcstof(input: *const u32, endptr: *mut *mut u32) -> c_float {
+    // SAFETY: the caller's C contract: `input` is NUL-terminated and `endptr` is NULL or writable.
     unsafe { wcstof_impl(input, endptr) }
 }
 

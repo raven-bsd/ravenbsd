@@ -61,6 +61,7 @@ pub unsafe extern "C" fn nan() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nan(tag: *const c_char) -> f64 {
+    // SAFETY: the caller's C contract: `tag` is NULL or NUL-terminated; `tag_bytes` checks NULL.
     unsafe { nan_entry(tag) }
 }
 
@@ -89,5 +90,6 @@ pub unsafe extern "C" fn nanf() -> ! {
 #[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nanf(tag: *const c_char) -> f32 {
+    // SAFETY: the caller's C contract: `tag` is NULL or NUL-terminated; `tag_bytes` checks NULL.
     unsafe { nanf_entry(tag) }
 }

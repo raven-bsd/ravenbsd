@@ -28,7 +28,7 @@ pub(crate) fn strong_entropy(read_ok: bool, weak: bool) -> bool {
 ///
 /// The rejection loop is the existing OpenBSD port in `raven-libc-rand`; this wrapper is
 /// the shared seam that the host tests exercise and the C export calls.
-fn uniform_from(upper_bound: u32, next: &mut dyn FnMut() -> u32) -> u32 {
+fn uniform_from<F: FnMut() -> u32>(upper_bound: u32, next: &mut F) -> u32 {
     raven_libc_rand::uniform_with(upper_bound, next)
 }
 
@@ -116,5 +116,5 @@ pub extern "C" fn arc4random_uniform(upper_bound: u32) -> u32 {
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects
 )]
-#[path = "arc4random_buf_ut.rs"]
+#[path = "arc4random_ut.rs"]
 mod tests;

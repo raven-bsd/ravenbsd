@@ -1344,6 +1344,7 @@ mod m38;
 mod m39;
 mod m40;
 mod m41;
+#[path = "nan.rs"]
 mod m42;
 #[cfg(target_arch = "x86_64")]
 mod m43;

@@ -34,6 +34,7 @@ fn forward_mknod(
 pub unsafe extern "C" fn mknod(path: *const c_char, mode: c_uint, dev: c_ulonglong) -> c_int {
     // The C `mknodat` entry point is the same platform call; calling the platform directly keeps
     // the C export's extra frame off the ATF test's small stack (S752-9).
+    // SAFETY: the caller's C contract: `path` is NULL or NUL-terminated; `forward_mknod` keeps it.
     unsafe {
         forward_mknod(path, mode, dev, |dirfd, path, mode, dev| {
             let Ok(dev) = u32::try_from(dev) else {

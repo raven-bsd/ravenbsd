@@ -610,13 +610,111 @@ fn tree_has_world_entry() {
 }
 
 #[test]
-fn unsafe_scope_scans_ut_files() {
+fn unsafe_scope_skips_unit_test_files() {
     let tree = fixture();
     manifest(&tree, "raven-libc-ctype");
     crate_file(&tree, "raven-libc-ctype", "src/lib.rs", HDR);
     crate_file(&tree, "raven-libc-ctype", "src/lib_ut.rs", "unsafe {}\n");
     let violations = check(&tree, "unsafe-scope");
-    assert!(violations.iter().any(|v| v.path.ends_with("lib_ut.rs")));
+    assert!(
+        !violations.iter().any(|v| v.path.ends_with("lib_ut.rs")),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn unsafe_scope_skips_inline_cfg_test_module() {
+    let tree = fixture();
+    manifest(&tree, "raven-libc-ctype");
+    crate_file(&tree, "raven-libc-ctype", "src/lib.rs", HDR);
+    crate_file(
+        &tree,
+        "raven-libc-ctype",
+        "src/raw.rs",
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { unsafe {} }\n}\n",
+    );
+    let violations = check(&tree, "unsafe-scope");
+    assert!(
+        !violations.iter().any(|v| v.path.ends_with("raw.rs")),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn no_std_ignores_unistd_path() {
+    let tree = fixture();
+    manifest(&tree, "raven-libc-str");
+    crate_file(
+        &tree,
+        "raven-libc-str",
+        "src/lib.rs",
+        &format!("{HDR}fn f() {{ crate::unistd::fsync::fsync(0); }}\n"),
+    );
+    let violations = check(&tree, "no-std");
+    assert!(
+        !violations.iter().any(|v| v.key == "std-path"),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn cfg_ignores_feature_comment_lines() {
+    let tree = fixture();
+    crate_file(
+        &tree,
+        "raven-libc-str",
+        "Cargo.toml",
+        "[features]\n# a review fixture: only when requested = yes\ns746-negative = []\n",
+    );
+    let violations = check(&tree, "cfg");
+    assert!(
+        !violations.iter().any(|v| v.key == "unknown-feature-key"),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn provenance_accepts_derived_marker() {
+    let tree = fixture();
+    tree.write(
+        "libc/ravenlibc/provenance.toml",
+        "[[import]]\npath = \"libc/ravenlibc/crates/raven-libc-abi/src/generated/errno.rs\"\nupstream_path = \"sys/sys/errno.h\"\nlicense = \"BSD-3-Clause\"\n",
+    );
+    crate_file(
+        &tree,
+        "raven-libc-abi",
+        "src/generated/errno.rs",
+        "// SPDX-License-Identifier: BSD-3-Clause\n// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors\n//\n// RavenBSD: derived from freebsd:sys/sys/errno.h @ abc\n",
+    );
+    let violations = check(&tree, "provenance-link");
+    assert!(
+        !violations.iter().any(|v| v.key == "import-no-marker"),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn one_symbol_counts_cfg_alternatives_once() {
+    let tree = fixture();
+    let mut body = String::from(HDR);
+    for symbol in ["fma", "fmaf", "ilogb"] {
+        for cfg in [
+            "#[cfg(target_arch = \"x86_64\")]",
+            "#[cfg(not(target_arch = \"x86_64\"))]",
+        ] {
+            body.push_str(&format!(
+                "{cfg}\n#[unsafe(no_mangle)]\npub extern \"C\" fn {symbol}() {{}}\n"
+            ));
+        }
+    }
+    crate_file(&tree, "raven-libc", "src/fma.rs", &body);
+    let violations = check(&tree, "size");
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.key == "one-symbol" && v.path.ends_with("fma.rs")),
+        "{violations:?}"
+    );
 }
 
 #[test]

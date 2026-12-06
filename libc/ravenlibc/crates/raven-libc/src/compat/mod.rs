@@ -56,8 +56,10 @@ pub(crate) mod raven_va_ptrace;
 #[cfg(target_os = "none")]
 pub(crate) mod reboot;
 #[cfg(target_os = "none")]
+#[path = "swapon.rs"]
 pub(crate) mod swap;
 #[cfg(target_os = "none")]
+#[path = "raven_va_ulimit.rs"]
 pub(crate) mod ulimit;
 
 #[cfg(all(test, not(target_os = "none")))]
@@ -189,6 +191,7 @@ pub mod endttyent;
 pub mod endusershell;
 pub mod endutent;
 pub mod endutxent;
+#[path = "verr.rs"]
 pub mod err;
 pub mod expand_number;
 pub mod fgetgrent;
@@ -221,8 +224,10 @@ pub mod mallinfo;
 pub mod mallinfo2;
 pub mod mntent_state;
 pub mod mremap;
+#[path = "adjtimex.rs"]
 pub mod ntp_adjtime;
 pub mod nvis;
+#[path = "obstack_begin.rs"]
 pub mod obstack;
 pub mod openpty;
 pub mod pidfile;
@@ -280,6 +285,8 @@ pub mod uuid_is_nil;
 pub mod uuid_to_string;
 pub mod valloc;
 pub mod vis;
+#[path = "vwarn.rs"]
+pub mod vwarn;
 
 // P1c-ipc-tty: one module per exported symbol or alias group. The archive check K4 limits a
 // member to four global text symbols, so the AIO `64` spellings share their base module and

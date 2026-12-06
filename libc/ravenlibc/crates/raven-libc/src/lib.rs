@@ -66,7 +66,7 @@ pub(crate) mod ucontext;
 pub(crate) mod exit_registry;
 // The thread-local destructor list's key and C ABI entries are target-only.
 #[cfg(target_os = "none")]
-#[path = "stdlib/atexit_thread.rs"]
+#[path = "stdlib/cxa_thread_atexit.rs"]
 pub(crate) mod atexit_thread;
 // C64d's pure iovec and fcntl-argument helpers are host-tested without the target platform.
 #[cfg(test)]
@@ -115,7 +115,7 @@ pub(crate) mod stdbit;
 // P1c's ABI-ready exports. The host build compiles the module for its unit tests too; the
 // `no_mangle` attribute is target-only.
 #[cfg(test)]
-#[path = "arc4random_buf.rs"]
+#[path = "arc4random.rs"]
 pub(crate) mod arc4random_buf_host;
 #[cfg(test)]
 #[path = "stdlib/argz.rs"]
@@ -159,7 +159,7 @@ pub(crate) mod pthread;
 #[cfg(target_os = "none")]
 pub(crate) mod pwd;
 #[cfg(target_os = "none")]
-#[path = "arc4random_buf.rs"]
+#[path = "arc4random.rs"]
 pub(crate) mod rand;
 #[cfg(test)]
 #[path = "personality_linux/readahead.rs"]
@@ -197,7 +197,7 @@ pub(crate) mod unwind;
 #[path = "__stack_chk_guard.rs"]
 pub(crate) mod stack_guard;
 #[cfg(target_os = "none")]
-#[path = "stack_protector.rs"]
+#[path = "stack_chk_fail.rs"]
 pub(crate) mod stack_protector;
 #[cfg(target_os = "none")]
 pub(crate) mod start;

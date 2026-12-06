@@ -47,6 +47,7 @@ pub unsafe extern "C" fn vasprintf(
         Err(error) => return crate::ffi::map_fmt::apply(error),
     };
     let len = bytes.len();
+    // SAFETY: `abi_alloc` is the shell allocator and `len` is the formatted byte count.
     let ptr = unsafe { crate::malloc::abi_alloc(len) };
     if ptr.is_null() {
         return fail(Errno::ENOMEM);

@@ -22,7 +22,7 @@ const O_RDONLY: core::ffi::c_int = 0;
 const MAX_DATABASE: usize = 1024 * 1024;
 
 /// One `(host,user,domain)` triple; an empty field is `None` and matches any query.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Triple {
     pub(crate) host: Option<Vec<u8>>,
     pub(crate) user: Option<Vec<u8>>,
@@ -30,7 +30,7 @@ pub(crate) struct Triple {
 }
 
 /// One member of a group: a triple or a reference to another group.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Member {
     /// A literal membership triple.
     Triple(Triple),
@@ -42,7 +42,7 @@ pub(crate) enum Member {
 pub(crate) type Groups = BTreeMap<Vec<u8>, Vec<Member>>;
 
 /// The query values; `None` matches any field.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Query<'a> {
     pub(crate) host: Option<&'a [u8]>,
     pub(crate) user: Option<&'a [u8]>,

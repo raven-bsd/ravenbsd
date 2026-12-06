@@ -207,6 +207,7 @@ pub unsafe extern "C" fn ecvt_r(
     sign: *mut c_int,
     buf: *mut c_char,
 ) -> c_int {
+    // SAFETY: the caller's C contract for the out-pointers and `buf`, documented on the export.
     unsafe { ecvt_r_impl(value, ndigit, decpt, sign, buf) }
 }
 
@@ -245,5 +246,6 @@ pub unsafe extern "C" fn fcvt_r(
     sign: *mut c_int,
     buf: *mut c_char,
 ) -> c_int {
+    // SAFETY: the caller's C contract for the out-pointers and `buf`, documented on the export.
     unsafe { fcvt_r_impl(value, ndigit, decpt, sign, buf) }
 }

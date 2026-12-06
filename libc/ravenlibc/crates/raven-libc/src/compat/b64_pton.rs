@@ -3,6 +3,9 @@
 // Copyright (c) 1995 by International Business Machines, Inc.
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //
+// RavenBSD: transpiled from freebsd:lib/libc/net/base64.c @ 133344405f532bd54ff3629a77d4c4e062f01fdb
+// (target is a Rust slice instead of raw pointer arithmetic)
+//
 // Permission to use, copy, modify, and distribute this software for any
 // purpose with or without fee is hereby granted, provided that the above
 // copyright notice and this permission notice appear in all copies.
