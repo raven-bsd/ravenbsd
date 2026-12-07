@@ -296,3 +296,7 @@ pub(crate) fn fail(error: Errno) -> c_int {
     unsafe { super::set_errno(c_int::from(error.0)) };
     -1
 }
+
+#[cfg(test)]
+#[path = "utmpx_state_ut.rs"]
+mod tests;
