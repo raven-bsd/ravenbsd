@@ -4,6 +4,7 @@
 __raven_init_main_thread
 __raven_libc_init
 __raven_libc_start
+__raven_tls_set_get_addr
 __raven_va_error
 __raven_va_error_at_line
 __raven_va_execl

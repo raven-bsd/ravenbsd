@@ -6,7 +6,7 @@ use core::ffi::{c_char, c_int};
 
 use raven_libc_dtoa::{C_NUMERIC, DtoaCtx, RangeFlags, Rounding, strtold as dtoa_strtold};
 
-extern "C" fn strtold_inner(out: *mut u128, s: *const c_char, endptr: *mut *mut c_char) {
+pub(crate) extern "C" fn strtold_inner(out: *mut u128, s: *const c_char, endptr: *mut *mut c_char) {
     // SAFETY: the caller's string contract.
     let bytes = unsafe { crate::ffi::cstr::slice(s) };
     let mut context = DtoaCtx::new();

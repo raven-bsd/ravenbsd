@@ -84,6 +84,12 @@ unsigned long strtoul (const char *__restrict, char **__restrict, int);
 long long strtoll (const char *__restrict, char **__restrict, int);
 unsigned long long strtoull (const char *__restrict, char **__restrict, int);
 
+float strtof_l (const char *__restrict, char **__restrict, locale_t);
+double strtod_l (const char *__restrict, char **__restrict, locale_t);
+long double strtold_l (const char *__restrict, char **__restrict, locale_t);
+long long strtoll_l (const char *__restrict, char **__restrict, int, locale_t);
+unsigned long long strtoull_l (const char *__restrict, char **__restrict, int, locale_t);
+
 int rand (void);
 void srand (unsigned);
 
