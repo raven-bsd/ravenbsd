@@ -1606,6 +1606,7 @@ n = 86
 name = "cmake"
 tier = 2
 build = "cm"
+host_alias = "linux"
 version = "3.31.6-2"
 url = "http://deb.debian.org/debian/pool/main/c/cmake/cmake_3.31.6.orig.tar.gz"
 sha256 = "653427f0f5014750aafff22727fb2aa60c6c732ca91808cfb78ce22ddd9e55f0"

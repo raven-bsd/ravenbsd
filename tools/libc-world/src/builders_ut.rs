@@ -1015,6 +1015,33 @@ fn cmake_configure_uses_the_generated_toolchain() {
 }
 
 #[test]
+fn cmake_configure_applies_package_cflags() {
+    let mut package = package("cm");
+    package.cflags = vec!["-D__linux__=1".to_string(), "-D_GNU_SOURCE".to_string()];
+    let steps = plan(
+        "cm",
+        &package,
+        &context(),
+        Path::new("/w/pkg/src"),
+        Path::new("/w/pkg/build"),
+        Path::new("/w/pkg/dest"),
+        &[],
+    )
+    .expect("plan");
+    let configure = &steps[0];
+    assert!(
+        configure
+            .args
+            .contains(&"-DCMAKE_C_FLAGS=-D__linux__=1 -D_GNU_SOURCE".to_string())
+    );
+    assert!(
+        configure
+            .args
+            .contains(&"-DCMAKE_CXX_FLAGS=-D__linux__=1 -D_GNU_SOURCE".to_string())
+    );
+}
+
+#[test]
 fn cmake_build_and_install_use_the_build_directory() {
     let steps = plan_for("cm");
     assert_eq!(steps[1].args, vec!["--build", "/w/pkg/build"]);

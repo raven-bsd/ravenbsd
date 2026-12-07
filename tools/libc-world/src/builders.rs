@@ -960,6 +960,11 @@ fn cmake(
             }
         ),
     ];
+    if !package.cflags.is_empty() {
+        let flags = package.cflags.join(" ");
+        args.push(format!("-DCMAKE_C_FLAGS={flags}"));
+        args.push(format!("-DCMAKE_CXX_FLAGS={flags}"));
+    }
     args.extend(package.configure.iter().cloned());
     if let Some(cache) = &package.cmake_cache {
         args.push("-C".to_string());
