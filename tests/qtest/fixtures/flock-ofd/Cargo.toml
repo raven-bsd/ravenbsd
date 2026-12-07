@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-flock-ofd"
+version = "0.1.0"
+description = "S881 flock open-file-description qtest fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+# Standalone package: the qtest fixture is built directly, not as a root-workspace member.
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[lib]
+name = "raven_flock_ofd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raven-flock-init"
+path = "src/bin/init.rs"
+test = false
+
+[[bin]]
+name = "raven-flock-child"
+path = "src/bin/child.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-libc-abi = { path = "../../../../libc/ravenlibc/crates/raven-libc-abi" }
+raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
