@@ -17,9 +17,16 @@
 use raven_abi::errno::Errno;
 
 /// The public result of a `protect` whose shootdown completion is `completed`.
+///
+/// `EAGAIN` is the retryable failure: the protection change is already applied locally, but the
+/// caller is told the cross-CPU invalidation is unconfirmed so it never treats the mapping as
+/// fully protected. Repeating `protect` reapplies the same protection and publishes a new flush.
 pub fn protect_result(completed: bool) -> Result<(), Errno> {
-    let _ = completed;
-    Ok(())
+    if completed {
+        Ok(())
+    } else {
+        Err(Errno::EAGAIN)
+    }
 }
 
 #[cfg(test)]
