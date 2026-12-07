@@ -84,6 +84,15 @@ long strtol (const char *__restrict, char **__restrict, int);
 unsigned long strtoul (const char *__restrict, char **__restrict, int);
 long long strtoll (const char *__restrict, char **__restrict, int);
 unsigned long long strtoull (const char *__restrict, char **__restrict, int);
+/*
+ * libc++'s __bsd_locale_fallbacks.h includes <stdlib.h> (not <stdio.h>) and
+ * calls vasprintf; the declaration lives in <stdio.h>, so expose it here for
+ * C++ translation units that only see the fallback header.
+ */
+#if defined(__cplusplus)
+int vasprintf(char **, const char *, __builtin_va_list);
+#endif
+
 long long strtoq (const char *, char **, int);
 unsigned long long strtouq (const char *, char **, int);
 
