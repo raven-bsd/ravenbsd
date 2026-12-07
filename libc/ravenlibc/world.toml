@@ -2846,8 +2846,9 @@ tarball = "postgresql-17.12.tar.bz2"
 needs = []
 optional = false
 stresses = "`shm_open`, `mmap`, semaphores, `fork`, `fsync`, `strcoll`/`newlocale`/`towlower`, `getaddrinfo`, `dlopen`, `sigsetjmp`, `posix_fallocate`, `pread/pwrite`, `readv`"
-configure = []
+configure = ["--with-template=linux"]
 flag_notes = {}
+not_required = [{ probe = "mbstowcs_l", kind = "guarded", source = "src/backend/utils/adt/pg_locale.c", line = 168, text = "mbstowcs_l(wchar_t *dest, const char *src, size_t n, locale_t loc)", guard = "#ifndef HAVE_MBSTOWCS_L" }, { probe = "wcstombs_l", kind = "guarded", source = "src/backend/utils/adt/pg_locale.c", line = 184, text = "wcstombs_l(char *dest, const wchar_t *src, size_t n, locale_t loc)", guard = "#ifndef HAVE_WCSTOMBS_L" }]
 make_args = []
 jobs_make = 4
 tests = "none"
