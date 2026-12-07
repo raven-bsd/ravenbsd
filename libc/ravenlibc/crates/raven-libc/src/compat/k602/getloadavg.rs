@@ -66,9 +66,9 @@ fn flock_apply(fd: c_int, operation: c_int) -> Result<(), Errno> {
         return Err(Errno::EBADF);
     };
     let command = if kind != UNLCK && operation & LOCK_NB == 0 {
-        raven_abi::types::fcntl::SETLKW
+        FLOCKW
     } else {
-        raven_abi::types::fcntl::SETLK
+        FLOCK
     };
     let platform = crate::ffi::platform::global();
     let handle = {
