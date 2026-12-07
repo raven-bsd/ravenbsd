@@ -470,11 +470,12 @@ pub fn setsid() -> Result<usize, Errno> {
     if ids.pgid == caller.id {
         return Err(Errno::EPERM);
     }
+    let old_sid = ids.sid;
     ids.pgid = caller.id;
     ids.sid = caller.id;
     drop(ids);
     crate::process::tty::clear_session(&caller);
-    crate::process::session::create(caller.id);
+    crate::process::session::move_process(old_sid, caller.id, caller.id);
     Ok(caller.id as usize)
 }
 

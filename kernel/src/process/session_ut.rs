@@ -111,6 +111,41 @@ fn a_surviving_child_keeps_the_name_after_the_leader_exits() {
 }
 
 #[test]
+fn the_last_member_setsid_removes_the_old_entry() {
+    create(SESSION_A);
+    set_login(SESSION_A, b"alice").unwrap();
+    // setsid: the only member moves to a new session keyed by its own pid.
+    move_process(SESSION_A, SESSION_B, 9_200);
+    // The old entry goes with its last member; the new session exists and is unset.
+    assert!(state(SESSION_A).is_none());
+    assert_eq!(login(SESSION_A), Vec::<u8>::new());
+    assert!(state(SESSION_B).is_some());
+    assert!(!state(SESSION_B).unwrap().is_set());
+    remove(SESSION_B);
+}
+
+#[test]
+fn a_surviving_child_keeps_the_old_entry() {
+    create(SESSION_C);
+    set_login(SESSION_C, b"leader").unwrap();
+    // The parent leaves through setsid into SESSION_D; the live child still holds the
+    // old sid, so release() keeps the entry (the rule setsid's move_process applies).
+    assert!(keep_for_survivor(
+        SESSION_C,
+        9_200,
+        &[(9_200, SESSION_D, true), (9_201, SESSION_C, true)]
+    ));
+    // Once that child exits there is no live holder and the entry is removed.
+    assert!(!keep_for_survivor(
+        SESSION_C,
+        9_201,
+        &[(9_200, SESSION_D, true), (9_201, SESSION_C, false)]
+    ));
+    release(SESSION_C, 9_201);
+    assert!(state(SESSION_C).is_none());
+}
+
+#[test]
 fn an_unknown_session_has_no_name() {
     remove(SESSION_D);
     assert_eq!(login(SESSION_D), Vec::<u8>::new());

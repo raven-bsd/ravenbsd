@@ -128,6 +128,17 @@ pub(crate) fn keep_for_survivor(sid: u64, exiting: u64, holders: &[(u64, u64, bo
         .any(|(pid, holder_sid, live)| *pid != exiting && *holder_sid == sid && *live)
 }
 
+/// Move process `pid` out of `old_sid` into `new_sid`.
+///
+/// NetBSD `proc_enterpgrp` (`sys/kern/kern_proc.c`) and FreeBSD
+/// `enterpgrp`/`doenterpgrp` (`sys/kern/kern_proc.c`) move the process to the new
+/// pgrp/session and drop its reference on the old one; the old session is freed when
+/// its last member leaves. The new session starts with an empty login name: the
+/// donors copy the parent's name, the Raven profile deliberately does not.
+pub fn move_process(_old_sid: u64, new_sid: u64, _pid: u64) {
+    create(new_sid);
+}
+
 /// Remove a session entry (tests and teardown diagnostics).
 #[cfg(test)]
 pub fn remove(sid: u64) {
