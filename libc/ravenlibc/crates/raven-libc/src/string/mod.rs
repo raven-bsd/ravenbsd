@@ -19,6 +19,8 @@ pub(crate) mod memrchr;
 pub(crate) mod memset;
 pub(crate) mod memset_s;
 pub(crate) mod rawmemchr;
+pub(crate) mod sigabbrev_np;
+pub(crate) mod sigdescr_np;
 pub(crate) mod strcasecmp;
 pub(crate) mod strcat;
 pub(crate) mod strchr;

@@ -1489,12 +1489,14 @@ shmdt
 shmget
 shutdown
 sig2str
+sigabbrev_np
 sigaction
 sigaddset
 sigaltstack
 sigandset
 sigblock
 sigdelset
+sigdescr_np
 sigemptyset
 sigfillset
 sighold

@@ -143,6 +143,8 @@ char *__gnu_basename(const char *);
 
 #if defined(_GNU_SOURCE)
 #define basename __gnu_basename
+const char *sigabbrev_np(int);
+const char *sigdescr_np(int);
 #endif
 
 #if __BSD_VISIBLE

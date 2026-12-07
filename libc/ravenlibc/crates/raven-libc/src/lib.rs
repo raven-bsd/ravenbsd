@@ -132,6 +132,12 @@ pub(crate) mod mkstemp_host;
 #[cfg(test)]
 #[path = "stdlib/mktemp.rs"]
 pub(crate) mod mktemp_host;
+#[cfg(test)]
+#[path = "string/sigabbrev_np.rs"]
+pub(crate) mod sigabbrev_np_host;
+#[cfg(test)]
+#[path = "string/sigdescr_np.rs"]
+pub(crate) mod sigdescr_np_host;
 // K621's allocation/advice aliases are target-only exports; their host-test modules are
 // registered here for the same reason as the temporary-file helpers above.
 #[cfg(test)]

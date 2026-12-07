@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1911
+# records: 1913
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -1488,12 +1488,14 @@ shmdt F - all 0 -
 shmget F - all 0 -
 shutdown F - all 1 sys/socket.h
 sig2str F - all 1 -
+sigabbrev_np F - all 2 string.h
 sigaction F - all 0 signal.h
 sigaddset F - all 0 signal.h
 sigaltstack F - all 1 signal.h
 sigandset F - all 1 -
 sigblock F - all 1 signal.h
 sigdelset F - all 0 signal.h
+sigdescr_np F - all 2 string.h
 sigemptyset F - all 0 signal.h
 sigfillset F - all 0 signal.h
 sighold F - all 1 -
