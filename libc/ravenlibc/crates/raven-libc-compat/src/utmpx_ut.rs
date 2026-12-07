@@ -48,3 +48,22 @@ fn legacy_utmp_names_match_the_utmpx_stubs() {
 fn updwtmpx_is_a_no_op() {
     updwtmpx(b"/var/run/utmpx", b"line");
 }
+
+#[test]
+fn utmpname_accepts_a_plain_path() {
+    assert!(utmp_name(b"/var/run/utmp"));
+    assert_eq!(utmp_file(), b"/var/run/utmp");
+}
+
+#[test]
+fn utmpname_rejects_the_utmpx_spelling() {
+    // NetBSD: the legacy utmp database name must not end in `x`.
+    assert!(!utmp_name(b"/var/run/utmpx"));
+}
+
+#[test]
+fn utmpname_rejects_an_overlong_name() {
+    let mut long = vec![b'a'; 1200];
+    long[0] = b'/';
+    assert!(!utmp_name(&long));
+}
