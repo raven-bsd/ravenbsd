@@ -1086,9 +1086,9 @@ fn kconfig_allnoconfig_and_config_lines_add_oldconfig() {
 
 #[test]
 fn an_unimplemented_builder_is_named() {
-    let package = package("me");
+    let package = package("zz");
     let error = plan(
-        "me",
+        "zz",
         &package,
         &context(),
         Path::new("/w/src"),
@@ -1097,7 +1097,7 @@ fn an_unimplemented_builder_is_named() {
         &[],
     )
     .expect_err("builder");
-    assert!(error.to_string().contains("builder-not-implemented:me"));
+    assert!(error.to_string().contains("builder-not-implemented:zz"));
 }
 
 #[test]

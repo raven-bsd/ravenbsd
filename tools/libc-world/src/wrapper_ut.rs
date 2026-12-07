@@ -130,12 +130,16 @@ if [ "$shared" = 1 ]; then
       exit 1
     fi
   fi
+  SHARED_LIBC=
+  if [ -f "$SYSROOT/usr/lib/libc.a" ] || [ -f "$SYSROOT/usr/lib/libc.so.1" ] || [ -f "$SYSROOT/lib/libc.so.1" ]; then
+    SHARED_LIBC=-lc
+  fi
   if [ -n "$SHARED_RUNTIME" ]; then
-    if clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" "$SHARED_RUNTIME" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi
+    if clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" "$SHARED_RUNTIME" $SHARED_LIBC -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi
     rm -f "$SHARED_RUNTIME"
     exit $rc
   fi
-  exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument
+  exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" $SHARED_LIBC -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument
 fi
 BUILTINS=
 if [ -f "$SYSROOT/usr/lib/libclang_rt.builtins.a" ]; then
@@ -203,7 +207,7 @@ fn the_shared_link_promotes_the_compiler_builtins() {
     let script = wrapper_script("x86_64", Path::new("/w/sysroot"), LinkMode::Dynamic, None);
     assert!(script.contains("SHARED_RUNTIME=$(mktemp"));
     assert!(script.contains("--set-symbol-visibility=$sym=default"));
-    assert!(script.contains("\"$SHARED_RUNTIME\" -Wl,--error-limit=0"));
+    assert!(script.contains("\"$SHARED_RUNTIME\" $SHARED_LIBC -Wl,--error-limit=0"));
 }
 
 #[test]
@@ -786,7 +790,7 @@ fn a_dynamic_link_uses_the_loader_and_scrt1() {
 }
 
 #[test]
-fn a_shared_link_has_no_start_files_and_no_libc() {
+fn a_shared_link_uses_no_start_files_and_conditional_libc() {
     if !require(&["sh"]) {
         return;
     }
@@ -798,6 +802,7 @@ fn a_shared_link_has_no_start_files_and_no_libc() {
     assert!(args.contains(&"-shared".to_string()));
     assert!(args.contains(&"-nostdlib".to_string()));
     assert!(args.contains(&"-nostartfiles".to_string()));
+    // The fake sysroot has no libc, so the conditional SHARED_LIBC stays empty.
     assert!(!args.contains(&"-lc".to_string()));
     assert!(args.contains(&"-L/w/sysroot/usr/lib".to_string()));
 }

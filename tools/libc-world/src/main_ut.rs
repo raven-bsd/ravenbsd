@@ -178,6 +178,7 @@ fn tools(temp: &TempDir) -> Tools {
         host_cxx: "c++".to_string(),
         pkg_config: "pkg-config".to_string(),
         cmake: Some("cmake".to_string()),
+        meson: Some("meson".to_string()),
         ninja: Some("ninja".to_string()),
         path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
     }

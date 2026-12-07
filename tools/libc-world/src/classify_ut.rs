@@ -228,10 +228,9 @@ fn a_justified_platform_probe_is_not_a_gap() {
         &justified,
         &[],
     );
-    assert!(
-        value.is_none(),
-        "a recorded platform answer is not a libc gap"
-    );
+    let value = value.expect("not-required classification");
+    assert!(value.libc_probe_failed.is_empty());
+    assert!(value.libc_probe_not_required.contains("copy_file_range"));
 }
 
 #[test]
