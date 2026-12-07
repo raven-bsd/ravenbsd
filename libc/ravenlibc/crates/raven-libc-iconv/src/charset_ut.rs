@@ -33,3 +33,10 @@ fn debug_charset_lookup() {
         }
     }
 }
+
+#[test]
+fn euc_cn_is_the_gb2312_euc_encoding() {
+    // EUC-CN is the EUC form of GB2312: the same character set and the same bytes.
+    // Packages such as texinfo open the converter by this canonical name.
+    assert_eq!(resolve(b"EUC-CN"), resolve(b"GB2312"));
+}
