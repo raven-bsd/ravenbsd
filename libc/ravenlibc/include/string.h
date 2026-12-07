@@ -145,6 +145,7 @@ char *__gnu_basename(const char *);
 #define basename __gnu_basename
 const char *sigabbrev_np(int);
 const char *sigdescr_np(int);
+const char *strerrorname_np(int);
 #endif
 
 #if __BSD_VISIBLE

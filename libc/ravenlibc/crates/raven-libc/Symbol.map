@@ -63,6 +63,7 @@ RAVEN_1.0 {
 		strsignal;
 		sigabbrev_np;
 		sigdescr_np;
+		strerrorname_np;
 		strspn;
 		strstr;
 		strtok;
@@ -535,6 +536,7 @@ RAVEN_1.0 {
 		# --- compat (C65; generic, x86_64 and aarch64) ---
 		addmntent;
 		utmpxname;
+		utmpname;
 		backtrace;
 		backtrace_symbols;
 		backtrace_symbols_fd;

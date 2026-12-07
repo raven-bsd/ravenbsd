@@ -68,6 +68,7 @@ pub(crate) mod ether_hostton_host;
 
 pub(crate) mod adjtime;
 pub(crate) mod getdtablecount;
+pub(crate) mod utmpname;
 
 pub(crate) const EINVAL: c_int = 22;
 pub(crate) const ENOMEM: c_int = 12;
