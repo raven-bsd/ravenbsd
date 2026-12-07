@@ -587,6 +587,8 @@ RAVEN_1.0 {
 		hasmntopt;
 		humanize_number;
 		login;
+		login_getcapbool;
+		login_getpwclass;
 		login_tty;
 		logout;
 		logwtmp;
@@ -2005,6 +2007,8 @@ RAVEN_1.0 {
 		fgetpwent;
 		funopen;
 		# --- K630 package compatibility ---
+		auth_hostok;
+		auth_timeok;
 		adjtime;
 		b64_pton;
 		getdtablecount;

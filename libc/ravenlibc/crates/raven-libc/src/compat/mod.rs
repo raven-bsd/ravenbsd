@@ -168,6 +168,8 @@ pub(crate) const MAX_NAME: usize = 4096;
 
 pub mod __libc_single_threaded;
 pub mod addmntent;
+pub mod auth_hostok;
+pub mod auth_timeok;
 pub mod b64_ntop;
 pub mod b64_pton;
 pub mod backtrace;
@@ -223,6 +225,8 @@ pub mod hasmntopt;
 pub mod humanize_number;
 pub mod innetgr;
 pub mod login;
+pub mod login_getcapbool;
+pub mod login_getpwclass;
 pub mod login_tty;
 pub mod logout;
 pub mod logwtmp;

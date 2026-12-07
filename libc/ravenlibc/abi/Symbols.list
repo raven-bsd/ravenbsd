@@ -148,6 +148,8 @@ atof
 atoi
 atol
 atoll
+auth_hostok
+auth_timeok
 b64_ntop
 b64_pton
 backtrace
@@ -942,6 +944,8 @@ logbf
 logbl
 logf
 login
+login_getcapbool
+login_getpwclass
 login_tty
 logl
 logout
