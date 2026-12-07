@@ -1,0 +1,9 @@
+Reason: platform: the static libmariadb target already produces libmariadb.a, and the connector's create_symlink emits a second Ninja rule for the same output; skip the symlink (the DEB layout guard does not cover the static target in this tree)
+Class: platform
+--- a/libmariadb/libmariadb/CMakeLists.txt
++++ b/libmariadb/libmariadb/CMakeLists.txt
+@@ -473,3 +473,1 @@
+-IF(NOT INSTALL_LAYOUT STREQUAL "DEB")
+-  create_symlink(libmariadb${CMAKE_STATIC_LIBRARY_SUFFIX} mariadbclient ${INSTALL_LIBDIR})
+-ENDIF()
++# Raven: the static target already produces libmariadb.a.

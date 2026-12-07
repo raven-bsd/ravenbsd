@@ -2862,10 +2862,10 @@ version = "1:11.8.9+ds-0+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/m/mariadb/mariadb_11.8.9+ds.orig.tar.xz"
 sha256 = "af102b8ca599d764b74788a95ce14b737b17441811fea6e49392cf2890d2dc28"
 tarball = "mariadb_11.8.9+ds.orig.tar.xz"
-needs = []
+needs = ["zlib", "openssl", "ncurses", "readline", "libedit"]
 optional = false
 stresses = "`pthread` heavy, `mmap`, `fdatasync`, `setrlimit`, TLS"
-configure = []
+configure = ["-DWITH_ZLIB=system", "-DWITH_SSL=system", "-DWITH_WOLFSSL=OFF", "-DWITH_READLINE=OFF", "-DINSTALL_LAYOUT=DEB", "-DWITH_MYSQLCOMPAT=OFF", "-DDISABLE_SHARED=ON", "-DREADLINE_INCLUDE_DIR={dep:readline}/include/readline", "-DREADLINE_LIBRARY={dep:readline}/lib/libreadline.so", "-DCURSES_LIBRARY={dep:ncurses}/lib/libncurses.so", "-DCURSES_INCLUDE_PATH={dep:ncurses}/include", "-DLIBEDIT_INCLUDE_DIR={dep:libedit}/include/editline", "-DLIBEDIT_LIBRARY={dep:libedit}/lib/libedit.a"]
 flag_notes = {}
 make_args = []
 jobs_make = 4

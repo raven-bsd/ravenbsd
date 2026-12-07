@@ -1,0 +1,13 @@
+Reason: platform: the Debian dfsg source has no bundled readline, and MariaDB's interface probes reject the staged readline/libedit; when READLINE_LIBRARY and READLINE_INCLUDE_DIR are present, use them directly instead of the absent bundled submodule
+Class: platform
+--- a/cmake/readline.cmake
++++ b/cmake/readline.cmake
+@@ -207,1 +207,7 @@
+-          MYSQL_USE_BUNDLED_READLINE()
++          IF(READLINE_LIBRARY AND READLINE_INCLUDE_DIR)
++            SET(MY_READLINE_INCLUDE_DIR ${READLINE_INCLUDE_DIR})
++            SET(MY_READLINE_LIBRARY ${READLINE_LIBRARY} ${CURSES_LIBRARY})
++            SET(USE_NEW_READLINE_INTERFACE 1)
++          ELSE()
++            MYSQL_USE_BUNDLED_READLINE()
++          ENDIF()
