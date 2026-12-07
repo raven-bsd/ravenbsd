@@ -3804,7 +3804,7 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
             Some(address_space) => {
                 crate::sched::smp::percpu::note_page_fault_phase(4);
                 match address_space.resolve_fault(cr2, write) {
-                    Ok(range) => (Ok(range.is_some()), range),
+                    Ok((range, minor)) => (Ok(minor), range),
                     Err(error) => (Err(error), None),
                 }
             }
@@ -3825,13 +3825,12 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
     };
     crate::sched::smp::percpu::note_page_fault_phase(5);
     match outcome {
-        // A non-empty range is a page the address space installed or made accessible without
-        // object I/O (zero fill, present object page, or a COW/private copy): NetBSD
-        // `uvmfault_anonget`/case-2 increments `ru_minflt` at exactly this success point. The
-        // empty range is an already-mapped leaf whose stale translation only needed a shootdown,
-        // not a fault the donor counts.
-        Ok(mapped) => {
-            if mapped {
+        // `minor` is set by the address space only when the fault installed or made accessible a
+        // page without object I/O (zero fill, present object page, or a COW/private copy):
+        // NetBSD `uvmfault_anonget`/case-2 increments `ru_minflt` at exactly this success point.
+        // A stale translation that only needed a shootdown is not a fault the donor counts.
+        Ok(minor) => {
+            if minor {
                 process.usage.minflt.fetch_add(1, Ordering::AcqRel);
             }
             true

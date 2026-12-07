@@ -1196,19 +1196,20 @@ impl UserAddressSpace {
     /// sibling thread that spins on that lock with interrupts masked could never take the SGI.
     #[cfg(target_arch = "x86_64")] // The address-space selftest is the only lock-free caller.
     pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
-        if let Some((start, len)) = self.resolve_fault(cr2, write)? {
+        if let Some((start, len)) = self.resolve_fault(cr2, write)?.0 {
             let _ = crate::sched::smp::shootdown::flush_range(start, len);
         }
         Ok(())
     }
 
     /// Resolve a user page fault, returning the range whose remote shootdown must be issued
-    /// after the address-space lock is released.
+    /// after the address-space lock is released, plus whether this resolution installed or made
+    /// accessible a page (a minor page fault) rather than only retiring a stale translation.
     pub fn resolve_fault(
         &mut self,
         cr2: u64,
         write: bool,
-    ) -> Result<Option<(u64, u64)>, FaultError> {
+    ) -> Result<(Option<(u64, u64)>, bool), FaultError> {
         if !(USER_MIN..USER_END).contains(&cr2) {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
@@ -1238,7 +1239,10 @@ impl UserAddressSpace {
                     // frame in the PTE. Shared writeback marks the page dirty when it maps it
                     // writable.
                     if !write || mapping.shared {
-                        return self.map_pager_page(cr2).map_err(FaultError::Errno);
+                        return self
+                            .map_pager_page(cr2)
+                            .map(|range| (range, true))
+                            .map_err(FaultError::Errno);
                     }
                     let pte_writable = {
                         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1))
@@ -1252,7 +1256,7 @@ impl UserAddressSpace {
                     if pte_writable {
                         // A protect() callback may make an already-private COW page writable
                         // again. Remapping the object frame here would discard the private copy.
-                        return Ok(None);
+                        return Ok((None, false));
                     }
                     // A write to a private pager page must COW the present frame below.
                 }
@@ -1286,7 +1290,7 @@ impl UserAddressSpace {
             // loop when the pmap already satisfies the access and FreeBSD `vm_fault` returns
             // `0` for an already-mapped page.
             self.bump_generation();
-            return Ok(Some((page, PAGE_SIZE)));
+            return Ok((Some((page, PAGE_SIZE)), false));
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
@@ -1296,7 +1300,7 @@ impl UserAddressSpace {
             let result = mapper.protect(virt, flags).map_err(map_errno);
             result.map_err(FaultError::Errno)?;
             self.bump_generation();
-            return Ok(Some((page, PAGE_SIZE)));
+            return Ok((Some((page, PAGE_SIZE)), true));
         }
         // Copy-on-write: the faulting page points into the initfs, the memory object, or a
         // frame still shared with a forked child.
@@ -1330,7 +1334,7 @@ impl UserAddressSpace {
             frame::release_shared(frame::PhysAddr(physical.0));
         }
         self.bump_generation();
-        Ok(Some((page, PAGE_SIZE)))
+        Ok((Some((page, PAGE_SIZE)), true))
     }
 
     /// Map a supplied pager page into the faulting address space.
