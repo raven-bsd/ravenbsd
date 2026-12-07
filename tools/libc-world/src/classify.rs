@@ -31,10 +31,10 @@ pub struct StepLog {
 pub fn no_op_build(logs: &[StepLog]) -> bool {
     logs.iter().any(|log| {
         matches!(log.name.as_str(), "make" | "install")
-            && log
-                .text
-                .lines()
-                .any(|line| line.trim_start().starts_with("make: Nothing to be done for"))
+            && log.text.lines().any(|line| {
+                line.trim_start()
+                    .starts_with("make: Nothing to be done for")
+            })
     })
 }
 
