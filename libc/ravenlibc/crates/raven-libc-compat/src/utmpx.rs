@@ -69,6 +69,39 @@ pub fn pututline(line: &[u8]) -> &[u8] {
 /// `updwtmpx`: a no-op.
 pub fn updwtmpx(_file: &[u8], _line: &[u8]) {}
 
+/// The selected utmp database path (NetBSD `utfile[MAXPATHLEN]`).
+static mut UTFILE: [u8; 1024] = [0; 1024];
+/// Length of the selected path, excluding the NUL.
+static mut UTFILE_LEN: usize = 0;
+
+/// `utmpname`: select the legacy utmp database path.
+///
+/// NetBSD `lib/libc/gen/utmp.c`: the name must fit `MAXPATHLEN` and must not end
+/// in `x` (that spelling is the utmpx database); the selection closes the
+/// current stream.
+#[must_use]
+pub fn utmp_name(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() >= 1024 || name[name.len() - 1] == b'x' {
+        return false;
+    }
+    // SAFETY: one process-wide selection buffer; the shell is single-threaded until C57.
+    unsafe {
+        let file = &mut *(&raw mut UTFILE);
+        file[..name.len()].copy_from_slice(name);
+        file[name.len()] = 0;
+        UTFILE_LEN = name.len();
+    }
+    endutent();
+    true
+}
+
+/// The selected utmp database path, without the NUL.
+#[must_use]
+pub fn utmp_file() -> &'static [u8] {
+    // SAFETY: the buffer and length are written only by `utmp_name`.
+    unsafe { core::slice::from_raw_parts((&raw const UTFILE).cast::<u8>(), UTFILE_LEN) }
+}
+
 /// The ticket's `pututxline_is_noop` probe: `true`, nothing is stored.
 #[must_use]
 pub fn pututxline_is_noop() -> bool {
