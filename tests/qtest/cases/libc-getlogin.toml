@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-LIBC-REAL-BACKENDS: the per-session login name through the native
+# PROC_SETLOGIN/PROC_GETLOGIN calls. The child inherits the parent's name, a
+# new setsid session starts empty, the child's name does not leak into the
+# parent, and getlogin_r enforces ERANGE.
+
+name = "libc-getlogin"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/libc/target/build.sh getlogin"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^libc-getlogin: start$'
+
+[[expect]]
+regex = '^libc-getlogin: fork inheritance ok$'
+
+[[expect]]
+regex = '^libc-getlogin: new session empty ok$'
+
+[[expect]]
+regex = '^libc-getlogin: parent session isolated ok$'
+
+[[expect]]
+regex = '^libc-getlogin: leader exit survival ok$'
+
+[[expect]]
+regex = '^libc-getlogin: empty is null ok$'
+
+[[expect]]
+regex = '^libc-getlogin: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|libc-getlogin: fail'

@@ -34,15 +34,29 @@ pub(crate) mod vsyslog;
 /// `LOG_PRIMASK`: the severity bits of a priority value.
 const LOG_PRIMASK: c_int = 7;
 /// `LOG_FACMASK`: the facility bits of a priority value.
-const LOG_FACMASK: c_int = 0x3f8;
+pub(crate) const LOG_FACMASK: c_int = 0x3f8;
 
 /// The reentrant `struct syslog_data` of `<syslog.h>` (the BSD/K605 layout).
+///
+/// The field order, offsets and the 256-byte hostname are the ones the public
+/// header declares (NetBSD `sys/sys/syslog.h`), so a C caller's
+/// `SYSLOG_DATA_INIT` object and this Rust view are the same memory.
 #[repr(C)]
 pub struct SyslogData {
+    /// The structure version; `SYSLOG_DATA_INIT` sets 1.
+    pub log_version: c_int,
+    /// The socket descriptor, or -1.
+    pub log_file: c_int,
+    /// Whether the socket is connected.
+    pub log_connected: c_int,
+    /// Whether the structure was opened.
+    pub log_opened: c_int,
     /// `LOG_PERROR`/`LOG_PID` option bits.
     pub log_stat: c_int,
     /// The ident tag, or NULL for none.
     pub log_tag: *const c_char,
+    /// The cached host name.
+    pub log_hostname: [c_char; 256],
     /// The default facility when the priority carries none.
     pub log_fac: c_int,
     /// The severity mask tested before the sink write.
@@ -169,6 +183,18 @@ pub(crate) unsafe fn emit(priority: c_int, format: *const c_char, list: *mut Lis
     if enabled(priority) {
         let _ = crate::ffi::platform::global().write(2, out.get(..position).unwrap_or(&[]));
     }
+}
+
+/// `closelog_r`: reset the caller's reentrant state.
+///
+/// NetBSD `lib/libc/gen/xsyslog.c` closes the socket, clears the connection
+/// flags and drops the tag. The base has no socket, so the reset is the
+/// equivalent state change.
+pub(crate) fn close_r(data: &mut SyslogData) {
+    data.log_file = -1;
+    data.log_connected = 0;
+    data.log_opened = 0;
+    data.log_tag = core::ptr::null();
 }
 
 /// Format one reentrant message from `data` and write it to standard error.

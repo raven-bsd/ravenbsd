@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1903
+# records: 1958
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -21,6 +21,8 @@ _Unwind_Resume F - all 1 -
 _Unwind_SetGR F - all 1 -
 _Unwind_SetIP F - all 1 -
 __assert_fail F - all 2 -
+__b64_ntop F - all 3 -
+__b64_pton F - all 3 -
 __chk_fail F - all 1 -
 __ctype_get_mb_cur_max F - all 2 -
 __cxa_atexit F - all 1 -
@@ -63,7 +65,10 @@ __xpg_strerror_r F - all 2 -
 _doprnt F - all 2 -
 _exit F - all 0 unistd.h
 _flushlbf F - all 1 stdio_ext.h
+_getlong F - all 1 -
+_getshort F - all 1 -
 _longjmp F - all 1 -
+_mktemp F - all 1 -
 _obstack_begin F - all 3 -
 _obstack_newchunk F - all 3 -
 _pthread_cleanup_pop F - all 2 -
@@ -105,6 +110,7 @@ aligned_alloc F - all 1 stdlib.h
 alphasort F - all 1 dirent.h
 arc4random F - all 1 stdlib.h
 arc4random_buf F - all 1 stdlib.h
+arc4random_stir F - all 1 -
 arc4random_uniform F - all 1 stdlib.h
 argz_add F - all 2 argz.h
 argz_add_sep F - all 2 argz.h
@@ -145,6 +151,8 @@ atof F - all 0 stdlib.h
 atoi F - all 0 stdlib.h
 atol F - all 0 stdlib.h
 atoll F - all 0 stdlib.h
+auth_hostok F - all 2 -
+auth_timeok F - all 2 -
 b64_ntop F - all 3 -
 b64_pton F - all 3 -
 backtrace F - all 1 execinfo.h
@@ -252,6 +260,7 @@ close_range F - all 1 unistd.h
 closedir F - all 0 dirent.h
 closefrom F - all 1 unistd.h
 closelog F - all 0 syslog.h
+closelog_r F - all 2 -
 cnd_broadcast F - all 0 threads.h
 cnd_destroy F - all 0 threads.h
 cnd_init F - all 0 threads.h
@@ -551,6 +560,7 @@ free F - all 0 malloc.h
 free_aligned_sized F - all 0 stdlib.h
 free_sized F - all 0 stdlib.h
 freeaddrinfo F - all 1 -
+freehostent F - all 1 -
 freeifaddrs F - all 1 -
 freelocale F - all 1 -
 freezero F - all 1 -
@@ -591,6 +601,7 @@ fts_set F - all 1 -
 ftw F - all 1 ftw.h
 ftw64 F - all 0 ftw.h
 funlockfile F - all 0 stdio.h
+funopen F - all 1 -
 futimens F - all 0 sys/stat.h
 futimes F - all 1 sys/time.h
 futimesat F - all 1 -
@@ -649,6 +660,7 @@ gethostent F - all 1 netdb.h
 gethostid F - all 1 unistd.h
 gethostname F - all 0 unistd.h
 getifaddrs F - all 1 -
+getipnodebyname F - all 1 -
 getisax F - all 2 -
 getitimer F - all 0 sys/time.h
 getline F - all 0 stdio.h
@@ -671,6 +683,7 @@ getopt_long_only F - all 1 getopt.h
 getpagesize F - all 1 unistd.h
 getpagesizes F - all 1 -
 getpass F - all 1 unistd.h
+getpassphrase F - all 2 -
 getpayload F - all 3 -
 getpayloadf F - all 3 -
 getpeereid F - all 2 -
@@ -721,10 +734,15 @@ getttynam F - all 1 -
 getuid F - all 0 unistd.h
 getusershell F - all 1 -
 getutent F - all 1 utmp.h
+getutent_r F - all 1 utmp.h
+getutid F - all 1 utmp.h
+getutid_r F - all 1 utmp.h
 getutline F - all 1 utmp.h
+getutline_r F - all 1 utmp.h
 getutxent F - all 0 utmpx.h
 getutxid F - all 0 utmpx.h
 getutxline F - all 0 utmpx.h
+getutxuser F - all 2 -
 getw F - all 1 stdio.h
 getwc F - all 0 wchar.h
 getwc_unlocked F - all 2 wchar.h
@@ -783,6 +801,7 @@ inet_ntop F - all 1 arpa/inet.h
 inet_pton F - all 1 arpa/inet.h
 initgroups F - all 1 grp.h
 initstate F - all 1 stdlib.h
+initstate_r F - all 1 stdlib.h
 innetgr F - all 1 netdb.h
 inotify_add_watch F - all 1 -
 inotify_init F - all 1 -
@@ -932,8 +951,18 @@ logb F - all 0 -
 logbf F - all 1 -
 logbl F - x86_64,aarch64 1 -
 logf F - all 1 -
+login F - all 2 utmp.h
+login_close F - all 1 libutil.h
+login_getcapbool F - all 2 -
+login_getcapnum F - all 1 libutil.h
+login_getcapstr F - all 1 libutil.h
+login_getcaptime F - all 1 libutil.h
+login_getclass F - all 1 libutil.h
+login_getpwclass F - all 2 -
 login_tty F - all 1 utmp.h
 logl F - x86_64,aarch64 1 -
+logout F - all 2 utmp.h
+logwtmp F - all 2 utmp.h
 longjmp F - all 0 setjmp.h
 lrand48 F - all 1 stdlib.h
 lremovexattr F - all 1 -
@@ -992,6 +1021,7 @@ mknod F - all 0 sys/stat.h
 mknodat F - all 0 -
 mkostemp F - all 1 -
 mkstemp F - all 0 stdlib.h
+mkstemp64 F - all 1 -
 mkstemps F - all 1 -
 mktemp F - all 0 stdlib.h
 mktime F - all 0 time.h
@@ -1072,6 +1102,8 @@ nvis F - all 2 -
 obstack_alloc F - all 2 obstack.h
 obstack_finish F - all 2 obstack.h
 obstack_free F - all 2 obstack.h
+obstack_printf F - all 2 stdio.h
+obstack_vprintf F - all 2 stdio.h
 on_exit F - all 2 stdlib.h
 open F - all 0 fcntl.h
 open64 F - all 0 fcntl.h
@@ -1081,6 +1113,7 @@ openat F - all 0 fcntl.h
 openat64 F - all 1 fcntl.h
 opendir F - all 0 dirent.h
 openlog F - all 0 syslog.h
+openlog_r F - all 2 -
 openpty F - all 1 pty.h
 optarg D 8 all 0 unistd.h
 opterr D 4 all 0 unistd.h
@@ -1311,6 +1344,7 @@ raise F - all 0 signal.h
 rand F - all 0 stdlib.h
 rand_r F - all 0 stdlib.h
 random F - all 1 stdlib.h
+random_r F - all 1 stdlib.h
 rawmemchr F - all 2 string.h
 read F - all 0 unistd.h
 readahead F - all 2 -
@@ -1446,6 +1480,7 @@ setitimer F - all 0 sys/time.h
 setjmp F - all 0 setjmp.h
 setlinebuf F - all 1 stdio.h
 setlocale F - all 0 locale.h
+setlogin F - all 1 -
 setlogmask F - all 0 syslog.h
 setmntent F - all 2 mntent.h
 setmode F - all 2 -
@@ -1454,6 +1489,7 @@ setpassent F - all 2 -
 setpayload F - all 3 -
 setpayloadsig F - all 3 -
 setpgid F - all 0 unistd.h
+setpgrp F - all 1 unistd.h
 setpriority F - all 1 sys/resource.h
 setproctitle F - all 2 -
 setproctitle_fast F - all 2 -
@@ -1470,11 +1506,13 @@ setsid F - all 0 unistd.h
 setsockopt F - all 1 sys/socket.h
 setspent F - all 1 -
 setstate F - all 1 stdlib.h
+setstate_r F - all 2 stdlib.h
 settimeofday F - all 0 sys/time.h
 setttyent F - all 1 -
 setuid F - all 0 unistd.h
 setusershell F - all 1 -
 setutent F - all 1 utmp.h
+setutxdb F - all 2 -
 setutxent F - all 0 utmpx.h
 setvbuf F - all 0 stdio.h
 setxattr F - all 1 -
@@ -1486,12 +1524,14 @@ shmdt F - all 0 -
 shmget F - all 0 -
 shutdown F - all 1 sys/socket.h
 sig2str F - all 1 -
+sigabbrev_np F - all 2 string.h
 sigaction F - all 0 signal.h
 sigaddset F - all 0 signal.h
 sigaltstack F - all 1 signal.h
 sigandset F - all 1 -
 sigblock F - all 1 signal.h
 sigdelset F - all 0 signal.h
+sigdescr_np F - all 2 string.h
 sigemptyset F - all 0 signal.h
 sigfillset F - all 0 signal.h
 sighold F - all 1 -
@@ -1548,7 +1588,9 @@ sqrtf F - all 1 -
 sqrtl F - x86_64,aarch64 1 -
 srand F - all 0 stdlib.h
 srand48 F - all 1 stdlib.h
+srand_deterministic F - all 2 -
 srandom F - all 1 stdlib.h
+srandom_r F - all 1 stdlib.h
 sscanf F - all 0 stdio.h
 stat F - all 0 sys/stat.h
 stat64 F - all 0 sys/stat.h
@@ -1581,6 +1623,7 @@ strdup F - all 1 string.h
 strerror F - all 0 string.h
 strerror_l F - all 0 string.h
 strerror_r F - all 0 string.h
+strerrorname_np F - all 1 string.h
 strfmon F - all 0 -
 strfmon_l F - all 0 -
 strfromd F - all 0 -
@@ -1617,17 +1660,24 @@ strstr F - all 0 string.h
 strsvis F - all 2 -
 strsvisx F - all 2 -
 strtod F - all 0 stdlib.h
+strtod_l F - all 1 -
 strtof F - all 0 -
+strtof_l F - all 1 -
 strtoimax F - all 0 inttypes.h
 strtok F - all 0 string.h
 strtok_r F - all 0 string.h
 strtol F - all 0 stdlib.h
 strtold F - all 0 stdlib.h
+strtold_l F - all 1 -
 strtoll F - all 0 stdlib.h
+strtoll_l F - all 1 -
 strtonum F - all 1 -
+strtoq F - all 1 stdlib.h
 strtoul F - all 0 stdlib.h
 strtoull F - all 0 stdlib.h
+strtoull_l F - all 1 -
 strtoumax F - all 0 inttypes.h
+strtouq F - all 1 stdlib.h
 strunvis F - all 2 -
 strunvisx F - all 2 -
 strverscmp F - all 1 string.h
@@ -1679,6 +1729,7 @@ tcsetwinsize F - all 0 -
 tdelete F - all 1 search.h
 tdestroy F - all 1 search.h
 telldir F - all 1 dirent.h
+tempnam F - all 1 stdio.h
 textdomain F - all 0 libintl.h
 tfind F - all 1 search.h
 tgamma F - all 0 math.h
@@ -1712,6 +1763,7 @@ thrd_sleep F - all 0 threads.h
 thrd_yield F - all 0 threads.h
 time F - all 0 time.h
 timegm F - all 0 time.h
+timelocal F - all 1 time.h
 timer_create F - all 0 -
 timer_delete F - all 0 -
 timer_getoverrun F - all 0 -
@@ -1729,6 +1781,7 @@ timingsafe_memcmp F - all 2 -
 tmpfile F - all 0 stdio.h
 tmpfile64 F - all 0 stdio.h
 tmpnam F - all 0 stdio.h
+tmpnam_r F - all 1 stdio.h
 toascii F - all 1 ctype.h
 tolower F - all 0 ctype.h
 tolower_l F - all 1 -
@@ -1780,6 +1833,7 @@ unlockpt F - all 0 stdlib.h
 unsetenv F - all 1 stdlib.h
 unveil F - all 2 -
 unvis F - all 2 -
+updwtmp F - all 1 utmp.h
 updwtmpx F - all 1 -
 uselocale F - all 1 -
 user_from_uid F - all 2 -
@@ -1787,6 +1841,7 @@ usleep F - all 0 -
 utime F - all 0 utime.h
 utimensat F - all 0 sys/stat.h
 utimes F - all 0 sys/time.h
+utmpname F - all 1 utmp.h
 utmpxname F - all 0 utmpx.h
 uuid_compare F - all 1 -
 uuid_create F - all 2 -

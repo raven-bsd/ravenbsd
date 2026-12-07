@@ -265,6 +265,11 @@ pub(crate) fn login<B: ProcBackend>(backend: &B) -> Result<alloc::vec::Vec<u8>, 
     backend.login(None)
 }
 
+/// `setlogin`: hand the login name to the backend.
+pub(crate) fn setlogin<B: ProcBackend>(backend: &B, name: &[u8]) -> Result<(), ProcErrno> {
+    backend.login(Some(name)).map(|_| ())
+}
+
 /// The one `struct tms` shape (four `clock_t`, i.e. four `i64`).
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

@@ -61,6 +61,9 @@ RAVEN_1.0 {
 		strrchr;
 		strsep;
 		strsignal;
+		sigabbrev_np;
+		sigdescr_np;
+		strerrorname_np;
 		strspn;
 		strstr;
 		strtok;
@@ -215,6 +218,7 @@ RAVEN_1.0 {
 		abort;
 		abs;
 		arc4random;
+		arc4random_stir;
 		arc4random_buf;
 		arc4random_uniform;
 		at_quick_exit;
@@ -239,15 +243,22 @@ RAVEN_1.0 {
 		mkdtemp;
 		mkostemp;
 		mkstemp;
+		mkstemp64;
 		mkstemps;
 		quick_exit;
 		strtod;
+		strtod_l;
 		strtoimax;
 		strtol;
 		strtold;
+		strtold_l;
 		strtoll;
+		strtoq;
+		strtoll_l;
 		strtoul;
 		strtoull;
+		strtouq;
+		strtoull_l;
 		strtoumax;
 		warn;
 		warnc;
@@ -287,6 +298,7 @@ RAVEN_1.0 {
 		getdelim;
 		getline;
 		getpass;
+		getpassphrase;
 		gets;
 		pclose;
 		popen;
@@ -299,6 +311,7 @@ RAVEN_1.0 {
 		tmpfile;
 		tmpfile64;
 		tmpnam;
+		tmpnam_r;
 		vdprintf;
 		vfprintf;
 		vprintf;
@@ -403,6 +416,7 @@ RAVEN_1.0 {
 		getsubopt;
 		heapsort;
 		initstate;
+		initstate_r;
 		insque;
 		jrand48;
 		l64a;
@@ -419,14 +433,18 @@ RAVEN_1.0 {
 		rand;
 		rand_r;
 		random;
+		random_r;
 		remque;
 		secure_getenv;
 		seed48;
 		setenv;
 		setstate;
+		setstate_r;
 		srand;
+		srand_deterministic;
 		srand48;
 		srandom;
+		srandom_r;
 		strtonum;
 		tdelete;
 		tdestroy;
@@ -527,6 +545,8 @@ RAVEN_1.0 {
 		# --- compat (C65; generic, x86_64 and aarch64) ---
 		addmntent;
 		utmpxname;
+		tempnam;
+		utmpname;
 		backtrace;
 		backtrace_symbols;
 		backtrace_symbols_fd;
@@ -560,14 +580,29 @@ RAVEN_1.0 {
 		getttynam;
 		getusershell;
 		getutent;
+		getutent_r;
+		getutid;
+		getutid_r;
 		getutline;
+		getutline_r;
 		getutxent;
 		getutxid;
 		getutxline;
+		getutxuser;
 		grantpt;
 		hasmntopt;
 		humanize_number;
+		login;
+		login_close;
+		login_getcapbool;
+		login_getcapnum;
+		login_getcapstr;
+		login_getcaptime;
+		login_getclass;
+		login_getpwclass;
 		login_tty;
+		logout;
+		logwtmp;
 		nvis;
 		openpty;
 		pidfile;
@@ -582,7 +617,9 @@ RAVEN_1.0 {
 		setmode;
 		setttyent;
 		setusershell;
+		setlogin;
 		setutent;
+		setutxdb;
 		setutxent;
 		sl_add;
 		sl_find;
@@ -604,6 +641,7 @@ RAVEN_1.0 {
 		svis;
 		unlockpt;
 		unvis;
+		updwtmp;
 		updwtmpx;
 		uuid_compare;
 		uuid_create;
@@ -891,6 +929,7 @@ RAVEN_1.0 {
 		strfromd;
 		strfromf;
 		strtof;
+		strtof_l;
 		tan;
 		tanf;
 		tanh;
@@ -1031,6 +1070,7 @@ RAVEN_1.0 {
 		strptime_l;
 		time;
 		timegm;
+		timelocal;
 		timer_create;
 		timer_delete;
 		timer_getoverrun;
@@ -1104,6 +1144,7 @@ RAVEN_1.0 {
 		catgets;
 		catopen;
 		closelog;
+		closelog_r;
 		dirname;
 		fmtmsg;
 		hcreate;
@@ -1119,6 +1160,7 @@ RAVEN_1.0 {
 		mbrtoc32;
 		mbrtoc8;
 		openlog;
+		openlog_r;
 		setlogmask;
 		strfmon;
 		strfmon_l;
@@ -1286,6 +1328,8 @@ RAVEN_1.0 {
 		gethostbyaddr_r;
 		gethostbyname;
 		gethostbyname2;
+		getipnodebyname;
+		freehostent;
 		gethostbyname2_r;
 		gethostbyname_r;
 		gethostent;
@@ -1412,6 +1456,7 @@ RAVEN_1.0 {
 		setgid;
 		setgroups;
 		setpgid;
+		setpgrp;
 		setregid;
 		setresgid;
 		setresuid;
@@ -1470,6 +1515,7 @@ RAVEN_1.0 {
 		herror;
 		hstrerror;
 		# --- netdb codec ---
+		__b64_ntop;
 		b64_ntop;
 		dn_expand;
 		dn_skipname;
@@ -1922,6 +1968,7 @@ RAVEN_1.0 {
 		ctime_r;
 		getwd;
 		mktemp;
+		_mktemp;
 		vsyslog_r;
 		# --- stack protector (K600 shared fix) ---
 		__chk_fail;
@@ -1950,6 +1997,8 @@ RAVEN_1.0 {
 		ntp_adjtime;
 		settimeofday;
 		# --- BSD domain name (K600 sudo fix) ---
+		_getlong;
+		_getshort;
 		getdomainname;
 		# --- K621 allocation/advice aliases ---
 		fallocate64;
@@ -1966,11 +2015,17 @@ RAVEN_1.0 {
 		obstack_alloc;
 		obstack_finish;
 		obstack_free;
+		obstack_printf;
+		obstack_vprintf;
 		# --- K600-172 apk-tools stream passwd/group entries ---
 		fgetgrent;
 		fgetpwent;
+		funopen;
 		# --- K630 package compatibility ---
+		auth_hostok;
+		auth_timeok;
 		adjtime;
+		__b64_pton;
 		b64_pton;
 		getdtablecount;
 		malloc_conceal;

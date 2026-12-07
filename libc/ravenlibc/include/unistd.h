@@ -144,6 +144,7 @@ int setgid(gid_t);
 int setegid(gid_t);
 
 char *getlogin(void);
+int setlogin(const char *);
 int getlogin_r(char *, size_t);
 int gethostname(char *, size_t);
 char *ctermid(char *);
@@ -230,6 +231,7 @@ pid_t gettid(void);
 /* FreeBSD/NetBSD <unistd.h> (BSD-3-Clause): the obsolete getpass entry point
  * dropbear's CLI auth uses; the symbol is already in libc.a. */
 char *getpass(const char *);
+char *getpassphrase(const char *);
 /* FreeBSD <unistd.h> (BSD-3-Clause): the crypt(3) entry point sudo's
  * password auth calls; the symbol is already in libc.a. */
 char *crypt(const char *, const char *);

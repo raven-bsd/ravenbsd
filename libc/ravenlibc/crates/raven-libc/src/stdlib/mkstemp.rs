@@ -108,6 +108,17 @@ pub unsafe extern "C" fn mkstemp(template: *mut c_char) -> c_int {
     unsafe { mkstemp_inner(template, OPEN_FLAGS) }
 }
 
+/// `mkstemp64`: the 64-bit alias of `mkstemp` (FreeBSD `stdio/mkstemp.c`).
+///
+/// # Safety
+/// `template` is a writable NUL-terminated string.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkstemp64(template: *mut c_char) -> c_int {
+    // SAFETY: forwarded caller contract.
+    unsafe { mkstemp(template) }
+}
+
 /// `mkostemp`: `mkstemp` plus the caller's allowed open flags.
 ///
 /// The file is always opened with `O_RDWR|O_CREAT|O_EXCL|oflags` and mode 0600; the donor's

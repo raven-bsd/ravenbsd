@@ -19,6 +19,8 @@ pub(crate) mod memrchr;
 pub(crate) mod memset;
 pub(crate) mod memset_s;
 pub(crate) mod rawmemchr;
+pub(crate) mod sigabbrev_np;
+pub(crate) mod sigdescr_np;
 pub(crate) mod strcasecmp;
 pub(crate) mod strcat;
 pub(crate) mod strchr;
@@ -29,6 +31,7 @@ pub(crate) mod strdup;
 pub(crate) mod strerror;
 #[path = "gnu_strerror_r.rs"]
 pub(crate) mod strerror_gnu;
+pub(crate) mod strerrorname_np;
 pub(crate) mod strlcpy;
 pub(crate) mod strlen;
 pub(crate) mod strmode;

@@ -71,6 +71,11 @@ void          setutxent(void);
 #define e_termination __e_termination
 void updwtmpx(const char *, const struct utmpx *);
 int utmpxname(const char *);
+struct utmpx *getutxuser(const char *);
+#define UTXDB_ACTIVE 0
+#define UTXDB_LASTLOGIN 1
+#define UTXDB_LOG 2
+int setutxdb(int, const char *);
 #endif
 
 #define EMPTY           0

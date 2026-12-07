@@ -142,6 +142,8 @@ struct syslog_data {
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 void closelog (void);
 void openlog (const char *, int, int);
+void openlog_r (const char *, int, int, struct syslog_data *);
+void closelog_r (struct syslog_data *);
 int setlogmask (int);
 void syslog (int, const char *, ...);
 

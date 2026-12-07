@@ -9821,3 +9821,80 @@ copied = "2026-12-04"
 modified = true
 notes = "S790-R02: RNG200 register offsets from rng200reg.h and the rng200_reset/rng200_get read/health sequence from rng200.c; bus_space accessors became the Registers trait, and a health failure stops the read (EIO) instead of resetting and continuing because callers seed a cryptographic pool. The FreeBSD bcm2835_rng_stop enable-bit clear is used verbatim for the early-kernel handoff."
 
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/process/setpgrp.rs"
+upstream = "musl"
+upstream_path = "src/unistd/setpgrp.c"
+upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
+license = "MIT"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the two-line setpgrp body (setpgid(0, 0)) is the musl implementation; the header contract is the musl-derived pid_t setpgrp(void)."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/stdlib/mktemp_legacy.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/stdio/mktemp.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: _mktemp is the deprecated spelling; it forwards to the already-ported mktemp with the same contract."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/string/sigabbrev_np.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/gen/siglist.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the sys_signame abbreviation strings are the donor data; the lookup is by Raven signal number."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/string/sigdescr_np.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/gen/siglist.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the sys_siglist description strings are the donor data; the lookup is by Raven signal number."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/netdb/getipnodebyname.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/net/name6.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the getipnodebyname flow (af validation, AI_ADDRCONFIG socket probe, literal address, gethostbyname2 copy, AI_V4MAPPED/AI_ALL mapping and merge) and the _hpcopy/_hpaddr/_hpmapv6/_hpmerge helpers are transpiled from name6.c; the RFC-3484 _hpsort/_hpreorder pass is omitted because Raven's resolver has no sortlist, and that divergence is recorded in the file header."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/netdb/freehostent.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/net/name6.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: freehostent frees the single _hpcopy allocation, as in the donor."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/stdlib/srand_deterministic.rs"
+upstream = "openbsd"
+upstream_path = "lib/libc/stdlib/rand.c"
+upstream_rev = "4ce71f2817f675745b0596aaf04de4a122b1cc52"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the deterministic-mode contract (a reproducible sequence from the seed); Raven's rand() is already the seeded DefaultRandom, so the flag collapses to seeding it."

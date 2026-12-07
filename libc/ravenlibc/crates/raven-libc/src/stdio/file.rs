@@ -633,6 +633,30 @@ pub(crate) unsafe extern "C" fn fopencookie_impl(
     }
 }
 
+/// `funopen`.
+///
+/// # Safety
+/// `cookie` is the caller's; the callbacks obey the BSD `funopen` contract.
+pub(crate) unsafe extern "C" fn funopen_impl(
+    cookie: *const c_void,
+    readfn: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, c_int) -> c_int>,
+    writefn: Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int>,
+    seekfn: Option<unsafe extern "C" fn(*mut c_void, i64, c_int) -> i64>,
+    closefn: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+) -> *mut ShellFile {
+    match raven_libc_stdio::funopen(
+        streams().state(),
+        cookie as *mut c_void,
+        readfn,
+        writefn,
+        seekfn,
+        closefn,
+    ) {
+        Ok(pointer) => pointer,
+        Err(error) => fail_ptr(error),
+    }
+}
+
 /// `open_memstream`.
 ///
 /// # Safety
@@ -671,6 +695,7 @@ mod fopen64;
 mod fputc;
 mod fseeko;
 mod ftell;
+mod funopen;
 mod getc;
 mod getchar;
 mod getdelim;

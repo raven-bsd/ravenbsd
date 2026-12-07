@@ -36,6 +36,7 @@ __BEGIN_DECLS
 
 #define __NEED_size_t
 #define __NEED_wchar_t
+#define __NEED_int32_t
 #define __NEED_uint32_t
 #define __NEED_dev_t
 #define __NEED_mode_t
@@ -83,6 +84,23 @@ long strtol (const char *__restrict, char **__restrict, int);
 unsigned long strtoul (const char *__restrict, char **__restrict, int);
 long long strtoll (const char *__restrict, char **__restrict, int);
 unsigned long long strtoull (const char *__restrict, char **__restrict, int);
+/*
+ * libc++'s __bsd_locale_fallbacks.h includes <stdlib.h> (not <stdio.h>) and
+ * calls vasprintf; the declaration lives in <stdio.h>, so expose it here for
+ * C++ translation units that only see the fallback header.
+ */
+#if defined(__cplusplus)
+int vasprintf(char **, const char *, __builtin_va_list);
+#endif
+
+long long strtoq (const char *, char **, int);
+unsigned long long strtouq (const char *, char **, int);
+
+float strtof_l (const char *__restrict, char **__restrict, locale_t);
+double strtod_l (const char *__restrict, char **__restrict, locale_t);
+long double strtold_l (const char *__restrict, char **__restrict, locale_t);
+long long strtoll_l (const char *__restrict, char **__restrict, int, locale_t);
+unsigned long long strtoull_l (const char *__restrict, char **__restrict, int, locale_t);
 
 int rand (void);
 void srand (unsigned);
@@ -138,6 +156,7 @@ int setenv (const char *, const char *, int);
 int unsetenv (const char *);
 int putenv (char *);
 int mkstemp (char *);
+int mkstemp64 (char *);
 char *mkdtemp (char *);
 int getsubopt (char **, char *const *, char **);
 #endif
@@ -153,6 +172,19 @@ void srandom (unsigned);
 char *initstate (unsigned, char *, size_t);
 char *setstate (char *);
 long random (void);
+struct random_data {
+	int32_t *fptr;
+	int32_t *rptr;
+	int32_t *state;
+	int rand_type;
+	int rand_deg;
+	int rand_sep;
+	int32_t *end_ptr;
+};
+int random_r (struct random_data *, int32_t *);
+int srandom_r (unsigned, struct random_data *);
+int initstate_r (unsigned, char *, size_t, struct random_data *);
+int setstate_r (char *, struct random_data *);
 long a64l (const char *);
 char *l64a (long);
 double drand48 (void);
@@ -197,6 +229,10 @@ const char *getprogname (void);
 /* FreeBSD <stdlib.h>: `rpmatch` matches the reply against the active
  * LC_MESSAGES YESEXPR/NOEXPR and returns 1, 0 or -1. */
 int rpmatch (const char *);
+/* FreeBSD <stdlib.h>: the historical name of `mktemp`. */
+char *_mktemp (char *);
+/* OpenBSD <stdlib.h>: make rand() reproducible from the seed. */
+void srand_deterministic (unsigned);
 void setprogname (const char *);
 /* FreeBSD <stdlib.h> (BSD-3-Clause): the device-name lookups sudo's tty
  * helper uses; the symbols are already in libc.a. */
@@ -212,6 +248,7 @@ void *recallocarray (void *, size_t, size_t, size_t);
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
 uint32_t arc4random (void);
+void arc4random_stir (void);
 /* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
  * helper and the guaranteed wipe used by openssh, openntpd and opensmtpd.
  * OpenBSD's `__bounded__` annotation is dropped here because clang deletes

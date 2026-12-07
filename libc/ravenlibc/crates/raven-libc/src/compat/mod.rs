@@ -68,6 +68,7 @@ pub(crate) mod ether_hostton_host;
 
 pub(crate) mod adjtime;
 pub(crate) mod getdtablecount;
+pub(crate) mod utmpname;
 
 pub(crate) const EINVAL: c_int = 22;
 pub(crate) const ENOMEM: c_int = 12;
@@ -167,8 +168,14 @@ pub(crate) const MAX_NAME: usize = 4096;
 
 pub mod __libc_single_threaded;
 pub mod addmntent;
+pub mod auth_hostok;
+pub mod auth_timeok;
 pub mod b64_ntop;
+#[path = "__b64_ntop.rs"]
+pub mod b64_ntop_internal;
 pub mod b64_pton;
+#[path = "__b64_pton.rs"]
+pub mod b64_pton_internal;
 pub mod backtrace;
 pub mod backtrace_symbols;
 pub mod backtrace_symbols_fd;
@@ -202,24 +209,44 @@ pub mod fparseln;
 pub mod getbsize;
 pub mod getcap_state;
 pub mod getdomainname;
+#[path = "_getlong.rs"]
+pub mod getlong;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
 pub mod getpeerucred;
+#[path = "_getshort.rs"]
+pub mod getshort;
 pub mod gettid;
 pub mod getttyent;
 pub mod getttynam;
 pub mod getusershell;
 pub mod getutent;
+pub mod getutent_r;
+pub mod getutid;
+pub mod getutid_r;
 pub mod getutline;
+pub mod getutline_r;
 pub mod getutxent;
 pub mod getutxid;
 pub mod getutxline;
+pub mod getutxuser;
 pub mod grantpt;
 pub mod hasmntopt;
 pub mod humanize_number;
 pub mod innetgr;
+pub mod login;
+pub(crate) mod login_cap_state;
+pub mod login_close;
+pub mod login_getcapbool;
+pub mod login_getcapnum;
+pub mod login_getcapstr;
+pub mod login_getcaptime;
+pub mod login_getclass;
+pub mod login_getpwclass;
 pub mod login_tty;
+pub mod logout;
+pub mod logwtmp;
 pub mod mallinfo;
 pub mod mallinfo2;
 pub mod mntent_state;
@@ -229,6 +256,8 @@ pub mod ntp_adjtime;
 pub mod nvis;
 #[path = "obstack_begin.rs"]
 pub mod obstack;
+#[cfg(target_os = "none")]
+pub mod obstack_printf;
 pub mod openpty;
 pub mod pidfile;
 pub mod posix_openpt;
@@ -246,6 +275,7 @@ pub mod setmode;
 pub mod setttyent;
 pub mod setusershell;
 pub mod setutent;
+pub mod setutxdb;
 pub mod setutxent;
 pub mod sl_add;
 pub mod sl_find;
@@ -268,8 +298,10 @@ pub mod svis;
 pub mod ttyent_state;
 pub mod unlockpt;
 pub mod unvis;
+pub mod updwtmp;
 pub mod updwtmpx;
 pub mod usershell_state;
+pub(crate) mod utmpx_state;
 pub mod utmpxname;
 pub mod uuid_compare;
 pub mod uuid_create;

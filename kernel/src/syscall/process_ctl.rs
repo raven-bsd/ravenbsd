@@ -474,7 +474,60 @@ pub fn setsid() -> Result<usize, Errno> {
     ids.sid = caller.id;
     drop(ids);
     crate::process::tty::clear_session(&caller);
+    crate::process::session::create(caller.id);
     Ok(caller.id as usize)
+}
+
+/// The donor `setlogin` privilege check: the NetBSD default `secmodel_suser`
+/// allows `KAUTH_PROCESS_SETID` only to root, and FreeBSD `sys_setlogin` calls
+/// `priv_check(PRIV_PROC_SETLOGIN)`.
+pub fn login_permitted(euid: u32) -> Result<(), Errno> {
+    if euid == 0 { Ok(()) } else { Err(Errno::EPERM) }
+}
+
+/// `proc_setlogin(name: *const u8) -> 0`.
+///
+/// NetBSD `sys___setlogin` / FreeBSD `sys_setlogin`: effective root only, then
+/// the NUL-terminated user string must fit `MAXLOGNAME` (17 bytes including the
+/// NUL), otherwise `EINVAL`. The name is stored in the caller's session.
+pub fn setlogin(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let ids = *caller.ids.lock();
+    login_permitted(ids.euid)?;
+    let mut buffer = [0u8; raven_abi::syscall::MAXLOGNAME];
+    let mut length = None;
+    for (index, slot) in buffer.iter_mut().enumerate() {
+        let address = frame.rdi.checked_add(index as u64).ok_or(Errno::EFAULT)?;
+        let source = UserSlice::new(address, 1)?;
+        let mut byte = [0u8; 1];
+        copy_from_user(&mut byte, source)?;
+        if byte[0] == 0 {
+            length = Some(index);
+            break;
+        }
+        *slot = byte[0];
+    }
+    let length = length.ok_or(Errno::EINVAL)?;
+    crate::process::session::set_login(ids.sid, buffer.get(..length).ok_or(Errno::EINVAL)?)?;
+    Ok(0)
+}
+
+/// `proc_getlogin(out: *mut u8, len: usize) -> count`.
+///
+/// Copies at most `len` bytes of the caller's session login name and returns the
+/// byte count (NetBSD `sys___getlogin` copies the fixed session buffer; the
+/// libc wrapper owns the NUL/`ERANGE` rule).
+pub fn getlogin(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let ids = *caller.ids.lock();
+    let length = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+    let name = crate::process::session::login(ids.sid);
+    let copy = core::cmp::min(length, name.len());
+    if copy > 0 {
+        let destination = UserSlice::new(frame.rdi, copy as u64)?;
+        copy_to_user(destination, name.get(..copy).ok_or(Errno::EINVAL)?)?;
+    }
+    Ok(copy)
 }
 
 /// `proc_setcred(which: u32, value: u32) -> 0`.

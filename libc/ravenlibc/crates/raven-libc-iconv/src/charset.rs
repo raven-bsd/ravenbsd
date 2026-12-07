@@ -135,6 +135,7 @@ pub(crate) fn resolve(name: &[u8]) -> Option<(u8, usize)> {
         (b"cp936", GBK),
         (b"windows936", GBK),
         (b"gb2312", GB2312),
+        (b"euccn", GB2312),
         (b"big5", BIG5),
         (b"bigfive", BIG5),
         (b"cp950", BIG5),

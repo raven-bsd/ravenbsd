@@ -94,6 +94,15 @@ pub unsafe extern "C" fn arc4random_buf(buffer: *mut c_void, length: usize) {
     STATE.with(|state| state.random_buf(&ShellEntropy, &ShellRandPlatform, bytes));
 }
 
+/// `arc4random_stir`: force a reseed from the kernel entropy on the next draw
+/// (NetBSD `gen/arc4random.c`, the `arc4random_prng_addrandom` stir without
+/// caller data).
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+pub extern "C" fn arc4random_stir() {
+    STATE.with(|state| state.stir());
+}
+
 /// `arc4random_uniform`.
 ///
 /// `upper_bound < 2` returns 0 without a draw; otherwise the existing rejection loop
