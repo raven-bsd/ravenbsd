@@ -2113,7 +2113,14 @@ pub fn getrusage(frame: &SyscallFrame) -> Result<usize, Errno> {
     };
     let destination = UserSlice::new(frame.rsi, 64)?;
     let values = [
-        user, system, maxrss, minflt, majflt, nvcsw, nivcsw, caller.start_ns,
+        user,
+        system,
+        maxrss,
+        minflt,
+        majflt,
+        nvcsw,
+        nivcsw,
+        caller.start_ns,
     ];
     let mut bytes = [0u8; 64];
     for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
