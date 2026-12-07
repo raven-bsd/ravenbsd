@@ -90,6 +90,16 @@ __BEGIN_DECLS
 #include <bits/pthread_types.h>
 
 #if __BSD_VISIBLE
+/*
+ * NetBSD sys/sys/syslimits.h (BSD-3-Clause): the maximum uid/gid values the
+ * BSD packages (opendoas) use. Raven uid_t/gid_t are the 32-bit BSD types.
+ */
+#ifndef UID_MAX
+#define UID_MAX 2147483647U
+#endif
+#ifndef GID_MAX
+#define GID_MAX 2147483647U
+#endif
 typedef unsigned char u_int8_t;
 typedef unsigned short u_int16_t;
 typedef unsigned u_int32_t;
