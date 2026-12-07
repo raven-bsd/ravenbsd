@@ -9821,3 +9821,36 @@ copied = "2026-12-04"
 modified = true
 notes = "S790-R02: RNG200 register offsets from rng200reg.h and the rng200_reset/rng200_get read/health sequence from rng200.c; bus_space accessors became the Registers trait, and a health failure stops the read (EIO) instead of resetting and continuing because callers seed a cryptographic pool. The FreeBSD bcm2835_rng_stop enable-bit clear is used verbatim for the early-kernel handoff."
 
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/process/setpgrp.rs"
+upstream = "musl"
+upstream_path = "src/unistd/setpgrp.c"
+upstream_rev = "7813e9119eb5fe681b6750b8a033a0490bca0941"
+license = "MIT"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the two-line setpgrp body (setpgid(0, 0)) is the musl implementation; the header contract is the musl-derived pid_t setpgrp(void)."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/time/timelocal.rs"
+upstream = "netbsd"
+upstream_path = "lib/libc/time/localtime.c"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "public-domain"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the STD_INSPIRED timelocal definition (tm_isdst = -1 then mktime); the donor file is public domain."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/stdlib/mktemp_legacy.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/stdio/mktemp.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: _mktemp is the deprecated spelling; it forwards to the already-ported mktemp with the same contract."

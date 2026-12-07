@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1909
+# records: 1911
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -64,6 +64,7 @@ _doprnt F - all 2 -
 _exit F - all 0 unistd.h
 _flushlbf F - all 1 stdio_ext.h
 _longjmp F - all 1 -
+_mktemp F - all 1 -
 _obstack_begin F - all 3 -
 _obstack_newchunk F - all 3 -
 _pthread_cleanup_pop F - all 2 -
@@ -1718,6 +1719,7 @@ thrd_sleep F - all 0 threads.h
 thrd_yield F - all 0 threads.h
 time F - all 0 time.h
 timegm F - all 0 time.h
+timelocal F - all 1 time.h
 timer_create F - all 0 -
 timer_delete F - all 0 -
 timer_getoverrun F - all 0 -

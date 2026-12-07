@@ -65,6 +65,7 @@ _doprnt
 _exit
 _flushlbf
 _longjmp
+_mktemp
 _obstack_begin
 _obstack_newchunk
 _pthread_cleanup_pop
@@ -1719,6 +1720,7 @@ thrd_sleep
 thrd_yield
 time
 timegm
+timelocal
 timer_create
 timer_delete
 timer_getoverrun

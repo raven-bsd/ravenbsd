@@ -203,6 +203,8 @@ const char *getprogname (void);
 /* FreeBSD <stdlib.h>: `rpmatch` matches the reply against the active
  * LC_MESSAGES YESEXPR/NOEXPR and returns 1, 0 or -1. */
 int rpmatch (const char *);
+/* FreeBSD <stdlib.h>: the historical name of `mktemp`. */
+char *_mktemp (char *);
 void setprogname (const char *);
 /* FreeBSD <stdlib.h> (BSD-3-Clause): the device-name lookups sudo's tty
  * helper uses; the symbols are already in libc.a. */

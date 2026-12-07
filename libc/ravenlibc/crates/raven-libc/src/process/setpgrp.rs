@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2005-2020 Rich Felker, et al.
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! `setpgrp(3)`: the POSIX/XSI no-argument form, `setpgid(0, 0)`.
