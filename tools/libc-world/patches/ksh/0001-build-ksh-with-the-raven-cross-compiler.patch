@@ -15,18 +15,20 @@ Class: platform
 +RAVEN_CC = $(CC)
 +HOST_CC = $(CC_FOR_BUILD)
 +TARGET = $(shell CC=$(RAVEN_CC) bin/package host type 2>/dev/null)
-+HOST = $(shell CC=$(HOST_CC) bin/package host type 2>/dev/null)
++NATIVE = arch/native
 +TOOLS = crossexec dylink iffe mamake mamprobe mkdeps mkreq mkreq-maplib mktest mprobe probe proto regress
 +
 +all:
 +	chmod +x bin/raven-cc-ksh
-+	mkdir -p bin arch/$(HOST)/bin
++	mkdir -p bin arch/$(TARGET)/bin
 +	$(HOST_CC) -O -o bin/mamake src/cmd/INIT/mamake.c
-+	PATH="$(CURDIR)/bin:$(CURDIR)/arch/$(HOST)/bin:$$PATH" CC="$(HOST_CC)" bin/package make
++	PATH="$(CURDIR)/bin:$(CURDIR)/arch/$(TARGET)/bin:$$PATH" CC="$(HOST_CC)" bin/package make
++	rm -rf $(NATIVE)
++	cp -a arch/$(TARGET) $(NATIVE)
 +	rm -rf arch/$(TARGET)
 +	mkdir -p arch/$(TARGET)/bin
-+	for tool in $(TOOLS); do cp -a "arch/$(HOST)/bin/$$tool" "arch/$(TARGET)/bin/$$tool"; done
-+	cp -a arch/$(HOST)/src arch/$(TARGET)/src
++	for tool in $(TOOLS); do cp -a "$(NATIVE)/bin/$$tool" "arch/$(TARGET)/bin/$$tool"; done
++	cp -a $(NATIVE)/src arch/$(TARGET)/src
 +	find arch/$(TARGET)/src -type f \( -name '*.o' -o -name '*.a' \) -delete
 +	rm -f arch/$(TARGET)/src/cmd/ksh93/ksh arch/$(TARGET)/src/cmd/ksh93/shcomp arch/$(TARGET)/src/cmd/builtin/pty
 +	rm -f arch/$(TARGET)/src/lib/libast/FEATURE/tty arch/$(TARGET)/src/lib/libast/ast_tty.h
