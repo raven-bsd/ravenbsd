@@ -62,3 +62,7 @@ pub extern "C" fn setfsuid(_fsuid: u32) -> u32 {
     crate::ffi::errno::set_raw(38);
     u32::MAX
 }
+
+#[cfg(test)]
+#[path = "utime_ut.rs"]
+mod tests;

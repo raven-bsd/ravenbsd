@@ -41,3 +41,33 @@ fn a_zero_value_is_stored_like_any_other() {
     set_raw(0);
     assert_eq!(get(), 0);
 }
+
+#[test]
+fn c_errno_is_per_thread() {
+    let _guard = crate::ffi::TestLock::acquire();
+    let written = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let read = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let first_written = written.clone();
+    let first_read = read.clone();
+    let first = std::thread::spawn(move || {
+        set_raw(11);
+        first_written.wait();
+        first_read.wait();
+        (ptr() as usize, get())
+    });
+    written.wait();
+    set_raw(22);
+    read.wait();
+    let (first_address, first_value) = first.join().expect("thread A");
+    let second_address = ptr() as usize;
+    let second_value = get();
+    assert_eq!(
+        first_value, 11,
+        "thread A read the value another thread stored"
+    );
+    assert_eq!(second_value, 22, "thread B reads its own value");
+    assert_ne!(
+        first_address, second_address,
+        "two threads returned the same errno address"
+    );
+}
