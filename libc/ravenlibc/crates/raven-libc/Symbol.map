@@ -431,6 +431,7 @@ RAVEN_1.0 {
 		setenv;
 		setstate;
 		srand;
+		srand_deterministic;
 		srand48;
 		srandom;
 		strtonum;

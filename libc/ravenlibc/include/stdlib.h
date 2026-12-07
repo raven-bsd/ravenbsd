@@ -205,6 +205,8 @@ const char *getprogname (void);
 int rpmatch (const char *);
 /* FreeBSD <stdlib.h>: the historical name of `mktemp`. */
 char *_mktemp (char *);
+/* OpenBSD <stdlib.h>: make rand() reproducible from the seed. */
+void srand_deterministic (unsigned);
 void setprogname (const char *);
 /* FreeBSD <stdlib.h> (BSD-3-Clause): the device-name lookups sudo's tty
  * helper uses; the symbols are already in libc.a. */

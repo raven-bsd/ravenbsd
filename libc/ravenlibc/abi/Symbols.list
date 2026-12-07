@@ -1555,6 +1555,7 @@ sqrtf
 sqrtl
 srand
 srand48
+srand_deterministic
 srandom
 sscanf
 stat

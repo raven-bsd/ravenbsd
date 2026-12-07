@@ -264,7 +264,7 @@ needs = []
 optional = false
 stresses = "`printf`, `strtod`, `mktime`, `strftime`, `dlopen`"
 configure = ["ac_cv_func_mtrace=no"]
-flag_notes = { "ac_cv_func_mtrace=no" = "platform: mtrace is a glibc-only malloc-tracing hook with no BSD counterpart; the portable branch is selected, and no Raven libc feature is disabled or stubbed. A cross build cannot run the probe, so the platform answer is cached." }
+flag_notes = { "ac_cv_func_mtrace=no" = "libc: mtrace is glibc-only malloc tracing; FreeBSD and NetBSD have no such call and Raven has no tracing primitive. gawk's #ifdef HAVE_MTRACE guard compiles the call out; select that path explicitly instead of adding a success-returning stub." }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1487,7 +1487,7 @@ optional = false
 stresses = "`getaddrinfo`, `crypt`, `iconv`, `dlopen`"
 configure = ["--disable-cgi", "--disable-phpdbg", "--disable-opcache", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
 flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension", "--disable-opcache" = "platform: the opcache JIT emits a non-PIC __cpu_model into a shared module, which a static target link cannot use" }
-make_args = ["EXTRA_LIBS=-lxml2 -lz -llzma"]
+make_args = []
 jobs_make = 4
 tests = "none"
 
@@ -1728,7 +1728,7 @@ needs = []
 optional = false
 stresses = "`iconv`, `getopt_long`, locale"
 configure = ["ac_cv_func_strerror_r_char_p=no"]
-flag_notes = { "ac_cv_func_strerror_r_char_p=no" = "platform: autoconf's char* strerror_r test cannot run under cross compilation; Raven exports the XSI int strerror_r (the POSIX form) and the _GNU_SOURCE char* spelling as __gnu_strerror_r, so the cached answer states the ABI that matches the exported symbol." }
+flag_notes = { "ac_cv_func_strerror_r_char_p=no" = "libc: Raven exports the XSI int strerror_r and maps only the _GNU_SOURCE name to the char* __gnu_strerror_r, so autoconf's char* probe is misled and gnulib builds the GNU replacement branch; the cache answer selects the POSIX int branch that matches the exported symbol." }
 make_args = []
 jobs_make = 4
 tests = "none"
