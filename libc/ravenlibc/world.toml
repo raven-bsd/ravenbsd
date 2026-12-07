@@ -1304,12 +1304,12 @@ version = "3.0.11-1+deb13u4"
 url = "http://deb.debian.org/debian/pool/main/h/haproxy/haproxy_3.0.11.orig.tar.gz"
 sha256 = "a133e2d550c5fd9a849b5c7ab17bb945bcdad209ca140d41f45ebf31943ae783"
 tarball = "haproxy_3.0.11.orig.tar.gz"
-needs = []
+needs = ["libcap"]
 optional = false
 stresses = "`splice`, `epoll`, `setrlimit`, `dlopen`"
 configure = []
-flag_notes = {}
-make_args = []
+flag_notes = { "USE_NS=" = "platform: network-namespace support needs the Linux setns/unshare syscalls, which the platform registry records as class B under the Linux-only owner dave; the gate builds the splice/epoll/ssl/dlopen server path" }
+make_args = ["TARGET=linux-glibc", "USE_TPROXY=", "USE_NETFILTER=", "USE_NS=", "CFLAGS=-I{dep:libcap}/include"]
 jobs_make = 4
 tests = "none"
 
