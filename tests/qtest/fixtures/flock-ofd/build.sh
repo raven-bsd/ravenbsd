@@ -25,7 +25,7 @@ out=build/fixtures/flock-ofd
 target_dir=${CARGO_TARGET_DIR:-target}
 fixture_dir=$root/build/qtest/flock-ofd-target
 archive=$root/build/x86_64/libc.a
-mkdir -p "$out" "$fixture_dir"
+mkdir -p "$out"
 
 if [ ! -f "$archive" ] ||
     [ -n "$(find "$root/libc/ravenlibc" -name '*.rs' -newer "$archive" -print -quit)" ]; then
@@ -35,6 +35,10 @@ fi
 RUSTFLAGS="$rustflags" \
     cargo build -p raven-initfsd -p raven-ramfsd -p raven-vfsd \
     --target "$target" --release
+
+# The fixture links libc.a through RUSTFLAGS, which cargo does not track as an input; rebuild the
+# fixture target tree so a rebuilt archive always relinks the fixture.
+rm -rf "$fixture_dir"
 
 RUSTFLAGS="$rustflags -C link-arg=-L$root/build/x86_64 -C link-arg=-lc" \
     CARGO_TARGET_DIR="$fixture_dir" \
