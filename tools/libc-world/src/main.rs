@@ -1237,7 +1237,13 @@ fn build_one(
         (options.sysroot.clone(), "<sysroot>"),
         (options.out.clone(), "<out>"),
     ];
-    let classified = classify::classify(&logs, index, &replacements);
+    let justified: BTreeSet<String> = package
+        .flag_notes
+        .iter()
+        .filter(|(_, note)| note.starts_with("platform:"))
+        .map(|(flag, _)| flag.clone())
+        .collect();
+    let classified = classify::classify_full(&logs, index, &replacements, &justified);
     if timed_out {
         result.status = "timeout".to_string();
         result.failure = Some(libc_world::model::Failure {
@@ -1360,6 +1366,25 @@ fn pkg_config_wrapper(log: &Path, real: &str, link: LinkMode) -> String {
     path.display().to_string()
 }
 
+/// Native build interpreters staged under `<out>/host-python/<version>/bin`.
+///
+/// A cross build of a package whose configure demands a same-version native
+/// interpreter (CPython 3.13) finds it here without hardcoding a version.
+fn host_python_bins(out: &Path) -> Vec<String> {
+    let root = out.join("host-python");
+    let mut bins = Vec::new();
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.filter_map(Result::ok) {
+            let bin = entry.path().join("bin");
+            if bin.is_dir() {
+                bins.push(bin.display().to_string());
+            }
+        }
+    }
+    bins.sort();
+    bins
+}
+
 fn step_environment(
     package: &Package,
     options: &BuildOptions,
@@ -1419,7 +1444,11 @@ fn step_environment(
         })
         .collect();
     let mut env = vec![
-        ("PATH".to_string(), tools.path.clone()),
+        ("PATH".to_string(), {
+            let mut parts = host_python_bins(&options.out);
+            parts.push(tools.path.clone());
+            parts.join(":")
+        }),
         ("CC".to_string(), ctx.wrapper.display().to_string()),
         ("CXX".to_string(), ctx.cxx_wrapper.display().to_string()),
         (

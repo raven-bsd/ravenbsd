@@ -177,6 +177,63 @@ fn a_symbol_probe_in_the_index_is_a_missing_symbol_and_a_probe_failure() {
 }
 
 #[test]
+fn a_function_like_macro_probe_is_not_a_function_gap() {
+    // S_ISREG is a census function-like macro: it is not an archive symbol.
+    let index = SymbolIndex::from_parts(&["S_ISREG"], &[], &["sys/stat.h"]);
+    let value = classify(&successful("checking for S_ISREG... no\n"), &index, &[]);
+    assert!(value.is_none(), "a macro probe is a configure check");
+}
+
+#[test]
+fn a_variable_probe_is_not_a_function_gap() {
+    let index = SymbolIndex::from_parts(&["signgam"], &[], &["math.h"]);
+    let value = classify(&successful("checking for signgam... no\n"), &index, &[]);
+    assert!(value.is_none(), "a variable probe is a configure check");
+}
+
+#[test]
+fn a_probe_for_an_archive_function_is_still_a_failure() {
+    let index = SymbolIndex::from_parts(&["strtod_l"], &["strtod_l"], &["stdlib.h"]);
+    let value =
+        classify(&successful("checking for strtod_l... no\n"), &index, &[]).expect("classified");
+    assert!(value.libc_probe_failed.contains("strtod_l"));
+}
+
+#[test]
+fn a_probe_that_also_succeeds_is_not_a_failure() {
+    // texinfo configures its build tools for the host after the target; the host
+    // sub-configure says no for a symbol the target configure already found.
+    let index = SymbolIndex::from_parts(&["getprogname"], &["getprogname"], &[]);
+    let value = classify(
+        &successful("checking for getprogname... yes\nchecking for getprogname... no\n"),
+        &index,
+        &[],
+    );
+    assert!(value.is_none(), "a name found yes somewhere is not a gap");
+}
+
+#[test]
+fn a_justified_platform_probe_is_not_a_gap() {
+    // php-cli's configure takes its own portable branch for a Linux-guarded
+    // copy_file_range test and for a getaddrinfo runtime test it cannot run
+    // cross; the package records both with a platform reason.
+    let index = SymbolIndex::from_parts(&["copy_file_range"], &["copy_file_range"], &[]);
+    let justified = ["copy_file_range".to_string()]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let value = classify_full(
+        &successful("checking for copy_file_range... no\n"),
+        &index,
+        &[],
+        &justified,
+    );
+    assert!(
+        value.is_none(),
+        "a recorded platform answer is not a libc gap"
+    );
+}
+
+#[test]
 fn an_unknown_probe_is_not_a_finding() {
     let index = SymbolIndex::from_names(&["strlcpy"], &["string.h"]);
     let value = classify(&successful("checking for wizbang... no\n"), &index, &[]);
@@ -274,6 +331,7 @@ fn a_symbol_index_loads_ring_one_and_two_only() {
         &path,
         "schema = 1\n[[symbol]]\nname = \"strlcpy\"\nring = 1\nheader = \"string.h\"\n[[symbol]]\nname = \"getauxval\"\nring = 2\nheader = \"sys/auxv.h\"\n[[symbol]]\nname = \"rare\"\nring = 3\nheader = \"rare.h\"\n",
     );
+    crate::testutil::write(&temp.join("Symbols.list"), "strlcpy\ngetauxval\nrare\n");
     let index = SymbolIndex::load(&path).expect("load");
     assert!(index.complete);
     assert!(index.symbols.contains("strlcpy"));
@@ -281,6 +339,7 @@ fn a_symbol_index_loads_ring_one_and_two_only() {
     assert!(!index.symbols.contains("rare"));
     assert!(index.headers.contains("string.h"));
     assert!(!index.headers.contains("rare.h"));
+    assert!(index.archive.contains("strlcpy"));
 }
 
 #[test]
@@ -291,6 +350,7 @@ fn a_private_ring_is_not_a_low_ring() {
         &path,
         "schema = 1\n[[symbol]]\nname = \"strlcpy\"\nring = 1\nheader = \"string.h\"\n[[symbol]]\nname = \"secret\"\nring = \"private\"\nheader = \"secret.h\"\n",
     );
+    crate::testutil::write(&temp.join("Symbols.list"), "strlcpy\n");
     let index = SymbolIndex::load(&path).expect("load");
     assert!(index.complete);
     assert!(index.symbols.contains("strlcpy"));

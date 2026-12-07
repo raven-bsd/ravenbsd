@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// One step log for the classifier.
@@ -45,6 +45,10 @@ pub struct SymbolIndex {
     pub headers: BTreeSet<String>,
     /// Symbol names with ring <= 2.
     pub symbols: BTreeSet<String>,
+    /// Function names the built archive exports (`Symbols.list` intersected with
+    /// the census function kind). Only these are archive function symbols; a
+    /// configure "no" for a macro, variable or typedef is a package check.
+    pub archive: BTreeSet<String>,
     /// Ring of each symbol with ring <= 2.
     pub rings: BTreeMap<String, u32>,
     /// The table was loaded; without it the probe rules are skipped.
@@ -82,10 +86,13 @@ struct CensusSymbol {
     ring: Option<RingValue>,
     #[serde(default)]
     header: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 impl SymbolIndex {
-    /// Load `symbols.toml`; a missing file yields an incomplete empty index.
+    /// Load `symbols.toml` and the archive symbol list; a missing census yields
+    /// an incomplete empty index.
     pub fn load(path: &Path) -> Result<Self> {
         if !path.is_file() {
             return Ok(Self::default());
@@ -96,16 +103,34 @@ impl SymbolIndex {
             complete: true,
             ..Self::default()
         };
+        let mut functions = BTreeSet::new();
         for symbol in census.symbol {
             let Some(ring) = symbol.ring.as_ref().and_then(RingValue::number) else {
                 continue;
             };
+            // `func` also covers function-like macros in the census, so the
+            // archive list is what decides whether a name is a real symbol.
+            if symbol.kind.as_deref().unwrap_or("func") == "func" {
+                functions.insert(symbol.name.clone());
+            }
             if ring <= 2 {
                 index.rings.insert(symbol.name.clone(), ring);
                 index.symbols.insert(symbol.name);
                 if let Some(header) = symbol.header.filter(|header| !header.is_empty()) {
                     index.headers.insert(header);
                 }
+            }
+        }
+        let archive_path = archive_path(path)?;
+        let archive = fs::read_to_string(&archive_path)
+            .with_context(|| format!("cannot read {}", archive_path.display()))?;
+        for line in archive.lines() {
+            let name = line.trim();
+            if name.is_empty() || name.starts_with('#') {
+                continue;
+            }
+            if functions.contains(name) {
+                index.archive.insert(name.to_string());
             }
         }
         Ok(index)
@@ -117,6 +142,7 @@ impl SymbolIndex {
         Self {
             headers: headers.iter().map(|value| (*value).to_string()).collect(),
             symbols: symbols.iter().map(|value| (*value).to_string()).collect(),
+            archive: symbols.iter().map(|value| (*value).to_string()).collect(),
             rings: symbols
                 .iter()
                 .map(|value| ((*value).to_string(), 1))
@@ -124,6 +150,36 @@ impl SymbolIndex {
             complete: true,
         }
     }
+
+    /// An index with a separate census and archive function set.
+    #[must_use]
+    pub fn from_parts(symbols: &[&str], archive: &[&str], headers: &[&str]) -> Self {
+        Self {
+            headers: headers.iter().map(|value| (*value).to_string()).collect(),
+            symbols: symbols.iter().map(|value| (*value).to_string()).collect(),
+            archive: archive.iter().map(|value| (*value).to_string()).collect(),
+            rings: symbols
+                .iter()
+                .map(|value| ((*value).to_string(), 1))
+                .collect(),
+            complete: true,
+        }
+    }
+}
+
+/// The archive symbol list beside the census or one directory above it.
+fn archive_path(census: &Path) -> Result<PathBuf> {
+    let beside = census.with_file_name("Symbols.list");
+    if beside.is_file() {
+        return Ok(beside);
+    }
+    if let Some(directory) = census.parent().and_then(Path::parent) {
+        let above = directory.join("Symbols.list");
+        if above.is_file() {
+            return Ok(above);
+        }
+    }
+    bail!("missing archive symbol list for {}", census.display())
 }
 
 /// The result of classifying a failed package.
@@ -156,6 +212,21 @@ pub fn classify(
     index: &SymbolIndex,
     replacements: &[(PathBuf, &'static str)],
 ) -> Option<Classified> {
+    classify_full(logs, index, replacements, &BTreeSet::new())
+}
+
+/// Classify with per-package justified probe answers.
+///
+/// A package whose configure deliberately takes its own portable branch for a
+/// probe (a cross-run test that cannot execute, or a platform guard in the
+/// package's own configure) records the probe name in its `flag_notes` with a
+/// `platform:` reason; that name is a configure decision, not a libc gap.
+pub fn classify_full(
+    logs: &[StepLog],
+    index: &SymbolIndex,
+    replacements: &[(PathBuf, &'static str)],
+    justified: &BTreeSet<String>,
+) -> Option<Classified> {
     let mut missing_headers = BTreeSet::new();
     let mut missing_symbols = BTreeSet::new();
     let mut implicit_decls = BTreeSet::new();
@@ -165,6 +236,17 @@ pub fn classify(
     let mut platform_detail: Option<String> = None;
     let mut other_detail: Option<String> = None;
     let mut findings: BTreeMap<String, u32> = BTreeMap::new();
+
+    // A package may configure the target and then host build tools; a name found in
+    // one context is not a target gap just because the other context says no.
+    let mut probe_yes = BTreeSet::new();
+    for log in logs {
+        for raw in log.text.lines() {
+            if let Some(probe) = probe_yes_name(raw.trim()) {
+                probe_yes.insert(probe);
+            }
+        }
+    }
 
     for log in logs {
         for raw in log.text.lines() {
@@ -212,10 +294,10 @@ pub fn classify(
                 continue;
             }
             if let Some(probe) = probe_name(line) {
-                if index.complete {
+                if !probe_yes.contains(&probe) && !justified.contains(&probe) && index.complete {
                     if index.headers.contains(&probe) {
                         missing_headers.insert(probe);
-                    } else if index.symbols.contains(&probe) {
+                    } else if index.archive.contains(&probe) {
                         libc_probe_failed.insert(probe.clone());
                         missing_symbols.insert(probe);
                     }
@@ -413,3 +495,13 @@ fn scrub(text: &str, replacements: &[(PathBuf, &'static str)]) -> String {
 #[cfg(test)]
 #[path = "classify_ut.rs"]
 mod tests;
+
+/// The name of a configure probe answered yes.
+fn probe_yes_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("checking for ")?;
+    let (name, answer) = rest.split_once("... ")?;
+    if answer.trim() != "yes" {
+        return None;
+    }
+    Some(name.trim().to_string())
+}

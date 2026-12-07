@@ -9,6 +9,15 @@ use libc_world::builders::PlannedStep;
 use libc_world::testutil::{TempDir, require, tool_available, write};
 
 #[test]
+fn host_python_bins_are_discovered_under_the_out_tree() {
+    let temp = TempDir::new("host-python-path");
+    let bin = temp.join("host-python/3.13.5/bin");
+    fs::create_dir_all(&bin).expect("bin dir");
+    let bins = host_python_bins(temp.path());
+    assert_eq!(bins, vec![bin.display().to_string()]);
+}
+
+#[test]
 fn a_value_parser_reads_a_flag_and_its_value() {
     let args = vec!["--arch".to_string(), "x86_64".to_string()];
     let mut parser = ValueParser::new(&args);
