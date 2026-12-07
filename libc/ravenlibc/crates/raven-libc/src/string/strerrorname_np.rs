@@ -95,7 +95,7 @@ pub extern "C" fn strerrorname_np(errnum: c_int) -> *const c_char {
         78 => b"ENOSYS\0".as_slice(),
         79 => b"EFTYPE\0".as_slice(),
         80 => b"EAUTH\0".as_slice(),
-        81 => b"EBADFD\0".as_slice(),
+        81 => b"ENEEDAUTH\0".as_slice(),
         82 => b"EIDRM\0".as_slice(),
         83 => b"ENOMSG\0".as_slice(),
         84 => b"EOVERFLOW\0".as_slice(),

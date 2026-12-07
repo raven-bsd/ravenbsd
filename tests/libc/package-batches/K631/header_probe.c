@@ -2,8 +2,11 @@
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
  * K631 regression probe: the libev port backend needs the Solaris names
- * ETIME and EBADFD from <errno.h> and uint_t from <sys/types.h>.
+ * ETIME and EBADFD from <errno.h> and uint_t from <sys/types.h>. The names are
+ * opt-in compatibility values, so the probe selects them explicitly.
  */
+#define _RAVEN_COMPAT_ERRNO 1
+
 #include <errno.h>
 #include <sys/types.h>
 
