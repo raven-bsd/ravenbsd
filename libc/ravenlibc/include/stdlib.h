@@ -222,6 +222,7 @@ void *recallocarray (void *, size_t, size_t, size_t);
 /* The exported `arc4random_buf` entry point (libressl uses it directly). */
 void arc4random_buf (void *, size_t);
 uint32_t arc4random (void);
+void arc4random_stir (void);
 /* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
  * helper and the guaranteed wipe used by openssh, openntpd and opensmtpd.
  * OpenBSD's `__bounded__` annotation is dropped here because clang deletes

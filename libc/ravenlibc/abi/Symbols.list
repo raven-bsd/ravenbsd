@@ -107,6 +107,7 @@ aligned_alloc
 alphasort
 arc4random
 arc4random_buf
+arc4random_stir
 arc4random_uniform
 argz_add
 argz_add_sep
