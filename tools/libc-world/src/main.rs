@@ -1135,12 +1135,12 @@ fn build_one(
         local_ctx.toolchain_cmake = ctx.static_toolchain_cmake.clone();
         local_ctx.sysroot = ctx.static_sysroot.clone();
     }
-    if package.build == "cm" && !deps.is_empty() {
+    if package.build == "cm" && (!deps.is_empty() || effective_host != options.host_alias) {
         let toolchain = package_dir.join("toolchain.cmake");
         wrapper::write_toolchain_cmake(
             &toolchain,
             &options.arch,
-            cmake_system_name(options.host_alias),
+            cmake_system_name(effective_host),
             &local_ctx.wrapper,
             &local_ctx.sysroot,
             deps,
