@@ -330,7 +330,8 @@ fn a_subdirectory_noop_inside_a_real_build_is_not_flagged() {
     let logs = vec![StepLog {
         name: "make".to_string(),
         exit: Some(0),
-        text: "make[1]: Entering directory '/w/doc'\nmake[1]: Nothing to be done for 'all'.\n".to_string(),
+        text: "make[1]: Entering directory '/w/doc'\nmake[1]: Nothing to be done for 'all'.\n"
+            .to_string(),
     }];
     assert!(!no_op_build(&logs));
 }
