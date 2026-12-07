@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//! `logout` C-ABI export over the empty utmp database.
+//! `logout` C-ABI export (NetBSD `lib/libutil/logout.c`).
 
 use core::ffi::{c_char, c_int};
 
@@ -11,9 +11,11 @@ use core::ffi::{c_char, c_int};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn logout(line: *const c_char) -> c_int {
     if line.is_null() {
-        return raven_libc_compat::utmpx::logout(&[]);
+        return 0;
     }
     // SAFETY: the caller's NUL-terminated line.
     let line = unsafe { crate::ffi::cstr::slice(line) };
-    raven_libc_compat::utmpx::logout(line)
+    // SAFETY: the C utmp state is the donor's process-wide stream.
+    let database = unsafe { super::utmpx_state::db() };
+    database.logout(&mut super::utmpx_state::RealUtmpIo, line)
 }

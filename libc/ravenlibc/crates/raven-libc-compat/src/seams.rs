@@ -25,6 +25,43 @@ pub trait ReadFile {
 /// The cap of [`ReadFile`] (doc 15 4.6, ticket 4.1): one MiB.
 pub const READ_FILE_CAP: usize = 1024 * 1024;
 
+/// Fixed-record file operations for the `utmp`/`utmpx` databases (K600).
+///
+/// The donor keeps a `FILE *` and uses `fread`/`fwrite`/`fseeko`/`ftello`/`flock`;
+/// this seam is the same cursor, read, write, size, lock and clock surface over
+/// either the real C calls (the shell) or a real temporary file (the tests). A
+/// handle is an opaque descriptor owned by the implementation.
+pub trait UtmpIo {
+    /// Open `path`. `read`/`write` select the access mode; `create` creates a
+    /// missing file; `append` opens the writes at end of file.
+    fn open(
+        &mut self,
+        path: &[u8],
+        read: bool,
+        write: bool,
+        create: bool,
+        append: bool,
+    ) -> Result<i32, Errno>;
+    /// Read at most `out.len()` bytes at `offset`; the count is short at EOF.
+    fn read_at(&mut self, handle: i32, offset: u64, out: &mut [u8]) -> Result<usize, Errno>;
+    /// Write `data` at `offset`; returns the byte count.
+    fn write_at(&mut self, handle: i32, offset: u64, data: &[u8]) -> Result<usize, Errno>;
+    /// The current file size.
+    fn size(&mut self, handle: i32) -> Result<u64, Errno>;
+    /// Truncate to `len` bytes.
+    fn truncate(&mut self, handle: i32, len: u64) -> Result<(), Errno>;
+    /// Flush the file to stable storage (`fsync`).
+    fn sync(&mut self, handle: i32) -> Result<(), Errno>;
+    /// Take the exclusive whole-file lock (`lockf(F_LOCK)`/`flock(LOCK_EX)`), blocking.
+    fn lock(&mut self, handle: i32) -> Result<(), Errno>;
+    /// Release the lock (`lockf(F_ULOCK)`/`flock(LOCK_UN)`).
+    fn unlock(&mut self, handle: i32) -> Result<(), Errno>;
+    /// Close the handle.
+    fn close(&mut self, handle: i32);
+    /// The current wall clock as `(seconds, microseconds)` (`gettimeofday`).
+    fn now(&mut self) -> (i64, i64);
+}
+
 /// Line seam for `fparseln`: the `fgetln` equivalent.
 ///
 /// A line is returned **without** a trailing NUL and **with** its newline when the source had

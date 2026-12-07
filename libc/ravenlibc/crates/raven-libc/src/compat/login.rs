@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//! `login` C-ABI export. Raven has no utmp database, so the record is not
-//! written; this is the established empty utmp backend.
-//!
-//! NetBSD `lib/libutil/login.c` writes to `_PATH_UTMP` and `_PATH_WTMP`; every
-//! Raven reader is the stub that reports no entries, so the port is the no-op
-//! that matches the backend.
+//! `login` C-ABI export (NetBSD `lib/libutil/login.c`).
+
+use core::ffi::c_void;
 
 /// `login`.
 ///
 /// # Safety
-/// `ut` is NULL or points to the caller's `struct utmp`; it is not read because
-/// the utmp database is the established empty stub.
+/// `ut` is NULL or points to the caller's readable `struct utmp`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn login(_ut: *const core::ffi::c_void) {
-    raven_libc_compat::utmpx::login(&[]);
+pub unsafe extern "C" fn login(ut: *const c_void) {
+    let Some(record) = (unsafe { super::utmpx_state::utmp(ut) }) else {
+        return;
+    };
+    // SAFETY: the C utmp state is the donor's process-wide stream.
+    let database = unsafe { super::utmpx_state::db() };
+    database.login(&mut super::utmpx_state::RealUtmpIo, record);
 }

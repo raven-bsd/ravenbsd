@@ -580,8 +580,11 @@ RAVEN_1.0 {
 		getttynam;
 		getusershell;
 		getutent;
+		getutent_r;
 		getutid;
+		getutid_r;
 		getutline;
+		getutline_r;
 		getutxent;
 		getutxid;
 		getutxline;

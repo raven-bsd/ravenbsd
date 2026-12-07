@@ -734,8 +734,11 @@ getttynam F - all 1 -
 getuid F - all 0 unistd.h
 getusershell F - all 1 -
 getutent F - all 1 utmp.h
+getutent_r F - all 1 utmp.h
 getutid F - all 1 utmp.h
+getutid_r F - all 1 utmp.h
 getutline F - all 1 utmp.h
+getutline_r F - all 1 utmp.h
 getutxent F - all 0 utmpx.h
 getutxid F - all 0 utmpx.h
 getutxline F - all 0 utmpx.h

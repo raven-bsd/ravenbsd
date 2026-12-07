@@ -735,8 +735,11 @@ getttynam
 getuid
 getusershell
 getutent
+getutent_r
 getutid
+getutid_r
 getutline
+getutline_r
 getutxent
 getutxid
 getutxline
