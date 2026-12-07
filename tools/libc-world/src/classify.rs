@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use serde::Deserialize;
 
 /// One step log for the classifier.
@@ -45,10 +45,11 @@ pub struct SymbolIndex {
     pub headers: BTreeSet<String>,
     /// Symbol names with ring <= 2.
     pub symbols: BTreeSet<String>,
-    /// Function names the built archive exports (`Symbols.list` intersected with
-    /// the census function kind). Only these are archive function symbols; a
+    /// Census function symbols (kind `func`). Only these can be a probe gap; a
     /// configure "no" for a macro, variable or typedef is a package check.
-    pub archive: BTreeSet<String>,
+    pub functions: BTreeSet<String>,
+    /// Census names of kind data, macro or header-only.
+    pub non_functions: BTreeSet<String>,
     /// Ring of each symbol with ring <= 2.
     pub rings: BTreeMap<String, u32>,
     /// The table was loaded; without it the probe rules are skipped.
@@ -103,15 +104,14 @@ impl SymbolIndex {
             complete: true,
             ..Self::default()
         };
-        let mut functions = BTreeSet::new();
         for symbol in census.symbol {
             let Some(ring) = symbol.ring.as_ref().and_then(RingValue::number) else {
                 continue;
             };
-            // `func` also covers function-like macros in the census, so the
-            // archive list is what decides whether a name is a real symbol.
             if symbol.kind.as_deref().unwrap_or("func") == "func" {
-                functions.insert(symbol.name.clone());
+                index.functions.insert(symbol.name.clone());
+            } else {
+                index.non_functions.insert(symbol.name.clone());
             }
             if ring <= 2 {
                 index.rings.insert(symbol.name.clone(), ring);
@@ -121,28 +121,17 @@ impl SymbolIndex {
                 }
             }
         }
-        let archive_path = archive_path(path)?;
-        let archive = fs::read_to_string(&archive_path)
-            .with_context(|| format!("cannot read {}", archive_path.display()))?;
-        for line in archive.lines() {
-            let name = line.trim();
-            if name.is_empty() || name.starts_with('#') {
-                continue;
-            }
-            if functions.contains(name) {
-                index.archive.insert(name.to_string());
-            }
-        }
         Ok(index)
     }
 
-    /// An index built in a test.
+    /// An index built in a test: every name is a census function.
     #[must_use]
     pub fn from_names(symbols: &[&str], headers: &[&str]) -> Self {
         Self {
             headers: headers.iter().map(|value| (*value).to_string()).collect(),
             symbols: symbols.iter().map(|value| (*value).to_string()).collect(),
-            archive: symbols.iter().map(|value| (*value).to_string()).collect(),
+            functions: symbols.iter().map(|value| (*value).to_string()).collect(),
+            non_functions: BTreeSet::new(),
             rings: symbols
                 .iter()
                 .map(|value| ((*value).to_string(), 1))
@@ -151,35 +140,24 @@ impl SymbolIndex {
         }
     }
 
-    /// An index with a separate census and archive function set.
+    /// An index with separate census function and non-function sets.
     #[must_use]
-    pub fn from_parts(symbols: &[&str], archive: &[&str], headers: &[&str]) -> Self {
+    pub fn from_parts(functions: &[&str], non_functions: &[&str], headers: &[&str]) -> Self {
         Self {
             headers: headers.iter().map(|value| (*value).to_string()).collect(),
-            symbols: symbols.iter().map(|value| (*value).to_string()).collect(),
-            archive: archive.iter().map(|value| (*value).to_string()).collect(),
-            rings: symbols
+            symbols: functions.iter().map(|value| (*value).to_string()).collect(),
+            functions: functions.iter().map(|value| (*value).to_string()).collect(),
+            non_functions: non_functions
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            rings: functions
                 .iter()
                 .map(|value| ((*value).to_string(), 1))
                 .collect(),
             complete: true,
         }
     }
-}
-
-/// The archive symbol list beside the census or one directory above it.
-fn archive_path(census: &Path) -> Result<PathBuf> {
-    let beside = census.with_file_name("Symbols.list");
-    if beside.is_file() {
-        return Ok(beside);
-    }
-    if let Some(directory) = census.parent().and_then(Path::parent) {
-        let above = directory.join("Symbols.list");
-        if above.is_file() {
-            return Ok(above);
-        }
-    }
-    bail!("missing archive symbol list for {}", census.display())
 }
 
 /// The result of classifying a failed package.
@@ -297,7 +275,9 @@ pub fn classify_full(
                 if !probe_yes.contains(&probe) && !justified.contains(&probe) && index.complete {
                     if index.headers.contains(&probe) {
                         missing_headers.insert(probe);
-                    } else if index.archive.contains(&probe) {
+                    } else if index.functions.contains(&probe)
+                        && !index.non_functions.contains(&probe)
+                    {
                         libc_probe_failed.insert(probe.clone());
                         missing_symbols.insert(probe);
                     }
