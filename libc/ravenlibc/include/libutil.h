@@ -48,6 +48,14 @@
 #include <stdint.h>
 
 struct pidfh;
+struct passwd;
+/* The login.conf database is absent; these exports keep the BSD no-database
+ * answers (the caller's default / allow) and return no class. */
+typedef struct login_cap login_cap_t;
+int login_getcapbool(login_cap_t *, const char *, int);
+login_cap_t *login_getpwclass(const struct passwd *);
+int auth_hostok(login_cap_t *, const char *, const char *);
+int auth_timeok(login_cap_t *, time_t);
 
 __BEGIN_DECLS
 int expand_number(const char *_buf, int64_t *_num);

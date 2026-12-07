@@ -45,6 +45,7 @@ pub mod fparseln;
 pub mod getbsize;
 pub mod getcap;
 pub mod humanize;
+pub mod login_cap;
 pub mod mntent;
 pub mod pidfile;
 pub mod pty;

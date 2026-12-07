@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1938
+# records: 1942
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -147,6 +147,8 @@ atof F - all 0 stdlib.h
 atoi F - all 0 stdlib.h
 atol F - all 0 stdlib.h
 atoll F - all 0 stdlib.h
+auth_hostok F - all 2 -
+auth_timeok F - all 2 -
 b64_ntop F - all 3 -
 b64_pton F - all 3 -
 backtrace F - all 1 execinfo.h
@@ -941,6 +943,8 @@ logbf F - all 1 -
 logbl F - x86_64,aarch64 1 -
 logf F - all 1 -
 login F - all 2 utmp.h
+login_getcapbool F - all 2 -
+login_getpwclass F - all 2 -
 login_tty F - all 1 utmp.h
 logl F - x86_64,aarch64 1 -
 logout F - all 2 utmp.h
