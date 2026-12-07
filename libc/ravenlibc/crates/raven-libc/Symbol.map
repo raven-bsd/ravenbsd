@@ -242,12 +242,16 @@ RAVEN_1.0 {
 		mkstemps;
 		quick_exit;
 		strtod;
+		strtod_l;
 		strtoimax;
 		strtol;
 		strtold;
+		strtold_l;
 		strtoll;
+		strtoll_l;
 		strtoul;
 		strtoull;
+		strtoull_l;
 		strtoumax;
 		warn;
 		warnc;
@@ -891,6 +895,7 @@ RAVEN_1.0 {
 		strfromd;
 		strfromf;
 		strtof;
+		strtof_l;
 		tan;
 		tanf;
 		tanh;
