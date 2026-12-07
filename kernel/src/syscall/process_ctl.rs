@@ -170,8 +170,13 @@ pub const PROC_SETCRED: usize = 0x38;
 pub const PROC_PID_INFO: usize = 0x3A;
 /// Raw `proc_set_command(proc, name, len) -> 0` number (P2o).
 pub const PROC_SET_COMMAND: usize = 0x45;
-/// Maximum `PROC_PID_INFO` words: eight identity words, a 256-byte name, and twenty K391 words.
-pub const PROC_INFO_MAX_WORDS: usize = 61;
+/// Maximum `PROC_PID_INFO` words: eight identity words, a 256-byte name, twenty K391 words,
+/// and the calling thread's CPU word.
+pub const PROC_INFO_MAX_WORDS: usize = 62;
+/// Word count that fills the K391 diagnostic block (bytes 328 through 487).
+const PROC_INFO_DIAG_WORDS: usize = 61;
+/// Byte offset of the calling thread's CPU word in a 62-word `PROC_SELF_INFO` answer.
+const PROC_INFO_CPU_OFFSET: usize = 488;
 /// Raw `proc_setcred_ex(which, a, b, c, groups, count) -> 0` number.
 pub const PROC_SETCRED_EX: usize = 0x3B;
 /// Raw `proc_cred_info(out, count) -> 0` number.
@@ -217,7 +222,7 @@ const S_ISGID: u32 = 0o2000;
 /// The first eight words are unchanged from P2a. When `count > 8`, the UTF-8 command name is
 /// written NUL-terminated at byte offset 64, truncated to the remaining buffer at a character
 /// boundary.
-fn encode_info(target: &Process, count: usize) -> Result<Vec<u8>, Errno> {
+fn encode_info(target: &Process, count: usize, caller_cpu: Option<u64>) -> Result<Vec<u8>, Errno> {
     if !(8..=PROC_INFO_MAX_WORDS).contains(&count) {
         return Err(Errno::EINVAL);
     }
@@ -261,7 +266,7 @@ fn encode_info(target: &Process, count: usize) -> Result<Vec<u8>, Errno> {
             slot.copy_from_slice(source);
         }
     }
-    if count >= PROC_INFO_MAX_WORDS {
+    if count >= PROC_INFO_DIAG_WORDS {
         let state = match *target.state.lock() {
             ProcessState::Created => 0u64,
             ProcessState::Running => 1u64,
@@ -319,12 +324,28 @@ fn encode_info(target: &Process, count: usize) -> Result<Vec<u8>, Errno> {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
     }
+    // The 62-word answer appends the executing CPU, the Raven equivalent of FreeBSD
+    // `sys_sched_getcpu` returning `td->td_oncpu`. Only the caller's own answer carries it; a
+    // foreign `PROC_PID_INFO` leaves the word zero.
+    if count > PROC_INFO_DIAG_WORDS
+        && let Some(cpu) = caller_cpu
+    {
+        let slot = bytes
+            .get_mut(PROC_INFO_CPU_OFFSET..PROC_INFO_CPU_OFFSET.saturating_add(8))
+            .ok_or(Errno::EINVAL)?;
+        slot.copy_from_slice(&cpu.to_le_bytes());
+    }
     Ok(bytes)
 }
 
 /// Write the identity words (and optional name) for `target` to user memory.
-fn write_info(target: &Process, out: u64, count: usize) -> Result<usize, Errno> {
-    let bytes = encode_info(target, count)?;
+fn write_info(
+    target: &Process,
+    out: u64,
+    count: usize,
+    caller_cpu: Option<u64>,
+) -> Result<usize, Errno> {
+    let bytes = encode_info(target, count, caller_cpu)?;
     let length = u64::try_from(bytes.len()).map_err(|_| Errno::EINVAL)?;
     copy_to_user(UserSlice::new(out, length)?, &bytes)?;
     Ok(0)
@@ -333,12 +354,15 @@ fn write_info(target: &Process, out: u64, count: usize) -> Result<usize, Errno> 
 /// `proc_self_info(out: *mut u64, count: usize) -> 0`.
 ///
 /// Writes `[pid, ppid, pgid, sid, uid, euid, gid, egid]` as eight little-endian u64 words.
-/// With `count` in `9..=41`, the command name follows at byte offset 64. The destination is
-/// checked by `UserSlice`.
+/// With `count` in `9..=61`, the command name follows at byte offset 64 and the K391
+/// diagnostics fill bytes 328 through 487. With `count == 62`, byte 488 carries the CPU
+/// executing this call, which `sched_getcpu()` reads. The destination is checked by
+/// `UserSlice`.
 pub fn self_info(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let count = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-    write_info(&caller, frame.rdi, count)
+    let cpu = u64::try_from(crate::sched::smp::percpu::this_cpu()).unwrap_or(u64::MAX);
+    write_info(&caller, frame.rdi, count, Some(cpu))
 }
 
 /// `proc_pid_info(pid: i32, out: *mut u64, count: usize) -> 0`.
@@ -360,7 +384,7 @@ pub fn pid_info(frame: &SyscallFrame) -> Result<usize, Errno> {
         target
     };
     let count = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
-    write_info(&target, frame.rsi, count)
+    write_info(&target, frame.rsi, count, None)
 }
 
 /// `proc_set_command(proc: Handle, name: &[u8]) -> 0` (raw 0x45, P2o).
@@ -2074,6 +2098,9 @@ pub fn getrusage(frame: &SyscallFrame) -> Result<usize, Errno> {
             caller.child_system_ns.load(Ordering::Acquire),
             caller.child_maxrss_bytes.load(Ordering::Acquire),
         ),
+        // RUSAGE_THREAD (1) and every unknown selector have no per-thread `td_ru`/`lwp_ru`
+        // accounting in Raven, so the documented unsupported-selector answer is EINVAL. Never
+        // answer success with four fabricated zero fault/context-switch counters.
         _ => return Err(Errno::EINVAL),
     };
     let destination = UserSlice::new(frame.rsi, 64)?;
