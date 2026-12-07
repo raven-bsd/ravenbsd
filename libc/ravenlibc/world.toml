@@ -1549,11 +1549,11 @@ version = "1:19.1.7-3"
 url = "http://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/llvm-toolchain-19_19.1.7.orig.tar.xz"
 sha256 = "ae498f3bc58ae2d9f64ef5f0c035c4240152bf015a5b7738b15c22e93bdc97ce"
 tarball = "llvm-toolchain-19_19.1.7.orig.tar.xz"
-needs = []
+needs = ["llvm-native-tools"]
 optional = false
 stresses = "C++ runtime, `mmap`, `pthread`, `dl_iterate_phdr`"
 cmake_source = "llvm"
-configure = ["-DLLVM_NATIVE_TOOL_DIR={env:LLVM_NATIVE_TOOL_DIR}", "-DLLVM_BUILD_EXAMPLES=ON", "-DLLVM_BYE_LINK_INTO_TOOLS=ON", "-DLLVM_EXAMPLEIRTRANSFORMS_LINK_INTO_TOOLS=ON", "-DCMAKE_SKIP_RPATH=ON"]
+configure = ["-DLLVM_NATIVE_TOOL_DIR={dep:llvm-native-tools}/bin", "-DLLVM_BUILD_EXAMPLES=ON", "-DLLVM_BYE_LINK_INTO_TOOLS=ON", "-DLLVM_EXAMPLEIRTRANSFORMS_LINK_INTO_TOOLS=ON", "-DCMAKE_SKIP_RPATH=ON"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
@@ -4116,4 +4116,22 @@ configure = []
 flag_notes = {}
 make_args = []
 jobs_make = 4
+tests = "none"
+
+[[package]]
+n = 222
+name = "llvm-native-tools"
+tier = 2
+build = "bs"
+version = "1:19.1.7-3"
+url = "http://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/llvm-toolchain-19_19.1.7.orig.tar.xz"
+sha256 = "ae498f3bc58ae2d9f64ef5f0c035c4240152bf015a5b7738b15c22e93bdc97ce"
+tarball = "llvm-toolchain-19_19.1.7.orig.tar.xz"
+overlay = "native-tools.tar.gz"
+needs = []
+optional = true
+stresses = "host-native LLVM 19 tablegen and object readers for the cross build"
+install = true
+install_script = "Install.sh"
+jobs_make = 8
 tests = "none"

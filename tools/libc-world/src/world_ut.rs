@@ -685,7 +685,7 @@ fn the_shipped_world_has_two_hundred_rows() {
             .filter(|package| package.optional)
             .map(|package| package.n)
             .collect::<Vec<_>>(),
-        vec![160, 182, 183, 184, 188, 195]
+        vec![160, 182, 183, 184, 188, 195, 222]
     );
     assert_eq!(world.package("zlib").expect("zlib").n, 25);
     assert_eq!(world.package("lua").expect("lua").n, 76);
