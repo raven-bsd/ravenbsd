@@ -6,10 +6,11 @@ use core::ffi::{c_char, c_int};
 
 /// `setlogin`.
 ///
-/// The login name is session state owned by the process backend, not a libc
-/// global; the shell validates the pointer and forwards the name. The current
-/// backend reports `ENOSYS` (there is no setlogin syscall yet and `getlogin` is
-/// already `ENXIO` per PG-56), so success is never fabricated.
+/// The login name is session state owned by the kernel, not a libc global; the
+/// shell validates the pointer and forwards the name to the process backend,
+/// which issues the native `PROC_SETLOGIN` call. The kernel enforces the donor
+/// rules: effective root only (`EPERM`), `MAXLOGNAME` including the NUL
+/// (`EINVAL`), and the name is stored in the caller's session.
 ///
 /// # Safety
 /// `name` is NULL or NUL terminated.

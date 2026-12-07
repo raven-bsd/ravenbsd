@@ -364,7 +364,9 @@ case $link_kind in
         link_static "$obj" "$out/libc-test" "$own_start"
         : > "$out/libplug.so"
         : > "$out/libc.so.1"
-        : > "$out/ld-elf.so.1"
+        # The profile packs /libexec/ld-elf.so.1 for every case and the image verifier
+        # requires it to match the staged loader; a zero-length file fails the build.
+        cp "$sysroot/libexec/ld-elf.so.1" "$out/ld-elf.so.1"
         ;;
     dynamic)
         compile_pic "$root/libc/ravenlibc/tests/c/libplug.c" "$out/obj/libplug.o"

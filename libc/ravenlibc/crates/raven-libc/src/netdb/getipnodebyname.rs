@@ -405,3 +405,7 @@ unsafe fn ascii_eq_ignore_case(left: *const c_char, right: *const c_char) -> boo
         index += 1;
     }
 }
+
+#[cfg(test)]
+#[path = "getipnodebyname_ut.rs"]
+mod tests;

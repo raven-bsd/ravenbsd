@@ -580,8 +580,11 @@ RAVEN_1.0 {
 		getttynam;
 		getusershell;
 		getutent;
+		getutent_r;
 		getutid;
+		getutid_r;
 		getutline;
+		getutline_r;
 		getutxent;
 		getutxid;
 		getutxline;
@@ -590,7 +593,12 @@ RAVEN_1.0 {
 		hasmntopt;
 		humanize_number;
 		login;
+		login_close;
 		login_getcapbool;
+		login_getcapnum;
+		login_getcapstr;
+		login_getcaptime;
+		login_getclass;
 		login_getpwclass;
 		login_tty;
 		logout;

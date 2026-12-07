@@ -12,6 +12,7 @@ pub mod handle;
 pub mod pipe;
 pub mod priority;
 pub mod robust;
+pub mod session;
 pub mod status;
 pub mod thread;
 pub mod tty;
@@ -3583,6 +3584,8 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     }
     drop(irq);
     teardown(process, code, own_context);
+    let sid = process.ids.lock().sid;
+    crate::process::session::release(sid, process.id);
     // FreeBSD `exit1` notifies the parent only after `vmspace_exit` and the descriptor release.
     // Publishing the exit first would let the parent start its own teardown while this process
     // is still releasing its address space and handle table, and the two teardowns would contend

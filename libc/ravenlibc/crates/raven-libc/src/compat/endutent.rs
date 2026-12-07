@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//
-// RavenBSD: C-ABI shell for the legacy endutent export (ticket K600-75).
-//! `endutent` C-ABI export (ticket K600-75).
+//! `endutent` C-ABI export (the legacy spelling).
 
 /// `endutent`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn endutent() {
-    raven_libc_compat::utmpx::endutent();
+    // SAFETY: the C utmp state is the donor's process-wide stream.
+    unsafe { super::utmpx_state::db() }
+        .legacy
+        .end(&mut super::utmpx_state::RealUtmpIo);
 }

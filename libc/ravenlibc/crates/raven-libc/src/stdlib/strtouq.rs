@@ -20,3 +20,7 @@ pub unsafe extern "C" fn strtouq(
     // SAFETY: the caller's `strtoull` contract.
     unsafe { crate::stdlib::strtoul::strtoull(s, endptr, base) }
 }
+
+#[cfg(test)]
+#[path = "strtouq_ut.rs"]
+mod tests;

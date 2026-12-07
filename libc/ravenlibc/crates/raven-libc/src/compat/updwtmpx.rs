@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//
-// RavenBSD: C-ABI shell for the updwtmpx export (ticket C65, `17` section 13). The logic is in
-// `raven-libc-compat`; this file owns the C struct, the caller buffers and the errno write.
-//! `updwtmpx` C-ABI export (ticket C65).
+//! `updwtmpx` C-ABI export (NetBSD `lib/libc/gen/utmpx.c`).
 
-use core::ffi::{c_char, c_int};
+use core::ffi::{c_char, c_void};
 
 /// `updwtmpx`.
+///
+/// # Safety
+/// `file` is NULL or NUL terminated; `line` is NULL or points to a readable
+/// `struct utmpx`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn updwtmpx(_file: *const c_char, _line: *const core::ffi::c_void) {}
+pub unsafe extern "C" fn updwtmpx(file: *const c_char, line: *const c_void) {
+    if file.is_null() {
+        return;
+    }
+    let Some(record) = (unsafe { super::utmpx_state::utmpx(line) }) else {
+        return;
+    };
+    // SAFETY: the caller's NUL-terminated path.
+    let path = unsafe { crate::ffi::cstr::slice(file) };
+    // SAFETY: the C utmp state is the donor's process-wide stream.
+    let database = unsafe { super::utmpx_state::db() };
+    let _ = database.updwtmpx(&mut super::utmpx_state::RealUtmpIo, path, record);
+}

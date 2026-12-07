@@ -18,3 +18,7 @@ pub unsafe extern "C" fn strtoq(s: *const c_char, endptr: *mut *mut c_char, base
     // SAFETY: the caller's `strtoll` contract.
     unsafe { crate::stdlib::strtol::strtoll(s, endptr, base) }
 }
+
+#[cfg(test)]
+#[path = "strtoq_ut.rs"]
+mod tests;

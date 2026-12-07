@@ -19,3 +19,7 @@ pub unsafe extern "C" fn tmpnam_r(buffer: *mut c_char) -> *mut c_char {
     // SAFETY: forwarded `tmpnam` contract.
     unsafe { super::tmpfile::tmpnam(buffer) }
 }
+
+#[cfg(test)]
+#[path = "tmpnam_r_ut.rs"]
+mod tests;
