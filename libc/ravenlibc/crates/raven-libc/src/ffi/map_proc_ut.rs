@@ -410,3 +410,9 @@ fn groups_go_through_the_backend() {
     assert_eq!(getgroups(&backend, 4, list.as_mut_ptr()), Ok(0));
     assert_eq!(setgroups(&backend, 0, core::ptr::null()), Err(ENOSYS));
 }
+
+#[test]
+fn setlogin_reaches_the_backend_with_the_name() {
+    let backend = FakeBackend::new();
+    assert_eq!(setlogin(&backend, b"alice"), Err(ENOSYS));
+}

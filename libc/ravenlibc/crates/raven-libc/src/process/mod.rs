@@ -81,6 +81,7 @@ pub(crate) mod setegid;
 pub(crate) mod seteuid;
 pub(crate) mod setgid;
 pub(crate) mod setgroups;
+pub(crate) mod setlogin;
 pub(crate) mod setpgid;
 pub(crate) mod setpgrp;
 pub(crate) mod setpriority;

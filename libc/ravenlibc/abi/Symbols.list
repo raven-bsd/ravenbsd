@@ -727,10 +727,12 @@ getttynam
 getuid
 getusershell
 getutent
+getutid
 getutline
 getutxent
 getutxid
 getutxline
+getutxuser
 getw
 getwc
 getwc_unlocked
@@ -939,8 +941,11 @@ logb
 logbf
 logbl
 logf
+login
 login_tty
 logl
+logout
+logwtmp
 longjmp
 lrand48
 lremovexattr
@@ -1090,6 +1095,7 @@ openat
 openat64
 opendir
 openlog
+openlog_r
 openpty
 optarg
 opterr
@@ -1456,6 +1462,7 @@ setitimer
 setjmp
 setlinebuf
 setlocale
+setlogin
 setlogmask
 setmntent
 setmode
@@ -1487,6 +1494,7 @@ setttyent
 setuid
 setusershell
 setutent
+setutxdb
 setutxent
 setvbuf
 setxattr
@@ -1803,6 +1811,7 @@ unlockpt
 unsetenv
 unveil
 unvis
+updwtmp
 updwtmpx
 uselocale
 user_from_uid

@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1926
+# records: 1935
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -726,10 +726,12 @@ getttynam F - all 1 -
 getuid F - all 0 unistd.h
 getusershell F - all 1 -
 getutent F - all 1 utmp.h
+getutid F - all 1 utmp.h
 getutline F - all 1 utmp.h
 getutxent F - all 0 utmpx.h
 getutxid F - all 0 utmpx.h
 getutxline F - all 0 utmpx.h
+getutxuser F - all 2 -
 getw F - all 1 stdio.h
 getwc F - all 0 wchar.h
 getwc_unlocked F - all 2 wchar.h
@@ -938,8 +940,11 @@ logb F - all 0 -
 logbf F - all 1 -
 logbl F - x86_64,aarch64 1 -
 logf F - all 1 -
+login F - all 2 utmp.h
 login_tty F - all 1 utmp.h
 logl F - x86_64,aarch64 1 -
+logout F - all 2 utmp.h
+logwtmp F - all 2 utmp.h
 longjmp F - all 0 setjmp.h
 lrand48 F - all 1 stdlib.h
 lremovexattr F - all 1 -
@@ -1089,6 +1094,7 @@ openat F - all 0 fcntl.h
 openat64 F - all 1 fcntl.h
 opendir F - all 0 dirent.h
 openlog F - all 0 syslog.h
+openlog_r F - all 2 -
 openpty F - all 1 pty.h
 optarg D 8 all 0 unistd.h
 opterr D 4 all 0 unistd.h
@@ -1455,6 +1461,7 @@ setitimer F - all 0 sys/time.h
 setjmp F - all 0 setjmp.h
 setlinebuf F - all 1 stdio.h
 setlocale F - all 0 locale.h
+setlogin F - all 1 -
 setlogmask F - all 0 syslog.h
 setmntent F - all 2 mntent.h
 setmode F - all 2 -
@@ -1486,6 +1493,7 @@ setttyent F - all 1 -
 setuid F - all 0 unistd.h
 setusershell F - all 1 -
 setutent F - all 1 utmp.h
+setutxdb F - all 2 -
 setutxent F - all 0 utmpx.h
 setvbuf F - all 0 stdio.h
 setxattr F - all 1 -
@@ -1802,6 +1810,7 @@ unlockpt F - all 0 stdlib.h
 unsetenv F - all 1 stdlib.h
 unveil F - all 2 -
 unvis F - all 2 -
+updwtmp F - all 1 utmp.h
 updwtmpx F - all 1 -
 uselocale F - all 1 -
 user_from_uid F - all 2 -
