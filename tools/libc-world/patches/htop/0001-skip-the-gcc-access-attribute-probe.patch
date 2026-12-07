@@ -1,4 +1,4 @@
-Reason: platform: clang 14 does not implement the GCC 10 access attribute and memfd_create is a Linux syscall; disable the optional probes on the unsupported-platform build
+Reason: platform: clang 14 does not implement the GCC 10 access attribute probe; the package source selects its own fallback under the unsupported-platform build
 Class: platform
 --- a/configure.ac
 +++ b/configure.ac
@@ -24,11 +24,3 @@ Class: platform
  AC_MSG_CHECKING(for nonnull)
  old_CFLAGS="$CFLAGS"
  CFLAGS="$CFLAGS -Wno-error -Werror=attributes"
-@@ -366,7 +351,6 @@
-     faccessat \
-     fstatat \
-     host_get_clock_service \
--    memfd_create\
-     openat \
-     readlinkat \
-     sched_getscheduler \

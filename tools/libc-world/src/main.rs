@@ -1119,6 +1119,7 @@ fn build_one(
         .filter(|(_, note)| note.starts_with("libc:"))
         .map(|(flag, _)| flag.clone())
         .collect();
+    package.verify_not_required(&src)?;
 
     let mut local_ctx = ctx.clone();
     local_ctx.link = row_link;
@@ -1243,7 +1244,10 @@ fn build_one(
         .filter(|(_, note)| note.starts_with("platform:"))
         .map(|(flag, _)| flag.clone())
         .collect();
-    let classified = classify::classify_full(&logs, index, &replacements, &justified);
+    let not_required_refs: Vec<&libc_world::world::NotRequired> =
+        package.not_required.iter().collect();
+    let classified =
+        classify::classify_full(&logs, index, &replacements, &justified, &not_required_refs);
     if timed_out {
         result.status = "timeout".to_string();
         result.failure = Some(libc_world::model::Failure {
@@ -1262,6 +1266,8 @@ fn build_one(
             result.missing_headers = classified.missing_headers.into_iter().collect();
             result.missing_libs = classified.missing_libs.into_iter().collect();
             result.libc_probe_failed = classified.libc_probe_failed.into_iter().collect();
+            result.libc_probe_not_required =
+                classified.libc_probe_not_required.into_iter().collect();
         } else {
             result.failure = Some(libc_world::model::Failure {
                 class: "other".to_string(),
@@ -1280,6 +1286,8 @@ fn build_one(
         if let Some(classified) = classified {
             result.findings = classified.findings;
             result.libc_probe_failed = classified.libc_probe_failed.into_iter().collect();
+            result.libc_probe_not_required =
+                classified.libc_probe_not_required.into_iter().collect();
             result.implicit_decls = classified.implicit_decls.into_iter().collect();
             result.missing_headers = classified.missing_headers.into_iter().collect();
             result.missing_libs = classified.missing_libs.into_iter().collect();

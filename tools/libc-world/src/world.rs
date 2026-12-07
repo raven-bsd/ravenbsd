@@ -75,6 +75,23 @@ impl Default for Weights {
     }
 }
 
+/// Source evidence that a package does not require a probed function.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct NotRequired {
+    /// The probe name exactly as configure prints it.
+    pub probe: String,
+    /// `guarded`, `provides`, `not_built` or `no_caller`.
+    pub kind: String,
+    /// The package source file, relative to the package source root.
+    pub source: String,
+    /// The 1-based line with the call site, definition or build marker.
+    pub line: u32,
+    /// The exact source text at that line, verified at build time.
+    pub text: String,
+    /// The guard that excludes the call, or the build marker.
+    pub guard: String,
+}
+
 /// One package row.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Package {
@@ -127,6 +144,10 @@ pub struct Package {
     /// Reason for every disabled feature or cached probe.
     #[serde(default)]
     pub flag_notes: BTreeMap<String, String>,
+    /// Probes the package's own source guards out, provides itself or never
+    /// calls, with the exact source line that proves it.
+    #[serde(default)]
+    pub not_required: Vec<NotRequired>,
     /// Extra `make` arguments.
     #[serde(default)]
     pub make_args: Vec<String>,
@@ -196,6 +217,125 @@ fn default_config_target() -> String {
     "defconfig".to_string()
 }
 
+/// Reject a `no_caller` entry when any production source line calls the probe.
+fn verify_no_caller(package: &Package, root: &Path, entry: &NotRequired) -> Result<()> {
+    fn walk(directory: &Path, probe: &str, package_name: &str) -> Result<()> {
+        for item in fs::read_dir(directory)
+            .with_context(|| format!("not-required scan {}", directory.display()))?
+        {
+            let item = item?;
+            let path = item.path();
+            if path.is_dir() {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                if name == "tests" || name == ".git" {
+                    continue;
+                }
+                walk(&path, probe, package_name)?;
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".c")
+                && !name.ends_with(".h")
+                && !name.ends_with(".cc")
+                && !name.ends_with(".cpp")
+            {
+                continue;
+            }
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(_) => continue,
+            };
+            let call = format!("{probe}(");
+            let call_space = format!("{probe} (");
+            if text
+                .lines()
+                .any(|line| line.contains(&call) || line.contains(&call_space))
+            {
+                bail!(
+                    "package `{}`: not-required `{}` is called in {}",
+                    package_name,
+                    probe,
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+    walk(root, &entry.probe, &package.name)
+}
+
+impl Package {
+    /// Verify every not-required entry against this package's extracted source.
+    ///
+    /// A `guarded` entry needs its exact guard line within the 40 lines above
+    /// the recorded call; every kind needs the recorded line to contain the
+    /// probe and the recorded text. A bare name with no source line therefore
+    /// cannot pass: that is the no-manual-allowlist rule.
+    pub fn verify_not_required(&self, root: &Path) -> Result<()> {
+        for entry in &self.not_required {
+            if entry.kind == "no_caller" {
+                verify_no_caller(self, root, entry)?;
+                continue;
+            }
+            let path = root.join(&entry.source);
+            let text = fs::read_to_string(&path).with_context(|| {
+                format!(
+                    "package `{}`: not-required `{}` source {}",
+                    self.name,
+                    entry.probe,
+                    path.display()
+                )
+            })?;
+            let index = usize::try_from(entry.line.saturating_sub(1)).unwrap_or(0);
+            let line = text.lines().nth(index).with_context(|| {
+                format!(
+                    "package `{}`: not-required `{}`: {} has no line {}",
+                    self.name, entry.probe, entry.source, entry.line
+                )
+            })?;
+            if !line.contains(&entry.probe) {
+                bail!(
+                    "package `{}`: not-required `{}`: {}:{} does not contain the probe",
+                    self.name,
+                    entry.probe,
+                    entry.source,
+                    entry.line
+                );
+            }
+            if line.trim() != entry.text.trim() {
+                bail!(
+                    "package `{}`: not-required `{}`: {}:{} text does not match (found `{}`)",
+                    self.name,
+                    entry.probe,
+                    entry.source,
+                    entry.line,
+                    line.trim()
+                );
+            }
+            if entry.kind == "guarded" {
+                let start = index.saturating_sub(40);
+                let mut window = text.lines().skip(start).take(index - start);
+                if !window.any(|candidate| candidate.trim() == entry.guard.trim()) {
+                    bail!(
+                        "package `{}`: not-required `{}`: guard `{}` is not within 40 lines above {}:{}",
+                        self.name,
+                        entry.probe,
+                        entry.guard,
+                        entry.source,
+                        entry.line
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The parsed world list.
 #[derive(Clone, Debug, Deserialize)]
 pub struct World {
@@ -233,6 +373,16 @@ impl World {
     #[must_use]
     pub fn package(&self, name: &str) -> Option<&Package> {
         self.package.iter().find(|package| package.name == name)
+    }
+
+    /// Verify every not-required entry against the extracted package source.
+    pub fn verify_not_required(&self, source_roots: &BTreeMap<&str, &Path>) -> Result<()> {
+        for package in &self.package {
+            if let Some(root) = source_roots.get(package.name.as_str()) {
+                package.verify_not_required(root)?;
+            }
+        }
+        Ok(())
     }
 
     /// All rows in file order.
@@ -427,6 +577,39 @@ impl World {
                     bail!(
                         "package `{}`: note for `{flag}` must start with `platform:` or `libc:`",
                         package.name
+                    );
+                }
+            }
+            let mut not_required_probes = BTreeSet::new();
+            for entry in &package.not_required {
+                if entry.probe.trim().is_empty()
+                    || entry.source.trim().is_empty()
+                    || entry.text.trim().is_empty()
+                    || entry.guard.trim().is_empty()
+                    || entry.line == 0
+                {
+                    bail!(
+                        "package `{}`: not-required `{}` needs probe, source, line, text and guard",
+                        package.name,
+                        entry.probe
+                    );
+                }
+                if !matches!(
+                    entry.kind.as_str(),
+                    "guarded" | "provides" | "not_built" | "no_caller"
+                ) {
+                    bail!(
+                        "package `{}`: not-required `{}` has unknown kind `{}`",
+                        package.name,
+                        entry.probe,
+                        entry.kind
+                    );
+                }
+                if !not_required_probes.insert(entry.probe.as_str()) {
+                    bail!(
+                        "package `{}`: not-required `{}` is repeated",
+                        package.name,
+                        entry.probe
                     );
                 }
             }

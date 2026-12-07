@@ -158,6 +158,7 @@ stresses = "`getopt`, `sysconf`, `err.h`"
 configure = ["--disable-all-programs", "--enable-libuuid", "--enable-libsmartcols", "--enable-getopt", "--enable-uuidgen", "--enable-column", "--enable-hexdump"]
 cflags = ["-fPIC"]
 flag_notes = { "--disable-all-programs" = "platform: the package row is the util-linux subset named by the libc oracle (getopt, hexdump, column, uuidgen); the other upstream programs are outside this row and need Linux-only facilities" }
+not_required = [{ probe = "openat2", kind = "provides", source = "lib/fileutils.c", line = 475, text = "return syscall(SYS_openat2, dirfd, path, &how, sizeof(how));", guard = "raw SYS_openat2, not the libc wrapper" }, { probe = "pidfd_open", kind = "provides", source = "include/pidfd-utils.h", line = 50, text = "static inline int pidfd_open(pid_t pid, unsigned int flags)", guard = "# if !defined(HAVE_PIDFD_OPEN) && defined(SYS_pidfd_open)" }, { probe = "pidfd_getfd", kind = "provides", source = "include/pidfd-utils.h", line = 58, text = "static inline int pidfd_getfd(int pidfd, int targetfd, unsigned int flags)", guard = "# if !defined(HAVE_PIDFD_GETFD) && defined(SYS_pidfd_getfd)" }, { probe = "pidfd_send_signal", kind = "provides", source = "include/pidfd-utils.h", line = 41, text = "static inline int pidfd_send_signal(int pidfd, int sig, siginfo_t *info,", guard = "# if !defined(HAVE_PIDFD_SEND_SIGNAL) && defined(SYS_pidfd_send_signal)" }, { probe = "sched_setattr", kind = "guarded", source = "schedutils/sched_attr.h", line = 107, text = "static int sched_setattr(pid_t pid, const struct sched_attr *attr, unsigned int flags)", guard = "#if defined (__linux__) && !defined(HAVE_SCHED_SETATTR) && defined(SYS_sched_setattr)" }, { probe = "scandirat", kind = "guarded", source = "libmount/src/tab_parse.c", line = 893, text = "n = scandirat(dd, \".\", &namelist, mnt_table_parse_dir_filter, versionsort);", guard = "#ifdef HAVE_SCANDIRAT" }, { probe = "ntp_gettime", kind = "guarded", source = "misc-utils/logger.c", line = 860, text = "if (ntp_gettime(&ntptv) == TIME_OK) {", guard = "#ifdef HAVE_NTP_GETTIME" }, { probe = "llseek", kind = "no_caller", source = "config.h", line = 436, text = "/* Define to 1 if you have the 'llseek' function. */", guard = "no production call site in the selected source tree" }, { probe = "unshare", kind = "provides", source = "include/namespace.h", line = 47, text = "static inline int unshare(int flags)", guard = "# if !defined(HAVE_UNSHARE) && defined(SYS_unshare)" }, { probe = "setns", kind = "provides", source = "include/namespace.h", line = 54, text = "static inline int setns(int fd, int nstype)", guard = "# if !defined(HAVE_SETNS) && defined(SYS_setns)" }]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -933,6 +934,7 @@ optional = false
 stresses = "`getpwnam`, `pty`, `utmp`, `setuid`, `getifaddrs`, `closefrom`, `res_*`"
 configure = []
 flag_notes = { "Blowfish_expand0state" = "platform: openssh's configure result is no (config.log:16095) and it compiles openbsd-compat/blowfish.c (blowfish.o present); the package's bundled Blowfish is its intended portable branch.", "Blowfish_expandstate" = "platform: same OpenSSH bundled Blowfish branch (config.log:16101, openbsd-compat/blowfish.c).", "Blowfish_initstate" = "platform: same OpenSSH bundled Blowfish branch (config.log:16083, openbsd-compat/blowfish.c).", "Blowfish_stream2word" = "platform: same OpenSSH bundled Blowfish branch (config.log:16089, openbsd-compat/blowfish.c).", "blf_enc" = "platform: same OpenSSH bundled Blowfish branch (config.log:16173 result no, openbsd-compat/blowfish.c).", "SHA256Update" = "platform: openssh's configure result is no (config.log:16107) and it compiles openbsd-compat/sha2.c (sha2.o present); the package's bundled SHA-2 is its intended portable branch.", "SHA384Update" = "platform: same OpenSSH bundled SHA-2 branch (config.log:16113, openbsd-compat/sha2.c).", "SHA512Update" = "platform: same OpenSSH bundled SHA-2 branch (config.log:16119, openbsd-compat/sha2.c).", "bindresvport_sa" = "platform: openssh's configure result is no (config.log:16167) and it compiles openbsd-compat/bindresvport.c (bindresvport.o present); the package's bundled RPC bind is its intended portable branch.", "rresvport_af" = "platform: openssh's configure result is no (config.log:16599) and it compiles openbsd-compat/rresvport.c (rresvport.o present); the package's bundled reserved-port bind is its intended portable branch.", "cap_rights_limit" = "platform: openssh uses Capsicum only inside its own `#ifdef HAVE_CAP_RIGHTS_LIMIT` sandbox guards; the configure result is no (config.log:16185) and the optional sandbox is simply not built, with no missing call site." }
+not_required = [{ probe = "setusercontext", kind = "guarded", source = "session.c", line = 1019, text = "if (setusercontext(lc, pw, pw->pw_uid, LOGIN_SETPATH) < 0)", guard = "#ifdef HAVE_LOGIN_CAP" }, { probe = "stravis", kind = "provides", source = "openbsd-compat/vis.c", line = 217, text = "stravis(char **outp, const char *src, int flag)", guard = "package definition" }]
 make_args = []
 install = false
 jobs_make = 4
@@ -2559,6 +2561,7 @@ optional = false
 stresses = "`/proc`, ncurses, `getpwuid`"
 configure = ["--disable-unicode", "--disable-capabilities", "--host=x86_64-unknown-none"]
 flag_notes = { "--disable-unicode" = "platform: the staged ncurses is the narrow ABI (libncurses.a); the gate does not build the wide library.", "--disable-capabilities" = "platform: Linux capability headers and libcap are not part of the BSD target.", "--host=x86_64-unknown-none" = "platform: htop has an upstream unsupported-platform build; Raven is neither the Linux nor the FreeBSD configure branch, so select that build instead of adding Linux or FreeBSD kernel headers." }
+not_required = [{ probe = "memfd_create", kind = "guarded", source = "CRT.c", line = 860, text = "return memfd_create(\"htop.stderr-redirect\", 0);", guard = "#if defined(HAVE_MEMFD_CREATE)" }]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3016,6 +3019,7 @@ optional = false
 stresses = "`getaddrinfo`, `crypt`, `dlopen`"
 configure = []
 flag_notes = {}
+not_required = [{ probe = "yp_get_default_domain", kind = "not_built", source = "src/lookups/nis.c", line = 27, text = "if (yp_get_default_domain(&nis_domain) != 0)", guard = "LOOKUP_NIS not set" }]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3052,6 +3056,7 @@ optional = false
 stresses = "`getpwnam`, `setuid`, `ttyname`, `closefrom`, `getgrouplist`"
 configure = ["ac_cv_header_sys_sysctl_h=no"]
 flag_notes = { "ac_cv_header_sys_sysctl_h=no" = "platform: sudo's boottime.c assumes <sys/sysctl.h> also declares <utmpx.h>; Raven's sysctl header does not, so sudo takes its portable utmpx.h branch (Raven has the full utmpx API)." }
+not_required = [{ probe = "process_vm_readv", kind = "guarded", source = "src/exec_ptrace.c", line = 380, text = "nread = process_vm_readv(pid, &local, 1, &remote, 1, 0);", guard = "#ifdef HAVE_PROCESS_VM_READV" }]
 make_args = []
 install_args = ["INSTALL_OWNER=", "INSTALL_GROUP="]
 jobs_make = 4
@@ -3641,6 +3646,7 @@ optional = false
 stresses = "`fts`, libfetch, OpenSSL, zlib, Lua"
 configure = []
 flag_notes = {}
+not_required = [{ probe = "memfd_create", kind = "provides", source = "portability/sys/mman.h", line = 4, text = "# define memfd_create(name, flags) ({errno = ENOSYS; -1;})", guard = "#ifdef NEED_MEMFD_CREATE" }]
 make_args = ["compile", "ZSTD=no", "LUA=no"]
 jobs_make = 4
 tests = "none"

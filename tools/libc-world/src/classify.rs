@@ -177,6 +177,8 @@ pub struct Classified {
     pub missing_libs: BTreeSet<String>,
     /// Configure probes of claimed libc symbols that answered `no`.
     pub libc_probe_failed: BTreeSet<String>,
+    /// Probes the package's own source proves it does not require.
+    pub libc_probe_not_required: BTreeSet<String>,
     /// Every class that matched and how many times.
     pub findings: BTreeMap<String, u32>,
     /// First error-looking line of the first failing step.
@@ -190,7 +192,7 @@ pub fn classify(
     index: &SymbolIndex,
     replacements: &[(PathBuf, &'static str)],
 ) -> Option<Classified> {
-    classify_full(logs, index, replacements, &BTreeSet::new())
+    classify_full(logs, index, replacements, &BTreeSet::new(), &[])
 }
 
 /// Classify with per-package justified probe answers.
@@ -204,12 +206,14 @@ pub fn classify_full(
     index: &SymbolIndex,
     replacements: &[(PathBuf, &'static str)],
     justified: &BTreeSet<String>,
+    not_required: &[&crate::world::NotRequired],
 ) -> Option<Classified> {
     let mut missing_headers = BTreeSet::new();
     let mut missing_symbols = BTreeSet::new();
     let mut implicit_decls = BTreeSet::new();
     let mut missing_libs = BTreeSet::new();
     let mut libc_probe_failed = BTreeSet::new();
+    let mut libc_probe_not_required = BTreeSet::new();
     let mut configure_error: Option<String> = None;
     let mut platform_detail: Option<String> = None;
     let mut other_detail: Option<String> = None;
@@ -272,8 +276,11 @@ pub fn classify_full(
                 continue;
             }
             if let Some(probe) = probe_name(line) {
-                if !probe_yes.contains(&probe) && !justified.contains(&probe) && index.complete {
-                    if index.headers.contains(&probe) {
+                if !probe_yes.contains(&probe) && index.complete {
+                    let evidenced = not_required.iter().find(|entry| entry.probe == probe);
+                    if justified.contains(&probe) || evidenced.is_some() {
+                        libc_probe_not_required.insert(probe);
+                    } else if index.headers.contains(&probe) {
                         missing_headers.insert(probe);
                     } else if index.functions.contains(&probe)
                         && !index.non_functions.contains(&probe)
@@ -353,6 +360,8 @@ pub fn classify_full(
         "platform"
     } else if other_detail.is_some() || logs.iter().any(|log| !matches!(log.exit, Some(0))) {
         "other"
+    } else if !libc_probe_not_required.is_empty() {
+        "not-required"
     } else {
         return None;
     };
@@ -387,6 +396,7 @@ pub fn classify_full(
         implicit_decls,
         missing_libs,
         libc_probe_failed,
+        libc_probe_not_required,
         findings,
         first_error,
     })

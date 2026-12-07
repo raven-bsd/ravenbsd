@@ -26,6 +26,7 @@ fn package(kind: &str) -> Package {
         configure_env: std::collections::BTreeMap::new(),
         make_e: false,
         flag_notes: std::collections::BTreeMap::new(),
+        not_required: Vec::new(),
         make_args: Vec::new(),
         build_args: Vec::new(),
         make_dir: None,

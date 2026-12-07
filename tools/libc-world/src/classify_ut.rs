@@ -226,11 +226,60 @@ fn a_justified_platform_probe_is_not_a_gap() {
         &index,
         &[],
         &justified,
+        &[],
     );
     assert!(
         value.is_none(),
         "a recorded platform answer is not a libc gap"
     );
+}
+
+#[test]
+fn a_source_evidenced_probe_is_recorded_not_required() {
+    let index = SymbolIndex::from_parts(&["process_vm_readv"], &[], &[]);
+    let evidence = crate::world::NotRequired {
+        probe: "process_vm_readv".to_string(),
+        kind: "guarded".to_string(),
+        source: "src/exec_ptrace.c".to_string(),
+        line: 380,
+        text: "nread = process_vm_readv(pid, &local, 1, &remote, 1, 0);".to_string(),
+        guard: "#ifdef HAVE_PROCESS_VM_READV".to_string(),
+    };
+    let value = classify_full(
+        &failing("checking for process_vm_readv... no\n"),
+        &index,
+        &[],
+        &BTreeSet::new(),
+        &[&evidence],
+    )
+    .expect("classified");
+    assert!(value.libc_probe_failed.is_empty());
+    assert!(value.libc_probe_not_required.contains("process_vm_readv"));
+}
+
+#[test]
+fn the_same_probe_without_evidence_stays_red() {
+    // Mutation: the evidence names a different probe, so the failed probe is
+    // still a required libc gap.
+    let index = SymbolIndex::from_parts(&["process_vm_readv"], &[], &[]);
+    let evidence = crate::world::NotRequired {
+        probe: "openat2".to_string(),
+        kind: "guarded".to_string(),
+        source: "src/exec_ptrace.c".to_string(),
+        line: 380,
+        text: "nread = process_vm_readv(pid, &local, 1, &remote, 1, 0);".to_string(),
+        guard: "#ifdef HAVE_PROCESS_VM_READV".to_string(),
+    };
+    let value = classify_full(
+        &failing("checking for process_vm_readv... no\n"),
+        &index,
+        &[],
+        &BTreeSet::new(),
+        &[&evidence],
+    )
+    .expect("classified");
+    assert!(value.libc_probe_failed.contains("process_vm_readv"));
+    assert!(value.libc_probe_not_required.is_empty());
 }
 
 #[test]

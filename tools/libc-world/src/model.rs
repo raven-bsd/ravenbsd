@@ -135,6 +135,9 @@ pub struct PackageResult {
     pub configure_flags_disabled_because_libc: Vec<String>,
     /// Configure probes that failed for a claimed libc symbol.
     pub libc_probe_failed: Vec<String>,
+    /// Configure probes the package's own source proves it does not require.
+    #[serde(default)]
+    pub libc_probe_not_required: Vec<String>,
     /// Implicit function declarations seen.
     pub implicit_decls: Vec<String>,
     /// Missing headers seen.
@@ -174,6 +177,7 @@ impl PackageResult {
             patches: Vec::new(),
             configure_flags_disabled_because_libc: Vec::new(),
             libc_probe_failed: Vec::new(),
+            libc_probe_not_required: Vec::new(),
             implicit_decls: Vec::new(),
             missing_headers: Vec::new(),
             missing_libs: Vec::new(),

@@ -178,6 +178,68 @@ fn repeated_name_is_rejected() {
 }
 
 #[test]
+fn a_not_required_entry_without_source_evidence_is_rejected() {
+    let mut world = fixture();
+    world.package[0].not_required.push(NotRequired {
+        probe: "openat2".to_string(),
+        kind: "guarded".to_string(),
+        source: String::new(),
+        line: 0,
+        text: String::new(),
+        guard: String::new(),
+    });
+    let error = world.validate_with(8, 7.0).expect_err("evidence");
+    assert!(
+        error
+            .to_string()
+            .contains("needs probe, source, line, text and guard")
+    );
+}
+
+#[test]
+fn an_unknown_not_required_kind_is_rejected() {
+    let mut world = fixture();
+    world.package[0].not_required.push(NotRequired {
+        probe: "openat2".to_string(),
+        kind: "allowlist".to_string(),
+        source: "src/file.c".to_string(),
+        line: 1,
+        text: "openat2(".to_string(),
+        guard: "#ifdef __linux__".to_string(),
+    });
+    let error = world.validate_with(8, 7.0).expect_err("kind");
+    assert!(error.to_string().contains("unknown kind"));
+}
+
+#[test]
+fn not_required_evidence_is_checked_against_the_source() {
+    let root = std::env::temp_dir().join(format!("libc-world-nr-{}", std::process::id()));
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).expect("dirs");
+    std::fs::write(
+        src.join("exec.c"),
+        "#ifdef HAVE_PROCESS_VM_READV\n\tnread = process_vm_readv(pid, &local, 1, &remote, 1, 0);\n#endif\n",
+    )
+    .expect("source");
+    let mut package = fixture().package[0].clone();
+    package.not_required.push(NotRequired {
+        probe: "process_vm_readv".to_string(),
+        kind: "guarded".to_string(),
+        source: "src/exec.c".to_string(),
+        line: 2,
+        text: "nread = process_vm_readv(pid, &local, 1, &remote, 1, 0);".to_string(),
+        guard: "#ifdef HAVE_PROCESS_VM_READV".to_string(),
+    });
+    package
+        .verify_not_required(&root)
+        .expect("evidence matches");
+    let mut wrong = package.clone();
+    wrong.not_required[0].line = 1;
+    assert!(wrong.verify_not_required(&root).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn invalid_name_is_rejected() {
     let mut world = fixture();
     world.package[0].name = "Zlib".to_string();
