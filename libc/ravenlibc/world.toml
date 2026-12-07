@@ -138,7 +138,7 @@ optional = false
 stresses = "`getmntent`, `sched_*`"
 configure = []
 flag_notes = {}
-config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set"]
+config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set", "# CONFIG_BLKID is not set", "# CONFIG_FSTYPE is not set", "# CONFIG_NBD_CLIENT is not set"]
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -174,8 +174,8 @@ tarball = "procps_4.0.4.orig.tar.xz"
 needs = ["ncurses"]
 optional = false
 stresses = "`/proc` parsing (absent: graceful failure)"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_malloc_0_nonnull=yes", "ac_cv_func_realloc_0_nonnull=yes"]
+flag_notes = { "ac_cv_func_malloc_0_nonnull=yes" = "platform: gnulib cannot run the cross malloc(0) test and defaults to a replacement that the package does not link; Raven's allocator returns a non-NULL pointer for zero (raven-libc-malloc api_ut.rs malloc_zero_is_non_null_and_too_large_is_enomem), so the cached answer states the tested contract", "ac_cv_func_realloc_0_nonnull=yes" = "platform: same cross test; Raven's realloc of zero returns a minimum block and preserves the pointer (api_ut.rs realloc_zero_returns_a_minimum_block_and_keeps_p)" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -192,8 +192,8 @@ tarball = "psmisc_23.7.orig.tar.xz"
 needs = ["ncurses"]
 optional = false
 stresses = "`fts`, `/proc`"
-configure = []
-flag_notes = {}
+configure = ["ac_cv_func_malloc_0_nonnull=yes", "ac_cv_func_realloc_0_nonnull=yes"]
+flag_notes = { "ac_cv_func_malloc_0_nonnull=yes" = "platform: gnulib cannot run the cross malloc(0) test and defaults to a replacement that is not linked; Raven's allocator returns non-NULL for zero (raven-libc-malloc api_ut.rs malloc_zero_is_non_null_and_too_large_is_enomem)", "ac_cv_func_realloc_0_nonnull=yes" = "platform: same cross test; Raven's realloc of zero returns a minimum block and preserves the pointer (api_ut.rs realloc_zero_returns_a_minimum_block_and_keeps_p)" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -658,7 +658,7 @@ optional = false
 stresses = "`pthread`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["LDFLAGS=-L{dep:zlib}/lib"]
 jobs_make = 4
 tests = "none"
 
@@ -1072,6 +1072,7 @@ n = 58
 name = "libuv"
 tier = 4
 build = "cm"
+host_alias = "linux"
 version = "1.50.0-2"
 url = "http://deb.debian.org/debian/pool/main/libu/libuv1/libuv1_1.50.0.orig.tar.gz"
 sha256 = "ec9de6ecf2a780fd2afb3b007947d2cd57c3bb17f3b9e721a66774980d35cd4d"
@@ -1079,8 +1080,8 @@ tarball = "libuv1_1.50.0.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`epoll`, `eventfd`, `uv_fs_*`, signals"
-configure = ["-DLIBUV_BUILD_SHARED=OFF"]
-flag_notes = { "-DLIBUV_BUILD_SHARED=OFF" = "platform: the gate links the static package; libuv's test and benchmark targets cannot link the shared object statically." }
+configure = ["-DLIBUV_BUILD_SHARED=OFF", "-DBUILD_SHARED_LIBS=OFF"]
+flag_notes = { "-DLIBUV_BUILD_SHARED=OFF" = "platform: the gate links the static package; libuv's test and benchmark targets cannot link the shared object statically.", "-DBUILD_SHARED_LIBS=OFF" = "platform: libuv selects the uv::libuv alias from BUILD_SHARED_LIBS; with LIBUV_BUILD_SHARED=OFF the shared target is absent and the harness default ON makes CMake alias a missing target, so both switches must agree" }
 make_args = []
 cmake_generator = "Unix Makefiles"
 jobs_make = 4
@@ -1415,6 +1416,8 @@ stresses = "`strtod`, `setlocale`, `popen`, `tmpnam`"
 configure = []
 flag_notes = {}
 make_args = []
+install = true
+install_args = ["INSTALL_TOP=$(DESTDIR)/usr"]
 jobs_make = 4
 tests = "none"
 
@@ -1854,8 +1857,8 @@ tarball = "pcre2_10.46.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`malloc`, JIT `mmap`"
-configure = ["-DBUILD_SHARED_LIBS=ON", "-DPCRE2_BUILD_PCRE2GREP=OFF", "-DPCRE2_BUILD_TESTS=OFF"]
-flag_notes = { "-DBUILD_SHARED_LIBS=ON" = "platform: DR-74 shared runtime; pcre2grep and the test suite remain the only executables that need the PIC object set", "-DPCRE2_BUILD_PCRE2GREP=OFF" = "platform: pcre2grep is a test utility whose non-PIC object cannot link into the PIE target; the lighttpd gate needs libpcre2-8, not the grep tool", "-DPCRE2_BUILD_TESTS=OFF" = "platform: the compatibility gate builds the package library, not the upstream test suite" }
+configure = ["-DBUILD_SHARED_LIBS=ON", "-DBUILD_STATIC_LIBS=OFF", "-DPCRE2_BUILD_PCRE2GREP=OFF", "-DPCRE2_BUILD_TESTS=OFF"]
+flag_notes = { "-DBUILD_SHARED_LIBS=ON" = "platform: DR-74 shared runtime; pcre2grep and the test suite remain the only executables that need the PIC object set", "-DBUILD_STATIC_LIBS=OFF" = "platform: pcre2's CMake writes the static and shared variants to the same libpcre2-8.a path, which ninja rejects as a duplicate rule; the dynamic gate needs the shared library only", "-DPCRE2_BUILD_PCRE2GREP=OFF" = "platform: pcre2grep is a test utility whose non-PIC object cannot link into the PIE target; the lighttpd gate needs libpcre2-8, not the grep tool", "-DPCRE2_BUILD_TESTS=OFF" = "platform: the compatibility gate builds the package library, not the upstream test suite" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1873,8 +1876,8 @@ tarball = "readline_8.2.orig.tar.gz"
 needs = ["ncurses"]
 optional = false
 stresses = "`termios`, termcap, signals, locale"
-configure = []
-flag_notes = {}
+configure = ["--with-shared-termcap-library"]
+flag_notes = { "--with-shared-termcap-library" = "platform: readline's support/shobj-conf leaves SHLIB_LIBS empty on FreeBSD, so libreadline.so would be built with undefined tputs/tgetent and no DT_NEEDED for the staged libtinfo; the shared library must record the termcap dependency its objects use" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2269,15 +2272,15 @@ n = 123
 name = "fmt"
 tier = 3
 build = "cm"
-version = "PLACEHOLDER"
-url = "PLACEHOLDER"
-sha256 = "PLACEHOLDER"
-tarball = "PLACEHOLDER"
+version = "11.1.1"
+url = "http://deb.debian.org/debian/pool/main/f/fmtlib/fmtlib_11.1.1+ds1.orig.tar.xz"
+sha256 = "7d8550c9c5fdc4d03d50b55e0697176a19d3f34a3070580fb54e282da1aca555"
+tarball = "fmtlib_11.1.1+ds1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`strtod`, locale"
-configure = []
-flag_notes = {}
+configure = ["-DFMT_TEST=OFF"]
+flag_notes = { "-DFMT_TEST=OFF" = "platform: the Debian +ds repack removes the bundled googletest tree, so fmt's test subdirectory cannot configure; the library is the package row" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2291,11 +2294,11 @@ version = "1:1.15.2+ds-2"
 url = "http://deb.debian.org/debian/pool/main/s/spdlog/spdlog_1.15.2+ds.orig.tar.xz"
 sha256 = "47c34d1efd947b6b81fe514dc772a8fb7c3a781050f7b19c09099575c16f6d5f"
 tarball = "spdlog_1.15.2+ds.orig.tar.xz"
-needs = []
+needs = ["fmt"]
 optional = false
 stresses = "`localtime_r`, `fwrite`"
-configure = []
-flag_notes = {}
+configure = ["-DSPDLOG_FMT_EXTERNAL=ON", "-DSPDLOG_BUILD_TESTS=OFF"]
+flag_notes = { "-DSPDLOG_FMT_EXTERNAL=ON" = "platform: the Debian +ds repack removes the bundled fmt headers; the package uses the separately built fmt library", "-DSPDLOG_BUILD_TESTS=OFF" = "platform: the compatibility gate builds the library, not the upstream test suite removed by the repack" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2605,12 +2608,12 @@ version = "1:2.47.3-0+deb13u1"
 url = "http://deb.debian.org/debian/pool/main/g/git/git_2.47.3.orig.tar.xz"
 sha256 = "9c2eb1250781b3e5bfef098572d07fdf132d67e6c065e4307332ade9819a1501"
 tarball = "git_2.47.3.orig.tar.xz"
-needs = ["zlib", "openssl"]
+needs = ["curl", "expat", "zlib", "openssl"]
 optional = false
 stresses = "`fork`, `exec`, `pipe`, `mmap`, `iconv`, `pthread`, `regex`, `fnmatch`, `utimensat`, `poll`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["LDFLAGS=-L{dep:zlib}/lib -L{dep:openssl}/lib -L{dep:curl}/lib -L{dep:expat}/lib", "CURL_LIBCURL=-L{dep:curl}/lib -lcurl -L{dep:openssl}/lib -lssl -lcrypto -L{dep:zlib}/lib -lz"]
 jobs_make = 4
 tests = "none"
 
@@ -2792,8 +2795,8 @@ tarball = "texinfo_7.1.1.orig.tar.xz"
 needs = ["perl", "ncurses"]
 optional = false
 stresses = "perl, `iconv`, ncurses"
-configure = []
-flag_notes = {}
+configure = ["texinfo_cv_sys_iconv_converts_euc_cn=yes"]
+flag_notes = { "texinfo_cv_sys_iconv_converts_euc_cn=yes" = "platform: the texinfo configure runs a target program to test EUC-CN conversion and aborts under cross compilation; the cached answer is proven by raven-libc-iconv, where EUC-CN resolves to the GB2312 EUC table (charset_ut.rs euc_cn_is_the_gb2312_euc_encoding) and the probe input is ASCII" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -2812,7 +2815,7 @@ optional = false
 stresses = "C++ runtime, locale, `popen`"
 configure = []
 flag_notes = {}
-make_args = []
+make_args = ["GROFFBIN=true"]
 jobs_make = 4
 tests = "none"
 
@@ -3709,6 +3712,7 @@ tarball = "libgpg-error-1.51.tar.bz2"
 needs = []
 optional = false
 stresses = "`iconv`, `pthread`, `gettext`"
+overlay = "ravenbsd-overlay.tar.gz"
 configure = []
 flag_notes = {}
 make_args = []
@@ -3720,6 +3724,7 @@ n = 202
 name = "libmnl"
 tier = 1
 build = "ac"
+host_alias = "linux"
 version = "1.0.5"
 url = "https://www.netfilter.org/projects/libmnl/files/libmnl-1.0.5.tar.bz2"
 sha256 = "274b9b919ef3152bfb3da3a13c950dd60d6e2bcd54230ffeca298d03b40d0525"
