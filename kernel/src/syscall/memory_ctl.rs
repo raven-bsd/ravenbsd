@@ -373,7 +373,7 @@ pub fn protect(frame: &SyscallFrame) -> Result<usize, Errno> {
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
         address_space.protect(addr, len, protection)?
     };
-    deferred.finish();
+    deferred.finish()?;
     Ok(0)
 }
 

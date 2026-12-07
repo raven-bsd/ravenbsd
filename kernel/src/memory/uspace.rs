@@ -210,8 +210,13 @@ pub struct ProtectDeferred {
 
 impl ProtectDeferred {
     /// Flush the range after the caller releases the address-space mutex.
-    pub fn finish(self) {
-        let _ = crate::sched::smp::shootdown::flush_range(self.start, self.len);
+    ///
+    /// Returns the public result for the architecture completion. The page tables and the VMA
+    /// tree already hold the new protection; a failed completion is reported, not hidden and not
+    /// rolled back, because undoing it would need a second shootdown that can fail the same way.
+    pub fn finish(self) -> Result<(), Errno> {
+        let completed = crate::sched::smp::shootdown::flush_range(self.start, self.len);
+        crate::memory::protect_complete::protect_result(completed)
     }
 }
 

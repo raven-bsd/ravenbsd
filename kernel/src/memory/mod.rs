@@ -18,6 +18,7 @@ pub mod paging;
 pub mod program_break;
 #[cfg(target_arch = "x86_64")]
 pub mod program_break_selftest;
+pub mod protect_complete;
 pub mod uspace;
 #[cfg(target_arch = "x86_64")]
 pub mod uspace_selftest;
