@@ -1,0 +1,13 @@
+Reason: platform: libgcov's fork wrapper calls GCC's __builtin_fork, which clang does not provide; fork() is the libc call the builtin expands to and tsystem.h already includes <unistd.h> when the target has a C library
+Class: platform
+--- a/libgcc/libgcov-interface.c
++++ b/libgcc/libgcov-interface.c
+@@ -182,7 +182,7 @@
+ __gcov_fork (void)
+ {
+   pid_t pid;
+-  pid = __builtin_fork ();
++  pid = fork ();
+   if (pid == 0)
+     {
+       __GTHREAD_MUTEX_INIT_FUNCTION (&__gcov_mx);

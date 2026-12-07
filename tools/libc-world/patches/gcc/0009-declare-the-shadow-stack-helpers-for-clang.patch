@@ -1,0 +1,20 @@
+Reason: platform: clang has no CET shadow-stack intrinsics, so the x86gprintrin.h helpers are undeclared; the target ABI has no shadow stack, and a zero stack pointer makes the unwind adjustment a no-op exactly as on a processor without CET
+Class: platform
+--- a/libgcc/config/i386/shadow-stack-unwind.h
++++ b/libgcc/config/i386/shadow-stack-unwind.h
+@@ -26,0 +27,15 @@
++#ifdef __clang__
++/* clang does not provide the CET intrinsics.  Without a shadow stack the
++   stack pointer reads zero, so the adjustment loop below does nothing.  */
++static inline unsigned long long
++_get_ssp (void)
++{
++  return 0;
++}
++static inline void
++_inc_ssp (unsigned int steps)
++{
++  (void) steps;
++}
++#endif
++

@@ -1,0 +1,74 @@
+Reason: platform: clang has no -fbuilding-libgcc, the option GCC uses to describe the target to its runtime libraries, so libgcc's unwinder, soft-float and gcov sources read an undeclared identifier; describe the same x86-64 ABI constants gcc/c-family/c-cppbuiltin.cc emits for this target
+Class: platform
+--- a/gcc/tsystem.h
++++ b/gcc/tsystem.h
+@@ -26,6 +26,11 @@
+ #ifndef GCC_TSYSTEM_H
+ #define GCC_TSYSTEM_H
+ 
++/* RavenBSD: clang has no -fbuilding-libgcc; describe the target here.  */
++#if defined(__clang__) && defined(__x86_64__)
++#include "raven-libgcc-clang.h"
++#endif
++
+ /* System headers (e.g. stdio.h, stdlib.h, unistd.h) sometimes
+    indirectly include getopt.h.  Our -I flags will cause gcc's gnu
+    getopt.h to be included, not the platform's copy.  In the default
+--- /dev/null
++++ b/gcc/raven-libgcc-clang.h
+@@ -0,0 +1,55 @@
++/* RavenBSD: -fbuilding-libgcc for clang on x86-64.
++   Copyright (C) 2026, Bo Maryniuk and RavenBSD contributors
++
++   clang has no -fbuilding-libgcc, the option GCC uses to describe the target
++   to its runtime libraries (gcc/c-family/c-cppbuiltin.cc). The values below are
++   the x86-64 ABI constants those calls emit from gcc/config/i386/i386.h and
++   gcc/defaults.h: DWARF_FRAME_REGISTERS 17, DWARF_CIE_DATA_ALIGNMENT
++   -UNITS_PER_WORD, STACK_POINTER_REGNUM 7, TRAMPOLINE_SIZE 28, no function
++   descriptors, 64-bit _BitInt limbs. Modes the compiler does not name are left
++   to libgcc2.h's own guards.  */
++
++#ifndef RAVEN_LIBGCC_CLANG_H
++#define RAVEN_LIBGCC_CLANG_H
++
++#define __LIBGCC_SF_MANT_DIG__ 24
++#define __LIBGCC_SF_FUNC_EXT__ f
++#define __LIBGCC_SF_EXCESS_PRECISION__ 0
++#define __LIBGCC_SF_EPSILON__ __FLT_EPSILON__
++#define __LIBGCC_SF_MAX__ __FLT_MAX__
++#define __LIBGCC_SF_MIN__ __FLT_MIN__
++#define __LIBGCC_HAS_SF_MODE__ 1
++
++#define __LIBGCC_DF_MANT_DIG__ 53
++#define __LIBGCC_DF_FUNC_EXT__
++#define __LIBGCC_DF_EXCESS_PRECISION__ 0
++#define __LIBGCC_DF_EPSILON__ __DBL_EPSILON__
++#define __LIBGCC_DF_MAX__ __DBL_MAX__
++#define __LIBGCC_DF_MIN__ __DBL_MIN__
++#define __LIBGCC_HAS_DF_MODE__ 1
++
++#define __LIBGCC_XF_MANT_DIG__ 64
++#define __LIBGCC_XF_FUNC_EXT__ l
++#define __LIBGCC_XF_EXCESS_PRECISION__ 0
++#define __LIBGCC_XF_EPSILON__ __LDBL_EPSILON__
++#define __LIBGCC_XF_MAX__ __LDBL_MAX__
++#define __LIBGCC_XF_MIN__ __LDBL_MIN__
++#define __LIBGCC_HAS_XF_MODE__ 1
++
++#define __LIBGCC_HAVE_HWDBL__ 1
++#define __LIBGCC_EH_TABLES_CAN_BE_READ_ONLY__ 1
++#define __LIBGCC_EH_FRAME_SECTION_NAME__ ".eh_frame"
++#define __LIBGCC_TEXT_SECTION_ASM_OP__ "\t.text"
++#define __LIBGCC_INIT_ARRAY_SECTION_ASM_OP__ 1
++#define __LIBGCC_TRAMPOLINE_SIZE__ 28
++#define __LIBGCC_STACK_GROWS_DOWNWARD__ 1
++#define __LIBGCC_DWARF_FRAME_REGISTERS__ 17
++#define __LIBGCC_DWARF_CIE_DATA_ALIGNMENT__ -8
++#define __LIBGCC_EH_RETURN_STACKADJ_RTX__ 1
++#define __LIBGCC_STACK_POINTER_REGNUM__ 7
++#define __LIBGCC_VTABLE_USES_DESCRIPTORS__ 0
++#define __LIBGCC_BITINT_LIMB_WIDTH__ 64
++#define __LIBGCC_BITINT_ORDER__ __ORDER_LITTLE_ENDIAN__
++#define __LIBGCC_HAVE_LIBATOMIC 0
++
++#endif

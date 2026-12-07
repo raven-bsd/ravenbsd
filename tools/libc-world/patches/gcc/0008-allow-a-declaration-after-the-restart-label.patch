@@ -1,0 +1,13 @@
+Reason: platform: clang rejects a declaration directly after a label, which GCC accepts as an extension; an empty statement after the label keeps the restart path unchanged and is the portable spelling of the same control flow
+Class: platform
+--- a/libgcc/unwind-dw2-btree.h
++++ b/libgcc/unwind-dw2-btree.h
+@@ -866,7 +866,7 @@
+   // the read. In the unlikely event that we encounter a concurrent change we
+   // simply restart and try again.
+ 
+-restart:
++restart:;
+   struct btree_node *iter;
+   uintptr_type lock;
+   {
