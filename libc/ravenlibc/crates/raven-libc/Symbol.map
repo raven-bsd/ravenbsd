@@ -243,6 +243,7 @@ RAVEN_1.0 {
 		mkdtemp;
 		mkostemp;
 		mkstemp;
+		mkstemp64;
 		mkstemps;
 		quick_exit;
 		strtod;
@@ -307,6 +308,7 @@ RAVEN_1.0 {
 		tmpfile;
 		tmpfile64;
 		tmpnam;
+		tmpnam_r;
 		vdprintf;
 		vfprintf;
 		vprintf;
@@ -540,6 +542,7 @@ RAVEN_1.0 {
 		# --- compat (C65; generic, x86_64 and aarch64) ---
 		addmntent;
 		utmpxname;
+		tempnam;
 		utmpname;
 		backtrace;
 		backtrace_symbols;

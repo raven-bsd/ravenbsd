@@ -201,6 +201,7 @@ int setvbuf(FILE *__restrict, char *__restrict, int, size_t);
 void setbuf(FILE *__restrict, char *__restrict);
 
 char *tmpnam(char *);
+char *tmpnam_r(char *);
 FILE *tmpfile(void);
 
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
