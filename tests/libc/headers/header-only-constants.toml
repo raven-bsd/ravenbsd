@@ -3367,7 +3367,7 @@ owner = "K601"
 
 [[constant]]
 name = "ENODATA"
-reason = "Linux spelling of the BSD missing-attribute errno; the Raven <errno.h> aliases it to ENOATTR, which has the C36 row."
+reason = "Linux spelling of the BSD missing-attribute errno; <errno.h> provides it only under the documented _RAVEN_COMPAT_ERRNO opt-in, aliased to ENOATTR, which has the C36 row."
 owner = "K601"
 
 [[constant]]
