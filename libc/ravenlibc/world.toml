@@ -1534,8 +1534,8 @@ needs = []
 optional = false
 stresses = "`libc` crate expectations: layouts, constants, `pthread`"
 overlay = "rustc-vendor-windows.tar.gz"
-configure = ["--llvm-config={env:LLVM_CONFIG}", "--set=build.optimized-compiler-builtins=false", "--set=rust.deny-warnings=false"]
-flag_notes = {}
+configure = ["--llvm-config={env:LLVM_CONFIG}", "--disable-lld", "--set=build.optimized-compiler-builtins=false", "--set=rust.deny-warnings=false", "--set=build.bootstrap-cache-path={src}/stage0-cache"]
+flag_notes = { "--disable-lld" = "platform: the Debian dfsg tarball removes the LLVM submodule sources, including src/llvm-project/lld (tarball listing has no src/llvm-project entry); the stage2 host toolchain links with the host gcc and ld, so the rust-lld shipping artifact is the only thing this flag drops, not a libc check." }
 make_args = []
 jobs_make = 4
 tests = "none"
