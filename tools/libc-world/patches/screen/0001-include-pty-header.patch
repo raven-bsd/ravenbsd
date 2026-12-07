@@ -1,4 +1,4 @@
-Reason: platform: screen uses openpty() through an implicit declaration; C99 rejects that, and <pty.h> is the Raven/BSD header that declares it
+Reason: platform: screen calls openpty() without including <pty.h>, the Raven/BSD header that declares it; C99 requires the declaration, and the libc provides the function
 Class: platform
 --- a/pty.c
 +++ b/pty.c
