@@ -9834,17 +9834,6 @@ modified = true
 notes = "K600: the two-line setpgrp body (setpgid(0, 0)) is the musl implementation; the header contract is the musl-derived pid_t setpgrp(void)."
 
 [[import]]
-path = "libc/ravenlibc/crates/raven-libc/src/time/timelocal.rs"
-upstream = "netbsd"
-upstream_path = "lib/libc/time/localtime.c"
-upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
-license = "public-domain"
-tier = "A"
-copied = "2026-12-07"
-modified = true
-notes = "K600: the STD_INSPIRED timelocal definition (tm_isdst = -1 then mktime); the donor file is public domain."
-
-[[import]]
 path = "libc/ravenlibc/crates/raven-libc/src/stdlib/mktemp_legacy.rs"
 upstream = "freebsd"
 upstream_path = "lib/libc/stdio/mktemp.c"
@@ -9854,3 +9843,25 @@ tier = "A"
 copied = "2026-12-07"
 modified = true
 notes = "K600: _mktemp is the deprecated spelling; it forwards to the already-ported mktemp with the same contract."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/string/sigabbrev_np.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/gen/siglist.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the sys_signame abbreviation strings are the donor data; the lookup is by Raven signal number."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/string/sigdescr_np.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/gen/siglist.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the sys_siglist description strings are the donor data; the lookup is by Raven signal number."

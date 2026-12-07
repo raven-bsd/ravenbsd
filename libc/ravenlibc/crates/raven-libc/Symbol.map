@@ -61,6 +61,8 @@ RAVEN_1.0 {
 		strrchr;
 		strsep;
 		strsignal;
+		sigabbrev_np;
+		sigdescr_np;
 		strspn;
 		strstr;
 		strtok;
