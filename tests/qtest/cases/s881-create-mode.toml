@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S881: an explicit creation mode of 0000 survives the IPC open.
+# R01 - the public libc open with mode 0000 creates an inode of mode 0000 (umask 022), and a
+#       second process reads the same mode.
+# R02 - the mode-less runtime caller keeps the documented 0666 default (0644 under umask 022).
+
+name = "s881-create-mode"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/s881-create-mode/build.sh"]
+initfs = "build/fixtures/s881-create-mode/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^s881-create-mode: services ok$'
+
+[[expect]]
+regex = '^s881-create-mode: r01 ok$'
+
+[[expect]]
+regex = '^s881-create-mode: r02 ok$'
+
+[[expect]]
+regex = '^s881-create-mode: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s881-create-mode: fail'

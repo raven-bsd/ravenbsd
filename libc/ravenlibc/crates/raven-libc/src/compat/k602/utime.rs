@@ -59,6 +59,5 @@ pub unsafe extern "C" fn _doprnt(
 /// `setfsuid`: the kernel has no per-process fsuid primitive; refuse rather than change ids.
 #[unsafe(no_mangle)]
 pub extern "C" fn setfsuid(_fsuid: u32) -> u32 {
-    crate::ffi::errno::set_raw(38);
-    u32::MAX
+    crate::ffi::errno::setfsuid_unsupported()
 }

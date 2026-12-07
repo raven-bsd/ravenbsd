@@ -49,3 +49,11 @@ fn h_errno_offset_is_in_range() {
     let offset = h_errno_offset_from_tp();
     assert!(offset.unsigned_abs() < core::mem::size_of::<Pthread>());
 }
+
+#[test]
+fn thread_control_block_readiness_is_recorded() {
+    // A fresh test process has built no TCB, so `errno` must stay in the startup fallback.
+    assert!(!thread_control_block_ready());
+    note_thread_control_block();
+    assert!(thread_control_block_ready());
+}

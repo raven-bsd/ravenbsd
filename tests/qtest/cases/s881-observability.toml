@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S881 observability: `sched_getcpu` must name the executing CPU on SMP (not the old constant
+# zero), `getrusage(RUSAGE_THREAD)` must report real counters or the documented EINVAL, and the
+# self/children rows keep their real fields and exact semantics. Run with RAVEN_QT_SMP=2 and
+# RAVEN_QT_SMP=4; the default x86_64 guest is already -smp 4.
+
+name = "s881-observability"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s881-observability/build.sh"]
+initfs = "build/fixtures/s881-observability/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s881: rusage-thread=(supported [0-9]+ [0-9]+|unsupported errno=22)$'
+
+[[expect]]
+regex = '^s881: rusage-self=ok children=ok maxrss=[0-9]+ selector=einval$'
+
+[[expect]]
+regex = '^s881: getcpu main=0 worker=1$'
+
+[[expect]]
+regex = '^s881: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|s881: .*=fail|s881: .*zero'

@@ -17,6 +17,8 @@ use crate::ipc::{self, SchemeFile, router};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use core::sync::atomic::Ordering;
+
 use raven_abi::errno::Errno;
 use raven_abi::types::fcntl::{GETLK, RDLCK, RecordLock, SETLK, SETLKW, UNLCK, WRLCK};
 use raven_abi::types::{Handle, Rights};
@@ -33,6 +35,14 @@ use crate::usercopy::{copy_from_user, copy_to_user};
 const SEEK_SET: i16 = 0;
 /// `SEEK_END` for `l_whence`.
 const SEEK_END: i16 = 2;
+
+/// BSD `flock` wire command: whole-file lock on the open file description, non-blocking.
+///
+/// This extends the `RECORD_LOCK` command space; the `struct flock` type field selects
+/// `RDLCK`/`WRLCK`, and `UNLCK` releases the description's lock.
+pub const FLOCK: u32 = 8;
+/// BSD `flock` wire command: whole-file lock on the open file description, blocking.
+pub const FLOCKW: u32 = 9;
 
 /// Global lock table.
 static TABLE: Mutex<Table> = Mutex::new(Table::new());
@@ -267,7 +277,7 @@ pub fn record_lock(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let cmd = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-    if !matches!(cmd, GETLK | SETLK | SETLKW) {
+    if !matches!(cmd, GETLK | SETLK | SETLKW | FLOCK | FLOCKW) {
         return Err(Errno::EINVAL);
     }
     let mut raw = [0u8; 32];
@@ -286,6 +296,9 @@ pub fn record_lock(frame: &SyscallFrame) -> Result<usize, Errno> {
     let size = u64::from_le_bytes([
         stat[8], stat[9], stat[10], stat[11], stat[12], stat[13], stat[14], stat[15],
     ]);
+    if matches!(cmd, FLOCK | FLOCKW) {
+        return flock_ofd(&file, ino, &lock, cmd);
+    }
     let owner = caller.id;
     let server = file.server.id;
     let range = resolve_range(&lock, size)?;
@@ -394,6 +407,160 @@ pub fn release_process(owner: u64) {
     table.remove_process(owner);
     drop(table);
     WAIT.wake(0, 0, usize::MAX);
+}
+
+/// One BSD `flock` entry: a whole-file lock owned by an open file description.
+///
+/// The owner is the kernel `SchemeFile` id, so duplicated descriptors share one lock and the
+/// lock survives until the last descriptor is closed. It is never derived from a pid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FlockEntry {
+    ofd: u64,
+    server: u64,
+    ino: u64,
+    kind: i16,
+}
+
+/// The BSD `flock` table. A flat vector is enough: a description holds at most one whole-file
+/// lock per file.
+struct FlockTable {
+    entries: Vec<FlockEntry>,
+}
+
+impl FlockTable {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Whether `kind` on `ofd` conflicts with a lock held by another description.
+    fn conflict(&self, ofd: u64, server: u64, ino: u64, kind: i16) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.ofd != ofd
+                && entry.server == server
+                && entry.ino == ino
+                && (kind == WRLCK || entry.kind == WRLCK)
+        })
+    }
+
+    /// Replace the description's lock on this file with `entry`.
+    fn set(&mut self, entry: FlockEntry) {
+        self.entries.retain(|current| {
+            current.ofd != entry.ofd || current.server != entry.server || current.ino != entry.ino
+        });
+        self.entries.push(entry);
+    }
+
+    /// Drop the description's lock on this file.
+    fn unlock(&mut self, ofd: u64, server: u64, ino: u64) {
+        self.entries
+            .retain(|current| current.ofd != ofd || current.server != server || current.ino != ino);
+    }
+
+    /// Drop every lock the description holds.
+    fn remove_ofd(&mut self, ofd: u64) {
+        self.entries.retain(|entry| entry.ofd != ofd);
+    }
+
+    /// Whether the description still holds any lock.
+    fn has_ofd(&self, ofd: u64) -> bool {
+        self.entries.iter().any(|entry| entry.ofd == ofd)
+    }
+}
+
+/// Global BSD `flock` table.
+static FLOCK_TABLE: Mutex<FlockTable> = Mutex::new(FlockTable::new());
+/// All blocking `flock` waiters; every release wakes them to retry.
+static FLOCK_WAIT: WaitQueue = WaitQueue::new();
+
+/// Try to set or clear a whole-file lock owned by `ofd`.
+fn try_flock(ofd: u64, server: u64, ino: u64, kind: i16) -> bool {
+    let mut table = FLOCK_TABLE.lock();
+    if kind != UNLCK && table.conflict(ofd, server, ino, kind) {
+        return false;
+    }
+    if kind == UNLCK {
+        table.unlock(ofd, server, ino);
+    } else {
+        table.set(FlockEntry {
+            ofd,
+            server,
+            ino,
+            kind,
+        });
+    }
+    drop(table);
+    FLOCK_WAIT.wake(0, 0, usize::MAX);
+    true
+}
+
+/// Apply the descriptor's `flock` request. The file identity and the OFD id are already
+/// resolved, so the lock belongs to the description and not to the calling process.
+fn flock_ofd(
+    file: &Arc<SchemeFile>,
+    ino: u64,
+    lock: &RecordLock,
+    cmd: u32,
+) -> Result<usize, Errno> {
+    let ofd = file.id;
+    let server = file.server.id;
+    if lock.l_type == UNLCK {
+        let _ = try_flock(ofd, server, ino, UNLCK);
+        return Ok(0);
+    }
+    if cmd == FLOCK {
+        if !try_flock(ofd, server, ino, lock.l_type) {
+            return Err(Errno::EWOULDBLOCK);
+        }
+        file.has_flock.store(true, Ordering::Release);
+        return Ok(0);
+    }
+    if try_flock(ofd, server, ino, lock.l_type) {
+        file.has_flock.store(true, Ordering::Release);
+        return Ok(0);
+    }
+    // FreeBSD `lf_setlock`: an upgrade to exclusive first drops the shared lock this owner
+    // holds, otherwise two shared holders upgrading would deadlock.
+    if lock.l_type == WRLCK {
+        let _ = try_flock(ofd, server, ino, UNLCK);
+    }
+    loop {
+        if try_flock(ofd, server, ino, lock.l_type) {
+            file.has_flock.store(true, Ordering::Release);
+            return Ok(0);
+        }
+        let token = sched::begin_block_interruptible()?;
+        if sched::take_kick() {
+            sched::end_block(token);
+            return Err(Errno::EINTR);
+        }
+        let queued = FLOCK_WAIT.enqueue_if(0, 0, || {
+            let table = FLOCK_TABLE.lock();
+            Ok(table.conflict(ofd, server, ino, lock.l_type))
+        })?;
+        if !queued {
+            sched::end_block(token);
+            continue;
+        }
+        let status = sched::block_current();
+        sched::end_block(token);
+        if status == Errno::EINTR.to_ret() {
+            return Err(Errno::EINTR);
+        }
+    }
+}
+
+/// Release every BSD `flock` the open file description holds; called when the last descriptor
+/// for the description closes.
+pub fn release_ofd(ofd: u64) {
+    let mut table = FLOCK_TABLE.lock();
+    if !table.has_ofd(ofd) {
+        return;
+    }
+    table.remove_ofd(ofd);
+    drop(table);
+    FLOCK_WAIT.wake(0, 0, usize::MAX);
 }
 
 #[cfg(test)]

@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S881: BSD flock ownership and lifetime.
+# R01 - an exclusive lock is owned by the open file description, a second description conflicts,
+#       LOCK_NB reports EWOULDBLOCK, a duplicate close does not release it and the last close does.
+# R02 - two shared holders coexist, LOCK_UN releases and a later exclusive LOCK_NB succeeds.
+
+name = "flock-ofd"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/flock-ofd/build.sh"]
+initfs = "build/fixtures/flock-ofd/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^flock-ofd: services ok$'
+
+[[expect]]
+regex = '^flock-ofd: r01 ok$'
+
+[[expect]]
+regex = '^flock-ofd: block ok$'
+
+[[expect]]
+regex = '^flock-ofd: r02 ok$'
+
+[[expect]]
+regex = '^flock-ofd: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|flock-ofd: fail'

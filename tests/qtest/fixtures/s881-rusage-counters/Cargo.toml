@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S881 rusage-counter fixture. It links ravenlibc so the qtest exercises the
+# public C `getrusage`/`fork`/`waitpid` entry points, not a private syscall shim.
+[workspace]
+
+[package]
+name = "raven-s881-rusage"
+version = "0.1.0"
+description = "S881 rusage-counter fixture: real fault and context-switch measurements."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "raven-s881-rusage-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-ipc = { path = "../../../../crates/raven-ipc" }
+raven-libc = { path = "../../../../libc/ravenlibc/crates/raven-libc" }
+raven-libc-abi = { path = "../../../../libc/ravenlibc/crates/raven-libc-abi", default-features = false }
+raven-pager = { path = "../../../../crates/raven-pager" }
+raven-rt = { path = "../../../../userland/rt", default-features = false }
