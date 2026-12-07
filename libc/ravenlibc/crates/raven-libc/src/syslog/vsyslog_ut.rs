@@ -43,3 +43,18 @@ fn vsyslog_r_applies_the_data_mask() {
     assert!(!enabled_in(1 << LOG_ERR, LOG_INFO));
     assert!(!enabled_in(0, LOG_INFO));
 }
+
+#[test]
+fn syslog_data_matches_the_c_header_layout() {
+    use core::mem::{offset_of, size_of};
+    assert_eq!(size_of::<SyslogData>(), 296);
+    assert_eq!(offset_of!(SyslogData, log_version), 0);
+    assert_eq!(offset_of!(SyslogData, log_file), 4);
+    assert_eq!(offset_of!(SyslogData, log_connected), 8);
+    assert_eq!(offset_of!(SyslogData, log_opened), 12);
+    assert_eq!(offset_of!(SyslogData, log_stat), 16);
+    assert_eq!(offset_of!(SyslogData, log_tag), 24);
+    assert_eq!(offset_of!(SyslogData, log_hostname), 32);
+    assert_eq!(offset_of!(SyslogData, log_fac), 288);
+    assert_eq!(offset_of!(SyslogData, log_mask), 292);
+}

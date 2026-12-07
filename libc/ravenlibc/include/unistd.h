@@ -144,6 +144,7 @@ int setgid(gid_t);
 int setegid(gid_t);
 
 char *getlogin(void);
+int setlogin(const char *);
 int getlogin_r(char *, size_t);
 int gethostname(char *, size_t);
 char *ctermid(char *);

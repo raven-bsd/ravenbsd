@@ -574,14 +574,19 @@ RAVEN_1.0 {
 		getttynam;
 		getusershell;
 		getutent;
+		getutid;
 		getutline;
 		getutxent;
 		getutxid;
 		getutxline;
+		getutxuser;
 		grantpt;
 		hasmntopt;
 		humanize_number;
+		login;
 		login_tty;
+		logout;
+		logwtmp;
 		nvis;
 		openpty;
 		pidfile;
@@ -596,7 +601,9 @@ RAVEN_1.0 {
 		setmode;
 		setttyent;
 		setusershell;
+		setlogin;
 		setutent;
+		setutxdb;
 		setutxent;
 		sl_add;
 		sl_find;
@@ -618,6 +625,7 @@ RAVEN_1.0 {
 		svis;
 		unlockpt;
 		unvis;
+		updwtmp;
 		updwtmpx;
 		uuid_compare;
 		uuid_create;
@@ -1135,6 +1143,7 @@ RAVEN_1.0 {
 		mbrtoc32;
 		mbrtoc8;
 		openlog;
+		openlog_r;
 		setlogmask;
 		strfmon;
 		strfmon_l;

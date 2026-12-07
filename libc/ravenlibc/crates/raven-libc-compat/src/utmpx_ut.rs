@@ -48,3 +48,24 @@ fn legacy_utmp_names_match_the_utmpx_stubs() {
 fn updwtmpx_is_a_no_op() {
     updwtmpx(b"/var/run/utmpx", b"line");
 }
+
+#[test]
+fn setutxdb_accepts_the_three_databases_and_rejects_others() {
+    assert!(setutxdb(UTXDB_ACTIVE));
+    assert_eq!(selected_utxdb(), UTXDB_ACTIVE);
+    assert!(setutxdb(UTXDB_LASTLOGIN));
+    assert_eq!(selected_utxdb(), UTXDB_LASTLOGIN);
+    assert!(setutxdb(UTXDB_LOG));
+    assert_eq!(selected_utxdb(), UTXDB_LOG);
+    assert!(!setutxdb(-1));
+    assert!(!setutxdb(3));
+    assert_eq!(selected_utxdb(), UTXDB_LOG);
+}
+
+#[test]
+fn the_utmp_writers_are_stubs_over_the_empty_database() {
+    login(b"line");
+    assert_eq!(logout(b"ttyv0"), 0);
+    logwtmp(b"ttyv0", b"user", b"host");
+    updwtmp(b"/var/log/wtmp", b"record");
+}
