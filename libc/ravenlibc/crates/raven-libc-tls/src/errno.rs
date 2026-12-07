@@ -9,6 +9,27 @@
 
 use crate::tcb::{Pthread, errno_location, errno_offset_from_tp};
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether the process has built a thread control block.
+///
+/// `__raven_init_main_thread` builds the main TCB before any user code runs, and
+/// `pthread_create` builds every later TCB before its thread is started; each thread then has a
+/// valid thread pointer. Until the first TCB exists the process is single-threaded and `errno`
+/// lives in the startup fallback cell, so a caller must not read the thread pointer yet.
+static TCB_READY: AtomicBool = AtomicBool::new(false);
+
+/// Record that [`crate::raw::copy_tls`] built a thread control block.
+pub fn note_thread_control_block() {
+    TCB_READY.store(true, Ordering::Release);
+}
+
+/// Whether a thread control block has been built in this process.
+#[must_use]
+pub fn thread_control_block_ready() -> bool {
+    TCB_READY.load(Ordering::Acquire)
+}
+
 /// The x86-64 `errno` offset from `tp` (the ABI value compilers and C54 assume).
 pub const ERRNO_OFFSET_X86_64: isize = 52;
 
