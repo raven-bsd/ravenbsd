@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1942
+# records: 1947
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -21,6 +21,8 @@ _Unwind_Resume F - all 1 -
 _Unwind_SetGR F - all 1 -
 _Unwind_SetIP F - all 1 -
 __assert_fail F - all 2 -
+__b64_ntop F - all 3 -
+__b64_pton F - all 3 -
 __chk_fail F - all 1 -
 __ctype_get_mb_cur_max F - all 2 -
 __cxa_atexit F - all 1 -
@@ -63,6 +65,8 @@ __xpg_strerror_r F - all 2 -
 _doprnt F - all 2 -
 _exit F - all 0 unistd.h
 _flushlbf F - all 1 stdio_ext.h
+_getlong F - all 1 -
+_getshort F - all 1 -
 _longjmp F - all 1 -
 _mktemp F - all 1 -
 _obstack_begin F - all 3 -
@@ -256,6 +260,7 @@ close_range F - all 1 unistd.h
 closedir F - all 0 dirent.h
 closefrom F - all 1 unistd.h
 closelog F - all 0 syslog.h
+closelog_r F - all 2 -
 cnd_broadcast F - all 0 threads.h
 cnd_destroy F - all 0 threads.h
 cnd_init F - all 0 threads.h

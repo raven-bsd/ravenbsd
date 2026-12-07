@@ -22,6 +22,8 @@ _Unwind_Resume
 _Unwind_SetGR
 _Unwind_SetIP
 __assert_fail
+__b64_ntop
+__b64_pton
 __chk_fail
 __ctype_get_mb_cur_max
 __cxa_atexit
@@ -64,6 +66,8 @@ __xpg_strerror_r
 _doprnt
 _exit
 _flushlbf
+_getlong
+_getshort
 _longjmp
 _mktemp
 _obstack_begin
@@ -257,6 +261,7 @@ close_range
 closedir
 closefrom
 closelog
+closelog_r
 cnd_broadcast
 cnd_destroy
 cnd_init

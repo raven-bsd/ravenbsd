@@ -14,3 +14,16 @@ pub extern "C" fn closelog() {
     cell.clear();
     OPTION.store(0, Ordering::Relaxed);
 }
+
+/// `closelog_r`: reset the caller's `struct syslog_data`.
+///
+/// # Safety
+/// `data` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn closelog_r(data: *mut super::SyslogData) {
+    if data.is_null() {
+        return;
+    }
+    // SAFETY: the caller's writable syslog_data.
+    super::close_r(unsafe { &mut *data });
+}

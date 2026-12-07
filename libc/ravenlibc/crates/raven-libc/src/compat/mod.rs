@@ -171,7 +171,11 @@ pub mod addmntent;
 pub mod auth_hostok;
 pub mod auth_timeok;
 pub mod b64_ntop;
+#[path = "__b64_ntop.rs"]
+pub mod b64_ntop_internal;
 pub mod b64_pton;
+#[path = "__b64_pton.rs"]
+pub mod b64_pton_internal;
 pub mod backtrace;
 pub mod backtrace_symbols;
 pub mod backtrace_symbols_fd;
@@ -205,10 +209,14 @@ pub mod fparseln;
 pub mod getbsize;
 pub mod getcap_state;
 pub mod getdomainname;
+#[path = "_getlong.rs"]
+pub mod getlong;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
 pub mod getpeerucred;
+#[path = "_getshort.rs"]
+pub mod getshort;
 pub mod gettid;
 pub mod getttyent;
 pub mod getttynam;

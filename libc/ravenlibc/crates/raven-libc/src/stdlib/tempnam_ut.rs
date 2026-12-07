@@ -2,6 +2,8 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! `tempnam` path construction and collision loop tests.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use super::*;
 
 fn taken(prefix: &[u8]) -> impl FnMut(&[u8]) -> Result<bool, raven_libc_platform::Errno> + '_ {

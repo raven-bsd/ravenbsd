@@ -1133,6 +1133,7 @@ RAVEN_1.0 {
 		catgets;
 		catopen;
 		closelog;
+		closelog_r;
 		dirname;
 		fmtmsg;
 		hcreate;
@@ -1503,6 +1504,7 @@ RAVEN_1.0 {
 		herror;
 		hstrerror;
 		# --- netdb codec ---
+		__b64_ntop;
 		b64_ntop;
 		dn_expand;
 		dn_skipname;
@@ -1984,6 +1986,8 @@ RAVEN_1.0 {
 		ntp_adjtime;
 		settimeofday;
 		# --- BSD domain name (K600 sudo fix) ---
+		_getlong;
+		_getshort;
 		getdomainname;
 		# --- K621 allocation/advice aliases ---
 		fallocate64;
@@ -2010,6 +2014,7 @@ RAVEN_1.0 {
 		auth_hostok;
 		auth_timeok;
 		adjtime;
+		__b64_pton;
 		b64_pton;
 		getdtablecount;
 		malloc_conceal;
