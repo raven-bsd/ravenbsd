@@ -84,6 +84,8 @@ long strtol (const char *__restrict, char **__restrict, int);
 unsigned long strtoul (const char *__restrict, char **__restrict, int);
 long long strtoll (const char *__restrict, char **__restrict, int);
 unsigned long long strtoull (const char *__restrict, char **__restrict, int);
+long long strtoq (const char *, char **, int);
+unsigned long long strtouq (const char *, char **, int);
 
 float strtof_l (const char *__restrict, char **__restrict, locale_t);
 double strtod_l (const char *__restrict, char **__restrict, locale_t);

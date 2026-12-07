@@ -253,9 +253,11 @@ RAVEN_1.0 {
 		strtold;
 		strtold_l;
 		strtoll;
+		strtoq;
 		strtoll_l;
 		strtoul;
 		strtoull;
+		strtouq;
 		strtoull_l;
 		strtoumax;
 		warn;
@@ -296,6 +298,7 @@ RAVEN_1.0 {
 		getdelim;
 		getline;
 		getpass;
+		getpassphrase;
 		gets;
 		pclose;
 		popen;

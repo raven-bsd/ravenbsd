@@ -12,6 +12,7 @@ pub(crate) mod ext_support;
 pub(crate) mod file;
 pub(crate) mod fmtcheck;
 pub(crate) mod getpass;
+pub(crate) mod getpassphrase;
 pub(crate) mod gets;
 pub(crate) mod mkstemps;
 pub(crate) mod open_wmemstream;

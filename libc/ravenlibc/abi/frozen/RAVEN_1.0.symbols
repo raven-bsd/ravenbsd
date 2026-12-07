@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1947
+# records: 1950
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -683,6 +683,7 @@ getopt_long_only F - all 1 getopt.h
 getpagesize F - all 1 unistd.h
 getpagesizes F - all 1 -
 getpass F - all 1 unistd.h
+getpassphrase F - all 2 -
 getpayload F - all 3 -
 getpayloadf F - all 3 -
 getpeereid F - all 2 -
@@ -1663,10 +1664,12 @@ strtold_l F - all 1 -
 strtoll F - all 0 stdlib.h
 strtoll_l F - all 1 -
 strtonum F - all 1 -
+strtoq F - all 1 stdlib.h
 strtoul F - all 0 stdlib.h
 strtoull F - all 0 stdlib.h
 strtoull_l F - all 1 -
 strtoumax F - all 0 inttypes.h
+strtouq F - all 1 stdlib.h
 strunvis F - all 2 -
 strunvisx F - all 2 -
 strverscmp F - all 1 string.h

@@ -684,6 +684,7 @@ getopt_long_only
 getpagesize
 getpagesizes
 getpass
+getpassphrase
 getpayload
 getpayloadf
 getpeereid
@@ -1664,10 +1665,12 @@ strtold_l
 strtoll
 strtoll_l
 strtonum
+strtoq
 strtoul
 strtoull
 strtoull_l
 strtoumax
+strtouq
 strunvis
 strunvisx
 strverscmp
