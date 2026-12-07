@@ -65,9 +65,6 @@ fn flock_apply(fd: c_int, operation: c_int) -> Result<(), Errno> {
     } else {
         return Err(Errno::EBADF);
     };
-    if kind == UNLCK {
-        return Ok(());
-    }
     let command = if kind != UNLCK && operation & LOCK_NB == 0 {
         FLOCKW
     } else {
