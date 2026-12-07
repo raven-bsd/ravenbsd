@@ -421,3 +421,22 @@ fn a_config_log_yes_pair_becomes_a_probe_yes_line() {
     let yes = super::config_yes_lines(text);
     assert_eq!(yes, "checking for getrusage... yes\n");
 }
+
+#[test]
+fn a_pure_python_install_uses_the_build_host_interpreter() {
+    let temp = TempDir::new("py-step-path");
+    let bin = temp.join("host-python/3.13.5/bin");
+    fs::create_dir_all(&bin).expect("bin dir");
+    // `py` installs pure Python with the build host interpreter: the staged
+    // native interpreters serve configure version probes and may lack the
+    // stdlib modules (`_bz2`) and setuptools that a setup.py install needs.
+    assert_eq!(
+        step_path("py", temp.path(), "/usr/bin:/bin"),
+        "/usr/bin:/bin"
+    );
+    // Every other builder keeps the staged interpreter ahead of the host tools.
+    assert_eq!(
+        step_path("ac", temp.path(), "/usr/bin:/bin"),
+        format!("{}:/usr/bin:/bin", bin.display())
+    );
+}

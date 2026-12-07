@@ -1478,6 +1478,21 @@ fn host_python_bins(out: &Path) -> Vec<String> {
     bins
 }
 
+/// The step `PATH`: the staged native interpreters first, then the build host tools.
+///
+/// A `py` row installs pure Python with the build host interpreter, so it takes the host
+/// tools alone. The staged interpreter exists for configure probes that demand a
+/// same-version CPython; it need not carry the stdlib extension modules (`_bz2`) or
+/// setuptools that an upstream `setup.py install` requires.
+fn step_path(build: &str, out: &Path, tool_path: &str) -> String {
+    let mut parts = Vec::new();
+    if build != "py" {
+        parts = host_python_bins(out);
+    }
+    parts.push(tool_path.to_string());
+    parts.join(":")
+}
+
 fn step_environment(
     package: &Package,
     options: &BuildOptions,
@@ -1537,11 +1552,10 @@ fn step_environment(
         })
         .collect();
     let mut env = vec![
-        ("PATH".to_string(), {
-            let mut parts = host_python_bins(&options.out);
-            parts.push(tools.path.clone());
-            parts.join(":")
-        }),
+        (
+            "PATH".to_string(),
+            step_path(&package.build, &options.out, &tools.path),
+        ),
         ("CC".to_string(), ctx.wrapper.display().to_string()),
         ("CXX".to_string(), ctx.cxx_wrapper.display().to_string()),
         (
