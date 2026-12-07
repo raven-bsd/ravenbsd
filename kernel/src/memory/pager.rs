@@ -9,6 +9,8 @@
 
 #![cfg(target_arch = "x86_64")]
 
+use core::sync::atomic::Ordering;
+
 use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
@@ -24,9 +26,20 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
     let object = fault.object;
     let page = fault.page;
     match object.begin_page_in(page) {
-        PageIn::Present => map(process, fault.cr2),
-        PageIn::Failed => false,
+        PageIn::Present => {
+            // The page became present before this caller owned a PageIn: the fault needed no
+            // object I/O, so it is a minor fault (NetBSD `uvm_fault_lower` present-page path).
+            process.usage.minflt.fetch_add(1, Ordering::AcqRel);
+            map(process, fault.cr2)
+        }
+        // Every remaining outcome attempts or waits on pager I/O; NetBSD `uvm_fault_lower_io`
+        // increments `ru_majflt` at that point, before the object get.
+        PageIn::Failed => {
+            process.usage.majflt.fetch_add(1, Ordering::AcqRel);
+            false
+        }
         PageIn::Wait => {
+            process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             if wait_page(&object, page) {
                 map(process, fault.cr2)
             } else {
@@ -34,6 +47,7 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             }
         }
         PageIn::Send => {
+            process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             let result = crate::ipc::router::pager_call(process, &object, page, PAGE_IN);
             match result {
                 Ok(0) if object.page_ready(page) => map(process, fault.cr2),

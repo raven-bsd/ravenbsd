@@ -606,7 +606,7 @@ pub fn start() -> ! {
     );
     {
         let _guard = sync::critical();
-        schedule_locked();
+        schedule_locked(SwitchReason::Involuntary);
     }
     idle::run()
 }
@@ -691,12 +691,23 @@ fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> A
     }
 }
 
+/// Why the outgoing thread left the CPU.
+///
+/// Mirrors FreeBSD `mi_switch`'s `SW_VOL`/`SW_INVOL` choice: a thread that blocks or yields is
+/// voluntary, a thread the timer/IPI preempts is involuntary. The counters are per process, the
+/// same accounting NetBSD keeps in `l_ru.ru_nvcsw`/`l_ru.ru_nivcsw` and rolls up on read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchReason {
+    Voluntary,
+    Involuntary,
+}
+
 /// Pick the next thread on this CPU and switch to it.
 ///
 /// Must be called inside a critical section. The per-CPU slot lock is released before the switch;
 /// the caller's critical guard stays live on the outgoing stack (and its depth is transferred to
 /// the incoming thread by `context::switch`).
-fn schedule_locked() {
+fn schedule_locked(reason: SwitchReason) {
     let cpu = this_cpu();
     let mut first_user: Option<(usize, u64, u32)> = None;
     let (from, to) = {
@@ -733,6 +744,13 @@ fn schedule_locked() {
         if Arc::ptr_eq(&next, &current) {
             current.set_state(ThreadState::Running);
             return;
+        }
+        if !current.idle {
+            let counter = match reason {
+                SwitchReason::Voluntary => &current.process.usage.nvcsw,
+                SwitchReason::Involuntary => &current.process.usage.nivcsw,
+            };
+            counter.fetch_add(1, Ordering::AcqRel);
         }
         next.set_state(ThreadState::Running);
         next.slice_ticks.store(SLICE_TICKS, Ordering::Relaxed);
@@ -882,7 +900,7 @@ fn preempt_if_needed() {
         return;
     }
     let _guard = sync::critical();
-    schedule_locked();
+    schedule_locked(SwitchReason::Involuntary);
 }
 
 /// True when a reschedule was requested on this CPU.
@@ -908,7 +926,7 @@ pub fn yield_now() {
         return;
     }
     let _guard = sync::critical();
-    schedule_locked();
+    schedule_locked(SwitchReason::Voluntary);
 }
 
 /// Sleep until the monotonic `deadline`; returns 0 or `-ETIMEDOUT`.
@@ -1011,7 +1029,7 @@ pub fn sleep_until(deadline: u64) -> isize {
     // stack can never be dropped. The scheduler keeps the thread alive through the parked
     // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
     drop(current);
-    schedule_locked();
+    schedule_locked(SwitchReason::Voluntary);
     let Some(current) = current_thread() else {
         return 0;
     };
@@ -1262,7 +1280,7 @@ pub fn block_current() -> isize {
     // stack can never be dropped. The scheduler keeps the thread alive through the parked
     // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
     drop(current);
-    schedule_locked();
+    schedule_locked(SwitchReason::Voluntary);
     let Some(current) = current_thread() else {
         return 0;
     };

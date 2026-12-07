@@ -815,6 +815,53 @@ pub fn command_from_argv(argv: &[alloc::vec::Vec<u8>], path: &[u8]) -> String {
 }
 
 /// A process.
+/// Per-process resource counters reported through `getrusage(2)`.
+///
+/// Boxed in [`Process`] for the same reason FreeBSD keeps the equivalent accounting in the
+/// heap-allocated `struct proc`: the create path builds `Process` as a stack temporary, and the
+/// compile-time bound below pins that stack frame. The counters are updated from fault and
+/// scheduler paths on every CPU, so each field is atomic.
+pub struct UsageCounters {
+    /// Minor (no I/O) page faults (`l_ru.ru_minflt`).
+    pub minflt: AtomicU64,
+    /// Major (I/O) page faults (`l_ru.ru_majflt`).
+    pub majflt: AtomicU64,
+    /// Voluntary context switches (`l_ru.ru_nvcsw`).
+    pub nvcsw: AtomicU64,
+    /// Involuntary context switches (`l_ru.ru_nivcsw`).
+    pub nivcsw: AtomicU64,
+    /// Reaped children's minor faults, rolled up for `RUSAGE_CHILDREN`.
+    pub child_minflt: AtomicU64,
+    /// Reaped children's major faults, rolled up for `RUSAGE_CHILDREN`.
+    pub child_majflt: AtomicU64,
+    /// Reaped children's voluntary context switches.
+    pub child_nvcsw: AtomicU64,
+    /// Reaped children's involuntary context switches.
+    pub child_nivcsw: AtomicU64,
+}
+
+impl UsageCounters {
+    /// Zeroed counters for a new process.
+    pub const fn new() -> Self {
+        Self {
+            minflt: AtomicU64::new(0),
+            majflt: AtomicU64::new(0),
+            nvcsw: AtomicU64::new(0),
+            nivcsw: AtomicU64::new(0),
+            child_minflt: AtomicU64::new(0),
+            child_majflt: AtomicU64::new(0),
+            child_nvcsw: AtomicU64::new(0),
+            child_nivcsw: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Default for UsageCounters {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct Process {
     /// Process id (PID 1 for the first process).
     pub id: u64,
@@ -950,6 +997,8 @@ pub struct Process {
     pub maxrss_bytes: AtomicU64,
     /// Maximum resident user pages of any reaped child, in bytes.
     pub child_maxrss_bytes: AtomicU64,
+    /// Fault and context-switch counters reported by `getrusage(2)`.
+    pub usage: alloc::boxed::Box<UsageCounters>,
 }
 
 impl Process {
@@ -1269,6 +1318,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         child_user_ns: AtomicU64::new(0),
         maxrss_bytes: AtomicU64::new(0),
         child_maxrss_bytes: AtomicU64::new(0),
+        usage: alloc::boxed::Box::new(UsageCounters::new()),
     }))
 }
 
@@ -1366,6 +1416,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         child_user_ns: AtomicU64::new(0),
         maxrss_bytes: AtomicU64::new(0),
         child_maxrss_bytes: AtomicU64::new(0),
+        usage: alloc::boxed::Box::new(UsageCounters::new()),
     });
     handle::install_initial(&mut process.handles.lock(), &process, false)?;
     register_pid(&process);
@@ -1444,6 +1495,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         child_user_ns: AtomicU64::new(0),
         maxrss_bytes: AtomicU64::new(0),
         child_maxrss_bytes: AtomicU64::new(0),
+        usage: alloc::boxed::Box::new(UsageCounters::new()),
     })
 }
 
@@ -2095,6 +2147,29 @@ pub fn reap_pid(process: &Process) -> Result<(), Errno> {
     if process.reaped.swap(true, Ordering::AcqRel) {
         return Err(Errno::ECHILD);
     }
+    // FreeBSD `kern_wait4` folds the reaped child's `p_ru` into the parent's `p_cru` before it
+    // reports the status, so a `getrusage(RUSAGE_CHILDREN)` immediately after `wait` sees it.
+    // The exit notification queue only orders the parent's wakeup; the resource roll-up belongs
+    // to the reap, which is exactly once per child.
+    let ppid = process.ids.lock().ppid;
+    if let Some(parent) = lookup_pid(ppid) {
+        parent.usage.child_minflt.fetch_add(
+            process.usage.minflt.load(Ordering::Acquire),
+            Ordering::AcqRel,
+        );
+        parent.usage.child_majflt.fetch_add(
+            process.usage.majflt.load(Ordering::Acquire),
+            Ordering::AcqRel,
+        );
+        parent.usage.child_nvcsw.fetch_add(
+            process.usage.nvcsw.load(Ordering::Acquire),
+            Ordering::AcqRel,
+        );
+        parent.usage.child_nivcsw.fetch_add(
+            process.usage.nivcsw.load(Ordering::Acquire),
+            Ordering::AcqRel,
+        );
+    }
     ZOMBIES.lock().retain(|zombie| zombie.id != process.id);
     unregister_pid(process.id);
     Ok(())
@@ -2288,6 +2363,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         child_user_ns: AtomicU64::new(0),
         maxrss_bytes: AtomicU64::new(0),
         child_maxrss_bytes: AtomicU64::new(0),
+        usage: alloc::boxed::Box::new(UsageCounters::new()),
     });
     handle::install_initial(&mut process.handles.lock(), &process, true)
         .map_err(ProcessError::Handle)?;
@@ -3728,7 +3804,7 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
             Some(address_space) => {
                 crate::sched::smp::percpu::note_page_fault_phase(4);
                 match address_space.resolve_fault(cr2, write) {
-                    Ok(range) => (Ok(()), range),
+                    Ok((range, minor)) => (Ok(minor), range),
                     Err(error) => (Err(error), None),
                 }
             }
@@ -3749,7 +3825,16 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
     };
     crate::sched::smp::percpu::note_page_fault_phase(5);
     match outcome {
-        Ok(()) => true,
+        // `minor` is set by the address space only when the fault installed or made accessible a
+        // page without object I/O (zero fill, present object page, or a COW/private copy):
+        // NetBSD `uvmfault_anonget`/case-2 increments `ru_minflt` at exactly this success point.
+        // A stale translation that only needed a shootdown is not a fault the donor counts.
+        Ok(minor) => {
+            if minor {
+                process.usage.minflt.fetch_add(1, Ordering::AcqRel);
+            }
+            true
+        }
         #[cfg(target_arch = "x86_64")]
         Err(crate::memory::uspace::FaultError::Pager(fault)) => {
             crate::sched::smp::percpu::note_page_fault_phase(6);

@@ -2084,19 +2084,27 @@ pub fn getrusage(frame: &SyscallFrame) -> Result<usize, Errno> {
     if count != 8 {
         return Err(Errno::EINVAL);
     }
-    let (user, system, maxrss) = match who {
+    let (user, system, maxrss, minflt, majflt, nvcsw, nivcsw) = match who {
         0 => {
             caller.update_maxrss();
             (
                 caller.user_ns.load(Ordering::Acquire),
                 caller.system_ns.load(Ordering::Acquire),
                 caller.maxrss_bytes.load(Ordering::Acquire),
+                caller.usage.minflt.load(Ordering::Acquire),
+                caller.usage.majflt.load(Ordering::Acquire),
+                caller.usage.nvcsw.load(Ordering::Acquire),
+                caller.usage.nivcsw.load(Ordering::Acquire),
             )
         }
         -1 => (
             caller.child_user_ns.load(Ordering::Acquire),
             caller.child_system_ns.load(Ordering::Acquire),
             caller.child_maxrss_bytes.load(Ordering::Acquire),
+            caller.usage.child_minflt.load(Ordering::Acquire),
+            caller.usage.child_majflt.load(Ordering::Acquire),
+            caller.usage.child_nvcsw.load(Ordering::Acquire),
+            caller.usage.child_nivcsw.load(Ordering::Acquire),
         ),
         // RUSAGE_THREAD (1) and every unknown selector have no per-thread `td_ru`/`lwp_ru`
         // accounting in Raven, so the documented unsupported-selector answer is EINVAL. Never
@@ -2104,7 +2112,16 @@ pub fn getrusage(frame: &SyscallFrame) -> Result<usize, Errno> {
         _ => return Err(Errno::EINVAL),
     };
     let destination = UserSlice::new(frame.rsi, 64)?;
-    let values = [user, system, maxrss, 0, 0, 0, 0, caller.start_ns];
+    let values = [
+        user,
+        system,
+        maxrss,
+        minflt,
+        majflt,
+        nvcsw,
+        nivcsw,
+        caller.start_ns,
+    ];
     let mut bytes = [0u8; 64];
     for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
         chunk.copy_from_slice(&value.to_le_bytes());
