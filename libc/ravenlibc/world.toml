@@ -2829,8 +2829,8 @@ needs = []
 optional = false
 stresses = "C++ runtime, locale, `popen`"
 configure = []
-flag_notes = {}
-make_args = ["GROFFBIN=true"]
+flag_notes = { "GROFFBIN=true" = "platform: the freshly built target groff cannot run on the host during a cross build; the documentation formatting steps are skipped, the programs and fonts are built" }
+make_args = ["GROFFBIN=true", "DOC_GROFF=true", "PDFROFF=true"]
 jobs_make = 4
 tests = "none"
 
