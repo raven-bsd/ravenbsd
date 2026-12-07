@@ -30,6 +30,13 @@ pub(crate) fn set_platform(e: raven_libc_platform::Errno) {
     CELL.store(i32::from(e.0), Ordering::Relaxed);
 }
 
+/// The result of `setfsuid` on this kernel: there is no per-process fsuid primitive, so the call
+/// refuses and reports the unsupported operation (`u32::MAX`, the unchanged id).
+pub(crate) fn setfsuid_unsupported() -> u32 {
+    set_raw(38);
+    u32::MAX
+}
+
 /// The current `errno` value.
 #[must_use]
 pub(crate) fn get() -> i32 {

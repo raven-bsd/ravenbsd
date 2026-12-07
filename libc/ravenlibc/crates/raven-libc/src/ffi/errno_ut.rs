@@ -71,3 +71,19 @@ fn c_errno_is_per_thread() {
         "two threads returned the same errno address"
     );
 }
+
+#[test]
+fn setfsuid_unsupported_reports_enosys() {
+    let _guard = crate::ffi::TestLock::acquire();
+    set_raw(0);
+    assert_eq!(
+        setfsuid_unsupported(),
+        u32::MAX,
+        "the refused call reports failure"
+    );
+    assert_eq!(
+        get(),
+        78,
+        "the unsupported path reports ENOSYS, not ENOTSOCK"
+    );
+}
