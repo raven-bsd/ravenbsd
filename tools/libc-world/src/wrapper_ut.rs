@@ -20,16 +20,17 @@ COMMON="--target=$TRIPLE --sysroot=$SYSROOT -D__ravenbsd__=1 -D__unix__=1 -D__un
 LINKER=-fuse-ld=lld
 LINKCOMMON="$COMMON --target=$LINKTRIPLE"
 ASCOMMON="--target=$TRIPLE --sysroot=$SYSROOT"
-mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0
+mode=link; mflag=0; shared=0; partial=0; is_asm=0; asm_lang=; OUT=a.out; MF=; prev=; pthread=0
 case "$1" in
   -print-multi-os-directory|-print-multiarch) printf '.\n'; exit 0 ;;
 esac
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then OUT=$a; fi
-  if [ "$prev" = "-x" ] && [ "$a" = "assembler" ]; then is_asm=1; fi
+  if [ "$prev" = "-x" ] && [ "$a" = "assembler" ]; then is_asm=1; asm_lang=assembler; fi
   if [ "$prev" = "-MF" ]; then MF=$a; fi
   case $a in
-    *.s|*.S) if [ "$prev" != "-o" ] && [ "${a#-}" = "$a" ]; then is_asm=1; fi ;;
+    *.s) if [ "$prev" != "-o" ] && [ "${a#-}" = "$a" ]; then is_asm=1; asm_lang=assembler; fi ;;
+    *.S) if [ "$prev" != "-o" ] && [ "${a#-}" = "$a" ]; then is_asm=1; asm_lang=assembler-with-cpp; fi ;;
     -c|-S|-E) mode=compile ;;
     -M|-MM) mode=compile; mflag=1 ;;
     -MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;
@@ -87,7 +88,8 @@ if [ "$mode" = compile ]; then
       set -- "$@" "$a"
       i=$((i+1))
     done
-    exec clang $ASCOMMON -x assembler "$@"
+    if [ -n "$asm_lang" ]; then exec clang $ASCOMMON -x "$asm_lang" "$@"; fi
+    exec clang $ASCOMMON "$@"
   fi
   if [ "$mflag" = 0 ] && [ -n "$LOG" ]; then
     mkdir -p "$LOG/deps"
@@ -707,6 +709,23 @@ fn an_assembly_output_name_is_not_an_assembly_input() {
     );
     assert!(args.contains(&"-D__ravenbsd__=1".to_string()), "{args:?}");
     assert!(args.contains(&"-S".to_string()));
+}
+
+#[test]
+fn a_preprocessed_assembly_input_is_preprocessed() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm-cpp");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(&temp, &["-c", "blake3.S", "-o", "blake3.o"]);
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-x" && pair[1] == "assembler-with-cpp"),
+        "{args:?}"
+    );
 }
 
 #[test]

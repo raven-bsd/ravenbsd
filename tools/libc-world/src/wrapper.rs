@@ -143,16 +143,17 @@ fi
          LINKER=-fuse-ld=lld\n\
          LINKCOMMON=\"$COMMON --target=$LINKTRIPLE\"\n\
          ASCOMMON=\"--target=$TRIPLE --sysroot=$SYSROOT{pic}\"\n\
-         mode=link; mflag=0; shared=0; partial=0; is_asm=0; OUT=a.out; MF=; prev=; pthread=0\n\
+         mode=link; mflag=0; shared=0; partial=0; is_asm=0; asm_lang=; OUT=a.out; MF=; prev=; pthread=0\n\
          case \"$1\" in\n\
          \x20\x20-print-multi-os-directory|-print-multiarch) printf '.\\n'; exit 0 ;;\n\
          esac\n\
          for a in \"$@\"; do\n\
          \x20\x20if [ \"$prev\" = \"-o\" ]; then OUT=$a; fi\n\
-         \x20\x20if [ \"$prev\" = \"-x\" ] && [ \"$a\" = \"assembler\" ]; then is_asm=1; fi\n\
+         \x20\x20if [ \"$prev\" = \"-x\" ] && [ \"$a\" = \"assembler\" ]; then is_asm=1; asm_lang=assembler; fi\n\
          \x20\x20if [ \"$prev\" = \"-MF\" ]; then MF=$a; fi\n\
          \x20\x20case $a in\n\
-         \x20\x20\x20\x20*.s|*.S) if [ \"$prev\" != \"-o\" ] && [ \"${{a#-}}\" = \"$a\" ]; then is_asm=1; fi ;;\n\
+         \x20\x20\x20\x20*.s) if [ \"$prev\" != \"-o\" ] && [ \"${{a#-}}\" = \"$a\" ]; then is_asm=1; asm_lang=assembler; fi ;;\n\
+         \x20\x20\x20\x20*.S) if [ \"$prev\" != \"-o\" ] && [ \"${{a#-}}\" = \"$a\" ]; then is_asm=1; asm_lang=assembler-with-cpp; fi ;;\n\
          \x20\x20\x20\x20-c|-S|-E) mode=compile ;;\n\
          \x20\x20\x20\x20-M|-MM) mode=compile; mflag=1 ;;\n\
          \x20\x20\x20\x20-MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;\n\
@@ -210,7 +211,8 @@ fi
          \x20\x20\x20\x20\x20\x20set -- \"$@\" \"$a\"\n\
          \x20\x20\x20\x20\x20\x20i=$((i+1))\n\
          \x20\x20\x20\x20done\n\
-         \x20\x20\x20\x20exec clang $ASCOMMON -x assembler \"$@\"\n\
+         \x20\x20\x20\x20if [ -n \"$asm_lang\" ]; then exec clang $ASCOMMON -x \"$asm_lang\" \"$@\"; fi\n\
+         \x20\x20\x20\x20exec clang $ASCOMMON \"$@\"\n\
          \x20\x20fi\n\
          \x20\x20if [ \"$mflag\" = 0 ] && [ -n \"$LOG\" ]; then\n\
          \x20\x20\x20\x20mkdir -p \"$LOG/deps\"\n\
