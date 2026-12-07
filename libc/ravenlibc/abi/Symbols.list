@@ -1455,6 +1455,7 @@ setpassent
 setpayload
 setpayloadsig
 setpgid
+setpgrp
 setpriority
 setproctitle
 setproctitle_fast
