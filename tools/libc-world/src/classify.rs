@@ -21,6 +21,23 @@ pub struct StepLog {
     pub text: String,
 }
 
+/// Whether the build steps did no work.
+///
+/// A top-level `make: Nothing to be done for 'all'` means the build system had no
+/// target: configure may have disabled every library (readline on an unknown OS) and
+/// the install installs nothing. Exit 0 alone must not count as a build. Sub-make
+/// lines (`make[1]: ...`) are not flagged: they occur inside healthy builds.
+#[must_use]
+pub fn no_op_build(logs: &[StepLog]) -> bool {
+    logs.iter().any(|log| {
+        matches!(log.name.as_str(), "make" | "install")
+            && log
+                .text
+                .lines()
+                .any(|line| line.trim_start().starts_with("make: Nothing to be done for"))
+    })
+}
+
 /// The names the classifier may use from the C33 census.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SymbolIndex {

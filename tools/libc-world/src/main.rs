@@ -1262,6 +1262,13 @@ fn build_one(
                 detail: "step failed without a classifier match".to_string(),
             });
         }
+    } else if classify::no_op_build(&logs) {
+        result.status = "failed".to_string();
+        result.failure = Some(libc_world::model::Failure {
+            class: "noop-build".to_string(),
+            detail: "the make/install step reported nothing to be done; no target build occurred"
+                .to_string(),
+        });
     } else {
         result.status = "built".to_string();
         if let Some(classified) = classified {

@@ -314,3 +314,43 @@ fn a_platform_detail_does_not_override_a_symbol() {
     assert_eq!(value.class, "missing-symbol");
     assert!(value.findings.contains_key("platform"));
 }
+
+#[test]
+fn a_top_level_noop_make_is_not_a_build() {
+    let logs = vec![StepLog {
+        name: "make".to_string(),
+        exit: Some(0),
+        text: "make: Nothing to be done for 'all'.\n".to_string(),
+    }];
+    assert!(no_op_build(&logs));
+}
+
+#[test]
+fn a_subdirectory_noop_inside_a_real_build_is_not_flagged() {
+    let logs = vec![StepLog {
+        name: "make".to_string(),
+        exit: Some(0),
+        text: "make[1]: Entering directory '/w/doc'\nmake[1]: Nothing to be done for 'all'.\n".to_string(),
+    }];
+    assert!(!no_op_build(&logs));
+}
+
+#[test]
+fn a_noop_install_is_not_a_build() {
+    let logs = vec![StepLog {
+        name: "install".to_string(),
+        exit: Some(0),
+        text: "make: Nothing to be done for 'install'.\n".to_string(),
+    }];
+    assert!(no_op_build(&logs));
+}
+
+#[test]
+fn a_noop_line_outside_a_build_step_is_not_flagged() {
+    let logs = vec![StepLog {
+        name: "configure".to_string(),
+        exit: Some(0),
+        text: "make: Nothing to be done for 'all'.\n".to_string(),
+    }];
+    assert!(!no_op_build(&logs));
+}
