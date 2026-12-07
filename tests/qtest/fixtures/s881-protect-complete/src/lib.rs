@@ -6,6 +6,7 @@
 //! The crate compiles the kernel module directly, so the completion contract is tested on the
 //! host without the bare-metal kernel target.
 
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 #[path = "../../../../../kernel/src/memory/protect_complete.rs"]
