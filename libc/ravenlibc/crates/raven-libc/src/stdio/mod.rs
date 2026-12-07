@@ -29,6 +29,7 @@ pub(crate) mod stream_read_pointer;
 pub(crate) mod stream_state_and_locking;
 pub(crate) mod streams;
 pub(crate) mod tmpfile;
+pub(crate) mod tmpnam_r;
 pub(crate) mod trampolines;
 pub(crate) mod trampolines_scanf;
 pub(crate) mod trampolines_wide;

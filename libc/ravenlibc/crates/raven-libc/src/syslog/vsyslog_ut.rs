@@ -58,3 +58,25 @@ fn syslog_data_matches_the_c_header_layout() {
     assert_eq!(offset_of!(SyslogData, log_fac), 288);
     assert_eq!(offset_of!(SyslogData, log_mask), 292);
 }
+
+#[test]
+fn closelog_r_resets_the_reentrant_state() {
+    let mut data = SyslogData {
+        log_version: 1,
+        log_file: 7,
+        log_connected: 1,
+        log_opened: 1,
+        log_stat: 0,
+        log_tag: c"tag".as_ptr(),
+        log_hostname: [0; 256],
+        log_fac: 1 << 3,
+        log_mask: 0xff,
+    };
+    close_r(&mut data);
+    assert_eq!(data.log_file, -1);
+    assert_eq!(data.log_connected, 0);
+    assert_eq!(data.log_opened, 0);
+    assert!(data.log_tag.is_null());
+    assert_eq!(data.log_fac, 1 << 3);
+    assert_eq!(data.log_mask, 0xff);
+}

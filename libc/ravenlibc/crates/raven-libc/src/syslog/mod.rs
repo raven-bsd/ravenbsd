@@ -185,6 +185,18 @@ pub(crate) unsafe fn emit(priority: c_int, format: *const c_char, list: *mut Lis
     }
 }
 
+/// `closelog_r`: reset the caller's reentrant state.
+///
+/// NetBSD `lib/libc/gen/xsyslog.c` closes the socket, clears the connection
+/// flags and drops the tag. The base has no socket, so the reset is the
+/// equivalent state change.
+pub(crate) fn close_r(data: &mut SyslogData) {
+    data.log_file = -1;
+    data.log_connected = 0;
+    data.log_opened = 0;
+    data.log_tag = core::ptr::null();
+}
+
 /// Format one reentrant message from `data` and write it to standard error.
 ///
 /// # Safety

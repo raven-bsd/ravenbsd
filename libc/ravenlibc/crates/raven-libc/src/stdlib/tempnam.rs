@@ -13,8 +13,10 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // bounded path buffer.
 
 use alloc::vec::Vec;
+#[cfg(target_os = "none")]
 use core::ffi::c_char;
 
+#[cfg(target_os = "none")]
 use raven_libc_abi::errno::ENOENT;
 use raven_libc_platform::Errno as PlatformErrno;
 
@@ -23,10 +25,13 @@ const PATH_MAX: usize = 1024;
 /// The donor's candidate count per base.
 const MAXTRIES: usize = 100;
 /// The donor's default prefix.
+#[cfg(target_os = "none")]
 const DEFAULT_PREFIX: &[u8] = b"tmp.";
 /// `P_tmpdir`.
+#[cfg(target_os = "none")]
 const P_TMPDIR: &[u8] = b"/tmp";
 /// `_PATH_TMP`.
+#[cfg(target_os = "none")]
 const PATH_TMP: &[u8] = b"/tmp/";
 
 /// Join `dir`, one separator, `prefix` and `suffix` into `out`, returning the length.

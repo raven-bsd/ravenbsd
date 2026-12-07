@@ -25,7 +25,7 @@ needs = []
 optional = false
 stresses = "`fts`, `stat`, `getopt_long`, locale, iconv, `strtod`"
 configure = []
-flag_notes = {}
+flag_notes = { "getppriv" = "platform: coreutils' lib/priv-set.c guards the whole Solaris privilege implementation with `#if HAVE_GETPPRIV && HAVE_PRIV_H` (priv-set.c:26) and priv-set.h supplies the portable inline fallback; Raven has no Solaris privilege set (config.log:69513 result no).", "getattrat" = "platform: coreutils' src/stat.c calls getattrat only inside `#if HAVE_GETATTRAT` (stat.c:1427) for the Solaris extended-attribute view; without it the stat birth-time path uses get_stat_birthtime (config.log:92178 result no).", "mquery" = "platform: mquery is OpenBSD's mmap-query syscall wrapper (openbsd:sys/sys/mman.h), not a libc function Raven can provide without the kernel call; coreutils' gnulib only probes it and has no call site (config.log:10778 result no).", "__xpg4" = "platform: __xpg4 is the Solaris runtime data symbol, not a function; the generated census mis-kinds it (symbols.toml name=__xpg4 kind=func). coreutils references it only when the link-follow test yields -1 (lib/linkat.c:155); on this target that test yields -2, so the variable is never read (config.log:61028 result no)." }
 make_args = ["SUBDIRS=po ."]
 install_args = ["SUBDIRS=po ."]
 jobs_make = 4
@@ -932,7 +932,7 @@ needs = ["zlib", "openssl"]
 optional = false
 stresses = "`getpwnam`, `pty`, `utmp`, `setuid`, `getifaddrs`, `closefrom`, `res_*`"
 configure = []
-flag_notes = {}
+flag_notes = { "Blowfish_expand0state" = "platform: openssh's configure result is no (config.log:16095) and it compiles openbsd-compat/blowfish.c (blowfish.o present); the package's bundled Blowfish is its intended portable branch.", "Blowfish_expandstate" = "platform: same OpenSSH bundled Blowfish branch (config.log:16101, openbsd-compat/blowfish.c).", "Blowfish_initstate" = "platform: same OpenSSH bundled Blowfish branch (config.log:16083, openbsd-compat/blowfish.c).", "Blowfish_stream2word" = "platform: same OpenSSH bundled Blowfish branch (config.log:16089, openbsd-compat/blowfish.c).", "blf_enc" = "platform: same OpenSSH bundled Blowfish branch (config.log:16173 result no, openbsd-compat/blowfish.c).", "SHA256Update" = "platform: openssh's configure result is no (config.log:16107) and it compiles openbsd-compat/sha2.c (sha2.o present); the package's bundled SHA-2 is its intended portable branch.", "SHA384Update" = "platform: same OpenSSH bundled SHA-2 branch (config.log:16113, openbsd-compat/sha2.c).", "SHA512Update" = "platform: same OpenSSH bundled SHA-2 branch (config.log:16119, openbsd-compat/sha2.c).", "bindresvport_sa" = "platform: openssh's configure result is no (config.log:16167) and it compiles openbsd-compat/bindresvport.c (bindresvport.o present); the package's bundled RPC bind is its intended portable branch.", "rresvport_af" = "platform: openssh's configure result is no (config.log:16599) and it compiles openbsd-compat/rresvport.c (rresvport.o present); the package's bundled reserved-port bind is its intended portable branch.", "cap_rights_limit" = "platform: openssh uses Capsicum only inside its own `#ifdef HAVE_CAP_RIGHTS_LIMIT` sandbox guards; the configure result is no (config.log:16185) and the optional sandbox is simply not built, with no missing call site." }
 make_args = []
 install = false
 jobs_make = 4

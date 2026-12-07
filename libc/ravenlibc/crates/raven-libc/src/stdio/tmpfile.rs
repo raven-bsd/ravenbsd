@@ -74,19 +74,6 @@ pub unsafe extern "C" fn tmpnam(buffer: *mut c_char) -> *mut c_char {
     target
 }
 
-/// `tmpnam_r`: the reentrant form; returns NULL when the caller buffer is NULL.
-///
-/// # Safety
-/// `buffer` is NULL or writable for `L_tmpnam` bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tmpnam_r(buffer: *mut c_char) -> *mut c_char {
-    if buffer.is_null() {
-        return core::ptr::null_mut();
-    }
-    // SAFETY: forwarded `tmpnam` contract.
-    unsafe { tmpnam(buffer) }
-}
-
 /// `cuserid`: the effective user name, or NULL when no `LOGNAME` is set.
 ///
 /// # Safety
