@@ -134,10 +134,8 @@ pub fn open(
     let mut packet = SchemePacket::request(Opcode::Open, next_request_id(), file.id);
     packet.trace_id = current_trace_id();
     packet.flags = flags as u16;
-    // The creation mode is the caller's: an explicit `0000` must reach the server as zero and
-    // stays zero through the caller's mask. A caller that omits the mode applies its own default
-    // before the syscall (libc and the scheme client both supply one); the kernel never invents
-    // one here, so the request stamp carries the exact requested mode.
+    // MUTATION (R03): re-insert the router-side `0666` substitution; R01 must fail.
+    let mode = if flags & 4 != 0 && mode == 0 { 0o666 } else { mode };
     packet.mode = mode & raven_abi::types::umask::ALLPERMS;
     if packet.set_path(path.as_bytes()).is_err() {
         // The server never saw an OPEN, so no CLOSE is owed.
