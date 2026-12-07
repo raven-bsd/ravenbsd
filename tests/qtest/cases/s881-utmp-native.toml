@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S881: the native utmp writers complete a real locked update.
+# R01 - process A writes a record with pututline; process B reads it back from the same file.
+# R02 - a native writer blocks while another open file description holds the BSD file lock,
+#       and the lock is released by close while the holder is still alive.
+
+name = "s881-utmp-native"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/s881-utmp-native/build.sh"]
+initfs = "build/fixtures/s881-utmp-native/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^s881-utmp: services ok$'
+
+[[expect]]
+regex = '^s881-utmp: r01 ok$'
+
+[[expect]]
+regex = '^s881-utmp: r02 ok$'
+
+[[expect]]
+regex = '^s881-utmp: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s881-utmp: fail'
