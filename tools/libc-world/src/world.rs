@@ -417,11 +417,13 @@ impl World {
 
     /// Validate every rule of section 4.2 for the full 200-row list.
     pub fn validate(&self) -> Result<()> {
-        self.validate_with(200, 197.5)
+        self.validate_with(200, 197.0)
     }
 
     /// Validate the rules against a list of `expected_rows` rows and `expected_weight` total.
-    /// The fixture tests use a small list; the shipped file always uses 200 / 197.5.
+    /// The fixture tests use a small list; the shipped file always uses 200 / 197.0 (six optional
+    /// rows: nushell, starship, helix, openvpn, squid and etcd, the last by owner direction
+    /// 2026-12-07 / K600-178).
     pub fn validate_with(&self, expected_rows: usize, expected_weight: f64) -> Result<()> {
         self.validate_structure(expected_rows, expected_weight)?;
         self.check_placeholders()

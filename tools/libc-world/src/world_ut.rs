@@ -655,7 +655,7 @@ fn the_shipped_world_has_two_hundred_rows() {
         200
     );
     assert!(world.package.len() >= 200);
-    assert!((world.weighted_total() - 197.5).abs() < 1e-9);
+    assert!((world.weighted_total() - 197.0).abs() < 1e-9);
     assert_eq!(world.freeze, "frozen");
     let frozen = world
         .package
@@ -685,7 +685,7 @@ fn the_shipped_world_has_two_hundred_rows() {
             .filter(|package| package.optional)
             .map(|package| package.n)
             .collect::<Vec<_>>(),
-        vec![182, 183, 184, 188, 195]
+        vec![160, 182, 183, 184, 188, 195]
     );
     assert_eq!(world.package("zlib").expect("zlib").n, 25);
     assert_eq!(world.package("lua").expect("lua").n, 76);

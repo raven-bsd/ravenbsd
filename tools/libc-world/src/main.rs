@@ -326,7 +326,7 @@ fn command_build(args: &[String]) -> Result<u8> {
     }
     let tarballs = tarballs.unwrap_or_else(|| discover_resources(&root).join("world-src"));
     let world = World::load(&world_path)?;
-    world.validate_structure(200, 197.5)?;
+    world.validate_structure(200, 197.0)?;
     let selection = if all {
         let every: Vec<&Package> = world.packages().iter().collect();
         world.build_order(&every)?

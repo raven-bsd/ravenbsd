@@ -78,7 +78,7 @@ fn check_accepts_the_committed_world() {
     });
     assert_eq!(output.code, 0, "{}", output.stderr);
     assert!(output.stdout.contains("200 packages"));
-    assert!(output.stdout.contains("197.5 weighted"));
+    assert!(output.stdout.contains("197 weighted"));
     assert!(output.stdout.contains("freeze frozen"));
 }
 
