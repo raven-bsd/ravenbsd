@@ -18,3 +18,7 @@ use core::ffi::c_uint;
 pub extern "C" fn srand_deterministic(seed: c_uint) {
     crate::stdlib::srand::srand(seed);
 }
+
+#[cfg(test)]
+#[path = "srand_deterministic_ut.rs"]
+mod tests;

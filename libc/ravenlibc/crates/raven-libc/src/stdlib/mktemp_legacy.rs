@@ -19,3 +19,7 @@ pub unsafe extern "C" fn _mktemp(path: *mut c_char) -> *mut c_char {
     // SAFETY: the caller's `mktemp` contract.
     unsafe { crate::stdlib::mktemp::mktemp(path) }
 }
+
+#[cfg(test)]
+#[path = "mktemp_legacy_ut.rs"]
+mod tests;
