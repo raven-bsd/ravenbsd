@@ -179,8 +179,8 @@ pub fn plan(
     let ctx = &ctx;
     let jobs = package.jobs_make;
     match kind {
-        "ac" => Ok(autotools(package, ctx, src, dest, jobs)),
-        "cf" => Ok(custom_configure(package, ctx, src, dest, jobs)),
+        "ac" => Ok(autotools(package, ctx, src, dest, jobs, deps)),
+        "cf" => Ok(custom_configure(package, ctx, src, dest, jobs, deps)),
         "bs" => Ok(build_script(package, ctx, src, dest)),
         "mk" => Ok(make_only(package, ctx, src, dest, jobs)),
         "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
@@ -211,6 +211,20 @@ fn expand_configure(flags: &[String], deps: &[(String, PathBuf)]) -> Result<Vec<
         .collect()
 }
 
+/// Replace every `{dep:NAME}` in a configure environment value.
+fn expand_dep_value(value: &str, deps: &[(String, PathBuf)]) -> String {
+    let mut expanded = value.to_string();
+    let Ok(names) = crate::world::dependency_placeholders(value) else {
+        return expanded;
+    };
+    for name in names {
+        if let Some((_, prefix)) = deps.iter().find(|(dep, _)| dep == &name) {
+            expanded = expanded.replace(&format!("{{dep:{name}}}"), &prefix.display().to_string());
+        }
+    }
+    expanded
+}
+
 /// Replace every `{env:NAME}` in a configure flag with a value supplied by `lookup`.
 fn expand_env_with(flag: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String> {
     let mut expanded = String::new();
@@ -238,6 +252,7 @@ fn autotools(
     src: &Path,
     dest: &Path,
     jobs: u32,
+    deps: &[(String, PathBuf)],
 ) -> Vec<PlannedStep> {
     let src = &autotools_root(src);
     let configure = src.join("configure");
@@ -280,7 +295,7 @@ fn autotools(
         step.env = package
             .configure_env
             .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .map(|(key, value)| (key.clone(), expand_dep_value(value, deps)))
             .collect();
     }
     steps.push(PlannedStep::new(
@@ -419,6 +434,7 @@ fn custom_configure(
     src: &Path,
     dest: &Path,
     jobs: u32,
+    deps: &[(String, PathBuf)],
 ) -> Vec<PlannedStep> {
     let configure = configure_program(src);
     let mut args = vec![
@@ -436,7 +452,7 @@ fn custom_configure(
             .with_env("READELF", "readelf")
             .with_env("OBJDUMP", "objdump");
     for (key, value) in &package.configure_env {
-        configure_step = configure_step.with_env(key, value.clone());
+        configure_step = configure_step.with_env(key, expand_dep_value(value, deps));
     }
     let mut steps = vec![
         configure_step,

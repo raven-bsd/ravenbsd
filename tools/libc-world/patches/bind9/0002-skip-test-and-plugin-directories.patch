@@ -1,0 +1,12 @@
+Reason: platform: the static gate has no shared-module support and the developer switch (needed to pass BIND's static guard) also pulls the system-test and plugin shared modules; the test and plugin trees are not part of the server package
+Class: platform
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -528 +528 @@
+-SUBDIRS = . lib doc tests fuzz bin
++SUBDIRS = . lib doc fuzz bin
+--- a/bin/Makefile.in
++++ b/bin/Makefile.in
+@@ -413 +413 @@
+-SUBDIRS = named rndc dig delv dnssec tools nsupdate check confgen tests plugins
++SUBDIRS = named rndc dig delv dnssec tools nsupdate check confgen

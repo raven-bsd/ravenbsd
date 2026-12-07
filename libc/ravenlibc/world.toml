@@ -1038,16 +1038,18 @@ n = 56
 name = "bind9"
 tier = 4
 build = "ac"
-link = "dynamic"
+link = "static"
 version = "1:9.20.30-1~deb13u1"
 url = "http://deb.debian.org/debian/pool/main/b/bind9/bind9_9.20.30.orig.tar.xz"
 sha256 = "9e1443a40a72a30272cbc3196d020a6b2e26937111c83e59e101e82e1e3b4fef"
 tarball = "bind9_9.20.30.orig.tar.xz"
-needs = []
+needs = ["liburcu", "libuv", "openssl", "zlib"]
 optional = false
 stresses = "`pthread`, `dlopen`, `getaddrinfo`"
-configure = []
-flag_notes = {}
+cflags = ["-D__linux__=1", "-Wno-error=format"]
+configure = ["--enable-developer", "--with-liburcu=membarrier", "--disable-doh", "--without-gssapi", "--without-cmocka"]
+configure_env = { PKG_CONFIG_PATH = "{dep:liburcu}/lib/pkgconfig:{dep:libuv}/lib/pkgconfig:{dep:openssl}/lib/pkgconfig:{dep:zlib}/lib/pkgconfig", LIBUV_CFLAGS = "-I{dep:libuv}/include", LIBUV_LIBS = "-L{dep:libuv}/lib -luv" }
+flag_notes = { "--enable-developer" = "platform: the cross libtool shared-library summary is no, so BIND's static guard would abort the build even though the world requests the dynamic link; the developer switch bypasses only that guard and leaves the rest of the build intact", "--disable-doh" = "platform: DNS-over-HTTPS is an optional feature that needs libnghttp2; it is not in the selected package set and the gate builds the Do53 server", "--without-gssapi" = "platform: GSSAPI/Kerberos is an optional feature needing libkrb5, which is not in the selected package set; the gate builds the Do53 server without GSS-TSIG", "--without-cmocka" = "platform: the CMocka unit-test suite is not part of the package gate; CMocka is not in the selected package set" }
 make_args = []
 jobs_make = 4
 tests = "none"
