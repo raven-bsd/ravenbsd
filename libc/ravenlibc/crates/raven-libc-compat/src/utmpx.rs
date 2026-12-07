@@ -1093,6 +1093,10 @@ fn append_utmp<I: UtmpIo>(io: &mut I, path: &[u8], record: &Utmp) -> Result<(), 
     };
     let encoded = record.encode();
     let written = io.write_at(fd, size, &encoded);
+    if !matches!(written, Ok(count) if count == UTMP_SIZE) {
+        // NetBSD logwtmp.c restores the pre-append length when the record write is short.
+        let _ = io.truncate(fd, size);
+    }
     let synced = io.sync(fd);
     io.close(fd);
     if written? != UTMP_SIZE {
@@ -1112,6 +1116,10 @@ fn append_utmpx<I: UtmpIo>(io: &mut I, path: &[u8], record: &Utmpx) -> Result<()
     };
     let encoded = record.encode();
     let written = io.write_at(fd, size, &encoded);
+    if !matches!(written, Ok(count) if count == UTMPX_SIZE) {
+        // NetBSD logwtmp.c restores the pre-append length when the record write is short.
+        let _ = io.truncate(fd, size);
+    }
     let synced = io.sync(fd);
     io.close(fd);
     if written? != UTMPX_SIZE {
