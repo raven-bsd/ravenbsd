@@ -191,6 +191,12 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == process_ctl::PROC_SETSID {
         return process_ctl::setsid();
     }
+    if number == raven_abi::syscall::PROC_SETLOGIN {
+        return process_ctl::setlogin(frame);
+    }
+    if number == raven_abi::syscall::PROC_GETLOGIN {
+        return process_ctl::getlogin(frame);
+    }
     if number == process_ctl::PROC_SETCRED {
         return process_ctl::setcred(frame);
     }

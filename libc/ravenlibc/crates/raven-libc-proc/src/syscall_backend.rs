@@ -92,6 +92,10 @@ pub trait Syscall {
     fn setpgid(&self, pid: i32, pgid: i32) -> Result<(), i32>;
     /// Create a session and return its id.
     fn setsid(&self) -> Result<i32, i32>;
+    /// Store the session login name (`proc_setlogin`).
+    fn set_login(&self, name: &[u8]) -> Result<(), i32>;
+    /// Read the session login name into `out`; returns the byte count.
+    fn get_login(&self, out: &mut [u8]) -> Result<usize, i32>;
 }
 
 /// A `ProcBackend` whose identity methods execute the P2a syscall seam.
@@ -254,7 +258,20 @@ impl<S: Syscall> ProcBackend for SyscallBackend<S> {
     }
 
     fn login(&self, set: Option<&[u8]>) -> Result<Vec<u8>, i32> {
-        self.local.login(set)
+        match set {
+            Some(name) => {
+                self.sys.set_login(name)?;
+                Ok(Vec::new())
+            }
+            None => {
+                let mut out = [0u8; raven_abi::syscall::MAXLOGNAME];
+                let count = self.sys.get_login(&mut out)?;
+                Ok(out
+                    .get(..count)
+                    .map(|bytes| bytes.to_vec())
+                    .unwrap_or_default())
+            }
+        }
     }
 
     fn pledge(&self, promises: Option<&[u8]>, exec_promises: Option<&[u8]>) -> Result<(), i32> {

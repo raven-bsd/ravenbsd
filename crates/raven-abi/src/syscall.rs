@@ -338,7 +338,24 @@ pub const PROC_UMASK: usize = 0x47;
 /// terminal with [`PROC_CTTY_SET`].
 pub const PROC_SETSID: usize = 0x37;
 
-/// `proc_ctty_set(handle) -> 0` (raw 0x1e0, native `TIOCSCTTY`).
+/// `proc_setlogin(name: *const u8) -> 0` (raw 0x1e4, native `sys___setlogin`).
+///
+/// Stores the caller session's login name from the NUL-terminated user string. NetBSD
+/// `sys/kern/kern_prot.c` `sys___setlogin` and FreeBSD `sys_setlogin` require the super-user
+/// privilege (`EPERM` otherwise) and reject a name that does not fit `MAXLOGNAME` with
+/// `EINVAL`. A raw constant, not a [`Syscall`] variant.
+pub const PROC_SETLOGIN: usize = 0x1e4;
+
+/// `proc_getlogin(out: *mut u8, len: usize) -> count` (raw 0x1e5, native `sys___getlogin`).
+///
+/// Copies at most `len` bytes of the caller session's login name to `out` and returns the byte
+/// count. NetBSD `sys___getlogin` copies the fixed session buffer; Raven returns the stored
+/// bytes so the libc wrapper owns the `ERANGE`/`NUL` rule. A raw constant, not a [`Syscall`]
+/// variant.
+pub const PROC_GETLOGIN: usize = 0x1e5;
+
+/// `MAXLOGNAME` (`LOGIN_NAME_MAX`, including the NUL; NetBSD `sys/sys/syslimits.h`).
+pub const MAXLOGNAME: usize = 17;
 ///
 /// Acquires the terminal open file `handle` as the calling session leader's controlling
 /// terminal and records the session and foreground process group. `handle` must name a live
