@@ -43,6 +43,7 @@ struct TestIo {
     calls: Vec<&'static str>,
     size_failures: u32,
     lock_failures: u32,
+    short_writes: u32,
 }
 
 impl TestIo {
@@ -63,6 +64,7 @@ impl TestIo {
             calls: Vec::new(),
             size_failures: 0,
             lock_failures: 0,
+            short_writes: 0,
         }
     }
 
@@ -131,6 +133,15 @@ impl UtmpIo for TestIo {
 
     fn write_at(&mut self, handle: i32, offset: u64, data: &[u8]) -> Result<usize, Errno> {
         self.calls.push("write_at");
+        if self.short_writes > 0 {
+            self.short_writes -= 1;
+            // The donor's `write` can return a short count; write half the record.
+            let partial = &data[..min(data.len(), 16)];
+            let (file, _) = self.files.get(&handle).ok_or(Errno(9))?;
+            return file
+                .write_at(partial, offset)
+                .map_err(|_| Errno(EACCES as u16));
+        }
         let (file, _) = self.files.get(&handle).ok_or(Errno(9))?;
         file.write_at(data, offset)
             .map_err(|_| Errno(EACCES as u16))
@@ -391,6 +402,42 @@ fn updwtmp_and_updwtmpx_append_the_given_record() {
     let record = user_record_x(b"ttyv0", *b"t0\0\0", b"alice");
     assert!(db.updwtmpx(&mut io, b"/var/log/wtmpx", &record));
     assert_eq!(io.contents(b"/var/log/wtmpx").len(), UTMPX_SIZE);
+}
+
+#[test]
+fn wtmp_short_write_restores_the_previous_length() {
+    let mut io = TestIo::new();
+    let mut db = UtmpDb::new();
+    let first = user_record(b"ttyv0", *b"t0\0\0", b"alice");
+    assert!(db.updwtmp(&mut io, PATH_WTMP, &first));
+    assert_eq!(io.contents(PATH_WTMP).len(), UTMP_SIZE);
+
+    // NetBSD logwtmp.c:71-72 restores the pre-append length when the record write is short.
+    io.short_writes = 1;
+    let second = user_record(b"ttyv1", *b"t1\0\0", b"bob");
+    assert!(!db.updwtmp(&mut io, PATH_WTMP, &second));
+    let bytes = io.contents(PATH_WTMP);
+    assert_eq!(
+        bytes.len(),
+        UTMP_SIZE,
+        "a short wtmp write left a partial record"
+    );
+    assert_eq!(Utmp::decode(&bytes[..UTMP_SIZE]).unwrap(), first);
+
+    // updwtmpx is the same append with the extended record size.
+    let first = user_record_x(b"ttyv0", *b"t0\0\0", b"alice");
+    assert!(db.updwtmpx(&mut io, PATH_UTX_LOG, &first));
+    assert_eq!(io.contents(PATH_UTX_LOG).len(), UTMPX_SIZE);
+    io.short_writes = 1;
+    let second = user_record_x(b"ttyv1", *b"t1\0\0", b"bob");
+    assert!(!db.updwtmpx(&mut io, PATH_UTX_LOG, &second));
+    let bytes = io.contents(PATH_UTX_LOG);
+    assert_eq!(
+        bytes.len(),
+        UTMPX_SIZE,
+        "a short wtmpx write left a partial record"
+    );
+    assert_eq!(Utmpx::decode(&bytes[..UTMPX_SIZE]).unwrap(), first);
 }
 
 #[test]
