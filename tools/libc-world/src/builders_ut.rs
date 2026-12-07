@@ -61,6 +61,7 @@ fn context() -> BuildContext {
         host_cc: "cc".to_string(),
         sysroot: "/w/sysroot".into(),
         toolchain_cmake: "/w/toolchain.cmake".into(),
+        meson: "meson".to_string(),
         static_toolchain_cmake: "/w/toolchain-static.cmake".into(),
         static_sysroot: "/w/sysroot-static".into(),
         host_alias: HostAlias::Raven,

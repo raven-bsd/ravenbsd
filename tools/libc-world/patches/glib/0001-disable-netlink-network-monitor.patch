@@ -1,0 +1,15 @@
+Reason: platform: Raven exports linux/netlink.h but not the rtnetlink UAPI, so GIO's Linux netlink monitor cannot compile; skip the two netlink monitor sources and use the portable network-monitor fallback
+Class: platform
+--- a/gio/meson.build
++++ b/gio/meson.build
+@@ -427,1 +427,2 @@
+-  if glib_conf.has('HAVE_NETLINK')
++  # Raven: linux/netlink.h exists but the rtnetlink UAPI does not.
++  if false
+--- a/meson.build
++++ b/meson.build
+@@ -480,2 +480,2 @@
+-if (glib_conf.has('HAVE_LINUX_NETLINK_H') or
+-    (glib_conf.has('HAVE_NETLINK_NETLINK_H') and glib_conf.has('HAVE_NETLINK_NETLINK_ROUTE_H')))
++  # Raven: no rtnetlink UAPI; keep the portable network monitor.
++  if false

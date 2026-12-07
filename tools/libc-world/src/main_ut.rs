@@ -293,6 +293,7 @@ fn the_step_environment_stages_the_toolchain_and_dependencies() {
         host_cc: "cc".to_string(),
         sysroot: temp.join("sysroot"),
         toolchain_cmake: temp.join("toolchain.cmake"),
+        meson: "meson".to_string(),
         static_toolchain_cmake: temp.join("toolchain-static.cmake"),
         static_sysroot: temp.join("sysroot-static"),
         host_alias: HostAlias::Raven,

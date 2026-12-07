@@ -58,8 +58,9 @@ pub const BUILDERS: &[&str] = &[
 ];
 
 /// Build kinds whose builder exists.
-pub const IMPLEMENTED_BUILDERS: &[&str] =
-    &["ac", "cm", "mk", "cf", "kc", "bs", "ca", "b2", "go", "py"];
+pub const IMPLEMENTED_BUILDERS: &[&str] = &[
+    "ac", "cm", "me", "mk", "cf", "kc", "bs", "ca", "b2", "go", "py",
+];
 
 /// A failure class of section 4.7.
 pub const FAILURE_CLASSES: &[&str] = &[

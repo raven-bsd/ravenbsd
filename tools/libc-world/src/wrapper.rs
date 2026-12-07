@@ -85,11 +85,11 @@ pub fn wrapper_script(arch: &str, sysroot: &Path, link: LinkMode, objcopy: Optio
     fi
   fi
   if [ -n "$SHARED_RUNTIME" ]; then
-    if clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" "$SHARED_RUNTIME" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi
+    if clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" "$SHARED_RUNTIME" -lc -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument; then rc=0; else rc=$?; fi
     rm -f "$SHARED_RUNTIME"
     exit $rc
   fi
-  exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument
+  exec clang $LINKCOMMON $LINKER -nostdlib -nostartfiles -shared "$@" -x none -L"$SYSROOT/lib" -L"$SYSROOT/usr/lib" -lc -Wl,--error-limit=0 -Wl,-z,max-page-size=4096 -Wno-unused-command-line-argument
 fi
 "#;
     let executable = match link {

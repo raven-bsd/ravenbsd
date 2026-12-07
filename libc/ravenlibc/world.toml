@@ -2100,7 +2100,7 @@ tests = "none"
 n = 113
 name = "glib"
 tier = 3
-build = "bs"
+build = "me"
 version = "2.84.4"
 url = "https://download.gnome.org/sources/glib/2.84/glib-2.84.4.tar.xz"
 sha256 = "8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90"
@@ -2108,7 +2108,7 @@ tarball = "glib-2.84.4.tar.xz"
 needs = ["pcre2", "libffi", "zlib"]
 optional = false
 stresses = "`pthread`, `getpwuid_r`, `posix_spawn`, `mmap`, `dlopen`, `strtod_l`"
-configure = []
+configure = ["-Dintrospection=disabled", "-Dtests=false", "-Ddocumentation=false", "-Dman-pages=disabled", "-Dselinux=disabled", "-Dlibmount=disabled"]
 flag_notes = { "netlink network monitor" = "platform: Raven exports linux/netlink.h but not the rtnetlink UAPI, so GIO uses its portable network-monitor fallback instead of the Linux netlink backend", "iconv" = "platform: Raven libc provides iconv_open/iconv/iconv_close, so glib links the libc implementation instead of a separate libiconv" }
 make_args = []
 jobs_make = 4

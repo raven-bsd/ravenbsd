@@ -711,6 +711,7 @@ struct Tools {
     host_cxx: String,
     pkg_config: String,
     cmake: Option<String>,
+    meson: Option<String>,
     ninja: Option<String>,
     path: String,
 }
@@ -736,6 +737,7 @@ impl Tools {
                 .unwrap_or_else(|| "c++".to_string()),
             pkg_config: find("pkg-config").unwrap_or_else(|| "pkg-config".to_string()),
             cmake: find("cmake"),
+            meson: find("meson"),
             ninja: find("ninja"),
             path,
         }
@@ -865,6 +867,17 @@ fn run_build(
         static_toolchain_cmake: static_toolchain,
         static_sysroot,
         host_alias: options.host_alias,
+        meson: {
+            let venv = options.out.join("host-meson-venv/bin/meson");
+            let staged = options.out.join("host-meson/bin/meson");
+            if venv.is_file() {
+                venv.display().to_string()
+            } else if staged.is_file() {
+                staged.display().to_string()
+            } else {
+                tools.meson.clone().unwrap_or_else(|| "meson".to_string())
+            }
+        },
         link: options.link,
     };
     let selected_names: BTreeSet<&str> = selection

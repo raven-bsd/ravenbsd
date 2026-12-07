@@ -72,6 +72,8 @@ pub struct BuildContext {
     pub sysroot: PathBuf,
     /// CMake toolchain file.
     pub toolchain_cmake: PathBuf,
+    /// Meson program.
+    pub meson: String,
     /// CMake toolchain file for a static row.
     pub static_toolchain_cmake: PathBuf,
     /// Sysroot for a static row (the dynamic sysroot plus the staged static inputs).
@@ -193,6 +195,7 @@ pub fn plan(
         "bs" => Ok(build_script(package, ctx, src, dest)),
         "mk" => Ok(make_only(package, ctx, src, dest, jobs)),
         "cm" => Ok(cmake(package, ctx, src, build, dest, deps)),
+        "me" => Ok(meson(package, ctx, src, build, dest, jobs, deps)),
         "kc" => Ok(kconfig(package, ctx, src, jobs)),
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         "b2" => b2(package, ctx, src, build, dest, jobs),
@@ -998,6 +1001,104 @@ fn cmake(
         )
         .with_env("DESTDIR", dest.display().to_string()),
     ]
+}
+
+fn meson(
+    package: &Package,
+    ctx: &BuildContext,
+    src: &Path,
+    build: &Path,
+    dest: &Path,
+    jobs: u32,
+    deps: &[(String, PathBuf)],
+) -> Vec<PlannedStep> {
+    let cross = build.join("meson-cross.ini");
+    let system = match ctx.host_alias {
+        HostAlias::Freebsd => "freebsd",
+        HostAlias::Raven | HostAlias::Linux => "linux",
+    };
+    let mut cross_text = String::new();
+    cross_text.push_str("[binaries]\n");
+    cross_text.push_str(&format!("c = '{}'\n", ctx.wrapper.display()));
+    cross_text.push_str(&format!("cpp = '{}'\n", ctx.cxx_wrapper.display()));
+    cross_text.push_str(&format!("ar = '{}'\n", ctx.ar));
+    cross_text.push_str(&format!("ranlib = '{}'\n", ctx.ranlib));
+    cross_text.push_str("strip = 'llvm-strip'\n");
+    cross_text.push_str("pkgconfig = 'pkg-config'\n\n");
+    cross_text.push_str("[host_machine]\n");
+    cross_text.push_str(&format!("system = '{system}'\n"));
+    cross_text.push_str(&format!("cpu_family = '{}'\n", ctx.arch));
+    cross_text.push_str(&format!("cpu = '{}'\n", ctx.arch));
+    cross_text.push_str("endian = 'little'\n\n");
+    cross_text.push_str("[properties]\nneeds_exe_wrapper = true\n");
+    let _ = std::fs::create_dir_all(build);
+    let _ = std::fs::write(&cross, cross_text);
+    let mut pkg_paths: Vec<String> = deps
+        .iter()
+        .map(|(_, prefix)| format!("{}/lib/pkgconfig", prefix.display()))
+        .collect();
+    pkg_paths.push(format!("{}/usr/lib/pkgconfig", ctx.sysroot.display()));
+    let pkg_path = pkg_paths.join(":");
+    let mut args = vec![
+        "setup".to_string(),
+        build.display().to_string(),
+        src.display().to_string(),
+        "--cross-file".to_string(),
+        cross.display().to_string(),
+        "--prefix=/usr".to_string(),
+        "--buildtype=release".to_string(),
+        "--wrap-mode=nodownload".to_string(),
+        format!(
+            "--default-library={}",
+            if ctx.link == LinkMode::Dynamic {
+                "shared"
+            } else {
+                "static"
+            }
+        ),
+    ];
+    args.extend(package.configure.iter().cloned());
+    let mut setup = PlannedStep::new("configure", ctx.meson.clone(), args, src);
+    setup = setup.with_env("PKG_CONFIG_PATH", pkg_path.clone());
+    setup = setup.with_env(
+        "PKG_CONFIG_LIBDIR",
+        format!("{}/usr/lib/pkgconfig", ctx.sysroot.display()),
+    );
+    let mut steps = vec![
+        setup,
+        PlannedStep::new(
+            "build",
+            ctx.meson.clone(),
+            vec![
+                "compile".to_string(),
+                "-C".to_string(),
+                build.display().to_string(),
+                format!("-j{jobs}"),
+            ],
+            src,
+        ),
+        PlannedStep::new(
+            "install",
+            ctx.meson.clone(),
+            vec![
+                "install".to_string(),
+                "-C".to_string(),
+                build.display().to_string(),
+                "--destdir".to_string(),
+                dest.display().to_string(),
+            ],
+            src,
+        ),
+    ];
+    for step in &mut steps {
+        step.env
+            .push(("PKG_CONFIG_PATH".to_string(), pkg_path.clone()));
+        step.env.push((
+            "PKG_CONFIG_LIBDIR".to_string(),
+            format!("{}/usr/lib/pkgconfig", ctx.sysroot.display()),
+        ));
+    }
+    steps
 }
 
 fn kconfig(package: &Package, ctx: &BuildContext, src: &Path, jobs: u32) -> Vec<PlannedStep> {
