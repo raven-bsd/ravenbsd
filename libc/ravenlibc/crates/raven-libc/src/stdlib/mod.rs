@@ -88,6 +88,7 @@ pub(crate) mod suboptarg;
 pub(crate) mod system;
 pub(crate) mod tdelete;
 pub(crate) mod tdestroy;
+pub(crate) mod tempnam;
 pub(crate) mod tfind;
 pub(crate) mod tsearch;
 pub(crate) mod twalk;

@@ -145,6 +145,7 @@ int setenv (const char *, const char *, int);
 int unsetenv (const char *);
 int putenv (char *);
 int mkstemp (char *);
+int mkstemp64 (char *);
 char *mkdtemp (char *);
 int getsubopt (char **, char *const *, char **);
 #endif

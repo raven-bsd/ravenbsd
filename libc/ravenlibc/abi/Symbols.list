@@ -1004,6 +1004,7 @@ mknod
 mknodat
 mkostemp
 mkstemp
+mkstemp64
 mkstemps
 mktemp
 mktime
@@ -1709,6 +1710,7 @@ tcsetwinsize
 tdelete
 tdestroy
 telldir
+tempnam
 textdomain
 tfind
 tgamma
@@ -1760,6 +1762,7 @@ timingsafe_memcmp
 tmpfile
 tmpfile64
 tmpnam
+tmpnam_r
 toascii
 tolower
 tolower_l

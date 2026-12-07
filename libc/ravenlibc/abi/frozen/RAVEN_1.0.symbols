@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1935
+# records: 1938
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -1003,6 +1003,7 @@ mknod F - all 0 sys/stat.h
 mknodat F - all 0 -
 mkostemp F - all 1 -
 mkstemp F - all 0 stdlib.h
+mkstemp64 F - all 1 -
 mkstemps F - all 1 -
 mktemp F - all 0 stdlib.h
 mktime F - all 0 time.h
@@ -1708,6 +1709,7 @@ tcsetwinsize F - all 0 -
 tdelete F - all 1 search.h
 tdestroy F - all 1 search.h
 telldir F - all 1 dirent.h
+tempnam F - all 1 stdio.h
 textdomain F - all 0 libintl.h
 tfind F - all 1 search.h
 tgamma F - all 0 math.h
@@ -1759,6 +1761,7 @@ timingsafe_memcmp F - all 2 -
 tmpfile F - all 0 stdio.h
 tmpfile64 F - all 0 stdio.h
 tmpnam F - all 0 stdio.h
+tmpnam_r F - all 1 stdio.h
 toascii F - all 1 ctype.h
 tolower F - all 0 ctype.h
 tolower_l F - all 1 -
