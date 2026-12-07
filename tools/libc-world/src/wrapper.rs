@@ -151,9 +151,8 @@ fi
          \x20\x20if [ \"$prev\" = \"-o\" ]; then OUT=$a; fi\n\
          \x20\x20if [ \"$prev\" = \"-x\" ] && [ \"$a\" = \"assembler\" ]; then is_asm=1; fi\n\
          \x20\x20if [ \"$prev\" = \"-MF\" ]; then MF=$a; fi\n\
-         \x20\x20prev=$a\n\
          \x20\x20case $a in\n\
-         \x20\x20\x20\x20*.s|*.S) is_asm=1 ;;\n\
+         \x20\x20\x20\x20*.s|*.S) if [ \"$prev\" != \"-o\" ] && [ \"${{a#-}}\" = \"$a\" ]; then is_asm=1; fi ;;\n\
          \x20\x20\x20\x20-c|-S|-E) mode=compile ;;\n\
          \x20\x20\x20\x20-M|-MM) mode=compile; mflag=1 ;;\n\
          \x20\x20\x20\x20-MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;\n\
@@ -163,12 +162,14 @@ fi
          \x20\x20\x20\x20-r|-Wl,-r) partial=1 ;;\n\
          \x20\x20\x20\x20-pthread|-pthreads) pthread=1 ;;\n\
          \x20\x20esac\n\
+         \x20\x20prev=$a\n\
          done\n\
          n=$#; i=0\n\
          while [ $i -lt $n ]; do\n\
          \x20\x20a=$1; shift\n\
          \x20\x20case $a in\n\
          \x20\x20\x20\x20-fbuilding-libgcc) ;;\n\
+         \x20\x20\x20\x20-prefer-pic|-prefer-non-pic) ;;\n\
          \x20\x20\x20\x20*) set -- \"$@\" \"$a\" ;;\n\
          \x20\x20esac\n\
          \x20\x20i=$((i+1))\n\
@@ -200,7 +201,17 @@ fi
          [ -n \"$LOG\" ] && mkdir -p \"$LOG\"\n\
          if [ \"$mode\" = compile ]; then\n\
          \x20\x20[ -n \"$LOG\" ] && echo \"compile $*\" >> \"$LOG/calls.log\"\n\
-         \x20\x20if [ \"$is_asm\" = 1 ]; then exec clang $ASCOMMON \"$@\"; fi\n\
+         \x20\x20if [ \"$is_asm\" = 1 ]; then\n\
+         \x20\x20\x20\x20n=$#; i=0; prev=\n\
+         \x20\x20\x20\x20while [ $i -lt $n ]; do\n\
+         \x20\x20\x20\x20\x20\x20a=$1; shift\n\
+         \x20\x20\x20\x20\x20\x20if [ \"$prev\" = \"-x\" ]; then prev=; i=$((i+1)); continue; fi\n\
+         \x20\x20\x20\x20\x20\x20if [ \"$a\" = \"-x\" ]; then prev=$a; i=$((i+1)); continue; fi\n\
+         \x20\x20\x20\x20\x20\x20set -- \"$@\" \"$a\"\n\
+         \x20\x20\x20\x20\x20\x20i=$((i+1))\n\
+         \x20\x20\x20\x20done\n\
+         \x20\x20\x20\x20exec clang $ASCOMMON -x assembler \"$@\"\n\
+         \x20\x20fi\n\
          \x20\x20if [ \"$mflag\" = 0 ] && [ -n \"$LOG\" ]; then\n\
          \x20\x20\x20\x20mkdir -p \"$LOG/deps\"\n\
          \x20\x20\x20\x20exec clang $COMMON \"$@\" -Wno-unused-command-line-argument -MD -MF \"$LOG/deps/$$.d\"\n\

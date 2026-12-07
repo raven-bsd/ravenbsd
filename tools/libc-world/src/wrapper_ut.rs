@@ -28,9 +28,8 @@ for a in "$@"; do
   if [ "$prev" = "-o" ]; then OUT=$a; fi
   if [ "$prev" = "-x" ] && [ "$a" = "assembler" ]; then is_asm=1; fi
   if [ "$prev" = "-MF" ]; then MF=$a; fi
-  prev=$a
   case $a in
-    *.s|*.S) is_asm=1 ;;
+    *.s|*.S) if [ "$prev" != "-o" ] && [ "${a#-}" = "$a" ]; then is_asm=1; fi ;;
     -c|-S|-E) mode=compile ;;
     -M|-MM) mode=compile; mflag=1 ;;
     -MD|-MMD|-MF|-MT|-MQ) mflag=1 ;;
@@ -40,12 +39,14 @@ for a in "$@"; do
     -r|-Wl,-r) partial=1 ;;
     -pthread|-pthreads) pthread=1 ;;
   esac
+  prev=$a
 done
 n=$#; i=0
 while [ $i -lt $n ]; do
   a=$1; shift
   case $a in
     -fbuilding-libgcc) ;;
+    -prefer-pic|-prefer-non-pic) ;;
     *) set -- "$@" "$a" ;;
   esac
   i=$((i+1))
@@ -77,7 +78,17 @@ fi
 [ -n "$LOG" ] && mkdir -p "$LOG"
 if [ "$mode" = compile ]; then
   [ -n "$LOG" ] && echo "compile $*" >> "$LOG/calls.log"
-  if [ "$is_asm" = 1 ]; then exec clang $ASCOMMON "$@"; fi
+  if [ "$is_asm" = 1 ]; then
+    n=$#; i=0; prev=
+    while [ $i -lt $n ]; do
+      a=$1; shift
+      if [ "$prev" = "-x" ]; then prev=; i=$((i+1)); continue; fi
+      if [ "$a" = "-x" ]; then prev=$a; i=$((i+1)); continue; fi
+      set -- "$@" "$a"
+      i=$((i+1))
+    done
+    exec clang $ASCOMMON -x assembler "$@"
+  fi
   if [ "$mflag" = 0 ] && [ -n "$LOG" ]; then
     mkdir -p "$LOG/deps"
     exec clang $COMMON "$@" -Wno-unused-command-line-argument -MD -MF "$LOG/deps/$$.d"
@@ -679,6 +690,75 @@ fn an_assembler_compile_does_not_get_the_c_defines() {
     let args = run_wrapper(&temp, &["-c", "-x", "assembler", "a.S", "-o", "a.o"]);
     assert!(!args.contains(&"-D__ravenbsd__=1".to_string()));
     assert!(args.contains(&"--target=x86_64-unknown-ravenbsd".to_string()));
+}
+
+#[test]
+fn an_assembly_output_name_is_not_an_assembly_input() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm-out");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &["-c", "-S", "-frandom-seed=a.s", "a.cc", "-o", "a.s"],
+    );
+    assert!(args.contains(&"-D__ravenbsd__=1".to_string()), "{args:?}");
+    assert!(args.contains(&"-S".to_string()));
+}
+
+#[test]
+fn a_cxx_tagged_assembly_input_is_still_assembled() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-asm-cxx");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &[
+            "-c",
+            "-x",
+            "c++",
+            "-fPIC",
+            "ios_failure.s",
+            "-o",
+            "ios_failure.o",
+        ],
+    );
+    assert!(
+        !args
+            .windows(2)
+            .any(|pair| pair[0] == "-x" && pair[1] == "c++")
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-x" && pair[1] == "assembler"),
+        "{args:?}"
+    );
+    assert!(args.contains(&"ios_failure.s".to_string()));
+    assert!(!args.contains(&"-D__ravenbsd__=1".to_string()));
+}
+
+#[test]
+fn a_compile_drops_the_libtool_pic_flags() {
+    if !require(&["sh"]) {
+        return;
+    }
+    let temp = TempDir::new("wrapper-sh-prefer-pic");
+    fake_clang(&temp);
+    let path = temp.join("raven-cc");
+    write_wrapper(&path, "x86_64", Path::new("/w/sysroot"), LinkMode::Static).expect("write");
+    let args = run_wrapper(
+        &temp,
+        &["-c", "-prefer-pic", "-prefer-non-pic", "a.c", "-o", "a.o"],
+    );
+    assert!(!args.contains(&"-prefer-pic".to_string()));
+    assert!(!args.contains(&"-prefer-non-pic".to_string()));
 }
 
 #[test]
