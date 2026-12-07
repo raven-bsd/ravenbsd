@@ -1246,8 +1246,29 @@ fn build_one(
         .collect();
     let not_required_refs: Vec<&libc_world::world::NotRequired> =
         package.not_required.iter().collect();
-    let classified =
-        classify::classify_full(&logs, index, &replacements, &justified, &not_required_refs);
+    // Sub-configures kept in `src` (binutils/gcc) are not part of the make
+    // transcript. Add their `config.log` text so the any-context-yes rule sees
+    // a probe that one sub-configure found; a later no must not hide it.
+    let mut classify_logs = logs.clone();
+    for path in config_logs(&src) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let yes = config_yes_lines(&text);
+            if !yes.is_empty() {
+                classify_logs.push(StepLog {
+                    name: "config-log".to_string(),
+                    exit: Some(0),
+                    text: yes,
+                });
+            }
+        }
+    }
+    let classified = classify::classify_full(
+        &classify_logs,
+        index,
+        &replacements,
+        &justified,
+        &not_required_refs,
+    );
     if timed_out {
         result.status = "timeout".to_string();
         result.failure = Some(libc_world::model::Failure {
@@ -1298,6 +1319,57 @@ fn build_one(
         let _ = fs::remove_dir_all(&build);
     }
     Ok(result)
+}
+
+/// Turn a `config.log` into the `checking for NAME... yes` lines the
+/// any-context rule understands. The log spells the two halves as separate
+/// lines (`checking for NAME` then `configure:...: result: yes`).
+fn config_yes_lines(text: &str) -> String {
+    let mut out = String::new();
+    let mut checking: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(position) = line.find("checking for ") {
+            let rest = &line[position + "checking for ".len()..];
+            if !rest.contains("... ") {
+                checking = Some(rest.trim().to_string());
+                continue;
+            }
+        }
+        if line.contains("result: yes") {
+            if let Some(name) = checking.take() {
+                out.push_str("checking for ");
+                out.push_str(&name);
+                out.push_str("... yes\n");
+            }
+        } else if line.contains("result: no") {
+            checking = None;
+        }
+    }
+    out
+}
+
+/// Every `config.log` below a package source tree (bounded depth 4).
+fn config_logs(root: &Path) -> Vec<std::path::PathBuf> {
+    fn walk(directory: &Path, depth: u8, out: &mut Vec<std::path::PathBuf>) {
+        if depth == 0 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, depth.saturating_sub(1), out);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some("config.log") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 4, &mut out);
+    out
 }
 
 /// Built dependency trees to stage: those built in this invocation and those whose `dest`

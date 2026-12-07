@@ -412,3 +412,10 @@ fn tools_missing_checks_cmake_only_when_needed() {
 fn tool_available_is_used_by_the_fixture_helpers() {
     assert!(tool_available("sh"));
 }
+
+#[test]
+fn a_config_log_yes_pair_becomes_a_probe_yes_line() {
+    let text = "configure:1: checking for getrusage\nconfigure:1: result: yes\nconfigure:2: checking for wizbang\nconfigure:2: result: no\n";
+    let yes = super::config_yes_lines(text);
+    assert_eq!(yes, "checking for getrusage... yes\n");
+}

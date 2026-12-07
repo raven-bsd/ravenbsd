@@ -1559,6 +1559,7 @@ n = 84
 name = "gcc"
 tier = 2
 build = "ac"
+host_alias = "linux"
 version = "14.2.0-19"
 url = "http://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0.orig.tar.gz"
 sha256 = "e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29"
@@ -1579,6 +1580,7 @@ n = 85
 name = "binutils"
 tier = 2
 build = "ac"
+host_alias = "linux"
 version = "2.44-3"
 url = "http://deb.debian.org/debian/pool/main/b/binutils/binutils_2.44.orig.tar.xz"
 sha256 = "c41a0272424f41bb01bf828e7ffef1b2d59d1788064fd6b5f1d971717e9320b8"
@@ -1588,6 +1590,7 @@ optional = false
 stresses = "`mmap`, `iconv`, libiberty probes"
 configure = ["--disable-gprofng"]
 flag_notes = { "--disable-gprofng" = "platform: gprofng needs glibc versioned dlvsym and the _sigev_un sigevent internals; Raven has neither", "MAKEINFO=true" = "platform: the host has no makeinfo; upstream documents MAKEINFO=true to skip the info manual route" }
+not_required = [{ probe = "sys_errlist", kind = "provides", source = "libiberty/strerror.c", line = 468, text = "static const char **sys_errlist;", guard = "package definition" }]
 make_args = ["MAKEINFO=true"]
 install_args = ["MAKEINFO=true"]
 jobs_make = 4
