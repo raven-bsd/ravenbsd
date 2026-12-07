@@ -1,0 +1,20 @@
+Reason: platform: the Raven ABI fixes AF_INET6 at the FreeBSD value 28 (DR-69) while the Linux AF_MPLS is also 28, so af_bit_len() has two identical case labels; remap the package's AF_MPLS token to AF_MAX for this build (Raven has no MPLS family) and leave the ABI contract to the reviewer
+Class: platform
+--- a/lib/utils.c
++++ b/lib/utils.c
+@@ -31,5 +31,15 @@
+ #include <sys/capability.h>
+ #endif
+ 
++/*
++ * Raven: the ABI fixes AF_INET6 at 28 (DR-69) and Linux AF_MPLS is also 28,
++ * so the af_bit_len() switch has two identical labels. Raven has no MPLS
++ * family; move the package token off 28 and leave the ABI to the reviewer.
++ */
++#ifdef AF_MPLS
++#undef AF_MPLS
++#endif
++#define AF_MPLS AF_MAX
++
+ #include "rt_names.h"
+ #include "utils.h"
