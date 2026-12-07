@@ -100,10 +100,21 @@ int sched_setaffinity(pid_t, size_t, const cpu_set_t *);
 #define CLONE_NEWNET	0x40000000
 #define CLONE_IO	0x80000000
 
+/* libc++ reaches these declarations through <pthread.h> before <cstdlib>; a
+ * package that replaces them with macros (gnulib rpl_free) declares its own
+ * prototype, so the libc prototype must not clash with it. */
+#ifndef memcmp
 int (memcmp)(const void *, const void *, size_t);
+#endif
+#ifndef memset
 void *(memset)(void *, int, size_t);
+#endif
+#ifndef calloc
 void *(calloc)(size_t, size_t) __noexcept;
+#endif
+#ifndef free
 void (free)(void *) __noexcept;
+#endif
 
 #define __CPU_op_S(i, size, set, op) ( (i)/8U >= (size) ? 0 : \
 	(((unsigned long *)(set))[(i)/8/sizeof(long)] op (1UL<<((i)%(8*sizeof(long))))) )
