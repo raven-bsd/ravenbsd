@@ -1036,6 +1036,7 @@ RAVEN_1.0 {
 		strptime_l;
 		time;
 		timegm;
+		timelocal;
 		timer_create;
 		timer_delete;
 		timer_getoverrun;
@@ -1928,6 +1929,7 @@ RAVEN_1.0 {
 		ctime_r;
 		getwd;
 		mktemp;
+		_mktemp;
 		vsyslog_r;
 		# --- stack protector (K600 shared fix) ---
 		__chk_fail;

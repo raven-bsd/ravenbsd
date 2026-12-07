@@ -267,6 +267,7 @@ mod settimeofday;
 mod strftime;
 mod strftime_z;
 mod time;
+mod timelocal;
 mod timer_create;
 mod timer_getoverrun;
 mod timezone;

@@ -45,6 +45,7 @@ pub(crate) mod mergesort;
 pub(crate) mod mkdtemp;
 pub(crate) mod mkstemp;
 pub(crate) mod mktemp;
+pub(crate) mod mktemp_legacy;
 pub(crate) mod mrand48;
 pub(crate) mod nrand48;
 pub(crate) mod optarg;
