@@ -1864,6 +1864,7 @@ n = 101
 name = "readline"
 tier = 3
 build = "ac"
+host_alias = "freebsd"
 version = "8.2-6"
 url = "http://deb.debian.org/debian/pool/main/r/readline/readline_8.2.orig.tar.gz"
 sha256 = "3feb7171f16a84ee82ca18a36d7b9be109a52c04f492a053331d7d1095007c35"
