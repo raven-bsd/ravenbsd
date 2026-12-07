@@ -595,6 +595,7 @@ fts_set
 ftw
 ftw64
 funlockfile
+funopen
 futimens
 futimes
 futimesat
@@ -788,6 +789,7 @@ inet_ntop
 inet_pton
 initgroups
 initstate
+initstate_r
 innetgr
 inotify_add_watch
 inotify_init
@@ -1077,6 +1079,8 @@ nvis
 obstack_alloc
 obstack_finish
 obstack_free
+obstack_printf
+obstack_vprintf
 on_exit
 open
 open64
@@ -1316,6 +1320,7 @@ raise
 rand
 rand_r
 random
+random_r
 rawmemchr
 read
 readahead
@@ -1476,6 +1481,7 @@ setsid
 setsockopt
 setspent
 setstate
+setstate_r
 settimeofday
 setttyent
 setuid
@@ -1558,6 +1564,7 @@ srand
 srand48
 srand_deterministic
 srandom
+srandom_r
 sscanf
 stat
 stat64

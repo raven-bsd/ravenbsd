@@ -1,7 +1,7 @@
 # node: RAVEN_1.0
 # status: candidate
 # census_rev: bionic=731631f300090436d7f5df80d50b6275c8c60a93,freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb,musl=7813e9119eb5fe681b6750b8a033a0490bca0941,netbsd=36eddebcc36cb0775aa2962005b9c05419a6ff01,openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52
-# records: 1919
+# records: 1926
 _Exit F - all 0 stdlib.h
 _Fork F - all 0 unistd.h
 _Unwind_Backtrace F - all 2 -
@@ -594,6 +594,7 @@ fts_set F - all 1 -
 ftw F - all 1 ftw.h
 ftw64 F - all 0 ftw.h
 funlockfile F - all 0 stdio.h
+funopen F - all 1 -
 futimens F - all 0 sys/stat.h
 futimes F - all 1 sys/time.h
 futimesat F - all 1 -
@@ -787,6 +788,7 @@ inet_ntop F - all 1 arpa/inet.h
 inet_pton F - all 1 arpa/inet.h
 initgroups F - all 1 grp.h
 initstate F - all 1 stdlib.h
+initstate_r F - all 1 stdlib.h
 innetgr F - all 1 netdb.h
 inotify_add_watch F - all 1 -
 inotify_init F - all 1 -
@@ -1076,6 +1078,8 @@ nvis F - all 2 -
 obstack_alloc F - all 2 obstack.h
 obstack_finish F - all 2 obstack.h
 obstack_free F - all 2 obstack.h
+obstack_printf F - all 2 stdio.h
+obstack_vprintf F - all 2 stdio.h
 on_exit F - all 2 stdlib.h
 open F - all 0 fcntl.h
 open64 F - all 0 fcntl.h
@@ -1315,6 +1319,7 @@ raise F - all 0 signal.h
 rand F - all 0 stdlib.h
 rand_r F - all 0 stdlib.h
 random F - all 1 stdlib.h
+random_r F - all 1 stdlib.h
 rawmemchr F - all 2 string.h
 read F - all 0 unistd.h
 readahead F - all 2 -
@@ -1475,6 +1480,7 @@ setsid F - all 0 unistd.h
 setsockopt F - all 1 sys/socket.h
 setspent F - all 1 -
 setstate F - all 1 stdlib.h
+setstate_r F - all 2 stdlib.h
 settimeofday F - all 0 sys/time.h
 setttyent F - all 1 -
 setuid F - all 0 unistd.h
@@ -1557,6 +1563,7 @@ srand F - all 0 stdlib.h
 srand48 F - all 1 stdlib.h
 srand_deterministic F - all 2 -
 srandom F - all 1 stdlib.h
+srandom_r F - all 1 stdlib.h
 sscanf F - all 0 stdio.h
 stat F - all 0 sys/stat.h
 stat64 F - all 0 sys/stat.h

@@ -277,6 +277,29 @@ unsafe fn blank(obstack: &mut Obstack, length: usize) {
     obstack.next_free = (obstack.next_free as usize).wrapping_add(length) as *mut u8;
 }
 
+/// Append `length` bytes to the current object without finishing it.
+///
+/// This is the C `obstack_grow` macro's two steps (`obstack_make_room` then the
+/// `memcpy` that advances `next_free`) in one Rust body.
+///
+/// # Safety
+/// `obstack` is a live initialised obstack; `data` is readable for `length` bytes.
+pub(crate) unsafe fn grow(obstack: *mut Obstack, data: *const u8, length: usize) {
+    if obstack.is_null() {
+        return;
+    }
+    // SAFETY: the caller supplied a live obstack.
+    let obstack = unsafe { &mut *obstack };
+    let room = (obstack.chunk_limit as usize).saturating_sub(obstack.next_free as usize);
+    if room < length {
+        // SAFETY: the obstack is live.
+        unsafe { _obstack_newchunk(obstack, c_int::try_from(length).unwrap_or(c_int::MAX)) };
+    }
+    // SAFETY: there are `length` writable bytes at `next_free` and `data` is readable.
+    unsafe { core::ptr::copy_nonoverlapping(data, obstack.next_free, length) };
+    obstack.next_free = (obstack.next_free as usize).wrapping_add(length) as *mut u8;
+}
+
 /// Finish the current object and return its base.
 unsafe fn finish(obstack: &mut Obstack) -> *mut c_void {
     let value = obstack.object_base;
