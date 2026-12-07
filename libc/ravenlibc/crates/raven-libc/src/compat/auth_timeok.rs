@@ -4,6 +4,13 @@
 
 use core::ffi::{c_int, c_void};
 
+use raven_libc_abi::structs::Tm as AbiTm;
+
+unsafe extern "C" {
+    /// The shipped local-time conversion, backed by Raven's TZ cache.
+    fn localtime_r(timep: *const i64, result: *mut AbiTm) -> *mut AbiTm;
+}
+
 /// `auth_timeok`.
 ///
 /// # Safety
@@ -11,8 +18,21 @@ use core::ffi::{c_int, c_void};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn auth_timeok(class: *mut c_void, when: i64) -> c_int {
     // SAFETY: the caller's class handle.
-    match unsafe { super::login_cap_state::class(class) } {
-        Some(class) => c_int::from(class.auth_timeok(when)),
-        None => super::login_cap_state::ALLOW,
+    let Some(class) = (unsafe { super::login_cap_state::class(class) }) else {
+        return super::login_cap_state::ALLOW;
+    };
+    if when == 0 || when == -1 {
+        return super::login_cap_state::ALLOW;
     }
+    let mut local = AbiTm::ZERO;
+    // SAFETY: `local` is a writable `struct tm`; `localtime_r` fills it and returns it.
+    let converted = unsafe { localtime_r(&when, &mut local) };
+    if converted.is_null() {
+        return super::login_cap_state::ALLOW;
+    }
+    c_int::from(class.auth_timeok_tm(local.tm_wday, local.tm_hour, local.tm_min, local.tm_sec))
 }
+
+#[cfg(test)]
+#[path = "auth_timeok_ut.rs"]
+mod tests;

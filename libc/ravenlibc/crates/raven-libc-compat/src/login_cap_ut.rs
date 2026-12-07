@@ -135,15 +135,23 @@ fn auth_hostok_follows_the_allow_and_deny_lists() {
 #[test]
 fn auth_timeok_follows_the_allow_and_deny_periods() {
     let (cap, _files) = loaded(b"default");
-    // Wednesday 2026-12-09 09:00 UTC: inside Wd0800-1700.
-    assert!(cap.auth_timeok(1_796_806_800));
-    // Wednesday 12:30 UTC: inside the deny period.
-    assert!(!cap.auth_timeok(1_796_819_400));
-    // Sunday 09:00 UTC: the allow list exists and does not contain Sunday.
-    assert!(!cap.auth_timeok(1_797_152_400));
-    // The donor treats 0 and -1 as "no check".
-    assert!(cap.auth_timeok(0));
-    assert!(cap.auth_timeok(-1));
+    // Wednesday 09:00 local: inside Wk0800-1700.
+    assert!(cap.auth_timeok_tm(3, 9, 0, 0));
+    // Wednesday 12:30 local: inside the deny period.
+    assert!(!cap.auth_timeok_tm(3, 12, 30, 0));
+    // Sunday 09:00 local: the allow list exists and does not contain Sunday.
+    assert!(!cap.auth_timeok_tm(0, 9, 0, 0));
+    // Before the window.
+    assert!(!cap.auth_timeok_tm(3, 7, 59, 0));
+}
+
+#[test]
+fn auth_timeok_uses_the_local_broken_down_fields() {
+    let (cap, _files) = loaded(b"default");
+    // 2026-12-09 09:00 UTC is Wednesday 04:00 in EST. The donor reads localtime;
+    // the same instant is allowed at 09:00 and denied at the real 04:00.
+    assert!(cap.auth_timeok_tm(3, 9, 0, 0));
+    assert!(!cap.auth_timeok_tm(3, 4, 0, 0));
 }
 
 #[test]

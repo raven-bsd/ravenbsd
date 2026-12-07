@@ -72,6 +72,15 @@ impl LoginCap {
         &self.record
     }
 
+    /// Build a class from an already expanded capability record.
+    #[must_use]
+    pub fn from_record(class: &[u8], record: &[u8]) -> Self {
+        Self {
+            class: class.to_vec(),
+            record: record.to_vec(),
+        }
+    }
+
     /// Fetch `class` from `path`, falling back to `default` like the donor.
     pub fn load<R: ReadFile>(files: &mut R, path: &[u8], class: &[u8]) -> Result<Self, CgetError> {
         let wanted = if class.is_empty() {
@@ -130,23 +139,37 @@ impl LoginCap {
     }
 
     /// `auth_timeok`: the `times.allow`/`times.deny` rules of the donor.
+    ///
+    /// The caller passes the broken-down **local** time from `localtime_r`; the
+    /// donor calls `localtime` and keeps the same zero/`-1` no-check rule and the
+    /// `tm_sec > 30` minute rounding.
     #[must_use]
-    pub fn auth_timeok(&self, when: i64) -> bool {
-        if when == 0 || when == -1 {
+    pub fn auth_timeok_tm(&self, wday: i32, hour: i32, minute: i32, second: i32) -> bool {
+        let Ok(wday) = u8::try_from(wday) else {
+            return true;
+        };
+        if wday >= 7 {
             return true;
         }
-        let now = utc_time(when);
+        let bit = 1u8 << wday;
+        let mut now = u16::try_from(hour.max(0))
+            .unwrap_or(0)
+            .saturating_mul(60)
+            .saturating_add(u16::try_from(minute.max(0)).unwrap_or(0));
+        if second > 30 {
+            now = now.saturating_add(1);
+        }
         let allow = self.cap_string(b"times.allow").ok();
         if let Some(list) = allow {
             let periods = parse_list(&list);
-            if !periods.is_empty() && !periods.iter().any(|text| in_lt(parse_lt(text), &now)) {
+            if !periods.is_empty() && !periods.iter().any(|text| in_lt(parse_lt(text), bit, now)) {
                 return false;
             }
         }
         let deny = self.cap_string(b"times.deny").ok();
         if let Some(list) = deny {
             let periods = parse_list(&list);
-            if periods.iter().any(|text| in_lt(parse_lt(text), &now)) {
+            if periods.iter().any(|text| in_lt(parse_lt(text), bit, now)) {
                 return false;
             }
         }
@@ -319,26 +342,6 @@ fn glob_match(pattern: &[u8], text: &[u8], casefold: bool) -> bool {
     t == text.len()
 }
 
-/// A broken-down UTC time (`localtime`, with no timezone file Raven does not ship).
-struct BrokenTime {
-    wday: u8,
-    minute: u16,
-}
-
-fn utc_time(seconds: i64) -> BrokenTime {
-    let days = seconds.div_euclid(86_400);
-    let of_day = seconds.rem_euclid(86_400);
-    let hour = u16::try_from(of_day / 3_600).unwrap_or(0);
-    let minute = u16::try_from((of_day % 3_600) / 60).unwrap_or(0);
-    let second = of_day % 60;
-    let wday = u8::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
-    let mut minute = hour * 60 + minute;
-    if second > 30 {
-        minute += 1;
-    }
-    BrokenTime { wday, minute }
-}
-
 /// One parsed `times.*` period (`login_time_t`).
 #[derive(Clone, Copy, Debug, Default)]
 struct LoginTime {
@@ -419,15 +422,11 @@ fn parse_hhmm(text: &[u8], mut at: usize) -> (u16, usize) {
     ((value / 100) * 60 + (value % 100), at)
 }
 
-fn in_lt(time: LoginTime, now: &BrokenTime) -> bool {
-    if now.wday >= 7 {
-        return false;
-    }
-    let bit = 1u8 << now.wday;
+fn in_lt(time: LoginTime, bit: u8, now: u16) -> bool {
     if time.days & bit == 0 {
         return false;
     }
-    now.minute >= time.start && now.minute < time.end
+    now >= time.start && now < time.end
 }
 
 /// The donor `parse_lt` list is bounded by `LC_MAXTIMES`.

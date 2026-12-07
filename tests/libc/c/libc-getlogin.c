@@ -86,6 +86,44 @@ int main(void) {
         return fail("parent-isolation", 0);
     printf("libc-getlogin: parent session isolated ok\n");
 
+    /* NetBSD keeps s_login until the session loses its last process: the leader
+     * may exit while a child still holds the sid, and the name must survive. */
+    int report[2];
+    if (pipe(report) != 0)
+        return fail("leader-pipe", errno);
+    pid_t leader = fork();
+    if (leader < 0)
+        return fail("leader-fork", errno);
+    if (leader == 0) {
+        close(report[0]);
+        if (setsid() < 0)
+            _exit(20);
+        if (setlogin("leader") != 0)
+            _exit(21);
+        pid_t child = fork();
+        if (child < 0)
+            _exit(22);
+        if (child == 0) {
+            sleep(1);
+            char name[32];
+            if (getlogin_r(name, sizeof name) != 0 || strcmp(name, "leader") != 0)
+                _exit(23);
+            char mark = 'L';
+            (void)write(report[1], &mark, 1);
+            _exit(0);
+        }
+        _exit(0);
+    }
+    close(report[1]);
+    int leader_status = 0;
+    if (waitpid(leader, &leader_status, 0) != leader)
+        return fail("leader-wait", errno);
+    char survive = 0;
+    if (read(report[0], &survive, 1) != 1 || survive != 'L')
+        return fail("leader-survive", survive);
+    close(report[0]);
+    printf("libc-getlogin: leader exit survival ok\n");
+
     if (setlogin("") != 0)
         return fail("clear", errno);
     if (getlogin() != NULL)

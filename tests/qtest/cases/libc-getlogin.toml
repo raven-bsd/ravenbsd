@@ -27,6 +27,9 @@ regex = '^libc-getlogin: new session empty ok$'
 regex = '^libc-getlogin: parent session isolated ok$'
 
 [[expect]]
+regex = '^libc-getlogin: leader exit survival ok$'
+
+[[expect]]
 regex = '^libc-getlogin: empty is null ok$'
 
 [[expect]]

@@ -57,7 +57,7 @@ fn sessions_are_isolated() {
 }
 
 #[test]
-fn a_new_session_starts_empty_and_leader_exit_clears() {
+fn a_new_session_starts_empty_and_the_last_exit_clears() {
     create(SESSION_C);
     set_login(SESSION_C, b"alice").unwrap();
     create(SESSION_C);
@@ -65,10 +65,36 @@ fn a_new_session_starts_empty_and_leader_exit_clears() {
     assert!(!state(SESSION_C).unwrap().is_set());
 
     set_login(SESSION_C, b"bob").unwrap();
-    leader_exit(SESSION_C);
+    // The registry is empty in this unit context: the last process is gone.
+    release(SESSION_C, 9_103);
     assert_eq!(login(SESSION_C), Vec::<u8>::new());
-    // The entry survives the leader but carries no name.
+    // The entry survives but carries no name.
     assert!(state(SESSION_C).is_some());
+    remove(SESSION_C);
+}
+
+#[test]
+fn a_surviving_child_keeps_the_name_after_the_leader_exits() {
+    create(SESSION_C);
+    set_login(SESSION_C, b"leader").unwrap();
+    // leader exits, child is still live in the same session.
+    assert!(keep_for_survivor(
+        SESSION_C,
+        9_103,
+        &[(9_103, SESSION_C, false), (9_104, SESSION_C, true)]
+    ));
+    // Once the child is the exiting process, no live holder remains.
+    assert!(!keep_for_survivor(
+        SESSION_C,
+        9_104,
+        &[(9_103, SESSION_C, false), (9_104, SESSION_C, false)]
+    ));
+    // A live process in another session is not a holder.
+    assert!(!keep_for_survivor(
+        SESSION_C,
+        9_103,
+        &[(9_103, SESSION_C, false), (9_104, SESSION_B, true)]
+    ));
     remove(SESSION_C);
 }
 
