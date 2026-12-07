@@ -851,15 +851,23 @@ pub fn scheme_register(name: &str) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// The creation mode a mode-less caller supplies for a create.
+///
+/// This entry has no mode argument, so a create through it is the documented legacy `0666`
+/// request. The kernel forwards the mode it is given; never substitutes one, so an explicit
+/// `0000` from a caller that has a mode argument stays zero.
+const CREATE_MODE_DEFAULT: u32 = 0o666;
+
 /// Open a scheme path with S11 open flags.
 pub fn open(path: &str, flags: u32) -> Result<Handle, Errno> {
-    // SAFETY: OPEN reads `path.len()` bytes and takes scalar flags.
+    // SAFETY: OPEN reads `path.len()` bytes and takes scalar flags and mode.
     handle_from_ret(unsafe {
-        syscall3(
+        syscall4(
             Syscall::OPEN as usize,
             path.as_ptr() as usize,
             path.len(),
             flags as usize,
+            CREATE_MODE_DEFAULT as usize,
         )
     })
 }

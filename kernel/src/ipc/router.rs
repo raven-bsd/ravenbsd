@@ -81,8 +81,6 @@ const WIRE_OPEN_MASK: u32 = 0x1FF;
 const WIRE_OPEN_READ: u32 = 1;
 /// Write access bit.
 const WIRE_OPEN_WRITE: u32 = 2;
-/// Create a missing file (`O_CREAT`) bit.
-const WIRE_OPEN_CREATE: u32 = 4;
 /// Access-mode mask.
 const WIRE_OPEN_ACCESS: u32 = WIRE_OPEN_READ | WIRE_OPEN_WRITE;
 
@@ -136,13 +134,10 @@ pub fn open(
     let mut packet = SchemePacket::request(Opcode::Open, next_request_id(), file.id);
     packet.trace_id = current_trace_id();
     packet.flags = flags as u16;
-    // Pre-S731 callers pass no mode (zero) with `O_CREAT`; keep the historical 0666 request for
-    // them instead of silently creating mode 0000. `libc` always supplies the caller's mode.
-    let mode = if flags & WIRE_OPEN_CREATE != 0 && mode == 0 {
-        0o666
-    } else {
-        mode
-    };
+    // The creation mode is the caller's: an explicit `0000` must reach the server as zero and
+    // stays zero through the caller's mask. A caller that omits the mode applies its own default
+    // before the syscall (libc and the scheme client both supply one); the kernel never invents
+    // one here, so the request stamp carries the exact requested mode.
     packet.mode = mode & raven_abi::types::umask::ALLPERMS;
     if packet.set_path(path.as_bytes()).is_err() {
         // The server never saw an OPEN, so no CLOSE is owed.
