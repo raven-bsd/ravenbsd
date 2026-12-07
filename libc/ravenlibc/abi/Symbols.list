@@ -553,6 +553,7 @@ free
 free_aligned_sized
 free_sized
 freeaddrinfo
+freehostent
 freeifaddrs
 freelocale
 freezero
@@ -651,6 +652,7 @@ gethostent
 gethostid
 gethostname
 getifaddrs
+getipnodebyname
 getisax
 getitimer
 getline

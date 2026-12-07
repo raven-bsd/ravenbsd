@@ -9865,3 +9865,25 @@ tier = "A"
 copied = "2026-12-07"
 modified = true
 notes = "K600: the sys_siglist description strings are the donor data; the lookup is by Raven signal number."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/netdb/getipnodebyname.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/net/name6.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the getipnodebyname flow (af validation, AI_ADDRCONFIG socket probe, literal address, gethostbyname2 copy, AI_V4MAPPED/AI_ALL mapping and merge) and the _hpcopy/_hpaddr/_hpmapv6/_hpmerge helpers are transpiled from name6.c; the RFC-3484 _hpsort/_hpreorder pass is omitted because Raven's resolver has no sortlist, and that divergence is recorded in the file header."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/netdb/freehostent.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/net/name6.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: freehostent frees the single _hpcopy allocation, as in the donor."

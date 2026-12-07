@@ -1294,6 +1294,8 @@ RAVEN_1.0 {
 		gethostbyaddr_r;
 		gethostbyname;
 		gethostbyname2;
+		getipnodebyname;
+		freehostent;
 		gethostbyname2_r;
 		gethostbyname_r;
 		gethostent;

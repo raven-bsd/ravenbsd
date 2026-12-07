@@ -9,12 +9,16 @@
 //! protocol/network iterators) use the merged `raven-libc-net` `Net`/`Env` seam. `res_querydomain`
 //! and the `ns_initparse`/`ns_parserr` pair remain deferred.
 
+#[path = "freehostent.rs"]
+pub(crate) mod freehostent;
 #[path = "gethostbyname.rs"]
 pub(crate) mod host;
 #[path = "gethostbyaddr.rs"]
 pub(crate) mod hostaddr;
 #[path = "endhostent.rs"]
 pub(crate) mod hostend;
+#[path = "getipnodebyname.rs"]
+pub(crate) mod ipnode;
 pub(crate) mod msg;
 #[path = "getnetbyaddr.rs"]
 pub(crate) mod net;
