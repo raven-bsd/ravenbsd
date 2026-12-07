@@ -1,0 +1,20 @@
+Reason: platform: clang has no -fbuilding-libgcc, so the mode() names libgcc2.h uses for the comparison and shift-count types are unknown; the defaults in gcc/targhooks.cc are word_mode, which is DImode on x86-64, so name that mode directly
+Class: platform
+--- a/libgcc/libgcc2.h
++++ b/libgcc/libgcc2.h
+@@ -168,6 +168,15 @@
+ #endif
+ 
++#ifdef __clang__
++/* gcc/c-family/c-attribs.cc resolves these two mode() names through
++   targetm.libgcc_cmp_return_mode() and libgcc_shift_count_mode(); clang
++   only knows the machine modes.  Both default to word_mode (DImode on
++   x86-64), which is the type these two names denote.  */
++typedef int cmp_return_type __attribute__ ((mode (DI)));
++typedef int shift_count_type __attribute__ ((mode (DI)));
++#else
+ typedef int cmp_return_type __attribute__((mode (__libgcc_cmp_return__)));
+ typedef int shift_count_type __attribute__((mode (__libgcc_shift_count__)));
++#endif
+ 
+ /* Make sure that we don't accidentally use any normal C language built-in

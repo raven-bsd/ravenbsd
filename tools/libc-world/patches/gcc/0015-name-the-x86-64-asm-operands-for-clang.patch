@@ -1,0 +1,64 @@
+Reason: platform: clang rejects GCC's cast-lvalue asm extension, which the x86-64 add/sub/mul/div macros use for their operands; naming the operands keeps the instruction templates and register constraints identical, so the generated code is unchanged
+Class: platform
+--- a/include/longlong.h
++++ b/include/longlong.h
+@@ -490,6 +490,51 @@
+ #endif /* 80x86 */
+ 
+ #if defined (__x86_64__) && W_TYPE_SIZE == 64
++#ifdef __clang__
++/* clang rejects the GNU cast-lvalue asm extension these macros use; name
++   the operands instead.  The templates and register constraints, and so the
++   generated instructions, are unchanged.  */
++#define add_ssaaaa(sh, sl, ah, al, bh, bl) \
++  do {									\
++    UDItype __sh = (ah), __sl = (al);					\
++    UDItype __bh = (bh), __bl = (bl);					\
++    __asm__ ("add{q} {%5,%1|%1,%5}\n\tadc{q} {%3,%0|%0,%3}"		\
++	     : "=r" (__sh), "=&r" (__sl)				\
++	     : "%0" (__sh), "rme" (__bh), "%1" (__sl), "rme" (__bl));	\
++    (sh) = __sh;							\
++    (sl) = __sl;							\
++  } while (0)
++#define sub_ddmmss(sh, sl, ah, al, bh, bl) \
++  do {									\
++    UDItype __sh = (ah), __sl = (al);					\
++    UDItype __bh = (bh), __bl = (bl);					\
++    __asm__ ("sub{q} {%5,%1|%1,%5}\n\tsbb{q} {%3,%0|%0,%3}"		\
++	     : "=r" (__sh), "=&r" (__sl)				\
++	     : "0" (__sh), "rme" (__bh), "1" (__sl), "rme" (__bl));	\
++    (sh) = __sh;							\
++    (sl) = __sl;							\
++  } while (0)
++#define umul_ppmm(w1, w0, u, v) \
++  do {									\
++    UDItype __w0, __w1;						\
++    UDItype __u = (u), __v = (v);					\
++    __asm__ ("mul{q} %3"						\
++	     : "=a" (__w0), "=d" (__w1)				\
++	     : "%0" (__u), "rm" (__v));					\
++    (w0) = __w0;							\
++    (w1) = __w1;							\
++  } while (0)
++#define udiv_qrnnd(q, r, n1, n0, dv) \
++  do {									\
++    UDItype __q, __r;							\
++    UDItype __n0 = (n0), __n1 = (n1), __dv = (dv);			\
++    __asm__ ("div{q} %4"						\
++	     : "=a" (__q), "=d" (__r)					\
++	     : "0" (__n0), "1" (__n1), "rm" (__dv));			\
++    (q) = __q;								\
++    (r) = __r;								\
++  } while (0)
++#else
+ #define add_ssaaaa(sh, sl, ah, al, bh, bl) \
+   __asm__ ("add{q} {%5,%1|%1,%5}\n\tadc{q} {%3,%0|%0,%3}"		\
+ 	   : "=r" ((UDItype) (sh)),					\
+@@ -519,6 +564,7 @@
+ 	   : "0" ((UDItype) (n0)),					\
+ 	     "1" ((UDItype) (n1)),					\
+ 	     "rm" ((UDItype) (dv)))
++#endif
+ #define count_leading_zeros(count, x)	((count) = __builtin_clzll (x))
+ #define count_trailing_zeros(count, x)	((count) = __builtin_ctzll (x))
+ #define UMUL_TIME 40

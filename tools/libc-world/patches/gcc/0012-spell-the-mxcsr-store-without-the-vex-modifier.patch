@@ -1,0 +1,22 @@
+Reason: platform: the x86 asm template uses GCC's %v operand modifier, which clang has no equivalent for; %v only selects the VEX-encoded spelling of stmxcsr when AVX is enabled, and both spellings store the same MXCSR value into the same memory operand
+Class: platform
+--- a/libgcc/config/i386/64/sfp-machine.h
++++ b/libgcc/config/i386/64/sfp-machine.h
+@@ -33,8 +33,16 @@
+ 
+ #define FP_RND_MASK		0x6000
+ 
++#ifdef __clang__
++/* clang has no %v modifier.  stmxcsr stores the same MXCSR value as
++   vstmxcsr, which GCC selects only to use the VEX encoding.  */
++#define FP_STMXCSR_ASM "stmxcsr\t%0"
++#else
++#define FP_STMXCSR_ASM "%vstmxcsr\t%0"
++#endif
++
+ #define FP_INIT_ROUNDMODE					\
+   do {								\
+-    __asm__ __volatile__ ("%vstmxcsr\t%0" : "=m" (_fcw));	\
++    __asm__ __volatile__ (FP_STMXCSR_ASM : "=m" (_fcw));	\
+   } while (0)
+ #endif

@@ -1,0 +1,24 @@
+Reason: platform: clang has no -fno-sync-libcalls and rejects it, which made every libatomic sizeof probe fail; the x86-64 implementation uses word-sized native atomics and the configure probes already select the operations the compiler supports, so the GCC-only flag is omitted
+Class: platform
+--- a/libatomic/configure.ac
++++ b/libatomic/configure.ac
+@@ -186,7 +186,7 @@
+ 
+ # Disable fallbacks to __sync routines from libgcc.  Otherwise we'll
+ # make silly decisions about what the cpu can do.
+-CFLAGS="$save_CFLAGS -fno-sync-libcalls $XCFLAGS"
++CFLAGS="$save_CFLAGS $XCFLAGS"
+ 
+ # Check header files.
+ AC_STDC_HEADERS
+--- a/libatomic/configure
++++ b/libatomic/configure
+@@ -11947,7 +11947,7 @@
+ 
+ # Disable fallbacks to __sync routines from libgcc.  Otherwise we'll
+ # make silly decisions about what the cpu can do.
+-CFLAGS="$save_CFLAGS -fno-sync-libcalls $XCFLAGS"
++CFLAGS="$save_CFLAGS $XCFLAGS"
+ 
+ # Check header files.
+ { $as_echo "$as_me:${as_lineno-$LINENO}: checking for ANSI C header files" >&5

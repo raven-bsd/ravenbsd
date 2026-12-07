@@ -1,0 +1,13 @@
+Reason: platform: clang's resource directory ships its own cpuid.h with a different feature-bit set, which shadows the GCC target header that defines the bit_* values cpuinfo.c uses; include the GCC header by its source-relative path so the target definitions win
+Class: platform
+--- a/libgcc/config/i386/cpuinfo.c
++++ b/libgcc/config/i386/cpuinfo.c
+@@ -23,7 +23,7 @@
+ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+ <http://www.gnu.org/licenses/>.  */
+ 
+-#include "cpuid.h"
++#include "config/i386/cpuid.h"
+ #include "tsystem.h"
+ #include "auto-target.h"
+ #include "common/config/i386/i386-cpuinfo.h"

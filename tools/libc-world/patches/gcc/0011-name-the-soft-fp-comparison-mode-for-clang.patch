@@ -1,0 +1,14 @@
+Reason: platform: the i386 soft-fp header spells the comparison result with the same -fbuilding-libgcc mode() name, which clang does not know; the comparison result is word_mode (DImode on x86-64), the same type libgcc2.h names
+Class: platform
+--- a/libgcc/config/i386/sfp-machine.h
++++ b/libgcc/config/i386/sfp-machine.h
+@@ -6,5 +6,9 @@
+ /* The type of the result of a floating point comparison.  This must
+    match `__libgcc_cmp_return__' in GCC for the target.  */
++#ifdef __clang__
++typedef int __gcc_CMPtype __attribute__ ((mode (DI)));
++#else
+ typedef int __gcc_CMPtype __attribute__ ((mode (__libgcc_cmp_return__)));
++#endif
+ #define CMPtype __gcc_CMPtype
+ 

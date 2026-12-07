@@ -1,0 +1,16 @@
+Reason: platform: clang does not implement the HF and BF machine modes, so the half-float and bfloat16 integer conversions the x86-64 fragment adds cannot be compiled; Raven's public float types are float, double and the x86 80-bit long double
+Class: platform
+--- a/libgcc/config/i386/64/t-softfp
++++ b/libgcc/config/i386/64/t-softfp
+@@ -1,9 +1,2 @@
+-softfp_extras += fixhfti fixunshfti floattihf floatuntihf \
+-		 floattibf floatuntibf
+-
+-CFLAGS-fixhfti.c += -msse2
+-CFLAGS-fixunshfti.c += -msse2
+-CFLAGS-floattihf.c += -msse2
+-CFLAGS-floatunstihf.c += -msse2
+-CFLAGS-floattibf.c += -msse2
+-CFLAGS-floatunstibf.c += -msse2
++# RavenBSD: the target compiler does not implement the HF or BF machine
++# modes, so the half-float and bfloat16 integer conversions are not built.

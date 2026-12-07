@@ -1,0 +1,47 @@
+Reason: platform: GCC 14 configures libgomp for every hosted target and has no build-system switch; Raven's base system does not use the OpenMP or OpenACC runtimes, whose sources rely on GCC builtins and extensions clang does not provide, so honour the documented --disable-libgomp option in the top-level configure
+Class: platform
+--- a/configure.ac	2024-08-01 10:17:13.000000000 +0200
++++ b/configure.ac	2026-12-07 17:03:03.006207707 +0100
+@@ -525,6 +525,14 @@
+ fi]
+ 
+ # Enable libgomp by default on hosted POSIX systems, and a few others.
++AC_ARG_ENABLE(libgomp,
++[  --disable-libgomp       do not build libgomp directory],
++ENABLE_LIBGOMP=$enableval,
++ENABLE_LIBGOMP=yes)
++if test "${ENABLE_LIBGOMP}" = "no" ; then
++  noconfigdirs="$noconfigdirs target-libgomp"
++fi
++
+ if test x$enable_libgomp = x ; then
+     case "${target}" in
+     *-*-linux* | *-*-gnu* | *-*-k*bsd*-gnu | *-*-kopensolaris*-gnu)
+--- a/configure	2024-08-01 10:17:13.000000000 +0200
++++ b/configure	2026-12-07 17:03:05.882185365 +0100
+@@ -816,6 +816,7 @@
+ enable_libquadmath_support
+ enable_libada
+ enable_libgm2
++enable_libgomp
+ enable_libssp
+ enable_libstdcxx
+ enable_bootstrap
+@@ -3281,6 +3282,17 @@
+ fi
+ 
+ # Enable libgomp by default on hosted POSIX systems, and a few others.
++# Check whether --enable-libgomp was given.
++if test "${enable_libgomp+set}" = set; then :
++  enableval=$enable_libgomp; ENABLE_LIBGOMP=$enableval
++else
++  ENABLE_LIBGOMP=yes
++fi
++
++if test "${ENABLE_LIBGOMP}" = "no" ; then
++  noconfigdirs="$noconfigdirs target-libgomp"
++fi
++
+ if test x$enable_libgomp = x ; then
+     case "${target}" in
+     *-*-linux* | *-*-gnu* | *-*-k*bsd*-gnu | *-*-kopensolaris*-gnu)

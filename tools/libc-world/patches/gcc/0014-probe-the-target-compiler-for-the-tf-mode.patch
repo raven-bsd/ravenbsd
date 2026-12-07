@@ -1,0 +1,31 @@
+Reason: platform: libgcc adds the __float128 TF soft-float and Linux compat fragments for x86 unconditionally, but they need a compiler with the TF machine mode; clang has TF only on Linux, so probe the target compiler and keep those fragments only when it implements the mode
+Class: platform
+--- a/libgcc/config.host
++++ b/libgcc/config.host
+@@ -1604,8 +1604,17 @@
+ i[34567]86-*-elfiamcu | i[34567]86-*-rtems*)
+ 	# These use soft-fp for SFmode and DFmode, not just TFmode.
+ 	;;
+ i[34567]86-*-* | x86_64-*-*)
+-  	tmake_file="${tmake_file} t-softfp-tf"
++	# The __float128 helpers in t-softfp-tf are only buildable when the
++	# target compiler implements the TF machine mode.  Probe it the way
++	# the rest of libgcc probes a compiler capability.
++	cat > conftest.c <<EOF
++typedef float TFtype __attribute__((mode (TF)));
++EOF
++	if ${CC} -c conftest.c >/dev/null 2>&1; then
++		tmake_file="${tmake_file} t-softfp-tf"
++	fi
++	rm -f conftest.c conftest.o
+ 	tmake_file="${tmake_file} i386/${host_address}/t-softfp i386/t-softfp t-softfp"
+ 	;;
+ esac
+@@ -1613,7 +1622,7 @@
+ i[34567]86-*-linux* | x86_64-*-linux*)
+ 	# Provide backward binary compatibility for 64bit Linux/x86.
+-	if test "${host_address}" = 64; then
++	if test "${host_address}" = 64 && test "$libgcc_cv_tf_mode" = yes; then
+ 		tmake_file="${tmake_file} i386/${host_address}/t-softfp-compat"
+ 	fi
+ 	tm_file="${tm_file} i386/value-unwind.h"

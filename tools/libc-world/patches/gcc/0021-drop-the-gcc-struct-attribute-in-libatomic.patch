@@ -1,0 +1,21 @@
+Reason: platform: libatomic's fenv struct uses __attribute__((gcc_struct)), which clang does not know and rejects under the library's -Werror; the x86-64 ELF layout is already the GCC one, so the attribute is empty for clang
+Class: platform
+--- a/libatomic/config/x86/fenv.c
++++ b/libatomic/config/x86/fenv.c
+@@ -31,3 +31,10 @@
+ #define FE_INEXACT	0x20
+ 
++#ifdef __clang__
++/* clang has no gcc_struct; x86-64 ELF uses the GCC layout already.  */
++# define RAVEN_GCC_STRUCT
++#else
++# define RAVEN_GCC_STRUCT __attribute__ ((gcc_struct))
++#endif
++
+ struct fenv
+@@ -46,4 +53,4 @@
+   unsigned short int __data_selector;
+   unsigned short int __unused5;
+-} __attribute__ ((gcc_struct));
++} RAVEN_GCC_STRUCT;
+ 

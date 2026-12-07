@@ -1,0 +1,18 @@
+Reason: platform: clang has no -finhibit-size-directive or -fno-toplevel-reorder; it has its own size-directive behaviour and never reorders top-level asm, so the crtbegin/crtend objects build without the two GCC-only switches
+Class: platform
+--- a/libgcc/Makefile.in
++++ b/libgcc/Makefile.in
+@@ -301,7 +301,8 @@
+-CRTSTUFF_CFLAGS = -O2 $(GCC_CFLAGS) $(INCLUDES) $(MULTILIB_CFLAGS) -g0 \
+-  $(NO_PIE_CFLAGS) -finhibit-size-directive -fno-inline -fno-exceptions \
+-  -fno-zero-initialized-in-bss -fno-toplevel-reorder -fno-tree-vectorize \
+-  -fbuilding-libgcc -fno-stack-protector $(FORCE_EXPLICIT_EH_REGISTRY) \
+-  $(INHIBIT_LIBC_CFLAGS) $(USE_TM_CLONE_REGISTRY)
++# RavenBSD: clang has no -finhibit-size-directive or -fno-toplevel-reorder.
++CRTSTUFF_CFLAGS = -O2 $(GCC_CFLAGS) $(INCLUDES) $(MULTILIB_CFLAGS) -g0 \
++  $(NO_PIE_CFLAGS) -fno-inline -fno-exceptions \
++  -fno-zero-initialized-in-bss -fno-tree-vectorize \
++  -fbuilding-libgcc -fno-stack-protector $(FORCE_EXPLICIT_EH_REGISTRY) \
++  $(INHIBIT_LIBC_CFLAGS) $(USE_TM_CLONE_REGISTRY)
+ 
+ # Extra flags to use when compiling crt{begin,end}.o.

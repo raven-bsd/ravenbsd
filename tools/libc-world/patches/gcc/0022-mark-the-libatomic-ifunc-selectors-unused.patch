@@ -1,0 +1,45 @@
+Reason: platform: clang does not count the ifunc attribute reference as a use of libatomic's generated static selector, so the library's -Werror build rejects them as unused; mark the selector with the unused attribute for clang
+Class: platform
+--- a/libatomic/libatomic_i.h
++++ b/libatomic/libatomic_i.h
+@@ -236,13 +236,21 @@
+ # define IFUNC_NCOND(N) 0
+ #endif
+ 
++#ifdef __clang__
++/* clang does not count the ifunc attribute reference as a use of the
++   selector function.  */
++# define RAVEN_IFUNC_UNUSED __attribute__ ((unused))
++#else
++# define RAVEN_IFUNC_UNUSED
++#endif
++
+ #if IFUNC_ALT
+ # define EXPORT_ALIAS(X)	/* exported symbol in non-alternate file */
+ #elif defined(N) && IFUNC_NCOND(N)
+ # if IFUNC_NCOND(N) == 1
+ #  define GEN_SELECTOR(X)					\
+ 	extern typeof(C2(libat_,X)) C3(libat_,X,_i1) HIDDEN;	\
+-	static typeof(C2(libat_,X)) * C2(select_,X) (IFUNC_RESOLVER_ARGS) \
++	RAVEN_IFUNC_UNUSED static typeof(C2(libat_,X)) * C2(select_,X) (IFUNC_RESOLVER_ARGS) \
+ 	{							\
+ 	  if (IFUNC_COND_1)					\
+ 	    return C3(libat_,X,_i1);				\
+@@ -252,7 +260,7 @@
+ #  define GEN_SELECTOR(X)					\
+ 	extern typeof(C2(libat_,X)) C3(libat_,X,_i1) HIDDEN;	\
+ 	extern typeof(C2(libat_,X)) C3(libat_,X,_i2) HIDDEN;	\
+-	static typeof(C2(libat_,X)) * C2(select_,X) (IFUNC_RESOLVER_ARGS) \
++	RAVEN_IFUNC_UNUSED static typeof(C2(libat_,X)) * C2(select_,X) (IFUNC_RESOLVER_ARGS) \
+ 	{							\
+ 	  if (IFUNC_COND_1)					\
+ 	    return C3(libat_,X,_i1);				\
+@@ -265,7 +273,7 @@
+ 	extern typeof(C2(libat_,X)) C3(libat_,X,_i1) HIDDEN;	\
+ 	extern typeof(C2(libat_,X)) C3(libat_,X,_i2) HIDDEN;	\
+ 	extern typeof(C2(libat_,X)) C3(libat_,X,_i3) HIDDEN;	\
+-	static typeof(C2(libat_,X)) * C2(select_,X) (IFUNC_RESOLVER_ARGS) \
++	RAVEN_IFUNC_UNUSED static typeof(C2(libat_,X)) * C2(select_,X) (IFUNC_RESOLVER_ARGS) \
+ 	{							\
+ 	  if (IFUNC_COND_1)					\
+ 	    return C3(libat_,X,_i1);				\

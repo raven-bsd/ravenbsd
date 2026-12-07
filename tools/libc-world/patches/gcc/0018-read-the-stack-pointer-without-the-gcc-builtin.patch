@@ -1,0 +1,23 @@
+Reason: platform: strub.c reads the stack pointer with GCC's __builtin_stack_address, which clang does not provide; read %rsp with the ordinary x86-64 inline asm to return the same value
+Class: platform
+--- a/libgcc/strub.c
++++ b/libgcc/strub.c
+@@ -38,5 +38,17 @@
+ # define TOPS <
+ #endif
+ 
++#if defined (__clang__) && defined (__x86_64__)
++/* clang has no __builtin_stack_address; the stack pointer is the value.  */
++static inline void *
++__strub_stack_address (void)
++{
++  void *sp;
++  __asm__ volatile ("movq %%rsp, %0" : "=r" (sp));
++  return sp;
++}
++# define __builtin_stack_address() __strub_stack_address ()
++#endif
++
+ /* Make sure these builtins won't be inlined, even with LTO.  */
+ #define ATTRIBUTE_NOINLINE \
+   __attribute__ ((__noinline__, __noclone__, __noipa__))
