@@ -22,6 +22,9 @@ regex = '^s881-utmp: services ok$'
 regex = '^s881-utmp: r01 ok$'
 
 [[expect]]
+regex = '^s881-utmp: r01x ok$'
+
+[[expect]]
 regex = '^s881-utmp: r02 ok$'
 
 [[expect]]

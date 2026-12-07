@@ -22,7 +22,7 @@ use raven_abi::errno::Errno;
 use raven_initfs::Initfs;
 use raven_libc_abi::fcntl::O_RDWR;
 use raven_libc_abi::misc::{LOCK_EX, LOCK_NB};
-use raven_libc_compat::utmpx::{copy_field, Utmp, USER_PROCESS};
+use raven_libc_compat::utmpx::{copy_field, Utmp, Utmpx, USER_PROCESS};
 use raven_proto_fs::{O_CREAT, O_RDWR as RAW_RDWR};
 use raven_rt::fs;
 use raven_rt::println;
@@ -30,18 +30,25 @@ use raven_rt::spawn::{RtSys, SpawnOptions, spawn};
 
 const DIRECTORY: &str = "/tmp/s881-utmp";
 const UTMP_PATH: &str = "/tmp/s881-utmp/utmp";
+const UTMPX_PATH: &str = "/tmp/s881-utmp/utmpx";
 const RESULT: &str = "/tmp/s881-utmp/result";
 const LIBC_UTMP_PATH: &[u8] = b"/tmp/s881-utmp/utmp\0";
+const LIBC_UTMPX_PATH: &[u8] = b"/tmp/s881-utmp/utmpx\0";
 
 unsafe extern "C" {
     fn open(path: *const c_char, flags: c_int, mode: c_int) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn flock(fd: c_int, operation: c_int) -> c_int;
     fn utmpname(file: *const c_char) -> c_int;
+    fn utmpxname(file: *const c_char) -> c_int;
     fn setutent();
     fn endutent();
     fn getutent() -> *mut c_void;
     fn pututline(line: *const c_void) -> *mut c_void;
+    fn setutxent();
+    fn endutxent();
+    fn getutxent() -> *mut c_void;
+    fn pututxline(line: *const c_void) -> *mut c_void;
     fn __errno_location() -> *mut c_int;
 }
 
@@ -76,6 +83,8 @@ fn run() -> Result<(), String> {
     setup()?;
     commit_and_read(&initfs)?;
     println!("s881-utmp: r01 ok");
+    extended_commit_and_read(&initfs)?;
+    println!("s881-utmp: r01x ok");
     blocked_writer_waits_for_close(&initfs)?;
     println!("s881-utmp: r02 ok");
     Ok(())
@@ -89,6 +98,19 @@ fn commit_and_read(initfs: &Initfs<'_>) -> Result<(), String> {
     wait_child(child)?;
     let text = read_text(RESULT)?;
     if text != "alice ttyv0 7" {
+        return Err(format!("child read back `{text}`"));
+    }
+    Ok(())
+}
+
+fn extended_commit_and_read(initfs: &Initfs<'_>) -> Result<(), String> {
+    let record = user_record_x(b"ttyv2", *b"x0\0\0", b"carol", 4444);
+    write_record_x(&record)?;
+    clear(RESULT);
+    let child = spawn_child(initfs, "readx")?;
+    wait_child(child)?;
+    let text = read_text(RESULT)?;
+    if text != "carol ttyv2 7" {
         return Err(format!("child read back `{text}`"));
     }
     Ok(())
@@ -144,6 +166,27 @@ fn run_child(mode: &str) -> Result<(), String> {
             );
             // SAFETY: endutent closes the process utmp stream.
             unsafe { endutent() };
+            write_text(RESULT, &text)
+        }
+        "readx" => {
+            select_database_x()?;
+            // SAFETY: setutxent rewinds the process utmpx stream.
+            unsafe { setutxent() };
+            // SAFETY: getutxent returns a pointer to libc's static record slot.
+            let pointer = unsafe { getutxent() };
+            if pointer.is_null() {
+                return Err(format!("getutxent: errno {}", libc_errno()));
+            }
+            // SAFETY: the non-null pointer addresses the shipped `struct utmpx`.
+            let record = unsafe { &*pointer.cast::<Utmpx>() };
+            let text = format!(
+                "{} {} {}",
+                field(&record.ut_user),
+                field(&record.ut_line),
+                record.ut_type
+            );
+            // SAFETY: endutxent closes the process utmpx stream.
+            unsafe { endutxent() };
             write_text(RESULT, &text)
         }
         "write" => {
@@ -205,12 +248,25 @@ fn setup() -> Result<(), String> {
         .map_err(|error| format!("create utmp: {}", error.description()))?;
     file.close()
         .map_err(|error| format!("close utmp: {}", error.description()))?;
+    let file = fs::open(&scheme(UTMPX_PATH), RAW_RDWR | O_CREAT)
+        .map_err(|error| format!("create utmpx: {}", error.description()))?;
+    file.close()
+        .map_err(|error| format!("close utmpx: {}", error.description()))?;
     clear(RESULT);
     Ok(())
 }
 
 fn user_record(line: &[u8], id: [u8; 4], user: &[u8], pid: i32) -> Utmp {
     let mut record = Utmp::with_type(USER_PROCESS);
+    copy_field(&mut record.ut_line, line);
+    record.ut_id = id;
+    copy_field(&mut record.ut_user, user);
+    record.ut_pid = pid;
+    record
+}
+
+fn user_record_x(line: &[u8], id: [u8; 4], user: &[u8], pid: i32) -> Utmpx {
+    let mut record = Utmpx::with_type(USER_PROCESS);
     copy_field(&mut record.ut_line, line);
     record.ut_id = id;
     copy_field(&mut record.ut_user, user);
@@ -239,6 +295,25 @@ fn write_record(record: &Utmp) -> Result<(), String> {
 fn libc_pututline(record: &Utmp) -> *mut c_void {
     // SAFETY: `record` is the shipped `struct utmp` layout and lives for the call.
     unsafe { pututline(record as *const Utmp as *const c_void) }
+}
+
+fn select_database_x() -> Result<(), String> {
+    // SAFETY: LIBC_UTMPX_PATH is NUL terminated and stays alive for the call.
+    let selected = unsafe { utmpxname(LIBC_UTMPX_PATH.as_ptr().cast()) };
+    if selected != 1 {
+        return Err(format!("utmpxname: errno {}", libc_errno()));
+    }
+    Ok(())
+}
+
+fn write_record_x(record: &Utmpx) -> Result<(), String> {
+    select_database_x()?;
+    // SAFETY: `record` is the shipped `struct utmpx` layout and lives for the call.
+    let pointer = unsafe { pututxline(record as *const Utmpx as *const c_void) };
+    if pointer.is_null() {
+        return Err(format!("pututxline: errno {}", libc_errno()));
+    }
+    Ok(())
 }
 
 fn find_user(user: &[u8]) -> Result<bool, String> {
