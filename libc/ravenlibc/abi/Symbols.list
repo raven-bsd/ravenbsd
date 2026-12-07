@@ -953,7 +953,12 @@ logbf
 logbl
 logf
 login
+login_close
 login_getcapbool
+login_getcapnum
+login_getcapstr
+login_getcaptime
+login_getclass
 login_getpwclass
 login_tty
 logl

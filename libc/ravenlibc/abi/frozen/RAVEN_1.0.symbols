@@ -952,7 +952,12 @@ logbf F - all 1 -
 logbl F - x86_64,aarch64 1 -
 logf F - all 1 -
 login F - all 2 utmp.h
+login_close F - all 1 libutil.h
 login_getcapbool F - all 2 -
+login_getcapnum F - all 1 libutil.h
+login_getcapstr F - all 1 libutil.h
+login_getcaptime F - all 1 libutil.h
+login_getclass F - all 1 libutil.h
 login_getpwclass F - all 2 -
 login_tty F - all 1 utmp.h
 logl F - x86_64,aarch64 1 -

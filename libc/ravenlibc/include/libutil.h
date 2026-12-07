@@ -49,11 +49,15 @@
 
 struct pidfh;
 struct passwd;
-/* The login.conf database is absent; these exports keep the BSD no-database
- * answers (the caller's default / allow) and return no class. */
+/* The login.conf class/capability database (FreeBSD lib/libutil/login_cap.h). */
 typedef struct login_cap login_cap_t;
-int login_getcapbool(login_cap_t *, const char *, int);
+login_cap_t *login_getclass(const char *);
 login_cap_t *login_getpwclass(const struct passwd *);
+const char *login_getcapstr(login_cap_t *, const char *, const char *, const char *);
+uint64_t login_getcapnum(login_cap_t *, const char *, uint64_t, uint64_t);
+uint64_t login_getcaptime(login_cap_t *, const char *, uint64_t, uint64_t);
+int login_getcapbool(login_cap_t *, const char *, int);
+void login_close(login_cap_t *);
 int auth_hostok(login_cap_t *, const char *, const char *);
 int auth_timeok(login_cap_t *, time_t);
 
