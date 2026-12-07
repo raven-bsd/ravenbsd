@@ -1460,7 +1460,9 @@ optional = false
 stresses = "`fork`, `pthread`, `setjmp` heavy, `dlopen`"
 configure = []
 flag_notes = {}
-make_args = []
+not_required = [{ probe = "setruid", kind = "guarded", source = "process.c", line = 6162, text = "if (setruid(OBJ2UID(id)) != 0) rb_sys_fail(0);", guard = "#if defined HAVE_SETRUID" }, { probe = "setrgid", kind = "guarded", source = "process.c", line = 6546, text = "if (setrgid(OBJ2GID(id)) != 0) rb_sys_fail(0);", guard = "#if defined HAVE_SETRGID" }, { probe = "pthread_attr_get_np", kind = "guarded", source = "thread_pthread.c", line = 1829, text = "CHECK_ERR(pthread_attr_get_np(pthread_self(), &attr));", guard = "#elif defined HAVE_PTHREAD_ATTR_GET_NP /* FreeBSD, DragonFly BSD, NetBSD */" }, { probe = "thr_stksegment", kind = "guarded", source = "thread_pthread.c", line = 1845, text = "CHECK_ERR(thr_stksegment(&stk));", guard = "# if defined HAVE_THR_STKSEGMENT /* Solaris */" }, { probe = "select_large_fdset", kind = "guarded", source = "eval_intern.h", line = 89, text = "extern int select_large_fdset(int, fd_set *, fd_set *, fd_set *, struct timeval *);", guard = "#ifdef HAVE_SELECT_LARGE_FDSET" }, { probe = "qsort_s", kind = "guarded", source = "util.c", line = 261, text = "qsort_s(base, nel, size, cmp, d);", guard = "#elif defined HAVE_QSORT_S" }]
+make_args = ["LD={cc}", "LDSHARED={cc} -shared", "DLDSHARED={cc} -shared"]
+install_args = ["LD={cc}", "LDSHARED={cc} -shared", "DLDSHARED={cc} -shared"]
 jobs_make = 4
 tests = "none"
 
