@@ -126,6 +126,35 @@ fn the_shim_delegates_to_a_non_executable_packaged_copy() {
 }
 
 #[test]
+fn a_wrapper_keeps_its_configfsf_sibling_working() {
+    let temp = TempDir::new("config-sub-gmp-wrapper");
+    // GNU MP, MPFR and MPC ship a config.sub wrapper that derives configfsf.sub from
+    // its own name; renaming the wrapper breaks it, so only the inner copy may be shimmed.
+    write_script(
+        &temp.join("config.sub"),
+        "#!/bin/sh\nconfigfsf_sub=\"`echo \\\"$0\\\" | sed 's/config.sub$/configfsf.sub/'`\"\n\
+if test \"$configfsf_sub\" = \"$0\"; then echo cannot-derive 1>&2; exit 1; fi\n\
+exec /bin/sh \"$configfsf_sub\" \"$@\"\n",
+    );
+    write_script(
+        &temp.join("configfsf.sub"),
+        "#!/bin/sh\ncase \"$1\" in\n  sun4|x86_64-pc-linux-gnu) echo \"$1\" ;;\n  *) exit 1 ;;\nesac\n",
+    );
+
+    let shimmed = prepare(temp.path(), TRIPLE).expect("prepare");
+
+    assert_eq!(shimmed, vec![temp.join("configfsf.sub")]);
+    assert!(!temp.join("config.sub.raven-real").exists());
+    for argument in [TRIPLE, "sun4"] {
+        let output = run(&temp.join("config.sub"), argument);
+        assert!(
+            output.status.success(),
+            "wrapper must pass `{argument}` through"
+        );
+    }
+}
+
+#[test]
 fn every_packaged_copy_is_prepared() {
     let temp = TempDir::new("config-sub-many");
     let top = temp.join("config.sub");

@@ -10,6 +10,7 @@
 //! keep the original beside it and install a shim that answers the Raven triple and
 //! delegates every other request to the original unchanged.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 /// Name of the packaged copy kept beside the shim.
-const ORIGINAL: &str = "config.sub.raven-real";
+const ORIGINAL_SUFFIX: &str = ".raven-real";
 
 /// Shim body; `$1` is the only argument configure uses for the host triple.
 const SHIM: &str = "#!/bin/sh\n\
@@ -27,7 +28,7 @@ const SHIM: &str = "#!/bin/sh\n\
 case \"$1\" in\n\
   *-ravenbsd) echo \"$1\"; exit 0 ;;\n\
 esac\n\
-exec /bin/sh \"$(dirname \"$0\")/config.sub.raven-real\" \"$@\"\n";
+exec /bin/sh \"$(dirname \"$0\")/${0##*/}.raven-real\" \"$@\"\n";
 
 /// Prepare every packaged `config.sub` under `src` for the Raven host triple.
 ///
@@ -36,12 +37,29 @@ pub fn prepare(src: &Path, triple: &str) -> Result<Vec<PathBuf>> {
     let mut copies = Vec::new();
     collect(src, &mut copies)?;
     copies.sort();
+    // GNU MP, MPFR and MPC wrap config.sub around configfsf.sub and derive the inner
+    // name from `$0`; renaming the wrapper breaks that, so shim only the inner copy.
+    let fsf_dirs: BTreeSet<PathBuf> = copies
+        .iter()
+        .filter(|path| name_of(path) == Some("configfsf.sub"))
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
+        .collect();
     let mut shimmed = Vec::new();
     for path in copies {
+        if name_of(&path) == Some("config.sub")
+            && path
+                .parent()
+                .is_some_and(|parent| fsf_dirs.contains(parent))
+        {
+            continue;
+        }
         if accepts(&path, triple)? {
             continue;
         }
-        let original = path.with_file_name(ORIGINAL);
+        let original = path.with_file_name(format!(
+            "{}{ORIGINAL_SUFFIX}",
+            name_of(&path).unwrap_or("config.sub")
+        ));
         if original.exists() {
             continue;
         }
@@ -58,6 +76,10 @@ pub fn prepare(src: &Path, triple: &str) -> Result<Vec<PathBuf>> {
         shimmed.push(path);
     }
     Ok(shimmed)
+}
+
+fn name_of(path: &Path) -> Option<&str> {
+    path.file_name().and_then(|name| name.to_str())
 }
 
 fn accepts(path: &Path, triple: &str) -> Result<bool> {
@@ -80,7 +102,10 @@ fn collect(directory: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
                 continue;
             }
             collect(&path, out)?;
-        } else if path.file_name().and_then(|name| name.to_str()) == Some("config.sub") {
+        } else if matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("config.sub" | "configfsf.sub")
+        ) {
             out.push(path);
         }
     }
