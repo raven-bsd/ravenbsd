@@ -39,6 +39,10 @@ struct TestIo {
     files: BTreeMap<i32, (File, Vec<u8>)>,
     locked: bool,
     now: (i64, i64),
+    pid: i32,
+    calls: Vec<&'static str>,
+    size_failures: u32,
+    lock_failures: u32,
 }
 
 impl TestIo {
@@ -55,6 +59,10 @@ impl TestIo {
             files: BTreeMap::new(),
             locked: false,
             now: (1_700_000_000, 123_456),
+            pid: 4_242,
+            calls: Vec::new(),
+            size_failures: 0,
+            lock_failures: 0,
         }
     }
 
@@ -116,17 +124,24 @@ impl UtmpIo for TestIo {
     }
 
     fn read_at(&mut self, handle: i32, offset: u64, out: &mut [u8]) -> Result<usize, Errno> {
+        self.calls.push("read_at");
         let (file, _) = self.files.get(&handle).ok_or(Errno(9))?;
         file.read_at(out, offset).map_err(|_| Errno(EACCES as u16))
     }
 
     fn write_at(&mut self, handle: i32, offset: u64, data: &[u8]) -> Result<usize, Errno> {
+        self.calls.push("write_at");
         let (file, _) = self.files.get(&handle).ok_or(Errno(9))?;
         file.write_at(data, offset)
             .map_err(|_| Errno(EACCES as u16))
     }
 
     fn size(&mut self, handle: i32) -> Result<u64, Errno> {
+        self.calls.push("size");
+        if self.size_failures > 0 {
+            self.size_failures -= 1;
+            return Err(Errno(EACCES as u16));
+        }
         let (file, _) = self.files.get(&handle).ok_or(Errno(9))?;
         file.metadata()
             .map(|meta| meta.len())
@@ -144,6 +159,11 @@ impl UtmpIo for TestIo {
     }
 
     fn lock(&mut self, _handle: i32) -> Result<(), Errno> {
+        self.calls.push("lock");
+        if self.lock_failures > 0 {
+            self.lock_failures -= 1;
+            return Err(Errno(EACCES as u16));
+        }
         if self.locked {
             return Err(Errno(11));
         }
@@ -152,6 +172,7 @@ impl UtmpIo for TestIo {
     }
 
     fn unlock(&mut self, _handle: i32) -> Result<(), Errno> {
+        self.calls.push("unlock");
         self.locked = false;
         Ok(())
     }
@@ -162,6 +183,12 @@ impl UtmpIo for TestIo {
 
     fn now(&mut self) -> (i64, i64) {
         self.now
+    }
+}
+
+impl UtmpCaller for TestIo {
+    fn caller_pid(&mut self) -> i32 {
+        self.pid
     }
 }
 
@@ -401,4 +428,127 @@ fn setutxdb_rejects_unknown_and_misaligned_databases() {
         db.utmpx.setutxdb(&mut io, UTXDB_ACTIVE, Some(valid)),
         Ok(())
     );
+}
+
+#[test]
+fn wtmp_and_logout_carry_the_abi_record_type() {
+    let mut io = TestIo::new();
+    let mut db = UtmpDb::new();
+
+    db.logwtmp(&mut io, b"ttyv0", b"alice", b"host.example");
+    let bytes = io.contents(PATH_WTMP);
+    assert_eq!(bytes.len(), UTMP_SIZE);
+    let wtmp = Utmp::decode(&bytes[..UTMP_SIZE]).unwrap();
+    assert_eq!(wtmp.ut_type, USER_PROCESS);
+    assert_eq!(wtmp.ut_pid, io.pid);
+    assert_eq!(wtmp.ut_line[..6], *b"ttyv0\0");
+    assert_eq!(wtmp.ut_user[..5], *b"alice");
+    assert_eq!(wtmp.ut_host[..12], *b"host.example");
+    assert_eq!(wtmp.ut_tv.tv_sec, io.now.0 as i32);
+    assert_eq!(wtmp.ut_tv.tv_usec, io.now.1 as i32);
+
+    let mut login = user_record(b"ttyv0", *b"t0\0\0", b"alice");
+    login.ut_pid = io.pid;
+    db.login(&mut io, &login);
+    assert_eq!(db.logout(&mut io, b"ttyv0"), 1);
+    let bytes = io.contents(PATH_UTMP);
+    let logged_out = Utmp::decode(&bytes[..UTMP_SIZE]).unwrap();
+    assert_eq!(logged_out.ut_type, DEAD_PROCESS);
+    assert_eq!(logged_out.ut_user, [0u8; UT_NAMESIZE]);
+    assert_eq!(logged_out.ut_host, [0u8; UT_HOSTSIZE]);
+    assert_eq!(logged_out.ut_tv.tv_sec, io.now.0 as i32);
+}
+
+#[test]
+fn an_error_in_size_or_lock_closes_the_descriptor() {
+    let mut io = TestIo::new();
+    let mut db = UtmpDb::new();
+    let record = user_record(b"ttyv0", *b"t0\0\0", b"alice");
+    let record_x = user_record_x(b"ttyv0", *b"t0\0\0", b"alice");
+    assert!(db.updwtmp(&mut io, PATH_UTMP, &record));
+    assert!(db.updwtmpx(&mut io, PATH_UTMPX, &record_x));
+
+    // open_read: a size error after open must close the descriptor.
+    io.size_failures = 1;
+    db.legacy.setutent();
+    assert!(db.legacy.getutent(&mut io).is_err());
+    assert!(io.files.is_empty(), "legacy open_read leaked a descriptor");
+
+    // advance: a size error after open must close the descriptor.
+    io.size_failures = 1;
+    db.utmpx.setutxent();
+    assert!(db.utmpx.getutxent(&mut io).is_err());
+    assert!(io.files.is_empty(), "utmpx advance leaked a descriptor");
+
+    // setutxdb: a size error after open must close the descriptor.
+    io.size_failures = 1;
+    assert!(db.utmpx.setutxdb(&mut io, UTXDB_ACTIVE, None).is_err());
+    assert!(io.files.is_empty(), "setutxdb leaked a descriptor");
+
+    // pututline: a size error or a lock error must close the descriptor.
+    io.size_failures = 1;
+    assert!(db.legacy.pututline(&mut io, &record).is_err());
+    assert!(
+        io.files.is_empty(),
+        "pututline size error leaked a descriptor"
+    );
+    io.lock_failures = 1;
+    assert!(db.legacy.pututline(&mut io, &record).is_err());
+    assert!(
+        io.files.is_empty(),
+        "pututline lock error leaked a descriptor"
+    );
+
+    // pututxline: the same two error paths.
+    io.size_failures = 1;
+    assert!(db.utmpx.pututxline(&mut io, &record_x).is_err());
+    assert!(
+        io.files.is_empty(),
+        "pututxline size error leaked a descriptor"
+    );
+    io.lock_failures = 1;
+    assert!(db.utmpx.pututxline(&mut io, &record_x).is_err());
+    assert!(
+        io.files.is_empty(),
+        "pututxline lock error leaked a descriptor"
+    );
+
+    // The append helpers: a size error after open must close the descriptor.
+    io.size_failures = 1;
+    assert!(!db.updwtmp(&mut io, b"/var/log/wtmp", &record));
+    assert!(io.files.is_empty(), "append_utmp leaked a descriptor");
+    io.size_failures = 1;
+    assert!(!db.updwtmpx(&mut io, b"/var/log/wtmpx", &record_x));
+    assert!(io.files.is_empty(), "append_utmpx leaked a descriptor");
+}
+
+#[test]
+fn pututline_locks_before_the_slot_search() {
+    let mut io = TestIo::new();
+    let mut db = UtmpDb::new();
+    let first = user_record(b"ttyv0", *b"t0\0\0", b"alice");
+    let updated = user_record(b"ttyv0", *b"t0\0\0", b"bob");
+    db.legacy.pututline(&mut io, &first).unwrap();
+    io.calls.clear();
+    db.legacy.pututline(&mut io, &updated).unwrap();
+    assert_eq!(
+        io.calls.first().copied(),
+        Some("lock"),
+        "legacy pututline called {:?}",
+        io.calls
+    );
+    assert!(!io.locked, "pututline left the file locked");
+
+    let first_x = user_record_x(b"ttyv0", *b"t0\0\0", b"alice");
+    let updated_x = user_record_x(b"ttyv0", *b"t0\0\0", b"bob");
+    db.utmpx.pututxline(&mut io, &first_x).unwrap();
+    io.calls.clear();
+    db.utmpx.pututxline(&mut io, &updated_x).unwrap();
+    assert_eq!(
+        io.calls.first().copied(),
+        Some("lock"),
+        "pututxline called {:?}",
+        io.calls
+    );
+    assert!(!io.locked, "pututxline left the file locked");
 }

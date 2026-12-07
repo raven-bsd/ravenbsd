@@ -21,7 +21,7 @@ pub unsafe extern "C" fn utmpname(file: *const c_char) -> c_int {
     // SAFETY: the caller's NUL-terminated path.
     let name = unsafe { crate::ffi::cstr::slice(file) };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     if database
         .legacy
         .set_name(&mut super::utmpx_state::RealUtmpIo, name)

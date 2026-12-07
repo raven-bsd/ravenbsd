@@ -508,7 +508,13 @@ impl LegacyUtmp {
             return Ok(true);
         }
         let fd = io.open(&self.path, true, false, false, false)?;
-        let size = io.size(fd)?;
+        let size = match io.size(fd) {
+            Ok(size) => size,
+            Err(error) => {
+                io.close(fd);
+                return Err(error);
+            }
+        };
         if size % UTMP_SIZE as u64 != 0 {
             io.close(fd);
             return Ok(false);
@@ -584,7 +590,17 @@ impl LegacyUtmp {
     /// `pututline`: update the record with the same `ut_id`, else append.
     pub fn pututline<I: UtmpIo>(&mut self, io: &mut I, record: &Utmp) -> Result<&Utmp, Errno> {
         let fd = io.open(&self.path, true, true, true, false)?;
-        let size = io.size(fd)?;
+        if let Err(error) = io.lock(fd) {
+            io.close(fd);
+            return Err(error);
+        }
+        let size = match io.size(fd) {
+            Ok(size) => size,
+            Err(error) => {
+                io.close(fd);
+                return Err(error);
+            }
+        };
         if size % UTMP_SIZE as u64 != 0 {
             io.close(fd);
             return Err(errno(EFTYPE));
@@ -596,7 +612,6 @@ impl LegacyUtmp {
                 return Err(error);
             }
         };
-        io.lock(fd)?;
         let encoded = record.encode();
         let written = io.write_at(fd, target, &encoded);
         let unlocked = io.unlock(fd);
@@ -718,7 +733,13 @@ impl UtmpxDb {
         self.utxdb = db;
         if db != UTXDB_LOG {
             let fd = io.open(&self.path, true, false, false, false)?;
-            let size = io.size(fd)?;
+            let size = match io.size(fd) {
+                Ok(size) => size,
+                Err(error) => {
+                    io.close(fd);
+                    return Err(error);
+                }
+            };
             io.close(fd);
             if size % UTMPX_SIZE as u64 != 0 {
                 return Err(errno(EFTYPE));
@@ -752,7 +773,14 @@ impl UtmpxDb {
                     return Err(error);
                 }
             };
-            let size = io.size(fd)?;
+            let size = match io.size(fd) {
+                Ok(size) => size,
+                Err(error) => {
+                    io.close(fd);
+                    self.valid = false;
+                    return Err(error);
+                }
+            };
             if size % UTMPX_SIZE as u64 != 0 {
                 io.close(fd);
                 self.valid = false;
@@ -864,7 +892,17 @@ impl UtmpxDb {
     /// `pututxline`: update the record with the same `ut_id`, else append.
     pub fn pututxline<I: UtmpIo>(&mut self, io: &mut I, record: &Utmpx) -> Result<&Utmpx, Errno> {
         let fd = io.open(&self.path, true, true, true, false)?;
-        let size = io.size(fd)?;
+        if let Err(error) = io.lock(fd) {
+            io.close(fd);
+            return Err(error);
+        }
+        let size = match io.size(fd) {
+            Ok(size) => size,
+            Err(error) => {
+                io.close(fd);
+                return Err(error);
+            }
+        };
         if size % UTMPX_SIZE as u64 != 0 {
             io.close(fd);
             return Err(errno(EFTYPE));
@@ -876,7 +914,6 @@ impl UtmpxDb {
                 return Err(error);
             }
         };
-        io.lock(fd)?;
         let encoded = record.encode();
         let written = io.write_at(fd, target, &encoded);
         let unlocked = io.unlock(fd);
@@ -924,6 +961,17 @@ impl UtmpxDb {
         }
         Ok(partial.unwrap_or(size))
     }
+}
+
+/// The process identity the Raven utmp ABI stores in `ut_pid`.
+///
+/// NetBSD `lib/libutil/logwtmp.c` writes its legacy `struct utmp`, which has no
+/// type or pid field. Raven ships the Linux record layout, where a wtmp login is
+/// `USER_PROCESS` with the writing process id, so the backend asks its I/O seam
+/// for the caller pid.
+pub trait UtmpCaller {
+    /// The pid of the process writing the record.
+    fn caller_pid(&mut self) -> i32;
 }
 
 /// The two database streams the C API selects (`fp`/`ut` in the donors).
@@ -983,6 +1031,7 @@ impl UtmpDb {
                 break;
             };
             if record.ut_user[0] != 0 && cstr_eq(&record.ut_line, line) {
+                record.ut_type = DEAD_PROCESS;
                 record.ut_user = [0u8; UT_NAMESIZE];
                 record.ut_host = [0u8; UT_HOSTSIZE];
                 record.ut_tv.tv_sec = i32::try_from(now.0).unwrap_or(i32::MAX);
@@ -1000,8 +1049,19 @@ impl UtmpDb {
     }
 
     /// `logwtmp`: append a line/name/host record to `_PATH_WTMP`.
-    pub fn logwtmp<I: UtmpIo>(&mut self, io: &mut I, line: &[u8], name: &[u8], host: &[u8]) {
-        let mut record = Utmp::default();
+    ///
+    /// NetBSD's legacy `struct utmp` has no `ut_type`/`ut_pid`; the shipped
+    /// `include/utmp.h` has the Linux layout, where a wtmp login is
+    /// `USER_PROCESS` with the writing process id.
+    pub fn logwtmp<I: UtmpIo + UtmpCaller>(
+        &mut self,
+        io: &mut I,
+        line: &[u8],
+        name: &[u8],
+        host: &[u8],
+    ) {
+        let mut record = Utmp::with_type(USER_PROCESS);
+        record.ut_pid = io.caller_pid();
         copy_field(&mut record.ut_line, line);
         copy_field(&mut record.ut_user, name);
         copy_field(&mut record.ut_host, host);
@@ -1024,7 +1084,13 @@ impl UtmpDb {
 
 fn append_utmp<I: UtmpIo>(io: &mut I, path: &[u8], record: &Utmp) -> Result<(), Errno> {
     let fd = io.open(path, false, true, true, true)?;
-    let size = io.size(fd)?;
+    let size = match io.size(fd) {
+        Ok(size) => size,
+        Err(error) => {
+            io.close(fd);
+            return Err(error);
+        }
+    };
     let encoded = record.encode();
     let written = io.write_at(fd, size, &encoded);
     let synced = io.sync(fd);
@@ -1037,7 +1103,13 @@ fn append_utmp<I: UtmpIo>(io: &mut I, path: &[u8], record: &Utmp) -> Result<(), 
 
 fn append_utmpx<I: UtmpIo>(io: &mut I, path: &[u8], record: &Utmpx) -> Result<(), Errno> {
     let fd = io.open(path, false, true, true, true)?;
-    let size = io.size(fd)?;
+    let size = match io.size(fd) {
+        Ok(size) => size,
+        Err(error) => {
+            io.close(fd);
+            return Err(error);
+        }
+    };
     let encoded = record.encode();
     let written = io.write_at(fd, size, &encoded);
     let synced = io.sync(fd);

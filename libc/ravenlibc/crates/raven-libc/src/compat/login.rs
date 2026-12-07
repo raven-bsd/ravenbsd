@@ -14,6 +14,6 @@ pub unsafe extern "C" fn login(ut: *const c_void) {
         return;
     };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     database.login(&mut super::utmpx_state::RealUtmpIo, record);
 }

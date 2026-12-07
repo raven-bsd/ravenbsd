@@ -68,9 +68,21 @@ fn a_new_session_starts_empty_and_the_last_exit_clears() {
     // The registry is empty in this unit context: the last process is gone.
     release(SESSION_C, 9_103);
     assert_eq!(login(SESSION_C), Vec::<u8>::new());
-    // The entry survives but carries no name.
-    assert!(state(SESSION_C).is_some());
+    // The session entry is gone with its last process.
+    assert!(state(SESSION_C).is_none());
     remove(SESSION_C);
+}
+
+#[test]
+fn the_last_session_exit_removes_the_entry() {
+    create(SESSION_A);
+    set_login(SESSION_A, b"alice").unwrap();
+    assert!(state(SESSION_A).is_some());
+
+    release(SESSION_A, SESSION_A);
+    assert_eq!(login(SESSION_A), Vec::<u8>::new());
+    assert!(state(SESSION_A).is_none());
+    remove(SESSION_A);
 }
 
 #[test]
