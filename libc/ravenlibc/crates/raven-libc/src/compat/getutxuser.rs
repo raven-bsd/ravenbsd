@@ -18,7 +18,7 @@ pub unsafe extern "C" fn getutxuser(user: *const c_char) -> *mut c_void {
     // SAFETY: the caller's NUL-terminated user name.
     let name = unsafe { crate::ffi::cstr::slice(user) };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     match database
         .utmpx
         .getutxuser(&mut super::utmpx_state::RealUtmpIo, name)

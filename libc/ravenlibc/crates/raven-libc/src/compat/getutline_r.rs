@@ -26,7 +26,7 @@ pub unsafe extern "C" fn getutline_r(
         return -1;
     };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     match database
         .legacy
         .getutline(&mut super::utmpx_state::RealUtmpIo, key)

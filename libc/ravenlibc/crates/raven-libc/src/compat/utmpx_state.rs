@@ -6,11 +6,14 @@
 
 #![allow(clippy::unreachable)] // the slot is initialised immediately above the match
 
+use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_void};
+use core::ops::{Deref, DerefMut};
 
 use raven_libc_abi::errno::Errno;
 use raven_libc_compat::seams::UtmpIo as UtmpIoSeam;
-use raven_libc_compat::utmpx::{Utmp, UtmpDb, Utmpx};
+use raven_libc_compat::utmpx::{Utmp, UtmpCaller, UtmpDb, Utmpx};
+use raven_libc_thread::spin::{SpinLock, lock as spin_lock, unlock as spin_unlock};
 
 /// `O_RDONLY`.
 const O_RDONLY: c_int = 0;
@@ -39,19 +42,79 @@ unsafe extern "C" {
     fn gettimeofday(timeval: *mut i64, timezone: *mut c_void) -> c_int;
 }
 
-static mut UTMP_DB: Option<UtmpDb> = None;
+/// The process-wide backend cell. Every access is made through a [`DbGuard`],
+/// which holds [`UTMP_LOCK`] for its whole lifetime.
+struct Backend(UnsafeCell<Option<UtmpDb>>);
 
-/// The process-wide backend state (the donors' file-scope globals).
-pub(crate) unsafe fn db<'a>() -> &'a mut UtmpDb {
-    // SAFETY: the C utmp API is not re-entrant; this is the donor's own global state.
-    let slot = &raw mut UTMP_DB;
-    if unsafe { (*slot).is_none() } {
-        unsafe { *slot = Some(UtmpDb::new()) };
+// SAFETY: `db()` takes `UTMP_LOCK` before it constructs the guard, and the guard
+// releases it only in `Drop`, so at most one thread reads or writes the cell at a
+// time. The guard exposes the only mutable borrow.
+unsafe impl Sync for Backend {}
+
+static UTMP_DB: Backend = Backend(UnsafeCell::new(None));
+static UTMP_LOCK: SpinLock = SpinLock::new();
+
+/// The exclusive process-wide backend borrow. It is the lock guard: the lock is
+/// taken by [`db()`] and released when this value drops.
+pub(crate) struct DbGuard {
+    _private: (),
+}
+
+impl DbGuard {
+    fn backend(&self) -> &UtmpDb {
+        // SAFETY: the guard is alive, so this thread holds `UTMP_LOCK` and no
+        // other thread can access the cell; `db()` initialised it before the
+        // guard was constructed.
+        match unsafe { (*UTMP_DB.0.get()).as_ref() } {
+            Some(database) => database,
+            None => unreachable!(),
+        }
     }
-    match unsafe { (*slot).as_mut() } {
-        Some(database) => database,
-        None => unreachable!(),
+
+    fn backend_mut(&mut self) -> &mut UtmpDb {
+        // SAFETY: the guard is alive and holds `UTMP_LOCK`; Drop releases it only
+        // after this borrow ends.
+        match unsafe { (*UTMP_DB.0.get()).as_mut() } {
+            Some(database) => database,
+            None => unreachable!(),
+        }
     }
+}
+
+impl Deref for DbGuard {
+    type Target = UtmpDb;
+
+    fn deref(&self) -> &Self::Target {
+        self.backend()
+    }
+}
+
+impl DerefMut for DbGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.backend_mut()
+    }
+}
+
+impl Drop for DbGuard {
+    fn drop(&mut self) {
+        spin_unlock(&UTMP_LOCK);
+    }
+}
+
+/// The process-wide backend state (the donors' file-scope globals), serialised by
+/// [`UTMP_LOCK`].
+///
+/// # Safety
+/// The C API is not re-entrant: the caller must not call `db()` again on the same
+/// thread while the returned guard is alive, because the guard already holds the
+/// lock and a second acquisition would spin forever.
+pub(crate) unsafe fn db() -> DbGuard {
+    spin_lock(&UTMP_LOCK);
+    // SAFETY: the lock is held until the returned guard drops, so this is the
+    // only access to the cell.
+    let slot = unsafe { &mut *UTMP_DB.0.get() };
+    slot.get_or_insert_with(UtmpDb::new);
+    DbGuard { _private: () }
 }
 
 /// The real C file seam.
@@ -201,6 +264,13 @@ impl UtmpIoSeam for RealUtmpIo {
     }
 }
 
+impl UtmpCaller for RealUtmpIo {
+    fn caller_pid(&mut self) -> i32 {
+        // SAFETY: `getpid` takes no arguments and has no preconditions.
+        unsafe { super::getpid() }
+    }
+}
+
 const ZERO_UTMP: Utmp = Utmp {
     ut_type: 0,
     ut_pid: 0,
@@ -296,3 +366,7 @@ pub(crate) fn fail(error: Errno) -> c_int {
     unsafe { super::set_errno(c_int::from(error.0)) };
     -1
 }
+
+#[cfg(test)]
+#[path = "utmpx_state_ut.rs"]
+mod tests;

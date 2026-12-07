@@ -23,6 +23,6 @@ pub unsafe extern "C" fn logwtmp(line: *const c_char, name: *const c_char, host:
     let name = c_string(name);
     let host = c_string(host);
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     database.logwtmp(&mut super::utmpx_state::RealUtmpIo, line, name, host);
 }

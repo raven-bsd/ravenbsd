@@ -8,7 +8,7 @@ use core::ffi::c_void;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getutent() -> *mut c_void {
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     match database
         .legacy
         .getutent(&mut super::utmpx_state::RealUtmpIo)

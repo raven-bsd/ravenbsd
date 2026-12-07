@@ -20,6 +20,6 @@ pub unsafe extern "C" fn updwtmpx(file: *const c_char, line: *const c_void) {
     // SAFETY: the caller's NUL-terminated path.
     let path = unsafe { crate::ffi::cstr::slice(file) };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     let _ = database.updwtmpx(&mut super::utmpx_state::RealUtmpIo, path, record);
 }
