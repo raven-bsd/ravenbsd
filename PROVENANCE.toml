@@ -9887,3 +9887,14 @@ tier = "A"
 copied = "2026-12-07"
 modified = true
 notes = "K600: freehostent frees the single _hpcopy allocation, as in the donor."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc/src/stdlib/srand_deterministic.rs"
+upstream = "openbsd"
+upstream_path = "lib/libc/stdlib/rand.c"
+upstream_rev = "4ce71f2817f675745b0596aaf04de4a122b1cc52"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "K600: the deterministic-mode contract (a reproducible sequence from the seed); Raven's rand() is already the seeded DefaultRandom, so the flag collapses to seeding it."
