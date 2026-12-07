@@ -31,6 +31,7 @@ pub(crate) mod strdup;
 pub(crate) mod strerror;
 #[path = "gnu_strerror_r.rs"]
 pub(crate) mod strerror_gnu;
+pub(crate) mod strerrorname_np;
 pub(crate) mod strlcpy;
 pub(crate) mod strlen;
 pub(crate) mod strmode;
