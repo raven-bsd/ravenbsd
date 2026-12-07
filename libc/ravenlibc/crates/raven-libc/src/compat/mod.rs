@@ -230,6 +230,8 @@ pub mod ntp_adjtime;
 pub mod nvis;
 #[path = "obstack_begin.rs"]
 pub mod obstack;
+#[cfg(target_os = "none")]
+pub mod obstack_printf;
 pub mod openpty;
 pub mod pidfile;
 pub mod posix_openpt;

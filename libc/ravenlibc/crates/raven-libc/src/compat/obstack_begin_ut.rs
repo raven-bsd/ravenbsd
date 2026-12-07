@@ -7,7 +7,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    _obstack_begin, _obstack_newchunk, DEFAULT_SIZE, Obstack, free_impl, obstack_alloc,
+    _obstack_begin, _obstack_newchunk, DEFAULT_SIZE, Obstack, free_impl, grow, obstack_alloc,
     obstack_finish,
 };
 
@@ -88,6 +88,26 @@ fn obstack_free_returns_to_an_empty_object() {
         assert_eq!((*obstack).next_free, finished.cast::<u8>());
         let again = obstack_alloc(obstack, 16);
         assert_eq!(again, finished);
+        free_impl(obstack, core::ptr::null_mut());
+    }
+}
+
+#[test]
+fn obstack_grow_appends_without_finishing_the_object() {
+    let mut storage = MaybeUninit::<Obstack>::uninit();
+    let obstack = storage.as_mut_ptr();
+    // SAFETY: `obstack` is writable storage for one `struct obstack`.
+    unsafe {
+        assert_eq!(_obstack_begin(obstack, 64, 0, chunk_alloc, chunk_free), 1);
+        let base = (*obstack).object_base;
+        grow(obstack, b"abc".as_ptr(), 3);
+        grow(obstack, b"def".as_ptr(), 3);
+        assert_eq!((*obstack).next_free, base.add(6));
+        let finished = obstack_finish(obstack);
+        assert_eq!(finished, base.cast::<c_void>());
+        let mut copied = [0u8; 6];
+        core::ptr::copy_nonoverlapping(finished.cast::<u8>(), copied.as_mut_ptr(), 6);
+        assert_eq!(&copied, b"abcdef");
         free_impl(obstack, core::ptr::null_mut());
     }
 }

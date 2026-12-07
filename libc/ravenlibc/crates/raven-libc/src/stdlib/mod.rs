@@ -61,6 +61,7 @@ pub(crate) mod rand;
 pub(crate) mod rand_r;
 pub(crate) mod rand_state;
 pub(crate) mod random;
+pub(crate) mod random_r;
 pub(crate) mod recallocarray;
 pub(crate) mod remque;
 pub(crate) mod search_support;

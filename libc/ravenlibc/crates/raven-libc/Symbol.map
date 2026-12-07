@@ -411,6 +411,7 @@ RAVEN_1.0 {
 		getsubopt;
 		heapsort;
 		initstate;
+		initstate_r;
 		insque;
 		jrand48;
 		l64a;
@@ -427,15 +428,18 @@ RAVEN_1.0 {
 		rand;
 		rand_r;
 		random;
+		random_r;
 		remque;
 		secure_getenv;
 		seed48;
 		setenv;
 		setstate;
+		setstate_r;
 		srand;
 		srand_deterministic;
 		srand48;
 		srandom;
+		srandom_r;
 		strtonum;
 		tdelete;
 		tdestroy;
@@ -1982,9 +1986,12 @@ RAVEN_1.0 {
 		obstack_alloc;
 		obstack_finish;
 		obstack_free;
+		obstack_printf;
+		obstack_vprintf;
 		# --- K600-172 apk-tools stream passwd/group entries ---
 		fgetgrent;
 		fgetpwent;
+		funopen;
 		# --- K630 package compatibility ---
 		adjtime;
 		b64_pton;
