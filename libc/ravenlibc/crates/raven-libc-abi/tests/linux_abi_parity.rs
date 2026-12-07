@@ -310,10 +310,9 @@ fn errno_values_are_the_frozen_table() {
             "native errno {value} is missing"
         );
     }
-    // 97 donor names plus the EWOULDBLOCK and ENOTSUP alias rows.
-    // 97 donor names plus the EWOULDBLOCK/ENOTSUP aliases and the K631
-    // ETIME/EBADFD extensions.
-    assert_eq!(raven_libc_abi::errno::ALL.len(), 101);
+    // 97 donor names plus the EWOULDBLOCK and ENOTSUP alias rows. The Solaris/STREAMS
+    // compatibility names are opt-in in <errno.h>, not native table rows.
+    assert_eq!(raven_libc_abi::errno::ALL.len(), 99);
 }
 
 #[test]

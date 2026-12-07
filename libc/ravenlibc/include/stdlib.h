@@ -96,11 +96,15 @@ int vasprintf(char **, const char *, __builtin_va_list);
 long long strtoq (const char *, char **, int);
 unsigned long long strtouq (const char *, char **, int);
 
+/* POSIX.1-2008 locale-specific conversions. They use locale_t, which the visibility
+ * block above requests only when the POSIX/XSI/BSD namespace is visible. */
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 float strtof_l (const char *__restrict, char **__restrict, locale_t);
 double strtod_l (const char *__restrict, char **__restrict, locale_t);
 long double strtold_l (const char *__restrict, char **__restrict, locale_t);
 long long strtoll_l (const char *__restrict, char **__restrict, int, locale_t);
 unsigned long long strtoull_l (const char *__restrict, char **__restrict, int, locale_t);
+#endif
 
 int rand (void);
 void srand (unsigned);
@@ -277,10 +281,31 @@ int ecvt_r (double, int, int *, int *, char *, size_t);
 int fcvt_r (double, int, int *, int *, char *, size_t);
 #endif
 
-/* Itanium C++ ABI (Z02); the function pointers are opaque words in the shell. */
-int __cxa_atexit (void (*) (void *), void *, void *);
+/*
+ * Itanium C++ ABI (Z02); the function pointers are opaque words in the shell.
+ *
+ * GCC 14.2 libstdc++-v3/libsupc++/cxxabi.h:129/131 declares __cxa_atexit with
+ * _GLIBCXX_NOTHROW, which is noexcept since C++11 and throw() before it. A C++ translation
+ * unit that includes both headers must compile, and a redeclaration with a different
+ * exception specification is ill-formed, so this declaration carries the same specification
+ * in both languages. __cxa_finalize keeps the C++ ABI header's plain declaration
+ * (cxxabi.h:135); clang++ rejects noexcept here once cxxabi.h follows.
+ */
+#if defined(__cplusplus)
+#  if __cplusplus >= 201103L
+#    define __RAVEN_CXA_NOTHROW noexcept
+#  else
+#    define __RAVEN_CXA_NOTHROW throw()
+#  endif
+#else
+#  define __RAVEN_CXA_NOTHROW __attribute__((__nothrow__))
+#endif
+
+int __cxa_atexit (void (*) (void *), void *, void *) __RAVEN_CXA_NOTHROW;
 void __cxa_finalize (void *);
-int __cxa_thread_atexit_impl (void (*) (void *), void *, void *);
+int __cxa_thread_atexit_impl (void (*) (void *), void *, void *) __RAVEN_CXA_NOTHROW;
+
+#undef __RAVEN_CXA_NOTHROW
 
 #if __XSI_VISIBLE
 int grantpt (int);

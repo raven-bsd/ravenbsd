@@ -32,10 +32,32 @@
 
 #include <bits/errno.h>
 
-/* Linux spelling of the BSD missing-attribute error. A package may select the Linux
- * errno value for its Linux-only sources; keep that definition. */
+/*
+ * RavenBSD: opt-in compatibility error names.
+ *
+ * The native namespace is the FreeBSD 1..97 set (abi/errno.toml). Three names that ported
+ * BSD software expects are not in that set:
+ *
+ *   ETIME, EBADFD  Solaris/STREAMS names (illumos sys/errno.h:121 and :143). Their Solaris
+ *                  numbers 62 and 81 equal the native ELOOP and ENEEDAUTH, so they take 1000
+ *                  and 1001 from the retired C36 BSD-extra range 1000..1013
+ *                  (raven-libc-abi::errno::Errno::is_bsd_extra), which no native error uses.
+ *   ENODATA        the Linux spelling of the missing-attribute error; it aliases ENOATTR (87).
+ *
+ * A source file that needs them defines _RAVEN_COMPAT_ERRNO before including <errno.h>.
+ * They stay outside the default native surface so every switch over native errno values
+ * (libstdc++ system_error, the rump host translation) is collision-free.
+ */
+#ifdef _RAVEN_COMPAT_ERRNO
+#ifndef ETIME
+#define ETIME 1000
+#endif
+#ifndef EBADFD
+#define EBADFD 1001
+#endif
 #ifndef ENODATA
 #define ENODATA ENOATTR
+#endif
 #endif
 
 __BEGIN_DECLS

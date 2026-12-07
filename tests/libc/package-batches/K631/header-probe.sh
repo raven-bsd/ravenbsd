@@ -3,7 +3,8 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K631 header probe: compile the libev Solaris port surface against the
-# ravenlibc include tree. Exit 0 only when ETIME, EBADFD and uint_t resolve.
+# ravenlibc include tree. Exit 0 only when the opt-in ETIME, EBADFD and
+# uint_t resolve.
 
 set -u
 
