@@ -16,6 +16,6 @@ pub unsafe extern "C" fn logout(line: *const c_char) -> c_int {
     // SAFETY: the caller's NUL-terminated line.
     let line = unsafe { crate::ffi::cstr::slice(line) };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     database.logout(&mut super::utmpx_state::RealUtmpIo, line)
 }

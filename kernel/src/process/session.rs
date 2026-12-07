@@ -93,12 +93,12 @@ pub fn state(sid: u64) -> Option<Session> {
     SESSIONS.lock().get(&sid).copied()
 }
 
-/// Drop a session's name when its last process exits.
+/// Drop a session when its last process exits.
 ///
 /// NetBSD keeps `s_login` until the session loses its last process, not when the
 /// leader exits. `exiting` is excluded from the holder scan; a surviving child,
-/// sibling or zombie still holding the sid keeps the name. The entry is replaced
-/// from scratch by [`create`] on the next `setsid`.
+/// sibling or zombie still holding the sid keeps the name. With no live holder the
+/// entry is removed, and the next `setsid` creates it again from scratch.
 pub fn release(sid: u64, exiting: u64) {
     let holders: Vec<(u64, u64, bool)> = {
         let registry = super::PID_REGISTRY.lock();
@@ -118,10 +118,7 @@ pub fn release(sid: u64, exiting: u64) {
     if keep_for_survivor(sid, exiting, &holders) {
         return;
     }
-    if let Some(session) = SESSIONS.lock().get_mut(&sid) {
-        session.login = [0; MAXLOGNAME];
-        session.login_set = false;
-    }
+    let _ = SESSIONS.lock().remove(&sid);
 }
 
 /// The donor session-count rule: another live process still holds `sid`.

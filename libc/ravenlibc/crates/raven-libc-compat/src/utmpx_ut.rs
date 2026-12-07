@@ -186,6 +186,12 @@ impl UtmpIo for TestIo {
     }
 }
 
+impl UtmpCaller for TestIo {
+    fn caller_pid(&mut self) -> i32 {
+        self.pid
+    }
+}
+
 fn user_record(line: &[u8], id: [u8; 4], user: &[u8]) -> Utmp {
     let mut record = Utmp::with_type(USER_PROCESS);
     copy_field(&mut record.ut_line, line);
@@ -482,10 +488,16 @@ fn an_error_in_size_or_lock_closes_the_descriptor() {
     // pututline: a size error or a lock error must close the descriptor.
     io.size_failures = 1;
     assert!(db.legacy.pututline(&mut io, &record).is_err());
-    assert!(io.files.is_empty(), "pututline size error leaked a descriptor");
+    assert!(
+        io.files.is_empty(),
+        "pututline size error leaked a descriptor"
+    );
     io.lock_failures = 1;
     assert!(db.legacy.pututline(&mut io, &record).is_err());
-    assert!(io.files.is_empty(), "pututline lock error leaked a descriptor");
+    assert!(
+        io.files.is_empty(),
+        "pututline lock error leaked a descriptor"
+    );
 
     // pututxline: the same two error paths.
     io.size_failures = 1;

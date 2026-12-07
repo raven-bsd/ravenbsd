@@ -16,7 +16,7 @@ pub unsafe extern "C" fn getutxid(id: *const c_void) -> *mut c_void {
         return core::ptr::null_mut();
     };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     match database
         .utmpx
         .getutxid(&mut super::utmpx_state::RealUtmpIo, key)

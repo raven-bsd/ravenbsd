@@ -17,7 +17,7 @@ pub unsafe extern "C" fn setutxdb(db: c_int, file: *const c_char) -> c_int {
         Some(unsafe { crate::ffi::cstr::slice(file) })
     };
     // SAFETY: the C utmp state is the donor's process-wide stream.
-    let database = unsafe { super::utmpx_state::db() };
+    let mut database = unsafe { super::utmpx_state::db() };
     match database
         .utmpx
         .setutxdb(&mut super::utmpx_state::RealUtmpIo, db, name)
