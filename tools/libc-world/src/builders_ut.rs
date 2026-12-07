@@ -523,6 +523,42 @@ fn autotools_install_passes_destdir() {
 }
 
 #[test]
+fn a_pure_python_row_passes_its_setup_options_before_the_subcommand() {
+    let temp = TempDir::new("py-setup-args");
+    let src = temp.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("setup.py"), "").expect("setup.py");
+    let python = temp.join("python3");
+    std::fs::create_dir_all(python.join("lib/python3.13/site-packages")).expect("site-packages");
+    let mut package = package("py");
+    package.install_args = vec!["--pure".to_string()];
+    let steps = plan(
+        "py",
+        &package,
+        &context(),
+        &src,
+        &temp.join("build"),
+        &temp.join("dest"),
+        &[("python3".to_string(), python)],
+    )
+    .expect("plan");
+    let install = steps
+        .iter()
+        .find(|step| step.name == "install")
+        .expect("install");
+    assert_eq!(install.program, "python3");
+    assert_eq!(
+        &install.args[..3],
+        [
+            "setup.py".to_string(),
+            "--pure".to_string(),
+            "install".to_string()
+        ]
+    );
+    assert!(install.args.contains(&"--no-compile".to_string()));
+}
+
+#[test]
 fn autotools_install_passes_install_args() {
     let mut package = package("ac");
     package.install_args = vec!["install-private-headers".to_string()];

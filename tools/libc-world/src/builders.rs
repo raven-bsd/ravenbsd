@@ -200,7 +200,7 @@ pub fn plan(
         "ca" => cargo_app(package, ctx, src, build, dest, jobs),
         "b2" => b2(package, ctx, src, build, dest, jobs),
         "go" => go_toolchain(package, ctx, src, build, dest),
-        "py" => python_package(src, build, dest, deps),
+        "py" => python_package(package, src, build, dest, deps),
         other => bail!("builder-not-implemented:{other}"),
     }
 }
@@ -716,7 +716,12 @@ fn go_toolchain(
 /// target interpreter looks for them. The package's own `setup.py install` runs under the host
 /// python and only copies pure-Python files; no target code runs and no target compiler is
 /// involved. The generated console scripts use `/usr/bin/python3`, the target interpreter.
+///
+/// A row has no configure or make step, so `install_args` are its `setup.py` global options
+/// (for example `--pure` when the upstream build must not compile its optional C extensions).
+/// Distutils accepts global options only before the subcommand, so they go there.
 fn python_package(
+    package: &Package,
     src: &Path,
     build: &Path,
     dest: &Path,
@@ -729,20 +734,17 @@ fn python_package(
     let site_packages = target_site_packages(deps)?;
     std::fs::create_dir_all(build).with_context(|| format!("cannot create {}", build.display()))?;
     let record = build.join("install-record.txt");
-    Ok(vec![PlannedStep::new(
-        "install",
-        "python3",
-        vec![
-            "setup.py".to_string(),
-            "install".to_string(),
-            format!("--root={}", dest.display()),
-            "--prefix=/usr".to_string(),
-            format!("--install-lib=/usr/{}", site_packages.display()),
-            "--no-compile".to_string(),
-            format!("--record={}", record.display()),
-        ],
-        root,
-    )])
+    let mut args = vec!["setup.py".to_string()];
+    args.extend(package.install_args.iter().cloned());
+    args.push("install".to_string());
+    args.extend([
+        format!("--root={}", dest.display()),
+        "--prefix=/usr".to_string(),
+        format!("--install-lib=/usr/{}", site_packages.display()),
+        "--no-compile".to_string(),
+        format!("--record={}", record.display()),
+    ]);
+    Ok(vec![PlannedStep::new("install", "python3", args, root)])
 }
 
 /// The directory that holds a Python package's `setup.py`: the source root or its single

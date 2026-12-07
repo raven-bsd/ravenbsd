@@ -2646,6 +2646,7 @@ stresses = "Python surface"
 configure = []
 flag_notes = {}
 make_args = []
+install_args = ["--pure"]
 jobs_make = 4
 tests = "none"
 
