@@ -3,7 +3,7 @@
 
 //! Packet routing between scheme clients and servers.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use alloc::borrow::ToOwned;
 use alloc::sync::Arc;
@@ -127,6 +127,7 @@ pub fn open(
         server: Arc::clone(&server),
         server_cookie: AtomicU64::new(0),
         server_refs: AtomicU32::new(1),
+        has_flock: AtomicBool::new(false),
     });
     let handle = caller
         .handles

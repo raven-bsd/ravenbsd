@@ -95,6 +95,8 @@ pub struct SchemeFile {
     /// `DUP` notification per duplicate. `CLOSE` is delivered for this many references only when
     /// the last kernel handle (and in-flight request) is gone.
     pub server_refs: AtomicU32,
+    /// Set once this description takes a BSD `flock`; the last drop releases the OFD locks.
+    pub has_flock: AtomicBool,
 }
 
 impl SchemeFile {
@@ -110,6 +112,9 @@ impl SchemeFile {
 
 impl Drop for SchemeFile {
     fn drop(&mut self) {
+        if self.has_flock.load(Ordering::Acquire) {
+            crate::syscall::record_lock::release_ofd(self.id);
+        }
         let references = self.server_refs.swap(0, Ordering::AcqRel);
         if references == 0 {
             return;
