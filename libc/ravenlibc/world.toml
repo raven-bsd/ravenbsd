@@ -2654,14 +2654,15 @@ n = 143
 name = "fossil"
 tier = 4
 build = "ac"
+host_alias = "linux"
 version = "1:2.26-2"
 url = "http://deb.debian.org/debian/pool/main/f/fossil/fossil_2.26.orig.tar.xz"
 sha256 = "ec0836bee5727017809d827c5dafc32c6450c513a8fa18f678e0a6b494e51ab6"
 tarball = "fossil_2.26.orig.tar.xz"
-needs = ["sqlite"]
+needs = ["sqlite", "zlib", "openssl"]
 optional = false
 stresses = "SQLite, `fork`"
-configure = []
+configure = ["--with-zlib={dep:zlib}", "--with-openssl={dep:openssl}"]
 flag_notes = {}
 make_args = []
 jobs_make = 4
