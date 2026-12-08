@@ -300,12 +300,9 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
     }
     // C18: the address-space lock is released before the pager IPC wait.
-    #[cfg(target_arch = "x86_64")]
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = dirty;
     Ok(0)
 }
 
@@ -337,12 +334,9 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
     if let Some((start, end)) = flush {
         let _ = crate::sched::smp::shootdown::flush_range(start, end.saturating_sub(start));
     }
-    #[cfg(target_arch = "x86_64")]
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = dirty;
     Ok(0)
 }
 
