@@ -123,6 +123,9 @@ pub fn rtld_main<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::Rel
     // STEP 7: preload the trusted objects before the main dependency closure.
     loader.load_preload_objects()?;
     // STEP 8: the breadth-first `DT_NEEDED` closure; keep the preload roots in the scope.
+    if let Some(object) = loader.object_mut(main) {
+        object.main = true;
+    }
     loader.scope.main = main;
     loader.load_needed_objects(main)?;
     // STEP 9: version verification is C52's lookup/version path.
@@ -181,6 +184,9 @@ pub fn register_main<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf:
     name: &[u8],
 ) -> Result<ObjId, LoadError> {
     let id = register_object(loader, phdr, phnum, name)?;
+    if let Some(object) = loader.object_mut(id) {
+        object.main = true;
+    }
     loader.scope.main = id;
     Ok(id)
 }
@@ -250,6 +256,7 @@ fn register_object<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::R
         init_done: false,
         holdcount: 0,
         dl_open: false,
+        main: false,
     };
     // `dl_iterate_phdr` reports the main program with an empty `dlpi_name`; the path is an
     // alias used by diagnostics.

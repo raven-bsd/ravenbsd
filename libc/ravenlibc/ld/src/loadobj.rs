@@ -67,7 +67,9 @@ pub const MAX_DIRS: usize = 8;
 /// A fixed byte string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Name {
-    bytes: [u8; MAX_NAME],
+    // One extra byte keeps a NUL after the longest accepted name; `l_name` and
+    // `dlpi_name` are C strings read by applications and debuggers.
+    bytes: [u8; MAX_NAME + 1],
     len: u8,
 }
 
@@ -76,7 +78,7 @@ impl Name {
     #[must_use]
     pub const fn empty() -> Self {
         Self {
-            bytes: [0; MAX_NAME],
+            bytes: [0; MAX_NAME + 1],
             len: 0,
         }
     }
@@ -103,6 +105,12 @@ impl Name {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// The NUL-terminated bytes for `link_map.l_name` and `dl_phdr_info.dlpi_name`.
+    #[must_use]
+    pub fn as_c_ptr(&self) -> *const u8 {
+        self.bytes.as_ptr()
     }
 }
 
@@ -150,6 +158,8 @@ pub struct LoadedObject {
     pub holdcount: u32,
     /// Whether the object was loaded through `dlopen` (a closed handle rejects `dlsym`).
     pub dl_open: bool,
+    /// Whether this is the process main program (never unloaded by `dlclose`).
+    pub main: bool,
 }
 
 impl LoadedObject {
@@ -612,6 +622,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             init_done: false,
             holdcount: 0,
             dl_open: false,
+            main: false,
         };
         object.add_name(requested);
         object.add_name(path);
@@ -834,12 +845,20 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
 
     /// Record one object in the `r_debug` link map.
     pub fn register_linkmap(&mut self, id: ObjId) {
-        let Some(object) = self.object(id) else {
+        let Some((addr, ld, name)) = self.object(id).map(|object| {
+            let index = usize::from(object.name_count > 1);
+            (
+                object.mapped.base,
+                object.view.dynamic,
+                object
+                    .names
+                    .get(index)
+                    .map_or(core::ptr::null(), Name::as_c_ptr) as u64,
+            )
+        }) else {
             return;
         };
-        let addr = object.mapped.base;
-        let ld = object.view.dynamic;
-        let _ = self.linkmap.add(id, addr, ld);
+        let _ = self.linkmap.add(id, addr, ld, name);
     }
 
     /// Find a library by name, using the global search order.
