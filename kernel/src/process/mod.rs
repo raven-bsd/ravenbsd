@@ -4719,64 +4719,6 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
 /// Terminate the current process because of another user exception.
 pub fn user_exception(vector: usize) -> ! {
     let path = current().map_or_else(String::new, |process| process.path.clone());
-    // TEMPORARY S883 DIAGNOSTIC: dump the interrupted context so the faulting instruction and the
-    // control-transfer source are identified. Not for commit.
-    let (diag_pid, diag_cmd, diag_last_sys, diag_last_pc) = match current() {
-        Some(process) => (
-            process.id,
-            process.command.lock().clone(),
-            process.last_syscall.load(Ordering::Acquire),
-            process.last_pc.load(Ordering::Acquire),
-        ),
-        None => (0, String::new(), 0, 0),
-    };
-    #[cfg(target_arch = "x86_64")]
-    if let Some(thread) = crate::sched::current_thread() {
-        let frame_base = thread.kernel_stack_top.saturating_sub(176);
-        // SAFETY: the kernel stack is mapped; the ISR frame occupies its top 176 bytes.
-        let rip =
-            unsafe { core::ptr::read_volatile(frame_base.saturating_add(136) as *const u64) };
-        // SAFETY: same frame, fixed offset of the CPU error code.
-        let err =
-            unsafe { core::ptr::read_volatile(frame_base.saturating_add(128) as *const u64) };
-        // SAFETY: same frame, fixed offset of the interrupted user rsp.
-        let rsp =
-            unsafe { core::ptr::read_volatile(frame_base.saturating_add(160) as *const u64) };
-        // SAFETY: same frame, fixed offset of the interrupted cs.
-        let cs = unsafe { core::ptr::read_volatile(frame_base.saturating_add(144) as *const u64) };
-        // SAFETY: same frame, fixed offset of the interrupted rflags.
-        let flags =
-            unsafe { core::ptr::read_volatile(frame_base.saturating_add(152) as *const u64) };
-        let mut bytes = [0u8; 16];
-        let read = UserSlice::new(rip, bytes.len() as u64)
-            .ok()
-            .and_then(|slice| copy_from_user(&mut bytes, slice).ok())
-            .is_some();
-        let mut gprs = [0u64; 15];
-        for (index, slot) in gprs.iter_mut().enumerate() {
-            // SAFETY: the ISR frame stores the 15 GPRs at its start, descending from r15.
-            *slot = unsafe {
-                core::ptr::read_volatile(frame_base.saturating_add(index as u64 * 8) as *const u64)
-            };
-        }
-        kprintln!(
-            "process: s883-diag pid={} cmd={} vector={} rip=0x{:x} rsp=0x{:x} cs=0x{:x} flags=0x{:x} err=0x{:x} entry=0x{:x} last_syscall={} last_pc=0x{:x} r15..rax={:x?} bytes={:x?} read={}",
-            diag_pid,
-            diag_cmd,
-            vector,
-            rip,
-            rsp,
-            cs,
-            flags,
-            err,
-            thread.user_entry,
-            diag_last_sys,
-            diag_last_pc,
-            gprs,
-            bytes,
-            read
-        );
-    }
     kprintln!("process: {} killed by exception {}", path, vector);
     exit_current(-11)
 }
