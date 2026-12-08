@@ -20,11 +20,23 @@ use raven_rt::entry;
 pub static mut S882_DATA: u64 = 0x5338_3832_4441_5441;
 
 const S882_DATA_INIT: u64 = 0x5338_3832_4441_5441;
+/// The forged auxv values the fixture writes; the kernel must rewrite them.
+const FORGED: usize = 0xdead_beef;
+const AT_PHDR: usize = 3;
+const AT_PHNUM: usize = 5;
+const AT_ENTRY: usize = 9;
+const AT_SECURE: usize = 23;
 
 entry!(main);
 
-fn main(_args: raven_rt::Args) -> i32 {
+fn main(args: raven_rt::Args) -> i32 {
+    // The credential boundary must publish a secure state and the parsed image pointers even
+    // when the constructor's stack says otherwise.
+    let trusted = args.auxv(AT_SECURE) == Some(1)
+        && args.auxv(AT_PHDR).is_some_and(|value| value != FORGED)
+        && args.auxv(AT_ENTRY).is_some_and(|value| value != FORGED)
+        && args.auxv(AT_PHNUM).is_some_and(|value| value != 0xffff);
     // SAFETY: the address of the live static is valid for a volatile aligned read.
     let value = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(S882_DATA)) };
-    if value == S882_DATA_INIT { 7 } else { 42 }
+    if trusted && value == S882_DATA_INIT { 7 } else { 42 }
 }

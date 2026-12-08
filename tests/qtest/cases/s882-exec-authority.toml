@@ -61,6 +61,12 @@ regex = '^s882: r09 ok$'
 regex = '^s882: r10 ok$'
 
 [[expect]]
+regex = '^s882: r11 ok$'
+
+[[expect]]
+regex = '^s882: r12 ok$'
+
+[[expect]]
 regex = '^s882: ok$'
 
 [[expect]]

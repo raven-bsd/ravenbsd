@@ -778,6 +778,90 @@ impl UserAddressSpace {
         Ok(ProtectDeferred { start, len })
     }
 
+    /// Read `out.len()` bytes at `address` from this address space's present pages.
+    ///
+    /// The credential constructor uses this to inspect the C8 start stack of a threadless child.
+    /// The range must be readable in a live VMA and every page must have a present PTE; a pager
+    /// page that has not been faulted is not readable here and yields `EFAULT`.
+    pub fn read_user(&mut self, address: u64, out: &mut [u8]) -> Result<(), Errno> {
+        let mut done = 0usize;
+        while done < out.len() {
+            let current = address
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EFAULT)?)
+                .ok_or(Errno::EFAULT)?;
+            let page = current & !(PAGE_SIZE - 1);
+            let inside = usize::try_from(current - page).map_err(|_| Errno::EFAULT)?;
+            let chunk = out
+                .len()
+                .saturating_sub(done)
+                .min(usize::try_from(PAGE_SIZE).map_err(|_| Errno::EFAULT)? - inside);
+            let vma = self.vmas.find(current).ok_or(Errno::EFAULT)?;
+            if vma.prot() & (prot::READ as u8) == 0 {
+                return Err(Errno::EFAULT);
+            }
+            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+            let virt = VirtAddr::new(page).ok_or(Errno::EFAULT)?;
+            let (physical, _, _) = mapper.translate(virt).ok_or(Errno::EFAULT)?;
+            let source = frame::phys_to_virt(frame::PhysAddr(physical.0));
+            if source.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // SAFETY: `physical` is the present frame backing `page`, `inside + chunk` stays in
+            // that page, and `done + chunk` stays in `out`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.add(inside),
+                    out.as_mut_ptr().add(done),
+                    chunk,
+                );
+            }
+            done = done.saturating_add(chunk);
+        }
+        Ok(())
+    }
+
+    /// Write `data` at `address` into this address space's present pages.
+    ///
+    /// Used by the credential boundary to rewrite the start-stack auxv before the first thread
+    /// exists. The VMA must be writable; a private read-only PTE is written through its present
+    /// frame because a threadless target cannot have a copy-on-write copy yet.
+    pub fn write_user(&mut self, address: u64, data: &[u8]) -> Result<(), Errno> {
+        let mut done = 0usize;
+        while done < data.len() {
+            let current = address
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EFAULT)?)
+                .ok_or(Errno::EFAULT)?;
+            let page = current & !(PAGE_SIZE - 1);
+            let inside = usize::try_from(current - page).map_err(|_| Errno::EFAULT)?;
+            let chunk = data
+                .len()
+                .saturating_sub(done)
+                .min(usize::try_from(PAGE_SIZE).map_err(|_| Errno::EFAULT)? - inside);
+            let vma = self.vmas.find(current).ok_or(Errno::EFAULT)?;
+            if vma.prot() & (prot::WRITE as u8) == 0 {
+                return Err(Errno::EFAULT);
+            }
+            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+            let virt = VirtAddr::new(page).ok_or(Errno::EFAULT)?;
+            let (physical, _, _) = mapper.translate(virt).ok_or(Errno::EFAULT)?;
+            let destination = frame::phys_to_virt(frame::PhysAddr(physical.0));
+            if destination.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // SAFETY: `physical` is the present frame backing `page`, `inside + chunk` stays in
+            // that page, and `done + chunk` stays in `data`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr().add(done),
+                    destination.add(inside),
+                    chunk,
+                );
+            }
+            done = done.saturating_add(chunk);
+        }
+        Ok(())
+    }
+
     /// Clone `source` into this empty address space for `PROC_FORK`.
     ///
     /// Anonymous private frames (including private copies of initfs and pager pages) are mapped

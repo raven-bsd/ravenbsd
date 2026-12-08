@@ -890,6 +890,21 @@ impl ExecRange {
     }
 }
 
+/// The trusted startup values the kernel publishes into a credential-transition stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecImage {
+    /// Entry of the first thread: the interpreter entry when there is one, else the main entry.
+    pub entry: u64,
+    /// Main-image entry (`AT_ENTRY`).
+    pub main_entry: u64,
+    /// Address of the main image's program headers (`AT_PHDR`).
+    pub phdr: u64,
+    /// Interpreter load bias (`AT_BASE`), or zero without an interpreter.
+    pub base: u64,
+    /// Number of program headers (`AT_PHNUM`).
+    pub phnum: u64,
+}
+
 /// Execution authority sealed into a process by `PROC_EXEC_CRED`.
 ///
 /// NetBSD binds the image to the credential change inside `execve` because the kernel loads it
@@ -901,6 +916,9 @@ impl ExecRange {
 pub struct ExecAuthority {
     ranges: Vec<ExecRange>,
     objects: Vec<u64>,
+    image: ExecImage,
+    /// True when this authority was copied into a `PROC_FORK` child.
+    forked: bool,
 }
 
 impl ExecAuthority {
@@ -914,7 +932,12 @@ impl ExecAuthority {
     /// [`bind_exec_image`](bind_exec_image) those are the kernel-owned private objects that
     /// replaced the authenticated file pages; an executable VMA backed by anything else (a
     /// caller object, the initfs, or a mapping that spans two objects) is refused with `EPERM`.
-    fn snapshot(space: &UserAddressSpace, images: &[u64]) -> Result<Self, Errno> {
+    fn snapshot(
+        space: &UserAddressSpace,
+        images: &[u64],
+        image: ExecImage,
+        forked: bool,
+    ) -> Result<Self, Errno> {
         let mut ranges = Vec::new();
         for vma in space.vmas().iter() {
             if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
@@ -939,6 +962,8 @@ impl ExecAuthority {
         Ok(Self {
             ranges,
             objects: images.to_vec(),
+            image,
+            forked,
         })
     }
 
@@ -972,6 +997,238 @@ impl ExecAuthority {
         }
         Ok(())
     }
+
+    /// Admit the external first start.
+    ///
+    /// A fresh credential transition is started by the unprivileged constructor, so it must name
+    /// exactly the ELF (or interpreter) entry the kernel parsed. A `PROC_FORK` child inherits the
+    /// authority and is started by its already-sealed parent at the parent's continuation, so that
+    /// case keeps the executable-range rule; the parent already holds the authority.
+    fn authorize_start(
+        &self,
+        entry: u64,
+        external: bool,
+        caller_sealed: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        if self.forked {
+            if caller_sealed && self.authorizes_entry(entry) {
+                return Ok(());
+            }
+            return Err(Errno::EPERM);
+        }
+        if entry == self.image.entry {
+            Ok(())
+        } else {
+            Err(Errno::EPERM)
+        }
+    }
+}
+
+/// C8 start-stack auxv keys the credential boundary validates or rewrites.
+const AT_NULL: u64 = 0;
+const AT_PHDR: u64 = 3;
+const AT_PHENT: u64 = 4;
+const AT_PHNUM: u64 = 5;
+const AT_PAGESZ: u64 = 6;
+const AT_BASE: u64 = 7;
+const AT_ENTRY: u64 = 9;
+const AT_SECURE: u64 = 23;
+const AT_RANDOM: u64 = 25;
+const AT_EXECFN: u64 = 31;
+/// `AT_PHENT` and `AT_PAGESZ` for this ABI.
+const PHENT_SIZE: u64 = 56;
+const PAGE_SIZE_U64: u64 = raven_abi::PAGE_SIZE as u64;
+const MAX_STACK_ARGC: u64 = 4096;
+const MAX_STACK_ENV: u64 = 4096;
+const MAX_STACK_AUXV: u64 = 64;
+const MAX_STACK_STRING: u64 = 64 * 1024;
+const STACK_WORD: u64 = 8;
+
+/// Read one word from the C8 stack inside `[start, end)`.
+fn stack_word(
+    space: &mut UserAddressSpace,
+    start: u64,
+    end: u64,
+    address: u64,
+) -> Result<u64, Errno> {
+    let finish = address.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+    if address < start || finish > end {
+        return Err(Errno::EPERM);
+    }
+    let mut bytes = [0u8; 8];
+    space
+        .read_user(address, &mut bytes)
+        .map_err(|_| Errno::EPERM)?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+/// Write one word into the C8 stack inside `[start, end)`.
+fn write_stack_word(
+    space: &mut UserAddressSpace,
+    start: u64,
+    end: u64,
+    address: u64,
+    value: u64,
+) -> Result<(), Errno> {
+    let finish = address.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+    if address < start || finish > end {
+        return Err(Errno::EPERM);
+    }
+    space
+        .write_user(address, &value.to_le_bytes())
+        .map_err(|_| Errno::EPERM)
+}
+
+/// Validate that `pointer..pointer + len` is inside the start stack.
+fn validate_stack_pointer(start: u64, end: u64, pointer: u64, len: u64) -> Result<(), Errno> {
+    let finish = pointer.checked_add(len).ok_or(Errno::EPERM)?;
+    if pointer < start || finish > end {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
+}
+
+/// Validate that `pointer` names a NUL-terminated string inside the start stack.
+fn validate_stack_string(
+    space: &mut UserAddressSpace,
+    start: u64,
+    end: u64,
+    pointer: u64,
+) -> Result<(), Errno> {
+    if pointer < start || pointer >= end {
+        return Err(Errno::EPERM);
+    }
+    let limit = end.min(pointer.saturating_add(MAX_STACK_STRING));
+    let mut address = pointer;
+    while address < limit {
+        let mut byte = [0u8; 1];
+        space
+            .read_user(address, &mut byte)
+            .map_err(|_| Errno::EPERM)?;
+        if byte[0] == 0 {
+            return Ok(());
+        }
+        address = address.saturating_add(1);
+    }
+    Err(Errno::EPERM)
+}
+
+/// Validate and rewrite the caller-built C8 start stack before the elevated first thread exists.
+///
+/// The spawner builds argc/argv/envp/auxv and the strings in the target stack after the transition.
+/// The kernel cannot let that stack choose the secure state or the startup image pointers: it
+/// requires the standard entries, rewrites `AT_SECURE`, `AT_PHDR`, `AT_BASE`, `AT_ENTRY`,
+/// `AT_PHNUM`, `AT_PHENT` and `AT_PAGESZ`, and validates the `AT_RANDOM` and `AT_EXECFN` pointers.
+/// A stack that is not a bounded, well-formed C8 stack is refused.
+fn rewrite_start_stack(
+    space: &mut UserAddressSpace,
+    stack_top: u64,
+    image: &ExecImage,
+) -> Result<(), Errno> {
+    let vma = space
+        .vmas()
+        .find(stack_top.saturating_sub(1))
+        .ok_or(Errno::EPERM)?;
+    if vma.prot() & (prot::WRITE as u8) == 0 {
+        return Err(Errno::EPERM);
+    }
+    let start = vma.start();
+    let end = vma.end();
+    if stack_top < start || stack_top >= end {
+        return Err(Errno::EPERM);
+    }
+    let argc = stack_word(space, start, end, stack_top)?;
+    if argc > MAX_STACK_ARGC {
+        return Err(Errno::EPERM);
+    }
+    let argv = stack_top.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+    let argv_words = argc.checked_add(1).ok_or(Errno::EPERM)?;
+    let envp = argv
+        .checked_add(argv_words.checked_mul(STACK_WORD).ok_or(Errno::EPERM)?)
+        .ok_or(Errno::EPERM)?;
+    let mut env_count = 0u64;
+    loop {
+        let value = stack_word(
+            space,
+            start,
+            end,
+            envp.checked_add(env_count.checked_mul(STACK_WORD).ok_or(Errno::EPERM)?)
+                .ok_or(Errno::EPERM)?,
+        )?;
+        if value == 0 {
+            break;
+        }
+        env_count = env_count.checked_add(1).ok_or(Errno::EPERM)?;
+        if env_count > MAX_STACK_ENV {
+            return Err(Errno::EPERM);
+        }
+    }
+    let auxv = envp
+        .checked_add(
+            env_count
+                .checked_add(1)
+                .and_then(|count| count.checked_mul(STACK_WORD))
+                .ok_or(Errno::EPERM)?,
+        )
+        .ok_or(Errno::EPERM)?;
+    let mut found = [false; 7];
+    let mut index = 0u64;
+    loop {
+        let pair = auxv
+            .checked_add(index.checked_mul(STACK_WORD * 2).ok_or(Errno::EPERM)?)
+            .ok_or(Errno::EPERM)?;
+        let key = stack_word(space, start, end, pair)?;
+        let value_address = pair.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+        let value = stack_word(space, start, end, value_address)?;
+        if key == AT_NULL {
+            break;
+        }
+        match key {
+            AT_SECURE => {
+                found[0] = true;
+                write_stack_word(space, start, end, value_address, 1)?;
+            }
+            AT_PHDR => {
+                found[1] = true;
+                write_stack_word(space, start, end, value_address, image.phdr)?;
+            }
+            AT_BASE => {
+                found[2] = true;
+                write_stack_word(space, start, end, value_address, image.base)?;
+            }
+            AT_ENTRY => {
+                found[3] = true;
+                write_stack_word(space, start, end, value_address, image.main_entry)?;
+            }
+            AT_PHNUM => {
+                found[4] = true;
+                write_stack_word(space, start, end, value_address, image.phnum)?;
+            }
+            AT_PHENT => {
+                found[5] = true;
+                write_stack_word(space, start, end, value_address, PHENT_SIZE)?;
+            }
+            AT_PAGESZ => {
+                found[6] = true;
+                write_stack_word(space, start, end, value_address, PAGE_SIZE_U64)?;
+            }
+            AT_RANDOM => validate_stack_pointer(start, end, value, 16)?,
+            AT_EXECFN => validate_stack_string(space, start, end, value)?,
+            _ => {}
+        }
+        index = index.checked_add(1).ok_or(Errno::EPERM)?;
+        if index > MAX_STACK_AUXV {
+            return Err(Errno::EPERM);
+        }
+    }
+    if found.iter().all(|present| *present) {
+        Ok(())
+    } else {
+        Err(Errno::EPERM)
+    }
 }
 
 /// Authenticate a credential-transition image and bind it to kernel-owned pages.
@@ -997,13 +1254,21 @@ pub fn bind_exec_image(
     main_bytes: &[u8],
     image: &Arc<handle::MemObject>,
     interp: Option<&Arc<handle::MemObject>>,
-) -> Result<(Vec<u64>, Vec<ProtectDeferred>), Errno> {
+) -> Result<(Vec<u64>, Vec<ProtectDeferred>, ExecImage), Errno> {
     let main = Elf::parse(main_bytes, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::ENOEXEC)?;
     let mut bound: Vec<(MapStep, &[u8])> = Vec::new();
-    let (_, main_steps) = verified_image_steps(space, &main, main_bytes, image)?;
+    let (main_bias, main_steps) = verified_image_steps(space, &main, main_bytes, image)?;
     for step in main_steps {
         bound.push((step, main_bytes));
     }
+    let main_entry = main.entry().checked_add(main_bias).ok_or(Errno::ENOEXEC)?;
+    let phdr = main
+        .phdr_vaddr()
+        .and_then(|value| value.checked_add(main_bias))
+        .unwrap_or(0);
+    let phnum = u64::try_from(main.phnum()).map_err(|_| Errno::ENOEXEC)?;
+    let mut start_entry = main_entry;
+    let mut base = 0u64;
     if let Some(path) = main.interp() {
         let interp_object = interp.ok_or(Errno::EPERM)?;
         // PROC_EXEC loads the interpreter from the boot initfs; a credential transition must
@@ -1012,7 +1277,7 @@ pub fn bind_exec_image(
         let entry = initfs::lookup(path).ok_or(Errno::EPERM)?;
         let interp_elf =
             Elf::parse(entry.data, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::EPERM)?;
-        let (_, interp_steps) =
+        let (interp_bias, interp_steps) =
             verified_image_steps(space, &interp_elf, entry.data, interp_object)?;
         for step in interp_steps {
             if bound
@@ -1023,6 +1288,11 @@ pub fn bind_exec_image(
             }
             bound.push((step, entry.data));
         }
+        start_entry = interp_elf
+            .entry()
+            .checked_add(interp_bias)
+            .ok_or(Errno::ENOEXEC)?;
+        base = interp_bias;
     } else if interp.is_some() {
         return Err(Errno::EPERM);
     }
@@ -1061,7 +1331,17 @@ pub fn bind_exec_image(
         objects.push(object.id());
         deferred.push(space.remap_image_private(step.vaddr, step.len, step.prot, object)?);
     }
-    Ok((objects, deferred))
+    Ok((
+        objects,
+        deferred,
+        ExecImage {
+            entry: start_entry,
+            main_entry,
+            phdr,
+            base,
+            phnum,
+        },
+    ))
 }
 
 /// The load plan of `elf` at one bias, verified against the target's PT_LOAD VMAs.
@@ -2077,20 +2357,48 @@ impl Process {
         }
     }
 
-    /// Reject an external thread start outside the sealed image, and every external start after
-    /// the first one. The caller must hold the process state lock, which serialises this check
-    /// with the credential transition.
-    pub fn authorize_thread(&self, entry: u64, external: bool) -> Result<(), Errno> {
+    /// Admit the external first start: exactly the parsed ELF/interpreter entry for a fresh
+    /// transition, or an in-image continuation for a sealed forked parent. The caller must hold
+    /// the process state lock, which serialises this check with the credential transition.
+    pub fn authorize_start(
+        &self,
+        entry: u64,
+        external: bool,
+        caller_sealed: bool,
+    ) -> Result<(), Errno> {
         if !external {
             return Ok(());
         }
         let Some(authority) = self.exec_authority() else {
             return Ok(());
         };
-        if !authority.authorizes_entry(entry) || self.threads.load(Ordering::Acquire) != 0 {
+        if self.threads.load(Ordering::Acquire) != 0 {
             return Err(Errno::EPERM);
         }
-        Ok(())
+        authority.authorize_start(entry, true, caller_sealed)
+    }
+
+    /// Validate and rewrite the caller-built start stack before the elevated first thread exists.
+    ///
+    /// Only a fresh (non-fork) external start is rewritten: a `PROC_FORK` child inherits the
+    /// parent's already-trusted stack and continuation. The caller must hold the target
+    /// address-space lock and process state lock.
+    pub fn authorize_stack(
+        &self,
+        space: &mut UserAddressSpace,
+        stack_top: u64,
+        external: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        let Some(authority) = self.exec_authority() else {
+            return Ok(());
+        };
+        if authority.forked {
+            return Ok(());
+        }
+        rewrite_start_stack(space, stack_top, &authority.image)
     }
 
     /// Seal an authorized image into the process.
@@ -2101,8 +2409,9 @@ impl Process {
         &self,
         space: &UserAddressSpace,
         images: &[u64],
+        image: ExecImage,
     ) -> Result<(), Errno> {
-        let authority = ExecAuthority::snapshot(space, images)?;
+        let authority = ExecAuthority::snapshot(space, images, image, false)?;
         self.publish_exec_authority(&authority);
         Ok(())
     }
@@ -2110,7 +2419,9 @@ impl Process {
     /// Copy a sealed authority into a forked child.
     fn inherit_exec_authority(&self, source: &Process) {
         if let Some(authority) = source.exec_authority() {
-            self.publish_exec_authority(authority);
+            let mut forked = authority.clone();
+            forked.forked = true;
+            self.publish_exec_authority(&forked);
         }
     }
 

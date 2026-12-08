@@ -1105,9 +1105,9 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     let deferred = {
         let mut address_space = target.address_space.lock();
         let space = address_space.as_mut().ok_or(Errno::ESRCH)?;
-        let (objects, deferred) =
+        let (objects, deferred, image_info) =
             process::bind_exec_image(space, &image_bytes, &image, interp.as_ref())?;
-        target.seal_exec_authority(space, &objects)?;
+        target.seal_exec_authority(space, &objects, image_info)?;
         deferred
     };
     // The pages were replaced under the address-space lock; flush any stale translation only

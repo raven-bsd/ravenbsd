@@ -70,6 +70,24 @@ const STACK: usize = 0x0000_5004_0000;
 /// An executable page the unprivileged caller maps before the credential transition.
 const EXTRA: usize = 0x0000_5006_0000;
 
+/// Offset of `argc` in the one-page C8 start stack.
+const STACK_SP0: usize = PAGE - 0x200;
+/// Offset of the `argv[0]`/`AT_EXECFN` string.
+const STACK_STRING: usize = PAGE - 0x100;
+/// Offset of the 16 `AT_RANDOM` bytes.
+const STACK_RANDOM: usize = PAGE - 0xD0;
+/// A value the kernel must never leave in `AT_PHDR`/`AT_BASE`/`AT_ENTRY`.
+const FORGED: u64 = 0xdead_beef;
+const AT_PHDR: u64 = 3;
+const AT_PHENT: u64 = 4;
+const AT_PHNUM: u64 = 5;
+const AT_PAGESZ: u64 = 6;
+const AT_BASE: u64 = 7;
+const AT_ENTRY: u64 = 9;
+const AT_SECURE: u64 = 23;
+const AT_RANDOM: u64 = 25;
+const AT_EXECFN: u64 = 31;
+
 /// Raw `proc_pid_info(pid, out, count)`.
 const PROC_PID_INFO: usize = 0x3A;
 /// Raw `proc_self_info(out, count)`.
@@ -199,6 +217,20 @@ fn run() -> Result<(), &'static str> {
             failure = Some(error);
         }
     }
+    match r11_forged_auxv_cannot_downgrade() {
+        Ok(()) => println!("s882: r11 ok"),
+        Err(error) => {
+            println!("s882: r11 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r12_non_entry_start_is_refused() {
+        Ok(()) => println!("s882: r12 ok"),
+        Err(error) => {
+            println!("s882: r12 fail {error}");
+            failure = Some(error);
+        }
+    }
     match failure {
         Some(error) => Err(error),
         None => Ok(()),
@@ -242,8 +274,8 @@ fn r01_exec_cred_seals_construction_authority() -> Result<(), &'static str> {
         }
     }
     // A thread may not start outside the authorized image even while the target is threadless.
-    map_stack(&mut sys, child).map_err(|_| "r01 stack")?;
-    match sys.thread_create(child, REFUSED, STACK + PAGE, 0) {
+    let sp0 = map_stack(&mut sys, child).map_err(|_| "r01 stack")?;
+    match sys.thread_create(child, REFUSED, sp0, 0) {
         Ok(thread) => {
             let _ = close_handle(thread.0);
             let _ = terminate(child);
@@ -337,7 +369,7 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
     let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 race image")?;
     map_stack(&mut sys, child).map_err(|_| "r03 race stack")?;
     let thread = sys
-        .thread_create(child, AUTHORIZED, STACK + PAGE, 0)
+        .thread_create(child, AUTHORIZED, STACK + STACK_SP0, 0)
         .map_err(|_| "r03 race thread")?;
     let file = open_initfs(SETUID_CHILD)?;
     let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
@@ -364,7 +396,7 @@ fn r05_extra_executable_is_not_authority() -> Result<(), &'static str> {
     let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r05 image")?;
     // The hostile page is a second object mapped before the credential transition.
     let extra = establish_image(&mut sys, child, EXTRA).map_err(|_| "r05 extra")?;
-    map_stack(&mut sys, child).map_err(|_| "r05 stack")?;
+    let _ = map_stack(&mut sys, child).map_err(|_| "r05 stack")?;
     let file = open_initfs(RUNNER)?;
     let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
     let _ = Client::new().close(file);
@@ -486,9 +518,7 @@ fn r08_writable_alias_cannot_change_sealed_code() -> Result<(), &'static str> {
     raven_rt::sys::copy_to_mapping(alias + image.entry_offset, EXIT_42);
     let _ = sys.unmap(Handle::SELF_PROC, alias, image.len);
     let _ = sys.handle_close(image.object);
-    map_stack(&mut sys, child).map_err(|_| "r08 stack")?;
-    // A minimal C8 stack: argc 0, argv terminator and environment terminator, 16-byte aligned.
-    let stack_top = STACK + PAGE - 32;
+    let stack_top = map_stack(&mut sys, child).map_err(|_| "r08 stack")?;
     let thread = sys
         .thread_create(child, image.entry, stack_top, stack_top)
         .map_err(|_| "r08 thread")?;
@@ -554,8 +584,7 @@ fn r09_data_alias_cannot_change_sealed_control() -> Result<(), &'static str> {
     raven_rt::sys::copy_to_mapping(alias + data_offset, &corrupt);
     let _ = sys.unmap(Handle::SELF_PROC, alias, image.len);
     let _ = sys.handle_close(image.object);
-    map_stack(&mut sys, child).map_err(|_| "r09 stack")?;
-    let stack_top = STACK + PAGE - 32;
+    let stack_top = map_stack(&mut sys, child).map_err(|_| "r09 stack")?;
     let thread = sys
         .thread_create(child, image.entry, stack_top, stack_top)
         .map_err(|_| "r09 thread")?;
@@ -634,8 +663,7 @@ fn r10_dynamic_interp_data_alias_cannot_change_sealed_control() -> Result<(), &'
     let _ = sys.unmap(Handle::SELF_PROC, main_alias, main.len);
     let _ = sys.handle_close(main.object);
     let _ = sys.handle_close(interp.object);
-    map_stack(&mut sys, child).map_err(|_| "r10 stack")?;
-    let stack_top = STACK + PAGE - 32;
+    let stack_top = map_stack(&mut sys, child).map_err(|_| "r10 stack")?;
     let thread = sys
         .thread_create(child, interp.entry, stack_top, stack_top)
         .map_err(|_| "r10 thread")?;
@@ -646,6 +674,71 @@ fn r10_dynamic_interp_data_alias_cannot_change_sealed_control() -> Result<(), &'
         Ok(7) => Ok(()),
         Ok(42) => Err("dynamic data alias changed sealed control"),
         _ => Err("r10 wait"),
+    }
+}
+
+/// R11: a forged C8 auxv cannot downgrade the elevated process.
+///
+/// The fixture stack says `AT_SECURE=0` and names forged `AT_PHDR`/`AT_ENTRY`/`AT_PHNUM`; the
+/// credential boundary must rewrite them before the runner starts. The runner exits 7 only when
+/// it sees the secure state and the kernel's image pointers.
+fn r11_forged_auxv_cannot_downgrade() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r11 create")?;
+    let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r11 image")?;
+    let file = open_initfs(RUNNER)?;
+    let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
+    let _ = Client::new().close(file);
+    let _ = sys.handle_close(image.object);
+    transition.map_err(|_| "r11 transition")?;
+    let stack_top = map_stack(&mut sys, child).map_err(|_| "r11 stack")?;
+    let thread = sys
+        .thread_create(child, image.entry, stack_top, stack_top)
+        .map_err(|_| "r11 thread")?;
+    let _ = close_handle(thread.0);
+    let code = wait_process(child.0);
+    let _ = terminate(child);
+    match code {
+        Ok(7) => Ok(()),
+        Ok(42) => Err("forged auxv downgraded or redirected"),
+        _ => Err("r11 wait"),
+    }
+}
+
+/// R12: only the parsed ELF/interpreter entry may start the elevated child.
+fn r12_non_entry_start_is_refused() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r12 create")?;
+    let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r12 image")?;
+    let file = open_initfs(RUNNER)?;
+    let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
+    let _ = Client::new().close(file);
+    let _ = sys.handle_close(image.object);
+    transition.map_err(|_| "r12 transition")?;
+    let stack_top = map_stack(&mut sys, child).map_err(|_| "r12 stack")?;
+    // `image.entry + 8` is inside the executable image but is not the entry.
+    match sys.thread_create(child, image.entry + 8, stack_top, stack_top) {
+        Ok(thread) => {
+            let _ = close_handle(thread.0);
+            let _ = terminate(child);
+            let _ = wait_process(child.0);
+            return Err("non-entry start allowed");
+        }
+        Err(Errno::EPERM) | Err(Errno::EACCES) | Err(Errno::EFAULT) => {}
+        Err(_) => {
+            let _ = terminate(child);
+            return Err("r12 thread error");
+        }
+    }
+    let thread = sys
+        .thread_create(child, image.entry, stack_top, stack_top)
+        .map_err(|_| "r12 entry start")?;
+    let _ = close_handle(thread.0);
+    let code = wait_process(child.0);
+    let _ = terminate(child);
+    match code {
+        Ok(7) => Ok(()),
+        _ => Err("r12 wait"),
     }
 }
 
@@ -942,17 +1035,73 @@ fn establish_code(
     Ok(object)
 }
 
-fn map_stack(sys: &mut RtSys, child: Handle) -> Result<(), SpawnError> {
-    sys.map(
+fn map_stack(sys: &mut RtSys, child: Handle) -> Result<usize, SpawnError> {
+    let mut block = vec![0u8; PAGE];
+    let mut cursor = STACK_SP0;
+    put_word(&mut block, cursor, 1);
+    cursor += 8;
+    put_word(&mut block, cursor, (STACK + STACK_STRING) as u64);
+    cursor += 8;
+    put_word(&mut block, cursor, 0);
+    cursor += 8;
+    put_word(&mut block, cursor, 0);
+    cursor += 8;
+    // A forged C8 auxv: the credential boundary must rewrite the authority values and make
+    // AT_SECURE nonzero before the elevated first thread exists.
+    for (key, value) in [
+        (AT_SECURE, 0u64),
+        (AT_PHDR, FORGED),
+        (AT_BASE, FORGED),
+        (AT_ENTRY, FORGED),
+        (AT_PHNUM, 0xffff),
+        (AT_PHENT, 0),
+        (AT_PAGESZ, 0),
+        (AT_RANDOM, (STACK + STACK_RANDOM) as u64),
+        (AT_EXECFN, (STACK + STACK_STRING) as u64),
+        (0, 0),
+    ] {
+        put_word(&mut block, cursor, key);
+        put_word(&mut block, cursor + 8, value);
+        cursor += 16;
+    }
+    block[STACK_STRING..STACK_STRING + 7].copy_from_slice(b"runner\0");
+    // STACK_RANDOM keeps its zero bytes; the kernel validates the pointer, not the entropy.
+    let object = sys.memobj_create(PAGE).map_err(SpawnError::Sys)?;
+    let scratch = sys
+        .map(
+            Handle::SELF_PROC,
+            object,
+            0,
+            0,
+            PAGE,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(SpawnError::Sys)?;
+    raven_rt::sys::copy_to_mapping(scratch, &block);
+    if let Err(error) = sys.unmap(Handle::SELF_PROC, scratch, PAGE) {
+        let _ = sys.handle_close(object);
+        return Err(SpawnError::Sys(error));
+    }
+    if let Err(error) = sys.map(
         child,
-        Handle::NONE,
+        object,
         0,
         STACK,
         PAGE,
         map::pack(prot::READ | prot::WRITE, map::FIXED),
-    )
-    .map(|_| ())
-    .map_err(SpawnError::Sys)
+    ) {
+        let _ = sys.handle_close(object);
+        return Err(SpawnError::Sys(error));
+    }
+    sys.handle_close(object).map_err(SpawnError::Sys)?;
+    Ok(STACK + STACK_SP0)
+}
+
+/// Store one little-endian word in the stack block.
+fn put_word(block: &mut [u8], offset: usize, value: u64) {
+    if let Some(slot) = block.get_mut(offset..offset + 8) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
 }
 
 fn open_initfs(path: &str) -> Result<Handle, &'static str> {

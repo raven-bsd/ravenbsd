@@ -96,23 +96,26 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::ESRCH);
     }
     // `exec_cred` holds this same state lock across its threadless check and image seal, so the
-    // decision is atomic: an external start is admitted only before the seal and only at an
-    // entry inside the authorized image.
-    target.authorize_thread(entry, !Arc::ptr_eq(&target, &caller))?;
+    // decision is atomic: an external start is admitted only before the seal, only at the
+    // parsed ELF/interpreter entry (or the sealed parent's continuation for a fork), and only
+    // after the start stack has been authenticated.
+    let external = !Arc::ptr_eq(&target, &caller);
+    target.authorize_start(entry, external, caller.is_exec_sealed())?;
     {
-        let address_space = target.address_space.lock();
-        let address_space = address_space.as_ref().ok_or(Errno::ESRCH)?;
-        let entry_vma = address_space.vmas().find(entry).ok_or(Errno::EFAULT)?;
+        let mut address_space = target.address_space.lock();
+        let space = address_space.as_mut().ok_or(Errno::ESRCH)?;
+        let entry_vma = space.vmas().find(entry).ok_or(Errno::EFAULT)?;
         if entry_vma.prot() & (prot::EXEC as u8) == 0 {
             return Err(Errno::EACCES);
         }
-        let stack_vma = address_space
+        let stack_vma = space
             .vmas()
             .find(stack_top.saturating_sub(1))
             .ok_or(Errno::EFAULT)?;
         if stack_vma.prot() & (prot::WRITE as u8) == 0 {
             return Err(Errno::EACCES);
         }
+        target.authorize_stack(space, stack_top, external)?;
     }
 
     let thread = match sched::new_user_thread(&target, entry, stack_top, frame.r10) {
