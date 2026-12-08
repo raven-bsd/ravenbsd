@@ -247,6 +247,8 @@ fn register_object<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::R
         relocated: false,
         ifunc_done: false,
         fini_done: false,
+        init_done: false,
+        holdcount: 0,
         dl_open: false,
     };
     // `dl_iterate_phdr` reports the main program with an empty `dlpi_name`; the path is an

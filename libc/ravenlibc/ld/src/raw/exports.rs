@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use raven_libc_elf::{MemView, ObjId, ObjView};
 
 use crate::dlfcn::{RTLD_DEFAULT, RTLD_NEXT};
+use crate::initfini::{CallbackLock, call_without_lock};
 use crate::loadobj::{LoadedObject, Loader, MAX_DAGS, MAX_DEPS, MAX_OBJECTS, Name};
 use crate::main_flow::register_main;
 use crate::mapper::Mapped;
@@ -205,19 +206,81 @@ fn loader() -> &'static mut TargetLoader {
     unsafe { (*CELL.0.get()).assume_init_mut() }
 }
 
+/// The process loader lock, released around every application callback.
+struct LoaderSpinLock;
+
+impl CallbackLock for LoaderSpinLock {
+    fn acquire(&self) {
+        while LOADER_LOCK
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+    }
+
+    fn release(&self) {
+        LOADER_LOCK.store(false, Ordering::Release);
+    }
+}
+
+static LOADER_SPIN: LoaderSpinLock = LoaderSpinLock;
+
 fn with_loader<R>(body: impl FnOnce(&mut TargetLoader) -> R) -> Option<R> {
     if !READY.load(Ordering::Acquire) {
         return None;
     }
-    while LOADER_LOCK
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        core::hint::spin_loop();
-    }
+    LOADER_SPIN.acquire();
     let value = body(loader());
-    LOADER_LOCK.store(false, Ordering::Release);
+    LOADER_SPIN.release();
     Some(value)
+}
+
+/// Call one relocated `DT_INIT`/`DT_FINI`/`DT_INIT_ARRAY`/`DT_FINI_ARRAY` entry.
+fn call_app(address: u64) {
+    let Ok(address) = usize::try_from(address) else {
+        return;
+    };
+    if address == 0 {
+        return;
+    }
+    // SAFETY: the caller decoded the address from a validated, relocated object; the C ABI
+    // entry takes no arguments.
+    let function: extern "C" fn() = unsafe { core::mem::transmute(address) };
+    function();
+}
+
+/// Run an object's initialisers outside the loader lock, holding the object meanwhile.
+///
+/// The lock is held on entry and on exit; [`call_without_lock`] is the FreeBSD
+/// `lock_release`/`wlock_acquire` pair around each application call.
+fn run_init_callback(id: ObjId) {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    LOADER_SPIN.acquire();
+    let prepared = {
+        let loader = loader();
+        if loader.object(id).is_none() {
+            None
+        } else {
+            let calls = loader.init_calls(id);
+            // FreeBSD `objlist_call_init` marks `init_done` before the call so a recursive
+            // `dlopen` cannot run the initialisers twice.
+            loader.mark_init_done(id);
+            loader.hold_object(id);
+            Some(calls)
+        }
+    };
+    let Some(calls) = prepared else {
+        LOADER_SPIN.release();
+        return;
+    };
+    for address in calls {
+        call_without_lock(&LOADER_SPIN, || call_app(address));
+    }
+    loader().unhold_object(id);
+    LOADER_SPIN.release();
 }
 
 #[inline(never)]
@@ -334,6 +397,8 @@ fn register_loader_object(loader: &mut TargetLoader, base: usize) -> Option<ObjI
         relocated: true,
         ifunc_done: true,
         fini_done: true,
+        init_done: true,
+        holdcount: 0,
         dl_open: false,
     };
     object.add_name(b"ld-elf.so.1");
@@ -721,21 +786,18 @@ pub extern "C" fn dlopen(name: *const u8, flags: i32) -> *mut u8 {
     let Some(name) = name_bytes(name) else {
         return core::ptr::null_mut();
     };
-    match with_loader(|loader| {
-        let existed = loader.by_name(name).is_some();
-        match loader.dlopen(name, flags) {
-            Ok(id) => {
-                record_tls_modules(loader);
-                if !existed {
-                    let _ = loader.run_init(id);
-                }
-                encode_handle(id)
+    let outcome = with_loader(|loader| loader.dlopen_new(name, flags));
+    match outcome {
+        Some(Ok(outcome)) => {
+            with_loader(|loader| record_tls_modules(loader));
+            // FreeBSD `dlopen_object` builds the init list under the lock and
+            // `objlist_call_init` runs it with the lock released.
+            for id in outcome.init.into_iter().flatten() {
+                run_init_callback(id);
             }
-            Err(_) => core::ptr::null_mut(),
+            encode_handle(outcome.id)
         }
-    }) {
-        Some(value) => value,
-        None => core::ptr::null_mut(),
+        _ => core::ptr::null_mut(),
     }
 }
 
@@ -745,7 +807,26 @@ pub extern "C" fn dlclose(handle: *mut u8) -> i32 {
     let Some(id) = handle_id(handle) else {
         return -1;
     };
-    with_loader(|loader| loader.dlclose(id)).unwrap_or(-1)
+    if !READY.load(Ordering::Acquire) {
+        return -1;
+    }
+    LOADER_SPIN.acquire();
+    let Some(plan) = loader().dlclose_prepare(id) else {
+        LOADER_SPIN.release();
+        return -1;
+    };
+    if plan.run_fini {
+        let calls = loader().fini_calls(id);
+        loader().mark_fini_done(id);
+        loader().hold_object(id);
+        for address in calls {
+            call_without_lock(&LOADER_SPIN, || call_app(address));
+        }
+        loader().unhold_object(id);
+    }
+    loader().dlclose_finish(plan);
+    LOADER_SPIN.release();
+    0
 }
 
 /// `dlsym`.
@@ -855,27 +936,35 @@ pub extern "C" fn dl_iterate_phdr(
     let Some(callback) = callback else {
         return 0;
     };
-    with_loader(|loader| {
-        let mut result = 0;
-        let ids = loader.iterate_ids();
-        for id in ids.into_iter().flatten() {
-            let Some(info) = loader.dl_phdr_info(id) else {
-                continue;
-            };
-            let mut copy = info;
-            let status = callback(
+    if !READY.load(Ordering::Acquire) {
+        return 0;
+    }
+    LOADER_SPIN.acquire();
+    let ids = loader().iterate_ids();
+    let mut result = 0;
+    for id in ids.into_iter().flatten() {
+        // FreeBSD `dl_iterate_phdr`: hold the object, release the binding lock, call the
+        // callback and reacquire the lock before moving to the next object.
+        let Some(info) = loader().dl_phdr_info(id) else {
+            continue;
+        };
+        loader().hold_object(id);
+        let mut copy = info;
+        let status = call_without_lock(&LOADER_SPIN, || {
+            callback(
                 &mut copy as *mut crate::phdr::DlPhdrInfo as *mut u8,
                 core::mem::size_of::<crate::phdr::DlPhdrInfo>(),
                 data,
-            );
-            if status != 0 {
-                result = status;
-                break;
-            }
+            )
+        });
+        loader().unhold_object(id);
+        if status != 0 {
+            result = status;
+            break;
         }
-        result
-    })
-    .unwrap_or(0)
+    }
+    LOADER_SPIN.release();
+    result
 }
 
 /// `_rtld_error_str`.

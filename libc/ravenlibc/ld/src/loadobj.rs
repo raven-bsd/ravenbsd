@@ -45,7 +45,7 @@ use crate::arch;
 use crate::errbuf::ErrBuf;
 use crate::ldalloc::LdAlloc;
 use crate::lock::RtldLock;
-use crate::mapper::{MapErrKind, Mapped, Platform, map_object};
+use crate::mapper::{LoaderFile, MapErrKind, Mapped, Platform, map_object};
 use crate::rdebug::{LinkMapTable, RDebug};
 use crate::search;
 use crate::tls::TlsState;
@@ -144,6 +144,10 @@ pub struct LoadedObject {
     pub ifunc_done: bool,
     /// Whether the finalisers have run (a static-TLS object stays mapped after `dlclose`).
     pub fini_done: bool,
+    /// Whether the initialisers have run (`DT_INIT`/`DT_INIT_ARRAY`).
+    pub init_done: bool,
+    /// Temporary references held while an application callback runs outside the loader lock.
+    pub holdcount: u32,
     /// Whether the object was loaded through `dlopen` (a closed handle rejects `dlsym`).
     pub dl_open: bool,
 }
@@ -336,6 +340,127 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         None
     }
 
+    /// The occupied-slot bit mask, indexed by object id.
+    #[must_use]
+    pub fn live_mask(&self) -> u64 {
+        let mut mask = 0u64;
+        for index in 0..MAX_OBJECTS {
+            if self.objects.get(index).is_some_and(Option::is_some)
+                && let Ok(bit) = u32::try_from(index)
+            {
+                mask |= 1u64 << bit;
+            }
+        }
+        mask
+    }
+
+    /// Remove every object added after `before` and release it (FreeBSD `dlopen_cleanup`).
+    ///
+    /// Returns the number of removed objects. The caller rolls back the TLS layout first.
+    pub fn rollback_loaded(&mut self, before: u64) -> usize {
+        let mut removed = 0usize;
+        for index in 0..MAX_OBJECTS {
+            let Ok(bit) = u32::try_from(index) else {
+                continue;
+            };
+            if before & (1u64 << bit) != 0 {
+                continue;
+            }
+            let Some(object) = self.objects.get(index).and_then(|slot| slot.as_ref()) else {
+                continue;
+            };
+            let base = object.mapped.base;
+            let span = object.mapped.span;
+            let id = ObjId(bit);
+            if let Some(slot) = self.objects.get_mut(index) {
+                *slot = None;
+            }
+            self.count = self.count.saturating_sub(1);
+            self.adds = self.adds.saturating_sub(1);
+            self.forget_object(id);
+            let _ = self.platform.release(base, span);
+            removed = removed.saturating_add(1);
+        }
+        removed
+    }
+
+    /// Remove one object regardless of its reference count and release its mapping.
+    pub fn discard_object(&mut self, id: ObjId) {
+        let Ok(index) = usize::try_from(id.0) else {
+            return;
+        };
+        let Some(object) = self.objects.get(index).and_then(|slot| slot.as_ref()) else {
+            return;
+        };
+        let base = object.mapped.base;
+        let span = object.mapped.span;
+        if let Some(slot) = self.objects.get_mut(index) {
+            *slot = None;
+        }
+        self.count = self.count.saturating_sub(1);
+        self.adds = self.adds.saturating_sub(1);
+        self.forget_object(id);
+        let _ = self.platform.release(base, span);
+    }
+
+    /// Drop every reference to `id` from the scope, link map and surviving object tables.
+    pub fn forget_object(&mut self, id: ObjId) {
+        self.scope.global.retain(|entry| *entry != id);
+        self.scope.preload.retain(|entry| *entry != id);
+        if self.scope.rtld == Some(id) {
+            self.scope.rtld = None;
+        }
+        self.linkmap.delete_id(id);
+        for slot in &mut self.objects {
+            let Some(object) = slot.as_mut() else {
+                continue;
+            };
+            let mut kept = 0usize;
+            for read in 0..object.dep_count {
+                let dependency = object.deps[read];
+                if dependency != id {
+                    object.deps[kept] = dependency;
+                    kept = kept.saturating_add(1);
+                }
+            }
+            object.dep_count = kept;
+            let mut kept = 0usize;
+            for read in 0..object.dldag_count {
+                let root = object.dldags[read];
+                if root != id {
+                    object.dldags[kept] = root;
+                    kept = kept.saturating_add(1);
+                }
+            }
+            object.dldag_count = kept;
+        }
+    }
+
+    /// Hold one reference across an application callback (FreeBSD `hold_object`).
+    pub fn hold_object(&mut self, id: ObjId) {
+        if let Some(object) = self.object_mut(id) {
+            object.holdcount = object.holdcount.saturating_add(1);
+        }
+    }
+
+    /// Release a callback reference; unload when the last reference and hold are gone.
+    pub fn unhold_object(&mut self, id: ObjId) {
+        let unload = match self.object_mut(id) {
+            Some(object) => {
+                object.holdcount = object.holdcount.saturating_sub(1);
+                object.holdcount == 0
+                    && object.refcount == 0
+                    && object.dl_open
+                    && !object.nodelete
+                    && !object.has_tls()
+            }
+            None => false,
+        };
+        if unload {
+            let _ = self.unload_object(id);
+        }
+    }
+
     /// Add a search directory; a secure-exec process ignores environment paths.
     pub fn add_library_path(&mut self, path: &[u8]) -> bool {
         if !self.trust || self.library_path_count >= MAX_DIRS {
@@ -395,9 +520,26 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             .platform
             .open(path)
             .map_err(|error| LoadError::Io(error.errno()))?;
+        // FreeBSD `rtld-elf/rtld.c::load_object` closes the descriptor on every return path,
+        // after `do_load_object` has either produced a complete object or freed the partial one.
+        let result = self.load_mapped_object(&file, path, requested);
+        self.platform.close(file);
+        result
+    }
+
+    /// Read, validate, map and publish one object from an already open file.
+    ///
+    /// The caller owns the descriptor. A post-map rejection releases the completed mapping, so
+    /// no table entry and no mapped range survive a failed load (FreeBSD `do_load_object`).
+    fn load_mapped_object(
+        &mut self,
+        file: &LoaderFile,
+        path: &[u8],
+        requested: &[u8],
+    ) -> Result<ObjId, LoadError> {
         let mut header_bytes = [0u8; 64];
         self.platform
-            .read(&file, 0, &mut header_bytes)
+            .read(file, 0, &mut header_bytes)
             .map_err(|error| LoadError::Io(error.errno()))?;
         let header = Ehdr::parse(&header_bytes).map_err(LoadError::Elf)?;
         // The loader maps ET_DYN objects; an ET_EXEC is the `ldd` static case.
@@ -413,7 +555,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
                 .ok_or(LoadError::Elf(ElfError::BadEntry))?;
             let mut bytes = [0u8; 56];
             self.platform
-                .read(&file, offset, &mut bytes)
+                .read(file, offset, &mut bytes)
                 .map_err(|error| LoadError::Io(error.errno()))?;
             let parsed = Phdr::parse(&bytes).map_err(LoadError::Elf)?;
             if let Some(slot) = phdrs.get_mut(index) {
@@ -426,8 +568,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         }
         let plan = plan_segments(&headers[..phnum], raven_libc_elf::object::PAGE_SIZE)
             .map_err(LoadError::Elf)?;
-        let mapped = map_object(&plan, &file, &mut self.platform).map_err(LoadError::Map)?;
-        self.platform.close(file);
+        let mapped = map_object(&plan, file, &mut self.platform).map_err(LoadError::Map)?;
 
         // `e_phoff` is a file offset; the view wants the link-time vaddr of the table. For an
         // image whose first segment starts above zero these differ, so use `PT_PHDR` when the
@@ -436,9 +577,15 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             .iter()
             .find(|header| header.p_type == raven_libc_elf::consts::PT_PHDR)
             .map_or(header.e_phoff, |header| header.p_vaddr);
-        let view = ObjView::digest(&self.mem, phdr_vaddr, header.e_phnum, mapped.bias)
-            .map_err(LoadError::Digest)?;
+        let view = match ObjView::digest(&self.mem, phdr_vaddr, header.e_phnum, mapped.bias) {
+            Ok(view) => view,
+            Err(error) => {
+                self.release_mapping(&mapped);
+                return Err(LoadError::Digest(error));
+            }
+        };
         if view.gnu_stack_exec {
+            self.release_mapping(&mapped);
             return Err(LoadError::ExecutableStack);
         }
         let rpath = view.rpath;
@@ -462,6 +609,8 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             relocated: false,
             ifunc_done: false,
             fini_done: false,
+            init_done: false,
+            holdcount: 0,
             dl_open: false,
         };
         object.add_name(requested);
@@ -471,8 +620,19 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         {
             object.add_name(name);
         }
-        let id = self.insert(object).ok_or(LoadError::TooManyObjects)?;
-        Ok(id)
+        let (base, span) = (object.mapped.base, object.mapped.span);
+        match self.insert(object) {
+            Some(id) => Ok(id),
+            None => {
+                let _ = self.platform.release(base, span);
+                Err(LoadError::TooManyObjects)
+            }
+        }
+    }
+
+    /// Release one completed mapping.
+    fn release_mapping(&mut self, mapped: &Mapped) {
+        let _ = self.platform.release(mapped.base, mapped.span);
     }
 
     /// Load the `DT_NEEDED` closure of `root`, breadth-first.

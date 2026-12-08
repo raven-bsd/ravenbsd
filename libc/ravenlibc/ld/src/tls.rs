@@ -89,6 +89,45 @@ impl TlsState {
             .unwrap_or(0))
     }
 
+    /// Give back the modules assigned after `count` (FreeBSD `free_tls_offset` rollback).
+    pub fn rollback_to(&mut self, count: usize) {
+        if count >= self.count {
+            return;
+        }
+        self.count = count;
+        if count == 0 {
+            self.modules = [TlsModuleIn::new(0, 0, 0, 1); raven_libc_tls::consts::MAX_TLS_MODULES];
+            self.offsets = [0; raven_libc_tls::consts::MAX_TLS_MODULES];
+            self.layout = StaticLayout {
+                size: 0,
+                offset: 0,
+                align: 16,
+                total: 0,
+                tls_cnt: 0,
+            };
+            return;
+        }
+        let modules = self.modules;
+        match compute_static_layout(&modules[..count], 64) {
+            Ok(layout) => {
+                self.layout = layout;
+                if let Ok(offsets) = module_offsets(&modules[..count]) {
+                    self.offsets = offsets.offsets;
+                }
+            }
+            Err(_) => {
+                self.count = 0;
+                self.layout = StaticLayout {
+                    size: 0,
+                    offset: 0,
+                    align: 16,
+                    total: 0,
+                    tls_cnt: 0,
+                };
+            }
+        }
+    }
+
     /// The offset of `id`.
     #[must_use]
     pub fn offset(&self, id: ObjId) -> Option<usize> {

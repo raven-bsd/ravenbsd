@@ -32,18 +32,57 @@ pub const RTLD_DEFAULT: ObjId = ObjId(u32::MAX - 2);
 /// The `RTLD_NEXT` pseudo-handle.
 pub const RTLD_NEXT: ObjId = ObjId(u32::MAX - 1);
 
+/// The result of a runtime `dlopen`: the handle and the newly loaded objects whose
+/// initialisers must run, dependency first, after the loader lock is released.
+#[derive(Clone, Copy, Debug)]
+pub struct DlopenOutcome {
+    /// The loaded object.
+    pub id: ObjId,
+    /// The `dlopen_init_order` list; empty for an already-loaded object.
+    pub init: [Option<ObjId>; MAX_OBJECTS],
+}
+
+/// The reference-count decision for one `dlclose`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DlclosePlan {
+    /// The closed handle.
+    pub id: ObjId,
+    /// The finalisers must run.
+    pub run_fini: bool,
+    /// The object becomes unreferenced and may unload.
+    pub unload: bool,
+}
+
 impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
     /// Open a library by name; `None` means the global handle.
+    ///
+    /// The initialisers are not run here: the caller releases the loader lock and invokes
+    /// [`Self::init_calls`] for the ids in [`DlopenOutcome::init`] (FreeBSD `dlopen_object`
+    /// builds the init list, `objlist_call_init` calls it outside the binding lock).
     pub fn dlopen(&mut self, name: &[u8], flags: i32) -> Result<ObjId, LoadError> {
+        self.dlopen_new(name, flags).map(|outcome| outcome.id)
+    }
+
+    /// Open a library and return the dependency-first initialiser list.
+    pub fn dlopen_new(&mut self, name: &[u8], flags: i32) -> Result<DlopenOutcome, LoadError> {
         let canonical = search::canonical(name);
         if let Some(id) = self.by_name(name).or_else(|| self.by_name(canonical)) {
-            if flags & RTLD_NOLOAD == 0
-                && let Some(object) = self.object_mut(id)
-            {
-                object.refcount = object.refcount.saturating_add(1);
-                object.dl_open = true;
-                if flags & RTLD_NODELETE != 0 {
-                    object.nodelete = true;
+            if flags & RTLD_NOLOAD == 0 {
+                // A published object must never be returned partially relocated. Raven only
+                // publishes after a complete load, so this is the revalidation guard.
+                if self.object(id).is_some_and(|object| !object.relocated)
+                    && let Err(error) = self.relocate_all()
+                {
+                    self.error
+                        .set(format_args!("dlopen: cannot relocate object"));
+                    return Err(error);
+                }
+                if let Some(object) = self.object_mut(id) {
+                    object.refcount = object.refcount.saturating_add(1);
+                    object.dl_open = true;
+                    if flags & RTLD_NODELETE != 0 {
+                        object.nodelete = true;
+                    }
                 }
             }
             if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
@@ -51,7 +90,10 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             }
             self.add_dl_open_dag(id);
             self.error.clear();
-            return Ok(id);
+            return Ok(DlopenOutcome {
+                id,
+                init: [None; MAX_OBJECTS],
+            });
         }
         if flags & RTLD_NOLOAD != 0 {
             self.error.set(format_args!("dlopen: object not loaded"));
@@ -65,6 +107,10 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 return Err(LoadError::NotFound);
             }
         };
+        // FreeBSD `dlopen_cleanup`: a failure after the first insert unwinds every object this
+        // call loaded; the pre-existing table is untouched.
+        let before = self.live_mask();
+        let tls_before = self.tls.count;
         let id = match self.load_object(path.as_bytes(), name) {
             Ok(id) => id,
             Err(error) => {
@@ -73,6 +119,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                     core::str::from_utf8(name).unwrap_or("?"),
                     error.text()
                 ));
+                self.rollback_dlopen(before, tls_before);
                 return Err(error);
             }
         };
@@ -82,6 +129,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 core::str::from_utf8(name).unwrap_or("?"),
                 error.text()
             ));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         // The closure is loaded; every member must see this root as one of its `dlopen` DAGs
@@ -91,10 +139,12 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         // or `TPOFF64` in the object needs the offset in the applier now.
         if let Err(error) = self.assign_tls_offsets() {
             self.error.set(format_args!("dlopen: TLS layout failed"));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Err(error) = self.init_static_tls(id) {
             self.error.set(format_args!("dlopen: TLS init failed"));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Some(object) = self.object_mut(id) {
@@ -104,17 +154,27 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 object.nodelete = true;
             }
         }
-        if flags & RTLD_GLOBAL != 0 {
+        if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
             self.scope.global.push(id);
         }
         self.register_linkmap(id);
         if let Err(error) = self.relocate_all() {
             self.error
                 .set(format_args!("dlopen: cannot relocate object"));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
+        // FreeBSD `initlist_for_loaded_obj`: only newly loaded objects, dependencies first.
+        let init = self.dlopen_init_order(id);
         self.error.clear();
-        Ok(id)
+        Ok(DlopenOutcome { id, init })
+    }
+
+    /// Undo a failed runtime load: drop the new table entries, scopes, link map rows, TLS
+    /// modules and mappings.
+    fn rollback_dlopen(&mut self, before: u64, tls_before: usize) {
+        self.rollback_loaded(before);
+        self.tls.rollback_to(tls_before);
     }
 
     /// Resolve `name` in `handle`; `caller` is the return address for `RTLD_NEXT`.
@@ -200,11 +260,14 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         }
     }
 
-    /// Close a handle; returns 0 on success.
-    pub fn dlclose(&mut self, id: ObjId) -> i32 {
+    /// Drop one reference and decide whether the finalisers and unload are due.
+    ///
+    /// The caller runs [`Self::fini_calls`] outside the loader lock, then calls
+    /// [`Self::dlclose_finish`] (FreeBSD `dlclose`/`objlist_call_fini`/`unload_object`).
+    pub fn dlclose_prepare(&mut self, id: ObjId) -> Option<DlclosePlan> {
         let Some(object) = self.object_mut(id) else {
             self.error.set(format_args!("dlclose: invalid handle"));
-            return -1;
+            return None;
         };
         if object.refcount > 0 {
             object.refcount = object.refcount.saturating_sub(1);
@@ -212,15 +275,29 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         let closed = object.refcount == 0;
         let run_fini = closed && !object.fini_done;
         let unload = closed && !object.nodelete && !object.has_tls();
-        if run_fini {
-            if let Some(object) = self.object_mut(id) {
-                object.fini_done = true;
-            }
+        Some(DlclosePlan {
+            id,
+            run_fini,
+            unload,
+        })
+    }
+
+    /// Complete a `dlclose` after its finalisers returned.
+    pub fn dlclose_finish(&mut self, plan: DlclosePlan) {
+        if plan.unload {
+            let _ = self.unload_object(plan.id);
+        }
+    }
+
+    /// Close a handle; returns 0 on success.
+    pub fn dlclose(&mut self, id: ObjId) -> i32 {
+        let Some(plan) = self.dlclose_prepare(id) else {
+            return -1;
+        };
+        if plan.run_fini {
             let _ = self.run_fini(id);
         }
-        if unload {
-            let _ = self.unload_object(id);
-        }
+        self.dlclose_finish(plan);
         self.error.clear();
         0
     }
@@ -261,7 +338,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// Find the object that contains `address`.
     #[must_use]
     pub fn dladdr(&self, address: usize) -> Option<ObjId> {
-        for index in 0..self.count {
+        for index in 0..MAX_OBJECTS {
             let id = ObjId(u32::try_from(index).ok()?);
             if let Some(object) = self.object(id) {
                 let base = usize::try_from(object.mapped.base).ok()?;
@@ -298,7 +375,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             out[position] = Some(main);
             position = position.saturating_add(1);
         }
-        for index in 0..self.count {
+        for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
             };

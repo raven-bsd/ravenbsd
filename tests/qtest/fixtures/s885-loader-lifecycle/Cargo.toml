@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S885 loader lifecycle fixture. It writes the dynamic image and its DSOs into
+# /tmp/s885, starts the image through the product spawner and reports its exit status.
+[workspace]
+
+[package]
+name = "raven-s885-loader-lifecycle"
+version = "0.1.0"
+description = "S885 loader callback/failure lifecycle fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+[[bin]]
+name = "raven-s885-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
+raven-rt = { path = "../../../../userland/rt" }

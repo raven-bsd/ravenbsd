@@ -31,14 +31,14 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         let Some(object) = self.object(id) else {
             return false;
         };
-        if object.refcount != 0 || object.nodelete || object.has_tls() {
+        if object.refcount != 0 || object.holdcount != 0 || object.nodelete || object.has_tls() {
             return false;
         }
         let base = object.mapped.base;
         let span = object.mapped.span;
         if self
             .object_mut(id)
-            .is_some_and(|object| object.refcount == 0)
+            .is_some_and(|object| object.refcount == 0 && object.holdcount == 0)
         {
             if let Some(index) = usize::try_from(id.0).ok()
                 && let Some(slot) = self.objects.get_mut(index)
@@ -47,6 +47,8 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 self.count = self.count.saturating_sub(1);
                 self.subs = self.subs.saturating_add(1);
             }
+            // FreeBSD `unlink_object`: remove the scope, DAG and link-map references.
+            self.forget_object(id);
             let _ = self.platform.release(base, span);
             true
         } else {

@@ -1,0 +1,26 @@
+        .data
+        .globl  root_init_count
+        .type   root_init_count,@object
+        .size   root_init_count,8
+root_init_count:
+        .quad   0
+        .globl  root_saw_dep
+        .type   root_saw_dep,@object
+        .size   root_saw_dep,8
+root_saw_dep:
+        .quad   0
+        .text
+        .globl  root_init
+        .type   root_init,@function
+root_init:
+        movq    root_init_count@GOTPCREL(%rip), %rax
+        addq    $1, (%rax)
+        movq    dep_init_count@GOTPCREL(%rip), %rax
+        movq    (%rax), %rcx
+        movq    root_saw_dep@GOTPCREL(%rip), %rax
+        movq    %rcx, (%rax)
+        ret
+        .size   root_init, .-root_init
+        .section .init_array,"aw",@init_array
+        .quad   root_init
+        .section .note.GNU-stack,"",@progbits

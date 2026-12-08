@@ -104,6 +104,8 @@ fn build_fixtures() -> Result<PathBuf, String> {
         "libinstall",
         "libtls",
         "libfini",
+        "libctor_dep",
+        "libctor_root",
         "libsearch_rpath",
         "libsearch_runpath",
     ] {
@@ -158,6 +160,9 @@ fn compile(clang: &Path, lld: &Path, source: &Path, out: &Path, name: &str) -> R
     command.arg(&library).arg(&object);
     if name == "libval" {
         command.arg(out.join("libdeep.so"));
+    }
+    if name == "libctor_root" {
+        command.arg(out.join("libctor_dep.so"));
     }
     if name == "libcycle_a" {
         command.arg(out.join("libcycle_b.so"));

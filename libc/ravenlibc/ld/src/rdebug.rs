@@ -141,6 +141,26 @@ impl LinkMapTable {
         }
     }
 
+    /// Remove the entry for `id`, wherever it sits (FreeBSD `linkmap_delete`).
+    pub fn delete_id(&mut self, id: ObjId) -> bool {
+        for index in 0..MAX_MAP {
+            if self.used.get(index).copied() != Some(true) {
+                continue;
+            }
+            let matches = self
+                .entries
+                .get(index)
+                .is_some_and(|entry| entry.id == id.0);
+            if matches {
+                if let Some(used) = self.used.get_mut(index) {
+                    *used = false;
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     /// The entry at `index`.
     #[must_use]
     pub fn get(&self, index: u32) -> Option<&LinkMap> {
