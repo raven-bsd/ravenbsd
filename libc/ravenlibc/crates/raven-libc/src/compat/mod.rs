@@ -447,3 +447,7 @@ pub(crate) const TIOCSCTTY: core::ffi::c_ulong = 0x2000_7461;
 pub(crate) const TIOCSWINSZ: core::ffi::c_ulong = 0x8008_7467;
 /// `SEEK_END`.
 pub(crate) const SEEK_END: c_int = 2;
+
+#[cfg(test)]
+#[path = "mod_ut.rs"]
+mod tests;
