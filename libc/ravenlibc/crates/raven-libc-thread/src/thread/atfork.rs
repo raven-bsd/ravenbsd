@@ -59,35 +59,50 @@ pub fn pthread_atfork(
 
 /// `pthread_atfork` over an explicit kernel.
 ///
+/// Reservation, all three stores and the count publication happen under the handler-list lock
+/// the fork path takes before it traverses the table, so a concurrent observer never sees a
+/// partly filled slot (musl `pthread_atfork`: `LOCK(lock)` around the list publication; NetBSD
+/// `pthread_atfork` reserves and inserts the complete triplet under `atfork_lock`).
+///
 /// # Errors
 ///
 /// `ENOMEM` when the fixed table is full.
 pub fn pthread_atfork_with<K: ThreadKernel>(
-    _kernel: &K,
+    kernel: &K,
     prepare: Option<fn()>,
     parent: Option<fn()>,
     child: Option<fn()>,
 ) -> Result<(), Errno> {
+    lock::lock(kernel, &LOCK);
     let index = COUNT.load(Ordering::Acquire);
     if index >= ATFORK_MAX {
+        lock::unlock(kernel, &LOCK);
         return Err(ENOMEM);
     }
-    if let (Some(p), Some(pa), Some(c)) = (PREPARE.get(index), PARENT.get(index), CHILD.get(index))
-    {
-        p.store(
-            prepare.map_or(0, |function| function as usize),
-            Ordering::Release,
-        );
-        pa.store(
-            parent.map_or(0, |function| function as usize),
-            Ordering::Release,
-        );
-        c.store(
-            child.map_or(0, |function| function as usize),
-            Ordering::Release,
-        );
+    let published = match (PREPARE.get(index), PARENT.get(index), CHILD.get(index)) {
+        (Some(p), Some(pa), Some(c)) => {
+            p.store(
+                prepare.map_or(0, |function| function as usize),
+                Ordering::Release,
+            );
+            pa.store(
+                parent.map_or(0, |function| function as usize),
+                Ordering::Release,
+            );
+            c.store(
+                child.map_or(0, |function| function as usize),
+                Ordering::Release,
+            );
+            true
+        }
+        _ => false,
+    };
+    if !published {
+        lock::unlock(kernel, &LOCK);
+        return Err(ENOMEM);
     }
-    COUNT.fetch_add(1, Ordering::AcqRel);
+    COUNT.store(index.wrapping_add(1), Ordering::Release);
+    lock::unlock(kernel, &LOCK);
     Ok(())
 }
 
