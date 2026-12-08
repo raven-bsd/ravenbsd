@@ -68,6 +68,7 @@ pub struct Hardened<P: PageProvider, L: Lock, E: Entropy, X: Platform> {
 
 impl<P: PageProvider, L: Lock, E: Entropy, X: Platform> Hardened<P, L, E, X> {
     /// Create a hardened heap with a build-time option string.
+    #[allow(clippy::indexing_slicing)] // const fn has no const `slice::get`; both indices are bounded by 64.
     pub const fn new(provider: P, lock: L, entropy: E, platform: X, build_options: &[u8]) -> Self {
         let mut build = [0u8; 64];
         let length = if build_options.len() < 64 {
