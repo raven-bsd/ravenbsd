@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S897: map only the verified initfs subrange a consumer needs. The fixture maps the full
+# archive, then one page of the verified witness, proves the private COW copy leaves the
+# immutable archive untouched, and proves an out-of-payload request is refused with EINVAL.
+# The kernel records the leaves and batch invalidations for each mapping in the `initfs-map`
+# lines, which are the measured boot counts.
+name = "s897-initfs-subrange"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s897-initfs-subrange/build.sh"]
+initfs = "build/fixtures/s897-initfs-subrange/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 loglevel=debug"
+expect_exit = "success"
+
+[[expect]]
+regex = '^initfs-map: offset=0 len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^initfs-map: offset=0 len=[0-9]+ leaves=[0-9]+ batches=[0-9]+$'
+
+[[expect]]
+regex = '^s897: full len=[0-9]+ entries=[0-9]+$'
+
+[[expect]]
+regex = '^initfs-map: offset=[1-9][0-9]* len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^s897: subrange offset=[1-9][0-9]* len=4096 bytes=[0-9]+$'
+
+[[expect]]
+regex = '^initfs-map: offset=[1-9][0-9]* len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^s897: cow ok$'
+
+[[expect]]
+regex = '^s897: invalid rejected$'
+
+[[expect]]
+regex = '^s897: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s897: fail|s897: .*errno='

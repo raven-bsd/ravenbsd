@@ -25,6 +25,8 @@ use raven_rmm::page::{NO_EXECUTE, PRESENT};
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
 
+use crate::initfs;
+use crate::kdebug;
 use crate::memory::aslr;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
@@ -375,6 +377,10 @@ fn defer_pinned_free(physical: u64) -> bool {
     CAPTURE_PINS.lock().defer_free(physical)
 }
 
+/// Pages per initfs mapping batch. Mirrors the heap batch so a bounded transaction installs and
+/// publishes contiguous fresh leaves without one invalidation sequence per page.
+const INITFS_BATCH_PAGES: usize = 64;
+
 impl UserAddressSpace {
     /// Wrap a fresh page-table root with an empty VMA tree.
     pub fn new(aspace: AddressSpace) -> Self {
@@ -632,6 +638,11 @@ impl UserAddressSpace {
     }
 
     /// Map a private copy-on-write view of initfs bytes at `offset`.
+    ///
+    /// The requested range must lie inside the verified boot witness. A fresh range is installed
+    /// in bounded 4 KiB batches, each published with one range invalidation; the batch is only for
+    /// previously unmapped leaves. `PROT_NONE` keeps the seeding path because its supervisor leaf
+    /// has to be narrowed after the user table exists.
     pub fn map_initfs(
         &mut self,
         vaddr: u64,
@@ -640,11 +651,10 @@ impl UserAddressSpace {
         prot: u8,
         max_prot: u8,
     ) -> Result<(), Errno> {
-        let (base, image_len) = initfs_physical_range().ok_or(Errno::EINVAL)?;
-        let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
-        if end > image_len {
-            return Err(Errno::EINVAL);
-        }
+        let (base, _) = initfs_physical_range().ok_or(Errno::EINVAL)?;
+        // The verified witness is the mapping authority: refuse a range the strict boot parse did
+        // not cover so unverified bytes never reach a user address space.
+        initfs::verified_range(offset, len).ok_or(Errno::EINVAL)?;
         self.vmas
             .insert_with_max(vaddr, len, prot, max_prot, Backing::Initfs { offset })
             .map_err(vma_errno)?;
@@ -652,35 +662,87 @@ impl UserAddressSpace {
         // Writable file pages start read-only; the first write fault copies the page.
         let flags = leaf_flags(prot, false);
         let mut mapped = 0u64;
+        let mut batches = 0u64;
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
-            let mut page = 0u64;
-            while page < pages {
-                let Some(virt) =
-                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
-                else {
-                    failure = Some(Errno::EINVAL);
-                    break;
-                };
-                let physical = base
-                    .checked_add(offset)
-                    .and_then(|value| value.checked_add(page.saturating_mul(PAGE_SIZE)))
-                    .ok_or(Errno::EINVAL);
-                let physical = match physical {
-                    Ok(physical) => physical,
-                    Err(error) => {
-                        failure = Some(error);
+            if prot == 0 {
+                // A `PROT_NONE` reservation seeds a user-owned leaf and narrows it afterwards,
+                // which is two publishes per page and cannot use the fresh batch.
+                while mapped < pages {
+                    let Some(virt) =
+                        VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
+                    else {
+                        failure = Some(Errno::EINVAL);
                         break;
-                    }
-                };
-                match map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags) {
-                    Ok(()) => mapped = mapped.saturating_add(1),
-                    Err(error) => {
-                        failure = Some(map_errno(error));
-                        break;
+                    };
+                    let physical = base
+                        .checked_add(offset)
+                        .and_then(|value| value.checked_add(mapped.saturating_mul(PAGE_SIZE)))
+                        .ok_or(Errno::EINVAL);
+                    let physical = match physical {
+                        Ok(physical) => physical,
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    };
+                    match map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags) {
+                        Ok(()) => {
+                            mapped = mapped.saturating_add(1);
+                            batches = batches.saturating_add(1);
+                        }
+                        Err(error) => {
+                            failure = Some(map_errno(error));
+                            break;
+                        }
                     }
                 }
-                page = page.saturating_add(1);
+            } else {
+                // Contiguous initfs bytes are fresh, unpublished leaves. Install at most
+                // `INITFS_BATCH_PAGES` per transaction and publish one range invalidation per
+                // batch, as `paging::heap_frames` does. Huge leaves are not used: a write fault
+                // splits the private COW copy with a single 4 KiB unmap.
+                while mapped < pages {
+                    let count =
+                        pages.saturating_sub(mapped).min(INITFS_BATCH_PAGES as u64) as usize;
+                    let mut frames = [PhysAddr(0); INITFS_BATCH_PAGES];
+                    let mut physical = base
+                        .checked_add(offset)
+                        .and_then(|value| value.checked_add(mapped.saturating_mul(PAGE_SIZE)));
+                    let mut valid = true;
+                    for slot in frames.iter_mut().take(count) {
+                        let Some(address) = physical else {
+                            valid = false;
+                            break;
+                        };
+                        *slot = PhysAddr(address);
+                        physical = address.checked_add(PAGE_SIZE);
+                    }
+                    if !valid {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    }
+                    let Some(virt) =
+                        VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
+                    else {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    };
+                    let Some(batch) = frames.get(..count) else {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    };
+                    match mapper.map_fresh_pages(virt, batch, flags) {
+                        Ok(leaves) => {
+                            mapped = mapped.saturating_add(leaves);
+                            batches = batches.saturating_add(1);
+                        }
+                        Err(error) => {
+                            failure = Some(map_errno(error));
+                            break;
+                        }
+                    }
+                }
             }
         } else {
             failure = Some(Errno::ENOMEM);
@@ -691,6 +753,7 @@ impl UserAddressSpace {
             return Err(error);
         }
         self.bump_generation();
+        kdebug!("initfs-map: offset={offset} len={len} leaves={mapped} batches={batches}");
         Ok(())
     }
 

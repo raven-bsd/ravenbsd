@@ -54,3 +54,26 @@ pub fn lookup(path: &str) -> Option<Entry<'static>> {
     // SAFETY: the cell is written once during boot and only read afterwards.
     unsafe { (*INITFS.0.get()).and_then(|initfs| initfs.get(path)) }
 }
+
+/// Length in bytes of the strictly validated boot archive.
+///
+/// The verified witness is the mapping authority: a subrange is accepted only when the complete
+/// strict parse covered its bytes. A malformed image or a failed handoff leaves no witness, so
+/// every initfs mapping is refused instead of exposing unverified bytes to a user address space.
+pub fn verified_len() -> Option<u64> {
+    // SAFETY: the cell is written once during single-CPU boot and only read afterwards.
+    unsafe { (*INITFS.0.get()).map(|initfs| initfs.identity().len) }
+}
+
+/// Validate a requested `[offset, offset + len)` against the verified archive.
+///
+/// Returns the verified archive length when the range lies wholly inside the payload the strict
+/// boot parse covered. An absent witness or a zero-length request is refused.
+pub fn verified_range(offset: u64, len: u64) -> Option<u64> {
+    let image_len = verified_len()?;
+    if len == 0 {
+        return None;
+    }
+    let end = offset.checked_add(len)?;
+    (end <= image_len).then_some(image_len)
+}

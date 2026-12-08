@@ -220,6 +220,37 @@ fn fresh_pages_maps_noncontiguous_frames_and_publishes_once() {
 }
 
 #[test]
+fn fresh_pages_batch_publishes_one_range_invalidation() {
+    let before = mapping_stats();
+    let mut harness = Harness::new(128);
+    let address = virt(0x0000_0000_7800_0000);
+    let frames = [phys(16), phys(20), phys(24), phys(28)];
+    let leaves = harness.with(|mapper| {
+        mapper
+            .map_fresh_pages(address, &frames, PageFlags::kernel_rw())
+            .expect("fresh pages")
+    });
+    let after = mapping_stats();
+
+    assert_eq!(leaves, 4);
+    assert_eq!(
+        after.fresh_leaves - before.fresh_leaves,
+        4,
+        "one fresh leaf per page"
+    );
+    assert_eq!(
+        after.range_invalidations - before.range_invalidations,
+        1,
+        "the batch publishes with one range invalidation"
+    );
+    assert_eq!(
+        after.page_invalidations - before.page_invalidations,
+        0,
+        "no per-leaf invalidation"
+    );
+}
+
+#[test]
 fn fresh_2m_range_uses_one_leaf_and_one_publish() {
     let mut harness = Harness::new(2048);
     let address = virt(0x0000_0000_4000_0000);
