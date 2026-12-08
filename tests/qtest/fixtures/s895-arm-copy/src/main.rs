@@ -33,8 +33,11 @@ const PAGE: usize = 4096;
 const COPY: usize = 64 * 1024;
 /// Pages mapped for the measured buffers (`COPY` plus the one-byte unaligned offset).
 const COPY_PAGES: usize = COPY / PAGE + 1;
-/// Measured iterations per phase.
-const ITERS: usize = 1000;
+/// Measured iterations per trial.
+const ITERS: usize = 500;
+/// Interleaved trials; the verdict uses the fastest aligned and fastest unaligned sample so a
+/// host deschedule during one trial cannot decide the ratio.
+const TRIALS: usize = 5;
 /// Copy length of the page-boundary check.
 const BOUNDARY: usize = PAGE;
 /// Minimum aligned/unaligned ratio on aarch64, in thousandths.
@@ -150,16 +153,23 @@ fn run() -> Result<i32, Errno> {
     let (reader, writer) = pipe()?;
 
     // Measured IPC cell: a full 64 KiB pipe ring per round trip, page-aligned then offset by one
-    // byte. Both directions move the whole ring in one usercopy.
-    let aligned_ns = phase(writer, reader, &src_map[..COPY], &mut dst_map[..COPY])?;
-    if dst_map[..COPY] != src_map[..COPY] {
-        println!("s895: fail aligned contents");
-        return Ok(1);
-    }
-    let unaligned_ns = phase(writer, reader, &src_map[1..COPY + 1], &mut dst_map[1..COPY + 1])?;
-    if dst_map[1..COPY + 1] != src_map[1..COPY + 1] {
-        println!("s895: fail unaligned contents");
-        return Ok(1);
+    // byte. Trials are interleaved and each verdict uses its fastest sample.
+    let mut aligned_ns = u64::MAX;
+    let mut unaligned_ns = u64::MAX;
+    for _ in 0..TRIALS {
+        let aligned = phase(writer, reader, &src_map[..COPY], &mut dst_map[..COPY])?;
+        if dst_map[..COPY] != src_map[..COPY] {
+            println!("s895: fail aligned contents");
+            return Ok(1);
+        }
+        aligned_ns = aligned_ns.min(aligned);
+        let unaligned =
+            phase(writer, reader, &src_map[1..COPY + 1], &mut dst_map[1..COPY + 1])?;
+        if dst_map[1..COPY + 1] != src_map[1..COPY + 1] {
+            println!("s895: fail unaligned contents");
+            return Ok(1);
+        }
+        unaligned_ns = unaligned_ns.min(unaligned);
     }
     println!("s895: contents ok");
 
