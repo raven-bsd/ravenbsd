@@ -51,6 +51,10 @@ pub(crate) trait EnvPlatform {
     fn lock(&self);
     /// Release the mutation lock.
     fn unlock(&self);
+    /// Repair the reader and writer-registration state inherited by a fork child: no reader
+    /// from the parent survives in the child, and the gate may have been snapshotted mid
+    /// registration (NetBSD `_env.c` read/write ownership; FreeBSD `getenv.c`).
+    fn reset_after_fork(&self);
 }
 
 /// A name is non-empty and contains no `=` or NUL (A-stdlib-14).
@@ -322,6 +326,18 @@ impl EnvPlatform for ShellEnv {
         let kernel = raven_libc_thread::raw::SysKernel::new();
         raven_libc_thread::sync::lock::unlock(&kernel, &GATE);
     }
+
+    fn reset_after_fork(&self) {
+        // The child has one thread: readers counted by the parent cannot still be inside a
+        // scan, and both epoch segments are retired together. The gate word is re-initialised
+        // and its one-time registration settled, so the next mutation does not wait for a
+        // writer or registrant that does not exist in the child.
+        EPOCH.store(0, Ordering::Release);
+        READERS_A.store(0, Ordering::Release);
+        READERS_B.store(0, Ordering::Release);
+        GATE.store(0, Ordering::Release);
+        GATE_STATE.store(GATE_REGISTERED, Ordering::Release);
+    }
 }
 
 /// The read epoch: even when stable, odd while a publication swaps the array. Readers in the
@@ -407,6 +423,14 @@ fn with_state<R>(f: impl FnOnce(&ShellEnv, &mut EnvState) -> R) -> R {
     let result = f(platform, state);
     platform.unlock();
     result
+}
+
+/// Repair the environment reader state in the fork child (S888). The child has one thread and
+/// no reader left in either epoch segment; the writer gate may also have been snapshotted
+/// between its registration transitions.
+#[cfg(target_os = "none")]
+pub(crate) fn reset_after_fork() {
+    shell().reset_after_fork();
 }
 
 /// `getenv`: the value slice, or `None`.

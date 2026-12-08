@@ -7,10 +7,17 @@
 //! reports a strong fill when the platform read succeeded **and** the source is not weak, and
 //! that the 32-bit draw is the audited `random_u32` port with the same fatal entropy path.
 
+use core::sync::atomic::Ordering;
+use core::time::Duration;
+use std::sync::mpsc;
+
 use raven_libc_malloc::Entropy;
 use raven_libc_rand::{Arc4Random, RandPlatform};
 
-use super::{next_u32, strong_entropy, uniform_from};
+use super::{
+    GATE, GATE_REGISTERED, GATE_REGISTERING, GATE_STATE, next_u32, register_gate,
+    settle_gate_after_fork, strong_entropy, uniform_from,
+};
 
 /// A deterministic entropy source: the audit fixture, not a production path.
 struct ScriptedEntropy(u8);
@@ -148,4 +155,39 @@ fn a_failed_entropy_fill_takes_the_fatal_no_entropy_path() {
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or_default();
     assert!(message.contains("arc4random: no entropy"));
+}
+
+/// S888-R01: a fork snapshot can carry `GATE_REGISTERING` from a thread that does not exist in
+/// the child. The child repair must settle the registration itself and clear the inherited lock
+/// word; the next gate acquisition then returns instead of spinning before the child can reseed.
+#[test]
+fn child_gate_repair_releases_an_inherited_registering_state() {
+    GATE.store(0x1234, Ordering::Release);
+    GATE_STATE.store(GATE_REGISTERING, Ordering::Release);
+
+    settle_gate_after_fork();
+
+    let (sender, receiver) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        register_gate();
+        let _ = sender.send(());
+    });
+    let progressed = receiver.recv_timeout(Duration::from_secs(2)).is_ok();
+    if !progressed {
+        // Release the worker instead of leaving a spinner in the test binary; the assertion
+        // below still reports the child repair defect.
+        GATE_STATE.store(GATE_REGISTERED, Ordering::Release);
+    }
+    worker.join().expect("gate worker");
+
+    assert!(
+        progressed,
+        "the child gate waited for a registration owner that does not exist in the child"
+    );
+    assert_eq!(GATE.load(Ordering::Acquire), 0, "inherited lock word");
+    assert_eq!(
+        GATE_STATE.load(Ordering::Acquire),
+        GATE_REGISTERED,
+        "registration byte"
+    );
 }
