@@ -18,12 +18,89 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 
 use super::thread::Thread;
 use crate::sync::IrqSpinLock;
+
+/// Exact current-queue membership of a waiter that must unlink itself.
+///
+/// The queue pointer is published under the queue lock when the waiter is enqueued and updated
+/// under both queue locks when a requeue moves it (FreeBSD `kern_umtx.c::umtxq_insert_queue`/
+/// `::umtxq_remove_queue` keeps `uq_cur_queue` the same way). A completion therefore locks one
+/// queue, not the whole bucket table.
+pub struct WaitLink {
+    queue: AtomicPtr<WaitQueue>,
+    space: AtomicU64,
+    addr: AtomicU64,
+}
+
+impl WaitLink {
+    /// Create a link for the initial `(space, addr)` key; nothing is queued yet.
+    pub fn new(space: u64, addr: u64) -> Self {
+        Self {
+            queue: AtomicPtr::new(ptr::null_mut()),
+            space: AtomicU64::new(space),
+            addr: AtomicU64::new(addr),
+        }
+    }
+
+    /// Publish the queue and key this waiter is currently on.
+    fn publish(&self, queue: &WaitQueue, space: u64, addr: u64) {
+        self.space.store(space, Ordering::Release);
+        self.addr.store(addr, Ordering::Release);
+        self.queue.store(
+            queue as *const WaitQueue as *mut WaitQueue,
+            Ordering::Release,
+        );
+    }
+
+    /// Current address-space key of this waiter.
+    pub fn space(&self) -> u64 {
+        self.space.load(Ordering::Acquire)
+    }
+
+    /// Current futex address (or object offset) of this waiter.
+    pub fn addr(&self) -> u64 {
+        self.addr.load(Ordering::Acquire)
+    }
+
+    /// Remove this waiter from its current queue, returning the number of queue locks taken and
+    /// whether an entry was found.
+    ///
+    /// The current queue is read, then locked, then re-checked: a requeue that moves the entry
+    /// needs the queue lock and updates the pointer before releasing it, so once the pointer still
+    /// names the locked queue the single removal is authoritative.
+    pub fn unlink(&self) -> (usize, bool) {
+        let mut locks = 0usize;
+        loop {
+            let queue = self.queue.load(Ordering::Acquire);
+            if queue.is_null() {
+                return (locks, false);
+            }
+            // SAFETY: only `WaitQueue` statics (futex buckets) or queues outliving their waiters
+            // publish themselves here; the pointer is cleared only when the queue drops, and a
+            // waiter still inside `unlink` keeps the wait in progress.
+            let queue = unsafe { &*queue };
+            let mut waiters = queue.waiters.lock();
+            locks = locks.saturating_add(1);
+            if self.queue.load(Ordering::Acquire) != queue as *const WaitQueue as *mut WaitQueue {
+                drop(waiters);
+                continue;
+            }
+            let before = waiters.len();
+            waiters.retain(|waiter| {
+                waiter
+                    .link
+                    .as_ref()
+                    .is_none_or(|link| !ptr::eq(Arc::as_ptr(link), self))
+            });
+            return (locks, waiters.len() != before);
+        }
+    }
+}
 
 /// One blocked thread and the address space/address pair it waits on.
 pub struct Waiter {
@@ -33,6 +110,8 @@ pub struct Waiter {
     pub addr: u64,
     /// The blocked thread.
     pub thread: Arc<Thread>,
+    /// Exact membership for a waiter that unlinks itself (futex waits).
+    link: Option<Arc<WaitLink>>,
 }
 
 /// A FIFO wait queue.
@@ -146,8 +225,36 @@ impl WaitQueue {
         addr: u64,
         condition: impl FnOnce() -> Result<bool, Errno>,
     ) -> Result<bool, Errno> {
+        self.enqueue_inner(space, addr, None, true, condition)
+    }
+
+    /// Enqueue the current thread with an exact membership link.
+    ///
+    /// A linked waiter unlinks itself through [`WaitLink`] and is not added to the global
+    /// dying-thread purge list: the futex registry owns its removal, so the ordinary exit purge
+    /// no longer walks the 256 futex buckets.
+    pub fn enqueue_if_linked(
+        &self,
+        space: u64,
+        addr: u64,
+        link: &Arc<WaitLink>,
+        condition: impl FnOnce() -> Result<bool, Errno>,
+    ) -> Result<bool, Errno> {
+        self.enqueue_inner(space, addr, Some(link), false, condition)
+    }
+
+    fn enqueue_inner(
+        &self,
+        space: u64,
+        addr: u64,
+        link: Option<&Arc<WaitLink>>,
+        register: bool,
+        condition: impl FnOnce() -> Result<bool, Errno>,
+    ) -> Result<bool, Errno> {
         let thread = super::current_thread().ok_or(Errno::ESRCH)?;
-        self.register();
+        if register {
+            self.register();
+        }
         crate::sched::smp::percpu::note_wait_phase(1);
         let mut waiters = self.waiters.lock();
         crate::sched::smp::percpu::note_wait_phase(2);
@@ -165,10 +272,14 @@ impl WaitQueue {
             return Ok(false);
         }
         crate::sched::smp::percpu::note_wait_phase(3);
+        if let Some(link) = link {
+            link.publish(self, space, addr);
+        }
         waiters.push(Waiter {
             space,
             addr,
             thread,
+            link: link.cloned(),
         });
         drop(waiters);
         crate::sched::smp::percpu::note_wait_phase(0);
@@ -222,17 +333,23 @@ impl WaitQueue {
         wake: usize,
         max: usize,
     ) -> usize {
-        // A moved waiter must stay on the exit-time purge list even when the destination queue
-        // was empty before this operation.
-        destination.register();
         let mut woken: Vec<Arc<Thread>> = Vec::new();
         let requeued = if ptr::eq(self, destination) {
             let mut waiters = self.waiters.lock();
-            requeue_in_place(&mut waiters, source, destination_key, wake, max, &mut woken)
+            requeue_in_place(
+                self,
+                &mut waiters,
+                source,
+                destination_key,
+                wake,
+                max,
+                &mut woken,
+            )
         } else if (self as *const WaitQueue) < (destination as *const WaitQueue) {
             let mut first = self.waiters.lock();
             let mut second = destination.waiters.lock();
             requeue_move(
+                destination,
                 &mut first,
                 &mut second,
                 source,
@@ -245,6 +362,7 @@ impl WaitQueue {
             let mut first = destination.waiters.lock();
             let mut second = self.waiters.lock();
             requeue_move(
+                destination,
                 &mut second,
                 &mut first,
                 source,
@@ -330,10 +448,13 @@ impl WaitQueue {
 
     /// Drop every waiter belonging to `thread_id` without waking it.
     ///
-    /// Used by thread exit, where the thread is already leaving the scheduler.
-    pub fn remove_thread(&self, thread_id: u64) {
+    /// Used by thread exit, where the thread is already leaving the scheduler. Returns true when
+    /// the queue held an entry for the thread.
+    pub fn remove_thread(&self, thread_id: u64) -> bool {
         let mut waiters = self.waiters.lock();
+        let before = waiters.len();
         waiters.retain(|waiter| waiter.thread.id != thread_id);
+        waiters.len() != before
     }
 
     /// True when `thread_id` still has an entry on this queue (S36 holder diagnostic).
@@ -444,6 +565,7 @@ impl WaitQueue {
 
 /// Requeue waiters when source and destination share one queue lock.
 fn requeue_in_place(
+    queue: &WaitQueue,
     waiters: &mut Vec<Waiter>,
     source: (u64, u64),
     destination: (u64, u64),
@@ -473,6 +595,9 @@ fn requeue_in_place(
             };
             waiter.space = destination.0;
             waiter.addr = destination.1;
+            if let Some(link) = &waiter.link {
+                link.publish(queue, destination.0, destination.1);
+            }
             requeued = requeued.saturating_add(1);
             index = index.saturating_add(1);
             continue;
@@ -483,7 +608,9 @@ fn requeue_in_place(
 }
 
 /// Requeue waiters from one queue into another.
+#[allow(clippy::too_many_arguments)]
 fn requeue_move(
+    destination_queue: &WaitQueue,
     source_waiters: &mut Vec<Waiter>,
     destination_waiters: &mut Vec<Waiter>,
     source: (u64, u64),
@@ -512,6 +639,9 @@ fn requeue_move(
             let mut waiter = source_waiters.remove(index);
             waiter.space = destination.0;
             waiter.addr = destination.1;
+            if let Some(link) = &waiter.link {
+                link.publish(destination_queue, destination.0, destination.1);
+            }
             destination_waiters.push(waiter);
             requeued = requeued.saturating_add(1);
             continue;

@@ -171,10 +171,20 @@ pub fn wake_process_address(process: &Arc<process::Process>, address: u64, max: 
 
 /// Drop every futex waiter owned by `thread_id`.
 pub fn remove_thread(thread_id: u64) {
+    let mut queues = 0usize;
+    let mut found = false;
     for queue in QUEUES.iter() {
-        queue.remove_thread(thread_id);
+        queues = queues.saturating_add(1);
+        found |= queue.remove_thread(thread_id);
     }
-    FALLBACK.remove_thread(thread_id);
+    queues = queues.saturating_add(1);
+    found |= FALLBACK.remove_thread(thread_id);
+    if crate::process::s194_trace() {
+        crate::kprintln!(
+            "s894: complete tid={thread_id} queues={queues} found={}",
+            u8::from(found)
+        );
+    }
 }
 
 /// Non-blocking holder check for the metrics-thread census.
@@ -196,10 +206,19 @@ pub fn try_contains_thread(thread_id: u64) -> Option<bool> {
 
 /// Wake and remove every futex waiter owned by `process_id` (process teardown).
 pub fn remove_process(process_id: u64) {
+    let mut queues = 0usize;
+    let mut woken = 0usize;
     for queue in QUEUES.iter() {
-        let _ = queue.wake_process(process_id);
+        queues = queues.saturating_add(1);
+        woken = woken.saturating_add(queue.wake_process(process_id));
     }
-    let _ = FALLBACK.wake_process(process_id);
+    queues = queues.saturating_add(1);
+    woken = woken.saturating_add(FALLBACK.wake_process(process_id));
+    if crate::process::s194_trace() {
+        crate::kprintln!(
+            "s894: teardown kind=process pid={process_id} waiters={woken} queues={queues} woken={woken}"
+        );
+    }
 }
 
 /// Live futex waiters across all buckets (S36 timeout-retention diagnostic).
@@ -213,19 +232,37 @@ pub fn waiters_len() -> usize {
 
 /// Wake private-key waiters in `[start, end)` after an unmap.
 pub fn remove_private_range(process_id: u64, start: u64, end: u64) {
+    let mut queues = 0usize;
+    let mut woken = 0usize;
     for queue in QUEUES.iter() {
-        let _ = queue.wake_private_range(process_id, start, end);
+        queues = queues.saturating_add(1);
+        woken = woken.saturating_add(queue.wake_private_range(process_id, start, end));
     }
-    let _ = FALLBACK.wake_private_range(process_id, start, end);
+    queues = queues.saturating_add(1);
+    woken = woken.saturating_add(FALLBACK.wake_private_range(process_id, start, end));
+    if crate::process::s194_trace() {
+        crate::kprintln!(
+            "s894: teardown kind=private pid={process_id} waiters={woken} queues={queues} woken={woken}"
+        );
+    }
 }
 
 /// Wake shared-key waiters of `object_id` in `[start, end)` after an unmap.
 pub fn remove_shared_range(process_id: u64, object_id: u64, start: u64, end: u64) {
     let object_space = SHARED_KEY_TAG | object_id;
+    let mut queues = 0usize;
+    let mut woken = 0usize;
     for queue in QUEUES.iter() {
-        let _ = queue.wake_shared_range(process_id, object_space, start, end);
+        queues = queues.saturating_add(1);
+        woken = woken.saturating_add(queue.wake_shared_range(process_id, object_space, start, end));
     }
-    let _ = FALLBACK.wake_shared_range(process_id, object_space, start, end);
+    queues = queues.saturating_add(1);
+    woken = woken.saturating_add(FALLBACK.wake_shared_range(process_id, object_space, start, end));
+    if crate::process::s194_trace() {
+        crate::kprintln!(
+            "s894: teardown kind=shared pid={process_id} waiters={woken} queues={queues} woken={woken}"
+        );
+    }
 }
 
 /// Wake every futex waiter on `(space, addr)`.
