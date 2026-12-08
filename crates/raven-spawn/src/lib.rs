@@ -1095,12 +1095,12 @@ fn spawn_elf<S: Sys>(
         return Err(error);
     }
     let interp_object = interp_map.as_ref().and_then(|entry| entry.4);
-    if let Some((_, steps, map, _, object)) = interp_map {
-        if let Err(error) = map_plan(sys, child, map, steps) {
-            close_objects(sys, main_object, object);
-            let _ = sys.handle_close(child);
-            return Err(error);
-        }
+    if let Some((_, steps, map, _, object)) = interp_map
+        && let Err(error) = map_plan(sys, child, map, steps)
+    {
+        close_objects(sys, main_object, object);
+        let _ = sys.handle_close(child);
+        return Err(error);
     }
     // Apply the credential transition while the main image and interpreter objects are still
     // alive: the kernel attributes the child's executable VMAs to those objects. The transition
