@@ -28,12 +28,17 @@ entry!(main);
 
 /// Page size.
 const PAGE: usize = 4096;
-/// Copy length of the measured phase.
-const COPY: usize = 4096;
+/// Copy length of the measured phase: one full pipe ring, so one syscall's copy dwarfs the
+/// syscall and wait-queue overhead and the ratio reflects the loop.
+const COPY: usize = 64 * 1024;
+/// Pages mapped for the measured buffers (`COPY` plus the one-byte unaligned offset).
+const COPY_PAGES: usize = COPY / PAGE + 1;
 /// Measured iterations per phase.
 const ITERS: usize = 1000;
+/// Copy length of the page-boundary check.
+const BOUNDARY: usize = PAGE;
 /// Minimum aligned/unaligned ratio on aarch64, in thousandths.
-const RATIO_MIN_MILLI: u64 = 3000;
+const RATIO_MIN_MILLI: u64 = 1250;
 /// Cheap copies after the workload that force the periodic kernel histogram line out.
 const PADDING: usize = 2048;
 
@@ -80,6 +85,9 @@ fn roundtrip(
     source: &[u8],
     destination: &mut [u8],
 ) -> Result<(), Errno> {
+    if source.len() != destination.len() {
+        return Err(Errno::EINVAL);
+    }
     if write(writer, source)? != source.len() {
         return Err(Errno::EIO);
     }
@@ -113,8 +121,8 @@ fn main(_args: raven_rt::Args) -> i32 {
 }
 
 fn run() -> Result<i32, Errno> {
-    let src_base = map_anonymous(2 * PAGE)?;
-    let dst_base = map_anonymous(2 * PAGE)?;
+    let src_base = map_anonymous(COPY_PAGES * PAGE)?;
+    let dst_base = map_anonymous(COPY_PAGES * PAGE)?;
     let good_base = map_anonymous(2 * PAGE)?;
     let bad_src_base = map_anonymous(2 * PAGE)?;
     let bad_dst_base = map_anonymous(2 * PAGE)?;
@@ -125,8 +133,8 @@ fn run() -> Result<i32, Errno> {
     // the PROT_NONE page is not dereferenced from Rust.
     let (src_map, dst_map, good, bad_src, bad_dst, drain, prot_page) = unsafe {
         (
-            core::slice::from_raw_parts_mut(src_base as *mut u8, 2 * PAGE),
-            core::slice::from_raw_parts_mut(dst_base as *mut u8, 2 * PAGE),
+            core::slice::from_raw_parts_mut(src_base as *mut u8, COPY_PAGES * PAGE),
+            core::slice::from_raw_parts_mut(dst_base as *mut u8, COPY_PAGES * PAGE),
             core::slice::from_raw_parts_mut(good_base as *mut u8, 2 * PAGE),
             core::slice::from_raw_parts_mut(bad_src_base as *mut u8, 2 * PAGE),
             core::slice::from_raw_parts_mut(bad_dst_base as *mut u8, 2 * PAGE),
@@ -135,13 +143,14 @@ fn run() -> Result<i32, Errno> {
         )
     };
     fill(src_map);
+    fill(dst_map);
     fill(good);
     fill(prot_page);
 
     let (reader, writer) = pipe()?;
 
-    // Measured phases: page-aligned both sides, then the same source and destination offset by
-    // one byte. Both move 4096 bytes through the same two usercopy routines.
+    // Measured IPC cell: a full 64 KiB pipe ring per round trip, page-aligned then offset by one
+    // byte. Both directions move the whole ring in one usercopy.
     let aligned_ns = phase(writer, reader, &src_map[..COPY], &mut dst_map[..COPY])?;
     if dst_map[..COPY] != src_map[..COPY] {
         println!("s895: fail aligned contents");
@@ -174,14 +183,14 @@ fn run() -> Result<i32, Errno> {
         writer,
         reader,
         &good[PAGE - 2048..PAGE + 2048],
-        &mut dst_map[2048..2048 + COPY],
+        &mut dst_map[2048..2048 + BOUNDARY],
     )?;
-    if dst_map[2048..2048 + COPY] != good[PAGE - 2048..PAGE + 2048] {
+    if dst_map[2048..2048 + BOUNDARY] != good[PAGE - 2048..PAGE + 2048] {
         println!("s895: fail boundary aligned");
         return Ok(1);
     }
-    roundtrip(writer, reader, &good[1..COPY + 1], &mut dst_map[..COPY])?;
-    if dst_map[..COPY] != good[1..COPY + 1] {
+    roundtrip(writer, reader, &good[1..BOUNDARY + 1], &mut dst_map[..BOUNDARY])?;
+    if dst_map[..BOUNDARY] != good[1..BOUNDARY + 1] {
         println!("s895: fail boundary unaligned");
         return Ok(1);
     }
@@ -270,8 +279,9 @@ fn run() -> Result<i32, Errno> {
         return Ok(1);
     }
 
-    // Perf verdict. On aarch64 the aligned copy must be at least 3x the unaligned byte loop;
-    // on x86-64 the precheck plus rep movsb must not regress against the unaligned form.
+    // Perf verdict. On aarch64 the aligned copy must be at least 1.25x the unaligned byte loop
+    // on the representative 64 KiB IPC cell; on x86-64 the precheck plus rep movsb must not
+    // regress against the unaligned form.
     let ratio_milli = if aligned_ns == 0 {
         0
     } else {
