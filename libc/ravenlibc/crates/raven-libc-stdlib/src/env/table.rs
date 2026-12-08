@@ -45,7 +45,7 @@ use raven_libc_abi::errno::Errno;
 use raven_libc_abi::errno::{EINVAL, ENOMEM};
 
 /// The process environment as a list of NUL-terminated `"NAME=value"` strings.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub struct EnvTable {
     entries: Vec<&'static [u8]>,
@@ -60,6 +60,24 @@ impl EnvTable {
             entries: Vec::new(),
             generation: 0,
         }
+    }
+
+    /// A checked copy for the copy-on-write mutation path.
+    ///
+    /// # Errors
+    ///
+    /// `ENOMEM` when the entry list cannot be allocated. The donor's `__getenvslot` grows its
+    /// array with a checked allocation and reports failure instead of aborting.
+    pub fn try_clone(&self) -> Result<Self, Errno> {
+        let mut entries: Vec<&'static [u8]> = Vec::new();
+        entries
+            .try_reserve_exact(self.entries.len())
+            .map_err(|_| errno(ENOMEM))?;
+        entries.extend_from_slice(&self.entries);
+        Ok(Self {
+            entries,
+            generation: self.generation,
+        })
     }
 
     /// Copy the initial environment list (not the bytes) into the table.
@@ -159,6 +177,7 @@ impl EnvTable {
             return Ok(());
         }
         let leaked = make_entry(name, value)?;
+        self.entries.try_reserve(1).map_err(|_| errno(ENOMEM))?;
         self.entries.push(leaked);
         self.generation = self.generation.wrapping_add(1);
         Ok(())
@@ -190,6 +209,7 @@ impl EnvTable {
             self.generation = self.generation.wrapping_add(1);
             return Ok(());
         }
+        self.entries.try_reserve(1).map_err(|_| errno(ENOMEM))?;
         self.entries.push(s);
         self.generation = self.generation.wrapping_add(1);
         Ok(())

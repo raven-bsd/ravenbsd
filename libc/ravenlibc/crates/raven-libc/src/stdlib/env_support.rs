@@ -228,8 +228,9 @@ where
 {
     sync(platform, state)?;
     // The mutation is applied to a copy: a failed publication must leave the old environment
-    // intact, including the table the next mutation starts from.
-    let mut next = state.table.clone();
+    // intact, including the table the next mutation starts from. The copy is a checked
+    // allocation, so an exhausted heap returns `ENOMEM` instead of aborting.
+    let mut next = state.table.try_clone()?;
     op(&mut next)?;
     let slots = next
         .len()
