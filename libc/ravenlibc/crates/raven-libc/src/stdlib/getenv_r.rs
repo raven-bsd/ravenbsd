@@ -13,6 +13,5 @@ pub unsafe extern "C" fn getenv_r(name: *const c_char, buf: *mut c_char, size: u
     let name = unsafe { crate::ffi::cstr::slice(name) };
     // SAFETY: as above.
     let out = unsafe { crate::ffi::cstr::slice_mut(buf, size) };
-    let env = unsafe { crate::stdlib::env_support::table() };
-    crate::ffi::ret::int(env.getenv_r(name, out).map(|_| 0))
+    crate::ffi::ret::int(crate::stdlib::env_support::get_r(name, out).map(|_| 0))
 }
