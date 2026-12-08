@@ -31,13 +31,23 @@ impl PageProvider for Pages {
     fn map_pages(&self, len: usize, align: usize, prot: u8) -> Option<usize> {
         let mapped = SysPageProvider::new().map_pages(len, align, prot);
         if mapped.is_none() {
-            // SAFETY: DEBUG_WRITE takes a scalar pointer+length and only reads the buffer.
-            unsafe {
-                let _ = raven_libc_sys::arch::syscall2(
-                    raven_abi_syscall::DEBUG_WRITE,
-                    b"S898: provider map failed\n".as_ptr() as usize,
-                    26,
-                );
+            let _ = raven_libc_sys::sys::debug_write(b"S898: provider-none\n");
+            let retry = raven_libc_sys::sys::map(
+                raven_abi::types::Handle::SELF_PROC,
+                raven_abi::types::Handle::NONE,
+                0,
+                0,
+                len,
+                u32::from(prot),
+                0,
+            );
+            match retry {
+                Ok(_) => {
+                    let _ = raven_libc_sys::sys::debug_write(b"S898: retry-ok\n");
+                }
+                Err(_) => {
+                    let _ = raven_libc_sys::sys::debug_write(b"S898: retry-fail\n");
+                }
             }
         }
         mapped
