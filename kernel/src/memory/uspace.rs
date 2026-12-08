@@ -790,11 +790,12 @@ impl UserAddressSpace {
                 .checked_add(u64::try_from(done).map_err(|_| Errno::EFAULT)?)
                 .ok_or(Errno::EFAULT)?;
             let page = current & !(PAGE_SIZE - 1);
-            let inside = usize::try_from(current - page).map_err(|_| Errno::EFAULT)?;
-            let chunk = out
-                .len()
-                .saturating_sub(done)
-                .min(usize::try_from(PAGE_SIZE).map_err(|_| Errno::EFAULT)? - inside);
+            let inside = usize::try_from(current & (PAGE_SIZE - 1)).map_err(|_| Errno::EFAULT)?;
+            let chunk = out.len().saturating_sub(done).min(
+                usize::try_from(PAGE_SIZE)
+                    .map_err(|_| Errno::EFAULT)?
+                    .saturating_sub(inside),
+            );
             let vma = self.vmas.find(current).ok_or(Errno::EFAULT)?;
             if vma.prot() & (prot::READ as u8) == 0 {
                 return Err(Errno::EFAULT);
@@ -832,11 +833,12 @@ impl UserAddressSpace {
                 .checked_add(u64::try_from(done).map_err(|_| Errno::EFAULT)?)
                 .ok_or(Errno::EFAULT)?;
             let page = current & !(PAGE_SIZE - 1);
-            let inside = usize::try_from(current - page).map_err(|_| Errno::EFAULT)?;
-            let chunk = data
-                .len()
-                .saturating_sub(done)
-                .min(usize::try_from(PAGE_SIZE).map_err(|_| Errno::EFAULT)? - inside);
+            let inside = usize::try_from(current & (PAGE_SIZE - 1)).map_err(|_| Errno::EFAULT)?;
+            let chunk = data.len().saturating_sub(done).min(
+                usize::try_from(PAGE_SIZE)
+                    .map_err(|_| Errno::EFAULT)?
+                    .saturating_sub(inside),
+            );
             let vma = self.vmas.find(current).ok_or(Errno::EFAULT)?;
             if vma.prot() & (prot::WRITE as u8) == 0 {
                 return Err(Errno::EFAULT);
