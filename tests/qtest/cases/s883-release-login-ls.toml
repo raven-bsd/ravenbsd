@@ -15,9 +15,13 @@ arch = "x86_64"
 profile = "release"
 timeout_secs = 420
 boot_cmdline = "console=ttyS0 test-exit=1"
-# S805/K156: the static release brush needs a qualified entropy source under TCG.
+# Stage the release profile's VirtIO net/DTB inputs for the selected arch. The x86_64
+# acceptance row also runs this, and `--arch aarch64` stages build/fixtures/virt-dtb/aarch64.
+pre = ["sh tests/fixtures/virt-dtb/build.sh"]
+# S805/K156: the static release brush needs a qualified entropy source under TCG. `max` is the
+# one CPU model that provides RDRAND on x86_64 TCG and RNDR on aarch64 QEMU `virt`.
 qemu_extra = [
-    "-cpu", "qemu64,+rdrand",
+    "-cpu", "max",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
@@ -25,13 +29,13 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
-regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+regex = '^loader: RavenBSD loader 0\.1 \((?:x86_64|aarch64)\)$'
 
 [[expect]]
-regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+regex = '^RavenBSD kernel 0\.1 \((?:x86_64|aarch64)\)'
 
 [[expect]]
-regex = '^Welcome to RavenBSD 0\.1 x86_64$'
+regex = '^Welcome to RavenBSD 0\.1 (?:x86_64|aarch64)$'
 
 [[expect]]
 regex = '(?i)^.*login: ?root'
