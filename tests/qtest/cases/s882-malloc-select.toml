@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S882: the production C ABI reaches the allocator selected by the build profile.
+# R01 - the default `base` profile's exported malloc is Hardened: a one-byte request reports the
+#       hardened 16-byte bucket (Tiny reports 8), and malloc/calloc/realloc/alignment and
+#       concurrent allocation all work through the exported symbols.
+# R02 - an invalid free in a disposable child is diagnosed and terminates the child.
+# R03 - the diagnostic carries the real process id (never the old constant 1); the source-level
+#       contract pins the THREAD_SELF thread hook.
+#
+# `-cpu max` provides the qualified RDRAND/FEAT_RNG source the hardened secret requires; the
+# release profile has the same requirement (`release-login`, `-cpu qemu64,+rdrand`).
+
+name = "s882-malloc-select"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s882-malloc-select/build.sh"]
+initfs = "build/fixtures/s882-malloc-select/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882-malloc-select: hardened usable=16$'
+
+[[expect]]
+regex = '^s882-malloc-select: alloc ok$'
+
+[[expect]]
+regex = '^s882-malloc-select: threads ok$'
+
+[[expect]]
+regex = '^s882-malloc-select: child pid=[2-9][0-9]*$'
+
+[[expect]]
+regex = '^libc: allocator: libc\([2-9][0-9]*\) in free\(\): bogus pointer'
+
+[[expect]]
+regex = '^s882-malloc-select: r02 ok$'
+
+[[expect]]
+regex = '^s882-malloc-select: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882-malloc-select: fail|libc\(1\) in '

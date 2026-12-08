@@ -68,12 +68,16 @@ pub struct Hardened<P: PageProvider, L: Lock, E: Entropy, X: Platform> {
 
 impl<P: PageProvider, L: Lock, E: Entropy, X: Platform> Hardened<P, L, E, X> {
     /// Create a hardened heap with a build-time option string.
-    pub fn new(provider: P, lock: L, entropy: E, platform: X, build_options: &[u8]) -> Self {
+    pub const fn new(provider: P, lock: L, entropy: E, platform: X, build_options: &[u8]) -> Self {
         let mut build = [0u8; 64];
-        let length = build_options.len().min(64);
+        let length = if build_options.len() < 64 {
+            build_options.len()
+        } else {
+            64
+        };
         let mut index = 0usize;
-        while let (Some(slot), Some(&byte)) = (build.get_mut(index), build_options.get(index)) {
-            *slot = byte;
+        while index < length {
+            build[index] = build_options[index];
             index = index.wrapping_add(1);
         }
         Self {
@@ -83,7 +87,7 @@ impl<P: PageProvider, L: Lock, E: Entropy, X: Platform> Hardened<P, L, E, X> {
             platform,
             options: SyncCell::new(Options {
                 malloc_mutexes: DEFAULT_POOLS,
-                ..Options::default()
+                ..Options::DEFAULT
             }),
             build: SyncCell::new(build),
             build_len: SyncCell::new(length),
