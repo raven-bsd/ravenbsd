@@ -162,7 +162,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
 
-    let object = resolve_object(&caller, raw_memobj, offset, len, protection, shared)?;
+    let (object, max_prot) = resolve_object(&caller, raw_memobj, offset, len, protection, shared)?;
     let inherit = if nofork {
         MapInherit::NoFork
     } else if zero_on_fork {
@@ -216,9 +216,9 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
 
     let mapped = match object {
         MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
-        MappedObject::Initfs => address_space.map_initfs(vaddr, len, offset, protection),
+        MappedObject::Initfs => address_space.map_initfs(vaddr, len, offset, protection, max_prot),
         MappedObject::MemObject(object) => {
-            address_space.map_memobj(vaddr, len, offset, protection, object, shared)
+            address_space.map_memobj(vaddr, len, offset, protection, max_prot, object, shared)
         }
         MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
             Some(physical) => {
@@ -228,7 +228,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             None => Err(Errno::EINVAL),
         },
         MappedObject::BootBlob(object) => {
-            address_space.map_memobj(vaddr, len, offset, protection, object, false)
+            address_space.map_memobj(vaddr, len, offset, protection, max_prot, object, false)
         }
         MappedObject::Dma(buffer) => {
             let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
@@ -396,12 +396,12 @@ fn resolve_object(
     len: u64,
     protection: u8,
     shared: bool,
-) -> Result<MappedObject, Errno> {
+) -> Result<(MappedObject, u8), Errno> {
     if raw == Handle::NONE.0 {
         if shared || offset != 0 {
             return Err(Errno::EINVAL);
         }
-        return Ok(MappedObject::Anonymous);
+        return Ok((MappedObject::Anonymous, prot::MASK as u8));
     }
     if !offset.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
@@ -418,7 +418,15 @@ fn resolve_object(
         }
         let handles = caller.handles.lock();
         match handles.get(Handle::INITFS, needed)? {
-            Object::MemObjectInitfs => Ok(MappedObject::Initfs),
+            Object::MemObjectInitfs => {
+                let exec_authorized = handles
+                    .rights(Handle::INITFS)
+                    .is_ok_and(|rights| rights.contains(Rights::EXEC));
+                Ok((
+                    MappedObject::Initfs,
+                    mapping_ceiling(protection, exec_authorized),
+                ))
+            }
             _ => Err(Errno::EBADF),
         }
     } else {
@@ -455,7 +463,15 @@ fn resolve_object(
                 }
                 let handles = caller.handles.lock();
                 match handles.get(handle, needed)? {
-                    Object::MemObjectInitfs => Ok(MappedObject::Initfs),
+                    Object::MemObjectInitfs => {
+                        let exec_authorized = handles
+                            .rights(handle)
+                            .is_ok_and(|rights| rights.contains(Rights::EXEC));
+                        Ok((
+                            MappedObject::Initfs,
+                            mapping_ceiling(protection, exec_authorized),
+                        ))
+                    }
                     _ => Err(Errno::EBADF),
                 }
             }
@@ -469,7 +485,15 @@ fn resolve_object(
                 }
                 let handles = caller.handles.lock();
                 match handles.get(handle, needed)? {
-                    Object::Memory(object) => Ok(MappedObject::MemObject(Arc::clone(object))),
+                    Object::Memory(object) => {
+                        let exec_authorized = handles
+                            .rights(handle)
+                            .is_ok_and(|rights| rights.contains(Rights::EXEC));
+                        Ok((
+                            MappedObject::MemObject(Arc::clone(object)),
+                            mapping_ceiling(protection, exec_authorized),
+                        ))
+                    }
                     _ => Err(Errno::EBADF),
                 }
             }
@@ -494,7 +518,7 @@ fn resolve_object(
                 if end > region.len() {
                     return Err(Errno::EINVAL);
                 }
-                Ok(MappedObject::Mmio(region))
+                Ok((MappedObject::Mmio(region), protection))
             }
             Kind::Blob => {
                 if protection & (prot::WRITE as u8) != 0 {
@@ -505,7 +529,9 @@ fn resolve_object(
                 }
                 let handles = caller.handles.lock();
                 match handles.get(handle, Rights::MAP)? {
-                    Object::BootBlob(object) => Ok(MappedObject::BootBlob(Arc::clone(object))),
+                    Object::BootBlob(object) => {
+                        Ok((MappedObject::BootBlob(Arc::clone(object)), protection))
+                    }
                     _ => Err(Errno::EBADF),
                 }
             }
@@ -527,10 +553,25 @@ fn resolve_object(
                 if end > buffer.len() {
                     return Err(Errno::EINVAL);
                 }
-                Ok(MappedObject::Dma(buffer))
+                Ok((MappedObject::Dma(buffer), protection))
             }
         }
     }
+}
+
+/// Maximum protection a new capability-backed mapping may later hold.
+///
+/// A capability with `Rights::EXEC` authorizes execution at creation and later. A mapping
+/// created writable is the explicit loader/JIT authorization to place code and narrow it to
+/// RX under W^X (NetBSD `uvm_map_protect`; the existing spawner maps text writable and then
+/// protects it read-execute). A mapping created without WRITE on an object without `EXEC`
+/// keeps `protection` as its ceiling and can never gain execution.
+fn mapping_ceiling(protection: u8, exec_authorized: bool) -> u8 {
+    let mut max = protection;
+    if exec_authorized || protection & (prot::WRITE as u8) != 0 {
+        max |= prot::EXEC as u8;
+    }
+    max
 }
 
 fn validate_range(addr: u64, len: u64) -> Result<(), Errno> {

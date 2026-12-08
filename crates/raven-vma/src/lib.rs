@@ -243,6 +243,7 @@ impl Vmas {
             return Ok(());
         }
         check_prot(prot)?;
+        self.check_protect(start, len, prot)?;
         let end = self.check_span(start, len)?;
         let mut next = Vec::with_capacity(self.entries.len().saturating_add(2));
         for vma in &self.entries {

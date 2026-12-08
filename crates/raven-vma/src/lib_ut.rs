@@ -428,8 +428,7 @@ fn authorized_object_keeps_legitimate_transitions() {
         Backing::Anonymous,
     )
     .unwrap();
-    tree.protect(LOW + PAGE_SIZE, 2 * PAGE_SIZE, 0b101)
-        .unwrap();
+    tree.protect(LOW + PAGE_SIZE, 2 * PAGE_SIZE, 0b101).unwrap();
     assert_eq!(tree.find(LOW + PAGE_SIZE).unwrap().prot(), 0b101);
     assert_eq!(tree.find(LOW + 2 * PAGE_SIZE).unwrap().prot(), 0b101);
     assert_eq!(tree.find(LOW + PAGE_SIZE).unwrap().max_prot(), 0b101);
@@ -468,8 +467,7 @@ fn ceiling_survives_split_and_partial_ranges() {
     );
     assert_eq!(tree.iter().copied().collect::<vec::Vec<Vma>>(), before);
     // The writable VMA narrows to RX and keeps its ceiling through the split.
-    tree.protect(LOW + PAGE_SIZE, 2 * PAGE_SIZE, 0b101)
-        .unwrap();
+    tree.protect(LOW + PAGE_SIZE, 2 * PAGE_SIZE, 0b101).unwrap();
     let writable = tree.find(LOW + PAGE_SIZE).unwrap();
     assert_eq!(writable.prot(), 0b101);
     assert_eq!(writable.max_prot(), 0b111);
@@ -487,13 +485,7 @@ fn ceiling_survives_split_and_partial_ranges() {
 fn insert_rejects_protection_above_ceiling() {
     let mut tree = tree();
     assert_eq!(
-        tree.insert_with_max(
-            LOW + PAGE_SIZE,
-            PAGE_SIZE,
-            0b101,
-            0b001,
-            Backing::Anonymous
-        ),
+        tree.insert_with_max(LOW + PAGE_SIZE, PAGE_SIZE, 0b101, 0b001, Backing::Anonymous),
         Err(VmaError::AuthorityExceeded)
     );
     assert!(tree.is_empty());
