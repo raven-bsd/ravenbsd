@@ -45,6 +45,8 @@ const PAGE: usize = 4096;
 const AUTHORIZED: usize = 0x0000_5000_0000;
 const REFUSED: usize = 0x0000_5002_0000;
 const STACK: usize = 0x0000_5004_0000;
+/// An executable page the unprivileged caller maps before the credential transition.
+const EXTRA: usize = 0x0000_5006_0000;
 
 /// Raw `proc_pid_info(pid, out, count)`.
 const PROC_PID_INFO: usize = 0x3A;
@@ -120,6 +122,13 @@ fn run() -> Result<(), &'static str> {
         Ok(()) => println!("s882: r03 ok"),
         Err(error) => {
             println!("s882: r03 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r05_extra_executable_is_not_authority() {
+        Ok(()) => println!("s882: r05 ok"),
+        Err(error) => {
+            println!("s882: r05 fail {error}");
             failure = Some(error);
         }
     }
@@ -268,6 +277,46 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
         return Err("r03 racing transition accepted");
     }
     expect_unprivileged(child)?;
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+    Ok(())
+}
+
+/// Rework row: an executable page the caller maps before the transition must not become part of
+/// the authorized image. The kernel has no attribute tying a VMA to the scheme file, so the
+/// transition must be refused or the extra page must not be a legal start.
+fn r05_extra_executable_is_not_authority() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r05 create")?;
+    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r05 image")?;
+    // The hostile page is mapped before the credential transition, not after it.
+    establish_image(&mut sys, child, EXTRA).map_err(|_| "r05 extra")?;
+    map_stack(&mut sys, child).map_err(|_| "r05 stack")?;
+    let file = open_initfs(SETUID_CHILD)?;
+    let transition = sys.exec_cred(child, file, false);
+    let _ = Client::new().close(file);
+    let refused = matches!(
+        transition,
+        Err(Errno::EPERM) | Err(Errno::EACCES) | Err(Errno::ENOEXEC)
+    );
+    if !refused {
+        if transition.is_err() {
+            let _ = terminate(child);
+            return Err("r05 transition error");
+        }
+        match sys.thread_create(child, EXTRA, STACK + PAGE, 0) {
+            Ok(thread) => {
+                let _ = close_handle(thread.0);
+                let _ = terminate(child);
+                return Err("extra executable page is a legal start");
+            }
+            Err(Errno::EPERM) | Err(Errno::EACCES) | Err(Errno::EFAULT) => {}
+            Err(_) => {
+                let _ = terminate(child);
+                return Err("r05 thread error");
+            }
+        }
+    }
     let _ = terminate(child);
     let _ = wait_process(child.0);
     Ok(())
