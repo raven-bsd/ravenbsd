@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S895: aarch64 usercopy keeps the unprivileged ldtr/sttr access and the exact fixup, but takes
+# the FreeBSD copyinout.S lead-in/bulk/tail shape for long aligned copies. The fixture is /init,
+# so the usercopy load is the fixture plus the kernel's own boot copies. It measures 4096-byte
+# copies through a pipe from a page-aligned buffer against the same copy offset by one byte; the
+# ratio is a host-speed-independent proof that the bulk path is active. It also checks exact
+# contents, the short-length matrix, a page-boundary copy and the EFAULT matrix.
+#
+# `s895-usercopy-hist` prints the kernel length histogram every 1024 usercopy requests so the
+# report has the measured distribution. The x86-64 run of the same case is the regression guard.
+
+name = "s895-arm-copy"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s895-arm-copy/build.sh"]
+initfs = "build/fixtures/s895-arm-copy/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s895-usercopy-hist"
+expect_exit = "success"
+
+[[expect]]
+regex = '^s895: contents ok$'
+
+[[expect]]
+regex = '^s895: lengths ok$'
+
+[[expect]]
+regex = '^s895: boundary ok$'
+
+[[expect]]
+regex = '^s895: fault bulk-read ok$'
+
+[[expect]]
+regex = '^s895: fault tail-read ok$'
+
+[[expect]]
+regex = '^s895: fault bulk-write ok$'
+
+[[expect]]
+regex = '^s895: fault tail-write ok$'
+
+[[expect]]
+regex = '^s895: fault prot-none-read ok$'
+
+[[expect]]
+regex = '^s895: fault prot-none-write ok$'
+
+[[expect]]
+regex = '^s895: fault invalid-range ok$'
+
+[[expect]]
+regex = '^s895: perf aligned_ns=[0-9]+ unaligned_ns=[0-9]+ ratio_milli=[0-9]+$'
+
+[[expect]]
+unordered = true
+regex = '^s895: usercopy-hist calls=[0-9]+ .*bulk_words=[0-9]+ tail_bytes=[0-9]+ unaligned_bytes=[0-9]+$'
+
+[[expect]]
+regex = '^s895: perf ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s895: fail'
