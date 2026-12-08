@@ -1128,10 +1128,6 @@ fn rewrite_start_stack(
     stack_top: u64,
     image: &ExecImage,
 ) -> Result<(), Errno> {
-    // MUTATION (R11): trust the caller-built auxv.
-    let _ = (space, stack_top, image);
-    return Ok(());
-    #[allow(unreachable_code)]
     let vma = space
         .vmas()
         .find(stack_top.saturating_sub(1))
