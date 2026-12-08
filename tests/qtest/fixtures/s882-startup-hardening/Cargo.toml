@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-s882-startup-hardening"
+version = "0.1.0"
+description = "S882 startup placement and guard qtest fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97"
+
+# Standalone package: the qtest fixture is built directly, not as a root-workspace member.
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "raven-s882-startup-hardening"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

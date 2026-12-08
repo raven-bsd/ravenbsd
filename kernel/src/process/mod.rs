@@ -116,6 +116,12 @@ pub const SIGCODE_BASE: u64 = USER_END
 #[cfg(target_arch = "aarch64")]
 pub const SIGCODE: [u8; 8] = crate::arch::aarch64::signal::SIGCODE;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// True only while PID 1's stack is built.
+///
+/// PID 1 is the named, unprotected bootstrap stage: it is a `no_std` program that does not link
+/// the libc start and must reach its first instruction even when no qualified seed exists (for
+/// example the `entropy=none` contract test). Every later stack build fails closed instead.
+static BOOTSTRAP_STACK: AtomicBool = AtomicBool::new(false);
 /// S36 vfsd map/unmap baseline (`frame::stats().allocated_bytes` at the exit-88 marker).
 static S36_MAP_BASE: AtomicU64 = AtomicU64::new(0);
 /// S36 lock/time churn baseline (`frame::stats().allocated_bytes` at the exit-90 marker).
@@ -3051,15 +3057,20 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         phnum: elf.phnum() as u64,
         libc: 0,
     };
-    let user_stack = build_stack(
-        &mut user_address_space,
-        path_bytes,
-        &argv,
-        &[],
-        &[],
-        &ids,
-        aux,
-    )?;
+    let user_stack = {
+        BOOTSTRAP_STACK.store(true, Ordering::Release);
+        let built = build_stack(
+            &mut user_address_space,
+            path_bytes,
+            &argv,
+            &[],
+            &[],
+            &ids,
+            aux,
+        );
+        BOOTSTRAP_STACK.store(false, Ordering::Release);
+        built
+    }?;
 
     note_process_created();
     let process = Arc::new(Process {
@@ -3427,8 +3438,9 @@ fn build_stack(
     let mut cursor = buffer.len();
 
     // AT_RANDOM comes from the same qualified pool as GETRANDOM. A weak-only or absent pool is
-    // not eligible, so the pair is published as zero rather than a predictable fallback;
-    // GETRANDOM reports the documented EAGAIN.
+    // not eligible, so the stack build fails closed; only PID 1, the named bootstrap stage,
+    // may start without it (it links no libc start and no SSP consumer). A spawner must obtain
+    // the seed with GETRANDOM before it starts a protected child.
     let random_address = match random16() {
         Some(random) => {
             let random_start = cursor
@@ -3443,7 +3455,14 @@ fn build_stack(
                 .checked_add(u64::try_from(cursor).map_err(|_| ProcessError::BadAddress)?)
                 .ok_or(ProcessError::BadAddress)?
         }
-        None => 0,
+        None if BOOTSTRAP_STACK.load(Ordering::Acquire) => {
+            kprintln!("process: bootstrap AT_RANDOM unavailable");
+            0
+        }
+        None => {
+            kprintln!("process: qualified AT_RANDOM unavailable");
+            return Err(ProcessError::Sched(Errno::EAGAIN));
+        }
     };
 
     let platform_address = place_bytes(&mut buffer, &mut cursor, stack_base, platform.as_bytes())?;

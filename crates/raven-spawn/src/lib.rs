@@ -198,6 +198,27 @@ pub trait Sys {
             core::ptr::copy_nonoverlapping(source as *const u8, destination as *mut u8, len);
         }
     }
+    /// Fill `out` from the kernel's qualified entropy pool.
+    ///
+    /// The target asks the kernel with `GETRANDOM` and fails closed when the pool has no
+    /// qualified seed. The host default is a deterministic test placeholder; host tests that
+    /// depend on the placement inject their own source.
+    fn random_fill(&mut self, out: &mut [u8]) -> Result<(), Errno> {
+        #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+        {
+            crate::sys::getrandom(out)
+        }
+        #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
+        {
+            // A deterministic host placeholder: the last byte is one, so the seed is non-zero
+            // while every page-slide window (all powers of two) still selects slide zero.
+            out.fill(0);
+            if let Some(last) = out.last_mut() {
+                *last = 1;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Spawn `/path` from `initfs` using the real syscall implementation.
@@ -224,12 +245,28 @@ pub fn spawn_with<S: Sys>(
     options: &SpawnOptions<'_>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
+    spawn_with_fdmap(initfs, path, options, b"/", &[], sys)
+}
+
+/// Spawn `/path` from the initfs with an explicit cwd and inherited descriptors.
+///
+/// The image and its `PT_INTERP` are read directly from the archive, so this path needs no file
+/// server before the child starts. `cwd` follows the same validation as the file-image path.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+pub fn spawn_with_fdmap<S: Sys>(
+    initfs: &Initfs<'_>,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
     let entry = initfs.get(path).ok_or(SpawnError::NotFound)?;
-    let (main, main_steps, main_bias) = plan_image(entry.data, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, entry.data, false)?;
     let interp = match main.interp() {
         Some(interp_path) => {
             let interpreter = initfs.get(interp_path).ok_or(SpawnError::NotFound)?;
-            let (elf, steps, bias) = plan_image(interpreter.data, true)?;
+            let (elf, steps, bias) = plan_image(sys, interpreter.data, true)?;
             Some((
                 elf,
                 steps,
@@ -257,10 +294,10 @@ pub fn spawn_with<S: Sys>(
         main_bias,
         interp,
         libc,
-        b"/",
+        cwd,
         path,
         options,
-        &[],
+        fdmap,
         None,
         sys,
     )
@@ -282,7 +319,7 @@ pub fn spawn_image_with<S: Sys>(
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
     let Some(interp_path) = main.interp() else {
         return spawn_elf(
             &main,
@@ -367,7 +404,7 @@ pub fn spawn_image_with_fdmap_cwd<S: Sys>(
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
     let interp_path = main.interp();
     // A shared application is an ordinary exec: read its `PT_INTERP` image from the same file
     // namespace and hand both plans to the mapping code. Refusing the interpreter here made the
@@ -380,7 +417,7 @@ pub fn spawn_image_with_fdmap_cwd<S: Sys>(
     #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
     let interp = match (interp_path, interpreter_data.as_deref()) {
         (Some(_), Some(data)) => {
-            let (elf, steps, bias) = plan_image(data, true)?;
+            let (elf, steps, bias) = plan_image(sys, data, true)?;
             Some((elf, steps, ImageSource::Bytes(data), bias))
         }
         (Some(_), None) => return Err(SpawnError::NotFound),
@@ -425,13 +462,13 @@ pub fn spawn_image_with_interp<S: Sys>(
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
     let interp = match (main.interp(), interpreter) {
         (Some(_), Some(data)) => {
             if data.len() > MAX_FILE_IMAGE {
                 return Err(SpawnError::TooLarge);
             }
-            let (elf, steps, bias) = plan_image(data, true)?;
+            let (elf, steps, bias) = plan_image(sys, data, true)?;
             Some((elf, steps, ImageSource::Bytes(data), bias))
         }
         (Some(_), None) => return Err(SpawnError::NotFound),
@@ -556,7 +593,7 @@ where
         let _ = sys.handle_close(object);
         return Err(error);
     }
-    let (main, main_steps, main_bias) = match plan_image(data, false) {
+    let (main, main_steps, main_bias) = match plan_image(sys, data, false) {
         Ok(planned) => planned,
         Err(error) => {
             let _ = sys.handle_close(object);
@@ -578,7 +615,7 @@ where
         }
     }
     let interp = match (main.interp(), interpreter_data.as_deref()) {
-        (Some(_), Some(data)) => match plan_image(data, true) {
+        (Some(_), Some(data)) => match plan_image(sys, data, true) {
             Ok((elf, steps, bias)) => Some((elf, steps, ImageSource::Bytes(data), bias)),
             Err(error) => {
                 let _ = sys.handle_close(object);
@@ -620,7 +657,7 @@ pub fn spawn_image_with_exec<S: Sys>(
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
     let exec = Some((file, nosuid));
     let Some(interp_path) = main.interp() else {
         return spawn_elf(
@@ -641,7 +678,7 @@ pub fn spawn_image_with_exec<S: Sys>(
     #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
     {
         let interpreter = read_file_image(interp_path)?;
-        let (elf, steps, bias) = plan_image(&interpreter, true)?;
+        let (elf, steps, bias) = plan_image(sys, &interpreter, true)?;
         spawn_elf(
             &main,
             main_steps,
@@ -1117,10 +1154,17 @@ fn spawn_elf<S: Sys>(
     }
     close_objects(sys, main_object, interp_object);
 
-    let stack_base = STACK_TOP
-        .checked_sub(STACK_SIZE as u64)
-        .ok_or(SpawnError::TooLarge)?;
+    let stack_base = match random_stack_base(sys) {
+        Ok(base) => base,
+        Err(error) => {
+            let _ = sys.handle_close(child);
+            return Err(error);
+        }
+    };
     let stack_base_address = usize::try_from(stack_base).map_err(|_| SpawnError::TooLarge)?;
+    let stack_top = stack_base
+        .checked_add(u64::try_from(STACK_SIZE).map_err(|_| SpawnError::TooLarge)?)
+        .ok_or(SpawnError::TooLarge)?;
 
     #[cfg(any(feature = "alloc", test))]
     let fdmap_info = if fdmap.is_empty() {
@@ -1260,7 +1304,13 @@ fn spawn_elf<S: Sys>(
         identity,
         secure,
     );
-    let random = random_bytes();
+    let random = match random_bytes(sys) {
+        Ok(random) => random,
+        Err(error) => {
+            let _ = sys.handle_close(child);
+            return Err(error);
+        }
+    };
 
     let memobj = match sys.memobj_create(STACK_SIZE) {
         Ok(handle) => handle,
@@ -1290,7 +1340,7 @@ fn spawn_elf<S: Sys>(
 
     let (image_offset, sp0) = match build_stack(
         &mut stack_buffer,
-        STACK_TOP,
+        stack_top,
         path,
         options.args,
         options.env,
@@ -1735,12 +1785,24 @@ const AT_EXECFN: usize = 31;
 const AT_MINSIGSTKSZ: usize = 51;
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const RANDOM_LEN: usize = 16;
-/// Address where an `ET_DYN` main image is based.
+/// Base address of an `ET_DYN` main-image window (16 TiB).
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const MAIN_PIE_BASE: u64 = 0x0000_1000_0000_0000;
-/// Address where a `PT_INTERP` image is based.
+/// Main-image slide window: 1 GiB.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const PIE_WINDOW: u64 = 0x4000_0000;
+/// Base address of a `PT_INTERP` image window (32 TiB).
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const INTERP_BASE: u64 = 0x0000_2000_0000_0000;
+/// Interpreter slide window: 1 GiB.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const INTERP_WINDOW: u64 = 0x4000_0000;
+/// Stack slide window: 2,048 pages = 8 MiB, the same window as the kernel's `aslr`.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const STACK_WINDOW: u64 = 8 * 1024 * 1024;
+/// Guard page below the initial stack.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const STACK_GUARD: u64 = 4096;
 /// Size of one ELF64 program header.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const PHENT: usize = 56;
@@ -2027,6 +2089,61 @@ fn page_ceil(value: u64) -> Option<u64> {
     }
 }
 
+/// One page-aligned slide in `0..window`, drawn from the kernel's qualified pool.
+///
+/// This is the userspace half of the single placement policy in
+/// `kernel/src/memory/aslr.rs`: the same windows, the same page granularity and the same
+/// `GETRANDOM` source. A pool without a qualified seed is an error, never a fixed fallback.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn page_slide<S: Sys>(sys: &mut S, window: u64) -> Result<u64, SpawnError> {
+    let pages = window / PAGE;
+    if pages == 0 {
+        return Ok(0);
+    }
+    let mut bytes = [0u8; 8];
+    sys.random_fill(&mut bytes).map_err(SpawnError::Sys)?;
+    Ok(u64::from_le_bytes(bytes)
+        .checked_rem(pages)
+        .unwrap_or(0)
+        .saturating_mul(PAGE))
+}
+
+/// Biased base of one relocatable image, or zero for a fixed `ET_EXEC` image.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn image_bias<S: Sys>(sys: &mut S, kind: u16, interpreter: bool) -> Result<u64, SpawnError> {
+    if interpreter {
+        if kind != 3 {
+            return Err(SpawnError::BadElf(ElfError::BadType));
+        }
+        return Ok(INTERP_BASE.saturating_add(page_slide(sys, INTERP_WINDOW)?));
+    }
+    match kind {
+        2 => Ok(0),
+        3 => Ok(MAIN_PIE_BASE.saturating_add(page_slide(sys, PIE_WINDOW)?)),
+        _ => Err(SpawnError::BadElf(ElfError::BadType)),
+    }
+}
+
+/// Initial stack VMA base for a fresh child, page aligned inside the stack window.
+///
+/// The unmapped page immediately below this base is the guard; the child stack grows down into
+/// it and can never silently overlap the previous mapping.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn random_stack_base<S: Sys>(sys: &mut S) -> Result<u64, SpawnError> {
+    let size = u64::try_from(STACK_SIZE).map_err(|_| SpawnError::TooLarge)?;
+    let base = STACK_TOP
+        .checked_sub(size)
+        .ok_or(SpawnError::TooLarge)?
+        .checked_sub(page_slide(sys, STACK_WINDOW)?)
+        .ok_or(SpawnError::TooLarge)?;
+    // The page immediately below the stack stays unmapped as the guard; a base that cannot
+    // leave one is not a usable stack.
+    if base < USER_MIN.saturating_add(STACK_GUARD) {
+        return Err(SpawnError::TooLarge);
+    }
+    Ok(base)
+}
+
 /// Parse and plan one image. `interpreter` selects the `PT_INTERP` rules: the file must be
 /// `ET_DYN` and is based at [`INTERP_BASE`].
 ///
@@ -2034,7 +2151,8 @@ fn page_ceil(value: u64) -> Option<u64> {
 /// `ld-elf.so.1` interpreter) may have raw segments at `vaddr=0`. `plan_biased` applies the
 /// non-zero bias and then enforces `USER_MIN..USER_END`, so page 0 is never mapped.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-fn plan_image<'a>(
+fn plan_image<'a, S: Sys>(
+    sys: &mut S,
     data: &'a [u8],
     interpreter: bool,
 ) -> Result<(Elf<'a>, BiasedPlan, u64), SpawnError> {
@@ -2045,18 +2163,7 @@ fn plan_image<'a>(
         return Err(SpawnError::BadElf(ElfError::BadPhdr));
     }
     let kind = elf_type(data);
-    let bias = if interpreter {
-        if kind != 3 {
-            return Err(SpawnError::BadElf(ElfError::BadType));
-        }
-        INTERP_BASE
-    } else {
-        match kind {
-            2 => 0,
-            3 => MAIN_PIE_BASE,
-            _ => return Err(SpawnError::BadElf(ElfError::BadType)),
-        }
-    };
+    let bias = image_bias(sys, kind, interpreter)?;
     // The spawn path always maps into a memory object it can write, and the kernel `PROC_EXEC`
     // path uses `LoadMode::Copy` for the same image. A file-backed `ET_EXEC` may end in a
     // partial page (the linker does not pad the last segment), so `Strict` would reject a valid
@@ -2448,21 +2555,25 @@ fn align_down(value: u64, align: u64) -> u64 {
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 /// Fill 16 bytes for `AT_RANDOM` from the kernel's qualified pool.
 ///
-/// A spawn must start even when the pool has no qualified seed yet: the kernel exec path
-/// (`process::build_stack`/`random16`) publishes a zero `AT_RANDOM` in that case, and this
-/// loader starts the same way. `GETRANDOM` keeps its own fail-closed `EAGAIN` contract for
-/// callers; there is no clock/address fallback in this crate.
-fn random_bytes() -> [u8; RANDOM_LEN] {
-    #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-    {
-        let mut bytes = [0u8; RANDOM_LEN];
-        let _ = crate::sys::getrandom(&mut bytes);
-        bytes
+/// The caller must not start a protected image without a seed: a pool that has no qualified
+/// seed is a `GETRANDOM` `EAGAIN`, and the spawn fails closed. An all-zero `AT_RANDOM` word is
+/// also rejected by the libc start, so there is no zero-guard continuation on either path.
+fn random_bytes<S: Sys>(sys: &mut S) -> Result<[u8; RANDOM_LEN], SpawnError> {
+    let mut bytes = [0u8; RANDOM_LEN];
+    sys.random_fill(&mut bytes).map_err(SpawnError::Sys)?;
+    nonzero_seed(bytes)
+}
+
+/// Reject an all-zero `AT_RANDOM` from an otherwise successful fill.
+///
+/// A qualified 128-bit draw is zero with probability `2^-128`; treating zero as success would
+/// hand protected code a predictable guard. The libc start applies the same check.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn nonzero_seed(bytes: [u8; RANDOM_LEN]) -> Result<[u8; RANDOM_LEN], SpawnError> {
+    if bytes.iter().all(|byte| *byte == 0) {
+        return Err(SpawnError::Sys(Errno::EAGAIN));
     }
-    #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
-    {
-        [0u8; RANDOM_LEN]
-    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
