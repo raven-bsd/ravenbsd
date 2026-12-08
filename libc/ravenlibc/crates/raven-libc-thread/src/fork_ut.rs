@@ -2,8 +2,9 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 use super::*;
-use crate::kernel::KernelCaps;
-use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use crate::kernel::{CreateArgs, KernelCaps};
+use crate::test_support::MockKernel;
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 static L3: AtomicI32 = AtomicI32::new(0);
 static L9: AtomicI32 = AtomicI32::new(0);
@@ -277,4 +278,197 @@ fn the_atfork_table_runs_in_the_documented_order() {
     crate::thread::atfork::run_prepare();
     crate::thread::atfork::run_after(true);
     crate::thread::atfork::run_after(false);
+}
+
+/// A kernel that records every contended futex wait and then releases the word, so a fork test
+/// that observes a wait fails on its assertion instead of parking the suite.
+struct WaitRecorder {
+    inner: MockKernel,
+    waits: AtomicUsize,
+}
+
+impl WaitRecorder {
+    fn new() -> Self {
+        Self {
+            inner: MockKernel::with_caps(KernelCaps::full()),
+            waits: AtomicUsize::new(0),
+        }
+    }
+
+    fn waits(&self) -> usize {
+        self.waits.load(Ordering::Acquire)
+    }
+}
+
+impl ThreadKernel for WaitRecorder {
+    fn caps(&self) -> KernelCaps {
+        self.inner.caps()
+    }
+
+    fn thread_pointer(&self) -> usize {
+        self.inner.thread_pointer()
+    }
+
+    fn set_thread_pointer(&self, tp: usize) -> Result<(), Errno> {
+        self.inner.set_thread_pointer(tp)
+    }
+
+    fn tid_self(&self) -> Result<i32, Errno> {
+        self.inner.tid_self()
+    }
+
+    fn create(&self, args: &CreateArgs) -> Result<u32, Errno> {
+        self.inner.create(args)
+    }
+
+    fn exit(&self, code: i32) -> ! {
+        self.inner.exit(code)
+    }
+
+    fn futex_wait(
+        &self,
+        word: &AtomicU32,
+        _expected: u32,
+        _rel_ns: Option<u64>,
+    ) -> Result<(), Errno> {
+        self.waits.fetch_add(1, Ordering::AcqRel);
+        // The simulated owner departs with the donor `unlock` state machine, so the waiter
+        // finishes its acquisition after one recorded wait instead of parking the suite.
+        if (word.load(Ordering::Acquire) as i32) < 0 {
+            word.fetch_add(i32::MAX as u32, Ordering::AcqRel);
+        }
+        Ok(())
+    }
+
+    fn futex_wake(&self, word: &AtomicU32, n: u32) -> u32 {
+        self.inner.futex_wake(word, n)
+    }
+
+    fn futex_requeue(
+        &self,
+        word: &AtomicU32,
+        wake: u32,
+        to: &AtomicU32,
+        max: u32,
+    ) -> Result<u32, Errno> {
+        self.inner.futex_requeue(word, wake, to, max)
+    }
+
+    fn map(&self, len: usize) -> Result<usize, Errno> {
+        self.inner.map(len)
+    }
+
+    fn unmap(&self, addr: usize, len: usize) -> Result<(), Errno> {
+        self.inner.unmap(addr, len)
+    }
+
+    fn protect_none(&self, addr: usize, len: usize) -> Result<(), Errno> {
+        self.inner.protect_none(addr, len)
+    }
+
+    fn kick(&self, handle: u32, bits: u64) -> Result<(), Errno> {
+        self.inner.kick(handle, bits)
+    }
+
+    fn yield_now(&self) {
+        self.inner.yield_now();
+    }
+
+    fn now_ns(&self, clock: u32) -> u64 {
+        self.inner.now_ns(clock)
+    }
+
+    fn set_robust_list(&self, head: usize) -> Result<(), Errno> {
+        self.inner.set_robust_list(head)
+    }
+
+    fn fork_process(&self) -> Result<i32, Errno> {
+        self.inner.fork_process()
+    }
+
+    fn start_trampoline(&self) -> fn(usize) -> ! {
+        self.inner.start_trampoline()
+    }
+}
+
+/// S887-R01: the raw path takes no atfork handler lock; the ordinary path still does.
+#[test]
+fn fork_raw_takes_no_handler_lock() {
+    let _serial = crate::test_support::serial();
+    reset_registry();
+    reset_handlers();
+    let setup = MockKernel::with_caps(KernelCaps::full());
+    crate::libc_state::LIBC.reset(setup.tcb());
+    crate::libc_state::LIBC.set_threads(1);
+    crate::libc_state::LIBC.set_need_locks(1);
+
+    // Another thread is inside the ordinary fork prologue and owns the handler list lock.
+    crate::thread::atfork::lock_handlers(&setup);
+    let kernel = WaitRecorder::new();
+    fork_prepare_raw(&kernel);
+    assert_eq!(
+        kernel.waits(),
+        0,
+        "the raw prepare waited for the atfork handler lock"
+    );
+    fork_parent_raw(&kernel);
+    crate::thread::atfork::unlock_handlers(&setup);
+
+    // The ordinary prologue still takes the handler lock; the simulated owner departs after the
+    // first wait so the ordinary path can complete.
+    crate::thread::atfork::lock_handlers(&setup);
+    let kernel = WaitRecorder::new();
+    fork_prepare(&kernel);
+    assert!(
+        kernel.waits() >= 1,
+        "the ordinary prepare no longer takes the atfork handler lock"
+    );
+    fork_parent(&kernel);
+    reset_handlers();
+}
+
+/// S887-R02: the raw full path takes no cooperative lock; the ordinary path still does.
+#[test]
+fn fork_raw_takes_no_cooperative_locks() {
+    let _serial = crate::test_support::serial();
+    reset_registry();
+    reset_handlers();
+    let setup = MockKernel::with_caps(KernelCaps::full());
+    crate::libc_state::LIBC.reset(setup.tcb());
+    crate::libc_state::LIBC.set_threads(2);
+    crate::libc_state::LIBC.set_need_locks(1);
+
+    // The internal lock word of an owned lock: sign bit plus congestion one.
+    L3.store(i32::MIN + 1, Ordering::Release);
+    register_lock(&L3, 3);
+    let kernel = WaitRecorder::new();
+    assert_eq!(fork_raw(&kernel), Ok(0));
+    assert_eq!(
+        kernel.waits(),
+        0,
+        "the raw path waited for a registered cooperative lock"
+    );
+    assert_eq!(
+        L3.load(Ordering::Acquire),
+        0,
+        "the raw child did not zero it"
+    );
+
+    crate::libc_state::LIBC.set_threads(2);
+    crate::libc_state::LIBC.set_need_locks(1);
+    L3.store(i32::MIN + 1, Ordering::Release);
+    let kernel = WaitRecorder::new();
+    fork_prepare(&kernel);
+    assert!(
+        kernel.waits() >= 1,
+        "the ordinary prepare no longer takes registered locks"
+    );
+    fork_parent(&kernel);
+    assert!(
+        L3.load(Ordering::Acquire) >= 0,
+        "the ordinary parent left a registered lock held: {}",
+        L3.load(Ordering::Acquire)
+    );
+    reset_registry();
+    reset_handlers();
 }
