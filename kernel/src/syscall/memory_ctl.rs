@@ -274,7 +274,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let addr = frame.rsi;
     let len = frame.rdx;
     validate_range(addr, len)?;
-    let (dirty, shared_range, deferred) = {
+    let (dirty, flush, shared_range, deferred) = {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
@@ -282,14 +282,22 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         target.authorize_image_write(addr, end, 0, !Arc::ptr_eq(&caller, &target))?;
         let shared_range = address_space.shared_futex_range(addr, len);
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
-        // PageOut requests below.
-        let dirty = address_space.collect_pager_dirty(addr, len);
+        // PageOut requests below. Collection also revokes write access on every alias.
+        let (dirty, flush) = address_space.collect_pager_writeback(addr, len);
         let deferred = address_space.unmap(addr, len)?;
-        (dirty, shared_range, deferred)
+        (dirty, flush, shared_range, deferred)
     };
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
     deferred.finish();
+    #[cfg(target_arch = "x86_64")]
+    if let Some((start, end)) = flush {
+        // Alias pages outside the unmapped range were revoked too; the deferred flush only
+        // covered this range.
+        let _ = crate::sched::smp::shootdown::flush_range(start, end.saturating_sub(start));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = flush;
     crate::syscall::futex::remove_private_range(target.id, addr, addr.saturating_add(len));
     if let Some((object, start, end)) = shared_range {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
@@ -306,9 +314,12 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
 
 /// `msync(proc, addr, len, flags) -> 0`.
 ///
-/// Only shared pager-backed mappings have dirty pages to write back. `MS_ASYNC` is implemented
-/// synchronously (the writeback is started and completed before returning); `MS_INVALIDATE` has
-/// no additional effect because private copies are never cached across page-outs.
+/// Only shared pager-backed mappings have pages to write back. Both accepted flags use the same
+/// state machine and join an in-flight writeback: `MS_SYNC` returns only after every in-scope page
+/// has a terminal result. This implementation also completes `MS_ASYNC` writeback before returning
+/// (there is no background pageout thread yet), so the caller observes the same error contract.
+/// `MS_INVALIDATE` has no additional effect because private copies are never cached across
+/// page-outs.
 pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let target = lookup_process(&caller, Handle(frame.rdi as u32), Rights::MAP)?;
@@ -319,12 +330,19 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     validate_range(addr, len)?;
-    let dirty = {
-        let guard = target.address_space.lock();
-        let address_space = guard.as_ref().ok_or(Errno::ESRCH)?;
-        address_space.collect_pager_dirty(addr, len)
+    let (dirty, flush) = {
+        let mut guard = target.address_space.lock();
+        let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        address_space.collect_pager_writeback(addr, len)
     };
-    // C18: the address-space lock is released before the pager IPC wait.
+    // C18: the address-space lock is released before the pager IPC wait. The write-protect is
+    // published to every CPU before the pager reads the frame.
+    #[cfg(target_arch = "x86_64")]
+    if let Some((start, end)) = flush {
+        let _ = crate::sched::smp::shootdown::flush_range(start, end.saturating_sub(start));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = flush;
     #[cfg(target_arch = "x86_64")]
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;

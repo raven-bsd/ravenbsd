@@ -70,33 +70,34 @@ fn main(_args: raven_rt::Args) -> i32 {
         Ok(handle) => handle,
         Err(_) => fail("object open"),
     };
+    clean_page_tracking(stats, object);
+    if handle_close(object).is_err() {
+        fail("object close");
+    }
+    probe(&initfs);
     let failing = match open_retry("pager:failing") {
         Ok(handle) => handle,
         Err(_) => fail("failing open"),
     };
+    failed_writeback_retries(stats, failing);
+    if handle_close(failing).is_err() {
+        fail("failing close");
+    }
+    probe(&initfs);
     let slow = match open_retry("pager:slow") {
         Ok(handle) => handle,
         Err(_) => fail("slow open"),
     };
-    let dieout = match open_retry("pager:dieout") {
-        Ok(handle) => handle,
-        Err(_) => fail("dieout open"),
-    };
-    let fault = match open_retry("pager:fault") {
-        Ok(handle) => handle,
-        Err(_) => fail("fault open"),
-    };
-
-    clean_page_tracking(stats, object);
-    failed_writeback_retries(stats, failing);
     sync_joins_writeback(stats, slow);
+    if handle_close(slow).is_err() {
+        fail("slow close");
+    }
+    probe(&initfs);
     terminal_page_in(&initfs, stats);
+    probe(&initfs);
     transport_error(&initfs);
-
-    for handle in [object, failing, slow, dieout, fault, stats] {
-        if handle_close(handle).is_err() {
-            fail("handle close");
-        }
+    if handle_close(stats).is_err() {
+        fail("stats close");
     }
     let server_code = match proc_wait(server) {
         Ok(code) => code,
@@ -113,6 +114,16 @@ fn main(_args: raven_rt::Args) -> i32 {
     0
 }
 
+fn probe(initfs: &Initfs<'_>) {
+    let child = match spawn_child(initfs, "/probe", &["/probe"]) {
+        Ok(child) => child,
+        Err(_) => fail("probe spawn"),
+    };
+    if proc_wait(child) != Ok(0) {
+        fail("probe exit");
+    }
+}
+
 /// S890-R05/R03: a store after a completed writeback is seen by the next sync, and a store during
 /// a writeback is not lost.
 fn clean_page_tracking(stats: Handle, object: Handle) {
@@ -124,13 +135,16 @@ fn clean_page_tracking(stats: Handle, object: Handle) {
         Ok(address) => address,
         Err(_) => fail("clean map"),
     };
+    println!("s890: clean map");
     // SAFETY: `address` is this process's one-page writable shared mapping.
     unsafe {
         write_word(address, FIRST_WORD);
     }
+    println!("s890: clean stored");
     if msync(address, PAGE, MS_SYNC).is_err() {
         fail("clean first sync");
     }
+    println!("s890: clean first sync");
     let after_first = match query_stats(stats) {
         Ok(counters) => counters,
         Err(_) => fail("clean stats first"),
@@ -147,9 +161,11 @@ fn clean_page_tracking(stats: Handle, object: Handle) {
     unsafe {
         write_word(address, SECOND_WORD);
     }
+    println!("s890: clean restored");
     if msync(address, PAGE, MS_SYNC).is_err() {
         fail("clean second sync");
     }
+    println!("s890: clean second sync");
     let after_second = match query_stats(stats) {
         Ok(counters) => counters,
         Err(_) => fail("clean stats second"),
@@ -202,7 +218,7 @@ fn failed_writeback_retries(stats: Handle, failing: Handle) {
         fail("fail unmap");
     }
     println!(
-        "s890: failed writeback retried pageout={} ok={} ok",
+        "s890: writeback retry pageout={} ok={} ok",
         after[FAIL_OUT], after[FAIL_OK]
     );
 }

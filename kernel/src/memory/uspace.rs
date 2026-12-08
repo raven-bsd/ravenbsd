@@ -98,6 +98,10 @@ pub enum FaultError {
     Pager(PagerFault),
 }
 
+/// Dirty or writing pager pages that must be written back, and the virtual range whose revoked
+/// write access needs a TLB flush.
+type PagerWriteback = (Vec<(Arc<MemObject>, u64)>, Option<(u64, u64)>);
+
 /// The token `process::handle_page_fault` consumes after releasing the address-space lock.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub struct PagerFault {
@@ -664,6 +668,12 @@ impl UserAddressSpace {
         let pages = pages_in(len)?;
         let writable = shared && prot & (prot::WRITE as u8) != 0;
         let flags = leaf_flags(prot, writable);
+        let mut writable_pages: Vec<u64> = Vec::new();
+        if writable {
+            writable_pages
+                .try_reserve(usize::try_from(pages).unwrap_or(0))
+                .map_err(|_| Errno::ENOMEM)?;
+        }
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
             let mut page = 0u64;
@@ -686,8 +696,12 @@ impl UserAddressSpace {
                 match map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags) {
                     Ok(()) => {
                         if writable {
-                            // C18: a shared writable mapping is conservatively dirty.
+                            // C18: a shared writable mapping is conservatively dirty. The alias
+                            // count keeps the page from being declared clean while this PTE can
+                            // still store without another dirty hook.
                             object.mark_dirty(object_page);
+                            object.writable_alias_mapped(object_page);
+                            writable_pages.push(object_page);
                         }
                     }
                     Err(error) => {
@@ -702,8 +716,12 @@ impl UserAddressSpace {
         }
         if let Some(error) = failure {
             // A pager object may have present pages after absent ones, so unmap every page in
-            // the attempted range instead of assuming a contiguous prefix was mapped.
+            // the attempted range instead of assuming a contiguous prefix was mapped. The
+            // aliases counted above disappear with those PTEs.
             self.rollback_foreign(vaddr, pages);
+            for object_page in writable_pages {
+                object.writable_alias_unmapped(object_page);
+            }
             let _ = self.vmas.remove(vaddr, len);
             return Err(error);
         }
@@ -970,6 +988,22 @@ impl UserAddressSpace {
                         .iter()
                         .find(|mapping| mapping.contains(address))
                         .is_some_and(|mapping| mapping.shared);
+                let pager_alias = if writable {
+                    objects
+                        .iter()
+                        .find(|mapping| {
+                            mapping.contains(address) && mapping.object.is_paged() && mapping.shared
+                        })
+                        .map(|mapping| {
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(address.saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            (Arc::clone(&mapping.object), object_page)
+                        })
+                } else {
+                    None
+                };
                 if private {
                     frame::share_frame(frame::PhysAddr(physical.0));
                 }
@@ -984,6 +1018,9 @@ impl UserAddressSpace {
                         frame::release_shared(frame::PhysAddr(physical.0));
                     }
                     return Err(map_errno(error));
+                }
+                if let Some((object, object_page)) = pager_alias {
+                    object.writable_alias_mapped(object_page);
                 }
                 if private && pte_flags.is_writable() {
                     if let Err(error) = parent_mapper.protect(virt, leaf_flags(vma.prot(), false)) {
@@ -1240,7 +1277,7 @@ impl UserAddressSpace {
                 else {
                     return Err(Errno::EINVAL);
                 };
-                let Some((physical, _, _)) = mapper.translate(virt) else {
+                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
                     // A pager-backed page that was never faulted has no PTE yet; it is still
                     // part of the VMA and must be dropped with the range (C18).
                     let pager_page = self
@@ -1263,11 +1300,32 @@ impl UserAddressSpace {
                     !in_device_range && private_frame(vma, &self.objects, virt.data(), physical.0);
                 let owns = private && page_owned(vma, &self.objects, virt.data(), physical.0);
                 let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
-                owned.push((virt, physical.0, owns || shared));
+                let pager_alias = if pte_flags.is_writable() {
+                    self.objects
+                        .iter()
+                        .find(|mapping| {
+                            mapping.contains(virt.data())
+                                && mapping.object.is_paged()
+                                && mapping.shared
+                        })
+                        .map(|mapping| {
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(virt.data().saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            (Arc::clone(&mapping.object), object_page)
+                        })
+                } else {
+                    None
+                };
+                owned.push((virt, physical.0, owns || shared, pager_alias));
                 page = page.saturating_add(1);
             }
-            for (virt, physical, releasable) in owned {
+            for (virt, physical, releasable, pager_alias) in owned {
                 mapper.unmap(virt).map_err(map_errno)?;
+                if let Some((object, object_page)) = pager_alias {
+                    object.writable_alias_unmapped(object_page);
+                }
                 if releasable {
                     to_free.push(physical);
                 }
@@ -1341,7 +1399,7 @@ impl UserAddressSpace {
                 {
                     return Err(Errno::EACCES);
                 }
-                let Some((physical, _, _)) = mapper.translate(virt) else {
+                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
                     let pager_page = self
                         .objects
                         .iter()
@@ -1355,11 +1413,33 @@ impl UserAddressSpace {
                 let writable_now = new_prot & (prot::WRITE as u8) != 0
                     && private_frame(vma, &self.objects, virt.data(), physical.0)
                     && !frame::is_shared(frame::PhysAddr(physical.0));
-                plans.push((virt, leaf_flags(new_prot, writable_now)));
+                let flags = leaf_flags(new_prot, writable_now);
+                let pager_alias = if pte_flags.is_writable() && !flags.is_writable() {
+                    self.objects
+                        .iter()
+                        .find(|mapping| {
+                            mapping.contains(virt.data())
+                                && mapping.object.is_paged()
+                                && mapping.shared
+                        })
+                        .map(|mapping| {
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(virt.data().saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            (Arc::clone(&mapping.object), object_page)
+                        })
+                } else {
+                    None
+                };
+                plans.push((virt, flags, pager_alias));
                 page = page.saturating_add(1);
             }
-            for (virt, flags) in plans {
+            for (virt, flags, pager_alias) in plans {
                 mapper.protect(virt, flags).map_err(map_errno)?;
+                if let Some((object, object_page)) = pager_alias {
+                    object.writable_alias_unmapped(object_page);
+                }
             }
         }
         self.vmas.protect(start, len, new_prot).map_err(vma_errno)?;
@@ -1539,7 +1619,9 @@ impl UserAddressSpace {
         let flags = leaf_flags(vma.prot(), writable);
         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1)).ok_or(Errno::EFAULT)?;
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-        match mapper.translate(virt) {
+        let previous = mapper.translate(virt);
+        let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());
+        match previous {
             Some((current, _, _)) if current.0 == physical => {
                 mapper.protect(virt, flags).map_err(map_errno)?;
             }
@@ -1553,6 +1635,15 @@ impl UserAddressSpace {
                     .map_err(map_errno)?;
             }
         }
+        if mapping.shared {
+            if was_writable && !writable {
+                mapping.object.writable_alias_unmapped(object_page);
+            } else if !was_writable && writable {
+                // A fault re-armed write access after a writeback revoked it; from now on a
+                // store can pass through this PTE without another fault.
+                mapping.object.writable_alias_mapped(object_page);
+            }
+        }
         if writable {
             mapping.object.mark_dirty(object_page);
         }
@@ -1560,11 +1651,36 @@ impl UserAddressSpace {
         Ok(Some((virt.data(), PAGE_SIZE)))
     }
 
-    /// Dirty pager pages touched by an unmap range, for PageOut after the address-space lock is
-    /// released.
-    pub fn collect_pager_dirty(&self, start: u64, len: u64) -> Vec<(Arc<MemObject>, u64)> {
+    /// Whether this address space has a shared writable mapping of `(object, page)`.
+    fn has_writable_pager_alias(&self, object_id: u64, page: u64) -> bool {
+        self.objects.iter().any(|mapping| {
+            if !mapping.shared || mapping.object.id() != object_id {
+                return false;
+            }
+            let first = mapping.offset / PAGE_SIZE;
+            let pages = mapping.len / PAGE_SIZE;
+            if page < first || page >= first.saturating_add(pages) {
+                return false;
+            }
+            let address = mapping
+                .start
+                .saturating_add(page.saturating_sub(first).saturating_mul(PAGE_SIZE));
+            self.vmas
+                .find(address)
+                .is_some_and(|vma| vma.prot() & (prot::WRITE as u8) != 0)
+        })
+    }
+
+    /// Dirty or writing pager pages touched by a range, for PageOut after the address-space lock
+    /// is released, plus the virtual range whose revoked write access needs a TLB flush.
+    ///
+    /// Every writable alias of each in-scope page in this address space is made read-only before
+    /// the pager reads the frame (FreeBSD `vm_object_page_remove_write` -> `pmap_remove_write`),
+    /// so a later store faults and marks the page dirty instead of passing through an existing
+    /// writable PTE unseen. The alias counter is decremented here; the fault path re-arms it.
+    pub fn collect_pager_writeback(&mut self, start: u64, len: u64) -> PagerWriteback {
         let end = start.saturating_add(len);
-        let mut dirty = Vec::new();
+        let mut targets: Vec<(Arc<MemObject>, u64)> = Vec::new();
         for mapping in &self.objects {
             if !mapping.object.is_paged() || !mapping.shared {
                 continue;
@@ -1584,13 +1700,72 @@ impl UserAddressSpace {
                 / PAGE_SIZE;
             let mut page = first;
             while page <= last {
-                if mapping.object.page_state(page) == Some(PageState::Dirty) {
-                    dirty.push((Arc::clone(&mapping.object), page));
+                let state = mapping.object.page_state(page);
+                // A page that another caller is already writing is joined only when this
+                // address space has a writable alias of it. A read-only alias (the pager server
+                // reading the frame) has nothing to write back and must not wait on the very
+                // writeback it is serving.
+                let join = match state {
+                    Some(PageState::Dirty) => true,
+                    Some(PageState::Writing) => {
+                        self.has_writable_pager_alias(mapping.object.id(), page)
+                    }
+                    _ => false,
+                };
+                if join
+                    && !targets
+                        .iter()
+                        .any(|(object, known)| object.id() == mapping.object.id() && *known == page)
+                {
+                    targets.push((Arc::clone(&mapping.object), page));
                 }
                 page = page.saturating_add(1);
             }
         }
-        dirty
+        if targets.is_empty() {
+            return (targets, None);
+        }
+        // Every alias in this address space that maps a target page, including aliases outside
+        // the requested range: they write the same frame.
+        let mut aliases: Vec<(u64, Arc<MemObject>, u64, u8)> = Vec::new();
+        for (object, page) in &targets {
+            for mapping in &self.objects {
+                if !mapping.shared || mapping.object.id() != object.id() {
+                    continue;
+                }
+                let first = mapping.offset / PAGE_SIZE;
+                let pages = mapping.len / PAGE_SIZE;
+                if *page >= first && *page < first.saturating_add(pages) {
+                    let address = mapping
+                        .start
+                        .saturating_add(page.saturating_sub(first).saturating_mul(PAGE_SIZE));
+                    let prot = self.vmas.find(address).map_or(0, |vma| vma.prot());
+                    aliases.push((address, Arc::clone(object), *page, prot));
+                }
+            }
+        }
+        let mut flush_start = u64::MAX;
+        let mut flush_end = 0u64;
+        if let Ok(mut mapper) = self.aspace.mapper() {
+            for (address, object, page, prot) in aliases {
+                let Some(virt) = VirtAddr::new(address) else {
+                    continue;
+                };
+                let Some((_, flags, _)) = mapper.translate(virt) else {
+                    continue;
+                };
+                if !flags.is_writable() {
+                    continue;
+                }
+                if mapper.protect(virt, leaf_flags(prot, false)).is_ok() {
+                    object.writable_alias_unmapped(page);
+                    flush_start = flush_start.min(address);
+                    flush_end = flush_end.max(address.saturating_add(PAGE_SIZE));
+                }
+            }
+        }
+        let flush = (flush_end > flush_start).then_some((flush_start, flush_end));
+        (targets, flush)
     }
 
     /// Count the present user pages in this address space (K449 test-only metric).
@@ -1646,17 +1821,31 @@ impl UserAddressSpace {
                             address >= *map_start && address < map_start.saturating_add(*map_len)
                         })
                         || is_capture_address(address);
-                    if let Some((physical, _, _)) = mapper.translate(virt)
+                    if let Some((physical, pte_flags, _)) = mapper.translate(virt)
                         && !in_device_range
-                        && private_frame(vma, &objects, address, physical.0)
                     {
-                        let physical = frame::PhysAddr(physical.0);
-                        if frame::is_shared(physical) {
-                            frame::release_shared(physical);
-                        } else if page_owned(vma, &objects, address, physical.0)
-                            && !defer_pinned_free(physical.0)
+                        if pte_flags.is_writable()
+                            && let Some(mapping) = objects.iter().find(|mapping| {
+                                mapping.contains(address)
+                                    && mapping.object.is_paged()
+                                    && mapping.shared
+                            })
                         {
-                            let _ = frame::free_frame(physical);
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(address.saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            mapping.object.writable_alias_unmapped(object_page);
+                        }
+                        if private_frame(vma, &objects, address, physical.0) {
+                            let physical = frame::PhysAddr(physical.0);
+                            if frame::is_shared(physical) {
+                                frame::release_shared(physical);
+                            } else if page_owned(vma, &objects, address, physical.0)
+                                && !defer_pinned_free(physical.0)
+                            {
+                                let _ = frame::free_frame(physical);
+                            }
                         }
                     }
                     page = page.saturating_add(1);

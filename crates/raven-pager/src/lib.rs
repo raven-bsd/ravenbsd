@@ -55,8 +55,10 @@ struct PageRecord {
     state: PageState,
     /// Advanced by every store. A writeback captures this value when it starts.
     dirty_generation: u64,
-    /// Generation of the writeback that currently owns the page.
+    /// Unique id of the most recent writeback operation.
     write_generation: u64,
+    /// Dirty generation captured by the writeback identified by `write_generation`.
+    write_capture: u64,
     /// Terminal result of the last writeback: true when the pager failed it.
     write_failed: bool,
     /// Writable shared PTEs that can store into this page without another dirty hook.
@@ -68,6 +70,7 @@ impl PageRecord {
         state: PageState::Absent,
         dirty_generation: 0,
         write_generation: 0,
+        write_capture: 0,
         write_failed: false,
         writable_aliases: 0,
     };
@@ -152,7 +155,7 @@ impl PagerObject {
     /// NetBSD `uvm_fault_lower_io` terminal-I/O distinction; the page-busy predicate, not the
     /// readiness predicate, decides whether a fault sleeps.
     pub fn page_in_pending(&self, page: usize) -> bool {
-        !self.ready(page)
+        self.state(page) == Some(PageState::InFlight)
     }
 
     /// True while a PageOut owns the page.
@@ -226,12 +229,15 @@ impl PagerObject {
             return false;
         };
         match record.state {
-            PageState::Present | PageState::Writing => {
+            PageState::Present => {
                 record.dirty_generation = record.dirty_generation.wrapping_add(1);
                 record.state = PageState::Dirty;
                 true
             }
-            PageState::Dirty => {
+            PageState::Dirty | PageState::Writing => {
+                // A store during writeback stays in `Writing`: the current owner keeps the page
+                // and only its terminal publication may end the operation. The newer generation
+                // makes the completion leave the page dirty.
                 record.dirty_generation = record.dirty_generation.wrapping_add(1);
                 true
             }
@@ -271,7 +277,9 @@ impl PagerObject {
             PageState::Writing | PageState::InFlight => PageOut::Wait,
             PageState::Dirty => {
                 record.state = PageState::Writing;
-                record.write_generation = record.dirty_generation;
+                record.write_generation = record.write_generation.wrapping_add(1);
+                record.write_capture = record.dirty_generation;
+                record.write_failed = false;
                 PageOut::Send(record.write_generation)
             }
         }
@@ -286,13 +294,19 @@ impl PagerObject {
         let Some(record) = self.pages.get_mut(page) else {
             return false;
         };
-        let _ = generation;
-        if record.state == PageState::Writing {
-            record.state = PageState::Present;
-            true
-        } else {
-            false
+        if record.state != PageState::Writing || record.write_generation != generation {
+            return false;
         }
+        record.write_failed = false;
+        // Clean only when no store raced this writeback and no writable alias can still store
+        // through an existing PTE unseen. Otherwise the page stays dirty for the next sync.
+        record.state =
+            if record.dirty_generation == record.write_capture && record.writable_aliases == 0 {
+                PageState::Present
+            } else {
+                PageState::Dirty
+            };
+        true
     }
 
     /// A failed writeback leaves the page dirty for a later retry.
@@ -300,13 +314,12 @@ impl PagerObject {
         let Some(record) = self.pages.get_mut(page) else {
             return false;
         };
-        let _ = generation;
-        if record.state == PageState::Writing {
-            record.state = PageState::Dirty;
-            true
-        } else {
-            false
+        if record.state != PageState::Writing || record.write_generation != generation {
+            return false;
         }
+        record.write_failed = true;
+        record.state = PageState::Dirty;
+        true
     }
 
     /// Number of dirty pages.
