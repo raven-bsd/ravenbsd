@@ -106,11 +106,11 @@ pub(crate) fn get(name: &[u8]) -> Option<&'static [u8]> {
     unsafe { table() }.getenv(name)
 }
 
-/// `secure_getenv`: the value slice; `AT_SECURE` is never set on Raven (H-7).
+/// `secure_getenv`: the value slice only for a process that is not secure (S882 L-02).
 pub(crate) fn secure(name: &[u8]) -> Option<&'static [u8]> {
     // SAFETY: one process table borrow for the call.
     let env = unsafe { table() };
-    raven_libc_stdlib::env::secure_getenv(env, name, false)
+    raven_libc_stdlib::env::secure_getenv(env, name, raven_libc_stdlib::env::at_secure())
 }
 
 /// `setenv` plus the array publication.

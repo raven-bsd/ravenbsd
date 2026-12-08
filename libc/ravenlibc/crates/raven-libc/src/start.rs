@@ -52,6 +52,16 @@ const AT_PHNUM: usize = 5;
 const AT_HWCAP: usize = 16;
 /// `AT_HWCAP2`: the second CPU feature word (C67 `getisax`).
 const AT_HWCAP2: usize = 26;
+/// `AT_SECURE`: the kernel's setuid/setgid decision (S882, audit L-02).
+const AT_SECURE: usize = 23;
+/// `AT_UID`: the real user id the kernel published (the secure-state fallback).
+const AT_UID: usize = 11;
+/// `AT_EUID`: the effective user id the kernel published.
+const AT_EUID: usize = 12;
+/// `AT_GID`: the real group id the kernel published.
+const AT_GID: usize = 13;
+/// `AT_EGID`: the effective group id the kernel published.
+const AT_EGID: usize = 14;
 /// `AT_RAVEN_FDMAP`: the mapped `RFDM` inheritance block (`PG-50`).
 const AT_RAVEN_FDMAP: usize = 0x7003;
 /// `AT_RAVEN_FDMAP_N`: the number of entries in the inheritance block.
@@ -88,6 +98,15 @@ struct StartStack {
     argv: *const *const u8,
     envp: *const *const u8,
     auxv: *const usize,
+}
+
+/// The start-stack words the secure-execution decision needs; `None` means the key is absent.
+struct SecurityAux {
+    secure: Option<bool>,
+    uid: Option<usize>,
+    euid: Option<usize>,
+    gid: Option<usize>,
+    egid: Option<usize>,
 }
 
 /// The page size from `AT_PAGESZ`, default 4096 (`C54` has no startup block yet; C61 RD-new).
@@ -278,8 +297,15 @@ pub unsafe extern "C" fn __raven_libc_start(
     // STEP 3: fill the 64-slot auxiliary table on the stack; the Raven keys use the eight
     // slots at 56..64 (`key - 0x7000 + 56`).
     let mut aux = [0usize; 64];
+    let mut security = SecurityAux {
+        secure: None,
+        uid: None,
+        euid: None,
+        gid: None,
+        egid: None,
+    };
     // SAFETY: the parser found the `(key, value)` pairs and their `(0, 0)` terminator.
-    let aux_present = unsafe { fill_auxv(stack.auxv, &mut aux) };
+    let aux_present = unsafe { fill_auxv(stack.auxv, &mut aux, &mut security) };
 
     // STEP 4: the five program-name aliases point into `argv`; no string is copied.
     // SAFETY: `argv[0]` is a NUL-terminated C8 string when `argc > 0`, and `AT_EXECFN` is one
@@ -289,6 +315,15 @@ pub unsafe extern "C" fn __raven_libc_start(
     }
 
     // STEP 5: page size, clock ticks and the random pointer, in that order.
+    // The secure-execution state is captured first: the environment is adopted lazily, but no
+    // `getenv`/`secure_getenv`/`getauxval` can run before the start path returns (S882 L-02).
+    raven_libc_stdlib::env::capture_at_secure(raven_libc_stdlib::env::secure_from_aux(
+        security.secure,
+        security.uid,
+        security.euid,
+        security.gid,
+        security.egid,
+    ));
     let pagesz = if aux_value(&aux, AT_PAGESZ) == 0 {
         4096
     } else {
@@ -535,10 +570,17 @@ unsafe fn parse_stack(sp0: *const usize) -> Option<StartStack> {
 
 /// Zero the table and copy every `(key, value)` pair the self-relocator and start need.
 ///
+/// The secure-execution keys are recorded with their presence: a published zero (`AT_UID` 0 is
+/// root, `AT_SECURE` 0 is an ordinary exec) is not the same as an absent key.
+///
 /// # Safety
 ///
 /// `auxv` must be the C8 auxiliary array terminated by `(0, 0)`.
-unsafe fn fill_auxv(auxv: *const usize, table: &mut [usize; 64]) -> usize {
+unsafe fn fill_auxv(
+    auxv: *const usize,
+    table: &mut [usize; 64],
+    security: &mut SecurityAux,
+) -> usize {
     let mut index = 0usize;
     let mut present = 0usize;
     loop {
@@ -553,6 +595,11 @@ unsafe fn fill_auxv(auxv: *const usize, table: &mut [usize; 64]) -> usize {
             AT_EXECFN => present |= 1,
             AT_HWCAP => present |= 2,
             AT_HWCAP2 => present |= 4,
+            AT_SECURE => security.secure = Some(value != 0),
+            AT_UID => security.uid = Some(value),
+            AT_EUID => security.euid = Some(value),
+            AT_GID => security.gid = Some(value),
+            AT_EGID => security.egid = Some(value),
             _ => {}
         }
         if key < table.len() {
