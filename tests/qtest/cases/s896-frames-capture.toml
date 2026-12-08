@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S896: capture frame allocation is bounded and batched. A one-page capture uses one batch, a
+# three-page capture uses one batch, a 128-page capture uses two 64-frame batches, a five-page
+# capture whose middle page disappears still allocates one batch and releases all five frames,
+# and four concurrent three-page captures conserve every frame.
+#
+# The kernel diagnostic `s896: alloc` is emitted by the batched allocator; `s896: release` is
+# emitted by the capture-frame owner. `s32: final frames=0` is the end-of-run conservation row.
+# Expectations are ordered by the serial transcript.
+
+name = "s896-frames-capture"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s896-frames-capture/build.sh"]
+initfs = "build/fixtures/s896-frames-capture/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s896-capturecheck s32-capturecheck"
+# The protected-image loader refuses to start a child without a qualified hardware seed.
+# `-cpu max` exposes RDRAND on x86-64 TCG and RNDR on the aarch64 `max` model.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s896: alloc pages=1 batches=1 frames=1 ok=true$'
+
+[[expect]]
+regex = '^s896: capture_batch_alloc one-page ok$'
+
+[[expect]]
+regex = '^s896: alloc pages=3 batches=1 frames=3 ok=true$'
+
+[[expect]]
+regex = '^s896: capture_batch_alloc three-page ok$'
+
+[[expect]]
+regex = '^s896: alloc pages=128 batches=2 frames=128 ok=true$'
+
+[[expect]]
+regex = '^s896: capture_batch_alloc 128-page ok$'
+
+[[expect]]
+regex = '^s896: alloc pages=5 batches=1 frames=5 ok=true$'
+
+[[expect]]
+regex = '^s896: release frames=5$'
+
+[[expect]]
+regex = '^s896: capture_partial_failure ok$'
+
+[[expect]]
+regex = '^s896: client ok$'
+
+[[expect]]
+regex = '^s896: capture_concurrent ok$'
+
+[[expect]]
+regex = '^s896: matrix ok$'
+
+[[expect]]
+regex = '^s32: final frames=0 free_bytes=[0-9]+$'
+
+[[forbid]]
+regex = '(?i)panic'
+
+[[forbid]]
+regex = '^s896: alloc pages=[0-9]+ batches=[0-9]+ frames=[0-9]+ ok=false$'
