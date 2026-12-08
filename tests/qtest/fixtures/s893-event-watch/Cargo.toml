@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S893 event-watch fixture. It drives the raw EVQ_* ABI, so the qtest observes the
+# per-queue registration contract and the deadline-driven timer notification directly.
+[workspace]
+
+[package]
+name = "raven-s893-event-watch"
+version = "0.1.0"
+description = "S893 event watch fixture: two queues on one source, queue-local delete, per-source notify and timer deadlines."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s893-event-watch-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
