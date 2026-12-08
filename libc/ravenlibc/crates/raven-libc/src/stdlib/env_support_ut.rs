@@ -135,6 +135,12 @@ impl EnvPlatform for FakeEnv {
     }
 
     fn reset_after_fork(&self) {
+        // Mirror of the shell child repair: retire both segments and the gate so the next
+        // publication never waits for a reader that does not exist in the child.
+        self.epoch.store(0, Ordering::Release);
+        for readers in &self.readers {
+            readers.store(0, Ordering::Release);
+        }
         self.lock.store(false, Ordering::Release);
     }
 }

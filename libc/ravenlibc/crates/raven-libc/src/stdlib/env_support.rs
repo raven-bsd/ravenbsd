@@ -328,7 +328,15 @@ impl EnvPlatform for ShellEnv {
     }
 
     fn reset_after_fork(&self) {
+        // The child has one thread: readers counted by the parent cannot still be inside a
+        // scan, and both epoch segments are retired together. The gate word is re-initialised
+        // and its one-time registration settled, so the next mutation does not wait for a
+        // writer or registrant that does not exist in the child.
+        EPOCH.store(0, Ordering::Release);
+        READERS_A.store(0, Ordering::Release);
+        READERS_B.store(0, Ordering::Release);
         GATE.store(0, Ordering::Release);
+        GATE_STATE.store(GATE_REGISTERED, Ordering::Release);
     }
 }
 

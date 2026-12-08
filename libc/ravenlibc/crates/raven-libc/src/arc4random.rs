@@ -134,10 +134,12 @@ fn with_state<R>(f: impl FnOnce(&mut Arc4Random) -> R) -> R {
 
 /// Re-initialise the generator gate in the fork child (NetBSD `arc4random_atfork_child`
 /// re-initialises the mutex instead of waiting for the thread that owned it). The child has
-/// one thread, so the inherited lock word cannot belong to a live owner.
+/// one thread, so the inherited lock word cannot belong to a live owner, and the one-time
+/// registration is settled complete rather than waiting for a registrant that is gone.
 #[cfg(any(target_os = "none", test))]
 fn settle_gate_after_fork() {
     GATE.store(0, Ordering::Release);
+    GATE_STATE.store(GATE_REGISTERED, Ordering::Release);
 }
 
 /// The child side of `fork`: wipe the inherited generator before any child draw.
