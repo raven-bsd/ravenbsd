@@ -84,8 +84,7 @@ fn map(process: &Arc<Process>, cr2: u64) -> bool {
 pub fn page_out(process: &Arc<Process>, object: &Arc<MemObject>, page: u64) -> Result<(), Errno> {
     match object.begin_page_out(page) {
         PageOut::Clean => Ok(()),
-        // MUTATION (test-only): the old false success; restored by the next commit.
-        PageOut::Wait => Ok(()),
+        PageOut::Wait => object.wait_page_out(page),
         PageOut::Send(generation) => {
             let result =
                 crate::ipc::router::pager_call(process, object, page, raven_pager::PAGE_OUT);
