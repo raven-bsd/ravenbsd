@@ -21,7 +21,7 @@ use raven_rt::entry;
 use raven_rt::pipe::pipe;
 use raven_rt::println;
 use raven_rt::sys::{
-    clock_get, map_anonymous, read, syscall3, syscall6, unmap, write,
+    clock_get, close, map_anonymous, read, syscall3, syscall6, unmap, write,
 };
 
 entry!(main);
@@ -113,6 +113,31 @@ fn expect_fault(result: Result<usize, Errno>, name: &str) -> bool {
     }
 }
 
+/// Run one `copy_from_user` fault case on a fresh pipe whose ring offset is zero.
+fn fault_write(source: &[u8], name: &str) -> Result<bool, Errno> {
+    let (reader, writer) = pipe()?;
+    let result = write(writer, source);
+    let _ = close(reader);
+    let _ = close(writer);
+    Ok(expect_fault(result, name))
+}
+
+/// Run one `copy_to_user` fault case on a fresh pipe whose ring offset is zero.
+fn fault_read(fill: &[u8], destination: &mut [u8], name: &str) -> Result<bool, Errno> {
+    if fill.len() != destination.len() {
+        return Err(Errno::EINVAL);
+    }
+    let (reader, writer) = pipe()?;
+    let result = match write(writer, fill) {
+        Ok(written) if written == fill.len() => read(reader, destination),
+        Ok(_) => Err(Errno::EIO),
+        Err(error) => Err(error),
+    };
+    let _ = close(reader);
+    let _ = close(writer);
+    Ok(expect_fault(result, name))
+}
+
 fn main(_args: raven_rt::Args) -> i32 {
     match run() {
         Ok(code) => code,
@@ -129,19 +154,17 @@ fn run() -> Result<i32, Errno> {
     let good_base = map_anonymous(2 * PAGE)?;
     let bad_src_base = map_anonymous(2 * PAGE)?;
     let bad_dst_base = map_anonymous(2 * PAGE)?;
-    let drain_base = map_anonymous(2 * PAGE)?;
     let prot_base = map_anonymous(PAGE)?;
 
     // SAFETY: every pointer is a distinct live anonymous mapping of at least the slice length;
     // the PROT_NONE page is not dereferenced from Rust.
-    let (src_map, dst_map, good, bad_src, bad_dst, drain, prot_page) = unsafe {
+    let (src_map, dst_map, good, bad_src, bad_dst, prot_page) = unsafe {
         (
             core::slice::from_raw_parts_mut(src_base as *mut u8, COPY_PAGES * PAGE),
             core::slice::from_raw_parts_mut(dst_base as *mut u8, COPY_PAGES * PAGE),
             core::slice::from_raw_parts_mut(good_base as *mut u8, 2 * PAGE),
             core::slice::from_raw_parts_mut(bad_src_base as *mut u8, 2 * PAGE),
             core::slice::from_raw_parts_mut(bad_dst_base as *mut u8, 2 * PAGE),
-            core::slice::from_raw_parts_mut(drain_base as *mut u8, 2 * PAGE),
             core::slice::from_raw_parts_mut(prot_base as *mut u8, PAGE),
         )
     };
@@ -206,45 +229,27 @@ fn run() -> Result<i32, Errno> {
     }
     println!("s895: boundary ok");
 
-    // copy_from_user faults: the second page of `bad_src` is unmapped, so a 8192-byte copy
-    // faults inside the bulk loop and a 4103-byte copy faults inside the 7-byte tail.
+    // Each fault case uses a fresh pipe: the ring offset starts at zero, so the kernel-side
+    // pointer is 8-aligned and the copy takes the bulk or tail path under test. An odd-length
+    // copy on a shared ring would leave it misaligned and silently select the byte path.
     let bad_src_second = bad_src_base + PAGE;
     unmap(Handle::SELF_PROC, bad_src_second, PAGE)?;
-    let bulk_read = write(writer, &bad_src[..2 * PAGE]);
-    if !expect_fault(bulk_read, "bulk-read") {
+    let bad_dst_second = bad_dst_base + PAGE;
+    unmap(Handle::SELF_PROC, bad_dst_second, PAGE)?;
+
+    // copy_from_user: 8192 faults in the bulk loop, 4103 faults in the 7-byte tail.
+    if !fault_write(&bad_src[..2 * PAGE], "bulk-read")? {
         return Ok(1);
     }
-    let tail_read = write(writer, &bad_src[..PAGE + 7]);
-    if !expect_fault(tail_read, "tail-read") {
+    if !fault_write(&bad_src[..PAGE + 7], "tail-read")? {
         return Ok(1);
     }
 
-    // copy_to_user faults: the second page of `bad_dst` is unmapped. A faulting read leaves the
-    // queued bytes in the ring, so each case drains them before the next one.
-    let bad_dst_second = bad_dst_base + PAGE;
-    unmap(Handle::SELF_PROC, bad_dst_second, PAGE)?;
-    if write(writer, &good[..2 * PAGE])? != 2 * PAGE {
-        println!("s895: fail fill pipe");
+    // copy_to_user: the same two shapes into the unmapped second page of `bad_dst`.
+    if !fault_read(&good[..2 * PAGE], &mut bad_dst[..2 * PAGE], "bulk-write")? {
         return Ok(1);
     }
-    let bulk_write = read(reader, &mut bad_dst[..2 * PAGE]);
-    if !expect_fault(bulk_write, "bulk-write") {
-        return Ok(1);
-    }
-    if read(reader, &mut drain[..2 * PAGE])? != 2 * PAGE {
-        println!("s895: fail drain bulk");
-        return Ok(1);
-    }
-    if write(writer, &good[..PAGE + 7])? != PAGE + 7 {
-        println!("s895: fail fill pipe");
-        return Ok(1);
-    }
-    let tail_write = read(reader, &mut bad_dst[..PAGE + 7]);
-    if !expect_fault(tail_write, "tail-write") {
-        return Ok(1);
-    }
-    if read(reader, &mut drain[..PAGE + 7])? != PAGE + 7 {
-        println!("s895: fail drain tail");
+    if !fault_read(&good[..PAGE + 7], &mut bad_dst[..PAGE + 7], "tail-write")? {
         return Ok(1);
     }
 
@@ -264,28 +269,22 @@ fn run() -> Result<i32, Errno> {
         println!("s895: fail protect");
         return Ok(1);
     }
-    let prot_read = write(writer, &prot_page[..PAGE]);
-    if !expect_fault(prot_read, "prot-none-read") {
+    if !fault_write(&prot_page[..PAGE], "prot-none-read")? {
         return Ok(1);
     }
-    if write(writer, &good[..PAGE])? != PAGE {
-        println!("s895: fail fill pipe");
-        return Ok(1);
-    }
-    let prot_write = read(reader, &mut prot_page[..PAGE]);
-    if !expect_fault(prot_write, "prot-none-write") {
-        return Ok(1);
-    }
-    if read(reader, &mut drain[..PAGE])? != PAGE {
-        println!("s895: fail drain prot");
+    if !fault_read(&good[..PAGE], &mut prot_page[..PAGE], "prot-none-write")? {
         return Ok(1);
     }
 
     // Invalid user range rejected before any access.
+    let (invalid_reader, invalid_writer) = pipe()?;
     // SAFETY: the WRITE syscall takes scalar arguments only; the pointer is deliberately outside
     // the user window and the kernel rejects it with EFAULT.
-    let invalid = unsafe { syscall3(Syscall::WRITE as usize, writer.0 as usize, 0x1, 16) };
-    if !expect_fault(Errno::from_ret(invalid), "invalid-range") {
+    let invalid = unsafe { syscall3(Syscall::WRITE as usize, invalid_writer.0 as usize, 0x1, 16) };
+    let invalid_ok = expect_fault(Errno::from_ret(invalid), "invalid-range");
+    let _ = close(invalid_reader);
+    let _ = close(invalid_writer);
+    if !invalid_ok {
         return Ok(1);
     }
 
@@ -304,7 +303,7 @@ fn run() -> Result<i32, Errno> {
 
     // Cheap padding copies force the periodic kernel histogram line out after the workload.
     for _ in 0..PADDING {
-        roundtrip(writer, reader, &good[..8], &mut drain[..8])?;
+        roundtrip(writer, reader, &good[..8], &mut dst_map[..8])?;
     }
 
     let keep = !cfg!(target_arch = "aarch64") || ratio_milli >= RATIO_MIN_MILLI;
