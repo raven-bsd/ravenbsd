@@ -29,28 +29,7 @@ impl PageProvider for Pages {
     }
 
     fn map_pages(&self, len: usize, align: usize, prot: u8) -> Option<usize> {
-        let mapped = SysPageProvider::new().map_pages(len, align, prot);
-        if mapped.is_none() {
-            let _ = raven_libc_sys::sys::debug_write(b"S898: provider-none\n");
-            let retry = raven_libc_sys::sys::map(
-                raven_abi::types::Handle::SELF_PROC,
-                raven_abi::types::Handle::NONE,
-                0,
-                0,
-                len,
-                u32::from(prot),
-                0,
-            );
-            match retry {
-                Ok(_) => {
-                    let _ = raven_libc_sys::sys::debug_write(b"S898: retry-ok\n");
-                }
-                Err(_) => {
-                    let _ = raven_libc_sys::sys::debug_write(b"S898: retry-fail\n");
-                }
-            }
-        }
-        mapped
+        SysPageProvider::new().map_pages(len, align, prot)
     }
 
     fn map_exact(&self, hint: usize, len: usize) -> Option<usize> {

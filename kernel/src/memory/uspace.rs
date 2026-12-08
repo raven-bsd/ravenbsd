@@ -603,13 +603,6 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            crate::kprintln!(
-                "s898-map-anon: vaddr={:#x} len={} error={:?} free={}",
-                vaddr,
-                len,
-                error,
-                crate::memory::frame::stats().free_bytes
-            );
             self.rollback_anonymous(vaddr, mapped);
             let _ = self.vmas.remove(vaddr, len);
             return Err(error);
