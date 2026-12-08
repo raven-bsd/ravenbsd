@@ -178,42 +178,29 @@ pub fn fork<K: ThreadKernel>(kernel: &K) -> Result<i32, Errno> {
 
 /// `_Fork`: fork without the user handlers.
 ///
+/// The raw path takes no atfork handler lock and no cooperative lock, so it is usable from an
+/// asynchronous signal handler whose interrupted thread may own one of them.
+///
 /// # Errors
 ///
-/// `ENOSYS` without PG-45.
+/// `ENOSYS` without PG-45 and the kernel's fork error.
 pub fn fork_raw<K: ThreadKernel>(kernel: &K) -> Result<i32, Errno> {
     if !kernel.caps().proc_fork {
         return Err(ENOSYS);
     }
-    let old_mask = sigmask::block_app_sigs(kernel);
-    let multi = LIBC.threads() > 1;
-    if multi {
-        take_locks(kernel);
-        list::lock(kernel);
-    }
-    let result = kernel.fork_process();
-    match result {
+    fork_prepare_raw(kernel);
+    match kernel.fork_process() {
         Ok(0) => {
-            store_zero_all();
-            list::reset_for_fork_child();
-            LIBC.set_threads(1);
-            LIBC.set_need_locks(0);
+            fork_child(kernel);
+            fork_child_after_raw(kernel);
             Ok(0)
         }
         Ok(pid) => {
-            if multi {
-                list::unlock(kernel);
-                release_locks(kernel);
-            }
-            sigmask::restore_sigs(kernel, old_mask);
+            fork_parent_raw(kernel);
             Ok(pid)
         }
         Err(error) => {
-            if multi {
-                list::unlock(kernel);
-                release_locks(kernel);
-            }
-            sigmask::restore_sigs(kernel, old_mask);
+            fork_parent_raw(kernel);
             Err(error)
         }
     }
@@ -233,18 +220,22 @@ pub fn fork_prepare<K: ThreadKernel>(kernel: &K) {
     fork_prepare_impl(kernel, true);
 }
 
-/// The raw `_Fork` prologue: the same lock and signal preparation with no prepare handlers.
+/// The raw `_Fork` prologue: block application signals only.
+///
+/// FreeBSD `_Fork` returns from `__sys_fork` without entering the libc atfork sequence; the raw
+/// path here likewise takes no handler lock and no cooperative lock, so it cannot wait for a
+/// thread that owned one when a signal interrupted it.
 pub fn fork_prepare_raw<K: ThreadKernel>(kernel: &K) {
     fork_prepare_impl(kernel, false);
 }
 
 fn fork_prepare_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
-    atfork::lock_handlers(kernel);
     if handlers {
+        atfork::lock_handlers(kernel);
         atfork::run_prepare();
     }
     let old_mask = sigmask::block_app_sigs(kernel);
-    let multi = LIBC.threads() > 1;
+    let multi = handlers && LIBC.threads() > 1;
     FORK_OLD_MASK.store(old_mask, Ordering::Release);
     FORK_MULTI.store(multi, Ordering::Release);
     if multi {
@@ -274,8 +265,8 @@ fn fork_parent_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
     sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
     if handlers {
         atfork::run_after(false);
+        atfork::unlock_handlers(kernel);
     }
-    atfork::unlock_handlers(kernel);
 }
 
 /// Repair the child's thread bookkeeping before its atfork child handlers run.
@@ -316,7 +307,7 @@ pub fn fork_child_after_raw<K: ThreadKernel>(kernel: &K) {
 fn fork_child_after_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
     if handlers {
         atfork::run_after(true);
+        atfork::unlock_handlers(kernel);
     }
-    atfork::unlock_handlers(kernel);
     sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
 }
