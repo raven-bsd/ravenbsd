@@ -1110,10 +1110,7 @@ fn verified_image_steps(
         let Ok(plan) = raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy) else {
             continue;
         };
-        let steps: Vec<MapStep> = plan
-            // MUTATION: keep only the executable pages, leaving data/BSS with the caller object.
-            .filter(|step| step.prot & (prot::EXEC as u8) != 0)
-            .collect();
+        let steps: Vec<MapStep> = plan.collect();
         if steps.is_empty() {
             continue;
         }
