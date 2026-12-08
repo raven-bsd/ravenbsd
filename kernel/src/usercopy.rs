@@ -111,7 +111,10 @@ fn record_copy(length: usize, shape: Option<&CopyShape>) {
     if !histogram_enabled() {
         return;
     }
-    let calls = HISTOGRAM.calls.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+    let calls = HISTOGRAM
+        .calls
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
     if let Some(slot) = HISTOGRAM.buckets.get(histogram_bucket(length)) {
         slot.fetch_add(1, Ordering::Relaxed);
     }
@@ -401,10 +404,10 @@ pub fn copy_from_user(destination: &mut [u8], source: UserSlice) -> Result<(), E
             return Err(Errno::EFAULT);
         }
     }
+    let mut shape = CopyShape::default();
     // SAFETY: the range was validated by `UserSlice` and the x86-64 leaf check above; the
     // assembly routine can still fault on a missing user page, in which case the fixup table
     // redirects it to `copy_from_user_fault`.
-    let mut shape = CopyShape::default();
     let result = unsafe {
         copy_from_user_asm(
             destination.as_mut_ptr(),
@@ -429,9 +432,9 @@ pub fn copy_to_user(destination: UserSlice, source: &[u8]) -> Result<(), Errno> 
     if source.is_empty() {
         return Ok(());
     }
+    let mut shape = CopyShape::default();
     // SAFETY: the destination range was validated by `UserSlice`; the write can fault and is
     // redirected by the fixup table to `copy_to_user_fault`.
-    let mut shape = CopyShape::default();
     let result = unsafe {
         copy_to_user_asm(
             destination.address() as *mut u8,
