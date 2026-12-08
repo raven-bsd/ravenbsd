@@ -1019,8 +1019,7 @@ impl ExecAuthority {
             }
             return Err(Errno::EPERM);
         }
-        // MUTATION (R12): accept any address inside the sealed image.
-        if self.authorizes_entry(entry) {
+        if entry == self.image.entry {
             Ok(())
         } else {
             Err(Errno::EPERM)
