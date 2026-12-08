@@ -6,8 +6,9 @@
 //! The first fault on an absent page owns one PageIn request; later faults wait on the object's
 //! page queue. The supplied page is mapped after the wait. PageOut is the symmetric writeback used
 //! by unmap; the pager reads the object frame itself (it holds the object handle).
-
-#![cfg(target_arch = "x86_64")]
+//!
+//! Both architectures share this state machine; the fault entry keeps each architecture's
+//! exception and lock rules.
 
 use core::sync::atomic::Ordering;
 
