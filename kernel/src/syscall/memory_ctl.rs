@@ -290,25 +290,19 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
     deferred.finish();
-    #[cfg(target_arch = "x86_64")]
     if let Some((start, end)) = flush {
         // Alias pages outside the unmapped range were revoked too; the deferred flush only
         // covered this range.
         let _ = crate::sched::smp::shootdown::flush_range(start, end.saturating_sub(start));
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = flush;
     crate::syscall::futex::remove_private_range(target.id, addr, addr.saturating_add(len));
     if let Some((object, start, end)) = shared_range {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
     }
     // C18: the address-space lock is released before the pager IPC wait.
-    #[cfg(target_arch = "x86_64")]
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = dirty;
     Ok(0)
 }
 
@@ -337,18 +331,12 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
     };
     // C18: the address-space lock is released before the pager IPC wait. The write-protect is
     // published to every CPU before the pager reads the frame.
-    #[cfg(target_arch = "x86_64")]
     if let Some((start, end)) = flush {
         let _ = crate::sched::smp::shootdown::flush_range(start, end.saturating_sub(start));
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = flush;
-    #[cfg(target_arch = "x86_64")]
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = dirty;
     Ok(0)
 }
 
