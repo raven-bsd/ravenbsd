@@ -4613,15 +4613,12 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
             }
             true
         }
-        #[cfg(target_arch = "x86_64")]
         Err(crate::memory::uspace::FaultError::Pager(fault)) => {
             crate::sched::smp::percpu::note_page_fault_phase(6);
             let resolved = crate::memory::pager::service(&process, fault);
             crate::sched::smp::percpu::note_page_fault_phase(7);
             resolved
         }
-        #[cfg(not(target_arch = "x86_64"))]
-        Err(crate::memory::uspace::FaultError::Pager(_)) => false,
         Err(crate::memory::uspace::FaultError::Errno(_)) => false,
     }
 }
