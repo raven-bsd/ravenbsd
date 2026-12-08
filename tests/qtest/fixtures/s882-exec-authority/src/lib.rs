@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! S882 privileged-execution authority qtest fixture.
+//!
+//! `/init` drops to uid/gid 1000 and drives the native syscalls the userspace spawner uses.
+//! R01 checks that a setuid transition seals the construction authority: neither a new
+//! executable mapping nor a thread can be added after `PROC_EXEC_CRED`. R02 checks that the
+//! legitimate `spawn_file` path still applies setuid/setgid, honours `nosuid` and runs an
+//! ordinary image. R03 checks that every refused transition leaves the target un-elevated.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+
+use raven_abi::errno::Errno;
+use raven_abi::types::{Handle, map, prot};
+use raven_initfs::Initfs;
+use raven_proto_fs::OpenFlags;
+use raven_rt::println;
+use raven_rt::spawn::{
+    RtSys, SpawnError, SpawnOptions, Sys, close_handle, pid_for_handle, spawn, spawn_file,
+    wait_process,
+};
+use raven_scheme::Client;
+
+const INITFS: &str = "/sbin/initfsd";
+const FAKE: &str = "/sbin/fake";
+const CHILD: &str = "/bin/child";
+const SETUID_CHILD: &str = "/bin/child-4755";
+const SETGID_CHILD: &str = "/bin/child-2755";
+const NOEXEC_CHILD: &str = "/bin/child-0644";
+const FAKE_SCHEME: &str = "evil";
+
+const UID: u32 = 1000;
+const GID: u32 = 1000;
+const PAGE: usize = 4096;
+
+/// A page in the fixture's own image is not available before the child maps one; keep the
+/// authorized, refused and stack ranges far from the spawner bases (`0x1000_0000_0000` and
+/// `0x2000_0000_0000`) and the top-of-user-space stack and signal page.
+const AUTHORIZED: usize = 0x0000_5000_0000;
+const REFUSED: usize = 0x0000_5002_0000;
+const STACK: usize = 0x0000_5004_0000;
+
+/// Raw `proc_pid_info(pid, out, count)`.
+const PROC_PID_INFO: usize = 0x3A;
+/// Raw `proc_self_info(out, count)`.
+const PROC_SELF_INFO: usize = 0x35;
+/// Raw `proc_setcred_ex(which, a, b, c, groups, count)`.
+const PROC_SETCRED_EX: usize = 0x3B;
+
+/// An endless loop: the refused-code payload the test would run if the seal failed.
+#[cfg(target_arch = "x86_64")]
+const LOOP_CODE: &[u8] = &[0xEB, 0xFE];
+#[cfg(target_arch = "aarch64")]
+const LOOP_CODE: &[u8] = &[0x00, 0x00, 0x00, 0x14];
+
+/// `/init` entry.
+pub fn init(args: raven_rt::Args) -> i32 {
+    if args.get(1) == Some("row") {
+        return child_row(&args);
+    }
+    match run() {
+        Ok(()) => {
+            println!("s882: ok");
+            0
+        }
+        Err(step) => {
+            println!("s882: fail {step}");
+            1
+        }
+    }
+}
+
+/// The spawned child reports the credentials the kernel installed for its image.
+fn child_row(args: &raven_rt::Args) -> i32 {
+    let label = args.get(2).unwrap_or("?");
+    let mut words = [0u64; 8];
+    // SAFETY: PROC_SELF_INFO writes eight u64 identity words into the live array.
+    let raw = unsafe { raven_rt::sys::syscall3(PROC_SELF_INFO, words.as_mut_ptr() as usize, 8, 0) };
+    if let Err(error) = Errno::from_ret(raw) {
+        println!("s882-child: fail self-info {error:?}");
+        return 1;
+    }
+    println!(
+        "s882-child: label={label} uid={} euid={} gid={} egid={}",
+        words[4], words[5], words[6], words[7]
+    );
+    0
+}
+
+fn run() -> Result<(), &'static str> {
+    let initfs = raven_rt::map_initfs().map_err(|_| "initfs map")?;
+    let initfs = Initfs::parse(initfs).map_err(|_| "initfs parse")?;
+    start_initfsd(&initfs)?;
+    setcred(5, GID)?;
+    setcred(1, UID)?;
+    println!("s882: services ok");
+
+    r01_exec_cred_seals_construction_authority()?;
+    println!("s882: r01 ok");
+    r02_exec_cred_applies_authorized_transition()?;
+    println!("s882: r02 ok");
+    r03_failure_leaves_target_unchanged()?;
+    println!("s882: r03 ok");
+    Ok(())
+}
+
+/// R01: after a setuid transition the caller cannot add executable content or a thread.
+fn r01_exec_cred_seals_construction_authority() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r01 create")?;
+    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r01 image")?;
+    let file = open_initfs(SETUID_CHILD)?;
+    sys.exec_cred(child, file, false)
+        .map_err(|_| "r01 exec_cred")?;
+    let _ = Client::new().close(file);
+    let (euid, egid) = child_ids(child).map_err(|_| "r01 ids")?;
+    if (euid, egid) != (0, GID) {
+        let _ = terminate(child);
+        return Err("r01 not elevated");
+    }
+
+    // The image is trusted and mapped, so the only way to make the refused range executable is
+    // a second mapping of a different executable object.
+    match sys.map(
+        child,
+        Handle::INITFS,
+        0,
+        REFUSED,
+        PAGE,
+        map::pack(prot::READ | prot::EXEC, map::FIXED),
+    ) {
+        Ok(_) => {
+            let _ = terminate(child);
+            return Err("r01 executable map allowed");
+        }
+        Err(Errno::EPERM) => {}
+        Err(_) => {
+            let _ = terminate(child);
+            return Err("r01 map error");
+        }
+    }
+    // A thread may not start outside the authorized image even while the target is threadless.
+    map_stack(&mut sys, child).map_err(|_| "r01 stack")?;
+    match sys.thread_create(child, REFUSED, STACK + PAGE, 0) {
+        Ok(thread) => {
+            let _ = close_handle(thread.0);
+            let _ = terminate(child);
+            return Err("r01 thread start allowed");
+        }
+        Err(Errno::EPERM) => {}
+        Err(_) => {
+            let _ = terminate(child);
+            return Err("r01 thread error");
+        }
+    }
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+    Ok(())
+}
+
+/// R02: the legitimate file-image spawn still applies setuid/setgid, honours `nosuid` and runs
+/// an ordinary image.
+fn r02_exec_cred_applies_authorized_transition() -> Result<(), &'static str> {
+    run_child("plain", CHILD, false)?;
+    run_child("setuid", SETUID_CHILD, false)?;
+    run_child("setgid", SETGID_CHILD, false)?;
+    run_child("nosuid", SETUID_CHILD, true)?;
+    Ok(())
+}
+
+/// R03: a refused transition leaves the target un-elevated, including a target that already has
+/// a thread.
+fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+
+    // A file the caller may not execute: refused before any credential change.
+    let child = sys.proc_create().map_err(|_| "r03 create")?;
+    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 image")?;
+    let file = open_initfs(NOEXEC_CHILD)?;
+    if sys.exec_cred(child, file, false) != Err(Errno::EACCES) {
+        let _ = Client::new().close(file);
+        let _ = terminate(child);
+        return Err("r03 0644 accepted");
+    }
+    let _ = Client::new().close(file);
+    expect_unprivileged(child)?;
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+
+    // A hostile scheme reports 04755 uid 0; the metadata is not authority for root.
+    start_fake()?;
+    let child = sys.proc_create().map_err(|_| "r03 fake create")?;
+    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 fake image")?;
+    let file = Client::new()
+        .open(&format!("{FAKE_SCHEME}:child"), u32::from(OpenFlags::READ.to_wire()))
+        .map_err(|_| "r03 fake open")?;
+    if sys.exec_cred(child, file, false) != Err(Errno::EPERM) {
+        let _ = Client::new().close(file);
+        let _ = terminate(child);
+        return Err("r03 untrusted accepted");
+    }
+    let _ = Client::new().close(file);
+    expect_unprivileged(child)?;
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+
+    // A non-regular file is refused before the credential transition.
+    let child = sys.proc_create().map_err(|_| "r03 dir create")?;
+    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 dir image")?;
+    let file = Client::new()
+        .open(&format!("{FAKE_SCHEME}:dir"), u32::from(OpenFlags::READ.to_wire()))
+        .map_err(|_| "r03 dir open")?;
+    if sys.exec_cred(child, file, false) != Err(Errno::EACCES) {
+        let _ = Client::new().close(file);
+        let _ = terminate(child);
+        return Err("r03 non-regular accepted");
+    }
+    let _ = Client::new().close(file);
+    expect_unprivileged(child)?;
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+
+    // A thread created before the transition makes the transition refuse; the target is not
+    // elevated. The state lock makes the threadless check and the seal one atomic step.
+    let child = sys.proc_create().map_err(|_| "r03 race create")?;
+    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 race image")?;
+    map_stack(&mut sys, child).map_err(|_| "r03 race stack")?;
+    let thread = sys
+        .thread_create(child, AUTHORIZED, STACK + PAGE, 0)
+        .map_err(|_| "r03 race thread")?;
+    let file = open_initfs(SETUID_CHILD)?;
+    let transition = sys.exec_cred(child, file, false);
+    let _ = Client::new().close(file);
+    let _ = close_handle(thread.0);
+    if transition != Err(Errno::EINVAL) {
+        let _ = terminate(child);
+        return Err("r03 racing transition accepted");
+    }
+    expect_unprivileged(child)?;
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+    Ok(())
+}
+
+fn run_child(label: &str, path: &str, nosuid: bool) -> Result<(), &'static str> {
+    let client = Client::new();
+    let file = client
+        .open(&format!("initfs:{path}"), u32::from(OpenFlags::READ.to_wire()))
+        .map_err(|_| "child open")?;
+    let args = [path, "row", label];
+    let child = spawn_file(
+        file,
+        path,
+        &SpawnOptions {
+            args: &args,
+            env: &[],
+        },
+        nosuid,
+    );
+    let _ = client.close(file);
+    let child = child.map_err(|_| "child spawn")?;
+    match wait_process(child.0) {
+        Ok(0) => Ok(()),
+        _ => Err("child wait"),
+    }
+}
+
+fn start_initfsd(initfs: &Initfs<'_>) -> Result<(), &'static str> {
+    spawn(initfs, INITFS, &SpawnOptions { args: &[], env: &[] }).map_err(|_| "initfsd spawn")?;
+    let mut attempt = 0usize;
+    while attempt < 3000 {
+        if Client::new()
+            .open("initfs:", u32::from(OpenFlags::READ.to_wire()))
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let _ = raven_rt::nanosleep(10_000_000);
+        attempt = attempt.saturating_add(1);
+    }
+    Err("initfsd timeout")
+}
+
+fn start_fake() -> Result<(), &'static str> {
+    let initfs = raven_rt::map_initfs().map_err(|_| "fake initfs")?;
+    let initfs = Initfs::parse(initfs).map_err(|_| "fake parse")?;
+    spawn(&initfs, FAKE, &SpawnOptions { args: &[], env: &[] }).map_err(|_| "fake spawn")?;
+    let mut attempt = 0usize;
+    while attempt < 3000 {
+        let client = Client::new();
+        if let Ok(handle) =
+            client.open(&format!("{FAKE_SCHEME}:child"), u32::from(OpenFlags::READ.to_wire()))
+        {
+            let _ = client.close(handle);
+            return Ok(());
+        }
+        let _ = raven_rt::nanosleep(10_000_000);
+        attempt = attempt.saturating_add(1);
+    }
+    Err("fake timeout")
+}
+
+/// Map a read-execute image page at `address` in `child` and fill it with the loop payload.
+fn establish_image(sys: &mut RtSys, child: Handle, address: usize) -> Result<(), SpawnError> {
+    let object = sys.memobj_create(PAGE).map_err(SpawnError::Sys)?;
+    let scratch = sys
+        .map(
+            Handle::SELF_PROC,
+            object,
+            0,
+            0,
+            PAGE,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(SpawnError::Sys)?;
+    raven_rt::sys::copy_to_mapping(scratch, LOOP_CODE);
+    sys.unmap(Handle::SELF_PROC, scratch, PAGE)
+        .map_err(SpawnError::Sys)?;
+    sys.map(
+        child,
+        object,
+        0,
+        address,
+        PAGE,
+        map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED),
+    )
+    .map_err(SpawnError::Sys)?;
+    sys.handle_close(object).map_err(SpawnError::Sys)?;
+    sys.protect(child, address, PAGE, (prot::READ | prot::EXEC) as u8)
+        .map_err(SpawnError::Sys)
+}
+
+fn map_stack(sys: &mut RtSys, child: Handle) -> Result<(), SpawnError> {
+    sys.map(
+        child,
+        Handle::NONE,
+        0,
+        STACK,
+        PAGE,
+        map::pack(prot::READ | prot::WRITE, map::FIXED),
+    )
+    .map(|_| ())
+    .map_err(SpawnError::Sys)
+}
+
+fn open_initfs(path: &str) -> Result<Handle, &'static str> {
+    Client::new()
+        .open(&format!("initfs:{path}"), u32::from(OpenFlags::READ.to_wire()))
+        .map_err(|_| "initfs open")
+}
+
+fn child_ids(handle: Handle) -> Result<(u32, u32), Errno> {
+    let pid = pid_for_handle(handle.0)?;
+    let pid = usize::try_from(pid).map_err(|_| Errno::EINVAL)?;
+    let mut words = [0u64; 8];
+    // SAFETY: PROC_PID_INFO writes at most eight u64 identity words into the live array.
+    let raw = unsafe { raven_rt::sys::syscall3(PROC_PID_INFO, pid, words.as_mut_ptr() as usize, 8) };
+    Errno::from_ret(raw)?;
+    let euid = u32::try_from(words[5]).unwrap_or(u32::MAX);
+    let egid = u32::try_from(words[7]).unwrap_or(u32::MAX);
+    Ok((euid, egid))
+}
+
+fn expect_unprivileged(child: Handle) -> Result<(), &'static str> {
+    let (euid, egid) = child_ids(child).map_err(|_| "failed ids")?;
+    if (euid, egid) != (UID, GID) {
+        return Err("failed transition elevated");
+    }
+    Ok(())
+}
+
+fn terminate(child: Handle) -> Result<(), Errno> {
+    // SAFETY: PROC_TERMINATE takes a scalar handle and exit code; the handle carries SIGNAL.
+    let raw = unsafe {
+        raven_rt::sys::syscall2(
+            raven_abi::syscall::Syscall::PROC_TERMINATE as usize,
+            child.0 as usize,
+            0,
+        )
+    };
+    Errno::from_ret(raw).map(|_| ())
+}
+
+fn setcred(which: usize, value: u32) -> Result<(), &'static str> {
+    // SAFETY: PROC_SETCRED_EX takes scalar selector/value words; unused words are zero.
+    let raw = unsafe {
+        raven_rt::sys::syscall6(PROC_SETCRED_EX, which, value as usize, 0, 0, 0, 0)
+    };
+    Errno::from_ret(raw).map(|_| ()).map_err(|_| "setcred")
+}
