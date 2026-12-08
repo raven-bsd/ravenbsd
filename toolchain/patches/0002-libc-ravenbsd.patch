@@ -120397,10 +120397,10 @@ index 00000000..150dc435
 +}
 diff --git a/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
 new file mode 100644
-index 0000000..86595b52c3d59e58ba4357d58967bc70d4c7a868
+index 0000000..057d01e5cf69361ed4ee9f577893ea8e099f0588
 --- /dev/null
 +++ b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
-@@ -0,0 +1,2934 @@
+@@ -0,0 +1,2951 @@
 +use crate::prelude::*;
 +
 +pub type wchar_t = i32;
@@ -120513,10 +120513,10 @@ index 0000000..86595b52c3d59e58ba4357d58967bc70d4c7a868
 +        pub dli_saddr: *mut c_void,
 +    }
 +
++    #[cfg_attr(target_arch = "x86_64", repr(packed))]
 +    pub struct epoll_event {
 +        pub events: u32,
 +        pub u64: u64,
-+        pub _pad: u64,
 +    }
 +
 +    pub struct kevent {
@@ -120909,6 +120909,23 @@ index 0000000..86595b52c3d59e58ba4357d58967bc70d4c7a868
 +        pub rtm_rmx: rt_metrics,
 +    }
 +}
++
++// `struct epoll_event` is the C record: `events` at 0 and `data.u64` at 4 in the packed
++// x86_64 layout (12-byte total), naturally aligned at 8 elsewhere (16-byte total). The
++// release shell's mio/tokio waker token is either read back at the C offset or the whole
++// I/O driver dispatches a junk token, so each target build measures the record here.
++#[cfg(target_arch = "x86_64")]
++const _: () = assert!(
++    core::mem::size_of::<epoll_event>() == 12
++        && core::mem::align_of::<epoll_event>() == 1
++        && core::mem::offset_of!(epoll_event, u64) == 4
++);
++#[cfg(not(target_arch = "x86_64"))]
++const _: () = assert!(
++    core::mem::size_of::<epoll_event>() == 16
++        && core::mem::align_of::<epoll_event>() == 8
++        && core::mem::offset_of!(epoll_event, u64) == 8
++);
 +
 +s_no_extra_traits! {
 +    pub union __c_anonymous_ifr_ifru {

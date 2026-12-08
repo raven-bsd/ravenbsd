@@ -77,8 +77,6 @@ impl Selector {
         let mut event = libc::epoll_event {
             events: interests_to_epoll(interests),
             u64: usize::from(token) as u64,
-            #[cfg(any(target_os = "redox", target_os = "ravenbsd"))]
-            _pad: 0,
         };
 
         let ep = self.ep.as_raw_fd();
@@ -90,8 +88,6 @@ impl Selector {
         let mut event = libc::epoll_event {
             events: interests_to_epoll(interests),
             u64: usize::from(token) as u64,
-            #[cfg(any(target_os = "redox", target_os = "ravenbsd"))]
-            _pad: 0,
         };
 
         let ep = self.ep.as_raw_fd();

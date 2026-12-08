@@ -141,6 +141,10 @@ pub fn struct_declaration(text: &str, name: &str) -> Option<String> {
     let start = text.find(&needle)?;
     let lines: Vec<&str> = text[..start].lines().collect();
     let mut first = lines.len();
+    // `start` points at `pub`; the prefix ends with the indentation line before it.
+    if first > 0 && lines[first - 1].trim().is_empty() {
+        first -= 1;
+    }
     while first > 0 && lines[first - 1].trim_start().starts_with("#[") {
         first -= 1;
     }
