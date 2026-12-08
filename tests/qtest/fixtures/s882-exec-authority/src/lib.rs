@@ -4,10 +4,13 @@
 //! S882 privileged-execution authority qtest fixture.
 //!
 //! `/init` drops to uid/gid 1000 and drives the native syscalls the userspace spawner uses.
-//! R01 checks that a setuid transition seals the construction authority: neither a new
-//! executable mapping nor a thread can be added after `PROC_EXEC_CRED`. R02 checks that the
-//! legitimate `spawn_file` path still applies setuid/setgid, honours `nosuid` and runs an
-//! ordinary image. R03 checks that every refused transition leaves the target un-elevated.
+//! R01 checks that a setuid transition on a real file image seals the construction authority:
+//! neither a new executable mapping nor a thread can be added after `PROC_EXEC_CRED`. R02 checks
+//! that the legitimate `spawn_file` path still applies setuid/setgid, honours `nosuid` and runs an
+//! ordinary image. R03 checks that every refused transition leaves the target un-elevated. R05
+//! maps an extra executable page next to a real image, R06 calls the unbound form, R07 corrupts
+//! the image bytes before the transition and R08 writes through a pre-existing writable alias
+//! after it; all four must be refused or remain ineffective.
 
 #![no_std]
 #![no_main]
@@ -76,14 +79,6 @@ const PROC_EXEC_CRED: usize = 0x3F;
 const LOOP_CODE: &[u8] = &[0xEB, 0xFE];
 #[cfg(target_arch = "aarch64")]
 const LOOP_CODE: &[u8] = &[0x00, 0x00, 0x00, 0x14];
-
-/// `exit(7)` as raw code: the original payload the alias row tries to replace.
-#[cfg(target_arch = "x86_64")]
-const EXIT_SEVEN: &[u8] = &[0xB8, 0x01, 0, 0, 0, 0xBF, 7, 0, 0, 0, 0x0F, 0x05];
-#[cfg(target_arch = "aarch64")]
-const EXIT_SEVEN: &[u8] = &[
-    0x28, 0x00, 0x80, 0xD2, 0xE0, 0x00, 0x80, 0xD2, 0x01, 0x00, 0x00, 0xD4,
-];
 
 /// `exit(42)` as raw code: the payload a writable alias writes after the seal.
 #[cfg(target_arch = "x86_64")]
@@ -405,15 +400,29 @@ fn r06_unbound_transition_is_refused() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// R07: an image object the caller fabricated is not the file's image and must be refused.
+/// R07: an image object whose bytes are not the file's image must be refused.
 fn r07_fabricated_image_is_refused() -> Result<(), &'static str> {
     let mut sys = RtSys;
     let child = sys.proc_create().map_err(|_| "r07 create")?;
-    let image = establish_code(&mut sys, child, AUTHORIZED, EXIT_SEVEN).map_err(|_| "r07 image")?;
-    let file = open_initfs(SETUID_CHILD)?;
-    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
+    let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r07 image")?;
+    // The real load layout with fabricated code at the entry: the caller can create and write
+    // this object, but the bytes are not the file the transition names.
+    let alias = sys
+        .map(
+            Handle::SELF_PROC,
+            image.object,
+            0,
+            0,
+            image.len,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "r07 alias")?;
+    raven_rt::sys::copy_to_mapping(alias + image.entry_offset, LOOP_CODE);
+    let _ = sys.unmap(Handle::SELF_PROC, alias, image.len);
+    let file = open_initfs(RUNNER)?;
+    let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
     let _ = Client::new().close(file);
-    let _ = sys.handle_close(image);
+    let _ = sys.handle_close(image.object);
     if transition.is_ok() {
         let _ = terminate(child);
         let _ = wait_process(child.0);
