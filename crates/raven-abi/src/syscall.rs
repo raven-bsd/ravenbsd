@@ -222,6 +222,16 @@ pub const DMA_SYNC_FROM_DEVICE: u32 = 2;
 /// Contract C22.
 pub const DMA_SYNC_BIDIRECTIONAL: u32 = 3;
 
+/// `PROC_EXEC_CRED` (raw `0x3F`) flag: suppress the setuid/setgid bits (`nosuid`).
+pub const EXEC_NOSUID: u64 = 1;
+/// `PROC_EXEC_CRED` flag: the call carries the loaded image and interpreter objects.
+///
+/// The five-argument order is `(proc, file, flags, image, interp)`: `image` is the `MemObject`
+/// the main ELF was mapped from and `interp` is the `PT_INTERP` object, or `Handle::NONE` when
+/// the image has no interpreter. The kernel attributes the target's executable VMAs to these
+/// objects; a set-ID transition without this flag is refused with `EPERM`.
+pub const EXEC_CRED_IMAGE: u64 = 1 << 1;
+
 /// `dma_sync(h: Handle, offset: u64, len: u64, op: u32) -> 0` (raw 0x77).
 ///
 /// Makes a cached DMA buffer coherent at an explicit boundary. `offset` and `len` are a byte

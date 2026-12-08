@@ -18,7 +18,7 @@ pub mod thread;
 pub mod tty;
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -55,7 +55,7 @@ use crate::ipc::{self, PendingRequest, SchemeServer, capture::CaptureSlots, mode
 use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::program_break::ProgramBreak;
-use crate::memory::uspace::UserAddressSpace;
+use crate::memory::uspace::{ProtectDeferred, UserAddressSpace};
 use crate::memory::{frame, paging};
 use crate::sched::thread::Thread;
 use crate::sched::wait::WaitQueue;
@@ -479,6 +479,13 @@ fn print_leaked_process_holders() {
 impl Drop for Process {
     fn drop(&mut self) {
         LIVE_PROCESSES.fetch_sub(1, Ordering::AcqRel);
+        let authority = self.exec_authority.load(Ordering::Acquire);
+        if !authority.is_null() {
+            // SAFETY: `seal_exec_authority` publishes exactly one `Box::into_raw` pointer and
+            // never replaces it. `Drop` runs after the last `Arc<Process>` reference is gone,
+            // so no reader can hold the pointer any more.
+            unsafe { drop(Box::from_raw(authority)) };
+        }
     }
 }
 
@@ -862,6 +869,615 @@ impl Default for UsageCounters {
     }
 }
 
+/// One executable virtual-memory range bound by a credential transition.
+///
+/// The range is the loaded image, not the file metadata: the userspace spawner maps the image
+/// first and `PROC_EXEC_CRED` snapshots the result. A thread may only start inside these ranges
+/// from outside the elevated process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecRange {
+    start: u64,
+    end: u64,
+}
+
+impl ExecRange {
+    fn contains(self, address: u64) -> bool {
+        self.start <= address && address < self.end
+    }
+
+    fn overlaps(self, start: u64, end: u64) -> bool {
+        self.start < end && start < self.end
+    }
+}
+
+/// The trusted startup values the kernel publishes into a credential-transition stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecImage {
+    /// Entry of the first thread: the interpreter entry when there is one, else the main entry.
+    pub entry: u64,
+    /// Main-image entry (`AT_ENTRY`).
+    pub main_entry: u64,
+    /// Address of the main image's program headers (`AT_PHDR`).
+    pub phdr: u64,
+    /// Interpreter load bias (`AT_BASE`), or zero without an interpreter.
+    pub base: u64,
+    /// Number of program headers (`AT_PHNUM`).
+    pub phnum: u64,
+}
+
+/// Execution authority sealed into a process by `PROC_EXEC_CRED`.
+///
+/// NetBSD binds the image to the credential change inside `execve` because the kernel loads it
+/// (`sys/kern/kern_exec.c` `credexec` and `sys/kern/exec_elf.c` `elf_load_interp`). Raven has no
+/// `execve`: the userspace spawner maps the image and then asks the kernel for the transition, so
+/// the transition binds the already-loaded executable VMAs and refuses every later external
+/// construction of the elevated process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecAuthority {
+    ranges: Vec<ExecRange>,
+    objects: Vec<u64>,
+    image: ExecImage,
+    /// True when this authority was copied into a `PROC_FORK` child.
+    forked: bool,
+}
+
+impl ExecAuthority {
+    /// Snapshot the executable image, excluding the kernel-owned signal trampoline page.
+    ///
+    /// `SIGCODE_BASE` is `READ|EXEC` in every address space and is not part of the authorized
+    /// image; a thread entry there would invoke the kernel signal-return trampoline with a
+    /// caller-chosen stack, so it never becomes a legal external start address.
+    ///
+    /// Every remaining executable VMA must be wholly backed by one of `images`. After
+    /// [`bind_exec_image`](bind_exec_image) those are the kernel-owned private objects that
+    /// replaced the authenticated file pages; an executable VMA backed by anything else (a
+    /// caller object, the initfs, or a mapping that spans two objects) is refused with `EPERM`.
+    fn snapshot(
+        space: &UserAddressSpace,
+        images: &[u64],
+        image: ExecImage,
+        forked: bool,
+    ) -> Result<Self, Errno> {
+        let mut ranges = Vec::new();
+        for vma in space.vmas().iter() {
+            if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
+                continue;
+            }
+            let start = space.object_at(vma.start()).ok_or(Errno::EPERM)?;
+            let end = space
+                .object_at(vma.end().saturating_sub(1))
+                .ok_or(Errno::EPERM)?;
+            let contiguous = end.1.checked_sub(start.1) == Some(vma.len().saturating_sub(1));
+            if start.0 != end.0 || !contiguous || !images.contains(&start.0) {
+                return Err(Errno::EPERM);
+            }
+            ranges.push(ExecRange {
+                start: vma.start(),
+                end: vma.end(),
+            });
+        }
+        if ranges.is_empty() {
+            return Err(Errno::ENOEXEC);
+        }
+        Ok(Self {
+            ranges,
+            objects: images.to_vec(),
+            image,
+            forked,
+        })
+    }
+
+    /// The attributed main-image and interpreter object ids.
+    #[allow(
+        dead_code,
+        reason = "retained on the sealed authority for diagnostics; the entry and mapping checks use the ranges"
+    )]
+    pub fn objects(&self) -> &[u64] {
+        &self.objects
+    }
+
+    fn authorizes_entry(&self, entry: u64) -> bool {
+        self.ranges.iter().any(|range| range.contains(entry))
+    }
+
+    /// Reject an external mapping that would introduce executable content or replace the image.
+    fn authorize_map(&self, protection: u8, replace: bool) -> Result<(), Errno> {
+        if replace || protection & (prot::EXEC as u8) != 0 {
+            return Err(Errno::EPERM);
+        }
+        Ok(())
+    }
+
+    /// Reject an external unmap or protection change over the authorized image.
+    fn authorize_image_write(&self, start: u64, end: u64, protection: u8) -> Result<(), Errno> {
+        if protection & (prot::EXEC as u8) != 0
+            || self.ranges.iter().any(|range| range.overlaps(start, end))
+        {
+            return Err(Errno::EPERM);
+        }
+        Ok(())
+    }
+
+    /// Admit the external first start.
+    ///
+    /// A fresh credential transition is started by the unprivileged constructor, so it must name
+    /// exactly the ELF (or interpreter) entry the kernel parsed. A `PROC_FORK` child inherits the
+    /// authority and is started by its already-sealed parent at the parent's continuation, so that
+    /// case keeps the executable-range rule; the parent already holds the authority.
+    fn authorize_start(
+        &self,
+        entry: u64,
+        external: bool,
+        caller_sealed: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        if self.forked {
+            if caller_sealed && self.authorizes_entry(entry) {
+                return Ok(());
+            }
+            return Err(Errno::EPERM);
+        }
+        if entry == self.image.entry {
+            Ok(())
+        } else {
+            Err(Errno::EPERM)
+        }
+    }
+}
+
+/// C8 start-stack auxv keys the credential boundary validates or rewrites.
+const AT_NULL: u64 = 0;
+const AT_PHDR: u64 = 3;
+const AT_PHENT: u64 = 4;
+const AT_PHNUM: u64 = 5;
+const AT_PAGESZ: u64 = 6;
+const AT_BASE: u64 = 7;
+const AT_ENTRY: u64 = 9;
+const AT_SECURE: u64 = 23;
+const AT_RANDOM: u64 = 25;
+const AT_EXECFN: u64 = 31;
+/// `AT_PHENT` and `AT_PAGESZ` for this ABI.
+const PHENT_SIZE: u64 = 56;
+const PAGE_SIZE_U64: u64 = raven_abi::PAGE_SIZE as u64;
+const MAX_STACK_ARGC: u64 = 4096;
+const MAX_STACK_ENV: u64 = 4096;
+const MAX_STACK_AUXV: u64 = 64;
+const MAX_STACK_STRING: u64 = 64 * 1024;
+const STACK_WORD: u64 = 8;
+
+/// Read one word from the C8 stack inside `[start, end)`.
+fn stack_word(
+    space: &mut UserAddressSpace,
+    start: u64,
+    end: u64,
+    address: u64,
+) -> Result<u64, Errno> {
+    let finish = address.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+    if address < start || finish > end {
+        return Err(Errno::EPERM);
+    }
+    let mut bytes = [0u8; 8];
+    space
+        .read_user(address, &mut bytes)
+        .map_err(|_| Errno::EPERM)?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+/// Write one word into the C8 stack inside `[start, end)`.
+fn write_stack_word(
+    space: &mut UserAddressSpace,
+    start: u64,
+    end: u64,
+    address: u64,
+    value: u64,
+) -> Result<(), Errno> {
+    let finish = address.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+    if address < start || finish > end {
+        return Err(Errno::EPERM);
+    }
+    space
+        .write_user(address, &value.to_le_bytes())
+        .map_err(|_| Errno::EPERM)
+}
+
+/// Validate that `pointer..pointer + len` is inside the start stack.
+fn validate_stack_pointer(start: u64, end: u64, pointer: u64, len: u64) -> Result<(), Errno> {
+    let finish = pointer.checked_add(len).ok_or(Errno::EPERM)?;
+    if pointer < start || finish > end {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
+}
+
+/// Validate that `pointer` names a NUL-terminated string inside the start stack.
+fn validate_stack_string(
+    space: &mut UserAddressSpace,
+    start: u64,
+    end: u64,
+    pointer: u64,
+) -> Result<(), Errno> {
+    if pointer < start || pointer >= end {
+        return Err(Errno::EPERM);
+    }
+    let limit = end.min(pointer.saturating_add(MAX_STACK_STRING));
+    let mut address = pointer;
+    while address < limit {
+        let mut byte = [0u8; 1];
+        space
+            .read_user(address, &mut byte)
+            .map_err(|_| Errno::EPERM)?;
+        if byte[0] == 0 {
+            return Ok(());
+        }
+        address = address.saturating_add(1);
+    }
+    Err(Errno::EPERM)
+}
+
+/// Validate and rewrite the caller-built C8 start stack before the elevated first thread exists.
+///
+/// The spawner builds argc/argv/envp/auxv and the strings in the target stack after the transition.
+/// The kernel cannot let that stack choose the secure state or the startup image pointers: it
+/// requires the standard entries, rewrites `AT_SECURE`, `AT_PHDR`, `AT_BASE`, `AT_ENTRY`,
+/// `AT_PHNUM`, `AT_PHENT` and `AT_PAGESZ`, and validates the `AT_RANDOM` and `AT_EXECFN` pointers.
+/// A stack that is not a bounded, well-formed C8 stack is refused.
+fn rewrite_start_stack(
+    space: &mut UserAddressSpace,
+    stack_top: u64,
+    image: &ExecImage,
+) -> Result<(), Errno> {
+    let vma = space
+        .vmas()
+        .find(stack_top.saturating_sub(1))
+        .ok_or(Errno::EPERM)?;
+    if vma.prot() & (prot::WRITE as u8) == 0 {
+        return Err(Errno::EPERM);
+    }
+    let start = vma.start();
+    let end = vma.end();
+    if stack_top < start || stack_top >= end {
+        return Err(Errno::EPERM);
+    }
+    let argc = stack_word(space, start, end, stack_top)?;
+    if argc > MAX_STACK_ARGC {
+        return Err(Errno::EPERM);
+    }
+    let argv = stack_top.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+    let argv_words = argc.checked_add(1).ok_or(Errno::EPERM)?;
+    let envp = argv
+        .checked_add(argv_words.checked_mul(STACK_WORD).ok_or(Errno::EPERM)?)
+        .ok_or(Errno::EPERM)?;
+    let mut env_count = 0u64;
+    loop {
+        let value = stack_word(
+            space,
+            start,
+            end,
+            envp.checked_add(env_count.checked_mul(STACK_WORD).ok_or(Errno::EPERM)?)
+                .ok_or(Errno::EPERM)?,
+        )?;
+        if value == 0 {
+            break;
+        }
+        env_count = env_count.checked_add(1).ok_or(Errno::EPERM)?;
+        if env_count > MAX_STACK_ENV {
+            return Err(Errno::EPERM);
+        }
+    }
+    let auxv = envp
+        .checked_add(
+            env_count
+                .checked_add(1)
+                .and_then(|count| count.checked_mul(STACK_WORD))
+                .ok_or(Errno::EPERM)?,
+        )
+        .ok_or(Errno::EPERM)?;
+    let mut found = [false; 7];
+    let mut index = 0u64;
+    loop {
+        let pair = auxv
+            .checked_add(index.checked_mul(STACK_WORD * 2).ok_or(Errno::EPERM)?)
+            .ok_or(Errno::EPERM)?;
+        let key = stack_word(space, start, end, pair)?;
+        let value_address = pair.checked_add(STACK_WORD).ok_or(Errno::EPERM)?;
+        let value = stack_word(space, start, end, value_address)?;
+        if key == AT_NULL {
+            break;
+        }
+        match key {
+            AT_SECURE => {
+                found[0] = true;
+                write_stack_word(space, start, end, value_address, 1)?;
+            }
+            AT_PHDR => {
+                found[1] = true;
+                write_stack_word(space, start, end, value_address, image.phdr)?;
+            }
+            AT_BASE => {
+                found[2] = true;
+                write_stack_word(space, start, end, value_address, image.base)?;
+            }
+            AT_ENTRY => {
+                found[3] = true;
+                write_stack_word(space, start, end, value_address, image.main_entry)?;
+            }
+            AT_PHNUM => {
+                found[4] = true;
+                write_stack_word(space, start, end, value_address, image.phnum)?;
+            }
+            AT_PHENT => {
+                found[5] = true;
+                write_stack_word(space, start, end, value_address, PHENT_SIZE)?;
+            }
+            AT_PAGESZ => {
+                found[6] = true;
+                write_stack_word(space, start, end, value_address, PAGE_SIZE_U64)?;
+            }
+            AT_RANDOM => validate_stack_pointer(start, end, value, 16)?,
+            AT_EXECFN => validate_stack_string(space, start, end, value)?,
+            _ => {}
+        }
+        index = index.checked_add(1).ok_or(Errno::EPERM)?;
+        if index > MAX_STACK_AUXV {
+            return Err(Errno::EPERM);
+        }
+    }
+    if found.iter().all(|present| *present) {
+        Ok(())
+    } else {
+        Err(Errno::EPERM)
+    }
+}
+
+/// Authenticate a credential-transition image and bind it to kernel-owned pages.
+///
+/// The caller has read the open image file into `main_bytes` and mapped the main ELF and, when it
+/// declares `PT_INTERP`, the interpreter into the target. NetBSD builds the image and interpreter
+/// inside `execve` so the file and the image are one object (`sys/kern/exec_elf.c`
+/// `elf_load_interp`); Raven must prove the same property at the credential boundary because the
+/// userspace spawner built the mappings. This function:
+///
+/// * parses the authenticated bytes with `raven-elf`;
+/// * requires the target's PT_LOAD VMAs (text, read-only data, writable data, GOT and BSS) to be
+///   exactly the load plan of the main image and the boot-initfs interpreter at one bias each,
+///   with the file-backed bytes equal to the authenticated bytes;
+/// * replaces every one of those pages with a private `MemObject` owned by the kernel, so no
+///   caller handle (and therefore no writable alias) exists for the sealed code or its control
+///   data.
+///
+/// Returns the new object ids and the TLB ranges the caller must flush after dropping the
+/// address-space lock. A failed verification returns `EPERM` before any page is replaced.
+pub fn bind_exec_image(
+    space: &mut UserAddressSpace,
+    main_bytes: &[u8],
+    image: &Arc<handle::MemObject>,
+    interp: Option<&Arc<handle::MemObject>>,
+) -> Result<(Vec<u64>, Vec<ProtectDeferred>, ExecImage), Errno> {
+    let main = Elf::parse(main_bytes, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::ENOEXEC)?;
+    let mut bound: Vec<(MapStep, &[u8])> = Vec::new();
+    let (main_bias, main_steps) = verified_image_steps(space, &main, main_bytes, image)?;
+    for step in main_steps {
+        bound.push((step, main_bytes));
+    }
+    let main_entry = main.entry().checked_add(main_bias).ok_or(Errno::ENOEXEC)?;
+    let phdr = main
+        .phdr_vaddr()
+        .and_then(|value| value.checked_add(main_bias))
+        .unwrap_or(0);
+    let phnum = u64::try_from(main.phnum()).map_err(|_| Errno::ENOEXEC)?;
+    let mut start_entry = main_entry;
+    let mut base = 0u64;
+    if let Some(path) = main.interp() {
+        let interp_object = interp.ok_or(Errno::EPERM)?;
+        // PROC_EXEC loads the interpreter from the boot initfs; a credential transition must
+        // accept the same trusted source and refuse a UFS-only interpreter instead of silently
+        // trusting the caller's bytes.
+        let entry = initfs::lookup(path).ok_or(Errno::EPERM)?;
+        let interp_elf =
+            Elf::parse(entry.data, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::EPERM)?;
+        let (interp_bias, interp_steps) =
+            verified_image_steps(space, &interp_elf, entry.data, interp_object)?;
+        for step in interp_steps {
+            if bound
+                .iter()
+                .any(|(existing, _)| existing.vaddr == step.vaddr)
+            {
+                return Err(Errno::EPERM);
+            }
+            bound.push((step, entry.data));
+        }
+        start_entry = interp_elf
+            .entry()
+            .checked_add(interp_bias)
+            .ok_or(Errno::ENOEXEC)?;
+        base = interp_bias;
+    } else if interp.is_some() {
+        return Err(Errno::EPERM);
+    }
+    // Every executable VMA must belong to the authenticated main image or interpreter. A page
+    // the caller mapped outside both is exactly what the seal must not elevate.
+    for vma in space.vmas().iter() {
+        if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
+            continue;
+        }
+        let known = bound.iter().any(|(step, _)| {
+            step.vaddr == vma.start() && step.len == vma.len() && step.prot == vma.prot()
+        });
+        if !known {
+            return Err(Errno::EPERM);
+        }
+    }
+    let mut objects = Vec::with_capacity(bound.len());
+    let mut deferred = Vec::with_capacity(bound.len());
+    for (step, data) in bound {
+        let mut page = Vec::new();
+        page.try_reserve_exact(PAGE as usize)
+            .map_err(|_| Errno::ENOMEM)?;
+        page.resize(PAGE as usize, 0);
+        match step.kind {
+            StepKind::File { offset } => copy_page(data, offset, page.as_mut_slice())?,
+            StepKind::CopyTail { offset, len } => {
+                copy_page(
+                    data,
+                    offset,
+                    page.get_mut(..len as usize).ok_or(Errno::EINVAL)?,
+                )?;
+            }
+            StepKind::Zero => {}
+        }
+        let object = handle::MemObject::from_bytes(&page)?;
+        objects.push(object.id());
+        deferred.push(space.remap_image_private(step.vaddr, step.len, step.prot, object)?);
+    }
+    Ok((
+        objects,
+        deferred,
+        ExecImage {
+            entry: start_entry,
+            main_entry,
+            phdr,
+            base,
+            phnum,
+        },
+    ))
+}
+
+/// The load plan of `elf` at one bias, verified against the target's PT_LOAD VMAs.
+///
+/// The bias is derived from the target, never assumed: for each executable VMA attributed to
+/// `object` and each executable segment, the difference is a candidate, and the plan at that bias
+/// must reproduce the VMAs the caller mapped for every segment. The file-backed bytes are
+/// compared with `data`; a zero tail has no file bytes and is replaced with zeros by the caller.
+fn verified_image_steps(
+    space: &UserAddressSpace,
+    elf: &Elf<'_>,
+    data: &[u8],
+    object: &Arc<handle::MemObject>,
+) -> Result<(u64, Vec<MapStep>), Errno> {
+    let id = object.id();
+    let exec_segments: Vec<raven_elf::Segment> = elf
+        .segments()
+        .filter(|segment| segment.prot & (prot::EXEC as u8) != 0)
+        .collect();
+    if exec_segments.is_empty() {
+        return Err(Errno::ENOEXEC);
+    }
+    let mut candidates = Vec::new();
+    for vma in space.vmas().iter() {
+        if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
+            continue;
+        }
+        if space
+            .object_at(vma.start())
+            .is_none_or(|(mapped, _)| mapped != id)
+        {
+            continue;
+        }
+        for segment in &exec_segments {
+            let Some(bias) = vma.start().checked_sub(segment.vaddr & !(PAGE - 1)) else {
+                continue;
+            };
+            if bias.is_multiple_of(PAGE) {
+                candidates.push(bias);
+            }
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    for bias in candidates {
+        let Ok(plan) = raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy) else {
+            continue;
+        };
+        let steps: Vec<MapStep> = plan.collect();
+        if steps.is_empty() {
+            continue;
+        }
+        if steps
+            .iter()
+            .all(|step| verify_image_step(space, data, object, step).is_ok())
+        {
+            return Ok((bias, steps));
+        }
+    }
+    Err(Errno::EPERM)
+}
+
+/// Verify one plan step against the target VMA and the authenticated file bytes.
+fn verify_image_step(
+    space: &UserAddressSpace,
+    data: &[u8],
+    object: &Arc<handle::MemObject>,
+    step: &MapStep,
+) -> Result<(), Errno> {
+    let vma = space.vmas().find(step.vaddr).ok_or(Errno::EPERM)?;
+    if vma.start() != step.vaddr || vma.len() != step.len || vma.prot() != step.prot {
+        return Err(Errno::EPERM);
+    }
+    let (file_offset, file_len) = match step.kind {
+        StepKind::File { offset } => (offset, PAGE),
+        StepKind::CopyTail { offset, len } => (offset, len),
+        StepKind::Zero => return Ok(()),
+    };
+    if !file_offset.is_multiple_of(PAGE) {
+        return Err(Errno::EPERM);
+    }
+    let (start_id, start_offset) = space.object_at(step.vaddr).ok_or(Errno::EPERM)?;
+    let (end_id, end_offset) = space
+        .object_at(step.vaddr.saturating_add(step.len).saturating_sub(1))
+        .ok_or(Errno::EPERM)?;
+    if start_id != object.id() || end_id != start_id {
+        return Err(Errno::EPERM);
+    }
+    if end_offset.checked_sub(start_offset) != Some(step.len.saturating_sub(1)) {
+        return Err(Errno::EPERM);
+    }
+    if start_offset != file_offset {
+        return Err(Errno::EPERM);
+    }
+    let start = usize::try_from(file_offset).map_err(|_| Errno::EPERM)?;
+    let len = usize::try_from(file_len).map_err(|_| Errno::EPERM)?;
+    let end = start.checked_add(len).ok_or(Errno::EPERM)?;
+    let expected = data.get(start..end).ok_or(Errno::EPERM)?;
+    if object_bytes(object, file_offset, file_len)? != expected {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
+}
+
+/// Copy `len` authenticated bytes at `offset` into `destination`.
+fn copy_page(data: &[u8], offset: u64, destination: &mut [u8]) -> Result<(), Errno> {
+    let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
+    let end = start.checked_add(destination.len()).ok_or(Errno::EINVAL)?;
+    let source = data.get(start..end).ok_or(Errno::EINVAL)?;
+    destination.copy_from_slice(source);
+    Ok(())
+}
+
+/// Borrow `len` bytes at `offset` from a present memory-object page.
+fn object_bytes(object: &Arc<handle::MemObject>, offset: u64, len: u64) -> Result<&[u8], Errno> {
+    let page = offset / PAGE;
+    let inside = offset % PAGE;
+    if inside.checked_add(len).is_none_or(|end| end > PAGE) {
+        return Err(Errno::EPERM);
+    }
+    let physical = object.frame_at(page).ok_or(Errno::EPERM)?;
+    let pointer = frame::phys_to_virt(frame::PhysAddr(physical));
+    if pointer.is_null() {
+        return Err(Errno::EPERM);
+    }
+    // SAFETY: `physical` is a present frame of `object`, the HHDM pointer covers the whole frame,
+    // and `inside + len` was bounded to one page. The returned slice borrows the object, so the
+    // frame cannot be freed while it is read.
+    Ok(unsafe {
+        core::slice::from_raw_parts(
+            pointer.add(usize::try_from(inside).unwrap_or(0)),
+            len as usize,
+        )
+    })
+}
+
 pub struct Process {
     /// Process id (PID 1 for the first process).
     pub id: u64,
@@ -947,6 +1563,13 @@ pub struct Process {
     pub pending_exec: Mutex<Option<exec::ExecContext>>,
     /// True once an exec has replaced this process image; a child then refuses `setpgid`.
     pub exec_done: AtomicBool,
+    /// Execution authority sealed by a successful `PROC_EXEC_CRED` credential transition.
+    ///
+    /// `null` for ordinary processes and for a transition that applied no set-ID bit. The
+    /// authority is published once (`Release`) before the first thread is admitted and is never
+    /// replaced; the field is a raw pointer to keep the create-path [`Process`] value inside its
+    /// 1536-byte stack budget, and `Drop` frees the allocation.
+    pub exec_authority: AtomicPtr<ExecAuthority>,
     /// Threads blocked in `PROC_SIGRECV`.
     pub signal_waiters: WaitQueue,
     /// Parents blocked in `PROC_WAIT_EX` on this process's children.
@@ -1293,6 +1916,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),
@@ -1391,6 +2015,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),
@@ -1470,6 +2095,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),
@@ -1574,6 +2200,7 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
         }
     }
     *child.namespace.lock() = source.namespace.lock().clone();
+    child.inherit_exec_authority(source);
     register_pid(&child);
     Ok(child)
 }
@@ -1671,6 +2298,137 @@ impl Process {
         self.threads.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// True when a credential transition sealed this process's construction authority.
+    pub fn is_exec_sealed(&self) -> bool {
+        !self.exec_authority.load(Ordering::Acquire).is_null()
+    }
+
+    /// The sealed execution authority, or `None`.
+    ///
+    /// The pointer is published once under the process state lock and never replaced, so a
+    /// borrowed authority is valid for as long as this `&Process`.
+    fn exec_authority(&self) -> Option<&ExecAuthority> {
+        let pointer = self.exec_authority.load(Ordering::Acquire);
+        if pointer.is_null() {
+            return None;
+        }
+        // SAFETY: `seal_exec_authority` published a fully initialized `Box::into_raw` pointer
+        // with `Release` and never changes it; `Drop` frees it only after every reference to
+        // this process is gone.
+        Some(unsafe { &*pointer })
+    }
+
+    /// Reject an external `MAP` that would add executable content or replace the image.
+    ///
+    /// The process's own mappings are its own authority; the seal closes the construction
+    /// capability the unprivileged spawner keeps after `PROC_EXEC_CRED`. Callers must hold the
+    /// target address-space lock so the seal and the mapping set change atomically.
+    pub fn authorize_map(
+        &self,
+        protection: u8,
+        replace: bool,
+        external: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        match self.exec_authority() {
+            Some(authority) => authority.authorize_map(protection, replace),
+            None => Ok(()),
+        }
+    }
+
+    /// Reject an external `UNMAP`/`PROTECT` over the sealed image or one that grants execution.
+    ///
+    /// Callers must hold the target address-space lock, as for [`Self::authorize_map`].
+    pub fn authorize_image_write(
+        &self,
+        start: u64,
+        end: u64,
+        protection: u8,
+        external: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        match self.exec_authority() {
+            Some(authority) => authority.authorize_image_write(start, end, protection),
+            None => Ok(()),
+        }
+    }
+
+    /// Admit the external first start: exactly the parsed ELF/interpreter entry for a fresh
+    /// transition, or an in-image continuation for a sealed forked parent. The caller must hold
+    /// the process state lock, which serialises this check with the credential transition.
+    pub fn authorize_start(
+        &self,
+        entry: u64,
+        external: bool,
+        caller_sealed: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        let Some(authority) = self.exec_authority() else {
+            return Ok(());
+        };
+        if self.threads.load(Ordering::Acquire) != 0 {
+            return Err(Errno::EPERM);
+        }
+        authority.authorize_start(entry, true, caller_sealed)
+    }
+
+    /// Validate and rewrite the caller-built start stack before the elevated first thread exists.
+    ///
+    /// Only a fresh (non-fork) external start is rewritten: a `PROC_FORK` child inherits the
+    /// parent's already-trusted stack and continuation. The caller must hold the target
+    /// address-space lock and process state lock.
+    pub fn authorize_stack(
+        &self,
+        space: &mut UserAddressSpace,
+        stack_top: u64,
+        external: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        let Some(authority) = self.exec_authority() else {
+            return Ok(());
+        };
+        if authority.forked {
+            return Ok(());
+        }
+        rewrite_start_stack(space, stack_top, &authority.image)
+    }
+
+    /// Seal an authorized image into the process.
+    ///
+    /// Returns `Err(ENOEXEC)` when no image range was mapped, so an empty child is never
+    /// elevated away from any executable authority.
+    pub fn seal_exec_authority(
+        &self,
+        space: &UserAddressSpace,
+        images: &[u64],
+        image: ExecImage,
+    ) -> Result<(), Errno> {
+        let authority = ExecAuthority::snapshot(space, images, image, false)?;
+        self.publish_exec_authority(&authority);
+        Ok(())
+    }
+
+    /// Copy a sealed authority into a forked child.
+    fn inherit_exec_authority(&self, source: &Process) {
+        if let Some(authority) = source.exec_authority() {
+            let mut forked = authority.clone();
+            forked.forked = true;
+            self.publish_exec_authority(&forked);
+        }
+    }
+
+    fn publish_exec_authority(&self, authority: &ExecAuthority) {
+        let pointer = Box::into_raw(Box::new(authority.clone()));
+        self.exec_authority.store(pointer, Ordering::Release);
+    }
     /// Account for one exiting thread; true when it was the last one.
     pub fn thread_exited(&self) -> bool {
         self.threads.fetch_sub(1, Ordering::AcqRel) <= 1
@@ -2338,6 +3096,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),

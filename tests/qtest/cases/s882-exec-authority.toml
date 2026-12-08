@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S882: privileged execution is bound to an authorized image.
+# R01 - a setuid transition on a threadless child seals the construction authority: a later
+#       executable map and an external thread start outside the image both fail.
+# R02 - legitimate spawn_file still applies setuid/setgid, honours nosuid and runs a plain image.
+# R03 - an unauthorized file, an untrusted scheme source, a non-regular file and a target that
+#       already has a thread all leave the target un-elevated.
+
+name = "s882-exec-authority"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s882-exec-authority/build.sh"]
+initfs = "build/fixtures/s882-exec-authority/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882: services ok$'
+
+[[expect]]
+regex = '^s882: r01 ok$'
+
+[[expect]]
+regex = '^s882-child: label=plain uid=1000 euid=1000 gid=1000 egid=1000$'
+
+[[expect]]
+regex = '^s882-child: label=setuid uid=1000 euid=0 gid=1000 egid=1000$'
+
+[[expect]]
+regex = '^s882-child: label=setgid uid=1000 euid=1000 gid=1000 egid=0$'
+
+[[expect]]
+regex = '^s882-child: label=nosuid uid=1000 euid=1000 gid=1000 egid=1000$'
+
+[[expect]]
+regex = '^s882: r02 ok$'
+
+[[expect]]
+regex = '^s882: r03 ok$'
+
+[[expect]]
+regex = '^s882: r05 ok$'
+
+[[expect]]
+regex = '^s882: r06 ok$'
+
+[[expect]]
+regex = '^s882: r07 ok$'
+
+[[expect]]
+regex = '^s882: r08 ok$'
+
+[[expect]]
+regex = '^s882: r09 ok$'
+
+[[expect]]
+regex = '^s882: r10 ok$'
+
+[[expect]]
+regex = '^s882: r11 ok$'
+
+[[expect]]
+regex = '^s882: r12 ok$'
+
+[[expect]]
+regex = '^s882: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882: fail'
