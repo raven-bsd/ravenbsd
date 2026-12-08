@@ -1183,9 +1183,13 @@ fn read_exec_image(
     let mut result = Ok(());
     let mut offset = 0u64;
     while offset < size {
-        let remaining = size - offset;
+        let remaining = size.saturating_sub(offset);
         let chunk = remaining.min(crate::ipc::protocol::MAX_TRANSFER);
-        match router::pread(caller, file, vaddr + offset, chunk, offset) {
+        let Some(address) = vaddr.checked_add(offset) else {
+            result = Err(Errno::EFAULT);
+            break;
+        };
+        match router::pread(caller, file, address, chunk, offset) {
             Ok(0) => {
                 result = Err(Errno::EIO);
                 break;
