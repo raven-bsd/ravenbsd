@@ -1153,15 +1153,14 @@ fn verify_exec_step(
     if end_offset.checked_sub(start_offset) != Some(step.len.saturating_sub(1)) {
         return Err(Errno::EPERM);
     }
-    if start_offset > file_offset {
+    if start_offset != file_offset {
         return Err(Errno::EPERM);
     }
     let start = usize::try_from(file_offset).map_err(|_| Errno::EPERM)?;
     let len = usize::try_from(file_len).map_err(|_| Errno::EPERM)?;
     let end = start.checked_add(len).ok_or(Errno::EPERM)?;
     let expected = data.get(start..end).ok_or(Errno::EPERM)?;
-    // MUTATION (R07): do not compare the mapped bytes with the authenticated file bytes.
-    if false && object_bytes(object, file_offset, file_len)? != expected {
+    if object_bytes(object, file_offset, file_len)? != expected {
         return Err(Errno::EPERM);
     }
     Ok(())
