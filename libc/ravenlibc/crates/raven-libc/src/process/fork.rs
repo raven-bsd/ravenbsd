@@ -13,6 +13,8 @@ use core::ffi::c_int;
 use raven_abi::errno::Errno as AbiErrno;
 use raven_abi::syscall::{Syscall, THREAD_CREATE_EX, ThreadCreateEx};
 use raven_abi::types::Handle;
+use raven_libc_thread::fork::{fork_child, fork_child_after, fork_parent, fork_prepare};
+use raven_libc_thread::raw::SysKernel;
 
 /// Raw `proc_fork(src, flags) -> child process handle` (kernel `process_ctl.rs`, S50b).
 const PROC_FORK: usize = 0x39;
@@ -91,9 +93,19 @@ fn fork_at(entry: u64, sp: u64) -> Result<c_int, AbiErrno> {
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 extern "C" fn raven_fork_resume(sp: usize) -> c_int {
     let entry = raven_fork_child as *const () as u64;
+    let kernel = SysKernel::new();
+    // The exported path has the real resume frame, so it cannot use the thread crate's generic
+    // `fork` (whose kernel seam has no entry/stack). It runs the same lifecycle around
+    // `fork_at`; the child continues through `raven_fork_child_reset`, not through this frame.
+    fork_prepare(&kernel);
     match fork_at(entry, sp as u64) {
-        Ok(pid) => pid,
+        Ok(pid) => {
+            fork_parent(&kernel);
+            pid
+        }
         Err(error) => {
+            // A failed fork has no child; the parent handlers still run exactly once.
+            fork_parent(&kernel);
             crate::ffi::errno::set_raw(i32::from(error.0));
             -1
         }
@@ -105,6 +117,9 @@ extern "C" fn raven_fork_resume(sp: usize) -> c_int {
 /// One event queue allows one waiter. The child must create its own queue rather than share the
 /// parent's cached handle; the next `poll` creates it lazily.
 extern "C" fn raven_fork_child_reset() {
+    let kernel = SysKernel::new();
+    // Repair the thread list, locks, tid and TLS before any inherited lock or TCB state is used.
+    fork_child(&kernel);
     // SIG_SETUP is per kernel thread: the child's thread inherits the parent's TCB but not its
     // kernel entry. Clear the stale registration and, when the parent had one, register the
     // child's entry immediately so an inherited handler works before the next signal call.
@@ -116,6 +131,8 @@ extern "C" fn raven_fork_child_reset() {
     // The socket records cache the kernel handle; point them at the child's fresh handles so a
     // later `Call::Event`/`CALL` does not use the parent's released handle (K409 EBADF).
     crate::socket::refresh_after_fork();
+    // Application child handlers run last, over fully repaired libc and platform state.
+    fork_child_after(&kernel);
 }
 
 /// `fork`.
