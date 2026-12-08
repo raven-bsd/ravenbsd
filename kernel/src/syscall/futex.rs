@@ -10,8 +10,19 @@
 //! caller under the bucket lock, so a concurrent `WAKE` either observes the waiter or the user
 //! changed the word first (and the waiter returns `-EAGAIN`). The timeout is registered in the
 //! sorted sleep list and cancelled by token when the wait finishes.
+//!
+//! A live wait is also registered in [`FUTEX_WAITS`]. That record carries the exact current queue
+//! membership through [`WaitLink`], so a normal wake, timeout, kick and thread exit unlink the
+//! waiter from one queue instead of walking all 256 buckets, and process/range teardown selects
+//! exactly the waiters it owns. FreeBSD `sys/kern/kern_umtx.c::umtxq_insert_queue`/
+//! `::umtxq_remove_queue` (BSD-2-Clause) keeps the same `uq_cur_queue` membership; DragonFly
+//! `sys/kern/kern_synch.c::_tsleep_remove` (three-condition BSD) removes its sleep-queue entry
+//! directly.
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::futex;
@@ -19,7 +30,9 @@ use raven_usercopy::UserSlice;
 
 use crate::process;
 use crate::sched;
-use crate::sched::wait::WaitQueue;
+use crate::sched::thread::Thread;
+use crate::sched::wait::{WaitLink, WaitQueue};
+use crate::sync::IrqSpinLock;
 use crate::syscall::SyscallFrame;
 use crate::time;
 use crate::usercopy::copy_from_user;
@@ -31,6 +44,21 @@ const SHARED_KEY_TAG: u64 = 1 << 63;
 
 static QUEUES: [WaitQueue; BUCKETS] = [const { WaitQueue::new() }; BUCKETS];
 static FALLBACK: WaitQueue = WaitQueue::new();
+
+/// One live futex wait and its exact current queue membership.
+struct FutexWait {
+    /// The blocked thread, kept alive while the record is registered.
+    thread: Arc<Thread>,
+    /// Identity used by completion, exit and teardown.
+    thread_id: u64,
+    /// Current queue/key backpointer.
+    link: Arc<WaitLink>,
+    /// Set by process/range teardown so a later `WAIT` completion knows it was cancelled.
+    canceled: AtomicBool,
+}
+
+/// Live futex waits; the exact owner index for teardown and the completion lookup.
+static FUTEX_WAITS: IrqSpinLock<Vec<Arc<FutexWait>>> = IrqSpinLock::new(Vec::new());
 
 /// `futex(addr, op, val, arg4, addr2, val3)`.
 pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -113,9 +141,8 @@ fn wait(
     expected: u32,
     timeout_ns: u64,
 ) -> Result<usize, Errno> {
-    let thread_id = sched::current_thread()
-        .map(|thread| thread.id)
-        .ok_or(Errno::ESRCH)?;
+    let thread = sched::current_thread().ok_or(Errno::ESRCH)?;
+    let thread_id = thread.id;
     let token = sched::begin_block_interruptible()?;
     if sched::take_kick() {
         sched::end_block(token);
@@ -126,19 +153,37 @@ fn wait(
         sched::add_sleep(token, deadline, Errno::ETIMEDOUT.to_ret());
     }
 
+    // Register before enqueue: a process/range teardown that runs between the two sees the wait
+    // and cancels it, and the completion below removes the just-enqueued entry.
+    let link = Arc::new(WaitLink::new(space, key));
+    let record = Arc::new(FutexWait {
+        thread: Arc::clone(&thread),
+        thread_id,
+        link: Arc::clone(&link),
+        canceled: AtomicBool::new(false),
+    });
+    register(Arc::clone(&record));
+    drop(record);
+
     let queue = bucket(space, key);
-    let queued = queue.enqueue_if(space, key, || {
+    let queued = queue.enqueue_if_linked(space, key, &link, || {
         let mut bytes = [0u8; 4];
         copy_from_user(&mut bytes, slice)?;
         Ok(u32::from_le_bytes(bytes) == expected)
     });
+    // No `Arc` may stay on this stack across `block_current`: a terminal-process filter can reap
+    // the thread without resuming it and never run these destructors.
+    drop(link);
+    drop(thread);
     match queued {
         Ok(true) => {}
         Ok(false) => {
+            unregister(thread_id);
             sched::end_block(token);
             return Err(Errno::EAGAIN);
         }
         Err(error) => {
+            unregister(thread_id);
             sched::end_block(token);
             return Err(error);
         }
@@ -146,9 +191,7 @@ fn wait(
 
     let status = sched::block_current();
     let kicked = sched::take_kick();
-    // A requeue can move this waiter to a different bucket, so the queue and key captured before
-    // the block no longer identify its entry. Remove it by thread id from every futex bucket.
-    remove_thread(thread_id);
+    complete_wait(thread_id);
     sched::end_block(token);
     if status == Errno::EINTR.to_ret() || kicked {
         Err(Errno::EINTR)
@@ -161,6 +204,43 @@ fn wait(
     }
 }
 
+/// Publish a live wait for completion, exit and teardown.
+fn register(wait: Arc<FutexWait>) {
+    FUTEX_WAITS.lock().push(wait);
+}
+
+/// Remove the wait of `thread_id` from the live registry, if it is still there.
+fn take_thread(thread_id: u64) -> Option<Arc<FutexWait>> {
+    let mut waits = FUTEX_WAITS.lock();
+    let index = waits.iter().position(|wait| wait.thread_id == thread_id)?;
+    Some(waits.swap_remove(index))
+}
+
+/// Unlink the waiter's exact current queue entry and drop its record.
+///
+/// `complete` is false for the `-EAGAIN` path, where nothing was enqueued.
+fn unlink_record(thread_id: u64, complete: bool) -> Option<(usize, bool)> {
+    let wait = take_thread(thread_id)?;
+    let (queues, found) = wait.link.unlink();
+    if complete && crate::process::s194_trace() {
+        crate::kprintln!(
+            "s894: complete tid={thread_id} queues={queues} found={}",
+            u8::from(found)
+        );
+    }
+    Some((queues, found))
+}
+
+/// Regular completion after `block_current` returns.
+fn complete_wait(thread_id: u64) {
+    let _ = unlink_record(thread_id, true);
+}
+
+/// `-EAGAIN`/error path before blocking: no trace, no queue entry.
+fn unregister(thread_id: u64) {
+    let _ = unlink_record(thread_id, false);
+}
+
 /// Wake up to `max` waiters on `address` in `process` (robust-list walk).
 pub fn wake_process_address(process: &Arc<process::Process>, address: u64, max: usize) -> usize {
     let Ok((space, key)) = futex_key(process, address, false) else {
@@ -169,63 +249,112 @@ pub fn wake_process_address(process: &Arc<process::Process>, address: u64, max: 
     bucket(space, key).wake(space, key, max)
 }
 
-/// Drop every futex waiter owned by `thread_id`.
+/// Drop every futex waiter owned by `thread_id` (thread exit and terminal reaping).
 pub fn remove_thread(thread_id: u64) {
-    for queue in QUEUES.iter() {
-        queue.remove_thread(thread_id);
+    let Some(wait) = take_thread(thread_id) else {
+        return;
+    };
+    let (queues, found) = wait.link.unlink();
+    if crate::process::s194_trace() {
+        crate::kprintln!(
+            "s894: exit tid={thread_id} queues={queues} found={}",
+            u8::from(found)
+        );
     }
-    FALLBACK.remove_thread(thread_id);
 }
 
 /// Non-blocking holder check for the metrics-thread census.
 pub fn try_contains_thread(thread_id: u64) -> Option<bool> {
-    let mut busy = false;
-    for queue in QUEUES.iter() {
-        match queue.try_contains_thread(thread_id) {
-            Some(true) => return Some(true),
-            Some(false) => {}
-            None => busy = true,
-        }
-    }
-    match FALLBACK.try_contains_thread(thread_id) {
-        Some(true) => Some(true),
-        Some(false) if !busy => Some(false),
-        _ => None,
-    }
+    let waits = FUTEX_WAITS.try_lock()?;
+    Some(waits.iter().any(|wait| wait.thread_id == thread_id))
 }
 
-/// Wake and remove every futex waiter owned by `process_id` (process teardown).
+/// Wake and cancel every futex waiter owned by `process_id` (process teardown).
 pub fn remove_process(process_id: u64) {
-    for queue in QUEUES.iter() {
-        let _ = queue.wake_process(process_id);
-    }
-    let _ = FALLBACK.wake_process(process_id);
+    let (records, queues, woken) = cancel_matching(
+        |wait| wait.thread.process.id == process_id,
+        Errno::EIO.to_ret(),
+    );
+    report("process", process_id, records, queues, woken);
 }
 
 /// Live futex waiters across all buckets (S36 timeout-retention diagnostic).
 pub fn waiters_len() -> usize {
-    let mut total = 0usize;
-    for queue in QUEUES.iter() {
-        total = total.saturating_add(queue.len());
-    }
-    total.saturating_add(FALLBACK.len())
+    FUTEX_WAITS.lock().len()
 }
 
 /// Wake private-key waiters in `[start, end)` after an unmap.
 pub fn remove_private_range(process_id: u64, start: u64, end: u64) {
-    for queue in QUEUES.iter() {
-        let _ = queue.wake_private_range(process_id, start, end);
-    }
-    let _ = FALLBACK.wake_private_range(process_id, start, end);
+    let (records, queues, woken) = cancel_matching(
+        |wait| {
+            wait.thread.process.id == process_id
+                && wait.link.space() == process_id
+                && wait.link.addr() >= start
+                && wait.link.addr() < end
+        },
+        Errno::EFAULT.to_ret(),
+    );
+    report("private", process_id, records, queues, woken);
 }
 
 /// Wake shared-key waiters of `object_id` in `[start, end)` after an unmap.
 pub fn remove_shared_range(process_id: u64, object_id: u64, start: u64, end: u64) {
     let object_space = SHARED_KEY_TAG | object_id;
-    for queue in QUEUES.iter() {
-        let _ = queue.wake_shared_range(process_id, object_space, start, end);
+    let (records, queues, woken) = cancel_matching(
+        |wait| {
+            wait.thread.process.id == process_id
+                && wait.link.space() == object_space
+                && wait.link.addr() >= start
+                && wait.link.addr() < end
+        },
+        Errno::EFAULT.to_ret(),
+    );
+    report("shared", process_id, records, queues, woken);
+}
+
+/// Cancel every registered wait matching `predicate` once.
+///
+/// The record stays registered until its own completion (or the terminal reaper) removes it, so a
+/// teardown that runs between registration and enqueue cannot leave the later entry behind: the
+/// waiter sees `canceled` through its own completion and unlinks the entry it just pushed.
+fn cancel_matching(predicate: impl Fn(&FutexWait) -> bool, status: isize) -> (usize, usize, usize) {
+    let mut records = 0usize;
+    let mut queues = 0usize;
+    let mut woken = 0usize;
+    loop {
+        let wait = {
+            let waits = FUTEX_WAITS.lock();
+            let Some(index) = waits
+                .iter()
+                .position(|wait| !wait.canceled.load(Ordering::Acquire) && predicate(wait))
+            else {
+                break;
+            };
+            let Some(wait) = waits.get(index) else {
+                break;
+            };
+            wait.canceled.store(true, Ordering::Release);
+            Arc::clone(wait)
+        };
+        records = records.saturating_add(1);
+        let (locks, _) = wait.link.unlink();
+        if locks != 0 {
+            queues = queues.saturating_add(1);
+        }
+        if sched::wake(Arc::clone(&wait.thread), None, status) {
+            woken = woken.saturating_add(1);
+        }
     }
-    let _ = FALLBACK.wake_shared_range(process_id, object_space, start, end);
+    (records, queues, woken)
+}
+
+/// Print the teardown membership counters selected by `s194-trace`.
+fn report(kind: &str, process_id: u64, records: usize, queues: usize, woken: usize) {
+    if crate::process::s194_trace() {
+        crate::kprintln!(
+            "s894: teardown kind={kind} pid={process_id} waiters={records} queues={queues} woken={woken}"
+        );
+    }
 }
 
 /// Wake every futex waiter on `(space, addr)`.

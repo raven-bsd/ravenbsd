@@ -53,7 +53,7 @@ pub mod smp;
 pub mod smp;
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use alloc::format;
 use alloc::string::String;
@@ -142,6 +142,56 @@ static USER_FIRST: AtomicBool = AtomicBool::new(false);
 /// One-shot per-CPU marker for the first user thread (trace evidence only).
 static USER_RAN: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
+/// One process-teardown handoff slot per CPU: the sibling that CPU was running when the
+/// terminal process published `exiting`. The slot is cleared exactly once when that thread
+/// leaves the CPU (switch-out) or is reaped before running again.
+struct TerminalSlot {
+    thread_id: AtomicU64,
+    owner: AtomicUsize,
+}
+
+impl TerminalSlot {
+    const fn new() -> Self {
+        Self {
+            thread_id: AtomicU64::new(0),
+            owner: AtomicUsize::new(0),
+        }
+    }
+}
+
+static TERMINAL: [TerminalSlot; MAX_CPUS] = [const { TerminalSlot::new() }; MAX_CPUS];
+/// Outstanding captured siblings per quiescing CPU; zero means the process is quiescent.
+static TERMINAL_PENDING: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
+
+/// Publish that a captured terminal thread has left its CPU.
+fn terminal_switch_out(thread: &Thread, cpu: usize) {
+    let Some(slot) = TERMINAL.get(cpu) else {
+        return;
+    };
+    if slot.thread_id.load(Ordering::Acquire) == thread.id
+        && slot.thread_id.swap(0, Ordering::AcqRel) == thread.id
+    {
+        let owner = slot.owner.load(Ordering::Acquire);
+        if let Some(counter) = TERMINAL_PENDING.get(owner) {
+            counter.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Publish that a captured terminal thread was reaped before it ran again.
+fn terminal_retire(thread_id: u64) {
+    for slot in TERMINAL.iter() {
+        if slot.thread_id.load(Ordering::Acquire) == thread_id
+            && slot.thread_id.swap(0, Ordering::AcqRel) == thread_id
+        {
+            let owner = slot.owner.load(Ordering::Acquire);
+            if let Some(counter) = TERMINAL_PENDING.get(owner) {
+                counter.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+}
+
 /// Read the `smp_user` and `smp-user-trace` boot flags once.
 fn read_user_smp_flags() {
     let cmdline = crate::memory::paging::cmdline();
@@ -196,23 +246,25 @@ fn user_wake_trace() -> bool {
 /// enabled; the window is the aarch64 equivalent, and the per-CPU slot lock keeps the terminal
 /// check and the `current` publish atomic.
 pub fn quiesce_process(process: &Arc<Process>) {
-    let caller_id = current_thread()
-        .filter(|thread| Arc::ptr_eq(&thread.process, process))
-        .map(|thread| thread.id);
+    let caller = current_thread().filter(|thread| Arc::ptr_eq(&thread.process, process));
     let online = smp::online_cpus();
+    let owner = this_cpu();
     if crate::process::s194_trace() {
-        kprintln!("s194: quiesce enter pid={} cpu={}", process.id, this_cpu());
+        kprintln!("s194: quiesce enter pid={} cpu={owner}", process.id);
     }
-    let mut waited = false;
-    #[cfg(target_arch = "aarch64")]
-    let mut windows = 0u64;
-    #[cfg(target_arch = "aarch64")]
-    let mut irqs = 0u64;
+    let Some(counter) = TERMINAL_PENDING.get(owner) else {
+        return;
+    };
+    counter.store(0, Ordering::Release);
+    // Capture every sibling that is current on a CPU exactly once. The per-CPU slot lock makes
+    // the `current` read and the handoff publication atomic against a switch-out; once a CPU has
+    // been inspected no terminal sibling can be switched in there (the terminal filter reaps it),
+    // so this scan is not repeated while waiting.
     loop {
-        let mut running = false;
+        let mut complete = true;
         for cpu in 0..online {
             let Some(slot) = try_lock_cpu(cpu) else {
-                running = true;
+                complete = false;
                 continue;
             };
             let Some(state) = slot.as_ref() else {
@@ -221,29 +273,46 @@ pub fn quiesce_process(process: &Arc<Process>) {
             let Some(current) = state.current.as_ref() else {
                 continue;
             };
-            if !Arc::ptr_eq(&current.process, process) || caller_id == Some(current.id) {
+            if !Arc::ptr_eq(&current.process, process) {
                 continue;
             }
-            running = true;
+            if caller
+                .as_ref()
+                .is_some_and(|caller| Arc::ptr_eq(caller, current))
+            {
+                continue;
+            }
+            let Some(terminal) = TERMINAL.get(cpu) else {
+                continue;
+            };
+            if terminal.thread_id.load(Ordering::Acquire) == current.id {
+                continue;
+            }
+            if terminal
+                .thread_id
+                .compare_exchange(0, current.id, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                terminal.owner.store(owner, Ordering::Release);
+                counter.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        if complete {
             break;
         }
-        if !running {
-            if waited && crate::process::s194_trace() {
-                kprintln!("s194: quiesce waited pid={}", process.id);
-                #[cfg(target_arch = "aarch64")]
-                kprintln!(
-                    "s194: quiesce irq window pid={} windows={windows} irqs={irqs}",
-                    process.id
-                );
-            }
-            if crate::process::s194_trace() {
-                kprintln!("s194: quiesce clear pid={} waited={waited}", process.id);
-            }
-            return;
-        }
+    }
+    let mut waited = false;
+    #[cfg(target_arch = "aarch64")]
+    let mut windows = 0u64;
+    #[cfg(target_arch = "aarch64")]
+    let mut irqs = 0u64;
+    // Each captured thread clears its slot exactly once when it leaves the CPU (switch-out) or is
+    // reaped before running again. Waiting on this process-owned count is the terminal handoff;
+    // there is no repeat scan of online CPU slots.
+    while counter.load(Ordering::Acquire) != 0 {
         waited = true;
-        // The scan above holds no slot lock now. An IRQ handler may take the per-CPU slot lock
-        // itself, so the window must never overlap the scan.
+        // No slot lock is held here. An IRQ handler may take the per-CPU slot lock itself, so the
+        // window must never overlap the capture scan.
         #[cfg(target_arch = "aarch64")]
         {
             let window = IrqWindow::open();
@@ -254,6 +323,17 @@ pub fn quiesce_process(process: &Arc<Process>) {
             windows = windows.saturating_add(1);
         }
         core::hint::spin_loop();
+    }
+    if waited && crate::process::s194_trace() {
+        kprintln!("s194: quiesce waited pid={}", process.id);
+        #[cfg(target_arch = "aarch64")]
+        kprintln!(
+            "s194: quiesce irq window pid={} windows={windows} irqs={irqs}",
+            process.id
+        );
+    }
+    if crate::process::s194_trace() {
+        kprintln!("s194: quiesce clear pid={} waited={waited}", process.id);
     }
 }
 
@@ -663,6 +743,7 @@ fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> A
             }
             return next;
         }
+        terminal_retire(next.id);
         next.set_state(ThreadState::Dead);
         // The woken terminal-process thread never runs its own exit path, so remove its timeout
         // sleeper entry here as well as in `exit_thread`; otherwise the entry keeps an
@@ -767,6 +848,7 @@ fn schedule_locked(reason: SwitchReason) {
         state.switches = state.switches.saturating_add(1);
         let to = Arc::as_ptr(&next);
         state.current = Some(next);
+        terminal_switch_out(&current, cpu);
         (current, to)
     };
 
@@ -1600,6 +1682,7 @@ pub fn exit_thread(code: i32) -> ! {
             crate::arch::halt();
         };
         dead.set_state(ThreadState::Dead);
+        terminal_switch_out(dead, cpu);
         let next = match state.runqueue.pop_front() {
             Some(next) => next,
             None => Arc::clone(&state.idle),
