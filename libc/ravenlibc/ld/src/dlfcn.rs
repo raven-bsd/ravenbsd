@@ -11,6 +11,7 @@ use raven_libc_elf::{
 
 use crate::loadobj::{LoadError, Loader, MAX_OBJECTS, Name};
 use crate::mapper::Platform;
+use crate::rdebug::{LinkMap, LinkRecord};
 use crate::search;
 use crate::table::RtldTable;
 
@@ -26,6 +27,8 @@ pub const RTLD_LOCAL: i32 = 0;
 pub const RTLD_NOLOAD: i32 = 0x4;
 /// `RTLD_NODELETE`.
 pub const RTLD_NODELETE: i32 = 0x1000;
+/// `RTLD_DI_LINKMAP`.
+pub const RTLD_DI_LINKMAP: i32 = 2;
 
 /// The `RTLD_DEFAULT` pseudo-handle.
 pub const RTLD_DEFAULT: ObjId = ObjId(u32::MAX - 2);
@@ -61,6 +64,35 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// builds the init list, `objlist_call_init` calls it outside the binding lock).
     pub fn dlopen(&mut self, name: &[u8], flags: i32) -> Result<ObjId, LoadError> {
         self.dlopen_new(name, flags).map(|outcome| outcome.id)
+    }
+
+    /// Open the main program (`dlopen(NULL, ...)`).
+    ///
+    /// FreeBSD `dlopen_object`: a NULL name selects `obj_main`, takes a reference and returns it
+    /// through the normal handle path. The main object is already initialised and relocated, so
+    /// there is no initialiser list.
+    pub fn dlopen_main(&mut self, flags: i32) -> Result<DlopenOutcome, LoadError> {
+        let id = self.scope.main;
+        if self.object(id).is_none() {
+            self.error.set(format_args!("dlopen: main object missing"));
+            return Err(LoadError::NotFound);
+        }
+        if let Some(object) = self.object_mut(id) {
+            object.refcount = object.refcount.saturating_add(1);
+            object.dl_open = true;
+            if flags & RTLD_NODELETE != 0 {
+                object.nodelete = true;
+            }
+        }
+        if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
+            self.scope.global.push(id);
+        }
+        self.add_dl_open_dag(id);
+        self.error.clear();
+        Ok(DlopenOutcome {
+            id,
+            init: [None; MAX_OBJECTS],
+        })
     }
 
     /// Open a library and return the dependency-first initialiser list.
@@ -265,6 +297,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// The caller runs [`Self::fini_calls`] outside the loader lock, then calls
     /// [`Self::dlclose_finish`] (FreeBSD `dlclose`/`objlist_call_fini`/`unload_object`).
     pub fn dlclose_prepare(&mut self, id: ObjId) -> Option<DlclosePlan> {
+        let is_main = self.object(id).is_some_and(|object| object.main);
         let Some(object) = self.object_mut(id) else {
             self.error.set(format_args!("dlclose: invalid handle"));
             return None;
@@ -273,8 +306,10 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             object.refcount = object.refcount.saturating_sub(1);
         }
         let closed = object.refcount == 0;
-        let run_fini = closed && !object.fini_done;
-        let unload = closed && !object.nodelete && !object.has_tls();
+        // The main program is owned by the process; a `dlclose` of a `dlopen(NULL)` handle
+        // only drops the reference, as FreeBSD never unloads `obj_main`.
+        let run_fini = closed && !is_main && !object.fini_done;
+        let unload = closed && !is_main && !object.nodelete && !object.has_tls();
         Some(DlclosePlan {
             id,
             run_fini,
@@ -333,6 +368,49 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// The last error, returned once.
     pub fn dlerror(&mut self) -> Option<&[u8]> {
         self.error.take_once()
+    }
+
+    /// Rebuild the public link-map records from the live object table.
+    ///
+    /// FreeBSD keeps the `struct link_map` inside each `Obj_Entry`; Raven's fixed table is the
+    /// same list, rebuilt from the object records so `l_name`, `l_addr`, `l_ld` and the live
+    /// neighbours are current at the `dlinfo` call.
+    pub fn sync_linkmap(&mut self) {
+        let mut records = [LinkRecord::default(); MAX_OBJECTS];
+        let mut count = 0usize;
+        for index in 0..MAX_OBJECTS {
+            let Ok(index) = u32::try_from(index) else {
+                continue;
+            };
+            let id = ObjId(index);
+            let Some(object) = self.object(id) else {
+                continue;
+            };
+            let name_index = usize::from(object.name_count > 1);
+            if let Some(record) = records.get_mut(count) {
+                *record = LinkRecord {
+                    id: id.0,
+                    addr: object.mapped.base,
+                    ld: object.view.dynamic,
+                    name: object
+                        .names
+                        .get(name_index)
+                        .map_or(core::ptr::null(), Name::as_c_ptr) as u64,
+                };
+            }
+            count = count.saturating_add(1);
+        }
+        self.linkmap.sync(&records[..count]);
+    }
+
+    /// The live public `link_map` for `id`, or `None` for an invalid/closed handle.
+    pub fn linkmap_for(&mut self, id: ObjId) -> Option<*mut LinkMap> {
+        let object = self.object(id)?;
+        if object.dl_open && object.refcount == 0 {
+            return None;
+        }
+        self.sync_linkmap();
+        self.linkmap.find(id)
     }
 
     /// Find the object that contains `address`.

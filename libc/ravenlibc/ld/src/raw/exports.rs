@@ -13,7 +13,8 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use raven_libc_elf::{MemView, ObjId, ObjView};
 
-use crate::dlfcn::{RTLD_DEFAULT, RTLD_NEXT};
+use crate::dlfcn::{RTLD_DEFAULT, RTLD_DI_LINKMAP, RTLD_NEXT};
+use crate::errbuf::ErrorProvider;
 use crate::initfini::{CallbackLock, call_without_lock};
 use crate::loadobj::{LoadedObject, Loader, MAX_DAGS, MAX_DEPS, MAX_OBJECTS, Name};
 use crate::main_flow::register_main;
@@ -37,6 +38,12 @@ unsafe impl Sync for LoaderCell {}
 static CELL: LoaderCell = LoaderCell(UnsafeCell::new(MaybeUninit::uninit()));
 static READY: AtomicBool = AtomicBool::new(false);
 static LOADER_LOCK: AtomicBool = AtomicBool::new(false);
+/// The libc `malloc` entry resolved after relocation; the per-thread `dlerror` slot uses it.
+static DLERROR_MALLOC: AtomicUsize = AtomicUsize::new(0);
+/// The libc `free` entry used by the thread-exit slot destructor.
+static DLERROR_FREE: AtomicUsize = AtomicUsize::new(0);
+/// The libc `__cxa_thread_atexit` entry used to release a thread's slot at exit.
+static DLERROR_ATEXIT: AtomicUsize = AtomicUsize::new(0);
 
 /// `AT_PHDR`.
 const AT_PHDR: usize = 3;
@@ -400,6 +407,7 @@ fn register_loader_object(loader: &mut TargetLoader, base: usize) -> Option<ObjI
         init_done: true,
         holdcount: 0,
         dl_open: false,
+        main: false,
     };
     object.add_name(b"ld-elf.so.1");
     let id = loader.insert(object)?;
@@ -481,6 +489,17 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
     if !loader.install_tls_resolver(__tls_get_addr as *const () as usize) {
         sys::debug_write(b"ld-elf.so.1: libc TLS resolver hook missing; using the libc DTV\n");
     }
+    // FreeBSD `dlerror_dflt_init`: the static fallback serves before a TCB exists; the
+    // per-thread provider takes over as soon as `Pthread.dlerror_buf` can be addressed.
+    let malloc = loader.dlsym(None, b"malloc", 0).unwrap_or(0);
+    let free = loader.dlsym(None, b"free", 0).unwrap_or(0);
+    let atexit = loader.dlsym(None, b"__cxa_thread_atexit", 0).unwrap_or(0);
+    set_dlerror_malloc(malloc);
+    set_dlerror_cleanup(free, atexit);
+    loader.error.install_provider(ErrorProvider {
+        loc: dlerror_loc,
+        seen: dlerror_seen,
+    });
     record_tls_modules(loader);
     // Dependency-first constructors run before the program entry; the main program's own
     // constructors are the libc start path's job.
@@ -686,6 +705,120 @@ fn thread_pointer() -> usize {
     }
 }
 
+/// One per-thread `dlerror` slot behind the existing `Pthread.dlerror_buf` pointer.
+#[repr(C)]
+struct DlErrorSlot {
+    /// `0` pending, non-zero already taken (FreeBSD `dlerror_seen`).
+    seen: i32,
+    /// The 512-byte NUL-terminated message.
+    bytes: [u8; crate::errbuf::MESSAGE_MAX],
+}
+
+/// Store the libc `malloc` entry used for a thread's first error slot.
+pub fn set_dlerror_malloc(address: usize) {
+    DLERROR_MALLOC.store(address, Ordering::Release);
+}
+
+/// Store the libc `free` and `__cxa_thread_atexit` entries used by the slot destructor.
+pub fn set_dlerror_cleanup(free: usize, atexit: usize) {
+    DLERROR_FREE.store(free, Ordering::Release);
+    DLERROR_ATEXIT.store(atexit, Ordering::Release);
+}
+
+/// Release a thread's `dlerror` slot at thread exit.
+extern "C" fn free_dlerror_slot(slot: *mut core::ffi::c_void) {
+    let entry = DLERROR_FREE.load(Ordering::Acquire);
+    if entry == 0 || slot.is_null() {
+        return;
+    }
+    type Free = unsafe extern "C" fn(*mut core::ffi::c_void);
+    // SAFETY: the loader resolved `free` from the relocated libc before installing the
+    // provider; the pointer is the slot allocation from `malloc`.
+    let free: Free = unsafe { core::mem::transmute(entry) };
+    // SAFETY: the slot is owned by the exiting thread and this is its one destructor call.
+    unsafe { free(slot) };
+}
+
+/// The calling thread's slot, allocated on first use.
+unsafe fn dlerror_slot() -> *mut DlErrorSlot {
+    let tp = thread_pointer();
+    if tp == 0 {
+        return core::ptr::null_mut();
+    }
+    let pthread = raven_libc_tls::tcb::tp_to_pthread(tp) as *mut raven_libc_tls::tcb::Pthread;
+    if pthread.is_null() {
+        return core::ptr::null_mut();
+    }
+    // The loader's bootstrap TCB is a two-word mapping installed before libc's start path;
+    // it has no thread identity. The real `Pthread` sets `tid` before user code runs, so a
+    // zero id keeps the static startup fallback. The loader and libc have separate copies of
+    // the `raven-libc-tls` statics, so this is the shared TCB fact, not a process flag.
+    // SAFETY: `tp` is either the bootstrap mapping or a live thread's TCB.
+    if unsafe { (*pthread).tid.load(Ordering::Acquire) } == 0 {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `tp` belongs to the calling thread and `tp_to_pthread` returns its live TCB.
+    let existing = unsafe { (*pthread).dlerror_buf } as *mut DlErrorSlot;
+    if !existing.is_null() {
+        return existing;
+    }
+    let entry = DLERROR_MALLOC.load(Ordering::Acquire);
+    if entry == 0 {
+        return core::ptr::null_mut();
+    }
+    type Malloc = unsafe extern "C" fn(usize) -> *mut u8;
+    // SAFETY: the loader resolved `malloc` from the relocated libc before installing the
+    // provider; the C ABI is `void *malloc(size_t)`.
+    let allocate: Malloc = unsafe { core::mem::transmute(entry) };
+    // SAFETY: the entry is the libc allocation function, called from the loader under the
+    // loader lock.
+    let slot = unsafe { allocate(core::mem::size_of::<DlErrorSlot>()) } as *mut DlErrorSlot;
+    if slot.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `malloc` returned a writable region of that size; the slot is published only in
+    // this thread's TCB and stays alive for the thread's lifetime.
+    unsafe {
+        core::ptr::write_bytes(slot.cast::<u8>(), 0, core::mem::size_of::<DlErrorSlot>());
+        (*slot).seen = 1;
+        (*pthread).dlerror_buf = slot as usize;
+    }
+    let atexit = DLERROR_ATEXIT.load(Ordering::Acquire);
+    if atexit != 0 {
+        type CxaThreadAtexit = extern "C" fn(
+            Option<extern "C" fn(*mut core::ffi::c_void)>,
+            *mut core::ffi::c_void,
+            *mut core::ffi::c_void,
+        ) -> i32;
+        // SAFETY: the loader resolved the libc `__cxa_thread_atexit` entry before installing
+        // the provider; the function registers a destructor for the calling thread.
+        let register: CxaThreadAtexit = unsafe { core::mem::transmute(atexit) };
+        // SAFETY: the slot is this thread's allocation and the destructor frees it once.
+        let _ = register(Some(free_dlerror_slot), slot.cast(), core::ptr::null_mut());
+    }
+    slot
+}
+
+unsafe extern "C" fn dlerror_loc() -> *mut u8 {
+    // SAFETY: the slot belongs to the calling thread.
+    let slot = unsafe { dlerror_slot() };
+    if slot.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the slot is live for the thread's lifetime.
+    unsafe { (*slot).bytes.as_mut_ptr() }
+}
+
+unsafe extern "C" fn dlerror_seen() -> *mut i32 {
+    // SAFETY: the slot belongs to the calling thread.
+    let slot = unsafe { dlerror_slot() };
+    if slot.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the slot is live for the thread's lifetime.
+    unsafe { core::ptr::addr_of_mut!((*slot).seen) }
+}
+
 /// `__tls_get_addr`.
 #[unsafe(no_mangle)]
 pub extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
@@ -783,10 +916,15 @@ fn name_bytes<'a>(name: *const u8) -> Option<&'a [u8]> {
 /// `dlopen`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dlopen(name: *const u8, flags: i32) -> *mut u8 {
-    let Some(name) = name_bytes(name) else {
-        return core::ptr::null_mut();
+    let outcome = if name.is_null() {
+        // FreeBSD `dlopen_object`: a NULL name selects the main program.
+        with_loader(|loader| loader.dlopen_main(flags))
+    } else {
+        let Some(name) = name_bytes(name) else {
+            return core::ptr::null_mut();
+        };
+        with_loader(|loader| loader.dlopen_new(name, flags))
     };
-    let outcome = with_loader(|loader| loader.dlopen_new(name, flags));
     match outcome {
         Some(Ok(outcome)) => {
             with_loader(|loader| record_tls_modules(loader));
@@ -923,8 +1061,37 @@ pub extern "C" fn dladdr(address: usize, info: *mut u8) -> i32 {
 
 /// `dlinfo`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dlinfo(_handle: *mut u8, _request: i32, _argument: *mut u8) -> i32 {
-    -1
+pub extern "C" fn dlinfo(handle: *mut u8, request: i32, argument: *mut u8) -> i32 {
+    with_loader(|loader| {
+        let id = if handle as usize == 0 {
+            loader.scope.main
+        } else {
+            match handle_id(handle) {
+                Some(id) if id != RTLD_NEXT => id,
+                _ => {
+                    loader.error.set(format_args!("dlinfo: invalid handle"));
+                    return -1;
+                }
+            }
+        };
+        if request != RTLD_DI_LINKMAP {
+            loader.error.set(format_args!("dlinfo: invalid request"));
+            return -1;
+        }
+        if argument.is_null() {
+            loader.error.set(format_args!("dlinfo: invalid argument"));
+            return -1;
+        }
+        let Some(map) = loader.linkmap_for(id) else {
+            loader.error.set(format_args!("dlinfo: invalid handle"));
+            return -1;
+        };
+        // SAFETY: RTLD_DI_LINKMAP's argument is a writable `struct link_map *` slot; the
+        // pointer addresses the loader's live link-map table for the process lifetime.
+        unsafe { argument.cast::<*mut crate::rdebug::LinkMap>().write(map) };
+        0
+    })
+    .unwrap_or(-1)
 }
 
 /// `dl_iterate_phdr`.

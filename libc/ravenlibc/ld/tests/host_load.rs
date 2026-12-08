@@ -10,7 +10,7 @@ mod host_mapper;
 
 use host_mapper::{Event, HostApplier, HostMapper, HostMem};
 use raven_libc_elf::{DigestError, Ehdr, ElfError, MemView, ObjId, Phdr};
-use raven_libc_rtld::dlfcn::{RTLD_GLOBAL, RTLD_NEXT, RTLD_NODELETE, RTLD_NOLOAD};
+use raven_libc_rtld::dlfcn::{RTLD_GLOBAL, RTLD_NEXT, RTLD_NODELETE, RTLD_NOLOAD, RTLD_NOW};
 use raven_libc_rtld::loadobj::{LoadError, Loader};
 use raven_libc_rtld::main_flow::{StartCtx, rtld_main, trust_from_aux};
 use raven_libc_rtld::table::RtldTable;
@@ -713,6 +713,66 @@ fn dlclose_runs_fini_array_in_reverse_order() {
         })
         .collect();
     assert_eq!(calls, vec![fini_b, fini_a]);
+}
+
+#[test]
+fn dlopen_null_selects_the_main_object_and_keeps_it_loaded() {
+    let _guard = HOST_LOCK.lock().expect("lock");
+    let Some((mut loader, dir)) = loader() else {
+        return;
+    };
+    let path = dir.join("libval.so");
+    let paths = [dir.as_os_str().as_encoded_bytes()];
+    let ctx = StartCtx {
+        main_path: path.as_os_str().as_encoded_bytes(),
+        main_name: b"libval.so",
+        library_path: &paths,
+        args: &[],
+        preload: &[],
+        debug: b"",
+        arch: raven_libc_elf::Arch::X86_64,
+        trust: true,
+    };
+    rtld_main(&mut loader, ctx).expect("start");
+    let main = loader.scope.main;
+    let before = loader.object(main).expect("main").refcount;
+    let outcome = loader.dlopen_main(RTLD_NOW).expect("dlopen(NULL)");
+    assert_eq!(outcome.id, main);
+    assert_eq!(loader.object(main).expect("main").refcount, before + 1);
+    assert!(loader.dlsym(Some(main), b"val", 0).is_some());
+    assert_eq!(loader.dlclose(main), 0);
+    assert!(
+        loader.object(main).is_some(),
+        "the main object must never unload"
+    );
+}
+
+#[test]
+fn dlinfo_linkmap_returns_the_live_public_record() {
+    let _guard = HOST_LOCK.lock().expect("lock");
+    let Some((mut loader, _dir)) = loader() else {
+        return;
+    };
+    let low = loader.dlopen(b"libdeep.so", 0).expect("low");
+    let high = loader.dlopen(b"libval.so", 0).expect("high");
+    let low_map = loader.linkmap_for(low).expect("low map");
+    let high_map = loader.linkmap_for(high).expect("high map");
+    // SAFETY: both pointers address entries of the loader's live link-map table, and the
+    // loader is not moved while the test reads them.
+    unsafe {
+        let high_record = &*high_map;
+        assert_ne!(high_record.l_addr, 0);
+        assert_ne!(high_record.l_ld, 0);
+        let name = std::ffi::CStr::from_ptr(high_record.l_name as *const std::ffi::c_char);
+        assert!(name.to_bytes().ends_with(b"libval.so"), "{name:?}");
+        assert_eq!(high_record.l_prev, low_map);
+        let low_record = &*low_map;
+        assert_eq!(low_record.l_next, high_map);
+        assert!(low_record.l_prev.is_null());
+        assert!(high_record.l_next.is_null());
+    }
+    assert!(loader.linkmap_for(raven_libc_elf::ObjId(999)).is_none());
+    assert!(loader.linkmap_for(RTLD_NEXT).is_none());
 }
 
 #[test]
