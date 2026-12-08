@@ -4752,8 +4752,15 @@ pub fn user_exception(vector: usize) -> ! {
             .ok()
             .and_then(|slice| copy_from_user(&mut bytes, slice).ok())
             .is_some();
+        let mut gprs = [0u64; 15];
+        for (index, slot) in gprs.iter_mut().enumerate() {
+            // SAFETY: the ISR frame stores the 15 GPRs at its start, descending from r15.
+            *slot = unsafe {
+                core::ptr::read_volatile(frame_base.saturating_add(index as u64 * 8) as *const u64)
+            };
+        }
         kprintln!(
-            "process: s883-diag pid={} cmd={} vector={} rip=0x{:x} rsp=0x{:x} cs=0x{:x} flags=0x{:x} err=0x{:x} entry=0x{:x} last_syscall={} last_pc=0x{:x} bytes={:x?} read={}",
+            "process: s883-diag pid={} cmd={} vector={} rip=0x{:x} rsp=0x{:x} cs=0x{:x} flags=0x{:x} err=0x{:x} entry=0x{:x} last_syscall={} last_pc=0x{:x} r15..rax={:x?} bytes={:x?} read={}",
             diag_pid,
             diag_cmd,
             vector,
@@ -4765,6 +4772,7 @@ pub fn user_exception(vector: usize) -> ! {
             thread.user_entry,
             diag_last_sys,
             diag_last_pc,
+            gprs,
             bytes,
             read
         );
