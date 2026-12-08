@@ -374,6 +374,9 @@ struct Mock {
     fail_close: Option<u32>,
     fail_thread: bool,
     fail_exec: bool,
+    fail_entropy: bool,
+    vary_entropy: bool,
+    entropy: RefCell<u8>,
     maps: usize,
     image: RefCell<Vec<u8>>,
     child_stack: RefCell<Vec<u8>>,
@@ -563,6 +566,20 @@ impl Sys for Mock {
             source,
             len,
         });
+    }
+
+    fn random_fill(&mut self, out: &mut [u8]) -> Result<(), Errno> {
+        if self.fail_entropy {
+            return Err(Errno::EAGAIN);
+        }
+        if self.vary_entropy {
+            let value = *self.entropy.borrow();
+            out.fill(value);
+            *self.entropy.borrow_mut() = value.wrapping_add(1);
+        } else {
+            out.fill(0);
+        }
+        Ok(())
     }
 }
 
@@ -892,7 +909,9 @@ fn interpreter_at_zero_parses_before_biasing() {
         Ok(_) => panic!("the old parse window unexpectedly accepted vaddr=0"),
     }
 
-    let (_, plan, bias) = plan_image(&interpreter, true).expect("vaddr-0 interpreter must plan");
+    let mut mock = Mock::default();
+    let (_, plan, bias) =
+        plan_image(&mut mock, &interpreter, true).expect("vaddr-0 interpreter must plan");
     assert_eq!(bias, INTERP_BASE);
     let mut steps = plan;
     let first = steps
@@ -1883,4 +1902,147 @@ fn start_trampoline<'a>(source: &'a str, arch: &str, branch: &str) -> &'a str {
         .map(|at| start + at)
         .expect("__raven_start call");
     &source[start..end]
+}
+
+#[test]
+fn spawn_pie_and_interp_are_randomized() {
+    let mut main = child_elf(true, false);
+    put_u16(&mut main, 16, 3);
+    let interpreter = interp_elf();
+    let mut pies = Vec::new();
+    let mut interps = Vec::new();
+    for seed in 1..=4u8 {
+        let mut mock = Mock {
+            vary_entropy: true,
+            entropy: RefCell::new(seed.wrapping_mul(7)),
+            ..Mock::default()
+        };
+        spawn_image_with_interp(
+            &main,
+            Some(&interpreter),
+            "/child",
+            &options(&[], &[]),
+            &mut mock,
+        )
+        .unwrap();
+        let calls = mock.calls();
+        let pie = calls.iter().find_map(|call| match call {
+            Call::Map { proc, addr, .. }
+                if *proc == CHILD.0
+                    && *addr as u64 >= MAIN_PIE_BASE
+                    && *addr as u64 - MAIN_PIE_BASE < PIE_WINDOW =>
+            {
+                Some(*addr as u64)
+            }
+            _ => None,
+        });
+        let interp = calls.iter().find_map(|call| match call {
+            Call::Map { proc, addr, .. }
+                if *proc == CHILD.0
+                    && *addr as u64 >= INTERP_BASE
+                    && *addr as u64 - INTERP_BASE < INTERP_WINDOW =>
+            {
+                Some(*addr as u64)
+            }
+            _ => None,
+        });
+        pies.push(pie.expect("the PIE main image is mapped in its window"));
+        interps.push(interp.expect("the interpreter is mapped in its window"));
+    }
+    for base in pies.iter().chain(interps.iter()) {
+        assert!(base.is_multiple_of(PAGE), "base {base:#x} is page aligned");
+    }
+    assert!(distinct(&pies) >= 2, "PIE bases vary: {pies:?}");
+    assert!(
+        distinct(&interps) >= 2,
+        "interpreter bases vary: {interps:?}"
+    );
+
+    let fixed = child_elf(false, false);
+    let mut mock = Mock {
+        vary_entropy: true,
+        ..Mock::default()
+    };
+    spawn_image_with(&fixed, "/child", &options(&[], &[]), &mut mock).unwrap();
+    assert!(
+        mock.calls().iter().any(|call| matches!(
+            call,
+            Call::Map { proc, addr, .. } if *proc == CHILD.0 && *addr == 0x0040_0000
+        )),
+        "a non-PIE image stays at its linked address"
+    );
+}
+
+#[test]
+fn spawn_stack_is_randomized() {
+    let mut main = child_elf(true, false);
+    put_u16(&mut main, 16, 3);
+    let interpreter = interp_elf();
+    let mut stacks = Vec::new();
+    for seed in 1..=4u8 {
+        let mut mock = Mock {
+            vary_entropy: true,
+            entropy: RefCell::new(seed.wrapping_mul(11)),
+            ..Mock::default()
+        };
+        spawn_image_with_interp(
+            &main,
+            Some(&interpreter),
+            "/child",
+            &options(&[], &[]),
+            &mut mock,
+        )
+        .unwrap();
+        let base = mock.calls().iter().find_map(|call| match call {
+            Call::Map {
+                proc, len, addr, ..
+            } if *proc == CHILD.0 && *len == STACK_SIZE => Some(*addr as u64),
+            _ => None,
+        });
+        stacks.push(base.expect("the child stack is mapped"));
+    }
+    let size = STACK_SIZE as u64;
+    let lowest = USER_END - size - (STACK_WINDOW - PAGE);
+    for base in &stacks {
+        assert!(
+            base.is_multiple_of(PAGE),
+            "stack base {base:#x} is page aligned"
+        );
+        assert!(*base >= lowest && *base <= USER_END - size);
+    }
+    assert!(distinct(&stacks) >= 2, "stack bases vary: {stacks:?}");
+}
+
+#[test]
+fn spawn_fails_closed_without_entropy() {
+    let mut main = child_elf(true, false);
+    put_u16(&mut main, 16, 3);
+    let interpreter = interp_elf();
+    let mut mock = Mock {
+        fail_entropy: true,
+        ..Mock::default()
+    };
+    let error = spawn_image_with_interp(
+        &main,
+        Some(&interpreter),
+        "/child",
+        &options(&[], &[]),
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EAGAIN));
+    assert!(
+        mock.calls().is_empty(),
+        "no process is created without qualified entropy"
+    );
+}
+
+fn distinct(values: &[u64]) -> usize {
+    let mut unique = Vec::new();
+    for value in values {
+        if !unique.contains(value) {
+            unique.push(*value);
+        }
+    }
+    unique.len()
 }
