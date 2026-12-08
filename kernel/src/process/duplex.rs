@@ -19,7 +19,7 @@
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Rights;
@@ -77,6 +77,22 @@ const WAIT_WRITE: u64 = 2;
 /// Next pair id (the wait-queue key space).
 static NEXT_DUPLEX_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Serialises a collection pass against every queued-handle enqueue and dequeue.
+///
+/// The collector's reachability decision is only valid for the queue state it scanned: a receive
+/// that moves a pending handle into a process table after the scan, or a read that drops a queued
+/// control after it, would change the strong count the root test subtracts. Send, recv and the
+/// read-side control discard therefore hold this lock while they mutate a queue, and a pass holds
+/// it from snapshot to disposal. A pass is bounded by the live pair/queued-handle count.
+static GC_BARRIER: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+
+/// True once the automatic collector thread has been started.
+static GC_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Automatic collection interval while queued handles are in transit (NetBSD `unp_thread` uses
+/// one tick of `hz`).
+const GC_INTERVAL_NS: u64 = 1_000_000_000;
+
 /// Live duplex pair objects. The K496 matrix compares this with the reachable graph after every
 /// operation; a pair that outlives every external handle is a retained cycle.
 static LIVE_PAIRS: AtomicU64 = AtomicU64::new(0);
@@ -110,11 +126,12 @@ pub fn stats() -> Stats {
     }
 }
 
-/// Weak live-object registry used only by the explicit cycle collector.
+/// Weak live-object registry used by the cycle collector.
 ///
-/// The collector is triggered by `DUPLEX_COLLECT`, never by read/write/send/recv. Pair creation
-/// prunes the dead entries and registers the new pair/endpoints. The registry lock is the outermost
-/// lock in the collector; it is released before any pair state lock is taken.
+/// The collector runs from the automatic `duplex-gc` thread and from the root-only
+/// `DUPLEX_COLLECT` diagnostic trigger. Pair creation prunes the dead entries and registers the
+/// new pair/endpoints. The registry lock is the outermost lock in the collector; it is released
+/// before any pair state lock is taken.
 struct Registry {
     pairs: Vec<Weak<Duplex>>,
     ends: Vec<Weak<DuplexEnd>>,
@@ -215,6 +232,31 @@ fn scan_datagrams(
     }
 }
 
+/// Start the automatic collector thread once.
+///
+/// The thread is spawned on the first pair creation, so a kernel without duplex traffic pays
+/// nothing. NetBSD `unp_thread` (sys/kern/uipc_usrreq.c:1879-1902) runs the same model: while
+/// rights are in transit it wakes once per second and collects, otherwise it waits.
+fn start_collector() {
+    if GC_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if crate::sched::spawn_kernel("duplex-gc", collector).is_err() {
+        // The next pair creation retries; a failed spawn must not disable reclamation silently.
+        GC_STARTED.store(false, Ordering::Release);
+    }
+}
+
+/// Automatic collector thread (NetBSD `unp_thread`).
+fn collector() {
+    loop {
+        crate::sched::sleep::sleep_ns(GC_INTERVAL_NS);
+        if LIVE_PENDING.load(Ordering::Acquire) != 0 {
+            collect_cycles();
+        }
+    }
+}
+
 /// Reclaim unreachable duplex cycles.
 ///
 /// Roots are endpoints with a strong reference that is not owned by a queued handle. The mark
@@ -225,6 +267,10 @@ fn scan_datagrams(
 /// Cost: O(live pairs + queued handles), plus one allocation per snapshot. The registry lock is
 /// never held with a state lock and no wake happens under a state lock.
 pub fn collect_cycles() -> usize {
+    // A pass is only sound over a frozen queue graph: send/recv/read take this barrier around
+    // their control/datagram queue mutation. DuplexEnd::drop only removes external references,
+    // which can turn a root into collectable garbage but can never hide a live root.
+    let _barrier = GC_BARRIER.lock();
     let (pairs, endpoints) = {
         let mut registry = REGISTRY.lock();
         registry.prune();
@@ -910,6 +956,7 @@ pub fn create(flags: u32) -> Result<(Arc<DuplexEnd>, Arc<DuplexEnd>), Errno> {
         registry.prune();
         registry.register(&pair, &left, &right);
     }
+    start_collector();
     Ok((left, right))
 }
 
@@ -925,6 +972,7 @@ pub fn read(end: &Arc<DuplexEnd>, destination: UserSlice) -> Result<usize, Errno
     }
     let limit = usize::try_from(destination.length()).map_err(|_| Errno::EINVAL)?;
     loop {
+        let barrier = GC_BARRIER.lock();
         let mut state = end.pair.state.lock();
         if state.read_shutdown(end.side) {
             return Ok(0);
@@ -939,6 +987,7 @@ pub fn read(end: &Arc<DuplexEnd>, destination: UserSlice) -> Result<usize, Errno
                 return Err(Errno::EAGAIN);
             }
             drop(state);
+            drop(barrier);
             wait(end.pair.readers(end.side), end.pair.id, WAIT_READ, || {
                 let state = end.pair.state.lock();
                 Ok(state.incoming(end.side).data_empty()
@@ -955,6 +1004,7 @@ pub fn read(end: &Arc<DuplexEnd>, destination: UserSlice) -> Result<usize, Errno
         };
         state.incoming_mut(end.side).discard_controls_at_read();
         drop(state);
+        drop(barrier);
         end.pair.wake_writers(peer);
         event::notify_source(end.event_key());
         return Ok(copied);
@@ -1020,6 +1070,7 @@ pub fn recv(
 ) -> Result<(usize, ControlRecords), Errno> {
     let limit = usize::try_from(destination.length()).map_err(|_| Errno::EINVAL)?;
     loop {
+        let barrier = GC_BARRIER.lock();
         let mut state = end.pair.state.lock();
         if state.read_shutdown(end.side) {
             return Ok((0, Vec::new()));
@@ -1038,6 +1089,7 @@ pub fn recv(
                 return Err(Errno::EAGAIN);
             }
             drop(state);
+            drop(barrier);
             wait(end.pair.readers(end.side), end.pair.id, WAIT_READ, || {
                 let state = end.pair.state.lock();
                 Ok(state.incoming(end.side).data_empty()
@@ -1086,6 +1138,7 @@ pub fn recv(
             }
         };
         drop(state);
+        drop(barrier);
         end.pair.wake_writers(peer);
         event::notify_source(end.event_key());
         return Ok((copied, records));
@@ -1146,10 +1199,12 @@ fn write_stream(
     };
     let mut done = 0usize;
     loop {
+        let barrier = GC_BARRIER.lock();
         let mut state = end.pair.state.lock();
         let peer = end.side.peer();
         if state.write_shutdown(end.side) || state.read_shutdown(peer) || state.ends(peer) == 0 {
             drop(state);
+            drop(barrier);
             raise_sigpipe(signal);
             return Err(Errno::EPIPE);
         }
@@ -1168,6 +1223,7 @@ fn write_stream(
                 };
             }
             drop(state);
+            drop(barrier);
             if let Err(error) = wait(end.pair.writers(end.side), end.pair.id, WAIT_WRITE, || {
                 let state = end.pair.state.lock();
                 let (free, control_full) = match state.outgoing(end.side) {
@@ -1206,6 +1262,7 @@ fn write_stream(
                 .push_back(ControlMessage::new(offset, records));
         }
         drop(state);
+        drop(barrier);
         end.pair.wake_readers(peer);
         event::notify_source(end.event_key());
         done = done.saturating_add(copied);
@@ -1262,10 +1319,12 @@ fn write_datagram(
     copy_from_user(&mut data, source)?;
     let mut pending = Some(DatagramMessage { data, records });
     loop {
+        let barrier = GC_BARRIER.lock();
         let mut state = end.pair.state.lock();
         let peer = end.side.peer();
         if state.write_shutdown(end.side) || state.read_shutdown(peer) || state.ends(peer) == 0 {
             drop(state);
+            drop(barrier);
             raise_sigpipe(signal);
             return Err(Errno::EPIPE);
         }
@@ -1275,6 +1334,7 @@ fn write_datagram(
                 return Err(Errno::EAGAIN);
             }
             drop(state);
+            drop(barrier);
             wait(end.pair.writers(end.side), end.pair.id, WAIT_WRITE, || {
                 let state = end.pair.state.lock();
                 Ok(!state.outgoing(end.side).datagram_fits(total)
@@ -1294,6 +1354,7 @@ fn write_datagram(
             return Err(Errno::EINVAL);
         }
         drop(state);
+        drop(barrier);
         end.pair.wake_readers(peer);
         event::notify_source(end.event_key());
         return Ok(total);

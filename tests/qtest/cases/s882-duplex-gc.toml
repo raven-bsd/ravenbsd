@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S882: duplex handle cycles are reclaimed without a root command. R01 builds an unreachable
+# cycle through duplex_sendmsg, closes every external handle and observes the ownership counters
+# return to baseline with only the diagnostic query; a leaking kernel prints auto=0. R02 keeps an
+# external reference on a cyclic pair and must still receive the queued handle and data in stream
+# and datagram mode after a collection. R03 sends/receives/closes a reachable pair concurrently
+# with a collection loop and checks every byte and control handle, with the collection pass
+# measured against a declared 50 ms budget.
+
+name = "s882-duplex-gc"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s882-duplex-gc/build.sh"]
+initfs = "build/fixtures/s882-duplex-gc/s882-duplex-gc.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882: auto=1 pairs=0 pending=0$'
+
+[[expect]]
+regex = '^s882: reachable stream=1 datagram=1$'
+
+[[expect]]
+regex = '^s882: concurrent sent=512 received=512 failed=0 passes=[0-9]+ max_pass_us=[0-9]+ max_op_us=[0-9]+$'
+
+[[expect]]
+regex = '^s882: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882: fail|s882: error'
