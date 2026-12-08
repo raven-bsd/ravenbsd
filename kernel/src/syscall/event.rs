@@ -125,8 +125,8 @@ fn ctl(frame: &SyscallFrame) -> Result<usize, Errno> {
         crate::event::evq_core::Error::InvalidMask => Errno::EINVAL,
     })?;
     match operation {
-        ADD => event::register_watch(&queue, &spec.ok_or(Errno::EINVAL)?, source),
-        DEL => event::remove_watch(process.id, source),
+        ADD => event::register_watch(&process, &queue, &spec.ok_or(Errno::EINVAL)?, source),
+        DEL => event::remove_watch(&queue, source),
         _ => {}
     }
     Ok(0)
@@ -303,6 +303,7 @@ fn timer_set(frame: &SyscallFrame) -> Result<usize, Errno> {
         _ => return Err(Errno::EBADF),
     };
     timer.set(time::now_ns(), frame.rsi, frame.rdx);
+    event::reschedule_timer(&timer);
     Ok(0)
 }
 
@@ -326,14 +327,21 @@ fn queue_from_handle(
 /// Timer readiness is a predicate (`peek`) during the scan; the period is consumed here, exactly
 /// once per delivered record.  Irq readiness is level-triggered and consumed by `IRQ_WAIT`.
 fn consume_source(process: &Arc<process::Process>, handle: Handle) {
-    let table = process.handles.lock();
-    match table.get(handle, Rights::READ) {
-        Ok(Object::Timer(timer)) => {
-            let _ = timer.consume(time::now_ns());
+    let timer = {
+        let table = process.handles.lock();
+        match table.get(handle, Rights::READ) {
+            Ok(Object::Timer(timer)) => Some(Arc::clone(timer)),
+            Ok(Object::UserEvent(event)) => {
+                let _ = event.take();
+                None
+            }
+            _ => None,
         }
-        Ok(Object::UserEvent(event)) => {
-            let _ = event.take();
-        }
-        _ => {}
+    };
+    if let Some(timer) = timer {
+        let _ = timer.consume(time::now_ns());
+        // The period advanced: re-arm this timer's watchers to the next deadline so an already
+        // delivered expiry is not revisited on every tick.
+        event::reschedule_timer(&timer);
     }
 }
