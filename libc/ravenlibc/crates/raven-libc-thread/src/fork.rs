@@ -230,8 +230,19 @@ mod tests;
 /// lock. The saved mask and threading state live in statics because the child resumes through
 /// the architecture thunk instead of returning through this stack frame.
 pub fn fork_prepare<K: ThreadKernel>(kernel: &K) {
+    fork_prepare_impl(kernel, true);
+}
+
+/// The raw `_Fork` prologue: the same lock and signal preparation with no prepare handlers.
+pub fn fork_prepare_raw<K: ThreadKernel>(kernel: &K) {
+    fork_prepare_impl(kernel, false);
+}
+
+fn fork_prepare_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
     atfork::lock_handlers(kernel);
-    atfork::run_prepare();
+    if handlers {
+        atfork::run_prepare();
+    }
     let old_mask = sigmask::block_app_sigs(kernel);
     let multi = LIBC.threads() > 1;
     FORK_OLD_MASK.store(old_mask, Ordering::Release);
@@ -247,12 +258,23 @@ pub fn fork_prepare<K: ThreadKernel>(kernel: &K) {
 /// Releases the locks in reverse order, restores the signal mask, runs the parent handlers in
 /// registration order and releases the handler-list lock.
 pub fn fork_parent<K: ThreadKernel>(kernel: &K) {
+    fork_parent_impl(kernel, true);
+}
+
+/// The raw `_Fork` parent epilogue: releases the locks and mask with no parent handlers.
+pub fn fork_parent_raw<K: ThreadKernel>(kernel: &K) {
+    fork_parent_impl(kernel, false);
+}
+
+fn fork_parent_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
     if FORK_MULTI.load(Ordering::Acquire) {
         list::unlock(kernel);
         release_locks(kernel);
     }
     sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
-    atfork::run_after(false);
+    if handlers {
+        atfork::run_after(false);
+    }
     atfork::unlock_handlers(kernel);
 }
 
@@ -282,7 +304,19 @@ pub fn fork_child<K: ThreadKernel>(kernel: &K) {
 /// The child-side `fork` epilogue: child handlers in registration order, then the handler-list
 /// lock release and the saved signal mask.
 pub fn fork_child_after<K: ThreadKernel>(kernel: &K) {
-    atfork::run_after(true);
+    fork_child_after_impl(kernel, true);
+}
+
+/// The raw `_Fork` child epilogue: releases the handler lock and restores the mask with no
+/// child handlers.
+pub fn fork_child_after_raw<K: ThreadKernel>(kernel: &K) {
+    fork_child_after_impl(kernel, false);
+}
+
+fn fork_child_after_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
+    if handlers {
+        atfork::run_after(true);
+    }
     atfork::unlock_handlers(kernel);
     sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
 }

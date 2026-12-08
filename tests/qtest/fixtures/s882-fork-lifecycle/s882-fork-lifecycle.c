@@ -161,6 +161,35 @@ static void *child_thread_main(void *argument) {
     return argument;
 }
 
+/* Raw `_Fork` child: no handler may have run, and the child repair must still be complete. */
+static void raw_child_path(int result_fd) {
+    unsigned char payload[5] = {0, 0, 0, 0, 0};
+    pthread_t self;
+    pthread_t thread;
+    void *result = NULL;
+    void *memory;
+    unsigned int flags = 0;
+    int index;
+
+    if (sequence_length == 0)
+        flags |= CHILD_ORDER_OK;
+    self = pthread_self();
+    if (self != (pthread_t)0)
+        flags |= CHILD_TLS_OK;
+    memory = malloc(64);
+    if (memory != NULL) {
+        if (pthread_create(&thread, NULL, child_thread_main, memory) == 0 &&
+            pthread_join(thread, &result) == 0 && result == memory)
+            flags |= CHILD_THREAD_OK;
+        free(memory);
+    }
+    for (index = 0; index < 4; index++)
+        payload[index] = (unsigned char)(sequence_length > index ? sequence[index] : 0);
+    payload[4] = (unsigned char)flags;
+    (void)!write(result_fd, payload, sizeof(payload));
+    _exit(flags == (CHILD_ORDER_OK | CHILD_TLS_OK | CHILD_THREAD_OK) ? 0 : 1);
+}
+
 /* Runs in the child only. Writes four sequence bytes plus the result bits, then exits. */
 static void child_path(int result_fd) {
     static const int expected[] = {2, 1, 5, 6};
@@ -252,7 +281,6 @@ int main(void) {
         child_path(result_fds[1]);
     }
 
-    close(result_fds[1]);
     report_order("parent", sequence, sequence_length);
 
     /* Parent unchanged: its worker thread still runs and answers after the fork. */
@@ -308,11 +336,48 @@ int main(void) {
     }
     write_text("s882-fork: child ok\n");
 
+    /* Raw _Fork: the same registered handlers must not run on either side. */
+    sequence_length = 0;
+    pid = _Fork();
+    if (pid < 0) {
+        report_failure("_Fork");
+        return 1;
+    }
+    if (pid == 0) {
+        close(result_fds[0]);
+        raw_child_path(result_fds[1]);
+    }
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        report_failure("_Fork-status");
+        return 1;
+    }
+    if (!read_child_payload(result_fds[0], payload, sizeof(payload))) {
+        report_failure("_Fork-result");
+        return 1;
+    }
+    write_text("s882-fork: _Fork parent sequence=");
+    write_number(sequence_length);
+    write_text("\n");
+    if (sequence_length != 0) {
+        report_failure("_Fork-parent-handler");
+        return 1;
+    }
+    for (index = 0; index < 4; index++)
+        child_order[index] = payload[index];
+    report_order("_Fork child", child_order, 4);
+    if (payload[4] != (CHILD_ORDER_OK | CHILD_TLS_OK | CHILD_THREAD_OK)) {
+        report_failure("_Fork-child");
+        return 1;
+    }
+    write_text("s882-fork: _Fork child tls ok\n");
+    write_text("s882-fork: _Fork ok\n");
+
     __atomic_store_n(&worker_stop, 1, __ATOMIC_RELEASE);
     (void)pthread_join(worker, NULL);
     close(pipe_fds[0]);
     close(pipe_fds[1]);
     close(result_fds[0]);
+    close(result_fds[1]);
 
     write_text("s882-fork: ok\n");
     return 0;

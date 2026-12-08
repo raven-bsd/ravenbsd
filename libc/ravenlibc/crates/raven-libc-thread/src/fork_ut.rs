@@ -116,6 +116,35 @@ fn exported_fork_runs_atfork_callbacks() {
 }
 
 #[test]
+fn raw_fork_skips_application_handlers() {
+    let _serial = crate::test_support::serial();
+    reset_registry();
+    reset_handlers();
+    let kernel = crate::test_support::MockKernel::with_caps(KernelCaps::full());
+    crate::libc_state::LIBC.reset(kernel.tcb());
+    register_two();
+    let old_mask = crate::thread::sigmask::current_mask(&kernel);
+
+    fork_prepare_raw(&kernel);
+    assert_eq!(PREPARE_FIRST.load(Ordering::Acquire), 0);
+    assert_eq!(PREPARE_SECOND.load(Ordering::Acquire), 0);
+    assert_ne!(crate::thread::sigmask::current_mask(&kernel), old_mask);
+    fork_parent_raw(&kernel);
+    assert_eq!(PARENT_CALLS.load(Ordering::Acquire), 0);
+    assert_eq!(crate::thread::sigmask::current_mask(&kernel), old_mask);
+
+    fork_prepare_raw(&kernel);
+    fork_child(&kernel);
+    fork_child_after_raw(&kernel);
+    assert_eq!(PREPARE_FIRST.load(Ordering::Acquire), 0);
+    assert_eq!(PREPARE_SECOND.load(Ordering::Acquire), 0);
+    assert_eq!(CHILD_CALLS.load(Ordering::Acquire), 0);
+    assert_eq!(crate::thread::sigmask::current_mask(&kernel), old_mask);
+
+    reset_handlers();
+}
+
+#[test]
 fn child_has_one_thread_and_parent_is_unchanged() {
     let _serial = crate::test_support::serial();
     reset_registry();
