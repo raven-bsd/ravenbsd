@@ -91,7 +91,13 @@ pub(crate) struct Hooks;
 
 impl Platform for Hooks {
     fn thread_id(&self) -> usize {
-        1
+        match raven_libc_sys::sys::thread_self() {
+            Ok(tid) => tid as usize,
+            Err(_) => {
+                self.write_stderr(b"thread identity unavailable\n");
+                self.abort()
+            }
+        }
     }
 
     fn set_errno(&self, e: i32) {
@@ -121,7 +127,7 @@ impl Platform for Hooks {
     }
 
     fn abort(&self) -> ! {
-        raven_libc_sys::sys::exit(0)
+        raven_libc_sys::sys::exit(134)
     }
 
     fn progname(&self) -> &[u8] {
@@ -129,7 +135,7 @@ impl Platform for Hooks {
     }
 
     fn process_id(&self) -> u32 {
-        1
+        u32::try_from(crate::process::getpid::getpid()).unwrap_or(0)
     }
 
     fn mallinfo(&self) -> Mallinfo {
