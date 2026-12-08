@@ -578,6 +578,9 @@ impl Sys for Mock {
             *self.entropy.borrow_mut() = value.wrapping_add(1);
         } else {
             out.fill(0);
+            if let Some(last) = out.last_mut() {
+                *last = 1;
+            }
         }
         Ok(())
     }
@@ -2034,6 +2037,19 @@ fn spawn_fails_closed_without_entropy() {
     assert!(
         mock.calls().is_empty(),
         "no process is created without qualified entropy"
+    );
+}
+
+#[test]
+fn zero_canary_is_rejected() {
+    assert_eq!(
+        nonzero_seed([0u8; RANDOM_LEN]),
+        Err(SpawnError::Sys(Errno::EAGAIN)),
+        "an all-zero AT_RANDOM is not a guard seed"
+    );
+    assert!(
+        nonzero_seed([7u8; RANDOM_LEN]).is_ok(),
+        "a qualified seed is accepted"
     );
 }
 

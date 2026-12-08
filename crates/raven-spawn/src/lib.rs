@@ -210,7 +210,12 @@ pub trait Sys {
         }
         #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
         {
+            // A deterministic host placeholder: the last byte is one, so the seed is non-zero
+            // while every page-slide window (all powers of two) still selects slide zero.
             out.fill(0);
+            if let Some(last) = out.last_mut() {
+                *last = 1;
+            }
             Ok(())
         }
     }
@@ -2556,6 +2561,18 @@ fn align_down(value: u64, align: u64) -> u64 {
 fn random_bytes<S: Sys>(sys: &mut S) -> Result<[u8; RANDOM_LEN], SpawnError> {
     let mut bytes = [0u8; RANDOM_LEN];
     sys.random_fill(&mut bytes).map_err(SpawnError::Sys)?;
+    nonzero_seed(bytes)
+}
+
+/// Reject an all-zero `AT_RANDOM` from an otherwise successful fill.
+///
+/// A qualified 128-bit draw is zero with probability `2^-128`; treating zero as success would
+/// hand protected code a predictable guard. The libc start applies the same check.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn nonzero_seed(bytes: [u8; RANDOM_LEN]) -> Result<[u8; RANDOM_LEN], SpawnError> {
+    if bytes.iter().all(|byte| *byte == 0) {
+        return Err(SpawnError::Sys(Errno::EAGAIN));
+    }
     Ok(bytes)
 }
 
