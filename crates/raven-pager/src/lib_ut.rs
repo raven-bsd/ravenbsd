@@ -2,6 +2,10 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 //! Host tests for the pager page state and packet model.
+//!
+//! Each contract test names the ticket requirement it proves. The state machine is the
+//! host-testable half of the pager contract; the kernel syscall path is exercised by the
+//! `s890-pager-contract` qtest.
 
 use super::*;
 
@@ -12,6 +16,8 @@ fn new_object_is_all_absent() {
     for page in 0..4 {
         assert_eq!(object.state(page), Some(PageState::Absent));
         assert!(!object.ready(page));
+        assert!(!object.page_in_pending(page));
+        assert!(!object.page_busy(page));
     }
     assert_eq!(object.state(4), None);
     assert!(PagerObject::new(0).is_none());
@@ -23,6 +29,8 @@ fn first_fault_owns_the_request_and_later_faults_wait() {
     assert_eq!(object.begin_page_in(0), PageIn::Send);
     assert_eq!(object.state(0), Some(PageState::InFlight));
     assert_eq!(object.begin_page_in(0), PageIn::Wait);
+    assert!(object.page_in_pending(0));
+    assert!(object.page_busy(0));
     assert_eq!(object.in_flight(), 1);
 }
 
@@ -33,60 +41,189 @@ fn supply_makes_the_page_ready_and_is_not_repeated() {
     assert!(object.supply(0));
     assert_eq!(object.state(0), Some(PageState::Present));
     assert!(object.ready(0));
+    assert!(!object.page_in_pending(0));
     assert_eq!(object.begin_page_in(0), PageIn::Present);
     assert!(!object.supply(0));
     assert_eq!(object.in_flight(), 0);
 }
 
+/// S890-R01: a failure published between `begin_page_in` and a late fault's enqueue must not
+/// leave that fault waiting. The enqueue predicate is "an operation is still in flight", never
+/// "the page is not ready": `Failed` is terminal and not ready.
 #[test]
-fn failure_is_terminal_and_wakes_a_waiting_fault() {
+fn terminal_failure_never_leaves_a_fault_enqueued() {
     let mut object = PagerObject::new(1).expect("object");
     assert_eq!(object.begin_page_in(0), PageIn::Send);
     assert!(object.fail(0));
+    assert_eq!(object.state(0), Some(PageState::Failed));
+    // The lost-wake case: the failure was published before this fault enqueued.
+    assert!(
+        !object.page_in_pending(0),
+        "a failed page must not accept a new waiter"
+    );
     assert_eq!(object.begin_page_in(0), PageIn::Failed);
     assert!(!object.supply(0));
     assert_eq!(object.state(0), Some(PageState::Failed));
 }
 
+/// S890-R01: a fault that joined an in-flight PageIn wakes on the success publication and maps.
 #[test]
-fn dirty_writeback_completes() {
+fn supply_wakes_a_joined_fault() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert_eq!(object.begin_page_in(0), PageIn::Send);
+    assert!(object.page_busy(0));
+    assert!(object.supply(0));
+    assert!(!object.page_busy(0));
+    assert!(!object.page_in_pending(0));
+    assert_eq!(object.begin_page_in(0), PageIn::Present);
+}
+
+/// S890-R02: a failed PageOut is a terminal publication: the owner clears `Writing`, the page is
+/// retryable, and a waiter can observe the failure.
+#[test]
+fn failed_writeback_is_terminal_and_retryable() {
     let mut object = PagerObject::new(1).expect("object");
     assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    assert!(object.writeback_pending(0));
+    assert!(object.page_out_fail(0, generation));
+    assert_eq!(object.state(0), Some(PageState::Dirty));
+    assert!(object.writeback_failed(0));
+    assert!(!object.page_busy(0));
+    assert!(matches!(object.begin_page_out(0), PageOut::Send(_)));
+}
+
+/// S890-R02: a successful retry clears the recorded failure.
+#[test]
+fn successful_writeback_clears_the_failure() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    assert!(object.page_out_fail(0, generation));
+    assert!(object.writeback_failed(0));
+    let PageOut::Send(retry) = object.begin_page_out(0) else {
+        panic!("a failed writeback must be retryable");
+    };
+    assert!(object.page_out_done(0, retry));
+    assert_eq!(object.state(0), Some(PageState::Present));
+    assert!(!object.writeback_failed(0));
+}
+
+/// S890-R03: a store during writeback keeps the page dirty and does not create a second owner.
+#[test]
+fn store_during_writeback_keeps_one_owner() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    // A writer touches the page while the pager is writing it back.
+    assert!(object.mark_dirty(0));
+    assert_eq!(
+        object.begin_page_out(0),
+        PageOut::Wait,
+        "a second writeback must not take ownership of a page already being written"
+    );
+    assert_eq!(object.state(0), Some(PageState::Writing));
+    assert!(
+        object.page_out_done(0, generation),
+        "the owning reply is still the terminal result"
+    );
+    assert_eq!(
+        object.state(0),
+        Some(PageState::Dirty),
+        "the store that raced the writeback must still need another writeback"
+    );
+    assert!(matches!(object.begin_page_out(0), PageOut::Send(_)));
+}
+
+/// S890-R03: an old completion cannot clear a newer writeback operation.
+#[test]
+fn old_reply_cannot_complete_a_newer_writeback() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(first) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    assert!(object.page_out_fail(0, first));
+    let PageOut::Send(second) = object.begin_page_out(0) else {
+        panic!("a failed writeback must be retryable");
+    };
+    assert!(!object.page_out_done(0, first));
+    assert_eq!(
+        object.state(0),
+        Some(PageState::Writing),
+        "the old reply must not publish the newer operation"
+    );
+    assert!(object.page_out_done(0, second));
+}
+
+/// S890-R04: the join predicate stays true while a writeback is in flight and clears exactly on
+/// the terminal publication.
+#[test]
+fn writeback_wait_predicate_follows_the_terminal_publication() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    assert!(object.page_busy(0));
+    assert!(object.writeback_pending(0));
+    assert!(object.page_out_done(0, generation));
+    assert!(!object.page_busy(0));
+    assert!(!object.writeback_pending(0));
+    assert_eq!(object.state(0), Some(PageState::Present));
+}
+
+/// S890-R05: a page with a writable alias is never declared clean, because a store can pass
+/// through that PTE without another dirty hook. Revoking the alias allows the clean transition.
+#[test]
+fn writable_alias_prevents_a_false_clean() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.writable_alias_mapped(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    assert!(object.page_out_done(0, generation));
+    assert_eq!(
+        object.state(0),
+        Some(PageState::Dirty),
+        "a writable PTE can still store unseen, so the page is not clean"
+    );
+    assert!(object.writable_alias_unmapped(0));
+    let PageOut::Send(second) = object.begin_page_out(0) else {
+        panic!("a dirty page must be written again");
+    };
+    assert!(object.page_out_done(0, second));
+    assert_eq!(object.state(0), Some(PageState::Present));
+}
+
+/// S890-R05: once a page is clean, the next store is recorded as dirty.
+#[test]
+fn store_after_clean_marks_dirty() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    assert!(object.page_out_done(0, generation));
+    assert_eq!(object.state(0), Some(PageState::Present));
+    assert_eq!(object.dirty_pages(), 0);
     assert!(object.mark_dirty(0));
     assert_eq!(object.state(0), Some(PageState::Dirty));
     assert_eq!(object.dirty_pages(), 1);
-    assert_eq!(object.begin_page_out(0), PageOut::Send);
-    assert_eq!(object.state(0), Some(PageState::Writing));
-    assert_eq!(object.begin_page_out(0), PageOut::Wait);
-    assert!(object.page_out_done(0));
-    assert_eq!(object.state(0), Some(PageState::Present));
-    assert_eq!(object.dirty_pages(), 0);
-    assert_eq!(object.begin_page_out(0), PageOut::Clean);
-}
-
-#[test]
-fn a_write_during_writeback_keeps_the_page_dirty() {
-    let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
-    assert!(object.mark_dirty(0));
-    assert_eq!(object.begin_page_out(0), PageOut::Send);
-    // A writer touches the page while the pager is writing it back.
-    assert!(object.mark_dirty(0));
-    assert_eq!(object.state(0), Some(PageState::Dirty));
-    assert!(!object.page_out_done(0));
-    assert_eq!(object.state(0), Some(PageState::Dirty));
-    assert_eq!(object.begin_page_out(0), PageOut::Send);
-}
-
-#[test]
-fn failed_writeback_retries() {
-    let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
-    assert!(object.mark_dirty(0));
-    assert_eq!(object.begin_page_out(0), PageOut::Send);
-    assert!(object.page_out_fail(0));
-    assert_eq!(object.state(0), Some(PageState::Dirty));
-    assert_eq!(object.begin_page_out(0), PageOut::Send);
 }
 
 #[test]
@@ -158,6 +295,8 @@ fn counts_track_states() {
     assert!(object.supply(0));
     assert!(object.mark_dirty(0));
     assert_eq!(object.dirty_pages(), 1);
-    assert_eq!(object.begin_page_out(0), PageOut::Send);
+    let PageOut::Send(_) = object.begin_page_out(0) else {
+        panic!("dirty page must start a writeback");
+    };
     assert_eq!(object.in_flight(), 1);
 }

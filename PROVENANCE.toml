@@ -9898,3 +9898,14 @@ tier = "A"
 copied = "2026-12-07"
 modified = true
 notes = "K600: the deterministic-mode contract (a reproducible sequence from the seed); Raven's rand() is already the seeded DefaultRandom, so the flag collapses to seeding it."
+
+[[import]]
+path = "crates/raven-pager/src/lib.rs"
+upstream = "freebsd"
+upstream_path = "sys/vm/vm_object.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-08"
+modified = true
+notes = "S890: behaviour port of vm_object_page_clean 1046-1143 and vm_object_sync 1158+ (busy/retry clean, write removal before cleaning, I/O failure propagation), and of NetBSD 36eddebcc36cb0775aa2962005b9c05419a6ff01 sys/uvm/uvm_fault.c uvm_fault_lower_io 2132-2198 and sys/uvm/uvm_page.c uvm_page_unbusy 1581-1620 (terminal fault-I/O, wake under the page interlock). The donor FreeBSD file is BSD-3-Clause AND MIT-CMU; the NetBSD files carry their per-file two-/three-condition notices. No C expression is copied: the Rust page records, completion generations, writable-alias accounting and pager IPC are Raven-specific adaptations."

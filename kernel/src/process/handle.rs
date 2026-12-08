@@ -284,6 +284,94 @@ impl MemObject {
         }
     }
 
+    /// Record one writable shared PTE for the page.
+    pub fn writable_alias_mapped(&self, index: u64) {
+        if let Ok(index) = usize::try_from(index) {
+            let _ = self.state.lock().pages.writable_alias_mapped(index);
+        }
+    }
+
+    /// Drop one writable shared PTE for the page.
+    pub fn writable_alias_unmapped(&self, index: u64) {
+        if let Ok(index) = usize::try_from(index) {
+            let _ = self.state.lock().pages.writable_alias_unmapped(index);
+        }
+    }
+
+    /// Wait for the PageIn on `index` to reach a terminal state; `EIO` if it failed.
+    ///
+    /// The enqueue predicate is "an operation is still in flight", evaluated under the wait-queue
+    /// lock after the state publisher has already released the state lock. A failure published
+    /// before this waiter enqueues is therefore observed without sleeping, and one published
+    /// after the waiter enqueued is delivered by the wake (NetBSD `uvm_page_unbusy` interlock).
+    pub fn wait_page_in(&self, index: u64) -> Result<(), Errno> {
+        let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
+        loop {
+            let token = crate::sched::begin_block()?;
+            let queued = match self.waiters.enqueue_if(self.id, index as u64, || {
+                Ok(self.state.lock().pages.page_in_pending(index))
+            }) {
+                Ok(queued) => queued,
+                Err(error) => {
+                    crate::sched::end_block(token);
+                    return Err(error);
+                }
+            };
+            if queued {
+                let _ = crate::sched::block_current();
+            }
+            crate::sched::end_block(token);
+            match self.state.lock().pages.state(index) {
+                Some(
+                    raven_pager::PageState::Present
+                    | raven_pager::PageState::Dirty
+                    | raven_pager::PageState::Writing,
+                ) => return Ok(()),
+                Some(raven_pager::PageState::InFlight) => continue,
+                _ => return Err(Errno::EIO),
+            }
+        }
+    }
+
+    /// Wait for the writeback on `index` to reach a terminal state.
+    ///
+    /// `Ok` means the joined operation published success (the page is clean or was re-dirtied by
+    /// a racing store). `EIO` means the pager, transport or cancellation failed it.
+    pub fn wait_page_out(&self, index: u64) -> Result<(), Errno> {
+        let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
+        loop {
+            let token = crate::sched::begin_block()?;
+            let queued = match self.waiters.enqueue_if(self.id, index as u64, || {
+                Ok(self.state.lock().pages.page_busy(index))
+            }) {
+                Ok(queued) => queued,
+                Err(error) => {
+                    crate::sched::end_block(token);
+                    return Err(error);
+                }
+            };
+            if queued {
+                let _ = crate::sched::block_current();
+            }
+            crate::sched::end_block(token);
+            let (state, failed) = {
+                let pages = self.state.lock();
+                (
+                    pages.pages.state(index),
+                    pages.pages.writeback_failed(index),
+                )
+            };
+            match state {
+                Some(raven_pager::PageState::InFlight | raven_pager::PageState::Writing) => {
+                    continue;
+                }
+                Some(raven_pager::PageState::Failed) => return Err(Errno::EIO),
+                Some(raven_pager::PageState::Dirty) if failed => return Err(Errno::EIO),
+                _ => return Ok(()),
+            }
+        }
+    }
+
     /// Start writeback of a dirty page.
     pub fn begin_page_out(&self, index: u64) -> raven_pager::PageOut {
         usize::try_from(index)
@@ -292,18 +380,34 @@ impl MemObject {
             .unwrap_or(raven_pager::PageOut::Clean)
     }
 
-    /// Complete a writeback.
-    pub fn page_out_done(&self, index: u64) {
-        if let Ok(index) = usize::try_from(index) {
-            let _ = self.state.lock().pages.page_out_done(index);
+    /// Complete the writeback owned at `generation` and wake the page's waiters.
+    pub fn page_out_done(&self, index: u64, generation: u64) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let changed = {
+            let mut state = self.state.lock();
+            state.pages.page_out_done(index, generation)
+        };
+        if changed {
+            let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
         }
+        changed
     }
 
-    /// A failed writeback leaves the page dirty.
-    pub fn page_out_fail(&self, index: u64) {
-        if let Ok(index) = usize::try_from(index) {
-            let _ = self.state.lock().pages.page_out_fail(index);
+    /// Publish a failed writeback, leave the page dirty for a retry and wake its waiters.
+    pub fn page_out_fail(&self, index: u64, generation: u64) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let changed = {
+            let mut state = self.state.lock();
+            state.pages.page_out_fail(index, generation)
+        };
+        if changed {
+            let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
         }
+        changed
     }
 
     /// Number of dirty pages (evidence).
@@ -321,11 +425,6 @@ impl MemObject {
     /// Page wait queue (the kernel's pager service publishes under it).
     pub fn page_waiters(&self) -> &crate::sched::wait::WaitQueue {
         &self.waiters
-    }
-
-    /// Wait-queue key for this object.
-    pub fn object_id(&self) -> u64 {
-        self.id
     }
 }
 
