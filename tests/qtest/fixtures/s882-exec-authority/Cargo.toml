@@ -30,8 +30,14 @@ name = "raven-s882-exec-authority-fake"
 path = "src/bin/fake.rs"
 test = false
 
+[[bin]]
+name = "raven-s882-exec-authority-runner"
+path = "src/bin/runner.rs"
+test = false
+
 [dependencies]
 raven-abi = { path = "../../../../crates/raven-abi" }
+raven-elf = { path = "../../../../crates/raven-elf" }
 raven-initfs = { path = "../../../../crates/raven-initfs" }
 raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

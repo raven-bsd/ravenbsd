@@ -718,6 +718,66 @@ impl UserAddressSpace {
         Ok(())
     }
 
+    /// Replace an existing executable VMA with a kernel-owned private object.
+    ///
+    /// The caller has authenticated the bytes and owns `object`; the range must already be one
+    /// executable VMA of exactly `len` bytes. The target is threadless under the process state
+    /// lock, so its readable executable pages have never been write-faulted and the old PTEs
+    /// belong to the image object; replacing them drops only the target's reference to frames the
+    /// object still owns. The VMA stays in place (same vaddr, length and protection) and the
+    /// object side table now names the private object, so a later alias of the original object
+    /// cannot reach the sealed code.
+    pub fn remap_exec_private(
+        &mut self,
+        start: u64,
+        len: u64,
+        prot: u8,
+        object: Arc<MemObject>,
+    ) -> Result<ProtectDeferred, Errno> {
+        if overlaps_capture_window(start, len) {
+            return Err(Errno::EINVAL);
+        }
+        let vma = self.vmas.find(start).ok_or(Errno::ENOEXEC)?;
+        if vma.start() != start || vma.len() != len || vma.prot() & (prot::EXEC as u8) == 0 {
+            return Err(Errno::ENOEXEC);
+        }
+        if object.len() < len {
+            return Err(Errno::EINVAL);
+        }
+        let pages = pages_in(len)?;
+        let flags = leaf_flags(prot, false);
+        {
+            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+            let mut page = 0u64;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
+                    return Err(Errno::EINVAL);
+                };
+                let Some(physical) = object.frame_at(page) else {
+                    return Err(Errno::ENOMEM);
+                };
+                // The old executable page is read-only and the target has no thread, so its
+                // frame is owned by the image object, not by a private copy this space must free.
+                let _ = mapper.unmap(virt);
+                map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags)
+                    .map_err(map_errno)?;
+                page = page.saturating_add(1);
+            }
+        }
+        self.remove_object_range(start, len);
+        self.objects.push(ObjectMapping {
+            start,
+            len,
+            offset: 0,
+            object,
+            shared: false,
+        });
+        self.bump_generation();
+        Ok(ProtectDeferred { start, len })
+    }
+
     /// Clone `source` into this empty address space for `PROC_FORK`.
     ///
     /// Anonymous private frames (including private copies of initfs and pager pages) are mapped

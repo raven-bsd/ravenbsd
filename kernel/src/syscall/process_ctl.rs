@@ -1002,10 +1002,11 @@ pub fn handle_info(frame: &SyscallFrame) -> Result<usize, Errno> {
 ///
 /// A set-ID transition must also set [`raven_abi::syscall::EXEC_CRED_IMAGE`] and pass the
 /// `MemObject` handles the main ELF and the interpreter were mapped from (`Handle::NONE` when
-/// there is no interpreter). The kernel records those object ids in the sealed authority and
-/// refuses the transition with `EPERM` when any executable VMA is not wholly backed by them, so
-/// a page the caller mapped outside the image cannot become elevated code. The target must be an
-/// empty child (no threads) with a process handle the caller may administer; applying
+/// there is no interpreter). The kernel reads the open file, authenticates the executable pages
+/// against the file bytes and the boot-initfs interpreter, replaces them with kernel-owned private
+/// objects and seals the resulting authority, so a fabricated image, an extra page the caller
+/// mapped, or a writable alias of the image object cannot become elevated code. The target must
+/// be an empty child (no threads) with a process handle the caller may administer; applying
 /// credentials to the caller itself is refused.
 pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
@@ -1069,13 +1070,20 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     let interp_handle = Handle(u32::try_from(frame.r8).map_err(|_| Errno::EBADF)?);
     let image = mapped_object(&caller, image_handle)?.ok_or(Errno::EPERM)?;
     let interp = mapped_object(&caller, interp_handle)?;
-    let mut images = Vec::new();
-    images.push(image.id());
-    if let Some(interp) = &interp {
-        images.push(interp.id());
+    // Authenticate the bytes the kernel will execute. The scheme round trip blocks and must not
+    // hold the target state lock or the target address-space lock.
+    let size = u64::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    if size == 0 {
+        return Err(Errno::ENOEXEC);
     }
+    if size > crate::process::exec::MAX_EXEC_IMAGE as u64 {
+        return Err(Errno::EFBIG);
+    }
+    let image_bytes = read_exec_image(&caller, &file, size)?;
 
-    // NetBSD `credexec` applies the change under the process credential lock.  Raven also seals
+    // NetBSD `credexec` applies the change under the process credential lock.  Raven also binds
     // the loaded image here: the state lock is the same one `THREAD_CREATE` holds from its
     // terminal check to its admission, so no thread can be admitted between the threadless
     // check and the seal, and no later external map can change the sealed image.
@@ -1094,10 +1102,18 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     if target.personality.lock().handler.is_some() {
         return Err(Errno::EPERM);
     }
-    {
-        let address_space = target.address_space.lock();
-        let space = address_space.as_ref().ok_or(Errno::ESRCH)?;
-        target.seal_exec_authority(space, &images)?;
+    let deferred = {
+        let mut address_space = target.address_space.lock();
+        let space = address_space.as_mut().ok_or(Errno::ESRCH)?;
+        let (objects, deferred) =
+            process::bind_exec_image(space, &image_bytes, &image, interp.as_ref())?;
+        target.seal_exec_authority(space, &objects)?;
+        deferred
+    };
+    // The pages were replaced under the address-space lock; flush any stale translation only
+    // after the lock is released.
+    for deferred in deferred {
+        let _ = deferred.finish();
     }
     let mut ids = target.ids.lock();
     if mode & S_ISUID != 0 {
@@ -1123,6 +1139,95 @@ fn mapped_object(caller: &Arc<Process>, handle: Handle) -> Result<Option<Arc<Mem
         Err(Errno::EACCES) => Err(Errno::EPERM),
         Err(error) => Err(error),
     }
+}
+
+/// Read the whole open image file into kernel memory for authentication.
+///
+/// The bytes are pulled through the ordinary `PREAD` capture into a caller scratch mapping, then
+/// copied into a kernel buffer and unmapped. The scheme round trip can block, so the caller must
+/// not hold the target state lock or address-space lock; only the caller's own address-space lock
+/// is taken, and only around the map, the copy and the unmap.
+fn read_exec_image(
+    caller: &Arc<Process>,
+    file: &Arc<crate::ipc::SchemeFile>,
+    size: u64,
+) -> Result<Vec<u8>, Errno> {
+    const PAGE: u64 = raven_abi::PAGE_SIZE as u64;
+    if size == 0 {
+        return Err(Errno::ENOEXEC);
+    }
+    if size > crate::process::exec::MAX_EXEC_IMAGE as u64 {
+        return Err(Errno::EFBIG);
+    }
+    let len = size.checked_add(PAGE - 1).ok_or(Errno::EFBIG)? & !(PAGE - 1);
+    let object = MemObject::new(len / PAGE)?;
+    let vaddr = {
+        let mut guard = caller.address_space.lock();
+        let space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        let hint = space.mmap_base();
+        let vaddr = space
+            .vmas()
+            .find_free(len, hint, PAGE)
+            .ok_or(Errno::ENOMEM)?;
+        space.map_memobj(
+            vaddr,
+            len,
+            0,
+            (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u8,
+            (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u8,
+            Arc::clone(&object),
+            true,
+        )?;
+        vaddr
+    };
+    let mut result = Ok(());
+    let mut offset = 0u64;
+    while offset < size {
+        let remaining = size - offset;
+        let chunk = remaining.min(crate::ipc::protocol::MAX_TRANSFER);
+        match router::pread(caller, file, vaddr + offset, chunk, offset) {
+            Ok(0) => {
+                result = Err(Errno::EIO);
+                break;
+            }
+            Ok(read) if read as u64 <= chunk => offset = offset.saturating_add(read as u64),
+            Ok(_) => {
+                result = Err(Errno::EIO);
+                break;
+            }
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    if result.is_ok() {
+        if bytes.try_reserve_exact(size as usize).is_err() {
+            result = Err(Errno::ENOMEM);
+        } else {
+            bytes.resize(size as usize, 0);
+            match UserSlice::new(vaddr, size) {
+                Ok(source) => {
+                    if let Err(error) = copy_from_user(&mut bytes, source) {
+                        result = Err(error);
+                    }
+                }
+                Err(error) => result = Err(error),
+            }
+        }
+    }
+    let deferred = {
+        let mut guard = caller.address_space.lock();
+        match guard.as_mut() {
+            Some(space) => space.unmap(vaddr, len).ok(),
+            None => None,
+        }
+    };
+    if let Some(deferred) = deferred {
+        let _ = deferred.finish();
+    }
+    result.map(|()| bytes)
 }
 
 fn executable(ids: &process::ProcessIds, mode: u32, uid: u32, gid: u32) -> bool {

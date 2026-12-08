@@ -15,9 +15,11 @@
 extern crate alloc;
 
 use alloc::format;
+use alloc::vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, map, prot};
+use raven_elf::{Elf, LoadMode, StepKind};
 use raven_initfs::Initfs;
 use raven_proto_fs::OpenFlags;
 use raven_rt::println;
@@ -33,11 +35,23 @@ const CHILD: &str = "/bin/child";
 const SETUID_CHILD: &str = "/bin/child-4755";
 const SETGID_CHILD: &str = "/bin/child-2755";
 const NOEXEC_CHILD: &str = "/bin/child-0644";
+/// A static image whose only behaviour is `exit(7)`; the authority rows load it from its file.
+const RUNNER: &str = "/bin/runner-4755";
 const FAKE_SCHEME: &str = "evil";
 
 const UID: u32 = 1000;
 const GID: u32 = 1000;
 const PAGE: usize = 4096;
+/// `ET_EXEC`: the fixture images are linked at a fixed address, so the load bias is zero.
+const ET_EXEC: u16 = 2;
+#[cfg(target_arch = "x86_64")]
+const MACHINE: raven_elf::Machine = raven_elf::Machine::X86_64;
+#[cfg(target_arch = "aarch64")]
+const MACHINE: raven_elf::Machine = raven_elf::Machine::Aarch64;
+#[cfg(target_arch = "x86_64")]
+const USER_END: u64 = raven_abi::layout::x86_64::USER_END;
+#[cfg(target_arch = "aarch64")]
+const USER_END: u64 = raven_abi::layout::aarch64::USER_END;
 
 /// A page in the fixture's own image is not available before the child maps one; keep the
 /// authorized, refused and stack ranges far from the spawner bases (`0x1000_0000_0000` and
@@ -181,11 +195,11 @@ fn run() -> Result<(), &'static str> {
 fn r01_exec_cred_seals_construction_authority() -> Result<(), &'static str> {
     let mut sys = RtSys;
     let child = sys.proc_create().map_err(|_| "r01 create")?;
-    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r01 image")?;
-    let file = open_initfs(SETUID_CHILD)?;
-    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
+    let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r01 image")?;
+    let file = open_initfs(RUNNER)?;
+    let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
     let _ = Client::new().close(file);
-    let _ = sys.handle_close(image);
+    let _ = sys.handle_close(image.object);
     transition.map_err(|_| "r01 exec_cred")?;
     let (euid, egid) = child_ids(child).map_err(|_| "r01 ids")?;
     if (euid, egid) != (0, GID) {
@@ -327,19 +341,20 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
 }
 
 /// Rework row: an executable page the caller maps before the transition must not become part of
-/// the authorized image. The transition must be refused, or the extra page must not be a legal
-/// start, while the declared image and interpreter still run.
+/// the authorized image. The legitimate file image is mapped first, then a second executable
+/// object outside it; the transition must be refused, while the declared image and interpreter
+/// still run.
 fn r05_extra_executable_is_not_authority() -> Result<(), &'static str> {
     let mut sys = RtSys;
     let child = sys.proc_create().map_err(|_| "r05 create")?;
-    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r05 image")?;
+    let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r05 image")?;
     // The hostile page is a second object mapped before the credential transition.
     let extra = establish_image(&mut sys, child, EXTRA).map_err(|_| "r05 extra")?;
     map_stack(&mut sys, child).map_err(|_| "r05 stack")?;
-    let file = open_initfs(SETUID_CHILD)?;
-    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
+    let file = open_initfs(RUNNER)?;
+    let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
     let _ = Client::new().close(file);
-    let _ = sys.handle_close(image);
+    let _ = sys.handle_close(image.object);
     let _ = sys.handle_close(extra);
     let refused = matches!(
         transition,
@@ -417,59 +432,45 @@ fn r07_fabricated_image_is_refused() -> Result<(), &'static str> {
 fn r08_writable_alias_cannot_change_sealed_code() -> Result<(), &'static str> {
     let mut sys = RtSys;
     let child = sys.proc_create().map_err(|_| "r08 create")?;
-    let object = sys.memobj_create(PAGE).map_err(|_| "r08 object")?;
+    let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r08 image")?;
     // The caller's own writable alias of the same object, created before the transition.
     let alias = sys
         .map(
             Handle::SELF_PROC,
-            object,
+            image.object,
             0,
             0,
-            PAGE,
+            image.len,
             map::pack(prot::READ | prot::WRITE, map::SHARED),
         )
         .map_err(|_| "r08 alias")?;
-    raven_rt::sys::copy_to_mapping(alias, EXIT_SEVEN);
-    sys.map(
-        child,
-        object,
-        0,
-        AUTHORIZED,
-        PAGE,
-        map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED),
-    )
-    .map_err(|_| "r08 map")?;
-    sys.protect(child, AUTHORIZED, PAGE, (prot::READ | prot::EXEC) as u8)
-        .map_err(|_| "r08 protect")?;
-    let file = open_initfs(SETUID_CHILD)?;
-    let transition = sys.exec_cred(child, file, false, object, Handle::NONE);
+    let file = open_initfs(RUNNER)?;
+    let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
     let _ = Client::new().close(file);
     if transition != Ok(()) {
-        let _ = sys.unmap(Handle::SELF_PROC, alias, PAGE);
-        let _ = sys.handle_close(object);
+        let _ = sys.unmap(Handle::SELF_PROC, alias, image.len);
+        let _ = sys.handle_close(image.object);
         let _ = terminate(child);
         let _ = wait_process(child.0);
-        return if transition == Err(Errno::EPERM) {
-            Ok(())
-        } else {
-            Err("r08 transition error")
-        };
+        return Err("r08 transition");
     }
-    // The seal is in place; the pre-existing alias writes new code into the shared object.
-    raven_rt::sys::copy_to_mapping(alias, EXIT_42);
-    let _ = sys.unmap(Handle::SELF_PROC, alias, PAGE);
-    let _ = sys.handle_close(object);
+    // The seal is in place; the pre-existing alias rewrites the bytes at the image entry.
+    raven_rt::sys::copy_to_mapping(alias + image.entry_offset, EXIT_42);
+    let _ = sys.unmap(Handle::SELF_PROC, alias, image.len);
+    let _ = sys.handle_close(image.object);
     map_stack(&mut sys, child).map_err(|_| "r08 stack")?;
+    // A minimal C8 stack: argc 0, argv terminator and environment terminator, 16-byte aligned.
+    let stack_top = STACK + PAGE - 32;
     let thread = sys
-        .thread_create(child, AUTHORIZED, STACK + PAGE, 0)
+        .thread_create(child, image.entry, stack_top, stack_top)
         .map_err(|_| "r08 thread")?;
     let _ = close_handle(thread.0);
     let code = wait_process(child.0);
     let _ = terminate(child);
     match code {
+        Ok(7) => Ok(()),
         Ok(42) => Err("writable alias changed sealed code"),
-        Ok(_) => Ok(()),
-        Err(_) => Err("r08 wait"),
+        _ => Err("r08 wait"),
     }
 }
 
@@ -549,6 +550,142 @@ fn start_fake() -> Result<(), &'static str> {
         attempt = attempt.saturating_add(1);
     }
     Err("fake timeout")
+}
+
+/// A file image mapped into a child for a legitimate credential transition.
+struct FileImage {
+    /// The `MemObject` holding the whole file at offset zero.
+    object: Handle,
+    /// Page-rounded object length.
+    len: usize,
+    /// Image entry virtual address.
+    entry: usize,
+    /// File offset of the entry byte, for a caller alias rewrite.
+    entry_offset: usize,
+}
+
+/// Read `path` from the initfs, hold the bytes in a `MemObject`, and map the ELF load plan into
+/// `child` exactly as the spawner does (file pages from the object, zero pages anonymous,
+/// protection applied after the writable-populated map).
+fn establish_file_image(
+    sys: &mut RtSys,
+    child: Handle,
+    path: &str,
+) -> Result<FileImage, &'static str> {
+    let client = Client::new();
+    let file = client
+        .open(
+            &format!("initfs:{path}"),
+            u32::from(OpenFlags::READ.to_wire()),
+        )
+        .map_err(|_| "file image open")?;
+    let stat = client.fstat(file).map_err(|_| "file image stat")?;
+    let size = usize::try_from(stat.size).map_err(|_| "file image size")?;
+    if size == 0 {
+        let _ = client.close(file);
+        return Err("file image empty");
+    }
+    let mut data = vec![0u8; size];
+    let mut offset = 0usize;
+    while offset < size {
+        let want = (size - offset).min(1024 * 1024);
+        match client.pread(file, offset as u64, &mut data[offset..offset + want]) {
+            Ok(0) => {
+                let _ = client.close(file);
+                return Err("file image short");
+            }
+            Ok(read) if read <= want => offset += read,
+            Ok(_) => {
+                let _ = client.close(file);
+                return Err("file image overrun");
+            }
+            Err(_) => {
+                let _ = client.close(file);
+                return Err("file image read");
+            }
+        }
+    }
+    let _ = client.close(file);
+
+    let elf = Elf::parse(&data, MACHINE, 0..USER_END).map_err(|_| "file image elf")?;
+    let kind = u16::from_le_bytes([data[16], data[17]]);
+    if kind != ET_EXEC {
+        return Err("file image type");
+    }
+    let entry = usize::try_from(elf.entry()).map_err(|_| "file image entry")?;
+    let entry_offset = usize::try_from(entry_file_offset(&elf, elf.entry())?)
+        .map_err(|_| "file image entry offset")?;
+
+    let page_len = size
+        .checked_add(PAGE - 1)
+        .ok_or("file image size")?
+        / PAGE
+        * PAGE;
+    let object = sys
+        .memobj_create(page_len)
+        .map_err(|_| "file image object")?;
+    let scratch = sys
+        .map(
+            Handle::SELF_PROC,
+            object,
+            0,
+            0,
+            page_len,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "file image scratch")?;
+    raven_rt::sys::copy_to_mapping(scratch, &data);
+    sys.unmap(Handle::SELF_PROC, scratch, page_len)
+        .map_err(|_| "file image scratch unmap")?;
+
+    let plan = raven_elf::plan_load_biased(&elf, PAGE as u64, 0, LoadMode::Copy)
+        .map_err(|_| "file image plan")?;
+    for step in plan {
+        let vaddr = usize::try_from(step.vaddr).map_err(|_| "file image vaddr")?;
+        let len = usize::try_from(step.len).map_err(|_| "file image len")?;
+        let map_prot = (step.prot as usize & !prot::EXEC) | prot::WRITE;
+        let flags = map::pack(map_prot, map::FIXED);
+        match step.kind {
+            StepKind::File { offset } => {
+                let offset = usize::try_from(offset).map_err(|_| "file image offset")?;
+                sys.map(child, object, offset, vaddr, len, flags)
+                    .map_err(|_| "file image map")?;
+            }
+            StepKind::CopyTail { offset, .. } => {
+                let offset = usize::try_from(offset).map_err(|_| "file image tail")?;
+                sys.map(child, object, offset, vaddr, len, flags)
+                    .map_err(|_| "file image tail map")?;
+            }
+            StepKind::Zero => {
+                sys.map(child, Handle::NONE, 0, vaddr, len, flags)
+                    .map_err(|_| "file image zero")?;
+            }
+        }
+        sys.protect(child, vaddr, len, step.prot)
+            .map_err(|_| "file image protect")?;
+    }
+    Ok(FileImage {
+        object,
+        len: page_len,
+        entry,
+        entry_offset,
+    })
+}
+
+/// File offset of the segment byte that backs `entry`.
+fn entry_file_offset(elf: &Elf<'_>, entry: u64) -> Result<u64, &'static str> {
+    for segment in elf.segments() {
+        let Some(end) = segment.vaddr.checked_add(segment.filesz) else {
+            continue;
+        };
+        if entry >= segment.vaddr && entry < end {
+            return segment
+                .offset
+                .checked_add(entry - segment.vaddr)
+                .ok_or("file image entry offset");
+        }
+    }
+    Err("file image entry not file backed")
 }
 
 /// Map a read-execute image page at `address` in `child` and fill it with the loop payload.

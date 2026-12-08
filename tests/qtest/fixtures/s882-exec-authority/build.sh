@@ -42,12 +42,14 @@ RUSTFLAGS="$rustflags" \
 
 init=$fixture_dir/$target/release/raven-s882-exec-authority-init
 fake=$fixture_dir/$target/release/raven-s882-exec-authority-fake
+runner=$fixture_dir/$target/release/raven-s882-exec-authority-runner
 
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$init" \
     "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
     "/sbin/fake=$fake" \
+    "/bin/runner-4755=$runner:4755" \
     "/bin/child=$init:0755" \
     "/bin/child-0644=$init:0644" \
     "/bin/child-4755=$init:4755" \

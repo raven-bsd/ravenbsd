@@ -55,7 +55,7 @@ use crate::ipc::{self, PendingRequest, SchemeServer, capture::CaptureSlots, mode
 use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::program_break::ProgramBreak;
-use crate::memory::uspace::UserAddressSpace;
+use crate::memory::uspace::{ProtectDeferred, UserAddressSpace};
 use crate::memory::{frame, paging};
 use crate::sched::thread::Thread;
 use crate::sched::wait::WaitQueue;
@@ -910,10 +910,10 @@ impl ExecAuthority {
     /// image; a thread entry there would invoke the kernel signal-return trampoline with a
     /// caller-chosen stack, so it never becomes a legal external start address.
     ///
-    /// Every remaining executable VMA must be wholly backed by one of `images` (the main image
-    /// object and the interpreter object the caller presented, or the image alone). A VMA backed
-    /// by any other object, by the initfs, or spanning two mappings is refused with `EPERM`: the
-    /// caller's extra executable page is exactly that case.
+    /// Every remaining executable VMA must be wholly backed by one of `images`. After
+    /// [`bind_exec_image`](bind_exec_image) those are the kernel-owned private objects that
+    /// replaced the authenticated file pages; an executable VMA backed by anything else (a
+    /// caller object, the initfs, or a mapping that spans two objects) is refused with `EPERM`.
     fn snapshot(space: &UserAddressSpace, images: &[u64]) -> Result<Self, Errno> {
         let mut ranges = Vec::new();
         for vma in space.vmas().iter() {
@@ -972,6 +972,230 @@ impl ExecAuthority {
         }
         Ok(())
     }
+}
+
+/// Authenticate a credential-transition image and bind it to kernel-owned executable pages.
+///
+/// The caller has read the open image file into `main_bytes` and mapped the main ELF and, when it
+/// declares `PT_INTERP`, the interpreter into the target. NetBSD builds the image and interpreter
+/// inside `execve` so the file and the image are one object (`sys/kern/exec_elf.c`
+/// `elf_load_interp`); Raven must prove the same property at the credential boundary because the
+/// userspace spawner built the mappings. This function:
+///
+/// * parses the authenticated bytes with `raven-elf`;
+/// * requires the target's executable VMAs to be exactly the load plan of the main image and the
+///   boot-initfs interpreter at one bias each, with the file-backed bytes equal to the
+///   authenticated bytes;
+/// * replaces every executable page with a private `MemObject` owned by the kernel, so no caller
+///   handle (and therefore no writable alias) exists for the sealed code.
+///
+/// Returns the new object ids and the TLB ranges the caller must flush after dropping the
+/// address-space lock. A failed verification returns `EPERM` before any page is replaced.
+pub fn bind_exec_image(
+    space: &mut UserAddressSpace,
+    main_bytes: &[u8],
+    image: &Arc<handle::MemObject>,
+    interp: Option<&Arc<handle::MemObject>>,
+) -> Result<(Vec<u64>, Vec<ProtectDeferred>), Errno> {
+    let main = Elf::parse(main_bytes, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::ENOEXEC)?;
+    let mut bound: Vec<(MapStep, &[u8])> = Vec::new();
+    let (_, main_steps) = verified_exec_steps(space, &main, main_bytes, image)?;
+    for step in main_steps {
+        bound.push((step, main_bytes));
+    }
+    if let Some(path) = main.interp() {
+        let interp_object = interp.ok_or(Errno::EPERM)?;
+        // PROC_EXEC loads the interpreter from the boot initfs; a credential transition must
+        // accept the same trusted source and refuse a UFS-only interpreter instead of silently
+        // trusting the caller's bytes.
+        let entry = initfs::lookup(path).ok_or(Errno::EPERM)?;
+        let interp_elf =
+            Elf::parse(entry.data, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::EPERM)?;
+        let (_, interp_steps) = verified_exec_steps(space, &interp_elf, entry.data, interp_object)?;
+        for step in interp_steps {
+            if bound
+                .iter()
+                .any(|(existing, _)| existing.vaddr == step.vaddr)
+            {
+                return Err(Errno::EPERM);
+            }
+            bound.push((step, entry.data));
+        }
+    } else if interp.is_some() {
+        return Err(Errno::EPERM);
+    }
+    // Every executable VMA must belong to the authenticated main image or interpreter. A page
+    // the caller mapped outside both is exactly what the seal must not elevate.
+    for vma in space.vmas().iter() {
+        if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
+            continue;
+        }
+        let known = bound.iter().any(|(step, _)| {
+            step.vaddr == vma.start() && step.len == vma.len() && step.prot == vma.prot()
+        });
+        if !known {
+            return Err(Errno::EPERM);
+        }
+    }
+    let mut objects = Vec::with_capacity(bound.len());
+    let mut deferred = Vec::with_capacity(bound.len());
+    for (step, data) in bound {
+        let mut page = Vec::new();
+        page.try_reserve_exact(PAGE as usize)
+            .map_err(|_| Errno::ENOMEM)?;
+        page.resize(PAGE as usize, 0);
+        match step.kind {
+            StepKind::File { offset } => copy_page(data, offset, page.as_mut_slice())?,
+            StepKind::CopyTail { offset, len } => {
+                copy_page(
+                    data,
+                    offset,
+                    page.get_mut(..len as usize).ok_or(Errno::EINVAL)?,
+                )?;
+            }
+            StepKind::Zero => {}
+        }
+        let object = handle::MemObject::from_bytes(&page)?;
+        objects.push(object.id());
+        deferred.push(space.remap_exec_private(step.vaddr, step.len, step.prot, object)?);
+    }
+    Ok((objects, deferred))
+}
+
+/// The load plan of `elf` at one bias, verified against the target's executable VMAs.
+///
+/// The bias is derived from the target, never assumed: for each executable VMA attributed to
+/// `object` and each executable segment, the difference is a candidate, and the plan at that bias
+/// must reproduce exactly the VMAs the caller mapped. The file-backed bytes are compared with
+/// `data`; a zero tail has no file bytes and is replaced with zeros by the caller.
+fn verified_exec_steps(
+    space: &UserAddressSpace,
+    elf: &Elf<'_>,
+    data: &[u8],
+    object: &Arc<handle::MemObject>,
+) -> Result<(u64, Vec<MapStep>), Errno> {
+    let id = object.id();
+    let exec_segments: Vec<raven_elf::Segment> = elf
+        .segments()
+        .filter(|segment| segment.prot & (prot::EXEC as u8) != 0)
+        .collect();
+    if exec_segments.is_empty() {
+        return Err(Errno::ENOEXEC);
+    }
+    let mut candidates = Vec::new();
+    for vma in space.vmas().iter() {
+        if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
+            continue;
+        }
+        if space
+            .object_at(vma.start())
+            .is_none_or(|(mapped, _)| mapped != id)
+        {
+            continue;
+        }
+        for segment in &exec_segments {
+            let Some(bias) = vma.start().checked_sub(segment.vaddr & !(PAGE - 1)) else {
+                continue;
+            };
+            if bias.is_multiple_of(PAGE) {
+                candidates.push(bias);
+            }
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    for bias in candidates {
+        let Ok(plan) = raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy) else {
+            continue;
+        };
+        let steps: Vec<MapStep> = plan
+            .filter(|step| step.prot & (prot::EXEC as u8) != 0)
+            .collect();
+        if steps.is_empty() {
+            continue;
+        }
+        if steps
+            .iter()
+            .all(|step| verify_exec_step(space, data, object, step).is_ok())
+        {
+            return Ok((bias, steps));
+        }
+    }
+    Err(Errno::EPERM)
+}
+
+/// Verify one executable plan step against the target VMA and the authenticated file bytes.
+fn verify_exec_step(
+    space: &UserAddressSpace,
+    data: &[u8],
+    object: &Arc<handle::MemObject>,
+    step: &MapStep,
+) -> Result<(), Errno> {
+    let vma = space.vmas().find(step.vaddr).ok_or(Errno::EPERM)?;
+    if vma.start() != step.vaddr || vma.len() != step.len || vma.prot() != step.prot {
+        return Err(Errno::EPERM);
+    }
+    let (file_offset, file_len) = match step.kind {
+        StepKind::File { offset } => (offset, PAGE),
+        StepKind::CopyTail { offset, len } => (offset, len),
+        StepKind::Zero => return Ok(()),
+    };
+    if !file_offset.is_multiple_of(PAGE) {
+        return Err(Errno::EPERM);
+    }
+    let (start_id, start_offset) = space.object_at(step.vaddr).ok_or(Errno::EPERM)?;
+    let (end_id, end_offset) = space
+        .object_at(step.vaddr.saturating_add(step.len).saturating_sub(1))
+        .ok_or(Errno::EPERM)?;
+    if start_id != object.id() || end_id != start_id {
+        return Err(Errno::EPERM);
+    }
+    if end_offset.checked_sub(start_offset) != Some(step.len.saturating_sub(1)) {
+        return Err(Errno::EPERM);
+    }
+    if start_offset != file_offset {
+        return Err(Errno::EPERM);
+    }
+    let start = usize::try_from(file_offset).map_err(|_| Errno::EPERM)?;
+    let len = usize::try_from(file_len).map_err(|_| Errno::EPERM)?;
+    let end = start.checked_add(len).ok_or(Errno::EPERM)?;
+    let expected = data.get(start..end).ok_or(Errno::EPERM)?;
+    if object_bytes(object, file_offset, file_len)? != expected {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
+}
+
+/// Copy `len` authenticated bytes at `offset` into `destination`.
+fn copy_page(data: &[u8], offset: u64, destination: &mut [u8]) -> Result<(), Errno> {
+    let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
+    let end = start.checked_add(destination.len()).ok_or(Errno::EINVAL)?;
+    let source = data.get(start..end).ok_or(Errno::EINVAL)?;
+    destination.copy_from_slice(source);
+    Ok(())
+}
+
+/// Borrow `len` bytes at `offset` from a present memory-object page.
+fn object_bytes(object: &Arc<handle::MemObject>, offset: u64, len: u64) -> Result<&[u8], Errno> {
+    let page = offset / PAGE;
+    let inside = offset % PAGE;
+    if inside.checked_add(len).is_none_or(|end| end > PAGE) {
+        return Err(Errno::EPERM);
+    }
+    let physical = object.frame_at(page).ok_or(Errno::EPERM)?;
+    let pointer = frame::phys_to_virt(frame::PhysAddr(physical));
+    if pointer.is_null() {
+        return Err(Errno::EPERM);
+    }
+    // SAFETY: `physical` is a present frame of `object`, the HHDM pointer covers the whole frame,
+    // and `inside + len` was bounded to one page. The returned slice borrows the object, so the
+    // frame cannot be freed while it is read.
+    Ok(unsafe {
+        core::slice::from_raw_parts(
+            pointer.add(usize::try_from(inside).unwrap_or(0)),
+            len as usize,
+        )
+    })
 }
 
 pub struct Process {
