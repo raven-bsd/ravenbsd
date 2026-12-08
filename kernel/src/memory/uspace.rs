@@ -703,7 +703,8 @@ impl UserAddressSpace {
                 // batch, as `paging::heap_frames` does. Huge leaves are not used: a write fault
                 // splits the private COW copy with a single 4 KiB unmap.
                 while mapped < pages {
-                    let count = pages.saturating_sub(mapped).min(INITFS_BATCH_PAGES as u64) as usize;
+                    let count =
+                        pages.saturating_sub(mapped).min(INITFS_BATCH_PAGES as u64) as usize;
                     let mut frames = [PhysAddr(0); INITFS_BATCH_PAGES];
                     let mut physical = base
                         .checked_add(offset)
