@@ -44,12 +44,25 @@ init=$fixture_dir/$target/release/raven-s882-exec-authority-init
 fake=$fixture_dir/$target/release/raven-s882-exec-authority-fake
 runner=$fixture_dir/$target/release/raven-s882-exec-authority-runner
 
+# Rebuild the PT_INTERP main as a PIE that names the static runner as its interpreter. The
+# authority fixture maps both images and never executes the main; the kernel starts at the
+# interpreter entry.
+pierustflags=$(printf '%s' "$rustflags" | sed -e 's/-C relocation-model=static/-C relocation-model=pic/' -e 's#-C link-arg=-T[^ ]*##')
+RUSTFLAGS="$pierustflags" \
+    CARGO_TARGET_DIR="$fixture_dir" \
+    cargo rustc --manifest-path tests/qtest/fixtures/s882-exec-authority/Cargo.toml \
+    --target "$target" --release --bin raven-s882-exec-authority-main-dyn -- \
+    -C link-arg=-T"$root/tests/qtest/fixtures/s882-exec-authority/main_dyn.ld" \
+    -C link-arg=-pie -C link-arg=--dynamic-linker=/bin/runner-4755
+main_dyn=$fixture_dir/$target/release/raven-s882-exec-authority-main-dyn
+
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$init" \
     "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
     "/sbin/fake=$fake" \
     "/bin/runner-4755=$runner:4755" \
+    "/bin/dyn-main=$main_dyn:4755" \
     "/bin/child=$init:0755" \
     "/bin/child-0644=$init:0644" \
     "/bin/child-4755=$init:4755" \

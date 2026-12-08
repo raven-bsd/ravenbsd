@@ -35,6 +35,11 @@ name = "raven-s882-exec-authority-runner"
 path = "src/bin/runner.rs"
 test = false
 
+[[bin]]
+name = "raven-s882-exec-authority-main-dyn"
+path = "src/bin/main_dyn.rs"
+test = false
+
 [dependencies]
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-elf = { path = "../../../../crates/raven-elf" }

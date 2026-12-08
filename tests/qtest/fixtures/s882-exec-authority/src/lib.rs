@@ -40,13 +40,18 @@ const SETGID_CHILD: &str = "/bin/child-2755";
 const NOEXEC_CHILD: &str = "/bin/child-0644";
 /// A static image whose only behaviour is `exit(7)`; the authority rows load it from its file.
 const RUNNER: &str = "/bin/runner-4755";
+/// The control word the runner reads from its writable data segment.
+const DATA_MAGIC: u64 = 0x5338_3832_4441_5441;
 const FAKE_SCHEME: &str = "evil";
 
 const UID: u32 = 1000;
 const GID: u32 = 1000;
 const PAGE: usize = 4096;
-/// `ET_EXEC`: the fixture images are linked at a fixed address, so the load bias is zero.
+/// `ET_EXEC`: a fixed-address executable; `ET_DYN` images are placed at the caller's base.
 const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
+/// The loader base the spawner uses for an `ET_DYN` main image.
+const MAIN_PIE_BASE: usize = 0x0000_1000_0000_0000;
 #[cfg(target_arch = "x86_64")]
 const MACHINE: raven_elf::Machine = raven_elf::Machine::X86_64;
 #[cfg(target_arch = "aarch64")]
@@ -177,6 +182,20 @@ fn run() -> Result<(), &'static str> {
         Ok(()) => println!("s882: r08 ok"),
         Err(error) => {
             println!("s882: r08 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r09_data_alias_cannot_change_sealed_control() {
+        Ok(()) => println!("s882: r09 ok"),
+        Err(error) => {
+            println!("s882: r09 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r10_dynamic_interp_data_alias_cannot_change_sealed_control() {
+        Ok(()) => println!("s882: r10 ok"),
+        Err(error) => {
+            println!("s882: r10 fail {error}");
             failure = Some(error);
         }
     }
@@ -483,6 +502,153 @@ fn r08_writable_alias_cannot_change_sealed_code() -> Result<(), &'static str> {
     }
 }
 
+/// R09: a writable alias of the image object must not change the sealed control data.
+///
+/// The runner reads a word from its writable data segment and exits 7 only when the word is the
+/// file's value. The caller keeps a pre-existing alias of the whole image object and, after the
+/// transition, also maps the object writable again; both writes must be harmless because the
+/// elevated process uses kernel-owned private copies of every PT_LOAD page, not just text.
+fn r09_data_alias_cannot_change_sealed_control() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r09 create")?;
+    let image = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r09 image")?;
+    let data_offset = image.data_offset.ok_or("r09 data word")?;
+    // The caller's own writable alias of the same object, created before the transition.
+    let alias = sys
+        .map(
+            Handle::SELF_PROC,
+            image.object,
+            0,
+            0,
+            image.len,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "r09 alias")?;
+    let file = open_initfs(RUNNER)?;
+    let transition = sys.exec_cred(child, file, false, image.object, Handle::NONE);
+    let _ = Client::new().close(file);
+    if transition != Ok(()) {
+        let _ = sys.unmap(Handle::SELF_PROC, alias, image.len);
+        let _ = sys.handle_close(image.object);
+        let _ = terminate(child);
+        let _ = wait_process(child.0);
+        return Err("r09 transition");
+    }
+    let corrupt = (!DATA_MAGIC).to_le_bytes();
+    // A post-seal writable MAP of the image object must be harmless: it maps only the caller's
+    // object, which the elevated process no longer uses for any PT_LOAD page.
+    let page_offset = data_offset & !(PAGE - 1);
+    let post = sys
+        .map(
+            Handle::SELF_PROC,
+            image.object,
+            page_offset,
+            0,
+            PAGE,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "r09 post map")?;
+    raven_rt::sys::copy_to_mapping(post + (data_offset - page_offset), &corrupt);
+    let _ = sys.unmap(Handle::SELF_PROC, post, PAGE);
+    // The pre-existing alias writes the same control word.
+    raven_rt::sys::copy_to_mapping(alias + data_offset, &corrupt);
+    let _ = sys.unmap(Handle::SELF_PROC, alias, image.len);
+    let _ = sys.handle_close(image.object);
+    map_stack(&mut sys, child).map_err(|_| "r09 stack")?;
+    let stack_top = STACK + PAGE - 32;
+    let thread = sys
+        .thread_create(child, image.entry, stack_top, stack_top)
+        .map_err(|_| "r09 thread")?;
+    let _ = close_handle(thread.0);
+    let code = wait_process(child.0);
+    let _ = terminate(child);
+    match code {
+        Ok(7) => Ok(()),
+        Ok(42) => Err("data alias changed sealed control"),
+        _ => Err("r09 wait"),
+    }
+}
+
+/// R10: a PT_INTERP image's interpreter control data is also kernel-owned.
+///
+/// The main image is `ET_DYN` and names the static runner as its interpreter. The caller keeps a
+/// writable alias of the interpreter object and rewrites the interpreter's data word after the
+/// transition; the interpreter must still observe the file's value and exit 7.
+fn r10_dynamic_interp_data_alias_cannot_change_sealed_control() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r10 create")?;
+    let main = establish_file_image_at(&mut sys, child, "/bin/dyn-main", MAIN_PIE_BASE)
+        .map_err(|_| "r10 main")?;
+    let interp = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r10 interp")?;
+    let data_offset = interp.data_offset.ok_or("r10 data word")?;
+    let main_alias = sys
+        .map(
+            Handle::SELF_PROC,
+            main.object,
+            0,
+            0,
+            main.len,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "r10 main alias")?;
+    let interp_alias = sys
+        .map(
+            Handle::SELF_PROC,
+            interp.object,
+            0,
+            0,
+            interp.len,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "r10 interp alias")?;
+    let file = open_initfs("/bin/dyn-main")?;
+    let transition = sys.exec_cred(child, file, false, main.object, interp.object);
+    let _ = Client::new().close(file);
+    if transition != Ok(()) {
+        let _ = sys.unmap(Handle::SELF_PROC, main_alias, main.len);
+        let _ = sys.unmap(Handle::SELF_PROC, interp_alias, interp.len);
+        let _ = sys.handle_close(main.object);
+        let _ = sys.handle_close(interp.object);
+        let _ = terminate(child);
+        let _ = wait_process(child.0);
+        return Err("r10 transition");
+    }
+    let corrupt = (!DATA_MAGIC).to_le_bytes();
+    // The pre-existing interpreter alias writes the control word after the seal.
+    raven_rt::sys::copy_to_mapping(interp_alias + data_offset, &corrupt);
+    // A post-seal writable MAP of the interpreter object must also be harmless.
+    let page_offset = data_offset & !(PAGE - 1);
+    let post = sys
+        .map(
+            Handle::SELF_PROC,
+            interp.object,
+            page_offset,
+            0,
+            PAGE,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "r10 post map")?;
+    raven_rt::sys::copy_to_mapping(post + (data_offset - page_offset), &corrupt);
+    let _ = sys.unmap(Handle::SELF_PROC, post, PAGE);
+    let _ = sys.unmap(Handle::SELF_PROC, interp_alias, interp.len);
+    let _ = sys.unmap(Handle::SELF_PROC, main_alias, main.len);
+    let _ = sys.handle_close(main.object);
+    let _ = sys.handle_close(interp.object);
+    map_stack(&mut sys, child).map_err(|_| "r10 stack")?;
+    let stack_top = STACK + PAGE - 32;
+    let thread = sys
+        .thread_create(child, interp.entry, stack_top, stack_top)
+        .map_err(|_| "r10 thread")?;
+    let _ = close_handle(thread.0);
+    let code = wait_process(child.0);
+    let _ = terminate(child);
+    match code {
+        Ok(7) => Ok(()),
+        Ok(42) => Err("dynamic data alias changed sealed control"),
+        _ => Err("r10 wait"),
+    }
+}
+
 fn run_child(label: &str, path: &str, nosuid: bool) -> Result<(), &'static str> {
     let client = Client::new();
     let file = client
@@ -571,6 +737,8 @@ struct FileImage {
     entry: usize,
     /// File offset of the entry byte, for a caller alias rewrite.
     entry_offset: usize,
+    /// File offset of the runner's control word, when the image carries it.
+    data_offset: Option<usize>,
 }
 
 /// Read `path` from the initfs, hold the bytes in a `MemObject`, and map the ELF load plan into
@@ -580,6 +748,16 @@ fn establish_file_image(
     sys: &mut RtSys,
     child: Handle,
     path: &str,
+) -> Result<FileImage, &'static str> {
+    establish_file_image_at(sys, child, path, 0)
+}
+
+/// Like [`establish_file_image`], but place an `ET_DYN` image at `base`.
+fn establish_file_image_at(
+    sys: &mut RtSys,
+    child: Handle,
+    path: &str,
+    base: usize,
 ) -> Result<FileImage, &'static str> {
     let client = Client::new();
     let file = client
@@ -618,10 +796,13 @@ fn establish_file_image(
 
     let elf = Elf::parse(&data, MACHINE, 0..USER_END).map_err(|_| "file image elf")?;
     let kind = u16::from_le_bytes([data[16], data[17]]);
-    if kind != ET_EXEC {
-        return Err("file image type");
-    }
-    let entry = usize::try_from(elf.entry()).map_err(|_| "file image entry")?;
+    let bias = match kind {
+        ET_EXEC => 0,
+        ET_DYN => base,
+        _ => return Err("file image type"),
+    };
+    let entry = usize::try_from(elf.entry().checked_add(bias as u64).ok_or("file image entry")?)
+        .map_err(|_| "file image entry")?;
     let entry_offset = usize::try_from(entry_file_offset(&elf, elf.entry())?)
         .map_err(|_| "file image entry offset")?;
 
@@ -647,7 +828,7 @@ fn establish_file_image(
     sys.unmap(Handle::SELF_PROC, scratch, page_len)
         .map_err(|_| "file image scratch unmap")?;
 
-    let plan = raven_elf::plan_load_biased(&elf, PAGE as u64, 0, LoadMode::Copy)
+    let plan = raven_elf::plan_load_biased(&elf, PAGE as u64, bias as u64, LoadMode::Copy)
         .map_err(|_| "file image plan")?;
     for step in plan {
         let vaddr = usize::try_from(step.vaddr).map_err(|_| "file image vaddr")?;
@@ -678,7 +859,29 @@ fn establish_file_image(
         len: page_len,
         entry,
         entry_offset,
+        data_offset: data_word_offset(&elf, &data),
     })
+}
+
+/// File offset of the control word in a writable, non-executable segment.
+fn data_word_offset(elf: &Elf<'_>, data: &[u8]) -> Option<usize> {
+    let magic = DATA_MAGIC.to_le_bytes();
+    for segment in elf.segments() {
+        if segment.prot & (prot::WRITE as u8) == 0 || segment.prot & (prot::EXEC as u8) != 0 {
+            continue;
+        }
+        let start = usize::try_from(segment.offset).ok()?;
+        let len = usize::try_from(segment.filesz).ok()?;
+        let end = start.checked_add(len)?;
+        let body = data.get(start..end)?;
+        if let Some(offset) = body
+            .windows(magic.len())
+            .position(|window| window == magic)
+        {
+            return start.checked_add(offset);
+        }
+    }
+    None
 }
 
 /// File offset of the segment byte that backs `entry`.

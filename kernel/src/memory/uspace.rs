@@ -718,16 +718,16 @@ impl UserAddressSpace {
         Ok(())
     }
 
-    /// Replace an existing executable VMA with a kernel-owned private object.
+    /// Replace an existing image VMA with a kernel-owned private object.
     ///
     /// The caller has authenticated the bytes and owns `object`; the range must already be one
-    /// executable VMA of exactly `len` bytes. The target is threadless under the process state
-    /// lock, so its readable executable pages have never been write-faulted and the old PTEs
-    /// belong to the image object; replacing them drops only the target's reference to frames the
-    /// object still owns. The VMA stays in place (same vaddr, length and protection) and the
-    /// object side table now names the private object, so a later alias of the original object
-    /// cannot reach the sealed code.
-    pub fn remap_exec_private(
+    /// VMA of exactly `len` bytes. The target is threadless under the process state lock, so its
+    /// image pages have never been write-faulted and the old PTEs belong to the image object;
+    /// replacing them drops only the target's reference to frames the object still owns. The VMA
+    /// stays in place (same vaddr, length and protection) and the object side table now names the
+    /// private object, so a later alias of the original object cannot reach the sealed code or its
+    /// control data.
+    pub fn remap_image_private(
         &mut self,
         start: u64,
         len: u64,
@@ -738,7 +738,7 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let vma = self.vmas.find(start).ok_or(Errno::ENOEXEC)?;
-        if vma.start() != start || vma.len() != len || vma.prot() & (prot::EXEC as u8) == 0 {
+        if vma.start() != start || vma.len() != len || vma.prot() != prot {
             return Err(Errno::ENOEXEC);
         }
         if object.len() < len {

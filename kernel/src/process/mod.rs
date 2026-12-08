@@ -974,7 +974,7 @@ impl ExecAuthority {
     }
 }
 
-/// Authenticate a credential-transition image and bind it to kernel-owned executable pages.
+/// Authenticate a credential-transition image and bind it to kernel-owned pages.
 ///
 /// The caller has read the open image file into `main_bytes` and mapped the main ELF and, when it
 /// declares `PT_INTERP`, the interpreter into the target. NetBSD builds the image and interpreter
@@ -983,11 +983,12 @@ impl ExecAuthority {
 /// userspace spawner built the mappings. This function:
 ///
 /// * parses the authenticated bytes with `raven-elf`;
-/// * requires the target's executable VMAs to be exactly the load plan of the main image and the
-///   boot-initfs interpreter at one bias each, with the file-backed bytes equal to the
-///   authenticated bytes;
-/// * replaces every executable page with a private `MemObject` owned by the kernel, so no caller
-///   handle (and therefore no writable alias) exists for the sealed code.
+/// * requires the target's PT_LOAD VMAs (text, read-only data, writable data, GOT and BSS) to be
+///   exactly the load plan of the main image and the boot-initfs interpreter at one bias each,
+///   with the file-backed bytes equal to the authenticated bytes;
+/// * replaces every one of those pages with a private `MemObject` owned by the kernel, so no
+///   caller handle (and therefore no writable alias) exists for the sealed code or its control
+///   data.
 ///
 /// Returns the new object ids and the TLB ranges the caller must flush after dropping the
 /// address-space lock. A failed verification returns `EPERM` before any page is replaced.
@@ -999,7 +1000,7 @@ pub fn bind_exec_image(
 ) -> Result<(Vec<u64>, Vec<ProtectDeferred>), Errno> {
     let main = Elf::parse(main_bytes, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::ENOEXEC)?;
     let mut bound: Vec<(MapStep, &[u8])> = Vec::new();
-    let (_, main_steps) = verified_exec_steps(space, &main, main_bytes, image)?;
+    let (_, main_steps) = verified_image_steps(space, &main, main_bytes, image)?;
     for step in main_steps {
         bound.push((step, main_bytes));
     }
@@ -1011,7 +1012,8 @@ pub fn bind_exec_image(
         let entry = initfs::lookup(path).ok_or(Errno::EPERM)?;
         let interp_elf =
             Elf::parse(entry.data, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::EPERM)?;
-        let (_, interp_steps) = verified_exec_steps(space, &interp_elf, entry.data, interp_object)?;
+        let (_, interp_steps) =
+            verified_image_steps(space, &interp_elf, entry.data, interp_object)?;
         for step in interp_steps {
             if bound
                 .iter()
@@ -1057,18 +1059,18 @@ pub fn bind_exec_image(
         }
         let object = handle::MemObject::from_bytes(&page)?;
         objects.push(object.id());
-        deferred.push(space.remap_exec_private(step.vaddr, step.len, step.prot, object)?);
+        deferred.push(space.remap_image_private(step.vaddr, step.len, step.prot, object)?);
     }
     Ok((objects, deferred))
 }
 
-/// The load plan of `elf` at one bias, verified against the target's executable VMAs.
+/// The load plan of `elf` at one bias, verified against the target's PT_LOAD VMAs.
 ///
 /// The bias is derived from the target, never assumed: for each executable VMA attributed to
 /// `object` and each executable segment, the difference is a candidate, and the plan at that bias
-/// must reproduce exactly the VMAs the caller mapped. The file-backed bytes are compared with
-/// `data`; a zero tail has no file bytes and is replaced with zeros by the caller.
-fn verified_exec_steps(
+/// must reproduce the VMAs the caller mapped for every segment. The file-backed bytes are
+/// compared with `data`; a zero tail has no file bytes and is replaced with zeros by the caller.
+fn verified_image_steps(
     space: &UserAddressSpace,
     elf: &Elf<'_>,
     data: &[u8],
@@ -1108,15 +1110,13 @@ fn verified_exec_steps(
         let Ok(plan) = raven_elf::plan_load_biased(elf, PAGE, bias, LoadMode::Copy) else {
             continue;
         };
-        let steps: Vec<MapStep> = plan
-            .filter(|step| step.prot & (prot::EXEC as u8) != 0)
-            .collect();
+        let steps: Vec<MapStep> = plan.collect();
         if steps.is_empty() {
             continue;
         }
         if steps
             .iter()
-            .all(|step| verify_exec_step(space, data, object, step).is_ok())
+            .all(|step| verify_image_step(space, data, object, step).is_ok())
         {
             return Ok((bias, steps));
         }
@@ -1124,8 +1124,8 @@ fn verified_exec_steps(
     Err(Errno::EPERM)
 }
 
-/// Verify one executable plan step against the target VMA and the authenticated file bytes.
-fn verify_exec_step(
+/// Verify one plan step against the target VMA and the authenticated file bytes.
+fn verify_image_step(
     space: &UserAddressSpace,
     data: &[u8],
     object: &Arc<handle::MemObject>,
