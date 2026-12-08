@@ -137,9 +137,9 @@ needs = []
 optional = false
 stresses = "`getmntent`, `sched_*`"
 configure = []
-flag_notes = {}
-config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set", "# CONFIG_BLKID is not set", "# CONFIG_FSTYPE is not set", "# CONFIG_NBD_CLIENT is not set"]
-make_args = []
+config_lines = ["# CONFIG_IFCONFIG is not set", "# CONFIG_TUNCTL is not set", "# CONFIG_BLKID is not set", "# CONFIG_FSTYPE is not set", "# CONFIG_NBD_CLIENT is not set", "# CONFIG_RFKILL is not set", "# CONFIG_NSENTER is not set", "# CONFIG_OPENVT is not set", "# CONFIG_RTCWAKE is not set", "# CONFIG_HWCLOCK is not set", "# CONFIG_MIX is not set", "# CONFIG_GPIODETECT is not set", "# CONFIG_VCONFIG is not set", "# CONFIG_LSATTR is not set", "# CONFIG_GPIOFIND is not set", "# CONFIG_GPIOINFO is not set", "# CONFIG_GPIOGET is not set", "# CONFIG_GPIOSET is not set", "# CONFIG_FSFREEZE is not set", "# CONFIG_CHATTR is not set", "# CONFIG_EJECT is not set", "# CONFIG_UNSHARE is not set", "# CONFIG_CHVT is not set", "# CONFIG_DEALLOCVT is not set"]
+make_args = ["CFLAGS=-D_RAVEN_COMPAT_ERRNO"]
+flag_notes = { "CFLAGS=-D_RAVEN_COMPAT_ERRNO" = "platform: toybox toys/posix/tar.c:341 compares errno with the Linux spelling ENODATA; Raven's errno.h exposes that name only under the documented _RAVEN_COMPAT_ERRNO opt-in (aliasing the native ENOATTR), so the row opts the package's sources into that compat namespace", "config_lines" = "platform: the disabled toybox applets drive Linux UAPI interfaces RavenBSD does not provide (rfkill netlink, RTC/hwclock ioctls, OSS mixer, VT switching, nsenter namespaces, GPIO character devices, 802.1Q configuration); A13/rule 5d forbids adding Linux UAPI headers or fields to make Linux-only code compile" }
 jobs_make = 4
 tests = "none"
 
@@ -247,6 +247,7 @@ tarball = "sed_4.9.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`regex`, wide chars, `rename`"
+not_required = [{ probe = "mquery", kind = "guarded", source = "gnulib-tests/vma-iter.c", line = 1724, text = "|| mquery ((void *) address, pagesize, 0, MAP_FIXED, -1, 0)", guard = "#elif HAVE_MQUERY /* OpenBSD */" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -621,6 +622,7 @@ tarball = "lzo2_2.10.orig.tar.gz"
 needs = []
 optional = false
 stresses = "pure compute"
+not_required = [{ probe = "alloca", kind = "guarded", source = "src/lzo_supp.h", line = 1154, text = "#  define lzo_alloca(x)     LZO_STATIC_CAST(void *, alloca((x)))", guard = "#elif (HAVE_ALLOCA)" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -841,6 +843,7 @@ tarball = "gmp-6.3.0.tar.xz"
 needs = []
 optional = false
 stresses = "`strtol`, inline asm"
+not_required = [{ probe = "processor_info", kind = "guarded", source = "tune/freq.c", line = 665, text = "if (processor_info (i, &p) != 0)", guard = "#if HAVE_PROCESSOR_INFO && HAVE_SYS_PROCESSOR_H" }, { probe = "sigstack", kind = "guarded", source = "demos/pexpr.c", line = 225, text = "if (sigstack (&s, NULL) != 0)", guard = "#if HAVE_SIGSTACK" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -952,6 +955,7 @@ tarball = "dropbear_2025.89.orig.tar.bz2"
 needs = ["zlib"]
 optional = false
 stresses = "`pty`, `crypt`, `fork`"
+not_required = [{ probe = "htole64", kind = "provides", source = "src/compat.c", line = 286, text = "uint64_t htole64(uint64_t inp) {", guard = "package definition when HAVE_HTOLE64 and HAVE_DECL_HTOLE64 are absent" }]
 configure = ["--disable-utmp"]
 flag_notes = { "--disable-utmp" = "platform: the target exports the utmpx login-record API (getutxent/pututxline/updwtmpx) but not the legacy getutent family; the package records logins through utmpx, so the legacy interface is disabled rather than faked." }
 make_args = []
@@ -989,6 +993,7 @@ tarball = "unbound_1.26.2.orig.tar.gz"
 needs = ["libevent", "openssl", "expat"]
 optional = false
 stresses = "`getaddrinfo`, poll loops, `pthread`, libevent"
+not_required = [{ probe = "setusercontext", kind = "guarded", source = "daemon/unbound.c", line = 568, text = "if(setusercontext(NULL, pwd, cfg_uid, (unsigned)", guard = "#ifdef HAVE_SETUSERCONTEXT" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -1007,6 +1012,7 @@ tarball = "nsd_4.12.0.orig.tar.gz"
 needs = ["openssl", "libevent"]
 optional = false
 stresses = "`sendmmsg`, `recvmmsg`, `setrlimit`"
+not_required = [{ probe = "setusercontext", kind = "guarded", source = "nsd.c", line = 1589, text = "if (setusercontext(NULL, pwd, nsd.uid,", guard = "#ifdef HAVE_SETUSERCONTEXT" }]
 configure = ["--with-libevent={dep:libevent}"]
 flag_notes = { "--with-libevent={dep:libevent}" = "platform: nsd only searches its built-in prefix list; the staged libevent prefix must be supplied explicitly." }
 make_args = []
@@ -1176,6 +1182,7 @@ tarball = "tcpdump_4.99.5.orig.tar.xz"
 needs = ["libpcap"]
 optional = false
 stresses = "`inet_ntop`, `strftime`"
+not_required = [{ probe = "ether_ntohost", kind = "guarded", source = "addrtoname.c", line = 985, text = "if (ether_ntohost(name, &ea) == 0) {", guard = "#ifdef USE_ETHER_NTOHOST" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -1268,6 +1275,7 @@ tarball = "lighttpd-1.4.79.tar.xz"
 needs = ["zlib", "pcre2"]
 optional = false
 stresses = "`sendfile`, `epoll`, `mmap`"
+not_required = [{ probe = "mallopt", kind = "guarded", source = "src/server.c", line = 2277, text = "mallopt(M_ARENA_MAX, 2); /*(ignore error, if any)*/", guard = "#if defined(HAVE_MALLOPT) && defined(M_ARENA_MAX)" }]
 configure = ["--with-zlib={dep:zlib}", "--with-pcre2={dep:pcre2}"]
 flag_notes = {}
 make_args = []
@@ -1361,8 +1369,9 @@ tarball = "rsync-3.5.0.tar.gz"
 needs = []
 optional = false
 stresses = "xattr/acl probes, `iconv`, `getaddrinfo`, `utimensat`"
+not_required = [{ probe = "__va_copy", kind = "provides", source = "lib/snprintf.c", line = 168, text = "#define VA_COPY(dest, src) __va_copy(dest, src)", guard = "rsync defines VA_COPY from va_copy, __va_copy or memcpy (lib/snprintf.c:163-172); the probe only selects the spelling" }, { probe = "va_copy", kind = "provides", source = "lib/snprintf.c", line = 165, text = "#define VA_COPY(dest, src) va_copy(dest, src)", guard = "rsync defines VA_COPY from va_copy, __va_copy or memcpy (lib/snprintf.c:163-172); the probe only selects the spelling" }, { probe = "openat2", kind = "no_caller", source = "t_chmod_secure.c", line = 109, text = "* every platform: the kernel RESOLVE_BENEATH paths (Linux 5.6+ openat2,", guard = "no source call site; the only mention is this comment" }]
 configure = ["--disable-openssl", "--disable-xxhash", "--disable-zstd", "--disable-lz4", "--disable-openat2", "--disable-roll-simd"]
-flag_notes = { "--disable-openssl" = "platform: openssl crypto support needs the optional openssl/md4.h and md5.h headers, which the gate does not stage; the package has the documented disable option", "--disable-xxhash" = "platform: xxhash support needs the optional xxhash.h header, which the gate does not stage", "--disable-zstd" = "platform: zstd support needs the optional zstd.h header, which the gate does not stage", "--disable-lz4" = "platform: lz4 support needs the optional lz4.h header, which the gate does not stage", "--disable-openat2" = "platform: openat2 is Linux-only; FreeBSD and NetBSD have no openat2, and rsync documents this option as the portable per-component O_NOFOLLOW/openat resolver", "--disable-roll-simd" = "platform: the optional roll-simd file is C++ and configure selects the host g++ without the target sysroot; the service does not require it and rsync documents the disable option" }
+flag_notes = { "--disable-openssl" = "platform: openssl crypto support needs the optional openssl/md4.h and md5.h headers, which the gate does not stage; the package has the documented disable option", "--disable-xxhash" = "platform: xxhash support needs the optional xxhash.h header, which the gate does not stage", "--disable-zstd" = "platform: zstd support needs the optional zstd.h header, which the gate does not stage", "--disable-lz4" = "platform: lz4 support needs the optional lz4.h header, which the gate does not stage", "--disable-openat2" = "platform: openat2 is Linux-only; FreeBSD and NetBSD have no openat2, and rsync documents this option as the portable per-component O_NOFOLLOW/openat resolver", "--disable-roll-simd" = "platform: the optional roll-simd file is C++ and configure selects the host g++ without the target sysroot; the service does not require it and rsync documents the disable option", "attropen" = "platform: attropen is the Solaris extended-attribute API; lib/sysxattrs.c compiles that unit only under #elif HAVE_SOLARIS_XATTRS (line 211, calls at 252/310/332/400), and Raven's sysroot has no sys/attr.h", "mtrace" = "platform: no rsync source calls mtrace(); the bundled popt only mentions it in a comment (popt/system.h:43) and in popt tests, which the row does not build" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1380,8 +1389,9 @@ tarball = "python3.13_3.13.5.orig.tar.xz"
 needs = ["bzip2", "libffi", "ncurses", "openssl", "readline", "sqlite", "xz-utils", "zlib"]
 optional = false
 stresses = "hundreds of probes: `ctypes`, `dlopen`, `locale`, `socket`, `fcntl`, `posix_spawn`, `getrandom`"
+not_required = [{ probe = "ctermid_r", kind = "guarded", source = "Modules/posixmodule.c", line = 3357, text = "ret = ctermid_r(buffer);", guard = "#ifdef USE_CTERMID_R" }, { probe = "fdwalk", kind = "guarded", source = "Python/fileutils.c", line = 3012, text = "fdwalk(_fdwalk_close_func, lohi);", guard = "#ifdef USE_FDWALK" }, { probe = "fork1", kind = "guarded", source = "Modules/posixmodule.c", line = 8021, text = "pid = fork1();", guard = "#ifdef HAVE_FORK1" }, { probe = "memfd_create", kind = "guarded", source = "Modules/posixmodule.c", line = 15087, text = "fd = memfd_create(bytes, flags);", guard = "#ifdef HAVE_MEMFD_CREATE" }, { probe = "plock", kind = "guarded", source = "Modules/posixmodule.c", line = 9636, text = "if (plock(op) == -1)", guard = "#ifdef HAVE_PLOCK" }, { probe = "process_vm_readv", kind = "guarded", source = "Modules/_testexternalinspection.c", line = 376, text = "read = process_vm_readv(pid, local, 1, remote, 1, 0);", guard = "#if defined(__linux__) && HAVE_PROCESS_VM_READV" }, { probe = "pthread_cond_timedwait_relative_np", kind = "guarded", source = "Python/parking_lot.c", line = 176, text = "err = pthread_cond_timedwait_relative_np(&sema->cond, &sema->mutex, &ts);", guard = "#if defined(HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE_NP)" }, { probe = "setns", kind = "guarded", source = "Modules/posixmodule.c", line = 10196, text = "res = setns(fd, nstype);", guard = "#ifdef HAVE_SETNS" }, { probe = "unshare", kind = "guarded", source = "Modules/posixmodule.c", line = 10224, text = "res = unshare(flags);", guard = "#ifdef HAVE_UNSHARE" }]
 configure = ["--with-build-python=python3.13", "--enable-ipv6", "ac_cv_file__dev_ptmx=yes", "ac_cv_file__dev_ptc=no"]
-flag_notes = { "--with-build-python=python3.13" = "platform: CPython 3.13 refuses the host 3.10 interpreter; the harness prepends the native 3.13.5 build interpreter staged under <out>/host-python/<version>/bin to the step PATH (build tool, not shipped).", "--enable-ipv6" = "platform: a cross configure cannot run the getaddrinfo runtime test; Raven's resolver provides IPv6, so the row states --enable-ipv6 instead of dropping IPv6 with --disable-ipv6.", "ac_cv_file__dev_ptmx=yes" = "platform: a cross configure cannot probe device files; Raven devfs provides /dev/ptmx (the pty tests exercise it).", "ac_cv_file__dev_ptc=no" = "platform: Raven uses Unix98 ptys and has no BSD /dev/ptc." }
+flag_notes = { "--with-build-python=python3.13" = "platform: CPython 3.13 refuses the host 3.10 interpreter; the harness prepends the native 3.13.5 build interpreter staged under <out>/host-python/<version>/bin to the step PATH (build tool, not shipped).", "--enable-ipv6" = "platform: a cross configure cannot run the getaddrinfo runtime test; Raven's resolver provides IPv6, so the row states --enable-ipv6 instead of dropping IPv6 with --disable-ipv6.", "ac_cv_file__dev_ptmx=yes" = "platform: a cross configure cannot probe device files; Raven devfs provides /dev/ptmx (the pty tests exercise it).", "ac_cv_file__dev_ptc=no" = "platform: Raven uses Unix98 ptys and has no BSD /dev/ptc.", "ftime" = "platform: CPython's configure lists ftime in its function probe (configure.ac:5117) but no built source calls ftime(); the strftime() matches are a different function" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -1497,6 +1507,7 @@ tarball = "php8.4_8.4.27.orig.tar.xz"
 needs = ["libxml2", "zlib", "xz-utils"]
 optional = false
 stresses = "`getaddrinfo`, `crypt`, `iconv`, `dlopen`"
+not_required = [{ probe = "makedev", kind = "guarded", source = "ext/posix/posix.c", line = 639, text = "php_dev = makedev(major, minor);", guard = "#ifdef HAVE_MAKEDEV" }, { probe = "memcntl", kind = "guarded", source = "Zend/zend_alloc.c", line = 882, text = "(void)memcntl(ptr, size, MC_HAT_ADVISE, (char *)&m, 0, 0);", guard = "#elif defined(HAVE_MEMCNTL)" }, { probe = "memfd_create", kind = "guarded", source = "ext/pcre/pcre2lib/sljit/allocator_src/sljitProtExecAllocatorPosix.c", line = 66, text = "fd = memfd_create(\"sljit\", MFD_CLOEXEC);", guard = "#ifdef HAVE_MEMFD_CREATE" }, { probe = "pthread_attr_get_np", kind = "guarded", source = "Zend/zend_call_stack.c", line = 300, text = "error = pthread_attr_get_np(pthread_self(), &attr);", guard = "# if defined(HAVE_PTHREAD_ATTR_GET_NP) && defined(HAVE_PTHREAD_ATTR_GETSTACK)" }, { probe = "res_nsearch", kind = "guarded", source = "ext/standard/php_dns.h", line = 31, text = "res_nsearch(res, dname, class, type, answer, anslen);", guard = "#elif defined(HAVE_RES_NSEARCH)" }]
 configure = ["--disable-cgi", "--disable-phpdbg", "--disable-opcache", "--without-pear", "--without-sqlite3", "--without-pdo-sqlite"]
 flag_notes = { "--disable-cgi" = "platform: the gate is php-cli only, so the CGI binary is not built", "--disable-phpdbg" = "platform: the bundled debugger is not part of php-cli", "--without-pear" = "platform: pear installation is not part of the CLI gate", "--without-sqlite3" = "platform: the default sqlite3 extension needs an external sqlite3 package that the gate does not stage", "--without-pdo-sqlite" = "platform: the PDO sqlite driver follows the disabled sqlite3 extension", "--disable-opcache" = "platform: the opcache JIT emits a non-PIC __cpu_model into a shared module, which a static target link cannot use", "copy_file_range" = "platform: php's configure guards its copy_file_range test with `#ifndef __linux__ #error \"unsupported platform\"`; the libc exports the function, and php's non-Linux portable branch deliberately does not call it (config.log:17131 compile stops at the package's own guard)", "getaddrinfo" = "platform: the configure link test exits 0 but php's runtime getaddrinfo test cannot run cross and reports no (config.log:17022 link 0, 17095 result no); php uses its own portable resolver fallback" }
 make_args = ["EXTRA_LIBS=-lxml2 -lz -llzma"]
@@ -1595,7 +1606,7 @@ optional = false
 stresses = "`mmap`, `iconv`, libiberty probes"
 configure = ["--disable-gprofng"]
 flag_notes = { "--disable-gprofng" = "platform: gprofng needs glibc versioned dlvsym and the _sigev_un sigevent internals; Raven has neither", "MAKEINFO=true" = "platform: the host has no makeinfo; upstream documents MAKEINFO=true to skip the info manual route" }
-not_required = [{ probe = "sys_errlist", kind = "provides", source = "libiberty/strerror.c", line = 468, text = "static const char **sys_errlist;", guard = "package definition" }]
+not_required = [{ probe = "sys_errlist", kind = "provides", source = "libiberty/strerror.c", line = 468, text = "static const char **sys_errlist;", guard = "package definition" }, { probe = "sys_nerr", kind = "provides", source = "libiberty/strerror.c", line = 467, text = "static int sys_nerr;", guard = "package definition when HAVE_SYS_ERRLIST is absent" }, { probe = "sys_siglist", kind = "guarded", source = "libiberty/strsignal.c", line = 242, text = "static const char **sys_siglist;", guard = "#ifndef HAVE_SYS_SIGLIST" }]
 make_args = ["MAKEINFO=true"]
 install_args = ["MAKEINFO=true"]
 jobs_make = 4
@@ -1725,6 +1736,7 @@ tarball = "m4_1.4.19.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`popen`, `tmpfile`, `regex`"
+not_required = [{ probe = "mquery", kind = "guarded", source = "lib/stackvma.c", line = 1167, text = "return mquery ((void *) addr, pagesize, 0, MAP_FIXED, -1, 0) == (void *) -1;", guard = "#elif defined __OpenBSD__ /* OpenBSD */" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -1797,6 +1809,7 @@ tarball = "nasm_2.16.03.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`strtod`, `long double`"
+not_required = [{ probe = "S_ISREG", kind = "guarded", source = "nasmlib/file.h", line = 227, text = "static inline bool S_ISREG(int m)", guard = "#ifndef S_ISREG" }, { probe = "_fileno", kind = "guarded", source = "nasmlib/file.h", line = 116, text = "int ret = _setmode(_fileno(f), _O_BINARY);", guard = "#ifdef _WIN32" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -1906,6 +1919,7 @@ tarball = "libedit_3.1-20250104.orig.tar.gz"
 needs = ["ncurses"]
 optional = false
 stresses = "`termios`, `wchar`"
+not_required = [{ probe = "re_comp", kind = "guarded", source = "src/search.c", line = 151, text = "if (re_comp(ct_encode_string(pat, &conv)) != NULL)", guard = "#else" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -1961,6 +1975,7 @@ tarball = "libxslt_1.1.35.orig.tar.xz"
 needs = ["libxml2", "zlib", "xz-utils"]
 optional = false
 stresses = "libxml2"
+not_required = [{ probe = "ftime", kind = "guarded", source = "xsltproc/xsltproc.c", line = 227, text = "ftime(&timebuffer);", guard = "#ifdef HAVE_FTIME" }]
 configure = ["--with-libxml-prefix={dep:libxml2}"]
 flag_notes = { "--with-libxml-prefix={dep:libxml2}" = "platform: the staged libxml2 prefix must supply its relocatable xml2-config; without it configure picks the host /usr/bin/xml2-config and its flags point outside the target prefix." }
 make_args = []
@@ -2054,6 +2069,7 @@ tarball = "libffi_3.4.8.orig.tar.gz"
 needs = []
 optional = false
 stresses = "assembly closures, executable `mmap`, `mprotect`"
+not_required = [{ probe = "memfd_create", kind = "guarded", source = "src/closures.c", line = 595, text = "fd = memfd_create (name, MFD_CLOEXEC);", guard = "#ifdef HAVE_MEMFD_CREATE" }]
 configure = ["--disable-exec-static-tramp"]
 flag_notes = { "--disable-exec-static-tramp" = "platform: libffi static trampolines are Linux/Cygwin-only (src/tramp.c compiles its body under __linux__/__CYGWIN__); the linux host alias enables FFI_EXEC_STATIC_TRAMP but Raven does not define __linux__, so the helper is not built." }
 make_args = []
@@ -2090,6 +2106,7 @@ tarball = "gettext_0.23.1.orig.tar.xz"
 needs = []
 optional = false
 stresses = "`catgets`/`dcgettext`, `nl_langinfo`, `iconv`"
+not_required = [{ probe = "mquery", kind = "guarded", source = "gettext-tools/gnulib-tests/vma-iter.c", line = 1730, text = "|| mquery ((void *) address, pagesize, 0, MAP_FIXED, -1, 0)", guard = "#elif HAVE_MQUERY /* OpenBSD */" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -2382,6 +2399,7 @@ tarball = "jemalloc_5.3.0.orig.tar.bz2"
 needs = []
 optional = false
 stresses = "replaces malloc: `mmap`, `madvise`, `dl_iterate_phdr`, TLS model"
+not_required = [{ probe = "__libc_malloc", kind = "guarded", source = "src/jemalloc.c", line = 3289, text = "void *__libc_malloc(size_t size) PREALIAS(je_malloc);", guard = "#    ifdef JEMALLOC_OVERRIDE___LIBC_MALLOC" }, { probe = "__libc_memalign", kind = "guarded", source = "src/jemalloc.c", line = 3292, text = "void *__libc_memalign(size_t align, size_t s) PREALIAS(je_memalign);", guard = "#    ifdef JEMALLOC_OVERRIDE___LIBC_MEMALIGN" }, { probe = "__libc_realloc", kind = "guarded", source = "src/jemalloc.c", line = 3295, text = "void *__libc_realloc(void* ptr, size_t size) PREALIAS(je_realloc);", guard = "#    ifdef JEMALLOC_OVERRIDE___LIBC_REALLOC" }, { probe = "__posix_memalign", kind = "guarded", source = "src/jemalloc.c", line = 3301, text = "int __posix_memalign(void** r, size_t a, size_t s) PREALIAS(je_posix_memalign);", guard = "#    ifdef JEMALLOC_OVERRIDE___POSIX_MEMALIGN" }, { probe = "_malloc_thread_cleanup", kind = "guarded", source = "src/tsd.c", line = 344, text = "_malloc_thread_cleanup(void) {", guard = "#if defined(JEMALLOC_MALLOC_THREAD_CLEANUP) || defined(_WIN32)" }, { probe = "memcntl", kind = "guarded", source = "src/pages.c", line = 501, text = "return (memcntl(addr, size, MC_HAT_ADVISE, (caddr_t)&m, 0, 0) == 0);", guard = "#elif defined(JEMALLOC_HAVE_MEMCNTL)" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -2496,6 +2514,7 @@ tarball = "vim_9.1.1230.orig.tar.xz"
 needs = ["ncurses"]
 optional = false
 stresses = "`termios`, `setlocale`, `mbrtowc`, `select`"
+not_required = [{ probe = "sigstack", kind = "guarded", source = "src/os_unix.c", line = 925, text = "(void)sigstack(&sigstk, NULL);", guard = "# else" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -2533,6 +2552,7 @@ tarball = "tmux_3.5a.orig.tar.gz"
 needs = ["libevent", "ncurses"]
 optional = false
 stresses = "`openpty`, `fork`, libevent, fd passing, `wcwidth`"
+not_required = [{ probe = "htonll", kind = "provides", source = "compat/htonll.c", line = 23, text = "htonll(uint64_t v)", guard = "package definition when HAVE_HTONLL is absent" }, { probe = "ntohll", kind = "provides", source = "compat/ntohll.c", line = 23, text = "ntohll(uint64_t v)", guard = "package definition when HAVE_NTOHLL is absent" }, { probe = "stravis", kind = "provides", source = "compat/vis.c", line = 210, text = "stravis(char **outp, const char *src, int flag)", guard = "package definition (OpenBSD vis compatibility)" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -2551,6 +2571,7 @@ tarball = "screen_4.9.1.orig.tar.gz"
 needs = ["ncurses"]
 optional = false
 stresses = "`pty`, `utmp`, `termios`"
+not_required = [{ probe = "getpt", kind = "guarded", source = "pty.c", line = 272, text = "if ((f = getpt()) == -1)", guard = "#if defined(HAVE_GETPT) && (defined(linux) || defined(__GLIBC__))" }]
 configure = ["ac_cv_header_stropts_h=no"]
 flag_notes = { "ac_cv_header_stropts_h=no" = "platform: Raven exports the STREAMS ABI names as ENOSYS compat stubs but has no STREAMS implementation and no sys/stropts.h; the top-level stropts.h makes screen's configure assume SVR4 streams, so the check is answered for the non-STREAMS path." }
 make_args = []
@@ -2588,6 +2609,7 @@ tarball = "less_668.orig.tar.gz"
 needs = ["ncurses"]
 optional = false
 stresses = "`termios`, `regex`, `fseeko`"
+not_required = [{ probe = "sys_errlist", kind = "guarded", source = "os.c", line = 346, text = "extern char *sys_errlist[];", guard = "#if HAVE_SYS_ERRLIST" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -2681,6 +2703,7 @@ tarball = "jq-1.7.1.tar.gz"
 needs = []
 optional = false
 stresses = "`strtod`, `%.17g`, regex"
+not_required = [{ probe = "_isatty", kind = "guarded", source = "src/main.c", line = 26, text = "#define isatty _isatty", guard = "#if !defined(HAVE_ISATTY) && defined(HAVE__ISATTY) && !defined(__ravenbsd__)" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -2902,8 +2925,9 @@ tarball = "memcached_1.6.38.orig.tar.xz"
 needs = ["libevent"]
 optional = false
 stresses = "libevent, `pthread`, `setrlimit`"
+not_required = [{ probe = "htonll", kind = "provides", source = "util.c", line = 262, text = "uint64_t htonll(uint64_t val) {", guard = "package definition selected by HAVE_HTONLL" }, { probe = "memcntl", kind = "guarded", source = "memcached.c", line = 4274, text = "if (memcntl(0, 0, MC_HAT_ADVISE, (caddr_t)&arg, 0, 0) == -1) {", guard = "#if defined(HAVE_GETPAGESIZES) && defined(HAVE_MEMCNTL)" }]
 configure = ["--disable-coverage"]
-flag_notes = { "--disable-coverage" = "platform: the default coverage build adds the target-less -fprofile-arcs/llvm_gcda runtime to the debug binary; the gate builds the service binary, not the coverage target." }
+flag_notes = { "--disable-coverage" = "platform: the default coverage build adds the target-less -fprofile-arcs/llvm_gcda runtime to the debug binary; the gate builds the service binary, not the coverage target.", "setppriv" = "platform: setppriv is the Solaris privilege API (<priv.h>); memcached selects solaris_priv.c only for Solaris (Makefile.am SOLARIS conditional) and solaris_priv.c:26 is inside that OS-selected unit" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3013,8 +3037,9 @@ tarball = "dovecot_2.4.1+dfsg1.orig.tar.gz"
 needs = ["openssl", "zlib"]
 optional = false
 stresses = "`mmap`, `flock`, `iconv`, `dlopen`"
+not_required = [{ probe = "quotactl", kind = "guarded", source = "src/plugins/quota/quota-fs.c", line = 549, text = "if (quotactl(QCMD(Q_XGETQUOTA, type),", guard = "#ifdef FS_QUOTA_LINUX" }, { probe = "walkcontext", kind = "guarded", source = "src/lib/backtrace-string.c", line = 146, text = "walkcontext(&uc, walk_callback, &ctx);", guard = "#elif defined(HAVE_WALKCONTEXT) && defined(HAVE_UCONTEXT_H)" }]
 configure = []
-flag_notes = {}
+flag_notes = { "auth_userokay" = "platform: m4/want_bsdauth.m4:5 AC_CHECK_FUNC(auth_userokay) is what defines PASSDB_BSDAUTH and passdb-bsdauth.c:73 is inside #ifdef PASSDB_BSDAUTH, so the BSD auth passdb is not compiled when the function is absent" }
 make_args = []
 jobs_make = 4
 tests = "none"
@@ -3124,6 +3149,7 @@ tarball = "rsyslog_8.2504.0.orig.tar.gz"
 needs = ["curl", "e2fsprogs", "libestr", "libfastjson", "libgpg-error", "libgpg-error-libgcrypt", "openssl", "zlib"]
 optional = false
 stresses = "`syslog`, sockets, `strftime`"
+not_required = [{ probe = "setns", kind = "guarded", source = "tools/omfwd.c", line = 1116, text = "if((iErr = (setns(pData->originalNamespace, CLONE_NEWNET))) != 0) {", guard = "#ifdef HAVE_SETNS" }]
 cflags = ["-fPIC"]
 configure = ["ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson"]
 flag_notes = { "ac_cv_path_LIBGCRYPT_CONFIG={dep:libgpg-error-libgcrypt}/bin/libgcrypt-config" = "platform: configure looks up libgcrypt-config on PATH; point the cache at the staged target libgcrypt instead of disabling log encryption.", "LIBFASTJSON_CFLAGS=-I{dep:libfastjson}/include/libfastjson" = "platform: the libfastjson pkg-config Cflags keep the upstream /usr prefix, so the staged include subdirectory is passed explicitly.", "LIBFASTJSON_LIBS=-L{dep:libfastjson}/lib -lfastjson" = "platform: point the JSON library at the staged target prefix." }
@@ -3180,6 +3206,7 @@ tarball = "e2fsprogs_1.47.2.orig.tar.gz"
 needs = []
 optional = false
 stresses = "`ioctl`, `mmap`, `pthread`, 64-bit `off_t`"
+not_required = [{ probe = "llseek", kind = "guarded", source = "lib/blkid/llseek.c", line = 46, text = "extern long long llseek(int fd, long long offset, int origin);", guard = "#elif defined(HAVE_LLSEEK)" }]
 configure = ["ac_cv_func_fstat64=no"]
 flag_notes = { "ac_cv_func_fstat64=no" = "platform: FreeBSD has no struct stat64; Raven declares fstat64 over the public struct stat. e2fsprogs detects the function and then assumes glibc's struct stat64 in lib/blkid/getsize.c and ext2fs, so select the public struct stat path. off_t is already 64-bit." }
 make_args = []
@@ -3234,6 +3261,7 @@ tarball = "xfsprogs_6.13.0.orig.tar.xz"
 needs = ["libinih", "liburcu"]
 optional = false
 stresses = "64-bit I/O (mel lane)"
+not_required = [{ probe = "memfd_create", kind = "provides", source = "libxfs/xfile.c", line = 49, text = "static int memfd_create(const char *name, unsigned int flags)", guard = "package definition when HAVE_MEMFD_CREATE is absent" }]
 configure = ["ac_cv_func_uuid_compare=no", "ac_cv_search_dm_task_create=no"]
 flag_notes = { "ac_cv_func_uuid_compare=no" = "platform: Raven's libc exports the BSD uuid_compare signature and no util-linux libuuid; force the tarball's AC_CHECK_LIB(uuid) path so xfsprogs links the staged util-linux libuuid.a and the util-linux uuid/uuid.h ABI it includes.", "ac_cv_search_dm_task_create=no" = "platform: the target has no libdevmapper; the unpinned host link search would otherwise pull the build machine's glibc library into xfs_io's log_writes command, so select the tarball's no-devmapper path." }
 cflags = ["-D__linux__=1", "-DENODATA=ENOMSG", "-DESRMNT=EOPNOTSUPP", "-DEUCLEAN=EINTEGRITY", "-DENOSR=63", "-DXATTR_SIZE_MAX=65536", "-DXATTR_NAME_MAX=255", "-DEDEADLOCK=EDEADLK", "-fPIC"]
@@ -3604,6 +3632,7 @@ tarball = "tinyproxy_1.11.2.orig.tar.gz"
 needs = []
 optional = false
 stresses = "sockets, `pthread`"
+not_required = [{ probe = "yp_get_default_domain", kind = "no_caller", source = "configure.ac", line = 126, text = "AC_CHECK_FUNC(yp_get_default_domain,", guard = "configure check; the source tree has no yp_get_default_domain call site" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -3622,6 +3651,7 @@ tarball = "squid-6.13.tar.xz"
 needs = []
 optional = true
 stresses = "C++ runtime, `epoll`, huge libc surface"
+not_required = [{ probe = "__res_init", kind = "guarded", source = "compat/os/linux.h", line = 28, text = "#define res_init  __res_init", guard = "#if !defined(HAVE_RES_INIT) && defined(HAVE___RES_INIT) && !defined(res_init)" }, { probe = "bswap16", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 50, text = "#    define bswap16(x) bswap_16(x)", guard = "#if !HAVE_BSWAP16 && !defined(bswap16)" }, { probe = "bswap_16", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 50, text = "#    define bswap16(x) bswap_16(x)", guard = "#  if HAVE_BSWAP_16 || defined(bswap_16)" }, { probe = "bswap32", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 69, text = "#    define bswap32(x) bswap_32(x)", guard = "#if ! HAVE_BSWAP32 && ! defined(bswap32)" }, { probe = "bswap_32", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 69, text = "#    define bswap32(x) bswap_32(x)", guard = "#  if HAVE_BSWAP_32 || defined(bswap_32)" }, { probe = "htole16", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 61, text = "#    define htole16(x) (x)", guard = "#  else" }, { probe = "htole32", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 83, text = "#    define htole32(x) (x)", guard = "#  else" }, { probe = "le16toh", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 89, text = "#define le16toh(x) htole16(x)", guard = "#if !HAVE_LE16TOH && !defined(le16toh)" }, { probe = "le32toh", kind = "guarded", source = "lib/ntlmauth/support_endian.h", line = 92, text = "#define le32toh(x) htole32(x)", guard = "#if !HAVE_LE32TOH && !defined(le32toh)" }, { probe = "eui64_aton", kind = "provides", source = "compat/eui64_aton.c", line = 94, text = "eui64_aton(const char *a, struct eui64 *e)", guard = "package definition when SQUID_EUI64_ATON is set" }, { probe = "mallopt", kind = "guarded", source = "src/mem/PoolChunked.cc", line = 150, text = "mallopt(M_MMAP_MAX, MEM_MAX_MMAP_CHUNKS);", guard = "#if HAVE_MALLOPT && M_MMAP_MAX" }, { probe = "setpflags", kind = "guarded", source = "src/tools.cc", line = 304, text = "handleError(\"setpflags(__PROC_PROTECT)\", errno);", guard = "#elif HAVE_SETPFLAGS" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -3827,6 +3857,7 @@ tarball = "liburcu_0.15.7.orig.tar.bz2"
 needs = []
 optional = false
 stresses = "`pthread`, `sched_setaffinity`, `syscall`, memory barriers"
+not_required = [{ probe = "getcpuid", kind = "guarded", source = "src/compat-getcpu.h", line = 22, text = "return (int) getcpuid();", guard = "#elif defined(HAVE_GETCPUID)" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -3882,6 +3913,7 @@ tarball = "libinih_55.orig.tar.gz"
 needs = []
 optional = false
 stresses = "INI parsing and the util-linux libblkid/libuuid build subset, static libraries"
+not_required = [{ probe = "llseek", kind = "no_caller", source = "util-linux/configure.ac", line = 637, text = "llseek", guard = "function-list probe; the util-linux tree has no llseek call site (removed with the lseek64 conversion)" }, { probe = "ntp_gettime", kind = "guarded", source = "util-linux/misc-utils/logger.c", line = 859, text = "if (ntp_gettime(&ntptv) == TIME_OK) {", guard = "#ifdef HAVE_NTP_GETTIME" }, { probe = "pidfd_send_signal", kind = "provides", source = "util-linux/include/pidfd-utils.h", line = 40, text = "static inline int pidfd_send_signal(int pidfd, int sig, siginfo_t *info,", guard = "package definition when HAVE_PIDFD_SEND_SIGNAL and SYS_pidfd_send_signal are absent" }, { probe = "pidfd_open", kind = "provides", source = "util-linux/include/pidfd-utils.h", line = 48, text = "static inline int pidfd_open(pid_t pid, unsigned int flags)", guard = "package definition when HAVE_PIDFD_OPEN and SYS_pidfd_open are absent" }, { probe = "pidfd_getfd", kind = "provides", source = "util-linux/include/pidfd-utils.h", line = 55, text = "static inline int pidfd_getfd(int pidfd, int targetfd, unsigned int flags)", guard = "package definition when HAVE_PIDFD_GETFD and SYS_pidfd_getfd are absent" }, { probe = "sched_setattr", kind = "provides", source = "util-linux/schedutils/sched_attr.h", line = 108, text = "static int sched_setattr(pid_t pid, const struct sched_attr *attr, unsigned int flags)", guard = "package definition when HAVE_SCHED_SETATTR and SYS_sched_setattr are absent" }, { probe = "scandirat", kind = "guarded", source = "util-linux/libmount/src/tab_parse.c", line = 891, text = "n = scandirat(dd, \".\", &namelist, mnt_table_parse_dir_filter, versionsort);", guard = "#ifdef HAVE_SCANDIRAT" }]
 configure = []
 flag_notes = {}
 make_args = []
@@ -4113,7 +4145,7 @@ needs = []
 optional = false
 stresses = "option parsing, shared library"
 configure = []
-flag_notes = {}
+flag_notes = { "mtrace" = "platform: popt never calls mtrace() outside its tests (tests/test1.c:200, tests/tdict.c:63); the only non-test mention is a comment (src/system.h:42), so the configure answer is unused by the built library" }
 make_args = []
 jobs_make = 4
 tests = "none"

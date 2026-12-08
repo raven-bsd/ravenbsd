@@ -192,6 +192,34 @@ fn a_variable_probe_is_not_a_function_gap() {
 }
 
 #[test]
+fn a_ring_three_function_probe_is_not_a_gap() {
+    // Ring 3 is the skipped census surface (getppriv is Solaris-only). A package
+    // that probes it takes its own portable branch; the name is never a gap.
+    let index = SymbolIndex::from_parts(&[], &["getppriv"], &[]);
+    let value = classify(&successful("checking for getppriv... no\n"), &index, &[]);
+    assert!(
+        value.is_none(),
+        "a skipped-surface probe is a configure check"
+    );
+}
+
+#[test]
+fn a_ring_three_census_function_is_out_of_surface() {
+    let temp = crate::testutil::TempDir::new("classify-ring-three-function");
+    let path = temp.join("symbols.toml");
+    crate::testutil::write(
+        &path,
+        "schema = 1\n[[symbol]]\nname = \"strlcpy\"\nring = 1\nheader = \"string.h\"\n[[symbol]]\nname = \"getppriv\"\nring = 3\n[[symbol]]\nname = \"memfd_create\"\nring = 2\n",
+    );
+    let index = SymbolIndex::load(&path).expect("load");
+    assert!(index.complete);
+    assert!(index.functions.contains("strlcpy"));
+    assert!(index.functions.contains("memfd_create"));
+    assert!(!index.functions.contains("getppriv"));
+    assert!(index.non_functions.contains("getppriv"));
+}
+
+#[test]
 fn a_probe_for_a_census_function_is_still_a_failure() {
     let index = SymbolIndex::from_parts(&["strtod_l"], &[], &["stdlib.h"]);
     let value =

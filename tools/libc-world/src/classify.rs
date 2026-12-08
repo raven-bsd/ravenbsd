@@ -45,10 +45,12 @@ pub struct SymbolIndex {
     pub headers: BTreeSet<String>,
     /// Symbol names with ring <= 2.
     pub symbols: BTreeSet<String>,
-    /// Census function symbols (kind `func`). Only these can be a probe gap; a
-    /// configure "no" for a macro, variable or typedef is a package check.
+    /// Census function symbols (kind `func`) inside the Raven surface (ring <= 2).
+    /// Only these can be a probe gap; a configure "no" for a macro, variable or
+    /// typedef is a package check.
     pub functions: BTreeSet<String>,
-    /// Census names of kind data, macro or header-only.
+    /// Census names that are not a probe gap: data, macro and header-only kinds,
+    /// and functions outside the Raven surface (ring 3, skipped by assignment).
     pub non_functions: BTreeSet<String>,
     /// Ring of each symbol with ring <= 2.
     pub rings: BTreeMap<String, u32>,
@@ -108,7 +110,10 @@ impl SymbolIndex {
             let Some(ring) = symbol.ring.as_ref().and_then(RingValue::number) else {
                 continue;
             };
-            if symbol.kind.as_deref().unwrap_or("func") == "func" {
+            // Ring 3 is the explicitly skipped census surface: a configure "no"
+            // for such a name is the package taking its own portable branch, not
+            // a missing libc function.
+            if symbol.kind.as_deref().unwrap_or("func") == "func" && ring <= 2 {
                 index.functions.insert(symbol.name.clone());
             } else {
                 index.non_functions.insert(symbol.name.clone());
