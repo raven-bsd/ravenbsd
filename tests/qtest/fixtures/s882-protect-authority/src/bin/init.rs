@@ -161,6 +161,7 @@ fn handle_from(raw: isize) -> Result<Handle, Errno> {
 }
 
 fn memobj_create(len: usize) -> Result<Handle, Errno> {
+    // SAFETY: MEMOBJ_CREATE takes scalar arguments only.
     handle_from(unsafe { syscall6(Syscall::MEMOBJ_CREATE as usize, len, 0, 0, 0, 0, 0) })
 }
 
@@ -172,6 +173,7 @@ fn map_raw(
     len: usize,
     flags: usize,
 ) -> Result<usize, Errno> {
+    // SAFETY: MAP takes scalar arguments only; the kernel validates the handle and range.
     Errno::from_ret(unsafe {
         syscall6(
             Syscall::MAP as usize,
@@ -191,6 +193,7 @@ fn protect_raw(
     len: usize,
     protection: u8,
 ) -> Result<(), Errno> {
+    // SAFETY: PROTECT takes scalar arguments only; the kernel validates the handle, range and bits.
     Errno::from_ret(unsafe {
         syscall6(
             Syscall::PROTECT as usize,
@@ -206,6 +209,7 @@ fn protect_raw(
 }
 
 fn proc_fork(source: Handle, flags: usize) -> Result<Handle, Errno> {
+    // SAFETY: PROC_FORK takes scalar arguments only.
     handle_from(unsafe { syscall6(PROC_FORK, source.0 as usize, flags, 0, 0, 0, 0) })
 }
 
@@ -215,6 +219,8 @@ fn thread_create(
     stack_top: usize,
     arg: usize,
 ) -> Result<Handle, Errno> {
+    // SAFETY: THREAD_CREATE takes scalar arguments only; the kernel validates the process, entry
+    // and stack.
     handle_from(unsafe {
         syscall6(
             Syscall::THREAD_CREATE as usize,
@@ -229,6 +235,8 @@ fn thread_create(
 }
 
 fn proc_wait(process: Handle, code: &mut i32) -> Result<(), Errno> {
+    // SAFETY: PROC_WAIT reads the scalar handle and writes one status word to the live `code`
+    // pointer for the duration of the call.
     Errno::from_ret(unsafe {
         syscall6(
             Syscall::PROC_WAIT as usize,
@@ -244,6 +252,7 @@ fn proc_wait(process: Handle, code: &mut i32) -> Result<(), Errno> {
 }
 
 fn close(handle: Handle) -> Result<(), Errno> {
+    // SAFETY: HANDLE_CLOSE takes a scalar handle only.
     Errno::from_ret(unsafe {
         syscall6(
             Syscall::HANDLE_CLOSE as usize,
