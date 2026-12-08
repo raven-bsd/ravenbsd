@@ -12,7 +12,7 @@ use host_mapper::{Event, HostApplier, HostMapper, HostMem};
 use raven_libc_elf::{DigestError, Ehdr, ElfError, MemView, ObjId, Phdr};
 use raven_libc_rtld::dlfcn::{RTLD_GLOBAL, RTLD_NEXT, RTLD_NODELETE, RTLD_NOLOAD};
 use raven_libc_rtld::loadobj::{LoadError, Loader};
-use raven_libc_rtld::main_flow::{StartCtx, rtld_main};
+use raven_libc_rtld::main_flow::{StartCtx, rtld_main, trust_from_aux};
 use raven_libc_rtld::table::RtldTable;
 
 /// `HostMapper` maps at fixed addresses; serialise the tests so two mappings cannot race.
@@ -22,6 +22,7 @@ fn loader() -> Option<(Loader<HostMapper, HostMem, HostApplier>, std::path::Path
     let dir = fixtures::required()?;
     let (mapper, mem, applier) = HostMapper::new();
     let mut loader = Loader::new(mapper, mem, applier);
+    loader.trust = true;
     let _ = loader.add_library_path(dir.as_os_str().as_encoded_bytes());
     Some((loader, dir))
 }
@@ -354,6 +355,7 @@ fn rpath_runpath_and_environment_order_are_kept() {
     };
     let (mapper, mem, applier) = HostMapper::new();
     let mut loader = Loader::new(mapper, mem, applier);
+    loader.trust = true;
     let rpath = dir.join("libsearch_rpath.so");
     let rpath_id = loader
         .load_object(rpath.as_os_str().as_encoded_bytes(), b"libsearch_rpath.so")
@@ -561,6 +563,36 @@ fn an_untrusted_start_ignores_the_library_path() {
     };
     let _ = rtld_main(&mut loader, ctx).expect("untrusted start");
     assert_eq!(loader.library_path_count, 0);
+}
+
+#[test]
+fn secure_process_ignores_ld_library_path() {
+    let (mapper, mem, applier) = HostMapper::new();
+    let mut loader = Loader::new(mapper, mem, applier);
+    assert_eq!(loader.library_path_count, 0);
+    // `AT_SECURE=1` is the kernel's setuid decision: the process is untrusted and the
+    // environment directory must not become a search path.
+    let secure = trust_from_aux(Some(true), Some(0), Some(0), Some(0), Some(0));
+    assert!(!secure);
+    loader.trust = secure;
+    assert!(!loader.add_library_path(b"/tmp/s882-env"));
+    assert_eq!(loader.library_path_count, 0);
+    // Without `AT_SECURE`, NetBSD `_rtld_trust` falls back to the published ids; a mismatch or
+    // a stack carrying neither is not trusted by accident.
+    assert!(!trust_from_aux(
+        None,
+        Some(1000),
+        Some(0),
+        Some(1000),
+        Some(0)
+    ));
+    assert!(!trust_from_aux(None, Some(0), Some(0), Some(1000), Some(0)));
+    assert!(!trust_from_aux(None, None, None, None, None));
+    assert!(trust_from_aux(None, Some(0), Some(0), Some(0), Some(0)));
+    // `AT_SECURE=0` preserves ordinary behaviour: the environment path is added again.
+    loader.trust = trust_from_aux(Some(false), None, None, None, None);
+    assert!(loader.add_library_path(b"/tmp/s882-env"));
+    assert_eq!(loader.library_path_count, 1);
 }
 
 #[test]
