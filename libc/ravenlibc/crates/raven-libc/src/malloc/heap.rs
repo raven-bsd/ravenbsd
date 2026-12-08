@@ -29,7 +29,18 @@ impl PageProvider for Pages {
     }
 
     fn map_pages(&self, len: usize, align: usize, prot: u8) -> Option<usize> {
-        SysPageProvider::new().map_pages(len, align, prot)
+        let mapped = SysPageProvider::new().map_pages(len, align, prot);
+        if mapped.is_none() {
+            // SAFETY: DEBUG_WRITE takes a scalar pointer+length and only reads the buffer.
+            unsafe {
+                let _ = raven_libc_sys::arch::syscall2(
+                    raven_abi_syscall::DEBUG_WRITE,
+                    b"S898: provider map failed\n".as_ptr() as usize,
+                    26,
+                );
+            }
+        }
+        mapped
     }
 
     fn map_exact(&self, hint: usize, len: usize) -> Option<usize> {
