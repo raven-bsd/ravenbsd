@@ -151,24 +151,30 @@ s! {
     }
 
     pub struct lconv {
-        pub currency_symbol: *const c_char,
         pub decimal_point: *const c_char,
-        pub frac_digits: c_char,
+        pub thousands_sep: *const c_char,
         pub grouping: *const c_char,
         pub int_curr_symbol: *const c_char,
-        pub int_frac_digits: c_char,
+        pub currency_symbol: *const c_char,
         pub mon_decimal_point: *const c_char,
-        pub mon_grouping: *const c_char,
         pub mon_thousands_sep: *const c_char,
-        pub negative_sign: *const c_char,
-        pub n_cs_precedes: c_char,
-        pub n_sep_by_space: c_char,
-        pub n_sign_posn: c_char,
+        pub mon_grouping: *const c_char,
         pub positive_sign: *const c_char,
+        pub negative_sign: *const c_char,
+        pub int_frac_digits: c_char,
+        pub frac_digits: c_char,
         pub p_cs_precedes: c_char,
         pub p_sep_by_space: c_char,
+        pub n_cs_precedes: c_char,
+        pub n_sep_by_space: c_char,
         pub p_sign_posn: c_char,
-        pub thousands_sep: *const c_char,
+        pub n_sign_posn: c_char,
+        pub int_p_cs_precedes: c_char,
+        pub int_p_sep_by_space: c_char,
+        pub int_n_cs_precedes: c_char,
+        pub int_n_sep_by_space: c_char,
+        pub int_p_sign_posn: c_char,
+        pub int_n_sign_posn: c_char,
     }
 
     pub struct msghdr {
@@ -249,7 +255,7 @@ s! {
         pub st_ino: crate::ino_t,
         pub st_nlink: u64,
         pub st_mode: u16,
-        st_padding0: Padding<i16>,
+        pub st_bsdflags: i16,
         pub st_uid: crate::uid_t,
         pub st_gid: crate::gid_t,
         st_padding1: Padding<i32>,
@@ -404,7 +410,9 @@ s! {
         pub f_asyncwrites: u64,
         pub f_syncreads: u64,
         pub f_asyncreads: u64,
-        f_spare: [u64; 10],
+        pub f_nvnodelistsize: u32,
+        pub f_spare0: u32,
+        pub f_spare: [u64; 9],
         pub f_namemax: u32,
         pub f_owner: crate::uid_t,
         pub f_fsid: crate::fsid_t,
@@ -1176,7 +1184,7 @@ pub const EAI_ADDRFAMILY: c_int = -9;
 pub const EAI_MEMORY: c_int = -10;
 pub const EAI_SYSTEM: c_int = -11;
 pub const EAI_OVERFLOW: c_int = -12;
-pub const NI_MAXHOST: c_int = 1025;
+pub const NI_MAXHOST: c_int = 255;
 pub const NI_MAXSERV: c_int = 32;
 pub const NI_NUMERICHOST: c_int = 0x0001;
 pub const NI_NUMERICSERV: c_int = 0x0002;
@@ -1599,7 +1607,7 @@ pub const FF1: crate::tcflag_t = 0o100_000;
 pub const VTDLY: crate::tcflag_t = 0o040_000;
 pub const VT0: crate::tcflag_t = 0o000_000;
 pub const VT1: crate::tcflag_t = 0o040_000;
-pub const XTABS: crate::tcflag_t = 0o014_000;
+pub const XTABS: crate::tcflag_t = TAB3;
 
 pub const B0: speed_t = 0;
 pub const B50: speed_t = 50;
@@ -1704,8 +1712,8 @@ pub const SIGEV_THREAD_ID: c_int = 4;
 
 // sys/wait.h
 pub type idtype_t = c_int;
-pub const P_ALL: idtype_t = 0;
-pub const P_PID: idtype_t = 1;
+pub const P_ALL: idtype_t = 7;
+pub const P_PID: idtype_t = 0;
 pub const P_PGID: idtype_t = 2;
 pub const WNOHANG: c_int = 1;
 pub const WUNTRACED: c_int = 2;
@@ -1976,7 +1984,7 @@ pub const W_OK: c_int = 2;
 pub const X_OK: c_int = 1;
 
 // stdio.h
-pub const BUFSIZ: c_uint = 1024;
+pub const BUFSIZ: c_uint = 4096;
 pub const _IOFBF: c_int = 0;
 pub const _IOLBF: c_int = 1;
 pub const _IONBF: c_int = 2;
@@ -2549,20 +2557,20 @@ s! {
     }
 
     pub struct sysinfo {
-        pub uptime: i64,
-        pub loads: [u64; 3],
-        pub totalram: u64,
-        pub freeram: u64,
-        pub sharedram: u64,
-        pub bufferram: u64,
-        pub totalswap: u64,
-        pub freeswap: u64,
+        pub uptime: c_ulong,
+        pub loads: [c_ulong; 3],
+        pub totalram: c_ulong,
+        pub freeram: c_ulong,
+        pub sharedram: c_ulong,
+        pub bufferram: c_ulong,
+        pub totalswap: c_ulong,
+        pub freeswap: c_ulong,
         pub procs: c_ushort,
         pub pad: c_ushort,
-        pub totalhigh: u64,
-        pub freehigh: u64,
+        pub totalhigh: c_ulong,
+        pub freehigh: c_ulong,
         pub mem_unit: c_uint,
-        pub _f: [c_char; 0],
+        pub __reserved: [c_char; 256],
     }
 }
 
@@ -2637,8 +2645,8 @@ pub const ST_SYNCHRONOUS: c_ulong = 16;
 pub const ST_MANDLOCK: c_ulong = 64;
 pub const ST_NOATIME: c_ulong = 1024;
 pub const ST_NODIRATIME: c_ulong = 2048;
-pub const SFD_CLOEXEC: c_int = 0o200_0000;
-pub const SFD_NONBLOCK: c_int = 0o4_000;
+pub const SFD_CLOEXEC: c_int = crate::O_CLOEXEC;
+pub const SFD_NONBLOCK: c_int = crate::O_NONBLOCK;
 pub const MFD_CLOEXEC: c_uint = 0x1;
 pub const MFD_ALLOW_SEALING: c_uint = 0x2;
 pub const MFD_HUGETLB: c_uint = 0x4;
@@ -2798,11 +2806,24 @@ pub const EFD_CLOEXEC: c_int = crate::O_CLOEXEC;
 pub const EFD_NONBLOCK: c_int = crate::O_NONBLOCK;
 pub const SI_LOAD_SHIFT: c_uint = 16;
 
-// x86_64 syscall numbers used by the brush dependency graph.
+// Syscall numbers used by the brush dependency graph. The architecture split and every
+// number below are the shipped `arch/<arch>/include/bits/syscall.h` values.
+#[cfg(target_arch = "x86_64")]
 pub const SYS_gettid: c_long = 186;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_gettid: c_long = 178;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_memfd_create: c_long = 319;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_memfd_create: c_long = 279;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_execveat: c_long = 322;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_execveat: c_long = 281;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_pivot_root: c_long = 155;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_pivot_root: c_long = 41;
 
 // ---------------------------------------------------------------------------
 // K26a merge: Linux-compatible surface needed by the current rustix/nix
@@ -2888,21 +2909,46 @@ pub const XATTR_CREATE: c_int = 1;
 pub const XATTR_REPLACE: c_int = 2;
 
 // block device ioctls.
-pub const BLKSSZGET: c_ulong = 0x1268;
-pub const BLKPBSZGET: c_ulong = 0x127b;
+pub const BLKSSZGET: c_ulong = 0x2000_1268;
+pub const BLKPBSZGET: c_ulong = 0x2000_127b;
 
 // FICLONE.
 pub const FICLONE: c_ulong = 0x4004_9409;
 
-// x86_64 syscall numbers used by the current rustix/nix graph.
+// Syscall numbers used by the rustix/nix graph; the shipped per-arch
+// `bits/syscall.h` is the authority, as for the group above.
+#[cfg(target_arch = "x86_64")]
 pub const SYS_getdents64: c_long = 217;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_getdents64: c_long = 61;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_fchmod: c_long = 91;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_fchmod: c_long = 52;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_fchown: c_long = 93;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_fchown: c_long = 55;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_fchmodat: c_long = 268;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_fchmodat: c_long = 53;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_renameat2: c_long = 316;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_renameat2: c_long = 276;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_syncfs: c_long = 306;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_syncfs: c_long = 267;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_copy_file_range: c_long = 326;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_copy_file_range: c_long = 285;
+#[cfg(target_arch = "x86_64")]
 pub const SYS_statx: c_long = 332;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub const SYS_statx: c_long = 291;
 
 extern "C" {
     pub fn inotify_init1(flags: c_int) -> c_int;

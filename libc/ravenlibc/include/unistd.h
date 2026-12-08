@@ -288,7 +288,9 @@ int ftruncate64(int, off_t);
 #define _POSIX_SAVED_IDS        1
 #define _POSIX_SHELL            1
 #define _POSIX_SPAWN            _POSIX_VERSION
-#define _POSIX_VDISABLE         0
+#ifndef _POSIX_VDISABLE
+#define _POSIX_VDISABLE         0xff
+#endif
 
 #define _POSIX_THREADS          _POSIX_VERSION
 #define _POSIX_THREAD_PROCESS_SHARED _POSIX_VERSION

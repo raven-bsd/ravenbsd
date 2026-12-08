@@ -38,6 +38,8 @@ pub const EPOLL_HEADER: &str = include_str!("../../../../libc/ravenlibc/include/
 pub const ABI_STRUCTS: &str =
     include_str!("../../../../libc/ravenlibc/crates/raven-libc-abi/src/generated/structs.rs");
 
+pub mod s884;
+
 /// Remove Rust/C comments before parsing declarations.
 #[must_use]
 pub fn strip_comments(text: &str) -> String {
