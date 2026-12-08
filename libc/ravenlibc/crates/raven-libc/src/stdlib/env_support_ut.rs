@@ -9,14 +9,79 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_char;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use core::time::Duration;
+use std::alloc::System;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::*;
+
+/// The size of an environment entry slot in the table (`&'static [u8]` is a fat pointer).
+const SLOT: usize = core::mem::size_of::<&'static [u8]>();
+/// The number of variables the failure cases start from.
+const BASE: usize = 8;
+
+/// The exact allocation size the next environment mutation must reject; zero is disarmed.
+static FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+/// The injecting allocator: one armed exact-size request returns null, everything else is the
+/// system allocator. It makes the `try_reserve` paths fail deterministically instead of waiting
+/// for real memory exhaustion.
+struct FailAllocator;
+
+// SAFETY: every request is forwarded to the system allocator with the same layout; an armed
+// request returns null, which is the `GlobalAlloc` failure contract.
+unsafe impl GlobalAlloc for FailAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if armed(layout.size()) {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: the caller passes a layout valid for the system allocator.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if armed(layout.size()) {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: the caller passes a layout valid for the system allocator.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: the pointer and layout came from the system allocator above.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if armed(new_size) {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: the pointer, layout and size follow the system allocator contract.
+        unsafe { System.realloc(pointer, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: FailAllocator = FailAllocator;
+
+fn armed(size: usize) -> bool {
+    FAIL_SIZE.load(Ordering::Acquire) == size
+        && FAIL_SIZE.swap(0, Ordering::AcqRel) == size
+        && size != 0
+}
+
+fn arm(size: usize) {
+    FAIL_SIZE.store(size, Ordering::Release);
+}
+
+fn disarm() {
+    FAIL_SIZE.store(0, Ordering::Release);
+}
 
 /// A test platform with a plain pointer slot and a test-heap allocator.
 struct FakeEnv {
@@ -268,28 +333,82 @@ fn setenv_publication_is_atomic() {
     assert_eq!(held, b"caller");
 }
 
+/// The bytes `make_entry` allocates for `"name=value\0"`.
+const fn entry_bytes(name: &[u8], value: &[u8]) -> usize {
+    name.len() + value.len() + 2
+}
+
+fn seed(fake: &FakeEnv, state: &mut EnvState) -> Vec<String> {
+    let mut names = Vec::new();
+    for index in 0..BASE {
+        let name = format!("S889_{index}");
+        mutate_with(fake, state, |table| {
+            table.setenv(name.as_bytes(), b"0", true)
+        })
+        .expect("seed");
+        names.push(name);
+    }
+    names
+}
+
+/// S889-R03 (RL-07): every allocation in the mutation path — the table copy, the entry string,
+/// the table growth and the final pointer array — fails with `ENOMEM`, leaves the previous
+/// environment and its table visible, and a retry succeeds.
 #[test]
 fn publication_failure_preserves_old_environment() {
     let fake = FakeEnv::new();
     let mut state = EnvState::new();
-    mutate_with(&fake, &mut state, |table| table.setenv(b"A", b"1", true)).expect("first");
+    let names = seed(&fake, &mut state);
     let published = fake.published.load(Ordering::Acquire);
-    let old_value = get_with(&fake, b"A");
+    let old_value = get_with(&fake, b"S889_0");
+
+    let cases = [
+        (BASE * SLOT, "table copy"),
+        (entry_bytes(b"S889_NEW", b"v"), "entry string"),
+        (2 * BASE * SLOT, "table growth"),
+    ];
+    for (size, what) in cases {
+        arm(size);
+        let failed = mutate_with(&fake, &mut state, |table| {
+            table.setenv(b"S889_NEW", b"v", true)
+        });
+        disarm();
+        assert_eq!(
+            failed,
+            Err(errno(raven_libc_abi::errno::ENOMEM)),
+            "{what} failure"
+        );
+        assert_eq!(
+            fake.published.load(Ordering::Acquire),
+            published,
+            "{what} failure published a new array"
+        );
+        assert_eq!(get_with(&fake, b"S889_NEW"), None, "{what} failure");
+        assert_eq!(get_with(&fake, b"S889_0"), old_value, "{what} failure");
+    }
 
     fake.fail_alloc.store(true, Ordering::Release);
-    let failed = mutate_with(&fake, &mut state, |table| table.setenv(b"A", b"2", true));
+    let failed = mutate_with(&fake, &mut state, |table| {
+        table.setenv(b"S889_NEW", b"v", true)
+    });
+    fake.fail_alloc.store(false, Ordering::Release);
     assert_eq!(failed, Err(errno(raven_libc_abi::errno::ENOMEM)));
     assert_eq!(fake.published.load(Ordering::Acquire), published);
-    assert_eq!(get_with(&fake, b"A"), old_value);
-    assert_eq!(get_with(&fake, b"B"), None);
+    assert_eq!(get_with(&fake, b"S889_NEW"), None);
 
-    fake.fail_alloc.store(false, Ordering::Release);
     mutate_with(&fake, &mut state, |table| {
-        table.setenv(b"B", b"green", true)
+        table.setenv(b"S889_NEW", b"v", true)
     })
-    .expect("retry");
-    assert_eq!(get_with(&fake, b"A"), Some(b"1".as_slice()));
-    assert_eq!(get_with(&fake, b"B"), Some(b"green".as_slice()));
+    .expect("retry after the injected failures");
+    assert_eq!(get_with(&fake, b"S889_NEW"), Some(b"v".as_slice()));
+    for name in &names {
+        assert_eq!(
+            get_with(&fake, name.as_bytes()),
+            Some(b"0".as_slice()),
+            "{name}"
+        );
+    }
+    assert_eq!(get_with(&fake, b"B"), None);
 }
 
 /// S888-R02: a fork child inherits the reader count of a parent thread that was inside

@@ -43,12 +43,27 @@ static CHILD: [AtomicUsize; ATFORK_MAX] = [const { AtomicUsize::new(0) }; ATFORK
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static LOCK: AtomicI32 = AtomicI32::new(0);
 
-/// `pthread_atfork`.
+/// `pthread_atfork`, with the kernel seam the exported entry uses.
 ///
 /// # Errors
 ///
 /// `ENOMEM` when the fixed table is full.
 pub fn pthread_atfork(
+    prepare: Option<fn()>,
+    parent: Option<fn()>,
+    child: Option<fn()>,
+) -> Result<(), Errno> {
+    let kernel = crate::raw::SysKernel::new();
+    pthread_atfork_with(&kernel, prepare, parent, child)
+}
+
+/// `pthread_atfork` over an explicit kernel.
+///
+/// # Errors
+///
+/// `ENOMEM` when the fixed table is full.
+pub fn pthread_atfork_with<K: ThreadKernel>(
+    _kernel: &K,
     prepare: Option<fn()>,
     parent: Option<fn()>,
     child: Option<fn()>,
