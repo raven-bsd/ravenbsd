@@ -1050,11 +1050,6 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     if flags & EXEC_NOSUID != 0 {
         return Ok(0);
     }
-    // MUTATION (S882 R02): skip the credential application and the seal.
-    let mutation_skip_credentials = true;
-    if mutation_skip_credentials {
-        return Ok(0);
-    }
     if mode & (S_ISUID | S_ISGID) == 0 {
         return Ok(0);
     }
