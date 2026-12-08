@@ -559,14 +559,21 @@ impl UserAddressSpace {
     }
 
     /// Map a private copy-on-write view of initfs bytes at `offset`.
-    pub fn map_initfs(&mut self, vaddr: u64, len: u64, offset: u64, prot: u8) -> Result<(), Errno> {
+    pub fn map_initfs(
+        &mut self,
+        vaddr: u64,
+        len: u64,
+        offset: u64,
+        prot: u8,
+        max_prot: u8,
+    ) -> Result<(), Errno> {
         let (base, image_len) = initfs_physical_range().ok_or(Errno::EINVAL)?;
         let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
         if end > image_len {
             return Err(Errno::EINVAL);
         }
         self.vmas
-            .insert(vaddr, len, prot, Backing::Initfs { offset })
+            .insert_with_max(vaddr, len, prot, max_prot, Backing::Initfs { offset })
             .map_err(vma_errno)?;
         let pages = pages_in(len)?;
         // Writable file pages start read-only; the first write fault copies the page.
@@ -615,12 +622,14 @@ impl UserAddressSpace {
     }
 
     /// Map a memory object, shared or private copy-on-write.
+    #[allow(clippy::too_many_arguments)] // range, object offset, protection, ceiling, object, sharing
     pub fn map_memobj(
         &mut self,
         vaddr: u64,
         len: u64,
         offset: u64,
         prot: u8,
+        max_prot: u8,
         object: Arc<MemObject>,
         shared: bool,
     ) -> Result<(), Errno> {
@@ -630,7 +639,7 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         self.vmas
-            .insert(vaddr, len, prot, Backing::Anonymous)
+            .insert_with_max(vaddr, len, prot, max_prot, Backing::Anonymous)
             .map_err(vma_errno)?;
         let pages = pages_in(len)?;
         let writable = shared && prot & (prot::WRITE as u8) != 0;
@@ -748,7 +757,7 @@ impl UserAddressSpace {
                 vma.backing()
             };
             self.vmas
-                .insert(vma.start(), vma.len(), vma.prot(), backing)
+                .insert_with_max(vma.start(), vma.len(), vma.prot(), vma.max_prot(), backing)
                 .map_err(vma_errno)?;
 
             let pages = pages_in(vma.len())?;
@@ -1139,6 +1148,12 @@ impl UserAddressSpace {
         if !self.vmas.is_fully_mapped(start, len) {
             return Err(Errno::ENOMEM);
         }
+        // The ceiling check runs before any page-table change: a denial must leave the whole
+        // mapping, including a partial or multi-VMA range, untouched (NetBSD
+        // `uvm_map_protect` first pass).
+        self.vmas
+            .check_protect(start, len, new_prot)
+            .map_err(vma_errno)?;
         let pages = pages_in(len)?;
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
@@ -1818,6 +1833,7 @@ fn vma_errno(error: VmaError) -> Errno {
     match error {
         VmaError::Overlap => Errno::EEXIST,
         VmaError::Unmapped => Errno::EINVAL,
+        VmaError::AuthorityExceeded => Errno::EACCES,
         _ => Errno::EINVAL,
     }
 }
