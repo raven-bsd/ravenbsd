@@ -360,3 +360,89 @@ fn vendored_module_is_the_patched_toolchain_module() {
         .collect();
     assert_eq!(module, vendor, "toolchain patch and vendored module differ");
 }
+
+#[test]
+fn epoll_event_layout_matches_the_c_abi() {
+    // C authority: sys/epoll.h packs the events/data record only on x86_64.
+    let header = strip_comments(EPOLL_HEADER);
+    assert!(header.contains("uint32_t events;"), "C record events field");
+    assert!(header.contains("epoll_data_t data;"), "C record data field");
+    assert!(
+        header.contains("#ifdef __x86_64__\n__attribute__ ((__packed__))\n#endif"),
+        "the C record is packed only on x86_64"
+    );
+
+    // Rust mirror: the two C fields, and the packed attribute gated on x86_64 only.
+    assert_clean(
+        compare_struct("epoll_event", &["u32", "u64"]),
+        "epoll_event",
+    );
+    let declaration = struct_declaration(TOOLCHAIN_LIBC, "epoll_event").expect("epoll_event");
+    assert!(
+        declaration.contains("cfg_attr(target_arch = \"x86_64\", repr(packed))"),
+        "Rust record is packed on x86_64: {declaration}"
+    );
+
+    // The generated ABI byte budget agrees with the C record on both architectures.
+    assert!(
+        ABI_STRUCTS.contains(
+            "assert!(core::mem::size_of::<EpollEvent>() == 12 && core::mem::align_of::<EpollEvent>() == 1)"
+        ),
+        "x86_64 EpollEvent must be 12 bytes, align 1"
+    );
+    assert!(
+        ABI_STRUCTS.contains(
+            "assert!(core::mem::size_of::<EpollEvent>() == 16 && core::mem::align_of::<EpollEvent>() == 8)"
+        ),
+        "aarch64/riscv64 EpollEvent must be 16 bytes, align 8"
+    );
+}
+
+/// Host twin of the vendored record: same fields and the same arch-gated packing.
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct EpollRecord {
+    events: u32,
+    u64: u64,
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EpollRecord {
+    events: u32,
+    u64: u64,
+}
+
+#[test]
+fn epoll_event_record_round_trips_the_c_bytes() {
+    // A C peer writes `events` at 0 and `data.u64` at the layout offset; the Rust consumer
+    // reads the same bytes back. The offsets below are measured, not transcribed.
+    #[cfg(target_arch = "x86_64")]
+    let (size, align, data_offset) = (12usize, 1usize, 4usize);
+    #[cfg(not(target_arch = "x86_64"))]
+    let (size, align, data_offset) = (16usize, 8usize, 8usize);
+    assert_eq!(std::mem::size_of::<EpollRecord>(), size);
+    assert_eq!(std::mem::align_of::<EpollRecord>(), align);
+    assert_eq!(core::mem::offset_of!(EpollRecord, events), 0);
+    assert_eq!(core::mem::offset_of!(EpollRecord, u64), data_offset);
+
+    const EPOLLIN: u32 = 0x001;
+    const WAKER: u64 = 0x2a;
+    let record = EpollRecord {
+        events: EPOLLIN,
+        u64: WAKER,
+    };
+    let mut bytes = [0u8; 16];
+    bytes[core::mem::offset_of!(EpollRecord, events)..][..std::mem::size_of::<u32>()]
+        .copy_from_slice(&record.events.to_ne_bytes());
+    bytes[core::mem::offset_of!(EpollRecord, u64)..][..std::mem::size_of::<u64>()]
+        .copy_from_slice(&record.u64.to_ne_bytes());
+
+    assert_eq!(u32::from_ne_bytes(bytes[0..4].try_into().unwrap()), EPOLLIN);
+    assert_eq!(
+        u64::from_ne_bytes(bytes[data_offset..data_offset + 8].try_into().unwrap()),
+        WAKER
+    );
+}
