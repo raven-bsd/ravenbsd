@@ -1,0 +1,1 @@
+S897 verified initfs subrange payload: only validated archive bytes are mapped.

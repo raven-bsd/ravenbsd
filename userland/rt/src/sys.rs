@@ -1235,6 +1235,19 @@ pub fn map_initfs_verified() -> Result<raven_initfs::VerifiedInitfs<'static>, Er
     raven_initfs::VerifiedInitfs::parse(image).map_err(|_| Errno::EINVAL)
 }
 
+/// Map `len` bytes of the boot initfs at `offset` and return the address.
+///
+/// The kernel validates the requested range against the verified boot witness and installs a
+/// fresh range with the batch transaction; a request outside the validated payload fails with
+/// `EINVAL`. A consumer that needs one entry maps only that entry's pages; [`map_initfs`] stays
+/// the full-archive mapping. The returned mapping belongs to the caller and is not cached.
+pub fn map_initfs_subrange(offset: usize, len: usize, protection: usize) -> Result<usize, Errno> {
+    if len == 0 || !len.is_multiple_of(PAGE_SIZE) || !offset.is_multiple_of(PAGE_SIZE) {
+        return Err(Errno::EINVAL);
+    }
+    map_object(Handle::INITFS, offset, len, protection, false)
+}
+
 /// Map `len` bytes of the initfs at [`INITFS_WINDOW`] and return the base address.
 fn map_initfs_window(len: usize) -> Result<usize, Errno> {
     // SAFETY: MAP takes scalar arguments only; the kernel checks the handle rights, the fixed
