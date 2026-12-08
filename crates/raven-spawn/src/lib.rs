@@ -166,11 +166,21 @@ pub trait Sys {
     ) -> Result<Handle, Errno>;
     /// Apply the setuid/setgid policy to an empty child process before its first thread starts.
     ///
-    /// `file` is the open scheme-file handle for the image. The target implementation is
-    /// [`RtSys`]; test doubles may record or override it. The default fails closed so a caller
-    /// never silently skips the credential transition.
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
-        let _ = (proc, file, nosuid);
+    /// `file` is the open scheme-file handle for the image; `image` is the `MemObject` the main
+    /// ELF was mapped from and `interp` is the interpreter's `MemObject` (or `Handle::NONE`).
+    /// The kernel attributes every executable VMA to those objects, so the caller must keep both
+    /// alive across the call. The target implementation is [`RtSys`]; test doubles may record or
+    /// override it. The default fails closed so a caller never silently skips the credential
+    /// transition.
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
+        let _ = (proc, file, nosuid, image, interp);
         Err(Errno::ENOSYS)
     }
     /// Close a handle.
@@ -1084,19 +1094,28 @@ fn spawn_elf<S: Sys>(
         let _ = sys.handle_close(child);
         return Err(error);
     }
+    let interp_object = interp_map.as_ref().and_then(|entry| entry.4);
     if let Some((_, steps, map, _, object)) = interp_map {
         if let Err(error) = map_plan(sys, child, map, steps) {
             close_objects(sys, main_object, object);
             let _ = sys.handle_close(child);
             return Err(error);
         }
-        if let Some(object) = object {
-            let _ = sys.handle_close(object);
+    }
+    // Apply the credential transition while the main image and interpreter objects are still
+    // alive: the kernel attributes the child's executable VMAs to those objects. The transition
+    // happens before the fdmap and stack maps; the seal permits those non-executable external
+    // maps and the single authorized first start that follow.
+    if let Some((file, nosuid)) = exec {
+        let image = main_object.unwrap_or(Handle::NONE);
+        let interp = interp_object.unwrap_or(Handle::NONE);
+        if let Err(error) = sys.exec_cred(child, file, nosuid, image, interp) {
+            close_objects(sys, main_object, interp_object);
+            let _ = sys.handle_close(child);
+            return Err(SpawnError::Sys(error));
         }
     }
-    if let Some(object) = main_object {
-        let _ = sys.handle_close(object);
-    }
+    close_objects(sys, main_object, interp_object);
 
     let stack_base = STACK_TOP
         .checked_sub(STACK_SIZE as u64)
@@ -1208,10 +1227,6 @@ fn spawn_elf<S: Sys>(
         }
     };
     let (identity, secure) = if let Some((file, nosuid)) = exec {
-        if let Err(error) = sys.exec_cred(child, file, nosuid) {
-            let _ = sys.handle_close(child);
-            return Err(SpawnError::Sys(error));
-        }
         let identity = match child_identity(child) {
             Ok(identity) => identity,
             Err(error) => {
@@ -1595,12 +1610,27 @@ impl Sys for RtSys {
         handle_from_ret(result)
     }
 
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
-        let flags = usize::from(nosuid);
-        // SAFETY: `PROC_EXEC_CRED` takes a target process handle, an open scheme-file handle and
-        // a scalar flags word; the kernel validates both handles, rights and the file's Stat.
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
+        let flags = usize::from(nosuid) | raven_abi::syscall::EXEC_CRED_IMAGE as usize;
+        // SAFETY: `PROC_EXEC_CRED` takes a target process handle, an open scheme-file handle, a
+        // scalar flags word and the two image-object handles; the kernel validates the handles,
+        // rights, the file's Stat and the image attribution.
         let result = unsafe {
-            crate::sys::syscall3(PROC_EXEC_CRED, proc.0 as usize, file.0 as usize, flags)
+            crate::sys::syscall5(
+                PROC_EXEC_CRED,
+                proc.0 as usize,
+                file.0 as usize,
+                flags,
+                image.0 as usize,
+                interp.0 as usize,
+            )
         };
         Errno::from_ret(result).map(|_| ())
     }

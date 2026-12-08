@@ -46,6 +46,9 @@ regex = '^s882: r03 ok$'
 regex = '^s882: r05 ok$'
 
 [[expect]]
+regex = '^s882: r06 ok$'
+
+[[expect]]
 regex = '^s882: ok$'
 
 [[expect]]

@@ -900,6 +900,7 @@ impl ExecRange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecAuthority {
     ranges: Vec<ExecRange>,
+    objects: Vec<u64>,
 }
 
 impl ExecAuthority {
@@ -908,22 +909,46 @@ impl ExecAuthority {
     /// `SIGCODE_BASE` is `READ|EXEC` in every address space and is not part of the authorized
     /// image; a thread entry there would invoke the kernel signal-return trampoline with a
     /// caller-chosen stack, so it never becomes a legal external start address.
-    fn snapshot(space: &UserAddressSpace) -> Self {
+    ///
+    /// Every remaining executable VMA must be wholly backed by one of `images` (the main image
+    /// object and the interpreter object the caller presented, or the image alone). A VMA backed
+    /// by any other object, by the initfs, or spanning two mappings is refused with `EPERM`: the
+    /// caller's extra executable page is exactly that case.
+    fn snapshot(space: &UserAddressSpace, images: &[u64]) -> Result<Self, Errno> {
         let mut ranges = Vec::new();
         for vma in space.vmas().iter() {
             if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
                 continue;
+            }
+            let start = space.object_at(vma.start()).ok_or(Errno::EPERM)?;
+            let end = space
+                .object_at(vma.end().saturating_sub(1))
+                .ok_or(Errno::EPERM)?;
+            let contiguous = end.1.checked_sub(start.1) == Some(vma.len().saturating_sub(1));
+            if start.0 != end.0 || !contiguous || !images.contains(&start.0) {
+                return Err(Errno::EPERM);
             }
             ranges.push(ExecRange {
                 start: vma.start(),
                 end: vma.end(),
             });
         }
-        Self { ranges }
+        if ranges.is_empty() {
+            return Err(Errno::ENOEXEC);
+        }
+        Ok(Self {
+            ranges,
+            objects: images.to_vec(),
+        })
     }
 
-    fn is_empty(&self) -> bool {
-        self.ranges.is_empty()
+    /// The attributed main-image and interpreter object ids.
+    #[allow(
+        dead_code,
+        reason = "retained on the sealed authority for diagnostics; the entry and mapping checks use the ranges"
+    )]
+    pub fn objects(&self) -> &[u64] {
+        &self.objects
     }
 
     fn authorizes_entry(&self, entry: u64) -> bool {
@@ -1848,11 +1873,12 @@ impl Process {
     ///
     /// Returns `Err(ENOEXEC)` when no image range was mapped, so an empty child is never
     /// elevated away from any executable authority.
-    pub fn seal_exec_authority(&self, space: &UserAddressSpace) -> Result<(), Errno> {
-        let authority = ExecAuthority::snapshot(space);
-        if authority.is_empty() {
-            return Err(Errno::ENOEXEC);
-        }
+    pub fn seal_exec_authority(
+        &self,
+        space: &UserAddressSpace,
+        images: &[u64],
+    ) -> Result<(), Errno> {
+        let authority = ExecAuthority::snapshot(space, images)?;
         self.publish_exec_authority(&authority);
         Ok(())
     }

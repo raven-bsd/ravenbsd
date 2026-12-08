@@ -345,6 +345,8 @@ enum Call {
         proc: u32,
         file: u32,
         nosuid: bool,
+        image: u32,
+        interp: u32,
     },
     HandleTransfer {
         dest: u32,
@@ -508,11 +510,20 @@ impl Sys for Mock {
         }
     }
 
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
         self.push(Call::ExecCred {
             proc: proc.0,
             file: file.0,
             nosuid,
+            image: image.0,
+            interp: interp.0,
         });
         if self.fail_exec {
             Err(Errno::EIO)
@@ -1527,6 +1538,8 @@ fn an_object_image_applies_credentials_with_the_same_open_handle() {
         proc: CHILD.0,
         file: FILE.0,
         nosuid: false,
+        image: MEMOBJ.0,
+        interp: MEMOBJ.0,
     }));
     let exec = calls
         .iter()
@@ -1577,6 +1590,8 @@ fn a_file_image_spawn_carries_cwd_fdmap_and_exec_credential() {
             proc: CHILD.0,
             file: FILE.0,
             nosuid: false,
+            image: MEMOBJ.0,
+            interp: Handle::NONE.0,
         }
     );
     let thread = calls
@@ -1657,6 +1672,8 @@ fn exec_spawn_applies_credentials_before_the_first_thread() {
             proc: CHILD.0,
             file: FILE.0,
             nosuid: false,
+            image: MEMOBJ.0,
+            interp: Handle::NONE.0,
         }
     );
     let stack_image = calls

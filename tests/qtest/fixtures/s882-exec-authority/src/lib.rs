@@ -55,6 +55,8 @@ const PROC_SELF_INFO: usize = 0x35;
 /// Raw `proc_setcred_ex(which, a, b, c, groups, count)`.
 const PROC_SETCRED_EX: usize = 0x3B;
 
+/// Raw `proc_exec_cred(proc, file, flags, image, interp)`.
+const PROC_EXEC_CRED: usize = 0x3F;
 /// An endless loop: the refused-code payload the test would run if the seal failed.
 #[cfg(target_arch = "x86_64")]
 const LOOP_CODE: &[u8] = &[0xEB, 0xFE];
@@ -132,6 +134,13 @@ fn run() -> Result<(), &'static str> {
             failure = Some(error);
         }
     }
+    match r06_unbound_transition_is_refused() {
+        Ok(()) => println!("s882: r06 ok"),
+        Err(error) => {
+            println!("s882: r06 fail {error}");
+            failure = Some(error);
+        }
+    }
     match failure {
         Some(error) => Err(error),
         None => Ok(()),
@@ -142,11 +151,12 @@ fn run() -> Result<(), &'static str> {
 fn r01_exec_cred_seals_construction_authority() -> Result<(), &'static str> {
     let mut sys = RtSys;
     let child = sys.proc_create().map_err(|_| "r01 create")?;
-    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r01 image")?;
+    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r01 image")?;
     let file = open_initfs(SETUID_CHILD)?;
-    sys.exec_cred(child, file, false)
-        .map_err(|_| "r01 exec_cred")?;
+    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
     let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
+    transition.map_err(|_| "r01 exec_cred")?;
     let (euid, egid) = child_ids(child).map_err(|_| "r01 ids")?;
     if (euid, egid) != (0, GID) {
         let _ = terminate(child);
@@ -209,14 +219,15 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
 
     // A file the caller may not execute: refused before any credential change.
     let child = sys.proc_create().map_err(|_| "r03 create")?;
-    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 image")?;
+    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 image")?;
     let file = open_initfs(NOEXEC_CHILD)?;
-    if sys.exec_cred(child, file, false) != Err(Errno::EACCES) {
-        let _ = Client::new().close(file);
+    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
+    let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
+    if transition != Err(Errno::EACCES) {
         let _ = terminate(child);
         return Err("r03 0644 accepted");
     }
-    let _ = Client::new().close(file);
     expect_unprivileged(child)?;
     let _ = terminate(child);
     let _ = wait_process(child.0);
@@ -224,38 +235,40 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
     // A hostile scheme reports 04755 uid 0; the metadata is not authority for root.
     start_fake()?;
     let child = sys.proc_create().map_err(|_| "r03 fake create")?;
-    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 fake image")?;
+    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 fake image")?;
     let file = Client::new()
         .open(
             &format!("{FAKE_SCHEME}:child"),
             u32::from(OpenFlags::READ.to_wire()),
         )
         .map_err(|_| "r03 fake open")?;
-    if sys.exec_cred(child, file, false) != Err(Errno::EPERM) {
-        let _ = Client::new().close(file);
+    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
+    let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
+    if transition != Err(Errno::EPERM) {
         let _ = terminate(child);
         return Err("r03 untrusted accepted");
     }
-    let _ = Client::new().close(file);
     expect_unprivileged(child)?;
     let _ = terminate(child);
     let _ = wait_process(child.0);
 
     // A non-regular file is refused before the credential transition.
     let child = sys.proc_create().map_err(|_| "r03 dir create")?;
-    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 dir image")?;
+    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 dir image")?;
     let file = Client::new()
         .open(
             &format!("{FAKE_SCHEME}:dir"),
             u32::from(OpenFlags::READ.to_wire()),
         )
         .map_err(|_| "r03 dir open")?;
-    if sys.exec_cred(child, file, false) != Err(Errno::EACCES) {
-        let _ = Client::new().close(file);
+    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
+    let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
+    if transition != Err(Errno::EACCES) {
         let _ = terminate(child);
         return Err("r03 non-regular accepted");
     }
-    let _ = Client::new().close(file);
     expect_unprivileged(child)?;
     let _ = terminate(child);
     let _ = wait_process(child.0);
@@ -263,14 +276,15 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
     // A thread created before the transition makes the transition refuse; the target is not
     // elevated. The state lock makes the threadless check and the seal one atomic step.
     let child = sys.proc_create().map_err(|_| "r03 race create")?;
-    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 race image")?;
+    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 race image")?;
     map_stack(&mut sys, child).map_err(|_| "r03 race stack")?;
     let thread = sys
         .thread_create(child, AUTHORIZED, STACK + PAGE, 0)
         .map_err(|_| "r03 race thread")?;
     let file = open_initfs(SETUID_CHILD)?;
-    let transition = sys.exec_cred(child, file, false);
+    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
     let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
     let _ = close_handle(thread.0);
     if transition != Err(Errno::EINVAL) {
         let _ = terminate(child);
@@ -283,18 +297,20 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
 }
 
 /// Rework row: an executable page the caller maps before the transition must not become part of
-/// the authorized image. The kernel has no attribute tying a VMA to the scheme file, so the
-/// transition must be refused or the extra page must not be a legal start.
+/// the authorized image. The transition must be refused, or the extra page must not be a legal
+/// start, while the declared image and interpreter still run.
 fn r05_extra_executable_is_not_authority() -> Result<(), &'static str> {
     let mut sys = RtSys;
     let child = sys.proc_create().map_err(|_| "r05 create")?;
-    establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r05 image")?;
-    // The hostile page is mapped before the credential transition, not after it.
-    establish_image(&mut sys, child, EXTRA).map_err(|_| "r05 extra")?;
+    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r05 image")?;
+    // The hostile page is a second object mapped before the credential transition.
+    let extra = establish_image(&mut sys, child, EXTRA).map_err(|_| "r05 extra")?;
     map_stack(&mut sys, child).map_err(|_| "r05 stack")?;
     let file = open_initfs(SETUID_CHILD)?;
-    let transition = sys.exec_cred(child, file, false);
+    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
     let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
+    let _ = sys.handle_close(extra);
     let refused = matches!(
         transition,
         Err(Errno::EPERM) | Err(Errno::EACCES) | Err(Errno::ENOEXEC)
@@ -317,6 +333,28 @@ fn r05_extra_executable_is_not_authority() -> Result<(), &'static str> {
             }
         }
     }
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+    Ok(())
+}
+
+/// The old unbound (three-argument) set-ID transition is not a fallback: without the image flag
+/// the kernel refuses it with `EPERM` and leaves the target un-elevated.
+fn r06_unbound_transition_is_refused() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r06 create")?;
+    let image = establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r06 image")?;
+    let file = open_initfs(SETUID_CHILD)?;
+    // SAFETY: PROC_EXEC_CRED takes scalar handles and a flags word; the old form passes no image.
+    let raw =
+        unsafe { raven_rt::sys::syscall3(PROC_EXEC_CRED, child.0 as usize, file.0 as usize, 0) };
+    let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
+    if Errno::from_ret(raw) != Err(Errno::EPERM) {
+        let _ = terminate(child);
+        return Err("unbound transition accepted");
+    }
+    expect_unprivileged(child)?;
     let _ = terminate(child);
     let _ = wait_process(child.0);
     Ok(())
@@ -401,7 +439,7 @@ fn start_fake() -> Result<(), &'static str> {
 }
 
 /// Map a read-execute image page at `address` in `child` and fill it with the loop payload.
-fn establish_image(sys: &mut RtSys, child: Handle, address: usize) -> Result<(), SpawnError> {
+fn establish_image(sys: &mut RtSys, child: Handle, address: usize) -> Result<Handle, SpawnError> {
     let object = sys.memobj_create(PAGE).map_err(SpawnError::Sys)?;
     let scratch = sys
         .map(
@@ -425,9 +463,11 @@ fn establish_image(sys: &mut RtSys, child: Handle, address: usize) -> Result<(),
         map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED),
     )
     .map_err(SpawnError::Sys)?;
-    sys.handle_close(object).map_err(SpawnError::Sys)?;
     sys.protect(child, address, PAGE, (prot::READ | prot::EXEC) as u8)
-        .map_err(SpawnError::Sys)
+        .map_err(SpawnError::Sys)?;
+    // The object stays alive for the credential transition: the kernel attributes the image to
+    // this exact MemObject.
+    Ok(object)
 }
 
 fn map_stack(sys: &mut RtSys, child: Handle) -> Result<(), SpawnError> {

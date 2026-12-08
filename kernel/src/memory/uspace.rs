@@ -389,6 +389,26 @@ impl UserAddressSpace {
         &mut self.vmas
     }
 
+    /// Backing `MemObject` id and byte offset for `address`, if a memory-object mapping covers it.
+    ///
+    /// The executable-image authority uses this to prove that a VMA belongs to the object the
+    /// caller presented; `None` covers anonymous, initfs, MMIO and DMA mappings, which are not
+    /// attributable to a caller-supplied image object.
+    pub fn object_at(&self, address: u64) -> Option<(u64, u64)> {
+        self.objects.iter().find_map(|mapping| {
+            let end = mapping.start.checked_add(mapping.len)?;
+            if address < mapping.start || address >= end {
+                return None;
+            }
+            Some((
+                mapping.object.id(),
+                mapping
+                    .offset
+                    .saturating_add(address.saturating_sub(mapping.start)),
+            ))
+        })
+    }
+
     /// True when every page of `start..start + len` is a `PROT_NONE` reservation.
     ///
     /// `map::REPLACE` may only overwrite such reservations (CR-24); a range with a hole or any

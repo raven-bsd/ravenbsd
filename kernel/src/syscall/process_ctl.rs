@@ -22,7 +22,7 @@ use crate::process::status::{
     SIGKILL, SignalDisposition, WAIT_OPTIONS, WCONTINUED, WNOHANG, WUNTRACED, WaitEvent,
     signal_disposition, signal_valid,
 };
-use crate::process::{self, Process, ProcessState, handle::Object};
+use crate::process::{self, Process, ProcessState, handle::MemObject, handle::Object};
 use crate::sched;
 use crate::syscall::SyscallFrame;
 use crate::syscall::linux::install_handler;
@@ -993,20 +993,26 @@ pub fn handle_info(frame: &SyscallFrame) -> Result<usize, Errno> {
     usize::try_from(target.id).map_err(|_| Errno::EINVAL)
 }
 
-/// `proc_exec_cred(proc, file, flags) -> 0`.
+/// Raw `proc_exec_cred(proc, file, flags, image, interp) -> 0`.
 ///
 /// The caller has already parsed the executable image. This syscall takes the open scheme-file
 /// handle, obtains its `Stat` through the kernel's inline-FSTAT path, checks the caller's execute
 /// permission, then applies a regular file's setuid/setgid bits to the target child's effective
-/// and saved ids. `flags & EXEC_NOSUID` suppresses both bits. The target must be an empty child
-/// (no threads) with a process handle the caller may administer; applying credentials to the
-/// caller itself is refused.
+/// and saved ids. `flags & EXEC_NOSUID` suppresses both bits.
+///
+/// A set-ID transition must also set [`raven_abi::syscall::EXEC_CRED_IMAGE`] and pass the
+/// `MemObject` handles the main ELF and the interpreter were mapped from (`Handle::NONE` when
+/// there is no interpreter). The kernel records those object ids in the sealed authority and
+/// refuses the transition with `EPERM` when any executable VMA is not wholly backed by them, so
+/// a page the caller mapped outside the image cannot become elevated code. The target must be an
+/// empty child (no threads) with a process handle the caller may administer; applying
+/// credentials to the caller itself is refused.
 pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let file_handle = Handle(u32::try_from(frame.rsi).map_err(|_| Errno::EBADF)?);
     let flags = frame.rdx;
-    if flags & !EXEC_NOSUID != 0 {
+    if flags & !(EXEC_NOSUID | raven_abi::syscall::EXEC_CRED_IMAGE) != 0 {
         return Err(Errno::EINVAL);
     }
     if handle == Handle::SELF_PROC {
@@ -1053,6 +1059,21 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     if mode & (S_ISUID | S_ISGID) == 0 {
         return Ok(0);
     }
+    // An elevated image is only authority over code the caller can name. A set-ID transition
+    // without the image attribution flag, or with an image the caller cannot map, is refused;
+    // there is no unbound fallback.
+    if flags & raven_abi::syscall::EXEC_CRED_IMAGE == 0 {
+        return Err(Errno::EPERM);
+    }
+    let image_handle = Handle(u32::try_from(frame.r10).map_err(|_| Errno::EBADF)?);
+    let interp_handle = Handle(u32::try_from(frame.r8).map_err(|_| Errno::EBADF)?);
+    let image = mapped_object(&caller, image_handle)?.ok_or(Errno::EPERM)?;
+    let interp = mapped_object(&caller, interp_handle)?;
+    let mut images = Vec::new();
+    images.push(image.id());
+    if let Some(interp) = &interp {
+        images.push(interp.id());
+    }
 
     // NetBSD `credexec` applies the change under the process credential lock.  Raven also seals
     // the loaded image here: the state lock is the same one `THREAD_CREATE` holds from its
@@ -1076,7 +1097,7 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         let address_space = target.address_space.lock();
         let space = address_space.as_ref().ok_or(Errno::ESRCH)?;
-        target.seal_exec_authority(space)?;
+        target.seal_exec_authority(space, &images)?;
     }
     let mut ids = target.ids.lock();
     if mode & S_ISUID != 0 {
@@ -1088,6 +1109,20 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
         ids.sgid = gid;
     }
     Ok(0)
+}
+
+/// Resolve the image/interpreter object handle the caller presented for a credential transition.
+fn mapped_object(caller: &Arc<Process>, handle: Handle) -> Result<Option<Arc<MemObject>>, Errno> {
+    if handle == Handle::NONE {
+        return Ok(None);
+    }
+    let handles = caller.handles.lock();
+    match handles.get(handle, Rights::MAP) {
+        Ok(Object::Memory(object)) => Ok(Some(Arc::clone(object))),
+        Ok(_) => Err(Errno::EBADF),
+        Err(Errno::EACCES) => Err(Errno::EPERM),
+        Err(error) => Err(error),
+    }
 }
 
 fn executable(ids: &process::ProcessIds, mode: u32, uid: u32, gid: u32) -> bool {

@@ -333,6 +333,8 @@ enum Call {
         proc: u32,
         file: u32,
         nosuid: bool,
+        image: u32,
+        interp: u32,
     },
     HandleClose(u32),
     WriteParentMem {
@@ -470,11 +472,20 @@ impl Sys for Mock {
         }
     }
 
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
         self.push(Call::ExecCred {
             proc: proc.0,
             file: file.0,
             nosuid,
+            image: image.0,
+            interp: interp.0,
         });
         if self.fail_exec {
             Err(Errno::EIO)
@@ -1058,12 +1069,19 @@ fn exec_spawn_applies_credentials_before_the_first_thread() {
             proc: CHILD.0,
             file: FILE.0,
             nosuid: false,
+            image: MEMOBJ.0,
+            interp: Handle::NONE.0,
         }
     );
     assert!(matches!(
         calls.get(exec + 1),
-        Some(Call::ThreadCreate { .. })
+        Some(Call::HandleClose(handle)) if *handle == MEMOBJ.0
     ));
+    let thread = calls
+        .iter()
+        .position(|call| matches!(call, Call::ThreadCreate { .. }))
+        .expect("first thread");
+    assert!(exec < thread, "credentials must precede the first thread");
 }
 
 #[test]
