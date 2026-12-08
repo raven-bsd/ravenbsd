@@ -622,6 +622,7 @@ impl UserAddressSpace {
     }
 
     /// Map a memory object, shared or private copy-on-write.
+    #[allow(clippy::too_many_arguments)] // range, object offset, protection, ceiling, object, sharing
     pub fn map_memobj(
         &mut self,
         vaddr: u64,
