@@ -745,6 +745,8 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
+        // MUTATION (R08): keep the caller's frames mapped; only the side table changes.
+        let pages = 0u64;
         let flags = leaf_flags(prot, false);
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
