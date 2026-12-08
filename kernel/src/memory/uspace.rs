@@ -26,7 +26,7 @@ use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
 
 use crate::initfs;
-use crate::kprintln;
+use crate::kdebug;
 use crate::memory::aslr;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
@@ -753,7 +753,7 @@ impl UserAddressSpace {
             return Err(error);
         }
         self.bump_generation();
-        kprintln!("initfs-map: offset={offset} len={len} leaves={mapped} batches={batches}");
+        kdebug!("initfs-map: offset={offset} len={len} leaves={mapped} batches={batches}");
         Ok(())
     }
 

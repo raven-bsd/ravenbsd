@@ -12,7 +12,7 @@ profile = "base"
 timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/s897-initfs-subrange/build.sh"]
 initfs = "build/fixtures/s897-initfs-subrange/initfs.img"
-boot_cmdline = "console=ttyS0 test-exit=1"
+boot_cmdline = "console=ttyS0 test-exit=1 loglevel=debug"
 expect_exit = "success"
 
 [[expect]]
