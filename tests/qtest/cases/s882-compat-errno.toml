@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S882: native compatibility wrappers report the canonical native errno, not the Linux numbers
+# the compat shell used to define locally. The C row reads the values a caller observes: the
+# shipped headers and the ABI say ENOSYS 78 (not ENOTSOCK 38) and ENAMETOOLONG 63 (not 36).
+
+name = "s882-compat-errno"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/qtest/fixtures/s882-compat-errno/build.sh",
+]
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882-compat-errno: start$'
+
+[[expect]]
+regex = '^s882-compat-errno: r01 enosys=78 enotsock=38$'
+
+[[expect]]
+regex = '^s882-compat-errno: r01-tty errno=78$'
+
+[[expect]]
+regex = '^s882-compat-errno: r02 enametoolong=63$'
+
+[[expect]]
+regex = '^s882-compat-errno: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882-compat-errno: fail'
