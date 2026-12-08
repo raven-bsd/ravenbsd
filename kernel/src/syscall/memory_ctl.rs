@@ -76,6 +76,7 @@ pub fn memobj_create(frame: &SyscallFrame) -> Result<usize, Errno> {
     let rights = Rights::READ
         .union(Rights::WRITE)
         .union(Rights::MAP)
+        .union(Rights::EXEC)
         .union(Rights::DUP)
         .union(Rights::TRANSFER);
     let raw = caller
@@ -561,14 +562,16 @@ fn resolve_object(
 
 /// Maximum protection a new capability-backed mapping may later hold.
 ///
-/// A capability with `Rights::EXEC` authorizes execution at creation and later. A mapping
-/// created writable is the explicit loader/JIT authorization to place code and narrow it to
-/// RX under W^X (NetBSD `uvm_map_protect`; the existing spawner maps text writable and then
-/// protects it read-execute). A mapping created without WRITE on an object without `EXEC`
-/// keeps `protection` as its ceiling and can never gain execution.
+/// Only `Rights::EXEC` on the mapped object grants `EXEC`. A writable mapping is not an
+/// execution grant: a process with `MAP|WRITE` must not be able to write code into an object it
+/// was not given execution authority over and then protect it executable. Anonymous mappings
+/// keep the full ceiling and are the explicit JIT case (they pass no object capability);
+/// `memobj_create` gives the creator the `EXEC` right, so a loader that creates its own image
+/// object can map it executable or narrow the writable text it wrote to RX. A delegated handle
+/// without `EXEC` cannot.
 fn mapping_ceiling(protection: u8, exec_authorized: bool) -> u8 {
     let mut max = protection;
-    if exec_authorized || protection & (prot::WRITE as u8) != 0 {
+    if exec_authorized {
         max |= prot::EXEC as u8;
     }
     max
