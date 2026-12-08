@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S882: the userspace spawner randomizes the PIE main image, the interpreter and the initial
+# stack from the kernel's qualified pool, and the child's AT_RANDOM seed is non-zero. The no_std
+# /init starts the dynamic PIE /child 20 times through raven-spawn (not the kernel exec path) and
+# checks the documented windows, page alignment, the guard seed and the spread. `-cpu max`
+# supplies RDRAND/RNDR.
+
+name = "s882-startup-hardening"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 600
+pre = ["sh tests/qtest/fixtures/s882-startup-hardening/build.sh"]
+initfs = "build/fixtures/s882-startup-hardening/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882: run=\d+ pie=0x[0-9a-f]+ interp=0x[0-9a-f]+ stack=0x[0-9a-f]+ random=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s882: summary distinct-stack=\d+ distinct-pie=\d+ distinct-interp=\d+$'
+
+[[expect]]
+regex = '^s882: pass runs=20$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882: FAIL|zero AT_RANDOM'

@@ -2091,8 +2091,16 @@ fn page_ceil(value: u64) -> Option<u64> {
 /// `GETRANDOM` source. A pool without a qualified seed is an error, never a fixed fallback.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 fn page_slide<S: Sys>(sys: &mut S, window: u64) -> Result<u64, SpawnError> {
-    let _ = (sys, window);
-    Ok(0)
+    let pages = window / PAGE;
+    if pages == 0 {
+        return Ok(0);
+    }
+    let mut bytes = [0u8; 8];
+    sys.random_fill(&mut bytes).map_err(SpawnError::Sys)?;
+    Ok(u64::from_le_bytes(bytes)
+        .checked_rem(pages)
+        .unwrap_or(0)
+        .saturating_mul(PAGE))
 }
 
 /// Biased base of one relocatable image, or zero for a fixed `ET_EXEC` image.
@@ -2547,7 +2555,7 @@ fn align_down(value: u64, align: u64) -> u64 {
 /// also rejected by the libc start, so there is no zero-guard continuation on either path.
 fn random_bytes<S: Sys>(sys: &mut S) -> Result<[u8; RANDOM_LEN], SpawnError> {
     let mut bytes = [0u8; RANDOM_LEN];
-    let _ = sys.random_fill(&mut bytes);
+    sys.random_fill(&mut bytes).map_err(SpawnError::Sys)?;
     Ok(bytes)
 }
 

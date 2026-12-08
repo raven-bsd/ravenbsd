@@ -38,6 +38,8 @@ const AT_PAGESZ: usize = 6;
 const AT_CLKTCK: usize = 17;
 /// `AT_RANDOM`: 16 random bytes.
 const AT_RANDOM: usize = 25;
+/// Bytes the kernel publishes for `AT_RANDOM`.
+const RANDOM_BYTES: usize = 16;
 /// `AT_PHDR`: the program-header table address (`PG-50` publishes it).
 const AT_PHDR: usize = 3;
 /// `AT_BASE`: the interpreter load bias.
@@ -189,6 +191,30 @@ pub(crate) fn saved_aux(key: usize) -> Option<usize> {
         AT_HWCAP2 if mask & 4 != 0 => Some(SAVED_HWCAP2.load(Ordering::Relaxed)),
         _ => None,
     }
+}
+
+/// The stack-guard seed from the kernel's `AT_RANDOM` word.
+///
+/// A missing pointer or an all-zero word is not a qualified seed. The start path must not
+/// install either as the process guard: a predictable canary is equivalent to no canary, so
+/// the caller follows the constrained failure path instead. The raw word is used unchanged;
+/// the SSP consumer owns any terminator-byte convention.
+fn guard_seed(random_address: usize) -> Option<usize> {
+    if random_address == 0 {
+        return None;
+    }
+    let mut bytes = [0u8; RANDOM_BYTES];
+    // SAFETY: the kernel or the spawner publishes AT_RANDOM as 16 readable bytes on the
+    // initial stack; the pointer is non-zero and the copy is exactly that length.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            random_address as *const u8,
+            bytes.as_mut_ptr(),
+            RANDOM_BYTES,
+        );
+    }
+    let word = usize::from_ne_bytes(bytes[..core::mem::size_of::<usize>()].try_into().ok()?);
+    (word != 0).then_some(word)
 }
 
 unsafe extern "C" {
@@ -348,11 +374,17 @@ pub unsafe extern "C" fn __raven_libc_start(
     SAVED_BASE.store(aux_value(&aux, AT_BASE), Ordering::Relaxed);
     SAVED_ENTRY.store(aux_value(&aux, AT_ENTRY), Ordering::Relaxed);
     SAVED_AUX_MASK.store(aux_present, Ordering::Release);
-    let mut canary = 0usize;
-    if aux_value(&aux, AT_RANDOM) != 0 {
-        // SAFETY: `AT_RANDOM` names 16 readable bytes on the initial stack.
-        canary = unsafe { *(aux_value(&aux, AT_RANDOM) as *const usize) };
-    }
+    // A protected image never runs with a zero or absent guard: the start fails closed with a
+    // fixed diagnostic instead of installing a predictable canary. The bootstrap PID 1 is a
+    // no_std program and does not link this start path, so it cannot reach this decision.
+    let canary = match guard_seed(aux_value(&aux, AT_RANDOM)) {
+        Some(canary) => canary,
+        None => {
+            // SAFETY: DEBUG_WRITE is the kernel's diagnostic sink and the message is static.
+            let _ = raven_libc_sys::sys::debug_write(b"libc: no qualified AT_RANDOM\n");
+            raven_libc_sys::sys::exit(127)
+        }
+    };
 
     // STEP 6: a static non-PIE executable owns its `IRELATIVE` range; `Scrt1` and `rcrt1` pass
     // 0, 0 because the loader or the self-relocator already applied it.
