@@ -10,17 +10,20 @@ use super::*;
 /// defined `E...: c_int` is exactly the drift the audit found (ENOSYS 38 / ENAMETOOLONG 36).
 #[test]
 fn compat_wrappers_use_generated_native_constants() {
-    for line in include_str!("mod.rs").lines() {
+    let raw = include_str!("mod.rs").lines().find_map(|line| {
         let trimmed = line.trim();
         let declaration = trimmed
             .strip_prefix("pub(crate) const ")
             .or_else(|| trimmed.strip_prefix("const "));
-        if let Some(rest) = declaration {
-            if rest.starts_with('E') && rest.contains(": c_int") {
-                panic!("raw numeric errno definition in the native compat path: {trimmed}");
-            }
+        match declaration {
+            Some(rest) if rest.starts_with('E') && rest.contains(": c_int") => Some(trimmed),
+            _ => None,
         }
-    }
+    });
+    assert!(
+        raw.is_none(),
+        "raw numeric errno definition in the native compat path: {raw:?}"
+    );
     // Positive control: the same shell still reports its documented errno.
     let _guard = crate::ffi::TestLock::acquire();
     crate::ffi::errno::set_raw(0);
