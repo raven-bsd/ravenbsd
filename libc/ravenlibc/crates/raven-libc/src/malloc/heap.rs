@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! The allocator instantiation: `raven-libc-malloc`'s tiny backend over the syscall page
+//! The allocator instantiation: the backend selected by the build profile over the syscall page
 //! provider, a spin lock and the shell's `errno` cell.
 //!
 //! This is seam glue, not allocator logic: every rule lives in `raven-libc-malloc` (C49). The
-//! hardened backend and the debug wrapper wait for the thread/tls crates (C57) and for
-//! `__raven_libc_init` (C61); the tiny backend is the `tiny` profile of the hook table.
+//! `base` profile's `hardened-malloc` feature selects the OpenBSD-derived backend; an explicit
+//! `tiny` profile selects the picolibc backend and takes precedence because `base` also enables
+//! hardened. A build with neither feature is rejected below.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "tiny")]
+use raven_libc_malloc::Tiny;
 use raven_libc_malloc::compat::{Mallinfo, Mallinfo2};
-use raven_libc_malloc::{Api, Lock, PageProvider, Platform, Tiny};
+use raven_libc_malloc::{Api, Lock, PageProvider, Platform};
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+use raven_libc_malloc::{Entropy, Hardened};
 use raven_libc_sys::pages::SysPageProvider;
 
 /// The non-allocating page provider over `MAP`/`UNMAP`/`PROTECT`.
@@ -86,7 +91,13 @@ pub(crate) struct Hooks;
 
 impl Platform for Hooks {
     fn thread_id(&self) -> usize {
-        1
+        match raven_libc_sys::sys::thread_self() {
+            Ok(tid) => tid as usize,
+            Err(_) => {
+                self.write_stderr(b"thread identity unavailable\n");
+                self.abort()
+            }
+        }
     }
 
     fn set_errno(&self, e: i32) {
@@ -102,15 +113,13 @@ impl Platform for Hooks {
         // SAFETY: `DEBUG_WRITE` reads both buffers for their stated lengths and returns a
         // scalar; the slices outlive the call.
         unsafe {
-            let _ = raven_libc_sys::arch::syscall3(
+            let _ = raven_libc_sys::arch::syscall2(
                 raven_abi_syscall::DEBUG_WRITE,
-                2,
                 message.as_ptr() as usize,
                 message.len(),
             );
-            let _ = raven_libc_sys::arch::syscall3(
+            let _ = raven_libc_sys::arch::syscall2(
                 raven_abi_syscall::DEBUG_WRITE,
-                2,
                 b.as_ptr() as usize,
                 b.len(),
             );
@@ -126,7 +135,7 @@ impl Platform for Hooks {
     }
 
     fn process_id(&self) -> u32 {
-        1
+        u32::try_from(crate::process::getpid::getpid()).unwrap_or(0)
     }
 
     fn mallinfo(&self) -> Mallinfo {
@@ -138,17 +147,51 @@ impl Platform for Hooks {
     }
 }
 
+/// The hardened backend's entropy source: the kernel `GETRANDOM`, fail-closed.
+///
+/// The allocator initialises before the platform and its fd table exist, so this must be the raw
+/// syscall; `crate::ffi::platform::global()` allocates the fd table and would re-enter malloc.
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Random;
+
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+impl Entropy for Random {
+    fn fill(&self, buffer: &mut [u8]) -> bool {
+        match raven_libc_sys::sys::getrandom(buffer, 0) {
+            Ok(count) => count == buffer.len(),
+            Err(_) => false,
+        }
+    }
+}
+
 /// The `DEBUG_WRITE` syscall number without a `raven-abi` dependency in the shell.
 mod raven_abi_syscall {
     /// `raven_abi::syscall::Syscall::DEBUG_WRITE`.
     pub(crate) const DEBUG_WRITE: usize = 0x03;
 }
 
-/// The one allocator of the process.
+/// The one hardened allocator of the process.
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+static HEAP: Api<Hardened<Pages, Spin, Random, Hooks>, Hooks> =
+    Api::new(Hardened::new(Pages, Spin::new(), Random, Hooks, b""), Hooks);
+
+/// The one tiny allocator of the process.
+#[cfg(feature = "tiny")]
 static HEAP: Api<Tiny<Pages, Spin, Hooks>, Hooks> =
     Api::new(Tiny::new(Pages, Spin::new(), Hooks), Hooks);
 
+#[cfg(not(any(feature = "tiny", feature = "hardened-malloc")))]
+compile_error!("raven-libc: select `tiny` or `hardened-malloc` for the allocator");
+
 /// The allocator front end.
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+pub(crate) fn api() -> &'static Api<Hardened<Pages, Spin, Random, Hooks>, Hooks> {
+    &HEAP
+}
+
+/// The allocator front end.
+#[cfg(feature = "tiny")]
 pub(crate) fn api() -> &'static Api<Tiny<Pages, Spin, Hooks>, Hooks> {
     &HEAP
 }
