@@ -7,10 +7,6 @@
 
 use super::*;
 
-use host::sync::Mutex;
-
-static LOCK: Mutex<()> = Mutex::new(());
-
 #[test]
 fn default_provider_uses_the_abi_page_size() {
     let provider = SysPageProvider::new();
@@ -70,17 +66,19 @@ fn provider_rejects_invalid_requests_before_any_syscall() {
     assert!(provider.seal(0x1000, 4096));
 }
 
+#[cfg(feature = "host-fake")]
 #[test]
-fn registry_tracks_and_forgets_whole_mappings() {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let addr = 0x7000_0000_0000usize;
-    assert!(record_mapping(addr, 8192));
-    assert!(contains_range(addr, 8192));
-    assert!(contains_range(addr + 4096, 4096));
-    assert!(!contains_range(addr + 8192, 4096));
-    assert!(!forget_mapping(addr, 4096), "the length must match exactly");
-    assert!(forget_mapping(addr, 8192));
-    assert!(!contains_range(addr, 4096));
+fn unmap_is_the_kernel_munmap() {
+    let _guard = crate::fake::test_lock();
+    crate::fake::reset();
+    let provider = SysPageProvider::new();
+    let addr = provider.map_pages(8192, 4096, 3).unwrap();
+    // The donor `unmap()` is one `munmap`; a partial range and a repeated range are the kernel's
+    // own no-op semantics, and only an invalid request is refused.
+    assert!(provider.unmap(addr + 4096, 4096));
+    assert!(provider.unmap(addr, 4096));
+    assert!(!provider.unmap(addr, 0));
+    assert!(!provider.unmap(addr + 1, 4096));
 }
 
 #[cfg(feature = "host-fake")]
@@ -94,7 +92,6 @@ fn map_and_unmap_return_to_the_starting_accounting() {
     assert_eq!(crate::fake::mapped_bytes(), before + 4096);
     assert!(provider.unmap(addr, 4096));
     assert_eq!(crate::fake::mapped_bytes(), before);
-    assert_eq!(tracked_mappings(), 0);
 }
 
 #[cfg(feature = "host-fake")]
@@ -137,15 +134,45 @@ fn map_exact_honours_the_hint_and_rejects_a_busy_range() {
 
 #[cfg(feature = "host-fake")]
 #[test]
-fn protect_requires_a_tracked_range() {
+fn protect_requires_a_mapped_range() {
     let _guard = crate::fake::test_lock();
     crate::fake::reset();
     let provider = SysPageProvider::new();
     let addr = provider.map_pages(3 * 4096, 4096, 3).unwrap();
     assert!(provider.protect(addr, 3 * 4096, 1));
     assert!(provider.protect(addr + 4096, 4096, 1));
+    // The kernel refuses a range that extends past the mapping, and one that is not mapped.
     assert!(!provider.protect(addr, 4 * 4096, 1));
+    let spare = provider.map_pages(4096, 4096, 3).unwrap();
+    assert!(provider.unmap(spare, 4096));
+    assert!(!provider.protect(spare, 4096, 1));
     assert!(provider.unmap(addr, 3 * 4096));
+}
+
+#[cfg(feature = "host-fake")]
+#[test]
+fn one_thousand_and_twenty_four_live_ranges_map_and_unmap() {
+    // S898-R06: the former fixed 128-entry registry refused the 128th live allocator page. The
+    // provider is the donor's one-syscall seam and must serve an allocation-heavy process.
+    let _guard = crate::fake::test_lock();
+    crate::fake::reset();
+    let provider = SysPageProvider::new();
+    let before = crate::fake::mapped_bytes();
+    let mut live = host::vec::Vec::new();
+    let mut index = 0usize;
+    while index < 1024 {
+        let addr = provider.map_pages(4096, 4096, 3).expect("live mapping");
+        live.push(addr);
+        index += 1;
+    }
+    assert_eq!(crate::fake::mapped_bytes(), before + 1024 * 4096);
+    for addr in &live {
+        assert!(provider.protect(*addr, 4096, 1));
+    }
+    for addr in live {
+        assert!(provider.unmap(addr, 4096));
+    }
+    assert_eq!(crate::fake::mapped_bytes(), before);
 }
 
 #[cfg(feature = "host-fake")]
@@ -184,5 +211,4 @@ fn ten_thousand_random_operations_leave_the_accounting_unchanged() {
         assert!(provider.unmap(addr, len));
     }
     assert_eq!(crate::fake::mapped_bytes(), before);
-    assert_eq!(tracked_mappings(), 0);
 }

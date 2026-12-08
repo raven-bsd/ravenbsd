@@ -9,13 +9,15 @@
 //!
 //! Anonymous memory uses `Handle::NONE`; alignment above the page size is satisfied by
 //! over-mapping and trimming the head and tail with `UNMAP` (PG-13 `map::REPLACE` is not
-//! assumed). Every mapping created here is recorded in a small fixed registry so `unmap` only
-//! releases whole mappings this provider created.
+//! assumed). The provider is the donor's one-syscall page seam, not an owner registry: OpenBSD
+//! `lib/libc/stdlib/malloc.c` `map()` and `unmap()` (revision 1.302) issue `mmap`/`munmap`/
+//! `mprotect` for exactly the ranges the allocator holds, and the kernel validates the range on
+//! every call. Raven diverges from the earlier fixed 128-entry live-mapping registry, which was
+//! not in the donor and refused the mapping of the 128th live allocator page; the caller
+//! invariant (unmap/protect only name ranges this provider returned) is proven by the
+//! `raven-libc-malloc` provider-contract test.
 
 #![allow(clippy::arithmetic_side_effects)] // page/address arithmetic, validated before use
-
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use raven_abi::types::{Handle, map as map_flags, prot};
 
@@ -23,84 +25,6 @@ use crate::sys;
 
 /// The page size asserted by C49 at startup.
 pub const DEFAULT_PAGE_SIZE: usize = raven_abi::PAGE_SIZE;
-/// Maximum live mappings tracked by the provider.
-pub const MAX_TRACKED: usize = 128;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MapRecord {
-    addr: usize,
-    len: usize,
-}
-
-struct Registry {
-    locked: AtomicBool,
-    entries: UnsafeCell<[Option<MapRecord>; MAX_TRACKED]>,
-}
-
-// SAFETY: every access to `entries` happens while `locked` is held; the lock is released with
-// Release ordering after the mutation.
-unsafe impl Sync for Registry {}
-
-static REGISTRY: Registry = Registry {
-    locked: AtomicBool::new(false),
-    entries: UnsafeCell::new([None; MAX_TRACKED]),
-};
-
-fn with_registry<R>(f: impl FnOnce(&mut [Option<MapRecord>; MAX_TRACKED]) -> R) -> R {
-    while REGISTRY.locked.swap(true, Ordering::Acquire) {
-        core::hint::spin_loop();
-    }
-    // SAFETY: the spin lock gives this closure exclusive access to the array.
-    let entries = unsafe { &mut *REGISTRY.entries.get() };
-    let result = f(entries);
-    REGISTRY.locked.store(false, Ordering::Release);
-    result
-}
-
-fn record_mapping(addr: usize, len: usize) -> bool {
-    with_registry(|entries| {
-        for slot in entries.iter_mut() {
-            if slot.is_none() {
-                *slot = Some(MapRecord { addr, len });
-                return true;
-            }
-        }
-        false
-    })
-}
-
-fn forget_mapping(addr: usize, len: usize) -> bool {
-    with_registry(|entries| {
-        for slot in entries.iter_mut() {
-            if *slot == Some(MapRecord { addr, len }) {
-                *slot = None;
-                return true;
-            }
-        }
-        false
-    })
-}
-
-fn contains_range(addr: usize, len: usize) -> bool {
-    if len == 0 {
-        return false;
-    }
-    with_registry(|entries| {
-        entries.iter().flatten().any(|record| {
-            let end = record.addr.checked_add(record.len);
-            let wanted = addr.checked_add(len);
-            match (end, wanted) {
-                (Some(end), Some(wanted)) => addr >= record.addr && wanted <= end,
-                _ => false,
-            }
-        })
-    })
-}
-
-/// Number of live records; used by tests and diagnostics.
-pub fn tracked_mappings() -> usize {
-    with_registry(|entries| entries.iter().flatten().count())
-}
 
 fn round_up(value: usize, page: usize) -> Option<usize> {
     if page == 0 {
@@ -160,12 +84,7 @@ impl SysPageProvider {
         let protection = u32::from(prot_bits & (prot::MASK as u8));
 
         if align <= page {
-            let addr = sys::map(Handle::SELF_PROC, Handle::NONE, 0, 0, len, protection, 0).ok()?;
-            if !record_mapping(addr, len) {
-                let _ = sys::unmap(Handle::SELF_PROC, addr, len);
-                return None;
-            }
-            return Some(addr);
+            return sys::map(Handle::SELF_PROC, Handle::NONE, 0, 0, len, protection, 0).ok();
         }
 
         let over = len.checked_add(align)?;
@@ -182,10 +101,6 @@ impl SysPageProvider {
             let _ = sys::unmap(Handle::SELF_PROC, aligned, len);
             return None;
         }
-        if !record_mapping(aligned, len) {
-            let _ = sys::unmap(Handle::SELF_PROC, aligned, len);
-            return None;
-        }
         Some(aligned)
     }
 
@@ -199,7 +114,7 @@ impl SysPageProvider {
             return None;
         }
         let len = round_up(len, page)?;
-        let addr = sys::map(
+        sys::map(
             Handle::SELF_PROC,
             Handle::NONE,
             0,
@@ -208,30 +123,27 @@ impl SysPageProvider {
             (prot::READ | prot::WRITE) as u32,
             map_flags::FIXED as u32,
         )
-        .ok()?;
-        if !record_mapping(addr, len) {
-            let _ = sys::unmap(Handle::SELF_PROC, addr, len);
-            return None;
-        }
-        Some(addr)
+        .ok()
     }
 
-    /// Release a mapping previously returned by this provider.
+    /// Release a range previously returned by this provider.
+    ///
+    /// One `UNMAP`, exactly as OpenBSD `malloc.c` `unmap()` calls `munmap`. The kernel owns the
+    /// range validation; the allocator only passes ranges it holds.
     pub fn unmap(&self, addr: usize, len: usize) -> bool {
-        if len == 0 || !forget_mapping(addr, len) {
+        if len == 0 {
             return false;
         }
-        if sys::unmap(Handle::SELF_PROC, addr, len).is_ok() {
-            return true;
-        }
-        // Put the record back so a retry can still find the mapping.
-        let _ = record_mapping(addr, len);
-        false
+        sys::unmap(Handle::SELF_PROC, addr, len).is_ok()
     }
 
     /// Change the protection of a mapped range.
+    ///
+    /// One `PROTECT`, exactly as OpenBSD `malloc.c` calls `mprotect`; the kernel refuses a range
+    /// that is not mapped (and keeps the write/exec exclusion), so the provider does not need a
+    /// second copy of the address-space bookkeeping.
     pub fn protect(&self, addr: usize, len: usize, prot_bits: u8) -> bool {
-        if len == 0 || !contains_range(addr, len) {
+        if len == 0 {
             return false;
         }
         let protection = u32::from(prot_bits & (prot::MASK as u8));
@@ -251,7 +163,6 @@ impl Default for SysPageProvider {
 }
 
 const _: () = assert!(DEFAULT_PAGE_SIZE == 4096);
-const _: () = assert!(MAX_TRACKED > 0);
 
 #[cfg(test)]
 #[path = "pages_ut.rs"]
