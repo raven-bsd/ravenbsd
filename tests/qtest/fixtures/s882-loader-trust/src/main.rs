@@ -113,17 +113,13 @@ fn main(_args: raven_rt::Args) -> i32 {
     {
         return 1;
     }
-    // LD_LIBRARY_PATH is searched before the run path for every dependency, so the attacker
-    // directory also needs the image's real libc; copy it from the initfs instead of embedding
-    // a second multi-megabyte image in this fixture.
-    let libc = match raven_rt::fs::read_to_vec("file:/lib/libc.so.1") {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            println!("s882: fixture=fail stage=read-libc");
-            return 1;
-        }
-    };
-    if !write_file("/tmp/s882-env/libc.so.1", &libc, 0o755, "env-libc") {
+    // The image's libc.so.1 dependency must stay resolvable from inside each probe directory,
+    // because those directories are searched before the default /lib. Link the initfs library
+    // in instead of copying 3 MiB into the RAM filesystem on every boot.
+    if raven_rt::fs::symlink("/tmp/s882-trusted/libc.so.1", "/lib/libc.so.1").is_err()
+        || raven_rt::fs::symlink("/tmp/s882-env/libc.so.1", "/lib/libc.so.1").is_err()
+    {
+        println!("s882: fixture=fail stage=symlink-libc");
         return 1;
     }
     if !write_file("/tmp/s882-secure", MAIN, S_ISUID | 0o755, "secure")

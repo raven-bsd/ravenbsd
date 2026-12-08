@@ -42,6 +42,29 @@ pub struct StartResult {
     pub exit_proc: usize,
 }
 
+/// The secure-exec trust decision from the kernel's start-stack metadata.
+///
+/// NetBSD `libexec/ld.elf_so/rtld.c` (`_rtld_trust`) trusts a process only when its real and
+/// effective ids match. Raven's spawner publishes the kernel's setuid decision as `AT_SECURE`;
+/// when it is present it is authoritative. Without it, the ids the kernel published decide, and
+/// a stack that publishes neither is untrusted rather than trusted by accident.
+#[must_use]
+pub fn trust_from_aux(
+    secure: Option<bool>,
+    uid: Option<u32>,
+    euid: Option<u32>,
+    gid: Option<u32>,
+    egid: Option<u32>,
+) -> bool {
+    match secure {
+        Some(secure) => !secure,
+        None => match (uid, euid, gid, egid) {
+            (Some(uid), Some(euid), Some(gid), Some(egid)) => uid == euid && gid == egid,
+            _ => false,
+        },
+    }
+}
+
 /// Run the host-testable start-up steps.
 pub fn rtld_main<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier>(
     loader: &mut Loader<P, M, A>,

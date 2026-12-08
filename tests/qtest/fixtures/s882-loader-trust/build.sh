@@ -83,36 +83,36 @@ if [ -z "$readelf" ]; then
     fi
 fi
 
+# The libc-test profile stages an unused /bin/exec-canary from build/fixtures/exec-canary.
+# That shared build directory is single-arch: switching arch reuses the other target and the
+# canary build fails, and a stale foreign ELF is rejected by the image staging check. Rebuild
+# it for this arch when needed; this test never runs the canary.
+canary=build/fixtures/exec-canary/exec-canary
+case "$arch" in
+    x86_64) canary_machine=X86-64 ;;
+    aarch64) canary_machine=AArch64 ;;
+esac
+if [ ! -f "$canary" ] || ! "$readelf" -h "$canary" 2>/dev/null | grep -q "$canary_machine"; then
+    rm -rf build/fixtures/exec-canary/target
+    sh tests/fixtures/exec-canary/build.sh
+fi
+
 common="--target=$cc_target --sysroot=$sysroot -std=gnu11 -O1 -g0 -D__ravenbsd__=1 -D__unix__=1"
 
-"$CC" $common -fPIC -shared -nostdlib -Wl,-soname,libs882probe.so -DPROBE_ID=1 \
+"$CC" $common -fPIC -shared -fuse-ld=lld $lld_flag -nostdlib -Wl,-soname,libs882probe.so -DPROBE_ID=1 \
     -o "$gen/libs882probe-trusted.so" tests/qtest/fixtures/s882-loader-trust/s882-probe.c
-"$CC" $common -fPIC -shared -nostdlib -Wl,-soname,libs882probe.so -DPROBE_ID=2 \
+"$CC" $common -fPIC -shared -fuse-ld=lld $lld_flag -nostdlib -Wl,-soname,libs882probe.so -DPROBE_ID=2 \
     -o "$gen/libs882probe-env.so" tests/qtest/fixtures/s882-loader-trust/s882-probe.c
 
 "$CC" $common -fPIE -c tests/qtest/fixtures/s882-loader-trust/s882-main.c -o "$gen/s882-main.o"
 
-builtins=
-if [ -f "$sysroot/usr/lib/libclang_rt.builtins.a" ]; then
-    builtins=1
-fi
-if [ -n "$builtins" ]; then
-    "$CC" $common -fuse-ld=lld $lld_flag \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
-        -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
-        -Wl,--enable-new-dtags -Wl,-rpath,/tmp/s882-trusted \
-        "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/s882-main.o" \
-        -L"$gen" -l:libs882probe-trusted.so -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc -lclang_rt.builtins \
-        "$sysroot/usr/lib/crtn.o" -o "$gen/s882-main"
-else
-    "$CC" $common -fuse-ld=lld $lld_flag \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
-        -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
-        -Wl,--enable-new-dtags -Wl,-rpath,/tmp/s882-trusted \
-        "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/s882-main.o" \
-        -L"$gen" -l:libs882probe-trusted.so -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc \
-        "$sysroot/usr/lib/crtn.o" -o "$gen/s882-main"
-fi
+"$CC" $common -fuse-ld=lld $lld_flag \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
+    -Wl,--enable-new-dtags -Wl,-rpath,/tmp/s882-trusted \
+    "$gen/s882-main.o" -L"$gen" -l:libs882probe-trusted.so \
+    -L"$sysroot/lib" -L"$sysroot/usr/lib" -Wl,--no-as-needed -lc -Wl,--as-needed \
+    -o "$gen/s882-main"
 
 if ! "$readelf" -h "$gen/s882-main" | grep -q 'Type:.*DYN'; then
     printf 's882-loader-trust: target is not ET_DYN\n' >&2
@@ -125,6 +125,10 @@ if ! "$readelf" -l "$gen/s882-main" |
 fi
 if ! "$readelf" -d "$gen/s882-main" | grep -q 'NEEDED.*libs882probe.so'; then
     printf 's882-loader-trust: target does not need libs882probe.so\n' >&2
+    exit 1
+fi
+if ! "$readelf" -d "$gen/s882-main" | grep -q 'NEEDED.*libc'; then
+    printf 's882-loader-trust: target must need libc.so.1 (the loader installs its table)\n' >&2
     exit 1
 fi
 if ! "$readelf" -d "$gen/s882-main" | grep -q 'RUNPATH.*/tmp/s882-trusted'; then
