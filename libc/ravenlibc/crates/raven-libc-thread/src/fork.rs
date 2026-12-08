@@ -31,7 +31,7 @@
 //! (never unlocks), marks the other TCBs `tid = -1`, sets the thread count to 1, resets the
 //! list lock and TLS, and only then runs the child handlers. Without PG-45 `fork` is `ENOSYS`.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use crate::kernel::ThreadKernel;
 use crate::libc_state::LIBC;
@@ -43,6 +43,11 @@ static REG_PTR: [AtomicUsize; REGISTRY_MAX] = [const { AtomicUsize::new(0) }; RE
 static REG_RANK: [AtomicU8; REGISTRY_MAX] = [const { AtomicU8::new(0) }; REGISTRY_MAX];
 static REG_LEN: AtomicUsize = AtomicUsize::new(0);
 static REG_LOCK: AtomicBool = AtomicBool::new(false);
+
+/// The signal mask saved by [`fork_prepare`] and restored on both paths.
+static FORK_OLD_MASK: AtomicU64 = AtomicU64::new(0);
+/// Whether [`fork_prepare`] took the cooperative locks and the thread-list lock.
+static FORK_MULTI: AtomicBool = AtomicBool::new(false);
 
 fn registry_lock() {
     while REG_LOCK
@@ -153,53 +158,19 @@ pub fn fork<K: ThreadKernel>(kernel: &K) -> Result<i32, Errno> {
     if !kernel.caps().proc_fork {
         return Err(ENOSYS);
     }
-    atfork::lock_handlers(kernel);
-    atfork::run_prepare();
-    let old_mask = sigmask::block_app_sigs(kernel);
-    let multi = LIBC.threads() > 1;
-    if multi {
-        take_locks(kernel);
-        list::lock(kernel);
-    }
-    let result = kernel.fork_process();
-    match result {
+    fork_prepare(kernel);
+    match kernel.fork_process() {
         Ok(0) => {
-            let self_thread = crate::thread::current_pthread(kernel);
-            let self_address = self_thread as *const raven_libc_tls::Pthread as usize;
-            let mut current = raw::next_thread(self_thread);
-            while current as *const raven_libc_tls::Pthread as usize != self_address {
-                current.tid.store(-1, Ordering::Release);
-                current = raw::next_thread(current);
-            }
-            raw::set_links(self_thread, self_address, self_address);
-            store_zero_all();
-            list::reset_for_fork_child();
-            LIBC.set_threads(1);
-            LIBC.set_need_locks(0);
-            self_thread.tid.store(LIBC.next_tid(), Ordering::Release);
-            crate::tls_access::reset_tls(kernel);
-            atfork::run_after(true);
-            atfork::unlock_handlers(kernel);
-            sigmask::restore_sigs(kernel, old_mask);
+            fork_child(kernel);
+            fork_child_after(kernel);
             Ok(0)
         }
         Ok(pid) => {
-            if multi {
-                list::unlock(kernel);
-                release_locks(kernel);
-            }
-            sigmask::restore_sigs(kernel, old_mask);
-            atfork::run_after(false);
-            atfork::unlock_handlers(kernel);
+            fork_parent(kernel);
             Ok(pid)
         }
         Err(error) => {
-            if multi {
-                list::unlock(kernel);
-                release_locks(kernel);
-            }
-            sigmask::restore_sigs(kernel, old_mask);
-            atfork::unlock_handlers(kernel);
+            fork_parent(kernel);
             Err(error)
         }
     }
@@ -252,23 +223,67 @@ pub fn fork_raw<K: ThreadKernel>(kernel: &K) -> Result<i32, Errno> {
 #[path = "fork_ut.rs"]
 mod tests;
 
-/// Take the registered locks and the thread-list lock before a fork (the `fork` prologue).
+/// The `fork` prologue the exported assembly entry calls before `PROC_FORK`.
+///
+/// Takes the handler-list lock, runs the prepare handlers in reverse order, blocks application
+/// signals and, in a multi-threaded process, takes the registered locks and the thread-list
+/// lock. The saved mask and threading state live in statics because the child resumes through
+/// the architecture thunk instead of returning through this stack frame.
 pub fn fork_prepare<K: ThreadKernel>(kernel: &K) {
-    if LIBC.threads() > 1 {
+    fork_prepare_impl(kernel, true);
+}
+
+/// The raw `_Fork` prologue: the same lock and signal preparation with no prepare handlers.
+pub fn fork_prepare_raw<K: ThreadKernel>(kernel: &K) {
+    fork_prepare_impl(kernel, false);
+}
+
+fn fork_prepare_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
+    atfork::lock_handlers(kernel);
+    if handlers {
+        atfork::run_prepare();
+    }
+    let old_mask = sigmask::block_app_sigs(kernel);
+    let multi = LIBC.threads() > 1;
+    FORK_OLD_MASK.store(old_mask, Ordering::Release);
+    FORK_MULTI.store(multi, Ordering::Release);
+    if multi {
         take_locks(kernel);
         list::lock(kernel);
     }
 }
 
-/// Release the locks in reverse order after a parent-side fork.
+/// The parent-side `fork` epilogue, also used when the fork attempt fails.
+///
+/// Releases the locks in reverse order, restores the signal mask, runs the parent handlers in
+/// registration order and releases the handler-list lock.
 pub fn fork_parent<K: ThreadKernel>(kernel: &K) {
-    if LIBC.threads() > 1 {
+    fork_parent_impl(kernel, true);
+}
+
+/// The raw `_Fork` parent epilogue: releases the locks and mask with no parent handlers.
+pub fn fork_parent_raw<K: ThreadKernel>(kernel: &K) {
+    fork_parent_impl(kernel, false);
+}
+
+fn fork_parent_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
+    if FORK_MULTI.load(Ordering::Acquire) {
         list::unlock(kernel);
         release_locks(kernel);
     }
+    sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
+    if handlers {
+        atfork::run_after(false);
+    }
+    atfork::unlock_handlers(kernel);
 }
 
-/// Store 0 into every registered word, forget the other TCBs and reset the process state.
+/// Repair the child's thread bookkeeping before its atfork child handlers run.
+///
+/// Stores 0 into every registered word (never unlocks), forgets the other TCBs, resets the list
+/// lock, sets the thread count to 1, clears the multi-threaded flag, assigns the surviving
+/// thread a tid and resets TLS. The caller runs [`fork_child_after`] after the platform-specific
+/// child resets (signals, event queue, sockets) so the handlers observe repaired state.
 pub fn fork_child<K: ThreadKernel>(kernel: &K) {
     let self_thread = crate::thread::current_pthread(kernel);
     let self_address = self_thread as *const raven_libc_tls::Pthread as usize;
@@ -284,4 +299,24 @@ pub fn fork_child<K: ThreadKernel>(kernel: &K) {
     LIBC.set_need_locks(0);
     self_thread.tid.store(LIBC.next_tid(), Ordering::Release);
     crate::tls_access::reset_tls(kernel);
+}
+
+/// The child-side `fork` epilogue: child handlers in registration order, then the handler-list
+/// lock release and the saved signal mask.
+pub fn fork_child_after<K: ThreadKernel>(kernel: &K) {
+    fork_child_after_impl(kernel, true);
+}
+
+/// The raw `_Fork` child epilogue: releases the handler lock and restores the mask with no
+/// child handlers.
+pub fn fork_child_after_raw<K: ThreadKernel>(kernel: &K) {
+    fork_child_after_impl(kernel, false);
+}
+
+fn fork_child_after_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
+    if handlers {
+        atfork::run_after(true);
+    }
+    atfork::unlock_handlers(kernel);
+    sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
 }

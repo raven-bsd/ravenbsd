@@ -191,6 +191,47 @@ fn child_reseeds_once_and_streams_differ() {
 }
 
 #[test]
+fn forked_child_reseeds_before_first_draw() {
+    let entropy = FakeEntropy::new(13);
+    let mut parent = Arc4Random::new();
+    let mut parent_prime = [0u8; 64];
+    parent.random_buf(&entropy, &Fatal, &mut parent_prime);
+    let calls_before = entropy.calls.get();
+    let mut child = fake_fork(&mut parent);
+    assert!(
+        child.is_wiped(),
+        "the child must inherit no initialised state"
+    );
+    let mut child_first = [0u8; 64];
+    child.random_buf(&entropy, &Fatal, &mut child_first);
+    assert_eq!(
+        entropy.calls.get(),
+        calls_before + 1,
+        "the first child draw must acquire fresh entropy"
+    );
+    assert_ne!(child_first, parent_prime);
+}
+
+#[test]
+fn entropy_failure_after_fork_does_not_serve_inherited_bytes() {
+    let entropy = FakeEntropy::new(13);
+    let mut parent = Arc4Random::new();
+    let mut parent_bytes = [0u8; 64];
+    parent.random_buf(&entropy, &Fatal, &mut parent_bytes);
+    let mut child = fake_fork(&mut parent);
+    entropy.fail_after();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut child_bytes = [0u8; 64];
+        child.random_buf(&entropy, &Fatal, &mut child_bytes);
+        child_bytes
+    }));
+    assert!(
+        result.is_err(),
+        "the child must fail closed, never serve inherited bytes"
+    );
+}
+
+#[test]
 fn parent_continuation_and_child_stream_differ() {
     let entropy = FakeEntropy::new(17);
     let mut parent = Arc4Random::new();

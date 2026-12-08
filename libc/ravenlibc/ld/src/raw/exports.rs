@@ -47,6 +47,16 @@ const AT_PHNUM: usize = 5;
 const AT_BASE: usize = 7;
 /// `AT_ENTRY`.
 const AT_ENTRY: usize = 9;
+/// `AT_UID`.
+const AT_UID: usize = 11;
+/// `AT_EUID`.
+const AT_EUID: usize = 12;
+/// `AT_GID`.
+const AT_GID: usize = 13;
+/// `AT_EGID`.
+const AT_EGID: usize = 14;
+/// `AT_SECURE`: the kernel's setuid/setgid decision.
+const AT_SECURE: usize = 23;
 /// `AT_EXECFN`.
 const AT_EXECFN: usize = 31;
 /// Initfs archive offset of the libc image (K139).
@@ -65,6 +75,8 @@ struct StartAux<'a> {
     exec_name: &'a [u8],
     libc_offset: u64,
     library_path: &'a [u8],
+    /// The secure-exec trust decision, made before any object is loaded.
+    trust: bool,
 }
 
 fn fail(message: &[u8]) -> ! {
@@ -123,6 +135,11 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
     let mut entry = 0usize;
     let mut execfn = 0usize;
     let mut libc_offset = 0u64;
+    let mut secure = None;
+    let mut uid = None;
+    let mut euid = None;
+    let mut gid = None;
+    let mut egid = None;
     let mut pairs = 0usize;
     loop {
         if pairs >= 128 {
@@ -142,6 +159,11 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
             AT_BASE => base = value,
             AT_ENTRY => entry = value,
             AT_EXECFN => execfn = value,
+            AT_UID => uid = u32::try_from(value).ok(),
+            AT_EUID => euid = u32::try_from(value).ok(),
+            AT_GID => gid = u32::try_from(value).ok(),
+            AT_EGID => egid = u32::try_from(value).ok(),
+            AT_SECURE => secure = Some(value != 0),
             AT_RAVEN_LIBC => libc_offset = value as u64,
             _ => {}
         }
@@ -174,6 +196,7 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
         exec_name,
         libc_offset,
         library_path,
+        trust: crate::main_flow::trust_from_aux(secure, uid, euid, gid, egid),
     })
 }
 
@@ -332,6 +355,8 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
     }
     crate::raw::memview::set_limit(USER_END);
     let loader = init_loader();
+    // The trust decision precedes every object load, constructor and environment search path.
+    loader.trust = aux.trust;
     if register_loader_object(loader, aux.base).is_none() {
         fail(b"ld-elf.so.1: cannot register the loader\n");
     }
@@ -352,8 +377,15 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
         }
     }
     absolutize_dynamic(loader, main);
-    if loader.load_needed_objects(main).is_err() {
-        fail(b"ld-elf.so.1: cannot load a needed library\n");
+    if let Err(error) = loader.load_needed_objects(main) {
+        sys::debug_write(b"ld-elf.so.1: ");
+        sys::debug_write(error.text().as_bytes());
+        if !loader.error.as_bytes().is_empty() {
+            sys::debug_write(b": ");
+            sys::debug_write(loader.error.as_bytes());
+        }
+        sys::debug_write(b"\n");
+        sys::exit(127);
     }
     if loader.assign_tls_offsets().is_err() {
         fail(b"ld-elf.so.1: TLS layout failed\n");

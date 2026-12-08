@@ -287,7 +287,9 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             library_path_count: 0,
             preload: [Name::empty(); 4],
             preload_count: 0,
-            trust: true,
+            // Secure until the start stack says otherwise; `_rtld_main` sets this from
+            // `AT_SECURE`/the published ids before any dependency or search path is used.
+            trust: false,
             debug: DebugWords::default(),
             bind_now: true,
             table_address: 0,
@@ -334,9 +336,9 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         None
     }
 
-    /// Add a search directory.
+    /// Add a search directory; a secure-exec process ignores environment paths.
     pub fn add_library_path(&mut self, path: &[u8]) -> bool {
-        if self.library_path_count >= MAX_DIRS {
+        if !self.trust || self.library_path_count >= MAX_DIRS {
             return false;
         }
         let Some(name) = Name::new(path) else {
@@ -504,10 +506,24 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
                 let loaded = if let Some(known) = self.by_name(name.as_bytes()) {
                     known
                 } else {
-                    let path = self
-                        .find_library_for(name.as_bytes(), Some(id))?
-                        .ok_or(LoadError::NotFound)?;
-                    self.load_object(path.as_bytes(), name.as_bytes())?
+                    let Some(path) = self.find_library_for(name.as_bytes(), Some(id))? else {
+                        let text = core::str::from_utf8(name.as_bytes()).unwrap_or("<name>");
+                        self.error
+                            .set(format_args!("Shared object \"{text}\" not found"));
+                        return Err(LoadError::NotFound);
+                    };
+                    match self.load_object(path.as_bytes(), name.as_bytes()) {
+                        Ok(loaded) => loaded,
+                        Err(error) => {
+                            let text = core::str::from_utf8(path.as_bytes()).unwrap_or("<path>");
+                            self.error.set(format_args!(
+                                "{text}: {} (errno {})",
+                                error.text(),
+                                error.errno()
+                            ));
+                            return Err(error);
+                        }
+                    }
                 };
                 if let Some(object) = self.object_mut(id)
                     && object.dep_count < MAX_DEPS
