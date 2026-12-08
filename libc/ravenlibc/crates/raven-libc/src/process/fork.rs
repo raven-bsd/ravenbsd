@@ -138,6 +138,9 @@ extern "C" fn raven_fork_raw_resume(sp: usize) -> c_int {
 /// One event queue allows one waiter. The child must create its own queue rather than share the
 /// parent's cached handle; the next `poll` creates it lazily.
 fn fork_child_platform_reset() {
+    // Before any inherited random state can be observed, wipe the process generator so the
+    // child's first draw reseeds from fresh qualified entropy (OpenBSD `_rs_forkdetect`).
+    crate::rand::reset_after_fork();
     // SIG_SETUP is per kernel thread: the child's thread inherits the parent's TCB but not its
     // kernel entry. Clear the stale registration and, when the parent had one, register the
     // child's entry immediately so an inherited handler works before the next signal call.
