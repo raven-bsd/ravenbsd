@@ -63,6 +63,22 @@ const LOOP_CODE: &[u8] = &[0xEB, 0xFE];
 #[cfg(target_arch = "aarch64")]
 const LOOP_CODE: &[u8] = &[0x00, 0x00, 0x00, 0x14];
 
+/// `exit(7)` as raw code: the original payload the alias row tries to replace.
+#[cfg(target_arch = "x86_64")]
+const EXIT_SEVEN: &[u8] = &[0xB8, 0x01, 0, 0, 0, 0xBF, 7, 0, 0, 0, 0x0F, 0x05];
+#[cfg(target_arch = "aarch64")]
+const EXIT_SEVEN: &[u8] = &[
+    0x28, 0x00, 0x80, 0xD2, 0xE0, 0x00, 0x80, 0xD2, 0x01, 0x00, 0x00, 0xD4,
+];
+
+/// `exit(42)` as raw code: the payload a writable alias writes after the seal.
+#[cfg(target_arch = "x86_64")]
+const EXIT_42: &[u8] = &[0xB8, 0x01, 0, 0, 0, 0xBF, 42, 0, 0, 0, 0x0F, 0x05];
+#[cfg(target_arch = "aarch64")]
+const EXIT_42: &[u8] = &[
+    0x28, 0x00, 0x80, 0xD2, 0x40, 0x05, 0x80, 0xD2, 0x01, 0x00, 0x00, 0xD4,
+];
+
 /// `/init` entry.
 pub fn init(args: raven_rt::Args) -> i32 {
     if args.get(1) == Some("row") {
@@ -138,6 +154,20 @@ fn run() -> Result<(), &'static str> {
         Ok(()) => println!("s882: r06 ok"),
         Err(error) => {
             println!("s882: r06 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r07_fabricated_image_is_refused() {
+        Ok(()) => println!("s882: r07 ok"),
+        Err(error) => {
+            println!("s882: r07 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r08_writable_alias_cannot_change_sealed_code() {
+        Ok(()) => println!("s882: r08 ok"),
+        Err(error) => {
+            println!("s882: r08 fail {error}");
             failure = Some(error);
         }
     }
@@ -360,6 +390,89 @@ fn r06_unbound_transition_is_refused() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// R07: an image object the caller fabricated is not the file's image and must be refused.
+fn r07_fabricated_image_is_refused() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r07 create")?;
+    let image = establish_code(&mut sys, child, AUTHORIZED, EXIT_SEVEN).map_err(|_| "r07 image")?;
+    let file = open_initfs(SETUID_CHILD)?;
+    let transition = sys.exec_cred(child, file, false, image, Handle::NONE);
+    let _ = Client::new().close(file);
+    let _ = sys.handle_close(image);
+    if transition.is_ok() {
+        let _ = terminate(child);
+        let _ = wait_process(child.0);
+        return Err("fabricated image accepted");
+    }
+    if transition != Err(Errno::EPERM) {
+        let _ = terminate(child);
+        return Err("r07 transition error");
+    }
+    let _ = terminate(child);
+    let _ = wait_process(child.0);
+    Ok(())
+}
+
+/// R08: a pre-existing writable alias of the image object must not change the sealed code.
+fn r08_writable_alias_cannot_change_sealed_code() -> Result<(), &'static str> {
+    let mut sys = RtSys;
+    let child = sys.proc_create().map_err(|_| "r08 create")?;
+    let object = sys.memobj_create(PAGE).map_err(|_| "r08 object")?;
+    // The caller's own writable alias of the same object, created before the transition.
+    let alias = sys
+        .map(
+            Handle::SELF_PROC,
+            object,
+            0,
+            0,
+            PAGE,
+            map::pack(prot::READ | prot::WRITE, map::SHARED),
+        )
+        .map_err(|_| "r08 alias")?;
+    raven_rt::sys::copy_to_mapping(alias, EXIT_SEVEN);
+    sys.map(
+        child,
+        object,
+        0,
+        AUTHORIZED,
+        PAGE,
+        map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED),
+    )
+    .map_err(|_| "r08 map")?;
+    sys.protect(child, AUTHORIZED, PAGE, (prot::READ | prot::EXEC) as u8)
+        .map_err(|_| "r08 protect")?;
+    let file = open_initfs(SETUID_CHILD)?;
+    let transition = sys.exec_cred(child, file, false, object, Handle::NONE);
+    let _ = Client::new().close(file);
+    if transition != Ok(()) {
+        let _ = sys.unmap(Handle::SELF_PROC, alias, PAGE);
+        let _ = sys.handle_close(object);
+        let _ = terminate(child);
+        let _ = wait_process(child.0);
+        return if transition == Err(Errno::EPERM) {
+            Ok(())
+        } else {
+            Err("r08 transition error")
+        };
+    }
+    // The seal is in place; the pre-existing alias writes new code into the shared object.
+    raven_rt::sys::copy_to_mapping(alias, EXIT_42);
+    let _ = sys.unmap(Handle::SELF_PROC, alias, PAGE);
+    let _ = sys.handle_close(object);
+    map_stack(&mut sys, child).map_err(|_| "r08 stack")?;
+    let thread = sys
+        .thread_create(child, AUTHORIZED, STACK + PAGE, 0)
+        .map_err(|_| "r08 thread")?;
+    let _ = close_handle(thread.0);
+    let code = wait_process(child.0);
+    let _ = terminate(child);
+    match code {
+        Ok(42) => Err("writable alias changed sealed code"),
+        Ok(_) => Ok(()),
+        Err(_) => Err("r08 wait"),
+    }
+}
+
 fn run_child(label: &str, path: &str, nosuid: bool) -> Result<(), &'static str> {
     let client = Client::new();
     let file = client
@@ -440,6 +553,16 @@ fn start_fake() -> Result<(), &'static str> {
 
 /// Map a read-execute image page at `address` in `child` and fill it with the loop payload.
 fn establish_image(sys: &mut RtSys, child: Handle, address: usize) -> Result<Handle, SpawnError> {
+    establish_code(sys, child, address, LOOP_CODE)
+}
+
+/// Map a read-execute page at `address` in `child` and fill it with `code`.
+fn establish_code(
+    sys: &mut RtSys,
+    child: Handle,
+    address: usize,
+    code: &[u8],
+) -> Result<Handle, SpawnError> {
     let object = sys.memobj_create(PAGE).map_err(SpawnError::Sys)?;
     let scratch = sys
         .map(
@@ -451,7 +574,7 @@ fn establish_image(sys: &mut RtSys, child: Handle, address: usize) -> Result<Han
             map::pack(prot::READ | prot::WRITE, map::SHARED),
         )
         .map_err(SpawnError::Sys)?;
-    raven_rt::sys::copy_to_mapping(scratch, LOOP_CODE);
+    raven_rt::sys::copy_to_mapping(scratch, code);
     sys.unmap(Handle::SELF_PROC, scratch, PAGE)
         .map_err(SpawnError::Sys)?;
     sys.map(
