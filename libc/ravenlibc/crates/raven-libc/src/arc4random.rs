@@ -10,11 +10,21 @@
 
 #[cfg(target_os = "none")]
 use core::ffi::c_void;
+#[cfg(target_os = "none")]
+use core::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
 #[cfg(any(target_os = "none", test))]
 use raven_libc_malloc::Entropy;
+#[cfg(target_os = "none")]
+use raven_libc_rand::ForkEvents;
 #[cfg(any(target_os = "none", test))]
 use raven_libc_rand::{Arc4Random, RandPlatform};
+#[cfg(target_os = "none")]
+use raven_libc_thread::fork::register_lock;
+#[cfg(target_os = "none")]
+use raven_libc_thread::raw::SysKernel;
+#[cfg(target_os = "none")]
+use raven_libc_thread::sync::{lock, rank};
 
 #[cfg(target_os = "none")]
 use crate::personality_common::Global;
@@ -68,6 +78,64 @@ impl RandPlatform for ShellRandPlatform {
 #[cfg(target_os = "none")]
 static STATE: Global<Arc4Random> = Global::new(Arc4Random::new());
 
+/// The state lock, registered with the fork lock registry so the child repairs it.
+#[cfg(target_os = "none")]
+static GATE: AtomicI32 = AtomicI32::new(0);
+#[cfg(target_os = "none")]
+const GATE_UNREGISTERED: u8 = 0;
+#[cfg(target_os = "none")]
+const GATE_REGISTERING: u8 = 1;
+#[cfg(target_os = "none")]
+const GATE_REGISTERED: u8 = 2;
+#[cfg(target_os = "none")]
+static GATE_STATE: AtomicU8 = AtomicU8::new(GATE_UNREGISTERED);
+
+/// Register [`GATE`] exactly once, before it can be taken by `fork` (NetBSD
+/// `arc4random_atfork_child` re-initialises the generator lock in the child).
+#[cfg(target_os = "none")]
+fn register_gate() {
+    match GATE_STATE.compare_exchange(
+        GATE_UNREGISTERED,
+        GATE_REGISTERING,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => {
+            register_lock(&GATE, rank::SUBSYSTEM);
+            GATE_STATE.store(GATE_REGISTERED, Ordering::Release);
+        }
+        Err(GATE_REGISTERING) => {
+            while GATE_STATE.load(Ordering::Acquire) != GATE_REGISTERED {
+                core::hint::spin_loop();
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+/// Run `f` with the process generator under its fork-registered lock.
+#[cfg(target_os = "none")]
+fn with_state<R>(f: impl FnOnce(&mut Arc4Random) -> R) -> R {
+    register_gate();
+    // A fork child has one thread; a lock word inherited from a parent thread that was
+    // drawing at fork time must not park the survivor. `fork_child` zeroes registered words,
+    // and this clear covers a fork that raced the one-time registration.
+    if raven_libc_thread::state_probe::threads() == 1 {
+        GATE.store(0, Ordering::Release);
+    }
+    let kernel = SysKernel::new();
+    lock::lock(&kernel, &GATE);
+    let result = STATE.with(f);
+    lock::unlock(&kernel, &GATE);
+    result
+}
+
+/// The child side of `fork`: wipe the inherited generator before any child draw.
+#[cfg(target_os = "none")]
+pub(crate) fn reset_after_fork() {
+    with_state(|state| state.postfork_child());
+}
+
 /// `arc4random`.
 ///
 /// A real 32-bit draw from the same audited CSPRNG state as `arc4random_buf`. A failed or
@@ -76,7 +144,7 @@ static STATE: Global<Arc4Random> = Global::new(Arc4Random::new());
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub extern "C" fn arc4random() -> u32 {
-    STATE.with(|state| next_u32(state, &ShellEntropy, &ShellRandPlatform))
+    with_state(|state| next_u32(state, &ShellEntropy, &ShellRandPlatform))
 }
 
 /// `arc4random_buf`.
@@ -91,7 +159,7 @@ pub unsafe extern "C" fn arc4random_buf(buffer: *mut c_void, length: usize) {
     }
     // SAFETY: the caller granted `length` writable bytes.
     let bytes = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), length) };
-    STATE.with(|state| state.random_buf(&ShellEntropy, &ShellRandPlatform, bytes));
+    with_state(|state| state.random_buf(&ShellEntropy, &ShellRandPlatform, bytes));
 }
 
 /// `arc4random_stir`: force a reseed from the kernel entropy on the next draw
@@ -100,7 +168,7 @@ pub unsafe extern "C" fn arc4random_buf(buffer: *mut c_void, length: usize) {
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub extern "C" fn arc4random_stir() {
-    STATE.with(|state| state.stir());
+    with_state(|state| state.stir());
 }
 
 /// `arc4random_uniform`.
@@ -110,7 +178,7 @@ pub extern "C" fn arc4random_stir() {
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub extern "C" fn arc4random_uniform(upper_bound: u32) -> u32 {
-    STATE.with(|state| {
+    with_state(|state| {
         uniform_from(upper_bound, &mut || {
             state.random_u32(&ShellEntropy, &ShellRandPlatform)
         })
