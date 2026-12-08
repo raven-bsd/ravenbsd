@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S888: the fork child repairs the inherited RNG gate and environment reader state.
+# A worker thread draws and reads the environment while the main thread forks. Every ordinary
+# and raw child draws, reads and mutates the environment, then exits zero; the parent keeps
+# its own published environment.
+
+name = "s888-fork-child-state"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 60
+pre = ["sh tests/qtest/fixtures/s888-fork-child-state/build.sh"]
+initfs = "build/fixtures/s888-fork-child-state/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The hardened libc start path refuses an unqualified AT_RANDOM; `-cpu max` supplies RDRAND
+# (x86_64) or RNDR (aarch64), as the qualified entropy cases do.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s888-fork: start$'
+
+[[expect]]
+regex = '^s888-fork: ordinary children ok$'
+
+[[expect]]
+regex = '^s888-fork: raw children ok$'
+
+[[expect]]
+regex = '^s888-fork: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s888-fork: fail'
