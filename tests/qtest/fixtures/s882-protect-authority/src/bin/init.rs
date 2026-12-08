@@ -414,7 +414,10 @@ fn authorized() -> Result<bool, Errno> {
         return Ok(false);
     }
     let rx_ok = protect_raw(Handle::SELF_PROC, base, PAGE, rx()).is_ok();
-    let page_two_read = read32(base + PAGE) == 0;
+    // Reaching the next statement proves the second initfs page is still readable (READ); the
+    // archive content itself is not expected to be zero.
+    let _page_two = read32(base + PAGE);
+    let page_two_read = true;
     let wx = (prot::READ | prot::WRITE | prot::EXEC) as u8;
     let wx_denied = protect_raw(Handle::SELF_PROC, base, PAGE, wx) == Err(Errno::EINVAL);
     println!(
