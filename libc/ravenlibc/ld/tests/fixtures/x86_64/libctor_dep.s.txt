@@ -1,0 +1,17 @@
+        .data
+        .globl  dep_init_count
+        .type   dep_init_count,@object
+        .size   dep_init_count,8
+dep_init_count:
+        .quad   0
+        .text
+        .globl  dep_init
+        .type   dep_init,@function
+dep_init:
+        movq    dep_init_count@GOTPCREL(%rip), %rax
+        addq    $1, (%rax)
+        ret
+        .size   dep_init, .-dep_init
+        .section .init_array,"aw",@init_array
+        .quad   dep_init
+        .section .note.GNU-stack,"",@progbits

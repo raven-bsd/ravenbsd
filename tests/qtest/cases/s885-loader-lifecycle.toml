@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S885 (audit RL-01/RL-02): the shared loader releases its lock around constructors,
+# finalisers and PHDR callbacks; a failed dlopen is transactional; newly loaded dependencies
+# initialise once, dependency first; and dladdr/dl_iterate_phdr find a live higher-index object
+# after a lower-index dlclose. The fixture stages the dynamic image and its DSOs into /tmp/s885.
+
+name = "s885-loader-lifecycle"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s885-loader-lifecycle/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# S885 needs a qualified hardware entropy source: the kernel refuses to build a child stack
+# without one and every service spawn would fail EAGAIN. `-cpu max` exposes RDRAND on x86-64
+# and RNDR on the aarch64 `virt` machine, so the same case file works on both architectures.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s885: start$'
+
+[[expect]]
+regex = '^s885: ctor 1 1 1$'
+
+[[expect]]
+regex = '^s885: order 1 1 1$'
+
+[[expect]]
+regex = '^s885: broken 1$'
+
+[[expect]]
+regex = '^s885: retry 1$'
+
+[[expect]]
+regex = '^s885: sparse 1$'
+
+[[expect]]
+regex = '^s885: ok$'
+
+[[expect]]
+regex = '^s885: child exit=0$'
+
+[[expect]]
+regex = '^s885: runner ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s885: .*fail|shared object not found'

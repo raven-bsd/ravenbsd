@@ -91,7 +91,7 @@ impl<M: MemView> SymResolver for Resolver<'_, M> {
 impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
     /// Relocate every loaded object: non-PLT, RELR, PLT, then the deferred IFUNC pass.
     pub fn relocate_all(&mut self) -> Result<(), LoadError> {
-        for index in 0..self.count {
+        for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
             };
@@ -157,7 +157,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
 
     /// The IFUNC/IRELATIVE pass, after every other relocation.
     pub fn ifunc_pass(&mut self) -> Result<(), LoadError> {
-        for index in 0..self.count {
+        for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
             };
@@ -178,7 +178,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
 
     /// Enforce `PT_GNU_RELRO` after the IFUNC pass.
     pub fn enforce_relro(&mut self) -> Result<(), LoadError> {
-        for index in 0..self.count {
+        for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
             };

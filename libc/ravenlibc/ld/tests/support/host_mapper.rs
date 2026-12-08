@@ -71,6 +71,7 @@ pub enum Event {
 struct State {
     files: Vec<FileData>,
     ranges: Vec<(u64, u64, bool)>,
+    closes: usize,
     writes_outside: usize,
     events: Vec<Event>,
     debug: Vec<u8>,
@@ -85,6 +86,8 @@ pub struct HostMapper {
     state: Shared,
     fail_next: usize,
     fail_kind: MapErrKind,
+    fail_open: bool,
+    fail_read: bool,
 }
 
 impl HostMapper {
@@ -96,6 +99,8 @@ impl HostMapper {
                 state: state.clone(),
                 fail_next: 0,
                 fail_kind: MapErrKind::Exists,
+                fail_open: false,
+                fail_read: false,
             },
             HostMem {
                 state: state.clone(),
@@ -108,6 +113,21 @@ impl HostMapper {
     pub fn fail_next_map_fixed(&mut self, count: usize, kind: MapErrKind) {
         self.fail_next = count;
         self.fail_kind = kind;
+    }
+
+    /// Make the next `open` fail with `ENOENT`.
+    pub fn fail_next_open(&mut self) {
+        self.fail_open = true;
+    }
+
+    /// Make the next `read` fail with `EIO`.
+    pub fn fail_next_read(&mut self) {
+        self.fail_read = true;
+    }
+
+    /// How many file handles were closed.
+    pub fn closes(&self) -> usize {
+        self.state.borrow().closes
     }
 
     /// The number of writes outside a mapped range.
@@ -143,6 +163,10 @@ impl HostMapper {
 
 impl Mapper for HostMapper {
     fn open(&mut self, path: &[u8]) -> Result<LoaderFile, MapErrKind> {
+        if self.fail_open {
+            self.fail_open = false;
+            return Err(MapErrKind::NoEnt);
+        }
         let path = std::str::from_utf8(path).map_err(|_| MapErrKind::NoEnt)?;
         let bytes = std::fs::read(path).map_err(|_| MapErrKind::NoEnt)?;
         let metadata = std::fs::metadata(path).map_err(|_| MapErrKind::NoEnt)?;
@@ -163,6 +187,10 @@ impl Mapper for HostMapper {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, MapErrKind> {
+        if self.fail_read {
+            self.fail_read = false;
+            return Err(MapErrKind::Io);
+        }
         let state = self.state.borrow();
         let file = state
             .files
@@ -179,7 +207,10 @@ impl Mapper for HostMapper {
         Ok(available)
     }
 
-    fn close(&mut self, _file: LoaderFile) {}
+    fn close(&mut self, _file: LoaderFile) {
+        let mut state = self.state.borrow_mut();
+        state.closes = state.closes.saturating_add(1);
+    }
 
     fn reserve(&mut self, len: u64) -> Result<u64, MapErrKind> {
         let len = usize::try_from(len).map_err(|_| MapErrKind::Inval)?;
