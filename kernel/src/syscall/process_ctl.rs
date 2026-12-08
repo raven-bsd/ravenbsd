@@ -1076,7 +1076,8 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         let address_space = target.address_space.lock();
         let space = address_space.as_ref().ok_or(Errno::ESRCH)?;
-        target.seal_exec_authority(space)?;
+        // MUTATION (S882 R04): skip the seal so the qtest must catch the open authority.
+        let _ = space;
     }
     let mut ids = target.ids.lock();
     if mode & S_ISUID != 0 {
