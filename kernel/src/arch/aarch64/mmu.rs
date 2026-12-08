@@ -19,6 +19,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use raven_rmm::arch::aarch64::{MAIR_EL1, tcr_el1};
 
 use crate::memory::frame::PAGE_SIZE;
+use crate::memory::protect_complete::AsidTable;
 
 /// Maximum CPUs whose current user root is tracked.
 const MAX_CPUS: usize = 64;
@@ -31,6 +32,17 @@ const MAX_CPUS: usize = 64;
 /// CPU that later switches to the address space invalidates its own ASID in
 /// [`switch_ttbr0`], so a translation cached while it was inactive cannot survive.
 static CURRENT_ROOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Per-CPU published ASID, updated with [`CURRENT_ROOT`] on every switch.
+static CURRENT_ASID: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Generation-owned ASID ownership: one interrupt-safe lock around allocation and the rollover
+/// invalidation, so a preemption on the holding CPU cannot re-enter the switch path and
+/// self-deadlock.
+static ASIDS: crate::sync::IrqSpinLock<AsidTable> = crate::sync::IrqSpinLock::new(AsidTable::new());
+
+/// Number of ASID generations started (diagnostics).
+static ASID_ROLLOVERS: AtomicU64 = AtomicU64::new(0);
 
 /// The TTBR0 root currently installed on `cpu`, or 0 when unknown.
 pub fn current_user_root(cpu: usize) -> u64 {
@@ -45,11 +57,69 @@ pub fn local_user_root() -> u64 {
     current_user_root(crate::arch::percpu::this_cpu())
 }
 
+/// The ASID currently installed on `cpu`.
+pub fn current_asid(cpu: usize) -> u8 {
+    CURRENT_ASID
+        .get(cpu)
+        .map(|slot| slot.load(Ordering::Acquire) as u8)
+        .unwrap_or(0)
+}
+
+/// Number of ASID generations started, including the initial generation.
+pub fn asid_rollovers() -> u64 {
+    ASID_ROLLOVERS.load(Ordering::Relaxed)
+}
+
 fn publish_user_root(root: u64) {
     let cpu = crate::arch::percpu::this_cpu();
     if let Some(slot) = CURRENT_ROOT.get(cpu) {
         slot.store(root & 0x0000_FFFF_FFFF_F000, Ordering::Release);
     }
+}
+
+fn publish_user_asid(asid: u8) {
+    let cpu = crate::arch::percpu::this_cpu();
+    if let Some(slot) = CURRENT_ASID.get(cpu) {
+        slot.store(u64::from(asid), Ordering::Release);
+    }
+}
+
+/// Resolve the generation-owned ASID for `root`.
+///
+/// The kernel's empty user root keeps ASID 0. Every other root gets one ASID for the whole
+/// generation: a CPU migrating to the root finds the existing assignment, and a root that was
+/// not running at a rollover keeps its identity until the rollover invalidation reclaims it.
+fn assign_asid(root: u64) -> u8 {
+    let empty = crate::memory::paging::empty_user_root().map(|phys| phys.0 & 0x0000_FFFF_FFFF_F000);
+    if root == 0 || Some(root) == empty {
+        return 0;
+    }
+    let online = crate::sched::smp::online_cpus().min(MAX_CPUS);
+    let mut active = [0u8; MAX_CPUS];
+    let mut count = 0usize;
+    let mut cpu = 0usize;
+    while cpu < online {
+        if let Some(slot) = active.get_mut(count) {
+            *slot = current_asid(cpu);
+            count = count.saturating_add(1);
+        }
+        cpu = cpu.saturating_add(1);
+    }
+    let mut table = ASIDS.lock();
+    let assignment = table.assign(root, active.get(..count).unwrap_or(&[]));
+    if assignment.rolled {
+        // Reclaiming an inactive ASID is safe only after every CPU dropped the old entries: the
+        // broadcast runs before the lock is released, so no CPU can install the reclaimed value
+        // while a stale translation still exists.
+        tlb_flush_all();
+        ASID_ROLLOVERS.fetch_add(1, Ordering::AcqRel);
+        crate::kprintln!(
+            "aarch64-mmu: asid rollover generation={} asid={}",
+            assignment.lease.generation,
+            assignment.lease.asid
+        );
+    }
+    assignment.lease.asid
 }
 
 /// Physical address width from `ID_AA64MMFR0_EL1.PARange`, capped at the 48-bit descriptor layout.
@@ -125,15 +195,24 @@ pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
     }
 }
 
-/// Switch the TTBR0 root and ASID.
+/// Switch the TTBR0 root and its generation-owned ASID.
 ///
-/// The user half is the only part a process changes; TTBR1 keeps the kernel root. `tlbi
-/// aside1is` drops stale translations for the incoming ASID (the user pages carry `nG`), and the
-/// architectural `dsb`/`isb` sequence orders the register write before the next translation.
-pub fn switch_ttbr0(root: u64, asid: u16) {
+/// The user half is the only part a process changes; TTBR1 keeps the kernel root. The ASID is
+/// resolved from the root, not taken from the caller: a previous PID-derived value or a saved
+/// `TTBR0_EL1` may name a generation that has already been reclaimed, and installing it could
+/// resurrect another address space's translation. `tlbi aside1is` drops stale translations for
+/// the incoming ASID (the user pages carry `nG`), and the architectural `dsb`/`isb` sequence
+/// orders the register write before the next translation.
+///
+/// `_requested_asid` is retained for the existing callers that still carry a saved ASID; it is
+/// ignored because ownership belongs to the root's generation.
+pub fn switch_ttbr0(root: u64, _requested_asid: u16) {
+    let root = root & 0x0000_FFFF_FFFF_F000;
+    let asid = assign_asid(root);
     publish_user_root(root);
-    let ttbr0 = (u64::from(asid & 0xff) << 48) | (root & 0x0000_FFFF_FFFF_F000);
-    let operand = u64::from(asid & 0xff) << 48;
+    publish_user_asid(asid);
+    let ttbr0 = (u64::from(asid) << 48) | root;
+    let operand = u64::from(asid) << 48;
     // SAFETY: TTBR0_EL1 and TLBI are EL1 operations; the caller passes a root built by the
     // kernel's mapper. The barriers are the ARMv8-A table-switch sequence.
     unsafe {

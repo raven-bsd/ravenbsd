@@ -39,6 +39,34 @@ const IA32_GS_BASE: u32 = 0xC000_0101;
 #[cfg(target_arch = "x86_64")]
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
+/// Page-table root currently installed in CR3 on each CPU.
+///
+/// FreeBSD keeps the equivalent set in `pmap_invalidate_cpu_mask(pmap)` (`pm_active`): only the
+/// CPUs whose CR3 names the changed root can hold a translation of it. The TLB shootdown copies
+/// this set before sending, and a CPU that switches CR3 later drops its old non-global entries in
+/// the `mov cr3` itself, so it cannot resurrect a stale translation.
+#[cfg(target_arch = "x86_64")]
+static PUBLISHED_ROOT: [core::sync::atomic::AtomicU64; crate::sched::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::sched::smp::MAX_CPUS];
+
+/// Publish the page-table root this CPU is about to run.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn publish_user_root(root: u64) {
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    if let Some(slot) = PUBLISHED_ROOT.get(cpu) {
+        slot.store(root & !0xfff, Ordering::Release);
+    }
+}
+
+/// The page-table root published by `cpu`, or 0 when none is known.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn published_user_root(cpu: usize) -> u64 {
+    PUBLISHED_ROOT
+        .get(cpu)
+        .map(|slot| slot.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
 #[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
     r#"
@@ -244,6 +272,9 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     if current != to.cr3 {
         write_cr3(to.cr3);
     }
+    // The published root follows the installed CR3 even when it did not change: the TLB
+    // shootdown targets only CPUs whose root matches the changed address space.
+    publish_user_root(to.cr3);
 
     // Install the incoming user thread's TLS base. Kernel threads always get
     // zero, so a stale user FS base never leaks into kernel execution.
@@ -298,14 +329,10 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     }
     let current = read_cr3();
     if current != to.cr3 {
-        // User pages carry `nG`; a fixed per-process ASID avoids a full flush on every switch.
-        // Kernel threads use ASID 0 with the empty TTBR0 root.
-        let asid = if to.user {
-            u16::try_from(to.process.id).unwrap_or(0) & 0xff
-        } else {
-            0
-        };
-        crate::arch::mmu::switch_ttbr0(to.cr3, asid);
+        // User pages carry `nG`; the ASID is generation-owned by the address-space root, so the
+        // switch resolves it instead of deriving it from the process id. Kernel threads use
+        // ASID 0 with the empty TTBR0 root.
+        crate::arch::mmu::switch_ttbr0(to.cr3, 0);
     }
     crate::arch::percpu::set_current_thread(to as *const Thread as u64);
 

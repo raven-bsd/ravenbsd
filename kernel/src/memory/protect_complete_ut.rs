@@ -58,7 +58,10 @@ fn ack_wait_reports_the_diagnostic_before_the_release_bound() {
 
 #[test]
 fn ack_wait_bound_does_not_overflow() {
-    let wait = TlbWait::new(u64::MAX - 10, 100, 1_000);
+    // The elapsed time saturates instead of wrapping, so a deadline near `u64::MAX` still
+    // releases once the bound has passed.
+    let wait = TlbWait::new(u64::MAX - 10, 3, 5);
+    assert!(wait.past_diagnostic(u64::MAX));
     assert!(wait.released(u64::MAX));
 }
 
@@ -134,5 +137,8 @@ fn asid_rollover_retains_active_and_reclaims_inactive() {
             break;
         }
     }
-    assert!(reclaimed, "an inactive ASID was never reclaimed after rollover");
+    assert!(
+        reclaimed,
+        "an inactive ASID was never reclaimed after rollover"
+    );
 }

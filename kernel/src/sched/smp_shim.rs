@@ -185,9 +185,9 @@ pub mod bringup {
 ///   kernel path (a page fault or a syscall that waits on the address-space mutex the shooter
 ///   holds) cannot acknowledge at all. S210 waited without a bound and that turned the boot into
 ///   a hang after `getty up` on a four-CPU machine. When the bound expires the shooter reports
-///   `false`; every caller then leaks the frames instead of recycling them
-///   (`UnmapDeferred::finish`, the IPC capture teardown), so no frame is reused under a possibly
-///   stale translation. The permissive donors avoid an unbounded per-CPU TLB wait the same way:
+///   `false`; `UnmapDeferred::finish` then quarantines the frames with accounting and the syscall
+///   reports `EAGAIN`, so no frame is reused under a possibly stale translation. The permissive
+///   donors avoid an unbounded per-CPU TLB wait the same way:
 ///   NetBSD `pmap_tlb` resets the ASID and lets the target re-allocate instead of waiting, and
 ///   FreeBSD `pmap_tlb_shootdown_bystanders` sends the IPI and returns.
 ///
@@ -343,6 +343,14 @@ pub mod shootdown {
     /// release line and makes the call return `false`, so the caller leaks the frames instead of
     /// recycling them.
     pub fn flush_range(start: u64, len: u64) -> bool {
+        flush_range_for_root(0, start, len)
+    }
+
+    /// Invalidate `start..start + len` in the address space rooted at `root`.
+    ///
+    /// `root == 0` means the caller does not know the address space; the shooter's own user root
+    /// is used when it has one, and every CPU is targeted for a kernel context.
+    pub fn flush_range_for_root(root: u64, start: u64, len: u64) -> bool {
         debug_assert!(
             !crate::sched::smp::percpu::unmap_lock_held(),
             "TLB shootdown while holding the address-space lock"
@@ -353,10 +361,13 @@ pub mod shootdown {
         let me = crate::sched::smp::percpu::this_cpu();
         let online = super::online_cpus();
         let local_root = crate::arch::mmu::local_user_root();
+        let known_root = root != 0;
         // A kernel context has no user root to compare; target every CPU so a kernel mapping
         // change is never assumed to be local.
-        let by_root =
-            crate::sched::current_thread().is_some_and(|thread| thread.user) && local_root != 0;
+        let by_root = known_root
+            || (crate::sched::current_thread().is_some_and(|thread| thread.user)
+                && local_root != 0);
+        let target_root = if known_root { root } else { local_root };
         crate::arch::mmu::tlb_flush_range(start, len);
         if online <= 1 {
             return true;
@@ -370,8 +381,12 @@ pub mod shootdown {
         let mut targeted = [false; MAX_CPUS];
         let mut cpu = 0usize;
         while cpu < online {
-            let target =
-                cpu != me && (!by_root || crate::arch::mmu::current_user_root(cpu) == local_root);
+            let target = crate::memory::protect_complete::targets_cpu(
+                by_root,
+                target_root,
+                crate::arch::mmu::current_user_root(cpu),
+                cpu == me,
+            );
             if let Some(slot) = targeted.get_mut(cpu) {
                 *slot = target;
             }
@@ -415,8 +430,7 @@ pub mod shootdown {
         // the SGI. The guard restores the caller's original DAIF when this function returns.
         enable_local_interrupts();
         let shot = time::now_ns();
-        let deadline = shot.saturating_add(ACK_DELAY_NS);
-        let release = shot.saturating_add(ACK_HOLD_NS);
+        let wait = crate::memory::protect_complete::TlbWait::new(shot, ACK_DELAY_NS, ACK_HOLD_NS);
         let mut all_acked = true;
         let mut warned = false;
         cpu = 0;
@@ -439,7 +453,7 @@ pub mod shootdown {
                 };
                 while acked.load(Ordering::SeqCst) != sequence {
                     let now = time::now_ns();
-                    if now > deadline && !warned {
+                    if wait.past_diagnostic(now) && !warned {
                         // The target is late. Keep the request published so a target that takes
                         // the SGI later still invalidates its own TLB, and report the sequence.
                         warned = true;
@@ -447,11 +461,11 @@ pub mod shootdown {
                             "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
                         );
                     }
-                    if now > release {
+                    if wait.released(now) {
                         // The target never acknowledged inside the hold bound. A maskable SGI
                         // cannot reach a CPU that has been in a masked kernel path since the
-                        // send; stop waiting and let the caller leak the frames instead of
-                        // reusing them under a possibly stale translation.
+                        // send; stop waiting and let the caller quarantine the frames instead
+                        // of reusing them under a possibly stale translation.
                         kprintln!(
                             "aarch64-smp: tlb shootdown ack release on cpu {cpu} seq={sequence}"
                         );
