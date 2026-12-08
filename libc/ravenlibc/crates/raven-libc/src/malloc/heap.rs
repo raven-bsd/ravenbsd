@@ -39,33 +39,6 @@ impl PageProvider for Pages {
                     26,
                 );
             }
-            let probe = raven_libc_sys::sys::map(
-                raven_abi::types::Handle::SELF_PROC,
-                raven_abi::types::Handle::NONE,
-                0,
-                0,
-                4096,
-                (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u32,
-                0,
-            );
-            let mut line = [0u8; 32];
-            line[0..21].copy_from_slice(b"S898: probe errno=");
-            let code = match probe {
-                Ok(_) => 0u16,
-                Err(error) => error.0,
-            };
-            line[21] = b'0' + ((code / 100) % 10) as u8;
-            line[22] = b'0' + ((code / 10) % 10) as u8;
-            line[23] = b'0' + (code % 10) as u8;
-            line[24] = b'\n';
-            // SAFETY: DEBUG_WRITE reads the 25-byte line above.
-            unsafe {
-                let _ = raven_libc_sys::arch::syscall2(
-                    raven_abi_syscall::DEBUG_WRITE,
-                    line.as_ptr() as usize,
-                    25,
-                );
-            }
         }
         mapped
     }
