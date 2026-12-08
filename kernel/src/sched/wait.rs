@@ -86,7 +86,10 @@ impl WaitLink {
             let queue = unsafe { &*queue };
             let mut waiters = queue.waiters.lock();
             locks = locks.saturating_add(1);
-            if self.queue.load(Ordering::Acquire) != queue as *const WaitQueue as *mut WaitQueue {
+            if !ptr::eq(
+                self.queue.load(Ordering::Acquire) as *const WaitQueue,
+                queue as *const WaitQueue,
+            ) {
                 drop(waiters);
                 continue;
             }
