@@ -120,6 +120,11 @@ pub(crate) mod arc4random_buf_host;
 #[cfg(test)]
 #[path = "stdlib/argz.rs"]
 pub(crate) mod argz_host;
+// The environment publication seam is host-tested: env_support.rs is declared here because
+// `stdlib` itself is target-only, the same reason `argz_host` and `realpath` are registered.
+#[cfg(test)]
+#[path = "stdlib/env_support.rs"]
+pub(crate) mod env_support_host;
 #[cfg(test)]
 #[path = "platform/getwd.rs"]
 pub(crate) mod getwd_host;

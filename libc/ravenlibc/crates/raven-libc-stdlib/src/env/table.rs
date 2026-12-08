@@ -69,6 +69,14 @@ impl EnvTable {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    /// Replace the list with an already-built one, without copying it again.
+    ///
+    /// The shell scans a program-assigned `environ` into an owned list and hands it over here.
+    pub fn adopt_prepared(&mut self, strings: Vec<&'static [u8]>) {
+        self.entries = strings;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// Replace the list after the program assigned `environ = other`.
     pub fn reload(&mut self, strings: &[&'static [u8]]) {
         self.adopt_initial(strings);
@@ -256,6 +264,15 @@ fn strip_nul(s: &[u8]) -> &[u8] {
         Some(end) => s.get(..end).unwrap_or(&[]),
         None => s,
     }
+}
+
+/// The name and value parts of a `"NAME=value\0"` entry, excluding the NUL.
+#[must_use]
+pub fn parts(entry: &'static [u8]) -> Option<(&'static [u8], &'static [u8])> {
+    let equal = entry.iter().position(|byte| *byte == b'=')?;
+    let name = entry.get(..equal)?;
+    let rest = entry.get(equal.checked_add(1)?..)?;
+    Some((name, strip_nul(rest)))
 }
 
 /// The name part of `"NAME=value\0"`.

@@ -19,7 +19,7 @@ pub use getenv::{getenv, getenv_r};
 pub use putenv::putenv;
 pub use secure::{at_secure, capture_at_secure, secure_from_aux, secure_getenv};
 pub use setenv::setenv;
-pub use table::EnvTable;
+pub use table::{EnvTable, parts};
 pub use unsetenv::unsetenv;
 
 /// `clearenv`: drop every entry; the strings themselves are not freed (D-2).
