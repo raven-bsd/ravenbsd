@@ -72,6 +72,12 @@ pub fn frames_in_use() -> u64 {
 
 /// Pages in one capture-window slot.
 const SLOT_PAGES: usize = (capture_window::SLOT_SIZE / PAGE) as usize;
+/// Frames requested per allocator lock in one capture batch.
+///
+/// The heap uses the same bounded batch size. A capture is at most one window slot (1024 pages),
+/// so a large capture takes 16 lock windows, never one per page; each batch is zeroed after the
+/// allocator lock is released.
+const CAPTURE_BATCH_FRAMES: usize = 64;
 /// 64-bit words in one slot's page bitmap.
 const SLOT_WORDS: usize = SLOT_PAGES.div_ceil(64);
 
@@ -306,20 +312,47 @@ impl OwnedFrames {
         Self { frames: Vec::new() }
     }
 
-    /// Allocate `pages` zeroed frames. On failure the partial set is released by `Drop`.
+    /// Allocate `pages` zeroed frames in bounded batches. On failure the partial set is
+    /// released by `Drop`.
     fn allocate(pages: u64) -> Result<Self, Errno> {
         let count = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
         let mut owned = Self {
             frames: Vec::with_capacity(count),
         };
-        let mut page = 0u64;
-        while page < pages {
-            let Some(physical) = frame::alloc_zeroed_frame() else {
+        let mut batch = [frame::PhysAddr(0); CAPTURE_BATCH_FRAMES];
+        let mut remaining = count;
+        let mut batches = 0usize;
+        while remaining > 0 {
+            let take = remaining.min(CAPTURE_BATCH_FRAMES);
+            let Some(slot) = batch.get_mut(..take) else {
                 return Err(Errno::ENOMEM);
             };
-            owned.frames.push(physical.0);
-            CAPTURE_FRAMES.fetch_add(1, Ordering::AcqRel);
-            page = page.saturating_add(1);
+            let allocated = frame::alloc_zeroed_batch(slot);
+            for physical in slot.iter().take(allocated) {
+                owned.frames.push(physical.0);
+                CAPTURE_FRAMES.fetch_add(1, Ordering::AcqRel);
+            }
+            batches = batches.saturating_add(1);
+            if allocated != take {
+                if trace_s896() {
+                    crate::kprintln!(
+                        "s896: alloc pages={} batches={} frames={} ok=false",
+                        pages,
+                        batches,
+                        allocated
+                    );
+                }
+                return Err(Errno::ENOMEM);
+            }
+            remaining = remaining.saturating_sub(allocated);
+        }
+        if trace_s896() {
+            crate::kprintln!(
+                "s896: alloc pages={} batches={} frames={} ok=true",
+                pages,
+                batches,
+                count
+            );
         }
         Ok(owned)
     }
@@ -337,9 +370,13 @@ impl OwnedFrames {
 
 impl Drop for OwnedFrames {
     fn drop(&mut self) {
+        let released = self.frames.len();
         for physical in self.frames.drain(..) {
             let _ = frame::free_frame(frame::PhysAddr(physical));
             CAPTURE_FRAMES.fetch_sub(1, Ordering::AcqRel);
+        }
+        if released > 0 && trace_s896() {
+            crate::kprintln!("s896: release frames={}", released);
         }
     }
 }
@@ -556,6 +593,13 @@ fn trace_s40() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "s40-teardowncheck")
+}
+
+/// True when the S896 batch-allocation diagnostics are enabled.
+fn trace_s896() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s896-capturecheck")
 }
 
 impl Drop for Capture {
