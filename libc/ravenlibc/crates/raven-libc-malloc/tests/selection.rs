@@ -26,7 +26,12 @@ fn heap_statics(source: &str) -> Vec<(&str, &str)> {
 /// The body of a method by its exact signature.
 fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
     let start = source.find(signature).expect("signature present");
-    let open = start + source.get(start..).expect("signature tail").find('{').expect("body");
+    let open = start
+        + source
+            .get(start..)
+            .expect("signature tail")
+            .find('{')
+            .expect("body");
     let mut depth = 0usize;
     for (offset, byte) in source.get(open..).expect("body tail").bytes().enumerate() {
         match byte {
