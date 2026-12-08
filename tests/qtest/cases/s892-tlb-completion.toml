@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S892: TLB completion, revocation and ASID ownership under four CPUs. A worker thread on an AP
+# samples one page while the controller runs map/write/protect/unmap rounds on other ranges.
+# Every round publishes remote TLB shootdowns; a stale translation, an unconfirmed completion
+# reported as success or a lost frame fails the row. The same case runs on x86-64 (KVM) and
+# aarch64 (TCG); the arch is selected with `--arch`.
+name = "s892-tlb-completion"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s892-tlb-completion/build.sh"]
+initfs = "build/fixtures/s892-tlb-completion/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 smp_user=on"
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 4 cpus online$'
+
+[[expect]]
+regex = '^s892-tlb: rounds=64 unmap-ok=64$'
+
+[[expect]]
+regex = '^s892-tlb: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s892-tlb: fail|s892-tlb: stale|tlb shootdown (timeout|release|failed)'
