@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S890 pager completion contract on x86-64: a store after a completed PageOut must be seen by the
+# next sync, a failed PageOut is terminal and retryable, a sync joins an in-flight writeback and a
+# store during it stays dirty, a terminal PageIn failure never enqueues again, and a pager death
+# during PageOut reports EIO on the retry instead of a false success.
+
+name = "s890-pager-contract"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s890-pager-contract/build.sh"]
+initfs = "build/fixtures/s890-pager-contract/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s17-pagecheck"
+# `-cpu max` supplies RDRAND: the entropy policy refuses blocking GETRANDOM on the weak-jitter
+# default, and spawn needs the qualified AT_RANDOM seed for the server and fault clients.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s890: server ready$'
+
+[[expect]]
+regex = '^s890: clean store observed pageout=2 word=0x5555666677778888 ok$'
+
+[[expect]]
+regex = '^s890: failed writeback retried pageout=2 ok=1 ok$'
+
+[[expect]]
+regex = '^s890: joined writeback pageout=2 first=0x1111222233334444 last=0xabcdef0100000002 ok$'
+
+[[expect]]
+regex = '^s890: fault-client fault pager:fault$'
+
+[[expect]]
+regex = '^.*process: child pid=[0-9]+ ppid=[0-9]+ killed by page fault at 0x[0-9a-f]+ rip=0x[0-9a-f]+ sig_entry=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s890: fault-client fault pager:fault$'
+
+[[expect]]
+regex = '^.*process: child pid=[0-9]+ ppid=[0-9]+ killed by page fault at 0x[0-9a-f]+ rip=0x[0-9a-f]+ sig_entry=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s890: terminal pagein count=1 ok$'
+
+[[expect]]
+regex = '^s890: fault-client fault pager:dieout$'
+
+[[expect]]
+regex = '^s890: fault-client first eio$'
+
+[[expect]]
+regex = '^s890: server pageout death$'
+
+[[expect]]
+regex = '^s890: transport error eio$'
+
+[[expect]]
+regex = '^s890: transport error observed ok$'
+
+[[expect]]
+regex = '^s890: ok$'
+
+[[expect]]
+regex = '^s17: exit /init pager_objects=0$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s890: failed|unexpected value|false success'
