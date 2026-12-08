@@ -274,26 +274,40 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let addr = frame.rsi;
     let len = frame.rdx;
     validate_range(addr, len)?;
-    let (dirty, flush, shared_range, deferred) = {
+    let (dirty, flush, shared_range, deferred, root) = {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
         let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
         target.authorize_image_write(addr, end, 0, !Arc::ptr_eq(&caller, &target))?;
         let shared_range = address_space.shared_futex_range(addr, len);
+        let root = address_space.root().0;
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below. Collection also revokes write access on every alias.
         let (dirty, flush) = address_space.collect_pager_writeback(addr, len);
         let deferred = address_space.unmap(addr, len)?;
-        (dirty, flush, shared_range, deferred)
+        (dirty, flush, shared_range, deferred, root)
     };
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
-    deferred.finish();
+    // An unconfirmed revocation quarantines the frames instead of recycling them.
+    let completed = deferred.finish();
+    if !completed {
+        crate::kprintln!(
+            "unmap: revocation unconfirmed pid={} quarantined={} ranges={}",
+            target.id,
+            crate::memory::uspace::quarantined_frames(),
+            crate::memory::uspace::quarantined_ranges()
+        );
+    }
     if let Some((start, end)) = flush {
         // Alias pages outside the unmapped range were revoked too; the deferred flush only
         // covered this range.
-        let _ = crate::sched::smp::shootdown::flush_range(start, end.saturating_sub(start));
+        let _ = crate::sched::smp::shootdown::flush_range_for_root(
+            root,
+            start,
+            end.saturating_sub(start),
+        );
     }
     crate::syscall::futex::remove_private_range(target.id, addr, addr.saturating_add(len));
     if let Some((object, start, end)) = shared_range {
@@ -303,6 +317,8 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;
     }
+    // The mapping is gone, but an unconfirmed revocation must not be reported as success.
+    crate::memory::protect_complete::unmap_result(completed)?;
     Ok(0)
 }
 
@@ -324,15 +340,21 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     validate_range(addr, len)?;
-    let (dirty, flush) = {
+    let (dirty, flush, root) = {
         let mut guard = target.address_space.lock();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
-        address_space.collect_pager_writeback(addr, len)
+        let root = address_space.root().0;
+        let (dirty, flush) = address_space.collect_pager_writeback(addr, len);
+        (dirty, flush, root)
     };
     // C18: the address-space lock is released before the pager IPC wait. The write-protect is
-    // published to every CPU before the pager reads the frame.
+    // published to every CPU that can hold the root before the pager reads the frame.
     if let Some((start, end)) = flush {
-        let _ = crate::sched::smp::shootdown::flush_range(start, end.saturating_sub(start));
+        let _ = crate::sched::smp::shootdown::flush_range_for_root(
+            root,
+            start,
+            end.saturating_sub(start),
+        );
     }
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;

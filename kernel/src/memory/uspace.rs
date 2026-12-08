@@ -10,6 +10,8 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
 use raven_abi::layout::aarch64::{USER_END, USER_MIN};
@@ -182,27 +184,72 @@ pub struct UserAddressSpace {
 pub struct UnmapDeferred {
     start: u64,
     len: u64,
+    root: u64,
     frames: Vec<u64>,
+}
+
+/// Frames whose cross-CPU revocation was never confirmed.
+///
+/// A failed shootdown means the local and remote TLBs may still translate the range, so the
+/// frames must not return to the allocator. They stay here for the lifetime of the kernel and
+/// are exposed through [`quarantined_frames`] and [`quarantined_ranges`]; this is a deliberate
+/// fail-stop for the affected frames, not a retry counter. No policy can prove the stale entry
+/// is gone without a successful invalidation of the same range.
+static QUARANTINE: spin::Mutex<Vec<u64>> = spin::Mutex::new(Vec::new());
+static QUARANTINED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static QUARANTINED_RANGES: AtomicU64 = AtomicU64::new(0);
+
+/// Number of frames retained because a revocation was unconfirmed.
+pub fn quarantined_frames() -> u64 {
+    QUARANTINED_FRAMES.load(Ordering::Acquire)
+}
+
+/// Number of unmaps that ended in quarantine.
+pub fn quarantined_ranges() -> u64 {
+    QUARANTINED_RANGES.load(Ordering::Acquire)
+}
+
+fn quarantine(frames: Vec<u64>) {
+    if frames.is_empty() {
+        return;
+    }
+    let count = frames.len() as u64;
+    QUARANTINE.lock().extend(frames);
+    QUARANTINED_FRAMES.fetch_add(count, Ordering::AcqRel);
+    QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
 }
 
 impl UnmapDeferred {
     /// Flush every remote TLB, then recycle the frames that were owned by the mapping.
     ///
-    /// Returns false when a remote CPU timed out; in that case the frames are deliberately
-    /// leaked rather than recycled under a potentially stale translation.
+    /// Returns false when the invalidation was not confirmed; the frames are then quarantined
+    /// rather than recycled under a possibly stale translation, and the caller must report the
+    /// failure. Release happens only after the acknowledgement of the exact target set whose TLB
+    /// could hold the range.
     pub fn finish(self) -> bool {
-        let flushed = crate::sched::smp::shootdown::flush_range(self.start, self.len);
-        if flushed {
-            for physical in self.frames {
-                let physical = frame::PhysAddr(physical);
-                if frame::is_shared(physical) {
-                    frame::release_shared(physical);
-                } else if !defer_pinned_free(physical.0) {
-                    let _ = frame::free_frame(physical);
+        let Self {
+            start,
+            len,
+            root,
+            frames,
+        } = self;
+        let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
+        match crate::memory::protect_complete::unmap_disposition(completed) {
+            crate::memory::protect_complete::FrameDisposition::Release => {
+                for physical in frames {
+                    let physical = frame::PhysAddr(physical);
+                    if frame::is_shared(physical) {
+                        frame::release_shared(physical);
+                    } else if !defer_pinned_free(physical.0) {
+                        let _ = frame::free_frame(physical);
+                    }
                 }
             }
+            crate::memory::protect_complete::FrameDisposition::Quarantine => {
+                quarantine(frames);
+            }
         }
-        flushed
+        completed
     }
 }
 
@@ -210,6 +257,7 @@ impl UnmapDeferred {
 pub struct ProtectDeferred {
     start: u64,
     len: u64,
+    root: u64,
 }
 
 impl ProtectDeferred {
@@ -219,7 +267,8 @@ impl ProtectDeferred {
     /// tree already hold the new protection; a failed completion is reported, not hidden and not
     /// rolled back, because undoing it would need a second shootdown that can fail the same way.
     pub fn finish(self) -> Result<(), Errno> {
-        let completed = crate::sched::smp::shootdown::flush_range(self.start, self.len);
+        let completed =
+            crate::sched::smp::shootdown::flush_range_for_root(self.root, self.start, self.len);
         crate::memory::protect_complete::protect_result(completed)
     }
 }
@@ -793,7 +842,11 @@ impl UserAddressSpace {
             shared: false,
         });
         self.bump_generation();
-        Ok(ProtectDeferred { start, len })
+        Ok(ProtectDeferred {
+            start,
+            len,
+            root: self.root().0,
+        })
     }
 
     /// Read `out.len()` bytes at `address` from this address space's present pages.
@@ -906,6 +959,9 @@ impl UserAddressSpace {
             .iter()
             .map(|mapping| (mapping.start, mapping.len))
             .collect();
+        // The parent's root is the one whose remote translations the write-protect changes;
+        // capture it before the mapper borrows the address space.
+        let parent_root = source.root().0;
         // Install the object side table before mapping any page: a later failure drops this
         // address space and `free_user_frames` must be able to tell object-owned pages from
         // private copies even when only part of the clone was built.
@@ -1031,7 +1087,11 @@ impl UserAddressSpace {
                 page = page.saturating_add(1);
             }
             if parent_changed {
-                let _ = crate::sched::smp::shootdown::flush_range(vma.start(), vma.len());
+                let _ = crate::sched::smp::shootdown::flush_range_for_root(
+                    parent_root,
+                    vma.start(),
+                    vma.len(),
+                );
             }
             self.inherit.push(InheritRange {
                 start: vma.start(),
@@ -1342,6 +1402,7 @@ impl UserAddressSpace {
         Ok(UnmapDeferred {
             start,
             len,
+            root: self.root().0,
             frames: to_free,
         })
     }
@@ -1444,7 +1505,11 @@ impl UserAddressSpace {
         }
         self.vmas.protect(start, len, new_prot).map_err(vma_errno)?;
         self.bump_generation();
-        Ok(ProtectDeferred { start, len })
+        Ok(ProtectDeferred {
+            start,
+            len,
+            root: self.root().0,
+        })
     }
 
     /// Handle a user page fault at `cr2`.
@@ -1458,7 +1523,8 @@ impl UserAddressSpace {
     #[cfg(target_arch = "x86_64")] // The address-space selftest is the only lock-free caller.
     pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
         if let Some((start, len)) = self.resolve_fault(cr2, write)?.0 {
-            let _ = crate::sched::smp::shootdown::flush_range(start, len);
+            let root = self.root().0;
+            let _ = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
         }
         Ok(())
     }
@@ -2222,6 +2288,9 @@ pub unsafe fn activate_user_root(root: u64, asid: u16) {
                 options(nostack, preserves_flags),
             );
         }
+        // A shootdown for this root must target this CPU from now on; the CR3 reload has
+        // already dropped the old root's non-global entries.
+        crate::sched::context::publish_user_root(root);
     }
     #[cfg(target_arch = "aarch64")]
     {
@@ -2262,4 +2331,5 @@ unsafe fn activate_root(root: u64) {
             options(nostack, preserves_flags),
         );
     }
+    crate::sched::context::publish_user_root(root);
 }

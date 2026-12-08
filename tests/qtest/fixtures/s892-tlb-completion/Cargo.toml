@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "s892-tlb-completion-conformance"
+version = "0.1.0"
+description = "Host conformance test for the kernel TLB completion and ASID ownership contract."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+# Standalone package: built directly, not as a root-workspace member.
+[workspace]
+
+[lib]
+name = "s892_tlb_completion"
+path = "src/lib.rs"
+
+[[bin]]
+name = "s892-tlb-init"
+path = "src/bin/init.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

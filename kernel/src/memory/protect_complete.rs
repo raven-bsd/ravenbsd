@@ -1,20 +1,67 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Public result of the deferred `protect` TLB shootdown.
+//! Completion policy for deferred TLB work and address-space identity.
 //!
-//! `protect` applies the page-table and VMA change under the address-space mutex and then issues
-//! [`crate::sched::smp::shootdown::flush_range`] after the mutex is dropped. On aarch64 the flush
-//! reports `false` when a remote CPU cannot take the SGI or does not acknowledge inside the hold
-//! bound, so the cross-CPU completion is not confirmed. The public syscall result must agree with
-//! that completion and must never report success for an unconfirmed shootdown.
+//! `unmap` and `protect` change the page tables under the address-space mutex and issue the
+//! cross-CPU invalidation after the mutex is dropped. This module holds the pure decisions that
+//! both architecture paths apply, so the failure policy can be tested on the host:
 //!
-//! The page tables and the VMA tree already carry the new protection when the flush fails.
-//! Undoing them would need a second shootdown that can fail the same way, so the change is not
-//! rolled back: the caller gets a retryable error and may repeat `protect`, which reapplies the
-//! same protection and publishes a fresh flush.
+//! * [`TlbWait`] bounds the acknowledgement wait. A target that never answers must produce a
+//!   terminal failure after the release deadline; the wait is never unbounded.
+//! * [`FrameDisposition`] says what happens to the frames of a removed range. An unconfirmed
+//!   revocation never returns them to the allocator; they are quarantined and accounted instead.
+//! * [`targets_cpu`] selects the CPUs that can still hold a translation of the changed root.
+//! * [`AsidTable`] gives each address-space root a generation-owned ASID, retains the ASIDs of
+//!   CPUs that are still running the root across a rollover, and reclaims the rest only after the
+//!   rollover invalidation (OpenBSD `sys/arch/arm64/arm64/pmap.c` `pmap_find_asid`,
+//!   `pmap_rollover_asid`, `pmap_allocate_asid`, `pmap_free_asid`; ISC, mechanics only, no paired
+//!   ASIDs and no random search).
+//!
+//! The aarch64 and x86-64 code in `sched`, `smp` and `memory::uspace` calls these decisions; the
+//! host tests in `protect_complete_ut.rs` compile this module directly.
+
+// The x86-64 build compiles the shared contract but has no ASID field, so the aarch64 half is
+// unreferenced there; the aarch64 kernel and the host tests use it.
+#![cfg_attr(target_arch = "x86_64", allow(dead_code))]
 
 use raven_abi::errno::Errno;
+
+/// Number of architectural ASIDs in the 8-bit `TTBR0_EL1.ASID` field.
+pub const ASID_COUNT: usize = 256;
+
+/// A bounded cross-CPU invalidation wait.
+///
+/// `start` is the monotonic time the request was published, `diagnostic_ns` is the delay after
+/// which a still-silent target is reported, and `hold_ns` is the release bound after which the
+/// caller stops waiting and reports an unconfirmed completion.
+#[derive(Clone, Copy, Debug)]
+pub struct TlbWait {
+    start: u64,
+    diagnostic_ns: u64,
+    release_ns: u64,
+}
+
+impl TlbWait {
+    /// Start a wait at `start`.
+    pub const fn new(start: u64, diagnostic_ns: u64, release_ns: u64) -> Self {
+        Self {
+            start,
+            diagnostic_ns,
+            release_ns,
+        }
+    }
+
+    /// Whether the diagnostic deadline has passed.
+    pub fn past_diagnostic(&self, now: u64) -> bool {
+        now.saturating_sub(self.start) >= self.diagnostic_ns
+    }
+
+    /// Whether the release bound has passed and the wait must fail terminally.
+    pub fn released(&self, now: u64) -> bool {
+        now.saturating_sub(self.start) >= self.release_ns
+    }
+}
 
 /// The public result of a `protect` whose shootdown completion is `completed`.
 ///
@@ -26,6 +73,210 @@ pub fn protect_result(completed: bool) -> Result<(), Errno> {
         Ok(())
     } else {
         Err(Errno::EAGAIN)
+    }
+}
+
+/// What may happen to the frames of a removed range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameDisposition {
+    /// The invalidation completed; the frames may be returned to the allocator.
+    Release,
+    /// The invalidation is unconfirmed; the frames must not be reused.
+    Quarantine,
+}
+
+/// The frames of a removed range may be released only after a confirmed invalidation.
+pub fn unmap_disposition(completed: bool) -> FrameDisposition {
+    if completed {
+        FrameDisposition::Release
+    } else {
+        FrameDisposition::Quarantine
+    }
+}
+
+/// The public result of a `unmap` whose shootdown completion is `completed`.
+///
+/// `EAGAIN` is retryable and means the mapping is gone but the cross-CPU revocation is
+/// unconfirmed, matching the `protect` completion contract.
+pub fn unmap_result(completed: bool) -> Result<(), Errno> {
+    if completed {
+        Ok(())
+    } else {
+        Err(Errno::EAGAIN)
+    }
+}
+
+/// Whether a remote CPU must receive the invalidation.
+///
+/// When `known_root` is false the caller does not know which address space the range belongs to
+/// and every other online CPU is targeted. Otherwise only a CPU whose published root equals the
+/// changed `root` can hold a translation of it (FreeBSD `mp_machdep.c`
+/// `smp_targeted_tlb_shootdown_native` copies `pmap_invalidate_cpu_mask(pmap)`).
+pub fn targets_cpu(known_root: bool, root: u64, cpu_root: u64, is_self: bool) -> bool {
+    if is_self {
+        return false;
+    }
+    !known_root || root == cpu_root
+}
+
+/// A generation-owned ASID assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AsidLease {
+    /// The 8-bit ASID written into `TTBR0_EL1`.
+    pub asid: u8,
+    /// The allocator generation that owns the ASID.
+    pub generation: u64,
+}
+
+/// The result of asking for an ASID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AsidAssignment {
+    /// The lease for the root.
+    pub lease: AsidLease,
+    /// True when the allocator rolled over; the caller must invalidate every TLB entry before it
+    /// installs the new lease.
+    pub rolled: bool,
+}
+
+/// Per-root ASID ownership table.
+///
+/// `used` is the allocation bitmap, `roots` names the address-space root that owns each ASID in
+/// the current generation, and `next` round-robins the search so a just-freed ASID is not handed
+/// back immediately. The table is not self-synchronising; the caller holds one lock around
+/// [`AsidTable::assign`] and the TLB invalidation a rollover requires.
+#[derive(Clone)]
+pub struct AsidTable {
+    used: [u64; ASID_COUNT / 64],
+    roots: [u64; ASID_COUNT],
+    generation: u64,
+    next: u8,
+}
+
+impl AsidTable {
+    /// An empty table. ASID 0 is reserved for the kernel's empty user root.
+    pub const fn new() -> Self {
+        let mut used = [0u64; ASID_COUNT / 64];
+        used[0] = 1;
+        Self {
+            used,
+            roots: [0; ASID_COUNT],
+            generation: 1,
+            next: 1,
+        }
+    }
+
+    /// The ASID for `root`, allocating or rolling over as needed.
+    ///
+    /// `active` lists the ASIDs currently installed on online CPUs. A rollover retains exactly
+    /// those ASIDs in the new generation and reclaims every other ASID after the invalidation
+    /// the caller performs for `rolled == true`.
+    pub fn assign(&mut self, root: u64, active: &[u8]) -> AsidAssignment {
+        if root == 0 {
+            return AsidAssignment {
+                lease: AsidLease {
+                    asid: 0,
+                    generation: self.generation,
+                },
+                rolled: false,
+            };
+        }
+        let mut asid = 0usize;
+        while asid < ASID_COUNT {
+            if self.is_used(asid) && self.root_of(asid) == root {
+                return AsidAssignment {
+                    lease: AsidLease {
+                        asid: asid as u8,
+                        generation: self.generation,
+                    },
+                    rolled: false,
+                };
+            }
+            asid = asid.saturating_add(1);
+        }
+        if let Some(free) = self.find_free() {
+            return AsidAssignment {
+                lease: self.take_free(free, root),
+                rolled: false,
+            };
+        }
+        self.rollover(active);
+        let free = self.find_free().unwrap_or(1);
+        AsidAssignment {
+            lease: self.take_free(free, root),
+            rolled: true,
+        }
+    }
+
+    /// Start a new generation, retaining the ASIDs of CPUs that still run their root.
+    ///
+    /// Every other ASID is free again only after the caller broadcasts the TLB invalidation that
+    /// `rolled == true` requires: the hardware may still hold an entry for it at a CPU that is
+    /// not currently running the root.
+    fn rollover(&mut self, active: &[u8]) {
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.used = [0; ASID_COUNT / 64];
+        self.set_used(0, true);
+        for asid in active {
+            let value = usize::from(*asid);
+            if value != 0 && value < ASID_COUNT && self.root_of(value) != 0 {
+                self.set_used(value, true);
+            }
+        }
+        self.next = 1;
+    }
+
+    fn root_of(&self, asid: usize) -> u64 {
+        self.roots.get(asid).copied().unwrap_or(0)
+    }
+
+    fn is_used(&self, asid: usize) -> bool {
+        let bit = asid % 64;
+        self.used
+            .get(asid / 64)
+            .is_some_and(|word| word & (1u64 << bit) != 0)
+    }
+
+    fn set_used(&mut self, asid: usize, used: bool) {
+        let bit = asid % 64;
+        let mask = 1u64 << bit;
+        if let Some(word) = self.used.get_mut(asid / 64) {
+            if used {
+                *word |= mask;
+            } else {
+                *word &= !mask;
+            }
+        }
+    }
+
+    fn find_free(&self) -> Option<usize> {
+        let start = usize::from(self.next).min(ASID_COUNT.saturating_sub(1));
+        let mut step = 0usize;
+        while step < ASID_COUNT {
+            let asid = start.saturating_add(step) % ASID_COUNT;
+            if !self.is_used(asid) {
+                return Some(asid);
+            }
+            step = step.saturating_add(1);
+        }
+        None
+    }
+
+    fn take_free(&mut self, asid: usize, root: u64) -> AsidLease {
+        self.set_used(asid, true);
+        if let Some(slot) = self.roots.get_mut(asid) {
+            *slot = root;
+        }
+        self.next = (asid.saturating_add(1) % ASID_COUNT) as u8;
+        AsidLease {
+            asid: asid as u8,
+            generation: self.generation,
+        }
+    }
+}
+
+impl Default for AsidTable {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

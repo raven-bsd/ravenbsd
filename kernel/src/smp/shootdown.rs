@@ -19,12 +19,18 @@
 //!   shooter waits with interrupts enabled, so a target that is spinning on an address-space
 //!   lock can still take the TLB IPI. The guard masks interrupts only while publishing/clearing
 //!   the active request and restores the caller's original IF on drop.
-//! * Every online target must acknowledge before the shooter proceeds. The NMI is the fast path
-//!   for a target in an IF=0 section; a fixed TLB IPI is sent with it and stays pending in the
-//!   target's local APIC if the NMI is blocked or lost, so a lost NMI cannot lose the
-//!   invalidation. The 100 ms deadline is diagnostic only: a late acknowledgement is still
-//!   waited for and the pending sequence is not cleared. The `s34-tlb-fail` fault injection
-//!   keeps the historical bounded-timeout failure path for its mutation test.
+//! * A CPU is a target only while its published CR3 names the changed root: FreeBSD
+//!   `sys/amd64/amd64/mp_machdep.c::smp_targeted_tlb_shootdown_native` copies the pmap's active
+//!   CPU mask before it signals. The local CPU is always flushed; a CPU that later switches to
+//!   another root drops its old non-global entries in the `mov cr3` itself.
+//! * Every target must acknowledge before the shooter proceeds. The NMI is the fast path for a
+//!   target in an IF=0 section; a fixed TLB IPI is sent with it and stays pending in the target's
+//!   local APIC if the NMI is blocked or lost, so a lost NMI cannot lose the invalidation. The
+//!   100 ms deadline is diagnostic: a late acknowledgement inside the hold bound is still
+//!   accepted. After the hold bound the request fails terminally and returns `false`; the target
+//!   sequence stays published so a late IPI still invalidates. A timeout is never permission to
+//!   reuse the frames. The `s34-tlb-fail` fault injection keeps the historical bounded-timeout
+//!   failure path for its mutation test.
 //!
 //! Memory ordering: the shooter stores the range and the per-CPU pending sequence with
 //! `SeqCst` before sending the IPI; the handler loads the pending sequence and the range with
@@ -51,10 +57,22 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch::x86_64::{ap_start, ipi};
 use crate::kprintln;
+use crate::memory::protect_complete::{TlbWait, targets_cpu};
 use crate::sched::smp::percpu;
 use crate::time;
 
 use super::MAX_CPUS;
+
+/// Diagnostic acknowledgement delay: a still-silent target is reported once.
+const STALL_REPORT_NS: u64 = 100_000_000;
+/// How long a shooter waits for a target before it fails terminally.
+///
+/// The bound matches the aarch64 hold bound. It is far above every resolved late
+/// acknowledgement in the recorded runs while a target that cannot take the delivery never
+/// answers at all; the caller then keeps the frames instead of reusing them.
+const ACK_HOLD_NS: u64 = 1_000_000_000;
+/// Remote CPUs targeted by every shootdown (self-test and accounting).
+static TARGETS: AtomicU64 = AtomicU64::new(0);
 
 /// One active shootdown. The shooter waits for it with interrupts enabled.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -146,12 +164,21 @@ fn acked(cpu: usize, sequence: u64) -> bool {
     ACKED[cpu].load(Ordering::SeqCst) == sequence || LAST[cpu].load(Ordering::SeqCst) == sequence
 }
 
-/// Invalidate `addr..addr + len` on every online CPU.
+/// Invalidate `addr..addr + len` on every online CPU, without a known root.
 ///
-/// The local CPU is flushed unconditionally; remote CPUs receive one IPI and acknowledge after
-/// executing the invalidation. A missing acknowledgement is reported and does not hang the
-/// system forever.
+/// Used for a kernel mapping change or a caller that does not own the address space; every
+/// online CPU is a candidate because the range cannot be attributed to one root.
 pub fn flush_range(addr: u64, len: u64) -> bool {
+    flush_range_for_root(0, addr, len)
+}
+
+/// Invalidate `addr..addr + len` in the address space rooted at `root`.
+///
+/// The local CPU is flushed unconditionally; a remote CPU receives one IPI only when its
+/// published CR3 names `root`, and acknowledges after executing the invalidation. A target that
+/// still has not acknowledged at the hold bound makes the call return `false`; the caller then
+/// keeps the frames instead of reusing them.
+pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     debug_assert!(
         !percpu::unmap_lock_held(),
         "TLB shootdown while holding the address-space lock"
@@ -170,13 +197,25 @@ pub fn flush_range(addr: u64, len: u64) -> bool {
     let inject = INJECT_FAILURE.swap(0, Ordering::AcqRel) != 0;
     let ack_order = INJECT_ACK_ORDER.swap(false, Ordering::AcqRel);
     let start = time::now_ns();
+    let wait = TlbWait::new(start, STALL_REPORT_NS, ACK_HOLD_NS);
     let sequence = SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
     ADDRESS.store(addr, Ordering::SeqCst);
     LENGTH.store(len, Ordering::SeqCst);
 
+    let known_root = root != 0;
+    let mut targeted = [false; MAX_CPUS];
     let mut cpu = 0usize;
     while cpu < online {
-        if cpu != me {
+        let target = targets_cpu(
+            known_root,
+            root,
+            crate::sched::context::published_user_root(cpu),
+            cpu == me,
+        );
+        if let Some(slot) = targeted.get_mut(cpu) {
+            *slot = target;
+        }
+        if target {
             ACKED[cpu].store(0, Ordering::SeqCst);
             PENDING[cpu].store(sequence, Ordering::SeqCst);
         }
@@ -184,9 +223,11 @@ pub fn flush_range(addr: u64, len: u64) -> bool {
     }
     let mut skipped = false;
     let mut ack_order_armed = false;
+    let mut targeted_count = 0u64;
     cpu = 0;
     while cpu < online {
-        if cpu != me {
+        if targeted.get(cpu).copied().unwrap_or(false) {
+            targeted_count = targeted_count.saturating_add(1);
             if inject && !skipped {
                 skipped = true;
             } else {
@@ -205,18 +246,18 @@ pub fn flush_range(addr: u64, len: u64) -> bool {
         }
         cpu = cpu.saturating_add(1);
     }
+    TARGETS.fetch_add(targeted_count, Ordering::SeqCst);
 
     // The caller may be inside a syscall or page fault with IF clear. Re-enable interrupts only
     // while waiting so a target that is spinning on the address-space lock can still take the
     // IPI. `ActiveGuard::drop` restores the caller's original IF.
-    let deadline = start.saturating_add(100_000_000);
     ap_start::enable_local_interrupts();
     let mut all_acked = true;
     let mut warned = false;
     let mut ack_order_stalled = false;
     cpu = 0;
     while cpu < online {
-        if cpu != me {
+        if targeted.get(cpu).copied().unwrap_or(false) {
             loop {
                 if acked(cpu, sequence) {
                     break;
@@ -227,12 +268,15 @@ pub fn flush_range(addr: u64, len: u64) -> bool {
                     // stall is past the deadline; the target's delayed ack lands during it.
                     ack_order_stalled = true;
                     kprintln!("smp: tlb shootdown ack-order stall cpu={cpu} seq={sequence}");
-                    let until = deadline.saturating_add(ACK_ORDER_STALL_NS);
+                    let until = start
+                        .saturating_add(STALL_REPORT_NS)
+                        .saturating_add(ACK_ORDER_STALL_NS);
                     while time::now_ns() < until {
                         core::hint::spin_loop();
                     }
                 }
-                if time::now_ns() > deadline {
+                let now = time::now_ns();
+                if wait.past_diagnostic(now) {
                     // The target may have acknowledged between the loop condition and this
                     // clock read; re-read before reporting a delay or a timeout.
                     if acked(cpu, sequence) {
@@ -248,11 +292,22 @@ pub fn flush_range(addr: u64, len: u64) -> bool {
                         break;
                     }
                     if !warned {
-                        // Still waiting: the target has not acknowledged within the diagnostic
-                        // window. Keep the request published and do not proceed without the ack.
+                        // Still waiting: keep the request published and do not proceed without
+                        // the acknowledgement.
                         report_stall("ack delay", cpu, sequence, start);
                         warned = true;
                     }
+                }
+                if wait.released(now) {
+                    if acked(cpu, sequence) {
+                        break;
+                    }
+                    // Terminal failure: the target never acknowledged inside the hold bound.
+                    // The pending sequence stays published so a late delivery still invalidates
+                    // its TLB; the caller must not reuse the frames.
+                    report_stall("release", cpu, sequence, start);
+                    all_acked = false;
+                    break;
                 }
                 core::hint::spin_loop();
             }
@@ -276,9 +331,10 @@ fn report_stall(kind: &str, cpu: usize, sequence: u64, start: u64) {
     let now = time::now_ns();
     let ack_time = LAST_TIME[cpu].load(Ordering::SeqCst);
     kprintln!(
-        "smp: tlb shootdown {kind} on cpu {cpu} seq={sequence} last={} flushes={} state={state} syscall={in_syscall} pf={page_fault} pfp={page_fault_phase} wq={wait_phase} nr={syscall_number:#x} user_if={} irq_age_ms={} state_age_ms={} ack_after_ms={} ack_age_ms={}",
+        "smp: tlb shootdown {kind} on cpu {cpu} seq={sequence} last={} flushes={} targets={} state={state} syscall={in_syscall} pf={page_fault} pfp={page_fault_phase} wq={wait_phase} nr={syscall_number:#x} user_if={} irq_age_ms={} state_age_ms={} ack_after_ms={} ack_age_ms={}",
         LAST[cpu].load(Ordering::SeqCst),
         flush_count(cpu),
+        target_count(),
         (user_flags >> 9) & 1,
         now.saturating_sub(last_irq) / 1_000_000,
         now.saturating_sub(last_state) / 1_000_000,
@@ -321,4 +377,9 @@ pub fn flush_count(cpu: usize) -> u64 {
         .get(cpu)
         .map(|counter| counter.load(Ordering::Relaxed))
         .unwrap_or(0)
+}
+
+/// Number of remote CPUs targeted by every shootdown (delivery accounting).
+pub fn target_count() -> u64 {
+    TARGETS.load(Ordering::Relaxed)
 }
