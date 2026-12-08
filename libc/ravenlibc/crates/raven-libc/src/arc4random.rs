@@ -9,7 +9,11 @@
 //! (OpenBSD `arc4random.c`).
 
 #[cfg(target_os = "none")]
+use core::cell::UnsafeCell;
+#[cfg(target_os = "none")]
 use core::ffi::c_void;
+#[cfg(target_os = "none")]
+use core::sync::atomic::AtomicBool;
 #[cfg(any(target_os = "none", test))]
 use core::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
@@ -27,9 +31,6 @@ use raven_libc_thread::raw::SysKernel;
 use raven_libc_thread::sync::lock;
 #[cfg(any(target_os = "none", test))]
 use raven_libc_thread::sync::rank;
-
-#[cfg(target_os = "none")]
-use crate::personality_common::Global;
 
 /// A successful platform read is strong only when the platform did not mark the source weak.
 pub(crate) fn strong_entropy(read_ok: bool, weak: bool) -> bool {
@@ -77,8 +78,55 @@ impl RandPlatform for ShellRandPlatform {
     }
 }
 
+/// The process generator state and its normal-path access lock.
+///
+/// This replaces the generic [`crate::personality_common::Global`] cell because the fork child
+/// must wipe the inherited state without taking a lock that a vanished parent thread may have
+/// owned: the generic cell spins on its own word before the closure runs (NetBSD
+/// `arc4random_atfork_child` re-initialises the generator lock rather than waiting).
 #[cfg(target_os = "none")]
-static STATE: Global<Arc4Random> = Global::new(Arc4Random::new());
+struct StateCell {
+    locked: AtomicBool,
+    value: UnsafeCell<Arc4Random>,
+}
+
+// SAFETY: `with` holds `locked` for the whole closure and the value never moves; `reset_child`
+// runs in the one-threaded fork child, before any other child thread can exist.
+#[cfg(target_os = "none")]
+unsafe impl Sync for StateCell {}
+
+#[cfg(target_os = "none")]
+impl StateCell {
+    const fn new() -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            value: UnsafeCell::new(Arc4Random::new()),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Arc4Random) -> R) -> R {
+        while self.locked.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        // SAFETY: the spin word gives this closure the only live reference for its duration.
+        let value = unsafe { &mut *self.value.get() };
+        let result = f(value);
+        self.locked.store(false, Ordering::Release);
+        result
+    }
+
+    /// Wipe the inherited generator in the fork child, ignoring a normal-path lock word that
+    /// only a vanished parent thread could have held.
+    fn reset_child<R>(&self, f: impl FnOnce(&mut Arc4Random) -> R) -> R {
+        self.locked.store(false, Ordering::Release);
+        // SAFETY: the fork child has one thread and this is its first generator access.
+        let value = unsafe { &mut *self.value.get() };
+        f(value)
+    }
+}
+
+#[cfg(target_os = "none")]
+static STATE: StateCell = StateCell::new();
 
 /// The state lock, registered with the fork lock registry so the child repairs it.
 #[cfg(any(target_os = "none", test))]
@@ -146,7 +194,7 @@ fn settle_gate_after_fork() {
 #[cfg(target_os = "none")]
 pub(crate) fn reset_after_fork() {
     settle_gate_after_fork();
-    with_state(|state| state.postfork_child());
+    STATE.reset_child(|state| state.postfork_child());
 }
 
 /// `arc4random`.
