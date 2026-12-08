@@ -45,7 +45,7 @@ impl PageProvider for Pages {
                 0,
                 0,
                 4096,
-                u32::from(raven_abi::types::prot::READ | raven_abi::types::prot::WRITE),
+                (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u32,
                 0,
             );
             let mut line = [0u8; 32];
