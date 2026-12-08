@@ -47,25 +47,72 @@ fn build_brush_accepts_the_check_only_flag() {
 }
 
 #[test]
-fn aarch64_and_x86_select_their_brush_linker_scripts() {
-    let aarch64 = linker_for(Arch::Aarch64).unwrap();
-    assert!(aarch64.ends_with("xtask/brush-aarch64.ld"), "{aarch64:?}");
-    let x86 = linker_for(Arch::X86_64).unwrap();
-    assert!(x86.ends_with("xtask/brush-x86_64.ld"), "{x86:?}");
-    assert!(linker_for(Arch::Riscv64).is_none());
+fn brush_link_plan_selects_each_arch_dynamic_sysroot() {
+    let root = Path::new("/repo");
+    let x86 = link_plan(root, Arch::X86_64);
+    assert!(x86.contains("-C code-model=small"), "{x86}");
+    assert!(x86.contains("build/x86_64/sysroot/lib"), "{x86}");
+    let aarch64 = link_plan(root, Arch::Aarch64);
+    assert!(aarch64.contains("link-arg=notext"), "{aarch64}");
+    assert!(aarch64.contains("build/aarch64/sysroot/lib"), "{aarch64}");
 }
 
 #[test]
-fn a_missing_linker_script_fails_instead_of_using_lld_defaults() {
-    let dir = std::env::temp_dir().join(format!("raven-brush-k169-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let error = selected_linker(&dir, Arch::Aarch64).unwrap_err();
-    assert!(
-        error.to_string().contains("missing brush linker script"),
-        "{error}"
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+fn brush_link_plan_does_not_use_a_linker_script() {
+    let root = Path::new("/repo");
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        let plan = link_plan(root, arch);
+        assert!(!plan.contains("link-arg=-T"), "{arch:?}: {plan}");
+        assert!(plan.contains("rust-lld-dynamic.sh"), "{arch:?}: {plan}");
+    }
+}
+
+#[test]
+fn brush_link_plan_is_dynamic_for_every_supported_arch() {
+    let root = Path::new("/repo");
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        let plan = link_plan(root, arch);
+        assert!(plan.contains("-C relocation-model=pic"), "{arch:?}: {plan}");
+        assert!(plan.contains("link-arg=-pie"), "{arch:?}: {plan}");
+        assert!(plan.contains("link-arg=-Bdynamic"), "{arch:?}: {plan}");
+        assert!(
+            plan.contains("link-arg=/libexec/ld-elf.so.1"),
+            "{arch:?}: {plan}"
+        );
+        // The shared dynamic userland recipe selects the PIE startup and libc.so.1.
+        assert!(plan.contains("rust-lld-dynamic.sh"), "{arch:?}: {plan}");
+        assert!(plan.contains("link-arg=-lc"), "{arch:?}: {plan}");
+        assert!(
+            plan.contains(&format!("build/{}/sysroot/lib", arch.as_str())),
+            "{arch:?}: {plan}"
+        );
+        assert!(
+            !plan.contains("relocation-model=static"),
+            "{arch:?}: {plan}"
+        );
+        for static_input in [
+            "/crt1.o",
+            "/crti.o",
+            "/crtn.o",
+            "/libc.a",
+            "brush-x86_64.ld",
+            "brush-aarch64.ld",
+        ] {
+            assert!(
+                !plan.contains(static_input),
+                "{arch:?} must not link {static_input}: {plan}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_linker_script_is_not_required() {
+    // The dynamic recipe never falls back to an lld-default link script: it uses the shared
+    // user linker wrapper, so a checkout without xtask/brush-*.ld still has a complete plan.
+    let plan = link_plan(Path::new("/repo"), Arch::Aarch64);
+    assert!(!plan.contains("brush-aarch64.ld"), "{plan}");
+    assert!(plan.contains("rust-lld-dynamic.sh"), "{plan}");
 }
 
 #[test]

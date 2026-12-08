@@ -810,7 +810,7 @@ fn write_i64(data: &mut [u8], offset: usize, value: i64) -> Option<()> {
 /// (`DigestError::TextRel`). The relocations are in the read-only data segment, not code, so
 /// marking that segment `R|W` (the text segment stays `R|E`) removes the text-relocation
 /// condition without weakening the loader's W^X or genuine-textrel checks.
-fn patch_aarch64_textrel(path: &Path) -> Result<()> {
+pub(crate) fn patch_aarch64_textrel(path: &Path) -> Result<()> {
     let mut data = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     if data.len() < 64 || data.get(..4) != Some(b"\x7fELF") {
         return Ok(());

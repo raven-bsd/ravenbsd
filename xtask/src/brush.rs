@@ -5,8 +5,9 @@
 //!
 //! brush lives in its own workspace under `userland/brush`, so it is not a
 //! member of the root workspace and cannot use `build::run`. This module owns
-//! the small amount of glue: the RavenBSD target triple, the static-PIE CRT and
-//! libc link arguments, the artifact staging path and the qtest case alias.
+//! the small amount of glue: the RavenBSD target triple, the dynamic PIE link
+//! arguments shared with the rest of userland, the artifact staging path and the
+//! qtest case alias.
 
 use std::path::{Path, PathBuf};
 
@@ -88,28 +89,24 @@ fn parse_build(args: &[String]) -> Result<BuildOptions> {
     })
 }
 
-/// The link script selected for one architecture.
+/// The RUSTFLAGS link plan for one architecture.
 ///
-/// RISC-V has no brush build today; it keeps the old lld-default behavior.
-fn linker_for(arch: Arch) -> Option<PathBuf> {
-    match arch {
-        Arch::X86_64 | Arch::Aarch64 => {
-            Some(PathBuf::from(format!("xtask/brush-{}.ld", arch.as_str())))
-        }
-        Arch::Riscv64 => None,
-    }
-}
-
-/// Resolve the selected script and require it before cargo runs.
-fn selected_linker(root: &Path, arch: Arch) -> Result<Option<PathBuf>> {
-    let Some(relative) = linker_for(arch) else {
-        return Ok(None);
-    };
-    let path = root.join(relative);
-    if !path.is_file() {
-        bail!("missing brush linker script: {}", path.display());
-    }
-    Ok(Some(path))
+/// Brush is a std program; the other dynamic userland programs are `no_std` and enter through
+/// `raven-rt`, so they supply their own `_start`. A std binary keeps the C startup handoff, which
+/// for a PIE is the libc pack's `Scrt1.o` (FreeBSD `lib/csu/*/Scrt1.S` behaviour: `_start` ->
+/// `__raven_libc_start`). Every other flag comes from the shared dynamic user recipe in
+/// `build::rustflags_for`, so no per-arch linker flag is invented here. The RavenBSD target
+/// defaults to `crt-static`; disabling that feature is what makes rustc emit the dynamic PIE
+/// link instead of `--no-dynamic-linker`.
+fn link_plan(root: &Path, arch: Arch) -> String {
+    let scrt = root.join("build").join(arch.as_str()).join("Scrt1.o");
+    let shared =
+        crate::build::rustflags_string(crate::build::Component::User, arch, root, None, true);
+    format!(
+        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C target-feature=-crt-static \
+         -C link-arg={} {shared}",
+        scrt.display()
+    )
 }
 
 fn machine_for(arch: Arch) -> Machine {
@@ -120,8 +117,12 @@ fn machine_for(arch: Arch) -> Machine {
     }
 }
 
-/// Run the real `raven-elf` Strict planner on a staged artifact.
-fn verify_strict(path: &Path, arch: Arch) -> Result<()> {
+/// Run the real `raven-elf` load planner on a staged artifact.
+///
+/// The kernel exec path and `raven-spawn` both plan with `LoadMode::Copy`: a valid image may
+/// end a file-backed segment in a partial page, which the loader copies and zero-fills. The
+/// planner must match that contract, not the stricter `Strict` mode.
+fn verify_load_plan(path: &Path, arch: Arch) -> Result<()> {
     // Mirrors raven-abi's user end; spawn parses at `0..USER_END`.
     const USER_END: u64 = 0x0000_7FFF_FFFF_F000;
     const PAGE: u64 = 4096;
@@ -129,9 +130,9 @@ fn verify_strict(path: &Path, arch: Arch) -> Result<()> {
         .with_context(|| format!("cannot read brush artifact {}", path.display()))?;
     let elf = Elf::parse(&bytes, machine_for(arch), 0..USER_END)
         .map_err(|error| anyhow::anyhow!("{}: ELF parse failed: {error:?}", path.display()))?;
-    let plan = plan_load(&elf, PAGE, LoadMode::Strict)
-        .map_err(|error| anyhow::anyhow!("{}: Strict plan = Err({error:?})", path.display()))?;
-    println!("{}: Strict plan = Ok({})", path.display(), plan.count());
+    let plan = plan_load(&elf, PAGE, LoadMode::Copy)
+        .map_err(|error| anyhow::anyhow!("{}: load plan = Err({error:?})", path.display()))?;
+    println!("{}: load plan = Ok({})", path.display(), plan.count());
     Ok(())
 }
 
@@ -158,7 +159,7 @@ fn build(root: &Path, options: BuildOptions) -> Result<u8> {
         if !staged.is_file() {
             bail!("brush artifact is missing: {}", staged.display());
         }
-        verify_strict(&staged, options.arch)?;
+        verify_load_plan(&staged, options.arch)?;
         return Ok(0);
     }
 
@@ -169,12 +170,10 @@ fn build(root: &Path, options: BuildOptions) -> Result<u8> {
             manifest.display()
         );
     }
-    let crt_dir = root.join("build").join(options.arch.as_str());
-    let crt1 = crt_dir.join("crt1.o");
-    let crti = crt_dir.join("crti.o");
-    let crtn = crt_dir.join("crtn.o");
-    let libc = crt_dir.join("libc.a");
-    for required in [&crt1, &crti, &crtn, &libc] {
+    let libc_dir = root.join("build").join(options.arch.as_str());
+    let scrt1 = libc_dir.join("Scrt1.o");
+    let libc_so = libc_dir.join("sysroot/lib/libc.so.1");
+    for required in [&scrt1, &libc_so] {
         if !required.is_file() {
             bail!(
                 "missing {}; run `cargo xtask libc-pack --arch {}` first",
@@ -188,28 +187,7 @@ fn build(root: &Path, options: BuildOptions) -> Result<u8> {
     let target_dir = root
         .join("build/cargo")
         .join(format!("brush-{}", options.arch.as_str()));
-    // A std binary is PIE by default. The Raven spawn loader wants a fixed-address ET_EXEC with
-    // page-aligned segments, so use the same static link script and code model as uutils.
-    let linker = selected_linker(root, options.arch)?;
-    let code_model = if options.arch == Arch::X86_64 {
-        " -C code-model=small"
-    } else {
-        ""
-    };
-    let linker_arg = linker
-        .as_ref()
-        .map(|path| format!(" -C link-arg=-T{}", path.display()))
-        .unwrap_or_default();
-    let flags = format!(
-        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C relocation-model=static{}{} \
-         -C link-arg={} -C link-arg={} -C link-arg=-L{} -C link-arg=-lc -C link-arg={}",
-        code_model,
-        linker_arg,
-        crt1.display(),
-        crti.display(),
-        crt_dir.display(),
-        crtn.display()
-    );
+    let flags = link_plan(root, options.arch);
     let mut cargo_args = vec![
         "+ravenbsd".to_string(),
         "build".to_string(),
@@ -249,7 +227,12 @@ fn build(root: &Path, options: BuildOptions) -> Result<u8> {
     }
     let staged = root.join(staged_for(options.arch));
     copy(&artifact, &staged)?;
-    verify_strict(&staged, options.arch)?;
+    // The precompiled aarch64 std carries text relocations; the shared build path rewrites them
+    // the same way for every dynamic user program, because the loader rejects `DF_TEXTREL`.
+    if options.arch == Arch::Aarch64 {
+        crate::build::patch_aarch64_textrel(&staged)?;
+    }
+    verify_load_plan(&staged, options.arch)?;
     println!("{}", staged.display());
     Ok(0)
 }
