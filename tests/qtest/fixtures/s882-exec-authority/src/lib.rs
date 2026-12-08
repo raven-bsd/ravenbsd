@@ -101,13 +101,32 @@ fn run() -> Result<(), &'static str> {
     setcred(1, UID)?;
     println!("s882: services ok");
 
-    r01_exec_cred_seals_construction_authority()?;
-    println!("s882: r01 ok");
-    r02_exec_cred_applies_authorized_transition()?;
-    println!("s882: r02 ok");
-    r03_failure_leaves_target_unchanged()?;
-    println!("s882: r03 ok");
-    Ok(())
+    let mut failure = None;
+    match r01_exec_cred_seals_construction_authority() {
+        Ok(()) => println!("s882: r01 ok"),
+        Err(error) => {
+            println!("s882: r01 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r02_exec_cred_applies_authorized_transition() {
+        Ok(()) => println!("s882: r02 ok"),
+        Err(error) => {
+            println!("s882: r02 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match r03_failure_leaves_target_unchanged() {
+        Ok(()) => println!("s882: r03 ok"),
+        Err(error) => {
+            println!("s882: r03 fail {error}");
+            failure = Some(error);
+        }
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 /// R01: after a setuid transition the caller cannot add executable content or a thread.
@@ -198,7 +217,10 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
     let child = sys.proc_create().map_err(|_| "r03 fake create")?;
     establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 fake image")?;
     let file = Client::new()
-        .open(&format!("{FAKE_SCHEME}:child"), u32::from(OpenFlags::READ.to_wire()))
+        .open(
+            &format!("{FAKE_SCHEME}:child"),
+            u32::from(OpenFlags::READ.to_wire()),
+        )
         .map_err(|_| "r03 fake open")?;
     if sys.exec_cred(child, file, false) != Err(Errno::EPERM) {
         let _ = Client::new().close(file);
@@ -214,7 +236,10 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
     let child = sys.proc_create().map_err(|_| "r03 dir create")?;
     establish_image(&mut sys, child, AUTHORIZED).map_err(|_| "r03 dir image")?;
     let file = Client::new()
-        .open(&format!("{FAKE_SCHEME}:dir"), u32::from(OpenFlags::READ.to_wire()))
+        .open(
+            &format!("{FAKE_SCHEME}:dir"),
+            u32::from(OpenFlags::READ.to_wire()),
+        )
         .map_err(|_| "r03 dir open")?;
     if sys.exec_cred(child, file, false) != Err(Errno::EACCES) {
         let _ = Client::new().close(file);
@@ -251,7 +276,10 @@ fn r03_failure_leaves_target_unchanged() -> Result<(), &'static str> {
 fn run_child(label: &str, path: &str, nosuid: bool) -> Result<(), &'static str> {
     let client = Client::new();
     let file = client
-        .open(&format!("initfs:{path}"), u32::from(OpenFlags::READ.to_wire()))
+        .open(
+            &format!("initfs:{path}"),
+            u32::from(OpenFlags::READ.to_wire()),
+        )
         .map_err(|_| "child open")?;
     let args = [path, "row", label];
     let child = spawn_file(
@@ -272,7 +300,15 @@ fn run_child(label: &str, path: &str, nosuid: bool) -> Result<(), &'static str> 
 }
 
 fn start_initfsd(initfs: &Initfs<'_>) -> Result<(), &'static str> {
-    spawn(initfs, INITFS, &SpawnOptions { args: &[], env: &[] }).map_err(|_| "initfsd spawn")?;
+    spawn(
+        initfs,
+        INITFS,
+        &SpawnOptions {
+            args: &[],
+            env: &[],
+        },
+    )
+    .map_err(|_| "initfsd spawn")?;
     let mut attempt = 0usize;
     while attempt < 3000 {
         if Client::new()
@@ -290,13 +326,22 @@ fn start_initfsd(initfs: &Initfs<'_>) -> Result<(), &'static str> {
 fn start_fake() -> Result<(), &'static str> {
     let initfs = raven_rt::map_initfs().map_err(|_| "fake initfs")?;
     let initfs = Initfs::parse(initfs).map_err(|_| "fake parse")?;
-    spawn(&initfs, FAKE, &SpawnOptions { args: &[], env: &[] }).map_err(|_| "fake spawn")?;
+    spawn(
+        &initfs,
+        FAKE,
+        &SpawnOptions {
+            args: &[],
+            env: &[],
+        },
+    )
+    .map_err(|_| "fake spawn")?;
     let mut attempt = 0usize;
     while attempt < 3000 {
         let client = Client::new();
-        if let Ok(handle) =
-            client.open(&format!("{FAKE_SCHEME}:child"), u32::from(OpenFlags::READ.to_wire()))
-        {
+        if let Ok(handle) = client.open(
+            &format!("{FAKE_SCHEME}:child"),
+            u32::from(OpenFlags::READ.to_wire()),
+        ) {
             let _ = client.close(handle);
             return Ok(());
         }
@@ -351,7 +396,10 @@ fn map_stack(sys: &mut RtSys, child: Handle) -> Result<(), SpawnError> {
 
 fn open_initfs(path: &str) -> Result<Handle, &'static str> {
     Client::new()
-        .open(&format!("initfs:{path}"), u32::from(OpenFlags::READ.to_wire()))
+        .open(
+            &format!("initfs:{path}"),
+            u32::from(OpenFlags::READ.to_wire()),
+        )
         .map_err(|_| "initfs open")
 }
 
@@ -360,7 +408,8 @@ fn child_ids(handle: Handle) -> Result<(u32, u32), Errno> {
     let pid = usize::try_from(pid).map_err(|_| Errno::EINVAL)?;
     let mut words = [0u64; 8];
     // SAFETY: PROC_PID_INFO writes at most eight u64 identity words into the live array.
-    let raw = unsafe { raven_rt::sys::syscall3(PROC_PID_INFO, pid, words.as_mut_ptr() as usize, 8) };
+    let raw =
+        unsafe { raven_rt::sys::syscall3(PROC_PID_INFO, pid, words.as_mut_ptr() as usize, 8) };
     Errno::from_ret(raw)?;
     let euid = u32::try_from(words[5]).unwrap_or(u32::MAX);
     let egid = u32::try_from(words[7]).unwrap_or(u32::MAX);
@@ -389,8 +438,7 @@ fn terminate(child: Handle) -> Result<(), Errno> {
 
 fn setcred(which: usize, value: u32) -> Result<(), &'static str> {
     // SAFETY: PROC_SETCRED_EX takes scalar selector/value words; unused words are zero.
-    let raw = unsafe {
-        raven_rt::sys::syscall6(PROC_SETCRED_EX, which, value as usize, 0, 0, 0, 0)
-    };
+    let raw =
+        unsafe { raven_rt::sys::syscall6(PROC_SETCRED_EX, which, value as usize, 0, 0, 0, 0) };
     Errno::from_ret(raw).map(|_| ()).map_err(|_| "setcred")
 }
