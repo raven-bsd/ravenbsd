@@ -24,9 +24,9 @@ fn compat_wrappers_use_generated_native_constants() {
     // Positive control: the same shell still reports its documented errno.
     let _guard = crate::ffi::TestLock::acquire();
     crate::ffi::errno::set_raw(0);
-    // SAFETY: `posix_openpt` takes the flags scalar only; mode bits 3 are rejected before any
+    // SAFETY: `posix_openpt` takes the flags scalar only; access bits 3 are rejected before any
     // scheme call.
-    assert_eq!(unsafe { posix_openpt(-1) }, -1);
+    assert_eq!(unsafe { posix_openpt(3) }, -1);
     assert_eq!(crate::ffi::errno::get(), raven_libc_abi::errno::EINVAL);
 }
 

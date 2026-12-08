@@ -70,14 +70,12 @@ pub(crate) mod adjtime;
 pub(crate) mod getdtablecount;
 pub(crate) mod utmpname;
 
-pub(crate) const EINVAL: c_int = 22;
-pub(crate) const ENOMEM: c_int = 12;
-pub(crate) const ERANGE: c_int = 34;
-pub(crate) const ENOSPC: c_int = 28;
-pub(crate) const ENOSYS: c_int = 38;
-pub(crate) const ENOTTY: c_int = 25;
-pub(crate) const ENOENT: c_int = 2;
-pub(crate) const ENAMETOOLONG: c_int = 36;
+// The single source of truth for native errno values is the generated ABI table. The shell must
+// not carry its own numbers: the Linux numbering it used to duplicate (ENOSYS 38, ENAMETOOLONG
+// 36) collides with the native table (ENOTSOCK 38, ENAMETOOLONG 63, ENOSYS 78).
+pub(crate) use raven_libc_abi::errno::{
+    EINVAL, ENAMETOOLONG, ENOENT, ENOMEM, ENOSPC, ENOSYS, ENOTTY, ERANGE,
+};
 
 unsafe extern "C" {
     /// The libc allocator (implemented by the malloc crate).
