@@ -68,6 +68,10 @@ pub fn memobj_create(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let paged = flags & memobj::PAGER != 0;
+    #[cfg(target_arch = "aarch64")]
+    if paged {
+        return Err(Errno::ENOTSUP);
+    }
     let object = if paged {
         MemObject::new_paged(len / PAGE_SIZE, &caller)?
     } else {
