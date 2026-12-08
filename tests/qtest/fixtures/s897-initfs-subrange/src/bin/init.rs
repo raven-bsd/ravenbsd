@@ -74,7 +74,10 @@ fn main(_args: raven_rt::Args) -> i32 {
     if mapped != entry.data {
         return fail("subrange bytes");
     }
-    println!("s897: subrange offset={offset} len={len} bytes={}", entry.data.len());
+    println!(
+        "s897: subrange offset={offset} len={len} bytes={}",
+        entry.data.len()
+    );
 
     let cow = match sys::map_initfs_subrange(offset, len, (prot::READ | prot::WRITE) as usize) {
         Ok(address) => address,

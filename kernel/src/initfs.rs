@@ -55,26 +55,20 @@ pub fn lookup(path: &str) -> Option<Entry<'static>> {
     unsafe { (*INITFS.0.get()).and_then(|initfs| initfs.get(path)) }
 }
 
-/// Length in bytes of the boot archive carried by the boot handoff.
+/// Length in bytes of the strictly validated boot archive.
 ///
-/// RED PIN (S897 test-first): this reads the boot-info range, not the strict witness, so a
-/// malformed archive still looks mappable. The failing conformance test
-/// `unverified_image_has_no_mapping_authority` pins the defect; the implementation replaces this
-/// with the witness identity before the ticket lands.
+/// The verified witness is the mapping authority: a subrange is accepted only when the complete
+/// strict parse covered its bytes. A malformed image or a failed handoff leaves no witness, so
+/// every initfs mapping is refused instead of exposing unverified bytes to a user address space.
 pub fn verified_len() -> Option<u64> {
-    // SAFETY: paging published the copied BootInfo before initfs initialisation.
-    let info = unsafe { &*paging::boot_info_ptr() };
-    if info.initfs.base == 0 || info.initfs.len == 0 {
-        None
-    } else {
-        Some(info.initfs.len)
-    }
+    // SAFETY: the cell is written once during single-CPU boot and only read afterwards.
+    unsafe { (*INITFS.0.get()).map(|initfs| initfs.identity().len) }
 }
 
-/// Validate a requested `[offset, offset + len)` against the archive length.
+/// Validate a requested `[offset, offset + len)` against the verified archive.
 ///
-/// Returns the archive length when the range lies inside it. S897 red pin: the length is the
-/// boot-info length until the witness authority replaces it.
+/// Returns the verified archive length when the range lies wholly inside the payload the strict
+/// boot parse covered. An absent witness or a zero-length request is refused.
 pub fn verified_range(offset: u64, len: u64) -> Option<u64> {
     let image_len = verified_len()?;
     if len == 0 {

@@ -19,10 +19,13 @@ expect_exit = "success"
 regex = '^initfs-map: offset=0 len=4096 leaves=1 batches=1$'
 
 [[expect]]
-regex = '^s897: full len=[0-9]+ entries=2$'
+regex = '^initfs-map: offset=0 len=[0-9]+ leaves=[0-9]+ batches=[0-9]+$'
 
 [[expect]]
-regex = '^initfs-map: offset=0 len=[0-9]+ leaves=[0-9]+ batches=[0-9]+$'
+regex = '^s897: full len=[0-9]+ entries=[0-9]+$'
+
+[[expect]]
+regex = '^initfs-map: offset=[1-9][0-9]* len=4096 leaves=1 batches=1$'
 
 [[expect]]
 regex = '^s897: subrange offset=[1-9][0-9]* len=4096 bytes=[0-9]+$'

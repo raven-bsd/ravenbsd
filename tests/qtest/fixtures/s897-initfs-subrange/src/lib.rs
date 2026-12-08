@@ -22,7 +22,7 @@ mod memory {
     pub mod paging {
         use core::cell::UnsafeCell;
 
-        use raven_bootinfo::{BootInfo, PhysRange};
+        use raven_bootinfo::BootInfo;
 
         struct Cell(UnsafeCell<BootInfo>);
 
@@ -41,7 +41,7 @@ mod memory {
         pub fn set_initfs(base: u64, len: u64) {
             // SAFETY: the cell is written once before the initfs module reads it.
             unsafe {
-                (*BOOT_INFO.0.get()).initfs = PhysRange { base, len };
+                (*BOOT_INFO.0.get()).initfs = raven_bootinfo::PhysRange { base, len };
             }
         }
     }

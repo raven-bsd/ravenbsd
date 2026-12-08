@@ -28,6 +28,9 @@ esac
 out=build/fixtures/s897-initfs-subrange
 target_dir=build/qtest/s897-initfs-subrange-target
 mkdir -p "$out" "$root/$target_dir"
+# A 512 KiB payload makes the full-archive consumer span several 64-page batches, so the
+# measured leaf/batch line exercises the multi-batch loop instead of a single transaction.
+head -c 524288 /dev/zero | tr '\0' 'S' > "$out/s897.bin"
 RUSTFLAGS="$rustflags" \
     CARGO_TARGET_DIR="$root/$target_dir" \
     cargo build --manifest-path tests/qtest/fixtures/s897-initfs-subrange/Cargo.toml \
@@ -35,4 +38,5 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$root/$target_dir/$target/release/s897-initfs-init:0755" \
-    "/s897.txt=$root/tests/qtest/fixtures/s897-initfs-subrange/data/s897.txt:0644"
+    "/s897.txt=$root/tests/qtest/fixtures/s897-initfs-subrange/data/s897.txt:0644" \
+    "/s897.bin=$out/s897.bin:0644"
