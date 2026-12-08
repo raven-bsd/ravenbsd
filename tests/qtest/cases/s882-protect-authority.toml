@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# S882: a mapping never gains more protection than its creation authorized. A read-only mapping
-# of an object without EXEC cannot be narrowed to RX; the EXEC-capable initfs can; a PROTECT that
-# spans two ceilings is denied as a whole; PROC_FORK copies both ceilings.
+# S882: a mapping never gains more protection than its creation capability authorized. A
+# memory-object handle without EXEC cannot be narrowed to RX from a read-only, private-writable,
+# shared-writable or partial mapping; the EXEC-capable initfs can; a PROTECT that spans two VMAs
+# is denied as a whole; PROC_FORK copies both ceilings.
 
 name = "s882-protect-authority"
 arch = "x86_64"
@@ -18,13 +19,16 @@ expect_exit = "success"
 regex = '^s882-protect: restricted deny=1 write-deny=1 unchanged=1$'
 
 [[expect]]
-regex = '^s882-protect: authorized rx=1 wx-deny=1$'
+regex = '^s882-protect: writable denied=1 partial-denied=1 unchanged=1 shared-denied=1 shared-unchanged=1$'
 
 [[expect]]
-regex = '^s882-protect: mixed denied=1 unchanged=1 narrowed=1 still-denied=1$'
+regex = '^s882-protect: authorized rx=1 page-two-read=1 wx-deny=1$'
 
 [[expect]]
-regex = '^s882-protect: fork code=0 status=7 expected=7$'
+regex = '^s882-protect: mixed denied=1 partial-denied=1 unchanged=1$'
+
+[[expect]]
+regex = '^s882-protect: fork code=0 status=7 expected=7 parent-writable=1 parent-rx=1$'
 
 [[expect]]
 regex = '^s882-protect: ok$'

@@ -418,6 +418,34 @@ fn restricted_object_cannot_gain_exec_through_protect() {
 }
 
 #[test]
+fn writable_restricted_object_cannot_gain_exec_through_protect() {
+    let mut tree = tree();
+    // A writable mapping of a capability without EXEC has a read-write ceiling. The writable
+    // bit is not an execution grant; only Rights::EXEC (or an anonymous mapping) is.
+    tree.insert_with_max(
+        LOW + PAGE_SIZE,
+        2 * PAGE_SIZE,
+        0b011,
+        0b011,
+        Backing::Anonymous,
+    )
+    .unwrap();
+    let before: vec::Vec<Vma> = tree.iter().copied().collect();
+    assert_eq!(
+        tree.protect(LOW + PAGE_SIZE, 2 * PAGE_SIZE, 0b101),
+        Err(VmaError::AuthorityExceeded)
+    );
+    assert_eq!(tree.iter().copied().collect::<vec::Vec<Vma>>(), before);
+    assert_eq!(
+        tree.protect(LOW + 2 * PAGE_SIZE, PAGE_SIZE, 0b101),
+        Err(VmaError::AuthorityExceeded)
+    );
+    assert_eq!(tree.iter().copied().collect::<vec::Vec<Vma>>(), before);
+    assert_eq!(tree.find(LOW + PAGE_SIZE).unwrap().prot(), 0b011);
+    assert_eq!(tree.find(LOW + PAGE_SIZE).unwrap().max_prot(), 0b011);
+}
+
+#[test]
 fn authorized_object_keeps_legitimate_transitions() {
     let mut tree = tree();
     tree.insert_with_max(
@@ -442,7 +470,7 @@ fn authorized_object_keeps_legitimate_transitions() {
 #[test]
 fn ceiling_survives_split_and_partial_ranges() {
     let mut tree = tree();
-    // Two adjacent VMAs: a writable (RWX ceiling) object mapping and a read-only one.
+    // Two adjacent VMAs: an anonymous writable mapping (full ceiling) and a read-only one.
     tree.insert_with_max(
         LOW + PAGE_SIZE,
         2 * PAGE_SIZE,
