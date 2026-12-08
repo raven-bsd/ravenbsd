@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S882: the exported C ABI `fork` and `_Fork` invalidate the inherited arc4random state.
+# R01: the child's first draw after fork differs from the parent's next block, because the
+# child wiped the inherited keystream and reseeded from the kernel entropy.
+# R03: a child can fork again, and a child can draw while another parent thread is drawing.
+
+name = "s882-arc4random-fork"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s882-arc4random-fork/build.sh"]
+initfs = "build/fixtures/s882-arc4random-fork/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The base x86_64 QEMU CPU model has no RDRAND; `-cpu max` supplies it so the kernel entropy
+# pool is qualified and arc4random can draw instead of taking its fail-closed path.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882-arc4random-fork: start$'
+
+[[expect]]
+regex = '^s882-arc4random-fork: fork child differs$'
+
+[[expect]]
+regex = '^s882-arc4random-fork: _Fork child differs$'
+
+[[expect]]
+regex = '^s882-arc4random-fork: nested grandchild differs$'
+
+[[expect]]
+regex = '^s882-arc4random-fork: concurrent child drew$'
+
+[[expect]]
+regex = '^s882-arc4random-fork: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882-arc4random-fork: fail'
