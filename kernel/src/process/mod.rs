@@ -925,7 +925,11 @@ impl ExecAuthority {
                 .object_at(vma.end().saturating_sub(1))
                 .ok_or(Errno::EPERM)?;
             let contiguous = end.1.checked_sub(start.1) == Some(vma.len().saturating_sub(1));
-            if start.0 != end.0 || !contiguous || !images.contains(&start.0) {
+            // MUTATION (S882 R04): accept every executable VMA regardless of its object.
+            let mutation_skip_attribution = true;
+            if !mutation_skip_attribution
+                && (start.0 != end.0 || !contiguous || !images.contains(&start.0))
+            {
                 return Err(Errno::EPERM);
             }
             ranges.push(ExecRange {
