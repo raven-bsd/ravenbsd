@@ -18,7 +18,7 @@ pub mod thread;
 pub mod tty;
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -479,6 +479,13 @@ fn print_leaked_process_holders() {
 impl Drop for Process {
     fn drop(&mut self) {
         LIVE_PROCESSES.fetch_sub(1, Ordering::AcqRel);
+        let authority = self.exec_authority.load(Ordering::Acquire);
+        if !authority.is_null() {
+            // SAFETY: `seal_exec_authority` publishes exactly one `Box::into_raw` pointer and
+            // never replaces it. `Drop` runs after the last `Arc<Process>` reference is gone,
+            // so no reader can hold the pointer any more.
+            unsafe { drop(Box::from_raw(authority)) };
+        }
     }
 }
 
@@ -862,6 +869,86 @@ impl Default for UsageCounters {
     }
 }
 
+/// One executable virtual-memory range bound by a credential transition.
+///
+/// The range is the loaded image, not the file metadata: the userspace spawner maps the image
+/// first and `PROC_EXEC_CRED` snapshots the result. A thread may only start inside these ranges
+/// from outside the elevated process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecRange {
+    start: u64,
+    end: u64,
+}
+
+impl ExecRange {
+    fn contains(self, address: u64) -> bool {
+        self.start <= address && address < self.end
+    }
+
+    fn overlaps(self, start: u64, end: u64) -> bool {
+        self.start < end && start < self.end
+    }
+}
+
+/// Execution authority sealed into a process by `PROC_EXEC_CRED`.
+///
+/// NetBSD binds the image to the credential change inside `execve` because the kernel loads it
+/// (`sys/kern/kern_exec.c` `credexec` and `sys/kern/exec_elf.c` `elf_load_interp`). Raven has no
+/// `execve`: the userspace spawner maps the image and then asks the kernel for the transition, so
+/// the transition binds the already-loaded executable VMAs and refuses every later external
+/// construction of the elevated process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecAuthority {
+    ranges: Vec<ExecRange>,
+}
+
+impl ExecAuthority {
+    /// Snapshot the executable image, excluding the kernel-owned signal trampoline page.
+    ///
+    /// `SIGCODE_BASE` is `READ|EXEC` in every address space and is not part of the authorized
+    /// image; a thread entry there would invoke the kernel signal-return trampoline with a
+    /// caller-chosen stack, so it never becomes a legal external start address.
+    fn snapshot(space: &UserAddressSpace) -> Self {
+        let mut ranges = Vec::new();
+        for vma in space.vmas().iter() {
+            if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
+                continue;
+            }
+            ranges.push(ExecRange {
+                start: vma.start(),
+                end: vma.end(),
+            });
+        }
+        Self { ranges }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    fn authorizes_entry(&self, entry: u64) -> bool {
+        self.ranges.iter().any(|range| range.contains(entry))
+    }
+
+    /// Reject an external mapping that would introduce executable content or replace the image.
+    fn authorize_map(&self, protection: u8, replace: bool) -> Result<(), Errno> {
+        if replace || protection & (prot::EXEC as u8) != 0 {
+            return Err(Errno::EPERM);
+        }
+        Ok(())
+    }
+
+    /// Reject an external unmap or protection change over the authorized image.
+    fn authorize_image_write(&self, start: u64, end: u64, protection: u8) -> Result<(), Errno> {
+        if protection & (prot::EXEC as u8) != 0
+            || self.ranges.iter().any(|range| range.overlaps(start, end))
+        {
+            return Err(Errno::EPERM);
+        }
+        Ok(())
+    }
+}
+
 pub struct Process {
     /// Process id (PID 1 for the first process).
     pub id: u64,
@@ -947,6 +1034,13 @@ pub struct Process {
     pub pending_exec: Mutex<Option<exec::ExecContext>>,
     /// True once an exec has replaced this process image; a child then refuses `setpgid`.
     pub exec_done: AtomicBool,
+    /// Execution authority sealed by a successful `PROC_EXEC_CRED` credential transition.
+    ///
+    /// `null` for ordinary processes and for a transition that applied no set-ID bit. The
+    /// authority is published once (`Release`) before the first thread is admitted and is never
+    /// replaced; the field is a raw pointer to keep the create-path [`Process`] value inside its
+    /// 1536-byte stack budget, and `Drop` frees the allocation.
+    pub exec_authority: AtomicPtr<ExecAuthority>,
     /// Threads blocked in `PROC_SIGRECV`.
     pub signal_waiters: WaitQueue,
     /// Parents blocked in `PROC_WAIT_EX` on this process's children.
@@ -1293,6 +1387,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),
@@ -1391,6 +1486,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),
@@ -1470,6 +1566,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),
@@ -1574,6 +1671,7 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
         }
     }
     *child.namespace.lock() = source.namespace.lock().clone();
+    child.inherit_exec_authority(source);
     register_pid(&child);
     Ok(child)
 }
@@ -1671,6 +1769,105 @@ impl Process {
         self.threads.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// True when a credential transition sealed this process's construction authority.
+    pub fn is_exec_sealed(&self) -> bool {
+        !self.exec_authority.load(Ordering::Acquire).is_null()
+    }
+
+    /// The sealed execution authority, or `None`.
+    ///
+    /// The pointer is published once under the process state lock and never replaced, so a
+    /// borrowed authority is valid for as long as this `&Process`.
+    fn exec_authority(&self) -> Option<&ExecAuthority> {
+        let pointer = self.exec_authority.load(Ordering::Acquire);
+        if pointer.is_null() {
+            return None;
+        }
+        // SAFETY: `seal_exec_authority` published a fully initialized `Box::into_raw` pointer
+        // with `Release` and never changes it; `Drop` frees it only after every reference to
+        // this process is gone.
+        Some(unsafe { &*pointer })
+    }
+
+    /// Reject an external `MAP` that would add executable content or replace the image.
+    ///
+    /// The process's own mappings are its own authority; the seal closes the construction
+    /// capability the unprivileged spawner keeps after `PROC_EXEC_CRED`. Callers must hold the
+    /// target address-space lock so the seal and the mapping set change atomically.
+    pub fn authorize_map(
+        &self,
+        protection: u8,
+        replace: bool,
+        external: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        match self.exec_authority() {
+            Some(authority) => authority.authorize_map(protection, replace),
+            None => Ok(()),
+        }
+    }
+
+    /// Reject an external `UNMAP`/`PROTECT` over the sealed image or one that grants execution.
+    ///
+    /// Callers must hold the target address-space lock, as for [`Self::authorize_map`].
+    pub fn authorize_image_write(
+        &self,
+        start: u64,
+        end: u64,
+        protection: u8,
+        external: bool,
+    ) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        match self.exec_authority() {
+            Some(authority) => authority.authorize_image_write(start, end, protection),
+            None => Ok(()),
+        }
+    }
+
+    /// Reject an external thread start outside the sealed image, and every external start after
+    /// the first one. The caller must hold the process state lock, which serialises this check
+    /// with the credential transition.
+    pub fn authorize_thread(&self, entry: u64, external: bool) -> Result<(), Errno> {
+        if !external {
+            return Ok(());
+        }
+        let Some(authority) = self.exec_authority() else {
+            return Ok(());
+        };
+        if !authority.authorizes_entry(entry) || self.threads.load(Ordering::Acquire) != 0 {
+            return Err(Errno::EPERM);
+        }
+        Ok(())
+    }
+
+    /// Seal an authorized image into the process.
+    ///
+    /// Returns `Err(ENOEXEC)` when no image range was mapped, so an empty child is never
+    /// elevated away from any executable authority.
+    pub fn seal_exec_authority(&self, space: &UserAddressSpace) -> Result<(), Errno> {
+        let authority = ExecAuthority::snapshot(space);
+        if authority.is_empty() {
+            return Err(Errno::ENOEXEC);
+        }
+        self.publish_exec_authority(&authority);
+        Ok(())
+    }
+
+    /// Copy a sealed authority into a forked child.
+    fn inherit_exec_authority(&self, source: &Process) {
+        if let Some(authority) = source.exec_authority() {
+            self.publish_exec_authority(authority);
+        }
+    }
+
+    fn publish_exec_authority(&self, authority: &ExecAuthority) {
+        let pointer = Box::into_raw(Box::new(authority.clone()));
+        self.exec_authority.store(pointer, Ordering::Release);
+    }
     /// Account for one exiting thread; true when it was the last one.
     pub fn thread_exited(&self) -> bool {
         self.threads.fetch_sub(1, Ordering::AcqRel) <= 1
@@ -2338,6 +2535,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
         exec_done: AtomicBool::new(false),
+        exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
         child_waiters: WaitQueue::new(),
         stop_signal: AtomicU32::new(0),

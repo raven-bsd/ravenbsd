@@ -188,6 +188,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     let mut guard = target.address_space.lock();
     let probe = AddressSpaceLockProbe::held();
     let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+    target.authorize_map(protection, replace, !Arc::ptr_eq(&caller, &target))?;
     let mut deferred = None;
     let vaddr = if replace {
         // CR-24: REPLACE is the atomic form of FIXED for a PROT_NONE reservation. It refuses a
@@ -276,6 +277,8 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        target.authorize_image_write(addr, end, 0, !Arc::ptr_eq(&caller, &target))?;
         let shared_range = address_space.shared_futex_range(addr, len);
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below.
@@ -371,6 +374,8 @@ pub fn protect(frame: &SyscallFrame) -> Result<usize, Errno> {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        target.authorize_image_write(addr, end, protection, !Arc::ptr_eq(&caller, &target))?;
         address_space.protect(addr, len, protection)?
     };
     deferred.finish()?;

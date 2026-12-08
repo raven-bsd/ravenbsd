@@ -150,6 +150,11 @@ pub fn fork(frame: &SyscallFrame) -> Result<usize, Errno> {
     if *source.state.lock() == ProcessState::Exited {
         return Err(Errno::ESRCH);
     }
+    // An elevated process may fork itself; its unprivileged constructor may not clone the sealed
+    // image into a process it can then reconstruct.
+    if !Arc::ptr_eq(&caller, &source) && source.is_exec_sealed() {
+        return Err(Errno::EPERM);
+    }
     let child = process::new_forked_process(&source)?;
     let raw = caller
         .handles
@@ -1019,13 +1024,9 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     if Arc::ptr_eq(&target, &caller) {
         return Err(Errno::EPERM);
     }
-    if target.threads.load(Ordering::Acquire) != 0 {
-        return Err(Errno::EINVAL);
-    }
-    if *target.state.lock() == ProcessState::Exited {
-        return Err(Errno::ESRCH);
-    }
 
+    // File authority is checked before the atomic section: the scheme round trip may block and
+    // must not hold the target lock.
     let file = crate::ipc::file_from_handle(&caller, file_handle, Rights::READ)?;
     let bytes = router::fstat_kernel(&caller, &file)?;
     let mode = u32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]);
@@ -1048,6 +1049,34 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
 
     if flags & EXEC_NOSUID != 0 {
         return Ok(0);
+    }
+    if mode & (S_ISUID | S_ISGID) == 0 {
+        return Ok(0);
+    }
+
+    // NetBSD `credexec` applies the change under the process credential lock.  Raven also seals
+    // the loaded image here: the state lock is the same one `THREAD_CREATE` holds from its
+    // terminal check to its admission, so no thread can be admitted between the threadless
+    // check and the seal, and no later external map can change the sealed image.
+    let state = target.state.lock();
+    if *state == ProcessState::Exited {
+        return Err(Errno::ESRCH);
+    }
+    if target.threads.load(Ordering::Acquire) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if target.is_exec_sealed() {
+        return Err(Errno::EBUSY);
+    }
+    // A Linux trap handler can resume an elevated thread at a caller-chosen RIP/RSP, so an
+    // elevated image must not carry one installed by its constructor.
+    if target.personality.lock().handler.is_some() {
+        return Err(Errno::EPERM);
+    }
+    {
+        let address_space = target.address_space.lock();
+        let space = address_space.as_ref().ok_or(Errno::ESRCH)?;
+        target.seal_exec_authority(space)?;
     }
     let mut ids = target.ids.lock();
     if mode & S_ISUID != 0 {
@@ -1105,11 +1134,19 @@ pub fn set_personality(frame: &SyscallFrame) -> Result<usize, Errno> {
             Err(error) => return Err(error),
         }
     };
-    if !Arc::ptr_eq(&target, &caller) && target.threads.load(Ordering::Acquire) != 0 {
+    // Serialise the handler install with `THREAD_CREATE` admission and the `PROC_EXEC_CRED`
+    // transition: a handler installed after the seal or before it would let the constructor
+    // choose the elevated thread's syscall RIP/RSP.
+    let state = target.state.lock();
+    if *state == ProcessState::Exited {
+        return Err(Errno::ESRCH);
+    }
+    let external = !Arc::ptr_eq(&target, &caller);
+    if external && target.threads.load(Ordering::Acquire) != 0 {
         return Err(Errno::EINVAL);
     }
-    if *target.state.lock() == ProcessState::Exited {
-        return Err(Errno::ESRCH);
+    if external && target.is_exec_sealed() {
+        return Err(Errno::EPERM);
     }
 
     let new_handler = install_handler(&caller, &target, handler)?;
@@ -1121,6 +1158,7 @@ pub fn set_personality(frame: &SyscallFrame) -> Result<usize, Errno> {
         state.handler = new_handler;
         old
     };
+    drop(state);
     if let Some(old) = old
         && new_handler != Some(old)
     {

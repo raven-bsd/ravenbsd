@@ -95,6 +95,10 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
     if *state == ProcessState::Exited {
         return Err(Errno::ESRCH);
     }
+    // `exec_cred` holds this same state lock across its threadless check and image seal, so the
+    // decision is atomic: an external start is admitted only before the seal and only at an
+    // entry inside the authorized image.
+    target.authorize_thread(entry, !Arc::ptr_eq(&target, &caller))?;
     {
         let address_space = target.address_space.lock();
         let address_space = address_space.as_ref().ok_or(Errno::ESRCH)?;
