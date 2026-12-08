@@ -141,6 +141,10 @@ fn fork_child_platform_reset() {
     // Before any inherited random state can be observed, wipe the process generator so the
     // child's first draw reseeds from fresh qualified entropy (OpenBSD `_rs_forkdetect`).
     crate::rand::reset_after_fork();
+    // The inherited environment reader epochs count threads that do not exist in the child;
+    // retire them before any child mutation can publish (FreeBSD `getenv.c::__rebuild_environ`,
+    // NetBSD `_env.c` read/write ownership).
+    crate::stdlib::env_support::reset_after_fork();
     // SIG_SETUP is per kernel thread: the child's thread inherits the parent's TCB but not its
     // kernel entry. Clear the stale registration and, when the parent had one, register the
     // child's entry immediately so an inherited handler works before the next signal call.

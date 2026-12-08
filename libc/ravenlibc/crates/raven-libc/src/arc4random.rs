@@ -10,7 +10,7 @@
 
 #[cfg(target_os = "none")]
 use core::ffi::c_void;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 use core::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
 #[cfg(any(target_os = "none", test))]
@@ -19,12 +19,14 @@ use raven_libc_malloc::Entropy;
 use raven_libc_rand::ForkEvents;
 #[cfg(any(target_os = "none", test))]
 use raven_libc_rand::{Arc4Random, RandPlatform};
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 use raven_libc_thread::fork::register_lock;
 #[cfg(target_os = "none")]
 use raven_libc_thread::raw::SysKernel;
 #[cfg(target_os = "none")]
-use raven_libc_thread::sync::{lock, rank};
+use raven_libc_thread::sync::lock;
+#[cfg(any(target_os = "none", test))]
+use raven_libc_thread::sync::rank;
 
 #[cfg(target_os = "none")]
 use crate::personality_common::Global;
@@ -79,20 +81,20 @@ impl RandPlatform for ShellRandPlatform {
 static STATE: Global<Arc4Random> = Global::new(Arc4Random::new());
 
 /// The state lock, registered with the fork lock registry so the child repairs it.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 static GATE: AtomicI32 = AtomicI32::new(0);
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 const GATE_UNREGISTERED: u8 = 0;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 const GATE_REGISTERING: u8 = 1;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 const GATE_REGISTERED: u8 = 2;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 static GATE_STATE: AtomicU8 = AtomicU8::new(GATE_UNREGISTERED);
 
 /// Register [`GATE`] exactly once, before it can be taken by `fork` (NetBSD
 /// `arc4random_atfork_child` re-initialises the generator lock in the child).
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 fn register_gate() {
     match GATE_STATE.compare_exchange(
         GATE_UNREGISTERED,
@@ -130,9 +132,18 @@ fn with_state<R>(f: impl FnOnce(&mut Arc4Random) -> R) -> R {
     result
 }
 
+/// Re-initialise the generator gate in the fork child (NetBSD `arc4random_atfork_child`
+/// re-initialises the mutex instead of waiting for the thread that owned it). The child has
+/// one thread, so the inherited lock word cannot belong to a live owner.
+#[cfg(any(target_os = "none", test))]
+fn settle_gate_after_fork() {
+    GATE.store(0, Ordering::Release);
+}
+
 /// The child side of `fork`: wipe the inherited generator before any child draw.
 #[cfg(target_os = "none")]
 pub(crate) fn reset_after_fork() {
+    settle_gate_after_fork();
     with_state(|state| state.postfork_child());
 }
 

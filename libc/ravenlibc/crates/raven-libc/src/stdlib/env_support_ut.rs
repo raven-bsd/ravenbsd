@@ -11,7 +11,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::c_char;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use core::time::Duration;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::*;
@@ -129,6 +131,10 @@ impl EnvPlatform for FakeEnv {
     }
 
     fn unlock(&self) {
+        self.lock.store(false, Ordering::Release);
+    }
+
+    fn reset_after_fork(&self) {
         self.lock.store(false, Ordering::Release);
     }
 }
@@ -278,6 +284,60 @@ fn publication_failure_preserves_old_environment() {
     .expect("retry");
     assert_eq!(get_with(&fake, b"A"), Some(b"1".as_slice()));
     assert_eq!(get_with(&fake, b"B"), Some(b"green".as_slice()));
+}
+
+/// S888-R02: a fork child inherits the reader count of a parent thread that was inside
+/// `getenv`. The child repair drains the segments so its first publication can complete;
+/// without it `publish` waits forever for a reader that does not exist in the child.
+#[test]
+fn child_repair_drains_inherited_readers_and_publishes() {
+    let fake = Arc::new(FakeEnv::new());
+    let mut state = EnvState::new();
+    mutate_with(&*fake, &mut state, |table| table.setenv(b"A", b"1", true)).expect("seed");
+    let parent_array = fake.published.load(Ordering::Acquire);
+    assert_eq!(get_with(&*fake, b"A"), Some(b"1".as_slice()));
+
+    // The fork snapshot carries readers in both segments from threads that do not survive in
+    // the child.
+    fake.readers[0].store(1, Ordering::SeqCst);
+    fake.readers[1].store(1, Ordering::SeqCst);
+
+    fake.reset_after_fork();
+
+    // The parent's published environment is still what the child sees before it mutates.
+    assert_eq!(fake.published.load(Ordering::Acquire), parent_array);
+    assert_eq!(get_with(&*fake, b"A"), Some(b"1".as_slice()));
+
+    // A child publication retires the inherited array; it must not wait for the vanished
+    // reader. Run only the publication so the `EnvState` pointers stay on the main thread.
+    let (sender, receiver) = mpsc::channel();
+    let publisher = {
+        let fake = Arc::clone(&fake);
+        thread::spawn(move || {
+            let array = fake.allocate(2).expect("replacement array");
+            fake.publish(array, true);
+            let _ = sender.send(());
+        })
+    };
+    let progressed = receiver.recv_timeout(Duration::from_secs(2)).is_ok();
+    if !progressed {
+        // Release the publisher instead of leaving a spinner; the assertion below still
+        // reports the missing child repair.
+        fake.readers[0].store(0, Ordering::SeqCst);
+        fake.readers[1].store(0, Ordering::SeqCst);
+    }
+    publisher.join().expect("publisher");
+
+    assert!(
+        progressed,
+        "the child publication waited for a reader that does not exist in the child"
+    );
+    assert_eq!(fake.readers[0].load(Ordering::SeqCst), 0);
+    assert_eq!(fake.readers[1].load(Ordering::SeqCst), 0);
+
+    // The drained child still publishes its own mutation.
+    mutate_with(&*fake, &mut state, |table| table.setenv(b"A", b"2", true)).expect("child setenv");
+    assert_eq!(get_with(&*fake, b"A"), Some(b"2".as_slice()));
 }
 
 #[test]
