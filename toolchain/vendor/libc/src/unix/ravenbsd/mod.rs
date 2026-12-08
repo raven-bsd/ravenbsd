@@ -121,10 +121,10 @@ s! {
         pub dli_saddr: *mut c_void,
     }
 
+    #[cfg_attr(target_arch = "x86_64", repr(packed))]
     pub struct epoll_event {
         pub events: u32,
         pub u64: u64,
-        pub _pad: u64,
     }
 
     pub struct kevent {
@@ -517,6 +517,23 @@ s! {
         pub rtm_rmx: rt_metrics,
     }
 }
+
+// `struct epoll_event` is the C record: `events` at 0 and `data.u64` at 4 in the packed
+// x86_64 layout (12-byte total), naturally aligned at 8 elsewhere (16-byte total). The
+// release shell's mio/tokio waker token is either read back at the C offset or the whole
+// I/O driver dispatches a junk token, so each target build measures the record here.
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(
+    core::mem::size_of::<epoll_event>() == 12
+        && core::mem::align_of::<epoll_event>() == 1
+        && core::mem::offset_of!(epoll_event, u64) == 4
+);
+#[cfg(not(target_arch = "x86_64"))]
+const _: () = assert!(
+    core::mem::size_of::<epoll_event>() == 16
+        && core::mem::align_of::<epoll_event>() == 8
+        && core::mem::offset_of!(epoll_event, u64) == 8
+);
 
 s_no_extra_traits! {
     pub union __c_anonymous_ifr_ifru {

@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S883: is the release login shell's first child the faulting step? This case boots the same
+# release profile and logs in exactly like `release-login`, but skips the loader pre-step and the
+# uname/ps/ping tail, so a failure is isolated to the login session and the two `ls` children.
+# The release shell (brush) is static; `ls` is staged from the static uutils slice.
+#
+# A red run on master prints `process: child killed by exception 13` and
+# `init exited (-11)`; the focused case must fail on the same exception, not on a timeout of an
+# unrelated expectation.
+
+name = "s883-release-login-ls"
+arch = "x86_64"
+profile = "release"
+timeout_secs = 420
+boot_cmdline = "console=ttyS0 test-exit=1"
+# Stage the release profile's VirtIO net/DTB inputs for the selected arch. The x86_64
+# acceptance row also runs this, and `--arch aarch64` stages build/fixtures/virt-dtb/aarch64.
+pre = ["sh tests/fixtures/virt-dtb/build.sh"]
+# S805/K156: the static release brush needs a qualified entropy source under TCG. `max` is the
+# one CPU model that provides RDRAND on x86_64 TCG and RNDR on aarch64 QEMU `virt`.
+qemu_extra = [
+    "-cpu", "max",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \((?:x86_64|aarch64)\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \((?:x86_64|aarch64)\)'
+
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 (?:x86_64|aarch64)$'
+
+[[expect]]
+regex = '(?i)^.*login: ?root'
+
+[[expect]]
+regex = '(?i)^password: ?'
+
+[[expect]]
+regex = '^/root'
+
+[[expect]]
+regex = '^ls$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 300
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+# S805/K156: the prompt shares its line with the late service logs on the fast static release
+# image, so match the marker without anchors.
+[[step]]
+wait = 'raven# '
+timeout_secs = 300
+
+[[step]]
+send = "cd && pwd\n"
+delay_ms = 100
+
+[[step]]
+wait = '^/root'
+timeout_secs = 30
+
+# First child: the listing the release gate reports as the faulting step.
+[[step]]
+send = "cd /\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "ls -alh /\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+# Second child: proves the shell survives the first one and starts another image.
+[[step]]
+send = "ls /bin\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ls$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "exit 0\n"
+delay_ms = 100
+
+[[step]]
+wait = '^init exited \(0\)$'
+timeout_secs = 60
+
+[[forbid]]
+regex = 'process: child killed by exception 13|init exited \(-11\)'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed'
