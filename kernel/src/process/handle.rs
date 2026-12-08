@@ -292,17 +292,25 @@ impl MemObject {
             .unwrap_or(raven_pager::PageOut::Clean)
     }
 
-    /// Complete a writeback.
-    pub fn page_out_done(&self, index: u64) {
+    /// Complete the writeback owned at `generation`.
+    pub fn page_out_done(&self, index: u64, generation: u64) {
         if let Ok(index) = usize::try_from(index) {
-            let _ = self.state.lock().pages.page_out_done(index);
+            let _ = self
+                .state
+                .lock()
+                .pages
+                .page_out_done(index, generation);
         }
     }
 
-    /// A failed writeback leaves the page dirty.
-    pub fn page_out_fail(&self, index: u64) {
+    /// A failed writeback leaves the page dirty for a later retry.
+    pub fn page_out_fail(&self, index: u64, generation: u64) {
         if let Ok(index) = usize::try_from(index) {
-            let _ = self.state.lock().pages.page_out_fail(index);
+            let _ = self
+                .state
+                .lock()
+                .pages
+                .page_out_fail(index, generation);
         }
     }
 

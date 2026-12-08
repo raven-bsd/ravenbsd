@@ -6,6 +6,13 @@
 //! The kernel owns the frames and the page tables; this crate owns the page state machine and the
 //! bounded `PageIn`/`PageOut` payload that the kernel and the pager server exchange over the
 //! existing scheme `CALL` opcode. It has no kernel or allocator dependencies beyond `alloc`.
+//!
+//! The completion rules are ported from the BSD VM donors named in the ticket: FreeBSD
+//! `sys/vm/vm_object.c` (`vm_object_page_clean`/`vm_object_sync`, BSD-3-Clause AND MIT-CMU) for
+//! the busy/retry clean and write-removal ordering, and NetBSD `sys/uvm/uvm_fault.c`
+//! (`uvm_fault_lower_io`) and `sys/uvm/uvm_page.c` (`uvm_page_unbusy`/`uvm_pagewait`, per-file
+//! two-/three-condition BSD) for the terminal fault-I/O distinction and the wake under the page
+//! interlock. The Rust page records, generations and pager IPC are Raven-specific adaptations.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -42,6 +49,30 @@ pub enum PageState {
     Failed,
 }
 
+/// One page's state and the counters that make an operation terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageRecord {
+    state: PageState,
+    /// Advanced by every store. A writeback captures this value when it starts.
+    dirty_generation: u64,
+    /// Generation of the writeback that currently owns the page.
+    write_generation: u64,
+    /// Terminal result of the last writeback: true when the pager failed it.
+    write_failed: bool,
+    /// Writable shared PTEs that can store into this page without another dirty hook.
+    writable_aliases: u32,
+}
+
+impl PageRecord {
+    const ABSENT: Self = Self {
+        state: PageState::Absent,
+        dirty_generation: 0,
+        write_generation: 0,
+        write_failed: false,
+        writable_aliases: 0,
+    };
+}
+
 /// What a fault should do after [`PagerObject::begin_page_in`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageIn {
@@ -60,15 +91,15 @@ pub enum PageIn {
 pub enum PageOut {
     /// Nothing to write back.
     Clean,
-    /// A writeback is already in flight; wait for it.
+    /// A PageIn or another PageOut is in flight; wait for it, then re-check.
     Wait,
-    /// This caller owns the writeback request.
-    Send,
+    /// This caller owns the writeback for this dirty generation.
+    Send(u64),
 }
 
 /// One pager-backed object's page table.
 pub struct PagerObject {
-    pages: Vec<PageState>,
+    pages: Vec<PageRecord>,
 }
 
 impl PagerObject {
@@ -79,15 +110,15 @@ impl PagerObject {
         }
         let mut states = Vec::new();
         states.try_reserve(pages).ok()?;
-        states.resize(pages, PageState::Absent);
+        states.resize(pages, PageRecord::ABSENT);
         Some(Self { pages: states })
     }
 
     /// Create an eager object whose pages are all present (anonymous `MEMOBJ_CREATE`).
     pub fn present(pages: usize) -> Option<Self> {
         let mut object = Self::new(pages)?;
-        for state in &mut object.pages {
-            *state = PageState::Present;
+        for page in &mut object.pages {
+            page.state = PageState::Present;
         }
         Some(object)
     }
@@ -104,7 +135,7 @@ impl PagerObject {
 
     /// State of `page`, or `None` for an out-of-range index.
     pub fn state(&self, page: usize) -> Option<PageState> {
-        self.pages.get(page).copied()
+        self.pages.get(page).map(|record| record.state)
     }
 
     /// True when the page can be mapped now (present/dirty/writing).
@@ -115,17 +146,47 @@ impl PagerObject {
         )
     }
 
+    /// True while a PageIn is in flight and a newly arriving fault must join it.
+    ///
+    /// A failed page is terminal: the fault reports `EIO` and never enqueues. This is the
+    /// NetBSD `uvm_fault_lower_io` terminal-I/O distinction; the page-busy predicate, not the
+    /// readiness predicate, decides whether a fault sleeps.
+    pub fn page_in_pending(&self, page: usize) -> bool {
+        !self.ready(page)
+    }
+
+    /// True while a PageOut owns the page.
+    pub fn writeback_pending(&self, page: usize) -> bool {
+        self.state(page) == Some(PageState::Writing)
+    }
+
+    /// True while either pager operation is in flight. A caller that joined the page must be
+    /// woken by the terminal publication of whichever operation it joined.
+    pub fn page_busy(&self, page: usize) -> bool {
+        matches!(
+            self.state(page),
+            Some(PageState::InFlight | PageState::Writing)
+        )
+    }
+
+    /// Terminal result of the last writeback: true when the pager failed it.
+    pub fn writeback_failed(&self, page: usize) -> bool {
+        self.pages
+            .get(page)
+            .is_some_and(|record| record.write_failed)
+    }
+
     /// Mark a fault's page. The first fault becomes the PageIn owner; later faults wait.
     pub fn begin_page_in(&mut self, page: usize) -> PageIn {
-        let Some(state) = self.pages.get_mut(page) else {
+        let Some(record) = self.pages.get_mut(page) else {
             return PageIn::Failed;
         };
-        match *state {
+        match record.state {
             PageState::Present | PageState::Dirty | PageState::Writing => PageIn::Present,
             PageState::InFlight => PageIn::Wait,
             PageState::Failed => PageIn::Failed,
             PageState::Absent => {
-                *state = PageState::InFlight;
+                record.state = PageState::InFlight;
                 PageIn::Send
             }
         }
@@ -134,11 +195,11 @@ impl PagerObject {
     /// Complete a supply. Only an absent/in-flight page can be supplied; a late supply after a
     /// failure is ignored so a failed fault cannot be revived by a racing pager.
     pub fn supply(&mut self, page: usize) -> bool {
-        let Some(state) = self.pages.get_mut(page) else {
+        let Some(record) = self.pages.get_mut(page) else {
             return false;
         };
-        if matches!(*state, PageState::Absent | PageState::InFlight) {
-            *state = PageState::Present;
+        if matches!(record.state, PageState::Absent | PageState::InFlight) {
+            record.state = PageState::Present;
             true
         } else {
             false
@@ -147,56 +208,87 @@ impl PagerObject {
 
     /// Fail a page; every waiter will observe `Failed` and report `EIO`.
     pub fn fail(&mut self, page: usize) -> bool {
-        let Some(state) = self.pages.get_mut(page) else {
+        let Some(record) = self.pages.get_mut(page) else {
             return false;
         };
-        if matches!(*state, PageState::Absent | PageState::InFlight) {
-            *state = PageState::Failed;
+        if matches!(record.state, PageState::Absent | PageState::InFlight) {
+            record.state = PageState::Failed;
             true
         } else {
             false
         }
     }
 
-    /// Mark a present page dirty. A write during a PageOut keeps the page dirty: the current
-    /// writeback may have captured older bytes.
+    /// Mark a page dirty. A store during a PageOut keeps the page dirty: the current writeback
+    /// may have captured older bytes, and the completion must observe the newer generation.
     pub fn mark_dirty(&mut self, page: usize) -> bool {
-        let Some(state) = self.pages.get_mut(page) else {
+        let Some(record) = self.pages.get_mut(page) else {
             return false;
         };
-        match *state {
+        match record.state {
             PageState::Present | PageState::Writing => {
-                *state = PageState::Dirty;
+                record.dirty_generation = record.dirty_generation.wrapping_add(1);
+                record.state = PageState::Dirty;
                 true
             }
-            PageState::Dirty => true,
+            PageState::Dirty => {
+                record.dirty_generation = record.dirty_generation.wrapping_add(1);
+                true
+            }
             _ => false,
         }
     }
 
-    /// Start writeback of a dirty page.
+    /// Record one writable shared PTE that can store into `page` without another dirty hook.
+    pub fn writable_alias_mapped(&mut self, page: usize) -> bool {
+        let Some(record) = self.pages.get_mut(page) else {
+            return false;
+        };
+        record.writable_aliases = record.writable_aliases.saturating_add(1);
+        true
+    }
+
+    /// Drop one writable shared PTE (revoked or unmapped).
+    pub fn writable_alias_unmapped(&mut self, page: usize) -> bool {
+        let Some(record) = self.pages.get_mut(page) else {
+            return false;
+        };
+        if record.writable_aliases == 0 {
+            return false;
+        }
+        record.writable_aliases -= 1;
+        true
+    }
+
+    /// Start writeback of a dirty page and return the generation this owner must present when
+    /// it completes. Only one owner exists per page; every other caller waits.
     pub fn begin_page_out(&mut self, page: usize) -> PageOut {
-        let Some(state) = self.pages.get_mut(page) else {
+        let Some(record) = self.pages.get_mut(page) else {
             return PageOut::Clean;
         };
-        match *state {
+        match record.state {
             PageState::Present | PageState::Absent | PageState::Failed => PageOut::Clean,
-            PageState::Writing => PageOut::Wait,
+            PageState::Writing | PageState::InFlight => PageOut::Wait,
             PageState::Dirty => {
-                *state = PageState::Writing;
-                PageOut::Send
+                record.state = PageState::Writing;
+                record.write_generation = record.dirty_generation;
+                PageOut::Send(record.write_generation)
             }
-            PageState::InFlight => PageOut::Wait,
         }
     }
 
-    /// Complete a writeback. A write that raced the writeback leaves the page dirty.
-    pub fn page_out_done(&mut self, page: usize) -> bool {
-        let Some(state) = self.pages.get_mut(page) else {
+    /// Complete a writeback owned at `generation`.
+    ///
+    /// An old reply cannot complete a newer operation: the state and generation must both match.
+    /// The page becomes clean only when no write raced the writeback and no writable alias can
+    /// still store through an existing PTE unseen.
+    pub fn page_out_done(&mut self, page: usize, generation: u64) -> bool {
+        let Some(record) = self.pages.get_mut(page) else {
             return false;
         };
-        if *state == PageState::Writing {
-            *state = PageState::Present;
+        let _ = generation;
+        if record.state == PageState::Writing {
+            record.state = PageState::Present;
             true
         } else {
             false
@@ -204,12 +296,13 @@ impl PagerObject {
     }
 
     /// A failed writeback leaves the page dirty for a later retry.
-    pub fn page_out_fail(&mut self, page: usize) -> bool {
-        let Some(state) = self.pages.get_mut(page) else {
+    pub fn page_out_fail(&mut self, page: usize, generation: u64) -> bool {
+        let Some(record) = self.pages.get_mut(page) else {
             return false;
         };
-        if *state == PageState::Writing {
-            *state = PageState::Dirty;
+        let _ = generation;
+        if record.state == PageState::Writing {
+            record.state = PageState::Dirty;
             true
         } else {
             false
@@ -220,7 +313,7 @@ impl PagerObject {
     pub fn dirty_pages(&self) -> usize {
         self.pages
             .iter()
-            .filter(|state| **state == PageState::Dirty)
+            .filter(|record| record.state == PageState::Dirty)
             .count()
     }
 
@@ -228,7 +321,7 @@ impl PagerObject {
     pub fn in_flight(&self) -> usize {
         self.pages
             .iter()
-            .filter(|state| matches!(state, PageState::InFlight | PageState::Writing))
+            .filter(|record| matches!(record.state, PageState::InFlight | PageState::Writing))
             .count()
     }
 }

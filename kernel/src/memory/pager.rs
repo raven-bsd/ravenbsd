@@ -112,14 +112,14 @@ pub fn page_out(process: &Arc<Process>, object: &Arc<MemObject>, page: u64) -> R
         // Another caller owns the writeback; the frame stays in the object and the pager will
         // finish it, so this unmap can proceed.
         PageOut::Wait => Ok(()),
-        PageOut::Send => {
+        PageOut::Send(generation) => {
             let status =
                 crate::ipc::router::pager_call(process, object, page, raven_pager::PAGE_OUT)?;
             if status == 0 {
-                object.page_out_done(page);
+                object.page_out_done(page, generation);
                 Ok(())
             } else {
-                object.page_out_fail(page);
+                object.page_out_fail(page, generation);
                 Err(Errno::EIO)
             }
         }
