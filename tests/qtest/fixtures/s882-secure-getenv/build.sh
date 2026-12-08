@@ -89,6 +89,11 @@ fi
     -D__ravenbsd__=1 -D__unix__=1 $float \
     -c tests/qtest/fixtures/s882-secure-getenv/s882-secure-getenv.c \
     -o "$gen/s882-secure-getenv.o"
+"$CC" --target="$cc_target" --sysroot="$sysroot" \
+    -std=gnu11 -O1 -g0 -Wall -Wextra -Werror=implicit-function-declaration \
+    -D__ravenbsd__=1 -D__unix__=1 $float -fPIE \
+    -c tests/qtest/fixtures/s882-secure-getenv/s882-secure-getenv.c \
+    -o "$gen/s882-secure-getenv-pie.o"
 
 builtins=
 if [ -f "$sysroot/usr/lib/libclang_rt.builtins.a" ]; then
@@ -104,6 +109,29 @@ fi
     -o "$gen/s882-secure-getenv"
 if ! "$readelf" -h "$gen/s882-secure-getenv" | grep -q 'Type:.*EXEC'; then
     printf 's882-secure-getenv: probe is not a static ET_EXEC\n' >&2
+    exit 1
+fi
+
+# The dynamic twin runs the same source through the shipped interpreter and libc.so.1, so the
+# loader's trust decision and libc's captured state must agree in one process.
+"$CC" --target="$cc_target" --sysroot="$sysroot" -fuse-ld=lld $lld_flag \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
+    -Wl,--error-limit=0 \
+    "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/s882-secure-getenv-pie.o" \
+    -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc $builtins \
+    "$sysroot/usr/lib/crtn.o" -o "$gen/s882-secure-getenv-dynamic"
+if ! "$readelf" -h "$gen/s882-secure-getenv-dynamic" | grep -q 'Type:.*DYN'; then
+    printf 's882-secure-getenv: dynamic probe is not ET_DYN\n' >&2
+    exit 1
+fi
+if ! "$readelf" -l "$gen/s882-secure-getenv-dynamic" |
+    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    printf 's882-secure-getenv: dynamic probe has no PT_INTERP ld-elf.so.1\n' >&2
+    exit 1
+fi
+if ! "$readelf" -d "$gen/s882-secure-getenv-dynamic" | grep -q 'NEEDED.*libc.so.1'; then
+    printf 's882-secure-getenv: dynamic probe does not need libc.so.1\n' >&2
     exit 1
 fi
 

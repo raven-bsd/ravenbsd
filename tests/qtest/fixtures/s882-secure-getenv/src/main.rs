@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! S882 secure-getenv fixture. It stages the static C probe twice, once with the setuid bit and
-//! once without, and starts both copies through the product spawner with `S882_TAG=visible` in
-//! the environment. The setuid child is secure (`AT_SECURE=1`): `getauxval(AT_SECURE)` reports
-//! 1 and `secure_getenv` returns NULL while `getenv` still sees the variable. The ordinary child
-//! reports 0 and `secure_getenv` returns the value. Both children re-check the captured state
-//! after `setenv`/`unsetenv` and announce every observation on the serial console; their exit
+//! S882 secure-getenv fixture. It stages the C probe four times: statically linked and
+//! dynamically linked (shipped interpreter and libc.so.1), each with and without the setuid bit,
+//! and starts all four through the product spawner with `S882_TAG=visible` in the environment.
+//! The setuid children are secure (`AT_SECURE=1`): `getauxval(AT_SECURE)` reports 1 and
+//! `secure_getenv` returns NULL while `getenv` still sees the variable. The ordinary children
+//! report 0 and `secure_getenv` returns the value. Every child re-checks the captured state
+//! after `setenv`/`unsetenv` and announces its observations on the serial console; the exit
 //! status is the assertion result, which this fixture reports.
 
 #![no_std]
@@ -26,6 +27,11 @@ entry!(main);
 const PROBE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../../build/fixtures/s882-secure-getenv/gen/s882-secure-getenv"
+));
+/// The dynamic C probe: the same source through the shipped interpreter and libc.so.1.
+const PROBE_DYNAMIC: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../build/fixtures/s882-secure-getenv/gen/s882-secure-getenv-dynamic"
 ));
 
 const S_ISUID: u32 = 0o4000;
@@ -88,15 +94,33 @@ fn run_image(path: &str, label: &str) -> i32 {
 fn main(_args: raven_rt::Args) -> i32 {
     if !write_file("/tmp/s882-secure", PROBE, S_ISUID | 0o755, "secure")
         || !write_file("/tmp/s882-ordinary", PROBE, 0o755, "ordinary")
+        || !write_file(
+            "/tmp/s882-dynamic-secure",
+            PROBE_DYNAMIC,
+            S_ISUID | 0o755,
+            "dynamic-secure",
+        )
+        || !write_file(
+            "/tmp/s882-dynamic-ordinary",
+            PROBE_DYNAMIC,
+            0o755,
+            "dynamic-ordinary",
+        )
     {
         return 1;
     }
     let secure = run_image("/tmp/s882-secure", "secure");
     let ordinary = run_image("/tmp/s882-ordinary", "ordinary");
+    let dynamic_secure = run_image("/tmp/s882-dynamic-secure", "dynamic-secure");
+    let dynamic_ordinary = run_image("/tmp/s882-dynamic-ordinary", "dynamic-ordinary");
     println!("s882: secure exit={secure}");
     println!("s882: ordinary exit={ordinary}");
-    if secure != 0 || ordinary != 0 {
-        println!("s882: fail secure={secure} ordinary={ordinary}");
+    println!("s882: dynamic-secure exit={dynamic_secure}");
+    println!("s882: dynamic-ordinary exit={dynamic_ordinary}");
+    if secure != 0 || ordinary != 0 || dynamic_secure != 0 || dynamic_ordinary != 0 {
+        println!(
+            "s882: fail secure={secure} ordinary={ordinary} dynamic-secure={dynamic_secure} dynamic-ordinary={dynamic_ordinary}"
+        );
         return 1;
     }
     println!("s882: ok");

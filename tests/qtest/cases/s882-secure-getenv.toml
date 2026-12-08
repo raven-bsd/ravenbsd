@@ -2,11 +2,13 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # S882 (audit L-02): libc must capture the spawner's AT_SECURE and route the public queries
-# through it. The fixture writes one static C probe twice, once with the setuid bit and once
-# without, and starts both through the product spawner with S882_TAG=visible in the
-# environment. The secure child must report AT_SECURE=1 and a NULL secure_getenv while getenv
-# still sees the variable; the ordinary child must report 0 and the value. Both re-check the
-# captured state after setenv and unsetenv, so a state derived from the environment would fail.
+# through it. The fixture writes the C probe four times - statically linked and dynamically
+# linked (shipped interpreter and libc.so.1), each with and without the setuid bit - and starts
+# all four through the product spawner with S882_TAG=visible in the environment. Every secure
+# child must report AT_SECURE=1 and a NULL secure_getenv while getenv still sees the variable;
+# every ordinary child must report 0 and the value. All four re-check the captured state after
+# setenv and unsetenv, so a state derived from the environment would fail. The dynamic pair also
+# proves the loader's trust decision and libc's captured state agree in one process.
 
 name = "s882-secure-getenv"
 arch = "x86_64"
@@ -39,10 +41,34 @@ regex = '^s882: ordinary after_set at_secure=0 getenv=changed secure_getenv=chan
 regex = '^s882: ordinary after_unset at_secure=0 getenv=null$'
 
 [[expect]]
+regex = '^s882: dynamic-secure at_secure=1 getenv=visible secure_getenv=null$'
+
+[[expect]]
+regex = '^s882: dynamic-secure after_set at_secure=1 getenv=changed secure_getenv=null$'
+
+[[expect]]
+regex = '^s882: dynamic-secure after_unset at_secure=1 getenv=null$'
+
+[[expect]]
+regex = '^s882: dynamic-ordinary at_secure=0 getenv=visible secure_getenv=visible$'
+
+[[expect]]
+regex = '^s882: dynamic-ordinary after_set at_secure=0 getenv=changed secure_getenv=changed$'
+
+[[expect]]
+regex = '^s882: dynamic-ordinary after_unset at_secure=0 getenv=null$'
+
+[[expect]]
 regex = '^s882: secure exit=0$'
 
 [[expect]]
 regex = '^s882: ordinary exit=0$'
+
+[[expect]]
+regex = '^s882: dynamic-secure exit=0$'
+
+[[expect]]
+regex = '^s882: dynamic-ordinary exit=0$'
 
 [[expect]]
 regex = '^s882: ok$'
