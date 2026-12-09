@@ -93,32 +93,32 @@ pub fn state(sid: u64) -> Option<Session> {
     SESSIONS.lock().get(&sid).copied()
 }
 
-/// Drop a session when its last process exits.
+/// Drop a session when its last process exits; returns the number of members examined.
 ///
 /// NetBSD keeps `s_login` until the session loses its last process, not when the
 /// leader exits. `exiting` is excluded from the holder scan; a surviving child,
 /// sibling or zombie still holding the sid keeps the name. With no live holder the
-/// entry is removed, and the next `setsid` creates it again from scratch.
-pub fn release(sid: u64, exiting: u64) {
-    let holders: Vec<(u64, u64, bool)> = {
-        let registry = super::PID_REGISTRY.lock();
-        registry
-            .values()
-            .filter_map(|weak| weak.upgrade())
-            .map(|process| {
-                let ids = *process.ids.lock();
-                (
-                    process.id,
-                    ids.sid,
-                    !process.exiting.load(core::sync::atomic::Ordering::Acquire),
-                )
-            })
-            .collect()
-    };
+/// entry is removed, and the next `setsid` creates it again from scratch. The member
+/// list comes from the session index, so the scan never touches unrelated sessions.
+pub fn release(sid: u64, exiting: u64) -> usize {
+    let members = super::session_member_pids(sid);
+    let holders: Vec<(u64, u64, bool)> = members
+        .iter()
+        .filter_map(|pid| super::lookup_pid(*pid))
+        .map(|process| {
+            let ids = *process.ids.lock();
+            (
+                process.id,
+                ids.sid,
+                !process.exiting.load(core::sync::atomic::Ordering::Acquire),
+            )
+        })
+        .collect();
     if keep_for_survivor(sid, exiting, &holders) {
-        return;
+        return members.len();
     }
     let _ = SESSIONS.lock().remove(&sid);
+    members.len()
 }
 
 /// The donor session-count rule: another live process still holds `sid`.
@@ -138,7 +138,7 @@ pub(crate) fn keep_for_survivor(sid: u64, exiting: u64, holders: &[(u64, u64, bo
 pub fn move_process(old_sid: u64, new_sid: u64, pid: u64) {
     create(new_sid);
     if old_sid != new_sid {
-        release(old_sid, pid);
+        let _ = release(old_sid, pid);
     }
 }
 
