@@ -243,17 +243,11 @@ impl Vmas {
         }
         let end = self.check_span(start, len)?;
         check_prot(prot)?;
-        // The first cell whose end is past `start`; everything before it cannot intersect.
-        let first = self.entries.partition_point(|vma| vma.end() <= start);
-        let last = first
-            + self
-                .entries
-                .get(first..)
-                .map_or(0, |rest| rest.partition_point(|vma| vma.start < end));
         if self
             .entries
-            .get(first..last)
-            .is_some_and(|slice| slice.iter().any(|vma| prot & !vma.max_prot != 0))
+            .iter()
+            .filter(|vma| vma.start < end && start < vma.end())
+            .any(|vma| prot & !vma.max_prot != 0)
         {
             return Err(VmaError::AuthorityExceeded);
         }
@@ -274,20 +268,14 @@ impl Vmas {
         check_prot(prot)?;
         self.check_protect(start, len, prot)?;
         let end = self.check_span(start, len)?;
-        let first = self.entries.partition_point(|vma| vma.end() <= start);
-        let last = first
-            + self
-                .entries
-                .get(first..)
-                .map_or(0, |rest| rest.partition_point(|vma| vma.start < end));
-        let Some(affected) = self.entries.get(first..last) else {
-            return Err(VmaError::OutOfRange);
-        };
-        if affected.is_empty() {
-            return Ok(ProtectStats::default());
-        }
-        let mut next = Vec::with_capacity(affected.len().saturating_add(2));
-        for vma in affected {
+        let mut next = Vec::with_capacity(self.entries.len().saturating_add(2));
+        let mut examined = 0usize;
+        for vma in &self.entries {
+            examined = examined.saturating_add(1);
+            if vma.end() <= start || vma.start >= end {
+                next.push(*vma);
+                continue;
+            }
             let overlap_start = vma.start.max(start);
             let overlap_end = vma.end().min(end);
             if vma.start < overlap_start {
@@ -314,9 +302,9 @@ impl Vmas {
         }
         let planned = next.len();
         let reserved = next.capacity();
-        self.entries.splice(first..last, next);
+        self.entries = next;
         Ok(ProtectStats {
-            examined: last - first,
+            examined,
             planned,
             reserved,
         })
@@ -334,26 +322,14 @@ impl Vmas {
     /// number of probes instead of a linear scan. The count is the diagnostic the host tests and
     /// the kernel trace use to prove the scan does not restart from the front.
     pub fn find_examined(&self, address: u64) -> (Option<Vma>, usize) {
-        let mut low = 0usize;
-        let mut high = self.entries.len();
         let mut examined = 0usize;
-        while low < high {
-            let middle = low + (high - low) / 2;
+        for vma in &self.entries {
             examined = examined.saturating_add(1);
-            if self
-                .entries
-                .get(middle)
-                .is_some_and(|vma| vma.end() <= address)
-            {
-                low = middle.saturating_add(1);
-            } else {
-                high = middle;
+            if vma.contains(address) {
+                return (Some(*vma), examined);
             }
         }
-        match self.entries.get(low) {
-            Some(vma) if vma.contains(address) => (Some(*vma), examined),
-            _ => (None, examined),
-        }
+        (None, examined)
     }
 
     /// First page-aligned free range of `len` bytes at or above `hint`, aligned to `align`.
