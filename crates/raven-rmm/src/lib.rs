@@ -15,6 +15,8 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod arch;
 pub mod page;
 
@@ -23,8 +25,8 @@ pub use arch::x86_64::{
     PHYS_ADDR_MASK, entry_address, entry_flags, is_canonical,
 };
 pub use page::{
-    Aarch64Encoding, Encoding, Entry, Mapper, MappingStats, PageFlags, PageSize, PageTable,
-    X86_64Encoding, mapping_stats,
+    Aarch64Encoding, Encoding, Entry, Mapper, MappingStats, PageFlags, PageList, PageSize,
+    PageTable, X86_64Encoding, mapping_stats,
 };
 
 use core::fmt;

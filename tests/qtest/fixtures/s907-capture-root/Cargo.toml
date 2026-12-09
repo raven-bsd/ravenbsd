@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-s907-capture-root"
+version = "0.1.0"
+description = "S907 root-scoped capture teardown fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+# Standalone package: the qtest fixture is built directly, not as a root-workspace member.
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[lib]
+name = "raven_s907_capture_root"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raven-s907-init"
+path = "src/bin/init.rs"
+
+[[bin]]
+name = "raven-s907-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "raven-s907-peer"
+path = "src/bin/peer.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-ipc = { path = "../../../../crates/raven-ipc" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc"] }

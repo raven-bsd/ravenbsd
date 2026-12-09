@@ -299,6 +299,50 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         Ok(phys)
     }
 
+    /// Remove `len` bytes of 4 KiB leaves and publish the removal once.
+    ///
+    /// `virt` must be page aligned and every page in the range must be mapped. The leaves are
+    /// removed first and the removed prefix is published with one [`TlbFlusher::flush_range`]
+    /// call, matching DragonFly `pmap_inval_bulk_flush` accumulating a range before one targeted
+    /// invalidation. A missing leaf still publishes the prefix removed before the error, so a
+    /// caller that keeps the frames never leaves a stale translation behind.
+    /// Returns the number of leaves removed.
+    pub fn unmap_range(&mut self, virt: VirtAddr, len: u64) -> Result<u64, MapError> {
+        if len == 0 {
+            return Ok(0);
+        }
+        if !virt.data().is_multiple_of(crate::PAGE_SIZE) {
+            return Err(MapError::Misaligned);
+        }
+        let len = page_align_up(len).ok_or(MapError::NotCanonical)?;
+        let end = virt.data().checked_add(len).ok_or(MapError::NotCanonical)?;
+        if !E::is_canonical(virt.data()) || !E::is_canonical(end - 1) {
+            return Err(MapError::NotCanonical);
+        }
+
+        let mut removed = 0u64;
+        let mut result = Ok(());
+        let mut address = virt.data();
+        while address < end {
+            let Some(page) = VirtAddr::new_raw(address) else {
+                result = Err(MapError::NotCanonical);
+                break;
+            };
+            if let Err(error) = self.unmap_unflushed(page) {
+                result = Err(error);
+                break;
+            }
+            removed = removed.saturating_add(crate::PAGE_SIZE);
+            address = address.saturating_add(crate::PAGE_SIZE);
+        }
+        if removed > 0 {
+            count_add(&REMOVED_LEAVES, removed / crate::PAGE_SIZE);
+            count(&RANGE_INVALIDATIONS);
+            self.tlb.flush_range(virt, removed);
+        }
+        result.map(|()| removed / crate::PAGE_SIZE)
+    }
+
     /// Translate `virt` to its physical page base, flags and page size.
     pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags, PageSize)> {
         let (_table, _index, entry, size) = self.locate(virt)?;

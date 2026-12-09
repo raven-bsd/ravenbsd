@@ -370,3 +370,95 @@ fn live_unmap_and_protect_keep_the_per_page_invalidation() {
     assert_eq!(harness.tlb.pages.as_slice(), &[address.data()]);
     assert!(harness.tlb.ranges.is_empty());
 }
+
+#[test]
+fn unmap_range_removes_every_leaf_and_publishes_once() {
+    let mut harness = Harness::new(128);
+    let address = virt(0x0000_0000_6800_0000);
+    let frames = [phys(16), phys(20), phys(24)];
+    harness.with(|mapper| {
+        mapper
+            .map_fresh_pages(address, &frames, PageFlags::kernel_rw())
+            .expect("fresh pages")
+    });
+    harness.tlb.pages.clear();
+    harness.tlb.ranges.clear();
+    let before = mapping_stats();
+    let removed = harness.with(|mapper| mapper.unmap_range(address, 3 * FRAME).expect("range"));
+    let after = mapping_stats();
+
+    assert_eq!(removed, 3);
+    assert!(harness.tlb.pages.is_empty(), "no per-leaf invalidation");
+    assert_eq!(
+        harness.tlb.ranges.as_slice(),
+        &[(address.data(), 3 * FRAME)]
+    );
+    for page in 0..3 {
+        let unmapped = virt(address.data() + page * FRAME);
+        assert!(harness.with(|mapper| mapper.translate(unmapped)).is_none());
+    }
+    assert_eq!(after.removed_leaves - before.removed_leaves, 3);
+    assert_eq!(after.range_invalidations - before.range_invalidations, 1);
+    assert_eq!(after.page_invalidations - before.page_invalidations, 0);
+}
+
+#[test]
+fn unmap_range_publishes_the_removed_prefix_on_a_hole() {
+    let mut harness = Harness::new(128);
+    let address = virt(0x0000_0000_6900_0000);
+    harness.with(|mapper| {
+        mapper
+            .map_fresh_pages(
+                address,
+                &[phys(16), phys(20), phys(24)],
+                PageFlags::kernel_rw(),
+            )
+            .expect("sparse pages")
+    });
+    // Remove the middle leaf so the range has a hole.
+    harness.with(|mapper| {
+        mapper
+            .unmap(virt(address.data() + FRAME))
+            .expect("middle leaf")
+    });
+    harness.tlb.pages.clear();
+    harness.tlb.ranges.clear();
+
+    let result = harness.with(|mapper| mapper.unmap_range(address, 3 * FRAME));
+    assert_eq!(result, Err(MapError::NotMapped));
+    assert_eq!(harness.tlb.ranges.as_slice(), &[(address.data(), FRAME)]);
+    assert!(harness.with(|mapper| mapper.translate(address)).is_none());
+    assert!(
+        harness
+            .with(|mapper| mapper.translate(virt(address.data() + 2 * FRAME)))
+            .is_some()
+    );
+}
+
+#[test]
+fn unmap_range_rejects_a_misaligned_start() {
+    let mut harness = Harness::new(8);
+    let address = virt(0x0000_0000_5800_0001);
+    assert_eq!(
+        harness.with(|mapper| mapper.unmap_range(address, FRAME)),
+        Err(MapError::Misaligned)
+    );
+}
+
+#[test]
+fn unmap_range_falls_back_to_per_page_without_a_range_backend() {
+    let mut harness = Harness::new(128);
+    let mut tlb = PageTlb::default();
+    let address = virt(0x0000_0000_7000_0000);
+    harness.with_page_tlb(&mut tlb, |mapper| {
+        mapper
+            .map_fresh_pages(address, &[phys(16), phys(20)], PageFlags::kernel_rw())
+            .expect("fresh pages")
+    });
+    tlb.pages.clear();
+    let removed = harness.with_page_tlb(&mut tlb, |mapper| {
+        mapper.unmap_range(address, 2 * FRAME).expect("range")
+    });
+    assert_eq!(removed, 2);
+    assert_eq!(tlb.pages, [address.data(), address.data() + FRAME]);
+}
