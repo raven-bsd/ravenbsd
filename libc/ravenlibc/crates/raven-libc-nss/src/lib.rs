@@ -78,6 +78,22 @@ pub enum Source {
     Skipped,
 }
 
+impl Database {
+    /// Whether `source` serves this database in the closed-set model.
+    ///
+    /// `files` serves every database. `dns` serves only `hosts`; the resolver has no
+    /// identity, service or protocol transport, so a `dns` entry for those databases is
+    /// recorded but never called.
+    #[must_use]
+    pub const fn serves(self, source: Source) -> bool {
+        match source {
+            Source::Files => true,
+            Source::Dns => matches!(self, Self::Hosts),
+            Source::Skipped => false,
+        }
+    }
+}
+
 /// The result of one source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -269,6 +285,33 @@ impl Nsswitch {
             Database::Protocols => self.protocols,
             Database::Networks => self.networks,
         }
+    }
+
+    /// The effective policy for `db`.
+    ///
+    /// NetBSD `nsswitch.conf(5)` uses the built-in list when the database entry is
+    /// missing or corrupt (`hosts: files dns`, every other database `files`), and a
+    /// source that does not serve the database is recorded but never called.
+    #[must_use]
+    pub fn policy(&self, db: Database) -> SourceList {
+        let configured = self.sources(db);
+        let list = if configured.is_empty() {
+            Self::defaults().sources(db)
+        } else {
+            configured
+        };
+        let mut out = SourceList::new();
+        for entry in list.iter() {
+            out.push(SourceEntry {
+                source: if db.serves(entry.source) {
+                    entry.source
+                } else {
+                    Source::Skipped
+                },
+                on_notfound_return: entry.on_notfound_return,
+            });
+        }
+        out
     }
 }
 
