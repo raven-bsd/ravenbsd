@@ -571,8 +571,12 @@ impl raven_spawn::Sys for CommandSys<'_> {
             // The loader writes the stack image before it maps that object into the child. The
             // image staging and the descriptor block also use `write_parent_mem`, so the stack
             // map is the one child mapping that is both writable and fixed.
+            //
+            // A partial file segment's tail page is also mapped writable and fixed by the
+            // loader's `copy_tail`, before the stack exists. Keep the last such mapping: the
+            // stack is the final writable fixed child map before the first thread starts.
             let stack_flags = map::pack(prot::READ | prot::WRITE, map::FIXED);
-            if flags == stack_flags && self.stack_map.is_none() {
+            if flags == stack_flags {
                 self.stack_map = Some((address, len));
                 self.stack_write = self.last_write.take();
                 // The loader may already have mapped the descriptor block immediately below the
