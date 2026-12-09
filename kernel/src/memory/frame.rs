@@ -269,9 +269,10 @@ pub fn pin_frames(frames: &[PagePhysAddr]) -> Option<PinBatch> {
     for frame in frames {
         let index = holds.index(frame.0)?;
         batch.lookups = batch.lookups.saturating_add(1);
-        let entry = holds.pins[index];
+        let entry = holds.pins.get(index).copied()?;
         let count = entry & PIN_COUNT_MASK;
-        holds.pins[index] =
+        let slot = holds.pins.get_mut(index)?;
+        *slot =
             (entry & PIN_PENDING_FREE) | core::cmp::min(count.saturating_add(1), PIN_COUNT_MASK);
         batch.holds = batch.holds.saturating_add(1);
     }
@@ -296,19 +297,23 @@ pub fn unpin_frames(frames: &[PagePhysAddr]) -> PinBatch {
                 continue;
             };
             batch.lookups = batch.lookups.saturating_add(1);
-            let entry = holds.pins[index];
+            let Some(entry) = holds.pins.get(index).copied() else {
+                continue;
+            };
             let count = entry & PIN_COUNT_MASK;
             if count == 0 {
                 continue;
             }
             batch.releases = batch.releases.saturating_add(1);
             if count == 1 {
-                holds.pins[index] = 0;
+                if let Some(slot) = holds.pins.get_mut(index) {
+                    *slot = 0;
+                }
                 if entry & PIN_PENDING_FREE != 0 {
                     released.push(frame.0);
                 }
-            } else {
-                holds.pins[index] = (entry & PIN_PENDING_FREE) | (count - 1);
+            } else if let Some(slot) = holds.pins.get_mut(index) {
+                *slot = (entry & PIN_PENDING_FREE) | count.saturating_sub(1);
             }
         }
     }
@@ -328,11 +333,15 @@ pub fn defer_pinned_free(physical: u64) -> bool {
     let Some(index) = holds.index(physical) else {
         return false;
     };
-    let entry = holds.pins[index];
+    let Some(entry) = holds.pins.get(index).copied() else {
+        return false;
+    };
     if entry & PIN_COUNT_MASK == 0 {
         return false;
     }
-    holds.pins[index] = entry | PIN_PENDING_FREE;
+    if let Some(slot) = holds.pins.get_mut(index) {
+        *slot = entry | PIN_PENDING_FREE;
+    }
     true
 }
 
@@ -759,12 +768,15 @@ pub fn share_frame(phys: PhysAddr) -> bool {
     let Some(index) = holds.index(phys.0) else {
         return false;
     };
-    let count = holds.shares[index];
-    holds.shares[index] = if count == 0 {
+    let count = holds.shares.get(index).copied().unwrap_or(0);
+    let next = if count == 0 {
         2
     } else {
         count.saturating_add(1)
     };
+    if let Some(slot) = holds.shares.get_mut(index) {
+        *slot = next;
+    }
     true
 }
 
@@ -773,7 +785,8 @@ pub fn is_shared(phys: PhysAddr) -> bool {
     let holds = FRAME_HOLDS.lock();
     holds
         .index(phys.0)
-        .is_some_and(|index| holds.shares[index] != 0)
+        .and_then(|index| holds.shares.get(index))
+        .is_some_and(|count| *count != 0)
 }
 
 /// Drop one shared reference to `phys`.
@@ -785,11 +798,16 @@ pub fn release_shared(phys: PhysAddr) {
     let Some(index) = holds.index(phys.0) else {
         return;
     };
-    let count = holds.shares[index];
-    if count > 2 {
-        holds.shares[index] = count - 1;
+    let count = holds.shares.get(index).copied().unwrap_or(0);
+    let next = if count > 2 {
+        count.saturating_sub(1)
     } else if count != 0 {
-        holds.shares[index] = 0;
+        0
+    } else {
+        return;
+    };
+    if let Some(slot) = holds.shares.get_mut(index) {
+        *slot = next;
     }
 }
 
@@ -987,7 +1005,7 @@ pub(crate) fn test_pin_state(physical: u64) -> (u16, bool) {
     let Some(index) = holds.index(physical) else {
         return (0, false);
     };
-    let entry = holds.pins[index];
+    let entry = holds.pins.get(index).copied().unwrap_or(0);
     (entry & PIN_COUNT_MASK, entry & PIN_PENDING_FREE != 0)
 }
 
@@ -995,7 +1013,11 @@ pub(crate) fn test_pin_state(physical: u64) -> (u16, bool) {
 #[cfg(test)]
 pub(crate) fn test_share_count(physical: u64) -> u16 {
     let holds = FRAME_HOLDS.lock();
-    holds.index(physical).map_or(0, |index| holds.shares[index])
+    holds
+        .index(physical)
+        .and_then(|index| holds.shares.get(index))
+        .copied()
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
