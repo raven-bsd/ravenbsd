@@ -129,11 +129,11 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "ls /bin | grep uname\n"
+send = "grep name /etc/services.d/rsh.toml\n"
 delay_ms = 100
 
 [[step]]
-wait = '^uname$'
+wait = '^name = "rsh"$'
 timeout_secs = 30
 
 [[step]]
