@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S928: a 1 MiB anonymous buffer is forked twice. The first child exits without touching it, so
+# its teardown releases every shared hold; the second child and the parent each make their copy
+# private and run a 1 MiB READ capture concurrently. The kernel reports per-transition counts:
+# one direct frame-identity lookup per page, zero key comparisons, and one registry lock per
+# batched pin/unpin. The old linear registries scan every held page and lock once per page.
+name = "s928-capture-pin-identity"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s928-capture-pin-identity/build.sh"]
+initfs = "build/fixtures/s928-capture-pin-identity/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s928-pincheck"
+qemu_extra = ["-smp", "4", "-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 4 cpus online$'
+
+[[expect]]
+regex = '^s928: server ready$'
+unordered = true
+
+# First fork: every private page becomes shared; the idle child's teardown releases them.
+[[expect]]
+regex = '^s928: fork shares=[0-9]+ share-releases=0 share-lookups=[0-9]+ share-compares=0 share-locks=[0-9]+$'
+
+[[expect]]
+regex = '^s928: teardown share-releases=[1-9][0-9]* pin-releases=0$'
+unordered = true
+
+# Second fork: another set of shared pages while the first release already completed.
+[[expect]]
+regex = '^s928: fork shares=[0-9]+ share-releases=0 share-lookups=[0-9]+ share-compares=0 share-locks=[0-9]+$'
+
+[[expect]]
+regex = '^s928: teardown share-releases=[1-9][0-9]* pin-releases=0$'
+unordered = true
+
+# Parent and child each pin a distinct 256-page buffer with one batch lock and no key scans.
+[[expect]]
+regex = '^s928: capture-pin client=[0-9]+ dir=output pages=256 pin-holds=256 pin-releases=0 pin-lookups=256 pin-compares=0 pin-locks=1 pin-freed=0$'
+unordered = true
+
+[[expect]]
+regex = '^s928: capture-pin client=[0-9]+ dir=output pages=256 pin-holds=256 pin-releases=0 pin-lookups=256 pin-compares=0 pin-locks=1 pin-freed=0$'
+unordered = true
+
+[[expect]]
+regex = '^s928: capture-unpin client=[0-9]+ dir=output pages=256 pin-holds=0 pin-releases=256 pin-lookups=256 pin-compares=0 pin-locks=1 pin-freed=0$'
+unordered = true
+
+[[expect]]
+regex = '^s928: capture-unpin client=[0-9]+ dir=output pages=256 pin-holds=0 pin-releases=256 pin-lookups=256 pin-compares=0 pin-locks=1 pin-freed=0$'
+unordered = true
+
+[[expect]]
+regex = '^s928: read ok$'
+unordered = true
+
+[[expect]]
+regex = '^s928: child read ok$'
+unordered = true
+
+[[expect]]
+regex = '^s928: child ok$'
+
+[[expect]]
+regex = '^s928: matrix ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic'
+
+[[forbid]]
+regex = '^s928: failed'

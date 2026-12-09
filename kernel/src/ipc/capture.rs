@@ -21,7 +21,7 @@ use raven_abi::types::prot;
 use raven_rmm::{MapError, PageFlags, PageList, PhysAddr, VirtAddr};
 
 use crate::memory::frame;
-use crate::memory::uspace::{capture_window, pin_frame, unpin_frame};
+use crate::memory::uspace::{capture_window, trace_s928};
 use crate::process::Process;
 
 use super::protocol::MAX_TRANSFER;
@@ -780,10 +780,23 @@ impl Drop for Capture {
                 pages: self.pages,
             });
         }
-        for physical in self.pinned.as_slice() {
-            unpin_frame(physical.0);
+        if !self.pinned.is_empty() {
+            let batch = frame::unpin_frames(self.pinned.as_slice());
+            self.pinned.clear();
+            if trace_s928() {
+                crate::kprintln!(
+                    "s928: capture-unpin client={} dir={} pages={} pin-holds=0 pin-releases={} pin-lookups={} pin-compares={} pin-locks={} pin-freed={}",
+                    self.client.id,
+                    direction_name(self.direction),
+                    self.pages,
+                    batch.releases,
+                    batch.lookups,
+                    batch.compares,
+                    batch.locks,
+                    batch.freed
+                );
+            }
         }
-        self.pinned.clear();
         if trace {
             let trace_end = crate::time::now_ns();
             crate::kprintln!(
@@ -875,6 +888,7 @@ pub fn create(
         PageList::new()
     };
     let client_root;
+    let mut pin_batch = None;
     {
         let mut client_space = client.address_space.lock();
         let Some(address_space) = client_space.as_mut() else {
@@ -914,10 +928,13 @@ pub fn create(
         // A copy-back must reach the same frame the client has now. Pin those frames so an
         // unmap cannot hand the frame to a replacement mapping at the same address.
         if direction.copies_back() {
+            let Some(batch) = frame::pin_frames(client_frames.as_slice()) else {
+                return Err(Errno::EFAULT);
+            };
             for physical in client_frames.as_slice() {
-                pin_frame(physical.0);
                 pinned.push(*physical);
             }
+            pin_batch = Some(batch);
         }
         // Copy the requested input range while the client lock still pins the source mapping.
         if direction.copies_in() {
@@ -952,6 +969,20 @@ pub fn create(
             }
         }
         client_root = address_space.root().0;
+    }
+    if let Some(batch) = pin_batch
+        && trace_s928()
+    {
+        crate::kprintln!(
+            "s928: capture-pin client={} dir={} pages={} pin-holds={} pin-releases=0 pin-lookups={} pin-compares={} pin-locks={} pin-freed=0",
+            client.id,
+            direction_name(direction),
+            pages,
+            batch.holds,
+            batch.lookups,
+            batch.compares,
+            batch.locks
+        );
     }
     let trace_copy = if trace { crate::time::now_ns() } else { 0 };
 
@@ -1079,8 +1110,8 @@ pub fn create(
 
 /// Release every pin a create path took before the capture object owned them.
 fn release_pins(pinned: &mut PageList) {
-    for physical in pinned.as_slice() {
-        unpin_frame(physical.0);
+    if !pinned.is_empty() {
+        let _ = frame::unpin_frames(pinned.as_slice());
     }
     pinned.clear();
 }
