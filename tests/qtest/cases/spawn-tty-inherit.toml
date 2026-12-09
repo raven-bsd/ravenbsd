@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S952: a posix_spawn child with three tty descriptors on 0/1/2. The libc-test one-shot
+# service runs the parent with the console tty as its standard descriptors; the parent
+# passes them unchanged to /bin/libc-child. Red: the kernel double-faults before the child
+# prints. Green: the child starts, sees three ttys and exits 0.
+
+name = "spawn-tty-inherit"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/spawn-tty-inherit/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^spawn-tty-inherit: start$'
+
+[[expect]]
+regex = '^spawn-tty-inherit: stdin is a tty ok$'
+
+[[expect]]
+regex = '^spawn-tty-inherit: stdout is a tty ok$'
+
+[[expect]]
+regex = '^spawn-tty-inherit: stderr is a tty ok$'
+
+[[expect]]
+regex = '^spawn-tty-inherit-child: start$'
+
+[[expect]]
+regex = '^spawn-tty-inherit-child: inherited tty ok$'
+
+[[expect]]
+regex = '^spawn-tty-inherit-child: done$'
+
+[[expect]]
+regex = '^spawn-tty-inherit: three tty child ok$'
+
+[[expect]]
+regex = '^spawn-tty-inherit: done$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|page fault|spawn-tty-inherit: FAIL|spawn-tty-inherit-child: FAIL'
