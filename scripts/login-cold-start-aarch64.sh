@@ -28,6 +28,7 @@ smp=1
 boot_timeout=60
 image=build/aarch64/login-cold-start-release.img
 root_image=build/aarch64/login-cold-start-release-root.img
+root_source=build/aarch64/0.1.0-ufs-root.img
 out=build/login-cold-start-aarch64
 accel=tcg
 check=0
@@ -79,7 +80,7 @@ command -v python3 >/dev/null 2>&1 || fail "python3 is required for the pty logi
 mkdir -p "$out"
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 
-if [ ! -f "$image" ] || [ ! -f "$root_image" ]; then
+if [ ! -f "$image" ] || [ ! -f "$root_source" ]; then
     printf '==> build aarch64 0.1.0-ufs release image pair from %s\n' "$commit"
     if ! timeout 480 cargo xtask image --arch aarch64 --profile 0.1.0-ufs \
         --cmdline 'console=ttyAMA0 loglevel=info' \
@@ -87,12 +88,10 @@ if [ ! -f "$image" ] || [ ! -f "$root_image" ]; then
         tail -20 "$out/image-build.log" >&2
         fail "aarch64 0.1.0-ufs image build failed (see $out/image-build.log)"
     fi
-    built_root=build/aarch64/0.1.0-ufs-root.img
-    [ -f "$built_root" ] || fail "aarch64 0.1.0-ufs root image missing: $built_root"
-    cp "$built_root" "$root_image"
+    [ -f "$root_source" ] || fail "aarch64 0.1.0-ufs root image missing: $root_source"
 fi
 image_sha=$(sha256sum "$image" | awk '{print $1}')
-root_sha=$(sha256sum "$root_image" | awk '{print $1}')
+root_sha=$(sha256sum "$root_source" | awk '{print $1}')
 load1=$(cut -d ' ' -f1 /proc/loadavg)
 table=$out/samples.tsv
 summary=$out/summary.tsv
@@ -106,6 +105,9 @@ sample=1
 while [ "$sample" -le "$samples" ]; do
     vars=$out/vars-$sample.fd
     cp /usr/share/AAVMF/AAVMF_VARS.fd "$vars"
+    # Every sample starts from the same pristine UFS root; the previous sample's writable
+    # state would otherwise trigger a 50 s journal repair on the next boot.
+    cp "$root_source" "$root_image"
     log=$out/sample-$sample.log
     if result=$(timeout "$boot_timeout" python3 - "$image" "$root_image" "$vars" "$log" "$smp" "$boot_timeout" <<'PY'
 import os
