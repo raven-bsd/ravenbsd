@@ -188,7 +188,7 @@ pub fn wake(_thread: Arc<thread::Thread>, _token: Option<u64>, _status: isize) -
     true
 }
 
-#[path = "../../../../../kernel/src/sched/wait.rs"]
+#[path = "../../../../kernel/src/sched/wait.rs"]
 pub mod wait;
 
 pub mod sched {
@@ -206,7 +206,7 @@ pub mod sched {
     }
 }
 
-#[path = "../../../../../kernel/src/syscall/futex.rs"]
+#[path = "../../../../kernel/src/syscall/futex.rs"]
 pub mod futex;
 
 pub use futex::waiters_len;
