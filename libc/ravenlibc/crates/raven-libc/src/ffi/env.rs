@@ -7,6 +7,8 @@
 #[cfg(not(target_os = "none"))]
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::{AtomicI32, Ordering};
+#[cfg(not(target_os = "none"))]
+use std::sync::{Condvar, Mutex};
 
 use raven_libc_abi::errno::Errno;
 use raven_libc_stdio::traits::{Lock, StatLite, SysFile};
@@ -153,6 +155,62 @@ impl SysFile for ShellEnv {
     }
 }
 
+/// The target wait: the existing thread/futex seam (`__wait`, musl `__wait.c`). It spins a
+/// bounded 100 iterations, then parks in the kernel futex `WAIT` until the owner changes the
+/// word; a spurious return re-tests the word, so the caller stays correct.
+#[cfg(target_os = "none")]
+fn target_wait(word: &AtomicI32, expected: i32) {
+    raven_libc_thread::sync::wait::wait(
+        &raven_libc_thread::raw::SysKernel,
+        word,
+        None,
+        expected,
+        true,
+    );
+}
+
+/// The target wake: the thread/futex `WAKE` on the same word the owner released.
+#[cfg(target_os = "none")]
+fn target_wake(word: &AtomicI32, n: i32) {
+    raven_libc_thread::sync::wait::wake(
+        &raven_libc_thread::raw::SysKernel,
+        word,
+        u32::try_from(n).unwrap_or(0),
+    );
+}
+
+/// Host builds are test harnesses and must never issue a Raven system-call number to Linux.
+/// They park on one process-wide room, exactly like the stdio fake environment; the room lock
+/// is held across the word check and the park, and `wake` takes it too, so a release cannot be
+/// lost between the check and the park.
+#[cfg(not(target_os = "none"))]
+static HOST_WAIT: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+#[cfg(not(target_os = "none"))]
+fn host_lock() -> std::sync::MutexGuard<'static, ()> {
+    match HOST_WAIT.0.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+fn host_wait(word: &AtomicI32, expected: i32) {
+    let mut guard = host_lock();
+    while word.load(Ordering::Acquire) == expected {
+        guard = match HOST_WAIT.1.wait(guard) {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+fn host_wake() {
+    let _guard = host_lock();
+    HOST_WAIT.1.notify_all();
+}
+
 impl Lock for ShellEnv {
     fn tid(&self) -> i32 {
         // The stdio lock stores the owner in the low 30 bits, so a zero or repeated tid turns
@@ -164,12 +222,23 @@ impl Lock for ShellEnv {
     }
 
     fn wait(&self, word: &AtomicI32, expected: i32) {
-        while word.load(Ordering::Acquire) == expected {
-            core::hint::spin_loop();
-        }
+        #[cfg(test)]
+        WAIT_ENTRIES.fetch_add(1, Ordering::Relaxed);
+        #[cfg(target_os = "none")]
+        target_wait(word, expected);
+        #[cfg(not(target_os = "none"))]
+        host_wait(word, expected);
     }
 
-    fn wake(&self, _word: &AtomicI32, _n: i32) {}
+    fn wake(&self, word: &AtomicI32, n: i32) {
+        #[cfg(target_os = "none")]
+        target_wake(word, n);
+        #[cfg(not(target_os = "none"))]
+        {
+            let _ = (word, n);
+            host_wake();
+        }
+    }
 
     fn threaded(&self) -> bool {
         // `need_locks` flips to non-zero when the first thread is created and back to zero only
@@ -181,6 +250,15 @@ impl Lock for ShellEnv {
 fn nonzero_tid(tid: i32) -> i32 {
     if tid == 0 { 1 } else { tid }
 }
+
+/// Test-only counters: one `wait` entry and one iteration of the owner-word spin. The host
+/// fixture proves that a contended waiter parks instead of continuing to burn the owner word.
+#[cfg(test)]
+pub(crate) static WAIT_ENTRIES: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(crate) static WAIT_SPINS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 /// The one stdio environment value.
 pub(crate) const ENV: ShellEnv = ShellEnv;
