@@ -12,9 +12,8 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
-use spin::Mutex;
 
-use crate::process::handle::Object;
+use crate::process::handle::{Object, Table};
 use crate::process::{Process, ProcessState};
 use crate::sched::wait::WaitQueue;
 use crate::sync::IrqSpinLock;
@@ -29,7 +28,7 @@ pub struct EventQueue {
     /// Process whose handle values form registration keys.
     pub owner: u64,
     /// The pure edge/level state machine.
-    pub state: Mutex<evq_core::Queue>,
+    pub state: IrqSpinLock<evq_core::Queue>,
     /// Threads blocked in `EVQ_WAIT`.
     pub waiters: WaitQueue,
     /// Only one thread may block in one wait call.
@@ -43,7 +42,7 @@ impl EventQueue {
     pub const fn new(owner: u64) -> Self {
         Self {
             owner,
-            state: Mutex::new(evq_core::Queue::new()),
+            state: IrqSpinLock::new(evq_core::Queue::new()),
             waiters: WaitQueue::new(),
             waiting: AtomicBool::new(false),
             retired: AtomicBool::new(false),
@@ -191,22 +190,19 @@ pub fn live_queues() -> u64 {
 /// Level-true readiness for one registered source, evaluated at poll time.
 ///
 /// This is the `seltrue`/`sel_setevents` donor arm: the value is computed from live state on
-/// every call and is never cached. `EVQ_WAIT` calls it before publishing a waiter, after every
-/// wake and for the final delivery scan, so drain, refill, window and hangup changes are observed
-/// from current state. Per kind: a pipe end reports its ring state, a duplex endpoint its pair
-/// state, a timer its deadline predicate, a user event/IRQ/process its level transition, and a
-/// scheme server its queued-request level. A live scheme file has no synchronous kernel poll op,
-/// so it reports 0 (see the arm below); the owning server answers the live level and the attached
-/// doorbell only wakes the waiter. Called from process context, never from the timer interrupt.
-pub(crate) fn readiness(process: &Arc<Process>, handle: Handle) -> u32 {
-    let table = process.handles.lock();
+/// every call and is never cached. `EVQ_WAIT` calls it for each activated membership under one
+/// process handle-table lock; the attach barrier calls it for the single membership it publishes.
+/// Per kind: a pipe end reports its ring state, a duplex endpoint its pair state, a timer its
+/// deadline predicate, a user event/IRQ/process its level transition, and a scheme server its
+/// queued-request level. A live scheme file has no synchronous kernel poll op, so it reports 0
+/// (see the arm below); the owning server answers the live level and the attached doorbell only
+/// wakes the waiter. Called from process context, never from the timer interrupt.
+pub(crate) fn readiness_locked(table: &Table, handle: Handle) -> u32 {
     // Poll observes a source, it does not read or write it. Every end is therefore pollable
     // with the handle alone: a pipe write end carries WRITE, a write-only pty/duplex carries
     // WRITE, and a READ-gated lookup would return EACCES before the readiness arm (K548).
-    if let Ok(Object::Pipe(end)) = table.get(handle, Rights::NONE) {
-        return end.readiness();
-    }
     match table.get(handle, Rights::NONE) {
+        Ok(Object::Pipe(end)) => end.readiness(),
         Ok(Object::Timer(timer)) if timer.peek(time::now_ns()) => SIGNALED,
         Ok(Object::UserEvent(event)) if event.ready() => SIGNALED,
         Ok(Object::Irq(irq)) if irq.pending() != 0 => SIGNALED,
@@ -319,6 +315,31 @@ struct Watch {
     key: u32,
 }
 
+/// The same membership in handle order, so a close finds its queues without sweeping a source
+/// index. Sorted by `(owner, key, source)`; `timer` says whether a [`TimerWatch`] also exists.
+struct HandleWatch {
+    owner: u64,
+    key: u32,
+    source: u64,
+    queue: Weak<EventQueue>,
+    timer: bool,
+}
+
+/// Both directions of the watcher index, published together under one lock.
+struct WatchIndex {
+    by_source: Vec<Watch>,
+    by_handle: Vec<HandleWatch>,
+}
+
+impl WatchIndex {
+    const fn new() -> Self {
+        Self {
+            by_source: Vec::new(),
+            by_handle: Vec::new(),
+        }
+    }
+}
+
 /// One timer watch: the timer is needed when the deadline expires to apply the level predicate
 /// without a source lock.
 ///
@@ -333,8 +354,8 @@ struct TimerWatch {
     deadline: u64,
 }
 
-/// Registered source watchers, sorted by source key (`struct selinfo` list).
-static WATCHES: IrqSpinLock<Vec<Watch>> = IrqSpinLock::new(Vec::new());
+/// Registered source watchers in both lookup directions (`struct selinfo` list plus handle map).
+static WATCHES: IrqSpinLock<WatchIndex> = IrqSpinLock::new(WatchIndex::new());
 /// Timer watchers, sorted by cached deadline with disarmed entries last.
 static TIMER_WATCHES: IrqSpinLock<Vec<TimerWatch>> = IrqSpinLock::new(Vec::new());
 
@@ -351,75 +372,294 @@ static TIMER_VISITS_AT_EXIT: AtomicU64 = AtomicU64::new(0);
 /// [`WOKEN`] at the previous process exit (the evidence delta base).
 static WOKEN_AT_EXIT: AtomicU64 = AtomicU64::new(0);
 
+/// Registrations probed by one `EVQ_WAIT` batch (S916 evidence).
+static EVQ_PROBES: AtomicU64 = AtomicU64::new(0);
+/// Process handle-table acquisitions by `EVQ_WAIT` readiness batches (S916 evidence).
+static EVQ_LOOKUP_LOCKS: AtomicU64 = AtomicU64::new(0);
+/// Usercopy calls made by `EVQ_WAIT` delivery (S916 evidence).
+static EVQ_COPIES: AtomicU64 = AtomicU64::new(0);
+/// Bytes offered to `EVQ_WAIT` usercopy (S916 evidence).
+static EVQ_COPY_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Handle-table acquisitions in one generic close (S916 evidence).
+static CLOSE_TABLE_LOCKS: AtomicU64 = AtomicU64::new(0);
+/// Handle-close classifications (S916 evidence).
+static CLOSE_CLASSIFIED: AtomicU64 = AtomicU64::new(0);
+/// Watcher-index sweep calls during close (S916 evidence; zero after this ticket).
+static CLOSE_INDEX_SWEEPS: AtomicU64 = AtomicU64::new(0);
+/// Queue state visits during a handle close (S916 evidence).
+static CLOSE_QUEUES_VISITED: AtomicU64 = AtomicU64::new(0);
+/// Memberships detached by a handle close (S916 evidence).
+static CLOSE_WATCHES_REMOVED: AtomicU64 = AtomicU64::new(0);
+
+/// Snapshot of the `EVQ_WAIT` counters at the start of one wait.
+#[derive(Clone, Copy)]
+pub(crate) struct WaitCounters {
+    probes: u64,
+    locks: u64,
+    copies: u64,
+    bytes: u64,
+}
+
+/// Snapshot of the close counters at the start of one close.
+#[derive(Clone, Copy)]
+pub(crate) struct CloseCounters {
+    table_locks: u64,
+    classified: u64,
+    sweeps: u64,
+    queues: u64,
+    watches: u64,
+}
+
+/// Snapshot the wait counters before one `EVQ_WAIT` call.
+pub(crate) fn wait_counters() -> WaitCounters {
+    WaitCounters {
+        probes: EVQ_PROBES.load(Ordering::Relaxed),
+        locks: EVQ_LOOKUP_LOCKS.load(Ordering::Relaxed),
+        copies: EVQ_COPIES.load(Ordering::Relaxed),
+        bytes: EVQ_COPY_BYTES.load(Ordering::Relaxed),
+    }
+}
+
+/// Print the counters one `EVQ_WAIT` call added when `s916-eventcheck` is on.
+pub(crate) fn report_wait(process: u64, base: WaitCounters) {
+    if !s916_evidence() {
+        return;
+    }
+    crate::kprintln!(
+        "s916: wait pid={} probes={} locks={} copies={} bytes={}",
+        process,
+        EVQ_PROBES
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.probes),
+        EVQ_LOOKUP_LOCKS
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.locks),
+        EVQ_COPIES
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.copies),
+        EVQ_COPY_BYTES
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.bytes)
+    );
+}
+
+/// Snapshot the close counters before one generic close.
+pub(crate) fn close_counters() -> CloseCounters {
+    CloseCounters {
+        table_locks: CLOSE_TABLE_LOCKS.load(Ordering::Relaxed),
+        classified: CLOSE_CLASSIFIED.load(Ordering::Relaxed),
+        sweeps: CLOSE_INDEX_SWEEPS.load(Ordering::Relaxed),
+        queues: CLOSE_QUEUES_VISITED.load(Ordering::Relaxed),
+        watches: CLOSE_WATCHES_REMOVED.load(Ordering::Relaxed),
+    }
+}
+
+/// Print the counters one generic close added when `s916-eventcheck` is on.
+pub(crate) fn report_close(process: u64, base: CloseCounters) {
+    if !s916_evidence() {
+        return;
+    }
+    crate::kprintln!(
+        "s916: close pid={} table_locks={} classified={} sweeps={} queues={} watches={}",
+        process,
+        CLOSE_TABLE_LOCKS
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.table_locks),
+        CLOSE_CLASSIFIED
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.classified),
+        CLOSE_INDEX_SWEEPS
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.sweeps),
+        CLOSE_QUEUES_VISITED
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.queues),
+        CLOSE_WATCHES_REMOVED
+            .load(Ordering::Relaxed)
+            .saturating_sub(base.watches)
+    );
+}
+
+/// Count one `EVQ_WAIT` readiness probe.
+pub(crate) fn note_collect_probe() {
+    EVQ_PROBES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count one `EVQ_WAIT` process handle-table acquisition.
+pub(crate) fn note_collect_lock() {
+    EVQ_LOOKUP_LOCKS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count one generic-close process handle-table acquisition.
+pub(crate) fn note_close_lock() {
+    CLOSE_TABLE_LOCKS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Count one `EVQ_WAIT` record copy attempt.
+pub(crate) fn note_copy(bytes: usize) {
+    EVQ_COPIES.fetch_add(1, Ordering::Relaxed);
+    EVQ_COPY_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
 /// Order active deadlines first, disarmed entries last.
 fn deadline_order(deadline: u64) -> u64 {
     if deadline == 0 { u64::MAX } else { deadline }
 }
 
-/// Whether `watch` is the registration of `queue` for `key`.
-fn is_queue_key(
-    watch_queue: &Weak<EventQueue>,
-    watch_key: u32,
-    queue: &Arc<EventQueue>,
-    key: u32,
-) -> bool {
-    watch_key == key
-        && watch_queue
-            .upgrade()
-            .is_some_and(|registered| Arc::ptr_eq(&registered, queue))
+/// The `by_source` range holding every watcher of `source`.
+fn source_range(index: &WatchIndex, source: u64) -> (usize, usize) {
+    (
+        index
+            .by_source
+            .partition_point(|watch| watch.source < source),
+        index
+            .by_source
+            .partition_point(|watch| watch.source <= source),
+    )
 }
 
-/// Register (or refresh) the watcher for one handle after `EVQ_CTL ADD`.
+/// The `by_handle` range holding every queue watching `(owner, key)`.
+fn handle_range(index: &WatchIndex, owner: u64, key: u32) -> (usize, usize) {
+    (
+        index
+            .by_handle
+            .partition_point(|watch| (watch.owner, watch.key) < (owner, key)),
+        index
+            .by_handle
+            .partition_point(|watch| (watch.owner, watch.key) <= (owner, key)),
+    )
+}
+
+/// Remove one membership from the source index, visiting only that source's range.
+fn remove_source_membership(
+    index: &mut WatchIndex,
+    source: u64,
+    queue: *const EventQueue,
+    key: u32,
+) {
+    let (start, end) = source_range(index, source);
+    let mut write = start;
+    for read in start..end {
+        if !(index.by_source[read].queue.as_ptr() == queue && index.by_source[read].key == key) {
+            if read != write {
+                index.by_source.swap(read, write);
+            }
+            write = write.saturating_add(1);
+        }
+    }
+    index.by_source.drain(write..end);
+}
+
+/// Insert one membership into both index directions.
+fn insert_watch(
+    index: &mut WatchIndex,
+    queue: &Arc<EventQueue>,
+    spec: &SourceSpec,
+    handle: Handle,
+) {
+    let position = index
+        .by_source
+        .partition_point(|watch| watch.source < spec.key);
+    index.by_source.insert(
+        position,
+        Watch {
+            source: spec.key,
+            queue: Arc::downgrade(queue),
+            owner: queue.owner,
+            key: handle.0,
+        },
+    );
+    let position = index.by_handle.partition_point(|watch| {
+        (watch.owner, watch.key, watch.source) < (queue.owner, handle.0, spec.key)
+    });
+    index.by_handle.insert(
+        position,
+        HandleWatch {
+            owner: queue.owner,
+            key: handle.0,
+            source: spec.key,
+            queue: Arc::downgrade(queue),
+            timer: spec.timer.is_some(),
+        },
+    );
+}
+
+/// Remove a timer watch by queue identity and handle key.
+fn remove_timer_watch(queue: *const EventQueue, key: u32) {
+    TIMER_WATCHES
+        .lock()
+        .retain(|watch| !(watch.queue.as_ptr() == queue && watch.key == key));
+}
+
+/// Register (or refresh) the watcher for one handle after `EVQ_CTL ADD` or `MOD`.
 ///
 /// Membership and the source index entry are published in one ordered attach: the queue's own
 /// state was added by the caller, the reverse index is inserted here, and the source level is
 /// re-checked after publication. A transition before the re-check is observed by it; a transition
-/// after it finds the registration and wakes the queue. A re-registration of the same
-/// queue/handle replaces the entry instead of aliasing it.
+/// after it finds the registration and wakes the queue.
 pub fn register_watch(
     process: &Arc<Process>,
     queue: &Arc<EventQueue>,
     spec: &SourceSpec,
     handle: Handle,
 ) {
+    let queue_ptr = Arc::as_ptr(queue);
+    let timer = spec.timer.is_some();
+    let mut insert_timer = false;
+    let mut replace_timer = false;
     {
-        let mut watches = WATCHES.lock();
-        watches.retain(|watch| watch.queue.strong_count() != 0);
-        watches.retain(|watch| !is_queue_key(&watch.queue, watch.key, queue, handle.0));
-        let index = watches.partition_point(|watch| watch.source < spec.key);
-        watches.insert(
-            index,
-            Watch {
-                source: spec.key,
-                queue: Arc::downgrade(queue),
-                owner: queue.owner,
-                key: handle.0,
-            },
-        );
+        let mut index = WATCHES.lock();
+        let (start, end) = handle_range(&index, queue.owner, handle.0);
+        let existing =
+            (start..end).find(|&position| index.by_handle[position].queue.as_ptr() == queue_ptr);
+        match existing {
+            Some(position)
+                if index.by_handle[position].source == spec.key
+                    && index.by_handle[position].timer == timer => {}
+            Some(position) => {
+                let old = index.by_handle.remove(position);
+                remove_source_membership(&mut index, old.source, queue_ptr, handle.0);
+                replace_timer = old.timer;
+                insert_watch(&mut index, queue, spec, handle);
+                insert_timer = timer;
+            }
+            None => {
+                insert_watch(&mut index, queue, spec, handle);
+                insert_timer = timer;
+            }
+        }
     }
-    if let Some(timer) = &spec.timer {
-        let mut timers = TIMER_WATCHES.lock();
-        timers.retain(|watch| watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0);
-        timers.retain(|watch| !is_queue_key(&watch.queue, watch.key, queue, handle.0));
-        let deadline = timer.deadline();
-        let index = timers
-            .partition_point(|watch| deadline_order(watch.deadline) <= deadline_order(deadline));
-        timers.insert(
-            index,
-            TimerWatch {
-                timer: Arc::downgrade(timer),
-                queue: Arc::downgrade(queue),
-                owner: queue.owner,
-                key: handle.0,
-                deadline,
-            },
-        );
+    if replace_timer {
+        remove_timer_watch(queue_ptr, handle.0);
+    }
+    if insert_timer {
+        if let Some(timer) = &spec.timer {
+            let deadline = timer.deadline();
+            let mut timers = TIMER_WATCHES.lock();
+            timers
+                .retain(|watch| watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0);
+            let position = timers.partition_point(|watch| {
+                deadline_order(watch.deadline) <= deadline_order(deadline)
+            });
+            timers.insert(
+                position,
+                TimerWatch {
+                    timer: Arc::downgrade(timer),
+                    queue: Arc::downgrade(queue),
+                    owner: queue.owner,
+                    key: handle.0,
+                    deadline,
+                },
+            );
+        }
     }
     // Attach barrier: close the gap between the queue-state add and the index publication.
+    let table = process.handles.lock();
     let ready = queue
         .state
         .lock()
-        .has_ready(|raw| readiness(process, Handle(raw)));
+        .probe(handle.0, |raw| readiness_locked(&table, Handle(raw)));
+    drop(table);
     if ready {
         wake_queue(queue);
     }
@@ -430,28 +670,94 @@ pub fn register_watch(
 /// This is the queue-local knote detach: only `queue`'s registration for `handle` is removed;
 /// another queue owned by the same process keeps its own registration for the same source.
 pub fn remove_watch(queue: &Arc<EventQueue>, handle: Handle) {
-    WATCHES
-        .lock()
-        .retain(|watch| !is_queue_key(&watch.queue, watch.key, queue, handle.0));
-    TIMER_WATCHES
-        .lock()
-        .retain(|watch| !is_queue_key(&watch.queue, watch.key, queue, handle.0));
+    let queue_ptr = Arc::as_ptr(queue);
+    let mut timer = false;
+    {
+        let mut index = WATCHES.lock();
+        let (start, end) = handle_range(&index, queue.owner, handle.0);
+        let position =
+            (start..end).find(|&position| index.by_handle[position].queue.as_ptr() == queue_ptr);
+        if let Some(position) = position {
+            let entry = index.by_handle.remove(position);
+            remove_source_membership(&mut index, entry.source, queue_ptr, handle.0);
+            timer = entry.timer;
+        }
+    }
+    if timer {
+        remove_timer_watch(queue_ptr, handle.0);
+    }
 }
 
 /// Remove every registration for one process handle (the handle-close knote detach).
+///
+/// The handle index is searched once; an unwatched handle returns without touching the source or
+/// timer indexes or any queue state. A watched handle detaches only the queues it actually
+/// joined, then clears those queues' registrations.
 pub fn remove_handle(owner: u64, handle: Handle) {
-    WATCHES
-        .lock()
-        .retain(|watch| !(watch.owner == owner && watch.key == handle.0));
-    TIMER_WATCHES
-        .lock()
-        .retain(|watch| !(watch.owner == owner && watch.key == handle.0));
+    CLOSE_CLASSIFIED.fetch_add(1, Ordering::Relaxed);
+    let mut entries: [Option<HandleWatch>; MAX_QUEUES] = [const { None }; MAX_QUEUES];
+    let mut count = 0usize;
+    {
+        let mut index = WATCHES.lock();
+        let (start, end) = handle_range(&index, owner, handle.0);
+        let mut remaining = end.saturating_sub(start);
+        while remaining != 0 && count < MAX_QUEUES {
+            let entry = index.by_handle.remove(start);
+            remove_source_membership(&mut index, entry.source, entry.queue.as_ptr(), handle.0);
+            entries[count] = Some(entry);
+            count = count.saturating_add(1);
+            remaining = remaining.saturating_sub(1);
+        }
+        if remaining != 0 {
+            CLOSE_INDEX_SWEEPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let mut queues: [Option<Arc<EventQueue>>; MAX_QUEUES] = [const { None }; MAX_QUEUES];
+    let mut queue_count = 0usize;
+    for entry in entries.iter().flatten() {
+        if entry.timer {
+            remove_timer_watch(entry.queue.as_ptr(), handle.0);
+        }
+        CLOSE_WATCHES_REMOVED.fetch_add(1, Ordering::Relaxed);
+        if let Some(queue) = entry.queue.upgrade() {
+            if queues[..queue_count]
+                .iter()
+                .flatten()
+                .any(|seen| Arc::ptr_eq(seen, &queue))
+            {
+                continue;
+            }
+            if let Some(slot) = queues.get_mut(queue_count) {
+                *slot = Some(queue);
+                queue_count = queue_count.saturating_add(1);
+            }
+        }
+    }
+    let mut removed = 0usize;
+    for queue in queues.iter().flatten() {
+        let mut state = queue.state.lock();
+        let before = state.len();
+        state.close(handle.0);
+        removed = removed.saturating_add(before.saturating_sub(state.len()));
+    }
+    CLOSE_QUEUES_VISITED.fetch_add(queue_count as u64, Ordering::Relaxed);
+    REMOVED_REGISTRATIONS.fetch_add(removed as u64, Ordering::Relaxed);
 }
 
 /// Drop every watcher owned by a process at exit.
 pub fn remove_owner(owner: u64) {
-    WATCHES.lock().retain(|watch| watch.owner != owner);
-    TIMER_WATCHES.lock().retain(|watch| watch.owner != owner);
+    {
+        let mut index = WATCHES.lock();
+        index
+            .by_source
+            .retain(|watch| watch.owner != owner && watch.queue.strong_count() != 0);
+        index
+            .by_handle
+            .retain(|watch| watch.owner != owner && watch.queue.strong_count() != 0);
+    }
+    TIMER_WATCHES.lock().retain(|watch| {
+        watch.owner != owner && watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0
+    });
 }
 
 /// Re-arm every timer watch of `timer` after its deadline changed (`TIMER_SET` or a consumed
@@ -486,24 +792,25 @@ fn wake_queue(queue: &Arc<EventQueue>) {
 /// Notify only the watchers of one source (`selnotify`).
 ///
 /// The transition caller holds the source lock, exactly as the donor calls `selnotify` under the
-/// object lock. This routine takes only the IRQ-safe watcher lock and the wait-queue lock: it does
-/// not evaluate readiness and does not take a process handle table, so it is safe from the timer
-/// and device-interrupt paths. A waiter that has not slept yet re-scans; a blocked waiter is woken.
-/// Only the sorted source range is examined; unrelated subscriptions are never visited.
+/// object lock. This routine takes only the IRQ-safe watcher lock, the queue-state lock and the
+/// wait-queue lock: it does not evaluate readiness and does not take a process handle table, so it
+/// is safe from the timer and device-interrupt paths. It activates each matching membership on its
+/// queue-local ready list, then wakes the queue. Only the sorted source range is examined;
+/// unrelated subscriptions are never visited.
 pub fn notify_source(source: u64) {
-    // Copy the matching queues under the table lock, then wake outside it. Each queue has one
-    // waiter at most; a queue with several handles on the same source is woken once.
+    // Activate each matching membership under the index lock, then wake outside it. Each queue
+    // has one waiter at most; several handles of one queue on the same source wake it once.
     let mut ready: [Option<Arc<EventQueue>>; MAX_QUEUES] = [const { None }; MAX_QUEUES];
     let mut count = 0usize;
     {
         let watches = WATCHES.lock();
-        let start = watches.partition_point(|watch| watch.source < source);
-        let end = watches.partition_point(|watch| watch.source <= source);
+        let (start, end) = source_range(&watches, source);
         EXAMINED.fetch_add(end.saturating_sub(start) as u64, Ordering::Relaxed);
-        for watch in watches.get(start..end).unwrap_or(&[]) {
+        for watch in watches.by_source.get(start..end).unwrap_or(&[]) {
             let Some(queue) = watch.queue.upgrade() else {
                 continue;
             };
+            queue.state.lock().activate(watch.key);
             if ready.get(..count).is_some_and(|seen| {
                 seen.iter()
                     .flatten()
@@ -556,6 +863,7 @@ pub fn notify_timers(now: u64) {
             let Some(queue) = watch.queue.upgrade() else {
                 continue;
             };
+            queue.state.lock().activate(watch.key);
             if ready.get(..count).is_some_and(|seen| {
                 seen.iter()
                     .flatten()
@@ -608,6 +916,13 @@ fn s893_evidence() -> bool {
         .any(|token| token == "s893-eventcheck" || token.starts_with("s893-eventcheck="))
 }
 
+/// True when the S916 ready-list and scoped-close counts are printed when enabled.
+fn s916_evidence() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s916-eventcheck" || token.starts_with("s916-eventcheck="))
+}
+
 /// Upgraded queue snapshot.  Allocation-free: the timer-interrupt path must not allocate, and the
 /// same bound/pattern is reused by the close and exit hooks so they stay safe in any context.
 ///
@@ -625,54 +940,54 @@ fn queue_snapshot() -> [Option<Arc<EventQueue>>; MAX_QUEUES] {
 
 /// Remove `handle` from every event queue owned by `process` and count its registration.
 ///
-/// This is the event part of the close hook.  It is idempotent by construction (`Queue::close` is
-/// a retain over the key), so a handle with no registration is a no-op and one successful close
-/// can never deregister another close's key.
+/// This is the event part of the close hook. The handle index finds only the queues that actually
+/// watched this handle, so a handle with no registration does not sweep a source index or any
+/// queue state.
 #[inline(never)]
 fn deregister(process: &Arc<crate::process::Process>, handle: raven_abi::types::Handle) {
     remove_handle(process.id, handle);
-    let queues = queue_snapshot();
-    let mut removed = 0usize;
-    for queue in queues.iter().flatten() {
-        if queue.owner == process.id {
-            let mut state = queue.state.lock();
-            let before = state.len();
-            state.close(handle.0);
-            removed = removed.saturating_add(before.saturating_sub(state.len()));
-        }
-    }
-    REMOVED_REGISTRATIONS.fetch_add(removed as u64, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Close `handle` in `process` and run the close hook exactly once.
 ///
 /// This is the single kernel-side close primitive: scheme-file and request-handle close,
 /// thread-creation rollback and the process-exit sweep all use it, and the user `HANDLE_CLOSE`
-/// path does too, so every close shares the same event hook.  The IRQ object is
-/// captured before the close so a blocked `IRQ_WAIT` can be cancelled when the caller has the
-/// process context; the event registrations are removed only after the close commits, so a stale
-/// handle fails with `EBADF` and leaves every registration intact.
+/// path does too, so every close shares the same event hook. The handle is classified once under
+/// the table lock; the IRQ and request side effects run after the close commits, so a stale handle
+/// fails with `EBADF` and leaves every registration intact.
 #[inline(never)]
 pub fn close_handle(
     process: &Arc<crate::process::Process>,
     handle: raven_abi::types::Handle,
 ) -> Result<(), Errno> {
-    #[cfg(target_arch = "x86_64")]
-    let irq = {
-        let table = process.handles.lock();
-        match table.get(handle, raven_abi::types::Rights::NONE) {
+    let base = close_counters();
+    let result = close_handle_inner(process, handle);
+    report_close(process.id, base);
+    result
+}
+
+#[inline(never)]
+fn close_handle_inner(
+    process: &Arc<crate::process::Process>,
+    handle: raven_abi::types::Handle,
+) -> Result<(), Errno> {
+    note_close_lock();
+    let (irq, request) = {
+        let mut table = process.handles.lock();
+        #[cfg(target_arch = "x86_64")]
+        let irq = match table.get(handle, raven_abi::types::Rights::NONE) {
             Ok(crate::process::handle::Object::Irq(irq)) => Some(Arc::clone(irq)),
             _ => None,
-        }
-    };
-    let request = {
-        let table = process.handles.lock();
-        match table.get(handle, raven_abi::types::Rights::NONE) {
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let irq = Option::<Arc<crate::driver::irq::Irq>>::None;
+        let request = match table.get(handle, raven_abi::types::Rights::NONE) {
             Ok(crate::process::handle::Object::SchemeRequest(request)) => Some(Arc::clone(request)),
             _ => None,
-        }
+        };
+        table.close(handle)?;
+        (irq, request)
     };
-    process.handles.lock().close(handle)?;
     if let Some(request) = request {
         // A server that closes the request capability cannot send the reply. Fail the client,
         // release the capture and drop the server's active-request record instead of leaving a
@@ -689,6 +1004,8 @@ pub fn close_handle(
     if let Some(irq) = irq {
         irq.cancel_waiters(handle.0);
     }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = irq;
     deregister(process, handle);
     Ok(())
 }
