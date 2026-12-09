@@ -352,7 +352,7 @@ fn deliver_cpu_limit(frame: &mut TrapFrame) {
             crate::arch::x86_64::syscall::deliver_signal(frame);
         }
         status::CpuLimitAction::Kill => {
-            crate::process::exit_process(-(status::SIGKILL as i32));
+            crate::process::exit_process((status::SIGKILL as i32).wrapping_neg());
         }
     }
 }

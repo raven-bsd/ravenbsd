@@ -150,7 +150,7 @@ fn deliver_cpu_limit(frame: &mut TrapFrame) {
             deliver_signal(frame);
         }
         status::CpuLimitAction::Kill => {
-            crate::process::exit_process(-(status::SIGKILL as i32));
+            crate::process::exit_process((status::SIGKILL as i32).wrapping_neg());
         }
     }
 }
