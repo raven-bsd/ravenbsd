@@ -29,10 +29,10 @@ expect_exit = "success"
 regex = '^s931: case sparse$'
 
 [[expect]]
-regex = '^s931: protect pages=1 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+regex = '^s931: protect pages=1 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=8$'
 
 [[expect]]
-regex = '^s931: protect pages=1 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+regex = '^s931: protect pages=1 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=8$'
 
 [[expect]]
 regex = '^s931: sparse ok$'
@@ -41,10 +41,10 @@ regex = '^s931: sparse ok$'
 regex = '^s931: case range$'
 
 [[expect]]
-regex = '^s931: protect pages=2 entries=2 planned=2 reserved=4 temp-bytes=160 find-probes=[0-9]+$'
+regex = '^s931: protect pages=2 entries=2 planned=2 reserved=4 temp-bytes=160 find-probes=14$'
 
 [[expect]]
-regex = '^s931: protect pages=2 entries=2 planned=2 reserved=4 temp-bytes=160 find-probes=[0-9]+$'
+regex = '^s931: protect pages=2 entries=2 planned=2 reserved=4 temp-bytes=160 find-probes=14$'
 
 [[expect]]
 regex = '^s931: range ok$'
@@ -53,10 +53,10 @@ regex = '^s931: range ok$'
 regex = '^s931: case split$'
 
 [[expect]]
-regex = '^s931: protect pages=2 entries=1 planned=3 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+regex = '^s931: protect pages=2 entries=1 planned=3 reserved=3 temp-bytes=120 find-probes=14$'
 
 [[expect]]
-regex = '^s931: protect pages=2 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+regex = '^s931: protect pages=2 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=14$'
 
 [[expect]]
 regex = '^s931: split ok$'
