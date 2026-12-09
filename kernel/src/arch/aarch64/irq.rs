@@ -6,11 +6,15 @@
 //! The vector entry saves a full trap frame and calls [`dispatch`] with interrupts masked for the
 //! duration (the CPU masks IRQ on exception entry). The handler acknowledges the GIC, routes the
 //! interrupt to the timer or a driver `Irq` object, signals end-of-interrupt and then gives the
-//! scheduler a chance to switch before the frame is restored. Nothing here allocates or blocks.
+//! scheduler a chance to switch before the frame is restored. The scheduler accounting itself
+//! allocates nothing; the final return-to-user handoff may build one signal frame for a crossed
+//! `RLIMIT_CPU`, exactly as the syscall return path does.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::arch::aarch64::vectors::{TrapFrame, deliver_signal};
 use crate::arch::aarch64::{gic, timer};
+use crate::process::status;
 use crate::sched;
 
 static IRQ_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -71,7 +75,7 @@ fn note_unexpected() {
 /// `from_user` is true for the lower-EL slots: only those may be preempted on return (the x86-64
 /// `timer_return(from_user)` policy). Returns after the interrupt and any resulting context
 /// switch; the vector then restores the interrupted frame.
-pub fn dispatch(from_user: bool) {
+pub fn dispatch(from_user: bool, frame: &mut TrapFrame) {
     let raw = gic::acknowledge();
     let id = gic::interrupt_id(raw);
     if gic::is_spurious(id) {
@@ -123,6 +127,30 @@ pub fn dispatch(from_user: bool) {
     gic::eoi(raw);
     if sched::initialized() {
         sched::tick();
+        if from_user {
+            deliver_cpu_limit(frame);
+        }
         sched::irq_return(from_user);
+    }
+}
+
+/// Apply a crossed `RLIMIT_CPU` at the timer's user-return boundary.
+///
+/// FreeBSD `lim_cb` queues `SIGXCPU`/`SIGKILL` and `ast()` delivers on the way back to user mode.
+/// The tick has already released its scheduler locks; this is the same split for an EL0 process
+/// that never makes a syscall.
+fn deliver_cpu_limit(frame: &mut TrapFrame) {
+    match sched::cpu_limit_due(crate::time::now_ns()) {
+        status::CpuLimitAction::None => {}
+        status::CpuLimitAction::Signal => {
+            let Some(process) = crate::process::current() else {
+                return;
+            };
+            let _ = crate::process::deliver_signal(&process, status::SIGXCPU, 0);
+            deliver_signal(frame);
+        }
+        status::CpuLimitAction::Kill => {
+            crate::process::exit_process((status::SIGKILL as i32).wrapping_neg());
+        }
     }
 }

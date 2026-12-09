@@ -77,7 +77,7 @@ item!(NOEXPR = 0x50001);
 item!(YESSTR = 0x50002);
 item!(NOSTR = 0x50003);
 
-const TIME: [&[u8]; 0x32] = [
+pub(crate) const C_TIME: [&[u8]; 0x32] = [
     b"Sun\0",
     b"Mon\0",
     b"Tue\0",
@@ -130,7 +130,54 @@ const TIME: [&[u8]; 0x32] = [
     b"%H:%M:%S\0",
 ];
 
-const MESSAGES: [&[u8]; 4] = [b"^[yY]\0", b"^[nN]\0", b"yes\0", b"no\0"];
+pub(crate) const C_MESSAGES: [&[u8]; 4] = [b"^[yY]\0", b"^[nN]\0", b"yes\0", b"no\0"];
+
+/// The validated category data the shell currently selected.
+pub trait CategorySource {
+    /// `LC_CTYPE` data.
+    fn ctype(&self) -> Option<&'static crate::data::CtypeData>;
+    /// `LC_NUMERIC` data.
+    fn numeric(&self) -> Option<&'static crate::data::NumericData>;
+    /// `LC_TIME` data.
+    fn time(&self) -> Option<&'static crate::data::TimeData>;
+    /// `LC_MESSAGES` data.
+    fn messages(&self) -> Option<&'static crate::data::MessagesData>;
+}
+
+/// `nl_langinfo` over installed category data, as `setlocale` selected it.
+///
+/// Every returned slice is NUL terminated and lives as long as the installed data.
+#[must_use]
+pub fn nl_langinfo_loaded(item: u32, source: &dyn CategorySource) -> &'static [u8] {
+    if item == CODESET {
+        return source
+            .ctype()
+            .map_or(b"ANSI_X3.4-1968\0".as_slice(), |data| {
+                data.codeset.as_slice()
+            });
+    }
+    let cat = (item >> 16) as usize;
+    let index = (item & 0xffff) as usize;
+    if index == 0xffff && cat < LC_ALL {
+        return b"\0";
+    }
+    match cat {
+        LC_NUMERIC => match (index, source.numeric()) {
+            (0, Some(data)) => data.decimal_point.as_slice(),
+            (1, Some(data)) => data.thousands_sep.as_slice(),
+            _ => b"\0",
+        },
+        LC_TIME => source
+            .time()
+            .and_then(|data| data.get(index))
+            .unwrap_or(b"\0"),
+        LC_MESSAGES => source
+            .messages()
+            .and_then(|data| data.get(index))
+            .unwrap_or(b"\0"),
+        _ => b"\0",
+    }
+}
 
 /// `nl_langinfo`; every returned slice is NUL-terminated static data.
 #[must_use]
@@ -153,9 +200,9 @@ pub fn nl_langinfo(item: u32, loc: &Locale, table: &NameTable) -> &'static [u8] 
             1 => b"\0",
             _ => b"\0",
         },
-        LC_TIME => TIME.get(index).copied().unwrap_or(b"\0"),
+        LC_TIME => C_TIME.get(index).copied().unwrap_or(b"\0"),
         LC_MONETARY => b"\0",
-        LC_MESSAGES => MESSAGES.get(index).copied().unwrap_or(b"\0"),
+        LC_MESSAGES => C_MESSAGES.get(index).copied().unwrap_or(b"\0"),
         _ => b"\0",
     }
 }

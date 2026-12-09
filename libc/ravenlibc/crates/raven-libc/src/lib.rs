@@ -101,7 +101,7 @@ pub(crate) mod glob;
 pub(crate) mod grp;
 #[cfg(target_os = "none")]
 pub(crate) mod hooks;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 pub(crate) mod locale;
 #[cfg(target_os = "none")]
 pub(crate) mod malloc;

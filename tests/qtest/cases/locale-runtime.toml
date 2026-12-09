@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S937: the guest row set for per-thread locale, NULL query, freelocale isolation, environment
+# selection, unknown-name rejection, collation and formatting on the booted image.
+
+name = "locale-runtime"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/locale-runtime/build.sh"]
+initfs = "build/fixtures/locale-runtime/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^locale-runtime: thread-en_US PASS$'
+
+[[expect]]
+regex = '^locale-runtime: thread-C PASS$'
+
+[[expect]]
+regex = '^locale-runtime: null-query PASS$'
+
+[[expect]]
+regex = '^locale-runtime: freelocale-isolated PASS$'
+
+[[expect]]
+regex = '^locale-runtime: environment PASS$'
+
+[[expect]]
+regex = '^locale-runtime: unknown-name PASS$'
+
+[[expect]]
+regex = '^locale-runtime: collation-en_US PASS$'
+
+[[expect]]
+regex = '^locale-runtime: collation-C PASS$'
+
+[[expect]]
+regex = '^locale-runtime: strxfrm PASS$'
+
+[[expect]]
+regex = '^locale-runtime: collation-l PASS$'
+
+[[expect]]
+regex = '^locale-runtime: localeconv PASS$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|locale-runtime: [a-z-]+ FAIL|killed by page fault'

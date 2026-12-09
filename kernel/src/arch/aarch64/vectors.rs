@@ -227,6 +227,29 @@ fn save_user_tls() {
     thread.set_tls_base(base);
 }
 
+/// Fold the user interval that ends at a lower-EL exception entry into `Process::user_ns`.
+///
+/// aarch64 has no context-switch time accounting; the low bits of the user interval are captured
+/// at every exception from EL0, and [`aarch64_restore_user_tls`] starts the next interval just
+/// before the `eret`. This is the `ruxagg` input the `RLIMIT_CPU` decision consumes, and it keeps
+/// a syscall or kernel time out of the user total.
+fn account_user_interval() {
+    let now = crate::time::now_ns();
+    let _ = crate::sched::with_current_thread(|thread| {
+        if !thread.user {
+            return;
+        }
+        let start = thread.user_enter_ns.swap(0, Ordering::AcqRel);
+        if start == 0 {
+            return;
+        }
+        let elapsed = now.saturating_sub(start);
+        if elapsed != 0 {
+            thread.process.user_ns.fetch_add(elapsed, Ordering::AcqRel);
+        }
+    });
+}
+
 /// Install the current thread's TLS base in `TPIDR_EL0` before returning to EL0.
 ///
 /// Called from `__exception_restore` for lower-EL frames after `exception_dispatch` and any
@@ -249,6 +272,11 @@ pub extern "C" fn aarch64_restore_user_tls() {
             options(nomem, nostack, preserves_flags),
         );
     }
+    // Start the next user interval at the actual return to EL0; the next lower-EL exception
+    // folds it into `user_ns`.
+    thread
+        .user_enter_ns
+        .store(crate::time::now_ns(), Ordering::Release);
 }
 
 /// Rust side of every vector slot.
@@ -263,13 +291,17 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
     // switch threads or use the registered signal context area.
     if slot >= 8 {
         save_user_tls();
+        account_user_interval();
     }
     // IRQ slots: 1 (current-EL SP0), 5 (current-EL SPx), 9 (lower EL AArch64), 13 (lower EL
     // AArch32). The CPU masks IRQ on exception entry, so the handler never nests. Slots 9/13
     // interrupted EL0, which is what enables return-to-user preemption (x86-64's
     // `timer_return(from_user)` policy).
     if matches!(slot, 1 | 5 | 9 | 13) {
-        crate::arch::irq::dispatch(matches!(slot, 9 | 13));
+        // SAFETY: `__exception_vectors` built this frame on the current kernel stack and passes
+        // its address; it is exclusively owned by this handler for the duration of the call.
+        let frame = unsafe { &mut *frame };
+        crate::arch::irq::dispatch(matches!(slot, 9 | 13), frame);
         return;
     }
     // SAFETY: `__exception_vectors` built this frame on the current kernel stack and passes its

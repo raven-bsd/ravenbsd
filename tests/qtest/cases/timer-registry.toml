@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S938: the POSIX per-process timer registry.
+#
+# R01: concurrent create/arm/gettime/delete on the process-global registry are race-free, and a
+# long-lived timer stays usable while other threads churn the table.
+# R02: arm state changes only when the kernel accepts them; a relative arm counts down on the
+# monotonic clock and an absolute arm is measured on the timer's own clock.
+# R03: SIGEV_NONE is accepted (sigev_signo ignored); NULL and every notification mode the libc
+# cannot deliver are refused with EINVAL.
+
+name = "timer-registry"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/fixtures/timer-registry/build.sh"]
+initfs = "build/fixtures/timer-registry/timer-registry.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^timer-registry: create-none ok$'
+
+[[expect]]
+regex = '^timer-registry: gettime-fresh ok$'
+
+[[expect]]
+regex = '^timer-registry: arm-relative ok$'
+
+[[expect]]
+regex = '^timer-registry: relative-remaining ok$'
+
+[[expect]]
+regex = '^timer-registry: relative-counts-down ok$'
+
+[[expect]]
+regex = '^timer-registry: cancel-old ok$'
+
+[[expect]]
+regex = '^timer-registry: cancel-clear ok$'
+
+[[expect]]
+regex = '^timer-registry: absolute-monotonic-now ok$'
+
+[[expect]]
+regex = '^timer-registry: absolute-monotonic-arm ok$'
+
+[[expect]]
+regex = '^timer-registry: absolute-monotonic-clock ok$'
+
+[[expect]]
+regex = '^timer-registry: delete ok$'
+
+[[expect]]
+regex = '^timer-registry: gettime-deleted ok$'
+
+[[expect]]
+regex = '^timer-registry: delete-invalid ok$'
+
+[[expect]]
+regex = '^timer-registry: realtime-create ok$'
+
+[[expect]]
+regex = '^timer-registry: absolute-realtime-now ok$'
+
+[[expect]]
+regex = '^timer-registry: absolute-realtime-arm ok$'
+
+[[expect]]
+regex = '^timer-registry: absolute-realtime-clock ok$'
+
+[[expect]]
+regex = '^timer-registry: realtime-delete ok$'
+
+[[expect]]
+regex = '^timer-registry: reject-null ok$'
+
+[[expect]]
+regex = '^timer-registry: reject-signal ok$'
+
+[[expect]]
+regex = '^timer-registry: reject-thread ok$'
+
+[[expect]]
+regex = '^timer-registry: reject-thread-id ok$'
+
+[[expect]]
+regex = '^timer-registry: reject-bad-notify ok$'
+
+[[expect]]
+regex = '^timer-registry: create-none-signo ok$'
+
+[[expect]]
+regex = '^timer-registry: create-none-signo-delete ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-start ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-create ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-set ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-get ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-delete ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-guarded-reads ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-guarded-survives ok$'
+
+[[expect]]
+regex = '^timer-registry: parallel-guarded-delete ok$'
+
+[[expect]]
+regex = '^timer-registry: capacity-full ok$'
+
+[[expect]]
+regex = '^timer-registry: capacity-eagain ok$'
+
+[[expect]]
+regex = '^timer-registry: capacity-drain ok$'
+
+[[expect]]
+regex = '^timer-registry: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|timer-registry: FAIL'

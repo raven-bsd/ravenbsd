@@ -1,0 +1,49 @@
+# RavLocale 1 LC_TIME en_US.UTF-8
+# SPDX-License-Identifier: BSD-3-Clause
+# Derived from NetBSD share/locale/time/en_US.UTF-8.src (Unicode data file terms);
+# see ../README.md.
+Sun
+Mon
+Tue
+Wed
+Thu
+Fri
+Sat
+Sunday
+Monday
+Tuesday
+Wednesday
+Thursday
+Friday
+Saturday
+Jan
+Feb
+Mar
+Apr
+May
+Jun
+Jul
+Aug
+Sep
+Oct
+Nov
+Dec
+January
+February
+March
+April
+May
+June
+July
+August
+September
+October
+November
+December
+AM
+PM
+%B %e, %Y at %I:%M:%S %p %Z
+%m/%e/%y
+%I:%M:%S %p
+%I:%M:%S %p
+# EOF

@@ -13,7 +13,9 @@ profile = "libc-test"
 timeout_secs = 300
 pre = ["sh tests/fixtures/tls-dso/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+# `-cpu max` supplies a qualified boot entropy source (RDRAND on x86-64 TCG, FEAT_RNG on the
+# aarch64 virt model). The kernel refuses service spawns from the weak-jitter pool.
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]

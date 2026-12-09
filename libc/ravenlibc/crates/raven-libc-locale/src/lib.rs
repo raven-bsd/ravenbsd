@@ -57,6 +57,7 @@ extern crate alloc;
 
 pub mod casecmp;
 pub mod collate;
+pub mod data;
 pub mod gettext;
 pub mod langinfo;
 pub mod locale;
@@ -68,8 +69,8 @@ pub mod wstring;
 pub use langinfo::{CODESET, nl_langinfo, nl_langinfo_name};
 pub use locale::{
     EnvSource, LC_ALL, LC_ALL_MASK, LC_COLLATE, LC_CTYPE, LC_MESSAGES, LC_MONETARY, LC_NUMERIC,
-    LC_TIME, LOCALE_NAME_MAX, Locale, LocaleArg, LocaleError, LocaleState, MAX_INTERNED, NameId,
-    NameTable, uselocale,
+    LC_TIME, LOCALE_NAME_MAX, Locale, LocaleArg, LocaleError, LocaleState, LocaleValidator,
+    MAX_INTERNED, NameId, NameTable, uselocale,
 };
 pub use localeconv::{LConvData, localeconv};
 pub use timelocale::{C_TIME, CTime, TimeLocale, time_locale};

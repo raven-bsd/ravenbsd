@@ -39,6 +39,58 @@ use crate::raw;
 use crate::sched_point;
 use crate::thread::{list, stack, tsd};
 
+/// The loader's release header before every dynamic TLS block it maps:
+/// `{ magic, mapping base, mapping size }` in three words.
+const TLS_HEADER_BYTES: usize = 3 * core::mem::size_of::<usize>();
+/// Kept in step with `ld/src/raw/exports.rs::TLS_MAGIC`.
+const TLS_MAGIC: usize = 0x524c_544c_5300_0001;
+const PAGE: usize = 4096;
+
+/// Release one loader mapping when `object` is outside the thread's own mapping.
+fn release_loader_mapping<K: ThreadKernel>(kernel: &K, object: usize, start: usize, end: usize) {
+    if object < TLS_HEADER_BYTES || (object >= start && object < end) {
+        return;
+    }
+    let header = object.wrapping_sub(TLS_HEADER_BYTES);
+    let magic = raw::read_usize(header);
+    let base = raw::read_usize(header.wrapping_add(8));
+    let total = raw::read_usize(header.wrapping_add(16));
+    if magic != TLS_MAGIC || base == 0 || total == 0 || total & (PAGE - 1) != 0 {
+        return;
+    }
+    if object < base || object >= base.saturating_add(total) {
+        return;
+    }
+    let _ = kernel.unmap(base, total);
+}
+
+/// Release the dynamic TLS blocks and DTV a thread created through `__tls_get_addr`.
+///
+/// FreeBSD `rtld.c::free_tls` frees every DTV slot outside the thread's static TLS range and then
+/// the DTV. Raven's DTV and blocks carry the loader's release header; static entries point inside
+/// the thread mapping, which the stack owner releases separately.
+pub fn release_dynamic_tls<K: ThreadKernel>(kernel: &K, pthread: &raven_libc_tls::Pthread) {
+    if pthread.map_base == 0 || pthread.map_size == 0 {
+        return;
+    }
+    let start = pthread.map_base;
+    let end = start.saturating_add(pthread.map_size);
+    let dtv = pthread.dtv.load(Ordering::Acquire) as usize;
+    if dtv == 0 {
+        return;
+    }
+    let count = raw::dtv_ref(dtv).count();
+    for module in 1..=count {
+        let entry =
+            raw::read_usize(dtv.wrapping_add(module.wrapping_mul(core::mem::size_of::<usize>())));
+        if entry != 0 {
+            release_loader_mapping(kernel, entry, start, end);
+        }
+    }
+    release_loader_mapping(kernel, dtv, start, end);
+    raw::install_dtv_pointer(pthread, core::ptr::null_mut());
+}
+
 /// `pthread_exit`.
 pub fn exit<K: ThreadKernel>(kernel: &K, result: usize) -> ! {
     sched_point!(kernel, "exit_enter");
@@ -52,6 +104,7 @@ pub fn exit<K: ThreadKernel>(kernel: &K, result: usize) -> ! {
         .fetch_and(!(crate::limits::CANCEL_ENABLE), Ordering::AcqRel);
     crate::thread::cancel::run_cleanup(kernel);
     tsd::run_dtors(kernel);
+    release_dynamic_tls(kernel, self_pthread);
     crate::sync::lock::lock(kernel, &self_pthread.killlock);
     list::lock(kernel);
     if core::ptr::eq(raw::next_thread(self_pthread), self_pthread) {

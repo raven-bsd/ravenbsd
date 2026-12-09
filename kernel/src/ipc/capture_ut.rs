@@ -175,29 +175,3 @@ fn direction_selects_the_transfer() {
     assert!(Direction::InOut.copies_in());
     assert!(Direction::InOut.copies_back());
 }
-
-#[test]
-fn a_page_hold_defers_the_free_to_the_last_unpin() {
-    use crate::memory::uspace::CapturePins;
-
-    // A page held across a request is freed when its mapping leaves, but only by the
-    // last unpin: this is the vm_page_hold/vm_page_unhold rule.
-    let mut pins = CapturePins::default();
-    pins.pin(0x1000);
-    assert!(pins.defer_free(0x1000));
-    assert_eq!(pins.unpin(0x1000), Some(0x1000));
-    assert!(!pins.defer_free(0x4000));
-
-    // Two captures over the same frame keep it until both release it.
-    let mut pins = CapturePins::default();
-    pins.pin(0x2000);
-    pins.pin(0x2000);
-    assert!(pins.defer_free(0x2000));
-    assert_eq!(pins.unpin(0x2000), None);
-    assert_eq!(pins.unpin(0x2000), Some(0x2000));
-
-    // A frame that is still mapped is not freed by an unpin.
-    let mut pins = CapturePins::default();
-    pins.pin(0x3000);
-    assert_eq!(pins.unpin(0x3000), None);
-}

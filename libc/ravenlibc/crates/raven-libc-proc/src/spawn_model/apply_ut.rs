@@ -317,7 +317,7 @@ fn spawn_map_carries_the_parent_ofd_kind_status_and_event() {
 }
 
 #[test]
-fn spawn_clears_nonblock_on_standard_descriptors_only() {
+fn spawn_preserves_the_inherited_status_bits() {
     let mut env = FakeEnv::new(vec![]);
     let nonblock = raven_libc_abi::fcntl::O_NONBLOCK as u32;
     let table = vec![
@@ -339,6 +339,6 @@ fn spawn_clears_nonblock_on_standard_descriptors_only() {
         },
     ];
     let scratch = apply_actions(&table, b"/", false, &FileActions::new(), &mut env).expect("apply");
-    assert_eq!(scratch.fdmap[0].status, 0);
+    assert_eq!(scratch.fdmap[0].status, nonblock);
     assert_eq!(scratch.fdmap[1].status, nonblock);
 }

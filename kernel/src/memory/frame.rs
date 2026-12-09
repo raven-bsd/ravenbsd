@@ -20,6 +20,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::kprintln;
 use crate::log::SpinMutex;
 use raven_bootinfo::{MemoryKind, MemoryRegion};
+use raven_rmm::PhysAddr as PagePhysAddr;
 use spin::Mutex;
 
 #[path = "../../../crates/raven-frames/src/buddy.rs"]
@@ -196,12 +197,185 @@ static RELEASE_BATCHES: AtomicU64 = AtomicU64::new(0);
 static RELEASE_FRAMES: AtomicU64 = AtomicU64::new(0);
 static RELEASE_LOCKS: AtomicU64 = AtomicU64::new(0);
 
-/// Physical frames mapped read-only by more than one address space.
+/// One pin count bit and its deferred-free flag, indexed by physical frame identity.
+const PIN_COUNT_MASK: u16 = 0x7fff;
+/// The mapping teardown reached a pinned frame; the last unpin frees it.
+const PIN_PENDING_FREE: u16 = 0x8000;
+
+/// Hold and copy-on-write owner counts stored at frame identity.
 ///
-/// A frame enters the registry with a count of two on the first fork and leaves it when the
-/// count drops back to one. Frames owned by a single address space are absent, so the common
-/// case pays nothing.
-static SHARED_FRAMES: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
+/// The table is indexed by `frame - base`, so a pin, unpin or share lookup is one array access
+/// and never scans the other held pages. A pin count of zero means no capture holds the frame;
+/// a share count of zero means one address space owns it, and the first share raises it to two.
+struct FrameHolds {
+    base: u64,
+    count: u64,
+    pins: [u16; MAX_BLOCKS],
+    shares: [u16; MAX_BLOCKS],
+}
+
+impl FrameHolds {
+    const fn new() -> Self {
+        Self {
+            base: 0,
+            count: 0,
+            pins: [0; MAX_BLOCKS],
+            shares: [0; MAX_BLOCKS],
+        }
+    }
+
+    fn index(&self, physical: u64) -> Option<usize> {
+        let frame = physical / PAGE_SIZE;
+        let offset = frame.checked_sub(self.base)?;
+        if offset >= self.count {
+            return None;
+        }
+        usize::try_from(offset).ok()
+    }
+}
+
+static FRAME_HOLDS: Mutex<FrameHolds> = Mutex::new(FrameHolds::new());
+
+/// Result of one batched pin or unpin transition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PinBatch {
+    /// Pins taken or dropped by this batch.
+    pub holds: u64,
+    /// Pins dropped by this batch.
+    pub releases: u64,
+    /// Frame-identity lookups performed by this batch.
+    pub lookups: u64,
+    /// Key comparisons performed by this batch (zero for a direct identity lookup).
+    pub compares: u64,
+    /// Registry lock acquisitions made by this batch.
+    pub locks: u64,
+    /// Frames actually freed after their last pin released a deferred free.
+    pub freed: u64,
+}
+
+/// Pin every frame in `frames` with one registry lock acquisition.
+///
+/// Returns `None` without taking any pin when a frame is outside the managed range or its pin
+/// count would exceed [`PIN_COUNT_MASK`]. The caller then maps no capture and the frames stay
+/// owned by their address space.
+pub fn pin_frames(frames: &[PagePhysAddr]) -> Option<PinBatch> {
+    let mut holds = FRAME_HOLDS.lock();
+    let mut batch = PinBatch {
+        locks: 1,
+        ..PinBatch::default()
+    };
+    for frame in frames {
+        let index = holds.index(frame.0)?;
+        let entry = holds.pins.get(index).copied()?;
+        if entry & PIN_COUNT_MASK == PIN_COUNT_MASK {
+            return None;
+        }
+    }
+    let mut applied = 0usize;
+    for frame in frames {
+        let index = holds.index(frame.0)?;
+        batch.lookups = batch.lookups.saturating_add(1);
+        let entry = holds.pins.get(index).copied()?;
+        let count = entry & PIN_COUNT_MASK;
+        let Some(next) = count
+            .checked_add(1)
+            .filter(|value| *value <= PIN_COUNT_MASK)
+        else {
+            rollback_pins(&mut holds, frames, applied);
+            return None;
+        };
+        let slot = holds.pins.get_mut(index)?;
+        *slot = (entry & PIN_PENDING_FREE) | next;
+        batch.holds = batch.holds.saturating_add(1);
+        applied = applied.saturating_add(1);
+    }
+    Some(batch)
+}
+
+/// Undo the pins a failed batch already applied, without freeing anything.
+fn rollback_pins(holds: &mut FrameHolds, frames: &[PagePhysAddr], applied: usize) {
+    for frame in frames.iter().take(applied) {
+        let Some(index) = holds.index(frame.0) else {
+            continue;
+        };
+        let Some(entry) = holds.pins.get(index).copied() else {
+            continue;
+        };
+        let count = entry & PIN_COUNT_MASK;
+        if count == 0 {
+            continue;
+        }
+        if let Some(slot) = holds.pins.get_mut(index) {
+            *slot = (entry & PIN_PENDING_FREE) | count.saturating_sub(1);
+        }
+    }
+}
+
+/// Drop one pin per frame with one registry lock acquisition.
+///
+/// A frame whose mapping teardown already ran is freed after the lock is released, and only when
+/// this batch dropped its last pin. Frames are freed outside the registry lock so the allocator
+/// never runs under it.
+pub fn unpin_frames(frames: &[PagePhysAddr]) -> PinBatch {
+    let mut released = Vec::with_capacity(frames.len());
+    let mut batch = PinBatch {
+        locks: 1,
+        ..PinBatch::default()
+    };
+    {
+        let mut holds = FRAME_HOLDS.lock();
+        for frame in frames {
+            let Some(index) = holds.index(frame.0) else {
+                continue;
+            };
+            batch.lookups = batch.lookups.saturating_add(1);
+            let Some(entry) = holds.pins.get(index).copied() else {
+                continue;
+            };
+            let count = entry & PIN_COUNT_MASK;
+            if count == 0 {
+                continue;
+            }
+            batch.releases = batch.releases.saturating_add(1);
+            if count == 1 {
+                if let Some(slot) = holds.pins.get_mut(index) {
+                    *slot = 0;
+                }
+                if entry & PIN_PENDING_FREE != 0 {
+                    released.push(frame.0);
+                }
+            } else if let Some(slot) = holds.pins.get_mut(index) {
+                *slot = (entry & PIN_PENDING_FREE) | count.saturating_sub(1);
+            }
+        }
+    }
+    for frame in released {
+        if free_frame(PhysAddr(frame)).is_ok() {
+            batch.freed = batch.freed.saturating_add(1);
+        }
+    }
+    batch
+}
+
+/// Record that the frame's mapping is gone and defer the free to the last unpin.
+///
+/// Returns true when a capture still holds the frame; the caller must leave the frame allocated.
+pub fn defer_pinned_free(physical: u64) -> bool {
+    let mut holds = FRAME_HOLDS.lock();
+    let Some(index) = holds.index(physical) else {
+        return false;
+    };
+    let Some(entry) = holds.pins.get(index).copied() else {
+        return false;
+    };
+    if entry & PIN_COUNT_MASK == 0 {
+        return false;
+    }
+    if let Some(slot) = holds.pins.get_mut(index) {
+        *slot = entry | PIN_PENDING_FREE;
+    }
+    true
+}
 
 /// Build the global allocator from `map` and return its initial statistics.
 ///
@@ -259,6 +433,11 @@ pub fn init(hhdm_offset: u64, map: &[MemoryRegion]) -> Result<FrameStats, FrameI
         return Err(FrameInitError::Overflow);
     }
     let managed_end = base_frame.saturating_add(managed_frames);
+    {
+        let mut holds = FRAME_HOLDS.lock();
+        holds.base = base_frame;
+        holds.count = managed_frames;
+    }
 
     // SAFETY: boot is single-threaded and `frame::init` runs once; the storage is borrowed for the
     // kernel's lifetime by the one global allocator.
@@ -614,20 +793,32 @@ impl State {
 /// Mark `phys` as shared by one more address space.
 ///
 /// The first share records two owners (the existing one and the new one); later shares
-/// increment the count. The frame stays allocated until the count returns to one and the last
+/// increment the count. The frame stays allocated until the count returns to zero and the last
 /// owner releases it, or until that owner frees it directly.
-pub fn share_frame(phys: PhysAddr) {
-    let mut shared = SHARED_FRAMES.lock();
-    if let Some(entry) = shared.iter_mut().find(|entry| entry.0 == phys.0) {
-        entry.1 = entry.1.saturating_add(1);
+pub fn share_frame(phys: PhysAddr) -> bool {
+    let mut holds = FRAME_HOLDS.lock();
+    let Some(index) = holds.index(phys.0) else {
+        return false;
+    };
+    let count = holds.shares.get(index).copied().unwrap_or(0);
+    let next = if count == 0 {
+        2
     } else {
-        shared.push((phys.0, 2));
+        count.saturating_add(1)
+    };
+    if let Some(slot) = holds.shares.get_mut(index) {
+        *slot = next;
     }
+    true
 }
 
 /// True when more than one address space maps `phys`.
 pub fn is_shared(phys: PhysAddr) -> bool {
-    SHARED_FRAMES.lock().iter().any(|entry| entry.0 == phys.0)
+    let holds = FRAME_HOLDS.lock();
+    holds
+        .index(phys.0)
+        .and_then(|index| holds.shares.get(index))
+        .is_some_and(|count| *count != 0)
 }
 
 /// Drop one shared reference to `phys`.
@@ -635,17 +826,21 @@ pub fn is_shared(phys: PhysAddr) -> bool {
 /// A count of two means one owner remains: the entry is removed and the frame is *not* freed.
 /// The remaining owner frees it through its normal teardown or unmap path.
 pub fn release_shared(phys: PhysAddr) {
-    let mut shared = SHARED_FRAMES.lock();
-    let Some(index) = shared.iter().position(|entry| entry.0 == phys.0) else {
+    let mut holds = FRAME_HOLDS.lock();
+    let Some(index) = holds.index(phys.0) else {
         return;
     };
-    if let Some(entry) = shared.get_mut(index)
-        && entry.1 > 2
-    {
-        entry.1 = entry.1.saturating_sub(1);
+    let count = holds.shares.get(index).copied().unwrap_or(0);
+    let next = if count > 2 {
+        count.saturating_sub(1)
+    } else if count != 0 {
+        0
+    } else {
         return;
+    };
+    if let Some(slot) = holds.shares.get_mut(index) {
+        *slot = next;
     }
-    let _ = shared.swap_remove(index);
 }
 
 /// Current allocator statistics; zeros before initialisation.
@@ -825,3 +1020,38 @@ pub fn selftest() -> bool {
     set_percpu_enabled(true);
     ok
 }
+
+/// Reset the hold table for host tests.
+#[cfg(test)]
+pub(crate) fn test_reset_holds(base: u64, count: u64) {
+    let mut holds = FRAME_HOLDS.lock();
+    holds.base = base;
+    holds.count = count;
+    holds.pins.fill(0);
+    holds.shares.fill(0);
+}
+/// Current pin count and deferred-free flag for `physical` in host tests.
+#[cfg(test)]
+pub(crate) fn test_pin_state(physical: u64) -> (u16, bool) {
+    let holds = FRAME_HOLDS.lock();
+    let Some(index) = holds.index(physical) else {
+        return (0, false);
+    };
+    let entry = holds.pins.get(index).copied().unwrap_or(0);
+    (entry & PIN_COUNT_MASK, entry & PIN_PENDING_FREE != 0)
+}
+
+/// Current share count for `physical` in host tests.
+#[cfg(test)]
+pub(crate) fn test_share_count(physical: u64) -> u16 {
+    let holds = FRAME_HOLDS.lock();
+    holds
+        .index(physical)
+        .and_then(|index| holds.shares.get(index))
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[path = "frame_ut.rs"]
+mod tests;
