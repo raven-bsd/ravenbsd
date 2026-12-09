@@ -23,6 +23,7 @@ use core::ffi::c_char;
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
 use raven_libc_abi::errno::Errno;
+use raven_libc_stdlib::env::table::SetenvPlan;
 use raven_libc_stdlib::env::{EnvTable, parts};
 
 /// The longest environment array a scan accepts (the old reload's bound).
@@ -221,17 +222,12 @@ where
     result
 }
 
-fn mutate_locked<P, F>(platform: &P, state: &mut EnvState, op: F) -> Result<(), Errno>
-where
-    P: EnvPlatform,
-    F: FnOnce(&mut EnvTable) -> Result<(), Errno>,
-{
-    sync(platform, state)?;
-    // The mutation is applied to a copy: a failed publication must leave the old environment
-    // intact, including the table the next mutation starts from. The copy is a checked
-    // allocation, so an exhausted heap returns `ENOMEM` instead of aborting.
-    let mut next = state.table.try_clone()?;
-    op(&mut next)?;
+/// Publish `next` and make it the table the following mutations start from.
+fn commit_table<P: EnvPlatform>(
+    platform: &P,
+    state: &mut EnvState,
+    next: EnvTable,
+) -> Result<(), Errno> {
     let slots = next
         .len()
         .checked_add(1)
@@ -244,6 +240,172 @@ where
     state.owned = true;
     state.ready = true;
     Ok(())
+}
+
+fn mutate_locked<P, F>(platform: &P, state: &mut EnvState, op: F) -> Result<(), Errno>
+where
+    P: EnvPlatform,
+    F: FnOnce(&mut EnvTable) -> Result<(), Errno>,
+{
+    sync(platform, state)?;
+    // The mutation is applied to a copy: a failed publication must leave the old environment
+    // intact, including the table the next mutation starts from. The copy is a checked
+    // allocation, so an exhausted heap returns `ENOMEM` instead of aborting.
+    let before = state.table.generation();
+    let mut next = state.table.try_clone()?;
+    op(&mut next)?;
+    if next.generation() == before {
+        // The donor deactivates nothing and rebuilds nothing for a no-op mutation.
+        return Ok(());
+    }
+    commit_table(platform, state, next)
+}
+
+/// `setenv` without the platform lock. FreeBSD `__setenv` decides reuse before rebuilding
+/// `environ`; an unchanged table is never copied or republished.
+pub(crate) fn set_with<P: EnvPlatform>(
+    platform: &P,
+    state: &mut EnvState,
+    name: &[u8],
+    value: &[u8],
+    overwrite: bool,
+) -> Result<(), Errno> {
+    sync(platform, state)?;
+    match state.table.plan_setenv(name, value, overwrite)? {
+        SetenvPlan::Unchanged => Ok(()),
+        SetenvPlan::Reuse { index } => reuse_entry(state, index, name, value),
+        SetenvPlan::Publish { replace, staged } => {
+            let mut next = state.table.try_clone()?;
+            if replace.is_none() {
+                next.reserve_one()?;
+            }
+            let appended = if replace.is_none() { 1usize } else { 0usize };
+            let slots = next
+                .len()
+                .checked_add(appended)
+                .and_then(|sum| sum.checked_add(1))
+                .ok_or_else(|| errno(raven_libc_abi::errno::ENOMEM))?;
+            // The array is built while the new bytes are still staged: any failure drops the
+            // staged allocation instead of retaining it in a transaction that never published.
+            let array =
+                build_array_planned(platform, next.as_slice(), replace, staged.bytes(), slots)?;
+            let leaked = staged.commit();
+            next.commit_setenv(replace, leaked, value.len());
+            let old_owned = state.owned;
+            platform.publish(array, old_owned);
+            state.table = next;
+            state.token = array;
+            state.owned = true;
+            state.ready = true;
+            Ok(())
+        }
+    }
+}
+
+/// Rewrite an owned entry in place (FreeBSD `__setenv` reuse of a large enough value slot).
+fn reuse_entry(state: &mut EnvState, index: usize, name: &[u8], value: &[u8]) -> Result<(), Errno> {
+    let Some(entry) = state.table.as_slice().get(index).copied() else {
+        return Err(errno(raven_libc_abi::errno::EINVAL));
+    };
+    let offset = name
+        .len()
+        .checked_add(1)
+        .ok_or_else(|| errno(raven_libc_abi::errno::ENOMEM))?;
+    let end = offset
+        .checked_add(value.len())
+        .ok_or_else(|| errno(raven_libc_abi::errno::ENOMEM))?;
+    let length = end
+        .checked_add(1)
+        .ok_or_else(|| errno(raven_libc_abi::errno::ENOMEM))?;
+    // SAFETY: `plan_setenv` selected this entry because `setenv` allocated it with
+    // `name.len() + 1 + capacity + 1` bytes and `capacity >= value.len()`. The copy covers the
+    // value and writes its NUL inside the same allocation; the published array already points
+    // at this address, so no reader can observe a stale pointer.
+    unsafe {
+        let base = entry.as_ptr().cast_mut();
+        core::ptr::copy(value.as_ptr(), base.add(offset), value.len());
+        base.add(end).write(0);
+    }
+    state.table.resize_entry(index, length)
+}
+
+/// `build_array` with one staged entry substituted at `replace`, or appended after the list.
+fn build_array_planned<P: EnvPlatform>(
+    platform: &P,
+    entries: &[&'static [u8]],
+    replace: Option<usize>,
+    staged: &[u8],
+    slots: usize,
+) -> Result<*mut *mut c_char, Errno> {
+    if let Some(index) = replace
+        && index >= entries.len()
+    {
+        return Err(errno(raven_libc_abi::errno::EINVAL));
+    }
+    let array = platform
+        .allocate(slots)
+        .ok_or_else(|| errno(raven_libc_abi::errno::ENOMEM))?;
+    let mut out = 0usize;
+    for (index, entry) in entries.iter().enumerate() {
+        let bytes: &[u8] = if replace == Some(index) {
+            staged
+        } else {
+            entry
+        };
+        // SAFETY: `out` is below `entries.len() + 1`, inside the `slots` allocation.
+        unsafe { *array.add(out) = bytes.as_ptr().cast::<c_char>().cast_mut() };
+        out = out.wrapping_add(1);
+    }
+    if replace.is_none() {
+        // SAFETY: the caller reserved one slot for the appended entry.
+        unsafe { *array.add(out) = staged.as_ptr().cast::<c_char>().cast_mut() };
+        out = out.wrapping_add(1);
+    }
+    // SAFETY: the terminator slot is the last one inside the allocation.
+    unsafe { *array.add(out) = core::ptr::null_mut() };
+    Ok(array)
+}
+
+/// `unsetenv` without the platform lock; a missing name is a donor no-op.
+pub(crate) fn unset_with<P: EnvPlatform>(
+    platform: &P,
+    state: &mut EnvState,
+    name: &[u8],
+) -> Result<(), Errno> {
+    sync(platform, state)?;
+    if !state.table.unsetenv_changes(name)? {
+        return Ok(());
+    }
+    mutate_locked(platform, state, |table| table.unsetenv(name))
+}
+
+/// `putenv` without the platform lock; removing a missing name is a donor no-op.
+fn put_with<P: EnvPlatform>(
+    platform: &P,
+    state: &mut EnvState,
+    pointer: *mut c_char,
+) -> Result<(), Errno> {
+    // SAFETY: the caller's NUL-terminated string contract.
+    let bytes = unsafe { crate::ffi::cstr::slice(pointer) };
+    // SAFETY: POSIX `putenv` keeps the caller's storage for the life of the process.
+    let leaked: &'static [u8] = unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
+    sync(platform, state)?;
+    if !state.table.putenv_changes(leaked)? {
+        return Ok(());
+    }
+    mutate_locked(platform, state, |table| table.putenv(leaked))
+}
+
+/// `clearenv` without the platform lock; an empty table is a donor no-op.
+fn clear_with<P: EnvPlatform>(platform: &P, state: &mut EnvState) -> Result<(), Errno> {
+    sync(platform, state)?;
+    if state.table.is_empty() {
+        return Ok(());
+    }
+    mutate_locked(platform, state, |table| {
+        table.clearenv();
+        Ok(())
+    })
 }
 
 /// The real shell platform.
@@ -463,38 +625,25 @@ pub(crate) fn secure(name: &[u8]) -> Option<&'static [u8]> {
 /// `setenv` plus the array publication.
 #[cfg(target_os = "none")]
 pub(crate) fn set(name: &[u8], value: &[u8], overwrite: bool) -> Result<(), Errno> {
-    with_state(|platform, state| {
-        mutate_locked(platform, state, |table| {
-            table.setenv(name, value, overwrite)
-        })
-    })
+    with_state(|platform, state| set_with(platform, state, name, value, overwrite))
 }
 
 /// `putenv` plus the array publication; the caller's storage stays the value (POSIX).
 #[cfg(target_os = "none")]
 pub(crate) fn put(pointer: *mut c_char) -> Result<(), Errno> {
-    // SAFETY: the caller's NUL-terminated string contract.
-    let bytes = unsafe { crate::ffi::cstr::slice(pointer) };
-    // SAFETY: POSIX `putenv` keeps the caller's storage for the life of the process.
-    let leaked: &'static [u8] = unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
-    with_state(|platform, state| mutate_locked(platform, state, |table| table.putenv(leaked)))
+    with_state(|platform, state| put_with(platform, state, pointer))
 }
 
 /// `unsetenv` plus the array publication.
 #[cfg(target_os = "none")]
 pub(crate) fn unset(name: &[u8]) -> Result<(), Errno> {
-    with_state(|platform, state| mutate_locked(platform, state, |table| table.unsetenv(name)))
+    with_state(|platform, state| unset_with(platform, state, name))
 }
 
 /// `clearenv` plus the array publication.
 #[cfg(target_os = "none")]
 pub(crate) fn clear() -> Result<(), Errno> {
-    with_state(|platform, state| {
-        mutate_locked(platform, state, |table| {
-            table.clearenv();
-            Ok(())
-        })
-    })
+    with_state(|platform, state| clear_with(platform, state))
 }
 
 fn errno(value: i32) -> Errno {

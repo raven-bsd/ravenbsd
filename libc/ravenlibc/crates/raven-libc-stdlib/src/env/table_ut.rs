@@ -170,3 +170,57 @@ fn generation_bumps_only_on_change() {
     env.setenv(b"A", b"2", true).unwrap();
     assert!(env.generation() > after);
 }
+
+#[test]
+fn env_retention_identical_setenv_keeps_entry_identity() {
+    let mut env = EnvTable::new();
+    env.setenv(b"A", b"value", true).unwrap();
+    let entry = env.as_slice().first().copied().expect("entry");
+    let generation = env.generation();
+    env.setenv(b"A", b"value", true).unwrap();
+    assert_eq!(
+        env.as_slice().first().copied(),
+        Some(entry),
+        "an identical replacement must not retain another string"
+    );
+    assert_eq!(env.generation(), generation);
+    assert_eq!(env.getenv(b"A"), Some(b"value".as_slice()));
+}
+
+#[test]
+fn env_retention_plan_selects_reuse_and_publish() {
+    let mut env = EnvTable::new();
+    env.setenv(b"A", b"value", true).unwrap();
+    assert!(matches!(
+        env.plan_setenv(b"A", b"abc", true),
+        Ok(SetenvPlan::Reuse { index: 0 })
+    ));
+    assert!(matches!(
+        env.plan_setenv(b"A", b"value", true),
+        Ok(SetenvPlan::Unchanged)
+    ));
+    assert!(matches!(
+        env.plan_setenv(b"A", b"value", false),
+        Ok(SetenvPlan::Unchanged)
+    ));
+    assert!(matches!(
+        env.plan_setenv(b"A", b"longer", true),
+        Ok(SetenvPlan::Publish {
+            replace: Some(0),
+            ..
+        })
+    ));
+    let borrowed = leak(b"B=xx\0");
+    env.putenv(borrowed).unwrap();
+    assert!(matches!(
+        env.plan_setenv(b"B", b"y", true),
+        Ok(SetenvPlan::Publish {
+            replace: Some(1),
+            ..
+        })
+    ));
+    assert!(matches!(
+        env.plan_setenv(b"C", b"new", true),
+        Ok(SetenvPlan::Publish { replace: None, .. })
+    ));
+}
