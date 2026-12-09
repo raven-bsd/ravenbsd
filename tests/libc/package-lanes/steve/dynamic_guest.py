@@ -71,6 +71,7 @@ BIN_PREF = {
     "ncurses": "tput",
     "openssh": "ssh",
     "libarchive": "bsdtar",
+    "libjpeg-turbo": "cjpeg",
     "pcre2": "pcre2grep",
     "e2fsprogs": "lsattr",
     "dosfstools": "mkfs.fat",
@@ -177,17 +178,31 @@ NSD_CONF = "/opt/k600/bin/nsd/nsd.conf"
 # runner plus the known image, with libc.so.1 as the only DT_NEEDED library.
 LIBPNG_PNG = "/opt/k600/bin/libpng/pngtest.png"
 LIBPNG_OUTPUT = "/tmp/k600-pngout.png"
+# The libjpeg-turbo row compresses the known PPM with cjpeg, re-encodes the
+# JPEG with jpegtran without changing a DCT coefficient, and decodes both
+# JPEGs back to PPM with djpeg.  A lossless transcode must produce identical
+# decoded pixels, so the staged comparator accepts only byte-identical PPMs.
+LIBJPEG_PPM = "/opt/k600/bin/libjpeg-turbo/k600.ppm"
+LIBJPEG_JPEG = "/tmp/k600.jpg"
+LIBJPEG_TRANSFORMED = "/tmp/k600-t.jpg"
+LIBJPEG_DECODED = "/tmp/k600-a.ppm"
+LIBJPEG_TRANSFORMED_DECODED = "/tmp/k600-b.ppm"
+LIBJPEG_COMPARE = "/opt/k600/bin/k600-ppmcmp"
+LIBJPEG_FIXTURE = "tests/fixtures/package-libjpeg-turbo/k600.ppm"
+LIBJPEG_COMPARE_SOURCE = "tests/libc/package-lanes/steve/libjpeg-turbo/k600-ppmcmp.c"
 # Rows whose documented operation needs more than the main binary.  The
 # mosquitto probe starts the broker and drives it with both clients, so all
 # three executables and their shared libraries are staged together.
 ROW_TOOLS = {
     "mosquitto": ("mosquitto_pub", "mosquitto_sub"),
+    "libjpeg-turbo": ("djpeg", "jpegtran"),
 }
 ROW_CONFIGS = {
     "nginx": (NGINX_FIXTURE, NGINX_CONF),
     "unbound": (UNBOUND_FIXTURE, UNBOUND_CONF),
     "nsd": (NSD_FIXTURE, NSD_CONF),
     "mosquitto": (MOSQUITTO_FIXTURE, MOSQUITTO_CONF),
+    "libjpeg-turbo": (LIBJPEG_FIXTURE, LIBJPEG_PPM),
 }
 
 # A real, documented operation for the common rows.  The default is `--help`,
@@ -325,6 +340,18 @@ COMMANDS = {
     "fossil": "{bin} help",
     "iproute2": "{bin} -h",
     "libpng": f"{{bin}} -v {LIBPNG_PNG} {LIBPNG_OUTPUT}",
+    "libjpeg-turbo": (
+        f"rm -f {LIBJPEG_JPEG} {LIBJPEG_TRANSFORMED} {LIBJPEG_DECODED} "
+        f"{LIBJPEG_TRANSFORMED_DECODED}; "
+        f"{{bin}} -quality 90 -sample 1x1 -outfile {LIBJPEG_JPEG} {LIBJPEG_PPM} "
+        f"&& /opt/k600/bin/libjpeg-turbo/jpegtran -copy none -optimize "
+        f"-outfile {LIBJPEG_TRANSFORMED} {LIBJPEG_JPEG} "
+        f"&& /opt/k600/bin/libjpeg-turbo/djpeg -ppm -outfile {LIBJPEG_DECODED} "
+        f"{LIBJPEG_JPEG} "
+        f"&& /opt/k600/bin/libjpeg-turbo/djpeg -ppm "
+        f"-outfile {LIBJPEG_TRANSFORMED_DECODED} {LIBJPEG_TRANSFORMED} "
+        f"&& {LIBJPEG_COMPARE} {LIBJPEG_DECODED} {LIBJPEG_TRANSFORMED_DECODED}"
+    ),
     "mandoc": "{bin} -h",
     "openrsync": "echo hi > /tmp/k600-src; {bin} /tmp/k600-src /tmp/k600-dst",
     "postfix": "{bin} -h",
@@ -970,6 +997,29 @@ def build_http_server(out: Path) -> Path:
     return binary
 
 
+def build_ppm_compare(out: Path) -> Path:
+    """Compile the lane PPM comparator against the base libc only.
+
+    The libjpeg-turbo row's acceptance is a byte-for-byte comparison of the
+    pixel payloads decoded from the original and the losslessly transcoded
+    JPEG; the helper has no libjpeg dependency.
+    """
+    source = ROOT / LIBJPEG_COMPARE_SOURCE
+    if not source.is_file():
+        raise GuestFailure("ppmcmp-build", f"missing {source}")
+    binary = out / "k600-ppmcmp"
+    wrapper = OUT_ROOT / "bin/raven-cc"
+    result = subprocess.run(
+        [str(wrapper), "-O2", str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise GuestFailure("ppmcmp-build", (result.stderr or result.stdout)[-2000:])
+    return binary
+
+
 def build_pngtest(out: Path) -> tuple[Path, Path]:
     """Compile the package's upstream pngtest against the built libpng16.
 
@@ -1020,6 +1070,7 @@ def stage_group(
     index: dict[str, Path],
     dlopen: Path,
     httpd: Path,
+    ppmcmp: Path,
     pngtest_png: Path | None,
 ) -> tuple[Path, dict[str, list[str]]]:
     image = out / f"root-group-{group_index}.img"
@@ -1047,6 +1098,18 @@ def stage_group(
     stage_copy(httpd, probe_dir / "k600-httpd", "bin")
     inject(image, ["put", str(probe_dir / "k600-httpd"), WGET_HTTPD, "--mode", "0755"])
     staged["k600-httpd"] = []
+    stage_copy(ppmcmp, probe_dir / "k600-ppmcmp", "bin")
+    inject(
+        image,
+        [
+            "put",
+            str(probe_dir / "k600-ppmcmp"),
+            LIBJPEG_COMPARE,
+            "--mode",
+            "0755",
+        ],
+    )
+    staged["k600-ppmcmp"] = []
     for row in rows:
         name = row["name"]
         if row["mode"] == "none":
@@ -1439,6 +1502,7 @@ def main(argv: list[str]) -> int:
     index = lib_index()
     dlopen = build_dlopen(out)
     httpd = build_http_server(out)
+    ppmcmp = build_ppm_compare(out)
     built: list[str] = []
     for path in sorted(results_dir.glob("x86_64/*.json")):
         try:
@@ -1504,6 +1568,7 @@ def main(argv: list[str]) -> int:
                 index,
                 dlopen,
                 httpd,
+                ppmcmp,
                 pngtest_png,
             )
         except GuestFailure as error:

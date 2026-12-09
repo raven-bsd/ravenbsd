@@ -627,6 +627,107 @@ class LibpngCommandTest(unittest.TestCase):
         self.assertIn("pngtest.c", str(caught.exception))
 
 
+class LibjpegTurboCommandTest(unittest.TestCase):
+    def test_libjpeg_turbo_runs_a_real_transform(self):
+        # Row 115 accepts a real codec operation, not the cjpeg usage banner:
+        # cjpeg compresses the known PPM, jpegtran re-encodes the JPEG without
+        # changing a coefficient, and both JPEGs are decoded with djpeg.
+        command = dg.COMMANDS["libjpeg-turbo"]
+        self.assertNotIn("--help", command)
+        self.assertIn("-outfile", command)
+        self.assertIn(dg.LIBJPEG_PPM, command)
+        self.assertIn(dg.LIBJPEG_JPEG, command)
+        self.assertIn(dg.LIBJPEG_TRANSFORMED, command)
+        self.assertIn(dg.LIBJPEG_DECODED, command)
+        self.assertIn(dg.LIBJPEG_TRANSFORMED_DECODED, command)
+        self.assertIn(dg.LIBJPEG_COMPARE, command)
+        self.assertLess(command.index("rm -f"), command.index("{bin}"))
+        self.assertLess(command.index("{bin}"), command.index("jpegtran"))
+        self.assertLess(command.index("jpegtran"), command.index("djpeg"))
+        self.assertLess(command.index("djpeg"), command.index(dg.LIBJPEG_COMPARE))
+        self.assertEqual(command.count("&&"), 4)
+
+    def test_libjpeg_turbo_fixture_is_a_known_ppm(self):
+        fixture = ROOT / dg.LIBJPEG_FIXTURE
+        self.assertTrue(fixture.is_file())
+        header = fixture.read_text(encoding="ascii").splitlines()
+        self.assertEqual(header[0], "P3")
+        width, height = (int(value) for value in header[1].split())
+        self.assertGreater(width, 0)
+        self.assertGreater(height, 0)
+        self.assertEqual(header[2], "255")
+
+    def test_libjpeg_turbo_fixture_is_staged_next_to_the_binary(self):
+        fixture, guest_path = dg.ROW_CONFIGS["libjpeg-turbo"]
+        self.assertEqual(fixture, dg.LIBJPEG_FIXTURE)
+        self.assertEqual(guest_path, dg.LIBJPEG_PPM)
+
+    def test_libjpeg_turbo_row_prefers_cjpeg_and_stages_both_decoders(self):
+        # The package installs cjpeg, djpeg, jpegtran, rdjpgcom, tjbench and
+        # wrjpgcom; the row needs cjpeg as the primary and both djpeg and
+        # jpegtran as the extra tools.
+        self.assertEqual(dg.BIN_PREF["libjpeg-turbo"], "cjpeg")
+        self.assertEqual(
+            dg.ROW_TOOLS["libjpeg-turbo"], ("djpeg", "jpegtran")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "libjpeg-turbo/dest/usr/bin"
+            bindir.mkdir(parents=True)
+            for tool in ("cjpeg", "djpeg", "jpegtran", "rdjpgcom", "tjbench"):
+                (bindir / tool).write_bytes(b"\x7fELF")
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                self.assertEqual(dg.find_binary("libjpeg-turbo"), bindir / "cjpeg")
+                self.assertEqual(
+                    dg.find_installed("libjpeg-turbo", "djpeg"),
+                    bindir / "djpeg",
+                )
+                self.assertEqual(
+                    dg.find_installed("libjpeg-turbo", "jpegtran"),
+                    bindir / "jpegtran",
+                )
+
+    def test_build_ppm_compare_compiles_the_lane_source(self):
+        # The PPM comparator is a lane helper linked against the base libc
+        # only; it must not be a host binary and must not pull in libjpeg.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            out.mkdir()
+            called = {}
+
+            def run(argv, **kwargs):
+                called["argv"] = argv
+                Path(argv[argv.index("-o") + 1]).write_bytes(b"\x7fELF")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(dg, "OUT_ROOT", root),
+                mock.patch.object(dg.subprocess, "run", side_effect=run),
+            ):
+                binary = dg.build_ppm_compare(out)
+        argv = called["argv"]
+        self.assertIn(str(ROOT / dg.LIBJPEG_COMPARE_SOURCE), argv)
+        self.assertNotIn("-ljpeg", argv)
+        self.assertNotIn("-lturbojpeg", argv)
+        self.assertEqual(binary, out / "k600-ppmcmp")
+
+    def test_build_ppm_compare_reports_a_missing_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            out.mkdir()
+            with mock.patch.object(dg, "OUT_ROOT", root):
+                with mock.patch.object(
+                    dg,
+                    "LIBJPEG_COMPARE_SOURCE",
+                    "tests/libc/package-lanes/steve/libjpeg-turbo/missing.c",
+                ):
+                    with self.assertRaises(dg.GuestFailure) as caught:
+                        dg.build_ppm_compare(out)
+        self.assertIn("missing.c", str(caught.exception))
+
+
 class MatrixRecordTest(unittest.TestCase):
     def test_counts_and_sorted_rows(self):
         args = type("Args", (), {"accel": "kvm", "smp": 2})()
