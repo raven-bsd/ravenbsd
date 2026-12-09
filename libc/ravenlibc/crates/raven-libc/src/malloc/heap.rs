@@ -110,9 +110,7 @@ fn cached_thread_id() -> Option<usize> {
         0
     };
     let tid = if thread_pointer != 0 {
-        raven_libc_thread::raw::with_current(thread_pointer, |tcb| {
-            tcb.tid.load(Ordering::Acquire)
-        })
+        raven_libc_thread::raw::with_current(thread_pointer, |tcb| tcb.tid.load(Ordering::Acquire))
     } else {
         0
     };
