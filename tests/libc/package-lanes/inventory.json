@@ -1,0 +1,514 @@
+{
+  "version": 1,
+  "ticket": "S969-K600-ALL-PREFLIGHT",
+  "target": 100,
+  "source": {
+    "ticket": "S867-K600-AUDIT",
+    "path": "tickets/evidence/artifacts/S867-K600-AUDIT/k600-audit/audit.json",
+    "sha256": "d64c6fa84d68cd6a8d20bd6cb3584f122e422d54b98ec87941b2f51d6762ac82"
+  },
+  "arch": "x86_64",
+  "results": "tickets/evidence/artifacts/S969-K600-ALL-PREFLIGHT/results",
+  "packages": [
+    {
+      "n": 3,
+      "name": "dash",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 5,
+      "name": "mksh",
+      "lane": "lance/gate.sh"
+    },
+    {
+      "n": 8,
+      "name": "util-linux-subset",
+      "lane": "mel/util-linux-subset/build.sh"
+    },
+    {
+      "n": 9,
+      "name": "procps-ng",
+      "lane": "lance/gate.sh"
+    },
+    {
+      "n": 11,
+      "name": "findutils",
+      "lane": "jorge/gate.sh"
+    },
+    {
+      "n": 12,
+      "name": "diffutils",
+      "lane": "mark/gate.sh"
+    },
+    {
+      "n": 13,
+      "name": "sed",
+      "lane": "jorge/gate.sh"
+    },
+    {
+      "n": 14,
+      "name": "gawk",
+      "lane": "mark/gate.sh"
+    },
+    {
+      "n": 16,
+      "name": "mawk",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 17,
+      "name": "grep",
+      "lane": "jorge/gate.sh"
+    },
+    {
+      "n": 18,
+      "name": "patch",
+      "lane": "jorge/gate.sh"
+    },
+    {
+      "n": 19,
+      "name": "which",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 20,
+      "name": "make",
+      "lane": "mark/gate.sh"
+    },
+    {
+      "n": 21,
+      "name": "tar",
+      "lane": "kevin/gate.sh"
+    },
+    {
+      "n": 22,
+      "name": "gzip",
+      "lane": "lance/gate.sh"
+    },
+    {
+      "n": 24,
+      "name": "xz-utils",
+      "lane": "mark/gate.sh"
+    },
+    {
+      "n": 25,
+      "name": "zlib",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 28,
+      "name": "brotli",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 30,
+      "name": "cpio",
+      "lane": "kevin/gate.sh"
+    },
+    {
+      "n": 33,
+      "name": "lzo",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 37,
+      "name": "libdeflate",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 39,
+      "name": "libressl",
+      "lane": "dave/gate.sh"
+    },
+    {
+      "n": 40,
+      "name": "openssl",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 41,
+      "name": "mbedtls",
+      "lane": "dave/gate.sh"
+    },
+    {
+      "n": 42,
+      "name": "wolfssl",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 44,
+      "name": "nettle",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 45,
+      "name": "gmp",
+      "lane": "ken/gate.sh"
+    },
+    {
+      "n": 46,
+      "name": "libgpg-error-libgcrypt",
+      "lane": "ken/gate.sh"
+    },
+    {
+      "n": 47,
+      "name": "gnupg",
+      "lane": "phil/gnupg/build.sh"
+    },
+    {
+      "n": 48,
+      "name": "curl",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 49,
+      "name": "wget",
+      "lane": "ken/gate.sh"
+    },
+    {
+      "n": 51,
+      "name": "dropbear",
+      "lane": "ken/gate.sh"
+    },
+    {
+      "n": 53,
+      "name": "unbound",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 54,
+      "name": "nsd",
+      "lane": "tim/gate.sh"
+    },
+    {
+      "n": 59,
+      "name": "libev",
+      "lane": "otto/gate.sh"
+    },
+    {
+      "n": 60,
+      "name": "c-ares",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 61,
+      "name": "nghttp2",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 63,
+      "name": "tcpdump",
+      "lane": "tim/gate.sh"
+    },
+    {
+      "n": 64,
+      "name": "iperf3",
+      "lane": "tim/gate.sh"
+    },
+    {
+      "n": 66,
+      "name": "socat",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 67,
+      "name": "netcat-openbsd",
+      "lane": "tim/gate.sh"
+    },
+    {
+      "n": 69,
+      "name": "nginx",
+      "lane": "bob/gate.sh"
+    },
+    {
+      "n": 71,
+      "name": "mosquitto",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 75,
+      "name": "perl",
+      "lane": "jerry/gate.sh"
+    },
+    {
+      "n": 77,
+      "name": "luajit",
+      "lane": "jerry/gate.sh"
+    },
+    {
+      "n": 78,
+      "name": "ruby",
+      "lane": "mel/gate.sh"
+    },
+    {
+      "n": 79,
+      "name": "tcl",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 85,
+      "name": "binutils",
+      "lane": "phil/gate.sh"
+    },
+    {
+      "n": 92,
+      "name": "m4",
+      "lane": "kevin/gate.sh"
+    },
+    {
+      "n": 93,
+      "name": "bison",
+      "lane": "kevin/gate.sh"
+    },
+    {
+      "n": 94,
+      "name": "flex",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 95,
+      "name": "pkgconf",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 96,
+      "name": "nasm",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 97,
+      "name": "yasm",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 100,
+      "name": "pcre2",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 101,
+      "name": "readline",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 102,
+      "name": "libedit",
+      "lane": "stuart/gate.sh"
+    },
+    {
+      "n": 103,
+      "name": "ncurses",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 104,
+      "name": "libxml2",
+      "lane": "stuart/gate.sh"
+    },
+    {
+      "n": 106,
+      "name": "expat",
+      "lane": "stuart/gate.sh"
+    },
+    {
+      "n": 109,
+      "name": "libyaml",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 110,
+      "name": "libffi",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 111,
+      "name": "libiconv",
+      "lane": "mark/libiconv/build.sh"
+    },
+    {
+      "n": 114,
+      "name": "libpng",
+      "lane": "stuart/libpng/gate.sh"
+    },
+    {
+      "n": 116,
+      "name": "freetype",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 117,
+      "name": "harfbuzz",
+      "lane": "tim/harfbuzz/build.sh"
+    },
+    {
+      "n": 118,
+      "name": "zlib-ng",
+      "lane": "tim/zlib-ng/build.sh"
+    },
+    {
+      "n": 131,
+      "name": "libbacktrace",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 136,
+      "name": "tmux",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 137,
+      "name": "screen",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 138,
+      "name": "htop",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 144,
+      "name": "jq",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 145,
+      "name": "ripgrep",
+      "lane": "mel/ripgrep/build.sh"
+    },
+    {
+      "n": 146,
+      "name": "fd",
+      "lane": "dave/fd/build.sh"
+    },
+    {
+      "n": 147,
+      "name": "bat",
+      "lane": "jorge/bat/build.sh"
+    },
+    {
+      "n": 149,
+      "name": "bc-dc",
+      "lane": "mel/bc-dc/build.sh"
+    },
+    {
+      "n": 153,
+      "name": "postgresql",
+      "lane": "mark/postgresql/build.sh"
+    },
+    {
+      "n": 166,
+      "name": "opendoas",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 171,
+      "name": "e2fsprogs",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 172,
+      "name": "dosfstools",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 173,
+      "name": "mtools",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 178,
+      "name": "sysbench",
+      "lane": "tim/sysbench/gate.sh"
+    },
+    {
+      "n": 180,
+      "name": "uutils-coreutils",
+      "lane": "tim/uutils-coreutils/build.sh"
+    },
+    {
+      "n": 181,
+      "name": "brush",
+      "lane": "mark/brush/build.sh"
+    },
+    {
+      "n": 183,
+      "name": "starship",
+      "lane": "phil/starship/build.sh"
+    },
+    {
+      "n": 191,
+      "name": "ethtool",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 192,
+      "name": "chrony",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 201,
+      "name": "libgpg-error",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 202,
+      "name": "libmnl",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 204,
+      "name": "mpfr",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 205,
+      "name": "mpc",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 207,
+      "name": "libassuan",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 208,
+      "name": "libksba",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 209,
+      "name": "libestr",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 210,
+      "name": "npth",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 211,
+      "name": "libfastjson",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 215,
+      "name": "unibilium",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 217,
+      "name": "tree-sitter",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 219,
+      "name": "libpsl",
+      "lane": "steve/build.sh"
+    },
+    {
+      "n": 221,
+      "name": "popt",
+      "lane": "steve/build.sh"
+    }
+  ]
+}
