@@ -63,8 +63,6 @@ mod program {
         console: Console,
         initfs: Initfs<'static>,
         accounts: alloc::vec::Vec<PasswdEntry>,
-        default_shell: String,
-        shell_image: Option<alloc::vec::Vec<u8>>,
     }
 
     impl Session for ConsoleSession {
@@ -100,10 +98,7 @@ mod program {
                 // A profile without the pty service keeps the pre-S211 direct console session
                 // instead of failing to start the shell; say so on the console.
                 raven_rt::eprintln!("getty: pty unavailable; console stdin is the session");
-                let process = self
-                    .spawn_session(shell, &options, None)
-                    .map_err(|_| SessionError)?;
-                return wait_child(process);
+                return spawn_wait(&self.initfs, shell, &options);
             };
             // The session leader acquires the session pty as its controlling terminal, so the
             // shell and every program it starts resolve /dev/tty to the same terminal. This is
@@ -161,43 +156,13 @@ mod program {
                 raven_rt::eprintln!("getty: cannot start the session output relay");
                 return Err(SessionError);
             }
-            let process = self
-                .spawn_session(shell, options, Some(pair.slave()))
+            let process = spawn_shell(&self.initfs, shell, options, pair.slave())
                 .map_err(|_| SessionError)?;
+            let mut code = 0i32;
+            let waited = RtSys.proc_wait(process, &mut code);
+            let _ = raven_rt::handle_close(process);
             // `pair`, `relay` and `output` stay alive until the shell has exited.
-            wait_child(process)
-        }
-
-        /// Spawn `path` with the session descriptors, reusing the preloaded shell image.
-        ///
-        /// The default shell was read before the password prompt. A session that logs in with
-        /// that shell spawns the retained image; any other login policy path takes the normal
-        /// initfs/root-image path.
-        fn spawn_session(
-            &self,
-            path: &str,
-            options: &SpawnOptions<'_>,
-            stdin: Option<Handle>,
-        ) -> Result<Handle, SpawnError> {
-            let meta = stdin.map(|stdin| {
-                [SpawnFd {
-                    fd: 0,
-                    handle: stdin.0,
-                    kind: 2, // OfdKind::Tty: getty hands the session a pty slave
-                    status: 2,
-                    event: 0,
-                }]
-            });
-            let fdmap: &[SpawnFd] = match &meta {
-                Some(meta) => meta,
-                None => &[],
-            };
-            if path == self.default_shell
-                && let Some(image) = self.shell_image.as_deref()
-            {
-                return spawn_image_with_fdmap(image, path, options, fdmap, &mut RtSys);
-            }
-            spawn_path(&self.initfs, path, options, fdmap)
+            waited.map(|()| code).map_err(|_| SessionError)
         }
     }
 
@@ -211,11 +176,6 @@ mod program {
             }
         }
         let shell = root_shell(&passwd).unwrap_or_else(|| profile.shell.clone());
-        // Preload the default session shell before the password prompt. On the release root the
-        // shell is a multi-megabyte dynamic image on UFS; reading it while the console is still
-        // at `login:` keeps that cold I/O out of the password-to-prompt leg. A missing image is
-        // not fatal: the spawn path reopens it and reports its own error.
-        let shell_image = raven_rt::spawn::read_file_image(&shell).ok();
         let autologin = read_autologin();
         let Ok(console) = Console::open() else {
             return 1;
@@ -233,8 +193,6 @@ mod program {
             console,
             initfs,
             accounts,
-            default_shell: shell.clone(),
-            shell_image,
         };
         run_session(&mut session, &profile, &shell, autologin.as_deref())
     }
@@ -268,12 +226,24 @@ mod program {
             .unwrap_or_default()
     }
 
-    /// Wait for a spawned child and return its exit status.
-    fn wait_child(process: Handle) -> Result<i32, SessionError> {
-        let mut code = 0i32;
-        let waited = RtSys.proc_wait(process, &mut code);
-        let _ = raven_rt::handle_close(process);
-        waited.map(|()| code).map_err(|_| SessionError)
+    /// Spawn the session shell with `stdin` installed as child fd 0.
+    ///
+    /// The initfs carries the shell in a boot image; after a root pivot it lives on the
+    /// mounted root, so the K176 file-server fallback reads the image and keeps the fd map.
+    fn spawn_shell(
+        initfs: &Initfs<'_>,
+        path: &str,
+        options: &SpawnOptions<'_>,
+        stdin: Handle,
+    ) -> Result<Handle, SpawnError> {
+        let meta = [SpawnFd {
+            fd: 0,
+            handle: stdin.0,
+            kind: 2, // OfdKind::Tty: getty hands the session a pty slave
+            status: 2,
+            event: 0,
+        }];
+        spawn_path(initfs, path, options, &meta)
     }
 
     /// Spawn from the verified initfs, or from the mounted root after the root pivot.
@@ -437,7 +407,10 @@ mod program {
         options: &SpawnOptions<'_>,
     ) -> Result<i32, SessionError> {
         let process = spawn_path(initfs, path, options, &[]).map_err(|_| SessionError)?;
-        wait_child(process)
+        let mut code = 0i32;
+        let waited = RtSys.proc_wait(process, &mut code);
+        let _ = raven_rt::handle_close(process);
+        waited.map(|()| code).map_err(|_| SessionError)
     }
 }
 
