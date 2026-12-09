@@ -1,4 +1,6 @@
 # Installed locale data
+<!-- SPDX-License-Identifier: BSD-3-Clause -->
+<!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->
 
 This tree is installed by the `0.1.0-ufs` profile at `/usr/share/locale`. Each locale directory
 holds one file per category; `raven-libc-locale`'s loader rejects any file without the
