@@ -238,14 +238,24 @@ impl Domain {
     }
 
     fn free_released(&self, released: Vec<vtd_revocation::Retained>) {
+        let mut frames = 0usize;
+        let mut batches = 0usize;
         for entry in released {
-            for physical in entry.frames {
-                let _ = frame::free_frame(frame::PhysAddr(physical));
-            }
+            let (freed, operations) = free_frames(&entry.frames);
+            frames = frames.saturating_add(freed);
+            batches = batches.saturating_add(operations);
             super::GLOBAL_USED.fetch_sub(entry.len, Ordering::AcqRel);
             if let Some(quota) = entry.quota {
                 quota.fetch_sub(entry.len, Ordering::AcqRel);
             }
+        }
+        if frames != 0 {
+            kprintln!(
+                "vtd: reclaim domain={} frames={} batches={}",
+                self.id,
+                frames,
+                batches
+            );
         }
     }
 
@@ -624,6 +634,34 @@ pub fn unmap_buffer(
         // Translation is not enabled, so no stale device translation can exist.
         None => domain.revoke(iova, len, frames, quota, Invalidation::Complete),
     }
+}
+
+/// Return a revoked buffer's frames to the frame allocator.
+///
+/// A DMA buffer's frames come from `frame::alloc_contiguous`, so they form one
+/// contiguous run. FreeBSD `sys/x86/iommu/iommu_utils.c::iommu_qi_drain_tlb_flush`
+/// frees the completed mapping as one region (`iommu_gas_free_space`), not page by
+/// page; the same shape here is one `free_range` call per contiguous run. A
+/// non-contiguous list (never produced by the DMA path, kept for safety) falls
+/// back to one free per frame. Returns the frames released and the number of
+/// allocator operations used.
+fn free_frames(frames: &[u64]) -> (usize, usize) {
+    let Some(&base) = frames.first() else {
+        return (0, 0);
+    };
+    let contiguous = frames.iter().enumerate().all(|(index, &address)| {
+        address == base.saturating_add((index as u64).saturating_mul(PAGE_SIZE))
+    });
+    if contiguous {
+        let len = (frames.len() as u64).saturating_mul(PAGE_SIZE);
+        // One allocator lock and one buddy walk for the whole run.
+        let freed = usize::try_from(frame::free_range(base, len)).unwrap_or(usize::MAX);
+        return (freed, 1);
+    }
+    for &address in frames {
+        let _ = frame::free_frame(frame::PhysAddr(address));
+    }
+    (frames.len(), frames.len())
 }
 
 /// Find the PCI function whose BAR or configuration page contains `phys`.

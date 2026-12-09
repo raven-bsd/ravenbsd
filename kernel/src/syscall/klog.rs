@@ -20,6 +20,14 @@ const MAX_RECORD: usize = RECORD_HEADER_LEN + RECORD_MAX_BODY;
 /// Size of the ABI result record.
 const INFO_LEN: usize = core::mem::size_of::<KlogInfo>();
 
+/// Grow the staging buffer.
+///
+/// This runs before or between ring-lock sections, never while `RING` is held,
+/// so the kernel heap cannot be entered under the ring spin lock.
+fn stage(buffer: &mut Vec<u8>, bytes: usize) -> Result<(), Errno> {
+    buffer.try_reserve_exact(bytes).map_err(|_| Errno::ENOMEM)
+}
+
 /// Read kernel log records from `cursor` into the caller's buffer.
 ///
 /// Requires `ADMIN` on the root device capability. Only complete records are copied; a record
@@ -49,12 +57,26 @@ pub fn read(frame: &SyscallFrame) -> Result<usize, Errno> {
     let info_slice = UserSlice::new(frame.r10, INFO_LEN as u64).map_err(|_| Errno::EINVAL)?;
     let _buffer = UserSlice::new(frame.rsi, len as u64)?;
 
-    let (data, next_cursor, first_cursor, last_cursor, dropped, lost, more) = {
+    // Size the staging buffer from a lock-free snapshot, then allocate it
+    // outside the ring lock. A writer that extends the backlog between the
+    // snapshot and the copy makes the loop reserve the larger size (also
+    // outside the lock) and re-plan; the ring lock is held only for the bounded
+    // record copy, never across allocation.
+    let snapshot = {
+        let ring = RING.lock();
+        ring.plan_read(cursor, len)
+    };
+    let mut data = Vec::new();
+    stage(&mut data, snapshot.bytes)?;
+    let (next_cursor, first_cursor, last_cursor, dropped, lost, more) = loop {
         let ring = RING.lock();
         let plan = ring.plan_read(cursor, len);
-        let mut data = Vec::new();
-        data.try_reserve_exact(plan.bytes)
-            .map_err(|_| Errno::ENOMEM)?;
+        if plan.bytes > data.capacity() {
+            drop(ring);
+            stage(&mut data, plan.bytes)?;
+            continue;
+        }
+        data.clear();
         let mut position = plan.start;
         while position < plan.next {
             let size = ring.record_size(position).ok_or(Errno::EIO)?;
@@ -66,15 +88,14 @@ pub fn read(frame: &SyscallFrame) -> Result<usize, Errno> {
             data.extend_from_slice(slot);
             position = position.saturating_add(size as u64);
         }
-        (
-            data,
+        break (
             plan.next,
             ring.first_cursor(),
             ring.last_cursor(),
             ring.dropped(),
             plan.lost,
             plan.more,
-        )
+        );
     };
 
     // Copy outside the ring lock: a user fault must never run with interrupts disabled.

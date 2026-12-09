@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-s921-dma-entropy-diag-host"
+version = "0.1.0"
+description = "S921 host count tests for the DMA reclaim batch, GETRANDOM chunk and diagnostic staging paths."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+# Standalone package: the host proof reads the production kernel source directly,
+# it is not a root-workspace member (the kernel has no host test target).
+[workspace]
+
+[lib]
+name = "raven_s921_dma_entropy_diag_host"
+path = "src/lib.rs"
