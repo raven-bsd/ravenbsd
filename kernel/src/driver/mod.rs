@@ -213,8 +213,12 @@ impl DmaBuffer {
 impl Drop for DmaBuffer {
     fn drop(&mut self) {
         #[cfg(target_arch = "x86_64")]
-        if let (Some(iommu), Some(iova)) = (&self.iommu, self.iova) {
-            vtd::unmap_buffer(iommu, iova, self.len);
+        if let (Some(iommu), Some(iova)) = (self.iommu.as_ref(), self.iova) {
+            // The domain owns the frames after this call: a confirmed invalidation
+            // frees them, a delayed or failed one retains them for a later drain.
+            let frames = core::mem::take(&mut self.frames);
+            let _ = vtd::unmap_buffer(iommu, iova, self.len, frames, Some(Arc::clone(&self.quota)));
+            return;
         }
         for physical in &self.frames {
             let _ = frame::free_frame(frame::PhysAddr(*physical));

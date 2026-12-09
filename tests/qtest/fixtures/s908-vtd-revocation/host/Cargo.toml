@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-s908-vtd-revocation-host"
+version = "0.1.0"
+description = "S908 host proof for VT-d IOVA/frame retention until invalidation completion."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+# Standalone package: the host proof builds the production kernel source directly,
+# it is not a root-workspace member.
+[workspace]
+
+[lib]
+name = "raven_s908_vtd_revocation_host"
+path = "src/lib.rs"
+
+[dependencies]
+raven-iommu = { path = "../../../../../crates/raven-iommu" }
