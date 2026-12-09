@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S918 per-server bounded deferred-close delivery.
+#
+# The churn target (`s918a`) serves 4 opens and 128 duplicates, then stops receiving; the churn
+# client exits with the 4 descriptions open, so 132 last-close references are queued as 4
+# deferred notices. The unrelated server (`s918b`) receives while that backlog exists: R01
+# requires it to service none of it (`submitted=0`) and the target to drain its own backlog into
+# a bounded queue. R02 requires every final close exactly once and in order. The exiting server
+# (`s918d`) proves that notices for a dead server are dropped with the server (R03).
+
+name = "s918-deferred-close"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s918-deferred-close/build.sh"]
+initfs = "build/fixtures/s918-deferred-close/s918-deferred-close.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s918-closecheck"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s918: a ready$'
+unordered = true
+
+[[expect]]
+regex = '^s918: b ready$'
+unordered = true
+
+# R01: the unrelated server sees the target's 132 queued references and submits none of them.
+[[expect]]
+regex = '^s918: recv pid=[0-9]+ own=0 foreign=132 submitted=0 queued=132 dead_clients=0$'
+unordered = true
+
+[[expect]]
+regex = '^s918: a paused$'
+unordered = true
+
+[[expect]]
+regex = '^s918: c churn ready$'
+unordered = true
+
+[[expect]]
+regex = '^s918: a resume$'
+unordered = true
+
+# R01/R03: the target drains only its own backlog into a bounded queue while the queued notices
+# still reference the dead churn client; the final batch releases the last notice.
+[[expect]]
+regex = '^s918: recv pid=[0-9]+ own=132 foreign=0 submitted=(?:[1-9]|1[0-6]) queued=[0-9]+ dead_clients=4$'
+unordered = true
+
+[[expect]]
+regex = '^s918: recv pid=[0-9]+ own=1 foreign=0 submitted=1 queued=0 dead_clients=0$'
+unordered = true
+
+[[expect]]
+regex = '^s918: recv pid=[0-9]+ own=[1-9][0-9]* foreign=0 submitted=(?:[1-9]|1[0-6]) queued=[0-9]+ dead_clients=[0-9]+$'
+unordered = true
+
+# R02: every required final close arrives exactly once, per file and in order.
+[[expect]]
+regex = '^s918: churn closes=132 order=ok account=ok$'
+unordered = true
+
+# R03: a notice for an exiting server is dropped with the server; the dead client reference is
+# not retained after the drop.
+[[expect]]
+regex = '^s918: exit pid=[0-9]+ dropped=1 before_notices=1 before_dead_clients=1$'
+unordered = true
+
+[[expect]]
+regex = '^s918: exit pid=[0-9]+ dropped=1 notices=0 dead_clients=0 dead_servers=0$'
+unordered = true
+
+[[expect]]
+regex = '^s918: ok$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+# No unrelated RECV may submit another server's closes.
+[[forbid]]
+regex = '^s918: recv .* foreign=[1-9][0-9]* submitted=[1-9][0-9]*'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s918: failed'

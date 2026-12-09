@@ -6,7 +6,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use alloc::borrow::ToOwned;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
@@ -74,6 +74,25 @@ fn current_trace_id() -> u64 {
     crate::sched::current_thread().map_or(0, |thread| thread.trace_id.load(Ordering::Acquire))
 }
 
+/// S918 deferred-close trace, enabled by `s918-closecheck` on the kernel command line.
+///
+/// The first call parses the command line once; every later check is a cached atomic load, so a
+/// boot without the flag pays one relaxed load per `RECV` iteration.
+fn s918_trace() -> bool {
+    static STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s918-closecheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
 /// K66 wire open-flag bits (`raven-proto-fs::WIRE_OPEN_*`). The kernel carries the set and
 /// rejects unknown bits; combination checks are the server's typed `OpenFlags` job.
 const WIRE_OPEN_MASK: u32 = 0x1FF;
@@ -85,21 +104,39 @@ const WIRE_OPEN_WRITE: u32 = 2;
 const WIRE_OPEN_ACCESS: u32 = WIRE_OPEN_READ | WIRE_OPEN_WRITE;
 
 /// One deferred last-close notification: one `CLOSE` per server reference, delivered when the
-/// queue is drained from a shallow server context.
+/// owning server drains its own queue from a shallow server context.
+///
+/// The client is weak: the notice is the kernel's last word to the server and must outlive the
+/// client process, but it must not keep that process (and its address space) referenced past the
+/// client's lifetime. A client that has been released falls back to the receiving server as the
+/// notification's accounting context, the same fallback `defer_close` already used when no
+/// process context exists.
 struct CloseNotice {
-    client: Arc<Process>,
-    server: Arc<Process>,
+    client: Option<Weak<Process>>,
     id: u64,
     cookie: u64,
     count: u32,
 }
 
-/// Last-close notifications produced by `SchemeFile::drop`.
+/// Deferred last-close notifications owned by one server, in creation order.
+struct ServerCloseNotices {
+    server: Arc<Process>,
+    notices: Vec<CloseNotice>,
+}
+
+/// Last-close notifications produced by `SchemeFile::drop`, grouped by owning server.
 ///
 /// A drop can run inside the deep server `SEND` path (when an in-flight request was the last
-/// holder), so the notice is queued instead of building requests there. `recv` drains it before
-/// taking the next request.
-static CLOSE_NOTICES: Mutex<Vec<CloseNotice>> = Mutex::new(Vec::new());
+/// holder), so the notice is queued instead of building requests there. A server's `recv` drains
+/// only its own queue, so an unrelated server's latency and queue memory are not coupled to it.
+static CLOSE_NOTICES: Mutex<Vec<ServerCloseNotices>> = Mutex::new(Vec::new());
+
+/// Close requests one `RECV` may add to its own server queue.
+///
+/// The server processes one request per `RECV`, so a larger batch would only grow the queue and
+/// its kernel memory; the rest of a notice stays queued in order and is delivered by later
+/// receives. The bound applies to every server independently.
+const MAX_CLOSE_QUEUE: usize = 16;
 
 /// Open a path on `server` and return a new scheme-file handle.
 pub fn open(
@@ -677,7 +714,7 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
     loop {
         // Last-close notifications can be produced by a drop in the deep SEND path; submit them
         // here, where the stack is shallow, before looking for the next request.
-        drain_close_notices();
+        drain_close_notices(caller);
         let request = {
             let mut queue = caller.scheme_queue.lock();
             queue.pop_front()
@@ -1186,20 +1223,30 @@ pub(crate) fn close_notify(server: &Arc<Process>, id: u64, cookie: u64, count: u
 /// Queue a last-close notification for a server-side drain.
 ///
 /// `SchemeFile::drop` can run inside the deep `SEND` path when an in-flight request is the last
-/// holder; building requests there overflows the kernel stack. `recv` drains the queue before it
-/// takes the next request.
+/// holder; building requests there overflows the kernel stack. Only the owning server drains the
+/// notice, before it takes its next request.
 pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u32) {
     if count == 0 || !registry::owner_running(server) {
         return;
     }
-    let client = process::current().unwrap_or_else(|| Arc::clone(server));
-    CLOSE_NOTICES.lock().push(CloseNotice {
+    let client = process::current().map(|client| Arc::downgrade(&client));
+    let notice = CloseNotice {
         client,
-        server: Arc::clone(server),
         id,
         cookie,
         count,
-    });
+    };
+    {
+        let mut queues = CLOSE_NOTICES.lock();
+        if let Some(queue) = queues.iter_mut().find(|queue| queue.server.id == server.id) {
+            queue.notices.push(notice);
+        } else {
+            queues.push(ServerCloseNotices {
+                server: Arc::clone(server),
+                notices: alloc::vec![notice],
+            });
+        }
+    }
     server.scheme_waiters.wake_all();
     // The deferred close is a source transition: a server blocked in its event queue must see
     // it, not only a direct scheme waiter. Without this the slave's process-exit close leaves
@@ -1224,73 +1271,238 @@ pub(crate) fn withdraw_undelivered_dup(request: &Arc<PendingRequest>) -> bool {
     removed
 }
 
+/// True when the notice no longer names a live client.
+fn notice_client_dead(notice: &CloseNotice) -> bool {
+    match &notice.client {
+        Some(client) => match client.upgrade() {
+            Some(client) => client.torn_down.load(Ordering::Acquire),
+            None => true,
+        },
+        None => false,
+    }
+}
+
 /// Deferred last-close queue depth and dead-process references (S36b diagnostic).
 ///
-/// Returns `(queued, dead_clients, dead_servers)`. A growing queue with dead clients means the
-/// notice retains a dead client `Arc<Process>` until a live server drains it.
+/// Returns `(queued, dead_clients, dead_servers)` counted in notices. A growing queue with dead
+/// clients means a notice outlived its client while waiting for the owning server to drain it.
 pub fn close_notice_stats() -> (usize, usize, usize) {
-    let notices = CLOSE_NOTICES.lock();
-    let dead_clients = notices
-        .iter()
-        .filter(|notice| {
-            notice
-                .client
-                .torn_down
-                .load(core::sync::atomic::Ordering::Acquire)
-        })
-        .count();
-    let dead_servers = notices
-        .iter()
-        .filter(|notice| {
-            notice
-                .server
-                .torn_down
-                .load(core::sync::atomic::Ordering::Acquire)
-        })
-        .count();
-    (notices.len(), dead_clients, dead_servers)
+    let queues = CLOSE_NOTICES.lock();
+    let mut queued = 0usize;
+    let mut dead_clients = 0usize;
+    let mut dead_servers = 0usize;
+    for queue in queues.iter() {
+        let count = queue.notices.len();
+        queued = queued.saturating_add(count);
+        if queue.server.torn_down.load(Ordering::Acquire) {
+            dead_servers = dead_servers.saturating_add(count);
+        }
+        dead_clients = dead_clients.saturating_add(
+            queue
+                .notices
+                .iter()
+                .filter(|notice| notice_client_dead(notice))
+                .count(),
+        );
+    }
+    (queued, dead_clients, dead_servers)
 }
 
 /// Drop deferred last-close notices whose server is exiting.
 ///
 /// A notice is the client's last word to a *live* server; once the server is gone there is no
-/// receiver for it, and keeping the pair of `Arc<Process>` values in the global queue would keep
-/// both dead processes (and their address spaces) alive forever.  Notices whose client died but
-/// whose server is still live stay queued so the server still sees the final `CLOSE`.
+/// receiver for it, and keeping the notice would keep the queue (and its client reference) alive
+/// forever. Notices whose client died but whose server is still live stay queued so the server
+/// still sees the final `CLOSE`.
 pub(crate) fn on_process_exit(process: &Arc<Process>) {
-    let mut notices = CLOSE_NOTICES.lock();
-    notices.retain(|notice| notice.server.id != process.id);
+    let trace = s918_trace();
+    let mut queues = CLOSE_NOTICES.lock();
+    let dropped = queues
+        .iter()
+        .filter(|queue| queue.server.id == process.id)
+        .map(|queue| queue.notices.len())
+        .sum::<usize>();
+    let before_notices = queues
+        .iter()
+        .map(|queue| queue.notices.len())
+        .sum::<usize>();
+    let dead_before = queues
+        .iter()
+        .filter(|queue| queue.server.id == process.id)
+        .flat_map(|queue| queue.notices.iter())
+        .filter(|notice| notice_client_dead(notice))
+        .count();
+    if trace && dropped > 0 {
+        crate::kprintln!(
+            "s918: exit pid={} dropped={} before_notices={} before_dead_clients={}",
+            process.id,
+            dropped,
+            before_notices,
+            dead_before
+        );
+    }
+    queues.retain(|queue| queue.server.id != process.id);
+    drop(queues);
+    if trace && dropped > 0 {
+        let (queued, dead_clients, dead_servers) = close_notice_stats();
+        crate::kprintln!(
+            "s918: exit pid={} dropped={} notices={} dead_clients={} dead_servers={}",
+            process.id,
+            dropped,
+            queued,
+            dead_clients,
+            dead_servers
+        );
+    }
 }
 
 /// K449 diagnostic: deferred last-close notices still queued.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn close_notice_count() -> usize {
-    CLOSE_NOTICES.lock().len()
+    CLOSE_NOTICES
+        .lock()
+        .iter()
+        .map(|queue| queue.notices.len())
+        .sum()
 }
 
-/// Submit every queued last-close notification. Called at the top of the `RECV` loop.
-pub(crate) fn drain_close_notices() {
-    let notices = {
-        let mut queue = CLOSE_NOTICES.lock();
-        if queue.is_empty() {
-            return;
+/// Take one reference from the front notice of `server`'s queue.
+fn take_close_notice(server: &Arc<Process>) -> Option<CloseNotice> {
+    let mut queues = CLOSE_NOTICES.lock();
+    let index = queues
+        .iter()
+        .position(|queue| queue.server.id == server.id)?;
+    let taken = {
+        let queue = queues.get_mut(index)?;
+        let notice = queue.notices.first_mut()?;
+        let taken = CloseNotice {
+            client: notice.client.clone(),
+            id: notice.id,
+            cookie: notice.cookie,
+            count: 1,
+        };
+        notice.count = notice.count.saturating_sub(1);
+        if notice.count == 0 {
+            queue.notices.remove(0);
         }
-        core::mem::take(&mut *queue)
+        taken
     };
-    for notice in notices {
-        close_requests(
-            notice.client,
-            &notice.server,
-            notice.id,
-            notice.cookie,
-            notice.count,
+    if queues
+        .get(index)
+        .is_some_and(|queue| queue.notices.is_empty())
+    {
+        queues.remove(index);
+    }
+    Some(taken)
+}
+
+/// Return a reference that could not be submitted to the front of its server queue.
+fn requeue_close_notice(server: &Arc<Process>, notice: CloseNotice) {
+    let mut queues = CLOSE_NOTICES.lock();
+    if let Some(queue) = queues.iter_mut().find(|queue| queue.server.id == server.id) {
+        queue.notices.insert(0, notice);
+    } else {
+        queues.push(ServerCloseNotices {
+            server: Arc::clone(server),
+            notices: alloc::vec![notice],
+        });
+    }
+}
+
+/// Drain a bounded amount of this server's own deferred closes. Called at the top of the `RECV`
+/// loop, before it takes the next request.
+///
+/// Only the receiving server's queue is visited; another server's backlog is never submitted by
+/// this call. At most [`MAX_CLOSE_QUEUE`] close requests are added to the server queue, and the
+/// rest of a notice stays queued in creation order so a cap can never discard a final close.
+pub(crate) fn drain_close_notices(server: &Arc<Process>) {
+    let trace = s918_trace();
+    let (own, foreign) = if trace {
+        let queues = CLOSE_NOTICES.lock();
+        let mut own = 0usize;
+        let mut foreign = 0usize;
+        for queue in queues.iter() {
+            let count = queue
+                .notices
+                .iter()
+                .map(|notice| notice.count as usize)
+                .sum::<usize>();
+            if queue.server.id == server.id {
+                own = own.saturating_add(count);
+            } else {
+                foreign = foreign.saturating_add(count);
+            }
+        }
+        (own, foreign)
+    } else {
+        (0, 0)
+    };
+    let mut submitted = 0usize;
+    while server.scheme_queue.lock().len() < MAX_CLOSE_QUEUE {
+        let Some(notice) = take_close_notice(server) else {
+            break;
+        };
+        let client = notice
+            .client
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| Arc::clone(server));
+        let mut packet = SchemePacket::request(Opcode::Close, next_request_id(), notice.id);
+        packet.server_cookie = notice.cookie;
+        let request = PendingRequest::new(
+            client,
+            Arc::clone(server),
+            None,
+            Opcode::Close,
+            packet,
+            RequestBuffers::default(),
+        );
+        if submit_close(&request).is_err() {
+            requeue_close_notice(server, notice);
+            break;
+        }
+        submitted = submitted.saturating_add(1);
+    }
+    if trace && own.saturating_add(foreign) > 0 {
+        let queues = CLOSE_NOTICES.lock();
+        let queued = queues
+            .iter()
+            .map(|queue| {
+                queue
+                    .notices
+                    .iter()
+                    .map(|notice| notice.count as usize)
+                    .sum::<usize>()
+            })
+            .sum::<usize>();
+        let dead_clients = queues
+            .iter()
+            .filter(|queue| queue.server.id == server.id)
+            .flat_map(|queue| queue.notices.iter())
+            .filter(|notice| notice_client_dead(notice))
+            .count();
+        drop(queues);
+        crate::kprintln!(
+            "s918: recv pid={} own={} foreign={} submitted={} queued={} dead_clients={}",
+            server.id,
+            own,
+            foreign,
+            submitted,
+            queued,
+            dead_clients
         );
     }
 }
 
-fn close_requests(client: Arc<Process>, server: &Arc<Process>, id: u64, cookie: u64, count: u32) {
+fn close_requests(
+    client: Arc<Process>,
+    server: &Arc<Process>,
+    id: u64,
+    cookie: u64,
+    count: u32,
+) -> usize {
     if count == 0 || !registry::owner_running(server) {
-        return;
+        return 0;
     }
     let mut remaining = count;
     while remaining > 0 {
@@ -1309,6 +1521,7 @@ fn close_requests(client: Arc<Process>, server: &Arc<Process>, id: u64, cookie: 
         }
         remaining = remaining.saturating_sub(1);
     }
+    count.saturating_sub(remaining) as usize
 }
 
 fn status_errno(status: i32) -> Errno {
