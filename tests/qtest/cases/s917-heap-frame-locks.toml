@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S917: kernel heap growth is off the outer lock and the successful x86 allocation path does no
+# diagnostic frame read; capture frame release uses bounded batches instead of one global lock
+# per frame.
+#
+# R01: the boot probe grows the kernel heap and prints the growth counters. The fixed path reports
+# outer-locked=0 and fast-reads=0; the old path reports outer-locked=1 and a nonzero fast-read count.
+# R02: a 128-page capture releases its frames in two 64-frame batches, two global locks, not 128.
+# R03: the guest drives page-sized, unaligned and repeated 128-page captures; the final S32 row
+# proves that every capture frame returned and no ownership was lost.
+
+name = "s917-heap-frame-locks"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s917-heap-frame-locks/build.sh"]
+initfs = "build/fixtures/s917-heap-frame-locks/s917-heap-frame-locks.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s917-heapcheck s32-capturecheck"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+# R01: growth never runs under the outer heap lock and the successful fast path reads no frame.
+[[expect]]
+regex = '^s917: grow outer-locked=0 fast-reads=0 grow-calls=\d+ map-cycles=\d+ wait-cycles=\d+$'
+unordered = true
+
+[[expect]]
+regex = '^s917: heap-growth ok grow-calls=\d+ outer-locked=0 fast-reads=0$'
+unordered = true
+
+# R02: 128 capture frames are released by two bounded batches under two global locks.
+[[expect]]
+regex = '^s917: release frames=128 locks=2 batches=2 local-hits=\d+$'
+unordered = true
+
+# R03: one-page, unaligned and pressure captures, then no leaked capture frames.
+[[expect]]
+regex = '^s917: capture ok$'
+unordered = true
+
+[[expect]]
+regex = '^s917: alignment ok$'
+unordered = true
+
+[[expect]]
+regex = '^s917: pressure ok$'
+unordered = true
+
+[[expect]]
+regex = '^s917: matrix ok$'
+unordered = true
+
+[[expect]]
+regex = '^s32: final frames=0 free_bytes=[0-9]+$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s917: failed'

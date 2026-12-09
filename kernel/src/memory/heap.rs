@@ -54,7 +54,36 @@ pub fn fail_backtrace() -> [usize; FAIL_BT_DEPTH] {
     ]
 }
 
-fn record_fail(size: usize, align: usize, ra0: usize, ra1: usize) {
+/// This call's return address and caller frame pointer, read only on the failure path.
+#[cfg(target_arch = "x86_64")]
+fn report_location() -> (usize, usize) {
+    let mut ra0 = 0usize;
+    let mut ra1 = 0usize;
+    // SAFETY: the allocator is built with a frame pointer; `[rbp + 8]` is this call's return
+    // address and `[rbp]` the caller's frame pointer. Both are register loads with no memory
+    // side effects.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, [rbp + 8]",
+            out(reg) ra0,
+            options(nomem, nostack, preserves_flags)
+        );
+        core::arch::asm!(
+            "mov {}, [rbp]",
+            out(reg) ra1,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    (ra0, ra1)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn report_location() -> (usize, usize) {
+    (0, 0)
+}
+
+fn record_fail(size: usize, align: usize) {
+    let (ra0, ra1) = report_location();
     FAIL_SIZE.store(size, Ordering::Release);
     FAIL_ALIGN.store(align, Ordering::Release);
     FAIL_RA0.store(ra0, Ordering::Release);
@@ -102,6 +131,14 @@ const GROW_SIZE: u64 = 1024 * 1024;
 static GROW_FAIL: AtomicUsize = AtomicUsize::new(0);
 /// Highest mapped heap size reached, in bytes.
 static HEAP_HIGH_WATER: AtomicUsize = AtomicUsize::new(0);
+/// Times the x86 diagnostic frame/return-address read ran in the allocation path.
+static FAST_REPORT_READS: AtomicUsize = AtomicUsize::new(0);
+/// Times `grow` was entered with the outer heap lock held.
+static GROW_LOCKED: AtomicUsize = AtomicUsize::new(0);
+/// Times `grow` ran.
+static GROW_CALLS: AtomicUsize = AtomicUsize::new(0);
+/// Serializes growth without holding the outer heap lock across the mapping.
+static GROW_LOCK: Mutex<()> = Mutex::new(());
 /// Failed frees and the layout of the last rejected block (K434 diagnostic).
 static FREE_FAILS: AtomicUsize = AtomicUsize::new(0);
 static FREE_FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -123,6 +160,29 @@ struct State {
 }
 
 static HEAP: Mutex<Option<State>> = Mutex::new(None);
+
+/// Cycles from the boot-stable counter, used only to measure the growth tail.
+#[cfg(target_arch = "x86_64")]
+fn read_cycles() -> u64 {
+    // SAFETY: RDTSC is readable at ring 0 and has no memory operand.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn read_cycles() -> u64 {
+    let value: u64;
+    // SAFETY: CNTPCT_EL0 is readable at EL1; ISB orders the read against prior table writes.
+    unsafe {
+        core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) value,
+            options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn read_cycles() -> u64 {
+    0
+}
 
 /// The global kernel allocator.
 pub struct Allocator;
@@ -165,6 +225,19 @@ pub fn init() -> Result<(), paging::PagingError> {
         mapping.page_invalidations,
         mapping.range_invalidations,
     );
+    if trace_s917() {
+        // Deterministic kernel-heap growth and small-object churn for the S917 qtest. The guest
+        // cannot force a kernel allocation large enough otherwise; this runs only when the
+        // diagnostic token is on the command line.
+        selftest();
+        let (fast_reads, grow_locked, grow_calls) = s917_stats();
+        kprintln!(
+            "s917: heap-growth ok grow-calls={} outer-locked={} fast-reads={}",
+            grow_calls,
+            grow_locked,
+            fast_reads
+        );
+    }
     Ok(())
 }
 
@@ -194,6 +267,31 @@ pub fn class_stats(index: usize) -> Option<raven_kmem::CacheStats> {
 /// Last heap-growth failure reason code.
 pub fn grow_fail() -> usize {
     GROW_FAIL.load(Ordering::Acquire)
+}
+
+/// S917 growth and diagnostic-read counters `(fast_reads, grow_locked, grow_calls)`.
+pub fn s917_stats() -> (usize, usize, usize) {
+    (
+        FAST_REPORT_READS.load(Ordering::Acquire),
+        GROW_LOCKED.load(Ordering::Acquire),
+        GROW_CALLS.load(Ordering::Acquire),
+    )
+}
+
+/// True when the S917 heap/frame diagnostics are enabled.
+fn trace_s917() -> bool {
+    static STATE: AtomicUsize = AtomicUsize::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s917-heapcheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
 }
 
 /// Global kmem counters `(alloc_fail, large_live, in_use_objects)`.
@@ -286,25 +384,78 @@ pub fn selftest() {
     kprintln!("selftest: heap ok used={} free={}", used, free);
 }
 
-/// Grow the heap by [`GROW_SIZE`], importing the freshly mapped range into the arena.
-fn grow(state: &mut State) -> bool {
-    let Some(next) = state.mapped.checked_add(GROW_SIZE) else {
+/// Result of one growth attempt.
+enum GrowOutcome {
+    /// The retried allocation succeeded at this address after a growth.
+    Allocated(u64),
+    /// The increment was imported; the allocator should retry the request.
+    Grew,
+    /// The range could not be mapped or imported.
+    Failed,
+}
+
+/// Grow the heap by [`GROW_SIZE`] with the outer heap lock released across the mapping and log.
+///
+/// `GROW_LOCK` serializes the growth tail so concurrent allocators map one increment at a time;
+/// the outer heap lock only covers the state reads, the arena import and the final allocation.
+fn grow(size: usize, align: usize) -> GrowOutcome {
+    GROW_CALLS.fetch_add(1, Ordering::AcqRel);
+    if HEAP.is_locked() {
+        GROW_LOCKED.fetch_add(1, Ordering::AcqRel);
+    }
+    let wait_start = read_cycles();
+    let _growth = GROW_LOCK.lock();
+    let wait_cycles = read_cycles().saturating_sub(wait_start);
+
+    // Another allocator may have grown the heap while this one waited for the growth lock.
+    {
+        let mut guard = HEAP.lock();
+        let Some(state) = guard.as_mut() else {
+            return GrowOutcome::Failed;
+        };
+        if let Ok(address) = state.heap.alloc(size, align) {
+            return GrowOutcome::Allocated(address);
+        }
+    }
+
+    let offset = {
+        let guard = HEAP.lock();
+        let Some(state) = guard.as_ref() else {
+            return GrowOutcome::Failed;
+        };
+        state.mapped
+    };
+    let Some(next) = offset.checked_add(GROW_SIZE) else {
         GROW_FAIL.store(1, Ordering::Release);
-        return false;
+        return GrowOutcome::Failed;
     };
     if KERNEL_HEAP_BASE.saturating_add(next) > HEAP_LIMIT {
         GROW_FAIL.store(1, Ordering::Release);
-        return false;
+        return GrowOutcome::Failed;
     }
-    if paging::map_heap_range(state.mapped, GROW_SIZE).is_err() {
+    let map_start = read_cycles();
+    if paging::map_heap_range(offset, GROW_SIZE).is_err() {
         GROW_FAIL.store(2, Ordering::Release);
-        return false;
+        return GrowOutcome::Failed;
     }
-    let base = KERNEL_HEAP_BASE.saturating_add(state.mapped);
-    if let Err(error) = state.heap.arena_mut().import(base, GROW_SIZE) {
+    let map_cycles = read_cycles().saturating_sub(map_start);
+
+    let import = {
+        let mut guard = HEAP.lock();
+        let Some(state) = guard.as_mut() else {
+            drop(guard);
+            let _ = paging::unmap_heap_range(offset, GROW_SIZE);
+            return GrowOutcome::Failed;
+        };
+        state
+            .heap
+            .arena_mut()
+            .import(KERNEL_HEAP_BASE.saturating_add(offset), GROW_SIZE)
+    };
+    if let Err(error) = import {
         // The range is already mapped. Return it before reporting the failure so a later growth
         // attempt can map the same offset again instead of failing with AlreadyMapped.
-        let _ = paging::unmap_heap_range(state.mapped, GROW_SIZE);
+        let _ = paging::unmap_heap_range(offset, GROW_SIZE);
         GROW_FAIL.store(
             if error == raven_vmem::VmemError::NoTags {
                 4
@@ -313,18 +464,40 @@ fn grow(state: &mut State) -> bool {
             },
             Ordering::Release,
         );
-        return false;
+        return GrowOutcome::Failed;
     }
-    state.mapped = next;
+
+    let address = {
+        let mut guard = HEAP.lock();
+        let Some(state) = guard.as_mut() else {
+            return GrowOutcome::Failed;
+        };
+        state.mapped = next;
+        state.heap.alloc(size, align).ok()
+    };
     HEAP_HIGH_WATER.fetch_max(next as usize, Ordering::AcqRel);
+    GROW_FAIL.store(0, Ordering::Release);
     let high_water = high_water();
     let (calls, frames, wait, hold) = crate::memory::frame::batch_stats();
     kprintln!(
         "heap-grow: mapped={next} high-water={high_water} calls={calls} frames={frames} \
          lock-wait={wait} lock-hold={hold}"
     );
-    GROW_FAIL.store(0, Ordering::Release);
-    true
+    if trace_s917() {
+        let (fast_reads, grow_locked, grow_calls) = s917_stats();
+        kprintln!(
+            "s917: grow outer-locked={} fast-reads={} grow-calls={} map-cycles={} wait-cycles={}",
+            grow_locked,
+            fast_reads,
+            grow_calls,
+            map_cycles,
+            wait_cycles
+        );
+    }
+    match address {
+        Some(address) => GrowOutcome::Allocated(address),
+        None => GrowOutcome::Grew,
+    }
 }
 
 // SAFETY: `alloc` returns null on failure and only hands out memory from the locked allocator;
@@ -333,44 +506,30 @@ fn grow(state: &mut State) -> bool {
 // so no allocation re-enters this lock.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        #[cfg(target_arch = "x86_64")]
-        let (ra0, ra1) = unsafe {
-            // SAFETY: the allocator is built with a frame pointer; `[rbp + 8]` is this call's
-            // return address and `[rbp]` the caller's frame pointer. Both reads are register
-            // loads with no memory side effects.
-            let mut ra0 = 0usize;
-            let mut ra1 = 0usize;
-            core::arch::asm!(
-                "mov {}, [rbp + 8]",
-                out(reg) ra0,
-                options(nomem, nostack, preserves_flags)
-            );
-            core::arch::asm!(
-                "mov {}, [rbp]",
-                out(reg) ra1,
-                options(nomem, nostack, preserves_flags)
-            );
-            (ra0, ra1)
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let (ra0, ra1) = (0usize, 0usize);
         if layout.size() == 0 {
-            // A zero-size allocation still needs a non-null, aligned address.
+            // A zero-size allocation still needs a non-null, aligned address, and the success
+            // path performs no diagnostic frame read.
             return layout.align() as *mut u8;
         }
-        let mut guard = HEAP.lock();
-        let Some(state) = guard.as_mut() else {
-            record_fail(layout.size(), layout.align(), ra0, ra1);
-            return ptr::null_mut();
-        };
         loop {
-            match state.heap.alloc(layout.size(), layout.align()) {
-                Ok(address) => return address as *mut u8,
-                Err(_) => {
-                    if !grow(state) {
-                        record_fail(layout.size(), layout.align(), ra0, ra1);
-                        return ptr::null_mut();
-                    }
+            {
+                let mut guard = HEAP.lock();
+                let Some(state) = guard.as_mut() else {
+                    drop(guard);
+                    record_fail(layout.size(), layout.align());
+                    return ptr::null_mut();
+                };
+                if let Ok(address) = state.heap.alloc(layout.size(), layout.align()) {
+                    return address as *mut u8;
+                }
+            }
+            match grow(layout.size(), layout.align()) {
+                GrowOutcome::Allocated(address) => return address as *mut u8,
+
+                GrowOutcome::Grew => continue,
+                GrowOutcome::Failed => {
+                    record_fail(layout.size(), layout.align());
+                    return ptr::null_mut();
                 }
             }
         }
