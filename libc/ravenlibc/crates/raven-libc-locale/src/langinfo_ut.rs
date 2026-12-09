@@ -11,12 +11,19 @@
 //! `langinfo` tests.
 
 use super::*;
-use crate::locale::{EnvSource, LocaleState};
+use crate::locale::{EnvSource, LocaleState, LocaleValidator};
 
 struct Empty;
 impl EnvSource for Empty {
     fn get(&self, _name: &[u8]) -> Option<&[u8]> {
         None
+    }
+}
+
+struct Installed;
+impl LocaleValidator for Installed {
+    fn available(&self, _category: usize, name: &[u8]) -> bool {
+        name == b"en_US.UTF-8"
     }
 }
 
@@ -119,7 +126,7 @@ fn unknown_items_are_empty() {
 #[test]
 fn locale_name_is_separate() {
     let mut state = LocaleState::new();
-    let _ = state.setlocale(LC_TIME, Some(b"en_US.UTF-8"), &Empty);
+    let _ = state.setlocale_checked(LC_TIME, Some(b"en_US.UTF-8"), &Empty, &Installed);
     let item = (LC_TIME as u32) << 16 | 0xffff;
     assert_eq!(
         nl_langinfo_name(item, &state.global(), state.table()),

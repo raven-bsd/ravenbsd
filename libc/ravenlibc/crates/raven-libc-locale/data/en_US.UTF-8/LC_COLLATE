@@ -1,0 +1,6 @@
+# RavLocale 1 LC_COLLATE en_US.UTF-8
+# SPDX-License-Identifier: BSD-3-Clause
+# The en_US Latin primary order with the case level: a<A<b<B<...<z<Z, derived from the
+# Unicode CLDR root collation for Latin; see ../README.md.
+aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ
+# EOF

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S937: install the validated en_US.UTF-8 categories in the booted 0.1.0-ufs image. The libc
+# loader rejects a file without the RavLocale header, so a missing or stale entry fails closed
+# instead of selecting an empty locale. C, POSIX and C.UTF-8 stay built in.
+
+[[initfs.files]]
+src = "libc/ravenlibc/crates/raven-libc-locale/data/en_US.UTF-8/LC_CTYPE"
+path = "/usr/share/locale/en_US.UTF-8/LC_CTYPE"
+
+[[initfs.files]]
+src = "libc/ravenlibc/crates/raven-libc-locale/data/en_US.UTF-8/LC_NUMERIC"
+path = "/usr/share/locale/en_US.UTF-8/LC_NUMERIC"
+
+[[initfs.files]]
+src = "libc/ravenlibc/crates/raven-libc-locale/data/en_US.UTF-8/LC_TIME"
+path = "/usr/share/locale/en_US.UTF-8/LC_TIME"
+
+[[initfs.files]]
+src = "libc/ravenlibc/crates/raven-libc-locale/data/en_US.UTF-8/LC_COLLATE"
+path = "/usr/share/locale/en_US.UTF-8/LC_COLLATE"
+
+[[initfs.files]]
+src = "libc/ravenlibc/crates/raven-libc-locale/data/en_US.UTF-8/LC_MONETARY"
+path = "/usr/share/locale/en_US.UTF-8/LC_MONETARY"
+
+[[initfs.files]]
+src = "libc/ravenlibc/crates/raven-libc-locale/data/en_US.UTF-8/LC_MESSAGES"
+path = "/usr/share/locale/en_US.UTF-8/LC_MESSAGES"
