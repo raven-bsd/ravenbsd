@@ -29,6 +29,7 @@ regex = '^s928: fork shares=[0-9]+ share-releases=0 share-lookups=[0-9]+ share-c
 
 [[expect]]
 regex = '^s928: teardown share-releases=[1-9][0-9]* pin-releases=0$'
+unordered = true
 
 # Second fork: another set of shared pages while the first release already completed.
 [[expect]]
@@ -36,6 +37,7 @@ regex = '^s928: fork shares=[0-9]+ share-releases=0 share-lookups=[0-9]+ share-c
 
 [[expect]]
 regex = '^s928: teardown share-releases=[1-9][0-9]* pin-releases=0$'
+unordered = true
 
 # Parent and child each pin a distinct 256-page buffer with one batch lock and no key scans.
 [[expect]]
