@@ -24,15 +24,17 @@
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 //! Semaphores: `val[0]` count (bit 31 is the waiter flag), `val[1]` waiters, `val[2]` private
-//! flag. `sem_post` takes no lock and allocates nothing (async-signal-safe). `sem_open`,
-//! `sem_close` and `sem_unlink` are `ENOSYS`: there is no shared object and no PG-4.
+//! flag, `val[3]` the named-semaphore magic and `val[4]` the named flag. `sem_post` takes no
+//! lock and allocates nothing (async-signal-safe). The named lifecycle lives in the platform
+//! file-backed shared-memory seam; this module owns the on-page `sem_t` image and the value
+//! operations.
 
 use core::sync::atomic::Ordering;
 
 use crate::kernel::ThreadKernel;
 use crate::limits::{
-    EAGAIN, EINVAL, ENOSYS, ENOTSUP, EOVERFLOW, Errno, PTHREAD_PROCESS_PRIVATE,
-    PTHREAD_PROCESS_SHARED, SEM_VALUE_MAX, Timespec,
+    EAGAIN, EINVAL, ENOTSUP, EOVERFLOW, Errno, PTHREAD_PROCESS_PRIVATE, PTHREAD_PROCESS_SHARED,
+    SEM_VALUE_MAX, Timespec,
 };
 use crate::raw;
 use crate::sync::timedwait::timedwait_cp;
@@ -292,33 +294,6 @@ pub fn clockwait<K: ThreadKernel>(
 #[must_use]
 pub fn getvalue(sem: &Sem) -> i32 {
     sem.value()
-}
-
-/// `sem_open` returns `ENOSYS` (no shm filesystem, no PG-4).
-///
-/// # Errors
-///
-/// Always `ENOSYS`.
-pub fn open(_name: &[u8], _flags: i32) -> Result<usize, Errno> {
-    Err(ENOSYS)
-}
-
-/// `sem_close` returns `ENOSYS`.
-///
-/// # Errors
-///
-/// Always `ENOSYS`.
-pub fn close(_sem: &Sem) -> Result<(), Errno> {
-    Err(ENOSYS)
-}
-
-/// `sem_unlink` returns `ENOSYS`.
-///
-/// # Errors
-///
-/// Always `ENOSYS`.
-pub fn unlink(_name: &[u8]) -> Result<(), Errno> {
-    Err(ENOSYS)
 }
 
 #[cfg(test)]

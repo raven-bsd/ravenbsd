@@ -678,11 +678,17 @@ impl FakeSys {
 
     fn close_in_world(&self, handle: Handle) -> Result<(), Errno> {
         let mut world = self.world.borrow_mut();
-        let file = world.handles.remove(&handle.0).ok_or(Errno::EBADF)?;
-        if !world.handles.values().any(|candidate| *candidate == file) {
-            world.open_files.remove(&file);
+        if let Some(file) = world.handles.remove(&handle.0) {
+            if !world.handles.values().any(|candidate| *candidate == file) {
+                world.open_files.remove(&file);
+            }
+            return Ok(());
         }
-        Ok(())
+        // A memory object is a kernel handle in the same table, without a scheme open file.
+        if world.objects.remove(&handle.0).is_some() {
+            return Ok(());
+        }
+        Err(Errno::EBADF)
     }
 
     /// How many handles were closed through `HANDLE_CLOSE` rather than `CLOSE`.
