@@ -540,8 +540,12 @@ fn remove_source_membership(
     let (start, end) = source_range(index, source);
     let mut write = start;
     for read in start..end {
-        if !(index.by_source[read].queue.as_ptr() == queue && index.by_source[read].key == key) {
-            if read != write {
+        let keep = index
+            .by_source
+            .get(read)
+            .is_some_and(|watch| !(watch.queue.as_ptr() == queue && watch.key == key));
+        if keep {
+            if read != write && read < index.by_source.len() && write < index.by_source.len() {
                 index.by_source.swap(read, write);
             }
             write = write.saturating_add(1);
@@ -610,18 +614,25 @@ pub fn register_watch(
     {
         let mut index = WATCHES.lock();
         let (start, end) = handle_range(&index, queue.owner, handle.0);
-        let existing =
-            (start..end).find(|&position| index.by_handle[position].queue.as_ptr() == queue_ptr);
+        let existing = (start..end).find(|&position| {
+            index
+                .by_handle
+                .get(position)
+                .is_some_and(|watch| watch.queue.as_ptr() == queue_ptr)
+        });
         match existing {
-            Some(position)
-                if index.by_handle[position].source == spec.key
-                    && index.by_handle[position].timer == timer => {}
             Some(position) => {
-                let old = index.by_handle.remove(position);
-                remove_source_membership(&mut index, old.source, queue_ptr, handle.0);
-                replace_timer = old.timer;
-                insert_watch(&mut index, queue, spec, handle);
-                insert_timer = timer;
+                let same = index
+                    .by_handle
+                    .get(position)
+                    .is_some_and(|watch| watch.source == spec.key && watch.timer == timer);
+                if !same {
+                    let old = index.by_handle.remove(position);
+                    remove_source_membership(&mut index, old.source, queue_ptr, handle.0);
+                    replace_timer = old.timer;
+                    insert_watch(&mut index, queue, spec, handle);
+                    insert_timer = timer;
+                }
             }
             None => {
                 insert_watch(&mut index, queue, spec, handle);
@@ -632,26 +643,22 @@ pub fn register_watch(
     if replace_timer {
         remove_timer_watch(queue_ptr, handle.0);
     }
-    if insert_timer {
-        if let Some(timer) = &spec.timer {
-            let deadline = timer.deadline();
-            let mut timers = TIMER_WATCHES.lock();
-            timers
-                .retain(|watch| watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0);
-            let position = timers.partition_point(|watch| {
-                deadline_order(watch.deadline) <= deadline_order(deadline)
-            });
-            timers.insert(
-                position,
-                TimerWatch {
-                    timer: Arc::downgrade(timer),
-                    queue: Arc::downgrade(queue),
-                    owner: queue.owner,
-                    key: handle.0,
-                    deadline,
-                },
-            );
-        }
+    if insert_timer && let Some(timer) = &spec.timer {
+        let deadline = timer.deadline();
+        let mut timers = TIMER_WATCHES.lock();
+        timers.retain(|watch| watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0);
+        let position = timers
+            .partition_point(|watch| deadline_order(watch.deadline) <= deadline_order(deadline));
+        timers.insert(
+            position,
+            TimerWatch {
+                timer: Arc::downgrade(timer),
+                queue: Arc::downgrade(queue),
+                owner: queue.owner,
+                key: handle.0,
+                deadline,
+            },
+        );
     }
     // Attach barrier: close the gap between the queue-state add and the index publication.
     let table = process.handles.lock();
@@ -675,8 +682,12 @@ pub fn remove_watch(queue: &Arc<EventQueue>, handle: Handle) {
     {
         let mut index = WATCHES.lock();
         let (start, end) = handle_range(&index, queue.owner, handle.0);
-        let position =
-            (start..end).find(|&position| index.by_handle[position].queue.as_ptr() == queue_ptr);
+        let position = (start..end).find(|&position| {
+            index
+                .by_handle
+                .get(position)
+                .is_some_and(|watch| watch.queue.as_ptr() == queue_ptr)
+        });
         if let Some(position) = position {
             let entry = index.by_handle.remove(position);
             remove_source_membership(&mut index, entry.source, queue_ptr, handle.0);
@@ -704,7 +715,9 @@ pub fn remove_handle(owner: u64, handle: Handle) {
         while remaining != 0 && count < MAX_QUEUES {
             let entry = index.by_handle.remove(start);
             remove_source_membership(&mut index, entry.source, entry.queue.as_ptr(), handle.0);
-            entries[count] = Some(entry);
+            if let Some(slot) = entries.get_mut(count) {
+                *slot = Some(entry);
+            }
             count = count.saturating_add(1);
             remaining = remaining.saturating_sub(1);
         }
@@ -720,11 +733,11 @@ pub fn remove_handle(owner: u64, handle: Handle) {
         }
         CLOSE_WATCHES_REMOVED.fetch_add(1, Ordering::Relaxed);
         if let Some(queue) = entry.queue.upgrade() {
-            if queues[..queue_count]
-                .iter()
-                .flatten()
-                .any(|seen| Arc::ptr_eq(seen, &queue))
-            {
+            if queues.get(..queue_count).is_some_and(|seen| {
+                seen.iter()
+                    .flatten()
+                    .any(|queued| Arc::ptr_eq(queued, &queue))
+            }) {
                 continue;
             }
             if let Some(slot) = queues.get_mut(queue_count) {
