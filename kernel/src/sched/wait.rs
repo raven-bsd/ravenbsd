@@ -47,6 +47,17 @@ impl WaitLink {
         }
     }
 
+    /// Re-arm this link for a new wait on `(space, addr)`; nothing is queued yet.
+    ///
+    /// A reused thread record keeps its link for the thread lifetime. FreeBSD
+    /// `kern_umtx.c::umtx_thread_alloc` reuses `td_umtxq` the same way; the queue
+    /// pointer is cleared before the next `umtxq_insert_queue`.
+    pub fn reset(&self, space: u64, addr: u64) {
+        self.queue.store(ptr::null_mut(), Ordering::Release);
+        self.space.store(space, Ordering::Release);
+        self.addr.store(addr, Ordering::Release);
+    }
+
     /// Publish the queue and key this waiter is currently on.
     fn publish(&self, queue: &WaitQueue, space: u64, addr: u64) {
         self.space.store(space, Ordering::Release);
@@ -296,8 +307,17 @@ impl WaitQueue {
     /// `Vec`.  The wait-queue lock is released before the scheduler lock, preserving the usual
     /// wait-queue-to-scheduler order.
     pub fn wake(&self, space: u64, addr: u64, max: usize) -> usize {
+        self.wake_counted(space, addr, max).0
+    }
+
+    /// [`Self::wake`] with the number of queue entries inspected before each match.
+    ///
+    /// The diagnostic (`s905-trace`) uses the count to show that a shared bucket
+    /// scans every colliding waiter; production wake paths ignore it.
+    pub fn wake_counted(&self, space: u64, addr: u64, max: usize) -> (usize, usize) {
         let mut matched = 0usize;
         let mut count = 0usize;
+        let mut inspected = 0usize;
         while matched < max {
             crate::sched::smp::percpu::note_wait_phase(10);
             let waiter = {
@@ -305,7 +325,10 @@ impl WaitQueue {
                 crate::sched::smp::percpu::note_wait_phase(11);
                 waiters
                     .iter()
-                    .position(|waiter| waiter.space == space && waiter.addr == addr)
+                    .position(|waiter| {
+                        inspected = inspected.saturating_add(1);
+                        waiter.space == space && waiter.addr == addr
+                    })
                     .map(|index| waiters.remove(index).thread)
             };
             let Some(thread) = waiter else {
@@ -318,7 +341,7 @@ impl WaitQueue {
             }
         }
         crate::sched::smp::percpu::note_wait_phase(0);
-        count
+        (count, inspected)
     }
 
     /// Wake up to `wake` waiters for `source`, then move up to `max` of the rest to

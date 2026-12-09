@@ -365,10 +365,14 @@ pub fn wake_address(space: u64, addr: u64) {
     let _ = bucket(space, addr).wake(space, addr, usize::MAX);
 }
 
-fn bucket(space: u64, addr: u64) -> &'static WaitQueue {
+/// Hash bucket for a futex key.
+pub(crate) fn bucket_index(space: u64, addr: u64) -> usize {
     let mixed = addr.rotate_left(17) ^ space.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let index = (mixed as usize) & (BUCKETS - 1);
-    QUEUES.get(index).unwrap_or(&FALLBACK)
+    (mixed as usize) & (BUCKETS - 1)
+}
+
+fn bucket(space: u64, addr: u64) -> &'static WaitQueue {
+    QUEUES.get(bucket_index(space, addr)).unwrap_or(&FALLBACK)
 }
 
 const _: () = assert!(BUCKETS == 256);
