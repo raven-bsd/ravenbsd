@@ -22,13 +22,26 @@ const MOD: u32 = 2;
 const DEL: u32 = 3;
 const MAX_TIMERS: u32 = 1024;
 
+/// Maximum ready records staged before one copyout block.
+///
+/// The bound keeps the staging buffer small (32 * 16 bytes) and matches the donor
+/// `kqueue_scan` shape: a bounded batch is scanned, then handed to the copyout in order.
+const EVENT_STAGE_MAX: usize = 32;
+
 /// User-visible event record. Its layout is fixed by the ABI syscall documentation.
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct EvqEvent {
     cookie: u64,
     events: u32,
     pad: u32,
 }
+
+const EMPTY_EVENT: EvqEvent = EvqEvent {
+    cookie: 0,
+    events: 0,
+    pad: 0,
+};
 
 /// Dispatch an S26 syscall.
 pub fn dispatch(call: Syscall, frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -153,7 +166,8 @@ fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     let process = process::current().ok_or(Errno::ESRCH)?;
     let queue = queue_from_handle(&process, queue_handle, Rights::READ)?;
     let deadline = (frame.r10 != 0).then(|| time::now_ns().saturating_add(frame.r10));
-    let mut ready = collect_ready(&queue, &process, max);
+    let stage_limit = max.min(EVENT_STAGE_MAX);
+    let mut ready = collect_ready(&queue, &process, stage_limit);
     if ready.is_empty() {
         if queue
             .waiting
@@ -179,7 +193,7 @@ fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
             if status == Errno::ETIMEDOUT.to_ret() {
                 break Ok(());
             }
-            ready = collect_ready(&queue, &process, max);
+            ready = collect_ready(&queue, &process, stage_limit);
             if !ready.is_empty() {
                 break Ok(());
             }
@@ -190,42 +204,98 @@ fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
         wait_result?;
     }
     let mut count = 0usize;
-    // Copy the bounded batch record by record. A fault after N records returns EFAULT with the N
-    // earlier records already delivered: the scan has advanced edge state and re-queued level
-    // memberships, so the faulting record and the rest are not silently dropped from the kernel
-    // state, and the caller can retry the remaining level readiness. This mirrors the donor
-    // `kqueue_scan` batch followed by the `kevent` copyout.
-    for item in ready {
-        let event = EvqEvent {
-            cookie: item.ready.cookie,
-            events: item.ready.events,
-            pad: 0,
-        };
-        let offset = count
-            .checked_mul(size_of::<EvqEvent>())
-            .ok_or(Errno::EINVAL)?;
+    let mut copies = 0usize;
+    let record_size = size_of::<EvqEvent>();
+    // Stage one bounded batch at a time and hand it to one copyout. The scan never asks for more
+    // than `EVENT_STAGE_MAX` records, so a hostile `max` cannot size the kernel result vector.
+    // If a block faults, fall back to the record-by-record copy so the delivered prefix and the
+    // EFAULT boundary stay exactly as the S916 contract: records already copied are consumed,
+    // the faulting record and the rest are left in kernel state. This mirrors the donor
+    // `kqueue_scan` batch followed by `kevent` copyout.
+    let mut staged = [EMPTY_EVENT; EVENT_STAGE_MAX];
+    loop {
+        if ready.is_empty() {
+            break;
+        }
+        for (slot, item) in staged.iter_mut().zip(&ready) {
+            *slot = EvqEvent {
+                cookie: item.ready.cookie,
+                events: item.ready.events,
+                pad: 0,
+            };
+        }
+        let offset = count.checked_mul(record_size).ok_or(Errno::EINVAL)?;
         let address = frame
             .rsi
             .checked_add(u64::try_from(offset).map_err(|_| Errno::EINVAL)?)
             .ok_or(Errno::EFAULT)?;
-        let slot = UserSlice::new(
-            address,
-            u64::try_from(size_of::<EvqEvent>()).map_err(|_| Errno::EINVAL)?,
-        )?;
-        event::note_copy(size_of::<EvqEvent>());
-        // SAFETY: `event` is a live `repr(C)` stack value and `slot` covers exactly its bytes.
-        let source = unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::addr_of!(event).cast::<u8>(),
-                size_of::<EvqEvent>(),
-            )
-        };
-        copy_to_user(slot, source)?;
-        consume_source(&process, Handle(item.key));
-        count = count.saturating_add(1);
+        let bytes = ready.len().checked_mul(record_size).ok_or(Errno::EINVAL)?;
+        let length = u64::try_from(bytes).map_err(|_| Errno::EINVAL)?;
+        event::note_copy(bytes);
+        copies = copies.saturating_add(1);
+        // SAFETY: `staged` is a live array of `repr(C)` values and the slice covers exactly the
+        // initialized prefix `ready.len() * size_of::<EvqEvent>()`.
+        let source = unsafe { core::slice::from_raw_parts(staged.as_ptr().cast::<u8>(), bytes) };
+        if copy_to_user(UserSlice::new(address, length)?, source).is_ok() {
+            for item in &ready {
+                consume_source(&process, Handle(item.key));
+            }
+            count = count.saturating_add(ready.len());
+        } else {
+            for (index, item) in ready.iter().enumerate() {
+                let item_offset = count
+                    .checked_add(index)
+                    .and_then(|record| record.checked_mul(record_size))
+                    .ok_or(Errno::EINVAL)?;
+                let item_address = frame
+                    .rsi
+                    .checked_add(u64::try_from(item_offset).map_err(|_| Errno::EINVAL)?)
+                    .ok_or(Errno::EFAULT)?;
+                let slot = UserSlice::new(
+                    item_address,
+                    u64::try_from(record_size).map_err(|_| Errno::EINVAL)?,
+                )?;
+                event::note_copy(record_size);
+                copies = copies.saturating_add(1);
+                let record = staged.get(index).ok_or(Errno::EINVAL)?;
+                // SAFETY: `record` is a live `repr(C)` value and `slot` covers its bytes.
+                let source = unsafe {
+                    core::slice::from_raw_parts(
+                        (record as *const EvqEvent).cast::<u8>(),
+                        record_size,
+                    )
+                };
+                copy_to_user(slot, source)?;
+                consume_source(&process, Handle(item.key));
+                count = count.saturating_add(1);
+            }
+        }
+        if count >= max {
+            break;
+        }
+        ready = collect_ready(
+            &queue,
+            &process,
+            max.saturating_sub(count).min(EVENT_STAGE_MAX),
+        );
+    }
+    if small_paths_trace() {
+        crate::kprintln!("s935-event: max={max} delivered={count} copies={copies}");
     }
     let _ = destination;
     Ok(count)
+}
+
+/// `s935-trace` boot flag: print per-wait event staging counters for the qtest measurement.
+fn small_paths_trace() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| {
+            token == "s935-trace"
+                || token
+                    .strip_prefix("s935-trace")
+                    .is_some_and(|rest| rest.starts_with('='))
+        })
 }
 
 /// Atomically re-check readiness under the wait-queue lock before publishing one waiter.

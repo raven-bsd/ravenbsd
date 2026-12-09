@@ -978,6 +978,74 @@ fn interpreter_is_mapped_and_the_thread_starts_at_its_entry() {
 }
 
 #[test]
+fn initfs_subrange_spawn_maps_from_the_declared_offsets() {
+    let main = child_elf(true, false);
+    let interpreter = interp_elf();
+    let image = two_file_initfs(&main, &interpreter);
+    let initfs = Initfs::parse(&image).unwrap();
+    let child_entry = initfs.get("/child").expect("/child");
+    let interp_entry = initfs.get("/lib/ld.so").expect("/lib/ld.so");
+    assert_eq!(interpreter_path(child_entry.data), Ok(Some("/lib/ld.so")));
+
+    let mut mock = Mock::default();
+    let child = spawn_initfs_image_with(
+        child_entry.data,
+        child_entry.data_offset,
+        Some((interp_entry.data, interp_entry.data_offset)),
+        Some(4096),
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let interp_base = usize::try_from(INTERP_BASE).unwrap();
+    let calls = mock.calls();
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Map {
+            proc,
+            memobj,
+            addr,
+            ..
+        } if *proc == CHILD.0
+            && *memobj == Handle::INITFS.0
+            && *addr == interp_base + 0x0040_0000
+    )));
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Map {
+            proc,
+            memobj,
+            addr,
+            ..
+        } if *proc == CHILD.0
+            && *memobj == Handle::INITFS.0
+            && *addr == 0x0040_0000
+    )));
+}
+
+#[test]
+fn initfs_subrange_spawn_rejects_a_missing_interpreter() {
+    let main = child_elf(true, false);
+    let mut mock = Mock::default();
+    let result = spawn_initfs_image_with(
+        &main,
+        0,
+        None,
+        None,
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        &mut mock,
+    );
+    assert_eq!(result.err(), Some(SpawnError::NotFound));
+}
+
+#[test]
 fn initfs_copy_tail_maps_the_source_private() {
     let mut main = child_elf(true, true);
     put_u16(&mut main, 16, 3);

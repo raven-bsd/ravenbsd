@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S935 conformance: the host runner compiles the real kernel futex module against
+# minimal stubs; the guest init exercises the datagram, event and initfs sub-paths in one boot.
+[workspace]
+
+[package]
+name = "kernel-small-paths-conformance"
+version = "0.1.0"
+description = "S935 host conformance and guest rows for the residual small paths."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+name = "kernel_small_paths"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kernel-small-paths-init"
+path = "src/bin/init.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-initfs = { path = "../../../crates/raven-initfs" }
+raven-rt = { path = "../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
+raven-sched-core = { path = "../../../crates/raven-sched-core" }
+raven-usercopy = { path = "../../../crates/raven-usercopy" }

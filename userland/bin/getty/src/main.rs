@@ -24,15 +24,12 @@ mod program {
         Autologin, PasswdEntry, Profile, parse_autologin, parse_passwd, parse_profile,
         parse_root_passwd,
     };
-    use raven_abi::types::Handle;
+    use raven_abi::types::{Handle, prot};
     use raven_getty::{Account, Session, SessionError, run_session};
-    use raven_initfs::VerifiedInitfs;
+    use raven_initfs::Initfs;
     use raven_rt::entry;
     use raven_rt::fs;
-    use raven_rt::spawn::{
-        RtSys, SpawnAttributes, SpawnError, SpawnOptions, spawn_image_with_fdmap,
-        spawn_with_attributes,
-    };
+    use raven_rt::spawn::{RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_image_with_fdmap};
 
     /// Stack for the console-to-pty forwarder thread.
     const RELAY_STACK: usize = 16 * 1024;
@@ -41,7 +38,7 @@ mod program {
 
     struct ConsoleSession {
         console: Console,
-        initfs: VerifiedInitfs<'static>,
+        initfs: Initfs<'static>,
         accounts: alloc::vec::Vec<PasswdEntry>,
     }
 
@@ -163,7 +160,7 @@ mod program {
         // A previous getty may have exited with the console echo off; restore the prompt state
         // before the first `login:` read, then the session pty owns echo while the shell runs.
         console.set_echo(true);
-        let Ok(initfs) = raven_rt::sys::map_initfs_verified() else {
+        let Ok(initfs) = raven_rt::sys::map_initfs_metadata() else {
             return 1;
         };
         let mut session = ConsoleSession {
@@ -208,27 +205,19 @@ mod program {
     /// The initfs carries the shell in a boot image; after a root pivot it lives on the
     /// mounted root, so the K176 file-server fallback reads the image and keeps the fd map.
     fn spawn_shell(
-        initfs: &VerifiedInitfs<'_>,
+        initfs: &Initfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
         stdin: Handle,
     ) -> Result<Handle, SpawnError> {
-        let fdmap = [(0i32, stdin.0)];
-        let meta = [raven_rt::spawn::SpawnFd {
+        let meta = [SpawnFd {
             fd: 0,
             handle: stdin.0,
             kind: 2, // OfdKind::Tty: getty hands the session a pty slave
             status: 2,
             event: 0,
         }];
-        let zero = [0u8; 128];
-        let attributes = SpawnAttributes {
-            fdmap: &fdmap,
-            sigmask: &zero,
-            sigdefault: &zero,
-            ignored: &zero,
-        };
-        match spawn_with_attributes(initfs.as_initfs(), path, options, &attributes) {
+        match spawn_verified(initfs, path, options, &meta) {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
@@ -236,6 +225,74 @@ mod program {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Spawn `path` from verified initfs subranges with inherited descriptors.
+    ///
+    /// The metadata view locates the image, interpreter and libc offsets without mapping the
+    /// archive. The mapped subranges are used only to plan the ELF; the child maps its segments
+    /// zero-copy from the same verified offsets and keeps the pty fd map and dynamic
+    /// interpreter.
+    fn spawn_verified(
+        initfs: &Initfs<'_>,
+        path: &str,
+        options: &SpawnOptions<'_>,
+        fdmap: &[SpawnFd],
+    ) -> Result<Handle, SpawnError> {
+        let entry = initfs.find_metadata(path).ok_or(SpawnError::NotFound)?;
+        let libc = initfs
+            .find_metadata("/lib/libc.so.1")
+            .map(|entry| entry.data_offset);
+        with_initfs_range(entry.data_offset, entry.data_len, |image| {
+            match raven_rt::spawn::interpreter_path(image)? {
+                Some(interpreter_path) => {
+                    let interpreter = initfs
+                        .find_metadata(interpreter_path)
+                        .ok_or(SpawnError::NotFound)?;
+                    with_initfs_range(interpreter.data_offset, interpreter.data_len, |data| {
+                        let mut sys = RtSys;
+                        raven_rt::spawn::spawn_initfs_image_with(
+                            image,
+                            entry.data_offset,
+                            Some((data, interpreter.data_offset)),
+                            libc,
+                            path,
+                            options,
+                            b"/",
+                            fdmap,
+                            &mut sys,
+                        )
+                    })?
+                }
+                None => {
+                    let mut sys = RtSys;
+                    raven_rt::spawn::spawn_initfs_image_with(
+                        image,
+                        entry.data_offset,
+                        None,
+                        libc,
+                        path,
+                        options,
+                        b"/",
+                        fdmap,
+                        &mut sys,
+                    )
+                }
+            }
+        })?
+    }
+
+    /// Map one verified initfs range for the duration of `read`.
+    fn with_initfs_range<T>(
+        offset: u64,
+        len: u64,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, SpawnError> {
+        let offset = usize::try_from(offset)
+            .map_err(|_| SpawnError::Sys(raven_abi::errno::Errno::EINVAL))?;
+        let len =
+            usize::try_from(len).map_err(|_| SpawnError::Sys(raven_abi::errno::Errno::EINVAL))?;
+        raven_rt::sys::with_initfs_subrange(offset, len, prot::READ, read).map_err(SpawnError::Sys)
     }
 
     /// Copy bytes written to the session pty back to the console.
@@ -273,12 +330,11 @@ mod program {
     }
 
     fn spawn_wait(
-        initfs: &VerifiedInitfs<'_>,
+        initfs: &Initfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
     ) -> Result<i32, SessionError> {
-        let process =
-            raven_rt::spawn::spawn(initfs.as_initfs(), path, options).map_err(|_| SessionError)?;
+        let process = spawn_verified(initfs, path, options, &[]).map_err(|_| SessionError)?;
         let mut code = 0i32;
         let waited = RtSys.proc_wait(process, &mut code);
         let _ = raven_rt::handle_close(process);
