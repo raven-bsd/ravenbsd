@@ -306,9 +306,11 @@ fn record_slot(thread_id: u64) -> usize {
 
 /// Fetch the thread's wait record, creating it on the first blocking wait.
 fn take_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
-    let slot_index = record_slot(thread.id);
+    let Some(slot_lock) = FUTEX_RECORDS.get(record_slot(thread.id)) else {
+        return new_thread_record(thread);
+    };
     {
-        let slot = FUTEX_RECORDS[slot_index].lock();
+        let slot = slot_lock.lock();
         if let Some(record) = slot.as_ref()
             && record.thread_id == thread.id
         {
@@ -322,7 +324,7 @@ fn take_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
     }
     // Allocate outside the slot lock, then install the first record for this thread.
     let record = new_thread_record(thread);
-    let mut slot = FUTEX_RECORDS[slot_index].lock();
+    let mut slot = slot_lock.lock();
     if slot.is_none() {
         *slot = Some(Arc::clone(&record));
     }
@@ -341,7 +343,10 @@ fn new_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
 
 /// Drop the reusable record of a thread that is exiting.
 fn release_thread_record(thread_id: u64) {
-    let mut slot = FUTEX_RECORDS[record_slot(thread_id)].lock();
+    let Some(slot_lock) = FUTEX_RECORDS.get(record_slot(thread_id)) else {
+        return;
+    };
+    let mut slot = slot_lock.lock();
     if slot
         .as_ref()
         .is_some_and(|record| record.thread_id == thread_id)
