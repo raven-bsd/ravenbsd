@@ -92,7 +92,9 @@ pub fn exec(request: &ExecRequest) -> Errno {
 
 fn read_image(request: &ExecRequest) -> Result<Vec<u8>, Errno> {
     if request.fd_handle != u32::MAX {
-        return raven_spawn::read_file_handle(Handle(request.fd_handle)).map_err(spawn_errno);
+        // The descriptor's cursor is not the image start: FreeBSD executes the file, not the
+        // current offset. Read positionally from zero and leave the caller's cursor alone.
+        return raven_spawn::read_file_handle_at(Handle(request.fd_handle)).map_err(spawn_errno);
     }
     let path = core::str::from_utf8(&request.path).map_err(|_| EINVAL)?;
     if path.is_empty() {
