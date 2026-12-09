@@ -105,92 +105,105 @@ pub(crate) mod waitpid;
 /// Snapshot the open descriptors for the `posix_spawn` file-action applier.
 ///
 /// The spawn model resolves actions such as `adddup2` against the parent's fd table. The
-/// table used to be hardcoded empty, so every `adddup2` returned `EBADF` even for an open
-/// standard descriptor.
-pub(crate) fn parent_fd_table() -> alloc::vec::Vec<raven_libc_proc::spawn_model::FdEntry> {
-    use raven_libc_platform::fd::inherit::{exec_status, kind_byte};
+/// snapshot is the fd layer's live inheritance view, not a fixed-slot probe; each descriptor's
+/// OFD identity is read so the child inherits the real kind, status bits and notification event.
+pub(crate) fn parent_fd_table()
+-> Result<alloc::vec::Vec<raven_libc_proc::spawn_model::FdEntry>, raven_libc_proc::errors::Errno> {
+    use raven_abi::types::Handle;
+    use raven_libc_platform::SysBackend as _;
+    use raven_libc_platform::fd::inherit::{ENV_NAME, FdMap, kind_byte};
 
     let platform = crate::ffi::platform::global();
-    let mut table = alloc::vec::Vec::new();
-    let mut fd = 0;
-    while fd < 1024 {
-        if let Ok(ofd) = platform.get(fd) {
-            let event = if ofd.poll_signaled() {
-                ofd.poll_handle().0
-            } else {
-                0
-            };
-            table.push(raven_libc_proc::spawn_model::FdEntry {
-                fd,
-                handle: ofd.handle().0,
-                kind: kind_byte(ofd.kind()),
-                status: exec_status(fd, ofd.status()),
-                event,
-                cloexec: platform.cloexec(fd).unwrap_or(false),
-            });
+    let Some(encoded) = platform.exec_fdmap_env().map_err(platform_errno)? else {
+        return Ok(alloc::vec::Vec::new());
+    };
+    let value = encoded
+        .strip_prefix(ENV_NAME)
+        .and_then(|rest| rest.strip_prefix(b"="))
+        .ok_or(raven_libc_proc::errors::EINVAL)?;
+    let block = FdMap::decode_env(value).map_err(platform_errno)?;
+    let mut table = alloc::vec::Vec::with_capacity(block.entries.len());
+    for entry in block.entries {
+        let ofd = platform.get(entry.fd).map_err(platform_errno)?;
+        let event = if ofd.poll_signaled() {
+            ofd.poll_handle().0
+        } else {
+            0
+        };
+        // The exec view duplicates the notification event so the new image keeps its doorbell;
+        // the spawn transfer pins the live handle itself, so release that duplicate.
+        if entry.event != 0 && entry.event != event {
+            let _ = platform.backend().handle_close(Handle(entry.event));
         }
-        fd += 1;
+        table.push(raven_libc_proc::spawn_model::FdEntry {
+            fd: entry.fd,
+            handle: ofd.handle().0,
+            kind: kind_byte(ofd.kind()),
+            status: ofd.status(),
+            event,
+            cloexec: platform.cloexec(entry.fd).map_err(platform_errno)?,
+        });
     }
-    table
+    Ok(table)
+}
+
+/// Convert the platform's native errno into the C errno value the model uses.
+fn platform_errno(error: raven_libc_platform::Errno) -> raven_libc_proc::errors::Errno {
+    i32::from(error.0)
+}
+
+/// The parent's inherited signal state for a spawn request.
+///
+/// Returns the live blocked set and the signals the process currently ignores. A child starts
+/// with no mask and default dispositions, so an empty snapshot would claim an inheritance the
+/// child does not receive.
+pub(crate) fn parent_signal_state() -> ([u8; 128], [u8; 128]) {
+    let mut sigmask = [0u8; 128];
+    let word = raven_libc_signal::current_mask(&raven_libc_signal::SysKernel);
+    word_to_sigset(word, &mut sigmask);
+
+    let mut ignored = [0u8; 128];
+    for signo in 1..=64i32 {
+        if crate::signal::DISP.read(signo).handler == 1 {
+            set_signal_bit(&mut ignored, signo);
+        }
+    }
+    (sigmask, ignored)
+}
+
+/// Copy the libc mask word into the 128-byte `sigset_t` form.
+///
+/// Bit `n - 1` is signal `n`; the byte order is the little-endian `sigset_t` the spawn request
+/// and the auxiliary-vector page carry.
+fn word_to_sigset(word: u64, set: &mut [u8; 128]) {
+    let mut bit = 0usize;
+    while bit < 64 {
+        let mask = 1u64
+            .checked_shl(u32::try_from(bit).unwrap_or(0))
+            .unwrap_or(0);
+        if word & mask != 0
+            && let Some(signo) = i32::try_from(bit)
+                .ok()
+                .and_then(|value| value.checked_add(1))
+        {
+            set_signal_bit(set, signo);
+        }
+        bit = bit.saturating_add(1);
+    }
+}
+
+fn set_signal_bit(set: &mut [u8; 128], signo: i32) {
+    if !(1..=64).contains(&signo) {
+        return;
+    }
+    let bit = usize::try_from(signo).unwrap_or(1).saturating_sub(1);
+    let slot = bit >> 3;
+    let shift = u32::try_from(bit & 7).unwrap_or(0);
+    if let Some(byte) = set.get_mut(slot) {
+        *byte |= 1u8.checked_shl(shift).unwrap_or(0);
+    }
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
-)]
-mod k616_tests {
-    use core::ffi::c_char;
-    use std::ffi::CString;
-
-    use raven_libc_abi::errno::{EFAULT, ENOENT, ENOSYS};
-
-    #[test]
-    fn execvp_rejects_null_arguments() {
-        let path = CString::new("/bin").unwrap();
-        let argument = CString::new("probe").unwrap();
-        let argv = [argument.as_ptr(), core::ptr::null()];
-        let result =
-            unsafe { super::execvP::execvP(core::ptr::null(), path.as_ptr(), argv.as_ptr()) };
-        assert_eq!(result, -1);
-        assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
-
-        let result =
-            unsafe { super::execvP::execvP(argument.as_ptr(), core::ptr::null(), argv.as_ptr()) };
-        assert_eq!(result, -1);
-        assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
-    }
-
-    #[test]
-    fn execvp_empty_name_is_enoent() {
-        let name = CString::new("").unwrap();
-        let path = CString::new("/bin").unwrap();
-        let argument = CString::new("probe").unwrap();
-        let argv = [argument.as_ptr(), core::ptr::null()];
-        let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
-        assert_eq!(result, -1);
-        assert_eq!(crate::ffi::errno::get(), i32::from(ENOENT));
-    }
-
-    #[test]
-    fn execvp_missing_program_fails() {
-        let name = CString::new("k616-no-such-program").unwrap();
-        let path = CString::new("/nonexistent-k616").unwrap();
-        let argument = CString::new("probe").unwrap();
-        let argv = [argument.as_ptr() as *const c_char, core::ptr::null()];
-        let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
-        assert_eq!(result, -1);
-        assert_ne!(crate::ffi::errno::get(), 0);
-    }
-
-    #[test]
-    fn exect_fails_closed_without_ptrace() {
-        let result =
-            unsafe { super::exect::exect(core::ptr::null(), core::ptr::null(), core::ptr::null()) };
-        assert_eq!(result, -1);
-        assert_eq!(crate::ffi::errno::get(), i32::from(ENOSYS));
-    }
-}
+#[path = "mod_ut.rs"]
+mod tests;

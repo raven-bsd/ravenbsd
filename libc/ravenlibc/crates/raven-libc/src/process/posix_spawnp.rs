@@ -54,15 +54,19 @@ pub unsafe extern "C" fn posix_spawnp(
         }))
     };
     let cwd = crate::ffi::platform::global().cwd();
-    let table = crate::process::parent_fd_table();
+    let table = match crate::process::parent_fd_table() {
+        Ok(table) => table,
+        Err(error) => return error,
+    };
+    let (sigmask, ignored) = crate::process::parent_signal_state();
     let ctx = SpawnCtx {
         table: &table,
         cwd: &cwd,
-        sigmask: [0; 128],
-        ignored: [0; 128],
+        sigmask,
+        ignored,
         umask: crate::ffi::platform::global().umask(),
     };
-    let mut env = crate::process::spawn_env::ShellSpawnEnv;
+    let mut env = crate::process::spawn_env::ParentSpawnEnv::new(&table);
     match crate::ffi::map_proc::spawn(
         &crate::ffi::procbackend::backend(),
         &mut env,

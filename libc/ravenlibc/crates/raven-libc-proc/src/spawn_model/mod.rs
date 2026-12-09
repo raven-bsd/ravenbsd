@@ -9,6 +9,6 @@ pub mod driver;
 pub mod order;
 
 pub use api::{FileAction, FileActions, SpawnAttr};
-pub use apply::{FdEntry, Scratch, SpawnEnv, apply_actions, resolve};
+pub use apply::{FdEntry, OpenedFd, Scratch, SpawnEnv, apply_actions, resolve};
 pub use driver::{SpawnCtx, posix_spawn_model, spawn_model_pid, spawn_with_mask};
 pub use order::{AttrStep, attr_steps};
