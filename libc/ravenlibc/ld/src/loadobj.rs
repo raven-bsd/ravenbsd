@@ -35,12 +35,13 @@
 //
 //! The loaded-object table, object loading and the `DT_NEEDED` closure.
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use raven_libc_elf::debug::DebugWords;
 use raven_libc_elf::{
     Arch, DigestError, Ehdr, ElfError, MemView, ObjId, ObjTable, ObjView, Phdr, RefObj, Scope,
-    SearchCtx, SearchError, SliceMem, expand_search, plan_segments,
+    SearchCtx, SearchError, SliceMem, StepKind, expand_search, plan_segments,
 };
 
 use crate::arch;
@@ -65,6 +66,23 @@ pub const MAX_DEPS: usize = 32;
 pub const MAX_DAGS: usize = 8;
 /// The maximum number of library search directories.
 pub const MAX_DIRS: usize = 8;
+
+/// One ELF program header record.
+const PHDR_SIZE: usize = 56;
+/// The maximum number of program headers the mapping plan processes.
+const MAX_PHDRS: usize = 16;
+
+/// The ELF header and program header table read from one file.
+struct ElfHeaders {
+    /// The validated ELF header.
+    header: Ehdr,
+    /// The parsed program headers (`count` entries).
+    phdrs: [Phdr; MAX_PHDRS],
+    /// The number of valid program headers.
+    count: usize,
+    /// The number of file reads used for the header and table.
+    reads: usize,
+}
 
 /// A fixed byte string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -582,43 +600,21 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         path: &[u8],
         requested: &[u8],
     ) -> Result<ObjId, LoadError> {
-        let mut header_bytes = [0u8; 64];
-        self.platform
-            .read(file, 0, &mut header_bytes)
-            .map_err(|error| LoadError::Io(error.errno()))?;
-        let header = Ehdr::parse(&header_bytes).map_err(LoadError::Elf)?;
+        let headers = self.read_elf_headers(file)?;
+        let header = headers.header;
         // The loader maps ET_DYN objects; an ET_EXEC is the `ldd` static case.
         if header.e_type != 3 {
             return Err(LoadError::NotDynamic);
         }
-        let mut phdrs = [Phdr::parse(&[0u8; 56]).ok(); 16];
-        let phnum = usize::from(header.e_phnum).min(16);
-        for index in 0..phnum {
-            let offset = header
-                .e_phoff
-                .checked_add((index as u64).saturating_mul(56))
-                .ok_or(LoadError::Elf(ElfError::BadEntry))?;
-            let mut bytes = [0u8; 56];
-            self.platform
-                .read(file, offset, &mut bytes)
-                .map_err(|error| LoadError::Io(error.errno()))?;
-            let parsed = Phdr::parse(&bytes).map_err(LoadError::Elf)?;
-            if let Some(slot) = phdrs.get_mut(index) {
-                *slot = Some(parsed);
-            }
-        }
-        let mut headers = [Phdr::parse(&[0u8; 56]).map_err(LoadError::Elf)?; 16];
-        for index in 0..phnum {
-            headers[index] = phdrs[index].ok_or(LoadError::Elf(ElfError::BadEntry))?;
-        }
-        let plan = plan_segments(&headers[..phnum], raven_libc_elf::object::PAGE_SIZE)
+        let phnum = headers.count;
+        let plan = plan_segments(&headers.phdrs[..phnum], raven_libc_elf::object::PAGE_SIZE)
             .map_err(LoadError::Elf)?;
         let mapped = map_object(&plan, file, &mut self.platform).map_err(LoadError::Map)?;
 
         // `e_phoff` is a file offset; the view wants the link-time vaddr of the table. For an
         // image whose first segment starts above zero these differ, so use `PT_PHDR` when the
         // linker emitted it.
-        let phdr_vaddr = headers[..phnum]
+        let phdr_vaddr = headers.phdrs[..phnum]
             .iter()
             .find(|header| header.p_type == raven_libc_elf::consts::PT_PHDR)
             .map_or(header.e_phoff, |header| header.p_vaddr);
@@ -668,12 +664,118 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         }
         let (base, span) = (object.mapped.base, object.mapped.span);
         match self.insert(object) {
-            Some(id) => Ok(id),
+            Some(id) => {
+                self.report_map_line(&plan, headers.reads, requested);
+                Ok(id)
+            }
             None => {
                 let _ = self.platform.release(base, span);
                 Err(LoadError::TooManyObjects)
             }
         }
+    }
+
+    /// Read the ELF header and the whole program header table with one or two file reads.
+    ///
+    /// FreeBSD `map_object.c::get_elf_header` reads the first page and takes the program headers
+    /// from it when they fit (`phdr_in_zero_page`); only an out-of-page table needs a second
+    /// read. Raven keeps the same shape over the file scheme's `PREAD` instead of `mmap`.
+    fn read_elf_headers(&mut self, file: &LoaderFile) -> Result<ElfHeaders, LoadError> {
+        let page_len = usize::try_from(raven_libc_elf::object::PAGE_SIZE)
+            .map_err(|_| LoadError::Elf(ElfError::BadEntry))?;
+        let mut page = [0u8; 4096];
+        let page = page
+            .get_mut(..page_len)
+            .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+        let count = self
+            .platform
+            .read(file, 0, page)
+            .map_err(|error| LoadError::Io(error.errno()))?;
+        let header = Ehdr::parse(page.get(..64).ok_or(LoadError::Elf(ElfError::Truncated))?)
+            .map_err(LoadError::Elf)?;
+        let phnum = usize::from(header.e_phnum).min(MAX_PHDRS);
+        let table_len = phnum
+            .checked_mul(PHDR_SIZE)
+            .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+        let in_page = if header.e_phoff <= u64::try_from(count).unwrap_or(u64::MAX) {
+            let start =
+                usize::try_from(header.e_phoff).map_err(|_| LoadError::Elf(ElfError::BadEntry))?;
+            start
+                .checked_add(table_len)
+                .filter(|end| *end <= count)
+                .map(|end| (start, end))
+        } else {
+            None
+        };
+        let mut table = [0u8; MAX_PHDRS * PHDR_SIZE];
+        let mut reads = 1usize;
+        let bytes = match in_page {
+            Some((start, end)) => page
+                .get(start..end)
+                .ok_or(LoadError::Elf(ElfError::BadEntry))?,
+            None => {
+                let table = table
+                    .get_mut(..table_len)
+                    .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+                self.platform
+                    .read(file, header.e_phoff, table)
+                    .map_err(|error| LoadError::Io(error.errno()))?;
+                reads = reads.saturating_add(1);
+                table
+            }
+        };
+        let mut phdrs = [Phdr::parse(&[0u8; PHDR_SIZE]).map_err(LoadError::Elf)?; MAX_PHDRS];
+        for (index, slot) in phdrs.iter_mut().enumerate().take(phnum) {
+            let start = index
+                .checked_mul(PHDR_SIZE)
+                .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+            let end = start
+                .checked_add(PHDR_SIZE)
+                .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+            *slot = Phdr::parse(
+                bytes
+                    .get(start..end)
+                    .ok_or(LoadError::Elf(ElfError::BadEntry))?,
+            )
+            .map_err(LoadError::Elf)?;
+        }
+        Ok(ElfHeaders {
+            header,
+            phdrs,
+            count: phnum,
+            reads,
+        })
+    }
+
+    /// Emit the per-object mapping counters for `LD_DEBUG=files`.
+    ///
+    /// The counters describe the plan the mapper executes: `file_bytes` is the non-executable
+    /// file content the pager can back, and `copy_bytes` is the executable file content and BSS
+    /// the copy-load path still fills. `mapper_real` reports a copy fallback separately, so the
+    /// line is not used to hide a failed file mapping.
+    fn report_map_line(&mut self, plan: &raven_libc_elf::SegmentPlan, reads: usize, name: &[u8]) {
+        if !self.debug.contains(DebugWords::FILES) {
+            return;
+        }
+        let mut file_bytes = 0u64;
+        let mut copy_bytes = 0u64;
+        for step in &plan.steps {
+            match step.kind {
+                StepKind::File if u32::from(step.prot) & raven_libc_elf::consts::PF_X == 0 => {
+                    file_bytes = file_bytes.saturating_add(step.len);
+                }
+                StepKind::File | StepKind::Zero => {
+                    copy_bytes = copy_bytes.saturating_add(step.len);
+                }
+                StepKind::Tail => {}
+            }
+        }
+        let name = core::str::from_utf8(name).unwrap_or("<object>");
+        let line = format!(
+            "ld-map: object={name} header_reads={reads} file_bytes={file_bytes} copy_bytes={copy_bytes} steps={}\n",
+            plan.steps.len()
+        );
+        self.platform.debug_write(line.as_bytes());
     }
 
     /// Release one completed mapping.

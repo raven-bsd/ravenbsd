@@ -325,3 +325,165 @@ fn errno_values_are_stable() {
     assert_eq!(LoadError::SecurePath.errno(), 1);
     assert_eq!(LoadError::Tainted.errno(), 1);
 }
+
+/// A platform that serves one in-memory ELF image and records every read.
+struct HeaderPlatform {
+    image: Vec<u8>,
+    reads: Vec<(u64, usize)>,
+}
+
+impl Mapper for HeaderPlatform {
+    fn open(&mut self, _path: &[u8]) -> Result<LoaderFile, MapErrKind> {
+        Ok(LoaderFile {
+            handle: 1,
+            id: FileId::default(),
+        })
+    }
+
+    fn read(
+        &mut self,
+        _file: &LoaderFile,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, MapErrKind> {
+        self.reads.push((offset, buf.len()));
+        let start = usize::try_from(offset).map_err(|_| MapErrKind::Inval)?;
+        let available = self.image.len().saturating_sub(start).min(buf.len());
+        if let (Some(source), Some(target)) = (
+            self.image.get(start..start.saturating_add(available)),
+            buf.get_mut(..available),
+        ) {
+            target.copy_from_slice(source);
+        }
+        Ok(available)
+    }
+
+    fn close(&mut self, _file: LoaderFile) {}
+
+    fn reserve(&mut self, _len: u64) -> Result<u64, MapErrKind> {
+        Err(MapErrKind::NoSys)
+    }
+
+    fn release(&mut self, _base: u64, _len: u64) -> Result<(), MapErrKind> {
+        Ok(())
+    }
+
+    fn map_fixed(
+        &mut self,
+        _addr: u64,
+        _len: u64,
+        _prot: Prot,
+        _src: MapSource,
+    ) -> Result<(), MapErrKind> {
+        Err(MapErrKind::NoSys)
+    }
+
+    fn protect(&mut self, _addr: u64, _len: u64, _prot: Prot) -> Result<(), MapErrKind> {
+        Ok(())
+    }
+}
+
+impl Platform for HeaderPlatform {
+    fn debug_write(&mut self, _bytes: &[u8]) {}
+    fn exit(&mut self, code: i32) -> ! {
+        panic!("unexpected exit {code}")
+    }
+}
+
+fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
+    bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
+    bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn program_header(bytes: &mut [u8], at: usize, p_type: u32, flags: u32) {
+    put_u32(bytes, at, p_type);
+    put_u32(bytes, at + 4, flags);
+    put_u64(bytes, at + 8, 0);
+    put_u64(bytes, at + 16, 0x1000);
+    put_u64(bytes, at + 24, 0);
+    put_u64(bytes, at + 32, 0x1000);
+    put_u64(bytes, at + 40, 0x1000);
+    put_u64(bytes, at + 48, 0x1000);
+}
+
+/// An ELF image with `phnum` load headers at `phoff`.
+fn elf_image(phoff: u64, phnum: u16, len: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; len];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[6] = 1;
+    put_u16(&mut bytes, 16, 3);
+    put_u16(&mut bytes, 18, 62);
+    put_u32(&mut bytes, 20, 1);
+    put_u64(&mut bytes, 24, 0);
+    put_u64(&mut bytes, 32, phoff);
+    put_u16(&mut bytes, 54, 56);
+    put_u16(&mut bytes, 56, phnum);
+    let start = usize::try_from(phoff).expect("phoff");
+    for index in 0..usize::from(phnum) {
+        program_header(&mut bytes, start + index * 56, 1, 5);
+    }
+    bytes
+}
+
+fn header_loader(
+    image: Vec<u8>,
+) -> (
+    Loader<HeaderPlatform, SliceMem<'static>, NoApplier>,
+    LoaderFile,
+) {
+    let loader = Loader::new(
+        HeaderPlatform {
+            image,
+            reads: Vec::new(),
+        },
+        SliceMem::new(0, &[]),
+        NoApplier,
+    );
+    (
+        loader,
+        LoaderFile {
+            handle: 1,
+            id: FileId::default(),
+        },
+    )
+}
+
+#[test]
+fn the_header_and_all_program_headers_are_one_read_when_they_fit_the_first_page() {
+    let image = elf_image(64, 2, 4096);
+    let (mut loader, file) = header_loader(image);
+    let headers = loader.read_elf_headers(&file).expect("headers");
+    assert_eq!(headers.count, 2);
+    assert_eq!(headers.reads, 1);
+    assert_eq!(headers.phdrs[0].p_type, 1);
+    assert_eq!(headers.phdrs[1].p_type, 1);
+    assert_eq!(loader.platform.reads, vec![(0, 4096)]);
+}
+
+#[test]
+fn an_out_of_page_program_header_table_is_one_additional_read() {
+    let image = elf_image(4096, 2, 8192);
+    let (mut loader, file) = header_loader(image);
+    let headers = loader.read_elf_headers(&file).expect("headers");
+    assert_eq!(headers.count, 2);
+    assert_eq!(headers.reads, 2);
+    assert_eq!(loader.platform.reads, vec![(0, 4096), (4096, 112)]);
+}
+
+#[test]
+fn a_truncated_elf_header_is_an_error() {
+    let (mut loader, file) = header_loader(vec![0u8; 32]);
+    assert!(matches!(
+        loader.read_elf_headers(&file),
+        Err(LoadError::Elf(_))
+    ));
+}
