@@ -16,14 +16,30 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 
-arch=${RAVEN_QT_ARCH:-${1:-x86_64}}
+mode=${1:-dso}
+arch=${RAVEN_QT_ARCH:-${2:-x86_64}}
 case $arch in
     x86_64) ;;
+    aarch64) ;;
     *)
         printf 'tls-dso: skipped: arch %s is not this fixture\n' "$arch" >&2
         exit 77
         ;;
 esac
+case $mode in
+    dso) source=tests/fixtures/tls-dso/main.c ;;
+    lifetime) source=tests/fixtures/tls-dso/lifetime.c ;;
+    *)
+        printf 'tls-dso: unknown mode %s\n' "$mode" >&2
+        exit 2
+        ;;
+esac
+fp_flags="-mno-sse -mno-mmx -msoft-float"
+linker_flavor=
+if [ "$arch" = aarch64 ]; then
+    fp_flags=-mgeneral-regs-only
+    linker_flavor="-Wl,-m,aarch64linux"
+fi
 
 out=build/fixtures/tls-dso
 mkdir -p "$out"
@@ -86,7 +102,7 @@ fp_flags="-mno-sse -mno-mmx -msoft-float"
 "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" \
     -std=gnu11 -O1 -g0 -Wall -Wextra -Werror=implicit-function-declaration \
     -D__ravenbsd__=1 -D__unix__=1 $fp_flags -fPIE \
-    -I "$root/libc/ravenlibc/tests/c" -c tests/fixtures/tls-dso/main.c -o "$out/main.o"
+    -I "$root/libc/ravenlibc/tests/c" -c "$source" -o "$out/main.o"
 "$CC" --target="$arch-unknown-ravenbsd" -c \
     "$root/tests/libc/target/tls-stub.s" -o "$out/tls-stub.o"
 
@@ -97,14 +113,14 @@ fi
 
 "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld \
     -shared -nostdlib -nostartfiles -Wl,-soname,libplug.so \
-    -Wl,--image-base=0x200000 \
+    -Wl,--image-base=0x200000 $linker_flavor \
     -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 -Wl,--error-limit=0 \
     "$out/lib.o" -o "$out/libplug.so"
 
 if [ -n "$builtins" ]; then
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld \
         -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
-        -Wl,--image-base=0x400000 -Wl,-rpath,/lib \
+        -Wl,--image-base=0x400000 -Wl,-rpath,/lib $linker_flavor \
         -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/main.o" \
         "$out/tls-stub.o" "$out/libplug.so" \
@@ -113,7 +129,7 @@ if [ -n "$builtins" ]; then
 else
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld \
         -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
-        -Wl,--image-base=0x400000 -Wl,-rpath,/lib \
+        -Wl,--image-base=0x400000 -Wl,-rpath,/lib $linker_flavor \
         -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/main.o" \
         "$out/tls-stub.o" "$out/libplug.so" \
@@ -130,21 +146,35 @@ if ! "$readelf" -l "$out/libc-test" |
     printf 'tls-dso: main has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi
-if ! "$readelf" -d "$out/libc-test" | grep -q 'NEEDED.*libplug.so'; then
-    printf 'tls-dso: main does not need libplug.so\n' >&2
-    exit 1
+if [ "$mode" = dso ]; then
+    if ! "$readelf" -d "$out/libc-test" | grep -q 'NEEDED.*libplug.so'; then
+        printf 'tls-dso: main does not need libplug.so\n' >&2
+        exit 1
+    fi
+else
+    if "$readelf" -d "$out/libc-test" | grep -q 'NEEDED.*libplug.so'; then
+        printf 'tls-dso: lifetime must load libplug through dlopen\n' >&2
+        exit 1
+    fi
 fi
-if ! "$readelf" -r "$out/libplug.so" | grep -q 'R_X86_64_DTPMOD64'; then
-    printf 'tls-dso: libplug.so has no R_X86_64_DTPMOD64 reference\n' >&2
-    exit 1
-fi
-if ! "$readelf" -r "$out/libplug.so" | grep -q 'R_X86_64_DTPOFF64'; then
-    printf 'tls-dso: libplug.so has no R_X86_64_DTPOFF64 reference\n' >&2
-    exit 1
-fi
-if ! "$readelf" -r "$out/libplug.so" | grep -q '__tls_get_addr'; then
-    printf 'tls-dso: libplug.so has no __tls_get_addr reference\n' >&2
-    exit 1
+if [ "$arch" = x86_64 ]; then
+    if ! "$readelf" -r "$out/libplug.so" | grep -q 'R_X86_64_DTPMOD64'; then
+        printf 'tls-dso: libplug.so has no R_X86_64_DTPMOD64 reference\n' >&2
+        exit 1
+    fi
+    if ! "$readelf" -r "$out/libplug.so" | grep -q 'R_X86_64_DTPOFF64'; then
+        printf 'tls-dso: libplug.so has no R_X86_64_DTPOFF64 reference\n' >&2
+        exit 1
+    fi
+    if ! "$readelf" -r "$out/libplug.so" | grep -q '__tls_get_addr'; then
+        printf 'tls-dso: libplug.so has no __tls_get_addr reference\n' >&2
+        exit 1
+    fi
+else
+    if ! "$readelf" -r "$out/libplug.so" | grep -q 'R_AARCH64_TLS'; then
+        printf 'tls-dso: libplug.so has no dynamic TLS relocation\n' >&2
+        exit 1
+    fi
 fi
 
 cp "$out/libc-test" build/libc-test/libc-test

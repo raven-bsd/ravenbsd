@@ -538,8 +538,15 @@ impl TlsModule {
     }
 }
 
-static TLS_MODULES: [TlsModule; 16] = [const { TlsModule::new() }; 16];
+static TLS_MODULES: [TlsModule; MAX_OBJECTS] = [const { TlsModule::new() }; MAX_OBJECTS];
 static TLS_LOCK: AtomicBool = AtomicBool::new(false);
+/// One page as the kernel maps it.
+const PAGE: usize = 4096;
+/// Magic in the word before a loader-allocated TLS block or DTV (the release check).
+const TLS_MAGIC: usize = 0x524c_544c_5300_0001;
+/// A loader mapping keeps `{ magic, base, total }` in the three words before the object.
+const TLS_HEADER_WORDS: usize = 3;
+const TLS_HEADER_BYTES: usize = TLS_HEADER_WORDS * core::mem::size_of::<usize>();
 
 fn record_tls_modules(loader: &TargetLoader) {
     for index in 0..MAX_OBJECTS {
@@ -587,22 +594,73 @@ fn map_anon(len: usize) -> usize {
     if result < 0 { 0 } else { result as usize }
 }
 
-/// Install a minimal TCB/DTV so `%fs:` is valid before libc's start path runs.
-fn init_bootstrap_tls() {
-    let tcb = map_anon(4096);
-    let dtv = map_anon(16);
-    if tcb == 0 || dtv == 0 {
+fn page_round(value: usize) -> usize {
+    value
+        .checked_add(PAGE - 1)
+        .map(|sum| sum & !(PAGE - 1))
+        .unwrap_or(0)
+}
+
+/// Write the release header before `object` and return the aligned object address.
+fn with_header(mapping: usize, align: usize, size: usize, total: usize) -> Option<usize> {
+    let object = align_up(mapping.checked_add(TLS_HEADER_BYTES)?, align);
+    let header = object.checked_sub(TLS_HEADER_BYTES)?;
+    if total == 0
+        || total & (PAGE - 1) != 0
+        || object < mapping
+        || object.checked_add(size)? > mapping.checked_add(total)?
+    {
+        return None;
+    }
+    // SAFETY: the mapping has at least `total` bytes and the header is inside it.
+    unsafe {
+        (header as *mut usize).write(TLS_MAGIC);
+        ((header + 8) as *mut usize).write(mapping);
+        ((header + 16) as *mut usize).write(total);
+    }
+    Some(object)
+}
+
+fn unmap_anon(mapping: usize, total: usize) {
+    if mapping == 0 || total == 0 {
         return;
     }
-    // SAFETY: both mappings are private and writable; the TCB's first word is its self pointer
-    // and the second is the DTV pointer (x86-64 `Pthread` ABI).
+    // SAFETY: the range is the exact private mapping `map_anon` returned.
+    let _ = unsafe { sys::syscall2(sys::UNMAP, mapping, total) };
+}
+
+/// Install a minimal TCB/DTV so `%fs:` is valid before libc's start path runs.
+fn init_bootstrap_tls() {
+    let mapping = map_anon(4096);
+    let dtv = map_anon(16);
+    if mapping == 0 || dtv == 0 {
+        return;
+    }
+    // Keep the TCB in the middle of its page so both variant layouts have a writable DTV slot:
+    // variant II (`x86-64`) reads `tp + 8`, variant I (`aarch64`) reads `tp - 8`.
+    let tcb = mapping.wrapping_add(2048);
+    // SAFETY: the mapping is private and writable; both DTV slots are inside it. The bootstrap
+    // DTV has no module entries, only word 0.
     unsafe {
         (tcb as *mut usize).write(tcb);
         *(dtv as *mut usize) = 0;
-        *((tcb + 8) as *mut usize) = dtv;
+        *((tcb.wrapping_sub(8)) as *mut usize) = dtv;
+        *((tcb.wrapping_add(8)) as *mut usize) = dtv;
     }
     // SAFETY: THREAD_SET_TLS with `Handle::NONE` targets the calling thread.
     let _ = unsafe { sys::syscall2(sys::THREAD_SET_TLS, u32::MAX as usize, tcb) };
+}
+
+/// The address of the current thread's DTV pointer word.
+fn dtv_slot(thread_pointer: usize) -> usize {
+    #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
+    {
+        thread_pointer.wrapping_add(8)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        thread_pointer.wrapping_sub(8)
+    }
 }
 
 fn allocate_tls_block(module: usize) -> Option<usize> {
@@ -614,12 +672,18 @@ fn allocate_tls_block(module: usize) -> Option<usize> {
     let memsz = slot.memsz.load(Ordering::Acquire);
     let align = slot.align.load(Ordering::Acquire).max(1);
     let size = align_up(memsz, align);
-    let total = align_up(size.checked_add(align)?, 4096);
+    let total = page_round(size.checked_add(align)?.checked_add(TLS_HEADER_BYTES)?);
     let mapping = map_anon(total);
     if mapping == 0 {
         return None;
     }
-    let block = align_up(mapping, align);
+    let block = match with_header(mapping, align, size, total) {
+        Some(block) => block,
+        None => {
+            unmap_anon(mapping, total);
+            return None;
+        }
+    };
     if filesz != 0 {
         // SAFETY: the module image is mapped for `filesz` bytes and the block is writable.
         unsafe {
@@ -633,42 +697,53 @@ fn allocate_tls_block(module: usize) -> Option<usize> {
     Some(block)
 }
 
-/// Grow the calling thread's DTV and install `block` at `module`.
-fn publish_dtv(thread_pointer: usize, module: usize, block: usize) -> bool {
-    // x86-64 `struct Pthread` has `dtv` at offset 8; the DTV words are the musl flexible
-    // array (word 0 is the module count).
-    let slot = (thread_pointer + 8) as *mut usize;
+/// Install the full-capacity DTV for the calling thread.
+///
+/// FreeBSD reallocates the DTV when the module generation changes and frees the previous one.
+/// Raven keeps every loaded object in one fixed loader table, so a single full-capacity DTV per
+/// thread is enough: after the first dynamic access the words are reused in place, and the only
+/// replaced pointer is libc's initial DTV, which lives inside the thread's own TLS mapping and is
+/// released with that mapping. This is the donor's generation rule expressed without a
+/// per-generation allocation.
+fn ensure_dtv(thread_pointer: usize) -> usize {
+    let slot = dtv_slot(thread_pointer) as *mut usize;
     // SAFETY: `slot` is the current thread's live `dtv` field.
     let old = unsafe { *slot };
-    let old_count = if old == 0 {
-        0
-    } else {
+    if old != 0 {
         // SAFETY: a published DTV points at word 0 of a live array.
-        unsafe { *(old as *const usize) }
-    };
-    let count = old_count.max(module);
-    let bytes = count
+        if unsafe { *(old as *const usize) } == TLS_MODULES.len() {
+            return old;
+        }
+    }
+    let count = TLS_MODULES.len();
+    let words = count
         .checked_add(1)
         .and_then(|words| words.checked_mul(8))
         .unwrap_or(0);
-    if bytes == 0 {
-        return false;
+    if words == 0 {
+        return 0;
     }
-    let new = map_anon(bytes);
-    if new == 0 {
-        return false;
+    let total = page_round(words.checked_add(TLS_HEADER_BYTES).unwrap_or(0));
+    let mapping = map_anon(total);
+    if mapping == 0 {
+        return 0;
     }
-    // SAFETY: the new array has `count + 1` zeroed words.
+    let Some(new) = with_header(mapping, 8, words, total) else {
+        unmap_anon(mapping, total);
+        return 0;
+    };
+    // SAFETY: the new array has `count + 1` zeroed words and its header.
     unsafe {
-        core::ptr::write_bytes(new as *mut u8, 0, bytes);
+        core::ptr::write_bytes(new as *mut u8, 0, words);
         if old != 0 {
+            // SAFETY: the old DTV has at least its own word 0 and the static entries.
+            let old_count = *(old as *const usize);
             core::ptr::copy_nonoverlapping(old as *const usize, new as *mut usize, old_count + 1);
         }
         *(new as *mut usize) = count;
-        *((new as *mut usize).add(module)) = block;
         *slot = new;
     }
-    true
+    new
 }
 
 fn thread_pointer() -> usize {
@@ -836,8 +911,8 @@ pub extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
     if tp == 0 {
         return core::ptr::null_mut();
     }
-    // SAFETY: `tp + 8` is the `dtv` field of the live TCB.
-    let dtv = unsafe { *((tp + 8) as *const usize) };
+    // SAFETY: `dtv_slot(tp)` is the live DTV field of the current thread.
+    let dtv = unsafe { *(dtv_slot(tp) as *const usize) };
     if dtv != 0 {
         // SAFETY: word 0 is the count and `module` is bounded by the table.
         let count = unsafe { *(dtv as *const usize) };
@@ -856,25 +931,23 @@ pub extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
         core::hint::spin_loop();
     }
     // Re-check under the lock: another thread may have grown this DTV.
-    // SAFETY: `tp + 8` is the `dtv` field of the live TCB.
-    let dtv = unsafe { *((tp + 8) as *const usize) };
+    let dtv = ensure_dtv(tp);
     let mut result = core::ptr::null_mut();
     if dtv != 0 {
-        // SAFETY: word 0 of a published DTV is its module count.
+        // SAFETY: word 0 of a published DTV is its module count and `module` is bounded by the
+        // loader table.
         let count = unsafe { *(dtv as *const usize) };
         if module <= count {
             // SAFETY: the DTV has `count` entries after word 0.
             let entry = unsafe { *((dtv as *const usize).add(module)) };
             if entry != 0 {
                 result = entry.wrapping_add(offset) as *mut u8;
+            } else if let Some(block) = allocate_tls_block(module) {
+                // SAFETY: `module` is inside the full-capacity DTV.
+                unsafe { *((dtv as *mut usize).add(module)) = block };
+                result = block.wrapping_add(offset) as *mut u8;
             }
         }
-    }
-    if result.is_null()
-        && let Some(block) = allocate_tls_block(module)
-        && publish_dtv(tp, module, block)
-    {
-        result = block.wrapping_add(offset) as *mut u8;
     }
     TLS_LOCK.store(false, Ordering::Release);
     result
@@ -1147,6 +1220,11 @@ pub extern "C" fn _rtld_allocate_tls(old: *mut u8, _new_size: usize) -> *mut u8 
 }
 
 /// `_rtld_free_tls`.
+///
+/// Raven's `pthread_exit`/`pthread_join` own the dynamic TLS block lifetime: the thread teardown
+/// reads the DTV from the TCB and releases every side mapping (FreeBSD `rtld.c::free_tls`). This
+/// legacy entry cannot identify a caller's static TLS range, so it must not walk an arbitrary
+/// pointer; it reports success and leaves the teardown to the thread that owns the mapping.
 #[unsafe(no_mangle)]
 pub extern "C" fn _rtld_free_tls(_ptr: *mut u8, _size: usize) -> i32 {
     0

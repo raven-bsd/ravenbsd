@@ -4,6 +4,8 @@
 //
 //! `dlopen`/`dlsym`/`dlclose`/`dladdr` logic over the loaded-object table.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use raven_libc_elf::{
     ObjId, SymLook, lookup::SymFlags, lookup::lookup_obj, scope::symlook_default,
     scope::symlook_needed,
@@ -35,6 +37,108 @@ pub const RTLD_DEFAULT: ObjId = ObjId(u32::MAX - 2);
 /// The `RTLD_NEXT` pseudo-handle.
 pub const RTLD_NEXT: ObjId = ObjId(u32::MAX - 1);
 
+/// The AArch64 `TLSDESC` descriptor table size (the loader's reloc descriptor budget).
+pub const MAX_TLS_DESCRIPTORS: usize = 64;
+
+/// No object owns this descriptor slot.
+const NO_TLS_DESC_OWNER: u32 = u32::MAX;
+
+/// Descriptor ownership, indexed by the `TLSDESC` slot.
+///
+/// The loader fills the descriptor words in `raw::memview`; this ledger records which object the
+/// slot belongs to so a failed load or a `dlclose` returns it. FreeBSD `free_tls_offset`
+/// releases the object's static TLS allocation when the object is unloaded; the descriptor table
+/// needs the same explicit ownership because it is not part of the static TLS layout.
+///
+/// This is a value type, not a static: the loader self-relocates before the modules listed in
+/// `main_flow_ut` may own pointer statics. The target instance lives in `raw::memview`.
+pub struct TlsDescLedger {
+    owners: [AtomicU32; MAX_TLS_DESCRIPTORS],
+}
+
+impl TlsDescLedger {
+    /// An empty ledger.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            owners: [const { AtomicU32::new(NO_TLS_DESC_OWNER) }; MAX_TLS_DESCRIPTORS],
+        }
+    }
+
+    /// Reserve one descriptor slot for `id`.
+    ///
+    /// Returns `None` when the 64-entry budget is exhausted; the relocation then fails instead
+    /// of consuming a slot another object owns.
+    pub fn reserve(&self, id: ObjId) -> Option<usize> {
+        for (index, owner) in self.owners.iter().enumerate() {
+            if owner
+                .compare_exchange(NO_TLS_DESC_OWNER, id.0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    /// Return every descriptor slot owned by `id`.
+    pub fn release(&self, id: ObjId) {
+        for owner in &self.owners {
+            let _ = owner.compare_exchange(
+                id.0,
+                NO_TLS_DESC_OWNER,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Return every descriptor slot whose owner is not in the live-object mask.
+    pub fn release_not_in(&self, live: u64) {
+        for owner in &self.owners {
+            let value = owner.load(Ordering::Acquire);
+            if value == NO_TLS_DESC_OWNER {
+                continue;
+            }
+            let live_bit = 1u64.checked_shl(value).unwrap_or(0);
+            if live_bit == 0 || live & live_bit == 0 {
+                let _ = owner.compare_exchange(
+                    value,
+                    NO_TLS_DESC_OWNER,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+        }
+    }
+}
+
+impl Default for TlsDescLedger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Return every descriptor slot owned by `id` in the live loader.
+#[cfg(target_os = "none")]
+pub fn release_tls_desc(id: ObjId) {
+    crate::raw::memview::release_tls_desc(id);
+}
+
+/// Return every descriptor slot owned by `id` in the live loader.
+#[cfg(not(target_os = "none"))]
+pub fn release_tls_desc(_id: ObjId) {}
+
+/// Return every descriptor slot whose owner is not in the live-object mask.
+#[cfg(target_os = "none")]
+pub fn release_tls_desc_not_in(live: u64) {
+    crate::raw::memview::release_tls_desc_not_in(live);
+}
+
+/// Return every descriptor slot whose owner is not in the live-object mask.
+#[cfg(not(target_os = "none"))]
+pub fn release_tls_desc_not_in(_live: u64) {}
+
 /// The result of a runtime `dlopen`: the handle and the newly loaded objects whose
 /// initialisers must run, dependency first, after the loader lock is released.
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +158,8 @@ pub struct DlclosePlan {
     pub run_fini: bool,
     /// The object becomes unreferenced and may unload.
     pub unload: bool,
+    /// The last reference is gone; its TLS descriptors can be retired.
+    pub retire_tls: bool,
 }
 
 impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
@@ -207,6 +313,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     fn rollback_dlopen(&mut self, before: u64, tls_before: usize) {
         self.rollback_loaded(before);
         self.tls.rollback_to(tls_before);
+        release_tls_desc_not_in(before);
     }
 
     /// Resolve `name` in `handle`; `caller` is the return address for `RTLD_NEXT`.
@@ -310,15 +417,20 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         // only drops the reference, as FreeBSD never unloads `obj_main`.
         let run_fini = closed && !is_main && !object.fini_done;
         let unload = closed && !is_main && !object.nodelete && !object.has_tls();
+        let retire_tls = closed && !is_main;
         Some(DlclosePlan {
             id,
             run_fini,
             unload,
+            retire_tls,
         })
     }
 
     /// Complete a `dlclose` after its finalisers returned.
     pub fn dlclose_finish(&mut self, plan: DlclosePlan) {
+        if plan.retire_tls {
+            release_tls_desc(plan.id);
+        }
         if plan.unload {
             let _ = self.unload_object(plan.id);
         }
@@ -477,3 +589,7 @@ pub fn name_of(loader_name: Name) -> &'static [u8] {
     let _ = loader_name;
     &[]
 }
+
+#[cfg(test)]
+#[path = "dlfcn_ut.rs"]
+mod tests;
