@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S966 POSIX AIO table: name <TAB> requirement <TAB> gate.
+write-read-back	S966-R01	1
+completion-order	S966-R01	1
+cancel	S966-R01	1
+suspend-timeout	S966-R02	1
+submit-errors	S966-R02	1
+fsync	S966-R01	1
+two-processes	S966-R03	1
+submit-result	S966-R03	1
