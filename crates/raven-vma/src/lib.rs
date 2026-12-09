@@ -187,34 +187,35 @@ impl Vmas {
 
     /// Remove the intersection of `start..start + len` with the tree, splitting areas on both
     /// sides. Removing a range with no mapped pages is a no-op.
-    pub fn remove(&mut self, start: u64, len: u64) -> Result<(), VmaError> {
+    ///
+    /// Only the intersecting slice of the sorted table is replaced in place, so an unmap that
+    /// matches whole areas neither reallocates the table nor copies the entries outside the
+    /// range. This is the traversal NetBSD `uvm_unmap_remove` uses: clip the first entry, then
+    /// walk only the entries that start before `end`. Returns the number of entries touched.
+    pub fn remove(&mut self, start: u64, len: u64) -> Result<usize, VmaError> {
         if len == 0 {
-            return Ok(());
+            return Ok(0);
         }
         let end = self.check_span(start, len)?;
-        let mut next = Vec::with_capacity(self.entries.len().saturating_add(2));
-        for vma in &self.entries {
-            if vma.end() <= start || vma.start >= end {
-                next.push(*vma);
-                continue;
-            }
-            if vma.start < start {
-                next.push(Vma {
-                    len: start - vma.start,
-                    ..*vma
-                });
-            }
-            if vma.end() > end {
-                next.push(Vma {
-                    start: end,
-                    len: vma.end() - end,
-                    backing: shift_backing(vma.backing, end - vma.start),
-                    ..*vma
-                });
-            }
+        let first = self.entries.partition_point(|vma| vma.end() <= start);
+        let last = first + self.entries[first..].partition_point(|vma| vma.start < end);
+        if first < last {
+            let first_vma = self.entries[first];
+            let last_vma = self.entries[last - 1];
+            let left = (first_vma.start < start).then(|| Vma {
+                len: start - first_vma.start,
+                ..first_vma
+            });
+            let right = (last_vma.end() > end).then(|| Vma {
+                start: end,
+                len: last_vma.end() - end,
+                backing: shift_backing(last_vma.backing, end - last_vma.start),
+                ..last_vma
+            });
+            self.entries
+                .splice(first..last, [left, right].into_iter().flatten());
         }
-        self.entries = next;
-        Ok(())
+        Ok(last - first)
     }
 
     /// Check that `start..start + len` can be changed to `prot` without exceeding any
@@ -313,29 +314,29 @@ impl Vmas {
         if candidate < self.range.start {
             candidate = align_up(self.range.start, align)?;
         }
+        let mut index = 0usize;
         let mut examined = 0usize;
         loop {
             let end = candidate.checked_add(len)?;
             if end > self.range.end {
                 return None;
             }
-            let mut next = None;
-            for vma in &self.entries {
-                examined = examined.saturating_add(1);
-                if vma.end() <= candidate {
-                    continue;
-                }
-                if vma.start >= end {
+            while let Some(vma) = self.entries.get(index) {
+                if vma.end() > candidate {
                     break;
                 }
-                next = Some(align_up(vma.end(), align)?);
-                break;
+                index = index.saturating_add(1);
+                examined = examined.saturating_add(1);
             }
-            match next {
-                None => return Some((candidate, examined)),
-                Some(n) if n > candidate => candidate = n,
-                Some(_) => return None,
+            let Some(vma) = self.entries.get(index) else {
+                return Some((candidate, examined));
+            };
+            examined = examined.saturating_add(1);
+            if vma.start >= end {
+                return Some((candidate, examined));
             }
+            candidate = align_up(vma.end(), align)?;
+            index = index.saturating_add(1);
         }
     }
 

@@ -254,6 +254,18 @@ fn remove_one_area_reuses_the_entries_buffer() {
 }
 
 #[test]
+fn remove_reports_the_touched_entries() {
+    let mut tree = tree();
+    insert(&mut tree, 1, 1, 0);
+    insert(&mut tree, 2, 4, 0);
+    insert(&mut tree, 6, 1, 0);
+    assert_eq!(tree.remove(LOW + 2 * PAGE_SIZE, PAGE_SIZE), Ok(1));
+    assert_eq!(tree.remove(LOW + 6 * PAGE_SIZE, PAGE_SIZE), Ok(1));
+    assert_eq!(tree.remove(LOW + 10 * PAGE_SIZE, PAGE_SIZE), Ok(0));
+    assert_eq!(tree.len(), 2);
+}
+
+#[test]
 fn find_free_examines_fragmented_entries_once() {
     let mut tree = tree();
     let pages = 64u64;
