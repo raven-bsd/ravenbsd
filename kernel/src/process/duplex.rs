@@ -145,6 +145,12 @@ static GC_PASSES: AtomicU64 = AtomicU64::new(0);
 static DIAG_IDLE: AtomicU64 = AtomicU64::new(0);
 /// Pass value of the previous diagnostic print.
 static DIAG_PASSES: AtomicU64 = AtomicU64::new(0);
+/// Datagram sends observed by the S935 small-path measurement.
+static DATAGRAM_SENDS: AtomicU64 = AtomicU64::new(0);
+/// Datagram sends that had to heap-allocate a payload above the inline capacity.
+static DATAGRAM_SPILLS: AtomicU64 = AtomicU64::new(0);
+/// Datagram sends that carried rights and took the collection barrier.
+static DATAGRAM_RIGHTS_BARRIERS: AtomicU64 = AtomicU64::new(0);
 
 /// Observable duplex ownership counters for the K496 evidence suite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -532,7 +538,11 @@ fn collect_cycles_inner() -> usize {
 /// kernel command line it returns without touching the console or allocating.
 fn report_gc_progress() {
     let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+    let small_paths = cmdline.flag("s935-trace");
     if !cmdline.flag("s910-duplex-gc") {
+        if small_paths {
+            print_small_paths();
+        }
         return;
     }
     let idle = GC_IDLE_WAKES.load(Ordering::Acquire);
@@ -542,6 +552,19 @@ fn report_gc_progress() {
     crate::kprintln!(
         "s910-gc: idle={idle_delta} passes={pass_delta} pending={}",
         LIVE_PENDING.load(Ordering::Acquire)
+    );
+    if small_paths {
+        print_small_paths();
+    }
+}
+
+/// Print the S935 datagram allocation and collection-barrier counters.
+fn print_small_paths() {
+    crate::kprintln!(
+        "s935-duplex: datagram_sends={} spills={} rights_barriers={}",
+        DATAGRAM_SENDS.load(Ordering::Acquire),
+        DATAGRAM_SPILLS.load(Ordering::Acquire),
+        DATAGRAM_RIGHTS_BARRIERS.load(Ordering::Acquire)
     );
 }
 
@@ -1597,6 +1620,13 @@ fn write_datagram(
     // the control/rights path participates in the garbage-collection contract.
     let carries_rights = !records.is_empty();
     let data = DatagramData::from_user(source, total)?;
+    DATAGRAM_SENDS.fetch_add(1, Ordering::Relaxed);
+    if data.spill.is_some() {
+        DATAGRAM_SPILLS.fetch_add(1, Ordering::Relaxed);
+    }
+    if carries_rights {
+        DATAGRAM_RIGHTS_BARRIERS.fetch_add(1, Ordering::Relaxed);
+    }
     let mut pending = Some(DatagramMessage { data, records });
     loop {
         let barrier = carries_rights.then(|| GC_BARRIER.lock());
