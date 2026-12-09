@@ -103,6 +103,17 @@ static LIVE_PENDING: AtomicU64 = AtomicU64::new(0);
 /// Queued stream control records (one per `sendmsg` that carried handles).
 static LIVE_CONTROLS: AtomicU64 = AtomicU64::new(0);
 
+/// Collector wakeups (S910 measurement; printed only with `s910-duplex-gc=1`).
+static GC_WAKES: AtomicU64 = AtomicU64::new(0);
+/// Collector wakeups with no rights in flight (S910 measurement).
+static GC_IDLE_WAKES: AtomicU64 = AtomicU64::new(0);
+/// Automatic collection passes (S910 measurement).
+static GC_PASSES: AtomicU64 = AtomicU64::new(0);
+/// Idle-wake value of the previous diagnostic print.
+static DIAG_IDLE: AtomicU64 = AtomicU64::new(0);
+/// Pass value of the previous diagnostic print.
+static DIAG_PASSES: AtomicU64 = AtomicU64::new(0);
+
 /// Observable duplex ownership counters for the K496 evidence suite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -251,8 +262,12 @@ fn start_collector() {
 fn collector() {
     loop {
         crate::sched::sleep::sleep_ns(GC_INTERVAL_NS);
+        GC_WAKES.fetch_add(1, Ordering::AcqRel);
         if LIVE_PENDING.load(Ordering::Acquire) != 0 {
+            GC_PASSES.fetch_add(1, Ordering::AcqRel);
             collect_cycles();
+        } else {
+            GC_IDLE_WAKES.fetch_add(1, Ordering::AcqRel);
         }
     }
 }
@@ -267,6 +282,14 @@ fn collector() {
 /// Cost: O(live pairs + queued handles), plus one allocation per snapshot. The registry lock is
 /// never held with a state lock and no wake happens under a state lock.
 pub fn collect_cycles() -> usize {
+    let cleared = collect_cycles_inner();
+    report_gc_progress();
+    cleared
+}
+
+/// One collection pass. The S910 diagnostic print runs after this returns, once the collection
+/// barrier is released, so the serial write is not measured as part of the critical section.
+fn collect_cycles_inner() -> usize {
     // A pass is only sound over a frozen queue graph: send/recv/read take this barrier around
     // their control/datagram queue mutation. DuplexEnd::drop only removes external references,
     // which can turn a root into collectable garbage but can never hide a live root.
@@ -425,6 +448,25 @@ pub fn collect_cycles() -> usize {
     let cleared = disposals.len();
     drop(disposals);
     cleared
+}
+
+/// Print the S910 collector wake/pass deltas when the test case asks for them.
+///
+/// This is a measurement path, not a product service: with `s910-duplex-gc` absent from the
+/// kernel command line it returns without touching the console or allocating.
+fn report_gc_progress() {
+    let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+    if !cmdline.flag("s910-duplex-gc") {
+        return;
+    }
+    let idle = GC_IDLE_WAKES.load(Ordering::Acquire);
+    let passes = GC_PASSES.load(Ordering::Acquire);
+    let idle_delta = idle.saturating_sub(DIAG_IDLE.swap(idle, Ordering::AcqRel));
+    let pass_delta = passes.saturating_sub(DIAG_PASSES.swap(passes, Ordering::AcqRel));
+    crate::kprintln!(
+        "s910-gc: idle={idle_delta} passes={pass_delta} pending={}",
+        LIVE_PENDING.load(Ordering::Acquire)
+    );
 }
 
 /// One side of a duplex pair.
