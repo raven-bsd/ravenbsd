@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-s914-pager"
+version = "0.1.0"
+description = "S914 pager generation fixture: a delayed waiter observes the generation it joined."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+# The fixture is built by its own script; keep it out of the product workspace so the ticket
+# does not change the shared member list.
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[lib]
+name = "raven_s914_pager"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raven-s914-init"
+path = "src/bin/init.rs"
+
+[[bin]]
+name = "raven-s914-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "raven-s914-waiter"
+path = "src/bin/waiter.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-ipc = { path = "../../../../crates/raven-ipc" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-pager = { path = "../../../../crates/raven-pager" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc"] }
+raven-spawn = { path = "../../../../crates/raven-spawn", default-features = false }

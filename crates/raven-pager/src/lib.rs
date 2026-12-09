@@ -50,7 +50,7 @@ pub enum PageState {
 }
 
 /// One page's state and the counters that make an operation terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PageRecord {
     state: PageState,
     /// Advanced by every store. A writeback captures this value when it starts.
@@ -63,17 +63,61 @@ struct PageRecord {
     write_failed: bool,
     /// Writable shared PTEs that can store into this page without another dirty hook.
     writable_aliases: u32,
+    /// Waiters that joined the in-flight writeback and have not observed it yet.
+    write_joiners: u32,
+    /// Terminal results retained until every joined waiter has observed them.
+    write_results: Vec<RetainedWrite>,
+}
+
+/// One completed writeback result that joined waiters have not observed yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RetainedWrite {
+    generation: u64,
+    failed: bool,
+    joiners: u32,
 }
 
 impl PageRecord {
-    const ABSENT: Self = Self {
-        state: PageState::Absent,
-        dirty_generation: 0,
-        write_generation: 0,
-        write_capture: 0,
-        write_failed: false,
-        writable_aliases: 0,
-    };
+    fn absent() -> Self {
+        Self {
+            state: PageState::Absent,
+            dirty_generation: 0,
+            write_generation: 0,
+            write_capture: 0,
+            write_failed: false,
+            writable_aliases: 0,
+            write_joiners: 0,
+            write_results: Vec::new(),
+        }
+    }
+
+    /// Retain the terminal result of the generation that just completed for its waiters.
+    fn retain_write(&mut self, failed: bool) {
+        let joiners = core::mem::take(&mut self.write_joiners);
+        if joiners == 0 {
+            return;
+        }
+        // Every joiner reserved one slot in `join_page_out`, so this push cannot allocate.
+        self.write_results.push(RetainedWrite {
+            generation: self.write_generation,
+            failed,
+            joiners,
+        });
+    }
+
+    /// Release one join of `generation`; drop the result when the last waiter observed it.
+    fn release_write(&mut self, generation: u64) {
+        if let Some(index) = self
+            .write_results
+            .iter()
+            .position(|result| result.generation == generation)
+        {
+            self.write_results[index].joiners = self.write_results[index].joiners.saturating_sub(1);
+            if self.write_results[index].joiners == 0 {
+                self.write_results.remove(index);
+            }
+        }
+    }
 }
 
 /// What a fault should do after [`PagerObject::begin_page_in`].
@@ -100,6 +144,17 @@ pub enum PageOut {
     Send(u64),
 }
 
+/// What a caller that waits on a page did in [`PagerObject::join_page_out`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageOutJoin {
+    /// No writeback is in flight; the caller evaluates the page state itself.
+    Idle,
+    /// The caller joined the in-flight writeback generation.
+    Joined(u64),
+    /// The retained-result storage could not grow; the caller reports `ENOMEM`.
+    NoMemory,
+}
+
 /// One pager-backed object's page table.
 pub struct PagerObject {
     pages: Vec<PageRecord>,
@@ -113,7 +168,7 @@ impl PagerObject {
         }
         let mut states = Vec::new();
         states.try_reserve(pages).ok()?;
-        states.resize(pages, PageRecord::ABSENT);
+        states.resize_with(pages, PageRecord::absent);
         Some(Self { pages: states })
     }
 
@@ -177,6 +232,70 @@ impl PagerObject {
         self.pages
             .get(page)
             .is_some_and(|record| record.write_failed)
+    }
+
+    /// Join the writeback that is in flight on `page`, returning the generation this waiter is
+    /// bound to. A caller that finds no writeback in flight evaluates the page state itself.
+    ///
+    /// The slot for this generation's terminal result is reserved here, so the publisher never
+    /// allocates while it holds the state lock.
+    pub fn join_page_out(&mut self, page: usize) -> PageOutJoin {
+        let Some(record) = self.pages.get_mut(page) else {
+            return PageOutJoin::Idle;
+        };
+        if record.state != PageState::Writing {
+            return PageOutJoin::Idle;
+        }
+        if record.write_results.try_reserve(1).is_err() {
+            return PageOutJoin::NoMemory;
+        }
+        record.write_joiners = record.write_joiners.saturating_add(1);
+        PageOutJoin::Joined(record.write_generation)
+    }
+
+    /// True while the writeback joined as `generation` is still in flight.
+    pub fn page_out_pending(&self, page: usize, generation: u64) -> bool {
+        self.pages.get(page).is_some_and(|record| {
+            record.state == PageState::Writing && record.write_generation == generation
+        })
+    }
+
+    /// Terminal result of the writeback `generation` a waiter joined: `Some(true)` when the
+    /// pager failed it, `None` while it is still in flight.
+    ///
+    /// The result belongs to the joined operation, so a retry that started after the join (and
+    /// even completed) cannot change what this waiter observes.
+    pub fn observe_page_out(&mut self, page: usize, generation: u64) -> Option<bool> {
+        let record = self.pages.get_mut(page)?;
+        if record.state == PageState::Writing && record.write_generation == generation {
+            return None;
+        }
+        let index = record
+            .write_results
+            .iter()
+            .position(|result| result.generation == generation)?;
+        let failed = record.write_results[index].failed;
+        record.release_write(generation);
+        Some(failed)
+    }
+
+    /// Release a join without observing its result (a waiter that exits or is cancelled).
+    pub fn abandon_page_out(&mut self, page: usize, generation: u64) {
+        let Some(record) = self.pages.get_mut(page) else {
+            return;
+        };
+        if record.state == PageState::Writing && record.write_generation == generation {
+            record.write_joiners = record.write_joiners.saturating_sub(1);
+        } else {
+            record.release_write(generation);
+        }
+    }
+
+    /// Number of terminal writeback results retained for joined waiters.
+    pub fn writeback_results(&self, page: usize) -> usize {
+        self.pages
+            .get(page)
+            .map_or(0, |record| record.write_results.len())
     }
 
     /// Mark a fault's page. The first fault becomes the PageIn owner; later faults wait.
@@ -297,6 +416,7 @@ impl PagerObject {
         if record.state != PageState::Writing || record.write_generation != generation {
             return false;
         }
+        record.retain_write(false);
         record.write_failed = false;
         // Clean only when no store raced this writeback and no writable alias can still store
         // through an existing PTE unseen. Otherwise the page stays dirty for the next sync.
@@ -317,6 +437,7 @@ impl PagerObject {
         if record.state != PageState::Writing || record.write_generation != generation {
             return false;
         }
+        record.retain_write(true);
         record.write_failed = true;
         record.state = PageState::Dirty;
         true

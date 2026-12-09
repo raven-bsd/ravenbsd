@@ -335,25 +335,81 @@ impl MemObject {
 
     /// Wait for the writeback on `index` to reach a terminal state.
     ///
-    /// `Ok` means the joined operation published success (the page is clean or was re-dirtied by
-    /// a racing store). `EIO` means the pager, transport or cancellation failed it.
+    /// The waiter joins the generation that is in flight when it blocks and observes that
+    /// generation's terminal result, never whichever retry happens to be current when it
+    /// resumes. `Ok` means the joined operation published success (the page is clean or was
+    /// re-dirtied by a racing store). `EIO` means the pager, transport or cancellation failed it.
     pub fn wait_page_out(&self, index: u64) -> Result<(), Errno> {
         let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
+        let mut joined: Option<u64> = None;
         loop {
-            let token = crate::sched::begin_block()?;
-            let queued = match self.waiters.enqueue_if(self.id, index as u64, || {
-                Ok(self.state.lock().pages.page_busy(index))
-            }) {
-                Ok(queued) => queued,
+            let token = match crate::sched::begin_block() {
+                Ok(token) => token,
                 Err(error) => {
-                    crate::sched::end_block(token);
+                    if let Some(generation) = joined {
+                        self.state.lock().pages.abandon_page_out(index, generation);
+                    }
                     return Err(error);
                 }
             };
-            if queued {
-                let _ = crate::sched::block_current();
+            // Join before enqueueing: a terminal publication between the join and the enqueue
+            // is retained for this waiter, and the enqueue predicate then declines to sleep.
+            let wait = {
+                let mut state = self.state.lock();
+                match joined {
+                    Some(generation) => state.pages.page_out_pending(index, generation),
+                    None => match state.pages.join_page_out(index) {
+                        raven_pager::PageOutJoin::Joined(generation) => {
+                            joined = Some(generation);
+                            true
+                        }
+                        raven_pager::PageOutJoin::Idle => state.pages.page_busy(index),
+                        raven_pager::PageOutJoin::NoMemory => {
+                            crate::sched::end_block(token);
+                            return Err(Errno::ENOMEM);
+                        }
+                    },
+                }
+            };
+            if wait {
+                let queued = self.waiters.enqueue_if(self.id, index as u64, || {
+                    let state = self.state.lock();
+                    match joined {
+                        Some(generation) => Ok(state.pages.page_out_pending(index, generation)),
+                        None => Ok(state.pages.page_busy(index)),
+                    }
+                });
+                match queued {
+                    Ok(true) => {
+                        let _ = crate::sched::block_current();
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        crate::sched::end_block(token);
+                        if let Some(generation) = joined {
+                            self.state.lock().pages.abandon_page_out(index, generation);
+                        }
+                        return Err(error);
+                    }
+                }
             }
             crate::sched::end_block(token);
+            if let Some(generation) = joined {
+                let observed = self.state.lock().pages.observe_page_out(index, generation);
+                match observed {
+                    Some(failed) => return if failed { Err(Errno::EIO) } else { Ok(()) },
+                    None => {
+                        let pending = self.state.lock().pages.page_out_pending(index, generation);
+                        if pending {
+                            continue;
+                        }
+                        // A joined generation always retains its result until observed. Fail
+                        // closed instead of spinning if that invariant is ever broken.
+                        self.state.lock().pages.abandon_page_out(index, generation);
+                        return Err(Errno::EIO);
+                    }
+                }
+            }
             let (state, failed) = {
                 let pages = self.state.lock();
                 (
