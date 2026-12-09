@@ -14,6 +14,7 @@ use raven_abi::uname::Uname;
 use raven_usercopy::UserSlice;
 
 use crate::cmdline::CmdLine;
+use crate::log::SpinMutex;
 use crate::process;
 use crate::syscall::SyscallFrame;
 use crate::time;
@@ -30,6 +31,22 @@ pub const CLOCK_SET: usize = 0x09;
 pub const GRND_NONBLOCK: u32 = 1;
 /// `getrandom` flag: accepted because the single qualified pool serves both requests.
 pub const GRND_RANDOM: u32 = 2;
+
+/// Bytes staged per pool acquisition.
+///
+/// OpenBSD `lib/libc/crypt/arc4random.c` keeps a 1,024-byte ChaCha keystream
+/// buffer (`_rs_buf`) and refills it per block. GETRANDOM uses the same staging
+/// size, so a bulk request takes the pool lock once per KiB instead of once per
+/// 256-byte chunk; the bounce buffer is still copied to user space after the lock
+/// is released.
+const GETRANDOM_CHUNK: usize = 1024;
+
+/// The immutable boot identification record, built once on the first call.
+///
+/// FreeBSD `sys/kern/kern_mib.c` exposes `ostype` and `version` as immutable
+/// boot strings (`SYSCTL_CONST_STRING`); `uname` reads them back instead of
+/// re-parsing the boot metadata and reformatting them on every call.
+static UNAME: SpinMutex<Option<Uname>> = SpinMutex::new(None);
 
 /// Dispatch one decoded syscall.
 pub fn dispatch(call: Syscall, frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -169,7 +186,7 @@ pub fn getrandom(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Ok(0);
     }
     let nonblock = flags & GRND_NONBLOCK != 0;
-    let mut buffer = [0u8; 256];
+    let mut buffer = [0u8; GETRANDOM_CHUNK];
     let mut copied = 0usize;
     while copied < len {
         let take = len.saturating_sub(copied).min(buffer.len());
@@ -184,7 +201,10 @@ pub fn getrandom(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(copied)
 }
 
-fn uname(pointer: u64) -> Result<usize, Errno> {
+/// Build the fixed boot identification record from the command line.
+///
+/// This runs once; the result is cached in [`UNAME`] and copied on later calls.
+fn build_uname() -> Uname {
     let cmdline = CmdLine::parse(crate::memory::paging::cmdline());
     let profile = cmdline.get("profile").unwrap_or("base");
     let profile: String = profile.chars().map(|ch| ch.to_ascii_uppercase()).collect();
@@ -196,15 +216,33 @@ fn uname(pointer: u64) -> Result<usize, Errno> {
     Uname::set_field(&mut uname.release, raven_abi::uname::RELEASE);
     Uname::set_field(&mut uname.version, &version);
     Uname::set_field(&mut uname.machine, crate::arch::ARCH_NAME);
+    uname
+}
+
+fn uname(pointer: u64) -> Result<usize, Errno> {
+    let cached = { *UNAME.lock() };
+    let record = match cached {
+        Some(record) => record,
+        None => {
+            // Build outside the cache lock; a concurrent first caller may store an
+            // identical record first, which only costs one extra boot-time parse.
+            let record = build_uname();
+            let mut cache = UNAME.lock();
+            if cache.is_none() {
+                *cache = Some(record);
+            }
+            record
+        }
+    };
 
     let destination = UserSlice::new(
         pointer,
         u64::try_from(core::mem::size_of::<Uname>()).map_err(|_| Errno::EFAULT)?,
     )?;
-    // SAFETY: `uname` is a live stack value and the slice covers exactly its bytes.
+    // SAFETY: `record` is a live stack value and the slice covers exactly its bytes.
     let bytes = unsafe {
         core::slice::from_raw_parts(
-            core::ptr::addr_of!(uname).cast::<u8>(),
+            core::ptr::addr_of!(record).cast::<u8>(),
             core::mem::size_of::<Uname>(),
         )
     };
