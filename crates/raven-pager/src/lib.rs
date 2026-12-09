@@ -512,11 +512,12 @@ impl PagerObject {
         // Clean only when no store raced this writeback and no writable alias can still store
         // through an existing PTE unseen. A revoked alias stays counted until its invalidation is
         // confirmed. Otherwise the page stays dirty for the next sync.
-        record.state = if record.dirty_generation == record.write_capture {
-            PageState::Present
-        } else {
-            PageState::Dirty
-        };
+        record.state =
+            if record.dirty_generation == record.write_capture && record.writable_aliases == 0 {
+                PageState::Present
+            } else {
+                PageState::Dirty
+            };
         true
     }
 
