@@ -1956,26 +1956,31 @@ impl UserAddressSpace {
             pages.dedup();
         }
 
-        // Mutation: restore the per-target scan of every mapping for each dirty page.
+        // Alias index: every shared mapping of a target object contributes the target pages it
+        // maps, including aliases outside the requested VA range. The page slice is binary
+        // searched, so a mapping costs one probe plus the aliases it actually covers.
         let mut aliases: Vec<(u64, Arc<MemObject>, u64, u8)> = Vec::new();
         let mut alias_lookups = 0u64;
-        for (object, pages) in index.values() {
-            for page in pages {
-                for mapping in &self.objects {
-                    alias_lookups = alias_lookups.saturating_add(1);
-                    if !mapping.shared || mapping.object.id() != object.id() {
-                        continue;
-                    }
-                    let first = mapping.offset / PAGE_SIZE;
-                    let mapped = mapping.len / PAGE_SIZE;
-                    if *page >= first && *page < first.saturating_add(mapped) {
-                        let address = mapping
-                            .start
-                            .saturating_add(page.saturating_sub(first).saturating_mul(PAGE_SIZE));
-                        let prot = self.vmas.find(address).map_or(0, |vma| vma.prot());
-                        aliases.push((address, Arc::clone(object), *page, prot));
-                    }
+        for mapping in &self.objects {
+            alias_lookups = alias_lookups.saturating_add(1);
+            if !mapping.shared {
+                continue;
+            }
+            let Some((object, pages)) = index.get(&mapping.object.id()) else {
+                continue;
+            };
+            let first = mapping.offset / PAGE_SIZE;
+            let last = first.saturating_add(mapping.len / PAGE_SIZE);
+            let from = pages.partition_point(|page| *page < first);
+            for page in pages.get(from..).unwrap_or(&[]) {
+                if *page >= last {
+                    break;
                 }
+                let address = mapping
+                    .start
+                    .saturating_add(page.saturating_sub(first).saturating_mul(PAGE_SIZE));
+                let prot = self.vmas.find(address).map_or(0, |vma| vma.prot());
+                aliases.push((address, Arc::clone(object), *page, prot));
             }
         }
         let alias_count = aliases.len();
