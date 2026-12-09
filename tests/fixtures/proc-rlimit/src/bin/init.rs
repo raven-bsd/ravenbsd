@@ -144,10 +144,43 @@ proc_rlimit_tests_entry:
 "#
 );
 
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global proc_rlimit_exec_entry
+    .type proc_rlimit_exec_entry, @function
+proc_rlimit_exec_entry:
+    call proc_rlimit_exec_body
+    mov edi, eax
+    mov eax, 0x21
+    syscall
+    ud2
+    .size proc_rlimit_exec_entry, . - proc_rlimit_exec_entry
+"#
+);
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global proc_rlimit_exec_entry
+    .type proc_rlimit_exec_entry, %function
+proc_rlimit_exec_entry:
+    bl proc_rlimit_exec_body
+    mov x8, #0x21
+    svc #0
+1:
+    b 1b
+    .size proc_rlimit_exec_entry, . - proc_rlimit_exec_entry
+"#
+);
+
 unsafe extern "C" {
     fn proc_rlimit_child_entry();
     fn proc_rlimit_cpu_entry();
     fn proc_rlimit_tests_entry();
+    fn proc_rlimit_exec_entry();
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -629,10 +662,23 @@ fn run_existing_tests() -> Result<(), Errno> {
     }
     println!("proc-rlimit: fork inherit=1");
 
+    println!("proc-rlimit: ok");
+    // The sequence above leaves this process at 1 s soft/hard (the clamp assertion). Start the
+    // exec in a fresh child so the exec syscall's own CPU is charged from zero and the inherited
+    // `[1, 1]` pair survives into the C program without the earlier tests spending the budget.
+    let status = run_entry(proc_rlimit_exec_entry as *const () as usize)?;
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(Errno::EINVAL)
+    }
+}
+
+/// Exec the libc NOFILE consumer as the inherited-limits image.
+fn exec_nofile() -> Result<(), Errno> {
     let archive = raven_rt::map_initfs()?;
     let initfs = raven_initfs::Initfs::parse(archive).map_err(|_| Errno::ENOEXEC)?;
     let nofile = initfs.get("/bin/proc-rlimit-nofile").ok_or(Errno::ENOENT)?;
-    println!("proc-rlimit: ok");
     // The libc fixture is larger than the convenience wrapper's 1 MiB self-limit; the kernel's
     // bound is 16 MiB, so issue the same request through the raw path.
     let path = b"/bin/proc-rlimit-nofile";
@@ -653,4 +699,16 @@ fn run_existing_tests() -> Result<(), Errno> {
     };
     raven_rt::exec::exec_raw(&request)?;
     Err(Errno::EINVAL)
+}
+
+/// Fork child: exec the NOFILE consumer with the inherited `[1, 1]` CPU limit.
+#[unsafe(no_mangle)]
+pub extern "C" fn proc_rlimit_exec_body() -> i32 {
+    match exec_nofile() {
+        Ok(()) => 0,
+        Err(error) => {
+            println!("proc-rlimit: fail {error:?}");
+            1
+        }
+    }
 }
