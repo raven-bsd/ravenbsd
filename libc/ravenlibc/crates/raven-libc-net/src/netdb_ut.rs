@@ -10,7 +10,7 @@ use core::cell::{Cell, RefCell};
 
 use raven_libc_abi::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use raven_libc_nss::FileSource;
-use raven_libc_resolv::{Eai, Hints};
+use raven_libc_resolv::{AddrInfoRec, Eai, Hints};
 
 use super::*;
 use crate::FakeNetd;
@@ -140,6 +140,34 @@ fn resolver_identity_reloads_config_and_applies_the_source_policy() {
         getaddrinfo(&net, &files, Some("two.example"), Some("80"), &hints()).expect("two");
     assert_eq!(resolved[0].addr.ip.as_bytes(), &[192, 0, 2, 22]);
     assert_eq!(files.reads(), (3, 3, 2));
+}
+
+#[test]
+fn resolver_identity_reports_memory_without_a_partial_list() {
+    // Force the exact fallible reservation used by `records`: a record count that cannot
+    // be represented as a capacity makes `try_reserve_exact` fail. The returned list must
+    // stay empty so the caller's `EAI_MEMORY` cleanup has nothing partial to free.
+    let mut out: Vec<AddrInfoRec> = Vec::new();
+    let impossible = usize::MAX
+        .checked_div(core::mem::size_of::<AddrInfoRec>())
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    assert_eq!(reserve(&mut out, impossible), Err(Eai::Memory));
+    assert!(out.is_empty());
+
+    // The ordinary reservation still succeeds and the list builds.
+    let (net, fake) = net();
+    fake.add_dns_answer(b"mem.example", 1, &[192, 0, 2, 31]);
+    let files = Files::new();
+    let all_services = Hints {
+        family: AF_INET,
+        socktype: 0,
+        protocol: 0,
+        ..Hints::default()
+    };
+    let result = getaddrinfo(&net, &files, Some("mem.example"), Some("80"), &all_services)
+        .expect("ordinary allocation");
+    assert_eq!(result.len(), 2);
 }
 
 #[test]
