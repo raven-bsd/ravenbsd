@@ -46,7 +46,7 @@ regex = '^svcd: root pivoted to UFS at /$'
 regex = '^aarch64-ufs-login-ok$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|login: unable to start'
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|login: unable to start|command not found'
 
 [[step]]
 wait = '(?i)^.*login: ?$'
@@ -96,6 +96,56 @@ delay_ms = 100
 
 [[step]]
 wait = '^RavenBSD 0\.1\.0$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+# S903: the release root stages the remaining tool families. Run one representative command
+# per family and require its exact output, so a command-not-found or a missing image fails.
+[[step]]
+send = "grep root /etc/passwd\n"
+delay_ms = 100
+
+[[step]]
+wait = '^root:x:0:0:root:/root:/bin/brush$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "man -V\n"
+delay_ms = 100
+
+[[step]]
+wait = '^man 0\.1\.0 \(RavenBSD\)$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "curl\n"
+delay_ms = 100
+
+[[step]]
+wait = '^usage: curl '
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "wget\n"
+delay_ms = 100
+
+[[step]]
+wait = '^usage: wget '
 timeout_secs = 30
 
 [[step]]

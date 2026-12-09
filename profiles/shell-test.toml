@@ -8,6 +8,13 @@ name = "shell-test"
 
 extends = "shell"
 
+# S903: stage the first-party grep in the dynamic-userland session profile so the whole
+# remaining tool set is exercised as a dynamic PIE on both architectures.
+[initfs]
+programs = [
+    { package = "raven-grep", path = "/bin/grep" },
+]
+
 [boot]
 cmdline = "console=ttyS0 loglevel=info"
 log_level = "info"
