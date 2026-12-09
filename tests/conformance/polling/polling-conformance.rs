@@ -35,7 +35,7 @@ const POLLOUT: i16 = 0x4;
 const POLLERR: i16 = 0x8;
 const POLLHUP: i16 = 0x10;
 
-const O_NONBLOCK: c_int = 0o4000;
+const O_NONBLOCK: c_int = 0x0000_0004;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
 
@@ -44,12 +44,15 @@ const SOCK_STREAM: c_int = 1;
 const SOL_SOCKET: c_int = 1;
 const SO_ERROR: c_int = 4;
 
-const CLOCK_MONOTONIC: c_int = 1;
+/// POSIX `CLOCK_MONOTONIC` for `clock_gettime` (ABI 4).
+const CLOCK_MONOTONIC: c_int = 4;
+/// Linux-personality `CLOCK_MONOTONIC` for `timerfd_create` (personality value 1).
+const LINUX_CLOCK_MONOTONIC: c_int = 1;
 
 const EINTR: c_int = 4;
-const EAGAIN: c_int = 11;
-const ECONNREFUSED: c_int = 111;
-const EINPROGRESS: c_int = 115;
+const EAGAIN: c_int = 35;
+const ECONNREFUSED: c_int = 61;
+const EINPROGRESS: c_int = 36;
 
 const SIGALRM: c_int = 14;
 
@@ -137,7 +140,8 @@ const _: () = assert!(core::mem::size_of::<Sigaction>() == 152);
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SockaddrIn {
-    sin_family: u16,
+    sin_len: u8,
+    sin_family: u8,
     sin_port: u16,
     sin_addr: u32,
     sin_zero: [u8; 8],
@@ -155,6 +159,7 @@ unsafe extern "C" {
         timeout: *mut Timeval,
     ) -> c_int;
     fn pipe(fds: *mut c_int) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn read(fd: c_int, buffer: *mut c_void, count: usize) -> isize;
     fn write(fd: c_int, buffer: *const c_void, count: usize) -> isize;
@@ -294,6 +299,61 @@ fn row_pipe_readable(state: &mut State) {
             after.revents
         ),
     );
+    for fd in pipefd {
+        if fd >= 0 {
+            unsafe {
+                close(fd);
+            }
+        }
+    }
+}
+
+fn row_mixed_ready(state: &mut State) {
+    // A regular file is always readable; FreeBSD pollscan still reports every other descriptor
+    // that is ready in the same call instead of returning after the first ready entry.
+    let mut pipefd = [-1i32; 2];
+    let file = unsafe { open(c"/bin/conformance-probe".as_ptr(), 0) };
+    let created = file >= 0 && unsafe { pipe(pipefd.as_mut_ptr()) } == 0;
+    let wrote = created && write_all(pipefd[1], b"z") == 1;
+    let mut fds = [
+        Pollfd {
+            fd: file,
+            events: POLLIN,
+            revents: 0,
+        },
+        Pollfd {
+            fd: pipefd[0],
+            events: POLLIN,
+            revents: 0,
+        },
+    ];
+    let result = if wrote {
+        unsafe { poll(fds.as_mut_ptr(), fds.len(), 0) }
+    } else {
+        -1
+    };
+    let ok = wrote
+        && result == 2
+        && fds[0].revents & POLLIN != 0
+        && fds[1].revents & POLLIN != 0;
+    state.check(
+        "mixed-ready",
+        ok,
+        format_args!(
+            "file={} created={} wrote={} result={} file_revents=0x{:x} pipe_revents=0x{:x}",
+            file,
+            flag(created),
+            flag(wrote),
+            result,
+            fds[0].revents,
+            fds[1].revents
+        ),
+    );
+    if file >= 0 {
+        unsafe {
+            close(file);
+        }
+    }
     for fd in pipefd {
         if fd >= 0 {
             unsafe {
@@ -488,9 +548,12 @@ fn row_socket_error(state: &mut State) {
         ok = flags >= 0 && unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) } == 0;
     }
     let peer = SockaddrIn {
-        sin_family: AF_INET as u16,
+        sin_len: core::mem::size_of::<SockaddrIn>() as u8,
+        sin_family: AF_INET as u8,
         sin_port: 9u16.to_be(),
-        sin_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+        // The QEMU user-network gateway refuses a closed port asynchronously, so the refusal
+        // arrives through SO_ERROR and poll rather than being known at connect time.
+        sin_addr: u32::from_ne_bytes([10, 0, 2, 2]),
         sin_zero: [0; 8],
     };
     let mut connect_errno = 0;
@@ -627,7 +690,7 @@ fn row_eventfd(state: &mut State) {
 }
 
 fn row_timerfd(state: &mut State) {
-    let fd = unsafe { timerfd_create(CLOCK_MONOTONIC, 0) };
+    let fd = unsafe { timerfd_create(LINUX_CLOCK_MONOTONIC, 0) };
     let mut ok = fd >= 0;
     let mut before = Pollfd {
         fd,
@@ -703,6 +766,7 @@ fn row_timerfd(state: &mut State) {
 fn run_normal() -> i32 {
     let mut state = State::begin(TOPIC);
     row_pipe_readable(&mut state);
+    row_mixed_ready(&mut state);
     row_pipe_hup(&mut state, false);
     row_select_readable(&mut state);
     row_timeout(&mut state);
