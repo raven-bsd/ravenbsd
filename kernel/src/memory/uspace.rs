@@ -711,8 +711,7 @@ impl UserAddressSpace {
                     }
                     Err(error) => {
                         // The mapper removes its own partial transaction; the frames stay ours.
-                        freed = freed
-                            .saturating_add(frame::free_batch(allocated_frames) as u64);
+                        freed = freed.saturating_add(frame::free_batch(allocated_frames) as u64);
                         failure = Some(map_errno(error));
                         break;
                     }
