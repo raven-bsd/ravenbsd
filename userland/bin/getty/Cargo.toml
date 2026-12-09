@@ -27,7 +27,6 @@ login = { path = "../login" }
 [target.'cfg(target_os = "none")'.dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-initfs = { path = "../../../crates/raven-initfs" }
-raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../rt", features = ["alloc"] }
 
 [lints]

@@ -1863,7 +1863,6 @@ dependencies = [
  "login",
  "raven-abi",
  "raven-initfs",
- "raven-proto-fs",
  "raven-rt",
 ]
 
