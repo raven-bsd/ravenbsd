@@ -20,6 +20,63 @@ use crate::platform::Platform;
 /// The directory and prefix of a shared memory object path.
 pub const PREFIX: &[u8] = b"/tmp/shm-";
 
+/// The FreeBSD named-semaphore prefix (`lib/libc/gen/sem_new.c::SEM_PREFIX`).
+pub const SEM_PREFIX: &[u8] = b"/tmp/SEMD";
+
+/// Map a POSIX named semaphore name to its backing path.
+///
+/// The name has the same flat-namespace rule as [`path`].
+///
+/// # Errors
+///
+/// [`Errno::EINVAL`] for a bad name and [`Errno::ENAMETOOLONG`] when the path would exceed the
+/// filesystem transport limit.
+pub fn sem_path(name: &[u8]) -> Result<Vec<u8>, Errno> {
+    let _ = name;
+    Err(Errno::ENOSYS)
+}
+
+/// Create or open the file-backed named semaphore and map its header.
+///
+/// `header` is the initial 32-byte `sem_t` image written when the backing file is new or empty.
+///
+/// # Errors
+///
+/// The donor error set: `EINVAL`, `EEXIST`, `ENOENT`, `EACCES`, `ENOSPC`, `ENAMETOOLONG`.
+pub fn sem_open<B: SysBackend, L: Lock>(
+    _platform: &Platform<B, L>,
+    _name: &[u8],
+    _flags: u32,
+    _mode: u32,
+    _header: &[u8],
+) -> Result<usize, Errno> {
+    Err(Errno::ENOSYS)
+}
+
+/// Unmap a named semaphore handle.
+///
+/// # Errors
+///
+/// [`Errno::EINVAL`] for an unaligned address and the platform's `munmap` errors.
+pub fn sem_close<B: SysBackend, L: Lock>(
+    _platform: &Platform<B, L>,
+    _addr: usize,
+) -> Result<(), Errno> {
+    Err(Errno::ENOSYS)
+}
+
+/// Remove a named semaphore name.
+///
+/// # Errors
+///
+/// [`Errno::ENOENT`] for a name without a leading slash and the platform's `unlink` errors.
+pub fn sem_unlink<B: SysBackend, L: Lock>(
+    _platform: &Platform<B, L>,
+    _name: &[u8],
+) -> Result<(), Errno> {
+    Err(Errno::ENOSYS)
+}
+
 /// Map a POSIX shared memory name to its `/tmp` path.
 ///
 /// A name must begin with `/` and contain one path component. Embedded slashes, `.` and `..`

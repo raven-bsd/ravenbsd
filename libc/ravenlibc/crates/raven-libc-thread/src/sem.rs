@@ -44,6 +44,15 @@ pub struct Sem {
     pub val: [core::sync::atomic::AtomicU32; 8],
 }
 
+/// The FreeBSD named-semaphore magic (`lib/libc/gen/sem_new.c::SEM_MAGIC`).
+pub const SEM_MAGIC: u32 = 0x7365_6d32;
+/// `val[4]`: the handle came from `sem_open` and is file-backed.
+pub const SEM_NAMED: u32 = 1;
+/// Word holding the named-semaphore marker.
+const MAGIC_WORD: usize = 3;
+/// Word holding the named-semaphore flag.
+const NAMED_WORD: usize = 4;
+
 const _: () = assert!(core::mem::size_of::<Sem>() == 32);
 const _: () = assert!(core::mem::align_of::<Sem>() == 4);
 
@@ -111,8 +120,53 @@ pub fn init<K: ThreadKernel>(
     Ok(())
 }
 
+/// The initial 32-byte `sem_t` image written to a new named-semaphore backing file.
+///
+/// The image is the FreeBSD `sem_new.c` create path: the initial count, the `SEM_MAGIC`
+/// marker and the named flag. `val[2]` stays zero, which selects the process-shared futex.
+///
+/// # Errors
+///
+/// `EINVAL` above `SEM_VALUE_MAX`.
+pub fn named_header(value: u32) -> Result<[u8; 32], Errno> {
+    if value > SEM_VALUE_MAX as u32 {
+        return Err(EINVAL);
+    }
+    let mut bytes = [0u8; 32];
+    let count = core::mem::size_of::<u32>();
+    let magic = MAGIC_WORD * count;
+    let named = NAMED_WORD * count;
+    bytes
+        .get_mut(..count)
+        .ok_or(EINVAL)?
+        .copy_from_slice(&value.to_ne_bytes());
+    bytes
+        .get_mut(magic..magic + count)
+        .ok_or(EINVAL)?
+        .copy_from_slice(&SEM_MAGIC.to_ne_bytes());
+    bytes
+        .get_mut(named..named + count)
+        .ok_or(EINVAL)?
+        .copy_from_slice(&SEM_NAMED.to_ne_bytes());
+    Ok(bytes)
+}
+
+/// Whether the handle carries the `sem_open` marker.
+#[must_use]
+pub fn is_named(sem: &Sem) -> bool {
+    sem.val[MAGIC_WORD].load(Ordering::Acquire) == SEM_MAGIC
+        && sem.val[NAMED_WORD].load(Ordering::Acquire) == SEM_NAMED
+}
+
 /// `sem_destroy`.
-pub fn destroy(_sem: &Sem) -> Result<(), Errno> {
+///
+/// # Errors
+///
+/// `EINVAL` for a named handle; `sem_close` owns its lifetime.
+pub fn destroy(sem: &Sem) -> Result<(), Errno> {
+    if is_named(sem) {
+        return Err(EINVAL);
+    }
     Ok(())
 }
 
