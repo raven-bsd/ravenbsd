@@ -249,18 +249,13 @@ impl Lock for RefillEnv {
     }
 
     fn wait(&self, word: &AtomicI32, expected: i32) {
-        let mut guard = self.wait_lock.lock().unwrap();
-        self.parks.fetch_add(1, Ordering::Relaxed);
         while word.load(Ordering::Acquire) == expected {
-            guard = self.wait_cond.wait(guard).unwrap();
+            self.spins.fetch_add(1, Ordering::Relaxed);
+            core::hint::spin_loop();
         }
     }
 
-    fn wake(&self, _word: &AtomicI32, _n: i32) {
-        self.wakes.fetch_add(1, Ordering::Relaxed);
-        let _guard = self.wait_lock.lock().unwrap();
-        self.wait_cond.notify_all();
-    }
+    fn wake(&self, _word: &AtomicI32, _n: i32) {}
 
     fn threaded(&self) -> bool {
         self.inner.threaded()
