@@ -758,29 +758,22 @@ pub extern "C" fn sched_syscall_exit() {
     ap_start::disable_local_interrupts();
     // Same per-CPU borrow as the entry path: no slot lock, no `Arc` clone. Interrupts stay
     // masked until `sysretq`, so the thread cannot switch while the closure uses it.
-    if crate::sched::with_current_thread(|thread| {
-        if !thread.user {
-            return;
-        }
-        let _ =
-            thread
-                .process
-                .in_syscall
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                    Some(value.saturating_sub(1))
-                });
-        if thread.fpu_saved.swap(false, Ordering::AcqRel) {
-            // SAFETY: the syscall return path owns the CPU and the thread is current.
-            unsafe {
-                fpu::restore(thread.fpu_area_const_ptr());
+    crate::sched::with_current_thread(|thread| {
+        if thread.user {
+            let _ = thread.process.in_syscall.fetch_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |value| Some(value.saturating_sub(1)),
+            );
+            if thread.fpu_saved.swap(false, Ordering::AcqRel) {
+                // SAFETY: the syscall return path owns the CPU and the thread is current.
+                unsafe {
+                    fpu::restore(thread.fpu_area_const_ptr());
+                }
             }
+            start_user_time(thread);
         }
-        start_user_time(thread);
-    })
-    .is_none()
-    {
-        return;
-    }
+    });
 }
 
 /// Read the current stack pointer.
