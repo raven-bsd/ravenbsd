@@ -249,14 +249,18 @@ impl Lock for RefillEnv {
     }
 
     fn wait(&self, word: &AtomicI32, expected: i32) {
-        // The pre-fix production seam: spin on the owner word and never wake.
+        let mut guard = self.wait_lock.lock().unwrap();
+        self.parks.fetch_add(1, Ordering::Relaxed);
         while word.load(Ordering::Acquire) == expected {
-            self.spins.fetch_add(1, Ordering::Relaxed);
-            core::hint::spin_loop();
+            guard = self.wait_cond.wait(guard).unwrap();
         }
     }
 
-    fn wake(&self, _word: &AtomicI32, _n: i32) {}
+    fn wake(&self, _word: &AtomicI32, _n: i32) {
+        self.wakes.fetch_add(1, Ordering::Relaxed);
+        let _guard = self.wait_lock.lock().unwrap();
+        self.wait_cond.notify_all();
+    }
 
     fn threaded(&self) -> bool {
         self.inner.threaded()
@@ -268,10 +272,9 @@ impl Lock for RefillEnv {
 /// [`RefillEnv::spins`]) and leaves [`RefillEnv::wakes`] at zero, so this row fails.
 #[test]
 fn stdio_wait_contended_refill_parks_the_waiter() {
-    let state: &'static crate::state::State<RefillEnv> =
-        std::boxed::Box::leak(std::boxed::Box::new(crate::state::State::new(
-            RefillEnv::new(),
-        )));
+    let state: &'static crate::state::State<RefillEnv> = std::boxed::Box::leak(
+        std::boxed::Box::new(crate::state::State::new(RefillEnv::new())),
+    );
     let env = state.env();
     env.inner.add_file(b"/f", b"abcdefgh", 1024);
     let pointer = crate::open::fopen(state, b"/f", b"r").expect("fopen");

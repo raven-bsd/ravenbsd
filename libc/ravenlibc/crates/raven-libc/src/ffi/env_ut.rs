@@ -31,12 +31,15 @@ fn stdio_wait_parks_instead_of_spinning() {
     let spins_before_wake = WAIT_SPINS.load(Ordering::Acquire);
     word.store(0, Ordering::Release);
     ShellEnv.wake(word, 1);
-    waiter.join().expect("waiter thread");
+    assert!(waiter.join().is_ok(), "waiter thread panicked");
     assert_eq!(
         spins_before_wake, 0,
         "contended stdio wait spun {spins_before_wake} times on the owner word instead of parking"
     );
-    assert!(done_rx.try_recv().is_ok(), "wake did not release the waiter");
+    assert!(
+        done_rx.try_recv().is_ok(),
+        "wake did not release the waiter"
+    );
 }
 
 #[test]
