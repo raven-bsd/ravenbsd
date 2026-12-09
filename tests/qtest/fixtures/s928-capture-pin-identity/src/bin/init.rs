@@ -79,7 +79,10 @@ fn fork_thread(entry: extern "C" fn(usize) -> !, arg: usize) -> (Handle, usize, 
     let raw = unsafe { sys::syscall2(PROC_FORK, Handle::SELF_PROC.0 as usize, 0) };
     let child = match Errno::from_ret(raw) {
         Ok(value) => Handle(value as u32),
-        Err(_) => fail("fork"),
+        Err(error) => {
+            println!("s928: fork raw={raw} error={error:?}");
+            fail("fork")
+        }
     };
     if sys::thread_create(child, entry as *const () as usize, stack_top, arg).is_err() {
         fail("fork thread");

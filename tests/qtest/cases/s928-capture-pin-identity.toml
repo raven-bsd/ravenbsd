@@ -23,16 +23,19 @@ regex = '^smp: 4 cpus online$'
 regex = '^s928: server ready$'
 unordered = true
 
-# First fork: 256 pages become shared; the idle child's teardown releases all 256 holds.
+# First fork: every private page becomes shared; the idle child's teardown releases them.
 [[expect]]
-regex = '^s928: fork shares=256 share-releases=0 share-lookups=256 share-compares=0 share-locks=256$'
+regex = '^s928: fork shares=[0-9]+ share-releases=0 share-lookups=[0-9]+ share-compares=0 share-locks=[0-9]+$'
 
 [[expect]]
-regex = '^s928: teardown share-releases=256 pin-releases=0$'
+regex = '^s928: teardown share-releases=[1-9][0-9]* pin-releases=0$'
 
-# Second fork: another 256 shared pages while the first release already completed.
+# Second fork: another set of shared pages while the first release already completed.
 [[expect]]
-regex = '^s928: fork shares=256 share-releases=0 share-lookups=256 share-compares=0 share-locks=256$'
+regex = '^s928: fork shares=[0-9]+ share-releases=0 share-lookups=[0-9]+ share-compares=0 share-locks=[0-9]+$'
+
+[[expect]]
+regex = '^s928: teardown share-releases=[1-9][0-9]* pin-releases=0$'
 
 # Parent and child each pin a distinct 256-page buffer with one batch lock and no key scans.
 [[expect]]

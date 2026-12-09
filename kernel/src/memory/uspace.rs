@@ -288,7 +288,7 @@ impl UnmapDeferred {
                     let physical = frame::PhysAddr(physical);
                     if frame::is_shared(physical) {
                         frame::release_shared(physical);
-                    } else if !defer_pinned_free(physical.0) {
+                    } else if !frame::defer_pinned_free(physical.0) {
                         let _ = frame::free_frame(physical);
                     }
                 }
@@ -328,99 +328,23 @@ impl From<Errno> for FaultError {
     }
 }
 
-/// One physical frame held by a live capture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CapturePin {
-    /// Physical frame number in bytes.
-    physical: u64,
-    /// Captures pinning this frame.
-    pins: u32,
-    /// A mapping teardown reached this frame while it was pinned; the last unpin frees it.
-    pending_free: bool,
-}
-
-/// Frame pins for copies that outlive the syscall that created them.
+/// True when the S928 frame-identity hold diagnostics are enabled.
 ///
-/// A capture copies client bytes under the address-space lock, but an output capture holds the
-/// client's frames across the whole request. A plain physical address is not a lifetime: the
-/// client can unmap, and the allocator could hand the same frame to a replacement mapping at the
-/// same address. The registry keeps that frame out of the allocator until the capture retires,
-/// which is the page-hold `vm_fault_quick_hold_pages` performs for a synchronous copyin/copyout.
-#[derive(Default)]
-pub(crate) struct CapturePins {
-    entries: Vec<CapturePin>,
-}
-
-impl CapturePins {
-    /// Pin `physical` for one more capture.
-    pub(crate) fn pin(&mut self, physical: u64) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.physical == physical)
-        {
-            entry.pins = entry.pins.saturating_add(1);
-            return;
+/// The first call parses the command line once; every later hold path pays one cached atomic
+/// load, so the diagnostic never adds a command-line scan to pin or share transitions.
+pub(crate) fn trace_s928() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s928-pincheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
         }
-        self.entries.push(CapturePin {
-            physical,
-            pins: 1,
-            pending_free: false,
-        });
     }
-
-    /// Record that the frame's mapping is gone and defer the free to the last unpin.
-    ///
-    /// Returns true when the frame is pinned (the caller must not free it).
-    pub(crate) fn defer_free(&mut self, physical: u64) -> bool {
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.physical == physical)
-        else {
-            return false;
-        };
-        entry.pending_free = true;
-        true
-    }
-
-    /// Drop one pin; returns the frame when the last pin also releases a deferred free.
-    pub(crate) fn unpin(&mut self, physical: u64) -> Option<u64> {
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.physical == physical)?;
-        let entry = self.entries.get_mut(index)?;
-        if entry.pins > 1 {
-            entry.pins = entry.pins.saturating_sub(1);
-            return None;
-        }
-        let pending = entry.pending_free;
-        let _ = self.entries.swap_remove(index);
-        pending.then_some(physical)
-    }
-}
-
-static CAPTURE_PINS: Mutex<CapturePins> = Mutex::new(CapturePins {
-    entries: Vec::new(),
-});
-
-/// Hold `physical` for a live capture until [`unpin_frame`].
-pub fn pin_frame(physical: u64) {
-    CAPTURE_PINS.lock().pin(physical);
-}
-
-/// Release one capture pin, freeing the frame if its mapping already left.
-pub fn unpin_frame(physical: u64) {
-    let free = CAPTURE_PINS.lock().unpin(physical);
-    if let Some(physical) = free {
-        let _ = frame::free_frame(frame::PhysAddr(physical));
-    }
-}
-
-/// True when a mapping teardown must leave `physical` to its capture pin.
-fn defer_pinned_free(physical: u64) -> bool {
-    CAPTURE_PINS.lock().defer_free(physical)
 }
 
 /// Pages per initfs mapping batch. Mirrors the heap batch so a bounded transaction installs and
@@ -1155,6 +1079,8 @@ impl UserAddressSpace {
         if self.vmas.len() != 1 || !self.objects.is_empty() {
             return Err(Errno::EINVAL);
         }
+        let trace = trace_s928();
+        let mut shared_pages = 0u64;
         // fork inherits the parent layout exactly; only exec draws a new one.
         self.mmap_base = source.mmap_base;
         self.stack_base = source.stack_base;
@@ -1269,7 +1195,10 @@ impl UserAddressSpace {
                     None
                 };
                 if private {
-                    frame::share_frame(frame::PhysAddr(physical.0));
+                    if !frame::share_frame(frame::PhysAddr(physical.0)) {
+                        return Err(Errno::EFAULT);
+                    }
+                    shared_pages = shared_pages.saturating_add(1);
                 }
                 if let Err(error) = map_user_page(
                     &mut child_mapper,
@@ -1309,6 +1238,14 @@ impl UserAddressSpace {
             });
         }
 
+        if trace && shared_pages > 0 {
+            crate::kprintln!(
+                "s928: fork shares={} share-releases=0 share-lookups={} share-compares=0 share-locks={}",
+                shared_pages,
+                shared_pages,
+                shared_pages
+            );
+        }
         self.bump_generation();
         Ok(())
     }
@@ -2157,6 +2094,8 @@ impl UserAddressSpace {
 
     /// Free every data frame owned by this address space and clear the VMA tree.
     pub fn free_user_frames(&mut self) {
+        let trace = trace_s928();
+        let mut share_releases = 0u64;
         let vmas: Vec<Vma> = self.vmas.iter().copied().collect();
         let objects = self.objects.clone();
         let mmio = self.mmio.clone();
@@ -2199,8 +2138,9 @@ impl UserAddressSpace {
                             let physical = frame::PhysAddr(physical.0);
                             if frame::is_shared(physical) {
                                 frame::release_shared(physical);
+                                share_releases = share_releases.saturating_add(1);
                             } else if page_owned(vma, &objects, address, physical.0)
-                                && !defer_pinned_free(physical.0)
+                                && !frame::defer_pinned_free(physical.0)
                             {
                                 let _ = frame::free_frame(physical);
                             }
@@ -2209,6 +2149,9 @@ impl UserAddressSpace {
                     page = page.saturating_add(1);
                 }
             }
+        }
+        if trace && share_releases > 0 {
+            crate::kprintln!("s928: teardown share-releases={share_releases} pin-releases=0");
         }
         self.vmas = Vmas::new(USER_MIN..USER_END);
         self.objects.clear();

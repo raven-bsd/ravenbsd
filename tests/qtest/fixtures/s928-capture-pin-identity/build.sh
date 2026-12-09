@@ -38,3 +38,5 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$root/$target_dir/$target/release/raven-s928-init" \
     /server="$root/$target_dir/$target/release/raven-s928-server"
+
+rm -f tests/qtest/fixtures/s928-capture-pin-identity/Cargo.lock
