@@ -124,6 +124,8 @@ static DROP_NMI: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX
 static ACK_DELAY_NS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 /// One-shot ack-order injection (`s209-tlb-ack-order`): stall the shooter across the deadline.
 static INJECT_ACK_ORDER: AtomicBool = AtomicBool::new(false);
+/// `s957-tlb-cost` boot flag: emit one delivery/completion row per shootdown.
+static COST_REPORT: AtomicBool = AtomicBool::new(false);
 /// Target acknowledgement delay used by the ack-order injection; well inside the deadline.
 const ACK_ORDER_DELAY_NS: u64 = 20_000_000;
 /// Shooter stall used by the ack-order injection; past the 100 ms diagnostic deadline.
@@ -135,6 +137,7 @@ pub fn set_failure_injection(enabled: bool) {
     INJECT_FAILURE.store(usize::from(enabled), Ordering::Release);
     let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
     INJECT_ACK_ORDER.store(cmdline.flag("s209-tlb-ack-order"), Ordering::Release);
+    COST_REPORT.store(cmdline.flag("s957-tlb-cost"), Ordering::Release);
 }
 
 /// Selftest hook: drop the NMI delivery to `cpu` once, so only the fixed IPI can complete it.
@@ -224,6 +227,8 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     let mut skipped = false;
     let mut ack_order_armed = false;
     let mut targeted_count = 0u64;
+    let mut fixed_ipis = 0u64;
+    let mut nmis = 0u64;
     cpu = 0;
     while cpu < online {
         if targeted.get(cpu).copied().unwrap_or(false) {
@@ -239,9 +244,11 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
                 if !DROP_NMI[cpu].swap(false, Ordering::AcqRel) {
                     ipi::send_tlb(cpu);
                 }
+                nmis = nmis.saturating_add(1);
                 // The fixed IPI stays pending in the target's local APIC while NMI is blocked
                 // or the target is not running, so a lost NMI cannot lose the invalidation.
                 ipi::send_tlb_ipi(cpu);
+                fixed_ipis = fixed_ipis.saturating_add(1);
             }
         }
         cpu = cpu.saturating_add(1);
@@ -318,7 +325,40 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
         cpu = cpu.saturating_add(1);
     }
     ap_start::disable_local_interrupts();
+    if COST_REPORT.load(Ordering::Acquire) {
+        report_cost(
+            known_root,
+            len,
+            targeted_count,
+            fixed_ipis,
+            nmis,
+            all_acked,
+            time::now_ns().saturating_sub(start),
+        );
+    }
     all_acked
+}
+
+/// Emit one guest receipt for the `s957-tlb-cost` measurement row.
+fn report_cost(
+    known_root: bool,
+    len: u64,
+    peers: u64,
+    ipis: u64,
+    nmis: u64,
+    completed: bool,
+    waited_ns: u64,
+) {
+    kprintln!(
+        "s957-tlb-cost: root={} pages={} peers={} ipi={} nmi={} completion={} wait_ns={}",
+        if known_root { "known" } else { "all" },
+        len.div_ceil(4096),
+        peers,
+        ipis,
+        nmis,
+        if completed { "ok" } else { "failed" },
+        waited_ns
+    );
 }
 
 /// Print the bounded diagnostic for a target that has not acknowledged within 100 ms.
