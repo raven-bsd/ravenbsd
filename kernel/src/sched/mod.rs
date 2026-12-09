@@ -173,6 +173,8 @@ impl TerminalSlot {
 static TERMINAL: [TerminalSlot; MAX_CPUS] = [const { TerminalSlot::new() }; MAX_CPUS];
 /// Outstanding captured siblings per quiescing CPU; zero means the process is quiescent.
 static TERMINAL_PENDING: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
+/// Monotonic nanosecond stamp of the last `RLIMIT_CPU` scan (one scan per second).
+static LAST_CPU_SCAN_NS: AtomicU64 = AtomicU64::new(0);
 
 /// Publish that a captured terminal thread has left its CPU.
 fn terminal_switch_out(thread: &Thread, cpu: usize) {
@@ -1097,10 +1099,77 @@ pub fn syscall_return() {
     if current_process_exiting() {
         exit_thread(0);
     }
+    cpu_limit_scan();
     if !sync::preemption_enabled() {
         return;
     }
     preempt_if_needed();
+}
+
+/// Enforce finite `RLIMIT_CPU` values once per second at the syscall user-return boundary.
+///
+/// NetBSD `sys/kern/kern_synch.c::schedcpu` checks every process once a second: over the soft
+/// limit it queues `SIGXCPU` and moves the soft limit forward, and at the hard limit it kills the
+/// process. The scan runs in process context (it allocates and may terminate another process),
+/// never from the timer ISR. Any process's syscall return drives the clock, so a CPU-bound
+/// process is still reaped even when it never makes a syscall itself.
+fn cpu_limit_scan() {
+    use crate::process::status;
+
+    if !INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    let now = time::now_ns();
+    let last = LAST_CPU_SCAN_NS.load(Ordering::Acquire);
+    if now.saturating_sub(last) < 1_000_000_000 {
+        return;
+    }
+    if LAST_CPU_SCAN_NS
+        .compare_exchange(last, now, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let current = current_thread();
+    for process in crate::process::processes() {
+        let (soft, hard) = {
+            let limits = process.limits.lock();
+            match limits.get(status::RLIMIT_CPU) {
+                Some(limit) => (limit.cur, limit.max),
+                None => continue,
+            }
+        };
+        if soft == status::RLIM_INFINITY && hard == status::RLIM_INFINITY {
+            continue;
+        }
+        let used = process
+            .user_ns
+            .load(Ordering::Acquire)
+            .saturating_add(process.system_ns.load(Ordering::Acquire));
+        match status::cpu_limit_action(used, soft, hard) {
+            status::CpuLimitAction::None => {}
+            status::CpuLimitAction::Signal => {
+                // NetBSD raises the soft limit by five seconds after the signal; keep the
+                // hard limit untouched so the next hard crossing still kills.
+                if let Some(limit) = process.limits.lock().get_mut(status::RLIMIT_CPU)
+                    && limit.cur < limit.max
+                {
+                    limit.cur = limit.cur.saturating_add(5);
+                }
+                process.queue_signal(status::SIGXCPU, 0);
+            }
+            status::CpuLimitAction::Kill => {
+                let code = (status::SIGKILL as i32).wrapping_neg();
+                if current
+                    .as_ref()
+                    .is_some_and(|thread| Arc::ptr_eq(&thread.process, &process))
+                {
+                    crate::process::exit_process(code);
+                }
+                let _ = crate::process::terminate(&process, code);
+            }
+        }
+    }
 }
 
 /// Return from a reschedule IPI.

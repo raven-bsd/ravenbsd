@@ -10,7 +10,7 @@
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, map, prot};
-use raven_proc_rlimit::{RESOURCE_COUNT, RESOURCE_CPU, RESOURCE_NOFILE};
+use raven_proc_rlimit::{RESOURCE_COUNT, RESOURCE_CPU, RESOURCE_NOFILE, RESOURCE_VMM};
 use raven_rt::entry;
 use raven_rt::println;
 use raven_rt::proc::{setresgid, setresuid};
@@ -282,7 +282,8 @@ fn main(_args: raven_rt::Args) -> i32 {
 
 fn run() -> Result<(), Errno> {
     let defaults = getrlimit(RESOURCE_CPU)? == [INF, INF]
-        && getrlimit(RESOURCE_NOFILE)? == [256, 256]
+        && getrlimit(RESOURCE_NOFILE)? == [32 * 1024, 32 * 1024]
+        && getrlimit(RESOURCE_VMM)? == [INF, INF]
         && getrlimit(RESOURCE_COUNT) == Err(Errno::EINVAL);
     let root_raise_cpu =
         setrlimit(RESOURCE_CPU, 1, 2).is_ok() && getrlimit(RESOURCE_CPU)? == [1, 2];

@@ -106,8 +106,8 @@ pub const fn is_stop_signal(signo: u32) -> bool {
     matches!(signo, SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU)
 }
 
-/// Number of supported rlimit resources.
-pub const RLIMIT_COUNT: usize = 16;
+/// Number of supported rlimit resources (`RLIM_NLIMITS`, FreeBSD `sys/sys/resource.h`).
+pub const RLIMIT_COUNT: usize = 17;
 /// CPU time in seconds.
 pub const RLIMIT_CPU: usize = 0;
 /// Largest file size.
@@ -126,10 +126,65 @@ pub const RLIMIT_MEMLOCK: usize = 6;
 pub const RLIMIT_NPROC: usize = 7;
 /// Open file descriptors.
 pub const RLIMIT_NOFILE: usize = 8;
-/// Address-space size.
-pub const RLIMIT_AS: usize = 9;
+/// Socket buffer size (FreeBSD `RLIMIT_SBSIZE`, Ravenlibc value 9).
+pub const RLIMIT_SBSIZE: usize = 9;
+/// Virtual process size, including `mmap` (FreeBSD `RLIMIT_VMEM`, Ravenlibc value 10).
+pub const RLIMIT_VMEM: usize = 10;
+/// The standard name for [`RLIMIT_VMEM`].
+pub const RLIMIT_AS: usize = RLIMIT_VMEM;
+/// Pseudo-terminals.
+pub const RLIMIT_NPTS: usize = 11;
+/// Swap used.
+pub const RLIMIT_SWAP: usize = 12;
+/// Kqueues allocated.
+pub const RLIMIT_KQUEUES: usize = 13;
+/// Process-shared umtx.
+pub const RLIMIT_UMTXP: usize = 14;
+/// Pipes/FIFOs buffers.
+pub const RLIMIT_PIPEBUF: usize = 15;
+/// Virtual machines.
+pub const RLIMIT_VMM: usize = 16;
 /// Infinite limit value.
 pub const RLIM_INFINITY: u64 = u64::MAX;
+
+/// What a finite CPU limit requires at the next check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuLimitAction {
+    /// Still inside the soft limit.
+    None,
+    /// The soft limit was crossed: queue `SIGXCPU` and move the soft limit forward.
+    Signal,
+    /// The hard limit was reached: terminate with `SIGKILL`.
+    Kill,
+}
+
+/// Classify the CPU time used against a `[soft, hard]` second pair.
+///
+/// The donor rule (NetBSD `sys/kern/kern_synch.c`, FreeBSD `kern_resource.c::lim_cb`) checks the
+/// hard limit first, so `soft == hard` terminates rather than signalling. `RLIM_INFINITY` is the
+/// unlimited value; `used_ns` is the process's accumulated user plus system time.
+#[must_use]
+pub const fn cpu_limit_action(used_ns: u64, soft_sec: u64, hard_sec: u64) -> CpuLimitAction {
+    if hard_sec != RLIM_INFINITY && used_ns >= hard_sec.saturating_mul(1_000_000_000) {
+        return CpuLimitAction::Kill;
+    }
+    if soft_sec != RLIM_INFINITY && used_ns >= soft_sec.saturating_mul(1_000_000_000) {
+        return CpuLimitAction::Signal;
+    }
+    CpuLimitAction::None
+}
+
+/// True when `len` more bytes fit under a finite address-space limit.
+///
+/// Port of the NetBSD `sys/uvm/uvm_mmap.c` admission rule: reject when the current mapped size
+/// plus the requested length exceeds the soft `RLIMIT_AS` value. `RLIM_INFINITY` admits.
+#[must_use]
+pub const fn address_space_admits(limit: u64, mapped: u64, len: u64) -> bool {
+    if limit == RLIM_INFINITY {
+        return true;
+    }
+    mapped.saturating_add(len) <= limit
+}
 
 /// One soft/hard resource limit pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +224,7 @@ pub const fn default_limits() -> [Rlimit; RLIMIT_COUNT] {
         Rlimit::new(64 * 1024, 64 * 1024),
         Rlimit::new(1024, 1024),
         Rlimit::new(32 * 1024, 32 * 1024),
+        INF,
         INF,
         INF,
         INF,

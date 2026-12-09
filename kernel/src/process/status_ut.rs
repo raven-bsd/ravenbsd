@@ -111,14 +111,63 @@ fn rlimits_validate_and_default() {
 
 #[test]
 fn rlimit_numbers_match_the_freebsd_donor() {
-    // FreeBSD sys/sys/resource.h: MEMLOCK 6, NPROC 7, NOFILE 8.
+    // FreeBSD sys/sys/resource.h and Ravenlibc's generated resource constants: the public
+    // table has 17 slots, SBSIZE is 9, VMEM/AS is 10 and VMM is 16.
+    assert_eq!(RLIMIT_COUNT, 17);
     assert_eq!(RLIMIT_MEMLOCK, 6);
     assert_eq!(RLIMIT_NPROC, 7);
     assert_eq!(RLIMIT_NOFILE, 8);
+    assert_eq!(RLIMIT_SBSIZE, 9);
+    assert_eq!(RLIMIT_VMEM, 10);
+    assert_eq!(RLIMIT_AS, RLIMIT_VMEM);
+    assert_eq!(RLIMIT_NPTS, 11);
+    assert_eq!(RLIMIT_SWAP, 12);
+    assert_eq!(RLIMIT_KQUEUES, 13);
+    assert_eq!(RLIMIT_UMTXP, 14);
+    assert_eq!(RLIMIT_PIPEBUF, 15);
+    assert_eq!(RLIMIT_VMM, 16);
     let limits = default_limits();
     assert_eq!(limits[RLIMIT_MEMLOCK], Rlimit::new(64 * 1024, 64 * 1024));
     assert_eq!(limits[RLIMIT_NPROC], Rlimit::new(1024, 1024));
     assert_eq!(limits[RLIMIT_NOFILE], Rlimit::new(32 * 1024, 32 * 1024));
+    assert_eq!(
+        limits[RLIMIT_SBSIZE],
+        Rlimit::new(RLIM_INFINITY, RLIM_INFINITY)
+    );
+    assert_eq!(limits[RLIMIT_AS], Rlimit::new(RLIM_INFINITY, RLIM_INFINITY));
+    assert_eq!(
+        limits[RLIMIT_VMM],
+        Rlimit::new(RLIM_INFINITY, RLIM_INFINITY)
+    );
+}
+
+#[test]
+fn cpu_limit_uses_the_soft_and_hard_seconds() {
+    let ns = 1_000_000_000u64;
+    assert_eq!(cpu_limit_action(0, 1, 2), CpuLimitAction::None);
+    assert_eq!(cpu_limit_action(ns - 1, 1, 2), CpuLimitAction::None);
+    assert_eq!(cpu_limit_action(ns, 1, 2), CpuLimitAction::Signal);
+    assert_eq!(cpu_limit_action(2 * ns, 1, 2), CpuLimitAction::Kill);
+    // A soft limit equal to the hard limit terminates; the hard check runs first.
+    assert_eq!(cpu_limit_action(ns, 1, 1), CpuLimitAction::Kill);
+    // RLIM_INFINITY disables the corresponding check.
+    assert_eq!(
+        cpu_limit_action(u64::MAX, RLIM_INFINITY, RLIM_INFINITY),
+        CpuLimitAction::None
+    );
+    assert_eq!(
+        cpu_limit_action(ns, 1, RLIM_INFINITY),
+        CpuLimitAction::Signal
+    );
+}
+
+#[test]
+fn address_space_admission_matches_the_donor_boundary() {
+    assert!(address_space_admits(RLIM_INFINITY, u64::MAX, 4096));
+    assert!(address_space_admits(8192, 4096, 4096));
+    assert!(!address_space_admits(8192, 4096, 8192));
+    assert!(!address_space_admits(4096, 4096, 1));
+    assert!(address_space_admits(4096, 0, 4096));
 }
 
 #[test]

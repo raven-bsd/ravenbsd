@@ -4957,12 +4957,12 @@ const _: () = {
     assert!(PAGE == 4096);
     assert!(USER_STACK_SIZE == 256 * 1024);
     // S192: `new_empty_process` builds `Process` as a stack temporary on the syscall-entry
-    // stack. The boxed `CaptureSlots` keeps the value at 1520 bytes; inlining the 1056-byte
-    // slot bitmap takes it to 2568 and enlarges the create frame towards the guard. FreeBSD
-    // keeps this state in the heap-allocated `struct proc` (`proc_alloc`), so pin the bound at
-    // compile time as well as in the spawn-loop qtest.
+    // stack. The boxed `CaptureSlots` keeps the value at 1552 bytes after S923 adds the 17th
+    // rlimit slot; inlining the 1056-byte slot bitmap takes it to 2568 and enlarges the create
+    // frame towards the guard. FreeBSD keeps this state in the heap-allocated `struct proc`
+    // (`proc_alloc`), so pin the bound at compile time as well as in the spawn-loop qtest.
     const _: () = {
-        assert!(core::mem::size_of::<Process>() <= 1536);
+        assert!(core::mem::size_of::<Process>() <= 1552);
     };
 };
 
