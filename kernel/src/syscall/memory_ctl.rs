@@ -70,11 +70,20 @@ pub fn memobj_create(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let paged = flags & memobj::PAGER != 0;
+    let trace = trace_s927();
+    let heap_before = if trace {
+        crate::memory::heap::stats().0
+    } else {
+        0
+    };
     let object = if paged {
         MemObject::new_paged(len / PAGE_SIZE, &caller)?
     } else {
         MemObject::new(len / PAGE_SIZE)?
     };
+    if trace {
+        trace_s927_create(&object, paged, heap_before);
+    }
     let rights = Rights::READ
         .union(Rights::WRITE)
         .union(Rights::MAP)
@@ -120,6 +129,14 @@ pub fn pager_supply(frame: &SyscallFrame) -> Result<usize, Errno> {
     let source = UserSlice::new(frame.rdx, data_len as u64)?;
     copy_from_user(&mut buffer, source)?;
     object.supply_page(offset / PAGE_SIZE, &buffer)?;
+    if trace_s927() {
+        crate::kprintln!(
+            "s927: supply page={} pager-records={} pager-bytes={}",
+            offset / PAGE_SIZE,
+            object.pager_records(),
+            object.pager_bytes()
+        );
+    }
     Ok(0)
 }
 
@@ -660,6 +677,31 @@ fn mapping_ceiling(protection: u8, exec_authorized: bool) -> u8 {
         max |= prot::EXEC as u8;
     }
     max
+}
+
+/// True when the S927 constructor-footprint diagnostics are enabled (`s927-pagercheck`).
+fn trace_s927() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s927-pagercheck")
+}
+
+/// Print the constructor footprint of a freshly created memory object.
+///
+/// S927 evidence: an ordinary object must carry no pager record, and a lazy pager object must not
+/// build a resident record or a frame slot for every page before first touch.
+fn trace_s927_create(object: &MemObject, paged: bool, heap_before: usize) {
+    let heap_after = crate::memory::heap::stats().0;
+    crate::kprintln!(
+        "s927: create paged={} pages={} pager-records={} pager-bytes={} frame-slots={} frame-slot-bytes={} heap-allocated-bytes={}",
+        paged as u8,
+        object.len() / PAGE_SIZE,
+        object.pager_records(),
+        object.pager_bytes(),
+        object.frame_slots(),
+        object.frame_slot_bytes(),
+        heap_after.saturating_sub(heap_before)
+    );
 }
 
 fn validate_range(addr: u64, len: u64) -> Result<(), Errno> {

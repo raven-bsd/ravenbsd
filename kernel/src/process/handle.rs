@@ -478,6 +478,27 @@ impl MemObject {
         self.state.lock().pages.in_flight()
     }
 
+    /// Resident pager page records held by this object (S927 constructor-footprint evidence).
+    pub fn pager_records(&self) -> usize {
+        self.state.lock().pages.records()
+    }
+
+    /// Heap bytes held by the resident pager page records (S927 evidence).
+    pub fn pager_bytes(&self) -> usize {
+        self.state.lock().pages.heap_bytes()
+    }
+
+    /// Frame slots held by this object (S927 evidence).
+    pub fn frame_slots(&self) -> usize {
+        self.state.lock().frames.len()
+    }
+
+    /// Heap bytes held by the frame-slot storage (S927 evidence).
+    pub fn frame_slot_bytes(&self) -> usize {
+        let state = self.state.lock();
+        state.frames.capacity() * core::mem::size_of::<Option<u64>>()
+    }
+
     /// Page wait queue (the kernel's pager service publishes under it).
     pub fn page_waiters(&self) -> &crate::sched::wait::WaitQueue {
         &self.waiters

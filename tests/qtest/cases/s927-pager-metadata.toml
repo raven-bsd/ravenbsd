@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S927 separates plain frame storage from pager metadata. One guest run creates an ordinary 4 MiB
+# eager object and an untouched 1 GiB lazy pager object and reports the constructor footprint.
+#
+# R01/R02: the ordinary object carries no pager record; the lazy 1 GiB object holds no resident
+# record and no frame slot before first touch (262,144 pages must not build a dense array). The
+# 1 GiB lazy object allocates no data frame, so the row is bounded.
+# R04: the supplied pages map with their supplied bytes, the eager frames are released, and the
+# process exits with no live pager object.
+
+name = "s927-pager-metadata"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s927-pager-metadata/build.sh"]
+initfs = "build/fixtures/s927-pager-metadata/s927-pager-metadata.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s17-pagecheck s927-pagercheck"
+# One vCPU keeps the frame census around the eager allocation/release deterministic; `max` supplies
+# RDRAND for the boot entropy policy.
+qemu_extra = ["-cpu", "max", "-smp", "1"]
+expect_exit = "success"
+
+# R02: an ordinary 4 MiB object is plain frame storage only: 1024 dense frame slots, no pager record.
+[[expect]]
+regex = '^s927: create paged=0 pages=1024 pager-records=0 pager-bytes=0 frame-slots=1024 frame-slot-bytes=[0-9]{4,6} heap-allocated-bytes=[0-9]{1,6}$'
+
+[[expect]]
+regex = '^s927: eager ok pages=1024 allocated=[0-9]+ free-before=[0-9]+ free-after=[0-9]+$'
+
+# R01/R02: a 262,144-page lazy object builds no resident record and no frame slot before first touch.
+[[expect]]
+regex = '^s927: create paged=1 pages=262144 pager-records=0 pager-bytes=0 frame-slots=0 frame-slot-bytes=0 heap-allocated-bytes=[0-9]{1,4}$'
+
+[[expect]]
+regex = '^s927: lazy ok pages=262144 free-before=[0-9]+ free-after=[0-9]+$'
+
+# R02: resident records exist only for the two supplied pages.
+[[expect]]
+regex = '^s927: supply page=0 pager-records=1 pager-bytes=[0-9]{1,5}$'
+
+[[expect]]
+regex = '^s927: supply page=1 pager-records=2 pager-bytes=[0-9]{1,5}$'
+
+[[expect]]
+regex = '^s927: supply ok pages=2 data=ok$'
+
+[[expect]]
+regex = '^s927: release ok$'
+
+[[expect]]
+regex = '^s17: exit /init pager_objects=0$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s927: failed'

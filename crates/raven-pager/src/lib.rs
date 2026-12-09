@@ -193,6 +193,16 @@ impl PagerObject {
         self.pages.is_empty()
     }
 
+    /// Resident page records held by this object (S927 constructor-footprint evidence).
+    pub fn records(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Heap bytes held by the resident page records (S927 constructor-footprint evidence).
+    pub fn heap_bytes(&self) -> usize {
+        self.pages.capacity() * core::mem::size_of::<PageRecord>()
+    }
+
     /// State of `page`, or `None` for an out-of-range index.
     pub fn state(&self, page: usize) -> Option<PageState> {
         self.pages.get(page).map(|record| record.state)

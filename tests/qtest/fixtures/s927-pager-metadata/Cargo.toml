@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S927 pager-metadata fixture. The kernel reports the constructor footprint of an
+# ordinary eager object and of an untouched 1 GiB lazy pager object, and the fixture proves the
+# eager frames are released and the supplied lazy pages map with their supplied bytes.
+[workspace]
+
+[package]
+name = "raven-s927-pager-metadata"
+version = "0.1.0"
+description = "S927 plain frame storage versus pager metadata fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s927-pager-metadata-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

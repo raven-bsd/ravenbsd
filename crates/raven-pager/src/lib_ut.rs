@@ -23,6 +23,39 @@ fn new_object_is_all_absent() {
     assert!(PagerObject::new(0).is_none());
 }
 
+/// S927-R01: a 1 GiB lazy object (262,144 pages) must not build a resident record per page
+/// before first touch. The constructor allocates no record storage at all.
+#[test]
+fn lazy_one_gib_object_builds_no_resident_records() {
+    let object = PagerObject::new(262_144).expect("object");
+    assert_eq!(object.len(), 262_144);
+    assert_eq!(
+        (object.records(), object.heap_bytes()),
+        (0, 0),
+        "an untouched lazy object must index no resident pages and allocate no record storage"
+    );
+}
+
+/// S927-R01/R02: resident records exist only for touched pages, so the record array is bounded by
+/// the pages that actually hold state, not by the object size.
+#[test]
+fn resident_records_exist_only_for_touched_pages() {
+    let mut object = PagerObject::new(262_144).expect("object");
+    assert_eq!(object.begin_page_in(262_143), PageIn::Send);
+    assert_eq!(object.records(), 1);
+    let one = object.heap_bytes();
+    assert!(one >= core::mem::size_of::<PageRecord>());
+    assert!(
+        one <= 4 * core::mem::size_of::<PageRecord>(),
+        "one resident record must not cost a dense array"
+    );
+    assert_eq!(object.state(131_072), Some(PageState::Absent));
+    assert_eq!(object.begin_page_in(0), PageIn::Send);
+    assert_eq!(object.records(), 2);
+    assert!(object.supply(0));
+    assert_eq!(object.state(0), Some(PageState::Present));
+}
+
 #[test]
 fn first_fault_owns_the_request_and_later_faults_wait() {
     let mut object = PagerObject::new(1).expect("object");
