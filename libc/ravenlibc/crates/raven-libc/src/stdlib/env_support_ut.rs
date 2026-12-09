@@ -11,7 +11,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_char;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::alloc::System;
 use std::sync::mpsc;
@@ -28,6 +28,14 @@ const BASE: usize = 8;
 /// The exact allocation size the next environment mutation must reject; zero is disarmed.
 static FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
 
+/// Blocks currently allocated through this global allocator. A failed mutation must restore
+/// this to its pre-transaction value.
+static LIVE: AtomicIsize = AtomicIsize::new(0);
+
+fn live_blocks() -> isize {
+    LIVE.load(Ordering::Acquire)
+}
+
 /// The injecting allocator: one armed exact-size request returns null, everything else is the
 /// system allocator. It makes the `try_reserve` paths fail deterministically instead of waiting
 /// for real memory exhaustion.
@@ -41,7 +49,11 @@ unsafe impl GlobalAlloc for FailAllocator {
             return core::ptr::null_mut();
         }
         // SAFETY: the caller passes a layout valid for the system allocator.
-        unsafe { System.alloc(layout) }
+        let pointer = unsafe { System.alloc(layout) };
+        if !pointer.is_null() {
+            LIVE.fetch_add(1, Ordering::AcqRel);
+        }
+        pointer
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -49,19 +61,25 @@ unsafe impl GlobalAlloc for FailAllocator {
             return core::ptr::null_mut();
         }
         // SAFETY: the caller passes a layout valid for the system allocator.
-        unsafe { System.alloc_zeroed(layout) }
+        let pointer = unsafe { System.alloc_zeroed(layout) };
+        if !pointer.is_null() {
+            LIVE.fetch_add(1, Ordering::AcqRel);
+        }
+        pointer
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         // SAFETY: the pointer and layout came from the system allocator above.
         unsafe { System.dealloc(pointer, layout) }
+        LIVE.fetch_sub(1, Ordering::AcqRel);
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if armed(new_size) {
             return core::ptr::null_mut();
         }
-        // SAFETY: the pointer, layout and size follow the system allocator contract.
+        // SAFETY: the pointer, layout and size follow the system allocator contract. A
+        // successful realloc keeps one live block; a failed one keeps the old block.
         unsafe { System.realloc(pointer, layout, new_size) }
     }
 }
@@ -234,6 +252,44 @@ fn c_array(fake: &FakeEnv, entries: &[&'static [u8]]) -> *mut *mut c_char {
     array
 }
 
+/// Run the real `setenv` publication path under the fake platform lock.
+fn set(
+    fake: &FakeEnv,
+    state: &mut EnvState,
+    name: &[u8],
+    value: &[u8],
+    overwrite: bool,
+) -> Result<(), Errno> {
+    fake.lock();
+    let result = set_with(fake, state, name, value, overwrite);
+    fake.unlock();
+    result
+}
+
+/// Run the real `unsetenv` publication path under the fake platform lock.
+fn unset(fake: &FakeEnv, state: &mut EnvState, name: &[u8]) -> Result<(), Errno> {
+    fake.lock();
+    let result = unset_with(fake, state, name);
+    fake.unlock();
+    result
+}
+
+/// Run the real `clearenv` publication path under the fake platform lock.
+fn clear(fake: &FakeEnv, state: &mut EnvState) -> Result<(), Errno> {
+    fake.lock();
+    let result = clear_with(fake, state);
+    fake.unlock();
+    result
+}
+
+/// Run the real `putenv` publication path under the fake platform lock.
+fn put(fake: &FakeEnv, state: &mut EnvState, text: &'static [u8]) -> Result<(), Errno> {
+    fake.lock();
+    let result = put_with(fake, state, text.as_ptr().cast::<c_char>().cast_mut());
+    fake.unlock();
+    result
+}
+
 #[test]
 fn concurrent_first_getenv_is_sound() {
     let fake = FakeEnv::new();
@@ -333,6 +389,150 @@ fn setenv_publication_is_atomic() {
     assert_eq!(held, b"caller");
 }
 
+#[test]
+fn env_retention_noop_does_not_copy_or_publish() {
+    let fake = FakeEnv::new();
+    let mut state = EnvState::new();
+    let names = seed(&fake, &mut state);
+    let published = fake.published.load(Ordering::Acquire);
+    let released = fake.released().len();
+    let live = live_blocks();
+
+    set(&fake, &mut state, names[0].as_bytes(), b"0", false).expect("overwrite=0");
+    set(&fake, &mut state, names[0].as_bytes(), b"0", true).expect("identical value");
+    unset(&fake, &mut state, b"MISSING").expect("remove missing name");
+
+    assert_eq!(
+        fake.published.load(Ordering::Acquire),
+        published,
+        "a no-op must not publish a new array"
+    );
+    assert_eq!(fake.released().len(), released, "a no-op released an array");
+    assert_eq!(live_blocks(), live, "a no-op retained an allocation");
+    assert_eq!(get_with(&fake, names[0].as_bytes()), Some(b"0".as_slice()));
+}
+
+#[test]
+fn env_retention_clear_empty_does_not_publish() {
+    let fake = FakeEnv::new();
+    let mut state = EnvState::new();
+    let published = fake.published.load(Ordering::Acquire);
+    clear(&fake, &mut state).expect("empty clear");
+    assert_eq!(fake.published.load(Ordering::Acquire), published);
+    assert!(fake.released().is_empty());
+}
+
+#[test]
+fn env_retention_replace_reuses_owned_entry() {
+    let fake = FakeEnv::new();
+    let mut state = EnvState::new();
+    set(&fake, &mut state, b"A", b"first", true).expect("seed");
+    let published = fake.published.load(Ordering::Acquire);
+    let index = state
+        .table
+        .as_slice()
+        .iter()
+        .position(|entry| parts(entry).is_some_and(|(name, _)| name == b"A"))
+        .expect("A entry");
+    let entry = state.table.as_slice().get(index).copied().expect("entry");
+    let released = fake.released().len();
+    let live = live_blocks();
+
+    set(&fake, &mut state, b"A", b"tiny", true).expect("reuse");
+
+    assert_eq!(get_with(&fake, b"A"), Some(b"tiny".as_slice()));
+    assert_eq!(
+        fake.published.load(Ordering::Acquire),
+        published,
+        "an in-place replacement must not publish another array"
+    );
+    assert_eq!(
+        state
+            .table
+            .as_slice()
+            .get(index)
+            .copied()
+            .map(|e| e.as_ptr()),
+        Some(entry.as_ptr()),
+        "reuse must keep the entry allocation, not retain a second string"
+    );
+    assert_eq!(fake.released().len(), released, "reuse released an array");
+    assert_eq!(live_blocks(), live, "reuse retained an allocation");
+
+    set(&fake, &mut state, b"A", b"small", true).expect("reuse within capacity");
+    assert_eq!(get_with(&fake, b"A"), Some(b"small".as_slice()));
+    assert_eq!(
+        state
+            .table
+            .as_slice()
+            .get(index)
+            .copied()
+            .map(|e| e.as_ptr()),
+        Some(entry.as_ptr()),
+        "a later reuse within capacity must keep the same allocation"
+    );
+}
+
+#[test]
+fn env_retention_add_and_remove_publish() {
+    let fake = FakeEnv::new();
+    let mut state = EnvState::new();
+    set(&fake, &mut state, b"A", b"1", true).expect("seed A");
+    let first = fake.published.load(Ordering::Acquire);
+
+    set(&fake, &mut state, b"B", b"2", true).expect("add B");
+    let second = fake.published.load(Ordering::Acquire);
+    assert_ne!(first, second, "an added entry needs a new array");
+    assert!(
+        fake.released().contains(&(first as usize)),
+        "the replaced array must be released after publication"
+    );
+
+    unset(&fake, &mut state, b"A").expect("remove A");
+    assert_ne!(fake.published.load(Ordering::Acquire), second);
+    assert_eq!(get_with(&fake, b"A"), None);
+    assert_eq!(get_with(&fake, b"B"), Some(b"2".as_slice()));
+
+    clear(&fake, &mut state).expect("clear");
+    assert_eq!(get_with(&fake, b"B"), None);
+}
+
+#[test]
+fn env_retention_putenv_alias_and_noop() {
+    let fake = FakeEnv::new();
+    let mut state = EnvState::new();
+    set(&fake, &mut state, b"A", b"1", true).expect("seed");
+
+    let text = leak(b"A=caller\0");
+    put(&fake, &mut state, text).expect("putenv alias");
+    assert_eq!(get_with(&fake, b"A"), Some(b"caller".as_slice()));
+    assert!(
+        state
+            .table
+            .as_slice()
+            .iter()
+            .any(|entry| entry.as_ptr() == text.as_ptr()),
+        "putenv must keep the caller's slice"
+    );
+    let published = fake.published.load(Ordering::Acquire);
+
+    put(&fake, &mut state, text).expect("same pointer");
+    assert_eq!(
+        fake.published.load(Ordering::Acquire),
+        published,
+        "storing the same putenv pointer must not republish"
+    );
+
+    let missing = leak(b"MISSING\0");
+    put(&fake, &mut state, missing).expect("remove missing");
+    assert_eq!(
+        fake.published.load(Ordering::Acquire),
+        published,
+        "removing a missing name must not republish"
+    );
+    assert_eq!(get_with(&fake, b"A"), Some(b"caller".as_slice()));
+}
+
 /// The bytes `make_entry` allocates for `"name=value\0"`.
 const fn entry_bytes(name: &[u8], value: &[u8]) -> usize {
     name.len() + value.len() + 2
@@ -342,18 +542,16 @@ fn seed(fake: &FakeEnv, state: &mut EnvState) -> Vec<String> {
     let mut names = Vec::new();
     for index in 0..BASE {
         let name = format!("S889_{index}");
-        mutate_with(fake, state, |table| {
-            table.setenv(name.as_bytes(), b"0", true)
-        })
-        .expect("seed");
+        set(fake, state, name.as_bytes(), b"0", true).expect("seed");
         names.push(name);
     }
     names
 }
 
-/// S889-R03 (RL-07): every allocation in the mutation path — the table copy, the entry string,
-/// the table growth and the final pointer array — fails with `ENOMEM`, leaves the previous
-/// environment and its table visible, and a retry succeeds.
+/// S889-R03 (RL-07): every allocation in the mutation path — the staged entry string, the
+/// table copy, the table growth and the final pointer array — fails with `ENOMEM`, leaves the
+/// previous environment and its table visible, retains no partial allocation, and a retry
+/// succeeds.
 #[test]
 fn publication_failure_preserves_old_environment() {
     let fake = FakeEnv::new();
@@ -363,21 +561,21 @@ fn publication_failure_preserves_old_environment() {
     let old_value = get_with(&fake, b"S889_0");
 
     let cases = [
-        (BASE * SLOT, "table copy"),
         (entry_bytes(b"S889_NEW", b"v"), "entry string"),
+        (BASE * SLOT, "table copy"),
         (2 * BASE * SLOT, "table growth"),
     ];
     for (size, what) in cases {
+        let live = live_blocks();
         arm(size);
-        let failed = mutate_with(&fake, &mut state, |table| {
-            table.setenv(b"S889_NEW", b"v", true)
-        });
+        let failed = set(&fake, &mut state, b"S889_NEW", b"v", true);
         disarm();
         assert_eq!(
             failed,
             Err(errno(raven_libc_abi::errno::ENOMEM)),
             "{what} failure"
         );
+        assert_eq!(live_blocks(), live, "{what} failure retained an allocation");
         assert_eq!(
             fake.published.load(Ordering::Acquire),
             published,
@@ -387,19 +585,20 @@ fn publication_failure_preserves_old_environment() {
         assert_eq!(get_with(&fake, b"S889_0"), old_value, "{what} failure");
     }
 
+    let live = live_blocks();
     fake.fail_alloc.store(true, Ordering::Release);
-    let failed = mutate_with(&fake, &mut state, |table| {
-        table.setenv(b"S889_NEW", b"v", true)
-    });
+    let failed = set(&fake, &mut state, b"S889_NEW", b"v", true);
     fake.fail_alloc.store(false, Ordering::Release);
     assert_eq!(failed, Err(errno(raven_libc_abi::errno::ENOMEM)));
+    assert_eq!(
+        live_blocks(),
+        live,
+        "array failure retained the staged entry"
+    );
     assert_eq!(fake.published.load(Ordering::Acquire), published);
     assert_eq!(get_with(&fake, b"S889_NEW"), None);
 
-    mutate_with(&fake, &mut state, |table| {
-        table.setenv(b"S889_NEW", b"v", true)
-    })
-    .expect("retry after the injected failures");
+    set(&fake, &mut state, b"S889_NEW", b"v", true).expect("retry after the injected failures");
     assert_eq!(get_with(&fake, b"S889_NEW"), Some(b"v".as_slice()));
     for name in &names {
         assert_eq!(
