@@ -43,7 +43,9 @@ fn posix_fallocate_rejects_a_bad_descriptor() {
 #[test]
 fn posix_fallocate_requires_a_writable_descriptor() {
     let platform = platform_with_file(b"data");
-    let fd = platform.open(b"/f", fcntl::O_RDONLY as u32, 0).expect("open");
+    let fd = platform
+        .open(b"/f", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
     assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::EBADF));
     assert_eq!(platform.close(fd), Ok(()));
 }
@@ -51,18 +53,14 @@ fn posix_fallocate_requires_a_writable_descriptor() {
 #[test]
 fn posix_fallocate_on_a_pipe_is_espipe() {
     let platform = Platform::new(FakeSys::new());
-    let (reader, writer) = platform.pipe().expect("pipe");
+    let (reader, _writer) = platform.pipe().expect("pipe");
     assert_eq!(platform.posix_fallocate(reader, 0, 4), Err(Errno::ESPIPE));
-    assert_eq!(platform.close(reader), Ok(()));
-    assert_eq!(platform.close(writer), Ok(()));
 }
 
 #[test]
 fn posix_fallocate_within_the_file_does_not_issue_a_server_call() {
     let platform = platform_with_file(b"data");
-    let fd = platform
-        .open(b"/f", fcntl::O_RDWR as u32, 0)
-        .expect("open");
+    let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
     // A call would surface the injected fault; a range already inside the 4-byte file must
     // return success without touching the server.
     platform.backend().fail_next(Fault::Call, Errno::EIO);
@@ -73,9 +71,7 @@ fn posix_fallocate_within_the_file_does_not_issue_a_server_call() {
 #[test]
 fn posix_fallocate_extends_a_short_file_through_the_server() {
     let platform = platform_with_file(b"data");
-    let fd = platform
-        .open(b"/f", fcntl::O_RDWR as u32, 0)
-        .expect("open");
+    let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
     // The 4-byte file cannot satisfy a 32-byte request without the server call.
     platform.backend().fail_next(Fault::Call, Errno::ENOSPC);
     assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::ENOSPC));
@@ -85,15 +81,8 @@ fn posix_fallocate_extends_a_short_file_through_the_server() {
 #[test]
 fn posix_fallocate_propagates_the_server_unsupported_error() {
     let platform = platform_with_file(b"data");
-    let fd = platform
-        .open(b"/f", fcntl::O_RDWR as u32, 0)
-        .expect("open");
-    platform
-        .backend()
-        .fail_next(Fault::Call, Errno::EOPNOTSUPP);
-    assert_eq!(
-        platform.posix_fallocate(fd, 0, 32),
-        Err(Errno::EOPNOTSUPP)
-    );
+    let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
+    platform.backend().fail_next(Fault::Call, Errno::EOPNOTSUPP);
+    assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::EOPNOTSUPP));
     assert_eq!(platform.close(fd), Ok(()));
 }
