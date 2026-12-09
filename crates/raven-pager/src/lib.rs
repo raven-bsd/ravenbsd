@@ -266,17 +266,12 @@ impl PagerObject {
     /// The result belongs to the joined operation, so a retry that started after the join (and
     /// even completed) cannot change what this waiter observes.
     pub fn observe_page_out(&mut self, page: usize, generation: u64) -> Option<bool> {
-        let record = self.pages.get_mut(page)?;
-        if record.state == PageState::Writing && record.write_generation == generation {
+        if self.page_out_pending(page, generation) {
             return None;
         }
-        let index = record
-            .write_results
-            .iter()
-            .position(|result| result.generation == generation)?;
-        let failed = record.write_results[index].failed;
-        record.release_write(generation);
-        Some(failed)
+        self.pages
+            .get(page)
+            .map(|record| record.write_failed || record.state == PageState::Failed)
     }
 
     /// Release a join without observing its result (a waiter that exits or is cancelled).
