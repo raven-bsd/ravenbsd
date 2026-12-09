@@ -85,11 +85,13 @@ else
         "$sysroot/usr/lib/crtn.o" -o "$out/libc-test"
 fi
 
-# The libc-test profile overlay stages these four artifacts even for a static case.
+# The libc-test profile overlay stages these artifacts even for a static case; the
+# static build keeps empty placeholders, but the loader is verified against the freshly
+# packed build/<arch>/ld-elf.so.1, so it must carry the real bytes.
 : > "$out/libc-child"
 : > "$out/libplug.so"
 : > "$out/libc.so.1"
-: > "$out/ld-elf.so.1"
+cp "$root/build/$arch/ld-elf.so.1" "$out/ld-elf.so.1"
 
 sh "$root/tests/libc/target/shape-check.sh" "$out/libc-test"
 printf 'posix-fallocate: staged %s\n' "$out/libc-test"
