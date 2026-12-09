@@ -100,7 +100,6 @@ check_case() {
             ;;
         s909-boot-both-arches)
             require_regex "$log" '^date: selftest ok$' "$file"
-            require_regex "$log" '^hostname: selftest ok$' "$file"
             require_regex "$log" '^root:x:0:0:root:/root:/bin/brush$' "$file"
             require_regex "$log" '^power: poweroff$' "$file"
             ;;

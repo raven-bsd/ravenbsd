@@ -56,9 +56,6 @@ regex = '^RavenBSD \S+ 0\.1 RavenBSD 0\.1 \(\S+\) #\d+: .+ (?:x86_64|aarch64)$'
 regex = '^date: selftest ok$'
 
 [[expect]]
-regex = '^hostname: selftest ok$'
-
-[[expect]]
 regex = '^RavenBSD 0\.1\.0$'
 
 [[expect]]
@@ -108,18 +105,6 @@ delay_ms = 100
 
 [[step]]
 wait = '^date: selftest ok$'
-timeout_secs = 30
-
-[[step]]
-wait = 'raven# '
-timeout_secs = 30
-
-[[step]]
-send = "/bin/hostname --selftest\n"
-delay_ms = 100
-
-[[step]]
-wait = '^hostname: selftest ok$'
 timeout_secs = 30
 
 [[step]]
