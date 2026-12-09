@@ -204,13 +204,20 @@ static int socket_row(void) {
 }
 
 int main(void) {
-    if (file_rows() != 0) {
-        return 1;
+    int file_ok = file_rows() == 0;
+    int pipe_ok = pipe_row() == 0;
+    int socket_ok = socket_row() == 0;
+
+    if (!file_ok) {
+        say("vectored-io: file=0 partial=0\n");
     }
-    if (pipe_row() != 0) {
-        return 1;
+    if (!pipe_ok) {
+        say("vectored-io: pipe=0\n");
     }
-    if (socket_row() != 0) {
+    if (!socket_ok) {
+        say("vectored-io: socket=0\n");
+    }
+    if (!file_ok || !pipe_ok || !socket_ok) {
         return 1;
     }
     say("vectored-io: ok\n");
