@@ -267,12 +267,7 @@ impl Vmas {
     /// `36eddebcc36cb0775aa2962005b9c05419a6ff01`): locate the first intersecting entry with a
     /// predecessor lookup, clip only the entries whose start is before `end`, and replace only
     /// that slice. Raven keeps its sorted vector; no donor source is copied.
-    pub fn protect(
-        &mut self,
-        start: u64,
-        len: u64,
-        prot: u8,
-    ) -> Result<ProtectStats, VmaError> {
+    pub fn protect(&mut self, start: u64, len: u64, prot: u8) -> Result<ProtectStats, VmaError> {
         if len == 0 {
             return Ok(ProtectStats::default());
         }

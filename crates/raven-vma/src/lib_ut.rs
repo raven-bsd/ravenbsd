@@ -411,10 +411,7 @@ fn protect_one_page_reuses_the_entries_buffer() {
         buffer,
         "a one-page protect moved the VMA buffer"
     );
-    assert_eq!(
-        tree.find(target).expect("target survives").prot(),
-        0b001
-    );
+    assert_eq!(tree.find(target).expect("target survives").prot(), 0b001);
     assert_eq!(
         tree.find(target - 2 * PAGE_SIZE)
             .expect("neighbour survives")
@@ -443,7 +440,10 @@ fn protect_sparse_range_plans_only_the_intersecting_entries() {
         stats.examined, 2,
         "a two-entry protect examined unrelated areas"
     );
-    assert_eq!(stats.planned, 2, "a two-entry protect planned extra entries");
+    assert_eq!(
+        stats.planned, 2,
+        "a two-entry protect planned extra entries"
+    );
     assert_eq!(
         tree.entries.as_ptr(),
         buffer,
@@ -470,7 +470,10 @@ fn protect_boundary_split_plans_one_entry_and_three_pieces() {
         .protect(LOW + 102 * PAGE_SIZE, 2 * PAGE_SIZE, 0b001)
         .expect("protect the middle of one area");
     assert_eq!(stats.examined, 1, "a split examined unrelated areas");
-    assert_eq!(stats.planned, 3, "a split must plan the two boundary pieces");
+    assert_eq!(
+        stats.planned, 3,
+        "a split must plan the two boundary pieces"
+    );
     assert_eq!(tree.len(), before.saturating_add(2));
     assert_eq!(tree.find(LOW + 101 * PAGE_SIZE).unwrap().prot(), 0b011);
     assert_eq!(tree.find(LOW + 102 * PAGE_SIZE).unwrap().prot(), 0b001);

@@ -1474,10 +1474,15 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
-        let mut to_free: Vec<u64> = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
+        // The completion list is the only page-proportional temporary: frames cannot be recycled
+        // before the deferred TLB acknowledgement. It grows with the pages that actually own a
+        // frame; it is not reserved for the requested page count.
+        let mut to_free: Vec<u64> = Vec::new();
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-            let mut owned = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
+            // First pass: prove every page is present or backed by an unfaulted pager page before
+            // changing any PTE. A rejected unmap therefore leaves the whole range untouched, as
+            // the previous owned-work list did, without allocating per page.
             let mut page = 0u64;
             while page < pages {
                 let Some(virt) =
@@ -1485,18 +1490,31 @@ impl UserAddressSpace {
                 else {
                     return Err(Errno::EINVAL);
                 };
-                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                if mapper.translate(virt).is_none() {
                     // A pager-backed page that was never faulted has no PTE yet; it is still
                     // part of the VMA and must be dropped with the range (C18).
                     let pager_page = self
                         .objects
                         .iter()
                         .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    if pager_page {
-                        page = page.saturating_add(1);
-                        continue;
+                    if !pager_page {
+                        return Err(Errno::EINVAL);
                     }
+                }
+                page = page.saturating_add(1);
+            }
+            // Second pass: recompute the ownership of each present page and unmap it. Absent
+            // pages were proved pager-backed above, so they are skipped.
+            page = 0;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
                     return Err(Errno::EINVAL);
+                };
+                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                    page = page.saturating_add(1);
+                    continue;
                 };
                 let vma = self.vmas.find(virt.data()).ok_or(Errno::EINVAL)?;
                 let in_device_range = address_in_device_range(virt.data(), &self.mmio, &self.dma);
@@ -1522,17 +1540,14 @@ impl UserAddressSpace {
                 } else {
                     None
                 };
-                owned.push((virt, physical.0, owns || shared, pager_alias));
-                page = page.saturating_add(1);
-            }
-            for (virt, physical, releasable, pager_alias) in owned {
                 mapper.unmap(virt).map_err(map_errno)?;
                 if let Some((object, object_page)) = pager_alias {
                     object.writable_alias_unmapped(object_page);
                 }
-                if releasable {
-                    to_free.push(physical);
+                if owns || shared {
+                    to_free.push(physical.0);
                 }
+                page = page.saturating_add(1);
             }
         }
         let removed = self.vmas.remove(start, len).map_err(vma_errno)?;
@@ -1548,6 +1563,12 @@ impl UserAddressSpace {
                 u8::from(inherit),
                 u8::from(mmio),
                 u8::from(dma)
+            );
+        }
+        if trace_s931() {
+            crate::kprintln!(
+                "s931: unmap pages={pages} vma={removed} frames={} temp-vectors=1",
+                to_free.len()
             );
         }
         self.bump_generation();
@@ -1594,9 +1615,13 @@ impl UserAddressSpace {
             .check_protect(start, len, new_prot)
             .map_err(vma_errno)?;
         let pages = pages_in(len)?;
+        let trace = trace_s931();
+        let mut find_probes = 0usize;
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-            let mut plans = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
+            // First pass: validate every page before changing any PTE, without planning a page
+            // vector. This is the NetBSD `uvm_map_protect` ceiling-first shape; the initfs and
+            // pager checks are Raven's page-level invariants.
             let mut page = 0u64;
             while page < pages {
                 let Some(virt) =
@@ -1614,16 +1639,36 @@ impl UserAddressSpace {
                 {
                     return Err(Errno::EACCES);
                 }
-                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                if mapper.translate(virt).is_none() {
                     let pager_page = self
                         .objects
                         .iter()
                         .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    if pager_page {
-                        page = page.saturating_add(1);
-                        continue;
+                    if !pager_page {
+                        return Err(Errno::ENOMEM);
                     }
-                    return Err(Errno::ENOMEM);
+                }
+                page = page.saturating_add(1);
+            }
+            // Second pass: apply one page at a time. Absent pager pages were proved above and are
+            // skipped; the VMA tree is changed after the page-table walk succeeds.
+            let mut page = 0u64;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
+                    return Err(Errno::EINVAL);
+                };
+                let vma = if trace {
+                    let (vma, examined) = self.vmas.find_examined(virt.data());
+                    find_probes = find_probes.saturating_add(examined);
+                    vma.ok_or(Errno::ENOMEM)?
+                } else {
+                    self.vmas.find(virt.data()).ok_or(Errno::ENOMEM)?
+                };
+                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                    page = page.saturating_add(1);
+                    continue;
                 };
                 let writable_now = new_prot & (prot::WRITE as u8) != 0
                     && private_frame(vma, &self.objects, virt.data(), physical.0)
@@ -1647,17 +1692,23 @@ impl UserAddressSpace {
                 } else {
                     None
                 };
-                plans.push((virt, flags, pager_alias));
-                page = page.saturating_add(1);
-            }
-            for (virt, flags, pager_alias) in plans {
                 mapper.protect(virt, flags).map_err(map_errno)?;
                 if let Some((object, object_page)) = pager_alias {
                     object.writable_alias_unmapped(object_page);
                 }
+                page = page.saturating_add(1);
             }
         }
-        self.vmas.protect(start, len, new_prot).map_err(vma_errno)?;
+        let stats = self.vmas.protect(start, len, new_prot).map_err(vma_errno)?;
+        if trace {
+            crate::kprintln!(
+                "s931: protect pages={pages} entries={} planned={} reserved={} temp-bytes={} find-probes={find_probes}",
+                stats.examined,
+                stats.planned,
+                stats.reserved,
+                stats.reserved.saturating_mul(core::mem::size_of::<Vma>())
+            );
+        }
         self.bump_generation();
         Ok(ProtectDeferred {
             start,
@@ -2551,6 +2602,24 @@ fn trace_s906() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "s906-unmapcheck")
+}
+
+/// True when the S931 affected-entry VMA diagnostics are enabled (`s931-vmacheck`).
+///
+/// The token is read once: the boot command line is immutable and protect/unmap are hot paths.
+fn trace_s931() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s931-vmacheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
 }
 
 /// True when the S915 anonymous-map batching diagnostics are enabled (`s915-anoncheck`).
