@@ -341,8 +341,9 @@ impl PagerObject {
             .write_results
             .iter()
             .position(|result| result.generation == generation)?;
+        let failed = record.write_results[index].failed;
         record.release_write(generation);
-        Some(record.write_failed)
+        Some(failed)
     }
 
     /// Release a join without observing its result (a waiter that exits or is cancelled).
