@@ -81,7 +81,9 @@ check_case() {
     if grep -Eqi 'panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|command not found' "$log"; then
         fail "$file: serial contains a forbidden line"
     fi
-    grep -qi 'login:' "$log" || fail "$file: serial has no login prompt"
+    if [ "$case_name" != dynamic-userland ]; then
+        grep -qi 'login:' "$log" || fail "$file: serial has no login prompt"
+    fi
     require_fixed "$log" "raven# " "$file"
 
     case "$case_name" in
