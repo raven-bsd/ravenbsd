@@ -2,12 +2,18 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 //! Pure registration and readiness state for RavenBSD event queues.
+//!
+//! Registration is split into two steps, exactly as the kqueue donor splits knote attach from
+//! activation: the kernel publishes a membership when it registers the source, and every
+//! source transition activates that membership on the queue-local ready list. A wait drains the
+//! bounded ready list; it never rescans unrelated registrations.
 
 #![cfg_attr(not(target_os = "none"), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
 /// A source is readable.
@@ -58,24 +64,28 @@ pub enum Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Registration {
-    key: u32,
     events: u32,
     cookie: u64,
     edge: bool,
     seen: u32,
+    queued: bool,
 }
 
-/// Bounded registrations with independent edge/level bookkeeping.
+/// Bounded registrations with independent edge/level bookkeeping and a ready list.
 #[derive(Default)]
 pub struct Queue {
-    registrations: Vec<Registration>,
+    /// Registration table keyed by the caller's handle value.
+    registrations: BTreeMap<u32, Registration>,
+    /// Memberships activated by a source transition, in activation order.
+    ready: VecDeque<u32>,
 }
 
 impl Queue {
     /// Make an empty queue.
     pub const fn new() -> Self {
         Self {
-            registrations: Vec::new(),
+            registrations: BTreeMap::new(),
+            ready: VecDeque::new(),
         }
     }
 
@@ -92,32 +102,34 @@ impl Queue {
     }
 
     /// Add a handle registration.
+    ///
+    /// The caller publishes the reverse source membership and calls [`Self::probe`] afterwards;
+    /// a newly added registration is deliberately not on the ready list yet.
     pub fn add(&mut self, key: u32, events: u32, cookie: u64) -> Result<(), Error> {
         let (mask, edge) = validate(events)?;
-        if self.registrations.iter().any(|entry| entry.key == key) {
+        if self.registrations.contains_key(&key) {
             return Err(Error::Exists);
         }
         if self.registrations.len() == MAX_REGISTRATIONS {
             return Err(Error::Full);
         }
-        self.registrations.push(Registration {
+        self.registrations.insert(
             key,
-            events: mask,
-            cookie,
-            edge,
-            seen: 0,
-        });
+            Registration {
+                events: mask,
+                cookie,
+                edge,
+                seen: 0,
+                queued: false,
+            },
+        );
         Ok(())
     }
 
     /// Replace a registration's filter and cookie.
     pub fn modify(&mut self, key: u32, events: u32, cookie: u64) -> Result<(), Error> {
         let (mask, edge) = validate(events)?;
-        let entry = self
-            .registrations
-            .iter_mut()
-            .find(|entry| entry.key == key)
-            .ok_or(Error::Missing)?;
+        let entry = self.registrations.get_mut(&key).ok_or(Error::Missing)?;
         entry.events = mask;
         entry.cookie = cookie;
         entry.edge = edge;
@@ -127,41 +139,90 @@ impl Queue {
 
     /// Delete a registration. Later observations cannot return its cookie.
     pub fn delete(&mut self, key: u32) -> Result<(), Error> {
-        let index = self
-            .registrations
-            .iter()
-            .position(|entry| entry.key == key)
-            .ok_or(Error::Missing)?;
-        self.registrations.remove(index);
+        let Some(entry) = self.registrations.remove(&key) else {
+            return Err(Error::Missing);
+        };
+        if entry.queued {
+            self.remove_queued(key);
+        }
         Ok(())
     }
 
     /// Delete every registration for a handle value, including its generation bits.
     pub fn close(&mut self, key: u32) {
-        self.registrations.retain(|entry| entry.key != key);
+        if let Some(entry) = self.registrations.remove(&key)
+            && entry.queued
+        {
+            self.remove_queued(key);
+        }
     }
 
-    /// True when at least one registration would be reported without changing edge state.
+    /// Drop one queued membership from the ready list (the donor `knote_dequeue`).
+    fn remove_queued(&mut self, key: u32) {
+        if let Some(position) = self.ready.iter().position(|queued| *queued == key) {
+            self.ready.remove(position);
+        }
+    }
+
+    /// Put a registration on the ready list after its source transitioned.
+    ///
+    /// This is the donor `knote_activate`/`knote_enqueue` step: a membership is queued once and
+    /// the queue count is the scan bound. Returns false for an unknown key or an already queued
+    /// membership.
+    pub fn activate(&mut self, key: u32) -> bool {
+        let Some(entry) = self.registrations.get_mut(&key) else {
+            return false;
+        };
+        if entry.queued {
+            return false;
+        }
+        entry.queued = true;
+        self.ready.push_back(key);
+        true
+    }
+
+    /// Check one membership against the live level and activate it when ready.
+    ///
+    /// The kernel calls this once after publishing a new membership, closing the attach race
+    /// without probing any unrelated registration. The check does not consume an edge bit.
+    pub fn probe(&mut self, key: u32, readiness: impl FnOnce(u32) -> u32) -> bool {
+        let Some(entry) = self.registrations.get(&key) else {
+            return false;
+        };
+        let current = readiness(key) & entry.events;
+        let report = if entry.edge {
+            current & !entry.seen
+        } else {
+            current
+        };
+        report != 0 && self.activate(key)
+    }
+
+    /// True when at least one queued membership would be reported without changing edge state.
     ///
     /// The kernel uses this while holding a wait queue's lock immediately before enqueueing a
-    /// waiter.  Keeping this query non-mutating means a source that wins that race is delivered by
-    /// the subsequent [`Self::collect`] call rather than being consumed by the check itself.
+    /// waiter. A membership is only examined after a source transition queued it, so an idle
+    /// queue is O(1) and the check never consumes an edge.
     pub fn has_ready(&self, mut readiness: impl FnMut(u32) -> u32) -> bool {
-        self.registrations.iter().any(|entry| {
-            let current = readiness(entry.key) & entry.events;
-            if entry.edge {
-                current & !entry.seen != 0
+        self.ready.iter().any(|key| {
+            let Some(entry) = self.registrations.get(key) else {
+                return false;
+            };
+            let current = readiness(*key) & entry.events;
+            let report = if entry.edge {
+                current & !entry.seen
             } else {
-                current != 0
-            }
+                current
+            };
+            report != 0
         })
     }
 
-    /// Observe readiness for all sources through a caller-provided query.
+    /// Observe readiness for queued sources through a caller-provided query.
     ///
     /// Edge registrations emit newly-set bits once. Level registrations emit every time they are
-    /// observed ready. The callback is intentionally read-only: the kernel holds its queue lock
-    /// while taking a coherent readiness snapshot.
+    /// observed ready and are re-queued behind the current batch. The callback is intentionally
+    /// read-only: the kernel holds its queue lock while taking a coherent readiness snapshot.
     #[allow(dead_code)] // Kernel delivery also needs source keys; host clients use the public view.
     pub fn collect(&mut self, max: usize, readiness: impl FnMut(u32) -> u32) -> Vec<Ready> {
         self.collect_sources(max, readiness)
@@ -171,32 +232,54 @@ impl Queue {
     }
 
     /// Observe readiness and retain each selected registration key for kernel-side acknowledgement.
+    ///
+    /// Only memberships already on the ready list are inspected. A level membership that is still
+    /// ready is re-queued at the tail so the next wait sees it; an edge membership records the
+    /// observed bits and is re-armed by the next source transition.
     pub fn collect_sources(
         &mut self,
         max: usize,
         mut readiness: impl FnMut(u32) -> u32,
     ) -> Vec<Delivery> {
         let mut ready = Vec::new();
-        for entry in &mut self.registrations {
-            if ready.len() == max {
+        // The scan is bounded to the memberships queued when it starts; a level membership
+        // re-queued below is picked up by the next wait, not by this batch (the donor end marker).
+        let mut remaining = self.ready.len();
+        while ready.len() < max && remaining != 0 {
+            remaining = remaining.saturating_sub(1);
+            let Some(key) = self.ready.pop_front() else {
                 break;
-            }
-            let current = readiness(entry.key) & entry.events;
-            let report = if entry.edge {
-                let changed = current & !entry.seen;
-                entry.seen = current;
-                changed
-            } else {
-                current
             };
-            if report != 0 {
-                ready.push(Delivery {
-                    key: entry.key,
-                    ready: Ready {
-                        cookie: entry.cookie,
-                        events: report,
-                    },
-                });
+            let (report, cookie, edge) = {
+                let Some(entry) = self.registrations.get_mut(&key) else {
+                    continue;
+                };
+                if !entry.queued {
+                    continue;
+                }
+                entry.queued = false;
+                let current = readiness(key) & entry.events;
+                if entry.edge {
+                    let changed = current & !entry.seen;
+                    entry.seen = current;
+                    (changed, entry.cookie, true)
+                } else {
+                    (current, entry.cookie, false)
+                }
+            };
+            if report == 0 {
+                continue;
+            }
+            ready.push(Delivery {
+                key,
+                ready: Ready {
+                    cookie,
+                    events: report,
+                },
+            });
+            if !edge && let Some(entry) = self.registrations.get_mut(&key) {
+                entry.queued = true;
+                self.ready.push_back(key);
             }
         }
         ready
@@ -213,273 +296,5 @@ fn validate(events: u32) -> Result<(u32, bool), Error> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn add_collects_level() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 9), Ok(()));
-        assert_eq!(
-            queue.collect(8, |_| READABLE),
-            [Ready {
-                cookie: 9,
-                events: READABLE
-            }]
-        );
-    }
-
-    #[test]
-    fn level_repeats() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 1), Ok(()));
-        assert_eq!(queue.collect(1, |_| READABLE).len(), 1);
-        assert_eq!(queue.collect(1, |_| READABLE).len(), 1);
-    }
-
-    #[test]
-    fn edge_emits_once() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE | EDGE, 1), Ok(()));
-        assert_eq!(queue.collect(1, |_| READABLE).len(), 1);
-        assert!(queue.collect(1, |_| READABLE).is_empty());
-    }
-
-    #[test]
-    fn edge_rearms_after_clear() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE | EDGE, 1), Ok(()));
-        let _ = queue.collect(1, |_| READABLE);
-        let _ = queue.collect(1, |_| 0);
-        assert_eq!(queue.collect(1, |_| READABLE).len(), 1);
-    }
-
-    #[test]
-    fn edge_tracks_bits_independently() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE | HUP | EDGE, 1), Ok(()));
-        assert_eq!(queue.collect(1, |_| READABLE)[0].events, READABLE);
-        assert_eq!(queue.collect(1, |_| READABLE | HUP)[0].events, HUP);
-    }
-
-    #[test]
-    fn delete_hides_cookie() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(4, SIGNALED, 99), Ok(()));
-        assert_eq!(queue.delete(4), Ok(()));
-        assert!(queue.collect(1, |_| SIGNALED).is_empty());
-    }
-
-    #[test]
-    fn close_hides_cookie() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(4, SIGNALED, 99), Ok(()));
-        queue.close(4);
-        assert!(queue.collect(1, |_| SIGNALED).is_empty());
-    }
-
-    #[test]
-    fn modify_replaces_cookie() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 1), Ok(()));
-        assert_eq!(queue.modify(1, HUP, 2), Ok(()));
-        assert_eq!(
-            queue.collect(1, |_| READABLE | HUP)[0],
-            Ready {
-                cookie: 2,
-                events: HUP
-            }
-        );
-    }
-
-    #[test]
-    fn duplicate_is_rejected() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 1), Ok(()));
-        assert_eq!(queue.add(1, READABLE, 1), Err(Error::Exists));
-    }
-
-    #[test]
-    fn missing_modify_is_rejected() {
-        assert_eq!(Queue::new().modify(1, READABLE, 1), Err(Error::Missing));
-    }
-
-    #[test]
-    fn missing_delete_is_rejected() {
-        assert_eq!(Queue::new().delete(1), Err(Error::Missing));
-    }
-
-    #[test]
-    fn empty_mask_is_rejected() {
-        assert_eq!(Queue::new().add(1, 0, 0), Err(Error::InvalidMask));
-    }
-
-    #[test]
-    fn unknown_mask_is_rejected() {
-        assert_eq!(Queue::new().add(1, 16, 0), Err(Error::InvalidMask));
-    }
-
-    #[test]
-    fn max_limits_results() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 1), Ok(()));
-        assert_eq!(queue.add(2, READABLE, 2), Ok(()));
-        assert_eq!(queue.collect(1, |_| READABLE).len(), 1);
-    }
-
-    #[test]
-    fn zero_max_is_empty() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 1), Ok(()));
-        assert!(queue.collect(0, |_| READABLE).is_empty());
-    }
-
-    #[test]
-    fn length_changes_with_operations() {
-        let mut queue = Queue::new();
-        assert!(queue.is_empty());
-        assert_eq!(queue.add(1, READABLE, 0), Ok(()));
-        assert_eq!(queue.len(), 1);
-        assert_eq!(queue.delete(1), Ok(()));
-        assert!(queue.is_empty());
-    }
-
-    #[test]
-    fn full_queue_rejects_another_entry() {
-        let mut queue = Queue::new();
-        for key in 0..MAX_REGISTRATIONS as u32 {
-            assert_eq!(queue.add(key, READABLE, 0), Ok(()));
-        }
-        assert_eq!(queue.add(u32::MAX, READABLE, 0), Err(Error::Full));
-    }
-
-    #[test]
-    fn close_only_removes_matching_key() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 1), Ok(()));
-        assert_eq!(queue.add(2, READABLE, 2), Ok(()));
-        queue.close(1);
-        assert_eq!(
-            queue.collect(2, |_| READABLE),
-            [Ready {
-                cookie: 2,
-                events: READABLE
-            }]
-        );
-    }
-
-    #[test]
-    fn randomized_model_has_no_duplicate_cookie_after_delete() {
-        let mut queue = Queue::new();
-        let mut state = 1u64;
-        for _ in 0..10_000 {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let key = (state >> 32) as u32 % 128;
-            match state & 3 {
-                0 => {
-                    let _ = queue.add(
-                        key,
-                        READABLE | if state & 4 == 0 { EDGE } else { 0 },
-                        u64::from(key),
-                    );
-                }
-                1 => {
-                    let _ = queue.modify(key, READABLE, u64::from(key));
-                }
-                2 => {
-                    let _ = queue.delete(key);
-                }
-                _ => queue.close(key),
-            }
-            let events = queue.collect(128, |source| if source == key { READABLE } else { 0 });
-            for event in events {
-                assert_ne!(event.cookie, u64::MAX);
-            }
-        }
-    }
-
-    macro_rules! single_bit_filter {
-        ($name:ident, $bit:expr) => {
-            #[test]
-            fn $name() {
-                let mut queue = Queue::new();
-                assert_eq!(queue.add(7, $bit, 3), Ok(()));
-                assert!(queue.collect(1, |_| EVENT_MASK & !$bit).is_empty());
-                assert_eq!(queue.collect(1, |_| $bit)[0].events, $bit);
-            }
-        };
-    }
-
-    single_bit_filter!(readable_filter, READABLE);
-    single_bit_filter!(writable_filter, WRITABLE);
-    single_bit_filter!(hup_filter, HUP);
-    single_bit_filter!(signaled_filter, SIGNALED);
-
-    #[test]
-    fn edge_modify_rearms() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE | EDGE, 1), Ok(()));
-        let _ = queue.collect(1, |_| READABLE);
-        assert_eq!(queue.modify(1, READABLE | EDGE, 2), Ok(()));
-        assert_eq!(queue.collect(1, |_| READABLE)[0].cookie, 2);
-    }
-
-    #[test]
-    fn delete_then_add_accepts_same_key() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(3, HUP, 1), Ok(()));
-        assert_eq!(queue.delete(3), Ok(()));
-        assert_eq!(queue.add(3, SIGNALED, 2), Ok(()));
-        assert_eq!(queue.collect(1, |_| SIGNALED)[0].cookie, 2);
-    }
-
-    #[test]
-    fn level_mask_reports_all_ready_bits() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE | HUP, 1), Ok(()));
-        assert_eq!(
-            queue.collect(1, |_| READABLE | HUP)[0].events,
-            READABLE | HUP
-        );
-    }
-
-    #[test]
-    fn edge_mask_reports_all_new_bits() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE | HUP | EDGE, 1), Ok(()));
-        assert_eq!(
-            queue.collect(1, |_| READABLE | HUP)[0].events,
-            READABLE | HUP
-        );
-    }
-
-    #[test]
-    fn close_missing_key_is_harmless() {
-        let mut queue = Queue::new();
-        queue.close(9);
-        assert!(queue.is_empty());
-    }
-
-    #[test]
-    fn modify_preserves_table_length() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE, 1), Ok(()));
-        assert_eq!(queue.modify(1, HUP, 2), Ok(()));
-        assert_eq!(queue.len(), 1);
-    }
-
-    #[test]
-    fn edge_clear_does_not_emit() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, READABLE | EDGE, 1), Ok(()));
-        assert!(queue.collect(1, |_| 0).is_empty());
-    }
-
-    #[test]
-    fn has_ready_does_not_consume_an_edge() {
-        let mut queue = Queue::new();
-        assert_eq!(queue.add(1, SIGNALED | EDGE, 1), Ok(()));
-        assert!(queue.has_ready(|_| SIGNALED));
-        assert_eq!(queue.collect(1, |_| SIGNALED).len(), 1);
-    }
-}
+#[path = "lib_ut.rs"]
+mod tests;

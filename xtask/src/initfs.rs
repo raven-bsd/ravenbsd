@@ -32,28 +32,13 @@ pub(crate) fn image_epoch(root: &Path) -> u64 {
         .unwrap_or(raven_initfs::DEFAULT_EPOCH)
 }
 
-/// Shell-visible first-party `/bin` tools that must be statically linked.
-///
-/// `/sbin` programs are static by path; this list covers the `/bin` tools the login shell runs
-/// and that still have no dynamic build. The release/shell userland links the rest of `/bin` as
-/// dynamic PIE; `posix_spawn` loads an interpreter image through the PG-49 `PT_INTERP` path, so
-/// `raven-rsh` and `raven-uname` are staged dynamically and spawned natively.
-const STATIC_SHELL_PACKAGES: &[&str] = &[
-    "curl",
-    "ed",
-    "man",
-    "raven-date",
-    "raven-grep",
-    "raven-hostname",
-    "raven-ps",
-    "raven-sleep",
-    "raven-svcctl",
-    "wget",
-];
-
 /// Whether a profile program is built static rather than PIE.
+///
+/// The shell/release userland links every `/bin` program as dynamic PIE; `posix_spawn` loads
+/// the interpreter image through the PG-49 `PT_INTERP` path. `/init` and the `/sbin` services
+/// stay static by path because they run before the dynamic runtime is staged.
 fn program_is_static(program: &Program) -> bool {
-    !program.path.starts_with("/bin/") || STATIC_SHELL_PACKAGES.contains(&program.package.as_str())
+    !program.path.starts_with("/bin/")
 }
 
 /// Build `build/<arch>/initfs.img` from the profile's programs.

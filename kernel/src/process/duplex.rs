@@ -12,7 +12,9 @@
 //! queue of messages so reads preserve boundaries. Both modes use explicit shutdown flags; read
 //! and write paths release the state lock before waking a wait queue.
 //!
-//! Lock order: the state mutex is a leaf. Read/write paths release it before waking a wait queue,
+//! Lock order: the collection barrier is outermost, then the per-pair state mutex. The barrier is
+//! only taken by paths that mutate a queued-handle/control record; the ordinary stream data path
+//! takes only the state mutex. Read/write paths release the state lock before waking a wait queue,
 //! and the wait-queue condition acquires it under the wait-queue lock. User copies happen with the
 //! state lock held but never sleep.
 
@@ -81,10 +83,42 @@ static NEXT_DUPLEX_ID: AtomicU64 = AtomicU64::new(1);
 ///
 /// The collector's reachability decision is only valid for the queue state it scanned: a receive
 /// that moves a pending handle into a process table after the scan, or a read that drops a queued
-/// control after it, would change the strong count the root test subtracts. Send, recv and the
-/// read-side control discard therefore hold this lock while they mutate a queue, and a pass holds
-/// it from snapshot to disposal. A pass is bounded by the live pair/queued-handle count.
+/// control after it, would change the strong count the root test subtracts. Rights paths (send
+/// with records, recv, datagram queues and a stale-control discard) hold this lock while they
+/// mutate a queue, and a pass holds it from snapshot to disposal.
+///
+/// The ordinary stream data path does not take this lock: copying bytes between the ring and user
+/// memory changes neither queue membership nor any reference count, so it cannot invalidate the
+/// reachability snapshot. FreeBSD separates the same two planes in
+/// `sys/kern/uipc_usrreq.c::uipc_sosend_stream_or_seqpacket` (BSD-3-Clause): the user copy runs
+/// before the socket locks, and only `unp_gc` walks the rights graph.
 static GC_BARRIER: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+
+/// Collector wakeup for real rights work (NetBSD `unp_thread_kick`).
+static GC_WORK: AtomicBool = AtomicBool::new(false);
+/// True only while the collector is blocked in the indefinite no-rights wait.
+static GC_IDLE_WAIT: AtomicBool = AtomicBool::new(false);
+
+/// Live collector thread; `notify_collector` wakes it directly instead of polling.
+type CollectorThread = Weak<crate::sched::thread::Thread>;
+static GC_THREAD: spin::Mutex<Option<CollectorThread>> = spin::Mutex::new(None);
+
+/// Block the collector until a rights event wakes it (NetBSD `unp_thread` `cv_wait`).
+///
+/// A kernel thread never takes a signal, so the wait is non-interruptible. The work flag is
+/// re-checked after `begin_block` (which clears a previously parked wake) and `block_current`
+/// consumes a wake that raced with the check, so no rights event is lost.
+fn wait_for_rights() {
+    let Ok(token) = crate::sched::begin_block() else {
+        return;
+    };
+    if GC_WORK.load(Ordering::Acquire) || LIVE_PENDING.load(Ordering::Acquire) != 0 {
+        crate::sched::end_block(token);
+        return;
+    }
+    crate::sched::block_current();
+    crate::sched::end_block(token);
+}
 
 /// True once the automatic collector thread has been started.
 static GC_STARTED: AtomicBool = AtomicBool::new(false);
@@ -102,6 +136,15 @@ static LIVE_ENDS: AtomicU64 = AtomicU64::new(0);
 static LIVE_PENDING: AtomicU64 = AtomicU64::new(0);
 /// Queued stream control records (one per `sendmsg` that carried handles).
 static LIVE_CONTROLS: AtomicU64 = AtomicU64::new(0);
+
+/// Collector wakeups with no rights in flight (S910 measurement).
+static GC_IDLE_WAKES: AtomicU64 = AtomicU64::new(0);
+/// Automatic collection passes (S910 measurement).
+static GC_PASSES: AtomicU64 = AtomicU64::new(0);
+/// Idle-wake value of the previous diagnostic print.
+static DIAG_IDLE: AtomicU64 = AtomicU64::new(0);
+/// Pass value of the previous diagnostic print.
+static DIAG_PASSES: AtomicU64 = AtomicU64::new(0);
 
 /// Observable duplex ownership counters for the K496 evidence suite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -236,24 +279,72 @@ fn scan_datagrams(
 ///
 /// The thread is spawned on the first pair creation, so a kernel without duplex traffic pays
 /// nothing. NetBSD `unp_thread` (sys/kern/uipc_usrreq.c:1879-1902) runs the same model: while
-/// rights are in transit it wakes once per second and collects, otherwise it waits.
+/// rights are in transit it wakes once per second and collects, otherwise it waits on the
+/// condition without a timeout.
 fn start_collector() {
     if GC_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
-    if crate::sched::spawn_kernel("duplex-gc", collector).is_err() {
-        // The next pair creation retries; a failed spawn must not disable reclamation silently.
-        GC_STARTED.store(false, Ordering::Release);
+    match crate::sched::spawn_kernel("duplex-gc", collector) {
+        Ok(thread) => {
+            *GC_THREAD.lock() = Some(Arc::downgrade(&thread));
+        }
+        Err(_) => {
+            // The next pair creation retries; a failed spawn must not disable reclamation.
+            GC_STARTED.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Wake the collector for real rights work (NetBSD `unp_thread_kick`).
+///
+/// Called after a control/datagram record is published or an endpoint object is released. The
+/// flag is set before the wake so the collector still observes the work if the wake races with
+/// its sleep setup.
+fn notify_collector() {
+    GC_WORK.store(true, Ordering::Release);
+    if GC_IDLE_WAIT.load(Ordering::Acquire) {
+        let thread = GC_THREAD.lock().as_ref().and_then(Weak::upgrade);
+        if let Some(thread) = thread {
+            let _ = crate::sched::wake(thread, None, 0);
+        }
     }
 }
 
 /// Automatic collector thread (NetBSD `unp_thread`).
 fn collector() {
     loop {
-        crate::sched::sleep::sleep_ns(GC_INTERVAL_NS);
-        if LIVE_PENDING.load(Ordering::Acquire) != 0 {
-            collect_cycles();
+        if LIVE_PENDING.load(Ordering::Acquire) == 0 {
+            // No rights in flight: block without a periodic timeout. A rights enqueue sets
+            // GC_WORK and, only while this flag is published, wakes the thread; an idle wake is a
+            // measurement failure.
+            if !GC_WORK.swap(false, Ordering::AcqRel) {
+                GC_IDLE_WAIT.store(true, Ordering::Release);
+                // A notify between the swap and the flag store must not be lost.
+                if GC_WORK.load(Ordering::Acquire) || LIVE_PENDING.load(Ordering::Acquire) != 0 {
+                    GC_IDLE_WAIT.store(false, Ordering::Release);
+                } else {
+                    wait_for_rights();
+                    GC_IDLE_WAIT.store(false, Ordering::Release);
+                    if LIVE_PENDING.load(Ordering::Acquire) == 0 {
+                        GC_IDLE_WAKES.fetch_add(1, Ordering::AcqRel);
+                        GC_WORK.store(false, Ordering::Release);
+                        continue;
+                    }
+                }
+            }
+            if LIVE_PENDING.load(Ordering::Acquire) == 0 {
+                continue;
+            }
         }
+        // Rights are in flight: NetBSD `unp_thread` uses `cv_timedwait(..., hz)` so a cycle whose
+        // last external endpoint is released is still reclaimed. The same tick runs before the
+        // first pass after a wake, so a send does not start a scan in the middle of its own
+        // publish/close sequence.
+        crate::sched::sleep::sleep_ns(GC_INTERVAL_NS);
+        GC_WORK.store(false, Ordering::Release);
+        GC_PASSES.fetch_add(1, Ordering::AcqRel);
+        collect_cycles();
     }
 }
 
@@ -267,6 +358,14 @@ fn collector() {
 /// Cost: O(live pairs + queued handles), plus one allocation per snapshot. The registry lock is
 /// never held with a state lock and no wake happens under a state lock.
 pub fn collect_cycles() -> usize {
+    let cleared = collect_cycles_inner();
+    report_gc_progress();
+    cleared
+}
+
+/// One collection pass. The S910 diagnostic print runs after this returns, once the collection
+/// barrier is released, so the serial write is not measured as part of the critical section.
+fn collect_cycles_inner() -> usize {
     // A pass is only sound over a frozen queue graph: send/recv/read take this barrier around
     // their control/datagram queue mutation. DuplexEnd::drop only removes external references,
     // which can turn a root into collectable garbage but can never hide a live root.
@@ -427,6 +526,25 @@ pub fn collect_cycles() -> usize {
     cleared
 }
 
+/// Print the S910 collector wake/pass deltas when the test case asks for them.
+///
+/// This is a measurement path, not a product service: with `s910-duplex-gc` absent from the
+/// kernel command line it returns without touching the console or allocating.
+fn report_gc_progress() {
+    let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+    if !cmdline.flag("s910-duplex-gc") {
+        return;
+    }
+    let idle = GC_IDLE_WAKES.load(Ordering::Acquire);
+    let passes = GC_PASSES.load(Ordering::Acquire);
+    let idle_delta = idle.saturating_sub(DIAG_IDLE.swap(idle, Ordering::AcqRel));
+    let pass_delta = passes.saturating_sub(DIAG_PASSES.swap(passes, Ordering::AcqRel));
+    crate::kprintln!(
+        "s910-gc: idle={idle_delta} passes={pass_delta} pending={}",
+        LIVE_PENDING.load(Ordering::Acquire)
+    );
+}
+
 /// One side of a duplex pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -466,7 +584,12 @@ pub(crate) struct PendingHandle {
 
 impl PendingHandle {
     pub(crate) fn new(object: Object, rights: Rights, lineage: Arc<LineageNode>) -> Self {
-        LIVE_PENDING.fetch_add(1, Ordering::AcqRel);
+        if LIVE_PENDING.fetch_add(1, Ordering::AcqRel) == 0 {
+            // First right in flight: wake a collector sleeping without a timeout. While rights
+            // remain in flight the collector uses the donor one-second timed wait, so later
+            // enqueues do not start a full pass each.
+            notify_collector();
+        }
         Self {
             object,
             rights,
@@ -869,6 +992,17 @@ impl Buffer {
         }
     }
 
+    /// True when a control record describes a byte that a read has already consumed.
+    fn has_stale_control(&self) -> bool {
+        match self {
+            Self::Stream(buffer) => buffer
+                .controls
+                .front()
+                .is_some_and(|control| control.offset < buffer.read),
+            Self::Datagram(_) => false,
+        }
+    }
+
     fn writable(&self) -> bool {
         match self {
             Self::Stream(buffer) => buffer.ring.free() != 0,
@@ -966,11 +1100,90 @@ pub fn create(flags: u32) -> Result<(Arc<DuplexEnd>, Arc<DuplexEnd>), Errno> {
 /// returns `EAGAIN` with `O_NONBLOCK`; an empty queue with no peer returns 0. A datagram read
 /// copies at most `destination.length()` bytes of the front message and consumes the whole
 /// message, so a short buffer truncates it.
+///
+/// A stream read copies bytes with only the per-pair state lock. The collection barrier is held
+/// only while a stale `SCM_RIGHTS` record is discarded, because that discard drops a queued
+/// handle reference and must be atomic with the collector's graph snapshot.
 pub fn read(end: &Arc<DuplexEnd>, destination: UserSlice) -> Result<usize, Errno> {
     if destination.is_empty() {
         return Ok(0);
     }
     let limit = usize::try_from(destination.length()).map_err(|_| Errno::EINVAL)?;
+    if end.datagram {
+        read_datagram_endpoint(end, destination, limit)
+    } else {
+        read_stream_endpoint(end, destination, limit)
+    }
+}
+
+/// True when a consumed byte still has a queued control record in front of the queue.
+fn stream_has_stale_control(end: &Arc<DuplexEnd>) -> bool {
+    let state = end.pair.state.lock();
+    state.incoming(end.side).has_stale_control()
+}
+
+/// Drop controls for bytes a read already consumed (a rights-path queue mutation).
+fn discard_stream_controls(end: &Arc<DuplexEnd>) {
+    let _barrier = GC_BARRIER.lock();
+    let mut state = end.pair.state.lock();
+    state.incoming_mut(end.side).discard_controls_at_read();
+}
+
+/// Stream read path: no collection lock across the user copy.
+fn read_stream_endpoint(
+    end: &Arc<DuplexEnd>,
+    destination: UserSlice,
+    limit: usize,
+) -> Result<usize, Errno> {
+    loop {
+        if stream_has_stale_control(end) {
+            discard_stream_controls(end);
+        }
+        let mut state = end.pair.state.lock();
+        if state.read_shutdown(end.side) {
+            return Ok(0);
+        }
+        let peer = end.side.peer();
+        if state.incoming(end.side).data_empty() {
+            if state.write_shutdown(peer) || state.ends(peer) == 0 {
+                return Ok(0);
+            }
+            if end.nonblock {
+                return Err(Errno::EAGAIN);
+            }
+            drop(state);
+            wait(end.pair.readers(end.side), end.pair.id, WAIT_READ, || {
+                let state = end.pair.state.lock();
+                Ok(state.incoming(end.side).data_empty()
+                    && !state.read_shutdown(end.side)
+                    && !state.write_shutdown(peer)
+                    && state.ends(peer) != 0)
+            })?;
+            continue;
+        }
+        let incoming = state.incoming_mut(end.side);
+        let copied = match incoming {
+            Buffer::Stream(buffer) => read_stream(buffer, destination, limit)?,
+            Buffer::Datagram(_) => return Err(Errno::EINVAL),
+        };
+        let stale = state.incoming(end.side).has_stale_control();
+        drop(state);
+        if stale {
+            discard_stream_controls(end);
+        }
+        end.pair.wake_writers(peer);
+        event::notify_source(end.event_key());
+        return Ok(copied);
+    }
+}
+
+/// Datagram read path: datagram messages carry their own records, so the queue mutation holds
+/// the collection barrier for the whole dequeue.
+fn read_datagram_endpoint(
+    end: &Arc<DuplexEnd>,
+    destination: UserSlice,
+    limit: usize,
+) -> Result<usize, Errno> {
     loop {
         let barrier = GC_BARRIER.lock();
         let mut state = end.pair.state.lock();
@@ -978,7 +1191,6 @@ pub fn read(end: &Arc<DuplexEnd>, destination: UserSlice) -> Result<usize, Errno
             return Ok(0);
         }
         let peer = end.side.peer();
-        state.incoming_mut(end.side).discard_controls_at_read();
         if state.incoming(end.side).data_empty() {
             if state.write_shutdown(peer) || state.ends(peer) == 0 {
                 return Ok(0);
@@ -999,10 +1211,9 @@ pub fn read(end: &Arc<DuplexEnd>, destination: UserSlice) -> Result<usize, Errno
         }
         let incoming = state.incoming_mut(end.side);
         let copied = match incoming {
-            Buffer::Stream(buffer) => read_stream(buffer, destination, limit)?,
             Buffer::Datagram(buffer) => read_datagram(buffer, destination, limit)?,
+            Buffer::Stream(_) => return Err(Errno::EINVAL),
         };
-        state.incoming_mut(end.side).discard_controls_at_read();
         drop(state);
         drop(barrier);
         end.pair.wake_writers(peer);
@@ -1199,7 +1410,10 @@ fn write_stream(
     };
     let mut done = 0usize;
     loop {
-        let barrier = GC_BARRIER.lock();
+        // The collection barrier is only needed while a control record is about to be published:
+        // an ordinary stream write changes ring bytes and offsets, never queue membership or a
+        // reference count.
+        let barrier = pending.as_ref().map(|_| GC_BARRIER.lock());
         let mut state = end.pair.state.lock();
         let peer = end.side.peer();
         if state.write_shutdown(end.side) || state.read_shutdown(peer) || state.ends(peer) == 0 {

@@ -209,6 +209,51 @@ fn writable_alias_prevents_a_false_clean() {
     assert_eq!(object.state(0), Some(PageState::Present));
 }
 
+/// S922-R01: making a writable alias read-only is not enough to clean the page. The writeback
+/// completes while the cross-CPU invalidation is still unconfirmed; the page must stay dirty
+/// until the revocation is acknowledged.
+#[test]
+fn unconfirmed_write_revocation_is_not_a_clean_page() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.writable_alias_mapped(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    // The kernel made the PTE read-only; the TLB acknowledgement is still outstanding.
+    assert!(object.writable_alias_revoked(0));
+    assert!(object.page_out_done(0, generation));
+    assert_eq!(
+        object.state(0),
+        Some(PageState::Dirty),
+        "an unconfirmed write revocation must keep the page dirty"
+    );
+    // The acknowledgement arrives; a later writeback may clean the page.
+    assert!(object.revocation_confirmed(0));
+    let PageOut::Send(second) = object.begin_page_out(0) else {
+        panic!("the page is still dirty and must be written again");
+    };
+    assert!(object.page_out_done(0, second));
+    assert_eq!(object.state(0), Some(PageState::Present));
+}
+
+/// S922-R01: a confirmed revocation is the only way to drop the remaining writeback guard.
+#[test]
+fn confirmed_write_revocation_allows_the_clean_transition() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.writable_alias_mapped(0));
+    assert!(object.mark_dirty(0));
+    assert!(object.writable_alias_revoked(0));
+    assert!(object.revocation_confirmed(0));
+    let PageOut::Send(generation) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    assert!(object.page_out_done(0, generation));
+    assert_eq!(object.state(0), Some(PageState::Present));
+}
+
 /// S890-R05: once a page is clean, the next store is recorded as dirty.
 #[test]
 fn store_after_clean_marks_dirty() {

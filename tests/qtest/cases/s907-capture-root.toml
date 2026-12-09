@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S907: one one-byte cross-process READ (output), WRITE (input) and CALL (input + output)
+# while an unrelated peer process is online. The kernel prints one `s907: create`/`s907: drop`
+# row per capture with the frame, heap-metadata, PTE and remote-notification counts. The bound
+# is one frame, zero per-buffer heap metadata, one PTE range publication, one removed leaf and
+# no remote notification to the unrelated peer root.
+name = "s907-capture-root"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s907-capture-root/build.sh"]
+initfs = "build/fixtures/s907-capture-root/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s907-capturecheck s32-capturecheck"
+qemu_extra = ["-smp", "4", "-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 4 cpus online$'
+
+[[expect]]
+regex = '^s907: server ready$'
+unordered = true
+
+[[expect]]
+regex = '^s907: peer online$'
+unordered = true
+
+[[expect]]
+regex = '^s907: create dir=output pages=1 frames=1 heap=0 fresh=1 page_inv=0 range_inv=1$'
+
+[[expect]]
+regex = '^s907: drop dir=output pages=1 root=0x[0-9a-f]+ targets=[0-1] removed=1 page_inv=0 range_inv=1 frames=1$'
+
+[[expect]]
+regex = '^s907: read ok$'
+
+[[expect]]
+regex = '^s907: create dir=input pages=1 frames=1 heap=0 fresh=1 page_inv=0 range_inv=1$'
+
+[[expect]]
+regex = '^s907: drop dir=input pages=1 root=0x[0-9a-f]+ targets=[0-1] removed=1 page_inv=0 range_inv=1 frames=1$'
+
+[[expect]]
+regex = '^s907: write ok$'
+
+[[expect]]
+regex = '^s907: create dir=input pages=1 frames=1 heap=0 fresh=1 page_inv=0 range_inv=1$'
+
+[[expect]]
+regex = '^s907: create dir=output pages=1 frames=1 heap=0 fresh=1 page_inv=0 range_inv=1$'
+
+[[expect]]
+regex = '^s907: drop dir=input pages=1 root=0x[0-9a-f]+ targets=[0-1] removed=1 page_inv=0 range_inv=1 frames=1$'
+
+[[expect]]
+regex = '^s907: drop dir=output pages=1 root=0x[0-9a-f]+ targets=[0-1] removed=1 page_inv=0 range_inv=1 frames=1$'
+
+[[expect]]
+regex = '^s907: call ok$'
+
+[[expect]]
+regex = '^s907: matrix ok$'
+
+[[expect]]
+regex = '^s32: final frames=0 free_bytes=[0-9]+$'
+
+[[forbid]]
+regex = '(?i)panic'
+
+[[forbid]]
+regex = '^s907: (read|write|call|matrix).*failed$'

@@ -209,6 +209,12 @@ impl TlbFlusher for KernelTlb {
         crate::arch::mmu::tlb_flush_page(virt.data());
     }
 
+    fn flush_range(&mut self, start: VirtAddr, len: u64) {
+        // One `dsb ishst`/`dsb ish` pair around the whole walk, never one barrier pair per leaf
+        // (FreeBSD `pmap_invalidate_range`).
+        crate::arch::mmu::tlb_flush_range(start.data(), len);
+    }
+
     fn flush_all(&mut self) {
         crate::arch::mmu::tlb_flush_all();
     }

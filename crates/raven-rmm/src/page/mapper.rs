@@ -21,6 +21,33 @@ use crate::page::encoding::{Encoding, X86_64Encoding};
 use crate::page::{Entry, PageFlags, PageSize, PageTable};
 use crate::{FrameAllocator, MapError, PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_up};
 
+/// TLB publications issued by one mapper transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Publications {
+    /// Single-page invalidations.
+    pub pages: u64,
+    /// Range invalidations.
+    pub ranges: u64,
+}
+
+/// Result of one fresh-map transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreshMap {
+    /// Leaves installed.
+    pub leaves: u64,
+    /// TLB publications issued by this transaction.
+    pub publications: Publications,
+}
+
+/// Result of one range-removal transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnmapRange {
+    /// Leaves removed.
+    pub leaves: u64,
+    /// TLB publications issued by this transaction.
+    pub publications: Publications,
+}
+
 /// Mapping-operation counters collected since boot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MappingStats {
@@ -299,6 +326,56 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         Ok(phys)
     }
 
+    /// Remove `len` bytes of 4 KiB leaves and publish the removal once.
+    ///
+    /// `virt` must be page aligned and every page in the range must be mapped. The leaves are
+    /// removed first and the removed prefix is published with one [`TlbFlusher::flush_range`]
+    /// call, matching DragonFly `pmap_inval_bulk_flush` accumulating a range before one targeted
+    /// invalidation. A missing leaf still publishes the prefix removed before the error, so a
+    /// caller that keeps the frames never leaves a stale translation behind.
+    /// Returns the number of leaves removed.
+    pub fn unmap_range(&mut self, virt: VirtAddr, len: u64) -> Result<UnmapRange, MapError> {
+        if len == 0 {
+            return Ok(UnmapRange::default());
+        }
+        if !virt.data().is_multiple_of(crate::PAGE_SIZE) {
+            return Err(MapError::Misaligned);
+        }
+        let len = page_align_up(len).ok_or(MapError::NotCanonical)?;
+        let end = virt.data().checked_add(len).ok_or(MapError::NotCanonical)?;
+        if !E::is_canonical(virt.data()) || !E::is_canonical(end - 1) {
+            return Err(MapError::NotCanonical);
+        }
+
+        let mut removed = 0u64;
+        let mut result = Ok(());
+        let mut address = virt.data();
+        while address < end {
+            let Some(page) = VirtAddr::new_raw(address) else {
+                result = Err(MapError::NotCanonical);
+                break;
+            };
+            if let Err(error) = self.unmap_unflushed(page) {
+                result = Err(error);
+                break;
+            }
+            removed = removed.saturating_add(crate::PAGE_SIZE);
+            address = address.saturating_add(crate::PAGE_SIZE);
+        }
+        if removed > 0 {
+            count_add(&REMOVED_LEAVES, removed / crate::PAGE_SIZE);
+            count(&RANGE_INVALIDATIONS);
+            self.tlb.flush_range(virt, removed);
+        }
+        result.map(|()| UnmapRange {
+            leaves: removed / crate::PAGE_SIZE,
+            publications: Publications {
+                pages: 0,
+                ranges: 1,
+            },
+        })
+    }
+
     /// Translate `virt` to its physical page base, flags and page size.
     pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags, PageSize)> {
         let (_table, _index, entry, size) = self.locate(virt)?;
@@ -479,11 +556,29 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         frames: &[PhysAddr],
         flags: PageFlags,
     ) -> Result<u64, MapError> {
+        self.map_fresh_pages_counted(virt, frames, flags)
+            .map(|mapped| mapped.leaves)
+    }
+
+    /// Map a list of non-contiguous 4 KiB frames and report the TLB publications it issued.
+    ///
+    /// This is the observable form of [`Mapper::map_fresh_pages`]: a caller that measures a
+    /// single transaction gets its own leaf and publication counts, not a process-wide delta
+    /// that other CPUs can change at the same time.
+    pub fn map_fresh_pages_counted(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+    ) -> Result<FreshMap, MapError> {
         if flags.is_write_execute() {
             return Err(MapError::WriteExecute);
         }
         if frames.is_empty() {
-            return Ok(0);
+            return Ok(FreshMap {
+                leaves: 0,
+                publications: Publications::default(),
+            });
         }
         if flags.is_user() && !E::is_user_half(virt.data()) {
             return Err(MapError::UserKernelSplit);
@@ -524,7 +619,13 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         count_add(&FRESH_LEAVES, leaves);
         count(&RANGE_INVALIDATIONS);
         self.tlb.flush_range(virt, installed);
-        Ok(leaves)
+        Ok(FreshMap {
+            leaves,
+            publications: Publications {
+                pages: 0,
+                ranges: 1,
+            },
+        })
     }
 
     /// Remove the leaves installed by a fresh transaction and publish the rollback.

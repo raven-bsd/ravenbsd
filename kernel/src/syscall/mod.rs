@@ -50,15 +50,19 @@ use crate::process;
 
 /// Dispatch one syscall frame, accounting kernel time to the caller.
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
+    crate::sched::s920_note_syscall();
     let start = crate::time::now_ns();
     let result = dispatch_inner(frame);
     // S57/K660: the return probe observes the same result the caller receives. A call that never
     // returns (process or thread exit) never reaches this point and has no return record.
     dtrace::syscall_return_probe(frame, &result);
-    if let Some(caller) = process::current() {
-        let elapsed = crate::time::now_ns().saturating_sub(start);
-        caller.system_ns.fetch_add(elapsed, Ordering::AcqRel);
-    }
+    let elapsed = crate::time::now_ns().saturating_sub(start);
+    crate::sched::with_current_thread(|thread| {
+        thread
+            .process
+            .system_ns
+            .fetch_add(elapsed, Ordering::AcqRel);
+    });
     result
 }
 
@@ -89,9 +93,15 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     // S41: a Linux-personality process never enters the native table. Route the
     // raw number to the process handler before interpreting any native meaning;
     // in particular Linux `write` (1) must not reach native `EXIT`.
-    if let Some(caller) = process::current()
-        && caller.personality.lock().personality == Personality::Linux
-    {
+    //
+    // The native fast path only needs the personality bit, so it reads it through the per-CPU
+    // current-thread shortcut. The owning process reference is resolved inside the Linux branch,
+    // where the handler may block and the temporary reference is dropped by the normal unwind.
+    let linux = crate::sched::with_current_thread(|thread| {
+        thread.process.personality.lock().personality == Personality::Linux
+    })
+    .unwrap_or(false);
+    if linux && let Some(caller) = process::current() {
         return match linux::trap(&caller, frame) {
             Ok(value) => Ok(value as usize),
             Err(error) => process::exit_process(error.to_ret() as i32),
@@ -361,6 +371,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
         Some(Syscall::EXIT) => {
             if let Some(current) = process::current() {
                 record_lock::release_process(current.id);
+                // PID 1 halts inside the teardown before `sched::exit_thread` runs, so the
+                // S920 counter line is emitted here while the calling process is still current.
+                crate::sched::s920_trace_report(current.id);
             }
             process::exit_process(frame.rdi as i32)
         }
@@ -488,11 +501,16 @@ fn apply_exec_context(
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::TrapFrame) {
     // B21a: the Linux trap carries the full user frame; a handler may resume the thread at a
-    // different RIP/RSP. The compact `dispatch` path remains for native calls.
+    // different RIP/RSP. The compact `dispatch` path remains for native calls. The native fast
+    // path reads only the personality bit through the per-CPU shortcut; the owning process
+    // reference is resolved inside the Linux branch.
     #[cfg(target_arch = "x86_64")]
-    if let Some(caller) = process::current()
-        && caller.personality.lock().personality == Personality::Linux
-    {
+    let linux = crate::sched::with_current_thread(|thread| {
+        thread.process.personality.lock().personality == Personality::Linux
+    })
+    .unwrap_or(false);
+    #[cfg(target_arch = "x86_64")]
+    if linux && let Some(caller) = process::current() {
         match linux::trap_x86_64(&caller, frame) {
             Ok(value) => frame.rax = value as u64,
             Err(error) => process::exit_process(error.to_ret() as i32),

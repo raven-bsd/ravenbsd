@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S916: event queues deliver from a queue-local ready list and a handle close is scoped.
+#
+# R01: one queue holds 512 unrelated registrations; after one doorbell transition a single wait
+# probes exactly that membership, takes one lookup lock and copies one record. The parent is pid 1
+# and the first spawned role is pid 2 in this single-image boot.
+# R02: an unwatched close with the 512 watchers live visits no watcher index and no queue state;
+# a watched close is classified once and detaches exactly the two queues that joined it. The
+# close roles are pid 5 and pid 6, so the parent's spawn-time closes cannot satisfy the rows.
+# R03: ready delivery, a copyout fault in the second record, queue-local delete, one source in two
+# queues and the close hook all run in the guest beside the S893 rows.
+
+name = "s916-event-ready-list"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s916-event-ready-list/build.sh"]
+initfs = "build/fixtures/s916-event-ready-list/s916-event-ready-list.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s916-eventcheck=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+# R01: the measured wait inspects only the activated membership, not 512 idle ones.
+[[expect]]
+regex = '^s916: wait pid=2 probes=1 locks=1 copies=1 bytes=16$'
+unordered = true
+
+[[expect]]
+regex = '^s916: ready ok$'
+unordered = true
+
+[[expect]]
+regex = '^s916: partial ok$'
+unordered = true
+
+[[expect]]
+regex = '^s916: multiq ok$'
+unordered = true
+
+# R02: an unwatched handle close touches no watcher index and no queue state.
+[[expect]]
+regex = '^s916: close pid=5 table_locks=1 classified=1 sweeps=0 queues=0 watches=0$'
+unordered = true
+
+[[expect]]
+regex = '^s916: close-unwatched ok$'
+unordered = true
+
+# R02: a watched handle is classified once and detaches only its two queues.
+[[expect]]
+regex = '^s916: close pid=6 table_locks=1 classified=1 sweeps=0 queues=2 watches=2$'
+unordered = true
+
+[[expect]]
+regex = '^s916: close-watched ok$'
+unordered = true
+
+[[expect]]
+regex = '^s916: ok$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s916: failed'

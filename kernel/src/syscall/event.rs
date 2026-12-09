@@ -125,7 +125,7 @@ fn ctl(frame: &SyscallFrame) -> Result<usize, Errno> {
         crate::event::evq_core::Error::InvalidMask => Errno::EINVAL,
     })?;
     match operation {
-        ADD => event::register_watch(&process, &queue, &spec.ok_or(Errno::EINVAL)?, source),
+        ADD | MOD => event::register_watch(&process, &queue, &spec.ok_or(Errno::EINVAL)?, source),
         DEL => event::remove_watch(&queue, source),
         _ => {}
     }
@@ -133,6 +133,14 @@ fn ctl(frame: &SyscallFrame) -> Result<usize, Errno> {
 }
 
 fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let base = event::wait_counters();
+    let result = wait_inner(frame);
+    let process = process::current().map_or(0, |process| process.id);
+    event::report_wait(process, base);
+    result
+}
+
+fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     let queue_handle = checked_handle(frame.rdi)?;
     let max = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
     if max == 0 {
@@ -182,6 +190,11 @@ fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
         wait_result?;
     }
     let mut count = 0usize;
+    // Copy the bounded batch record by record. A fault after N records returns EFAULT with the N
+    // earlier records already delivered: the scan has advanced edge state and re-queued level
+    // memberships, so the faulting record and the rest are not silently dropped from the kernel
+    // state, and the caller can retry the remaining level readiness. This mirrors the donor
+    // `kqueue_scan` batch followed by the `kevent` copyout.
     for item in ready {
         let event = EvqEvent {
             cookie: item.ready.cookie,
@@ -199,6 +212,7 @@ fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
             address,
             u64::try_from(size_of::<EvqEvent>()).map_err(|_| Errno::EINVAL)?,
         )?;
+        event::note_copy(size_of::<EvqEvent>());
         // SAFETY: `event` is a live `repr(C)` stack value and `slot` covers exactly its bytes.
         let source = unsafe {
             core::slice::from_raw_parts(
@@ -216,10 +230,10 @@ fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
 
 /// Atomically re-check readiness under the wait-queue lock before publishing one waiter.
 ///
-/// A source that transitions before this function takes the wait lock makes `has_ready` true and
+/// A source that transitions before this function takes the wait lock queues its membership and
 /// is returned by the caller's next `collect_sources`; a source that transitions afterwards sees
-/// the published waiter and sets its scheduler pending-wake bit.  Therefore neither ordering can
-/// lose a wakeup.
+/// the published waiter and sets its scheduler pending-wake bit. Therefore neither ordering can
+/// lose a wakeup, and only activations are probed.
 fn wait_once(
     queue: &Arc<EventQueue>,
     process: &Arc<process::Process>,
@@ -240,12 +254,15 @@ fn wait_once(
             Errno::ETIMEDOUT.to_ret(),
         );
     }
+    let table = process.handles.lock();
+    event::note_collect_lock();
     let queued = queue.waiters.enqueue_if(process.id, 0, || {
         Ok(!queue
             .state
             .lock()
-            .has_ready(|raw| event::readiness(process, Handle(raw))))
+            .has_ready(|raw| event::readiness_locked(&table, Handle(raw))))
     });
+    drop(table);
     match queued {
         Ok(true) => {
             let status = crate::sched::block_current();
@@ -274,10 +291,12 @@ fn collect_ready(
     process: &Arc<process::Process>,
     max: usize,
 ) -> alloc::vec::Vec<crate::event::evq_core::Delivery> {
-    queue
-        .state
-        .lock()
-        .collect_sources(max, |raw| event::readiness(process, Handle(raw)))
+    let table = process.handles.lock();
+    event::note_collect_lock();
+    queue.state.lock().collect_sources(max, |raw| {
+        event::note_collect_probe();
+        event::readiness_locked(&table, Handle(raw))
+    })
 }
 
 fn signal(frame: &SyscallFrame) -> Result<usize, Errno> {
