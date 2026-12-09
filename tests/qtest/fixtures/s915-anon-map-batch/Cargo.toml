@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S915 anonymous-map batching fixture. The kernel reports the batch counters for a
+# 1 MiB MAP, the fixture measures first-touch residency, and an oversized MAP drives the
+# allocator to failure so the rollback row proves no leaf and no frame is left behind.
+[workspace]
+
+[package]
+name = "raven-s915-anon-map-batch"
+version = "0.1.0"
+description = "S915 anonymous MAP batching, first-touch and rollback fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s915-anon-map-batch-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
