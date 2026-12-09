@@ -74,7 +74,7 @@ impl FrameStore {
         let mut batch = [frame::PhysAddr(0); BATCH];
         let mut allocated = 0usize;
         while allocated < pages {
-            let want = core::cmp::min(BATCH, pages - allocated);
+            let want = core::cmp::min(BATCH, pages.saturating_sub(allocated));
             let Some(slots) = batch.get_mut(..want) else {
                 free_frames(&frames);
                 return Err(Errno::ENOMEM);
@@ -151,8 +151,12 @@ impl FrameStore {
     /// Heap bytes held by the slot storage.
     fn heap_bytes(&self) -> usize {
         match self {
-            Self::Resident(frames) => frames.capacity() * core::mem::size_of::<u64>(),
-            Self::Sparse(frames) => frames.capacity() * core::mem::size_of::<(usize, u64)>(),
+            Self::Resident(frames) => frames
+                .capacity()
+                .saturating_mul(core::mem::size_of::<u64>()),
+            Self::Sparse(frames) => frames
+                .capacity()
+                .saturating_mul(core::mem::size_of::<(usize, u64)>()),
         }
     }
 
