@@ -128,3 +128,42 @@ fn the_install_path_is_the_image_staging_directory() {
         Path::new("/r/build/x86_64/uutils/stat")
     );
 }
+
+#[test]
+fn the_link_plan_is_dynamic_for_every_supported_arch() {
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        let name = arch.as_str();
+        let plan = link_plan(Path::new("/repo"), arch);
+        assert!(plan.contains("-C relocation-model=pic"), "{name}: {plan}");
+        assert!(plan.contains("link-arg=-pie"), "{name}: {plan}");
+        assert!(plan.contains("link-arg=-Bdynamic"), "{name}: {plan}");
+        assert!(
+            plan.contains("link-arg=/libexec/ld-elf.so.1"),
+            "{name}: {plan}"
+        );
+        assert!(plan.contains("rust-lld-dynamic.sh"), "{name}: {plan}");
+        assert!(plan.contains("link-arg=-lc"), "{name}: {plan}");
+        assert!(
+            plan.contains(&format!("build/{name}/sysroot/lib")),
+            "{name}: {plan}"
+        );
+        assert!(
+            plan.contains(&format!("link-arg=/repo/build/{name}/Scrt1.o")),
+            "{name}: {plan}"
+        );
+        assert!(!plan.contains("relocation-model=static"), "{name}: {plan}");
+        for static_input in [
+            "/crt1.o",
+            "/crti.o",
+            "/crtn.o",
+            "/libc.a",
+            "x86_64.ld",
+            "aarch64.ld",
+        ] {
+            assert!(
+                !plan.contains(static_input),
+                "{name} must not link {static_input}: {plan}"
+            );
+        }
+    }
+}
