@@ -123,10 +123,18 @@ fn pin_count_boundary_refuses_without_freeing_outstanding_pins() {
     let limit = u64::from(PIN_COUNT_MASK);
 
     let mut pinned = 0u64;
-    while pinned < limit {
+    while pinned < limit.saturating_sub(1) {
         assert!(pin_frames(&[frame]).is_some());
         pinned = pinned.saturating_add(1);
     }
+    assert_eq!(test_pin_state(frame.0), (PIN_COUNT_MASK - 1, false));
+
+    // A duplicate frame that would overflow the count is refused and the first increment is
+    // rolled back.
+    assert!(pin_frames(&[frame, frame]).is_none());
+    assert_eq!(test_pin_state(frame.0), (PIN_COUNT_MASK - 1, false));
+
+    assert!(pin_frames(&[frame]).is_some());
     assert_eq!(test_pin_state(frame.0), (PIN_COUNT_MASK, false));
 
     // The next pin is refused instead of saturating the count.
