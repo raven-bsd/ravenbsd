@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S939: dynamic DSO TLS across thread create, TLS access, exit and join. Every thread takes the
+# general-dynamic path of libplug.so; the bounded RLIMIT_AS makes a retained cold DTV/block fail.
+# The same case is run with `--arch aarch64`.
+
+name = "tls-dso-lifetime"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/tls-dso/build.sh lifetime"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^tls-dso-lifetime: start$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: dlopen ok$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: dlsym ok$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: rlimit ok$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: attr ok$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: stack ok$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: threads ok$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: dlclose ok$'
+
+[[expect]]
+regex = '^tls-dso-lifetime: done$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|tls-dso-lifetime: FAIL|killed by page fault'

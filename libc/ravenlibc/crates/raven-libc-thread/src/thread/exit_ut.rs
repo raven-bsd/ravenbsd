@@ -52,6 +52,52 @@ fn a_joinable_exit_stores_the_result_and_clears_the_tid() {
 }
 
 #[test]
+fn a_dynamic_tls_block_outside_the_thread_mapping_is_released() {
+    let _serial = crate::test_support::serial();
+    let kernel = crate::test_support::MockKernel::new();
+    let pthread = crate::thread::current_pthread_mut(&kernel);
+    let mapping = vec![0usize; 32 * 1024];
+    let base = mapping.as_ptr() as usize;
+    let block = (base + PAGE).wrapping_add(TLS_HEADER_BYTES);
+    let mapped_base = block & !(PAGE - 1);
+    let total = PAGE;
+    raw::write_usize(block - TLS_HEADER_BYTES, TLS_MAGIC);
+    raw::write_usize(block - TLS_HEADER_BYTES + 8, mapped_base);
+    raw::write_usize(block - TLS_HEADER_BYTES + 16, total);
+    let mut dtv = vec![0usize; 65];
+    raw::write_usize(dtv.as_mut_ptr() as usize, 64);
+    raw::write_usize(dtv.as_mut_ptr() as usize + 8, block);
+    pthread.dtv.store(
+        dtv.as_mut_ptr() as *mut raven_libc_tls::Dtv,
+        Ordering::Release,
+    );
+    pthread.map_base = dtv.as_ptr() as usize;
+    pthread.map_size = 8;
+    release_dynamic_tls(&kernel, pthread);
+    assert_eq!(kernel.unmap_calls(), 1);
+    assert_eq!(pthread.map_base, dtv.as_ptr() as usize);
+    assert!(pthread.dtv.load(Ordering::Acquire).is_null());
+}
+
+#[test]
+fn a_static_tls_entry_inside_the_thread_mapping_is_not_released() {
+    let _serial = crate::test_support::serial();
+    let kernel = crate::test_support::MockKernel::new();
+    let pthread = crate::thread::current_pthread_mut(&kernel);
+    let mut dtv = vec![0usize; 65];
+    raw::write_usize(dtv.as_mut_ptr() as usize, 64);
+    raw::write_usize(dtv.as_mut_ptr() as usize + 8, dtv.as_ptr() as usize);
+    pthread.dtv.store(
+        dtv.as_mut_ptr() as *mut raven_libc_tls::Dtv,
+        Ordering::Release,
+    );
+    pthread.map_base = dtv.as_ptr() as usize;
+    pthread.map_size = 8;
+    release_dynamic_tls(&kernel, pthread);
+    assert_eq!(kernel.unmap_calls(), 0);
+}
+
+#[test]
 fn thrd_exit_uses_the_same_tail() {
     let _serial = crate::test_support::serial();
     let kernel = crate::test_support::MockKernel::new();

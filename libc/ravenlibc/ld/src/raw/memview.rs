@@ -14,12 +14,14 @@ static LIMIT: AtomicUsize = AtomicUsize::new(0);
 static TLS_OFFSETS: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
 
 /// One aarch64 dynamic `TLSDESC` argument: the `__tls_get_addr` `{module, offset}` pair.
+#[cfg(target_arch = "aarch64")]
 #[repr(C)]
 struct TlsDescIndex {
     module: AtomicUsize,
     offset: AtomicUsize,
 }
 
+#[cfg(target_arch = "aarch64")]
 impl TlsDescIndex {
     const fn new() -> Self {
         Self {
@@ -29,8 +31,21 @@ impl TlsDescIndex {
     }
 }
 
-static TLS_DESC_INDICES: [TlsDescIndex; 64] = [const { TlsDescIndex::new() }; 64];
-static TLS_DESC_NEXT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
+static TLS_DESC_INDICES: [TlsDescIndex; crate::dlfcn::MAX_TLS_DESCRIPTORS] =
+    [const { TlsDescIndex::new() }; crate::dlfcn::MAX_TLS_DESCRIPTORS];
+/// The live descriptor ownership ledger.
+static TLS_DESC_LEDGER: crate::dlfcn::TlsDescLedger = crate::dlfcn::TlsDescLedger::new();
+
+/// Return every descriptor slot owned by `id`.
+pub fn release_tls_desc(id: raven_libc_elf::ObjId) {
+    TLS_DESC_LEDGER.release(id);
+}
+
+/// Return every descriptor slot whose owner is not in the live-object mask.
+pub fn release_tls_desc_not_in(live: u64) {
+    TLS_DESC_LEDGER.release_not_in(live);
+}
 
 // A trivial `TLSDESC` resolver: the descriptor's second word is the TP-relative offset the
 // caller adds to the thread pointer. The ABI passes the descriptor address in `x0` (aarch64)
@@ -277,7 +292,7 @@ impl RelocApplier for LiveApplier {
     ) -> Result<raven_libc_elf::TlsDesc, ApplyError> {
         #[cfg(target_arch = "aarch64")]
         {
-            let index = TLS_DESC_NEXT.fetch_add(1, Ordering::Relaxed);
+            let index = TLS_DESC_LEDGER.reserve(obj).ok_or(ApplyError::OutOfRange)?;
             let slot = TLS_DESC_INDICES.get(index).ok_or(ApplyError::OutOfRange)?;
             let module =
                 usize::try_from(self.tls_module_id(obj)).map_err(|_| ApplyError::OutOfRange)?;
