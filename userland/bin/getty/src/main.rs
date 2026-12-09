@@ -29,6 +29,7 @@ mod program {
     use raven_initfs::VerifiedInitfs;
     use raven_rt::entry;
     use raven_rt::fs;
+    use raven_rt::priority::{PRIO_PROCESS, setpriority};
     use raven_rt::spawn::{
         RtSys, SpawnAttributes, SpawnError, SpawnOptions, spawn_image_with_fdmap,
         spawn_with_attributes,
@@ -36,6 +37,17 @@ mod program {
 
     /// Stack for the console-to-pty forwarder thread.
     const RELAY_STACK: usize = 16 * 1024;
+
+    /// Interactive priority for the console session.
+    ///
+    /// The release image starts the network, resolver and SSH services one second after getty
+    /// (`userland/init/src/boot.rs`, `run_full_plan`). On the single-vCPU aarch64 TCG console
+    /// those workers competed with the login shell's profile load, so the password-to-prompt
+    /// leg measured 7-13 s. The console session is the user-visible path; giving it a modest
+    /// negative nice value keeps it ahead of the nice-0 background daemons while they still run
+    /// whenever the shell is blocked on input. POSIX `setpriority` is the FreeBSD `login.conf`
+    /// priority mechanism; failure is non-fatal and never blocks the login.
+    const CONSOLE_NICE: i32 = -5;
 
     entry!(main);
 
@@ -166,6 +178,9 @@ mod program {
         let Ok(initfs) = raven_rt::sys::map_initfs_verified() else {
             return 1;
         };
+        // Best effort: the console session outranks the optional boot services; a denied
+        // priority change must never fail the login.
+        let _ = setpriority(PRIO_PROCESS, 0, CONSOLE_NICE);
         let mut session = ConsoleSession {
             console,
             initfs,

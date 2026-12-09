@@ -116,6 +116,7 @@ fn a_wrong_password_re_prompts_and_only_a_success_starts_the_shell() {
     assert!(env.contains(&String::from("LOGNAME=root")));
     assert!(env.contains(&String::from("SHELL=/bin/brush")));
     assert!(env.contains(&String::from("PWD=/")));
+    assert!(env.contains(&String::from("RAVEN_PROMPT=plain")));
 }
 
 #[test]

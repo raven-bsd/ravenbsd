@@ -88,7 +88,7 @@ pub trait Session {
 /// getty derives it from the account that authenticated.
 #[must_use]
 pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Vec<String> {
-    let mut env = Vec::with_capacity(7);
+    let mut env = Vec::with_capacity(8);
     env.push(format!("PATH={}", profile.path));
     env.push(format!("HOME={home}"));
     env.push(format!("TERM={}", profile.term));
@@ -96,6 +96,11 @@ pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Ve
     env.push(format!("LOGNAME={user}"));
     env.push(format!("SHELL={shell}"));
     env.push(String::from("PWD=/"));
+    // The release console keeps the stable plain `raven# ` prompt. The interactive theme's
+    // PROMPT_COMMAND recomputes the path/git segments on every prompt; on the aarch64 TCG
+    // console that work dominated the password-to-prompt leg. `plain` is the documented
+    // transcript-safe mode (docs/bobtheshell-prompt.md) and the release login keeps it.
+    env.push(String::from("RAVEN_PROMPT=plain"));
     env
 }
 
