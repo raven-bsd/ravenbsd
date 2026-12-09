@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S933 deferred-close storage on the owning server.
+#
+# The churn target (`s933a`) serves 4 opens and 128 duplicates, then stops receiving; the churn
+# client exits with the 4 descriptions open, so 132 last-close references are queued as 4 deferred
+# notices on `s933a`. While that backlog exists, the unrelated server (`s933b`) receives and must
+# examine none of it (`scans=0`), submit none of it, retain no bytes and take no per-reference
+# queue lock. The target then drains its own FIFO backlog in bounded batches with no front shift
+# (`shifts=0`), one structure lock per batch, and delivers every final close once and in order.
+# The exiting server (`s933d`) proves that notices for a dead server are dropped with the server.
+
+name = "ipc-deferred-close"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/fixtures/ipc-deferred-close/build.sh"]
+initfs = "build/fixtures/ipc-deferred-close/ipc-deferred-close.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s918-closecheck s933-closecheck"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s933: a ready$'
+unordered = true
+
+[[expect]]
+regex = '^s933: b ready$'
+unordered = true
+
+# R01/R03: the unrelated receiver inspects no global queue, submits no foreign notice and retains
+# no bytes of another server's backlog.
+[[expect]]
+regex = '^s933: recv pid=[0-9]+ own=0 foreign=132 submitted=0 queued=132 retained_bytes=0 scans=0 shifts=0 locks=1 dead_clients=0$'
+unordered = true
+
+[[expect]]
+regex = '^s933: a paused$'
+unordered = true
+
+[[expect]]
+regex = '^s933: c churn ready$'
+unordered = true
+
+[[expect]]
+regex = '^s933: a resume$'
+unordered = true
+
+# R02/R03: the owner drains only its own FIFO backlog, in bounded batches, one structure lock per
+# batch and no front shift; the queued notices still name the dead churn client.
+[[expect]]
+regex = '^s933: recv pid=[0-9]+ own=132 foreign=0 submitted=(?:[1-9]|1[0-6]) queued=[0-9]+ retained_bytes=[1-9][0-9]* scans=0 shifts=0 locks=1 dead_clients=4$'
+unordered = true
+
+[[expect]]
+regex = '^s933: recv pid=[0-9]+ own=1 foreign=0 submitted=1 queued=0 retained_bytes=0 scans=0 shifts=0 locks=1 dead_clients=0$'
+unordered = true
+
+# R02: every required final close arrives exactly once, per file and in order.
+[[expect]]
+regex = '^s933: churn closes=132 order=ok account=ok$'
+unordered = true
+
+# R01: the unrelated open's tail while the target's backlog exists.
+[[expect]]
+regex = '^s933: b open_ns=[0-9]+$'
+unordered = true
+
+# R02: a notice for an exiting server is dropped with the server.
+[[expect]]
+regex = '^s918: exit pid=[0-9]+ dropped=1 before_notices=1 before_dead_clients=1$'
+unordered = true
+
+[[expect]]
+regex = '^s918: exit pid=[0-9]+ dropped=1 notices=0 dead_clients=0 dead_servers=0$'
+unordered = true
+
+[[expect]]
+regex = '^s933: ok$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+# No receiver may submit another server's backlog.
+[[forbid]]
+regex = '^s933: recv .* foreign=[1-9][0-9]* submitted=[1-9][0-9]*'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s933: failed'
