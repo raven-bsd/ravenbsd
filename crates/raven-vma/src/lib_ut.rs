@@ -226,6 +226,70 @@ fn remove_across_two_areas() {
 }
 
 #[test]
+fn remove_one_area_reuses_the_entries_buffer() {
+    let mut tree = tree();
+    for page in (1..32).step_by(2) {
+        insert(&mut tree, page, 1, 0);
+    }
+    let before: vec::Vec<Vma> = tree.iter().copied().collect();
+    let capacity = tree.entries.capacity();
+    let buffer = tree.entries.as_ptr();
+    let target = LOW + 9 * PAGE_SIZE;
+    tree.remove(target, PAGE_SIZE).unwrap();
+    assert_eq!(
+        tree.entries.capacity(),
+        capacity,
+        "a one-page unmap rebuilt the VMA table"
+    );
+    assert_eq!(
+        tree.entries.as_ptr(),
+        buffer,
+        "a one-page unmap moved the VMA buffer"
+    );
+    let expected: vec::Vec<Vma> = before
+        .into_iter()
+        .filter(|vma| vma.start() != target)
+        .collect();
+    assert_eq!(tree.iter().copied().collect::<vec::Vec<Vma>>(), expected);
+}
+
+#[test]
+fn find_free_examines_fragmented_entries_once() {
+    let mut tree = tree();
+    let pages = 64u64;
+    let mut page = 1u64;
+    while page <= pages {
+        insert(&mut tree, page, 1, 0);
+        page += 1;
+    }
+    let (address, examined) = tree
+        .find_free_examined(PAGE_SIZE, LOW + PAGE_SIZE, PAGE_SIZE)
+        .unwrap();
+    assert_eq!(address, LOW + (pages + 1) * PAGE_SIZE);
+    assert!(
+        examined <= tree.len() + 1,
+        "examined {examined} entries for {} fragmented areas",
+        tree.len()
+    );
+}
+
+#[test]
+fn find_free_examines_a_hole_with_one_forward_pass() {
+    let mut tree = tree();
+    insert(&mut tree, 1, 3, 0);
+    insert(&mut tree, 6, 2, 0);
+    let (address, examined) = tree
+        .find_free_examined(PAGE_SIZE, LOW + PAGE_SIZE, PAGE_SIZE)
+        .unwrap();
+    assert_eq!(address, LOW + 4 * PAGE_SIZE);
+    assert!(
+        examined <= tree.len() + 1,
+        "examined {examined} entries for {} areas",
+        tree.len()
+    );
+}
+
+#[test]
 fn protect_middle_splits_and_changes_only_middle() {
     let mut tree = tree();
     insert(&mut tree, 1, 6, 0b001);
@@ -581,7 +645,7 @@ fn random_operations_against_page_bitmap_model() {
             }
             1 => {
                 let result = tree.remove(start, len);
-                assert_eq!(result, Ok(()));
+                result.unwrap();
                 for i in 0..length {
                     if let Some(slot) = model.get_mut((start_page + i) as usize) {
                         *slot = None;

@@ -291,6 +291,17 @@ impl Vmas {
     ///
     /// `align` is raised to at least [`PAGE_SIZE`] and must be a power of two.
     pub fn find_free(&self, len: u64, hint: u64, align: u64) -> Option<u64> {
+        self.find_free_examined(len, hint, align)
+            .map(|(address, _)| address)
+    }
+
+    /// First free range of `len` bytes at or above `hint`, and the number of areas examined.
+    ///
+    /// The search advances one cursor through the sorted table, so an area is examined at most
+    /// once per call and a fragmented map is walked once (NetBSD `uvm_map_findspace` advances
+    /// by `entry->next`). The examined count is the diagnostic the kernel and the host tests use
+    /// to prove the search never restarts from the front.
+    pub fn find_free_examined(&self, len: u64, hint: u64, align: u64) -> Option<(u64, usize)> {
         if len == 0 || !len.is_multiple_of(PAGE_SIZE) {
             return None;
         }
@@ -302,6 +313,7 @@ impl Vmas {
         if candidate < self.range.start {
             candidate = align_up(self.range.start, align)?;
         }
+        let mut examined = 0usize;
         loop {
             let end = candidate.checked_add(len)?;
             if end > self.range.end {
@@ -309,6 +321,7 @@ impl Vmas {
             }
             let mut next = None;
             for vma in &self.entries {
+                examined = examined.saturating_add(1);
                 if vma.end() <= candidate {
                     continue;
                 }
@@ -319,7 +332,7 @@ impl Vmas {
                 break;
             }
             match next {
-                None => return Some(candidate),
+                None => return Some((candidate, examined)),
                 Some(n) if n > candidate => candidate = n,
                 Some(_) => return None,
             }
