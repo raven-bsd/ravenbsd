@@ -106,8 +106,10 @@ while [ "$sample" -le "$samples" ]; do
     vars=$out/vars-$sample.fd
     cp /usr/share/AAVMF/AAVMF_VARS.fd "$vars"
     # Every sample starts from the same pristine UFS root; the previous sample's writable
-    # state would otherwise trigger a 50 s journal repair on the next boot.
-    cp "$root_source" "$root_image"
+    # state would otherwise trigger a 50 s journal repair on the next boot. On a reflink-capable
+    # filesystem the clone is copy-on-write, so the 256 MiB image is not rewritten five times
+    # while the samples are being measured.
+    cp --reflink=auto "$root_source" "$root_image" 2>/dev/null || cp "$root_source" "$root_image"
     log=$out/sample-$sample.log
     if result=$(timeout "$boot_timeout" python3 - "$image" "$root_image" "$vars" "$log" "$smp" "$boot_timeout" <<'PY'
 import os
