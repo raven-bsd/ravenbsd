@@ -49,7 +49,7 @@ static void say_value(const char *prefix, long value, const char *suffix) {
 
 static int fail(const char *what) {
     char line[160];
-    int length = snprintf(line, sizeof(line), "vectored-io: fail %s errno=%d\n", what, errno);
+    int length = snprintf(line, sizeof(line), "vectored-io: row-error %s errno=%d\n", what, errno);
     if (length > 0) {
         size_t size = (size_t)length;
         if (size >= sizeof(line)) {
@@ -124,7 +124,6 @@ static int file_rows(void) {
         return fail("close-partial");
     }
 
-    say("vectored-io: file=1 partial=1\n");
     return 0;
 }
 
@@ -167,7 +166,6 @@ static int pipe_row(void) {
         say_value("vectored-io: pipe-errno=", (long)saved, "\n");
         return fail("pipe-atomic");
     }
-    say("vectored-io: pipe=1\n");
     return 0;
 }
 
@@ -199,7 +197,6 @@ static int socket_row(void) {
     if (close(pair[0]) != 0 || close(pair[1]) != 0) {
         return fail("socket-close");
     }
-    say("vectored-io: socket=1\n");
     return 0;
 }
 
@@ -208,16 +205,12 @@ int main(void) {
     int pipe_ok = pipe_row() == 0;
     int socket_ok = socket_row() == 0;
 
-    if (!file_ok) {
-        say("vectored-io: file=0 partial=0\n");
-    }
-    if (!pipe_ok) {
-        say("vectored-io: pipe=0\n");
-    }
-    if (!socket_ok) {
-        say("vectored-io: socket=0\n");
-    }
+    say(file_ok ? "vectored-io: file=1 partial=1\n" : "vectored-io: file=0 partial=0\n");
+    say(pipe_ok ? "vectored-io: pipe=1\n" : "vectored-io: pipe=0\n");
+    say(socket_ok ? "vectored-io: socket=1\n" : "vectored-io: socket=0\n");
     if (!file_ok || !pipe_ok || !socket_ok) {
+        // Emitted last: the qtest stops at a forbidden line, so every row must print first.
+        say("vectored-io: fail\n");
         return 1;
     }
     say("vectored-io: ok\n");
