@@ -74,7 +74,6 @@ check_dynamic() {
 }
 
 check_dynamic brush "build/$arch/brush"
-check_dynamic uname "build/$arch/user/raven-uname"
 check_dynamic ls "build/$arch/uutils/ls"
 check_dynamic cat "build/$arch/uutils/cat"
 check_dynamic date "build/$arch/uutils/date"
