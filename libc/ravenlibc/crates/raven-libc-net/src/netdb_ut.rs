@@ -1,10 +1,174 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Tests.
+//! Tests for the public resolver identity: retained configuration and fallible results.
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use raven_libc_abi::socket::{AF_INET, AF_INET6, AF_UNSPEC};
+use raven_libc_nss::FileSource;
+use raven_libc_resolv::{AddrInfoRec, Eai, Hints};
 
 use super::*;
-use raven_libc_abi::socket::{AF_INET, AF_INET6, AF_UNSPEC};
+use crate::FakeNetd;
+
+/// OpenBSD `asr.c` `RELOAD_DELAY` in milliseconds.
+const DONOR_RELOAD_DELAY_MS: u64 = 15_000;
+
+struct Files {
+    data: RefCell<BTreeMap<String, Vec<u8>>>,
+    nsswitch: Cell<usize>,
+    hosts: Cell<usize>,
+    resolv: Cell<usize>,
+}
+
+impl Files {
+    fn new() -> Self {
+        let mut data = BTreeMap::new();
+        data.insert(
+            String::from("/etc/nsswitch.conf"),
+            b"hosts: files dns\n".to_vec(),
+        );
+        data.insert(String::from("/etc/hosts"), Vec::new());
+        data.insert(
+            String::from("/etc/resolv.conf"),
+            b"nameserver 192.0.2.7\noptions timeout:2 attempts:2\n".to_vec(),
+        );
+        Self {
+            data: RefCell::new(data),
+            nsswitch: Cell::new(0),
+            hosts: Cell::new(0),
+            resolv: Cell::new(0),
+        }
+    }
+
+    fn put(&self, path: &str, bytes: &[u8]) {
+        self.data
+            .borrow_mut()
+            .insert(String::from(path), bytes.to_vec());
+    }
+
+    fn reads(&self) -> (usize, usize, usize) {
+        (self.nsswitch.get(), self.hosts.get(), self.resolv.get())
+    }
+}
+
+impl FileSource for Files {
+    fn read_file(&self, path: &str, _max: usize) -> Result<Vec<u8>, i32> {
+        match path {
+            "/etc/nsswitch.conf" => self.nsswitch.set(self.nsswitch.get().saturating_add(1)),
+            "/etc/hosts" => self.hosts.set(self.hosts.get().saturating_add(1)),
+            "/etc/resolv.conf" => self.resolv.set(self.resolv.get().saturating_add(1)),
+            _ => {}
+        }
+        self.data
+            .borrow()
+            .get(path)
+            .cloned()
+            .ok_or(raven_libc_abi::errno::ENOENT)
+    }
+}
+
+fn net() -> (Net<FakeNetd, FakeNetd, FakeNetd>, FakeNetd) {
+    let fake = FakeNetd::new();
+    (Net::new(fake.clone(), fake.clone(), fake.clone()), fake)
+}
+
+fn hints() -> Hints {
+    Hints {
+        family: AF_INET,
+        socktype: raven_libc_resolv::SOCK_STREAM,
+        ..Hints::default()
+    }
+}
+
+#[test]
+fn resolver_identity_retains_the_config_snapshot() {
+    let (net, fake) = net();
+    fake.add_dns_answer(b"one.example", 1, &[192, 0, 2, 11]);
+    fake.add_dns_answer(b"two.example", 1, &[192, 0, 2, 12]);
+    let files = Files::new();
+    let first = getaddrinfo(&net, &files, Some("one.example"), Some("80"), &hints()).expect("one");
+    let second = getaddrinfo(&net, &files, Some("two.example"), Some("80"), &hints()).expect("two");
+    assert_eq!(first[0].addr.ip.as_bytes(), &[192, 0, 2, 11]);
+    assert_eq!(second[0].addr.ip.as_bytes(), &[192, 0, 2, 12]);
+    assert_eq!(files.reads(), (1, 1, 1));
+}
+
+#[test]
+fn resolver_identity_reloads_config_and_applies_the_source_policy() {
+    let (net, fake) = net();
+    fake.add_dns_answer(b"one.example", 1, &[192, 0, 2, 21]);
+    fake.add_dns_answer(b"two.example", 1, &[192, 0, 2, 22]);
+    let files = Files::new();
+    let first = getaddrinfo(&net, &files, Some("one.example"), Some("80"), &hints()).expect("one");
+    assert_eq!(first[0].addr.ip.as_bytes(), &[192, 0, 2, 21]);
+    assert_eq!(files.reads(), (1, 1, 1));
+
+    // Within the donor reload delay the changed files are not re-read.
+    fake.advance(DONOR_RELOAD_DELAY_MS - 1);
+    files.put(
+        "/etc/nsswitch.conf",
+        b"hosts: files [NOTFOUND=return] dns\n",
+    );
+    files.put("/etc/resolv.conf", b"nameserver 192.0.2.8\n");
+    let _ = getaddrinfo(&net, &files, Some("two.example"), Some("80"), &hints());
+    assert_eq!(files.reads(), (1, 1, 1));
+
+    // After the delay the NSS policy is reloaded and stops before DNS.
+    fake.advance(1);
+    fake.clear_log();
+    let missing = getaddrinfo(&net, &files, Some("missing.example"), Some("80"), &hints());
+    assert_eq!(missing, Err(Eai::NoName));
+    assert_eq!(files.reads(), (2, 2, 1));
+    assert!(!fake.log().iter().any(|entry| matches!(
+        entry,
+        crate::fake::WireLog::Open(path) if path.starts_with(b"net:udp")
+    )));
+
+    // A later reload restores DNS and re-reads the resolver configuration.
+    fake.advance(DONOR_RELOAD_DELAY_MS);
+    files.put("/etc/nsswitch.conf", b"hosts: files dns\n");
+    files.put(
+        "/etc/resolv.conf",
+        b"nameserver 192.0.2.9\noptions timeout:2 attempts:2\n",
+    );
+    let resolved =
+        getaddrinfo(&net, &files, Some("two.example"), Some("80"), &hints()).expect("two");
+    assert_eq!(resolved[0].addr.ip.as_bytes(), &[192, 0, 2, 22]);
+    assert_eq!(files.reads(), (3, 3, 2));
+}
+
+#[test]
+fn resolver_identity_reports_memory_without_a_partial_list() {
+    // Force the exact fallible reservation used by `records`: a record count that cannot
+    // be represented as a capacity makes `try_reserve_exact` fail. The returned list must
+    // stay empty so the caller's `EAI_MEMORY` cleanup has nothing partial to free.
+    let mut out: Vec<AddrInfoRec> = Vec::new();
+    let impossible = usize::MAX
+        .checked_div(core::mem::size_of::<AddrInfoRec>())
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    assert_eq!(reserve(&mut out, impossible), Err(Eai::Memory));
+    assert!(out.is_empty());
+
+    // The ordinary reservation still succeeds and the list builds.
+    let (net, fake) = net();
+    fake.add_dns_answer(b"mem.example", 1, &[192, 0, 2, 31]);
+    let files = Files::new();
+    let all_services = Hints {
+        family: AF_INET,
+        socktype: 0,
+        protocol: 0,
+        ..Hints::default()
+    };
+    let result = getaddrinfo(&net, &files, Some("mem.example"), Some("80"), &all_services)
+        .expect("ordinary allocation");
+    assert_eq!(result.len(), 2);
+}
 
 #[test]
 fn public_family_translates_to_the_resolver_domain() {

@@ -54,3 +54,7 @@ pub(crate) fn group_entries() -> Result<Vec<Group>, i32> {
     let source = FilesSource::new(&ShellFiles);
     GroupSource::entries(&source)
 }
+
+#[cfg(test)]
+#[path = "lookup_ut.rs"]
+mod tests;
