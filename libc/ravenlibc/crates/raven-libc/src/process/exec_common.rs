@@ -23,11 +23,14 @@ pub(crate) fn path_env() -> Option<&'static [u8]> {
 }
 
 /// Execute `path` with the given arrays; `search` walks `PATH` first.
+///
+/// `fd` is the already-resolved native handle of an `fexecve` image, pinned by the caller for
+/// the duration of the call; the public descriptor number is never passed here.
 pub(crate) fn run(
     path: &[u8],
     argv: alloc::vec::Vec<alloc::vec::Vec<u8>>,
     envp: alloc::vec::Vec<alloc::vec::Vec<u8>>,
-    fd: Option<i32>,
+    fd: Option<u32>,
     search: bool,
 ) -> c_int {
     let backend = crate::ffi::procbackend::backend();
