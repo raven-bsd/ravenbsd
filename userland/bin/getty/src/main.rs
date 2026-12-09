@@ -243,11 +243,25 @@ mod program {
             status: 2,
             event: 0,
         }];
-        match spawn_verified(initfs, path, options, &meta) {
+        spawn_path(initfs, path, options, &meta)
+    }
+
+    /// Spawn from the verified initfs, or from the mounted root after the root pivot.
+    ///
+    /// The bootstrap initfs does not carry `login` or the session shell after the pivot
+    /// (`raven_rt::spawn::spawn` K176 behaviour). `spawn_verified` reports `NotFound` for those
+    /// paths, so fall back to the file-server image exactly as the shell spawn does.
+    fn spawn_path(
+        initfs: &Initfs<'_>,
+        path: &str,
+        options: &SpawnOptions<'_>,
+        fdmap: &[SpawnFd],
+    ) -> Result<Handle, SpawnError> {
+        match spawn_verified(initfs, path, options, fdmap) {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
-                spawn_image_with_fdmap(&image, path, options, &meta, &mut RtSys)
+                spawn_image_with_fdmap(&image, path, options, fdmap, &mut RtSys)
             }
             Err(error) => Err(error),
         }
@@ -392,7 +406,7 @@ mod program {
         path: &str,
         options: &SpawnOptions<'_>,
     ) -> Result<i32, SessionError> {
-        let process = spawn_verified(initfs, path, options, &[]).map_err(|_| SessionError)?;
+        let process = spawn_path(initfs, path, options, &[]).map_err(|_| SessionError)?;
         let mut code = 0i32;
         let waited = RtSys.proc_wait(process, &mut code);
         let _ = raven_rt::handle_close(process);
