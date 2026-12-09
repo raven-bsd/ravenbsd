@@ -57,6 +57,23 @@ pub enum VmaError {
     Unmapped,
 }
 
+/// Work done by one [`Vmas::protect`] call.
+///
+/// The tree keeps its entries sorted, so a protection change only needs the slice that
+/// intersects the requested range. `examined` counts the entries that slice walk inspected and
+/// `planned`/`reserved` describe the temporary replacement vector (`reserved * size_of::<Vma>()`
+/// bytes). A whole-table rebuild reports the whole table in all three counters, which is what the
+/// host and guest measurements assert against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProtectStats {
+    /// Entries the affected-slice walk inspected.
+    pub examined: usize,
+    /// Entries materialized in the temporary replacement vector.
+    pub planned: usize,
+    /// Entries the temporary replacement vector reserved.
+    pub reserved: usize,
+}
+
 /// One contiguous virtual-memory area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vma {
@@ -226,11 +243,17 @@ impl Vmas {
         }
         let end = self.check_span(start, len)?;
         check_prot(prot)?;
+        // The first cell whose end is past `start`; everything before it cannot intersect.
+        let first = self.entries.partition_point(|vma| vma.end() <= start);
+        let last = first
+            + self
+                .entries
+                .get(first..)
+                .map_or(0, |rest| rest.partition_point(|vma| vma.start < end));
         if self
             .entries
-            .iter()
-            .filter(|vma| vma.start < end && start < vma.end())
-            .any(|vma| prot & !vma.max_prot != 0)
+            .get(first..last)
+            .is_some_and(|slice| slice.iter().any(|vma| prot & !vma.max_prot != 0))
         {
             return Err(VmaError::AuthorityExceeded);
         }
@@ -239,19 +262,32 @@ impl Vmas {
 
     /// Change the protection of the intersection of `start..start + len`, splitting areas as
     /// needed.
-    pub fn protect(&mut self, start: u64, len: u64, prot: u8) -> Result<(), VmaError> {
+    ///
+    /// Traversal follows NetBSD `sys/uvm/uvm_map.c::uvm_map_protect` (BSD-3-Clause, revision
+    /// `36eddebcc36cb0775aa2962005b9c05419a6ff01`): locate the first intersecting entry with a
+    /// predecessor lookup, clip only the entries whose start is before `end`, and replace only
+    /// that slice. Raven keeps its sorted vector; no donor source is copied.
+    pub fn protect(&mut self, start: u64, len: u64, prot: u8) -> Result<ProtectStats, VmaError> {
         if len == 0 {
-            return Ok(());
+            return Ok(ProtectStats::default());
         }
         check_prot(prot)?;
         self.check_protect(start, len, prot)?;
         let end = self.check_span(start, len)?;
-        let mut next = Vec::with_capacity(self.entries.len().saturating_add(2));
-        for vma in &self.entries {
-            if vma.end() <= start || vma.start >= end {
-                next.push(*vma);
-                continue;
-            }
+        let first = self.entries.partition_point(|vma| vma.end() <= start);
+        let last = first
+            + self
+                .entries
+                .get(first..)
+                .map_or(0, |rest| rest.partition_point(|vma| vma.start < end));
+        let Some(affected) = self.entries.get(first..last) else {
+            return Err(VmaError::OutOfRange);
+        };
+        if affected.is_empty() {
+            return Ok(ProtectStats::default());
+        }
+        let mut next = Vec::with_capacity(affected.len().saturating_add(2));
+        for vma in affected {
             let overlap_start = vma.start.max(start);
             let overlap_end = vma.end().min(end);
             if vma.start < overlap_start {
@@ -276,16 +312,48 @@ impl Vmas {
                 });
             }
         }
-        self.entries = next;
-        Ok(())
+        let planned = next.len();
+        let reserved = next.capacity();
+        self.entries.splice(first..last, next);
+        Ok(ProtectStats {
+            examined: last - first,
+            planned,
+            reserved,
+        })
     }
 
     /// The area containing `address`, if any.
     pub fn find(&self, address: u64) -> Option<Vma> {
-        self.entries
-            .iter()
-            .copied()
-            .find(|vma| vma.contains(address))
+        self.find_examined(address).0
+    }
+
+    /// The area containing `address` and the number of entries the lookup inspected.
+    ///
+    /// The sorted table is searched with the predecessor lookup NetBSD
+    /// `sys/uvm/uvm_map.c::uvm_map_lookup_entry` uses, so a sparse table costs a logarithmic
+    /// number of probes instead of a linear scan. The count is the diagnostic the host tests and
+    /// the kernel trace use to prove the scan does not restart from the front.
+    pub fn find_examined(&self, address: u64) -> (Option<Vma>, usize) {
+        let mut low = 0usize;
+        let mut high = self.entries.len();
+        let mut examined = 0usize;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            examined = examined.saturating_add(1);
+            if self
+                .entries
+                .get(middle)
+                .is_some_and(|vma| vma.end() <= address)
+            {
+                low = middle.saturating_add(1);
+            } else {
+                high = middle;
+            }
+        }
+        match self.entries.get(low) {
+            Some(vma) if vma.contains(address) => (Some(*vma), examined),
+            _ => (None, examined),
+        }
     }
 
     /// First page-aligned free range of `len` bytes at or above `hint`, aligned to `align`.

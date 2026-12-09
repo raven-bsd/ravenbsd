@@ -807,3 +807,7 @@ impl<P: PageProvider, L: Lock, E: Entropy, X: Platform> Heap for Hardened<P, L, 
 #[cfg(test)]
 #[path = "hardened_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mod_ut.rs"]
+mod identity_tests;

@@ -350,6 +350,147 @@ fn protect_splits_initfs_offset() {
 }
 
 #[test]
+fn find_examines_logarithmic_entries() {
+    let mut tree = tree();
+    let mut page = 1u64;
+    while page <= 2047 {
+        insert(&mut tree, page, 1, 0b011);
+        page += 2;
+    }
+    let (found, examined) = tree.find_examined(LOW + 2047 * PAGE_SIZE);
+    assert_eq!(found.unwrap().start(), LOW + 2047 * PAGE_SIZE);
+    assert!(
+        examined <= 12,
+        "examined {examined} entries for {} sparse areas",
+        tree.len()
+    );
+    let (missing, examined) = tree.find_examined(LOW + 2048 * PAGE_SIZE);
+    assert!(missing.is_none());
+    assert!(
+        examined <= 12,
+        "examined {examined} entries for a miss in {} sparse areas",
+        tree.len()
+    );
+}
+
+#[test]
+fn protect_one_page_reuses_the_entries_buffer() {
+    let mut tree = tree();
+    let mut page = 1u64;
+    while page <= 255 {
+        insert(&mut tree, page, 1, 0b011);
+        page += 2;
+    }
+    let capacity = tree.entries.capacity();
+    let buffer = tree.entries.as_ptr();
+    let target = LOW + 129 * PAGE_SIZE;
+    let stats = tree
+        .protect(target, PAGE_SIZE, 0b001)
+        .expect("protect a mapped page");
+    assert_eq!(
+        stats.examined, 1,
+        "a one-page protect examined the whole sparse table"
+    );
+    assert!(
+        stats.planned <= 1,
+        "a one-page protect planned {} entries",
+        stats.planned
+    );
+    assert!(
+        stats.reserved <= 3,
+        "a one-page protect reserved {} entries",
+        stats.reserved
+    );
+    assert_eq!(
+        tree.entries.capacity(),
+        capacity,
+        "a one-page protect rebuilt the VMA table"
+    );
+    assert_eq!(
+        tree.entries.as_ptr(),
+        buffer,
+        "a one-page protect moved the VMA buffer"
+    );
+    assert_eq!(tree.find(target).expect("target survives").prot(), 0b001);
+    assert_eq!(
+        tree.find(target - 2 * PAGE_SIZE)
+            .expect("neighbour survives")
+            .prot(),
+        0b011
+    );
+}
+
+#[test]
+fn protect_sparse_range_plans_only_the_intersecting_entries() {
+    let mut tree = tree();
+    insert(&mut tree, 1, 1, 0b011);
+    insert(&mut tree, 2, 1, 0b011);
+    insert(&mut tree, 3, 1, 0b011);
+    insert(&mut tree, 4, 1, 0b011);
+    let mut page = 10u64;
+    while page <= 300 {
+        insert(&mut tree, page, 1, 0b011);
+        page += 2;
+    }
+    let buffer = tree.entries.as_ptr();
+    let stats = tree
+        .protect(LOW + 2 * PAGE_SIZE, 2 * PAGE_SIZE, 0b001)
+        .expect("protect a sparse two-entry range");
+    assert_eq!(
+        stats.examined, 2,
+        "a two-entry protect examined unrelated areas"
+    );
+    assert_eq!(
+        stats.planned, 2,
+        "a two-entry protect planned extra entries"
+    );
+    assert_eq!(
+        tree.entries.as_ptr(),
+        buffer,
+        "a two-entry protect moved the VMA buffer"
+    );
+    assert_eq!(tree.find(LOW + PAGE_SIZE).unwrap().prot(), 0b011);
+    assert_eq!(tree.find(LOW + 2 * PAGE_SIZE).unwrap().prot(), 0b001);
+    assert_eq!(tree.find(LOW + 3 * PAGE_SIZE).unwrap().prot(), 0b001);
+    assert_eq!(tree.find(LOW + 4 * PAGE_SIZE).unwrap().prot(), 0b011);
+    assert_eq!(tree.find(LOW + 10 * PAGE_SIZE).unwrap().prot(), 0b011);
+}
+
+#[test]
+fn protect_boundary_split_plans_one_entry_and_three_pieces() {
+    let mut tree = tree();
+    insert(&mut tree, 100, 8, 0b011);
+    let mut page = 1u64;
+    while page <= 63 {
+        insert(&mut tree, page, 1, 0b011);
+        page += 2;
+    }
+    let before = tree.len();
+    let stats = tree
+        .protect(LOW + 102 * PAGE_SIZE, 2 * PAGE_SIZE, 0b001)
+        .expect("protect the middle of one area");
+    assert_eq!(stats.examined, 1, "a split examined unrelated areas");
+    assert_eq!(
+        stats.planned, 3,
+        "a split must plan the two boundary pieces"
+    );
+    assert_eq!(tree.len(), before.saturating_add(2));
+    assert_eq!(tree.find(LOW + 101 * PAGE_SIZE).unwrap().prot(), 0b011);
+    assert_eq!(tree.find(LOW + 102 * PAGE_SIZE).unwrap().prot(), 0b001);
+    assert_eq!(tree.find(LOW + 104 * PAGE_SIZE).unwrap().prot(), 0b011);
+}
+
+#[test]
+fn protect_no_overlap_does_no_vma_work() {
+    let mut tree = tree();
+    insert(&mut tree, 1, 2, 0b011);
+    let stats = tree
+        .protect(LOW + 10 * PAGE_SIZE, PAGE_SIZE, 0b001)
+        .expect("an unmapped protect is a no-op");
+    assert_eq!(stats, ProtectStats::default());
+}
+
+#[test]
 fn protect_writable_execute_is_rejected() {
     let mut tree = tree();
     insert(&mut tree, 1, 2, 0);
@@ -669,7 +810,7 @@ fn random_operations_against_page_bitmap_model() {
                 if prot & 0b110 == 0b110 {
                     assert_eq!(result, Err(VmaError::WriteExecute));
                 } else {
-                    assert_eq!(result, Ok(()));
+                    assert!(result.is_ok());
                     for i in 0..length {
                         if let Some(slot) = model.get_mut((start_page + i) as usize)
                             && let Some((_, backing)) = *slot

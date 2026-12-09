@@ -33,6 +33,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+pub mod retained;
+
 /// The error type used by the file seam (the ABI's positive Linux number).
 pub type Errno = i32;
 
@@ -284,6 +286,28 @@ pub fn load(fs: &dyn FileSource) -> Nsswitch {
         Err(_) => Nsswitch::defaults(),
     }
 }
+
+/// Load `/etc/nsswitch.conf` through the retained reloadable snapshot.
+///
+/// Mirrors OpenBSD `asr_check_reload`: within [`retained::RELOAD_DELAY_MS`] the bytes
+/// already read are reused; after the delay the file is read again and a changed
+/// configuration replaces the old one. An unreadable or malformed file still gives
+/// the defaults, as [`load`] does.
+#[must_use]
+pub fn load_cached(fs: &dyn FileSource, now_ms: u64) -> Nsswitch {
+    match retained::load(
+        &NSSWITCH_SNAPSHOT,
+        fs,
+        "/etc/nsswitch.conf",
+        1024 * 1024,
+        now_ms,
+    ) {
+        Ok(bytes) => Nsswitch::parse(&bytes),
+        Err(_) => Nsswitch::defaults(),
+    }
+}
+
+static NSSWITCH_SNAPSHOT: retained::Snapshot = retained::Snapshot::new();
 
 /// Run the sources until one returns `Success` or a `[NOTFOUND=return]` stops the search.
 pub fn dispatch<F: FnMut(Source) -> Status>(list: &SourceList, mut f: F) -> Status {

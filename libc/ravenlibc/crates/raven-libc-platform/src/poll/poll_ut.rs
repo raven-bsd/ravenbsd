@@ -4,6 +4,7 @@
 //! `poll` tests.
 
 use alloc::vec;
+use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
@@ -14,7 +15,7 @@ use raven_libc_abi::structs::Pollfd;
 use crate::backend::{FakeSys, SysBackend};
 use crate::fd::OfdKind;
 use crate::platform::Platform;
-use crate::poll::{EV_SIGNALED, MAX_POLL_FDS, poll, ppoll, validate_user_range};
+use crate::poll::{EV_READABLE, EV_SIGNALED, MAX_POLL_FDS, poll, ppoll, validate_user_range};
 
 #[cfg(target_arch = "aarch64")]
 use raven_abi::layout::aarch64::{USER_END, USER_MIN};
@@ -639,5 +640,135 @@ fn a_terminal_without_data_times_out_without_a_spurious_event() {
     assert!(
         !platform.backend().sleeps().is_empty(),
         "the level was re-probed"
+    );
+}
+
+/// `count` distinct `/dev/tty` descriptors, each with its own kernel handle.
+fn tty_fanout(count: usize) -> (Platform<FakeSys>, Vec<i32>, Vec<Handle>) {
+    let fake = FakeSys::new();
+    fake.tty(b"/dev/tty");
+    let platform = Platform::new(fake);
+    let mut fds = Vec::new();
+    let mut handles = Vec::new();
+    for _ in 0..count {
+        let fd = platform
+            .open(b"/dev/tty", fcntl::O_RDWR as u32, 0)
+            .expect("open");
+        let handle = platform.get(fd).expect("ref").handle();
+        fds.push(fd);
+        handles.push(handle);
+    }
+    (platform, fds, handles)
+}
+
+fn pollin_entries(fds: &[i32]) -> Vec<Pollfd> {
+    fds.iter()
+        .map(|fd| Pollfd {
+            fd: *fd,
+            events: POLLIN as i16,
+            revents: 0,
+        })
+        .collect()
+}
+
+/// S946 R03: a ready set of distinct handles is registered once per handle, without a full OFD
+/// clone per accessor and without the N(N-1)/2 linear registration search.
+#[test]
+fn fd_poll_ready_set_is_indexed_without_ofd_snapshots() {
+    let (platform, fds, handles) = tty_fanout(8);
+    for handle in handles {
+        platform.backend().ready(handle, EV_READABLE);
+    }
+    let mut entries = pollin_entries(&fds);
+    platform.reset_measure();
+    assert_eq!(poll(&platform, &mut entries, 100), Ok(fds.len()));
+    assert_eq!(
+        platform.poll_comparisons(),
+        0,
+        "registrations must be indexed by the pinned handle"
+    );
+    assert_eq!(
+        platform.ofd_snapshots(),
+        0,
+        "one coherent OFD view per operation, no snapshot clone"
+    );
+    for entry in &entries {
+        assert_eq!(entry.revents as i32, POLLIN);
+    }
+}
+
+/// S946 R03: the idle row has the same registration budget and no spurious readiness.
+#[test]
+fn fd_poll_idle_set_is_indexed_without_ofd_snapshots() {
+    let (platform, fds, _handles) = tty_fanout(8);
+    let mut entries = pollin_entries(&fds);
+    platform.reset_measure();
+    assert_eq!(poll(&platform, &mut entries, 0), Ok(0));
+    assert_eq!(
+        platform.poll_comparisons(),
+        0,
+        "registrations must be indexed by the pinned handle"
+    );
+    assert_eq!(
+        platform.ofd_snapshots(),
+        0,
+        "one coherent OFD view per operation, no snapshot clone"
+    );
+    for entry in &entries {
+        assert_eq!(entry.revents, 0);
+    }
+}
+
+/// S946 R03: duplicate entries for one descriptor share the single registration for its handle,
+/// and each entry keeps its own requested-direction verdict.
+#[test]
+fn fd_poll_duplicate_entries_share_one_registration() {
+    let (platform, fds, handles) = tty_fanout(4);
+    for handle in handles {
+        platform.backend().ready(handle, EV_READABLE);
+    }
+    let mut entries = vec![
+        Pollfd {
+            fd: fds[0],
+            events: POLLIN as i16,
+            revents: 0,
+        },
+        Pollfd {
+            fd: fds[0],
+            events: POLLOUT as i16,
+            revents: 0,
+        },
+        Pollfd {
+            fd: fds[1],
+            events: POLLIN as i16,
+            revents: 0,
+        },
+        Pollfd {
+            fd: fds[2],
+            events: POLLIN as i16,
+            revents: 0,
+        },
+        Pollfd {
+            fd: fds[3],
+            events: POLLIN as i16,
+            revents: 0,
+        },
+    ];
+    platform.reset_measure();
+    assert_eq!(poll(&platform, &mut entries, 100), Ok(4));
+    assert_eq!(
+        platform.poll_comparisons(),
+        0,
+        "duplicate entries must not search the registration vector"
+    );
+    assert_eq!(
+        platform.ofd_snapshots(),
+        0,
+        "one coherent OFD view per operation, no snapshot clone"
+    );
+    assert_eq!(entries[0].revents as i32, POLLIN);
+    assert_eq!(
+        entries[1].revents, 0,
+        "the merged source is not POLLOUT-ready"
     );
 }

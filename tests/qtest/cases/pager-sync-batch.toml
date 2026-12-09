@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S930 pager sync batching: eight dirty pages of one pager object with two writable aliases
+# outside the requested VA range. One bounded collect pass must find all dirty/alias pages, one
+# flush/confirm batch must settle the revocations, and the backend must record the exact
+# per-page call count and contiguous call-run count for MS_SYNC, MS_ASYNC and unmap.
+#
+# The pager wire contract carries one page per PageOut packet, so the backend call count equals
+# the pages in the batch; the search/confirmation work is the batched part.
+
+name = "pager-sync-batch"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/pager-sync-batch/build.sh"]
+initfs = "build/fixtures/pager-sync-batch/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s930-pagercheck"
+# `-cpu max` supplies RDRAND: the entropy policy refuses blocking GETRANDOM on the weak-jitter
+# default, and spawn needs the qualified AT_RANDOM seed for the server.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s930: server ready$'
+
+[[expect]]
+regex = '^s930: collect dirty=8 mappings=3 aliases=10 alias-lookups=3 target-probes=0 revocation-probes=0 flush=1$'
+
+[[expect]]
+regex = '^s930: confirm entries=10 covered=10 probes=29 removed=10$'
+
+[[expect]]
+regex = '^s930: msync-sync dirty=8 batches=1$'
+
+[[expect]]
+regex = '^s930: sync mode=sync calls=8 batches=1 first=0x9300000000000000 last=0x9300000000000007$'
+
+[[expect]]
+regex = '^s930: collect dirty=1 mappings=3 aliases=2 alias-lookups=3 target-probes=0 revocation-probes=0 flush=1$'
+
+[[expect]]
+regex = '^s930: confirm entries=1 covered=1 probes=2 removed=1$'
+
+[[expect]]
+regex = '^s930: msync-async dirty=1 batches=1$'
+
+[[expect]]
+regex = '^s930: sync mode=async calls=9 batches=2 first=0x9300000000000000 last=0xaaaabbbbccccdddd$'
+
+[[expect]]
+regex = '^s930: collect dirty=1 mappings=3 aliases=2 alias-lookups=3 target-probes=0 revocation-probes=0 flush=1$'
+
+[[expect]]
+regex = '^s930: confirm entries=1 covered=1 probes=2 removed=1$'
+
+[[expect]]
+regex = '^s930: unmap dirty=1 batches=1$'
+
+[[expect]]
+regex = '^s930: unmap calls=10 batches=3 first=0x9300000000000000 last=0x1111222233334444$'
+
+[[expect]]
+regex = '^s930: server stop$'
+
+[[expect]]
+regex = '^s930: ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s930: failed|false success'

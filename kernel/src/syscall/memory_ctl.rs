@@ -16,7 +16,7 @@ use raven_usercopy::UserSlice;
 use raven_vma::PAGE_SIZE;
 
 use crate::driver::DmaBuffer;
-use crate::memory::uspace::{InheritIdentity, MapInherit};
+use crate::memory::uspace::{InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930};
 use crate::process::handle::MmioRegion;
 use crate::process::status;
 use crate::process::{self, Process, handle::MemObject, handle::Object};
@@ -301,6 +301,28 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(vaddr as usize)
 }
 
+/// Write back one collected target list in bounded batches.
+///
+/// FreeBSD `vm_object_page_clean_flush` flushes a resident-page cluster as one unit bounded by
+/// `BLIST_MAX_ALLOC`; Raven's pager wire contract carries one page per `PageOut` packet, so a
+/// batch is a bounded run of page calls and the backend sees one call per page in that run.
+fn writeback_batches(
+    caller: &Arc<Process>,
+    dirty: &[(Arc<MemObject>, u64)],
+    label: &str,
+) -> Result<(), Errno> {
+    let batches = dirty.len().div_ceil(PAGER_CLEAN_BATCH);
+    for batch in dirty.chunks(PAGER_CLEAN_BATCH) {
+        for (object, page) in batch {
+            crate::memory::pager::page_out(caller, object, *page)?;
+        }
+    }
+    if trace_s930() {
+        crate::kprintln!("s930: {} dirty={} batches={}", label, dirty.len(), batches);
+    }
+    Ok(())
+}
+
 /// `unmap(proc, addr, len) -> 0`.
 pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
@@ -370,9 +392,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
     }
     // C18: the address-space lock is released before the pager IPC wait.
-    for (object, page) in dirty {
-        crate::memory::pager::page_out(&caller, &object, page)?;
-    }
+    writeback_batches(&caller, &dirty, "unmap")?;
     // The mapping is gone, but an unconfirmed revocation must not be reported as success.
     crate::memory::protect_complete::unmap_result(completed)?;
     if !alias_completed {
@@ -425,9 +445,12 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
             address_space.confirm_pager_revocations(&covered);
         }
     }
-    for (object, page) in dirty {
-        crate::memory::pager::page_out(&caller, &object, page)?;
-    }
+    let label = if flags & MS_SYNC != 0 {
+        "msync-sync"
+    } else {
+        "msync-async"
+    };
+    writeback_batches(&caller, &dirty, label)?;
     Ok(0)
 }
 

@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S944 (audit L-08): the loader must try each search directory with a real open, continue after
+# a failed open, use the opened handle, and expand `$ORIGIN`. The fixture's first search
+# directory is empty; `libs944search.so` is only in the second directory and
+# `libs944origin.so` is only in `$ORIGIN/lib`.
+
+name = "loader-search"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/loader-search/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The kernel refuses to build a child stack without a qualified entropy source.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s944: start$'
+
+[[expect]]
+regex = '^s944: values 1 2$'
+
+[[expect]]
+regex = '^s944: ok$'
+
+[[expect]]
+regex = '^s944: child exit=0$'
+
+[[expect]]
+regex = '^s944: runner ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s944: .*fail|relative path refused|shared object not found'
