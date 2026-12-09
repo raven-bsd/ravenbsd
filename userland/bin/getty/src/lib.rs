@@ -97,7 +97,7 @@ pub trait Session {
 /// getty derives it from the account that authenticated.
 #[must_use]
 pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Vec<String> {
-    let mut env = Vec::with_capacity(9);
+    let mut env = Vec::with_capacity(8);
     env.push(format!("PATH={}", profile.path));
     env.push(format!("HOME={home}"));
     env.push(format!("TERM={}", profile.term));
@@ -105,14 +105,10 @@ pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Ve
     env.push(format!("LOGNAME={user}"));
     env.push(format!("SHELL={shell}"));
     env.push(String::from("PWD=/"));
-    // The release console keeps the stable plain `raven# ` prompt and does not load the
-    // interactive theme (the x86_64 release made the same choice for the same latency reason).
-    // The theme's PROMPT_COMMAND recomputes the path/git segments on every prompt, and on the
-    // aarch64 TCG console the profile's theme evaluation dominated the password-to-prompt leg.
-    // `plain` is the documented transcript-safe mode (docs/bobtheshell-prompt.md); the
-    // bobtheshell guard tells the profile the theme is already settled.
+    // The release console keeps the stable plain `raven# ` prompt. `plain` is the documented
+    // transcript-safe mode (docs/bobtheshell-prompt.md); the compact 0.1.0-ufs profile does
+    // not evaluate the interactive theme, so the session environment carries the choice too.
     env.push(String::from("RAVEN_PROMPT=plain"));
-    env.push(String::from("RAVEN_BOBTHESHELL_LOADED=1"));
     env
 }
 
