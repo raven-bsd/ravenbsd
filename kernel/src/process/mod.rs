@@ -3241,6 +3241,11 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         crate::memory::uspace_selftest::run();
         crate::boot::exit_qemu(0x10);
     }
+    // S919: `s919-stackpathcheck=1` measures the stack staging and the large-argument layout,
+    // then keeps booting so the `/init` rows exercise the long and invalid pathnames.
+    if cmdline.get("s919-stackpathcheck").is_some() {
+        s919_selftest();
+    }
     let path = cmdline.get("init").unwrap_or("/init");
     let entry = initfs::lookup(path).ok_or(ProcessError::NoInit)?;
     let data = entry.data;
@@ -3591,6 +3596,233 @@ pub(crate) struct StackAuxv {
     pub(crate) libc: u64,
 }
 
+/// S919 stack/pathname staging diagnostics, enabled by `s919-stackpathcheck` on the kernel
+/// command line.
+pub(crate) fn s919_trace() -> bool {
+    static STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s919-stackpathcheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// Read one byte of the stack `build_stack` mapped in `space`.
+///
+/// The S919 probe runs before PID 1 and only when the diagnostic token is on the command line;
+/// every read is translated through the live address space and bounds the offset inside one page.
+fn s919_stack_byte(space: &mut UserAddressSpace, address: u64) -> Option<u8> {
+    let mut mapper = space.mapper().ok()?;
+    let virt = VirtAddr::new(address)?;
+    let (physical, _, _) = mapper.translate(virt)?;
+    let base = frame::phys_to_virt(frame::PhysAddr(physical.0));
+    if base.is_null() {
+        return None;
+    }
+    let offset = usize::try_from(address & PAGE.saturating_sub(1)).ok()?;
+    // SAFETY: `physical` is the frame the live space maps at `address`; `offset` is inside that
+    // page and `base` is its HHDM view.
+    Some(unsafe { core::ptr::read_volatile(base.add(offset)) })
+}
+
+/// Read one 8-byte word of the stack `build_stack` mapped in `space`.
+fn s919_stack_word(space: &mut UserAddressSpace, address: u64) -> Option<u64> {
+    let mut bytes = [0u8; 8];
+    for (index, slot) in bytes.iter_mut().enumerate() {
+        let offset = u64::try_from(index).ok()?;
+        *slot = s919_stack_byte(space, address.checked_add(offset)?)?;
+    }
+    Some(u64::from_le_bytes(bytes))
+}
+
+/// True when `address` names the NUL-terminated `expected` bytes on the mapped stack.
+fn s919_stack_string_eq(space: &mut UserAddressSpace, address: u64, expected: &[u8]) -> bool {
+    for (index, expected_byte) in expected.iter().enumerate() {
+        let Some(offset) = u64::try_from(index).ok() else {
+            return false;
+        };
+        let Some(byte) = address
+            .checked_add(offset)
+            .and_then(|address| s919_stack_byte(space, address))
+        else {
+            return false;
+        };
+        if byte != *expected_byte {
+            return false;
+        }
+    }
+    let Some(offset) = u64::try_from(expected.len()).ok() else {
+        return false;
+    };
+    address
+        .checked_add(offset)
+        .and_then(|address| s919_stack_byte(space, address))
+        == Some(0)
+}
+
+/// Verify the C8 block `build_stack` produced for the large-argument S919 probe.
+fn s919_layout_ok(
+    space: &mut UserAddressSpace,
+    sp0: u64,
+    args: &[Vec<u8>],
+    env_count: usize,
+    path: &[u8],
+) -> Option<&'static str> {
+    let Some(argc) = s919_stack_word(space, sp0) else {
+        return Some("argc-read");
+    };
+    let Ok(expected_argc) = u64::try_from(args.len()) else {
+        return Some("argc-convert");
+    };
+    if argc != expected_argc {
+        return Some("argc");
+    }
+    let Some(argv0) = s919_stack_word(space, sp0.saturating_add(8)) else {
+        return Some("argv0-read");
+    };
+    let Some(first_arg) = args.first() else {
+        return Some("argv0-expected");
+    };
+    if !s919_stack_string_eq(space, argv0, first_arg) {
+        return Some("argv0");
+    }
+    let Ok(env_count) = u64::try_from(env_count) else {
+        return Some("env-convert");
+    };
+    let auxv = sp0
+        .saturating_add(8)
+        .saturating_add(argc.saturating_mul(8))
+        .saturating_add(8)
+        .saturating_add(env_count.saturating_mul(8))
+        .saturating_add(8);
+    let mut pagesz = None;
+    let mut execfn = false;
+    for index in 0..21u64 {
+        let entry = auxv.saturating_add(index.saturating_mul(16));
+        let Some(key) = s919_stack_word(space, entry) else {
+            return Some("auxv-key");
+        };
+        let Some(value) = s919_stack_word(space, entry.saturating_add(8)) else {
+            return Some("auxv-value");
+        };
+        match key {
+            0 => break,
+            6 => pagesz = Some(value),
+            31 => execfn = s919_stack_string_eq(space, value, path),
+            _ => {}
+        }
+    }
+    if pagesz != Some(PAGE) {
+        return Some("pagesz");
+    }
+    if !execfn {
+        return Some("execfn");
+    }
+    None
+}
+
+/// S919 pre-`/init` probe: build a 64-argument/64-variable stack and prove the `ARG_MAX` refusal.
+///
+/// The production builder prints its staging/copy counts when `s919-stackpathcheck` is set; this
+/// probe adds the large-input layout row without staging a userland image.
+fn s919_selftest() {
+    const ARG_COUNT: usize = 64;
+    const ENV_COUNT: usize = 64;
+    const STRING_LEN: usize = 512;
+    let mut args_data: Vec<Vec<u8>> = Vec::new();
+    for index in 0..ARG_COUNT {
+        let byte = b'a'.saturating_add(u8::try_from(index % 26).unwrap_or(0));
+        args_data.push(vec![byte; STRING_LEN]);
+    }
+    let mut env_data: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..ENV_COUNT {
+        env_data.push(vec![b'S'; STRING_LEN]);
+    }
+    let args: Vec<&[u8]> = args_data.iter().map(Vec::as_slice).collect();
+    let envs: Vec<&[u8]> = env_data.iter().map(Vec::as_slice).collect();
+    let path = vec![b'p'; 256];
+    let cwd = vec![b'c'; 128];
+    let ids = ProcessIds {
+        ppid: 0,
+        pgid: 1,
+        sid: 1,
+        uid: 0,
+        euid: 0,
+        gid: 0,
+        egid: 0,
+        suid: 0,
+        sgid: 0,
+        groups: [0; MAX_GROUPS],
+        group_count: 0,
+    };
+    let aux = StackAuxv {
+        phdr: 0x40_0000,
+        base: 0,
+        entry: 0x40_1000,
+        phnum: 4,
+        libc: 0,
+    };
+
+    let Ok(space) = AddressSpace::new() else {
+        crate::kprintln!("s919: selftest failed space");
+        return;
+    };
+    let mut space = UserAddressSpace::new(space);
+    BOOTSTRAP_STACK.store(true, Ordering::Release);
+    let built = build_stack(&mut space, &path, &args, &envs, &cwd, &ids, aux);
+    BOOTSTRAP_STACK.store(false, Ordering::Release);
+    match built {
+        Ok(sp0) => match s919_layout_ok(&mut space, sp0, &args_data, ENV_COUNT, &path) {
+            None => crate::kprintln!("s919: selftest args={ARG_COUNT} env={ENV_COUNT} ok"),
+            Some(step) => crate::kprintln!(
+                "s919: selftest args={ARG_COUNT} env={ENV_COUNT} layout-failed step={step}"
+            ),
+        },
+        Err(error) => crate::kprintln!("s919: selftest build {:?}", error),
+    }
+    drop(space);
+
+    let mut big_data: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..300 {
+        big_data.push(vec![b'x'; STRING_LEN]);
+    }
+    let big: Vec<&[u8]> = big_data.iter().map(Vec::as_slice).collect();
+    let Ok(space) = AddressSpace::new() else {
+        crate::kprintln!("s919: selftest failed space");
+        return;
+    };
+    let mut space = UserAddressSpace::new(space);
+    BOOTSTRAP_STACK.store(true, Ordering::Release);
+    let refused = build_stack(
+        &mut space,
+        &path,
+        &big,
+        &[],
+        &[],
+        &ids,
+        StackAuxv {
+            phdr: 0x40_0000,
+            base: 0,
+            entry: 0x40_1000,
+            phnum: 4,
+            libc: 0,
+        },
+    );
+    BOOTSTRAP_STACK.store(false, Ordering::Release);
+    match refused {
+        Err(ProcessError::ArgTooLong) => crate::kprintln!("s919: selftest overlength=ArgTooLong"),
+        Ok(_) => crate::kprintln!("s919: selftest overlength=accepted"),
+        Err(error) => crate::kprintln!("s919: selftest overlength={:?}", error),
+    }
+    drop(space);
+}
+
 fn build_stack(
     address_space: &mut UserAddressSpace,
     path: &[u8],
@@ -3652,14 +3884,72 @@ fn build_stack(
     }
 
     let stack_base = address_space.stack_base();
-    let mut buffer = vec![0u8; USER_STACK_SIZE as usize];
+    let random = random16();
+    // FreeBSD `exec_copyout_strings` copies only `ARG_MAX - stringspace` bytes, the strings that
+    // were actually placed, and then the vector table (`sys/kern/kern_exec.c:1853`). Stage the
+    // same suffix: the reserved stack stays `USER_STACK_SIZE`, but the vector and the copy bottom
+    // out at the used initial stack instead of a full-size buffer of zeros.
+    let auxv_pairs = 21usize;
+    let words = 1usize
+        .checked_add(argv.len())
+        .and_then(|total| total.checked_add(1))
+        .and_then(|total| total.checked_add(envp.len()))
+        .and_then(|total| total.checked_add(1))
+        .and_then(|total| total.checked_add(auxv_pairs.saturating_mul(2)))
+        .and_then(|total| total.checked_add(2))
+        .ok_or(ProcessError::ArgTooLong)?;
+    let block_bytes = words.checked_mul(8).ok_or(ProcessError::ArgTooLong)?;
+    let mut placed_bytes = random.map_or(0, |seed| seed.len());
+    placed_bytes = placed_bytes
+        .checked_add(platform.len().saturating_add(1))
+        .ok_or(ProcessError::ArgTooLong)?;
+    placed_bytes = placed_bytes
+        .checked_add(path.len().saturating_add(1))
+        .ok_or(ProcessError::ArgTooLong)?;
+    if !cwd.is_empty() {
+        placed_bytes = placed_bytes
+            .checked_add(cwd.len().saturating_add(1))
+            .ok_or(ProcessError::ArgTooLong)?;
+    }
+    for argument in argv {
+        placed_bytes = placed_bytes
+            .checked_add(argument.len().saturating_add(1))
+            .ok_or(ProcessError::ArgTooLong)?;
+    }
+    for variable in envp {
+        placed_bytes = placed_bytes
+            .checked_add(variable.len().saturating_add(1))
+            .ok_or(ProcessError::ArgTooLong)?;
+    }
+    // The block keeps its 16-byte gap and 16-byte alignment, so round the used suffix up to the
+    // next word boundary; `block_start` below then lands on the buffer base.
+    let tail = placed_bytes
+        .checked_add(block_bytes)
+        .and_then(|total| total.checked_add(16))
+        .ok_or(ProcessError::ArgTooLong)?;
+    let used = tail
+        .checked_add(tail.wrapping_neg() & 0xf)
+        .ok_or(ProcessError::ArgTooLong)?;
+    let stack_size = usize::try_from(USER_STACK_SIZE).map_err(|_| ProcessError::ArgTooLong)?;
+    if used > stack_size {
+        return Err(ProcessError::ArgTooLong);
+    }
+    let staging_start = stack_size
+        .checked_sub(used)
+        .ok_or(ProcessError::ArgTooLong)?;
+    // The staged suffix is the top of the reserved stack, so every string address is relative to
+    // the buffer origin, not the stack base.
+    let buffer_base = stack_base
+        .checked_add(u64::try_from(staging_start).map_err(|_| ProcessError::BadAddress)?)
+        .ok_or(ProcessError::BadAddress)?;
+    let mut buffer = vec![0u8; used];
     let mut cursor = buffer.len();
 
     // AT_RANDOM comes from the same qualified pool as GETRANDOM. A weak-only or absent pool is
     // not eligible, so the stack build fails closed; only PID 1, the named bootstrap stage,
     // may start without it (it links no libc start and no SSP consumer). A spawner must obtain
     // the seed with GETRANDOM before it starts a protected child.
-    let random_address = match random16() {
+    let random_address = match random {
         Some(random) => {
             let random_start = cursor
                 .checked_sub(random.len())
@@ -3669,7 +3959,7 @@ fn build_stack(
                 .ok_or(ProcessError::BadAddress)?;
             random_slot.copy_from_slice(&random);
             cursor = random_start;
-            stack_base
+            buffer_base
                 .checked_add(u64::try_from(cursor).map_err(|_| ProcessError::BadAddress)?)
                 .ok_or(ProcessError::BadAddress)?
         }
@@ -3683,41 +3973,41 @@ fn build_stack(
         }
     };
 
-    let platform_address = place_bytes(&mut buffer, &mut cursor, stack_base, platform.as_bytes())?;
-    let path_address = place_bytes(&mut buffer, &mut cursor, stack_base, path)?;
+    let platform_address = place_bytes(&mut buffer, &mut cursor, buffer_base, platform.as_bytes())?;
+    let path_address = place_bytes(&mut buffer, &mut cursor, buffer_base, path)?;
     // The caller's working directory survives `execve` (POSIX) but lives in userspace; the
     // request carries it and it becomes the new image's `AT_RAVEN_CWD`. An empty cwd keeps the
     // historical `0` slot, which the libc start treats as "no startup cwd".
     let cwd_address = if cwd.is_empty() {
         0
     } else {
-        place_bytes(&mut buffer, &mut cursor, stack_base, cwd)?
+        place_bytes(&mut buffer, &mut cursor, buffer_base, cwd)?
     };
     let mut argv_addresses = Vec::new();
     argv_addresses
         .try_reserve(argv.len())
         .map_err(|_| ProcessError::OutOfFrames)?;
     for argument in argv {
-        argv_addresses.push(place_bytes(&mut buffer, &mut cursor, stack_base, argument)?);
+        argv_addresses.push(place_bytes(
+            &mut buffer,
+            &mut cursor,
+            buffer_base,
+            argument,
+        )?);
     }
     let mut env_addresses = Vec::new();
     env_addresses
         .try_reserve(envp.len())
         .map_err(|_| ProcessError::OutOfFrames)?;
     for variable in envp {
-        env_addresses.push(place_bytes(&mut buffer, &mut cursor, stack_base, variable)?);
+        env_addresses.push(place_bytes(
+            &mut buffer,
+            &mut cursor,
+            buffer_base,
+            variable,
+        )?);
     }
 
-    let auxv_pairs = 21usize;
-    let words = 1usize
-        .checked_add(argv.len())
-        .and_then(|total| total.checked_add(1))
-        .and_then(|total| total.checked_add(envp.len()))
-        .and_then(|total| total.checked_add(1))
-        .and_then(|total| total.checked_add(auxv_pairs.saturating_mul(2)))
-        .and_then(|total| total.checked_add(2))
-        .ok_or(ProcessError::ArgTooLong)?;
-    let block_bytes = words.checked_mul(8).ok_or(ProcessError::ArgTooLong)?;
     let block_start = cursor
         .checked_sub(
             block_bytes
@@ -3779,7 +4069,7 @@ fn build_stack(
     if block_cursor > cursor {
         return Err(ProcessError::ArgTooLong);
     }
-    let sp0 = stack_base
+    let sp0 = buffer_base
         .checked_add(u64::try_from(block_start).map_err(|_| ProcessError::BadAddress)?)
         .ok_or(ProcessError::BadAddress)?;
 
@@ -3795,6 +4085,8 @@ fn build_stack(
     let mut mapper = address_space.mapper().map_err(ProcessError::Map)?;
     let pages = USER_STACK_SIZE / PAGE;
     let mut page = 0u64;
+    let mut copied_pages = 0usize;
+    let mut copied_bytes = 0usize;
     while page < pages {
         let vaddr = stack_base
             .checked_add(page.saturating_mul(PAGE))
@@ -3805,18 +4097,42 @@ fn build_stack(
         if destination.is_null() {
             return Err(ProcessError::OutOfFrames);
         }
-        let source_start =
+        let page_start =
             usize::try_from(page.saturating_mul(PAGE)).map_err(|_| ProcessError::BadAddress)?;
-        let source_end = source_start
+        let page_end = page_start
             .checked_add(PAGE as usize)
             .ok_or(ProcessError::BadAddress)?;
-        let source = buffer
-            .get(source_start..source_end)
-            .ok_or(ProcessError::BadAddress)?;
-        // SAFETY: `destination` is a fresh zeroed frame mapped through the HHDM; `source` is one
-        // page of the kernel stack buffer.
-        unsafe {
-            core::ptr::copy_nonoverlapping(source.as_ptr(), destination, PAGE as usize);
+        // Everything below the used suffix is already zero in the fresh frame; only the pages
+        // that intersect the staged suffix are copied.
+        if page_end > staging_start {
+            let copy_start = page_start.max(staging_start);
+            let source_start = copy_start
+                .checked_sub(staging_start)
+                .ok_or(ProcessError::BadAddress)?;
+            let destination_offset = copy_start
+                .checked_sub(page_start)
+                .ok_or(ProcessError::BadAddress)?;
+            let length = page_end
+                .checked_sub(copy_start)
+                .ok_or(ProcessError::BadAddress)?;
+            let source_end = source_start
+                .checked_add(length)
+                .ok_or(ProcessError::BadAddress)?;
+            let source = buffer
+                .get(source_start..source_end)
+                .ok_or(ProcessError::BadAddress)?;
+            // SAFETY: `destination` is a fresh zeroed frame mapped through the HHDM; `source` is
+            // the staged suffix intersection for this page, and `destination_offset + length`
+            // stays inside that whole frame.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.as_ptr(),
+                    destination.add(destination_offset),
+                    length,
+                );
+            }
+            copied_pages = copied_pages.saturating_add(1);
+            copied_bytes = copied_bytes.saturating_add(length);
         }
         mapper
             .map(
@@ -3827,6 +4143,15 @@ fn build_stack(
             )
             .map_err(ProcessError::Map)?;
         page = page.saturating_add(1);
+    }
+    if s919_trace() {
+        crate::kprintln!(
+            "s919: stack staging={} mapped={} copied={} copied-bytes={}",
+            used,
+            pages,
+            copied_pages,
+            copied_bytes
+        );
     }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     install_sigcode(address_space)?;
@@ -3876,7 +4201,7 @@ fn install_sigcode(address_space: &mut UserAddressSpace) -> Result<(), ProcessEr
 fn place_bytes(
     buffer: &mut [u8],
     cursor: &mut usize,
-    stack_base: u64,
+    base: u64,
     bytes: &[u8],
 ) -> Result<u64, ProcessError> {
     let need = bytes.len().checked_add(1).ok_or(ProcessError::ArgTooLong)?;
@@ -3889,8 +4214,7 @@ fn place_bytes(
         destination.copy_from_slice(bytes);
     }
     *cursor = start;
-    stack_base
-        .checked_add(u64::try_from(start).map_err(|_| ProcessError::BadAddress)?)
+    base.checked_add(u64::try_from(start).map_err(|_| ProcessError::BadAddress)?)
         .ok_or(ProcessError::BadAddress)
 }
 
