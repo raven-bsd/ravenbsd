@@ -31,19 +31,19 @@ regex = '^s911: exit pid=\d+ allocations=0 examined=1 release=1 reparent=0$'
 regex = '^s911: all ok$'
 
 [[expect]]
-regex = '^s911: exit pid=\d+ allocations=2 examined=4 release=1 reparent=0$'
+regex = '^s911: exit pid=\d+ allocations=2 examined=3 release=1 reparent=0$'
 
 [[expect]]
 regex = '^s911: group ok$'
 
 [[expect]]
-regex = '^s911: exit pid=\d+ allocations=2 examined=4 release=1 reparent=0$'
+regex = '^s911: exit pid=\d+ allocations=2 examined=3 release=1 reparent=0$'
 
 [[expect]]
 regex = '^s911: signal ok$'
 
 [[expect]]
-regex = '^s911: exit pid=\d+ allocations=3 examined=7 release=1 reparent=0$'
+regex = '^s911: exit pid=\d+ allocations=3 examined=6 release=1 reparent=0$'
 
 [[expect]]
 regex = '^s911: session ok$'

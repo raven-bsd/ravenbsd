@@ -486,6 +486,7 @@ pub fn setpgid(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EPERM);
     }
     target.ids.lock().pgid = group;
+    process::move_group(target_id, current_group, group);
     Ok(0)
 }
 
@@ -500,9 +501,12 @@ pub fn setsid() -> Result<usize, Errno> {
         return Err(Errno::EPERM);
     }
     let old_sid = ids.sid;
+    let old_group = ids.pgid;
     ids.pgid = caller.id;
     ids.sid = caller.id;
     drop(ids);
+    crate::process::move_group(caller.id, old_group, caller.id);
+    crate::process::move_session(caller.id, old_sid, caller.id);
     crate::process::tty::clear_session(&caller);
     crate::process::session::move_process(old_sid, caller.id, caller.id);
     Ok(caller.id as usize)
@@ -1481,28 +1485,23 @@ fn can_create_child(caller: &Arc<Process>) -> bool {
     admitted
 }
 
-/// Snapshot the children selected by a wait id type.
+/// Snapshot the children selected by a `P_PGID`/`P_ALL` wait.
+///
+/// `P_PID` is served directly by [`ready_child`] and never reaches this snapshot, so it cannot
+/// allocate a one-item vector.
 fn children_for(caller: &Arc<Process>, idtype: u32, id: i32) -> Result<Vec<Arc<Process>>, Errno> {
     match idtype {
-        P_PID => {
-            let pid = u64::try_from(id).map_err(|_| Errno::ECHILD)?;
-            caller.note_wait_scan(1, 1);
-            let child = process::lookup_pid(pid).ok_or(Errno::ECHILD)?;
-            if child.ids.lock().ppid != caller.id {
-                return Err(Errno::ECHILD);
-            }
-            Ok(vec![child])
-        }
         P_PGID => {
             let group = if id == 0 {
                 caller.ids.lock().pgid
             } else {
                 u64::try_from(id).map_err(|_| Errno::EINVAL)?
             };
-            let all = process::processes();
-            caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
-            Ok(all
+            let pids = process::child_pids(caller.id);
+            caller.note_wait_scan(1, u32::try_from(pids.len()).unwrap_or(u32::MAX));
+            Ok(pids
                 .into_iter()
+                .filter_map(process::lookup_pid)
                 .filter(|child| {
                     let ids = *child.ids.lock();
                     ids.ppid == caller.id && ids.pgid == group
@@ -1510,10 +1509,11 @@ fn children_for(caller: &Arc<Process>, idtype: u32, id: i32) -> Result<Vec<Arc<P
                 .collect())
         }
         P_ALL => {
-            let all = process::processes();
-            caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
-            Ok(all
+            let pids = process::child_pids(caller.id);
+            caller.note_wait_scan(1, u32::try_from(pids.len()).unwrap_or(u32::MAX));
+            Ok(pids
                 .into_iter()
+                .filter_map(process::lookup_pid)
                 .filter(|child| child.ids.lock().ppid == caller.id)
                 .collect())
         }
@@ -1567,6 +1567,15 @@ fn ready_child(
     id: i32,
     options: u32,
 ) -> Result<Option<ReadyChild>, Errno> {
+    if idtype == P_PID {
+        let pid = u64::try_from(id).map_err(|_| Errno::ECHILD)?;
+        let child = process::lookup_pid(pid).ok_or(Errno::ECHILD)?;
+        if child.ids.lock().ppid != caller.id {
+            return Err(Errno::ECHILD);
+        }
+        caller.note_wait_scan(0, 1);
+        return Ok(peek_event(&child, options).map(|event| ReadyChild { child, event }));
+    }
     let children = children_for(caller, idtype, id)?;
     if children.is_empty() {
         return Err(Errno::ECHILD);
@@ -1609,13 +1618,12 @@ where
             return Err(Errno::EINTR);
         }
         let queued = caller.child_waiters.enqueue_if(caller.id, 0, || {
-            let children = children_for(caller, idtype, id)?;
-            if children.is_empty() {
-                return Ok(false);
+            match ready_child(caller, idtype, id, options) {
+                Ok(Some(_)) => Ok(false),
+                Ok(None) => Ok(true),
+                Err(Errno::ECHILD) => Ok(false),
+                Err(error) => Err(error),
             }
-            Ok(!children
-                .iter()
-                .any(|child| peek_event(child, options).is_some()))
         });
         match queued {
             Ok(true) => {}
@@ -1876,13 +1884,9 @@ fn resolve_targets(caller: &Arc<Process>, target: i32) -> Result<Vec<Arc<Process
         } else {
             u64::from(target.unsigned_abs())
         };
-        let all = process::processes();
-        caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
-        all.into_iter()
-            .filter(|process| {
-                process.ids.lock().pgid == group && *process.state.lock() != ProcessState::Exited
-            })
-            .collect()
+        let members = process::group_processes(group);
+        caller.note_wait_scan(1, u32::try_from(members.len()).unwrap_or(u32::MAX));
+        members
     };
     if targets.is_empty() {
         return Err(Errno::ESRCH);

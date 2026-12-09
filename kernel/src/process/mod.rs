@@ -21,7 +21,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
@@ -512,7 +512,6 @@ static S36_TIMEOUTCHECK: AtomicBool = AtomicBool::new(false);
 )]
 pub fn configure_gates(cmdline: &CmdLine) {
     S36_TIMEOUTCHECK.store(cmdline.get("s36-timeoutcheck").is_some(), Ordering::Release);
-    configure_wait_evidence(cmdline);
 }
 
 /// Live process ids. The weak references never keep a process alive; teardown removes its entry,
@@ -524,6 +523,113 @@ static PID_REGISTRY: Mutex<BTreeMap<u64, Weak<Process>>> = Mutex::new(BTreeMap::
 /// must remain visible to `PROC_WAIT_EX` by pid even when the parent closed its process handle
 /// (and after its parent exits and it is reparented to init).
 static ZOMBIES: Mutex<Vec<Arc<Process>>> = Mutex::new(Vec::new());
+
+/// Parent, process-group and session membership indexes over the pid registry.
+///
+/// FreeBSD keeps the same three relationships as lists inside `struct proc` (`p_children`),
+/// `struct pgrp` (`pg_members`) and the session/pgrp reference counts (`sess_hold`,
+/// `sess_release`; `sys/kern/kern_exit.c`, `sys/kern/kern_proc.c`). Raven stores ids in the
+/// process, so the equivalent membership lives in this one table: a wait, group signal,
+/// reparent walk or session release reads only its own bucket instead of snapshotting the whole
+/// registry. The table is updated at register/unregister and whenever `ppid`, `pgid` or `sid`
+/// changes, so it never drifts from `ProcessIds`.
+struct ProcessIndex {
+    children: BTreeMap<u64, BTreeSet<u64>>,
+    groups: BTreeMap<u64, BTreeSet<u64>>,
+    sessions: BTreeMap<u64, BTreeSet<u64>>,
+}
+
+impl ProcessIndex {
+    const fn new() -> Self {
+        Self {
+            children: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+        }
+    }
+
+    fn insert(&mut self, id: u64, ids: &ProcessIds) {
+        index_insert(&mut self.children, ids.ppid, id);
+        index_insert(&mut self.groups, ids.pgid, id);
+        index_insert(&mut self.sessions, ids.sid, id);
+    }
+
+    fn remove(&mut self, id: u64, ids: &ProcessIds) {
+        index_remove(&mut self.children, ids.ppid, id);
+        index_remove(&mut self.groups, ids.pgid, id);
+        index_remove(&mut self.sessions, ids.sid, id);
+    }
+}
+
+/// Membership index over the live pid registry.
+static PROCESS_INDEX: Mutex<ProcessIndex> = Mutex::new(ProcessIndex::new());
+
+fn index_insert(map: &mut BTreeMap<u64, BTreeSet<u64>>, key: u64, id: u64) {
+    map.entry(key).or_default().insert(id);
+}
+
+fn index_remove(map: &mut BTreeMap<u64, BTreeSet<u64>>, key: u64, id: u64) {
+    if let Some(members) = map.get_mut(&key) {
+        members.remove(&id);
+        if members.is_empty() {
+            let _ = map.remove(&key);
+        }
+    }
+}
+
+fn index_move(map: &mut BTreeMap<u64, BTreeSet<u64>>, old: u64, new: u64, id: u64) {
+    if old != new {
+        index_remove(map, old, id);
+    }
+    index_insert(map, new, id);
+}
+
+fn index_pids(map: &BTreeMap<u64, BTreeSet<u64>>, key: u64) -> Vec<u64> {
+    map.get(&key)
+        .map(|members| members.iter().copied().collect())
+        .unwrap_or_default()
+}
+
+/// Snapshot the pids of the direct children of `ppid`.
+pub fn child_pids(ppid: u64) -> Vec<u64> {
+    index_pids(&PROCESS_INDEX.lock().children, ppid)
+}
+
+/// Snapshot the pids of the members of process group `pgid`.
+pub fn group_pids(pgid: u64) -> Vec<u64> {
+    index_pids(&PROCESS_INDEX.lock().groups, pgid)
+}
+
+/// Snapshot the pids of the members of session `sid`.
+pub fn session_member_pids(sid: u64) -> Vec<u64> {
+    index_pids(&PROCESS_INDEX.lock().sessions, sid)
+}
+
+/// Live processes in `pgid`, resolved from the group index only.
+pub fn group_processes(pgid: u64) -> Vec<Arc<Process>> {
+    group_pids(pgid)
+        .into_iter()
+        .filter_map(lookup_pid)
+        .filter(|process| {
+            process.ids.lock().pgid == pgid && *process.state.lock() != ProcessState::Exited
+        })
+        .collect()
+}
+
+/// Move `pid` to `new` in the process-group index.
+pub(crate) fn move_group(pid: u64, old: u64, new: u64) {
+    index_move(&mut PROCESS_INDEX.lock().groups, old, new, pid);
+}
+
+/// Move `pid` to `new` in the session index.
+pub(crate) fn move_session(pid: u64, old: u64, new: u64) {
+    index_move(&mut PROCESS_INDEX.lock().sessions, old, new, pid);
+}
+
+/// Move `pid` to `new` in the parent index.
+pub(crate) fn move_parent(pid: u64, old: u64, new: u64) {
+    index_move(&mut PROCESS_INDEX.lock().children, old, new, pid);
+}
 
 /// Process lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1505,11 +1611,36 @@ struct WaitProbe {
 /// S911 evidence counters by pid.
 static WAIT_PROBES: Mutex<BTreeMap<u64, WaitProbe>> = Mutex::new(BTreeMap::new());
 /// True when `s911-waitcheck` enabled the S911 exit counters.
-static S911_EVIDENCE: AtomicBool = AtomicBool::new(false);
+static S911_EVIDENCE: AtomicU32 = AtomicU32::new(0);
+
+/// Message for the three S911 evidence states.
+const S911_UNKNOWN: u32 = 0;
+/// S911 evidence is enabled.
+const S911_ENABLED: u32 = 1;
+/// S911 evidence is disabled.
+const S911_DISABLED: u32 = 2;
+
+/// Whether the S911 evidence flag is set on the boot command line (parsed once).
+fn wait_evidence_enabled() -> bool {
+    match S911_EVIDENCE.load(Ordering::Relaxed) {
+        S911_ENABLED => true,
+        S911_DISABLED => false,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s911-waitcheck" || token.starts_with("s911-waitcheck="));
+            S911_EVIDENCE.store(
+                if enabled { S911_ENABLED } else { S911_DISABLED },
+                Ordering::Relaxed,
+            );
+            enabled
+        }
+    }
+}
 
 /// Update the probe counters of `pid`; a no-op unless the S911 evidence flag is set.
 fn update_wait_probe(pid: u64, update: impl FnOnce(&mut WaitProbe)) {
-    if !S911_EVIDENCE.load(Ordering::Relaxed) {
+    if !wait_evidence_enabled() {
         return;
     }
     let mut probes = WAIT_PROBES.lock();
@@ -1809,13 +1940,23 @@ pub fn current() -> Option<Arc<Process>> {
 /// Register a live process in the pid registry.
 pub fn register_pid(process: &Arc<Process>) {
     note_process_weak(process);
+    let ids = *process.ids.lock();
     PID_REGISTRY
         .lock()
         .insert(process.id, Arc::downgrade(process));
+    PROCESS_INDEX.lock().insert(process.id, &ids);
 }
 
 /// Remove a process from the pid registry at teardown.
 pub fn unregister_pid(id: u64) {
+    let entry = {
+        let registry = PID_REGISTRY.lock();
+        registry.get(&id).and_then(Weak::upgrade)
+    };
+    if let Some(process) = entry {
+        let ids = *process.ids.lock();
+        PROCESS_INDEX.lock().remove(id, &ids);
+    }
     let _ = PID_REGISTRY.lock().remove(&id);
 }
 
@@ -1880,14 +2021,9 @@ pub fn zombie_count() -> usize {
     ZOMBIES.lock().len()
 }
 
-/// Enable the S911 wait-scope exit counters (`s911-waitcheck` on the command line).
-fn configure_wait_evidence(cmdline: &CmdLine) {
-    S911_EVIDENCE.store(cmdline.get("s911-waitcheck").is_some(), Ordering::Release);
-}
-
 /// Print the process-local wait/reparent/release counters at exit (S911 evidence).
 fn wait_evidence(process: &Process) {
-    if !S911_EVIDENCE.load(Ordering::Relaxed) {
+    if !wait_evidence_enabled() {
         return;
     }
     let probe = WAIT_PROBES.lock().remove(&process.id).unwrap_or_default();
@@ -1927,8 +2063,7 @@ pub fn dead_live_threads() -> usize {
 
 /// True when at least one live process is in `pgid` inside `sid`.
 pub fn group_in_session(pgid: u64, sid: u64) -> bool {
-    let registry = PID_REGISTRY.lock();
-    registry.values().filter_map(Weak::upgrade).any(|process| {
+    group_pids(pgid).into_iter().filter_map(lookup_pid).any(|process| {
         let ids = *process.ids.lock();
         ids.pgid == pgid && ids.sid == sid
     })
@@ -2299,27 +2434,23 @@ pub fn deliver_signal_info(
 
 /// Deliver one signal to every live process in `pgid`.
 pub fn signal_group(pgid: u64, signo: u32, sender: u64) -> usize {
-    let all = processes();
+    let members = group_processes(pgid);
     if let Some(caller) = lookup_pid(sender) {
-        caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
+        caller.note_wait_scan(1, u32::try_from(members.len()).unwrap_or(u32::MAX));
     }
     let mut count = 0usize;
-    for process in all {
-        if *process.state.lock() == ProcessState::Exited {
-            continue;
-        }
-        if process.ids.lock().pgid == pgid {
-            let _ = deliver_signal(&process, signo, sender);
-            count = count.saturating_add(1);
-        }
+    for process in members {
+        let _ = deliver_signal(&process, signo, sender);
+        count = count.saturating_add(1);
     }
     count
 }
 
 /// True when the process group has no parent in a different group in the same session.
 pub fn group_orphaned(pgid: u64, sid: u64) -> bool {
-    let members: Vec<Arc<Process>> = processes()
+    let members: Vec<Arc<Process>> = group_pids(pgid)
         .into_iter()
+        .filter_map(lookup_pid)
         .filter(|process| {
             let state = *process.state.lock();
             let ids = *process.ids.lock();
@@ -2928,18 +3059,23 @@ pub fn reparent_children(parent: &Process) -> usize {
     if parent.id == 1 {
         return 0;
     }
+    let children = child_pids(parent.id);
+    let examined = children.len();
     let mut count = 0usize;
-    let all = processes();
-    let examined = all.len();
-    for child in all {
-        if child.id == parent.id {
+    for id in children {
+        let Some(child) = lookup_pid(id) else {
             continue;
+        };
+        {
+            let mut ids = child.ids.lock();
+            if ids.ppid == parent.id {
+                ids.ppid = 1;
+                count = count.saturating_add(1);
+            } else {
+                continue;
+            }
         }
-        let mut ids = child.ids.lock();
-        if ids.ppid == parent.id {
-            ids.ppid = 1;
-            count = count.saturating_add(1);
-        }
+        move_parent(child.id, parent.id, 1);
     }
     if count > 0 {
         // A child that exited before its parent was reparented is already a zombie; the PID 1
@@ -4517,7 +4653,8 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     process.note_reparent_examined(u32::try_from(reparent_examined).unwrap_or(u32::MAX));
     teardown(process, code, own_context);
     let sid = process.ids.lock().sid;
-    crate::process::session::release(sid, process.id);
+    let release_examined = crate::process::session::release(sid, process.id);
+    process.note_release_examined(u32::try_from(release_examined).unwrap_or(u32::MAX));
     wait_evidence(process);
     // FreeBSD `exit1` notifies the parent only after `vmspace_exit` and the descriptor release.
     // Publishing the exit first would let the parent start its own teardown while this process

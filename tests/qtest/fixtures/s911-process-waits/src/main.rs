@@ -28,7 +28,7 @@ use raven_initfs::Initfs;
 use raven_rt::entry;
 use raven_rt::println;
 use raven_rt::spawn::{SpawnError, SpawnOptions, spawn};
-use raven_rt::sys::{map_initfs, nanosleep, syscall0, syscall1, syscall2, syscall3, syscall4};
+use raven_rt::sys::{map_initfs, nanosleep, syscall0, syscall1, syscall2, syscall3, syscall4, syscall6};
 
 entry!(main);
 
@@ -40,8 +40,14 @@ const PROC_SETSID: usize = 0x37;
 const PROC_GETPGID: usize = 0x49;
 /// Raw `proc_signal(target, signo) -> 0`.
 const PROC_SIGNAL: usize = 0x4A;
+/// Raw `proc_wait6(idtype, id, options, status, wrusage, siginfo) -> pid`.
+const PROC_WAIT6: usize = 0x8E;
 /// Raw `proc_handle_info(handle) -> pid`.
 const PROC_HANDLE_INFO: usize = 0x3E;
+/// `wait6` reports an exited child.
+const WEXITED: u32 = 16;
+/// `wait6` leaves the status queued for a later reap.
+const WNOWAIT: u32 = 8;
 
 /// `P_PID` wait selector.
 const P_PID: u32 = 0;
@@ -173,6 +179,26 @@ fn proc_wait(process: Handle) -> Result<i32, Errno> {
         )
     })?;
     Ok(code)
+}
+
+/// Block until `pid` exits without reaping it, so its own exit evidence runs while it is still a
+/// session member.
+fn wait6_nowait(pid: i32) -> Result<(), Errno> {
+    let mut status = 0i32;
+    // SAFETY: the kernel writes one i32 into the live `status` word; the two optional output
+    // pointers are null, which the ABI skips.
+    checked(unsafe {
+        syscall6(
+            PROC_WAIT6,
+            P_PID as usize,
+            pid as usize,
+            (WEXITED | WNOWAIT) as usize,
+            &mut status as *mut i32 as usize,
+            0,
+            0,
+        )
+    })
+    .map(|_| ())
 }
 
 fn reaped_status(status: i32) -> Result<i32, &'static str> {
@@ -365,6 +391,13 @@ fn main(args: raven_rt::Args) -> i32 {
                 return 1;
             }
         };
+        let pid = handle_pid(child).unwrap_or(-1);
+        if pid <= 0 || wait6_nowait(pid).is_err() {
+            println!("s911: failed role observe {role}");
+            return 1;
+        }
+        // Let the role finish its own exit evidence before the handle wait reaps it.
+        nanosleep(250_000_000).ok();
         if proc_wait(child).unwrap_or(-1) != 0 {
             println!("s911: failed role wait {role}");
             return 1;
