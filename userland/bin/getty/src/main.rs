@@ -40,14 +40,12 @@ mod program {
 
     /// Interactive priority for the console session.
     ///
-    /// The release image starts the network, resolver and SSH services one second after getty
-    /// (`userland/init/src/boot.rs`, `run_full_plan`). On the single-vCPU aarch64 TCG console
-    /// those workers competed with the login shell's profile load, so the password-to-prompt
-    /// leg measured 7-13 s. The console session is the user-visible path; giving it a modest
-    /// negative nice value keeps it ahead of the nice-0 background daemons while they still run
-    /// whenever the shell is blocked on input. POSIX `setpriority` is the FreeBSD `login.conf`
-    /// priority mechanism; failure is non-fatal and never blocks the login.
-    const CONSOLE_NICE: i32 = -5;
+    /// `svcd` demotes itself to background priority after the boot closure, so a getty that
+    /// restarts after a logout inherits that value. The console session normalizes itself back
+    /// to the default priority before it prompts; the background services keep the lower one.
+    /// POSIX `setpriority` is the FreeBSD `login.conf` priority mechanism; failure is non-fatal
+    /// and never blocks the login.
+    const CONSOLE_NICE: i32 = 0;
 
     entry!(main);
 

@@ -37,6 +37,13 @@ static FALLBACK_MS: AtomicU64 = AtomicU64::new(0);
 static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
 /// True once getty has been released: optional service lines must not follow the prompt.
 static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
+/// Priority for work started after the boot closure.
+///
+/// The console session runs at the default priority; the optional daemons start at this lower
+/// one so their startup cannot starve the interactive path on a single vCPU. This is the
+/// scheduling side of the NetBSD rc.d `LOGIN` ordering: services that run after the console is
+/// up are background work.
+const BACKGROUND_NICE: i32 = 10;
 
 /// Stack for the PID 1 orphan reaper thread.
 const REAPER_STACK: usize = 16 * 1024;
@@ -578,6 +585,14 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         CONSOLE_QUIET.store(true, Ordering::Release);
         // Give the login shell the first slice before the optional 20 MiB of root reads start.
         let _ = raven_rt::nanosleep(1_000_000_000);
+        // The console is the interactive path; everything started after the boot closure is
+        // background work. NetBSD rc.d orders services that REQUIRE `LOGIN` after the console
+        // is up; the lower foreground/background priority makes that ordering effective on a
+        // single TCG vCPU as well, so the login shell and the filesystem workers it reads
+        // through are not starved by netd/resolvd/sshd startup. `getty` normalizes its own
+        // session priority when it (re)starts, so a console session never inherits this value.
+        let _ =
+            raven_rt::priority::setpriority(raven_rt::priority::PRIO_PROCESS, 0, BACKGROUND_NICE);
         start_optional(core, &optional, only_unstarted);
     }
     None
