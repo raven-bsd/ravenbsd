@@ -183,7 +183,6 @@ fn fp_probe(number: usize, arg0: usize) -> bool {
 }
 
 fn run() -> Result<(), &'static str> {
-    let clock_syscall = Syscall::CLOCK_GET as usize;
     let sleep_syscall = Syscall::NANOSLEEP as usize;
 
     let start = cycles();
@@ -202,8 +201,8 @@ fn run() -> Result<(), &'static str> {
         .ok_or("cycle division failed")?;
     println!("s920: cheap calls={CALLS} cycles_per_call={per_call}");
 
-    if !fp_probe(clock_syscall, clock::MONOTONIC as usize) {
-        return Err("fp state lost across clock_get");
+    if !fp_probe(Syscall::YIELD as usize, 0) {
+        return Err("fp state lost across yield");
     }
     if !fp_probe(sleep_syscall, SLEEP_NS) {
         return Err("fp state lost across nanosleep");
