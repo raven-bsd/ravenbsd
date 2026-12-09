@@ -18,6 +18,7 @@ use raven_vma::PAGE_SIZE;
 use crate::driver::DmaBuffer;
 use crate::memory::uspace::{InheritIdentity, MapInherit};
 use crate::process::handle::MmioRegion;
+use crate::process::status;
 use crate::process::{self, Process, handle::MemObject, handle::Object};
 use crate::syscall::SyscallFrame;
 use crate::usercopy::copy_from_user;
@@ -187,9 +188,24 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     }
 
+    // Read the target's soft address-space limit before taking the address-space lock; the
+    // limit is only consumed here and never needs to be held with the mapping tree.
+    let address_space_limit = target
+        .limits
+        .lock()
+        .get(status::RLIMIT_AS)
+        .map_or(status::RLIM_INFINITY, |limit| limit.cur);
+
     let mut guard = target.address_space.lock();
     let probe = AddressSpaceLockProbe::held();
     let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+    let mapped = address_space
+        .vmas()
+        .iter()
+        .fold(0u64, |total, vma| total.saturating_add(vma.len()));
+    if !status::address_space_admits(address_space_limit, mapped, len) {
+        return Err(Errno::ENOMEM);
+    }
     target.authorize_map(protection, replace, !Arc::ptr_eq(&caller, &target))?;
     let mut deferred = None;
     let vaddr = if replace {

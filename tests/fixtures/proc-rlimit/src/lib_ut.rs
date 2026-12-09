@@ -11,6 +11,7 @@ use super::*;
 #[test]
 fn fixture_uses_the_abi_resource_indices() {
     assert_eq!(RESOURCE_CPU, 0);
-    assert_eq!(RESOURCE_NOFILE, 7);
-    assert_eq!(RESOURCE_COUNT, 16);
+    assert_eq!(RESOURCE_NOFILE, 8);
+    assert_eq!(RESOURCE_VMM, 16);
+    assert_eq!(RESOURCE_COUNT, 17);
 }

@@ -18,7 +18,7 @@ qemu_extra = []
 expect_exit = "success"
 
 [[expect]]
-regex = '^s192: process=1520 sigacts=24 capture=1056 waitq=48 handle=24 ids=120 namespace=56$'
+regex = '^s192: process=1552 sigacts=24 capture=1056 waitq=48 handle=24 ids=120 namespace=56$'
 
 [[expect]]
 regex = '^init exited \(0\)$'
