@@ -321,8 +321,8 @@ int ftruncate64(int, off_t);
 #define _POSIX_BARRIERS         _POSIX_VERSION
 #define _POSIX_SPIN_LOCKS       _POSIX_VERSION
 #define _POSIX_READER_WRITER_LOCKS _POSIX_VERSION
-/* S943 mutation: a positive claim without an asynchronous-I/O provider. */
-#define _POSIX_ASYNCHRONOUS_IO  _POSIX_VERSION
+/* -1: no kernel asynchronous-I/O primitive; aio_read reports ENOSYS. */
+#define _POSIX_ASYNCHRONOUS_IO  -1
 /* -1: unnamed semaphores work, but sem_open/sem_close/sem_unlink report ENOSYS. */
 #define _POSIX_SEMAPHORES       -1
 #define _POSIX_SHARED_MEMORY_OBJECTS _POSIX_VERSION
