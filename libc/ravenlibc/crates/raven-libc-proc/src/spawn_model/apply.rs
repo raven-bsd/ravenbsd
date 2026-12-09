@@ -29,6 +29,21 @@ pub struct FdEntry {
     pub cloexec: bool,
 }
 
+/// One descriptor opened by an `Open` action in the parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedFd {
+    /// The parent descriptor number; the caller closes it after the spawn.
+    pub fd: i32,
+    /// The parent's scheme handle for the open file description.
+    pub handle: u32,
+    /// OFD kind byte, the `FdMap` encoding.
+    pub kind: u8,
+    /// Access mode and status bits from the parent's open-file description.
+    pub status: u32,
+    /// Scheme notification event handle, or zero.
+    pub event: u32,
+}
+
 /// The effects the applier needs from the file layer.
 pub trait SpawnEnv {
     /// Open `path` in the parent and return its handle.
@@ -39,6 +54,14 @@ pub trait SpawnEnv {
     fn close_temp(&mut self, handle: u32);
     /// Return the path of `handle`, when the fd table carries one.
     fn fd_path(&mut self, handle: u32) -> Option<Vec<u8>>;
+    /// The OFD identity behind a handle returned by [`SpawnEnv::open`].
+    ///
+    /// The default keeps environments without an fd table on the documented fallback: a file
+    /// opened with the action's access mode.
+    fn opened(&mut self, handle: u32) -> Option<OpenedFd> {
+        let _ = handle;
+        None
+    }
 }
 
 /// The result of applying a file-action list.
@@ -93,26 +116,11 @@ pub fn apply_actions(
             fd: entry.fd,
             handle: entry.handle,
             kind: entry.kind,
-            status: spawn_status(entry.fd, entry.status),
+            status: entry.status,
             event: entry.event,
         })
         .collect();
     Ok(scratch)
-}
-
-/// Status bits to carry into a spawned child for descriptor `fd`.
-///
-/// The SSH server marks its channel descriptors non-blocking for the parent's event loop; the
-/// child's stdin/stdout/stderr are the same channels, so inheriting `O_NONBLOCK` makes a
-/// multi-megabyte stream fail with `EAGAIN` instead of blocking. This mirrors
-/// `raven_libc_platform::fd::inherit::exec_status` for the `posix_spawn` path; the child's table
-/// is its own copy, so clearing the bit here does not change the parent's description.
-fn spawn_status(fd: i32, status: u32) -> u32 {
-    if (0..=2).contains(&fd) {
-        status & !(raven_libc_abi::fcntl::O_NONBLOCK as u32)
-    } else {
-        status
-    }
 }
 
 fn apply_inner(
@@ -131,14 +139,21 @@ fn apply_inner(
             } => {
                 let handle = env.open(path, *oflag, *mode)?;
                 scratch.temp_handles.push(handle);
+                let opened = env.opened(handle).unwrap_or(OpenedFd {
+                    fd: -1,
+                    handle,
+                    kind: 0,
+                    status: u32::try_from(*oflag & 0o3).unwrap_or_default(),
+                    event: 0,
+                });
                 set_entry(
                     entries,
                     FdEntry {
                         fd: *fd,
                         handle,
-                        kind: 0,
-                        status: u32::try_from(*oflag & 0o3).unwrap_or_default(),
-                        event: 0,
+                        kind: opened.kind,
+                        status: opened.status,
+                        event: opened.event,
                         cloexec: false,
                     },
                 );
