@@ -2654,6 +2654,12 @@ impl Process {
     /// Publish a live thread so a process-directed signal can kick it.
     pub fn register_thread(&self, thread: &Arc<Thread>) {
         self.threads_live.lock().push(Arc::downgrade(thread));
+        // L6: the donation graph must know the thread at birth. Registering lazily on the first
+        // IPC call runs the graph's fixed-point refresh on a deep scheme-call frame; a child
+        // that inherits several tty descriptors takes that path below the kernel stack guard and
+        // double-faults (S952). Thread creation is a shallow, bounded syscall context, so the
+        // graph is built here and the first request only reuses the existing entry.
+        crate::sync::register_thread(thread);
     }
 
     /// Remove an exiting thread from the live-kick list.
