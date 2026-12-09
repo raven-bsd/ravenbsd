@@ -2,12 +2,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K145: aarch64 QEMU-virt cold-start login baseline.
+# K145/K152: aarch64 QEMU-virt cold-start login baseline.
 #
-# Boots the release aarch64 image under AAVMF/virt, waits for getty's `login:` prompt, sends
-# `root`, waits for `Password:`, sends `raven`, and waits for the shell prompt. It records the
-# two leg times per sample and a min/median/p90/max summary. A login-stage failure is reported
-# as BLOCKED with the preserved serial log; it is never converted into a fake sample.
+# Boots the 0.1.0-ufs release image pair (ESP plus writable UFS2 root) under AAVMF/virt, waits
+# for getty's `login:` prompt, sends `root`, waits for `Password:`, sends `raven`, and waits for
+# the shell prompt. It records the two leg times per sample and a min/median/p90/max summary.
+# A login-stage failure is reported as BLOCKED with the preserved serial log; it is never
+# converted into a fake sample.
+#
+# K152: the old static `release` profile no longer starts getty on aarch64 (svcd reports
+# `getty unavailable: resource temporarily unavailable`), and the K151 closure names
+# `0.1.0-ufs` as the current release gate. The harness therefore builds and boots the
+# `0.1.0-ufs` pair with the same virtio-rng/root-disk devices as the aarch64-ufs-login gate.
 #
 # This is the aarch64 counterpart of K143's x86 harness. It uses the same table shape and the
 # QEMU virt firmware/CPU settings as the aarch64 kernel-gate cases. No Pi 4 board is implied.
@@ -21,6 +27,8 @@ samples=5
 smp=1
 boot_timeout=60
 image=build/aarch64/login-cold-start-release.img
+root_image=build/aarch64/login-cold-start-release-root.img
+root_source=build/aarch64/0.1.0-ufs-root.img
 out=build/login-cold-start-aarch64
 accel=tcg
 check=0
@@ -33,7 +41,7 @@ usage: sh scripts/login-cold-start-aarch64.sh [--samples N] [--smp N] [--timeout
   --samples N      login samples (default 5)
   --smp N          QEMU CPU count (default 1)
   --timeout N      per-boot wall-clock limit (default 60 s)
-  --image FILE     release aarch64 image (default build/aarch64/login-cold-start-release.img)
+  --image FILE     release aarch64 ESP image (default build/aarch64/login-cold-start-release.img)
   --out DIR        logs/table directory (default build/login-cold-start-aarch64)
   --check          exit 1 when a measured leg exceeds 1000 ms
 EOF
@@ -57,6 +65,8 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+root_image=${image%.*}-root.img
+
 case "$samples" in ''|*[!0-9]*) fail "invalid --samples: $samples" ;; esac
 case "$smp" in ''|*[!0-9]*) fail "invalid --smp: $smp" ;; esac
 case "$boot_timeout" in ''|*[!0-9]*) fail "invalid --timeout: $boot_timeout" ;; esac
@@ -70,38 +80,45 @@ command -v python3 >/dev/null 2>&1 || fail "python3 is required for the pty logi
 mkdir -p "$out"
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 
-if [ ! -f "$image" ]; then
-    printf '==> build aarch64 release image from %s\n' "$commit"
-    if ! timeout 150 cargo xtask image --arch aarch64 --platform generic --profile release \
+if [ ! -f "$image" ] || [ ! -f "$root_source" ]; then
+    printf '==> build aarch64 0.1.0-ufs release image pair from %s\n' "$commit"
+    if ! timeout 480 cargo xtask image --arch aarch64 --profile 0.1.0-ufs \
+        --cmdline 'console=ttyAMA0 loglevel=info' \
         --output "$image" >"$out/image-build.log" 2>&1; then
         tail -20 "$out/image-build.log" >&2
-        fail "aarch64 release image build failed (see $out/image-build.log)"
+        fail "aarch64 0.1.0-ufs image build failed (see $out/image-build.log)"
     fi
+    [ -f "$root_source" ] || fail "aarch64 0.1.0-ufs root image missing: $root_source"
 fi
 image_sha=$(sha256sum "$image" | awk '{print $1}')
+root_sha=$(sha256sum "$root_source" | awk '{print $1}')
 load1=$(cut -d ' ' -f1 /proc/loadavg)
 table=$out/samples.tsv
 summary=$out/summary.tsv
 : >"$table"
 : >"$summary"
 
-printf 'login-cold-start-aarch64: commit=%s image=%s sha256=%s accel=%s smp=%s samples=%s load1=%s\n' \
-    "$commit" "$image" "$image_sha" "$accel" "$smp" "$samples" "$load1"
+printf 'login-cold-start-aarch64: commit=%s image=%s sha256=%s root=%s root_sha256=%s accel=%s smp=%s samples=%s load1=%s\n' \
+    "$commit" "$image" "$image_sha" "$root_image" "$root_sha" "$accel" "$smp" "$samples" "$load1"
 
 sample=1
 while [ "$sample" -le "$samples" ]; do
     vars=$out/vars-$sample.fd
     cp /usr/share/AAVMF/AAVMF_VARS.fd "$vars"
+    # Every sample starts from the same pristine UFS root; the previous sample's writable
+    # state would otherwise trigger a 50 s journal repair on the next boot.
+    cp "$root_source" "$root_image"
     log=$out/sample-$sample.log
-    if result=$(timeout "$boot_timeout" python3 - "$image" "$vars" "$log" "$smp" "$boot_timeout" <<'PY'
+    if result=$(timeout "$boot_timeout" python3 - "$image" "$root_image" "$vars" "$log" "$smp" "$boot_timeout" <<'PY'
 import os
 import pty
 import select
+import signal
 import subprocess
 import sys
 import time
 
-image, vars_file, log_path, smp, timeout = sys.argv[1:6]
+image, root_image, vars_file, log_path, smp, timeout = sys.argv[1:7]
 timeout = float(timeout)
 args = [
     "qemu-system-aarch64",
@@ -111,14 +128,34 @@ args = [
     "-smp", smp,
     "-nographic",
     "-semihosting-config", "enable=on,target=native",
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
     "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd",
     "-drive", f"if=pflash,format=raw,file={vars_file}",
     "-drive", f"format=raw,file={image}",
+    "-drive", f"if=none,id=ufs,format=raw,file={root_image}",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
 ]
 master, slave = pty.openpty()
 log = open(log_path, "wb")
 proc = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
 os.close(slave)
+
+def stop(signum, frame):
+    # `timeout` sends SIGTERM to this driver; terminate QEMU here so it cannot keep the
+    # writable UFS image locked for the next sample.
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    os._exit(128 + signum)
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
 
 def read_until(pattern, timeout, fail_on_exit=False):
     deadline = time.monotonic() + timeout
