@@ -17,3 +17,7 @@ restart = "always"
 restart_delay_ms = 200
 max_restarts = 1000
 grants = ["initfs"]
+
+# S951 diagnostic: name the brush startup stage in the serial transcript.
+[env]
+BRUSH_STARTUP_TRACE = "1"

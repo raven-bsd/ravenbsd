@@ -186,11 +186,6 @@ mod program {
         let Ok(initfs) = raven_rt::sys::map_initfs_metadata() else {
             return 1;
         };
-        // After the root pivot the session shell lives on the mounted root, and its first
-        // authenticated spawn reads the multi-megabyte image from UFS. Warm that image while
-        // the console is still at `login:` so the password-to-prompt leg does not pay the cold
-        // root read. The spawn path reopens the image, so a failed warm read is not fatal.
-        prewarm_shell(&shell);
         // Best effort: the console session outranks the optional boot services; a denied
         // priority change must never fail the login.
         let _ = setpriority(PRIO_PROCESS, 0, CONSOLE_NICE);
@@ -249,15 +244,6 @@ mod program {
             event: 0,
         }];
         spawn_path(initfs, path, options, &meta)
-    }
-
-    /// Read the session shell image once before the password prompt.
-    ///
-    /// The read is the same file-server image the authenticated spawn opens; its only purpose
-    /// is to leave the root image warm. A shell that is still in the initfs or a failing file
-    /// server is handled by the spawn path, so the result is deliberately ignored.
-    fn prewarm_shell(path: &str) {
-        let _ = raven_rt::spawn::read_file_image(path);
     }
 
     /// Spawn from the verified initfs, or from the mounted root after the root pivot.
