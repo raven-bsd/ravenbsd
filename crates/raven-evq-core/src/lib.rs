@@ -134,6 +134,13 @@ impl Queue {
                 queued: false,
             },
         );
+        // Registration owns the ready-list storage, exactly as the donor's knote owns the link
+        // node it queues: activation only links a membership, so the IRQ-side path must not
+        // allocate. Reserve one entry per registration; `activate` queues a membership at most
+        // once, so the ready list can never grow past this capacity.
+        let queued = self.ready.len();
+        self.ready
+            .reserve(self.registrations.len().saturating_sub(queued));
         Ok(())
     }
 
