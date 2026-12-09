@@ -4,6 +4,7 @@
 //! `MEMOBJ_CREATE`, `MAP`, `UNMAP` and `PROTECT`.
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
@@ -274,7 +275,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let addr = frame.rsi;
     let len = frame.rdx;
     validate_range(addr, len)?;
-    let (dirty, flush, shared_range, deferred, root) = {
+    let (dirty, flush, covered, shared_range, deferred, root, end) = {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
@@ -284,9 +285,9 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         let root = address_space.root().0;
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below. Collection also revokes write access on every alias.
-        let (dirty, flush) = address_space.collect_pager_writeback(addr, len);
+        let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
         let deferred = address_space.unmap(addr, len)?;
-        (dirty, flush, shared_range, deferred, root)
+        (dirty, flush, covered, shared_range, deferred, root, end)
     };
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
@@ -300,14 +301,36 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
             crate::memory::uspace::quarantined_ranges()
         );
     }
-    if let Some((start, end)) = flush {
+    // Aliases inside the removed range are confirmed by this unmap's own flush. An alias outside
+    // it shares the frame and was revoked too; that alias needs the extra range flush below.
+    if completed && !covered.is_empty() {
+        let mut guard = target.address_space.lock();
+        if let Some(address_space) = guard.as_mut() {
+            let inside: Vec<(u64, u64)> = covered
+                .iter()
+                .copied()
+                .filter(|(_, address)| *address >= addr && *address < end)
+                .collect();
+            address_space.confirm_pager_revocations(&inside);
+        }
+    }
+    let mut alias_completed = true;
+    if let Some((start, flush_end)) = flush {
         // Alias pages outside the unmapped range were revoked too; the deferred flush only
         // covered this range.
-        let _ = crate::sched::smp::shootdown::flush_range_for_root(
-            root,
-            start,
-            end.saturating_sub(start),
-        );
+        if start < addr || flush_end > end {
+            alias_completed = crate::sched::smp::shootdown::flush_range_for_root(
+                root,
+                start,
+                flush_end.saturating_sub(start),
+            );
+            if alias_completed && !covered.is_empty() {
+                let mut guard = target.address_space.lock();
+                if let Some(address_space) = guard.as_mut() {
+                    address_space.confirm_pager_revocations(&covered);
+                }
+            }
+        }
     }
     crate::syscall::futex::remove_private_range(target.id, addr, addr.saturating_add(len));
     if let Some((object, start, end)) = shared_range {
@@ -319,6 +342,9 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     // The mapping is gone, but an unconfirmed revocation must not be reported as success.
     crate::memory::protect_complete::unmap_result(completed)?;
+    if !alias_completed {
+        return Err(Errno::EAGAIN);
+    }
     Ok(0)
 }
 
@@ -340,21 +366,31 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     validate_range(addr, len)?;
-    let (dirty, flush, root) = {
+    let (dirty, flush, covered, root) = {
         let mut guard = target.address_space.lock();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
         let root = address_space.root().0;
-        let (dirty, flush) = address_space.collect_pager_writeback(addr, len);
-        (dirty, flush, root)
+        let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
+        (dirty, flush, covered, root)
     };
     // C18: the address-space lock is released before the pager IPC wait. The write-protect is
-    // published to every CPU that can hold the root before the pager reads the frame.
-    if let Some((start, end)) = flush {
-        let _ = crate::sched::smp::shootdown::flush_range_for_root(
+    // published to every CPU that can hold the root before the pager reads the frame. An
+    // unconfirmed revocation is not a successful synchronous writeback: the page stays dirty and
+    // the alias stays counted until a later flush is acknowledged.
+    if let Some((start, end)) = flush
+        && !crate::sched::smp::shootdown::flush_range_for_root(
             root,
             start,
             end.saturating_sub(start),
-        );
+        )
+    {
+        return Err(Errno::EAGAIN);
+    }
+    if !covered.is_empty() {
+        let mut guard = target.address_space.lock();
+        if let Some(address_space) = guard.as_mut() {
+            address_space.confirm_pager_revocations(&covered);
+        }
     }
     for (object, page) in dirty {
         crate::memory::pager::page_out(&caller, &object, page)?;

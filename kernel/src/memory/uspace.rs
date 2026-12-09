@@ -102,9 +102,49 @@ pub enum FaultError {
     Pager(PagerFault),
 }
 
-/// Dirty or writing pager pages that must be written back, and the virtual range whose revoked
-/// write access needs a TLB flush.
-type PagerWriteback = (Vec<(Arc<MemObject>, u64)>, Option<(u64, u64)>);
+/// One writable pager alias made read-only while its cross-CPU invalidation is unconfirmed.
+///
+/// The entry lives in the owning address space until a successful flush covers it; a confirmed
+/// entry drops the pager's alias count. An entry that is still here keeps its page dirty, so a
+/// stale writable translation cannot be certified clean.
+struct PagerRevocation {
+    id: u64,
+    object: Arc<MemObject>,
+    page: u64,
+    address: u64,
+}
+
+/// The outstanding pager write revocations of one address space.
+///
+/// Kept outside [`UserAddressSpace`] so the `Process` value stays inside its syscall-entry stack
+/// budget; the page-table root identifies the owner for the lifetime of the address space.
+struct PagerRevocations {
+    root: u64,
+    entries: Vec<PagerRevocation>,
+    /// Monotonic id of the next entry; a flush settles exactly the ids it observed, never one
+    /// that a later store re-armed while the flush was in flight.
+    next_id: u64,
+}
+
+static PAGER_REVOCATIONS: Mutex<Vec<PagerRevocations>> = Mutex::new(Vec::new());
+
+impl PagerRevocations {
+    fn new(root: u64) -> Self {
+        Self {
+            root,
+            entries: Vec::new(),
+            next_id: 1,
+        }
+    }
+}
+
+/// Dirty or writing pager pages that must be written back, the virtual range whose revoked write
+/// access needs a TLB flush, and the revocations that this flush covers (`(id, address)`).
+type PagerWriteback = (
+    Vec<(Arc<MemObject>, u64)>,
+    Option<(u64, u64)>,
+    Vec<(u64, u64)>,
+);
 
 /// The token `process::handle_page_fault` consumes after releasing the address-space lock.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -1807,12 +1847,14 @@ impl UserAddressSpace {
     }
 
     /// Dirty or writing pager pages touched by a range, for PageOut after the address-space lock
-    /// is released, plus the virtual range whose revoked write access needs a TLB flush.
+    /// is released, plus the virtual range whose revoked write access needs a TLB flush and the
+    /// revocations that flush covers.
     ///
     /// Every writable alias of each in-scope page in this address space is made read-only before
     /// the pager reads the frame (FreeBSD `vm_object_page_remove_write` -> `pmap_remove_write`),
     /// so a later store faults and marks the page dirty instead of passing through an existing
-    /// writable PTE unseen. The alias counter is decremented here; the fault path re-arms it.
+    /// writable PTE unseen. The alias is recorded as revocation-pending and only a confirmed
+    /// cross-CPU invalidation drops it; an unconfirmed one keeps the page dirty.
     pub fn collect_pager_writeback(&mut self, start: u64, len: u64) -> PagerWriteback {
         let end = start.saturating_add(len);
         let mut targets: Vec<(Arc<MemObject>, u64)> = Vec::new();
@@ -1858,7 +1900,7 @@ impl UserAddressSpace {
             }
         }
         if targets.is_empty() {
-            return (targets, None);
+            return (targets, None, Vec::new());
         }
         // Every alias in this address space that maps a target page, including aliases outside
         // the requested range: they write the same frame.
@@ -1879,8 +1921,27 @@ impl UserAddressSpace {
                 }
             }
         }
+        let root = self.root().0;
         let mut flush_start = u64::MAX;
         let mut flush_end = 0u64;
+        let mut covered: Vec<(u64, u64)> = Vec::new();
+        // Retry the invalidation of an alias whose earlier flush was not acknowledged. The PTE
+        // is already read-only; only the cross-CPU entry is outstanding.
+        {
+            let table = PAGER_REVOCATIONS.lock();
+            if let Some(revocations) = table.iter().find(|revocations| revocations.root == root) {
+                for revocation in &revocations.entries {
+                    if targets.iter().any(|(object, page)| {
+                        object.id() == revocation.object.id() && *page == revocation.page
+                    }) {
+                        covered.push((revocation.id, revocation.address));
+                        flush_start = flush_start.min(revocation.address);
+                        flush_end = flush_end.max(revocation.address.saturating_add(PAGE_SIZE));
+                    }
+                }
+            }
+        }
+        let mut newly_revoked: Vec<(u64, Arc<MemObject>, u64)> = Vec::new();
         if let Ok(mut mapper) = self.aspace.mapper() {
             for (address, object, page, prot) in aliases {
                 let Some(virt) = VirtAddr::new(address) else {
@@ -1893,14 +1954,77 @@ impl UserAddressSpace {
                     continue;
                 }
                 if mapper.protect(virt, leaf_flags(prot, false)).is_ok() {
-                    object.writable_alias_unmapped(page);
+                    newly_revoked.push((address, Arc::clone(&object), page));
+                }
+            }
+        }
+        if !newly_revoked.is_empty() {
+            let mut table = PAGER_REVOCATIONS.lock();
+            let index = match table
+                .iter()
+                .position(|revocations| revocations.root == root)
+            {
+                Some(index) => Some(index),
+                None => {
+                    table.push(PagerRevocations::new(root));
+                    table.len().checked_sub(1)
+                }
+            };
+            if let Some(revocations) = index.and_then(|index| table.get_mut(index)) {
+                for (address, object, page) in newly_revoked {
+                    let id = revocations.next_id;
+                    revocations.next_id = id.wrapping_add(1);
+                    revocations.entries.push(PagerRevocation {
+                        id,
+                        object,
+                        page,
+                        address,
+                    });
+                    // The alias stays counted until the invalidation is confirmed; the fault
+                    // path re-arms a new write after the pager reads the frame.
+                    covered.push((id, address));
                     flush_start = flush_start.min(address);
                     flush_end = flush_end.max(address.saturating_add(PAGE_SIZE));
                 }
             }
         }
         let flush = (flush_end > flush_start).then_some((flush_start, flush_end));
-        (targets, flush)
+        (targets, flush, covered)
+    }
+
+    /// Settle the revocations covered by a confirmed flush.
+    ///
+    /// Only the entries observed by the flush are removed; a store that re-armed an alias while
+    /// the flush was in flight created a new id and stays pending for the next sync.
+    pub fn confirm_pager_revocations(&mut self, covered: &[(u64, u64)]) {
+        let root = self.root().0;
+        let mut table = PAGER_REVOCATIONS.lock();
+        let Some(index) = table
+            .iter()
+            .position(|revocations| revocations.root == root)
+        else {
+            return;
+        };
+        let Some(revocations) = table.get_mut(index) else {
+            return;
+        };
+        let mut entry = 0usize;
+        while entry < revocations.entries.len() {
+            let matches = revocations.entries.get(entry).is_some_and(|revocation| {
+                covered
+                    .iter()
+                    .any(|(id, address)| *id == revocation.id && *address == revocation.address)
+            });
+            if matches {
+                let revocation = revocations.entries.remove(entry);
+                revocation.object.writable_alias_unmapped(revocation.page);
+            } else {
+                entry = entry.saturating_add(1);
+            }
+        }
+        if revocations.entries.is_empty() {
+            table.remove(index);
+        }
     }
 
     /// Count the present user pages in this address space (K449 test-only metric).
@@ -2206,6 +2330,10 @@ impl UserAddressSpace {
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
         self.free_user_frames();
+        let root = self.root().0;
+        PAGER_REVOCATIONS
+            .lock()
+            .retain(|revocations| revocations.root != root);
     }
 }
 
