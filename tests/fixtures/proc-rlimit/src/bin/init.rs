@@ -34,9 +34,19 @@ const SIGXCPU: u32 = 24;
 const SIGKILL_STATUS: i32 = 9;
 /// POSIX exit status of the soft-limit handler's `exit(42)`.
 const SOFT_EXIT_STATUS: i32 = 42 << 8;
-/// TSC cycles the no-syscall spinner burns before it gives up. This bounds both the red run and
-/// the mutation run (roughly 5-10 s on QEMU) while the 1 s limit fires far earlier when enforced.
-const CPU_SPIN_CYCLES: u64 = 20_000_000_000;
+/// CPU pair inherited by the fork/exec phase. The user assertions still clamp to `[1, 1]`; this
+/// larger pair keeps the 1024-fd NOFILE consumer and the image exec inside the budget on QEMU.
+const INHERITED_CPU_SOFT: u64 = 8;
+/// Hard half of [`INHERITED_CPU_SOFT`].
+const INHERITED_CPU_HARD: u64 = 16;
+/// Independent multiply-add batches the no-syscall spinner burns before it gives up.
+///
+/// This bounds the red and mutation runs while the 1 s limit fires far earlier when enforced.
+/// A fixed count, not a cycle counter: the QEMU TSC is not invariant across CPUs, and a migrated
+/// spinner could otherwise read a backwards stamp and leave before the limit is due.
+const CPU_SPIN_BATCHES: u64 = 20_000;
+/// Inner multiply-adds per batch.
+const CPU_SPIN_INNER: u64 = 100_000;
 
 /// The Raven 40-byte `SIGACTION` request (C19).
 #[repr(C)]
@@ -176,11 +186,44 @@ proc_rlimit_exec_entry:
 "#
 );
 
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global proc_rlimit_user_entry
+    .type proc_rlimit_user_entry, @function
+proc_rlimit_user_entry:
+    call proc_rlimit_user_body
+    mov edi, eax
+    mov eax, 0x21
+    syscall
+    ud2
+    .size proc_rlimit_user_entry, . - proc_rlimit_user_entry
+"#
+);
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global proc_rlimit_user_entry
+    .type proc_rlimit_user_entry, %function
+proc_rlimit_user_entry:
+    bl proc_rlimit_user_body
+    mov x8, #0x21
+    svc #0
+1:
+    b 1b
+    .size proc_rlimit_user_entry, . - proc_rlimit_user_entry
+"#
+);
+
 unsafe extern "C" {
     fn proc_rlimit_child_entry();
     fn proc_rlimit_cpu_entry();
     fn proc_rlimit_tests_entry();
     fn proc_rlimit_exec_entry();
+    fn proc_rlimit_user_entry();
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -400,57 +443,24 @@ fn install_action(signo: u32, handler: u64) -> Result<(), Errno> {
     .map(|_| ())
 }
 
-/// Read the architectural cycle counter without a syscall.
+/// Burn user CPU with no syscall for a bounded number of multiply-add batches.
 ///
 /// The R01 child must not enter the kernel after it arms the limit, so the red run needs a
-/// bounded spin that never calls `clock_get` or `yield_now`. The counter is only a safety bound
-/// for the red/mutation runs; the enforced limit fires long before it.
-#[cfg(target_arch = "x86_64")]
-fn read_counter() -> u64 {
-    let low: u32;
-    let high: u32;
-    // SAFETY: `rdtsc` reads the cycle counter and has no memory side effects.
-    unsafe {
-        core::arch::asm!(
-            "rdtsc",
-            out("eax") low,
-            out("edx") high,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    (u64::from(high) << 32) | u64::from(low)
-}
-
-#[cfg(target_arch = "aarch64")]
-fn read_counter() -> u64 {
-    let value: u64;
-    // SAFETY: `cntvct_el0` is readable from EL0 and has no memory side effects.
-    unsafe {
-        core::arch::asm!(
-            "mrs {}, cntvct_el0",
-            out(reg) value,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    value
-}
-
-/// Burn user CPU with no syscall for at most `cycles` counter ticks.
-fn burn_without_syscall(cycles: u64) {
-    let start = read_counter();
+/// bounded spin that never calls `clock_get` or `yield_now`. The count is only a safety bound for
+/// the red/mutation runs; the enforced limit fires long before it.
+fn burn_without_syscall(batches: u64) {
     let mut state = 1u64;
-    loop {
+    let mut batch = 0u64;
+    while batch < batches {
         let mut index = 0u64;
-        while index < 100_000 {
+        while index < CPU_SPIN_INNER {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1);
             index = index.saturating_add(1);
         }
         core::hint::black_box(state);
-        if read_counter().wrapping_sub(start) >= cycles {
-            return;
-        }
+        batch = batch.saturating_add(1);
     }
 }
 
@@ -481,7 +491,7 @@ pub extern "C" fn proc_rlimit_cpu_body() -> i32 {
         }
         _ => return 5,
     }
-    burn_without_syscall(CPU_SPIN_CYCLES);
+    burn_without_syscall(CPU_SPIN_BATCHES);
     0
 }
 
@@ -515,7 +525,7 @@ fn run_cpu_child(role: u64) -> Result<i32, Errno> {
 /// Fork child: publish whether the CPU limits survived the fork.
 #[unsafe(no_mangle)]
 pub extern "C" fn proc_rlimit_child_body() -> i32 {
-    let inherited = getrlimit(RESOURCE_CPU) == Ok([1, 1]);
+    let inherited = getrlimit(RESOURCE_CPU) == Ok([INHERITED_CPU_SOFT, INHERITED_CPU_HARD]);
     write64(CONTROL + SLOT_FORK_INHERIT * 8, u64::from(inherited));
     0
 }
@@ -607,6 +617,50 @@ fn run_existing_tests() -> Result<(), Errno> {
         u8::from(invalid)
     );
 
+    // The unprivileged assertions run in a child so this process stays root and can install the
+    // larger inherited pair that the exec/NOFILE phase needs under QEMU's 1 s clock granularity.
+    let status = run_entry(proc_rlimit_user_entry as *const () as usize)?;
+    if status != 0 {
+        return Err(Errno::EPERM);
+    }
+    if setrlimit(RESOURCE_CPU, INHERITED_CPU_SOFT, INHERITED_CPU_HARD).is_err() {
+        println!("proc-rlimit: fail inherited cpu");
+        return Err(Errno::EINVAL);
+    }
+
+    let child = proc_fork(Handle::SELF_PROC)?;
+    let pid = i32::try_from(handle_info(child)?).map_err(|_| Errno::EINVAL)?;
+    thread_create(
+        child,
+        proc_rlimit_child_entry as *const () as usize,
+        stack_top(),
+    )?;
+    let mut slot = 0;
+    for _ in 0..5000 {
+        slot = read64(CONTROL + SLOT_FORK_INHERIT * 8);
+        if slot != 0 {
+            break;
+        }
+        sleep_ms();
+    }
+    let mut status = 0i32;
+    wait_ex(P_PID, pid, &mut status)?;
+    close(child)?;
+    if slot != 1 {
+        println!("proc-rlimit: fail fork inherit={slot}");
+        return Err(Errno::EINVAL);
+    }
+    println!("proc-rlimit: fork inherit=1");
+
+    println!("proc-rlimit: ok");
+    // The sequence above leaves this process at 1 s soft/hard (the clamp assertion). The exec
+    // replaces the image in place; the C program then checks that the pair survived.
+    exec_nofile()?;
+    Err(Errno::EINVAL)
+}
+
+/// The unprivileged `PROC_SETRLIMIT` assertions, run in a child of the sequence process.
+fn run_user_tests() -> Result<(), Errno> {
     setresgid(1000)?;
     setresuid(1000)?;
 
@@ -637,40 +691,18 @@ fn run_existing_tests() -> Result<(), Errno> {
         u8::from(invalid),
         u8::from(infinity)
     );
+    Ok(())
+}
 
-    let child = proc_fork(Handle::SELF_PROC)?;
-    let pid = i32::try_from(handle_info(child)?).map_err(|_| Errno::EINVAL)?;
-    thread_create(
-        child,
-        proc_rlimit_child_entry as *const () as usize,
-        stack_top(),
-    )?;
-    let mut slot = 0;
-    for _ in 0..5000 {
-        slot = read64(CONTROL + SLOT_FORK_INHERIT * 8);
-        if slot != 0 {
-            break;
+/// Fork child: unprivileged assertions (the caller keeps root for the inherited-limit phase).
+#[unsafe(no_mangle)]
+pub extern "C" fn proc_rlimit_user_body() -> i32 {
+    match run_user_tests() {
+        Ok(()) => 0,
+        Err(error) => {
+            println!("proc-rlimit: fail {error:?}");
+            1
         }
-        sleep_ms();
-    }
-    let mut status = 0i32;
-    wait_ex(P_PID, pid, &mut status)?;
-    close(child)?;
-    if slot != 1 {
-        println!("proc-rlimit: fail fork inherit={slot}");
-        return Err(Errno::EINVAL);
-    }
-    println!("proc-rlimit: fork inherit=1");
-
-    println!("proc-rlimit: ok");
-    // The sequence above leaves this process at 1 s soft/hard (the clamp assertion). Start the
-    // exec in a fresh child so the exec syscall's own CPU is charged from zero and the inherited
-    // `[1, 1]` pair survives into the C program without the earlier tests spending the budget.
-    let status = run_entry(proc_rlimit_exec_entry as *const () as usize)?;
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(Errno::EINVAL)
     }
 }
 

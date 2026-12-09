@@ -71,7 +71,7 @@ static int open_fds(int soft)
 int main(void)
 {
     unsigned long long cpu[2] = {0, 0};
-    int inherited = raw2(PROC_GETRLIMIT, 0, (long)cpu) == 0 && cpu[0] == 1 && cpu[1] == 1;
+    int inherited = raw2(PROC_GETRLIMIT, 0, (long)cpu) == 0 && cpu[0] == 8 && cpu[1] == 16;
 
     long soft = sysconf(_SC_OPEN_MAX);
     int count = soft > 0 ? open_fds((int)soft) : 0;
