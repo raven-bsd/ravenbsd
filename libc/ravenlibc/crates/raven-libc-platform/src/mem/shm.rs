@@ -159,8 +159,6 @@ pub fn sem_open<B: SysBackend, L: Lock>(
     if flags & !allowed != 0 || header.len() != SEM_SIZE {
         return Err(Errno::EINVAL);
     }
-    return Err(Errno::ENOSYS);
-    #[allow(unreachable_code)]
     let path = sem_path(name)?;
     let wire = flags | fcntl::O_RDWR as u32 | fcntl::O_CLOEXEC as u32;
     let fd = platform.open(&path, wire, mode)?;
