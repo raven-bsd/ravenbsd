@@ -93,9 +93,16 @@ fn clock_get() -> Result<Timespec, &'static str> {
     Ok(timespec)
 }
 
-/// A monotonic cycle counter for the per-call measurement.
+/// Unit of [`mark`], printed with the per-call measurement.
+#[cfg(target_arch = "x86_64")]
+const MARK_UNIT: &str = "cycles_per_call";
+/// Unit of [`mark`], printed with the per-call measurement.
+#[cfg(target_arch = "aarch64")]
+const MARK_UNIT: &str = "ns_per_call";
+
+/// A monotonic counter for the per-call measurement.
 #[inline(always)]
-fn cycles() -> u64 {
+fn mark() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
         let low: u32;
@@ -108,12 +115,13 @@ fn cycles() -> u64 {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        let value: u64;
-        // SAFETY: CNTVCT_EL0 is readable at EL0 in this configuration.
-        unsafe {
-            asm!("mrs {}, cntvct_el0", out(reg) value, options(nomem, nostack, preserves_flags));
-        }
-        value
+        // CNTVCT_EL0 is trapped for EL0 on this kernel, so the monotonic clock syscall is the
+        // user-readable timer.
+        let timespec = clock_get().unwrap_or_default();
+        u64::try_from(timespec.tv_sec)
+            .unwrap_or(0)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(u64::try_from(timespec.tv_nsec).unwrap_or(0))
     }
 }
 
@@ -185,7 +193,7 @@ fn fp_probe(number: usize, arg0: usize) -> bool {
 fn run() -> Result<(), &'static str> {
     let sleep_syscall = Syscall::NANOSLEEP as usize;
 
-    let start = cycles();
+    let start = mark();
     let mut previous = (0i64, 0i64);
     for _ in 0..CALLS {
         let timespec = clock_get()?;
@@ -195,11 +203,11 @@ fn run() -> Result<(), &'static str> {
         }
         previous = current;
     }
-    let elapsed = cycles().wrapping_sub(start);
+    let elapsed = mark().wrapping_sub(start);
     let per_call = elapsed
         .checked_div(CALLS as u64)
-        .ok_or("cycle division failed")?;
-    println!("s920: cheap calls={CALLS} cycles_per_call={per_call}");
+        .ok_or("counter division failed")?;
+    println!("s920: cheap calls={CALLS} {MARK_UNIT}={per_call}");
 
     if !fp_probe(Syscall::YIELD as usize, 0) {
         return Err("fp state lost across yield");

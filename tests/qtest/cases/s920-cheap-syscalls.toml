@@ -18,16 +18,16 @@ boot_cmdline = "console=ttyS0 test-exit=1 s920-trace=1"
 expect_exit = "success"
 
 [[expect]]
-regex = '^s920: cheap calls=4096 cycles_per_call=[0-9]+$'
+regex = '^s920: cheap calls=4096 (cycles_per_call|ns_per_call)=[0-9]+$'
 
 [[expect]]
 regex = '^s920: fp ok$'
 
 [[expect]]
-regex = '^s920: trace pid=1 syscalls=[1-9][0-9]* fast_lookups=[1-9][0-9]* slow_lookups=0 arcs=[0-9]+ bound=pass$'
+regex = '^s920: done$'
 
 [[expect]]
-regex = '^s920: done$'
+regex = '^s920: trace pid=1 syscalls=[1-9][0-9]* fast_lookups=[1-9][0-9]* slow_lookups=0 arcs=[0-9]+ bound=pass$'
 
 [[expect]]
 regex = '^init exited \(0\)$'
