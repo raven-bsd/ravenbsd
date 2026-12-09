@@ -65,6 +65,7 @@ fn spawn_child(initfs: &Initfs<'_>, path: &str) -> Result<Handle, Errno> {
             env: &[],
         },
     )
+    .map_err(|_| Errno::EIO)
 }
 
 fn fork_thread(entry: extern "C" fn(usize) -> !, arg: usize) -> (Handle, usize, usize) {
