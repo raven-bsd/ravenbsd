@@ -7,6 +7,7 @@
 //! `kernel/src/sched/wait.rs` against minimal kernel stubs, so allocation
 //! behaviour, record reuse and bucket distribution are tested on the host.
 
+#![cfg_attr(not(test), no_std)]
 #![cfg(test)]
 
 extern crate alloc;
@@ -184,11 +185,7 @@ pub fn block_current() -> isize {
 
 pub fn end_block(_token: u64) {}
 
-pub fn wake(
-    _thread: Arc<thread::Thread>,
-    _token: Option<u64>,
-    _status: isize,
-) -> bool {
+pub fn wake(_thread: Arc<thread::Thread>, _token: Option<u64>, _status: isize) -> bool {
     true
 }
 

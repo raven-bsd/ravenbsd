@@ -310,18 +310,20 @@ impl WaitQueue {
         self.wake_counted(space, addr, max).0
     }
 
-    /// [`Self::wake`] with the number of queue entries inspected before each match.
+    /// [`Self::wake`] with the queue occupancy and the number of entries inspected.
     ///
-    /// The diagnostic (`s905-trace`) uses the count to show that a shared bucket
-    /// scans every colliding waiter; production wake paths ignore it.
-    pub fn wake_counted(&self, space: u64, addr: u64, max: usize) -> (usize, usize) {
+    /// The diagnostic (`s905-trace`) uses the counts to show that a shared bucket
+    /// scans every colliding waiter; production wake paths ignore them.
+    pub fn wake_counted(&self, space: u64, addr: u64, max: usize) -> (usize, usize, usize) {
         let mut matched = 0usize;
         let mut count = 0usize;
         let mut inspected = 0usize;
+        let mut occupancy = 0usize;
         while matched < max {
             crate::sched::smp::percpu::note_wait_phase(10);
             let waiter = {
                 let mut waiters = self.waiters.lock();
+                occupancy = occupancy.max(waiters.len());
                 crate::sched::smp::percpu::note_wait_phase(11);
                 waiters
                     .iter()
@@ -341,7 +343,7 @@ impl WaitQueue {
             }
         }
         crate::sched::smp::percpu::note_wait_phase(0);
-        (count, inspected)
+        (count, inspected, occupancy)
     }
 
     /// Wake up to `wake` waiters for `source`, then move up to `max` of the rest to

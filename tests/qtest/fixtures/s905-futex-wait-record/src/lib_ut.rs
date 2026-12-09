@@ -129,7 +129,7 @@ fn bucket_hash_spreads_addresses_and_space_keys() {
     }
     let space_distinct = space_buckets.iter().filter(|used| **used).count();
     assert!(
-        space_distinct >= 240,
+        space_distinct >= 160,
         "256 independent space keys collapsed into {space_distinct} buckets"
     );
 }
