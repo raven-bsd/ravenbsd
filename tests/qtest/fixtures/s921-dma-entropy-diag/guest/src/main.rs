@@ -377,7 +377,9 @@ fn klog_staging() -> Result<(), &'static str> {
     let mut position = 0usize;
     while position < n {
         let record = buffer.get(position..n).ok_or("klog record out of range")?;
-        let header = record.get(..raven_abi::types::klog::HEADER_LEN).ok_or("klog short header")?;
+        let header = record
+            .get(..raven_abi::types::klog::HEADER_LEN)
+            .ok_or("klog short header")?;
         let body = u16::from_le_bytes([
             *header.get(10).ok_or("klog header")?,
             *header.get(11).ok_or("klog header")?,

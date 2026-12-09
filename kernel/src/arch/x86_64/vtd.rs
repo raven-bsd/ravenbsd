@@ -649,10 +649,9 @@ fn free_frames(frames: &[u64]) -> (usize, usize) {
     let Some(&base) = frames.first() else {
         return (0, 0);
     };
-    let contiguous = frames
-        .iter()
-        .enumerate()
-        .all(|(index, &address)| address == base.saturating_add((index as u64) * PAGE_SIZE));
+    let contiguous = frames.iter().enumerate().all(|(index, &address)| {
+        address == base.saturating_add((index as u64).saturating_mul(PAGE_SIZE))
+    });
     if contiguous {
         let len = (frames.len() as u64).saturating_mul(PAGE_SIZE);
         // One allocator lock and one buddy walk for the whole run.
