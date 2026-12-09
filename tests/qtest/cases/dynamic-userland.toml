@@ -35,7 +35,7 @@ regex = '^rsh: ready$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|relocation failed|undefined symbol|rsh: .*command not found'
+regex = '(?i)panic|EXCEPTION|relocation failed|undefined symbol|command not found'
 
 [[step]]
 wait = '^raven# $'
@@ -47,6 +47,81 @@ delay_ms = 100
 
 [[step]]
 wait = '^RavenBSD \S+ 0\.1 RavenBSD 0\.1 \(\S+\) #\d+: .+ (x86_64|aarch64)$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+# S903: every remaining shell tool is a dynamic PIE. Run one representative command per tool
+# family from the login shell; `--selftest` exercises the clock, hostname, timer and service
+# table through the loader-backed image and prints an exact marker.
+[[step]]
+send = "/bin/date --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^date: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/hostname --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^hostname: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/sleep --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^sleep: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/ps --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ps: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/svcctl list\n"
+delay_ms = 100
+
+[[step]]
+wait = '^rsh running [0-9]+$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/ed --help\n"
+delay_ms = 100
+
+[[step]]
+wait = '^usage: ed \[-s\] \[file\]$'
 timeout_secs = 30
 
 [[step]]

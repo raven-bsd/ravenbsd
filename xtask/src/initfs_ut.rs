@@ -42,9 +42,10 @@ fn program(package: &str, path: &str) -> Program {
 }
 
 #[test]
-fn shell_bin_tools_link_statically_but_getty_and_login_stay_dynamic() {
+fn every_bin_program_links_dynamically_while_init_and_sbin_stay_static() {
     for package in [
         "curl",
+        "ed",
         "man",
         "raven-date",
         "raven-grep",
@@ -57,8 +58,8 @@ fn shell_bin_tools_link_statically_but_getty_and_login_stay_dynamic() {
         "wget",
     ] {
         assert!(
-            program_is_static(&program(package, "/bin/tool")),
-            "{package} must be static"
+            !program_is_static(&program(package, "/bin/tool")),
+            "{package} must be dynamic"
         );
     }
     assert!(!program_is_static(&program("raven-getty", "/bin/getty")));
