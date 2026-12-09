@@ -1055,98 +1055,121 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(done)
     }
 
-    /// `readv`: one request up to 64 KiB, then a loop for the rest.
+    /// `readv`: one typed read per vector chunk, scattered into the caller's iovecs.
+    ///
+    /// The vector is validated once and handed to the typed read path as one request up to
+    /// [`crate::io::BOUNCE_LIMIT`]; a larger vector continues in whole chunks. A short read, EOF
+    /// or an error after some bytes returns the bytes already read (FreeBSD `dofileread`).
     pub fn readv(&self, fd: i32, bufs: &mut [&mut [u8]]) -> Result<usize, Errno> {
-        if bufs.is_empty() {
+        let total = bufs
+            .iter()
+            .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+            .ok_or(Errno::EOVERFLOW)?;
+        // POSIX finishes a zero-length vector with 0 and no other result.
+        if total == 0 {
             return Ok(0);
         }
         let reference = self.get(fd)?;
         if !reference.snapshot_readable() {
             return Err(Errno::EBADF);
         }
-        let handle = reference.handle();
-        let total: usize = bufs.iter().map(|buf| buf.len()).sum();
-        if total <= crate::io::BOUNCE_LIMIT {
-            let mut bounce = alloc::vec![0u8; total];
-            let count = crate::intr::cancellable(|| {
-                crate::intr::run(
-                    crate::intr::CallClass::Restartable,
-                    crate::intr::restart_wanted(),
-                    || self.backend.read(handle, &mut bounce),
-                )
-            })?;
-            let mut offset = 0usize;
+        drop(reference);
+        let mut done = 0usize;
+        while done < total {
+            let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+            let mut bounce = alloc::vec![0u8; want];
+            let count = match self.read(fd, &mut bounce) {
+                Ok(count) => count.min(want),
+                Err(_) if done != 0 => break,
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                break;
+            }
+            let end = done.saturating_add(count);
+            let mut base = 0usize;
             for buf in bufs.iter_mut() {
-                if offset >= count {
-                    break;
+                let limit = base.saturating_add(buf.len());
+                let from = done.max(base);
+                let to = end.min(limit);
+                if from < to {
+                    let source = from.saturating_sub(done);
+                    let target = from.saturating_sub(base);
+                    let length = to.saturating_sub(from);
+                    if let (Some(src), Some(dst)) = (
+                        bounce.get(source..source.saturating_add(length)),
+                        buf.get_mut(target..target.saturating_add(length)),
+                    ) {
+                        dst.copy_from_slice(src);
+                    }
                 }
-                let available = count.saturating_sub(offset);
-                let copied = available.min(buf.len());
-                if let (Some(source), Some(target)) = (
-                    bounce.get(offset..offset.saturating_add(copied)),
-                    buf.get_mut(..copied),
-                ) {
-                    target.copy_from_slice(source);
-                }
-                offset = offset.saturating_add(copied);
+                base = limit;
             }
-            return Ok(count);
-        }
-        let mut total_read = 0usize;
-        for buf in bufs.iter_mut() {
-            if buf.is_empty() {
-                continue;
-            }
-            let count = self.read(fd, buf)?;
-            total_read = total_read.saturating_add(count);
-            if count < buf.len() {
+            done = end;
+            if count < want {
                 break;
             }
         }
-        Ok(total_read)
+        Ok(done)
     }
 
-    /// `writev`: one request up to 64 KiB, then a loop for the rest.
+    /// `writev`: one typed write per vector chunk, gathered from the caller's iovecs.
+    ///
+    /// A blocking pipe descriptor keeps the single-buffer blocking emulation, so a
+    /// `PIPE_BUF`-eligible vector reaches the kernel as one write and stays atomic. A short
+    /// write, or an error after some bytes, returns the bytes already written (FreeBSD
+    /// `dofilewrite`).
     pub fn writev(&self, fd: i32, bufs: &[&[u8]]) -> Result<usize, Errno> {
-        if bufs.is_empty() {
+        let total = bufs
+            .iter()
+            .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+            .ok_or(Errno::EOVERFLOW)?;
+        // POSIX finishes a zero-length vector with 0 and no other result.
+        if total == 0 {
             return Ok(0);
         }
         let reference = self.get(fd)?;
         if !reference.snapshot_writable() {
             return Err(Errno::EBADF);
         }
-        let handle = reference.handle();
-        let total: usize = bufs.iter().map(|buf| buf.len()).sum();
-        if total <= crate::io::BOUNCE_LIMIT {
-            let mut bounce = alloc::vec![0u8; total];
-            let mut offset = 0usize;
+        drop(reference);
+        let mut done = 0usize;
+        while done < total {
+            let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+            let mut bounce = alloc::vec![0u8; want];
+            let end = done.saturating_add(want);
+            let mut base = 0usize;
             for buf in bufs {
-                let end = offset.saturating_add(buf.len());
-                if let Some(target) = bounce.get_mut(offset..end) {
-                    target.copy_from_slice(buf);
+                let limit = base.saturating_add(buf.len());
+                let from = done.max(base);
+                let to = end.min(limit);
+                if from < to {
+                    let source = from.saturating_sub(base);
+                    let target = from.saturating_sub(done);
+                    let length = to.saturating_sub(from);
+                    if let (Some(src), Some(dst)) = (
+                        buf.get(source..source.saturating_add(length)),
+                        bounce.get_mut(target..target.saturating_add(length)),
+                    ) {
+                        dst.copy_from_slice(src);
+                    }
                 }
-                offset = end;
+                base = limit;
             }
-            return crate::intr::cancellable(|| {
-                crate::intr::run(
-                    crate::intr::CallClass::Restartable,
-                    crate::intr::restart_wanted(),
-                    || self.backend.write(handle, &bounce),
-                )
-            });
-        }
-        let mut total_written = 0usize;
-        for buf in bufs {
-            if buf.is_empty() {
-                continue;
+            let count = match self.write(fd, &bounce) {
+                Ok(count) => count.min(want),
+                Err(_) if done != 0 => break,
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                break;
             }
-            let count = self.write(fd, buf)?;
-            total_written = total_written.saturating_add(count);
-            if count < buf.len() {
+            done = done.saturating_add(count);
+            if count < want {
                 break;
             }
         }
-        Ok(total_written)
+        Ok(done)
     }
 
     /// `pread`: positional read at `offset`; the shared file cursor does not move.
