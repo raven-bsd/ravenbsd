@@ -44,15 +44,16 @@ fn resident_records_exist_only_for_touched_pages() {
     assert_eq!(object.begin_page_in(262_143), PageIn::Send);
     assert_eq!(object.records(), 1);
     let one = object.heap_bytes();
-    assert!(one >= core::mem::size_of::<PageRecord>());
+    let record = core::mem::size_of::<(usize, PageRecord)>();
+    assert!(one >= record);
     assert!(
-        one <= 4 * core::mem::size_of::<PageRecord>(),
-        "one resident record must not cost a dense array"
+        one <= 4 * record,
+        "one resident record must not cost a dense array: {one} bytes for a {record}-byte record"
     );
     assert_eq!(object.state(131_072), Some(PageState::Absent));
     assert_eq!(object.begin_page_in(0), PageIn::Send);
     assert_eq!(object.records(), 2);
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert_eq!(object.state(0), Some(PageState::Present));
 }
 
@@ -71,12 +72,12 @@ fn first_fault_owns_the_request_and_later_faults_wait() {
 fn supply_makes_the_page_ready_and_is_not_repeated() {
     let mut object = PagerObject::new(1).expect("object");
     assert_eq!(object.begin_page_in(0), PageIn::Send);
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert_eq!(object.state(0), Some(PageState::Present));
     assert!(object.ready(0));
     assert!(!object.page_in_pending(0));
     assert_eq!(object.begin_page_in(0), PageIn::Present);
-    assert!(!object.supply(0));
+    assert_eq!(object.supply(0), Err(SupplyError::NotServable));
     assert_eq!(object.in_flight(), 0);
 }
 
@@ -95,7 +96,7 @@ fn terminal_failure_never_leaves_a_fault_enqueued() {
         "a failed page must not accept a new waiter"
     );
     assert_eq!(object.begin_page_in(0), PageIn::Failed);
-    assert!(!object.supply(0));
+    assert_eq!(object.supply(0), Err(SupplyError::NotServable));
     assert_eq!(object.state(0), Some(PageState::Failed));
 }
 
@@ -105,7 +106,7 @@ fn supply_wakes_a_joined_fault() {
     let mut object = PagerObject::new(1).expect("object");
     assert_eq!(object.begin_page_in(0), PageIn::Send);
     assert!(object.page_busy(0));
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(!object.page_busy(0));
     assert!(!object.page_in_pending(0));
     assert_eq!(object.begin_page_in(0), PageIn::Present);
@@ -116,7 +117,7 @@ fn supply_wakes_a_joined_fault() {
 #[test]
 fn failed_writeback_is_terminal_and_retryable() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(generation) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -133,7 +134,7 @@ fn failed_writeback_is_terminal_and_retryable() {
 #[test]
 fn successful_writeback_clears_the_failure() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(generation) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -152,7 +153,7 @@ fn successful_writeback_clears_the_failure() {
 #[test]
 fn store_during_writeback_keeps_one_owner() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(generation) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -181,7 +182,7 @@ fn store_during_writeback_keeps_one_owner() {
 #[test]
 fn old_reply_cannot_complete_a_newer_writeback() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(first) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -204,7 +205,7 @@ fn old_reply_cannot_complete_a_newer_writeback() {
 #[test]
 fn writeback_wait_predicate_follows_the_terminal_publication() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(generation) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -222,7 +223,7 @@ fn writeback_wait_predicate_follows_the_terminal_publication() {
 #[test]
 fn writable_alias_prevents_a_false_clean() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.writable_alias_mapped(0));
     assert!(object.mark_dirty(0));
     let PageOut::Send(generation) = object.begin_page_out(0) else {
@@ -248,7 +249,7 @@ fn writable_alias_prevents_a_false_clean() {
 #[test]
 fn unconfirmed_write_revocation_is_not_a_clean_page() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.writable_alias_mapped(0));
     assert!(object.mark_dirty(0));
     let PageOut::Send(generation) = object.begin_page_out(0) else {
@@ -275,7 +276,7 @@ fn unconfirmed_write_revocation_is_not_a_clean_page() {
 #[test]
 fn confirmed_write_revocation_allows_the_clean_transition() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.writable_alias_mapped(0));
     assert!(object.mark_dirty(0));
     assert!(object.writable_alias_revoked(0));
@@ -291,7 +292,7 @@ fn confirmed_write_revocation_allows_the_clean_transition() {
 #[test]
 fn store_after_clean_marks_dirty() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(generation) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -309,7 +310,7 @@ fn store_after_clean_marks_dirty() {
 #[test]
 fn delayed_waiter_observes_the_failed_generation_not_the_retry() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(first) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -339,7 +340,7 @@ fn delayed_waiter_observes_the_failed_generation_not_the_retry() {
 #[test]
 fn delayed_waiter_on_success_is_not_failed_by_a_later_retry() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(first) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -366,7 +367,7 @@ fn delayed_waiter_on_success_is_not_failed_by_a_later_retry() {
 #[test]
 fn abandoned_join_is_not_retained() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(first) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -387,7 +388,7 @@ fn abandoned_join_is_not_retained() {
 #[test]
 fn observed_result_is_released() {
     let mut object = PagerObject::new(1).expect("object");
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     let PageOut::Send(first) = object.begin_page_out(0) else {
         panic!("a dirty page must start a writeback");
@@ -405,13 +406,18 @@ fn observed_result_is_released() {
     );
 }
 
+/// S927-R02: a supply creates the resident record for exactly that page; the rest of the object
+/// stays absent and unindexed.
 #[test]
-fn present_object_is_eager() {
-    let object = PagerObject::present(3).expect("object");
-    assert_eq!(object.len(), 3);
-    for page in 0..3 {
-        assert!(object.ready(page));
-    }
+fn supply_indexes_only_the_supplied_page() {
+    let mut object = PagerObject::new(4096).expect("object");
+    assert_eq!(object.records(), 0);
+    assert_eq!(object.supply(2048), Ok(()));
+    assert_eq!(object.records(), 1);
+    assert!(object.ready(2048));
+    assert_eq!(object.state(2047), Some(PageState::Absent));
+    assert_eq!(object.state(4096), None);
+    assert_eq!(object.supply(4096), Err(SupplyError::OutOfRange));
 }
 
 #[test]
@@ -471,7 +477,7 @@ fn counts_track_states() {
     assert_eq!(object.dirty_pages(), 0);
     assert_eq!(object.begin_page_in(0), PageIn::Send);
     assert_eq!(object.in_flight(), 1);
-    assert!(object.supply(0));
+    assert_eq!(object.supply(0), Ok(()));
     assert!(object.mark_dirty(0));
     assert_eq!(object.dirty_pages(), 1);
     let PageOut::Send(_) = object.begin_page_out(0) else {
