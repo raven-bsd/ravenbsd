@@ -66,8 +66,8 @@ const MIN_COLLECT_US: u64 = 1_000;
 const MIN_SENDS_DURING_PASS: u64 = 20;
 /// Idle window with no rights in flight.
 const IDLE_NS: u64 = 2_500_000_000;
-/// Wait for a rights event to wake the collector and for one old one-second tick.
-const RIGHTS_WAKE_NS: u64 = 1_300_000_000;
+/// Wait for a rights event to wake the collector and for the donor one-second tick.
+const RIGHTS_WAKE_NS: u64 = 2_000_000_000;
 /// Maximum wait for ownership counters to return to baseline.
 const BASELINE_TIMEOUT_MS: u64 = 10_000;
 /// Maximum wait for one queued receive.

@@ -96,6 +96,8 @@ static GC_BARRIER: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
 
 /// Collector wakeup for real rights work (NetBSD `unp_thread_kick`).
 static GC_WORK: AtomicBool = AtomicBool::new(false);
+/// True only while the collector is blocked in the indefinite no-rights wait.
+static GC_IDLE_WAIT: AtomicBool = AtomicBool::new(false);
 
 /// Live collector thread; `notify_collector` wakes it directly instead of polling.
 type CollectorThread = Weak<crate::sched::thread::Thread>;
@@ -301,9 +303,11 @@ fn start_collector() {
 /// its sleep setup.
 fn notify_collector() {
     GC_WORK.store(true, Ordering::Release);
-    let thread = GC_THREAD.lock().as_ref().and_then(Weak::upgrade);
-    if let Some(thread) = thread {
-        let _ = crate::sched::wake(thread, None, 0);
+    if GC_IDLE_WAIT.load(Ordering::Acquire) {
+        let thread = GC_THREAD.lock().as_ref().and_then(Weak::upgrade);
+        if let Some(thread) = thread {
+            let _ = crate::sched::wake(thread, None, 0);
+        }
     }
 }
 
@@ -311,25 +315,34 @@ fn notify_collector() {
 fn collector() {
     loop {
         if LIVE_PENDING.load(Ordering::Acquire) == 0 {
-            // No rights in flight: sleep without a periodic timeout. A rights enqueue sets
-            // GC_WORK and wakes this thread; an idle wake is a measurement failure.
+            // No rights in flight: block without a periodic timeout. A rights enqueue sets
+            // GC_WORK and, only while this flag is published, wakes the thread; an idle wake is a
+            // measurement failure.
             if !GC_WORK.swap(false, Ordering::AcqRel) {
-                wait_for_rights();
-                if LIVE_PENDING.load(Ordering::Acquire) == 0 {
-                    GC_IDLE_WAKES.fetch_add(1, Ordering::AcqRel);
-                    GC_WORK.store(false, Ordering::Release);
-                    continue;
+                GC_IDLE_WAIT.store(true, Ordering::Release);
+                // A notify between the swap and the flag store must not be lost.
+                if GC_WORK.load(Ordering::Acquire) || LIVE_PENDING.load(Ordering::Acquire) != 0 {
+                    GC_IDLE_WAIT.store(false, Ordering::Release);
+                } else {
+                    wait_for_rights();
+                    GC_IDLE_WAIT.store(false, Ordering::Release);
+                    if LIVE_PENDING.load(Ordering::Acquire) == 0 {
+                        GC_IDLE_WAKES.fetch_add(1, Ordering::AcqRel);
+                        GC_WORK.store(false, Ordering::Release);
+                        continue;
+                    }
                 }
             }
             if LIVE_PENDING.load(Ordering::Acquire) == 0 {
                 continue;
             }
-        } else {
-            // Rights are in flight: NetBSD `unp_thread` uses `cv_timedwait(..., hz)` so a cycle
-            // whose last external endpoint is released is still reclaimed.
-            crate::sched::sleep::sleep_ns(GC_INTERVAL_NS);
-            GC_WORK.store(false, Ordering::Release);
         }
+        // Rights are in flight: NetBSD `unp_thread` uses `cv_timedwait(..., hz)` so a cycle whose
+        // last external endpoint is released is still reclaimed. The same tick runs before the
+        // first pass after a wake, so a send does not start a scan in the middle of its own
+        // publish/close sequence.
+        crate::sched::sleep::sleep_ns(GC_INTERVAL_NS);
+        GC_WORK.store(false, Ordering::Release);
         GC_PASSES.fetch_add(1, Ordering::AcqRel);
         collect_cycles();
     }
@@ -799,11 +812,6 @@ impl Drop for DuplexEnd {
         if right {
             self.pair.left_readers.wake_all();
             self.pair.left_writers.wake_all();
-        }
-        if LIVE_PENDING.load(Ordering::Acquire) != 0 {
-            // Releasing an endpoint can make a queued cycle unreachable; kick the collector so the
-            // next pass does not wait for the one-second in-flight tick.
-            notify_collector();
         }
         event::notify_source(self.event_key());
     }
