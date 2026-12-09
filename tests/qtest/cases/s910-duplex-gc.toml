@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S910: the plain duplex data path is separated from the rights collector.
+#
+# R03: after a 2.5 s idle window with no rights in flight the kernel reports
+# `idle=0 passes=0 pending=0`; one SCM_RIGHTS send wakes the collector (`passes>=1 pending=1`).
+# R01/R04: a writer on an independent pair keeps sending plain bytes while the root runs a
+# diagnostic collection over a large reachable control graph; a global collection lock in the
+# plain path blocks the writer for the pass, a per-socket path does not. The row records the
+# sends completed during the pass, the maximum plain-send latency and the pass duration.
+# R02: an SCM_RIGHTS transfer installs a working duplicate handle, the final close makes the peer
+# read EOF, and the ownership counters return to baseline.
+
+name = "s910-duplex-gc"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s910-duplex-gc/build.sh"]
+initfs = "build/fixtures/s910-duplex-gc/s910-duplex-gc.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s910-duplex-gc=1"
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s910: idle probe$'
+
+[[expect]]
+regex = '^s910-gc: idle=0 passes=0 pending=0$'
+
+[[expect]]
+regex = '^s910: rights wake probe$'
+
+[[expect]]
+regex = '^s910-gc: idle=0 passes=[1-9][0-9]* pending=1$'
+
+[[expect]]
+regex = '^s910: plain pairs=256 records=32 during=[0-9]+ writes=[0-9]+ max_write_us=[0-9]+ collect_us=[0-9]+$'
+
+[[expect]]
+regex = '^s910: rights transfer=1 echo=1 eof=1 pending_clean=1$'
+
+[[expect]]
+regex = '^s910: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s910: fail|s910: error'
