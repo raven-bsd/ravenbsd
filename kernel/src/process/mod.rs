@@ -1613,8 +1613,6 @@ static WAIT_PROBES: Mutex<BTreeMap<u64, WaitProbe>> = Mutex::new(BTreeMap::new()
 /// True when `s911-waitcheck` enabled the S911 exit counters.
 static S911_EVIDENCE: AtomicU32 = AtomicU32::new(0);
 
-/// Message for the three S911 evidence states.
-const S911_UNKNOWN: u32 = 0;
 /// S911 evidence is enabled.
 const S911_ENABLED: u32 = 1;
 /// S911 evidence is disabled.
@@ -2029,7 +2027,11 @@ fn wait_evidence(process: &Process) {
     let probe = WAIT_PROBES.lock().remove(&process.id).unwrap_or_default();
     kprintln!(
         "s911: exit pid={} allocations={} examined={} release={} reparent={}",
-        process.id, probe.allocations, probe.examined, probe.release, probe.reparent
+        process.id,
+        probe.allocations,
+        probe.examined,
+        probe.release,
+        probe.reparent
     );
 }
 
@@ -2063,10 +2065,13 @@ pub fn dead_live_threads() -> usize {
 
 /// True when at least one live process is in `pgid` inside `sid`.
 pub fn group_in_session(pgid: u64, sid: u64) -> bool {
-    group_pids(pgid).into_iter().filter_map(lookup_pid).any(|process| {
-        let ids = *process.ids.lock();
-        ids.pgid == pgid && ids.sid == sid
-    })
+    group_pids(pgid)
+        .into_iter()
+        .filter_map(lookup_pid)
+        .any(|process| {
+            let ids = *process.ids.lock();
+            ids.pgid == pgid && ids.sid == sid
+        })
 }
 
 /// Create the kernel process that owns kernel threads.
