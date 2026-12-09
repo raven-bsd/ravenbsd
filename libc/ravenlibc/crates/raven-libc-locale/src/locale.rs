@@ -154,6 +154,15 @@ pub trait EnvSource {
     fn get(&self, name: &[u8]) -> Option<&[u8]>;
 }
 
+/// The installed-data check `setlocale` and `newlocale` must pass before a name is accepted.
+///
+/// The shell implements this over the installed `/usr/share/locale` tree and the built-in
+/// `C`/`POSIX`/`C.UTF-8` data. The model never labels an unknown name as a locale.
+pub trait LocaleValidator {
+    /// Whether `category` has validated data for `name`.
+    fn available(&self, category: usize, name: &[u8]) -> bool;
+}
+
 /// A `locale_t` argument: the global object or a real object.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LocaleArg {
@@ -206,32 +215,49 @@ impl LocaleState {
         &self.table
     }
 
-    /// `setlocale`; `name == None` queries.
+    /// `setlocale`; `name == None` queries. An unknown name returns `None` and leaves the
+    /// previous selection intact.
+    ///
+    /// This model entry accepts any syntactically valid name; the libc shell calls
+    /// [`Self::setlocale_checked`] with the installed-data validator.
     pub fn setlocale(
         &mut self,
         cat: usize,
         name: Option<&[u8]>,
         env: &dyn EnvSource,
     ) -> Option<&[u8]> {
+        self.setlocale_checked(cat, name, env, &Permissive)
+    }
+
+    /// `setlocale` with an installed-data validator.
+    pub fn setlocale_checked(
+        &mut self,
+        cat: usize,
+        name: Option<&[u8]>,
+        env: &dyn EnvSource,
+        validator: &dyn LocaleValidator,
+    ) -> Option<&[u8]> {
         if cat > LC_ALL {
             return None;
         }
         if cat == LC_ALL {
             if let Some(name) = name {
-                let mut next = Locale::CUTF8;
+                let mut next = Locale::C;
                 if name.contains(&b';') {
                     let mut parts = name.split(|byte| *byte == b';');
                     for index in 0..LC_ALL {
-                        let part = parts.next().filter(|part| part.len() <= LOCALE_NAME_MAX);
-                        let value = match part {
-                            Some(part) => self.resolve(index, part, env),
-                            None => self.resolve(index, CUTF8_NAME, env),
+                        let part = parts.next().unwrap_or(b"");
+                        let value = if part.is_empty() {
+                            self.resolved(index, CUTF8_NAME, env, validator)?
+                        } else {
+                            self.resolved(index, part, env, validator)?
                         };
-                        next.cat[index] = value;
+                        next.cat[index] = self.table.intern(&value);
                     }
                 } else {
                     for index in 0..LC_ALL {
-                        next.cat[index] = self.resolve(index, name, env);
+                        let value = self.resolved(index, name, env, validator)?;
+                        next.cat[index] = self.table.intern(&value);
                     }
                 }
                 self.global = next;
@@ -239,26 +265,53 @@ impl LocaleState {
             return self.format_all();
         }
         if let Some(name) = name {
-            let value = self.resolve(cat, name, env);
-            self.global.cat[cat] = value;
+            let value = self.resolved(cat, name, env, validator)?;
+            self.global.cat[cat] = self.table.intern(&value);
         }
         Some(self.table.name(self.global.cat[cat]))
     }
 
     /// `newlocale`: overwrite the categories in `mask`.
+    ///
+    /// This model entry accepts any syntactically valid name and has no environment view; the
+    /// libc shell calls [`Self::newlocale_checked`] with the environment and installed-data
+    /// validator.
     pub fn newlocale(
         &mut self,
         mask: u32,
         name: &[u8],
         base: Option<Locale>,
     ) -> Result<Locale, LocaleError> {
-        if name.is_empty() || mask & !((1 << LC_ALL) - 1) != 0 {
-            return Err(LocaleError::Invalid);
-        }
+        self.newlocale_checked(mask, name, base, &NoEnv, &Permissive)
+    }
+
+    /// `newlocale` with an installed-data validator.
+    ///
+    /// A name of `""` selects each category from the environment, as FreeBSD `newlocale` does
+    /// with `useenv`. A name without installed data is rejected and no object is created.
+    pub fn newlocale_checked(
+        &mut self,
+        mask: u32,
+        name: &[u8],
+        base: Option<Locale>,
+        env: &dyn EnvSource,
+        validator: &dyn LocaleValidator,
+    ) -> Result<Locale, LocaleError> {
+        let mask = if mask == LC_ALL_MASK {
+            (1 << LC_ALL) - 1
+        } else {
+            if mask & !((1 << LC_ALL) - 1) != 0 {
+                return Err(LocaleError::Invalid);
+            }
+            mask
+        };
         let mut locale = base.unwrap_or(Locale::C);
         for index in 0..LC_ALL {
             if mask & (1 << index) != 0 {
-                locale.cat[index] = self.resolve(index, name, &NoEnv);
+                let value = self
+                    .resolved(index, name, env, validator)
+                    .ok_or(LocaleError::Invalid)?;
+                locale.cat[index] = self.table.intern(&value);
             }
         }
         Ok(locale)
@@ -295,25 +348,36 @@ impl LocaleState {
         Some(self.all_buf.get(..len).unwrap_or(b""))
     }
 
-    fn resolve(&mut self, cat: usize, name: &[u8], env: &dyn EnvSource) -> NameId {
-        let mut value = name;
-        if value.is_empty() {
-            value = self.env_value(cat, env);
-        }
+    fn resolved(
+        &self,
+        cat: usize,
+        name: &[u8],
+        env: &dyn EnvSource,
+        validator: &dyn LocaleValidator,
+    ) -> Option<Vec<u8>> {
+        let value = if name.is_empty() {
+            self.env_value(cat, env)
+        } else {
+            name
+        };
         if value.is_empty()
             || value.first() == Some(&b'.')
             || value.contains(&b'/')
             || value.len() > LOCALE_NAME_MAX
         {
-            value = CUTF8_NAME;
+            return None;
         }
         if value == C_NAME || value == b"POSIX" {
-            return self.table.intern(value);
+            return Some(value.to_vec());
         }
-        self.table.intern(value)
+        if value == CUTF8_NAME || validator.available(cat, value) {
+            return Some(value.to_vec());
+        }
+        None
     }
 
     fn env_value<'a>(&self, cat: usize, env: &'a dyn EnvSource) -> &'a [u8] {
+        const C_FALLBACK: &[u8] = b"C";
         let names: [&[u8]; 7] = [
             b"LC_ALL",
             b"LC_CTYPE",
@@ -335,7 +399,15 @@ impl LocaleState {
         }
         env.get(b"LANG")
             .filter(|value| !value.is_empty())
-            .unwrap_or(CUTF8_NAME)
+            .unwrap_or(C_FALLBACK)
+    }
+}
+
+struct Permissive;
+
+impl LocaleValidator for Permissive {
+    fn available(&self, _category: usize, _name: &[u8]) -> bool {
+        true
     }
 }
 
