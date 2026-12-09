@@ -164,7 +164,11 @@ impl Lock for ShellEnv {
     }
 
     fn wait(&self, word: &AtomicI32, expected: i32) {
+        #[cfg(test)]
+        WAIT_ENTRIES.fetch_add(1, Ordering::Relaxed);
         while word.load(Ordering::Acquire) == expected {
+            #[cfg(test)]
+            WAIT_SPINS.fetch_add(1, Ordering::Relaxed);
             core::hint::spin_loop();
         }
     }
@@ -181,6 +185,15 @@ impl Lock for ShellEnv {
 fn nonzero_tid(tid: i32) -> i32 {
     if tid == 0 { 1 } else { tid }
 }
+
+/// Test-only counters: one `wait` entry and one iteration of the owner-word spin. The host
+/// fixture proves that a contended waiter parks instead of continuing to burn the owner word.
+#[cfg(test)]
+pub(crate) static WAIT_ENTRIES: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(crate) static WAIT_SPINS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 /// The one stdio environment value.
 pub(crate) const ENV: ShellEnv = ShellEnv;

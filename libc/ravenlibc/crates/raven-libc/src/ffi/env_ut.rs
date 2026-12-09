@@ -5,6 +5,40 @@
 
 use super::*;
 
+/// R03: a contender on a stream word must park on the lock seam instead of spinning on the
+/// owner word, and the release must wake it. The pre-fix `ShellEnv::wait` spin loop increments
+/// [`WAIT_SPINS`] for the sampled window, which fails this row.
+#[test]
+fn stdio_wait_parks_instead_of_spinning() {
+    let word: &'static AtomicI32 =
+        std::boxed::Box::leak(std::boxed::Box::new(AtomicI32::new(0x1234)));
+    WAIT_ENTRIES.store(0, Ordering::SeqCst);
+    WAIT_SPINS.store(0, Ordering::SeqCst);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        ShellEnv.wait(word, 0x1234);
+        let _ = done_tx.send(());
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while WAIT_ENTRIES.load(Ordering::Acquire) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "waiter never entered the lock wait"
+        );
+        std::thread::yield_now();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let spins_before_wake = WAIT_SPINS.load(Ordering::Acquire);
+    word.store(0, Ordering::Release);
+    ShellEnv.wake(word, 1);
+    waiter.join().expect("waiter thread");
+    assert_eq!(
+        spins_before_wake, 0,
+        "contended stdio wait spun {spins_before_wake} times on the owner word instead of parking"
+    );
+    assert!(done_rx.try_recv().is_ok(), "wake did not release the waiter");
+}
+
 #[test]
 fn tid_fallback_is_nonzero() {
     assert_eq!(nonzero_tid(0), 1);
