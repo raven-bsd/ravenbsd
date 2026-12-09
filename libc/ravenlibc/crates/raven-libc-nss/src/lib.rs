@@ -303,7 +303,11 @@ impl Nsswitch {
         let mut out = SourceList::new();
         for entry in list.iter() {
             out.push(SourceEntry {
-                source: entry.source,
+                source: if db.serves(entry.source) {
+                    entry.source
+                } else {
+                    Source::Skipped
+                },
                 on_notfound_return: entry.on_notfound_return,
             });
         }
@@ -357,6 +361,7 @@ pub fn dispatch<F: FnMut(Source) -> Status>(list: &SourceList, mut f: F) -> Stat
         let status = f(entry.source);
         match status {
             Status::Success => return Status::Success,
+            Status::NotFound if entry.on_notfound_return => return Status::NotFound,
             _ => {}
         }
     }
