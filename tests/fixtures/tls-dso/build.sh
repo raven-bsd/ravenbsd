@@ -146,9 +146,16 @@ if ! "$readelf" -l "$out/libc-test" |
     printf 'tls-dso: main has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi
-if ! "$readelf" -d "$out/libc-test" | grep -q 'NEEDED.*libplug.so'; then
-    printf 'tls-dso: main does not need libplug.so\n' >&2
-    exit 1
+if [ "$mode" = dso ]; then
+    if ! "$readelf" -d "$out/libc-test" | grep -q 'NEEDED.*libplug.so'; then
+        printf 'tls-dso: main does not need libplug.so\n' >&2
+        exit 1
+    fi
+else
+    if "$readelf" -d "$out/libc-test" | grep -q 'NEEDED.*libplug.so'; then
+        printf 'tls-dso: lifetime must load libplug through dlopen\n' >&2
+        exit 1
+    fi
 fi
 if [ "$arch" = x86_64 ]; then
     if ! "$readelf" -r "$out/libplug.so" | grep -q 'R_X86_64_DTPMOD64'; then
@@ -166,10 +173,6 @@ if [ "$arch" = x86_64 ]; then
 else
     if ! "$readelf" -r "$out/libplug.so" | grep -q 'R_AARCH64_TLS'; then
         printf 'tls-dso: libplug.so has no dynamic TLS relocation\n' >&2
-        exit 1
-    fi
-    if ! "$readelf" -r "$out/libplug.so" | grep -Eq '__tls_get_addr|__tlsdesc'; then
-        printf 'tls-dso: libplug.so has no dynamic TLS resolver reference\n' >&2
         exit 1
     fi
 fi

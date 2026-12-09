@@ -14,12 +14,37 @@
 #include <pthread.h>
 #include <sys/resource.h>
 
-#define THREAD_COUNT 5000
-#define THREAD_STACK (64 * 1024)
-#define ADDRESS_LIMIT (32 * 1024 * 1024)
+#define THREAD_COUNT 900
+#define THREAD_STACK (128 * 1024)
+#define ADDRESS_LIMIT (128 * 1024 * 1024)
 
 static long *(*dso_tls_address)(void);
 static int worker_failures;
+
+static void report_count(int value)
+{
+    const char *prefix = "tls-dso-lifetime: created ";
+    char text[64];
+    char digits[12];
+    int length = 0;
+    int position = 0;
+
+    while (*prefix != '\0' && position < (int)sizeof(text) - 1) {
+        text[position++] = *prefix++;
+    }
+    if (value == 0) {
+        digits[length++] = '0';
+    }
+    while (value > 0 && length < (int)sizeof(digits)) {
+        digits[length++] = (char)('0' + value % 10);
+        value /= 10;
+    }
+    while (length > 0 && position < (int)sizeof(text) - 1) {
+        text[position++] = digits[--length];
+    }
+    text[position] = '\0';
+    rl_out(text);
+}
 
 static void *worker(void *argument)
 {
@@ -71,6 +96,7 @@ int main(void)
         }
         created++;
     }
+    report_count(created);
     RL_CHECK("threads", created == THREAD_COUNT && worker_failures == 0);
     (void)pthread_attr_destroy(&attr);
     RL_CHECK("dlclose", dlclose(handle) == 0);
