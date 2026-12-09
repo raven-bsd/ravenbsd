@@ -89,8 +89,39 @@ impl Lock for Spin {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Hooks;
 
+/// The TCB identity rule: the allocator may use the cached thread id only when the thread
+/// control block exists and the id is a live, assigned thread. Everything else (early startup
+/// before the main TCB, an unassigned id, or an exiting id) keeps the kernel lookup.
+fn identity_from_tcb(ready: bool, thread_pointer: usize, tid: i32) -> Option<usize> {
+    (ready && thread_pointer != 0 && tid > 0).then(|| tid as usize)
+}
+
+/// The calling thread's stable identity from its live TCB, or `None` before that cache exists.
+///
+/// OpenBSD `getpool` reads the `tib_tid` field that `dlfcn/init.c` and `rthread.c` store in the
+/// per-thread TIB at thread creation; Raven installs the same identity in `Pthread::tid` when
+/// the thread control block is built. Reading the TCB here removes the `THREAD_SELF` syscall
+/// from every warmed allocation while keeping the pre-TCB bootstrap lookup.
+fn cached_thread_id() -> Option<usize> {
+    let ready = raven_libc_tls::errno::thread_control_block_ready();
+    let thread_pointer = if ready {
+        raven_libc_sys::tp::thread_pointer() as usize
+    } else {
+        0
+    };
+    let tid = if thread_pointer != 0 {
+        raven_libc_thread::raw::with_current(thread_pointer, |tcb| tcb.tid.load(Ordering::Acquire))
+    } else {
+        0
+    };
+    identity_from_tcb(ready, thread_pointer, tid)
+}
+
 impl Platform for Hooks {
     fn thread_id(&self) -> usize {
+        if let Some(tid) = cached_thread_id() {
+            return tid;
+        }
         match raven_libc_sys::sys::thread_self() {
             Ok(tid) => tid as usize,
             Err(_) => {
@@ -195,3 +226,7 @@ pub(crate) fn api() -> &'static Api<Hardened<Pages, Spin, Random, Hooks>, Hooks>
 pub(crate) fn api() -> &'static Api<Tiny<Pages, Spin, Hooks>, Hooks> {
     &HEAP
 }
+
+#[cfg(test)]
+#[path = "heap_ut.rs"]
+mod tests;
