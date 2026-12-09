@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S928 capture pin/COW identity fixture: a 1 MiB anonymous buffer is shared by fork,
+# released by child teardown, then captured concurrently by the parent and a forked child.
+[workspace]
+
+[package]
+name = "raven-s928-capture-pin-identity"
+version = "0.1.0"
+description = "S928 frame-identity capture pin and COW hold fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[lib]
+name = "raven_s928_capture_pin_identity"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raven-s928-init"
+path = "src/bin/init.rs"
+
+[[bin]]
+name = "raven-s928-server"
+path = "src/bin/server.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-ipc = { path = "../../../../crates/raven-ipc" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc"] }
