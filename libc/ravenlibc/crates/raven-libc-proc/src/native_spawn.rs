@@ -471,9 +471,9 @@ struct CommandSys<'a> {
     command: &'a str,
     signals: SpawnSignals,
     child: Option<Handle>,
-    stack_write: Option<(usize, Vec<u8>)>,
     last_write: Option<(usize, Vec<u8>)>,
     stack_map: Option<(usize, usize)>,
+    stack_shift: Option<usize>,
     attribute_base: usize,
     child_maps: Vec<(usize, usize)>,
     deferred_unmap: Option<(usize, usize)>,
@@ -547,12 +547,14 @@ impl Drop for CommandSys<'_> {
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 impl raven_spawn::Sys for CommandSys<'_> {
     fn proc_create(&mut self) -> Result<Handle, AbiErrno> {
+        self.last_write = None;
         let child = self.inner.proc_create()?;
         self.child = Some(child);
         Ok(child)
     }
 
     fn memobj_create(&mut self, len: usize) -> Result<Handle, AbiErrno> {
+        self.last_write = None;
         self.inner.memobj_create(len)
     }
 
@@ -565,33 +567,40 @@ impl raven_spawn::Sys for CommandSys<'_> {
         len: usize,
         flags: usize,
     ) -> Result<usize, AbiErrno> {
+        let stack_flags = map::pack(prot::READ | prot::WRITE, map::FIXED);
+        if self.child == Some(proc)
+            && flags == stack_flags
+            && let Some((write_address, image)) = self.last_write.take()
+        {
+            // The loader writes the stack image into the parent scratch mapping immediately
+            // before this child mapping. Install the signal page and augment that image now:
+            // the child stack is private, so it must be mapped from the final image rather than
+            // patched after the mapping already exists.
+            //
+            // The loader may already have mapped the descriptor block immediately below the
+            // stack. The attribute page goes below that block, never over it.
+            self.attribute_base = self
+                .child_maps
+                .iter()
+                .filter(|(base, size)| *base != addr && base.checked_add(*size) == Some(addr))
+                .map(|(base, _)| *base)
+                .min()
+                .unwrap_or(addr);
+            let shift = self.install_attributes(proc, &image, write_address)?;
+            self.stack_map = Some((addr, len));
+            self.stack_shift = Some(shift);
+        }
         let address = self.inner.map(proc, memobj, offset, addr, len, flags)?;
         if self.child == Some(proc) {
             self.child_maps.push((address, len));
-            // The loader writes the stack image before it maps that object into the child. The
-            // image staging and the descriptor block also use `write_parent_mem`, so the stack
-            // map is the one child mapping that is both writable and fixed.
-            let stack_flags = map::pack(prot::READ | prot::WRITE, map::FIXED);
-            if flags == stack_flags && self.stack_map.is_none() {
-                self.stack_map = Some((address, len));
-                self.stack_write = self.last_write.take();
-                // The loader may already have mapped the descriptor block immediately below the
-                // stack. The attribute page goes below that block, never over it.
-                self.attribute_base = self
-                    .child_maps
-                    .iter()
-                    .filter(|(base, size)| {
-                        *base != address && base.checked_add(*size) == Some(address)
-                    })
-                    .map(|(base, _)| *base)
-                    .min()
-                    .unwrap_or(address);
-            }
         }
+        // A parent write is only the stack image when the very next child mapping consumes it.
+        self.last_write = None;
         Ok(address)
     }
 
     fn unmap(&mut self, proc: Handle, addr: usize, len: usize) -> Result<(), AbiErrno> {
+        self.last_write = None;
         if proc == Handle::SELF_PROC && self.deferred_unmap.is_none() && self.stack_map.is_some() {
             self.deferred_unmap = Some((addr, len));
             return Ok(());
@@ -606,6 +615,7 @@ impl raven_spawn::Sys for CommandSys<'_> {
         len: usize,
         protection: u8,
     ) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.protect(proc, addr, len, protection)
     }
 
@@ -620,21 +630,17 @@ impl raven_spawn::Sys for CommandSys<'_> {
         if self.signals.is_empty() || self.child != Some(proc) {
             return self.inner.thread_create(proc, entry, stack_top, arg);
         }
-        let Some((write_address, image)) = self.stack_write.take() else {
+        let Some(shift) = self.stack_shift.take() else {
             return Err(AbiErrno::EIO);
         };
         if self.stack_map.is_none() {
             return Err(AbiErrno::EIO);
         }
-        let result = self.install_attributes(proc, &image, write_address);
         let unmap = self.unmap_deferred();
-        match (result, unmap) {
-            (Ok(shift), Ok(())) => {
-                let new_stack = stack_top.checked_sub(shift).ok_or(AbiErrno::EINVAL)?;
-                self.inner.thread_create(proc, entry, new_stack, new_stack)
-            }
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
+        let new_stack = stack_top.checked_sub(shift).ok_or(AbiErrno::EINVAL)?;
+        match unmap {
+            Ok(()) => self.inner.thread_create(proc, entry, new_stack, new_stack),
+            Err(error) => Err(error),
         }
     }
 
@@ -643,6 +649,7 @@ impl raven_spawn::Sys for CommandSys<'_> {
         // loader calls `HANDLE_TRANSFER` once per child descriptor, so a parent table with
         // `dup2`-shared descriptors would move the same source handle more than once. Transfer
         // it once and reuse the child handle for the other descriptors of that OFD.
+        self.last_write = None;
         if let Some(child) = self.transferred.get(&source.0).copied() {
             return Ok(Handle(child));
         }
@@ -659,10 +666,12 @@ impl raven_spawn::Sys for CommandSys<'_> {
         image: Handle,
         interp: Handle,
     ) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.exec_cred(proc, file, nosuid, image, interp)
     }
 
     fn handle_close(&mut self, handle: Handle) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.handle_close(handle)
     }
 
@@ -678,6 +687,7 @@ impl raven_spawn::Sys for CommandSys<'_> {
     }
 
     fn copy_mapping(&mut self, destination: usize, source: usize, len: usize) {
+        self.last_write = None;
         self.inner.copy_mapping(destination, source, len);
     }
 }
@@ -704,9 +714,9 @@ impl Loader for RtLoader {
             command: command_name(argv, path),
             signals: *signals,
             child: None,
-            stack_write: None,
             last_write: None,
             stack_map: None,
+            stack_shift: None,
             attribute_base: 0,
             child_maps: Vec::new(),
             deferred_unmap: None,
