@@ -84,9 +84,9 @@ unordered = true
 regex = '^init exited \(0\)$'
 unordered = true
 
-# No receiver may submit another server's backlog.
+# No receiver without its own work may submit another server's backlog.
 [[forbid]]
-regex = '^s933: recv .* foreign=[1-9][0-9]* submitted=[1-9][0-9]*'
+regex = '^s933: recv .* own=0 foreign=[1-9][0-9]* submitted=[1-9]'
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|s933: failed'

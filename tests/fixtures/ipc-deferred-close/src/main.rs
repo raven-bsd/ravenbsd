@@ -214,6 +214,7 @@ fn server_churn() -> i32 {
         if let Some(encoded) = encode(&reply) {
             let _ = sys::send(request, &encoded);
         }
+        let _ = sys::handle_close(request);
         if pause_pending && !paused {
             paused = true;
             println!("s933: a paused");
@@ -252,6 +253,7 @@ fn server_other() -> i32 {
         if let Some(encoded) = encode(&reply) {
             let _ = sys::send(request, &encoded);
         }
+        let _ = sys::handle_close(request);
         if stop {
             return 0;
         }
@@ -325,6 +327,7 @@ fn server_exit() -> i32 {
     if let Some(encoded) = encode(&reply) {
         let _ = sys::send(request, &encoded);
     }
+    let _ = sys::handle_close(request);
     println!("s933: d serve");
     let _ = sys::nanosleep(EXIT_SERVER_PAUSE_NS);
     0
@@ -385,13 +388,15 @@ fn controller(initfs: &Initfs<'_>) -> Result<(), &'static str> {
     let elapsed = now_ns().saturating_sub(start);
     let mut sink = [0u8; 1];
     let _ = sys::call(other_file, b"ping", &mut sink);
-    let _ = sys::close(other_file);
     let other_stop = open_retry("s933b:stop", O_RDWR).map_err(|_| "b stop open")?;
     let _ = sys::call(other_stop, b"stop", &mut []);
-    let _ = sys::close(other_stop);
     if !wait_ok(other) {
         return Err("b exit");
     }
+    // Keep both `b` descriptions open until this process exits: closing them while the target's
+    // ping/stop request still holds the scheme file would defer a b-owned close notice, which
+    // would pollute the unrelated-server observation. They drop after `b` is gone, so
+    // `defer_close` finds no live owner and queues nothing.
     println!("s933: b open_ns={elapsed}");
 
     let mut closes = 0usize;
