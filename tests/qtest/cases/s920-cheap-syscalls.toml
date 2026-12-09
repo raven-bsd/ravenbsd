@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S920: cheap native syscalls resolve the current thread from the per-CPU published pointer.
+#
+# The fixture loops CLOCK_GET and prints the cycles per call, keeps a vector register live across
+# a syscall and a blocking NANOSLEEP, and the kernel (with s920-trace=1) reports how many
+# current-thread resolutions took the CPU slot lock and how many cloned an owning Arc. The fixed
+# path must report slow_lookups=0 and bound=pass. The same case is run with --arch aarch64.
+
+name = "s920-cheap-syscalls"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s920-cheap-syscalls/build.sh"]
+initfs = "build/fixtures/s920-cheap-syscalls/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s920-trace=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^s920: cheap calls=4096 (cycles_per_call|ns_per_call)=[0-9]+$'
+
+[[expect]]
+regex = '^s920: fp ok$'
+
+[[expect]]
+regex = '^s920: done$'
+
+[[expect]]
+regex = '^s920: trace pid=1 syscalls=[1-9][0-9]* fast_lookups=[1-9][0-9]* slow_lookups=0 arcs=[0-9]+ bound=pass$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s920: fp state lost|s920: .*failed|s920: .*backwards'
