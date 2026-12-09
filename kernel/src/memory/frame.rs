@@ -85,7 +85,10 @@ impl LocalCache {
         if self.len == LOCAL_CAP {
             return false;
         }
-        self.frames[self.len] = frame;
+        let Some(slot) = self.frames.get_mut(self.len) else {
+            return false;
+        };
+        *slot = frame;
         self.len = self.len.saturating_add(1);
         true
     }
@@ -355,16 +358,14 @@ pub fn alloc_frame() -> Option<PhysAddr> {
             }
             local.misses = local.misses.saturating_add(1);
             let mut state = ALLOCATOR.lock();
-            let Some(state) = state.as_mut() else {
-                return None;
-            };
+            let state = state.as_mut()?;
             if state.percpu {
                 let mut filled = 0usize;
                 while filled < LOCAL_CAP {
                     match state.cache.alloc(&mut state.buddy, cpu) {
                         Ok(number) => {
                             if !local.push(number) {
-                                let _ = state.cache.free(&mut state.buddy, cpu, number);
+                                state.cache.free(&mut state.buddy, cpu, number);
                                 break;
                             }
                             filled = filled.saturating_add(1);
