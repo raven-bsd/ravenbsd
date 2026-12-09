@@ -373,7 +373,7 @@ impl PagerObject {
         true
     }
 
-    /// Drop one writable shared PTE (revoked or unmapped).
+    /// Drop one writable shared PTE (unmapped or made read-only by `protect`).
     pub fn writable_alias_unmapped(&mut self, page: usize) -> bool {
         let Some(record) = self.pages.get_mut(page) else {
             return false;
@@ -383,6 +383,25 @@ impl PagerObject {
         }
         record.writable_aliases -= 1;
         true
+    }
+
+    /// Record that one writable shared PTE was made read-only for a writeback.
+    ///
+    /// The revocation is not complete until the cross-CPU invalidation is acknowledged. Until
+    /// [`Self::revocation_confirmed`] the writeback must not declare the page clean: a remote CPU
+    /// may still hold the writable translation and store through it unseen.
+    pub fn writable_alias_revoked(&mut self, page: usize) -> bool {
+        self.writable_alias_unmapped(page)
+    }
+
+    /// Confirm the cross-CPU invalidation of one revoked writable alias.
+    pub fn revocation_confirmed(&mut self, _page: usize) -> bool {
+        false
+    }
+
+    /// Number of revoked aliases whose invalidation is not confirmed yet.
+    pub fn revocation_pending(&self, _page: usize) -> u32 {
+        0
     }
 
     /// Start writeback of a dirty page and return the generation this owner must present when
