@@ -654,6 +654,28 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
     }
     let cpu = crate::sched::smp::percpu::this_cpu();
     let mut count = 0usize;
+    // Consult this CPU's local magazine first: a warmed frame is returned without the global
+    // allocator lock (FreeBSD `uma_zalloc_arg`/`cache_alloc_item`).
+    if PERCPU_ENABLED.load(Ordering::Acquire)
+        && let Some(magazine) = LOCAL.get(cpu)
+    {
+        let mut local = magazine.lock();
+        while count < frames.len() {
+            let Some(number) = local.pop() else {
+                break;
+            };
+            let Some(physical) = number.checked_mul(PAGE_SIZE).map(PhysAddr) else {
+                let _ = local.push(number);
+                break;
+            };
+            local.hits = local.hits.saturating_add(1);
+            if let Some(slot) = frames.get_mut(count) {
+                *slot = physical;
+            }
+            count = count.saturating_add(1);
+            BATCH_LOCAL_FRAMES.fetch_add(1, Ordering::AcqRel);
+        }
+    }
 
     let mut wait_cycles = 0u64;
     let mut hold_cycles = 0u64;
@@ -774,6 +796,9 @@ fn drain_local_magazines() -> u64 {
 /// Allocate `pages` contiguous frames whose first frame is `align_pages`-aligned and whose last
 /// frame is below `max_frame` (the DMA mask expressed in frame numbers).
 pub fn alloc_contiguous(pages: u64, align_pages: u64, max_frame: u64) -> Option<PhysAddr> {
+    // Return stranded local frames first so their physical space is visible to the contiguous
+    // walk; the drain is bounded by the magazine capacity and CPU count.
+    drain_local_magazines();
     let mut state = ALLOCATOR.lock();
     let state = state.as_mut()?;
     state

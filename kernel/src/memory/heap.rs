@@ -1115,12 +1115,18 @@ unsafe impl GlobalAlloc for Allocator {
             // path performs no diagnostic frame read.
             return layout.align() as *mut u8;
         }
+        if let Some(pointer) = object_alloc(layout) {
+            return pointer;
+        }
         // SAFETY: the trait contract is upheld by `central_alloc` and the caller's layout.
         unsafe { central_alloc(layout) }
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         if pointer.is_null() || layout.size() == 0 {
+            return;
+        }
+        if object_free(pointer as usize, layout) {
             return;
         }
         // SAFETY: `pointer` came from this allocator with the same layout.
@@ -1135,3 +1141,7 @@ const _: () = {
     assert!(KERNEL_HEAP_BASE < HEAP_LIMIT);
     assert!(HEAP_LIMIT <= KERNEL_HEAP_END);
 };
+
+#[cfg(test)]
+#[path = "heap_ut.rs"]
+mod tests;
