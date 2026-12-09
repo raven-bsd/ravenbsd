@@ -109,7 +109,7 @@ impl PipeMetrics {
 
 /// Start a hold-time sample, or `None` when the evidence switch is off.
 fn metrics_now() -> Option<u64> {
-    pipe_metrics().then(|| crate::time::now_ns())
+    pipe_metrics().then(crate::time::now_ns)
 }
 
 /// One end of a pipe.
