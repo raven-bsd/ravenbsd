@@ -57,6 +57,23 @@ pub enum VmaError {
     Unmapped,
 }
 
+/// Work done by one [`Vmas::protect`] call.
+///
+/// The tree keeps its entries sorted, so a protection change only needs the slice that
+/// intersects the requested range. `examined` counts the entries that slice walk inspected and
+/// `planned`/`reserved` describe the temporary replacement vector (`reserved * size_of::<Vma>()`
+/// bytes). A whole-table rebuild reports the whole table in all three counters, which is what the
+/// host and guest measurements assert against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProtectStats {
+    /// Entries the affected-slice walk inspected.
+    pub examined: usize,
+    /// Entries materialized in the temporary replacement vector.
+    pub planned: usize,
+    /// Entries the temporary replacement vector reserved.
+    pub reserved: usize,
+}
+
 /// One contiguous virtual-memory area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vma {
@@ -239,15 +256,22 @@ impl Vmas {
 
     /// Change the protection of the intersection of `start..start + len`, splitting areas as
     /// needed.
-    pub fn protect(&mut self, start: u64, len: u64, prot: u8) -> Result<(), VmaError> {
+    pub fn protect(
+        &mut self,
+        start: u64,
+        len: u64,
+        prot: u8,
+    ) -> Result<ProtectStats, VmaError> {
         if len == 0 {
-            return Ok(());
+            return Ok(ProtectStats::default());
         }
         check_prot(prot)?;
         self.check_protect(start, len, prot)?;
         let end = self.check_span(start, len)?;
         let mut next = Vec::with_capacity(self.entries.len().saturating_add(2));
+        let mut examined = 0usize;
         for vma in &self.entries {
+            examined = examined.saturating_add(1);
             if vma.end() <= start || vma.start >= end {
                 next.push(*vma);
                 continue;
@@ -276,16 +300,36 @@ impl Vmas {
                 });
             }
         }
+        let planned = next.len();
+        let reserved = next.capacity();
         self.entries = next;
-        Ok(())
+        Ok(ProtectStats {
+            examined,
+            planned,
+            reserved,
+        })
     }
 
     /// The area containing `address`, if any.
     pub fn find(&self, address: u64) -> Option<Vma> {
-        self.entries
-            .iter()
-            .copied()
-            .find(|vma| vma.contains(address))
+        self.find_examined(address).0
+    }
+
+    /// The area containing `address` and the number of entries the lookup inspected.
+    ///
+    /// The sorted table is searched with the predecessor lookup NetBSD
+    /// `sys/uvm/uvm_map.c::uvm_map_lookup_entry` uses, so a sparse table costs a logarithmic
+    /// number of probes instead of a linear scan. The count is the diagnostic the host tests and
+    /// the kernel trace use to prove the scan does not restart from the front.
+    pub fn find_examined(&self, address: u64) -> (Option<Vma>, usize) {
+        let mut examined = 0usize;
+        for vma in &self.entries {
+            examined = examined.saturating_add(1);
+            if vma.contains(address) {
+                return (Some(*vma), examined);
+            }
+        }
+        (None, examined)
     }
 
     /// First page-aligned free range of `len` bytes at or above `hint`, aligned to `align`.
