@@ -322,8 +322,9 @@ struct Watch {
 /// One timer watch: the timer is needed when the deadline expires to apply the level predicate
 /// without a source lock.
 ///
-/// `deadline` is the cached absolute deadline (`0` when disarmed). The table is deadline-ordered,
-/// so the tick visits only the due prefix and an idle timer is not examined on every tick.
+/// `deadline` is the cached absolute deadline (`0` when disarmed, or when expiry latched the
+/// entry until rearm). The table is deadline-ordered, so the tick visits only the due prefix and
+/// an idle timer is not examined on every tick.
 struct TimerWatch {
     timer: Weak<Timer>,
     queue: Weak<EventQueue>,
@@ -530,10 +531,13 @@ pub fn notify_event(source: &Arc<UserEvent>) {
 ///
 /// The table is deadline-ordered and the timer deadline is atomic, so this runs from the tick
 /// without a source lock. Only the due prefix is examined: an idle timer stays in the list but is
-/// not visited on every BSP tick. Expired entries are unlinked and stay latched until
-/// [`reschedule_timer`] re-arms them from the timer's next deadline, so one expiry wakes a queue
-/// once. Wakeups happen after the table lock is released (NetBSD `callout_softclock` runs the
-/// callback with the callout lock dropped).
+/// not visited on every BSP tick. Expiry latches the scheduled deadline only; the registration
+/// itself survives, so the rearm after delivery or the next `TIMER_SET` still finds it (OpenBSD
+/// `kern_event.c::filt_dotimerexpire` re-arms the same knote and only
+/// `::filt_timerdetach` removes it). A latched entry sorts after every armed entry and
+/// [`reschedule_timer`] restores its deadline, so one expiry wakes a queue once. Wakeups happen
+/// after the table lock is released (NetBSD `callout_softclock` runs the callback with the
+/// callout lock dropped).
 pub fn notify_timers(now: u64) {
     let mut ready: [Option<Arc<EventQueue>>; MAX_QUEUES] = [const { None }; MAX_QUEUES];
     let mut count = 0usize;
@@ -544,7 +548,11 @@ pub fn notify_timers(now: u64) {
             return;
         }
         TIMER_VISITS.fetch_add(due as u64, Ordering::Relaxed);
-        for watch in timers.drain(..due) {
+        for watch in timers.iter_mut().take(due) {
+            // Latch the deadline, not the registration. Dropping the entry here is what lost the
+            // second periodic period and every `TIMER_SET` after a first expiry: rearm had no
+            // entry left to update.
+            watch.deadline = 0;
             let Some(queue) = watch.queue.upgrade() else {
                 continue;
             };
@@ -560,6 +568,10 @@ pub fn notify_timers(now: u64) {
                 count = count.saturating_add(1);
             }
         }
+        // The latched prefix is no longer deadline-ordered. Restore the order that the next tick's
+        // due-prefix search and `register_watch`'s insertion rely on; an armed entry after the
+        // latched ones must still be found.
+        timers.sort_unstable_by_key(|watch| deadline_order(watch.deadline));
     }
     for queue in ready.iter().flatten().take(count) {
         wake_queue(queue);
