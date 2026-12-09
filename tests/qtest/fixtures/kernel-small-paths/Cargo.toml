@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S935 host conformance: compiles the real kernel futex module against
+# minimal stubs so the per-thread record table is tested on the host.
+[workspace]
+
+[package]
+name = "kernel-small-paths-conformance"
+version = "0.1.0"
+description = "S935 host conformance for the futex record table and completion lookup."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+name = "kernel_small_paths"
+path = "src/lib.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-sched-core = { path = "../../../../crates/raven-sched-core" }
+raven-usercopy = { path = "../../../../crates/raven-usercopy" }

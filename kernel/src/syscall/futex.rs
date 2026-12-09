@@ -11,18 +11,17 @@
 //! changed the word first (and the waiter returns `-EAGAIN`). The timeout is registered in the
 //! sorted sleep list and cancelled by token when the wait finishes.
 //!
-//! A live wait is also registered in [`FUTEX_WAITS`]. That record carries the exact current queue
-//! membership through [`WaitLink`], so a normal wake, timeout, kick and thread exit unlink the
-//! waiter from one queue instead of walking all 256 buckets, and process/range teardown selects
-//! exactly the waiters it owns. FreeBSD `sys/kern/kern_umtx.c::umtxq_insert_queue`/
-//! `::umtxq_remove_queue` (BSD-2-Clause) keeps the same `uq_cur_queue` membership; DragonFly
-//! `sys/kern/kern_synch.c::_tsleep_remove` (three-condition BSD) removes its sleep-queue entry
-//! directly.
+//! A live wait is published through the per-thread record table [`FUTEX_RECORDS`]. That record
+//! carries the exact current queue membership through [`WaitLink`], so a normal wake, timeout,
+//! kick and thread exit unlink the waiter from one queue instead of walking all 256 buckets, and
+//! process/range teardown selects exactly the waiters it owns. FreeBSD
+//! `sys/kern/kern_umtx.c::umtxq_insert_queue`/`::umtxq_remove_queue` (BSD-2-Clause) keeps the same
+//! `uq_cur_queue` membership; DragonFly `sys/kern/kern_synch.c::_tsleep_remove` (three-condition
+//! BSD) removes its sleep-queue entry directly.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::futex;
@@ -56,21 +55,22 @@ struct FutexWait {
     link: Arc<WaitLink>,
     /// Set by process/range teardown so a later `WAIT` completion knows it was cancelled.
     canceled: AtomicBool,
+    /// True while this record is the thread's published live wait.
+    registered: AtomicBool,
 }
 
-/// Live futex waits; the exact owner index for teardown and the completion lookup.
-static FUTEX_WAITS: IrqSpinLock<Vec<Arc<FutexWait>>> = IrqSpinLock::new(Vec::new());
-
-/// Reusable per-thread wait records, direct-mapped by thread id.
+/// Reusable per-thread wait records, open-addressed by thread id.
 ///
 /// FreeBSD `sys/kern/kern_umtx.c::umtx_thread_init` allocates one `umtx_q` per thread and
 /// `::umtx_thread_alloc` reuses it for every wait; `::umtxq_remove_queue` and
 /// `::umtxq_insert_queue` move that same record between chains. Raven keeps the record and
 /// its exact-membership link for the thread lifetime, so only the first blocking wait pays
-/// the two `Arc` allocations. The table is direct-mapped: a slot owned by another live
-/// thread falls back to an uncached record instead of taking a global scan lock.
-static FUTEX_RECORDS: [IrqSpinLock<Option<Arc<FutexWait>>>; MAX_THREADS] =
-    [const { IrqSpinLock::new(None) }; MAX_THREADS];
+/// the two `Arc` allocations. A collision probes the next slot instead of allocating a
+/// second, uncached record; the table has `MAX_THREADS` slots, so every live thread always
+/// finds a home. The same table is the live-wait registry: completion and teardown reach a
+/// record by its thread id without searching a global vector.
+static FUTEX_RECORDS: [IrqSpinLock<WaitSlot>; MAX_THREADS] =
+    [const { IrqSpinLock::new(WaitSlot::Empty) }; MAX_THREADS];
 
 const _: () = assert!(MAX_THREADS.is_power_of_two());
 
@@ -251,7 +251,7 @@ fn wait(
     let record = take_thread_record(&thread);
     record.link.reset(space, key);
     record.canceled.store(false, Ordering::Release);
-    register(Arc::clone(&record));
+    register(&record);
 
     let link = Arc::clone(&record.link);
     let queue = bucket(space, key);
@@ -294,72 +294,140 @@ fn wait(
     }
 }
 
-/// Publish a live wait for completion, exit and teardown.
-fn register(wait: Arc<FutexWait>) {
-    FUTEX_WAITS.lock().push(wait);
+/// One record-table slot.
+enum WaitSlot {
+    /// Never used; terminates a probe chain.
+    Empty,
+    /// A released record; skipped by lookups and reused by later inserts.
+    Released,
+    /// A live thread's reusable record.
+    Live(Arc<FutexWait>),
 }
 
-/// Direct-map index of a thread's reusable wait record.
+/// Publish a live wait for completion, exit and teardown.
+fn register(wait: &Arc<FutexWait>) {
+    wait.registered.store(true, Ordering::Release);
+}
+
+/// Direct-map start of a thread's probe chain.
 fn record_slot(thread_id: u64) -> usize {
     (thread_id as usize) & (MAX_THREADS - 1)
 }
 
-/// Fetch the thread's wait record, creating it on the first blocking wait.
-fn take_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
-    let Some(slot_lock) = FUTEX_RECORDS.get(record_slot(thread.id)) else {
-        return new_thread_record(thread);
-    };
-    {
+/// Find the live record of `thread_id`, following the open-addressed probe chain.
+fn find_record(thread_id: u64) -> Option<Arc<FutexWait>> {
+    let start = record_slot(thread_id);
+    for step in 0..MAX_THREADS {
+        let index = start.wrapping_add(step) & (MAX_THREADS - 1);
+        let Some(slot_lock) = FUTEX_RECORDS.get(index) else {
+            return None;
+        };
         let slot = slot_lock.lock();
-        if let Some(record) = slot.as_ref()
-            && record.thread_id == thread.id
-        {
-            return Arc::clone(record);
-        }
-        if slot.is_some() {
-            // The home slot names another live thread; keep this wait correct without a
-            // shared scan or a lock held across the allocation.
-            return new_thread_record(thread);
+        match &*slot {
+            WaitSlot::Empty => return None,
+            WaitSlot::Released => {}
+            WaitSlot::Live(record) => {
+                if record.thread_id == thread_id {
+                    return Some(Arc::clone(record));
+                }
+            }
         }
     }
-    // Allocate outside the slot lock, then install the first record for this thread.
-    let record = new_thread_record(thread);
-    let mut slot = slot_lock.lock();
-    if slot.is_none() {
-        *slot = Some(Arc::clone(&record));
-    }
-    record
+    None
 }
 
-/// One uncached wait record for `thread`.
+/// Fetch the thread's wait record, creating it on the first blocking wait.
+///
+/// A slot collision probes the next slot; it never allocates a second record for the same
+/// thread. A released slot is reused, so the table never grows past `MAX_THREADS` entries.
+fn take_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
+    let start = record_slot(thread.id);
+    let mut reuse = None;
+    for step in 0..MAX_THREADS {
+        let index = start.wrapping_add(step) & (MAX_THREADS - 1);
+        let Some(slot_lock) = FUTEX_RECORDS.get(index) else {
+            break;
+        };
+        let slot = slot_lock.lock();
+        match &*slot {
+            WaitSlot::Live(record) if record.thread_id == thread.id => {
+                return Arc::clone(record);
+            }
+            WaitSlot::Released if reuse.is_none() => reuse = Some(index),
+            WaitSlot::Empty if reuse.is_none() => {
+                reuse = Some(index);
+                break;
+            }
+            WaitSlot::Empty => break,
+            _ => {}
+        }
+    }
+    let Some(index) = reuse else {
+        // Every slot belongs to another live thread: unreachable while the scheduler caps
+        // live threads at MAX_THREADS, but keep the wait correct rather than sharing a record.
+        return new_thread_record(thread);
+    };
+    // Allocate outside the slot lock, then install if the slot is still free.
+    loop {
+        let record = new_thread_record(thread);
+        let Some(slot_lock) = FUTEX_RECORDS.get(index) else {
+            return record;
+        };
+        let mut slot = slot_lock.lock();
+        if matches!(*slot, WaitSlot::Empty | WaitSlot::Released) {
+            *slot = WaitSlot::Live(Arc::clone(&record));
+            return record;
+        }
+        if let WaitSlot::Live(existing) = &*slot
+            && existing.thread_id == thread.id
+        {
+            return Arc::clone(existing);
+        }
+        drop(slot);
+        // Another thread won the slot; re-probe instead of stacking an uncached record.
+        if let Some(found) = find_record(thread.id) {
+            return found;
+        }
+    }
+}
+
+/// One wait record for `thread`.
 fn new_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
     Arc::new(FutexWait {
         thread: Arc::clone(thread),
         thread_id: thread.id,
         link: Arc::new(WaitLink::new(0, 0)),
         canceled: AtomicBool::new(false),
+        registered: AtomicBool::new(false),
     })
 }
 
 /// Drop the reusable record of a thread that is exiting.
 fn release_thread_record(thread_id: u64) {
-    let Some(slot_lock) = FUTEX_RECORDS.get(record_slot(thread_id)) else {
-        return;
-    };
-    let mut slot = slot_lock.lock();
-    if slot
-        .as_ref()
-        .is_some_and(|record| record.thread_id == thread_id)
-    {
-        *slot = None;
+    let start = record_slot(thread_id);
+    for step in 0..MAX_THREADS {
+        let index = start.wrapping_add(step) & (MAX_THREADS - 1);
+        let Some(slot_lock) = FUTEX_RECORDS.get(index) else {
+            return;
+        };
+        let mut slot = slot_lock.lock();
+        match &*slot {
+            WaitSlot::Empty => return,
+            WaitSlot::Live(record) if record.thread_id == thread_id => {
+                *slot = WaitSlot::Released;
+                return;
+            }
+            _ => {}
+        }
     }
 }
 
-/// Remove the wait of `thread_id` from the live registry, if it is still there.
+/// Take the published wait of `thread_id`, if it is still registered.
 fn take_thread(thread_id: u64) -> Option<Arc<FutexWait>> {
-    let mut waits = FUTEX_WAITS.lock();
-    let index = waits.iter().position(|wait| wait.thread_id == thread_id)?;
-    Some(waits.swap_remove(index))
+    let wait = find_record(thread_id)?;
+    wait.registered
+        .load(Ordering::Acquire)
+        .then_some(wait)
 }
 
 /// Unlink the waiter's exact current queue entry and drop its record.
@@ -367,6 +435,7 @@ fn take_thread(thread_id: u64) -> Option<Arc<FutexWait>> {
 /// `complete` is false for the `-EAGAIN` path, where nothing was enqueued.
 fn unlink_record(thread_id: u64, complete: bool) -> Option<(usize, bool)> {
     let wait = take_thread(thread_id)?;
+    wait.registered.store(false, Ordering::Release);
     let (queues, found) = wait.link.unlink();
     if complete && crate::process::s194_trace() {
         crate::kprintln!(
@@ -398,6 +467,7 @@ pub fn wake_process_address(process: &Arc<process::Process>, address: u64, max: 
 /// Drop every futex waiter owned by `thread_id` (thread exit and terminal reaping).
 pub fn remove_thread(thread_id: u64) {
     if let Some(wait) = take_thread(thread_id) {
+        wait.registered.store(false, Ordering::Release);
         let (queues, found) = wait.link.unlink();
         if crate::process::s194_trace() {
             crate::kprintln!(
@@ -411,8 +481,10 @@ pub fn remove_thread(thread_id: u64) {
 
 /// Non-blocking holder check for the metrics-thread census.
 pub fn try_contains_thread(thread_id: u64) -> Option<bool> {
-    let waits = FUTEX_WAITS.try_lock()?;
-    Some(waits.iter().any(|wait| wait.thread_id == thread_id))
+    Some(
+        find_record(thread_id)
+            .is_some_and(|wait| wait.registered.load(Ordering::Acquire)),
+    )
 }
 
 /// Wake and cancel every futex waiter owned by `process_id` (process teardown).
@@ -427,7 +499,16 @@ pub fn remove_process(process_id: u64) {
 
 /// Live futex waiters across all buckets (S36 timeout-retention diagnostic).
 pub fn waiters_len() -> usize {
-    FUTEX_WAITS.lock().len()
+    let mut count = 0usize;
+    for slot_lock in &FUTEX_RECORDS {
+        let slot = slot_lock.lock();
+        if let WaitSlot::Live(wait) = &*slot
+            && wait.registered.load(Ordering::Acquire)
+        {
+            count = count.saturating_add(1);
+        }
+    }
+    count
 }
 
 /// Wake private-key waiters in `[start, end)` after an unmap.
@@ -470,18 +551,25 @@ fn cancel_matching(predicate: impl Fn(&FutexWait) -> bool, status: isize) -> (us
     let mut woken = 0usize;
     loop {
         let wait = {
-            let waits = FUTEX_WAITS.lock();
-            let Some(index) = waits
-                .iter()
-                .position(|wait| !wait.canceled.load(Ordering::Acquire) && predicate(wait))
-            else {
+            let mut found = None;
+            for slot_lock in &FUTEX_RECORDS {
+                let slot = slot_lock.lock();
+                let WaitSlot::Live(wait) = &*slot else {
+                    continue;
+                };
+                if wait.registered.load(Ordering::Acquire)
+                    && !wait.canceled.load(Ordering::Acquire)
+                    && predicate(wait)
+                {
+                    wait.canceled.store(true, Ordering::Release);
+                    found = Some(Arc::clone(wait));
+                    break;
+                }
+            }
+            let Some(wait) = found else {
                 break;
             };
-            let Some(wait) = waits.get(index) else {
-                break;
-            };
-            wait.canceled.store(true, Ordering::Release);
-            Arc::clone(wait)
+            wait
         };
         records = records.saturating_add(1);
         let (locks, _) = wait.link.unlink();
@@ -529,3 +617,7 @@ fn bucket(space: u64, addr: u64) -> &'static WaitQueue {
 }
 
 const _: () = assert!(BUCKETS == 256);
+
+#[cfg(test)]
+#[path = "futex_ut.rs"]
+mod tests;
