@@ -101,9 +101,22 @@ static GC_WORK: AtomicBool = AtomicBool::new(false);
 type CollectorThread = Weak<crate::sched::thread::Thread>;
 static GC_THREAD: spin::Mutex<Option<CollectorThread>> = spin::Mutex::new(None);
 
-/// Indefinite idle sleep. A rights event wakes the collector directly, so the deadline is only a
-/// backstop and never expires in a normal boot.
-const GC_IDLE_SLEEP_NS: u64 = 1_000_000_000_000;
+/// Block the collector until a rights event wakes it (NetBSD `unp_thread` `cv_wait`).
+///
+/// A kernel thread never takes a signal, so the wait is non-interruptible. The work flag is
+/// re-checked after `begin_block` (which clears a previously parked wake) and `block_current`
+/// consumes a wake that raced with the check, so no rights event is lost.
+fn wait_for_rights() {
+    let Ok(token) = crate::sched::begin_block() else {
+        return;
+    };
+    if GC_WORK.load(Ordering::Acquire) || LIVE_PENDING.load(Ordering::Acquire) != 0 {
+        crate::sched::end_block(token);
+        return;
+    }
+    crate::sched::block_current();
+    crate::sched::end_block(token);
+}
 
 /// True once the automatic collector thread has been started.
 static GC_STARTED: AtomicBool = AtomicBool::new(false);
@@ -301,7 +314,7 @@ fn collector() {
             // No rights in flight: sleep without a periodic timeout. A rights enqueue sets
             // GC_WORK and wakes this thread; an idle wake is a measurement failure.
             if !GC_WORK.swap(false, Ordering::AcqRel) {
-                let _ = crate::sched::sleep::sleep_ns(GC_IDLE_SLEEP_NS);
+                wait_for_rights();
                 if LIVE_PENDING.load(Ordering::Acquire) == 0 {
                     GC_IDLE_WAKES.fetch_add(1, Ordering::AcqRel);
                     GC_WORK.store(false, Ordering::Release);
