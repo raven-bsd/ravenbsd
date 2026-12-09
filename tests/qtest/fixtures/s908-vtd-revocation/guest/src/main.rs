@@ -238,7 +238,7 @@ fn run() -> Result<(), &'static str> {
         Handle::SELF_PROC,
         second,
         DMA_LEN as usize,
-        (prot::READ | prot::WRITE) as usize,
+        prot::READ | prot::WRITE,
     )
     .map_err(|_| "dma map")?;
     for page in 0..(DMA_LEN as usize / PAGE) {
@@ -282,8 +282,7 @@ fn allocate(root: Handle) -> Result<Handle, &'static str> {
 /// `DMA_ALLOC` binds to that PCI function.
 fn find_edu(root: Handle) -> Result<usize, &'static str> {
     let acpi = boot_blob(root, BLOB_ACPI).map_err(|_| "acpi blob")?;
-    let blob =
-        map_memory(Handle::SELF_PROC, acpi, PAGE, prot::READ as usize).map_err(|_| "acpi map")?;
+    let blob = map_memory(Handle::SELF_PROC, acpi, PAGE, prot::READ).map_err(|_| "acpi map")?;
     if read_u32(blob) != BLOB_MAGIC {
         return Err("acpi magic");
     }
@@ -315,7 +314,7 @@ fn find_edu(root: Handle) -> Result<usize, &'static str> {
         Handle::SELF_PROC,
         ecam_region,
         ECAM_BUS_BYTES as usize,
-        prot::READ as usize,
+        prot::READ,
     )
     .map_err(|_| "ecam map")?;
     let mut device = 0usize;
@@ -332,15 +331,9 @@ fn find_edu(root: Handle) -> Result<usize, &'static str> {
                 return Err("edu bar0 missing");
             }
             println!("s908: edu bdf=00:{:02x}.0", device);
-            let region =
-                mmio_create(root, u64::from(bar0), PAGE).map_err(|_| "edu mmio")?;
-            let edu = map_memory(
-                Handle::SELF_PROC,
-                region,
-                PAGE,
-                (prot::READ | prot::WRITE) as usize,
-            )
-            .map_err(|_| "edu map")?;
+            let region = mmio_create(root, u64::from(bar0), PAGE).map_err(|_| "edu mmio")?;
+            let edu = map_memory(Handle::SELF_PROC, region, PAGE, prot::READ | prot::WRITE)
+                .map_err(|_| "edu map")?;
             if read_u32(edu) != 0x0100_00ed {
                 return Err("edu id");
             }
