@@ -157,45 +157,112 @@ pub enum PageOutJoin {
     NoMemory,
 }
 
-/// One pager-backed object's page table.
+/// Why [`PagerObject::supply`] refused a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupplyError {
+    /// The page index is outside the object.
+    OutOfRange,
+    /// The page is not absent or in flight; the supply is a duplicate or a stale reply.
+    NotServable,
+    /// The resident-page index could not grow.
+    NoMemory,
+}
+
+/// One pager-backed object's resident page table.
+///
+/// Only a page that holds state (in flight, failed, resident or dirty) owns a record, so an
+/// untouched lazy object costs no page storage at all. The record array is sorted by page index
+/// and looked up with a binary search: this is the resident-page lookup seam of NetBSD
+/// `uvm_pagelookup` (`sys/uvm/uvm_page.c`, revision `36eddebcc36cb0775aa2962005b9c05419a6ff01`),
+/// which returns no page for an offset that was never populated. The donor indexes its object with
+/// a radix tree; Raven keeps a flat sorted array because every grow here must fail cleanly through
+/// `try_reserve` instead of aborting the kernel.
 pub struct PagerObject {
-    pages: Vec<PageRecord>,
+    len: usize,
+    records: Vec<(usize, PageRecord)>,
 }
 
 impl PagerObject {
     /// Create an object with `pages` absent pages.
+    ///
+    /// No record storage is reserved: a page gets a record on its first pager operation, so a
+    /// 1 GiB lazy object allocates no per-page metadata before first touch.
     pub fn new(pages: usize) -> Option<Self> {
         if pages == 0 {
             return None;
         }
-        let mut states = Vec::new();
-        states.try_reserve(pages).ok()?;
-        states.resize_with(pages, PageRecord::absent);
-        Some(Self { pages: states })
-    }
-
-    /// Create an eager object whose pages are all present (anonymous `MEMOBJ_CREATE`).
-    pub fn present(pages: usize) -> Option<Self> {
-        let mut object = Self::new(pages)?;
-        for page in &mut object.pages {
-            page.state = PageState::Present;
-        }
-        Some(object)
+        Some(Self {
+            len: pages,
+            records: Vec::new(),
+        })
     }
 
     /// Number of pages.
     pub fn len(&self) -> usize {
-        self.pages.len()
+        self.len
     }
 
     /// True when the object has no pages (never constructed by the kernel).
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty()
+        self.len == 0
+    }
+
+    /// Resident page records held by this object (S927 constructor-footprint evidence).
+    pub fn records(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Heap bytes held by the resident page records (S927 constructor-footprint evidence).
+    pub fn heap_bytes(&self) -> usize {
+        self.records.capacity() * core::mem::size_of::<(usize, PageRecord)>()
+    }
+
+    /// Sorted position of `page`'s record: `Ok` when resident, `Err` with the insertion point.
+    fn position(&self, page: usize) -> Result<usize, usize> {
+        self.records
+            .binary_search_by_key(&page, |(index, _)| *index)
+    }
+
+    /// Resident record of `page`.
+    fn record(&self, page: usize) -> Option<&PageRecord> {
+        let position = self.position(page).ok()?;
+        self.records.get(position).map(|(_, record)| record)
+    }
+
+    /// Resident record of `page`, if the page holds state.
+    fn record_mut(&mut self, page: usize) -> Option<&mut PageRecord> {
+        let position = self.position(page).ok()?;
+        self.records.get_mut(position).map(|(_, record)| record)
+    }
+
+    /// Resident record of `page`, inserting an absent record when the page holds none.
+    ///
+    /// `None` means the page is outside the object or the record array cannot grow. A pager
+    /// operation that cannot record its state must fail instead of running untracked.
+    fn record_or_insert(&mut self, page: usize) -> Option<&mut PageRecord> {
+        let position = match self.position(page) {
+            Ok(position) => position,
+            Err(position) => {
+                if page >= self.len {
+                    return None;
+                }
+                self.records.try_reserve(1).ok()?;
+                self.records.insert(position, (page, PageRecord::absent()));
+                position
+            }
+        };
+        self.records.get_mut(position).map(|(_, record)| record)
     }
 
     /// State of `page`, or `None` for an out-of-range index.
     pub fn state(&self, page: usize) -> Option<PageState> {
-        self.pages.get(page).map(|record| record.state)
+        if page >= self.len {
+            return None;
+        }
+        Some(
+            self.record(page)
+                .map_or(PageState::Absent, |record| record.state),
+        )
     }
 
     /// True when the page can be mapped now (present/dirty/writing).
@@ -231,9 +298,7 @@ impl PagerObject {
 
     /// Terminal result of the last writeback: true when the pager failed it.
     pub fn writeback_failed(&self, page: usize) -> bool {
-        self.pages
-            .get(page)
-            .is_some_and(|record| record.write_failed)
+        self.record(page).is_some_and(|record| record.write_failed)
     }
 
     /// Join the writeback that is in flight on `page`, returning the generation this waiter is
@@ -242,7 +307,7 @@ impl PagerObject {
     /// The slot for this generation's terminal result is reserved here, so the publisher never
     /// allocates while it holds the state lock.
     pub fn join_page_out(&mut self, page: usize) -> PageOutJoin {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return PageOutJoin::Idle;
         };
         if record.state != PageState::Writing {
@@ -257,7 +322,7 @@ impl PagerObject {
 
     /// True while the writeback joined as `generation` is still in flight.
     pub fn page_out_pending(&self, page: usize, generation: u64) -> bool {
-        self.pages.get(page).is_some_and(|record| {
+        self.record(page).is_some_and(|record| {
             record.state == PageState::Writing && record.write_generation == generation
         })
     }
@@ -268,7 +333,7 @@ impl PagerObject {
     /// The result belongs to the joined operation, so a retry that started after the join (and
     /// even completed) cannot change what this waiter observes.
     pub fn observe_page_out(&mut self, page: usize, generation: u64) -> Option<bool> {
-        let record = self.pages.get_mut(page)?;
+        let record = self.record_mut(page)?;
         if record.state == PageState::Writing && record.write_generation == generation {
             return None;
         }
@@ -283,7 +348,7 @@ impl PagerObject {
 
     /// Release a join without observing its result (a waiter that exits or is cancelled).
     pub fn abandon_page_out(&mut self, page: usize, generation: u64) {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return;
         };
         if record.state == PageState::Writing && record.write_generation == generation {
@@ -295,58 +360,66 @@ impl PagerObject {
 
     /// Number of terminal writeback results retained for joined waiters.
     pub fn writeback_results(&self, page: usize) -> usize {
-        self.pages
-            .get(page)
+        self.record(page)
             .map_or(0, |record| record.write_results.len())
     }
 
     /// Mark a fault's page. The first fault becomes the PageIn owner; later faults wait.
+    ///
+    /// A fault whose resident record cannot be created fails rather than runs untracked; the page
+    /// stays absent and the next fault retries.
     pub fn begin_page_in(&mut self, page: usize) -> PageIn {
-        let Some(record) = self.pages.get_mut(page) else {
-            return PageIn::Failed;
-        };
-        match record.state {
-            PageState::Present | PageState::Dirty | PageState::Writing => PageIn::Present,
-            PageState::InFlight => PageIn::Wait,
-            PageState::Failed => PageIn::Failed,
-            PageState::Absent => {
-                record.state = PageState::InFlight;
-                PageIn::Send
-            }
+        match self.state(page) {
+            Some(PageState::Present | PageState::Dirty | PageState::Writing) => PageIn::Present,
+            Some(PageState::InFlight) => PageIn::Wait,
+            Some(PageState::Failed) => PageIn::Failed,
+            Some(PageState::Absent) => match self.record_or_insert(page) {
+                Some(record) => {
+                    record.state = PageState::InFlight;
+                    PageIn::Send
+                }
+                None => PageIn::Failed,
+            },
+            None => PageIn::Failed,
         }
     }
 
     /// Complete a supply. Only an absent/in-flight page can be supplied; a late supply after a
     /// failure is ignored so a failed fault cannot be revived by a racing pager.
-    pub fn supply(&mut self, page: usize) -> bool {
-        let Some(record) = self.pages.get_mut(page) else {
-            return false;
-        };
-        if matches!(record.state, PageState::Absent | PageState::InFlight) {
-            record.state = PageState::Present;
-            true
-        } else {
-            false
+    pub fn supply(&mut self, page: usize) -> Result<(), SupplyError> {
+        if self.state(page).is_none() {
+            return Err(SupplyError::OutOfRange);
         }
+        match self.state(page) {
+            Some(PageState::Absent | PageState::InFlight) => {}
+            _ => return Err(SupplyError::NotServable),
+        }
+        let Some(record) = self.record_or_insert(page) else {
+            return Err(SupplyError::NoMemory);
+        };
+        record.state = PageState::Present;
+        Ok(())
     }
 
     /// Fail a page; every waiter will observe `Failed` and report `EIO`.
     pub fn fail(&mut self, page: usize) -> bool {
-        let Some(record) = self.pages.get_mut(page) else {
+        if !matches!(
+            self.state(page),
+            Some(PageState::Absent | PageState::InFlight)
+        ) {
+            return false;
+        }
+        let Some(record) = self.record_or_insert(page) else {
             return false;
         };
-        if matches!(record.state, PageState::Absent | PageState::InFlight) {
-            record.state = PageState::Failed;
-            true
-        } else {
-            false
-        }
+        record.state = PageState::Failed;
+        true
     }
 
     /// Mark a page dirty. A store during a PageOut keeps the page dirty: the current writeback
     /// may have captured older bytes, and the completion must observe the newer generation.
     pub fn mark_dirty(&mut self, page: usize) -> bool {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return false;
         };
         match record.state {
@@ -368,7 +441,7 @@ impl PagerObject {
 
     /// Record one writable shared PTE that can store into `page` without another dirty hook.
     pub fn writable_alias_mapped(&mut self, page: usize) -> bool {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return false;
         };
         record.writable_aliases = record.writable_aliases.saturating_add(1);
@@ -377,7 +450,7 @@ impl PagerObject {
 
     /// Drop one writable shared PTE (unmapped or made read-only by `protect`).
     pub fn writable_alias_unmapped(&mut self, page: usize) -> bool {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return false;
         };
         if record.writable_aliases == 0 {
@@ -393,8 +466,7 @@ impl PagerObject {
     /// and store through it unseen. Only [`Self::revocation_confirmed`] may drop the alias, so a
     /// completed writeback leaves the page dirty until the acknowledgement arrives.
     pub fn writable_alias_revoked(&mut self, page: usize) -> bool {
-        self.pages
-            .get(page)
+        self.record(page)
             .is_some_and(|record| record.writable_aliases > 0)
     }
 
@@ -406,7 +478,7 @@ impl PagerObject {
     /// Start writeback of a dirty page and return the generation this owner must present when
     /// it completes. Only one owner exists per page; every other caller waits.
     pub fn begin_page_out(&mut self, page: usize) -> PageOut {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return PageOut::Clean;
         };
         match record.state {
@@ -429,7 +501,7 @@ impl PagerObject {
     /// still store through an existing PTE unseen. A revoked alias stays counted until the
     /// cross-CPU invalidation is confirmed, so this also covers an unconfirmed write revocation.
     pub fn page_out_done(&mut self, page: usize, generation: u64) -> bool {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return false;
         };
         if record.state != PageState::Writing || record.write_generation != generation {
@@ -451,7 +523,7 @@ impl PagerObject {
 
     /// A failed writeback leaves the page dirty for a later retry.
     pub fn page_out_fail(&mut self, page: usize, generation: u64) -> bool {
-        let Some(record) = self.pages.get_mut(page) else {
+        let Some(record) = self.record_mut(page) else {
             return false;
         };
         if record.state != PageState::Writing || record.write_generation != generation {
@@ -465,17 +537,17 @@ impl PagerObject {
 
     /// Number of dirty pages.
     pub fn dirty_pages(&self) -> usize {
-        self.pages
+        self.records
             .iter()
-            .filter(|record| record.state == PageState::Dirty)
+            .filter(|(_, record)| record.state == PageState::Dirty)
             .count()
     }
 
     /// Number of pages with a PageIn or PageOut request in flight.
     pub fn in_flight(&self) -> usize {
-        self.pages
+        self.records
             .iter()
-            .filter(|record| matches!(record.state, PageState::InFlight | PageState::Writing))
+            .filter(|(_, record)| matches!(record.state, PageState::InFlight | PageState::Writing))
             .count()
     }
 }
