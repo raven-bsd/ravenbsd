@@ -179,8 +179,8 @@ fn env_retention_identical_setenv_keeps_entry_identity() {
     let generation = env.generation();
     env.setenv(b"A", b"value", true).unwrap();
     assert_eq!(
-        env.as_slice().first().copied(),
-        Some(entry),
+        env.as_slice().first().copied().map(|entry| entry.as_ptr()),
+        Some(entry.as_ptr()),
         "an identical replacement must not retain another string"
     );
     assert_eq!(env.generation(), generation);
