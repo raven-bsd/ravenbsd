@@ -129,6 +129,18 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
+send = "ls /bin | grep uname\n"
+delay_ms = 100
+
+[[step]]
+wait = '^uname$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
 send = "exit 0\n"
 delay_ms = 100
 
