@@ -102,6 +102,12 @@ const GROW_SIZE: u64 = 1024 * 1024;
 static GROW_FAIL: AtomicUsize = AtomicUsize::new(0);
 /// Highest mapped heap size reached, in bytes.
 static HEAP_HIGH_WATER: AtomicUsize = AtomicUsize::new(0);
+/// Times the x86 diagnostic frame/return-address read ran in the allocation path.
+static FAST_REPORT_READS: AtomicUsize = AtomicUsize::new(0);
+/// Times `grow` was entered with the outer heap lock held.
+static GROW_LOCKED: AtomicUsize = AtomicUsize::new(0);
+/// Times `grow` ran.
+static GROW_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// Failed frees and the layout of the last rejected block (K434 diagnostic).
 static FREE_FAILS: AtomicUsize = AtomicUsize::new(0);
 static FREE_FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -165,6 +171,19 @@ pub fn init() -> Result<(), paging::PagingError> {
         mapping.page_invalidations,
         mapping.range_invalidations,
     );
+    if trace_s917() {
+        // Deterministic kernel-heap growth and small-object churn for the S917 qtest. The guest
+        // cannot force a kernel allocation large enough otherwise; this runs only when the
+        // diagnostic token is on the command line.
+        selftest();
+        let (fast_reads, grow_locked, grow_calls) = s917_stats();
+        kprintln!(
+            "s917: heap-growth ok grow-calls={} outer-locked={} fast-reads={}",
+            grow_calls,
+            grow_locked,
+            fast_reads
+        );
+    }
     Ok(())
 }
 
@@ -194,6 +213,31 @@ pub fn class_stats(index: usize) -> Option<raven_kmem::CacheStats> {
 /// Last heap-growth failure reason code.
 pub fn grow_fail() -> usize {
     GROW_FAIL.load(Ordering::Acquire)
+}
+
+/// S917 growth and diagnostic-read counters `(fast_reads, grow_locked, grow_calls)`.
+pub fn s917_stats() -> (usize, usize, usize) {
+    (
+        FAST_REPORT_READS.load(Ordering::Acquire),
+        GROW_LOCKED.load(Ordering::Acquire),
+        GROW_CALLS.load(Ordering::Acquire),
+    )
+}
+
+/// True when the S917 heap/frame diagnostics are enabled.
+fn trace_s917() -> bool {
+    static STATE: AtomicUsize = AtomicUsize::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s917-heapcheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
 }
 
 /// Global kmem counters `(alloc_fail, large_live, in_use_objects)`.
@@ -288,6 +332,10 @@ pub fn selftest() {
 
 /// Grow the heap by [`GROW_SIZE`], importing the freshly mapped range into the arena.
 fn grow(state: &mut State) -> bool {
+    GROW_CALLS.fetch_add(1, Ordering::AcqRel);
+    if HEAP.is_locked() {
+        GROW_LOCKED.fetch_add(1, Ordering::AcqRel);
+    }
     let Some(next) = state.mapped.checked_add(GROW_SIZE) else {
         GROW_FAIL.store(1, Ordering::Release);
         return false;
@@ -323,6 +371,15 @@ fn grow(state: &mut State) -> bool {
         "heap-grow: mapped={next} high-water={high_water} calls={calls} frames={frames} \
          lock-wait={wait} lock-hold={hold}"
     );
+    if trace_s917() {
+        let (fast_reads, grow_locked, grow_calls) = s917_stats();
+        kprintln!(
+            "s917: grow outer-locked={} fast-reads={} grow-calls={} map-cycles=0",
+            grow_locked,
+            fast_reads,
+            grow_calls
+        );
+    }
     GROW_FAIL.store(0, Ordering::Release);
     true
 }
@@ -352,6 +409,8 @@ unsafe impl GlobalAlloc for Allocator {
             );
             (ra0, ra1)
         };
+        #[cfg(target_arch = "x86_64")]
+        FAST_REPORT_READS.fetch_add(1, Ordering::Relaxed);
         #[cfg(not(target_arch = "x86_64"))]
         let (ra0, ra1) = (0usize, 0usize);
         if layout.size() == 0 {

@@ -142,6 +142,14 @@ static BATCH_FRAMES: AtomicU64 = AtomicU64::new(0);
 static BATCH_WAIT_CYCLES: AtomicU64 = AtomicU64::new(0);
 static BATCH_HOLD_CYCLES: AtomicU64 = AtomicU64::new(0);
 
+/// Frame-release path counters `(batches, frames, global_lock_acquisitions)`.
+///
+/// A single-frame release is a batch of one, so the S917 release test distinguishes the old
+/// per-frame path from the batched capture path by the lock count.
+static RELEASE_BATCHES: AtomicU64 = AtomicU64::new(0);
+static RELEASE_FRAMES: AtomicU64 = AtomicU64::new(0);
+static RELEASE_LOCKS: AtomicU64 = AtomicU64::new(0);
+
 /// Physical frames mapped read-only by more than one address space.
 ///
 /// A frame enters the registry with a count of two on the first fork and leaves it when the
@@ -325,6 +333,15 @@ pub fn batch_stats() -> (u64, u64, u64, u64) {
     )
 }
 
+/// Frame-release statistics `(batches, frames, global_lock_acquisitions)`.
+pub fn release_stats() -> (u64, u64, u64) {
+    (
+        RELEASE_BATCHES.load(Ordering::Acquire),
+        RELEASE_FRAMES.load(Ordering::Acquire),
+        RELEASE_LOCKS.load(Ordering::Acquire),
+    )
+}
+
 /// Allocate up to `frames.len()` frames under one allocator lock and zero them afterwards.
 ///
 /// Returns how many frames were filled. The lock is held only for the allocation walk; zeroing
@@ -420,9 +437,15 @@ pub fn free_frame(phys: PhysAddr) -> Result<(), FreeError> {
     if !phys.0.is_multiple_of(PAGE_SIZE) {
         return Err(FreeError::OutOfRange);
     }
+    RELEASE_LOCKS.fetch_add(1, Ordering::AcqRel);
+    RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
     let mut state = ALLOCATOR.lock();
     let state = state.as_mut().ok_or(FreeError::OutOfRange)?;
-    state.free(phys.0 / PAGE_SIZE)
+    let result = state.free(phys.0 / PAGE_SIZE);
+    if result.is_ok() {
+        RELEASE_FRAMES.fetch_add(1, Ordering::AcqRel);
+    }
+    result
 }
 
 impl State {

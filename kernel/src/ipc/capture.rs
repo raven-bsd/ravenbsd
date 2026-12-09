@@ -379,11 +379,26 @@ impl OwnedFrames {
 impl Drop for OwnedFrames {
     fn drop(&mut self) {
         let released = self.frames.len();
+        let trace = trace_s917();
+        let before = if trace {
+            frame::release_stats()
+        } else {
+            (0, 0, 0)
+        };
         for physical in self.frames.as_slice() {
             let _ = frame::free_frame(frame::PhysAddr(physical.0));
             CAPTURE_FRAMES.fetch_sub(1, Ordering::AcqRel);
         }
         self.frames.clear();
+        if released > 0 && trace {
+            let (batches, _, locks) = frame::release_stats();
+            crate::kprintln!(
+                "s917: release frames={} locks={} batches={}",
+                released,
+                locks.saturating_sub(before.2),
+                batches.saturating_sub(before.0)
+            );
+        }
         if released > 0 && trace_s896() {
             crate::kprintln!("s896: release frames={}", released);
         }
@@ -615,6 +630,22 @@ fn trace_s896() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "s896-capturecheck")
+}
+
+/// True when the S917 heap/frame-release diagnostics are enabled.
+fn trace_s917() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s917-heapcheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
 }
 
 /// True when the S907 capture lifecycle diagnostics are enabled.

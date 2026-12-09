@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S917 heap/frame-lock fixture. It drives a scheme read through the capture window so
+# the kernel observes 1-, 128-page and repeated capture allocation/release under one guest image.
+[workspace]
+
+[package]
+name = "raven-s917-heap-frame-locks"
+version = "0.1.0"
+description = "S917 heap growth, capture alignment and batched frame release fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s917-heap-frame-locks-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-ipc = { path = "../../../../crates/raven-ipc" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
