@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S954 pager write revocation on x86-64 and aarch64: two writable aliases of one pager page. A
+# sync of one alias revokes the other alias outside the requested VA range, a store through the
+# revoked alias is seen by the next sync, an unmap of one alias revokes the surviving alias, and
+# the later sync reaches the backend. This is the bounded reproduction the ticket requires; it
+# reuses the proven S922 two-alias fixture so the same bounded controller runs on both arches.
+#
+# The unconfirmed/delayed-acknowledgement state is proven by the `raven-pager` host contract
+# test (`unconfirmed_write_revocation_is_not_a_clean_page`), because the guest exposes only
+# one-shot boot injections that are consumed during boot before the fixture runs.
+
+name = "pager-write-revoke"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/pager-write-revoke/build.sh"]
+initfs = "build/fixtures/pager-write-revoke/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# `-cpu max` supplies RDRAND/RNDR: the entropy policy refuses blocking GETRANDOM on the
+# weak-jitter default, and spawn needs the qualified AT_RANDOM seed for the server.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s922: server ready$'
+
+[[expect]]
+regex = '^s922: pageout=1 word=0x1111222233334444$'
+
+[[expect]]
+regex = '^s922: pageout=2 word=0x5555666677778888$'
+
+[[expect]]
+regex = '^s922: pageout=3 word=0x9999aaaabbbbcccc$'
+
+[[expect]]
+regex = '^s922: pageout=4 word=0xddddeeeeffff0000$'
+
+[[expect]]
+regex = '^s922: pageout=4 word=0xddddeeeeffff0000 ok$'
+
+[[expect]]
+regex = '^s922: server stop$'
+
+[[expect]]
+regex = '^s922: ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s922: failed|unexpected value|false success'

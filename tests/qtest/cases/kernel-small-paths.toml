@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S935: the four residual small paths in one boot.
+#
+# R02a: a private futex wait and wake complete (the host conformance fixture proves the
+# colliding thread keeps its own record without a global completion search).
+# R02b: three rightless datagrams move through the inline payload; the kernel row reports no
+# spill allocation and no collection barrier.
+# R02c: one bounded wait delivers an eight-record ready batch with a single copyout.
+# R02d: getty/initfsd consume the verified metadata view and map one payload subrange.
+
+name = "kernel-small-paths"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/fixtures/kernel-small-paths/build.sh"]
+initfs = "build/fixtures/kernel-small-paths/kernel-small-paths.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s935-trace=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^s935: futex ok$'
+unordered = true
+
+[[expect]]
+regex = '^s935: datagram ok$'
+unordered = true
+
+[[expect]]
+regex = '^s935-duplex: datagram_sends=3 spills=0 rights_barriers=0$'
+unordered = true
+
+[[expect]]
+regex = '^s935: event ok records=8$'
+unordered = true
+
+[[expect]]
+regex = '^s935-event: max=8 delivered=8 copies=1$'
+unordered = true
+
+[[expect]]
+regex = '^s935: initfs ok entries=[1-9][0-9]* total=[0-9]+ file_bytes=[1-9][0-9]*$'
+unordered = true
+
+[[expect]]
+regex = '^s935: ok$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s935: failed'

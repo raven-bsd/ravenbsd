@@ -1188,6 +1188,9 @@ const _: () = {
 
 /// Cached `(address, length)` of the initfs mapping; `None` before the first call.
 static INITFS_IMAGE: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+/// Cached `(address, length)` of the verified metadata-only initfs mapping.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+static INITFS_METADATA: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
 /// Map the boot initfs (`Handle::INITFS`) read-only into the calling process.
 ///
@@ -1233,6 +1236,76 @@ pub fn map_initfs() -> Result<&'static [u8], Errno> {
 pub fn map_initfs_verified() -> Result<raven_initfs::VerifiedInitfs<'static>, Errno> {
     let image = map_initfs()?;
     raven_initfs::VerifiedInitfs::parse(image).map_err(|_| Errno::EINVAL)
+}
+
+/// Map only the verified initfs metadata and return its view.
+///
+/// The kernel strictly validates the complete boot image before `/init`, so the metadata prefix
+/// is trusted without a userland CRC pass. This view exposes paths and payload ranges; a consumer
+/// reads file bytes through [`with_initfs_subrange`], which the kernel accepts only inside the
+/// validated archive. The mapping is process-lifetime and distinct from the full-archive
+/// [`map_initfs`] window, so both APIs can coexist.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+pub fn map_initfs_metadata() -> Result<raven_initfs::Initfs<'static>, Errno> {
+    let mut cached = INITFS_METADATA.lock();
+    if let Some((address, length)) = *cached {
+        // SAFETY: `address` is the fixed metadata mapping created by a previous successful call;
+        // that mapping is never unmapped and outlives this view.
+        let image = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+        return raven_initfs::Initfs::parse_metadata(image).map_err(|_| Errno::EINVAL);
+    }
+
+    let probe = map_initfs_subrange(0, PAGE_SIZE, prot::READ)?;
+    let metadata_len = {
+        // SAFETY: `probe` is a one-page read-only initfs mapping created immediately above.
+        let header = unsafe { core::slice::from_raw_parts(probe as *const u8, PAGE_SIZE) };
+        match raven_initfs::Initfs::metadata_len(header) {
+            Ok(length) => length,
+            Err(_) => {
+                let _ = unmap(Handle::SELF_PROC, probe, PAGE_SIZE);
+                return Err(Errno::EINVAL);
+            }
+        }
+    };
+    unmap(Handle::SELF_PROC, probe, PAGE_SIZE)?;
+    let length = metadata_len
+        .checked_add(PAGE_SIZE - 1)
+        .ok_or(Errno::ENOMEM)?
+        & !(PAGE_SIZE - 1);
+    let address = map_initfs_subrange(0, length, prot::READ)?;
+    *cached = Some((address, length));
+    // SAFETY: `address` is a fresh read-only initfs mapping of `length` bytes installed above;
+    // it is never unmapped and stays valid for the process lifetime.
+    let image = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+    raven_initfs::Initfs::parse_metadata(image).map_err(|_| Errno::EINVAL)
+}
+
+/// Map `[offset, offset + len)` of the verified initfs, run `read`, then unmap it.
+///
+/// The kernel refuses a range outside the boot witness. The closure sees exactly `len` bytes and
+/// the mapping is removed before this function returns, so a consumer never keeps a payload
+/// mapping alive. A zero-length range yields an empty slice without a syscall.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+pub fn with_initfs_subrange<T>(
+    offset: usize,
+    len: usize,
+    protection: usize,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Result<T, Errno> {
+    if len == 0 {
+        return Ok(read(&[]));
+    }
+    if !offset.is_multiple_of(PAGE_SIZE) {
+        return Err(Errno::EINVAL);
+    }
+    let length = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
+    let address = map_initfs_subrange(offset, length, protection)?;
+    // SAFETY: `address` is a fresh mapping of `length >= len` readable bytes created above; the
+    // closure may only borrow the slice for its own call and the mapping is unmapped afterwards.
+    let bytes = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+    let value = read(bytes.get(..len).ok_or(Errno::EINVAL)?);
+    unmap(Handle::SELF_PROC, address, length)?;
+    Ok(value)
 }
 
 /// Map `len` bytes of the boot initfs at `offset` and return the address.

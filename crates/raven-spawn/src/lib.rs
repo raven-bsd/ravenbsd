@@ -303,6 +303,71 @@ pub fn spawn_with_fdmap<S: Sys>(
     )
 }
 
+/// Return the `PT_INTERP` path of `image`, if it has one.
+///
+/// A subrange consumer needs the interpreter path before it maps the interpreter's verified
+/// pages. The parse uses the same window and machine rules as [`spawn_image_with`], so an image
+/// accepted here is planned identically by the spawn entry points.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+pub fn interpreter_path(image: &[u8]) -> Result<Option<&str>, SpawnError> {
+    let elf = Elf::parse(image, target_machine(), 0..USER_END).map_err(SpawnError::BadElf)?;
+    Ok(elf.interp())
+}
+
+/// Spawn an initfs image from caller-mapped bytes at a verified archive offset.
+///
+/// `image` is used only to plan the ELF; the child maps its segments zero-copy from the initfs
+/// handle at `image_offset` exactly as [`spawn_with_fdmap`] does. The caller maps `image` and
+/// the optional interpreter bytes from verified initfs subranges and unmaps them after this
+/// returns. `libc` is the archive offset published as `AT_RAVEN_LIBC` for a dynamic image.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[allow(clippy::too_many_arguments)] // image, interpreter, libc, entry state, fdmap and syscall sink
+pub fn spawn_initfs_image_with<S: Sys>(
+    image: &[u8],
+    image_offset: u64,
+    interpreter: Option<(&[u8], u64)>,
+    libc: Option<u64>,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
+    let interp = match (main.interp(), interpreter) {
+        (Some(_), Some((data, offset))) => {
+            let (elf, steps, bias) = plan_image(sys, data, true)?;
+            Some((
+                elf,
+                steps,
+                ImageSource::Initfs {
+                    data_offset: offset,
+                },
+                bias,
+            ))
+        }
+        (Some(_), None) => return Err(SpawnError::NotFound),
+        (None, Some(_)) => return Err(SpawnError::BadElf(ElfError::BadType)),
+        (None, None) => None,
+    };
+    spawn_elf(
+        &main,
+        main_steps,
+        ImageSource::Initfs {
+            data_offset: image_offset,
+        },
+        main_bias,
+        interp,
+        libc,
+        cwd,
+        path,
+        options,
+        fdmap,
+        None,
+        sys,
+    )
+}
+
 /// Spawn `path` from an in-memory ELF image.
 ///
 /// The image must be at most [`MAX_FILE_IMAGE`] bytes; callers normally obtain it from

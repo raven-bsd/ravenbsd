@@ -35,10 +35,13 @@
 //
 //! The loaded-object table, object loading and the `DT_NEEDED` closure.
 
+use alloc::format;
+use alloc::vec::Vec;
+
 use raven_libc_elf::debug::DebugWords;
 use raven_libc_elf::{
-    Arch, DigestError, Ehdr, ElfError, MemView, ObjId, ObjTable, ObjView, Phdr, Scope, SliceMem,
-    plan_segments,
+    Arch, DigestError, Ehdr, ElfError, MemView, ObjId, ObjTable, ObjView, Phdr, RefObj, Scope,
+    SearchCtx, SearchError, SliceMem, StepKind, expand_search, plan_segments,
 };
 
 use crate::arch;
@@ -63,6 +66,23 @@ pub const MAX_DEPS: usize = 32;
 pub const MAX_DAGS: usize = 8;
 /// The maximum number of library search directories.
 pub const MAX_DIRS: usize = 8;
+
+/// One ELF program header record.
+const PHDR_SIZE: usize = 56;
+/// The maximum number of program headers the mapping plan processes.
+const MAX_PHDRS: usize = 16;
+
+/// The ELF header and program header table read from one file.
+struct ElfHeaders {
+    /// The validated ELF header.
+    header: Ehdr,
+    /// The parsed program headers (`count` entries).
+    phdrs: [Phdr; MAX_PHDRS],
+    /// The number of valid program headers.
+    count: usize,
+    /// The number of file reads used for the header and table.
+    reads: usize,
+}
 
 /// A fixed byte string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -537,6 +557,39 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         result
     }
 
+    /// Load one `DT_NEEDED` or preload name through the donor search-and-open loop.
+    ///
+    /// The search and the open are one operation: [`Self::search_open`] stops at the first
+    /// candidate that opens, and the mapping below uses that opened handle instead of probing
+    /// and reopening the path (FreeBSD `rtld-elf/rtld.c::load_object`).
+    fn load_library(
+        &mut self,
+        name: &[u8],
+        referencing: Option<ObjId>,
+    ) -> Result<ObjId, LoadError> {
+        let canonical = search::canonical(name);
+        if let Some(id) = self.by_name(name).or_else(|| self.by_name(canonical)) {
+            return Ok(id);
+        }
+        let Some((path, file)) = self.search_open(canonical, referencing)? else {
+            let text = core::str::from_utf8(name).unwrap_or("<name>");
+            self.error
+                .set(format_args!("Shared object \"{text}\" not found"));
+            return Err(LoadError::NotFound);
+        };
+        let result = self.load_mapped_object(&file, path.as_bytes(), name);
+        self.platform.close(file);
+        if let Err(error) = &result {
+            let text = core::str::from_utf8(path.as_bytes()).unwrap_or("<path>");
+            self.error.set(format_args!(
+                "{text}: {} (errno {})",
+                error.text(),
+                error.errno()
+            ));
+        }
+        result
+    }
+
     /// Read, validate, map and publish one object from an already open file.
     ///
     /// The caller owns the descriptor. A post-map rejection releases the completed mapping, so
@@ -547,43 +600,21 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         path: &[u8],
         requested: &[u8],
     ) -> Result<ObjId, LoadError> {
-        let mut header_bytes = [0u8; 64];
-        self.platform
-            .read(file, 0, &mut header_bytes)
-            .map_err(|error| LoadError::Io(error.errno()))?;
-        let header = Ehdr::parse(&header_bytes).map_err(LoadError::Elf)?;
+        let headers = self.read_elf_headers(file)?;
+        let header = headers.header;
         // The loader maps ET_DYN objects; an ET_EXEC is the `ldd` static case.
         if header.e_type != 3 {
             return Err(LoadError::NotDynamic);
         }
-        let mut phdrs = [Phdr::parse(&[0u8; 56]).ok(); 16];
-        let phnum = usize::from(header.e_phnum).min(16);
-        for index in 0..phnum {
-            let offset = header
-                .e_phoff
-                .checked_add((index as u64).saturating_mul(56))
-                .ok_or(LoadError::Elf(ElfError::BadEntry))?;
-            let mut bytes = [0u8; 56];
-            self.platform
-                .read(file, offset, &mut bytes)
-                .map_err(|error| LoadError::Io(error.errno()))?;
-            let parsed = Phdr::parse(&bytes).map_err(LoadError::Elf)?;
-            if let Some(slot) = phdrs.get_mut(index) {
-                *slot = Some(parsed);
-            }
-        }
-        let mut headers = [Phdr::parse(&[0u8; 56]).map_err(LoadError::Elf)?; 16];
-        for index in 0..phnum {
-            headers[index] = phdrs[index].ok_or(LoadError::Elf(ElfError::BadEntry))?;
-        }
-        let plan = plan_segments(&headers[..phnum], raven_libc_elf::object::PAGE_SIZE)
+        let phnum = headers.count;
+        let plan = plan_segments(&headers.phdrs[..phnum], raven_libc_elf::object::PAGE_SIZE)
             .map_err(LoadError::Elf)?;
         let mapped = map_object(&plan, file, &mut self.platform).map_err(LoadError::Map)?;
 
         // `e_phoff` is a file offset; the view wants the link-time vaddr of the table. For an
         // image whose first segment starts above zero these differ, so use `PT_PHDR` when the
         // linker emitted it.
-        let phdr_vaddr = headers[..phnum]
+        let phdr_vaddr = headers.phdrs[..phnum]
             .iter()
             .find(|header| header.p_type == raven_libc_elf::consts::PT_PHDR)
             .map_or(header.e_phoff, |header| header.p_vaddr);
@@ -633,12 +664,118 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         }
         let (base, span) = (object.mapped.base, object.mapped.span);
         match self.insert(object) {
-            Some(id) => Ok(id),
+            Some(id) => {
+                self.report_map_line(&plan, headers.reads, requested);
+                Ok(id)
+            }
             None => {
                 let _ = self.platform.release(base, span);
                 Err(LoadError::TooManyObjects)
             }
         }
+    }
+
+    /// Read the ELF header and the whole program header table with one or two file reads.
+    ///
+    /// FreeBSD `map_object.c::get_elf_header` reads the first page and takes the program headers
+    /// from it when they fit (`phdr_in_zero_page`); only an out-of-page table needs a second
+    /// read. Raven keeps the same shape over the file scheme's `PREAD` instead of `mmap`.
+    fn read_elf_headers(&mut self, file: &LoaderFile) -> Result<ElfHeaders, LoadError> {
+        let page_len = usize::try_from(raven_libc_elf::object::PAGE_SIZE)
+            .map_err(|_| LoadError::Elf(ElfError::BadEntry))?;
+        let mut page = [0u8; 4096];
+        let page = page
+            .get_mut(..page_len)
+            .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+        let count = self
+            .platform
+            .read(file, 0, page)
+            .map_err(|error| LoadError::Io(error.errno()))?;
+        let header = Ehdr::parse(page.get(..64).ok_or(LoadError::Elf(ElfError::Truncated))?)
+            .map_err(LoadError::Elf)?;
+        let phnum = usize::from(header.e_phnum).min(MAX_PHDRS);
+        let table_len = phnum
+            .checked_mul(PHDR_SIZE)
+            .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+        let in_page = if header.e_phoff <= u64::try_from(count).unwrap_or(u64::MAX) {
+            let start =
+                usize::try_from(header.e_phoff).map_err(|_| LoadError::Elf(ElfError::BadEntry))?;
+            start
+                .checked_add(table_len)
+                .filter(|end| *end <= count)
+                .map(|end| (start, end))
+        } else {
+            None
+        };
+        let mut table = [0u8; MAX_PHDRS * PHDR_SIZE];
+        let mut reads = 1usize;
+        let bytes = match in_page {
+            Some((start, end)) => page
+                .get(start..end)
+                .ok_or(LoadError::Elf(ElfError::BadEntry))?,
+            None => {
+                let table = table
+                    .get_mut(..table_len)
+                    .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+                self.platform
+                    .read(file, header.e_phoff, table)
+                    .map_err(|error| LoadError::Io(error.errno()))?;
+                reads = reads.saturating_add(1);
+                table
+            }
+        };
+        let mut phdrs = [Phdr::parse(&[0u8; PHDR_SIZE]).map_err(LoadError::Elf)?; MAX_PHDRS];
+        for (index, slot) in phdrs.iter_mut().enumerate().take(phnum) {
+            let start = index
+                .checked_mul(PHDR_SIZE)
+                .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+            let end = start
+                .checked_add(PHDR_SIZE)
+                .ok_or(LoadError::Elf(ElfError::BadEntry))?;
+            *slot = Phdr::parse(
+                bytes
+                    .get(start..end)
+                    .ok_or(LoadError::Elf(ElfError::BadEntry))?,
+            )
+            .map_err(LoadError::Elf)?;
+        }
+        Ok(ElfHeaders {
+            header,
+            phdrs,
+            count: phnum,
+            reads,
+        })
+    }
+
+    /// Emit the per-object mapping counters for `LD_DEBUG=files`.
+    ///
+    /// The counters describe the plan the mapper executes: `file_bytes` is the non-executable
+    /// file content the pager can back, and `copy_bytes` is the executable file content and BSS
+    /// the copy-load path still fills. `mapper_real` reports a copy fallback separately, so the
+    /// line is not used to hide a failed file mapping.
+    fn report_map_line(&mut self, plan: &raven_libc_elf::SegmentPlan, reads: usize, name: &[u8]) {
+        if !self.debug.contains(DebugWords::FILES) {
+            return;
+        }
+        let mut file_bytes = 0u64;
+        let mut copy_bytes = 0u64;
+        for step in &plan.steps {
+            match step.kind {
+                StepKind::File if u32::from(step.prot) & raven_libc_elf::consts::PF_X == 0 => {
+                    file_bytes = file_bytes.saturating_add(step.len);
+                }
+                StepKind::File | StepKind::Zero => {
+                    copy_bytes = copy_bytes.saturating_add(step.len);
+                }
+                StepKind::Tail => {}
+            }
+        }
+        let name = core::str::from_utf8(name).unwrap_or("<object>");
+        let line = format!(
+            "ld-map: object={name} header_reads={reads} file_bytes={file_bytes} copy_bytes={copy_bytes} steps={}\n",
+            plan.steps.len()
+        );
+        self.platform.debug_write(line.as_bytes());
     }
 
     /// Release one completed mapping.
@@ -674,28 +811,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             };
             let (names, count) = needed;
             for name in names.iter().take(count) {
-                let loaded = if let Some(known) = self.by_name(name.as_bytes()) {
-                    known
-                } else {
-                    let Some(path) = self.find_library_for(name.as_bytes(), Some(id))? else {
-                        let text = core::str::from_utf8(name.as_bytes()).unwrap_or("<name>");
-                        self.error
-                            .set(format_args!("Shared object \"{text}\" not found"));
-                        return Err(LoadError::NotFound);
-                    };
-                    match self.load_object(path.as_bytes(), name.as_bytes()) {
-                        Ok(loaded) => loaded,
-                        Err(error) => {
-                            let text = core::str::from_utf8(path.as_bytes()).unwrap_or("<path>");
-                            self.error.set(format_args!(
-                                "{text}: {} (errno {})",
-                                error.text(),
-                                error.errno()
-                            ));
-                            return Err(error);
-                        }
-                    }
-                };
+                let loaded = self.load_library(name.as_bytes(), Some(id))?;
                 if let Some(object) = self.object_mut(id)
                     && object.dep_count < MAX_DEPS
                 {
@@ -762,10 +878,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             let Some(name) = self.preload.get(index).copied() else {
                 continue;
             };
-            let path = self
-                .find_library_for(name.as_bytes(), None)?
-                .ok_or(LoadError::NotFound)?;
-            let id = self.load_object(path.as_bytes(), name.as_bytes())?;
+            let id = self.load_library(name.as_bytes(), None)?;
             self.load_needed_objects(id)?;
             if !self.scope.preload.contains(&id) {
                 self.scope.preload.push(id);
@@ -863,98 +976,133 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
 
     /// Find a library by name, using the global search order.
     #[must_use]
-    pub fn find_library(&self, name: &[u8]) -> Option<Name> {
+    pub fn find_library(&mut self, name: &[u8]) -> Option<Name> {
         self.find_library_for(name, None).ok().flatten()
     }
 
     /// Find a library for a referencing object.
     ///
-    /// Order: `DT_RPATH` (only without `DT_RUNPATH`), `LD_LIBRARY_PATH`, `DT_RUNPATH`, then the
-    /// default directories.
+    /// Order: `DT_RPATH` (only without `DT_RUNPATH`), the main program's `DT_RPATH`,
+    /// `LD_LIBRARY_PATH`, `DT_RUNPATH`, then the default directories.
+    ///
+    /// The chosen candidate is the first one that actually opens, so the caller can use the
+    /// open handle instead of a syntactically plausible name.
     ///
     /// # Errors
     ///
-    /// `SecurePath` for a relative path or `$ORIGIN` in secure mode.
+    /// `SecurePath` for a relative path in secure mode.
     pub fn find_library_for(
-        &self,
+        &mut self,
         name: &[u8],
         referencing: Option<ObjId>,
     ) -> Result<Option<Name>, LoadError> {
+        let Some((path, file)) = self.search_open(name, referencing)? else {
+            return Ok(None);
+        };
+        self.platform.close(file);
+        Ok(Some(path))
+    }
+
+    /// Enumerate the ordered search candidates and return the first one that opens.
+    ///
+    /// This is the donor's `search_library_path`/`path_enumerate`/`try_library_path` loop:
+    /// `expand_search` expands `$ORIGIN` and the path order, and a failed open continues with
+    /// the next candidate. The successful open is returned with its path so the caller maps
+    /// from the actual handle.
+    fn search_open(
+        &mut self,
+        name: &[u8],
+        referencing: Option<ObjId>,
+    ) -> Result<Option<(Name, LoaderFile)>, LoadError> {
         let canonical = search::canonical(name);
-        if search::has_slash(canonical) || search::has_origin(canonical) {
-            if !self.trust {
-                return Err(LoadError::SecurePath);
+        let (rpath, runpath, is_main) = match referencing.and_then(|id| self.object(id)) {
+            Some(object) => (
+                object
+                    .rpath
+                    .and_then(|offset| object.view.name_at(&self.mem, offset).ok())
+                    .map(<[u8]>::to_vec),
+                object
+                    .runpath
+                    .and_then(|offset| object.view.name_at(&self.mem, offset).ok())
+                    .map(<[u8]>::to_vec),
+                referencing == Some(self.scope.main),
+            ),
+            None => (None, None, false),
+        };
+        let main_rpath = self.object(self.scope.main).and_then(|object| {
+            object
+                .rpath
+                .and_then(|offset| object.view.name_at(&self.mem, offset).ok())
+                .map(<[u8]>::to_vec)
+        });
+        let mut library_path = Vec::new();
+        for index in 0..self.library_path_count {
+            if index != 0 {
+                library_path.push(b':');
             }
-            if search::has_origin(canonical) {
-                // `$ORIGIN` expansion needs the executable's directory (C73).
-                return Ok(None);
+            if let Some(directory) = self.library_path.get(index) {
+                library_path.extend_from_slice(directory.as_bytes());
             }
-            return Ok(Name::new(canonical));
         }
-        let mut buffer = [0u8; 256];
-        let object = referencing.and_then(|id| self.object(id));
-        if let Some(object) = object
-            && let Some(rpath) = object.rpath
-            && object.runpath.is_none()
-            && let Ok(text) = object.view.name_at(&self.mem, rpath)
-            && let Some(found) = self.search_path(text, canonical, &mut buffer)
-        {
-            return Ok(Some(found));
-        }
-        if let Some(found) = self.search_names(
-            &self.library_path[..self.library_path_count],
-            canonical,
-            &mut buffer,
-        ) {
-            return Ok(Some(found));
-        }
-        if let Some(object) = object
-            && let Some(runpath) = object.runpath
-            && let Ok(text) = object.view.name_at(&self.mem, runpath)
-            && let Some(found) = self.search_path(text, canonical, &mut buffer)
-        {
-            return Ok(Some(found));
-        }
-        let defaults: [&[u8]; 3] = [b"/lib", b"/usr/lib", b"/usr/local/lib"];
-        for directory in defaults {
-            if let Some(found) = self.search_dir(directory, canonical, &mut buffer) {
-                return Ok(Some(found));
+        let candidates = {
+            let origin_of = |id| self.object_origin(id);
+            let context = SearchCtx {
+                trust: self.trust,
+                ld_library_path: (!library_path.is_empty()).then_some(library_path.as_slice()),
+                library_path_rpath: false,
+                main_rpath: main_rpath.as_deref(),
+                default_dirs: &search::DEFAULT_DIRS,
+                origin_of: &origin_of,
+                platform: self.arch.name().as_bytes(),
+            };
+            let reference = referencing.map(|id| RefObj {
+                id,
+                rpath: rpath.as_deref(),
+                runpath: runpath.as_deref(),
+                nodeflib: false,
+                is_main,
+            });
+            match expand_search(&context, canonical, reference) {
+                Ok(candidates) => candidates,
+                Err(SearchError::NotAbsolute) => return Err(LoadError::SecurePath),
+                Err(error) => return Err(LoadError::Search(error)),
             }
+        };
+        for candidate in candidates {
+            let Ok(file) = self.platform.open(&candidate) else {
+                continue;
+            };
+            let Some(path) = Name::new(&candidate) else {
+                self.platform.close(file);
+                continue;
+            };
+            if path.as_bytes() != candidate.as_slice() {
+                self.platform.close(file);
+                continue;
+            }
+            return Ok(Some((path, file)));
         }
         Ok(None)
     }
 
-    fn search_names(&self, dirs: &[Name], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
-        for directory in dirs {
-            if let Some(found) = self.search_dir(directory.as_bytes(), name, buffer) {
-                return Some(found);
-            }
-        }
-        None
-    }
-
-    fn search_path(&self, text: &[u8], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
-        for directory in text.split(|byte| *byte == b':') {
-            if directory.is_empty() || search::has_origin(directory) {
-                continue;
-            }
-            if let Some(found) = self.search_dir(directory, name, buffer) {
-                return Some(found);
-            }
-        }
-        None
-    }
-
-    fn search_dir(&self, directory: &[u8], name: &[u8], buffer: &mut [u8]) -> Option<Name> {
-        let len = search::join(directory, name, buffer)?;
-        let candidate = Name::new(buffer.get(..len)?)?;
-        self.platform_can_open(candidate.as_bytes())
-            .then_some(candidate)
-    }
-
-    fn platform_can_open(&self, _path: &[u8]) -> bool {
-        // `find_library` is a pure name chooser on the host; the caller's `open` decides.
-        true
+    /// The directory of the object's loaded path, for `$ORIGIN` substitution.
+    fn object_origin(&self, id: ObjId) -> Option<Vec<u8>> {
+        let object = self.object(id)?;
+        let names = object.names.get(..object.name_count)?;
+        let preferred = usize::from(object.name_count > 1);
+        let path = names
+            .get(preferred)
+            .map(Name::as_bytes)
+            .filter(|bytes| bytes.contains(&b'/'))
+            .or_else(|| {
+                names
+                    .iter()
+                    .map(Name::as_bytes)
+                    .find(|bytes| bytes.contains(&b'/'))
+            })?;
+        let end = path.iter().rposition(|byte| *byte == b'/')?;
+        let end = if end == 0 { 1 } else { end };
+        Some(path.get(..end)?.to_vec())
     }
 }
 
@@ -985,6 +1133,8 @@ pub enum LoadError {
     BadDirectArgs,
     /// Secure mode refused a relative path.
     SecurePath,
+    /// The library search path could not be expanded.
+    Search(SearchError),
     /// The object is not a dynamic executable (the `ldd` static case).
     NotDynamic,
 }
@@ -1008,6 +1158,9 @@ impl LoadError {
             Self::Tainted => "Tainted process refusing to run binary",
             Self::BadDirectArgs => "bad direct-execution arguments",
             Self::SecurePath => "relative path refused in secure mode",
+            Self::Search(SearchError::NotAbsolute) => "relative path refused in secure mode",
+            Self::Search(SearchError::PathTooLong) => "library path too long",
+            Self::Search(SearchError::TooManyCandidates) => "too many library search candidates",
             Self::NotDynamic => "not a dynamic executable",
         }
     }
@@ -1025,6 +1178,9 @@ impl LoadError {
             Self::Reloc(_) => 8,
             Self::Tls(_) => 12,
             Self::Tainted | Self::BadDirectArgs | Self::SecurePath => 1,
+            Self::Search(SearchError::NotAbsolute) => raven_libc_abi::errno::EACCES,
+            Self::Search(SearchError::PathTooLong) => raven_libc_abi::errno::ENAMETOOLONG,
+            Self::Search(SearchError::TooManyCandidates) => raven_libc_abi::errno::E2BIG,
             Self::NotDynamic => 1,
         }
     }

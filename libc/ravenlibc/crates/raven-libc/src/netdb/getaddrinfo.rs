@@ -2,9 +2,12 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Runtime `getaddrinfo`, `freeaddrinfo` and `getnameinfo` over C63's sockets.
 
-use alloc::boxed::Box;
+use alloc::alloc::{alloc_zeroed, dealloc};
 use alloc::ffi::CString;
+use alloc::vec::Vec;
+use core::alloc::Layout;
 use core::ffi::{c_char, c_int, c_void};
+use core::mem::{align_of, size_of};
 
 use raven_libc_net::addr::{self, SockAddr as NetSockAddr};
 use raven_libc_net::netdb;
@@ -46,25 +49,74 @@ fn net_addr(value: &SockAddr) -> NetSockAddr {
     }
 }
 
+/// One fallible node+address block, as OpenBSD `addrinfo_add` allocates it.
+///
+/// Returns `None` on a size overflow or an allocation failure; the caller maps that to
+/// `EAI_MEMORY` and frees the partial list. `length` is the encoded `sockaddr` size.
+fn node_size(length: usize) -> Option<usize> {
+    size_of::<AddrInfo>().checked_add(length)
+}
+
 fn node(record: &AddrInfoRec) -> Option<*mut AddrInfo> {
-    let mut sockaddr = Box::new([0u8; 28]);
     let net = net_addr(&record.addr);
-    let length = addr::write_sockaddr(&net, sockaddr.as_mut_slice());
+    let length = net.encoded_len();
+    let addrlen = u32::try_from(length).ok()?;
+    // The donor allocates `sizeof(*ai) + sa_len` once and puts the address after the node.
+    let size = node_size(length)?;
+    let layout = Layout::from_size_align(size, align_of::<AddrInfo>()).ok()?;
+    // SAFETY: `layout` is nonzero and was just constructed from checked size/alignment.
+    let block = unsafe { alloc_zeroed(layout) };
+    if block.is_null() {
+        return None;
+    }
+    let address = unsafe { block.add(size_of::<AddrInfo>()) };
+    // SAFETY: the block has `length` bytes after the node.
+    let target = unsafe { core::slice::from_raw_parts_mut(address, length) };
+    let written = addr::write_sockaddr(&net, target);
+    if written != length {
+        // SAFETY: `block` was allocated with `layout` above and is not published.
+        unsafe { dealloc(block, layout) };
+        return None;
+    }
     let canonname = match &record.canonname {
-        Some(name) => CString::new(name.as_bytes()).ok()?.into_raw(),
+        Some(name) => {
+            if name.as_bytes().contains(&0) {
+                // SAFETY: `block` was allocated with `layout` above and is not published.
+                unsafe { dealloc(block, layout) };
+                return None;
+            }
+            let mut bytes: Vec<u8> = Vec::new();
+            if bytes
+                .try_reserve_exact(name.len().saturating_add(1))
+                .is_err()
+            {
+                // SAFETY: `block` was allocated with `layout` above and is not published.
+                unsafe { dealloc(block, layout) };
+                return None;
+            }
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(0);
+            // SAFETY: the vector has no interior NUL and ends with the terminator.
+            unsafe { CString::from_vec_unchecked(bytes).into_raw() }
+        }
         None => core::ptr::null_mut(),
     };
-    let value = Box::new(AddrInfo {
-        ai_flags: record.flags,
-        ai_family: netdb::public_family(record.family),
-        ai_socktype: record.socktype,
-        ai_protocol: record.protocol,
-        ai_addrlen: u32::try_from(length).ok()?,
-        ai_addr: Box::into_raw(sockaddr).cast(),
-        ai_canonname: canonname,
-        ai_next: core::ptr::null_mut(),
-    });
-    Some(Box::into_raw(value))
+    let value = block.cast::<AddrInfo>();
+    // SAFETY: `block` is a zeroed allocation of at least `size_of::<AddrInfo>()` bytes,
+    // the address bytes were written above, and `value` is published after this write.
+    unsafe {
+        value.write(AddrInfo {
+            ai_flags: record.flags,
+            ai_family: netdb::public_family(record.family),
+            ai_socktype: record.socktype,
+            ai_protocol: record.protocol,
+            ai_addrlen: addrlen,
+            ai_addr: address.cast(),
+            ai_canonname: canonname,
+            ai_next: core::ptr::null_mut(),
+        });
+    }
+    Some(value)
 }
 
 /// `getaddrinfo(3)`.
@@ -155,15 +207,20 @@ pub unsafe extern "C" fn freeaddrinfo(list: *mut AddrInfo) {
     let mut current = list;
     while !current.is_null() {
         // SAFETY: the list was built by `node` and is freed exactly once.
-        let node = unsafe { Box::from_raw(current) };
+        let node = unsafe { core::ptr::read(current) };
         let next = node.ai_next;
-        if !node.ai_addr.is_null() {
-            // SAFETY: `ai_addr` came from `Box<[u8; 28]>` in `node`.
-            unsafe { drop(Box::from_raw(node.ai_addr.cast::<[u8; 28]>())) };
-        }
         if !node.ai_canonname.is_null() {
             // SAFETY: `ai_canonname` came from `CString::into_raw` in `node`.
             unsafe { drop(CString::from_raw(node.ai_canonname)) };
+        }
+        let length = usize::try_from(node.ai_addrlen).unwrap_or(0);
+        if let Ok(layout) = Layout::from_size_align(
+            size_of::<AddrInfo>().saturating_add(length),
+            align_of::<AddrInfo>(),
+        ) {
+            // SAFETY: `current` is the block `node` allocated with exactly this layout;
+            // `ai_addr` points inside that block and is not freed separately.
+            unsafe { dealloc(current.cast::<u8>(), layout) };
         }
         current = next;
     }
@@ -236,3 +293,7 @@ pub unsafe extern "C" fn getnameinfo(
     // SAFETY: the caller's output buffers.
     unsafe { write_name(service, servicelen as usize, service_name.as_deref()) }
 }
+
+#[cfg(test)]
+#[path = "getaddrinfo_ut.rs"]
+mod tests;

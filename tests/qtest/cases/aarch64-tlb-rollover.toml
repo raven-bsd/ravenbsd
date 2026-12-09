@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S932: prove ASID rollover under concurrent root switches. Three application processors install
+# fresh synthetic roots continuously while the other CPUs keep switching, so the 256-entry ASID
+# generation fills and rolls over repeatedly. Two CPUs may share an ASID only for the same root;
+# a reclaim between allocation and publication would make a second root install the same ASID
+# while the first is still installed, and the kernel reports `asid-rollover failed`.
+name = "aarch64-tlb-rollover"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = []
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=smp s932-asid-rollover=1"
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^aarch64-smp: online cpus=4$'
+
+[[expect]]
+regex = '^aarch64-smp: asid-rollover ok cpus=4 workers=3 switches=[1-9][0-9]* rollovers=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^aarch64-smp: ok cpus=4 counter=8000$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|aarch64-smp: .*failed|aarch64-smp: timeout'

@@ -602,7 +602,9 @@ pub mod selftest {
                 crate::boot::exit_qemu(0x11);
             }
         }
-        if let Err(error) = sched::spawn_kernel("aarch64-smp-monitor", monitor) {
+        // Keep the monitor on the boot processor: the ASID rollover workers run with interrupts
+        // masked on every application processor and must not starve the coordinator.
+        if let Err(error) = sched::spawn_kernel_on(0, "aarch64-smp-monitor", monitor) {
             kprintln!("aarch64-smp: monitor spawn failed: {error:?}");
             crate::boot::exit_qemu(0x11);
         }
@@ -787,6 +789,12 @@ pub mod selftest {
         kprintln!("aarch64-smp: fpu ok rounds={FPU_ROUNDS}");
         let online = super::online_cpus();
         tlb_shootdown_proof(online);
+        if crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline())
+            .flag("s932-asid-rollover")
+            && !super::asid_rollover::run(online)
+        {
+            crate::boot::exit_qemu(0x11);
+        }
         let mut cpu = 1usize;
         while cpu < online {
             let seen = SEEN
@@ -802,5 +810,178 @@ pub mod selftest {
         }
         kprintln!("aarch64-smp: ok cpus={online} counter={total}");
         crate::boot::exit_qemu(0x10)
+    }
+}
+
+/// `s932-asid-rollover=1`: prove that concurrent root switches and ASID rollover never reuse an
+/// assignment that is still installed.
+///
+/// The kernel threads below install synthetic page-table roots. The kernel runs from the shared
+/// TTBR1 half, so TTBR0 is never dereferenced here; the physical root only feeds the architectural
+/// ASID assignment and the per-CPU publication. One worker per application processor installs a
+/// fresh root, keeps it installed while the others keep switching, and reads every published
+/// `(root, ASID)` pair. Two CPUs may share an ASID only for the same root. A rollover that
+/// reclaims an assignment between its allocation and its publication makes another root install
+/// that ASID while the first root is still installed, and the duplicate is reported as a failure.
+///
+/// Interrupts stay masked on the workers so the published pair names the root that is really
+/// installed while it is checked. The monitor stays on the boot processor.
+pub mod asid_rollover {
+    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+    use crate::kprintln;
+    use crate::sched;
+
+    use super::MAX_CPUS;
+
+    /// Runtime of the proof. The workers switch continuously; this is a measured bound, not a
+    /// delay to reach a state.
+    const RUN_NS: u64 = 20_000_000_000;
+    /// How long the monitor waits for the workers to leave after it sets `STOP`.
+    const JOIN_NS: u64 = 2_000_000_000;
+
+    static START: AtomicBool = AtomicBool::new(false);
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static FAIL: AtomicBool = AtomicBool::new(false);
+    static DONE: AtomicU32 = AtomicU32::new(0);
+    static SWITCHES: AtomicU64 = AtomicU64::new(0);
+    /// First worker that saw a reclaimed lease, and the installed pair that was lost.
+    static FAIL_CPU: AtomicU32 = AtomicU32::new(0);
+    static FAIL_ROOT: AtomicU64 = AtomicU64::new(0);
+    static FAIL_ASID: AtomicU32 = AtomicU32::new(0);
+
+    pub fn run(online: usize) -> bool {
+        let workers = online.saturating_sub(1).min(MAX_CPUS.saturating_sub(1));
+        if workers < 2 {
+            kprintln!("aarch64-smp: asid-rollover skipped cpus={online}");
+            return true;
+        }
+        START.store(false, Ordering::Release);
+        STOP.store(false, Ordering::Release);
+        FAIL.store(false, Ordering::Release);
+        DONE.store(0, Ordering::Release);
+        let mut cpu = 1usize;
+        while cpu <= workers {
+            if let Err(error) = sched::spawn_kernel_on(cpu, "asid-rollover-worker", worker_entry) {
+                kprintln!("aarch64-smp: asid-rollover spawn cpu={cpu} failed: {error:?}");
+                return false;
+            }
+            cpu = cpu.saturating_add(1);
+        }
+        START.store(true, Ordering::Release);
+
+        let deadline = crate::time::now_ns().saturating_add(RUN_NS);
+        while crate::time::now_ns() < deadline
+            && !FAIL.load(Ordering::Acquire)
+            && (DONE.load(Ordering::Acquire) as usize) < workers
+        {
+            crate::sched::sleep::sleep_ns(1_000_000);
+        }
+        STOP.store(true, Ordering::Release);
+        let join = crate::time::now_ns().saturating_add(JOIN_NS);
+        while (DONE.load(Ordering::Acquire) as usize) < workers && crate::time::now_ns() < join {
+            crate::sched::sleep::sleep_ns(1_000_000);
+        }
+
+        let switches = SWITCHES.load(Ordering::Acquire);
+        let rollovers = crate::arch::mmu::asid_rollovers();
+        let done = DONE.load(Ordering::Acquire) as usize;
+        if FAIL.load(Ordering::Acquire) || done != workers {
+            let cpu = FAIL_CPU.load(Ordering::Acquire);
+            let root = FAIL_ROOT.load(Ordering::Acquire);
+            let asid = FAIL_ASID.load(Ordering::Acquire);
+            kprintln!(
+                "aarch64-smp: asid-rollover failed done={done}/{workers} switches={switches} rollovers={rollovers} cpu={cpu} root={root:#x} asid={asid}"
+            );
+            return false;
+        }
+        kprintln!(
+            "aarch64-smp: asid-rollover ok cpus={online} workers={workers} switches={switches} rollovers={rollovers}"
+        );
+        true
+    }
+
+    fn worker_entry() {
+        let cpu = crate::sched::smp::percpu::this_cpu();
+        let index = cpu.saturating_sub(1);
+        let flags = save_and_disable_interrupts();
+        while !START.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        let mut trial = 0u64;
+        let mut root = 0u64;
+        let mut asid = 0u8;
+        while !STOP.load(Ordering::Acquire) {
+            // The currently installed root must still own its lease before we switch away from
+            // it; a rollover that reclaimed it shows up here even without another CPU reusing it.
+            if !owns(root, asid) {
+                fail(cpu, root, asid);
+                break;
+            }
+            root = synthetic_root(index, trial);
+            trial = trial.saturating_add(1);
+            crate::arch::mmu::switch_ttbr0(root, 0);
+            asid = crate::arch::mmu::current_asid(cpu);
+            SWITCHES.fetch_add(1, Ordering::Relaxed);
+            // And the new assignment must still own the ASID that was just installed.
+            if !owns(root, asid) {
+                fail(cpu, root, asid);
+                break;
+            }
+        }
+        if let Some(empty) = crate::memory::paging::empty_user_root() {
+            crate::arch::mmu::switch_ttbr0(empty.0, 0);
+        }
+        restore_interrupts(flags);
+        DONE.fetch_add(1, Ordering::AcqRel);
+        sched::exit_thread(0)
+    }
+
+    /// A fresh synthetic root per switch; distinct for every worker and every trial.
+    ///
+    /// The root is never dereferenced: the kernel runs from TTBR1 and no user address is touched.
+    fn synthetic_root(index: usize, trial: u64) -> u64 {
+        0x0000_0000_4000_0000u64
+            .saturating_add(((index as u64).saturating_add(1)) << 24)
+            .saturating_add(trial << 12)
+    }
+
+    /// True when the installed `(root, asid)` lease is still owned by `root`.
+    fn owns(root: u64, asid: u8) -> bool {
+        root == 0 || asid == 0 || crate::arch::mmu::asid_ownership_intact(root, asid)
+    }
+
+    fn fail(cpu: usize, root: u64, asid: u8) {
+        if !FAIL.swap(true, Ordering::AcqRel) {
+            FAIL_CPU.store(cpu as u32, Ordering::Release);
+            FAIL_ROOT.store(root, Ordering::Release);
+            FAIL_ASID.store(u32::from(asid), Ordering::Release);
+        }
+        STOP.store(true, Ordering::Release);
+    }
+
+    fn save_and_disable_interrupts() -> u64 {
+        let flags: u64;
+        // SAFETY: DAIF is an EL1 system register; the paired restore writes the saved value.
+        unsafe {
+            core::arch::asm!(
+                "mrs {flags}, daif",
+                "msr daifset, #0xf",
+                flags = out(reg) flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        flags
+    }
+
+    fn restore_interrupts(flags: u64) {
+        // SAFETY: the value was captured by `save_and_disable_interrupts` on this CPU.
+        unsafe {
+            core::arch::asm!(
+                "msr daif, {flags}",
+                flags = in(reg) flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
     }
 }

@@ -47,6 +47,12 @@ fn initfs_header_rejects_bad_total_size() {
 }
 
 #[test]
+fn zero_length_subrange_runs_without_a_mapping() {
+    let result = with_initfs_subrange(0, 0, prot::READ, |bytes| bytes.len());
+    assert_eq!(result, Ok(0));
+}
+
+#[test]
 fn initfs_size_must_fit_the_fixed_window() {
     let window = USER_END - INITFS_WINDOW;
     assert_eq!(validate_initfs_size(window as u64), Ok(window));

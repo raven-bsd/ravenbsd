@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S945 loader-map fixture. It stages the dynamic image and its large DSO under
+# /tmp/s945, starts the image through the product spawner with LD_DEBUG=files, and reports its
+# exit status. The transcript carries the loader's mapping counters.
+[workspace]
+
+[package]
+name = "raven-s945-loader-map"
+version = "0.1.0"
+description = "S945 loader header batching and file-backed DSO segment fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+[[bin]]
+name = "raven-s945-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
+raven-rt = { path = "../../../userland/rt" }

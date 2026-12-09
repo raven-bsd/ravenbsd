@@ -145,6 +145,12 @@ static GC_PASSES: AtomicU64 = AtomicU64::new(0);
 static DIAG_IDLE: AtomicU64 = AtomicU64::new(0);
 /// Pass value of the previous diagnostic print.
 static DIAG_PASSES: AtomicU64 = AtomicU64::new(0);
+/// Datagram sends observed by the S935 small-path measurement.
+static DATAGRAM_SENDS: AtomicU64 = AtomicU64::new(0);
+/// Datagram sends that had to heap-allocate a payload above the inline capacity.
+static DATAGRAM_SPILLS: AtomicU64 = AtomicU64::new(0);
+/// Datagram sends that carried rights and took the collection barrier.
+static DATAGRAM_RIGHTS_BARRIERS: AtomicU64 = AtomicU64::new(0);
 
 /// Observable duplex ownership counters for the K496 evidence suite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -532,7 +538,11 @@ fn collect_cycles_inner() -> usize {
 /// kernel command line it returns without touching the console or allocating.
 fn report_gc_progress() {
     let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+    let small_paths = cmdline.flag("s935-trace");
     if !cmdline.flag("s910-duplex-gc") {
+        if small_paths {
+            print_small_paths();
+        }
         return;
     }
     let idle = GC_IDLE_WAKES.load(Ordering::Acquire);
@@ -542,6 +552,19 @@ fn report_gc_progress() {
     crate::kprintln!(
         "s910-gc: idle={idle_delta} passes={pass_delta} pending={}",
         LIVE_PENDING.load(Ordering::Acquire)
+    );
+    if small_paths {
+        print_small_paths();
+    }
+}
+
+/// Print the S935 datagram allocation and collection-barrier counters.
+fn print_small_paths() {
+    crate::kprintln!(
+        "s935-duplex: datagram_sends={} spills={} rights_barriers={}",
+        DATAGRAM_SENDS.load(Ordering::Acquire),
+        DATAGRAM_SPILLS.load(Ordering::Acquire),
+        DATAGRAM_RIGHTS_BARRIERS.load(Ordering::Acquire)
     );
 }
 
@@ -701,8 +724,53 @@ impl StreamBuffer {
     }
 }
 
+/// Inline payload capacity for the common small datagram; larger messages spill to the heap.
+const DATAGRAM_INLINE: usize = 256;
+
+/// One datagram payload, inline for the common path and heap-backed above [`DATAGRAM_INLINE`].
+struct DatagramData {
+    inline: [u8; DATAGRAM_INLINE],
+    len: usize,
+    spill: Option<Vec<u8>>,
+}
+
+impl DatagramData {
+    fn from_user(source: UserSlice, total: usize) -> Result<Self, Errno> {
+        let mut inline = [0u8; DATAGRAM_INLINE];
+        if total <= DATAGRAM_INLINE {
+            let bytes = inline.get_mut(..total).ok_or(Errno::EINVAL)?;
+            copy_from_user(bytes, source)?;
+            return Ok(Self {
+                inline,
+                len: total,
+                spill: None,
+            });
+        }
+        let mut spill = Vec::new();
+        spill.try_reserve_exact(total).map_err(|_| Errno::ENOMEM)?;
+        spill.resize(total, 0);
+        copy_from_user(&mut spill, source)?;
+        Ok(Self {
+            inline,
+            len: 0,
+            spill: Some(spill),
+        })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match &self.spill {
+            Some(data) => data,
+            None => self.inline.get(..self.len).unwrap_or(&[]),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+}
+
 struct DatagramMessage {
-    data: Vec<u8>,
+    data: DatagramData,
     records: ControlRecords,
 }
 
@@ -1177,16 +1245,36 @@ fn read_stream_endpoint(
     }
 }
 
-/// Datagram read path: datagram messages carry their own records, so the queue mutation holds
-/// the collection barrier for the whole dequeue.
+/// True when the datagram at the read front carries rights and therefore needs the collection
+/// barrier while it is dequeued.
+fn datagram_front_carries_records(state: &DuplexState, side: Side) -> bool {
+    match state.incoming(side) {
+        Buffer::Datagram(buffer) => buffer
+            .queue
+            .front()
+            .is_some_and(|message| !message.records.is_empty()),
+        Buffer::Stream(_) => false,
+    }
+}
+
+/// Datagram read path: a rights-bearing message holds the collection barrier for the whole
+/// dequeue; a rightless datagram moves no handle and skips it.
 fn read_datagram_endpoint(
     end: &Arc<DuplexEnd>,
     destination: UserSlice,
     limit: usize,
 ) -> Result<usize, Errno> {
     loop {
-        let barrier = GC_BARRIER.lock();
+        let needs_barrier = {
+            let state = end.pair.state.lock();
+            datagram_front_carries_records(&state, end.side)
+        };
+        let barrier = needs_barrier.then(|| GC_BARRIER.lock());
         let mut state = end.pair.state.lock();
+        if barrier.is_none() && datagram_front_carries_records(&state, end.side) {
+            drop(state);
+            continue;
+        }
         if state.read_shutdown(end.side) {
             return Ok(0);
         }
@@ -1257,7 +1345,7 @@ fn read_datagram(
         return Ok(0);
     };
     let copied = message.data.len().min(limit);
-    if let Some(bytes) = message.data.get(..copied) {
+    if let Some(bytes) = message.data.as_slice().get(..copied) {
         copy_out(destination.address(), bytes)?;
     }
     let length = message.data.len();
@@ -1337,7 +1425,7 @@ pub fn recv(
                     return Err(Errno::EMSGSIZE);
                 }
                 let copied = message.data.len().min(limit);
-                if let Some(bytes) = message.data.get(..copied) {
+                if let Some(bytes) = message.data.as_slice().get(..copied) {
                     copy_out(destination.address(), bytes)?;
                 }
                 let length = message.data.len();
@@ -1527,13 +1615,21 @@ fn write_datagram(
     if total > DUPLEX_DATAGRAM_MAX || record_handles(&records) > DUPLEX_MAX_HANDLES {
         return Err(Errno::EMSGSIZE);
     }
-    let mut data = Vec::new();
-    data.try_reserve_exact(total).map_err(|_| Errno::ENOMEM)?;
-    data.resize(total, 0);
-    copy_from_user(&mut data, source)?;
+    // A rightless datagram moves no handle, so it needs neither a heap payload nor the
+    // collection barrier. FreeBSD `uipc_sosend_dgram` queues the data block directly and only
+    // the control/rights path participates in the garbage-collection contract.
+    let carries_rights = !records.is_empty();
+    let data = DatagramData::from_user(source, total)?;
+    DATAGRAM_SENDS.fetch_add(1, Ordering::Relaxed);
+    if data.spill.is_some() {
+        DATAGRAM_SPILLS.fetch_add(1, Ordering::Relaxed);
+    }
+    if carries_rights {
+        DATAGRAM_RIGHTS_BARRIERS.fetch_add(1, Ordering::Relaxed);
+    }
     let mut pending = Some(DatagramMessage { data, records });
     loop {
-        let barrier = GC_BARRIER.lock();
+        let barrier = carries_rights.then(|| GC_BARRIER.lock());
         let mut state = end.pair.state.lock();
         let peer = end.side.peer();
         if state.write_shutdown(end.side) || state.read_shutdown(peer) || state.ends(peer) == 0 {

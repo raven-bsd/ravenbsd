@@ -45,19 +45,20 @@ pub(crate) fn fork<B: ProcBackend>(backend: &B) -> Result<i32, ProcErrno> {
 }
 
 /// The `exec` request and its result (the call never returns on success).
+///
+/// `fd` is the native image handle resolved from an `fexecve` descriptor, not a public fd
+/// number.
 pub(crate) fn exec<B: ProcBackend>(
     backend: &B,
     cwd: &[u8],
     path: &[u8],
     argv: &[alloc::vec::Vec<u8>],
     envp: &[alloc::vec::Vec<u8>],
-    fd: Option<i32>,
+    fd: Option<u32>,
 ) -> ProcErrno {
     backend.exec(&ExecRequest {
         exec_flags: 0,
-        fd_handle: fd
-            .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or(u32::MAX),
+        fd_handle: fd.unwrap_or(u32::MAX),
         path: path.to_vec(),
         cwd: cwd.to_vec(),
         argv: argv.to_vec(),

@@ -84,42 +84,78 @@ fn publish_user_asid(asid: u8) {
     }
 }
 
-/// Resolve the generation-owned ASID for `root`.
+/// Snapshot the ASIDs currently installed on the online CPUs.
+///
+/// The caller holds [`ASIDS`], so every CPU is either before or after its own switch's
+/// assignment and publication: there is no window in which a CPU has been assigned an ASID but
+/// the rollover cannot see it.
+fn active_asids() -> [u8; MAX_CPUS] {
+    let online = crate::sched::smp::online_cpus().min(MAX_CPUS);
+    let mut active = [0u8; MAX_CPUS];
+    let mut cpu = 0usize;
+    while cpu < online {
+        if let Some(slot) = active.get_mut(cpu) {
+            *slot = current_asid(cpu);
+        }
+        cpu = cpu.saturating_add(1);
+    }
+    active
+}
+
+/// Resolve the ASID for `root` and publish it while [`ASIDS`] is held.
 ///
 /// The kernel's empty user root keeps ASID 0. Every other root gets one ASID for the whole
 /// generation: a CPU migrating to the root finds the existing assignment, and a root that was
 /// not running at a rollover keeps its identity until the rollover invalidation reclaims it.
-fn assign_asid(root: u64) -> u8 {
+///
+/// The active snapshot, the allocation, the rollover invalidation and the publication of the
+/// assignment happen under one interlock. A rollover on another CPU therefore either sees this
+/// CPU's previous installed ASID or the new assignment, never the gap between `assign` and
+/// `install`, so it cannot reclaim an ASID that this CPU is about to install. A CPU that is still
+/// waiting for the lock has not installed anything and its old ASID is still the published one.
+fn assign_and_publish(root: u64) -> u8 {
     let empty = crate::memory::paging::empty_user_root().map(|phys| phys.0 & 0x0000_FFFF_FFFF_F000);
     if root == 0 || Some(root) == empty {
+        publish_user_root(root);
+        publish_user_asid(0);
         return 0;
     }
-    let online = crate::sched::smp::online_cpus().min(MAX_CPUS);
-    let mut active = [0u8; MAX_CPUS];
-    let mut count = 0usize;
-    let mut cpu = 0usize;
-    while cpu < online {
-        if let Some(slot) = active.get_mut(count) {
-            *slot = current_asid(cpu);
-            count = count.saturating_add(1);
-        }
-        cpu = cpu.saturating_add(1);
-    }
     let mut table = ASIDS.lock();
-    let assignment = table.assign(root, active.get(..count).unwrap_or(&[]));
+    let active = active_asids();
+    let assignment = table.assign(root, &active);
     if assignment.rolled {
         // Reclaiming an inactive ASID is safe only after every CPU dropped the old entries: the
         // broadcast runs before the lock is released, so no CPU can install the reclaimed value
         // while a stale translation still exists.
         tlb_flush_all();
-        ASID_ROLLOVERS.fetch_add(1, Ordering::AcqRel);
-        crate::kprintln!(
-            "aarch64-mmu: asid rollover generation={} asid={}",
-            assignment.lease.generation,
-            assignment.lease.asid
-        );
+        let rollover = ASID_ROLLOVERS
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        // Keep the boot log bounded; the counter carries the full rollover count.
+        if rollover <= 8 || rollover.is_multiple_of(256) {
+            crate::kprintln!(
+                "aarch64-mmu: asid rollover generation={} asid={} rollovers={}",
+                assignment.lease.generation,
+                assignment.lease.asid,
+                rollover
+            );
+        }
     }
+    publish_user_root(root);
+    publish_user_asid(assignment.lease.asid);
     assignment.lease.asid
+}
+
+/// Diagnostic: true when `root` still owns `asid` in the current generation.
+///
+/// The ASID rollover proof calls this after installing a root and before switching away. Asking
+/// the allocator is the same operation [`switch_ttbr0`] performs: a correctly retained root gets
+/// its installed ASID back, while a root whose lease was reclaimed is handed a different one.
+pub fn asid_ownership_intact(root: u64, asid: u8) -> bool {
+    let root = root & 0x0000_FFFF_FFFF_F000;
+    let mut table = ASIDS.lock();
+    let active = active_asids();
+    table.assign(root, &active).lease.asid == asid
 }
 
 /// Physical address width from `ID_AA64MMFR0_EL1.PARange`, capped at the 48-bit descriptor layout.
@@ -208,9 +244,9 @@ pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
 /// ignored because ownership belongs to the root's generation.
 pub fn switch_ttbr0(root: u64, _requested_asid: u16) {
     let root = root & 0x0000_FFFF_FFFF_F000;
-    let asid = assign_asid(root);
-    publish_user_root(root);
-    publish_user_asid(asid);
+    // The assignment and its publication are one critical section; the hardware install follows
+    // with the ASID already visible to any rollover on another CPU.
+    let asid = assign_and_publish(root);
     let ttbr0 = (u64::from(asid) << 48) | root;
     let operand = u64::from(asid) << 48;
     // SAFETY: TTBR0_EL1 and TLBI are EL1 operations; the caller passes a root built by the
