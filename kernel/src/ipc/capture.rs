@@ -385,18 +385,26 @@ impl Drop for OwnedFrames {
         } else {
             (0, 0, 0)
         };
-        for physical in self.frames.as_slice() {
-            let _ = frame::free_frame(frame::PhysAddr(physical.0));
-            CAPTURE_FRAMES.fetch_sub(1, Ordering::AcqRel);
+        let mut batch = [frame::PhysAddr(0); CAPTURE_BATCH_FRAMES];
+        for chunk in self.frames.as_slice().chunks(CAPTURE_BATCH_FRAMES) {
+            for (slot, physical) in batch.iter_mut().zip(chunk.iter()) {
+                *slot = frame::PhysAddr(physical.0);
+            }
+            let taken = chunk.len();
+            if let Some(slice) = batch.get(..taken) {
+                let _ = frame::free_batch(slice);
+            }
+            CAPTURE_FRAMES.fetch_sub(taken as u64, Ordering::AcqRel);
         }
         self.frames.clear();
         if released > 0 && trace {
             let (batches, _, locks) = frame::release_stats();
             crate::kprintln!(
-                "s917: release frames={} locks={} batches={}",
+                "s917: release frames={} locks={} batches={} local-hits={}",
                 released,
                 locks.saturating_sub(before.2),
-                batches.saturating_sub(before.0)
+                batches.saturating_sub(before.0),
+                frame::local_hits()
             );
         }
         if released > 0 && trace_s896() {

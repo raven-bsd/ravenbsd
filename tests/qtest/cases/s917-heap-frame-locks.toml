@@ -23,7 +23,7 @@ expect_exit = "success"
 
 # R01: growth never runs under the outer heap lock and the successful fast path reads no frame.
 [[expect]]
-regex = '^s917: grow outer-locked=0 fast-reads=0 grow-calls=\d+ map-cycles=\d+$'
+regex = '^s917: grow outer-locked=0 fast-reads=0 grow-calls=\d+ map-cycles=\d+ wait-cycles=\d+$'
 unordered = true
 
 [[expect]]

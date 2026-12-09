@@ -58,6 +58,49 @@ const HIGH_WATERMARK: usize = 48;
 const REFILL_BATCH: usize = 32;
 /// Frames pushed to the buddy per drain.
 const DRAIN_BATCH: usize = 32;
+/// Frames in one CPU's local allocation magazine.
+const LOCAL_CAP: usize = 16;
+
+/// A per-CPU allocation magazine that a hit serves without the global allocator lock.
+struct LocalCache {
+    frames: [u64; LOCAL_CAP],
+    len: usize,
+    hits: u64,
+    misses: u64,
+    refills: u64,
+}
+
+impl LocalCache {
+    const fn new() -> Self {
+        Self {
+            frames: [0; LOCAL_CAP],
+            len: 0,
+            hits: 0,
+            misses: 0,
+            refills: 0,
+        }
+    }
+
+    fn push(&mut self, frame: u64) -> bool {
+        if self.len == LOCAL_CAP {
+            return false;
+        }
+        self.frames[self.len] = frame;
+        self.len = self.len.saturating_add(1);
+        true
+    }
+
+    fn pop(&mut self) -> Option<u64> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len = self.len.saturating_sub(1);
+        self.frames.get(self.len).copied()
+    }
+}
+
+/// Local magazines, one per possible CPU. The allocator lock is taken only by a refill.
+static LOCAL: [SpinMutex<LocalCache>; NCPUS] = [const { SpinMutex::new(LocalCache::new()) }; NCPUS];
 
 type Buddy<'a> = BuddyAllocator<'a, ORDERS, NoPager>;
 type Cache = FrameCache<NCPUS, CACHE_CAP, REMOTE_CAP>;
@@ -277,6 +320,16 @@ pub fn init(hhdm_offset: u64, map: &[MemoryRegion]) -> Result<FrameStats, FrameI
 /// Enable or disable the per-CPU frame magazines (`frames_percpu=off` disables them).
 pub fn set_percpu_enabled(enabled: bool) {
     PERCPU_ENABLED.store(enabled, Ordering::Release);
+    // Drain the local allocation magazines first; the lock order everywhere is local -> allocator.
+    for magazine in &LOCAL {
+        let mut local = magazine.lock();
+        let mut state = ALLOCATOR.lock();
+        if let Some(state) = state.as_mut() {
+            while let Some(frame) = local.pop() {
+                let _ = state.buddy.free(frame, 0);
+            }
+        }
+    }
     let mut state = ALLOCATOR.lock();
     if let Some(state) = state.as_mut() {
         // Drain anything already cached so the disabled path starts from the buddy.
@@ -288,7 +341,46 @@ pub fn set_percpu_enabled(enabled: bool) {
 }
 
 /// Allocate one frame.
+///
+/// A local-magazine hit is served without the global allocator lock; a miss refills one bounded
+/// batch from the per-CPU cache under that lock (FreeBSD `uma_zalloc_arg`/`cache_alloc_item`).
 pub fn alloc_frame() -> Option<PhysAddr> {
+    if PERCPU_ENABLED.load(Ordering::Acquire) {
+        let cpu = crate::sched::smp::percpu::this_cpu();
+        if let Some(magazine) = LOCAL.get(cpu) {
+            let mut local = magazine.lock();
+            if let Some(number) = local.pop() {
+                local.hits = local.hits.saturating_add(1);
+                return number.checked_mul(PAGE_SIZE).map(PhysAddr);
+            }
+            local.misses = local.misses.saturating_add(1);
+            let mut state = ALLOCATOR.lock();
+            let Some(state) = state.as_mut() else {
+                return None;
+            };
+            if state.percpu {
+                let mut filled = 0usize;
+                while filled < LOCAL_CAP {
+                    match state.cache.alloc(&mut state.buddy, cpu) {
+                        Ok(number) => {
+                            if !local.push(number) {
+                                let _ = state.cache.free(&mut state.buddy, cpu, number);
+                                break;
+                            }
+                            filled = filled.saturating_add(1);
+                        }
+                        Err(_) => break,
+                    }
+                }
+                local.refills = local.refills.saturating_add(1);
+                if let Some(number) = local.pop() {
+                    local.hits = local.hits.saturating_add(1);
+                    return number.checked_mul(PAGE_SIZE).map(PhysAddr);
+                }
+                return None;
+            }
+        }
+    }
     let mut state = ALLOCATOR.lock();
     let state = state.as_mut()?;
     let frame = if state.percpu {
@@ -298,6 +390,27 @@ pub fn alloc_frame() -> Option<PhysAddr> {
         state.buddy.alloc(0).ok()?
     };
     frame.checked_mul(PAGE_SIZE).map(PhysAddr)
+}
+
+/// Local-magazine counters `(hits, misses, refills, cached_frames)` across all CPUs.
+pub fn local_stats() -> (u64, u64, u64, usize) {
+    let mut hits = 0u64;
+    let mut misses = 0u64;
+    let mut refills = 0u64;
+    let mut cached = 0usize;
+    for magazine in &LOCAL {
+        let local = magazine.lock();
+        hits = hits.saturating_add(local.hits);
+        misses = misses.saturating_add(local.misses);
+        refills = refills.saturating_add(local.refills);
+        cached = cached.saturating_add(local.len);
+    }
+    (hits, misses, refills, cached)
+}
+
+/// Local-magazine allocation hits since boot.
+pub fn local_hits() -> u64 {
+    local_stats().0
 }
 
 /// Cycles from the boot-stable counter; used only to measure the batch lock window.
@@ -448,6 +561,34 @@ pub fn free_frame(phys: PhysAddr) -> Result<(), FreeError> {
     result
 }
 
+/// Free a bounded batch of frames under one global allocator lock.
+///
+/// Capture teardown owns whole frames and releases them together. The ownership and reserved
+/// checks still run per frame; only the lock acquisition is batched. Returns how many frames
+/// were freed.
+pub fn free_batch(frames: &[PhysAddr]) -> usize {
+    if frames.is_empty() {
+        return 0;
+    }
+    RELEASE_LOCKS.fetch_add(1, Ordering::AcqRel);
+    RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
+    let mut freed = 0usize;
+    let mut state = ALLOCATOR.lock();
+    let Some(state) = state.as_mut() else {
+        return 0;
+    };
+    for physical in frames {
+        if !physical.0.is_multiple_of(PAGE_SIZE) {
+            continue;
+        }
+        if state.free(physical.0 / PAGE_SIZE).is_ok() {
+            freed = freed.saturating_add(1);
+        }
+    }
+    RELEASE_FRAMES.fetch_add(freed as u64, Ordering::AcqRel);
+    freed
+}
+
 impl State {
     fn free(&mut self, frame: u64) -> Result<(), FreeError> {
         match self.buddy.state(frame) {
@@ -508,33 +649,40 @@ pub fn release_shared(phys: PhysAddr) {
 
 /// Current allocator statistics; zeros before initialisation.
 pub fn stats() -> FrameStats {
-    let state = ALLOCATOR.lock();
-    match state.as_ref() {
-        Some(state) => {
-            let buddy = state.buddy.stats();
-            let cached = state
-                .cache
-                .cached_total()
-                .saturating_add(state.cache.remote_total()) as u64;
-            let free = buddy.free.saturating_add(cached);
-            let accounted = buddy
-                .free
-                .saturating_add(buddy.reserved)
-                .saturating_add(cached);
-            FrameStats {
-                total_bytes: buddy.total.saturating_mul(PAGE_SIZE),
-                free_bytes: free.saturating_mul(PAGE_SIZE),
-                cached_bytes: cached.saturating_mul(PAGE_SIZE),
-                reserved_bytes: buddy.reserved.saturating_mul(PAGE_SIZE),
-                allocated_bytes: buddy
-                    .total
-                    .saturating_sub(accounted)
-                    .saturating_mul(PAGE_SIZE),
-                regions: state.usable_regions,
-                percpu: state.percpu,
-            }
-        }
-        None => FrameStats::default(),
+    let snapshot = {
+        let state = ALLOCATOR.lock();
+        state.as_ref().map(|state| {
+            (
+                state.buddy.stats(),
+                state
+                    .cache
+                    .cached_total()
+                    .saturating_add(state.cache.remote_total()),
+                state.usable_regions,
+                state.percpu,
+            )
+        })
+    };
+    let Some((buddy, cache_cached, regions, percpu)) = snapshot else {
+        return FrameStats::default();
+    };
+    let cached = cache_cached.saturating_add(local_stats().3) as u64;
+    let free = buddy.free.saturating_add(cached);
+    let accounted = buddy
+        .free
+        .saturating_add(buddy.reserved)
+        .saturating_add(cached);
+    FrameStats {
+        total_bytes: buddy.total.saturating_mul(PAGE_SIZE),
+        free_bytes: free.saturating_mul(PAGE_SIZE),
+        cached_bytes: cached.saturating_mul(PAGE_SIZE),
+        reserved_bytes: buddy.reserved.saturating_mul(PAGE_SIZE),
+        allocated_bytes: buddy
+            .total
+            .saturating_sub(accounted)
+            .saturating_mul(PAGE_SIZE),
+        regions,
+        percpu,
     }
 }
 
