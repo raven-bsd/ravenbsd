@@ -512,6 +512,7 @@ static S36_TIMEOUTCHECK: AtomicBool = AtomicBool::new(false);
 )]
 pub fn configure_gates(cmdline: &CmdLine) {
     S36_TIMEOUTCHECK.store(cmdline.get("s36-timeoutcheck").is_some(), Ordering::Release);
+    configure_wait_evidence(cmdline);
 }
 
 /// Live process ids. The weak references never keep a process alive; teardown removes its entry,
@@ -1484,6 +1485,37 @@ fn object_bytes(object: &Arc<handle::MemObject>, offset: u64, len: u64) -> Resul
     })
 }
 
+/// Process-local S911 wait-scope evidence counters, keyed by pid.
+///
+/// Kept out of `Process`: the struct is already at its 1536-byte create-path budget. The map is
+/// touched only when `s911-waitcheck` enabled the evidence, so the default kernel pays one
+/// relaxed atomic load and nothing else.
+#[derive(Clone, Copy, Default)]
+struct WaitProbe {
+    /// Candidate-list allocations made by this process's waits and signals.
+    allocations: u32,
+    /// Process entries examined by this process's waits and signals.
+    examined: u32,
+    /// Session members examined when this process exited.
+    release: u32,
+    /// Children examined while reparenting this process's children.
+    reparent: u32,
+}
+
+/// S911 evidence counters by pid.
+static WAIT_PROBES: Mutex<BTreeMap<u64, WaitProbe>> = Mutex::new(BTreeMap::new());
+/// True when `s911-waitcheck` enabled the S911 exit counters.
+static S911_EVIDENCE: AtomicBool = AtomicBool::new(false);
+
+/// Update the probe counters of `pid`; a no-op unless the S911 evidence flag is set.
+fn update_wait_probe(pid: u64, update: impl FnOnce(&mut WaitProbe)) {
+    if !S911_EVIDENCE.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut probes = WAIT_PROBES.lock();
+    update(probes.entry(pid).or_default());
+}
+
 pub struct Process {
     /// Process id (PID 1 for the first process).
     pub id: u64,
@@ -1846,6 +1878,23 @@ pub fn live_totals() -> (usize, u32) {
 )]
 pub fn zombie_count() -> usize {
     ZOMBIES.lock().len()
+}
+
+/// Enable the S911 wait-scope exit counters (`s911-waitcheck` on the command line).
+fn configure_wait_evidence(cmdline: &CmdLine) {
+    S911_EVIDENCE.store(cmdline.get("s911-waitcheck").is_some(), Ordering::Release);
+}
+
+/// Print the process-local wait/reparent/release counters at exit (S911 evidence).
+fn wait_evidence(process: &Process) {
+    if !S911_EVIDENCE.load(Ordering::Relaxed) {
+        return;
+    }
+    let probe = WAIT_PROBES.lock().remove(&process.id).unwrap_or_default();
+    kprintln!(
+        "s911: exit pid={} allocations={} examined={} release={} reparent={}",
+        process.id, probe.allocations, probe.examined, probe.release, probe.reparent
+    );
 }
 
 /// Live waiters on the process-owned queues (S36 timeout-retention diagnostic).
@@ -2250,8 +2299,12 @@ pub fn deliver_signal_info(
 
 /// Deliver one signal to every live process in `pgid`.
 pub fn signal_group(pgid: u64, signo: u32, sender: u64) -> usize {
+    let all = processes();
+    if let Some(caller) = lookup_pid(sender) {
+        caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
+    }
     let mut count = 0usize;
-    for process in processes() {
+    for process in all {
         if *process.state.lock() == ProcessState::Exited {
             continue;
         }
@@ -2297,6 +2350,28 @@ impl Process {
     /// Store the POSIX nice value; callers clamp it with [`priority::clamp_nice`].
     pub fn set_nice(&self, nice: i32) {
         self.nice.store(nice, Ordering::Release);
+    }
+
+    /// Record the candidate-list allocations and entries one wait or signal examined.
+    pub fn note_wait_scan(&self, allocations: u32, examined: u32) {
+        update_wait_probe(self.id, |probe| {
+            probe.allocations = probe.allocations.saturating_add(allocations);
+            probe.examined = probe.examined.saturating_add(examined);
+        });
+    }
+
+    /// Record how many session members the exit path examined.
+    pub fn note_release_examined(&self, examined: u32) {
+        update_wait_probe(self.id, |probe| {
+            probe.release = probe.release.saturating_add(examined);
+        });
+    }
+
+    /// Record how many children the reparent walk examined.
+    pub fn note_reparent_examined(&self, examined: u32) {
+        update_wait_probe(self.id, |probe| {
+            probe.reparent = probe.reparent.saturating_add(examined);
+        });
     }
 
     /// Account for one new thread.
@@ -2854,7 +2929,9 @@ pub fn reparent_children(parent: &Process) -> usize {
         return 0;
     }
     let mut count = 0usize;
-    for child in processes() {
+    let all = processes();
+    let examined = all.len();
+    for child in all {
         if child.id == parent.id {
             continue;
         }
@@ -2871,7 +2948,7 @@ pub fn reparent_children(parent: &Process) -> usize {
             init.child_waiters.wake_all();
         }
     }
-    count
+    examined
 }
 
 /// Wake a parent waiting for a child event and optionally queue `SIGCHLD`.
@@ -4413,7 +4490,7 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     if s194_trace() {
         kprintln!("s194: after-quiesce pid={}", process.id);
     }
-    reparent_children(process);
+    let reparent_examined = reparent_children(process);
     if s194_trace() {
         kprintln!("s194: after-reparent pid={}", process.id);
     }
@@ -4437,9 +4514,11 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
         kprintln!("s194: before-teardown pid={}", process.id);
     }
     drop(irq);
+    process.note_reparent_examined(u32::try_from(reparent_examined).unwrap_or(u32::MAX));
     teardown(process, code, own_context);
     let sid = process.ids.lock().sid;
     crate::process::session::release(sid, process.id);
+    wait_evidence(process);
     // FreeBSD `exit1` notifies the parent only after `vmspace_exit` and the descriptor release.
     // Publishing the exit first would let the parent start its own teardown while this process
     // is still releasing its address space and handle table, and the two teardowns would contend
@@ -4740,7 +4819,9 @@ const _: () = {
     // slot bitmap takes it to 2568 and enlarges the create frame towards the guard. FreeBSD
     // keeps this state in the heap-allocated `struct proc` (`proc_alloc`), so pin the bound at
     // compile time as well as in the spawn-loop qtest.
-    assert!(core::mem::size_of::<Process>() <= 1536);
+    const _: () = {
+        assert!(core::mem::size_of::<Process>() <= 1536);
+    };
 };
 
 #[cfg(test)]

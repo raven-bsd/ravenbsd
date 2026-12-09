@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S911: direct PID lookup and scoped child/group/session waits.
+#
+# A farm process keeps 16 unrelated idle grandchildren alive in its own session, so the global
+# process count stays well above the expected counts. Each role runs in its own session.
+# R01/R02: P_PID examines one entry with zero candidate-list allocations; P_ALL and P_PGID
+# examine only the caller's two children; the group signal resolves only the three members of
+# the caller's group.
+# R03: the session release examines only the two members of the caller's session and the
+# reparent walk examines only the caller's two children; zombies and group delivery stay correct.
+
+name = "s911-process-waits"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s911-process-waits/build.sh"]
+initfs = "build/fixtures/s911-process-waits/s911-process-waits.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s911-waitcheck=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s911: pid ok$'
+
+[[expect]]
+regex = '^s911: exit pid=\d+ allocations=0 examined=1 release=1 reparent=0$'
+
+[[expect]]
+regex = '^s911: all ok$'
+
+[[expect]]
+regex = '^s911: exit pid=\d+ allocations=2 examined=4 release=1 reparent=0$'
+
+[[expect]]
+regex = '^s911: group ok$'
+
+[[expect]]
+regex = '^s911: exit pid=\d+ allocations=2 examined=4 release=1 reparent=0$'
+
+[[expect]]
+regex = '^s911: signal ok$'
+
+[[expect]]
+regex = '^s911: exit pid=\d+ allocations=3 examined=7 release=1 reparent=0$'
+
+[[expect]]
+regex = '^s911: session ok$'
+
+[[expect]]
+regex = '^s911: exit pid=\d+ allocations=0 examined=0 release=2 reparent=1$'
+
+[[expect]]
+regex = '^s911: reparent ok$'
+
+[[expect]]
+regex = '^s911: exit pid=\d+ allocations=0 examined=0 release=3 reparent=2$'
+
+[[expect]]
+regex = '^s911: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s911: failed'

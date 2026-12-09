@@ -115,6 +115,9 @@ pub fn release(sid: u64, exiting: u64) {
             })
             .collect()
     };
+    if let Some(process) = super::lookup_pid(exiting) {
+        process.note_release_examined(u32::try_from(holders.len()).unwrap_or(u32::MAX));
+    }
     if keep_for_survivor(sid, exiting, &holders) {
         return;
     }

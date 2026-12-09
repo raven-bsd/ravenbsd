@@ -1486,6 +1486,7 @@ fn children_for(caller: &Arc<Process>, idtype: u32, id: i32) -> Result<Vec<Arc<P
     match idtype {
         P_PID => {
             let pid = u64::try_from(id).map_err(|_| Errno::ECHILD)?;
+            caller.note_wait_scan(1, 1);
             let child = process::lookup_pid(pid).ok_or(Errno::ECHILD)?;
             if child.ids.lock().ppid != caller.id {
                 return Err(Errno::ECHILD);
@@ -1498,7 +1499,9 @@ fn children_for(caller: &Arc<Process>, idtype: u32, id: i32) -> Result<Vec<Arc<P
             } else {
                 u64::try_from(id).map_err(|_| Errno::EINVAL)?
             };
-            Ok(process::processes()
+            let all = process::processes();
+            caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
+            Ok(all
                 .into_iter()
                 .filter(|child| {
                     let ids = *child.ids.lock();
@@ -1506,10 +1509,14 @@ fn children_for(caller: &Arc<Process>, idtype: u32, id: i32) -> Result<Vec<Arc<P
                 })
                 .collect())
         }
-        P_ALL => Ok(process::processes()
-            .into_iter()
-            .filter(|child| child.ids.lock().ppid == caller.id)
-            .collect()),
+        P_ALL => {
+            let all = process::processes();
+            caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
+            Ok(all
+                .into_iter()
+                .filter(|child| child.ids.lock().ppid == caller.id)
+                .collect())
+        }
         _ => Err(Errno::EINVAL),
     }
 }
@@ -1869,8 +1876,9 @@ fn resolve_targets(caller: &Arc<Process>, target: i32) -> Result<Vec<Arc<Process
         } else {
             u64::from(target.unsigned_abs())
         };
-        process::processes()
-            .into_iter()
+        let all = process::processes();
+        caller.note_wait_scan(1, u32::try_from(all.len()).unwrap_or(u32::MAX));
+        all.into_iter()
             .filter(|process| {
                 process.ids.lock().pgid == group && *process.state.lock() != ProcessState::Exited
             })
