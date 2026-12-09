@@ -400,6 +400,7 @@ fn env_retention_noop_does_not_copy_or_publish() {
 
     set(&fake, &mut state, names[0].as_bytes(), b"0", false).expect("overwrite=0");
     set(&fake, &mut state, names[0].as_bytes(), b"0", true).expect("identical value");
+    unset(&fake, &mut state, b"MISSING").expect("remove missing name");
 
     assert_eq!(
         fake.published.load(Ordering::Acquire),
@@ -409,6 +410,16 @@ fn env_retention_noop_does_not_copy_or_publish() {
     assert_eq!(fake.released().len(), released, "a no-op released an array");
     assert_eq!(live_blocks(), live, "a no-op retained an allocation");
     assert_eq!(get_with(&fake, names[0].as_bytes()), Some(b"0".as_slice()));
+}
+
+#[test]
+fn env_retention_clear_empty_does_not_publish() {
+    let fake = FakeEnv::new();
+    let mut state = EnvState::new();
+    let published = fake.published.load(Ordering::Acquire);
+    clear(&fake, &mut state).expect("empty clear");
+    assert_eq!(fake.published.load(Ordering::Acquire), published);
+    assert!(fake.released().is_empty());
 }
 
 #[test]
