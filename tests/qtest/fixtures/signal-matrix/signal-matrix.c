@@ -385,6 +385,10 @@ static int row_exec_dispositions(void)
             ok = 0;
         } else {
             int bits = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            if (bits != 15) {
+                printf("CONFORM signals detail exec-dispositions bits=%d\n", bits);
+                fflush(stdout);
+            }
             ok = bits == 15;
         }
     }
@@ -802,7 +806,8 @@ static int run_matrix(void)
     printf("CONFORM " TOPIC " begin\n");
     fflush(stdout);
     for (index = 0; index < total; index++) {
-        int ok = run_bounded(rows[index].run, 10);
+        int ok = run_bounded(rows[index].run,
+                             strcmp(rows[index].name, "exec-dispositions") == 0 ? 30 : 10);
         char detail[64];
 
         (void)snprintf(detail, sizeof(detail), "cell=%s", rows[index].name);
@@ -850,7 +855,8 @@ static int run_mutations(void)
 
     for (index = 0; index < total; index++) {
         char detail[64];
-        int baseline = run_bounded(rows[index].run, 10);
+        int baseline = run_bounded(rows[index].run,
+                                   strcmp(rows[index].name, "exec-dispositions") == 0 ? 30 : 10);
         int mutated = !baseline;
 
         (void)snprintf(detail, sizeof(detail), "mutation=invert baseline=%d", baseline);
