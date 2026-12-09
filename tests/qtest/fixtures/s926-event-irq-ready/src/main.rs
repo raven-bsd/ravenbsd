@@ -241,7 +241,9 @@ fn partial_copy() -> Result<(), &'static str> {
     nanosleep(PAST_EXPIRY_NS).map_err(|_| "partial sleep")?;
     let base = map_anonymous(2 * PAGE).map_err(|_| "partial map")?;
     unmap(Handle::SELF_PROC, base.saturating_add(PAGE), PAGE).map_err(|_| "partial unmap")?;
-    let address = base.saturating_add(PAGE).saturating_sub(size_of::<EvqEvent>());
+    let address = base
+        .saturating_add(PAGE)
+        .saturating_sub(size_of::<EvqEvent>());
     if evq_wait_raw(queue.handle(), address, 2, WAKE_TIMEOUT_NS) != Err(Errno::EFAULT) {
         return Err("partial copyout did not fault");
     }
