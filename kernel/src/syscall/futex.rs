@@ -251,7 +251,7 @@ fn wait(
     let record = take_thread_record(&thread);
     record.link.reset(space, key);
     record.canceled.store(false, Ordering::Release);
-    register(&record);
+    register(Arc::clone(&record));
 
     let link = Arc::clone(&record.link);
     let queue = bucket(space, key);
@@ -305,7 +305,7 @@ enum WaitSlot {
 }
 
 /// Publish a live wait for completion, exit and teardown.
-fn register(wait: &Arc<FutexWait>) {
+fn register(wait: Arc<FutexWait>) {
     wait.registered.store(true, Ordering::Release);
 }
 

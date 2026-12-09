@@ -17,7 +17,9 @@ use crate::sched::thread;
 fn new_thread(id: u64) -> Arc<Thread> {
     Arc::new(thread::Thread::new(
         id,
-        Arc::new(Process::new(process::current().map_or(1, |process| process.id))),
+        Arc::new(Process::new(
+            process::current().map_or(1, |process| process.id),
+        )),
     ))
 }
 
@@ -40,7 +42,7 @@ fn completion_reaches_the_published_record() {
     let owner = new_thread(17);
     let record = take_thread_record(&owner);
     assert!(take_thread(owner.id).is_none());
-    register(&record);
+    register(Arc::clone(&record));
     let found = take_thread(owner.id).expect("registered record is found by thread id");
     assert!(Arc::ptr_eq(&record, &found));
     let _ = unlink_record(owner.id, false);
@@ -66,7 +68,7 @@ fn waiters_len_counts_registered_records_only() {
     let owner = new_thread(41);
     let record = take_thread_record(&owner);
     let base = waiters_len();
-    register(&record);
+    register(Arc::clone(&record));
     assert_eq!(waiters_len(), base + 1);
     let _ = unlink_record(owner.id, false);
     assert_eq!(waiters_len(), base);
