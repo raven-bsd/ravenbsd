@@ -74,10 +74,10 @@ check_dynamic() {
 }
 
 check_dynamic brush "build/$arch/brush"
-check_dynamic ls "build/$arch/uutils/ls"
-check_dynamic cat "build/$arch/uutils/cat"
-check_dynamic date "build/$arch/uutils/date"
-check_dynamic hostname "build/$arch/uutils/hostname"
+for binary in "build/$arch"/uutils/*; do
+    [ -f "$binary" ] || continue
+    check_dynamic "uutils/$(basename "$binary")" "$binary"
+done
 
 for staged in "build/$arch/libc.so.1" "build/$arch/ld-elf.so.1"; do
     if [ ! -f "$staged" ]; then
