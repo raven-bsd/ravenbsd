@@ -226,6 +226,107 @@ fn store_after_clean_marks_dirty() {
     assert_eq!(object.dirty_pages(), 1);
 }
 
+/// S914-R01: a delayed waiter on a failed writeback observes that failure even when a successful
+/// retry starts and completes before the waiter resumes.
+#[test]
+fn delayed_waiter_observes_the_failed_generation_not_the_retry() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(first) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    // A second caller finds that writeback in flight and joins the exact generation.
+    let PageOutJoin::Joined(joined) = object.join_page_out(0) else {
+        panic!("an in-flight writeback must be joinable");
+    };
+    assert_eq!(joined, first);
+    assert_eq!(object.observe_page_out(0, joined), None);
+    // The joined generation fails; the owner starts a successful retry before the waiter runs.
+    assert!(object.page_out_fail(0, first));
+    let PageOut::Send(retry) = object.begin_page_out(0) else {
+        panic!("a failed writeback must be retryable");
+    };
+    assert!(object.page_out_done(0, retry));
+    assert_eq!(object.state(0), Some(PageState::Present));
+    assert_eq!(
+        object.observe_page_out(0, joined),
+        Some(true),
+        "the delayed waiter must observe its own failed generation, not the retry"
+    );
+}
+
+/// S914-R02: a delayed waiter on a successful writeback is not failed by a later retry that it
+/// did not join.
+#[test]
+fn delayed_waiter_on_success_is_not_failed_by_a_later_retry() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(first) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    let PageOutJoin::Joined(joined) = object.join_page_out(0) else {
+        panic!("an in-flight writeback must be joinable");
+    };
+    assert!(object.page_out_done(0, first));
+    // A store re-dirties the page; a retry the waiter did not join fails before it runs.
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(retry) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a retry");
+    };
+    assert!(object.page_out_fail(0, retry));
+    assert_eq!(object.state(0), Some(PageState::Dirty));
+    assert_eq!(
+        object.observe_page_out(0, joined),
+        Some(false),
+        "a newer failure must not fail a waiter that joined an earlier success"
+    );
+}
+
+/// S914-R03: an abandoned join is not retained for a waiter that will never observe it.
+#[test]
+fn abandoned_join_is_not_retained() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(first) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    let PageOutJoin::Joined(joined) = object.join_page_out(0) else {
+        panic!("an in-flight writeback must be joinable");
+    };
+    object.abandon_page_out(0, joined);
+    assert!(object.page_out_fail(0, first));
+    assert_eq!(
+        object.writeback_results(0),
+        0,
+        "a cancelled waiter must not retain the operation result"
+    );
+}
+
+/// S914-R03: a join that observes its result releases the retained entry.
+#[test]
+fn observed_result_is_released() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert!(object.supply(0));
+    assert!(object.mark_dirty(0));
+    let PageOut::Send(first) = object.begin_page_out(0) else {
+        panic!("a dirty page must start a writeback");
+    };
+    let PageOutJoin::Joined(joined) = object.join_page_out(0) else {
+        panic!("an in-flight writeback must be joinable");
+    };
+    assert!(object.page_out_fail(0, first));
+    assert_eq!(object.writeback_results(0), 1);
+    assert_eq!(object.observe_page_out(0, joined), Some(true));
+    assert_eq!(
+        object.writeback_results(0),
+        0,
+        "the retained result must be released once every joiner observed it"
+    );
+}
+
 #[test]
 fn present_object_is_eager() {
     let object = PagerObject::present(3).expect("object");

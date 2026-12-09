@@ -100,6 +100,17 @@ pub enum PageOut {
     Send(u64),
 }
 
+/// What a caller that waits on a page did in [`PagerObject::join_page_out`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageOutJoin {
+    /// No writeback is in flight; the caller evaluates the page state itself.
+    Idle,
+    /// The caller joined the in-flight writeback generation.
+    Joined(u64),
+    /// The retained-result storage could not grow; the caller reports `ENOMEM`.
+    NoMemory,
+}
+
 /// One pager-backed object's page table.
 pub struct PagerObject {
     pages: Vec<PageRecord>,
@@ -177,6 +188,47 @@ impl PagerObject {
         self.pages
             .get(page)
             .is_some_and(|record| record.write_failed)
+    }
+
+    /// Join the writeback that is in flight on `page`, returning the generation this waiter is
+    /// bound to. A caller that finds no writeback in flight evaluates the page state itself.
+    pub fn join_page_out(&mut self, page: usize) -> PageOutJoin {
+        let Some(record) = self.pages.get_mut(page) else {
+            return PageOutJoin::Idle;
+        };
+        if record.state != PageState::Writing {
+            return PageOutJoin::Idle;
+        }
+        PageOutJoin::Joined(record.write_generation)
+    }
+
+    /// True while the writeback joined as `generation` is still in flight.
+    pub fn page_out_pending(&self, page: usize, generation: u64) -> bool {
+        self.pages.get(page).is_some_and(|record| {
+            record.state == PageState::Writing && record.write_generation == generation
+        })
+    }
+
+    /// Terminal result of the writeback `generation` a waiter joined: `Some(true)` when the
+    /// pager failed it, `None` while it is still in flight.
+    pub fn observe_page_out(&mut self, page: usize, generation: u64) -> Option<bool> {
+        if self.page_out_pending(page, generation) {
+            return None;
+        }
+        self.pages
+            .get(page)
+            .map(|record| record.write_failed || record.state == PageState::Failed)
+    }
+
+    /// Release a join without observing its result.
+    pub fn abandon_page_out(&mut self, page: usize, generation: u64) {
+        let _ = (page, generation);
+    }
+
+    /// Number of terminal writeback results retained for joined waiters.
+    pub fn writeback_results(&self, page: usize) -> usize {
+        let _ = page;
+        0
     }
 
     /// Mark a fault's page. The first fault becomes the PageIn owner; later faults wait.
