@@ -121,6 +121,9 @@ fn cached_thread_id() -> Option<usize> {
 
 impl Platform for Hooks {
     fn thread_id(&self) -> usize {
+        if let Some(tid) = cached_thread_id() {
+            return tid;
+        }
         match raven_libc_sys::sys::thread_self() {
             Ok(tid) => tid as usize,
             Err(_) => {
