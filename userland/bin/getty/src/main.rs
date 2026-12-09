@@ -18,6 +18,7 @@ extern crate alloc;
 #[cfg(target_os = "none")]
 mod program {
     use alloc::string::String;
+    use core::sync::atomic::{AtomicBool, Ordering};
 
     use login::tty::{Console, PtyPair, forward_console_to_pty};
     use login::{
@@ -27,6 +28,7 @@ mod program {
     use raven_abi::types::Handle;
     use raven_getty::{Account, Session, SessionError, run_session};
     use raven_initfs::VerifiedInitfs;
+    use raven_proto_fs::{O_CREAT, O_TRUNC, O_WRONLY};
     use raven_rt::entry;
     use raven_rt::fs;
     use raven_rt::priority::{PRIO_PROCESS, setpriority};
@@ -37,6 +39,9 @@ mod program {
 
     /// Stack for the console-to-pty forwarder thread.
     const RELAY_STACK: usize = 16 * 1024;
+
+    /// Set once the console-session milestone has been published.
+    static CONSOLE_READY: AtomicBool = AtomicBool::new(false);
 
     /// Interactive priority for the console session.
     ///
@@ -256,6 +261,23 @@ mod program {
     /// The shell's stdout and stderr are the console, but a program that opens `/dev/tty`
     /// (OpenDoas) writes its prompt and diagnostics to the session terminal. The pty slave's
     /// output arrives on the master; getty owns the pair, so it forwards it to the console.
+    /// Publish the console-session milestone once.
+    ///
+    /// The first byte the session shell writes is its prompt (or a startup diagnostic); at that
+    /// point the expensive loader and profile work is behind us. `svcd` waits for this file
+    /// before it starts the optional services. A failed write is not fatal: `svcd` falls back to
+    /// its bounded deadline and still starts the background services.
+    fn publish_console_ready() {
+        if CONSOLE_READY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let flags = O_WRONLY | O_CREAT | O_TRUNC;
+        if let Ok(mut file) = fs::open(raven_getty::CONSOLE_READY_PATH, flags) {
+            let _ = file.write(b"1\n");
+            let _ = file.close();
+        }
+    }
+
     fn forward_pty_to_console(argument: usize) {
         let Ok(raw) = u32::try_from(argument) else {
             return;
@@ -275,6 +297,7 @@ mod program {
                     if console.write(chunk).is_err() {
                         return;
                     }
+                    publish_console_ready();
                 }
                 Err(raven_abi::errno::Errno::EAGAIN) => {
                     let _ = raven_rt::nanosleep(10_000_000);
