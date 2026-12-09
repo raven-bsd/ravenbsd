@@ -176,7 +176,7 @@ static int socket_row(void) {
     char second[3] = {0};
     int pair[2];
 
-    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) != 0) {
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, pair) != 0) {
         return fail("socketpair");
     }
     send_parts[0].iov_base = (void *)"abcdef";
