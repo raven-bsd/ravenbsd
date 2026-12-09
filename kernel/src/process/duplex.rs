@@ -705,34 +705,39 @@ impl StreamBuffer {
 const DATAGRAM_INLINE: usize = 256;
 
 /// One datagram payload, inline for the common path and heap-backed above [`DATAGRAM_INLINE`].
-enum DatagramData {
-    Inline {
-        bytes: [u8; DATAGRAM_INLINE],
-        len: usize,
-    },
-    Heap(Vec<u8>),
+struct DatagramData {
+    inline: [u8; DATAGRAM_INLINE],
+    len: usize,
+    spill: Option<Vec<u8>>,
 }
 
 impl DatagramData {
     fn from_user(source: UserSlice, total: usize) -> Result<Self, Errno> {
+        let mut inline = [0u8; DATAGRAM_INLINE];
         if total <= DATAGRAM_INLINE {
-            let mut bytes = [0u8; DATAGRAM_INLINE];
-            let inline = bytes.get_mut(..total).ok_or(Errno::EINVAL)?;
-            copy_from_user(inline, source)?;
-            Ok(Self::Inline { bytes, len: total })
-        } else {
-            let mut data = Vec::new();
-            data.try_reserve_exact(total).map_err(|_| Errno::ENOMEM)?;
-            data.resize(total, 0);
-            copy_from_user(&mut data, source)?;
-            Ok(Self::Heap(data))
+            let bytes = inline.get_mut(..total).ok_or(Errno::EINVAL)?;
+            copy_from_user(bytes, source)?;
+            return Ok(Self {
+                inline,
+                len: total,
+                spill: None,
+            });
         }
+        let mut spill = Vec::new();
+        spill.try_reserve_exact(total).map_err(|_| Errno::ENOMEM)?;
+        spill.resize(total, 0);
+        copy_from_user(&mut spill, source)?;
+        Ok(Self {
+            inline,
+            len: 0,
+            spill: Some(spill),
+        })
     }
 
     fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Inline { bytes, len } => bytes.get(..*len).unwrap_or(&[]),
-            Self::Heap(data) => data,
+        match &self.spill {
+            Some(data) => data,
+            None => self.inline.get(..self.len).unwrap_or(&[]),
         }
     }
 

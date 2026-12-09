@@ -250,12 +250,10 @@ fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
                 u64::try_from(record_size).map_err(|_| Errno::EINVAL)?,
             )?;
             event::note_copy(record_size);
-            // SAFETY: `staged[index]` is a live `repr(C)` value and `slot` covers its bytes.
+            let record = staged.get(index).ok_or(Errno::EINVAL)?;
+            // SAFETY: `record` is a live `repr(C)` value and `slot` covers its bytes.
             let source = unsafe {
-                core::slice::from_raw_parts(
-                    core::ptr::addr_of!(staged[index]).cast::<u8>(),
-                    record_size,
-                )
+                core::slice::from_raw_parts((record as *const EvqEvent).cast::<u8>(), record_size)
             };
             copy_to_user(slot, source)?;
             consume_source(&process, Handle(item.key));

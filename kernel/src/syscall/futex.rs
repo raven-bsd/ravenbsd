@@ -319,9 +319,7 @@ fn find_record(thread_id: u64) -> Option<Arc<FutexWait>> {
     let start = record_slot(thread_id);
     for step in 0..MAX_THREADS {
         let index = start.wrapping_add(step) & (MAX_THREADS - 1);
-        let Some(slot_lock) = FUTEX_RECORDS.get(index) else {
-            return None;
-        };
+        let slot_lock = FUTEX_RECORDS.get(index)?;
         let slot = slot_lock.lock();
         match &*slot {
             WaitSlot::Empty => return None,
@@ -425,9 +423,7 @@ fn release_thread_record(thread_id: u64) {
 /// Take the published wait of `thread_id`, if it is still registered.
 fn take_thread(thread_id: u64) -> Option<Arc<FutexWait>> {
     let wait = find_record(thread_id)?;
-    wait.registered
-        .load(Ordering::Acquire)
-        .then_some(wait)
+    wait.registered.load(Ordering::Acquire).then_some(wait)
 }
 
 /// Unlink the waiter's exact current queue entry and drop its record.
@@ -481,10 +477,7 @@ pub fn remove_thread(thread_id: u64) {
 
 /// Non-blocking holder check for the metrics-thread census.
 pub fn try_contains_thread(thread_id: u64) -> Option<bool> {
-    Some(
-        find_record(thread_id)
-            .is_some_and(|wait| wait.registered.load(Ordering::Acquire)),
-    )
+    Some(find_record(thread_id).is_some_and(|wait| wait.registered.load(Ordering::Acquire)))
 }
 
 /// Wake and cancel every futex waiter owned by `process_id` (process teardown).
