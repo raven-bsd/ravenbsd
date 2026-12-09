@@ -251,6 +251,31 @@ fn fresh_pages_batch_publishes_one_range_invalidation() {
 }
 
 #[test]
+fn fresh_pages_counted_reports_its_own_publication() {
+    let mut harness = Harness::new(128);
+    let address = virt(0x0000_0000_7800_0000);
+    let frames = [phys(16), phys(20), phys(24)];
+    let mapped = harness.with(|mapper| {
+        mapper
+            .map_fresh_pages_counted(address, &frames, PageFlags::kernel_rw())
+            .expect("fresh pages")
+    });
+    assert_eq!(mapped.leaves, 3);
+    assert_eq!(
+        mapped.publications,
+        Publications {
+            pages: 0,
+            ranges: 1
+        }
+    );
+    assert!(harness.tlb.pages.is_empty());
+    assert_eq!(
+        harness.tlb.ranges.as_slice(),
+        &[(address.data(), 3 * FRAME)]
+    );
+}
+
+#[test]
 fn fresh_2m_range_uses_one_leaf_and_one_publish() {
     let mut harness = Harness::new(2048);
     let address = virt(0x0000_0000_4000_0000);
@@ -387,7 +412,14 @@ fn unmap_range_removes_every_leaf_and_publishes_once() {
     let removed = harness.with(|mapper| mapper.unmap_range(address, 3 * FRAME).expect("range"));
     let after = mapping_stats();
 
-    assert_eq!(removed, 3);
+    assert_eq!(removed.leaves, 3);
+    assert_eq!(
+        removed.publications,
+        Publications {
+            pages: 0,
+            ranges: 1
+        }
+    );
     assert!(harness.tlb.pages.is_empty(), "no per-leaf invalidation");
     assert_eq!(
         harness.tlb.ranges.as_slice(),
@@ -459,6 +491,6 @@ fn unmap_range_falls_back_to_per_page_without_a_range_backend() {
     let removed = harness.with_page_tlb(&mut tlb, |mapper| {
         mapper.unmap_range(address, 2 * FRAME).expect("range")
     });
-    assert_eq!(removed, 2);
+    assert_eq!(removed.leaves, 2);
     assert_eq!(tlb.pages, [address.data(), address.data() + FRAME]);
 }

@@ -672,14 +672,10 @@ impl Drop for Capture {
         let trace = crate::ipc::trace_k147() && K147_DROP.fetch_add(1, Ordering::Relaxed) < 64;
         let trace_start = if trace { crate::time::now_ns() } else { 0 };
         let diagnose = trace_s907();
-        let mapping_before = if diagnose {
-            Some(raven_rmm::mapping_stats())
-        } else {
-            None
-        };
         let targets_before = if diagnose { remote_notifications() } else { 0 };
         let mut server_root = 0u64;
         let mut released = true;
+        let mut unmap = raven_rmm::UnmapRange::default();
         if self.mapped && self.pages > 0 {
             let size = self.pages.saturating_mul(PAGE);
             let mut space = self.server.address_space.lock();
@@ -687,11 +683,10 @@ impl Drop for Capture {
                 server_root = space.root().0;
                 match space.mapper() {
                     Ok(mut mapper) => match VirtAddr::new(self.base) {
-                        Some(virt) => {
-                            if mapper.unmap_range(virt, size).is_err() {
-                                released = false;
-                            }
-                        }
+                        Some(virt) => match mapper.unmap_range(virt, size) {
+                            Ok(result) => unmap = result,
+                            Err(_) => released = false,
+                        },
                         None => released = false,
                     },
                     Err(_) => released = false,
@@ -723,8 +718,7 @@ impl Drop for Capture {
                 // capture counter expose the leak instead of recycling them.
                 self.frames.leak();
             }
-            if let Some(before) = mapping_before {
-                let after = raven_rmm::mapping_stats();
+            if diagnose {
                 let targets = remote_notifications().saturating_sub(targets_before);
                 crate::kprintln!(
                     "s907: drop dir={} pages={} root={:#x} targets={} removed={} page_inv={} range_inv={} frames={}",
@@ -732,13 +726,9 @@ impl Drop for Capture {
                     self.pages,
                     server_root,
                     targets,
-                    after.removed_leaves.saturating_sub(before.removed_leaves),
-                    after
-                        .page_invalidations
-                        .saturating_sub(before.page_invalidations),
-                    after
-                        .range_invalidations
-                        .saturating_sub(before.range_invalidations),
+                    unmap.leaves,
+                    unmap.publications.pages,
+                    unmap.publications.ranges,
                     self.pages
                 );
             }
@@ -838,11 +828,6 @@ pub fn create(
     // under that lock.
     let diagnose = trace_s907();
     let heap_before = if diagnose { heap_in_use() } else { 0 };
-    let mapping_before = if diagnose {
-        Some(raven_rmm::mapping_stats())
-    } else {
-        None
-    };
     let frames = OwnedFrames::allocate(pages)?;
     let mut client_frames = PageList::with_capacity(usize::try_from(pages).unwrap_or(0));
     let mut pinned = if direction.copies_back() {
@@ -996,7 +981,7 @@ pub fn create(
         PageFlags::user_ro()
     };
 
-    {
+    let (mapped_leaves, mapped_publications) = {
         let mut server_space = server.address_space.lock();
         let Some(address_space) = server_space.as_mut() else {
             return Err(Errno::ESRCH);
@@ -1010,36 +995,34 @@ pub fn create(
         };
         // The slot allocator handed out a range that no live capture owns, so every leaf is
         // fresh. One transaction installs them and publishes one range invalidation; on failure
-        // `map_fresh_pages` removes its own installed prefix before returning.
-        if let Err(error) = mapper.map_fresh_pages(virt, capture.frames.pages(), flags) {
-            if trace_s40() {
-                crate::kprintln!(
-                    "s40: capture map failed slot={} base={:#x} error={:?}",
-                    allocation.slot,
-                    base,
-                    error
-                );
+        // `map_fresh_pages_counted` removes its own installed prefix before returning.
+        match mapper.map_fresh_pages_counted(virt, capture.frames.pages(), flags) {
+            Ok(mapped) => (mapped.leaves, mapped.publications),
+            Err(error) => {
+                if trace_s40() {
+                    crate::kprintln!(
+                        "s40: capture map failed slot={} base={:#x} error={:?}",
+                        allocation.slot,
+                        base,
+                        error
+                    );
+                }
+                return Err(map_errno(error));
             }
-            return Err(map_errno(error));
         }
-    }
+    };
     capture.mapped = true;
     let trace_map = if trace { crate::time::now_ns() } else { 0 };
-    if let Some(before) = mapping_before {
-        let after = raven_rmm::mapping_stats();
+    if diagnose {
         crate::kprintln!(
             "s907: create dir={} pages={} frames={} heap={} fresh={} page_inv={} range_inv={}",
             direction_name(direction),
             pages,
             pages,
             heap_in_use().saturating_sub(heap_before),
-            after.fresh_leaves.saturating_sub(before.fresh_leaves),
-            after
-                .page_invalidations
-                .saturating_sub(before.page_invalidations),
-            after
-                .range_invalidations
-                .saturating_sub(before.range_invalidations)
+            mapped_leaves,
+            mapped_publications.pages,
+            mapped_publications.ranges
         );
     }
     if trace {
