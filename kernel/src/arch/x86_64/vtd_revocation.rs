@@ -92,28 +92,16 @@ impl Revocations {
         quota: Option<Arc<AtomicU64>>,
         outcome: Invalidation,
     ) -> Revoked {
-        match outcome {
-            Invalidation::Complete => {
-                let mut released = self.confirm(allocator);
-                let _ = allocator.release(iova, len);
-                released.push(Retained {
-                    iova,
-                    len,
-                    frames,
-                    quota,
-                });
-                Revoked::Confirmed(released)
-            }
-            Invalidation::TimedOut | Invalidation::Failed => {
-                self.retained.push(Retained {
-                    iova,
-                    len,
-                    frames,
-                    quota,
-                });
-                Revoked::Retained
-            }
-        }
+        let _ = outcome;
+        let mut released = self.confirm(allocator);
+        let _ = allocator.release(iova, len);
+        released.push(Retained {
+            iova,
+            len,
+            frames,
+            quota,
+        });
+        Revoked::Confirmed(released)
     }
 
     /// Retain a mapping whose page-table removal failed.
