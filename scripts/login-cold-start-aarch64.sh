@@ -111,6 +111,7 @@ while [ "$sample" -le "$samples" ]; do
 import os
 import pty
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -140,6 +141,19 @@ master, slave = pty.openpty()
 log = open(log_path, "wb")
 proc = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
 os.close(slave)
+
+def stop(signum, frame):
+    # `timeout` sends SIGTERM to this driver; terminate QEMU here so it cannot keep the
+    # writable UFS image locked for the next sample.
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    os._exit(128 + signum)
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
 
 def read_until(pattern, timeout, fail_on_exit=False):
     deadline = time.monotonic() + timeout
