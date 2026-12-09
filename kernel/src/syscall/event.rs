@@ -273,7 +273,11 @@ fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
         if count >= max {
             break;
         }
-        ready = collect_ready(&queue, &process, (max - count).min(EVENT_STAGE_MAX));
+        ready = collect_ready(
+            &queue,
+            &process,
+            max.saturating_sub(count).min(EVENT_STAGE_MAX),
+        );
     }
     if small_paths_trace() {
         crate::kprintln!("s935-event: max={max} delivered={count} copies={copies}");

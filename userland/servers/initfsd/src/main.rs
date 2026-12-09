@@ -182,11 +182,10 @@ mod program {
                 }
                 let start = usize::try_from(data_offset).map_err(|_| Errno::EINVAL)?;
                 let length = usize::try_from(data_len).map_err(|_| Errno::EINVAL)?;
-                let read = raven_rt::sys::with_initfs_subrange(start, length, prot::READ, |data| {
+                raven_rt::sys::with_initfs_subrange(start, length, prot::READ, |data| {
                     model.read_file(index, offset, buffer, data)
                 })
-                .map_err(|_| Errno::EIO)?;
-                read
+                .map_err(|_| Errno::EIO)?
             }
         }
     }
