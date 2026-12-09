@@ -120,8 +120,8 @@ fn assign_and_publish(root: u64) -> u8 {
         publish_user_asid(0);
         return 0;
     }
-    let active = active_asids();
     let mut table = ASIDS.lock();
+    let active = active_asids();
     let assignment = table.assign(root, &active);
     if assignment.rolled {
         // Reclaiming an inactive ASID is safe only after every CPU dropped the old entries: the
@@ -141,7 +141,6 @@ fn assign_and_publish(root: u64) -> u8 {
             );
         }
     }
-    drop(table);
     publish_user_root(root);
     publish_user_asid(assignment.lease.asid);
     assignment.lease.asid
