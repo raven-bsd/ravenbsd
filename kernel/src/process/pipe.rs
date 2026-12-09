@@ -45,6 +45,12 @@ const WAIT_READ: u64 = 1;
 /// Wait-queue key for writers of one pipe.
 const WAIT_WRITE: u64 = 2;
 
+/// POSIX `PIPE_BUF`: writes of at most this many bytes are atomic.
+///
+/// Mirrors the user-visible `PIPE_BUF` in `libc/ravenlibc/include/limits.h` and the
+/// `libc-ravenbsd` constant; the ring is larger than this value, so an atomic write always fits.
+const PIPE_BUF: usize = 4096;
+
 /// Next pipe id (the wait-queue key space).
 static NEXT_PIPE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -364,10 +370,21 @@ pub fn read(end: &Arc<PipeEnd>, destination: UserSlice) -> Result<usize, Errno> 
         }
         let copied = first_take.saturating_add(second_take);
         state.ring.consume(copied);
+        let remaining = !state.ring.is_empty();
         end.pipe.record_hold(hold_start);
         drop(state);
+        // Every blocked writer can accept at least one byte after a read, so the donor's
+        // all-waiter wake on the write side is kept: a PIPE_BUF writer may need more than this
+        // read freed and must see every later drain.
         let woken = end.pipe.writers.wake_all();
         end.pipe.count_wakes(&end.pipe.metrics.space_wakes, woken);
+        // One reader is enough to make progress. If more data is still buffered, pass the wake
+        // to the next reader before returning so a small read cannot leave a reader blocked with
+        // data in the ring.
+        if remaining {
+            let woken = end.pipe.readers.wake(end.pipe.id, WAIT_READ, 1);
+            end.pipe.count_wakes(&end.pipe.metrics.data_wakes, woken);
+        }
         if pipe_metrics() {
             end.pipe.metrics.reads.fetch_add(1, Ordering::Relaxed);
         }
@@ -397,8 +414,16 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
             raise_sigpipe();
             return Err(Errno::EPIPE);
         }
+        // FreeBSD `pipe_write` and NetBSD `pipe_write`: a write of at most `PIPE_BUF` bytes waits
+        // for the whole block, so another writer cannot interleave inside it. A larger write may
+        // make partial progress with whatever space is available.
+        let needed = if total <= PIPE_BUF {
+            total.saturating_sub(done).max(1)
+        } else {
+            1
+        };
         let free = state.ring.free();
-        if free == 0 {
+        if free < needed {
             if end.nonblock {
                 return if done == 0 {
                     Err(Errno::EAGAIN)
@@ -407,12 +432,11 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
                 };
             }
             drop(state);
-            // Same predicate direction as the read side: wait while the ring is full and a
-            // reader may still drain it. A kick after a partial write reports the bytes already
-            // accepted rather than discarding them.
+            // A kick after a partial write reports the bytes already accepted rather than
+            // discarding them.
             if let Err(error) = wait(&end.pipe.writers, end.pipe.id, WAIT_WRITE, || {
                 let state = end.pipe.state.lock();
-                Ok(state.ring.free() == 0 && state.read_ends != 0)
+                Ok(state.ring.free() < needed && state.read_ends != 0)
             }) {
                 return if error == Errno::EINTR && done != 0 {
                     Ok(done)
@@ -444,7 +468,10 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
         state.ring.produce(copied);
         end.pipe.record_hold(hold_start);
         drop(state);
-        let woken = end.pipe.readers.wake_all();
+        // One reader can consume this chunk; if its buffer is smaller than the chunk, the read
+        // path passes the wake on while data remains. Waking every reader here would wake the
+        // ones that immediately block again.
+        let woken = end.pipe.readers.wake(end.pipe.id, WAIT_READ, 1);
         end.pipe.count_wakes(&end.pipe.metrics.data_wakes, woken);
         if pipe_metrics() {
             end.pipe.metrics.writes.fetch_add(1, Ordering::Relaxed);
