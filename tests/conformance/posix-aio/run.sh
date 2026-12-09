@@ -12,7 +12,4 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 
 cargo xtask libc-pack --arch x86_64
-exec python3 tests/conformance/harness/runner.py \
-    --topic tests/conformance/posix-aio \
-    --service posix-aio-conformance \
-    "$@"
+exec python3 tests/conformance/posix-aio/run.py "$@"
