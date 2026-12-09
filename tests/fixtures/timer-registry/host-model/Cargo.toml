@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Host model for the S938 timer registry. It compiles the production
+# `raven-libc/src/time/timer_registry.rs` module unchanged and drives it with a recording
+# backend, so rollback and exclusion are testable without the kernel backend.
+
+[workspace]
+
+[package]
+name = "raven-timer-registry-host-model"
+version = "0.1.0"
+description = "S938 timer registry host model."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+publish = false
+
+[lib]
+name = "raven_timer_registry_host_model"
+path = "src/lib.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-libc-abi = { path = "../../../../libc/ravenlibc/crates/raven-libc-abi" }
+raven-libc-time = { path = "../../../../libc/ravenlibc/crates/raven-libc-time" }

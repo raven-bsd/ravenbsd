@@ -270,6 +270,7 @@ mod time;
 mod timelocal;
 mod timer_create;
 mod timer_getoverrun;
+mod timer_registry;
 mod timezone;
 mod tzname;
 mod tzset;

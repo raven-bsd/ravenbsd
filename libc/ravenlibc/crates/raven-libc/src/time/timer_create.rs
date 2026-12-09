@@ -2,46 +2,35 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! POSIX per-process timers over the kernel `TIMER_CREATE`/`TIMER_SET` interfaces.
+//!
+//! The table, the kernel handles and the timer clocks live in [`Registry`], which excludes
+//! concurrent create/arm/disarm/delete/gettime calls. The kernel `TIMER_SET` takes a relative
+//! delay and has no realtime clock of its own, so every timer is a monotonic kernel timer while
+//! the clock chosen at `timer_create` is kept for the absolute-arm conversion.
 
-use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 
 use raven_abi::types::Handle;
 use raven_libc_abi::errno::{EINVAL, Errno};
+use raven_libc_abi::signal::SIGEV_NONE;
 use raven_libc_abi::structs::{Itimerspec, Sigevent, Timespec};
-use raven_libc_time::timer::{ITimerSpec, KernelOp, Notify, Now, TimerId, TimerTable};
+use raven_libc_abi::time::{CLOCK_MONOTONIC, CLOCK_REALTIME, TIMER_ABSTIME};
+use raven_libc_time::sys::ClockId;
+use raven_libc_time::timer::{ITimerSpec, Notify, Now};
 
-use super::ShellTime;
+use super::timer_registry::{Backend, Registry};
 
-const SIGEV_SIGNAL: i32 = 0;
-const SIGEV_NONE: i32 = 1;
-const SIGEV_THREAD: i32 = 2;
-const TIMER_ABSTIME: c_int = 1;
-const CLOCK_REALTIME: i32 = 0;
-const CLOCK_MONOTONIC: i32 = 1;
-
-struct TimerState {
-    table: TimerTable,
-    handles: alloc::vec::Vec<(u64, Handle)>,
+fn yield_cpu() {
+    let _ = raven_libc_sys::sys::yield_now();
 }
 
-struct Registry(UnsafeCell<Option<TimerState>>);
+static TIMERS: Registry = Registry::new(yield_cpu);
 
-// SAFETY: the shell is single-threaded until the timer thread support lands.
-unsafe impl Sync for Registry {}
+/// The shell's timer backend: kernel `TIMER_*` and the two clocks.
+struct KernelBackend;
 
-static TIMERS: Registry = Registry(UnsafeCell::new(None));
-
-fn state() -> &'static mut TimerState {
-    // SAFETY: single-threaded registry cell; first use initialises the table.
-    let slot = unsafe { &mut *TIMERS.0.get() };
-    if slot.is_none() {
-        *slot = Some(TimerState {
-            table: TimerTable::new(64),
-            handles: alloc::vec::Vec::new(),
-        });
-    }
-    slot.as_mut().expect("timer state initialised")
+fn sys_error(error: raven_abi::errno::Errno) -> Errno {
+    Errno(error.0 as u16)
 }
 
 fn to_ns(value: &Timespec) -> u64 {
@@ -53,21 +42,36 @@ fn to_ns(value: &Timespec) -> u64 {
         .saturating_add(value.tv_nsec.max(0) as u64)
 }
 
-fn now(clock: i32) -> Now {
-    let mono = raven_libc_time::clock::clock_gettime(&ShellTime, CLOCK_MONOTONIC)
-        .unwrap_or(Timespec::ZERO);
-    let clock_value =
-        raven_libc_time::clock::clock_gettime(&ShellTime, clock).unwrap_or(Timespec::ZERO);
-    Now {
-        clock: clock_value,
-        mono_ns: to_ns(&mono),
+fn clock_of(clock: ClockId) -> i32 {
+    match clock {
+        ClockId::Realtime => CLOCK_REALTIME,
+        ClockId::Monotonic => CLOCK_MONOTONIC,
     }
 }
 
-fn kernel_clock(clock: raven_libc_time::sys::ClockId) -> u32 {
-    match clock {
-        raven_libc_time::sys::ClockId::Realtime => CLOCK_REALTIME as u32,
-        raven_libc_time::sys::ClockId::Monotonic => CLOCK_MONOTONIC as u32,
+impl Backend for KernelBackend {
+    fn create(&self, _clock: ClockId) -> Result<Handle, Errno> {
+        // The kernel exposes one monotonic timer object; the timer's own clock is kept for the
+        // absolute-arm conversion (see `settime`).
+        raven_libc_sys::sys::timer_create(raven_abi::types::clock::MONOTONIC, 0).map_err(sys_error)
+    }
+
+    fn set(&self, handle: Handle, initial_ns: u64, interval_ns: u64) -> Result<(), Errno> {
+        raven_libc_sys::sys::timer_set(handle, initial_ns, interval_ns).map_err(sys_error)
+    }
+
+    fn close(&self, handle: Handle) -> Result<(), Errno> {
+        raven_libc_sys::sys::handle_close(handle).map_err(sys_error)
+    }
+
+    fn now(&self, clock: ClockId) -> Result<Now, Errno> {
+        let mono = raven_libc_time::clock::clock_gettime(&super::sys::ShellTime, CLOCK_MONOTONIC)?;
+        let clock_value =
+            raven_libc_time::clock::clock_gettime(&super::sys::ShellTime, clock_of(clock))?;
+        Ok(Now {
+            clock: clock_value,
+            mono_ns: to_ns(&mono),
+        })
     }
 }
 
@@ -80,31 +84,29 @@ fn decode(timer: *mut c_void) -> u64 {
     timer as usize as u64
 }
 
-fn handle_for(state: &TimerState, id: u64) -> Option<Handle> {
-    state
-        .handles
-        .iter()
-        .find(|(candidate, _)| *candidate == id)
-        .map(|(_, handle)| *handle)
+/// Decode the caller's notification request.
+///
+/// Only `SIGEV_NONE` needs no expiry delivery. The libc has no signal or thread delivery path
+/// for a POSIX timer, so every other mode, and the POSIX NULL default (`SIGEV_SIGNAL` with
+/// `SIGALRM`), is refused instead of reporting a working timer that never notifies.
+fn notify_from(event: *const Sigevent) -> Result<Notify, Errno> {
+    if event.is_null() {
+        return Err(Errno::from_generated(EINVAL));
+    }
+    // SAFETY: the caller passes a readable `struct sigevent`.
+    let bytes = unsafe { (*event).bytes };
+    let notify = (bytes.get(1).copied().unwrap_or(0) >> 32) as i32;
+    if notify == SIGEV_NONE {
+        Ok(Notify::None)
+    } else {
+        Err(Errno::from_generated(EINVAL))
+    }
 }
 
-fn notify_from(event: *const Sigevent) -> Notify {
-    if event.is_null() {
-        return Notify::Signal {
-            signo: 14,
-            value: 0,
-        };
-    }
-    // SAFETY: the caller's readable sigevent.
-    let bytes = unsafe { (*event).bytes };
-    let value = bytes.first().copied().unwrap_or(0) as i64;
-    let signo = bytes.get(1).copied().unwrap_or(0) as i32;
-    let notify = (bytes.get(1).copied().unwrap_or(0) >> 32) as i32;
-    match notify {
-        SIGEV_SIGNAL => Notify::Signal { signo, value },
-        SIGEV_THREAD => Notify::Thread,
-        SIGEV_NONE => Notify::None,
-        _ => Notify::None,
+fn spec_from(value: &Itimerspec) -> ITimerSpec {
+    ITimerSpec {
+        interval: value.it_interval,
+        value: value.it_value,
     }
 }
 
@@ -119,27 +121,18 @@ pub unsafe extern "C" fn timer_create(
     timer_id: *mut *mut c_void,
 ) -> c_int {
     if timer_id.is_null() {
-        return fail(Errno(EINVAL as u16));
+        return fail(Errno::from_generated(EINVAL));
     }
-    let notify = notify_from(event);
-    let state = state();
-    let (id, operation) = match state.table.create(clock_id, notify) {
-        Ok(value) => value,
+    let notify = match notify_from(event) {
+        Ok(notify) => notify,
         Err(error) => return fail(error),
     };
-    let KernelOp::Create { clock } = operation else {
-        return fail(Errno(EINVAL as u16));
+    let id = match TIMERS.create(&KernelBackend, clock_id, notify) {
+        Ok(id) => id,
+        Err(error) => return fail(error),
     };
-    let handle = match raven_libc_sys::sys::timer_create(kernel_clock(clock), 0) {
-        Ok(handle) => handle,
-        Err(error) => {
-            let _ = state.table.delete(id);
-            return fail(Errno(error.0 as u16));
-        }
-    };
-    state.handles.push((id.0, handle));
     // SAFETY: the caller's writable timer_t slot.
-    unsafe { *timer_id = id.0 as usize as *mut c_void };
+    unsafe { *timer_id = id as usize as *mut c_void };
     0
 }
 
@@ -149,25 +142,8 @@ pub unsafe extern "C" fn timer_create(
 /// `timer` is a timer_t returned by `timer_create`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn timer_delete(timer: *mut c_void) -> c_int {
-    let state = state();
-    let id = decode(timer);
-    let Some(index) = state
-        .handles
-        .iter()
-        .position(|(candidate, _)| *candidate == id)
-    else {
-        return fail(Errno(EINVAL as u16));
-    };
-    let handle = state.handles.get(index).map(|(_, handle)| *handle);
-    match state.table.delete(TimerId(id)) {
-        Ok(KernelOp::Close) => {
-            if let Some(handle) = handle {
-                let _ = raven_libc_sys::sys::handle_close(handle);
-            }
-            state.handles.remove(index);
-            0
-        }
-        Ok(_) => fail(Errno(EINVAL as u16)),
+    match TIMERS.delete(&KernelBackend, decode(timer)) {
+        Ok(()) => 0,
         Err(error) => fail(error),
     }
 }
@@ -175,7 +151,7 @@ pub unsafe extern "C" fn timer_delete(timer: *mut c_void) -> c_int {
 /// `timer_settime`.
 ///
 /// # Safety
-/// `new` is readable; `old` is NULL or writable.
+/// `new_value` is readable; `old_value` is NULL or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn timer_settime(
     timer: *mut c_void,
@@ -184,52 +160,29 @@ pub unsafe extern "C" fn timer_settime(
     old_value: *mut Itimerspec,
 ) -> c_int {
     if new_value.is_null() {
-        return fail(Errno(EINVAL as u16));
+        return fail(Errno::from_generated(EINVAL));
     }
-    let state = state();
-    let id = TimerId(decode(timer));
-    let Some(handle) = handle_for(state, id.0) else {
-        return fail(Errno(EINVAL as u16));
-    };
     // SAFETY: the caller's readable itimerspec.
     let new = unsafe { *new_value };
-    let spec = ITimerSpec {
-        interval: new.it_interval,
-        value: new.it_value,
+    let old = match TIMERS.settime(
+        &KernelBackend,
+        decode(timer),
+        flags & TIMER_ABSTIME != 0,
+        spec_from(&new),
+    ) {
+        Ok(old) => old,
+        Err(error) => return fail(error),
     };
-    let clock = if flags & TIMER_ABSTIME != 0 {
-        CLOCK_REALTIME
-    } else {
-        CLOCK_MONOTONIC
-    };
-    match state
-        .table
-        .settime(id, flags & TIMER_ABSTIME != 0, spec, now(clock))
-    {
-        Ok((old, operation)) => {
-            if let KernelOp::Set {
-                initial_ns,
-                interval_ns,
-            } = operation
-            {
-                if let Err(error) = raven_libc_sys::sys::timer_set(handle, initial_ns, interval_ns)
-                {
-                    return fail(Errno(error.0 as u16));
-                }
-            }
-            if !old_value.is_null() {
-                // SAFETY: the caller's writable itimerspec.
-                unsafe {
-                    *old_value = Itimerspec {
-                        it_interval: old.interval,
-                        it_value: old.value,
-                    };
-                }
-            }
-            0
+    if !old_value.is_null() {
+        // SAFETY: the caller's writable itimerspec.
+        unsafe {
+            *old_value = Itimerspec {
+                it_interval: old.interval,
+                it_value: old.value,
+            };
         }
-        Err(error) => fail(error),
     }
+    0
 }
 
 /// `timer_gettime`.
@@ -239,27 +192,20 @@ pub unsafe extern "C" fn timer_settime(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn timer_gettime(timer: *mut c_void, value: *mut Itimerspec) -> c_int {
     if value.is_null() {
-        return fail(Errno(EINVAL as u16));
+        return fail(Errno::from_generated(EINVAL));
     }
-    let state = state();
-    let id = TimerId(decode(timer));
-    if handle_for(state, id.0).is_none() {
-        return fail(Errno(EINVAL as u16));
+    let spec = match TIMERS.gettime(&KernelBackend, decode(timer)) {
+        Ok(spec) => spec,
+        Err(error) => return fail(error),
+    };
+    // SAFETY: the caller's writable itimerspec.
+    unsafe {
+        *value = Itimerspec {
+            it_interval: spec.interval,
+            it_value: spec.value,
+        };
     }
-    let now = now(CLOCK_MONOTONIC);
-    match state.table.gettime(id, now.mono_ns) {
-        Ok(spec) => {
-            // SAFETY: the caller's writable itimerspec.
-            unsafe {
-                *value = Itimerspec {
-                    it_interval: spec.interval,
-                    it_value: spec.value,
-                };
-            }
-            0
-        }
-        Err(error) => fail(error),
-    }
+    0
 }
 
 /// `timer_getoverrun` body.
@@ -267,10 +213,8 @@ pub unsafe extern "C" fn timer_gettime(timer: *mut c_void, value: *mut Itimerspe
 /// # Safety
 /// `timer` is a live timer_t.
 pub(crate) unsafe fn timer_getoverrun_impl(timer: *mut c_void) -> c_int {
-    let state = state();
-    let id = TimerId(decode(timer));
-    if handle_for(state, id.0).is_none() {
-        return fail(Errno(EINVAL as u16));
+    match TIMERS.getoverrun(decode(timer)) {
+        Ok(count) => i32::try_from(count).unwrap_or(i32::MAX),
+        Err(error) => fail(error),
     }
-    i32::try_from(state.table.getoverrun(id)).unwrap_or(i32::MAX)
 }
