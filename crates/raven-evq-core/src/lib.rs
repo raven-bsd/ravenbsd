@@ -15,6 +15,7 @@ extern crate alloc;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// A source is readable.
 pub const READABLE: u32 = 1;
@@ -30,6 +31,16 @@ pub const EDGE: u32 = 0x8000_0000;
 pub const EVENT_MASK: u32 = READABLE | WRITABLE | HUP | SIGNALED;
 /// Maximum registrations in one event queue.
 pub const MAX_REGISTRATIONS: usize = 4096;
+
+/// Activations that had to grow the ready-list storage. A growth is an allocation: `VecDeque`
+/// reallocates exactly when a push would exceed its capacity. Registration reserves the storage,
+/// so the IRQ-side activation path must never change this counter.
+static READY_GROWTHS: AtomicU64 = AtomicU64::new(0);
+
+/// Number of ready-list storage growths caused by activation since boot (S926 evidence).
+pub fn ready_growths() -> u64 {
+    READY_GROWTHS.load(Ordering::Relaxed)
+}
 
 /// A ready event returned to the kernel wrapper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,7 +188,11 @@ impl Queue {
             return false;
         }
         entry.queued = true;
+        let capacity = self.ready.capacity();
         self.ready.push_back(key);
+        if self.ready.capacity() != capacity {
+            READY_GROWTHS.fetch_add(1, Ordering::Relaxed);
+        }
         true
     }
 

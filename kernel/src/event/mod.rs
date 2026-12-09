@@ -398,6 +398,7 @@ pub(crate) struct WaitCounters {
     locks: u64,
     copies: u64,
     bytes: u64,
+    ready_growths: u64,
 }
 
 /// Snapshot of the close counters at the start of one close.
@@ -417,11 +418,21 @@ pub(crate) fn wait_counters() -> WaitCounters {
         locks: EVQ_LOOKUP_LOCKS.load(Ordering::Relaxed),
         copies: EVQ_COPIES.load(Ordering::Relaxed),
         bytes: EVQ_COPY_BYTES.load(Ordering::Relaxed),
+        ready_growths: evq_core::ready_growths(),
     }
 }
 
 /// Print the counters one `EVQ_WAIT` call added when `s916-eventcheck` is on.
 pub(crate) fn report_wait(process: u64, base: WaitCounters) {
+    // S926: a wait that blocks over a source transition spans the IRQ-side activation, so a
+    // non-zero ready-list growth here is an allocation under the queue lock on the IRQ path.
+    if s926_evidence() {
+        crate::kprintln!(
+            "s926: wait pid={} growth={}",
+            process,
+            evq_core::ready_growths().saturating_sub(base.ready_growths)
+        );
+    }
     if !s916_evidence() {
         return;
     }
@@ -934,6 +945,13 @@ fn s916_evidence() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "s916-eventcheck" || token.starts_with("s916-eventcheck="))
+}
+
+/// True when the S926 IRQ-side ready-list allocation counts are printed (`s926-eventcheck`).
+fn s926_evidence() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s926-eventcheck" || token.starts_with("s926-eventcheck="))
 }
 
 /// Upgraded queue snapshot.  Allocation-free: the timer-interrupt path must not allocate, and the

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S926 IRQ ready-list fixture. It drives the raw EVQ_*/TIMER_* ABI so the qtest
+# observes the first timer-IRQ activation, a simultaneous two-registration activation, a close
+# of queued memberships and the partial-copyout fault directly.
+[workspace]
+
+[package]
+name = "raven-s926-event-irq-ready"
+version = "0.1.0"
+description = "S926 IRQ ready-list fixture: allocation-free first activation, simultaneous activation, close and partial copyout."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s926-event-irq-ready-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

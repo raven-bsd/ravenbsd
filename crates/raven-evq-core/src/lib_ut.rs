@@ -6,6 +6,19 @@
 use super::*;
 
 #[test]
+fn first_activation_of_an_empty_ready_list_does_not_grow_storage() {
+    let mut queue = Queue::new();
+    assert_eq!(queue.add(7, SIGNALED, 1), Ok(()));
+    let before = ready_growths();
+    assert!(queue.activate(7));
+    let grown = ready_growths().saturating_sub(before);
+    assert_eq!(
+        grown, 0,
+        "first activation of an empty ready list grew (allocated) its storage {grown} time(s) on the IRQ path"
+    );
+}
+
+#[test]
 fn add_collects_level() {
     let mut queue = Queue::new();
     assert_eq!(queue.add(1, READABLE, 9), Ok(()));

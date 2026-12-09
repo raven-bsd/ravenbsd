@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S926: the event ready-list activation on the IRQ path is allocation-free.
+#
+# R01: a fresh queue's first activation is the timer interrupt firing while the waiter blocks;
+# the kernel prints `s926: wait growth=` for the wait and it must be zero.
+# R02: two registrations are activated before one wait drains both.
+# R03: a handle closed after the interrupt queued its membership delivers nothing, and the other
+# queued membership still delivers.
+# R04: a copyout fault keeps the first record, consumes only its one-shot source and leaves the
+# faulting record queued for the next wait.
+
+name = "s926-event-irq-ready"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s926-event-irq-ready/build.sh"]
+initfs = "build/fixtures/s926-event-irq-ready/s926-event-irq-ready.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s926-eventcheck=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+# R01: the measured wait spans the IRQ-side activation and grows no ready-list storage.
+[[expect]]
+regex = '^s926: wait pid=[0-9]+ growth=0$'
+unordered = true
+
+[[expect]]
+regex = '^s926: irq first ok$'
+unordered = true
+
+[[expect]]
+regex = '^s926: irq pair ok$'
+unordered = true
+
+[[expect]]
+regex = '^s926: irq close ok$'
+unordered = true
+
+[[expect]]
+regex = '^s926: irq partial ok$'
+unordered = true
+
+[[expect]]
+regex = '^s926: ok$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+# Any non-zero growth is an allocation on the IRQ-side activation path.
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s926: failed|^s926: wait pid=[0-9]+ growth=[1-9][0-9]*$'
