@@ -119,7 +119,12 @@ impl RelocApplier for NoApplier {
 }
 
 /// One reference object with a single search string at offset zero.
-fn reference_object(path: &[u8], rpath: Option<u32>, runpath: Option<u32>, strsz: usize) -> LoadedObject {
+fn reference_object(
+    path: &[u8],
+    rpath: Option<u32>,
+    runpath: Option<u32>,
+    strsz: usize,
+) -> LoadedObject {
     let mut names = [Name::empty(); MAX_NAMES];
     names[0] = Name::new(path).expect("path");
     LoadedObject {
@@ -188,8 +193,16 @@ fn reference_object(path: &[u8], rpath: Option<u32>, runpath: Option<u32>, strsz
     }
 }
 
-fn loader_with_object(text: &'static [u8], path: &[u8], rpath: Option<u32>) -> (Loader<SearchPlatform, SliceMem<'static>, NoApplier>, ObjId) {
-    let mut loader = Loader::new(SearchPlatform::new(), SliceMem::new(0x1000, text), NoApplier);
+fn loader_with_object(
+    text: &'static [u8],
+    path: &[u8],
+    rpath: Option<u32>,
+) -> (Loader<SearchPlatform, SliceMem<'static>, NoApplier>, ObjId) {
+    let mut loader = Loader::new(
+        SearchPlatform::new(),
+        SliceMem::new(0x1000, text),
+        NoApplier,
+    );
     loader.trust = true;
     let id = loader
         .insert(reference_object(path, rpath, None, text.len()))
@@ -215,6 +228,39 @@ fn origin_is_expanded_before_the_open() {
         .expect("search")
         .expect("found");
     assert_eq!(found.as_bytes(), b"/tmp/s944/lib/libtest.so");
+}
+
+#[test]
+fn search_returns_the_handle_it_opened() {
+    let (mut loader, id) = loader_with_object(SEARCH_TEXT, b"/present/ref.so", Some(0));
+    let (path, file) = loader
+        .search_open(b"libtest.so", Some(id))
+        .expect("search")
+        .expect("found");
+    assert_eq!(path.as_bytes(), b"/present/libtest.so");
+    assert_eq!(file.handle, 1);
+    assert_eq!(
+        loader.platform.opens,
+        vec![
+            b"/missing/libtest.so".to_vec(),
+            b"/present/libtest.so".to_vec(),
+        ]
+    );
+}
+
+#[test]
+fn secure_search_refuses_a_relative_name_before_opening() {
+    let mut loader = Loader::new(
+        SearchPlatform::new(),
+        SliceMem::new(0x1000, SEARCH_TEXT),
+        NoApplier,
+    );
+    loader.trust = false;
+    assert_eq!(
+        loader.find_library_for(b"./libtest.so", None),
+        Err(LoadError::SecurePath)
+    );
+    assert!(loader.platform.opens.is_empty());
 }
 
 #[test]
