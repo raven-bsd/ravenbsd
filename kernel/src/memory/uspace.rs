@@ -2049,17 +2049,26 @@ impl UserAddressSpace {
         let Some(first) = first else {
             return false;
         };
-        let first_mapping = &self.objects[first];
-        let last_mapping = &self.objects[last - 1];
+        let (Some(first_mapping), Some(last_mapping)) = (
+            self.objects.get(first),
+            self.objects.get(last.saturating_sub(1)),
+        ) else {
+            return false;
+        };
         let left = (first_mapping.start < start).then(|| ObjectMapping {
-            len: start - first_mapping.start,
+            len: start.saturating_sub(first_mapping.start),
             ..first_mapping.clone()
         });
         let right =
             (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| ObjectMapping {
                 start: end,
-                len: last_mapping.start.saturating_add(last_mapping.len) - end,
-                offset: last_mapping.offset.saturating_add(end - last_mapping.start),
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
+                offset: last_mapping
+                    .offset
+                    .saturating_add(end.saturating_sub(last_mapping.start)),
                 ..last_mapping.clone()
             });
         self.objects
@@ -2081,15 +2090,24 @@ impl UserAddressSpace {
         let Some(first) = first else {
             return false;
         };
-        let first_range = self.inherit[first];
-        let last_range = self.inherit[last - 1];
+        let (Some(first_range), Some(last_range)) = (
+            self.inherit.get(first),
+            self.inherit.get(last.saturating_sub(1)),
+        ) else {
+            return false;
+        };
+        let first_range = *first_range;
+        let last_range = *last_range;
         let left = (first_range.start < start).then(|| InheritRange {
-            len: start - first_range.start,
+            len: start.saturating_sub(first_range.start),
             ..first_range
         });
         let right = (last_range.start.saturating_add(last_range.len) > end).then(|| InheritRange {
             start: end,
-            len: last_range.start.saturating_add(last_range.len) - end,
+            len: last_range
+                .start
+                .saturating_add(last_range.len)
+                .saturating_sub(end),
             ..last_range
         });
         self.inherit
@@ -2118,16 +2136,24 @@ impl UserAddressSpace {
         let Some(first) = first else {
             return false;
         };
-        let first_mapping = self.mmio[first];
-        let last_mapping = self.mmio[last - 1];
+        let (Some(first_mapping), Some(last_mapping)) =
+            (self.mmio.get(first), self.mmio.get(last.saturating_sub(1)))
+        else {
+            return false;
+        };
+        let first_mapping = *first_mapping;
+        let last_mapping = *last_mapping;
         let left = (first_mapping.start < start).then(|| MmioMapping {
             start: first_mapping.start,
-            len: start - first_mapping.start,
+            len: start.saturating_sub(first_mapping.start),
         });
         let right =
             (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| MmioMapping {
                 start: end,
-                len: last_mapping.start.saturating_add(last_mapping.len) - end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
             });
         self.mmio
             .splice(first..last, [left, right].into_iter().flatten());
@@ -2148,10 +2174,13 @@ impl UserAddressSpace {
         let Some(first) = first else {
             return false;
         };
-        let first_mapping = &self.dma[first];
-        let last_mapping = &self.dma[last - 1];
+        let (Some(first_mapping), Some(last_mapping)) =
+            (self.dma.get(first), self.dma.get(last.saturating_sub(1)))
+        else {
+            return false;
+        };
         let left = (first_mapping.start < start).then(|| DmaMapping {
-            len: start - first_mapping.start,
+            len: start.saturating_sub(first_mapping.start),
             offset: first_mapping.offset,
             buffer: Arc::clone(&first_mapping.buffer),
             ..*first_mapping
@@ -2159,12 +2188,14 @@ impl UserAddressSpace {
         let right =
             (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| DmaMapping {
                 start: end,
-                len: last_mapping.start.saturating_add(last_mapping.len) - end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
                 offset: last_mapping
                     .offset
                     .saturating_add(end.saturating_sub(last_mapping.start)),
                 buffer: Arc::clone(&last_mapping.buffer),
-                ..*last_mapping
             });
         self.dma
             .splice(first..last, [left, right].into_iter().flatten());
