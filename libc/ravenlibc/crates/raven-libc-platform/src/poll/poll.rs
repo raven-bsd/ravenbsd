@@ -50,11 +50,30 @@ pub fn validate_user_range(address: u64, length: u64) -> Result<(), Errno> {
 struct Registration<'a, B: SysBackend, L: Lock> {
     reference: OfdRef<'a, B, L>,
     events: u32,
-    entries: Vec<usize>,
+    /// Slice of the shared entry index vector owned by this registration.
+    entry_start: usize,
+    entry_len: usize,
     /// A scheme socket answers the live `Call::Poll` query; kernel-backed sources do not.
     scheme: bool,
     /// The endpoint answered `GET_READY`; its level is probed instead of the event queue.
     tty_live: bool,
+}
+
+impl<B: SysBackend, L: Lock> Registration<'_, B, L> {
+    /// The `pollfd` positions that named this source.
+    fn entries<'e>(&self, all: &'e [usize]) -> &'e [usize] {
+        all.get(self.entry_start..self.entry_start.saturating_add(self.entry_len))
+            .unwrap_or(&[])
+    }
+}
+
+/// One eligible `pollfd` before duplicate handles are grouped.
+struct Candidate<'a, B: SysBackend, L: Lock> {
+    handle: Handle,
+    entry: usize,
+    wanted: u32,
+    scheme: bool,
+    reference: Option<OfdRef<'a, B, L>>,
 }
 
 /// `poll`.
@@ -72,7 +91,7 @@ pub fn poll<B: SysBackend, L: Lock>(
         return Err(Errno::EINVAL);
     }
     let mut ready = 0usize;
-    let mut registrations: Vec<Registration<'_, B, L>> = Vec::new();
+    let mut candidates: Vec<Candidate<'_, B, L>> = Vec::new();
     for (index, entry) in fds.iter_mut().enumerate() {
         entry.revents = 0;
         if entry.fd < 0 {
@@ -86,8 +105,9 @@ pub fn poll<B: SysBackend, L: Lock>(
                 continue;
             }
         };
+        let view = reference.view();
         let events = i32::from(entry.events);
-        match reference.kind() {
+        match view.kind() {
             OfdKind::File | OfdKind::Dir => {
                 let mask = events & (POLLIN | POLLOUT | POLLPRI | POLLERR);
                 if mask != 0 {
@@ -113,32 +133,20 @@ pub fn poll<B: SysBackend, L: Lock>(
                 if wanted == 0 {
                     continue;
                 }
-                if reference.poll_signaled()
-                    || matches!(reference.kind(), OfdKind::EventFd | OfdKind::Timer)
-                {
+                let scheme = view.poll_signaled();
+                if scheme || matches!(view.kind(), OfdKind::EventFd | OfdKind::Timer) {
                     // A scheme-backed socket reports through its attached notification event;
                     // an eventfd/timerfd reports through its kernel event handle, whose
                     // readiness bit is EV_SIGNALED.
                     wanted |= EV_SIGNALED;
                 }
-                let handle = reference.poll_handle();
-                if let Some(registration) = registrations.iter_mut().find(|known| {
-                    #[cfg(test)]
-                    platform.count_poll_comparison();
-                    known.reference.poll_handle() == handle
-                }) {
-                    registration.events |= wanted | EV_HUP;
-                    registration.entries.push(index);
-                } else {
-                    let scheme = reference.poll_signaled();
-                    registrations.push(Registration {
-                        reference,
-                        events: wanted | EV_HUP,
-                        entries: Vec::from([index]),
-                        scheme,
-                        tty_live: false,
-                    });
-                }
+                candidates.push(Candidate {
+                    handle: view.poll_handle(),
+                    entry: index,
+                    wanted: wanted | EV_HUP,
+                    scheme,
+                    reference: Some(reference),
+                });
             }
             OfdKind::Epoll | OfdKind::ProcessFd => {
                 entry.revents = POLLNVAL as i16;
@@ -150,6 +158,40 @@ pub fn poll<B: SysBackend, L: Lock>(
     if ready > 0 {
         return Ok(ready);
     }
+    // Group the eligible entries by the pinned handle in one sort instead of searching the
+    // growing registration vector; the entry positions stay in one shared vector.
+    candidates.sort_by_key(|candidate| candidate.handle.0);
+    let mut registrations: Vec<Registration<'_, B, L>> = Vec::new();
+    let mut entry_indices: Vec<usize> = Vec::new();
+    let mut candidates = candidates.into_iter().peekable();
+    while let Some(mut first) = candidates.next() {
+        let handle = first.handle;
+        let mut events = first.wanted;
+        let entry_start = entry_indices.len();
+        entry_indices.push(first.entry);
+        while let Some(next) = candidates.peek() {
+            if next.handle != handle {
+                break;
+            }
+            let Some(next) = candidates.next() else {
+                break;
+            };
+            events |= next.wanted;
+            entry_indices.push(next.entry);
+        }
+        let Some(reference) = first.reference.take() else {
+            continue;
+        };
+        registrations.push(Registration {
+            reference,
+            events,
+            entry_start,
+            entry_len: entry_indices.len().saturating_sub(entry_start),
+            scheme: first.scheme,
+            tty_live: false,
+        });
+    }
+
     // Scan live readiness before sleeping. A scheme socket's current level via `Call::Poll`
     // and a terminal endpoint's level via `GET_READY` are the truth; the event registration
     // below is only the wake hint. This also covers data that arrived between the last read and
@@ -183,7 +225,7 @@ pub fn poll<B: SysBackend, L: Lock>(
                 continue;
             };
             registration.tty_live = true;
-            ready = ready.saturating_add(apply_bits(registration, fds, bits));
+            ready = ready.saturating_add(apply_bits(registration, &entry_indices, fds, bits));
         }
         for registration in &registrations {
             if !registration.scheme {
@@ -195,7 +237,7 @@ pub fn poll<B: SysBackend, L: Lock>(
             let Some(bits) = live_bits(backend, registration.reference.handle()) else {
                 continue;
             };
-            ready = ready.saturating_add(apply_bits(registration, fds, bits));
+            ready = ready.saturating_add(apply_bits(registration, &entry_indices, fds, bits));
         }
         if ready > 0 {
             return Ok(ready);
@@ -336,10 +378,11 @@ pub fn poll<B: SysBackend, L: Lock>(
             {
                 // Only the current live directions are a verdict; a delivered event is a
                 // wake hint and may be stale.
-                fired = fired.saturating_add(apply_bits(registration, fds, bits));
+                fired = fired.saturating_add(apply_bits(registration, &entry_indices, fds, bits));
                 continue;
             }
-            fired = fired.saturating_add(apply_mask(registration, fds, event.events));
+            fired =
+                fired.saturating_add(apply_mask(registration, &entry_indices, fds, event.events));
         }
         if fired > 0 {
             return Ok(fired);
@@ -372,11 +415,12 @@ fn tty_readiness<B: SysBackend>(backend: &B, handle: Handle) -> Option<i32> {
 /// Translate the live `Call::Poll` bits into `revents` for every entry that named the source.
 fn apply_bits<B: SysBackend, L: Lock>(
     registration: &Registration<'_, B, L>,
+    entry_indices: &[usize],
     fds: &mut [Pollfd],
     bits: i32,
 ) -> usize {
     let mut fired = 0usize;
-    for &index in &registration.entries {
+    for &index in registration.entries(entry_indices) {
         let Some(entry) = fds.get_mut(index) else {
             continue;
         };
@@ -405,11 +449,12 @@ fn apply_bits<B: SysBackend, L: Lock>(
 /// Translate a kernel event mask (socketpair/pipe/tty) into `revents`.
 fn apply_mask<B: SysBackend, L: Lock>(
     registration: &Registration<'_, B, L>,
+    entry_indices: &[usize],
     fds: &mut [Pollfd],
     mask: u32,
 ) -> usize {
     let mut fired = 0usize;
-    for &index in &registration.entries {
+    for &index in registration.entries(entry_indices) {
         let Some(entry) = fds.get_mut(index) else {
             continue;
         };
