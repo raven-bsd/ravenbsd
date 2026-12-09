@@ -34,7 +34,7 @@ mod testutil;
 
 pub use crc::crc32;
 pub use format::DEFAULT_EPOCH;
-pub use reader::{ArchiveId, Entry, Initfs, InitfsError, VerifiedInitfs};
+pub use reader::{ArchiveId, Entry, Initfs, InitfsError, MetadataEntry, VerifiedInitfs};
 
 #[cfg(feature = "std")]
 pub use builder::{BuildError, InitfsBuilder};
