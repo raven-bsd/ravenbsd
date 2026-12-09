@@ -15,12 +15,21 @@
 
 static long raw2(long number, long a, long b)
 {
+#if defined(__aarch64__)
+    /* The aarch64 ABI carries the syscall number in x8 and the two arguments in x0/x1. */
+    register long x8 __asm__("x8") = number;
+    register long x0 __asm__("x0") = a;
+    register long x1 __asm__("x1") = b;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
+    return x0;
+#else
     long ret;
     __asm__ volatile("syscall"
                      : "=a"(ret)
                      : "a"(number), "D"(a), "S"(b)
                      : "rcx", "r11", "memory");
     return ret;
+#endif
 }
 
 static void say(const char *text)
