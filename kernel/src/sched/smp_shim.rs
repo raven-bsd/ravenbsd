@@ -795,6 +795,11 @@ pub mod selftest {
         {
             crate::boot::exit_qemu(0x11);
         }
+        if crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline()).flag("s958-tlb-cost")
+            && !super::tlb_cost::run(online)
+        {
+            crate::boot::exit_qemu(0x11);
+        }
         let mut cpu = 1usize;
         while cpu < online {
             let seen = SEEN
@@ -983,5 +988,271 @@ pub mod asid_rollover {
                 options(nomem, nostack, preserves_flags),
             );
         }
+    }
+}
+
+/// `s958-tlb-cost=1`: measure the aarch64 switch and invalidation cost on four CPUs.
+///
+/// The row keeps one synthetic root installed on the monitor and every application processor,
+/// then measures three matched-CPU phases:
+///
+/// * one-page shootdowns (ASID ownership, target selection and remote completion),
+/// * a 64-page shootdown (the per-page all-ASID walk),
+/// * repeated root switches long enough to cross several ASID generations.
+///
+/// The pass condition is structural, not a wall-clock threshold: a switch must not invalidate an
+/// ASID that ownership already protects, and a known-root range must invalidate that ASID rather
+/// than walk every ASID. The p50/p95/p99 samples are recorded for the ticket's measured row.
+pub mod tlb_cost {
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    use crate::arch::mmu::{self, TlbCostCounters};
+    use crate::kprintln;
+    use crate::sched;
+    use crate::time;
+
+    use super::MAX_CPUS;
+
+    /// Synthetic TTBR0 root shared by the monitor and the application processors.
+    const ROOT: u64 = 0x0000_0000_5000_0000;
+    /// Base user virtual address used by the flush phases; no page is touched.
+    const VA_BASE: u64 = 0x0000_0000_6000_0000;
+    const PAGE_SIZE: u64 = 4096;
+    const ONE_PAGE_SAMPLES: usize = 128;
+    const BULK_SAMPLES: usize = 128;
+    const BULK_PAGES: u64 = 64;
+    const SWITCH_SAMPLES: usize = 1024;
+    const READY_NS: u64 = 5_000_000_000;
+    const JOIN_NS: u64 = 2_000_000_000;
+
+    static START: AtomicBool = AtomicBool::new(false);
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static READY: AtomicU32 = AtomicU32::new(0);
+    static DONE: AtomicU32 = AtomicU32::new(0);
+
+    pub fn run(online: usize) -> bool {
+        if online < 4 {
+            kprintln!("aarch64-smp: tlb-cost skipped cpus={online}");
+            return true;
+        }
+        let workers = online.saturating_sub(1).min(MAX_CPUS.saturating_sub(1));
+        START.store(false, Ordering::Release);
+        STOP.store(false, Ordering::Release);
+        READY.store(0, Ordering::Release);
+        DONE.store(0, Ordering::Release);
+
+        let mut cpu = 1usize;
+        while cpu <= workers {
+            if let Err(error) = sched::spawn_kernel_on(cpu, "tlb-cost-worker", worker_entry) {
+                kprintln!("aarch64-smp: tlb-cost spawn cpu={cpu} failed: {error:?}");
+                return false;
+            }
+            cpu = cpu.saturating_add(1);
+        }
+        START.store(true, Ordering::Release);
+
+        let ready_deadline = time::now_ns().saturating_add(READY_NS);
+        while READY.load(Ordering::Acquire) < workers as u32 {
+            if time::now_ns() > ready_deadline {
+                kprintln!(
+                    "aarch64-smp: tlb-cost failed ready={} workers={workers}",
+                    READY.load(Ordering::Acquire)
+                );
+                STOP.store(true, Ordering::Release);
+                return false;
+            }
+            sched::sleep::sleep_ns(1_000_000);
+        }
+        cpu = 1;
+        while cpu <= workers {
+            if mmu::current_user_root(cpu) != ROOT {
+                kprintln!(
+                    "aarch64-smp: tlb-cost failed cpu={cpu} root={:#x}",
+                    mmu::current_user_root(cpu)
+                );
+                STOP.store(true, Ordering::Release);
+                return false;
+            }
+            cpu = cpu.saturating_add(1);
+        }
+
+        mmu::switch_ttbr0(ROOT, 0);
+        let one_before = mmu::tlb_cost_counters();
+        let remote_before = remote_completions(online);
+        let mut one_samples = [0u64; ONE_PAGE_SAMPLES];
+        let mut one_ok = true;
+        let mut sample = 0usize;
+        while sample < ONE_PAGE_SAMPLES {
+            let start = time::now_ns();
+            let address = VA_BASE.saturating_add((sample as u64).saturating_mul(PAGE_SIZE));
+            let completed = super::shootdown::flush_range_for_root(ROOT, address, PAGE_SIZE);
+            one_samples[sample] = time::now_ns().saturating_sub(start);
+            one_ok &= completed;
+            sample = sample.saturating_add(1);
+        }
+        let one_after = mmu::tlb_cost_counters();
+        let remote_after_one = remote_completions(online);
+
+        let bulk_before = mmu::tlb_cost_counters();
+        let mut bulk_samples = [0u64; BULK_SAMPLES];
+        let mut bulk_ok = true;
+        sample = 0;
+        while sample < BULK_SAMPLES {
+            let start = time::now_ns();
+            let address = VA_BASE
+                .saturating_add(0x0010_0000)
+                .saturating_add((sample as u64).saturating_mul(BULK_PAGES * PAGE_SIZE));
+            let completed =
+                super::shootdown::flush_range_for_root(ROOT, address, BULK_PAGES * PAGE_SIZE);
+            bulk_samples[sample] = time::now_ns().saturating_sub(start);
+            bulk_ok &= completed;
+            sample = sample.saturating_add(1);
+        }
+        let bulk_after = mmu::tlb_cost_counters();
+        let remote_after_bulk = remote_completions(online);
+
+        let switch_before = mmu::tlb_cost_counters();
+        let rollover_before = mmu::asid_rollovers();
+        let mut switch_samples = [0u64; SWITCH_SAMPLES];
+        {
+            let _critical = crate::sync::critical();
+            sample = 0;
+            while sample < SWITCH_SAMPLES {
+                let start = time::now_ns();
+                mmu::switch_ttbr0(synthetic_root(sample), 0);
+                switch_samples[sample] = time::now_ns().saturating_sub(start);
+                sample = sample.saturating_add(1);
+            }
+        }
+        let switch_after = mmu::tlb_cost_counters();
+        let rollover_delta = mmu::asid_rollovers().saturating_sub(rollover_before);
+
+        restore_empty_root();
+        STOP.store(true, Ordering::Release);
+        let join_deadline = time::now_ns().saturating_add(JOIN_NS);
+        while DONE.load(Ordering::Acquire) < workers as u32 && time::now_ns() < join_deadline {
+            sched::sleep::sleep_ns(1_000_000);
+        }
+
+        let one = counter_delta(one_after, one_before);
+        let bulk = counter_delta(bulk_after, bulk_before);
+        let switch = counter_delta(switch_after, switch_before);
+        let remote_one = remote_after_one.saturating_sub(remote_before);
+        let remote_bulk = remote_after_bulk.saturating_sub(remote_after_one);
+        let expected_remote = workers as u64;
+
+        let (one_p50, one_p95, one_p99, one_max) = stats(&mut one_samples);
+        kprintln!(
+            "aarch64-smp: tlb-cost one-page cpus={online} samples={ONE_PAGE_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} remote-completions={} p50={one_p50} p95={one_p95} p99={one_p99} max={one_max}",
+            one.asid_invalidations,
+            one.all_asid_pages,
+            one.asid_pages,
+            remote_one
+        );
+        let (bulk_p50, bulk_p95, bulk_p99, bulk_max) = stats(&mut bulk_samples);
+        kprintln!(
+            "aarch64-smp: tlb-cost multi-page cpus={online} pages={BULK_PAGES} samples={BULK_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} remote-completions={} p50={bulk_p50} p95={bulk_p95} p99={bulk_p99} max={bulk_max}",
+            bulk.asid_invalidations,
+            bulk.all_asid_pages,
+            bulk.asid_pages,
+            remote_bulk
+        );
+        let (switch_p50, switch_p95, switch_p99, switch_max) = stats(&mut switch_samples);
+        kprintln!(
+            "aarch64-smp: tlb-cost rollover cpus={online} switches={SWITCH_SAMPLES} rollovers={rollover_delta} asid-invalidations={} all-flushes={} p50={switch_p50} p95={switch_p95} p99={switch_p99} max={switch_max}",
+            switch.asid_invalidations,
+            switch.all_flushes
+        );
+
+        let expected_one_pages = ONE_PAGE_SAMPLES as u64 * online as u64;
+        let expected_bulk_pages = BULK_SAMPLES as u64 * BULK_PAGES * online as u64;
+        let page_counts_ok = one.asid_pages == expected_one_pages
+            && bulk.asid_pages == expected_bulk_pages
+            && one.all_asid_pages == 0
+            && bulk.all_asid_pages == 0;
+        let completion_ok = remote_one == expected_remote && remote_bulk == expected_remote;
+        let switch_ok = switch.asid_invalidations == 0
+            && switch.switches == SWITCH_SAMPLES as u64
+            && rollover_delta > 0;
+        if !one_ok || !bulk_ok || !page_counts_ok || !completion_ok || !switch_ok {
+            kprintln!(
+                "aarch64-smp: tlb-cost failed one-ok={one_ok} bulk-ok={bulk_ok} pages-ok={page_counts_ok} completion-ok={completion_ok} switch-ok={switch_ok} one-asid-pages={} bulk-asid-pages={} one-all-asid-pages={} bulk-all-asid-pages={} switch-invalidations={}",
+                one.asid_pages,
+                bulk.asid_pages,
+                one.all_asid_pages,
+                bulk.all_asid_pages,
+                switch.asid_invalidations
+            );
+            return false;
+        }
+        kprintln!(
+            "aarch64-smp: tlb-cost ok cpus={online} one-asid-pages={expected_one_pages} multi-asid-pages={expected_bulk_pages} rollovers={rollover_delta} remote-completions={}",
+            remote_one.saturating_add(remote_bulk)
+        );
+        true
+    }
+
+    fn worker_entry() {
+        while !START.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        mmu::switch_ttbr0(ROOT, 0);
+        READY.fetch_add(1, Ordering::AcqRel);
+        while !STOP.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        restore_empty_root();
+        DONE.fetch_add(1, Ordering::AcqRel);
+        sched::exit_thread(0)
+    }
+
+    fn restore_empty_root() {
+        let root = crate::memory::paging::empty_user_root().map_or(0, |empty| empty.0);
+        mmu::switch_ttbr0(root, 0);
+    }
+
+    fn synthetic_root(sample: usize) -> u64 {
+        0x0000_0000_8000_0000u64.saturating_add((sample as u64).saturating_mul(PAGE_SIZE))
+    }
+
+    fn remote_completions(online: usize) -> u64 {
+        let mut total = 0u64;
+        let mut cpu = 1usize;
+        while cpu < online {
+            total = total.saturating_add(super::shootdown::flush_count(cpu));
+            cpu = cpu.saturating_add(1);
+        }
+        total
+    }
+
+    fn counter_delta(after: TlbCostCounters, before: TlbCostCounters) -> TlbCostCounters {
+        TlbCostCounters {
+            switches: after.switches.saturating_sub(before.switches),
+            asid_invalidations: after
+                .asid_invalidations
+                .saturating_sub(before.asid_invalidations),
+            all_asid_pages: after.all_asid_pages.saturating_sub(before.all_asid_pages),
+            asid_pages: after.asid_pages.saturating_sub(before.asid_pages),
+            all_flushes: after.all_flushes.saturating_sub(before.all_flushes),
+        }
+    }
+
+    fn stats(samples: &mut [u64]) -> (u64, u64, u64, u64) {
+        samples.sort_unstable();
+        let max = samples.last().copied().unwrap_or(0);
+        (
+            percentile(samples, 50),
+            percentile(samples, 95),
+            percentile(samples, 99),
+            max,
+        )
+    }
+
+    fn percentile(samples: &[u64], percent: u8) -> u64 {
+        if samples.is_empty() {
+            return 0;
+        }
+        let rank = (samples.len() * usize::from(percent)).div_ceil(100);
+        samples[rank.saturating_sub(1).min(samples.len() - 1)]
     }
 }

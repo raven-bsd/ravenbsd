@@ -44,6 +44,38 @@ static ASIDS: crate::sync::IrqSpinLock<AsidTable> = crate::sync::IrqSpinLock::ne
 /// Number of ASID generations started (diagnostics).
 static ASID_ROLLOVERS: AtomicU64 = AtomicU64::new(0);
 
+/// Diagnostic cost counters for the aarch64 TLB path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TlbCostCounters {
+    /// Root switches installed by [`switch_ttbr0`].
+    pub switches: u64,
+    /// `tlbi aside1is` instructions executed by the root switch.
+    pub asid_invalidations: u64,
+    /// `tlbi vaae1is` instructions executed by page and range invalidations.
+    pub all_asid_pages: u64,
+    /// `tlbi vae1is` instructions executed by one-ASID range invalidations.
+    pub asid_pages: u64,
+    /// `tlbi vmalle1is` full invalidations.
+    pub all_flushes: u64,
+}
+
+static SWITCHES: AtomicU64 = AtomicU64::new(0);
+static ASID_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+static ALL_ASID_PAGES: AtomicU64 = AtomicU64::new(0);
+static ASID_PAGES: AtomicU64 = AtomicU64::new(0);
+static ALL_FLUSHES: AtomicU64 = AtomicU64::new(0);
+
+/// Snapshot the diagnostic TLB cost counters.
+pub fn tlb_cost_counters() -> TlbCostCounters {
+    TlbCostCounters {
+        switches: SWITCHES.load(Ordering::Relaxed),
+        asid_invalidations: ASID_INVALIDATIONS.load(Ordering::Relaxed),
+        all_asid_pages: ALL_ASID_PAGES.load(Ordering::Relaxed),
+        asid_pages: ASID_PAGES.load(Ordering::Relaxed),
+        all_flushes: ALL_FLUSHES.load(Ordering::Relaxed),
+    }
+}
+
 /// The TTBR0 root currently installed on `cpu`, or 0 when unknown.
 pub fn current_user_root(cpu: usize) -> u64 {
     CURRENT_ROOT
@@ -249,8 +281,10 @@ pub fn switch_ttbr0(root: u64, _requested_asid: u16) {
     let asid = assign_and_publish(root);
     let ttbr0 = (u64::from(asid) << 48) | root;
     let operand = u64::from(asid) << 48;
+    SWITCHES.fetch_add(1, Ordering::Relaxed);
     // SAFETY: TTBR0_EL1 and TLBI are EL1 operations; the caller passes a root built by the
     // kernel's mapper. The barriers are the ARMv8-A table-switch sequence.
+    ASID_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
     unsafe {
         asm!(
             "dsb ish",
@@ -268,6 +302,7 @@ pub fn switch_ttbr0(root: u64, _requested_asid: u16) {
 
 /// Invalidate one virtual page (`tlbi vaae1is`).
 pub fn tlb_flush_page(virtual_address: u64) {
+    ALL_ASID_PAGES.fetch_add(1, Ordering::Relaxed);
     // SAFETY: `tlbi vaae1is` invalidates the TLB entry for one address at all ASIDs; the ARMv8-A
     // required sequence around it is the dsb/isb pair.
     unsafe {
@@ -306,6 +341,7 @@ pub fn tlb_flush_range(start: u64, len: u64) {
     unsafe {
         asm!("dsb ishst", options(nostack, preserves_flags));
         while address < end {
+            ALL_ASID_PAGES.fetch_add(1, Ordering::Relaxed);
             asm!(
                 "tlbi vaae1is, {}",
                 in(reg) address >> 12,
@@ -319,6 +355,7 @@ pub fn tlb_flush_range(start: u64, len: u64) {
 
 /// Invalidate every TLB entry for the current EL (`tlbi vmalle1is`).
 pub fn tlb_flush_all() {
+    ALL_FLUSHES.fetch_add(1, Ordering::Relaxed);
     // SAFETY: `tlbi vmalle1is` invalidates all EL1 translations at all ASIDs.
     unsafe {
         asm!(
