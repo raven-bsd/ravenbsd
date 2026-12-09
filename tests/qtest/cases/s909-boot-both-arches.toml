@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S909: the final both-architecture image boot gate. This case boots the real 0.1.0-ufs
+# product image pair (ESP plus writable UFS root) with the dynamic `/bin` userland, logs in
+# as root over the serial console, runs the dynamic uutils tools through the loader, and
+# powers off. The default arch is x86_64; `cargo xtask qtest --case s909-boot-both-arches
+# --arch aarch64` re-runs the same contract on the aarch64 build of the same profile.
+#
+# The `pre` step stages the pair under `build/qtest/` and verifies that the staged `/bin`
+# artifacts are dynamic PIEs whose PT_INTERP is `/libexec/ld-elf.so.1` and whose DT_NEEDED
+# includes `libc.so.1`, so a static image cannot pass by reaching the prompt.
+
+name = "s909-boot-both-arches"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+pre = ["sh tests/fixtures/s909-boot-both-arches/stage.sh"]
+image = "build/qtest/s909-boot-both-arches-esp.img"
+# K156/S805: `-cpu max` supplies the qualified boot entropy source on both TCG arches
+# (RDRAND on x86_64, FEAT_RNG/RNDR on the aarch64 `virt` model). The extra block disk is
+# the writable UFS2 root the profile builds next to the ESP; both are attached through
+# virtio-pci, which the release board's x86_64 and aarch64 cells already use.
+qemu_extra = [
+    "-cpu", "max",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/s909-boot-both-arches-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \((?:x86_64|aarch64)\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \((?:x86_64|aarch64)\) [0-9a-f]+ [0-9]{4}-[0-9]{2}-[0-9]{2}$'
+
+[[expect]]
+regex = '^R A V E N   B S D$'
+
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 (?:x86_64|aarch64)$'
+
+[[expect]]
+regex = '(?i)^.*login: ?root'
+
+[[expect]]
+regex = '(?i)^password: ?'
+
+[[expect]]
+regex = '^RavenBSD \S+ 0\.1 RavenBSD 0\.1 \(\S+\) #\d+: .+ (?:x86_64|aarch64)$'
+
+[[expect]]
+regex = '^date: selftest ok$'
+
+[[expect]]
+regex = '^hostname: selftest ok$'
+
+[[expect]]
+regex = '^RavenBSD 0\.1\.0$'
+
+[[expect]]
+regex = '^root:x:0:0:root:/root:/bin/brush$'
+
+[[expect]]
+regex = '^power: poweroff$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|SegmentOutsideUserRange|bad ELF|getty failed|command not found'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 300
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 300
+
+[[step]]
+send = "/bin/uname -a\n"
+delay_ms = 100
+
+[[step]]
+wait = '^RavenBSD \S+ 0\.1 RavenBSD 0\.1 \(\S+\) #\d+: .+ (?:x86_64|aarch64)$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/bin/date --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^date: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/bin/hostname --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^hostname: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "cat /etc/motd\n"
+delay_ms = 100
+
+[[step]]
+wait = '^RavenBSD 0\.1\.0$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "grep root /etc/passwd\n"
+delay_ms = 100
+
+[[step]]
+wait = '^root:x:0:0:root:/root:/bin/brush$'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
+
+[[step]]
+wait = '^power: poweroff$'
+timeout_secs = 60
