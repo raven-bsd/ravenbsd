@@ -547,12 +547,14 @@ impl Drop for CommandSys<'_> {
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 impl raven_spawn::Sys for CommandSys<'_> {
     fn proc_create(&mut self) -> Result<Handle, AbiErrno> {
+        self.last_write = None;
         let child = self.inner.proc_create()?;
         self.child = Some(child);
         Ok(child)
     }
 
     fn memobj_create(&mut self, len: usize) -> Result<Handle, AbiErrno> {
+        self.last_write = None;
         self.inner.memobj_create(len)
     }
 
@@ -568,17 +570,14 @@ impl raven_spawn::Sys for CommandSys<'_> {
         let address = self.inner.map(proc, memobj, offset, addr, len, flags)?;
         if self.child == Some(proc) {
             self.child_maps.push((address, len));
-            // The loader writes the stack image before it maps that object into the child. The
-            // image staging and the descriptor block also use `write_parent_mem`, so the stack
-            // map is the one child mapping that is both writable and fixed.
-            //
-            // A partial file segment's tail page is also mapped writable and fixed by the
-            // loader's `copy_tail`, before the stack exists. Keep the last such mapping: the
-            // stack is the final writable fixed child map before the first thread starts.
+            // The loader writes the stack image immediately before it maps that object into the
+            // child. A partial file segment's tail page (`copy_tail`) and the descriptor block
+            // also use writable/fixed or parent writes, so take the candidate only when a parent
+            // write is still pending and the mapping carries the stack's flags.
             let stack_flags = map::pack(prot::READ | prot::WRITE, map::FIXED);
-            if flags == stack_flags {
+            if flags == stack_flags && let Some(write) = self.last_write.take() {
                 self.stack_map = Some((address, len));
-                self.stack_write = self.last_write.take();
+                self.stack_write = Some(write);
                 // The loader may already have mapped the descriptor block immediately below the
                 // stack. The attribute page goes below that block, never over it.
                 self.attribute_base = self
@@ -592,10 +591,13 @@ impl raven_spawn::Sys for CommandSys<'_> {
                     .unwrap_or(address);
             }
         }
+        // A parent write is only the stack image when the very next child mapping consumes it.
+        self.last_write = None;
         Ok(address)
     }
 
     fn unmap(&mut self, proc: Handle, addr: usize, len: usize) -> Result<(), AbiErrno> {
+        self.last_write = None;
         if proc == Handle::SELF_PROC && self.deferred_unmap.is_none() && self.stack_map.is_some() {
             self.deferred_unmap = Some((addr, len));
             return Ok(());
@@ -610,6 +612,7 @@ impl raven_spawn::Sys for CommandSys<'_> {
         len: usize,
         protection: u8,
     ) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.protect(proc, addr, len, protection)
     }
 
@@ -647,6 +650,7 @@ impl raven_spawn::Sys for CommandSys<'_> {
         // loader calls `HANDLE_TRANSFER` once per child descriptor, so a parent table with
         // `dup2`-shared descriptors would move the same source handle more than once. Transfer
         // it once and reuse the child handle for the other descriptors of that OFD.
+        self.last_write = None;
         if let Some(child) = self.transferred.get(&source.0).copied() {
             return Ok(Handle(child));
         }
@@ -663,10 +667,12 @@ impl raven_spawn::Sys for CommandSys<'_> {
         image: Handle,
         interp: Handle,
     ) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.exec_cred(proc, file, nosuid, image, interp)
     }
 
     fn handle_close(&mut self, handle: Handle) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.handle_close(handle)
     }
 
@@ -682,6 +688,7 @@ impl raven_spawn::Sys for CommandSys<'_> {
     }
 
     fn copy_mapping(&mut self, destination: usize, source: usize, len: usize) {
+        self.last_write = None;
         self.inner.copy_mapping(destination, source, len);
     }
 }
