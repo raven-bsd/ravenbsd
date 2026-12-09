@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S959 libc signal matrix. The probe runs as the one-shot `signal-matrix` service; it asserts
+# fork, exec, posix_spawn, disposition, mask, pending, alternate-stack, SIGCHLD and invalid-signal
+# cells, then runs the controlled mutation sections and exits with the combined result.
+#
+# `-cpu max` supplies the architectural RDRAND entropy source the kernel requires before it will
+# build a qualified AT_RANDOM for exec/spawn; without it the environment is fail-closed at exec.
+
+name = "signal-matrix"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/signal-matrix/build.sh"]
+initfs = "build/qtest/signal-matrix/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^CONFORM signals begin$'
+
+[[expect]]
+regex = '^CONFORM signals row=fork-handler status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=fork-mask status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=fork-pending status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=fork-altstack status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=exec-dispositions status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=disposition-caught status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=disposition-ignore status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=disposition-default status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=mask-roundtrip status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=pending-blocked status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=altstack-errors status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=invalid-sigaction status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=invalid-sigset status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=sigchld-handler status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals row=sigchld-blocked status=PASS '
+
+[[expect]]
+regex = '^CONFORM signals external begin$'
+
+[[expect]]
+regex = '^CONFORM signals external row=spawn-mask status=FAIL detail=cell=spawn-mask child=S960-LIBC-SPAWN-SIGNAL$'
+
+[[expect]]
+regex = '^CONFORM signals external row=spawn-ignore status=FAIL detail=cell=spawn-ignore child=S960-LIBC-SPAWN-SIGNAL$'
+
+[[expect]]
+regex = '^CONFORM signals external row=spawn-setsigmask status=FAIL detail=cell=spawn-setsigmask child=S960-LIBC-SPAWN-SIGNAL$'
+
+[[expect]]
+regex = '^CONFORM signals external row=spawn-setsigdef status=FAIL detail=cell=spawn-setsigdef child=S960-LIBC-SPAWN-SIGNAL$'
+
+[[expect]]
+regex = '^CONFORM signals external failures=4$'
+
+[[expect]]
+regex = '^CONFORM signals summary passed=15 total=19 failures=0 external=4$'
+
+[[expect]]
+regex = '^CONFORM signals done failures=0$'
+
+[[expect]]
+regex = '^CONFORM signals mutations failures=0$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

@@ -54,11 +54,16 @@ fn add_and_del_reject_out_of_range() {
 }
 
 #[test]
+fn invalid_membership_is_einval() {
+    let set = SigSet::empty();
+    for sig in [0, -1, 129, 1000, i32::MIN, i32::MAX] {
+        assert_eq!(set.is_member(sig), Err(EINVAL_ERR), "sig {sig}");
+    }
+}
+
+#[test]
 fn is_member_range_is_one_to_maxsig() {
     let set = SigSet::empty();
-    assert_eq!(set.is_member(0), Ok(false));
-    assert_eq!(set.is_member(129), Ok(false));
-    assert_eq!(set.is_member(-1), Ok(false));
     for sig in 1..=SIG_MAXSIG as i32 {
         set.is_member(sig).unwrap();
     }
