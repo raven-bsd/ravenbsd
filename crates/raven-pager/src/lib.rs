@@ -393,7 +393,9 @@ impl PagerObject {
     /// and store through it unseen. Only [`Self::revocation_confirmed`] may drop the alias, so a
     /// completed writeback leaves the page dirty until the acknowledgement arrives.
     pub fn writable_alias_revoked(&mut self, page: usize) -> bool {
-        self.writable_alias_unmapped(page)
+        self.pages
+            .get(page)
+            .is_some_and(|record| record.writable_aliases > 0)
     }
 
     /// Confirm the cross-CPU invalidation of one revoked writable alias.
