@@ -414,7 +414,15 @@ fn name_from_hosts(
     env: &Env,
     canon: &mut String,
 ) -> Result<Vec<Address>, Eai> {
-    let file = match env.read("/etc/hosts") {
+    // OpenBSD asr_check_reload keeps the last configuration until the reload delay
+    // expires; the hosts file is configuration, not an implicit answer cache.
+    let file = match raven_libc_nss::retained::load(
+        &HOSTS_SNAPSHOT,
+        env.files,
+        "/etc/hosts",
+        crate::consts::FILE_READ_MAX,
+        env.clock.monotonic_ms(),
+    ) {
         Ok(bytes) => bytes,
         Err(errno) if errno == ENOENT || errno == ENOTDIR || errno == EACCES => {
             return Ok(Vec::new());
@@ -646,7 +654,14 @@ fn name_from_dns_search(
     canon: &mut String,
     env: &Env,
 ) -> Result<Vec<Address>, Eai> {
-    let raw = env.read("/etc/resolv.conf").ok();
+    let raw = raven_libc_nss::retained::load(
+        &RESOLV_CONF_SNAPSHOT,
+        env.files,
+        "/etc/resolv.conf",
+        crate::consts::FILE_READ_MAX,
+        env.clock.monotonic_ms(),
+    )
+    .ok();
     let conf = parse_resolv_conf(raw.as_deref());
     let ext = crate::conf::parse_options_ext(raw.as_deref().unwrap_or(&[]));
 
