@@ -197,6 +197,13 @@ static RELEASE_BATCHES: AtomicU64 = AtomicU64::new(0);
 static RELEASE_FRAMES: AtomicU64 = AtomicU64::new(0);
 static RELEASE_LOCKS: AtomicU64 = AtomicU64::new(0);
 
+/// Frames served from a local magazine by the bounded batch allocator.
+static BATCH_LOCAL_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Times a contiguous allocation returned local magazine frames to the buddy.
+static MAGAZINE_DRAINS: AtomicU64 = AtomicU64::new(0);
+/// Frames returned to the buddy by those contiguous-allocation drains.
+static MAGAZINE_DRAINED: AtomicU64 = AtomicU64::new(0);
+
 /// One pin count bit and its deferred-free flag, indexed by physical frame identity.
 const PIN_COUNT_MASK: u16 = 0x7fff;
 /// The mapping teardown reached a pinned frame; the last unpin frees it.
@@ -645,36 +652,56 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
     if frames.is_empty() {
         return 0;
     }
-    let wait_start = read_cycles();
-    let mut guard = ALLOCATOR.lock();
-    let wait_end = read_cycles();
-    let Some(state) = guard.as_mut() else {
-        return 0;
-    };
+    let cpu = crate::sched::smp::percpu::this_cpu();
     let mut count = 0usize;
-    for slot in frames.iter_mut() {
-        let frame = if state.percpu {
-            let cpu = crate::sched::smp::percpu::this_cpu();
-            state.cache.alloc(&mut state.buddy, cpu)
-        } else {
-            state.buddy.alloc(0)
+
+    let mut wait_cycles = 0u64;
+    let mut hold_cycles = 0u64;
+    if count < frames.len() {
+        let wait_start = read_cycles();
+        let mut guard = ALLOCATOR.lock();
+        let wait_end = read_cycles();
+        let Some(state) = guard.as_mut() else {
+            drop(guard);
+            // The allocator is not initialised: return the frames already taken from the local
+            // magazine instead of leaking them.
+            if let Some(magazine) = LOCAL.get(cpu) {
+                let mut local = magazine.lock();
+                for slot in frames.iter().take(count) {
+                    let _ = local.push(slot.0 / PAGE_SIZE);
+                }
+            }
+            return 0;
         };
-        let Ok(number) = frame else {
-            break;
-        };
-        let Some(physical) = number.checked_mul(PAGE_SIZE).map(PhysAddr) else {
-            let _ = state.free(number);
-            break;
-        };
-        *slot = physical;
-        count = count.saturating_add(1);
+        let mut offset = count;
+        while offset < frames.len() {
+            let frame = if state.percpu {
+                state.cache.alloc(&mut state.buddy, cpu)
+            } else {
+                state.buddy.alloc(0)
+            };
+            let Ok(number) = frame else {
+                break;
+            };
+            let Some(physical) = number.checked_mul(PAGE_SIZE).map(PhysAddr) else {
+                let _ = state.free(number);
+                break;
+            };
+            if let Some(slot) = frames.get_mut(offset) {
+                *slot = physical;
+            }
+            offset = offset.saturating_add(1);
+        }
+        count = offset;
+        let hold_end = read_cycles();
+        drop(guard);
+        wait_cycles = wait_end.saturating_sub(wait_start);
+        hold_cycles = hold_end.saturating_sub(wait_end);
     }
-    let hold_end = read_cycles();
-    drop(guard);
 
     BATCH_CALLS.fetch_add(1, Ordering::AcqRel);
-    BATCH_WAIT_CYCLES.fetch_add(wait_end.saturating_sub(wait_start), Ordering::AcqRel);
-    BATCH_HOLD_CYCLES.fetch_add(hold_end.saturating_sub(wait_end), Ordering::AcqRel);
+    BATCH_WAIT_CYCLES.fetch_add(wait_cycles, Ordering::AcqRel);
+    BATCH_HOLD_CYCLES.fetch_add(hold_cycles, Ordering::AcqRel);
 
     let mut zeroed = 0usize;
     for frame in frames.iter().take(count) {
@@ -713,6 +740,37 @@ pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
     Some(phys)
 }
 
+/// Return every frame stranded in a local magazine to the buddy.
+///
+/// A contiguous run cannot use frames that a CPU is holding in its local magazine, so the
+/// pressure path drains them first (FreeBSD `cache_drain` bounds the per-CPU bucket before the
+/// zone allocates). The lock order is the documented local magazine then allocator.
+fn drain_local_magazines() -> u64 {
+    let mut drained = 0u64;
+    for magazine in &LOCAL {
+        let mut local = magazine.lock();
+        if local.len == 0 {
+            continue;
+        }
+        let mut state = ALLOCATOR.lock();
+        let Some(state) = state.as_mut() else {
+            break;
+        };
+        let mut moved = 0u64;
+        while let Some(frame) = local.pop() {
+            if state.buddy.free(frame, 0).is_ok() {
+                moved = moved.saturating_add(1);
+            }
+        }
+        if moved > 0 {
+            MAGAZINE_DRAINS.fetch_add(1, Ordering::AcqRel);
+            MAGAZINE_DRAINED.fetch_add(moved, Ordering::AcqRel);
+            drained = drained.saturating_add(moved);
+        }
+    }
+    drained
+}
+
 /// Allocate `pages` contiguous frames whose first frame is `align_pages`-aligned and whose last
 /// frame is below `max_frame` (the DMA mask expressed in frame numbers).
 pub fn alloc_contiguous(pages: u64, align_pages: u64, max_frame: u64) -> Option<PhysAddr> {
@@ -723,6 +781,103 @@ pub fn alloc_contiguous(pages: u64, align_pages: u64, max_frame: u64) -> Option<
         .alloc_contiguous(pages, align_pages, max_frame)
         .ok()
         .map(|frame| PhysAddr(frame.saturating_mul(PAGE_SIZE)))
+}
+
+/// Result of the bounded frame-cache probe used by the S929 guest test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameCacheReport {
+    /// Frames filled by the bounded batch allocation.
+    pub batch_frames: usize,
+    /// Frames the batch took from the local magazine.
+    pub batch_local: usize,
+    /// Frames the batch had to take from the central allocator.
+    pub batch_global: usize,
+    /// Every batch frame was zeroed.
+    pub batch_zeroed: bool,
+    /// The contiguous allocation succeeded.
+    pub contiguous_ok: bool,
+    /// Local magazine frames seen before the contiguous drain.
+    pub stranded_before: usize,
+    /// Frames the contiguous drain returned to the buddy.
+    pub drained: u64,
+    /// Local magazine frames after the contiguous drain.
+    pub stranded_after: usize,
+    /// Probe frames released at the end.
+    pub freed: usize,
+}
+
+/// Probe the bounded batch and contiguous pressure paths; every resource is released.
+pub fn cache_probe() -> FrameCacheReport {
+    let mut report = FrameCacheReport::default();
+    let Some(anchor) = alloc_frame() else {
+        return report;
+    };
+
+    // Batch allocation must consult the local magazine: the anchor's refill left it populated.
+    let local_before = BATCH_LOCAL_FRAMES.load(Ordering::Acquire);
+    let mut batch = [PhysAddr(0); 8];
+    let count = alloc_zeroed_batch(&mut batch);
+    report.batch_frames = count;
+    report.batch_local =
+        usize::try_from(BATCH_LOCAL_FRAMES.load(Ordering::Acquire).saturating_sub(local_before))
+            .unwrap_or(0);
+    report.batch_global = count.saturating_sub(report.batch_local);
+    report.batch_zeroed = match batch.first() {
+        Some(frame) if count > 0 => {
+            let pointer = phys_to_virt(*frame);
+            if pointer.is_null() {
+                false
+            } else {
+                let mut zeroed = true;
+                let mut offset = 0usize;
+                while offset < PAGE_SIZE as usize {
+                    // SAFETY: `frame` is a freshly allocated frame and the HHDM maps it writable.
+                    if unsafe { *pointer.add(offset) } != 0 {
+                        zeroed = false;
+                        break;
+                    }
+                    offset = offset.saturating_add(1);
+                }
+                zeroed
+            }
+        }
+        _ => false,
+    };
+
+    // Refill the local magazine, then require the contiguous path to drain it under pressure.
+    let stranded_anchor = alloc_frame();
+    report.stranded_before = local_stats().3;
+    let drained_before = MAGAZINE_DRAINED.load(Ordering::Acquire);
+    let run = alloc_contiguous(8, 1, u64::MAX / PAGE_SIZE);
+    report.contiguous_ok = run.is_some();
+    report.drained = MAGAZINE_DRAINED
+        .load(Ordering::Acquire)
+        .saturating_sub(drained_before);
+    report.stranded_after = local_stats().3;
+
+    let mut freed = 0usize;
+    if let Some(run) = run {
+        let mut page = 0u64;
+        while page < 8 {
+            if free_frame(PhysAddr(run.0.saturating_add(page.saturating_mul(PAGE_SIZE)))).is_ok() {
+                freed = freed.saturating_add(1);
+            }
+            page = page.saturating_add(1);
+        }
+    }
+    if let Some(frames) = batch.get(..count) {
+        freed = freed.saturating_add(free_batch(frames));
+    }
+    if let Some(frame) = stranded_anchor
+        && free_frame(frame).is_ok()
+    {
+        freed = freed.saturating_add(1);
+    }
+    if free_frame(anchor).is_ok() {
+        freed = freed.saturating_add(1);
+    }
+    report.freed = freed;
+    report
 }
 
 /// Free one frame.
