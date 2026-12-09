@@ -10,12 +10,16 @@ use raven_rmm::PhysAddr as PagePhysAddr;
 /// rejected by the buddy instead of touching a live allocation.
 const TEST_BASE: u64 = 0x4000_0000;
 
+/// Serialises the tests that share the process-wide hold table.
+static TEST_LOCK: crate::log::SpinMutex<()> = crate::log::SpinMutex::new(());
+
 fn test_frame(index: u64) -> PagePhysAddr {
     PagePhysAddr(TEST_BASE.saturating_add(index.saturating_mul(PAGE_SIZE)))
 }
 
 #[test]
 fn distinct_pins_use_one_lock_and_no_key_comparisons() {
+    let _guard = TEST_LOCK.lock();
     test_reset_holds(TEST_BASE / PAGE_SIZE, 1024);
     let frames: Vec<PhysAddr> = (0..256).map(test_frame).collect();
     let batch = pin_frames(&frames).expect("pin batch");
@@ -41,6 +45,7 @@ fn distinct_pins_use_one_lock_and_no_key_comparisons() {
 
 #[test]
 fn repeated_pin_keeps_the_deferred_free_until_the_last_unpin() {
+    let _guard = TEST_LOCK.lock();
     test_reset_holds(TEST_BASE / PAGE_SIZE, 16);
     let frame = test_frame(0);
     let batch = pin_frames(&[frame, frame]).expect("two pins");
@@ -60,6 +65,7 @@ fn repeated_pin_keeps_the_deferred_free_until_the_last_unpin() {
 
 #[test]
 fn share_count_preserves_the_last_owner() {
+    let _guard = TEST_LOCK.lock();
     test_reset_holds(TEST_BASE / PAGE_SIZE, 16);
     let frame = test_frame(3);
     assert!(!is_shared(frame));
@@ -80,6 +86,7 @@ fn share_count_preserves_the_last_owner() {
 
 #[test]
 fn pin_and_share_state_are_independent_at_frame_identity() {
+    let _guard = TEST_LOCK.lock();
     test_reset_holds(TEST_BASE / PAGE_SIZE, 16);
     let frame = test_frame(7);
     assert!(share_frame(frame));
@@ -95,6 +102,7 @@ fn pin_and_share_state_are_independent_at_frame_identity() {
 
 #[test]
 fn frames_outside_the_managed_range_are_rejected() {
+    let _guard = TEST_LOCK.lock();
     test_reset_holds(TEST_BASE / PAGE_SIZE, 16);
     let inside = test_frame(15);
     let outside = test_frame(16);
@@ -105,4 +113,36 @@ fn frames_outside_the_managed_range_are_rejected() {
     assert!(!is_shared(outside));
     release_shared(outside);
     assert!(!defer_pinned_free(outside.0));
+}
+
+#[test]
+fn pin_count_boundary_refuses_without_freeing_outstanding_pins() {
+    let _guard = TEST_LOCK.lock();
+    test_reset_holds(TEST_BASE / PAGE_SIZE, 16);
+    let frame = test_frame(11);
+    let limit = u64::from(PIN_COUNT_MASK);
+
+    let mut pinned = 0u64;
+    while pinned < limit {
+        assert!(pin_frames(&[frame]).is_some());
+        pinned = pinned.saturating_add(1);
+    }
+    assert_eq!(test_pin_state(frame.0), (PIN_COUNT_MASK, false));
+
+    // The next pin is refused instead of saturating the count.
+    assert!(pin_frames(&[frame]).is_none());
+    assert_eq!(test_pin_state(frame.0), (PIN_COUNT_MASK, false));
+
+    // The frame stays pinned until the last outstanding pin is released.
+    let mut released = 0u64;
+    while released < limit {
+        let batch = unpin_frames(&[frame]);
+        assert_eq!(batch.releases, 1);
+        released = released.saturating_add(1);
+        if released < limit {
+            let expected = u16::try_from(limit - released).expect("count fits the mask");
+            assert_eq!(test_pin_state(frame.0), (expected, false));
+        }
+    }
+    assert_eq!(test_pin_state(frame.0), (0, false));
 }

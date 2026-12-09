@@ -255,8 +255,9 @@ pub struct PinBatch {
 
 /// Pin every frame in `frames` with one registry lock acquisition.
 ///
-/// Returns `None` without taking any pin when a frame is outside the managed range. The caller
-/// then maps no capture and the frames stay owned by their address space.
+/// Returns `None` without taking any pin when a frame is outside the managed range or its pin
+/// count would exceed [`PIN_COUNT_MASK`]. The caller then maps no capture and the frames stay
+/// owned by their address space.
 pub fn pin_frames(frames: &[PagePhysAddr]) -> Option<PinBatch> {
     let mut holds = FRAME_HOLDS.lock();
     let mut batch = PinBatch {
@@ -264,19 +265,50 @@ pub fn pin_frames(frames: &[PagePhysAddr]) -> Option<PinBatch> {
         ..PinBatch::default()
     };
     for frame in frames {
-        holds.index(frame.0)?;
+        let index = holds.index(frame.0)?;
+        let entry = holds.pins.get(index).copied()?;
+        if entry & PIN_COUNT_MASK == PIN_COUNT_MASK {
+            return None;
+        }
     }
+    let mut applied = 0usize;
     for frame in frames {
         let index = holds.index(frame.0)?;
         batch.lookups = batch.lookups.saturating_add(1);
         let entry = holds.pins.get(index).copied()?;
         let count = entry & PIN_COUNT_MASK;
+        let Some(next) = count
+            .checked_add(1)
+            .filter(|value| *value <= PIN_COUNT_MASK)
+        else {
+            rollback_pins(&mut holds, frames, applied);
+            return None;
+        };
         let slot = holds.pins.get_mut(index)?;
-        *slot =
-            (entry & PIN_PENDING_FREE) | core::cmp::min(count.saturating_add(1), PIN_COUNT_MASK);
+        *slot = (entry & PIN_PENDING_FREE) | next;
         batch.holds = batch.holds.saturating_add(1);
+        applied = applied.saturating_add(1);
     }
     Some(batch)
+}
+
+/// Undo the pins a failed batch already applied, without freeing anything.
+fn rollback_pins(holds: &mut FrameHolds, frames: &[PagePhysAddr], applied: usize) {
+    for frame in frames.iter().take(applied) {
+        let Some(index) = holds.index(frame.0) else {
+            continue;
+        };
+        let Some(entry) = holds.pins.get(index).copied() else {
+            continue;
+        };
+        let count = entry & PIN_COUNT_MASK;
+        if count == 0 {
+            continue;
+        }
+        if let Some(slot) = holds.pins.get_mut(index) {
+            *slot = (entry & PIN_PENDING_FREE) | count.saturating_sub(1);
+        }
+    }
 }
 
 /// Drop one pin per frame with one registry lock acquisition.
