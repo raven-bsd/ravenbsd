@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 
-use raven_libc_nss::{FileSource, SourceList};
+use raven_libc_nss::{FileSource, Source, SourceList, Status, dispatch};
 
 use crate::{Errno, FilesSource, Group, GroupSource, Passwd, PasswdSource};
 
@@ -41,7 +41,31 @@ impl<'a> PolicySource<'a> {
         &self,
         mut call: impl FnMut(&FilesSource<'a>) -> Result<Option<T>, Errno>,
     ) -> Result<Option<T>, Errno> {
-        call(&self.files)
+        let mut found = None;
+        let mut error = None;
+        let status = dispatch(&self.order, |source| {
+            if source != Source::Files {
+                return Status::Unavail;
+            }
+            match call(&self.files) {
+                Ok(Some(value)) => {
+                    found = Some(value);
+                    Status::Success
+                }
+                Ok(None) => Status::NotFound,
+                Err(errno) => {
+                    error = Some(errno);
+                    Status::Unavail
+                }
+            }
+        });
+        match status {
+            Status::Success => Ok(found),
+            _ => match error {
+                Some(errno) => Err(errno),
+                None => Ok(None),
+            },
+        }
     }
 }
 

@@ -294,7 +294,24 @@ impl Nsswitch {
     /// source that does not serve the database is recorded but never called.
     #[must_use]
     pub fn policy(&self, db: Database) -> SourceList {
-        self.sources(db)
+        let configured = self.sources(db);
+        let list = if configured.is_empty() {
+            Self::defaults().sources(db)
+        } else {
+            configured
+        };
+        let mut out = SourceList::new();
+        for entry in list.iter() {
+            out.push(SourceEntry {
+                source: if db.serves(entry.source) {
+                    entry.source
+                } else {
+                    Source::Skipped
+                },
+                on_notfound_return: entry.on_notfound_return,
+            });
+        }
+        out
     }
 }
 
