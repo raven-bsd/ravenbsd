@@ -224,14 +224,21 @@ impl Lock for ShellEnv {
     fn wait(&self, word: &AtomicI32, expected: i32) {
         #[cfg(test)]
         WAIT_ENTRIES.fetch_add(1, Ordering::Relaxed);
-        while word.load(Ordering::Acquire) == expected {
-            #[cfg(test)]
-            WAIT_SPINS.fetch_add(1, Ordering::Relaxed);
-            core::hint::spin_loop();
-        }
+        #[cfg(target_os = "none")]
+        target_wait(word, expected);
+        #[cfg(not(target_os = "none"))]
+        host_wait(word, expected);
     }
 
-    fn wake(&self, _word: &AtomicI32, _n: i32) {}
+    fn wake(&self, word: &AtomicI32, n: i32) {
+        #[cfg(target_os = "none")]
+        target_wake(word, n);
+        #[cfg(not(target_os = "none"))]
+        {
+            let _ = (word, n);
+            host_wake();
+        }
+    }
 
     fn threaded(&self) -> bool {
         // `need_locks` flips to non-zero when the first thread is created and back to zero only
