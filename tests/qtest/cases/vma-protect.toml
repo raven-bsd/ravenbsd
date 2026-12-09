@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S931: PROTECT and unmap touch only the VMA entries that intersect the requested range. The
+# kernel prints one `s931: protect` row per successful protect and one `s931: unmap` row per
+# successful unmap while `s931-vmacheck` is on the command line:
+#   pages:    pages in the requested range
+#   entries:  VMA entries the affected-slice walk examined
+#   planned:  entries materialized in the temporary replacement plan
+#   reserved: entries the temporary plan reserved; temp-bytes = reserved * size_of::<Vma>()
+#   find-probes: binary predecessor probes spent by the per-page lookup
+#   vma:      VMA entries the unmap clipped; temp-vectors: page-proportional temporaries left
+# A one-page protect in a 128-entry sparse table must report one entry, one planned entry and
+# three reserved entries, not the whole table. A two-entry sparse range reports two; a boundary
+# split reports one examined entry and a three-piece plan. The fixture checks the neighbours,
+# the split halves, the ceiling denial and the rollback.
+
+name = "vma-protect"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/vma-protect/build.sh"]
+initfs = "build/fixtures/vma-protect/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s931-vmacheck"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s931: case sparse$'
+
+[[expect]]
+regex = '^s931: protect pages=1 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+
+[[expect]]
+regex = '^s931: protect pages=1 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+
+[[expect]]
+regex = '^s931: sparse ok$'
+
+[[expect]]
+regex = '^s931: case range$'
+
+[[expect]]
+regex = '^s931: protect pages=2 entries=2 planned=2 reserved=4 temp-bytes=160 find-probes=[0-9]+$'
+
+[[expect]]
+regex = '^s931: protect pages=2 entries=2 planned=2 reserved=4 temp-bytes=160 find-probes=[0-9]+$'
+
+[[expect]]
+regex = '^s931: range ok$'
+
+[[expect]]
+regex = '^s931: case split$'
+
+[[expect]]
+regex = '^s931: protect pages=2 entries=1 planned=3 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+
+[[expect]]
+regex = '^s931: protect pages=2 entries=1 planned=1 reserved=3 temp-bytes=120 find-probes=[0-9]+$'
+
+[[expect]]
+regex = '^s931: split ok$'
+
+[[expect]]
+regex = '^s931: case unmap$'
+
+[[expect]]
+regex = '^s931: unmap pages=1 vma=1 frames=1 temp-vectors=1$'
+
+[[expect]]
+regex = '^s931: unmap ok$'
+
+[[expect]]
+regex = '^s931: case rollback$'
+
+[[expect]]
+regex = '^s931: rollback ok$'
+
+[[expect]]
+regex = '^s931: case ceiling$'
+
+[[expect]]
+regex = '^s931: ceiling ok$'
+
+[[expect]]
+regex = '^s931: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s931: fail|unmap: revocation unconfirmed'
