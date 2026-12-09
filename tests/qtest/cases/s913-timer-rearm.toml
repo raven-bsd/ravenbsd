@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S913: a timer registration survives expiry so rearm can still find it.
+#
+# R01: a periodic timer wakes the blocked waiter on five consecutive expiries, and an explicit
+# TIMER_SET after an expiry wakes the same registration again.
+# R02: a cancelled timer does not fire, an unrelated periodic timer keeps waking, and a
+# queue-deleted or handle-closed timer does not fire.
+
+name = "s913-timer-rearm"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s913-timer-rearm/build.sh"]
+initfs = "build/fixtures/s913-timer-rearm/s913-timer-rearm.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s913: periodic ok$'
+
+[[expect]]
+regex = '^s913: rearm ok$'
+
+[[expect]]
+regex = '^s913: cancel ok$'
+
+[[expect]]
+regex = '^s913: delete ok$'
+
+[[expect]]
+regex = '^s913: close ok$'
+
+[[expect]]
+regex = '^s913: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s913: failed'
