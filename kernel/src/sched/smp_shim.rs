@@ -1100,7 +1100,9 @@ pub mod tlb_cost {
             let start = time::now_ns();
             let address = VA_BASE.saturating_add((sample as u64).saturating_mul(PAGE_SIZE));
             let completed = super::shootdown::flush_range_for_root(ROOT, address, PAGE_SIZE);
-            one_samples[sample] = time::now_ns().saturating_sub(start);
+            if let Some(slot) = one_samples.get_mut(sample) {
+                *slot = time::now_ns().saturating_sub(start);
+            }
             one_ok &= completed;
             sample = sample.saturating_add(1);
         }
@@ -1118,7 +1120,9 @@ pub mod tlb_cost {
                 .saturating_add((sample as u64).saturating_mul(BULK_PAGES * PAGE_SIZE));
             let completed =
                 super::shootdown::flush_range_for_root(ROOT, address, BULK_PAGES * PAGE_SIZE);
-            bulk_samples[sample] = time::now_ns().saturating_sub(start);
+            if let Some(slot) = bulk_samples.get_mut(sample) {
+                *slot = time::now_ns().saturating_sub(start);
+            }
             bulk_ok &= completed;
             sample = sample.saturating_add(1);
         }
@@ -1134,7 +1138,9 @@ pub mod tlb_cost {
             while sample < SWITCH_SAMPLES {
                 let start = time::now_ns();
                 mmu::switch_ttbr0(synthetic_root(sample), 0);
-                switch_samples[sample] = time::now_ns().saturating_sub(start);
+                if let Some(slot) = switch_samples.get_mut(sample) {
+                    *slot = time::now_ns().saturating_sub(start);
+                }
                 sample = sample.saturating_add(1);
             }
         }
@@ -1153,8 +1159,8 @@ pub mod tlb_cost {
         let switch = counter_delta(switch_after, switch_before);
         let remote_one = remote_after_one.saturating_sub(remote_before);
         let remote_bulk = remote_after_bulk.saturating_sub(remote_after_one);
-        let expected_one_remote = ONE_PAGE_SAMPLES as u64 * workers as u64;
-        let expected_bulk_remote = BULK_SAMPLES as u64 * workers as u64;
+        let expected_one_remote = (ONE_PAGE_SAMPLES as u64).saturating_mul(workers as u64);
+        let expected_bulk_remote = (BULK_SAMPLES as u64).saturating_mul(workers as u64);
 
         let (one_p50, one_p95, one_p99, one_max) = stats(&mut one_samples);
         kprintln!(
@@ -1181,8 +1187,8 @@ pub mod tlb_cost {
             switch.all_flushes
         );
 
-        let expected_one_pages = ONE_PAGE_SAMPLES as u64 * online as u64;
-        let expected_bulk_flushes = BULK_SAMPLES as u64 * online as u64;
+        let expected_one_pages = (ONE_PAGE_SAMPLES as u64).saturating_mul(online as u64);
+        let expected_bulk_flushes = (BULK_SAMPLES as u64).saturating_mul(online as u64);
         let page_counts_ok = one.asid_pages == expected_one_pages
             && one.asid_flushes == 0
             && bulk.asid_pages == 0
@@ -1275,7 +1281,13 @@ pub mod tlb_cost {
         if samples.is_empty() {
             return 0;
         }
-        let rank = (samples.len() * usize::from(percent)).div_ceil(100);
-        samples[rank.saturating_sub(1).min(samples.len() - 1)]
+        let rank = samples
+            .len()
+            .saturating_mul(usize::from(percent))
+            .div_ceil(100);
+        samples
+            .get(rank.saturating_sub(1).min(samples.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0)
     }
 }
