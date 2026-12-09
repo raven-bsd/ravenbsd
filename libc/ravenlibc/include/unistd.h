@@ -264,26 +264,37 @@ off_t lseek64(int, off_t, int);
 int truncate64(const char *, off_t);
 int ftruncate64(int, off_t);
 
+/*
+ * RavenBSD: the option constants below are the header half of one standards/profile matrix; the
+ * `sysconf` answers in raven-libc-platform/src/conf/sysconf.rs come from the same table and the
+ * `sysconf_ut.rs` matrix test fails if the two disagree. An option is positive only when its
+ * target path exists. `_XOPEN_ENH_I18N` is -1: collation and per-locale wide classification are
+ * not implemented yet (locale audit L-01).
+ */
 #define _XOPEN_VERSION          700
 #define _XOPEN_UNIX             1
-#define _XOPEN_ENH_I18N         1
+#define _XOPEN_ENH_I18N         -1
 
 #define _POSIX_VERSION          202405L
 #define _POSIX2_VERSION         _POSIX_VERSION
 
 #define _POSIX_ADVISORY_INFO    _POSIX_VERSION
 #define _POSIX_CHOWN_RESTRICTED 1
-#define _POSIX_IPV6             _POSIX_VERSION
+/* -1: no IPv6 endpoint; socket(AF_INET6, ...) reports EAFNOSUPPORT. */
+#define _POSIX_IPV6             -1
 #define _POSIX_JOB_CONTROL      1
 #define _POSIX_MAPPED_FILES     _POSIX_VERSION
 #define _POSIX_MEMLOCK          _POSIX_VERSION
 #define _POSIX_MEMLOCK_RANGE    _POSIX_VERSION
 #define _POSIX_MEMORY_PROTECTION _POSIX_VERSION
-#define _POSIX_MESSAGE_PASSING  _POSIX_VERSION
+/* -1: no message-queue server; mq_open reports ENOSYS. */
+#define _POSIX_MESSAGE_PASSING  -1
 #define _POSIX_FSYNC            _POSIX_VERSION
 #define _POSIX_NO_TRUNC         1
-#define _POSIX_RAW_SOCKETS      _POSIX_VERSION
-#define _POSIX_REALTIME_SIGNALS _POSIX_VERSION
+/* -1: socket(SOCK_RAW, ...) has no backend and reports ESOCKTNOSUPPORT. */
+#define _POSIX_RAW_SOCKETS      -1
+/* -1: no working realtime-signal set; a queued signal is not held for sigtimedwait. */
+#define _POSIX_REALTIME_SIGNALS -1
 #define _POSIX_REGEXP           1
 #define _POSIX_SAVED_IDS        1
 #define _POSIX_SHELL            1
@@ -293,12 +304,15 @@ int ftruncate64(int, off_t);
 #endif
 
 #define _POSIX_THREADS          _POSIX_VERSION
-#define _POSIX_THREAD_PROCESS_SHARED _POSIX_VERSION
+/* -1: the live kernel has no shared futex keys; *_setpshared(PTHREAD_PROCESS_SHARED) is ENOTSUP. */
+#define _POSIX_THREAD_PROCESS_SHARED -1
 #define _POSIX_THREAD_SAFE_FUNCTIONS _POSIX_VERSION
 #define _POSIX_THREAD_ATTR_STACKADDR _POSIX_VERSION
 #define _POSIX_THREAD_ATTR_STACKSIZE _POSIX_VERSION
-#define _POSIX_THREAD_PRIORITY_SCHEDULING _POSIX_VERSION
-#define _POSIX_THREAD_CPUTIME   _POSIX_VERSION
+/* -1: only SCHED_OTHER priority 0 is accepted; another policy/priority is ENOTSUP. */
+#define _POSIX_THREAD_PRIORITY_SCHEDULING -1
+/* -1: no per-thread CPU counter and no pthread_getcpuclockid target path. */
+#define _POSIX_THREAD_CPUTIME   -1
 #define _POSIX_TIMERS           _POSIX_VERSION
 #define _POSIX_TIMEOUTS         _POSIX_VERSION
 #define _POSIX_MONOTONIC_CLOCK  _POSIX_VERSION
@@ -307,8 +321,10 @@ int ftruncate64(int, off_t);
 #define _POSIX_BARRIERS         _POSIX_VERSION
 #define _POSIX_SPIN_LOCKS       _POSIX_VERSION
 #define _POSIX_READER_WRITER_LOCKS _POSIX_VERSION
-#define _POSIX_ASYNCHRONOUS_IO  _POSIX_VERSION
-#define _POSIX_SEMAPHORES       _POSIX_VERSION
+/* -1: no kernel asynchronous-I/O primitive; aio_read reports ENOSYS. */
+#define _POSIX_ASYNCHRONOUS_IO  -1
+/* -1: unnamed semaphores work, but sem_open/sem_close/sem_unlink report ENOSYS. */
+#define _POSIX_SEMAPHORES       -1
 #define _POSIX_SHARED_MEMORY_OBJECTS _POSIX_VERSION
 
 #define _POSIX2_C_BIND          _POSIX_VERSION

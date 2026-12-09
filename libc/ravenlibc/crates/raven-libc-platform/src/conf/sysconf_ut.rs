@@ -1325,7 +1325,7 @@ fn fixed_values_match_the_specification() {
     assert_eq!(evaluate(sysconf::_SC_IOV_MAX, &inputs), Ok(1024));
     assert_eq!(evaluate(sysconf::_SC_OPEN_MAX, &inputs), Ok(1024));
     assert_eq!(evaluate(sysconf::_SC_NPROCESSORS_ONLN, &inputs), Ok(1));
-    assert_eq!(evaluate(sysconf::_SC_VERSION, &inputs), Ok(200809));
+    assert_eq!(evaluate(sysconf::_SC_VERSION, &inputs), Ok(202405));
     assert_eq!(evaluate(188, &inputs), Ok(0));
     assert_eq!(evaluate(sysconf::_SC_2_FORT_DEV, &inputs), Ok(-1));
 }
@@ -1335,4 +1335,115 @@ fn open_max_follows_the_rlimit_cell() {
     let mut inputs = inputs();
     inputs.open_max = 77;
     assert_eq!(evaluate(sysconf::_SC_OPEN_MAX, &inputs), Ok(77));
+}
+
+// ---------------------------------------------------------------------------------------------
+// S943: the standards/profile matrix is the single source of truth for the `<unistd.h>` option
+// constants and the `sysconf` answers.
+// ---------------------------------------------------------------------------------------------
+
+const OPTION_HEADER: &str = "libc/ravenlibc/include/unistd.h";
+
+fn repo_root() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../")
+}
+
+/// The `_POSIX_*`/`_XOPEN_*` defines of the installed `<unistd.h>`, with symbolic values resolved.
+fn header_options() -> std::collections::HashMap<String, i64> {
+    let path = repo_root().join(OPTION_HEADER);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let mut raw: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("#define") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let (Some(name), Some(value)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if name.starts_with("_POSIX") || name.starts_with("_XOPEN") {
+            raw.push((name.to_string(), value.to_string()));
+        }
+    }
+    let mut resolved: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for _ in 0..raw.len() {
+        for (name, value) in &raw {
+            if resolved.contains_key(name) {
+                continue;
+            }
+            let number = value.trim_end_matches(['L', 'l']);
+            let parsed = if let Some(hex) = number.strip_prefix("0x") {
+                i64::from_str_radix(hex, 16).ok()
+            } else if let Some(hex) = number.strip_prefix("-0x") {
+                i64::from_str_radix(hex, 16).ok().map(|value| -value)
+            } else {
+                number.parse::<i64>().ok()
+            };
+            if let Some(parsed) = parsed {
+                resolved.insert(name.clone(), parsed);
+            } else if let Some(referenced) = resolved.get(number).copied() {
+                resolved.insert(name.clone(), referenced);
+            }
+        }
+    }
+    resolved
+}
+
+#[test]
+fn header_and_sysconf_share_the_matrix() {
+    let header = header_options();
+    for option in super::POSIX_OPTIONS {
+        assert_eq!(
+            header.get(option.header),
+            Some(&option.value),
+            "header {} disagrees with the matrix",
+            option.header
+        );
+        if let Some(id) = option.sc {
+            assert_eq!(
+                evaluate(id, &inputs()),
+                Ok(option.value),
+                "sysconf for {} disagrees with the matrix",
+                option.header
+            );
+        }
+    }
+}
+
+#[test]
+fn every_advertised_option_has_a_matrix_row() {
+    let header = header_options();
+    assert!(
+        !header.is_empty(),
+        "no option constants found in the header"
+    );
+    for name in header.keys() {
+        assert!(
+            super::POSIX_OPTIONS
+                .iter()
+                .any(|option| option.header == name),
+            "{name} is advertised by <unistd.h> but has no matrix row"
+        );
+    }
+}
+
+#[test]
+fn unadvertised_option_limits_are_minus_one() {
+    let inputs = inputs();
+    for id in [
+        sysconf::_SC_AIO_LISTIO_MAX,
+        sysconf::_SC_AIO_MAX,
+        sysconf::_SC_AIO_PRIO_DELTA_MAX,
+        sysconf::_SC_MQ_OPEN_MAX,
+        sysconf::_SC_MQ_PRIO_MAX,
+        sysconf::_SC_RTSIG_MAX,
+        sysconf::_SC_SEM_NSEMS_MAX,
+        sysconf::_SC_SEM_VALUE_MAX,
+        sysconf::_SC_SIGQUEUE_MAX,
+        sysconf::_SC_XOPEN_REALTIME,
+        sysconf::_SC_XOPEN_REALTIME_THREADS,
+    ] {
+        assert_eq!(evaluate(id, &inputs), Ok(-1), "_SC id {id}");
+    }
 }
