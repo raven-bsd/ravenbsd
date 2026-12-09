@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 
 use raven_libc_abi::errno::ENOENT;
-use raven_libc_nss::{Database, FileSource, Nsswitch, SourceList};
+use raven_libc_nss::{Database, FileSource, SourceList};
 use raven_libc_pwd::{Group, GroupSource, Passwd, PasswdSource, PolicySource};
 
 use super::source::ShellFiles;
@@ -32,7 +32,7 @@ fn monotonic_ms() -> u64 {
 
 /// The effective source list for `db` from the retained `nsswitch.conf` snapshot.
 fn policy(db: Database) -> SourceList {
-    Nsswitch::load_cached(&ShellFiles, monotonic_ms()).policy(db)
+    raven_libc_nss::load_cached(&ShellFiles, monotonic_ms()).policy(db)
 }
 
 /// `getpwnam`'s lookup.
