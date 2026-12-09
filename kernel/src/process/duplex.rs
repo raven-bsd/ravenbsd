@@ -1389,8 +1389,10 @@ fn write_stream(
     };
     let mut done = 0usize;
     loop {
-        // Mutation (S910-R05): restore the global collection lock on the plain stream path.
-        let barrier = Some(GC_BARRIER.lock());
+        // The collection barrier is only needed while a control record is about to be published:
+        // an ordinary stream write changes ring bytes and offsets, never queue membership or a
+        // reference count.
+        let barrier = pending.as_ref().map(|_| GC_BARRIER.lock());
         let mut state = end.pair.state.lock();
         let peer = end.side.peer();
         if state.write_shutdown(end.side) || state.read_shutdown(peer) || state.ends(peer) == 0 {
