@@ -12,6 +12,8 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+#[cfg(test)]
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
@@ -22,7 +24,7 @@ use raven_proto_fs::{Call, CallRequest, CallResponse, S_IFIFO, S_IFMT, SetTime, 
 use crate::backend::SysBackend;
 use crate::fd::fdsan::{Action, FdsanState, Mismatch};
 use crate::fd::inherit::{ENV_NAME, FdMap, FdMapEntry, InheritedSocket, transferable};
-use crate::fd::ofd::{OfdArena, OfdKind, OfdRef, SocketMeta};
+use crate::fd::ofd::{OfdArena, OfdKind, OfdRef, OfdView, SocketMeta};
 use crate::fd::table::{FD_CLOEXEC, FdTable};
 use crate::fd::{DEFAULT_HARD_NOFILE, DEFAULT_SOFT_NOFILE};
 use crate::lock::{Lock, NoLock, guard};
@@ -95,6 +97,17 @@ impl Default for Rlimits {
 /// The epoll registration table: key `(epfd, cookie)`, value `(event flags, data)`.
 pub(crate) type EpollState = alloc::collections::BTreeMap<(i32, u64), (u32, u64)>;
 
+/// Host-test counters for the fd/OFD and `poll` fast path (S946 R01/R03).
+///
+/// The counters are compiled only into unit-test builds; production builds carry neither the
+/// fields nor the increments.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Measure {
+    ofd_snapshots: AtomicUsize,
+    poll_comparisons: AtomicUsize,
+}
+
 /// The platform object.
 pub struct Platform<B: SysBackend, L: Lock = NoLock> {
     backend: B,
@@ -110,6 +123,8 @@ pub struct Platform<B: SysBackend, L: Lock = NoLock> {
     umask: Cell<u32>,
     rlimits: Cell<Rlimits>,
     limits: Limits,
+    #[cfg(test)]
+    measure: Measure,
 }
 
 impl<B: SysBackend> Platform<B, NoLock> {
@@ -137,6 +152,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             umask: Cell::new(0o022),
             rlimits: Cell::new(rlimits),
             limits: DEFAULT_LIMITS,
+            #[cfg(test)]
+            measure: Measure::default(),
         }
     }
 
@@ -249,6 +266,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     // ----------------------------------------------------------------- fd table
 
     /// A counted reference to an OFD.
+    ///
+    /// FreeBSD `kern_descrip.c::fget_unlocked` takes the reference and revalidates the slot under
+    /// the descriptor lock; this does the same with the fd-table lock held, then captures the
+    /// one coherent OFD view the operation uses.
     pub fn get(&self, fd: i32) -> Result<OfdRef<'_, B, L>, Errno> {
         let _guard = guard(&self.lock);
         let index = {
@@ -259,16 +280,44 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             }
             entry.ofd
         };
-        let mut arena = self.ofd.borrow_mut();
-        arena.add_ref(index)?;
-        drop(arena);
+        let view = {
+            let mut arena = self.ofd.borrow_mut();
+            arena.add_ref(index)?;
+            let Some(ofd) = arena.get(index) else {
+                arena.drop_ref(index);
+                return Err(Errno::EBADF);
+            };
+            OfdView::capture(ofd)
+        };
         drop(_guard);
-        Ok(OfdRef::new(self, index))
+        Ok(OfdRef::new(self, index, view))
     }
 
-    /// A snapshot of an OFD (used by [`OfdRef`]).
-    pub(crate) fn ofd_snapshot(&self, index: u32) -> Option<crate::fd::ofd::Ofd> {
-        self.ofd.borrow().get(index).cloned()
+    /// The remembered absolute path of an OFD (the only accessor that returns owned bytes).
+    pub(crate) fn ofd_path(&self, index: u32) -> Option<Box<[u8]>> {
+        self.ofd
+            .borrow()
+            .get(index)
+            .and_then(|ofd| ofd.path.clone())
+    }
+
+    /// Reset the host-test fast-path counters.
+    #[cfg(test)]
+    pub(crate) fn reset_measure(&self) {
+        self.measure.ofd_snapshots.store(0, Ordering::Relaxed);
+        self.measure.poll_comparisons.store(0, Ordering::Relaxed);
+    }
+
+    /// Full OFD clones taken since the last reset.
+    #[cfg(test)]
+    pub(crate) fn ofd_snapshots(&self) -> usize {
+        self.measure.ofd_snapshots.load(Ordering::Relaxed)
+    }
+
+    /// Registration comparisons taken since the last reset.
+    #[cfg(test)]
+    pub(crate) fn poll_comparisons(&self) -> usize {
+        self.measure.poll_comparisons.load(Ordering::Relaxed)
     }
 
     pub(crate) fn release_ofd_ref(&self, index: u32) {
@@ -351,6 +400,28 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if let Some(ofd) = self.ofd.borrow().get(index) {
             ofd.set_socket_meta(meta);
         }
+    }
+
+    /// Mark a tty master that reached EOF.
+    pub(crate) fn set_ofd_eof(&self, index: u32) {
+        if let Some(ofd) = self.ofd.borrow().get(index) {
+            ofd.set_eof();
+        }
+    }
+
+    /// Add readiness to the one-shot `poll` replay mask.
+    pub(crate) fn set_ofd_rearm(&self, index: u32, events: u32) {
+        if let Some(ofd) = self.ofd.borrow().get(index) {
+            ofd.rearm
+                .fetch_or(events, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Take the one-shot `poll` replay mask.
+    pub(crate) fn take_ofd_rearm(&self, index: u32) -> u32 {
+        self.ofd.borrow().get(index).map_or(0, |ofd| {
+            ofd.rearm.swap(0, core::sync::atomic::Ordering::Relaxed)
+        })
     }
 
     /// Every live socket OFD with the identity needed to rebuild the libc socket table.
