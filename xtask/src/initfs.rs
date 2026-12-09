@@ -34,11 +34,10 @@ pub(crate) fn image_epoch(root: &Path) -> u64 {
 
 /// Shell-visible first-party `/bin` tools that must be statically linked.
 ///
-/// The release/shell userland links `/bin` programs as dynamic PIE, but libc `posix_spawn`
-/// refuses an interpreter image through `spawn_image_with_fdmap`; the shell would report a
-/// dynamic tool as "command not found". `/sbin` programs are static by path; this list covers
-/// the `/bin` tools the login shell runs. `raven-getty` and `login` stay dynamic so the release
-/// gate keeps exercising the loader and libc startup path.
+/// `/sbin` programs are static by path; this list covers the `/bin` tools the login shell runs
+/// and that still have no dynamic build. The release/shell userland links the rest of `/bin` as
+/// dynamic PIE; `posix_spawn` loads an interpreter image through the PG-49 `PT_INTERP` path, so
+/// `raven-rsh` and `raven-uname` are staged dynamically and spawned natively.
 const STATIC_SHELL_PACKAGES: &[&str] = &[
     "curl",
     "ed",
@@ -47,10 +46,8 @@ const STATIC_SHELL_PACKAGES: &[&str] = &[
     "raven-grep",
     "raven-hostname",
     "raven-ps",
-    "raven-rsh",
     "raven-sleep",
     "raven-svcctl",
-    "raven-uname",
     "wget",
 ];
 
