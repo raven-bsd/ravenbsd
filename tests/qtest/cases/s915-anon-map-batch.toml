@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S915: a 1 MiB anonymous MAP allocates and installs in bounded 64-page batches with one
+# publication per batch instead of 256 single-frame allocations and 256 separate leaf installs.
+# The guest is pinned to one vCPU so the SYSINFO frame census around a userspace-only first touch
+# is deterministic.
+#
+# R01: the 1 MiB MAP row reports 256 frames, 4 allocation batches and 4 leaf batches. The old
+# per-page path reports 256/256 on the same row.
+# R02: an oversized MAP exhausts the frame pool mid-batch; the rollback row reports leaked=0 and
+# present=0, so no frame and no leaf survives the failure.
+# R03: map, first touch, fork and guard rows run in one guest, with resident pages from SYSINFO.
+
+name = "s915-anon-map-batch"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s915-anon-map-batch/build.sh"]
+initfs = "build/fixtures/s915-anon-map-batch/s915-anon-map-batch.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s915-anoncheck"
+qemu_extra = ["-cpu", "max", "-smp", "1"]
+expect_exit = "success"
+
+# R01: 1 MiB is 256 frames in four 64-page allocation and leaf transactions.
+[[expect]]
+regex = '^s915: anon len=1048576 pages=256 alloc-batches=4 leaf-batches=4 frames=256 zeroed-bytes=1048576 free-before=[0-9]+ free-after=[0-9]+$'
+
+# R03: the mapping is resident at map time and first touch allocates no frame.
+[[expect]]
+regex = '^s915: map ok len=1048576 resident-pages=[0-9]+ free-pages=[0-9]+$'
+
+[[expect]]
+regex = '^s915: touch ok pages=256 allocated=0 free-pages=[0-9]+$'
+
+[[expect]]
+regex = '^s915: fork ok child=0 parent-bytes=1048576$'
+
+[[expect]]
+regex = '^s915: guard ok$'
+
+# R02: the failed oversized MAP rolled every leaf and frame back.
+[[expect]]
+regex = '^s915: anon-fail len=1073741824 pages=262144 alloc-batches=[1-9][0-9]* leaf-batches=[1-9][0-9]* frames=[1-9][0-9]* allocated=[1-9][0-9]* freed=[1-9][0-9]* leaked=0 present=0 free-before=[0-9]+ free-after=[0-9]+$'
+
+[[expect]]
+regex = '^s915: oom ok len=1073741824 result=ENOMEM$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s915: failed'

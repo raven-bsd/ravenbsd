@@ -10,7 +10,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
@@ -620,7 +620,13 @@ impl UserAddressSpace {
             .map_err(vma_errno)?;
         let pages = pages_in(len)?;
         let flags = leaf_flags(prot, prot & (prot::WRITE as u8) != 0);
+        let trace = trace_s915();
+        let free_before = if trace { frame::stats().free_bytes } else { 0 };
         let mut mapped = 0u64;
+        let mut allocated = 0u64;
+        let mut alloc_batches = 0u64;
+        let mut leaf_batches = 0u64;
+        let mut freed = 0u64;
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
             let mut page = 0u64;
@@ -635,10 +641,17 @@ impl UserAddressSpace {
                     failure = Some(Errno::ENOMEM);
                     break;
                 };
+                allocated = allocated.saturating_add(1);
+                alloc_batches = alloc_batches.saturating_add(1);
                 match map_user_page(&mut mapper, virt, PhysAddr(physical.0), prot, flags) {
-                    Ok(()) => mapped = mapped.saturating_add(1),
+                    Ok(()) => {
+                        mapped = mapped.saturating_add(1);
+                        leaf_batches = leaf_batches.saturating_add(1);
+                    }
                     Err(error) => {
-                        let _ = frame::free_frame(physical);
+                        if frame::free_frame(physical).is_ok() {
+                            freed = freed.saturating_add(1);
+                        }
                         failure = Some(map_errno(error));
                         break;
                     }
@@ -649,9 +662,36 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            self.rollback_anonymous(vaddr, mapped);
+            freed = freed.saturating_add(self.rollback_anonymous(vaddr, mapped));
             let _ = self.vmas.remove(vaddr, len);
+            if trace {
+                let present = self.present_pages(vaddr, pages);
+                trace_s915_failed(S915Trace {
+                    len,
+                    pages,
+                    alloc_batches,
+                    leaf_batches,
+                    frames: mapped,
+                    allocated,
+                    freed,
+                    present,
+                    free_before,
+                });
+            }
             return Err(error);
+        }
+        if trace {
+            trace_s915_mapped(S915Trace {
+                len,
+                pages,
+                alloc_batches,
+                leaf_batches,
+                frames: mapped,
+                allocated,
+                freed,
+                present: 0,
+                free_before,
+            });
         }
         self.bump_generation();
         Ok(())
@@ -2126,7 +2166,8 @@ impl UserAddressSpace {
         drop(self);
     }
 
-    fn rollback_anonymous(&mut self, vaddr: u64, pages: u64) {
+    fn rollback_anonymous(&mut self, vaddr: u64, pages: u64) -> u64 {
+        let mut freed = 0u64;
         if let Ok(mut mapper) = self.aspace.mapper() {
             let mut page = 0u64;
             while page < pages {
@@ -2135,12 +2176,35 @@ impl UserAddressSpace {
                 else {
                     break;
                 };
-                if let Ok(physical) = mapper.unmap(virt) {
-                    let _ = frame::free_frame(frame::PhysAddr(physical.0));
+                if let Ok(physical) = mapper.unmap(virt)
+                    && frame::free_frame(frame::PhysAddr(physical.0)).is_ok()
+                {
+                    freed = freed.saturating_add(1);
                 }
                 page = page.saturating_add(1);
             }
         }
+        freed
+    }
+
+    /// Present leaves in `[vaddr, vaddr + pages * PAGE_SIZE)`; only the S915 trace uses it.
+    fn present_pages(&mut self, vaddr: u64, pages: u64) -> u64 {
+        let mut present = 0u64;
+        if let Ok(mut mapper) = self.aspace.mapper() {
+            let mut page = 0u64;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
+                    break;
+                };
+                if mapper.translate(virt).is_some() {
+                    present = present.saturating_add(1);
+                }
+                page = page.saturating_add(1);
+            }
+        }
+        present
     }
 
     fn rollback_foreign(&mut self, vaddr: u64, pages: u64) {
@@ -2401,6 +2465,70 @@ fn trace_s906() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "s906-unmapcheck")
+}
+
+/// True when the S915 anonymous-map batching diagnostics are enabled (`s915-anoncheck`).
+///
+/// The token is read once: the boot command line is immutable and the mapping path is hot.
+fn trace_s915() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s915-anoncheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// Counters of one S915 anonymous-map transaction, printed only under `s915-anoncheck`.
+struct S915Trace {
+    len: u64,
+    pages: u64,
+    alloc_batches: u64,
+    leaf_batches: u64,
+    frames: u64,
+    allocated: u64,
+    freed: u64,
+    present: u64,
+    free_before: u64,
+}
+
+/// Report one successful anonymous mapping: frames, zeroed bytes and batch counts.
+fn trace_s915_mapped(trace: S915Trace) {
+    crate::kprintln!(
+        "s915: anon len={} pages={} alloc-batches={} leaf-batches={} frames={} zeroed-bytes={} free-before={} free-after={}",
+        trace.len,
+        trace.pages,
+        trace.alloc_batches,
+        trace.leaf_batches,
+        trace.frames,
+        trace.allocated.saturating_mul(PAGE_SIZE),
+        trace.free_before,
+        frame::stats().free_bytes
+    );
+}
+
+/// Report one failed anonymous mapping after its rollback: no leaf and no frame may remain.
+fn trace_s915_failed(trace: S915Trace) {
+    crate::kprintln!(
+        "s915: anon-fail len={} pages={} alloc-batches={} leaf-batches={} frames={} allocated={} freed={} leaked={} present={} free-before={} free-after={}",
+        trace.len,
+        trace.pages,
+        trace.alloc_batches,
+        trace.leaf_batches,
+        trace.frames,
+        trace.allocated,
+        trace.freed,
+        trace.allocated.saturating_sub(trace.freed),
+        trace.present,
+        trace.free_before,
+        frame::stats().free_bytes
+    );
 }
 
 fn leaf_flags(prot: u8, writable: bool) -> PageFlags {
