@@ -340,29 +340,79 @@ impl WatchIndex {
     }
 }
 
-/// One timer watch: the timer is needed when the deadline expires to apply the level predicate
-/// without a source lock.
+/// One persistent timer registration.
 ///
-/// `deadline` is the cached absolute deadline (`0` when disarmed, or when expiry latched the
-/// entry until rearm). The table is deadline-ordered, so the tick visits only the due prefix and
-/// an idle timer is not examined on every tick.
+/// The registration outlives an expiry: the due tick removes only the active deadline entry,
+/// and the registration remains for the next period or `TIMER_SET`. `deadline` is the cached
+/// deadline of the active entry this registration currently owns (`0` when none is queued).
 struct TimerWatch {
     timer: Weak<Timer>,
+    timer_key: u64,
     queue: Weak<EventQueue>,
     owner: u64,
     key: u32,
     deadline: u64,
 }
 
+/// One active deadline entry. Entries are inserted in deadline order and removed only when due
+/// or when the owning registration is rearmed or detached; no pass sorts the whole table.
+struct TimerDeadline {
+    timer: Weak<Timer>,
+    timer_key: u64,
+    queue: Weak<EventQueue>,
+    owner: u64,
+    key: u32,
+    deadline: u64,
+}
+
+/// The two timer indexes: stable registrations sorted by timer identity, and the active deadline
+/// entries sorted by deadline. One lock publishes both, so the cached registration deadline and
+/// its queued entry cannot diverge between a rearm and the tick.
+struct TimerIndex {
+    registrations: Vec<TimerWatch>,
+    deadlines: Vec<TimerDeadline>,
+}
+
+impl TimerIndex {
+    const fn new() -> Self {
+        Self {
+            registrations: Vec::new(),
+            deadlines: Vec::new(),
+        }
+    }
+
+    /// The registration range for one timer, found without scanning unrelated timers.
+    fn timer_range(&self, timer_key: u64) -> (usize, usize) {
+        (
+            self.registrations
+                .partition_point(|watch| watch.timer_key < timer_key),
+            self.registrations
+                .partition_point(|watch| watch.timer_key <= timer_key),
+        )
+    }
+
+    /// Drop registrations and deadline entries whose object is gone.
+    fn prune(&mut self) {
+        self.registrations
+            .retain(|watch| watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0);
+        self.deadlines
+            .retain(|entry| entry.queue.strong_count() != 0 && entry.timer.strong_count() != 0);
+    }
+}
+
 /// Registered source watchers in both lookup directions (`struct selinfo` list plus handle map).
 static WATCHES: IrqSpinLock<WatchIndex> = IrqSpinLock::new(WatchIndex::new());
-/// Timer watchers, sorted by cached deadline with disarmed entries last.
-static TIMER_WATCHES: IrqSpinLock<Vec<TimerWatch>> = IrqSpinLock::new(Vec::new());
+/// Persistent timer registrations and their active deadline entries.
+static TIMER_INDEX: IrqSpinLock<TimerIndex> = IrqSpinLock::new(TimerIndex::new());
 
 /// Registrations examined by [`notify_source`] (S893 evidence).
 static EXAMINED: AtomicU64 = AtomicU64::new(0);
-/// Timer registrations examined by [`notify_timers`] (S893 evidence).
+/// Due deadline entries examined by [`notify_timers`] (S893 evidence).
 static TIMER_VISITS: AtomicU64 = AtomicU64::new(0);
+/// Registrations examined by [`reschedule_timer`] (S934 evidence).
+static TIMER_REARMS: AtomicU64 = AtomicU64::new(0);
+/// Whole-table timer sorts (S934 evidence; zero after the registration/deadline split).
+static TIMER_SORTS: AtomicU64 = AtomicU64::new(0);
 /// Blocked waiters woken by the two notification paths (S893 evidence).
 static WOKEN: AtomicU64 = AtomicU64::new(0);
 /// [`EXAMINED`] at the previous process exit (the evidence delta base).
@@ -371,6 +421,11 @@ static EXAMINED_AT_EXIT: AtomicU64 = AtomicU64::new(0);
 static TIMER_VISITS_AT_EXIT: AtomicU64 = AtomicU64::new(0);
 /// [`WOKEN`] at the previous process exit (the evidence delta base).
 static WOKEN_AT_EXIT: AtomicU64 = AtomicU64::new(0);
+/// S934 evidence delta bases at the previous process exit.
+static TIMER_VISITS_AT_934_EXIT: AtomicU64 = AtomicU64::new(0);
+static TIMER_REARMS_AT_934_EXIT: AtomicU64 = AtomicU64::new(0);
+static TIMER_SORTS_AT_934_EXIT: AtomicU64 = AtomicU64::new(0);
+static WOKEN_AT_934_EXIT: AtomicU64 = AtomicU64::new(0);
 
 /// Registrations probed by one `EVQ_WAIT` batch (S916 evidence).
 static EVQ_PROBES: AtomicU64 = AtomicU64::new(0);
@@ -512,9 +567,33 @@ pub(crate) fn note_copy(bytes: usize) {
     EVQ_COPY_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
-/// Order active deadlines first, disarmed entries last.
-fn deadline_order(deadline: u64) -> u64 {
-    if deadline == 0 { u64::MAX } else { deadline }
+/// Insert one active deadline entry in deadline order.
+fn insert_deadline(entries: &mut Vec<TimerDeadline>, entry: TimerDeadline) {
+    let position = entries.partition_point(|queued| queued.deadline <= entry.deadline);
+    entries.insert(position, entry);
+}
+
+/// Remove the active deadline entry owned by one registration.
+///
+/// Expiry removes the entry directly, so an already-latched registration has nothing to remove
+/// here. Matching the exact identity keeps a rearm from touching another queue's entry with the
+/// same deadline.
+fn remove_deadline(entries: &mut Vec<TimerDeadline>, deadline: u64, watch: &TimerWatch) -> bool {
+    let start = entries.partition_point(|queued| queued.deadline < deadline);
+    let end = entries.partition_point(|queued| queued.deadline <= deadline);
+    for position in start..end {
+        let matches = entries.get(position).is_some_and(|queued| {
+            queued.timer_key == watch.timer_key
+                && queued.owner == watch.owner
+                && queued.key == watch.key
+                && queued.queue.as_ptr() == watch.queue.as_ptr()
+        });
+        if matches {
+            entries.remove(position);
+            return true;
+        }
+    }
+    false
 }
 
 /// The `by_source` range holding every watcher of `source`.
@@ -599,11 +678,20 @@ fn insert_watch(
     );
 }
 
-/// Remove a timer watch by queue identity and handle key.
+/// Remove a timer registration by queue identity and handle key, with its active deadline entry.
 fn remove_timer_watch(queue: *const EventQueue, key: u32) {
-    TIMER_WATCHES
-        .lock()
-        .retain(|watch| !(watch.queue.as_ptr() == queue && watch.key == key));
+    let mut index = TIMER_INDEX.lock();
+    let mut position = 0;
+    while let Some(watch) = index.registrations.get(position) {
+        if watch.queue.as_ptr() != queue || watch.key != key {
+            position = position.saturating_add(1);
+            continue;
+        }
+        let watch = index.registrations.remove(position);
+        if watch.deadline != 0 {
+            remove_deadline(&mut index.deadlines, watch.deadline, &watch);
+        }
+    }
 }
 
 /// Register (or refresh) the watcher for one handle after `EVQ_CTL ADD` or `MOD`.
@@ -655,21 +743,33 @@ pub fn register_watch(
         remove_timer_watch(queue_ptr, handle.0);
     }
     if insert_timer && let Some(timer) = &spec.timer {
+        let timer_key = arc_key(timer);
         let deadline = timer.deadline();
-        let mut timers = TIMER_WATCHES.lock();
-        timers.retain(|watch| watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0);
-        let position = timers
-            .partition_point(|watch| deadline_order(watch.deadline) <= deadline_order(deadline));
-        timers.insert(
-            position,
-            TimerWatch {
-                timer: Arc::downgrade(timer),
-                queue: Arc::downgrade(queue),
-                owner: queue.owner,
-                key: handle.0,
-                deadline,
-            },
-        );
+        let mut index = TIMER_INDEX.lock();
+        index.prune();
+        let position = index
+            .registrations
+            .partition_point(|watch| watch.timer_key < timer_key);
+        let watch = TimerWatch {
+            timer: Arc::downgrade(timer),
+            timer_key,
+            queue: Arc::downgrade(queue),
+            owner: queue.owner,
+            key: handle.0,
+            deadline,
+        };
+        let entry = (deadline != 0).then(|| TimerDeadline {
+            timer: watch.timer.clone(),
+            timer_key: watch.timer_key,
+            queue: watch.queue.clone(),
+            owner: watch.owner,
+            key: watch.key,
+            deadline,
+        });
+        index.registrations.insert(position, watch);
+        if let Some(entry) = entry {
+            insert_deadline(&mut index.deadlines, entry);
+        }
     }
     // Attach barrier: close the gap between the queue-state add and the index publication.
     let table = process.handles.lock();
@@ -779,31 +879,61 @@ pub fn remove_owner(owner: u64) {
             .by_handle
             .retain(|watch| watch.owner != owner && watch.queue.strong_count() != 0);
     }
-    TIMER_WATCHES.lock().retain(|watch| {
-        watch.owner != owner && watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0
-    });
+    {
+        let mut index = TIMER_INDEX.lock();
+        index.registrations.retain(|watch| {
+            watch.owner != owner
+                && watch.queue.strong_count() != 0
+                && watch.timer.strong_count() != 0
+        });
+        index.deadlines.retain(|entry| {
+            entry.owner != owner
+                && entry.queue.strong_count() != 0
+                && entry.timer.strong_count() != 0
+        });
+    }
 }
 
-/// Re-arm every timer watch of `timer` after its deadline changed (`TIMER_SET` or a consumed
-/// period).
+/// Re-arm every timer registration of `timer` after its deadline changed (`TIMER_SET` or a
+/// consumed period).
 ///
-/// This is the NetBSD `callout_schedule_locked` shape: the cached deadline moves with the timer
-/// and the ordered list is restored, so a latched expiry is only revisited once the timer itself
-/// transitions again. Called from process context, never from the interrupt path.
+/// This is the NetBSD `callout_schedule_locked` shape: the persistent registration and its
+/// active deadline entry are separate, so the rearm visits only this timer's registrations and
+/// moves their single entries. It never sorts the global deadline table. Called from process
+/// context, never from the interrupt path.
 pub fn reschedule_timer(timer: &Arc<Timer>) {
+    let timer_key = arc_key(timer);
     let deadline = timer.deadline();
-    let mut timers = TIMER_WATCHES.lock();
-    timers.retain(|watch| watch.queue.strong_count() != 0 && watch.timer.strong_count() != 0);
-    for watch in timers.iter_mut() {
-        if watch
-            .timer
-            .upgrade()
-            .is_some_and(|registered| Arc::ptr_eq(&registered, timer))
-        {
-            watch.deadline = deadline;
+    let mut index = TIMER_INDEX.lock();
+    let (start, end) = index.timer_range(timer_key);
+    TIMER_REARMS.fetch_add(end.saturating_sub(start) as u64, Ordering::Relaxed);
+    let TimerIndex {
+        registrations,
+        deadlines,
+    } = &mut *index;
+    for position in start..end {
+        let Some(watch) = registrations.get_mut(position) else {
+            continue;
+        };
+        if watch.deadline == deadline {
+            continue;
+        }
+        if watch.deadline != 0 {
+            remove_deadline(deadlines, watch.deadline, watch);
+        }
+        let entry = (deadline != 0).then(|| TimerDeadline {
+            timer: watch.timer.clone(),
+            timer_key: watch.timer_key,
+            queue: watch.queue.clone(),
+            owner: watch.owner,
+            key: watch.key,
+            deadline,
+        });
+        watch.deadline = deadline;
+        if let Some(entry) = entry {
+            insert_deadline(deadlines, entry);
         }
     }
-    timers.sort_unstable_by_key(|watch| deadline_order(watch.deadline));
 }
 
 /// Wake the queue's single blocked waiter and count the successful wakeup.
@@ -860,34 +990,29 @@ pub fn notify_event(source: &Arc<UserEvent>) {
 
 /// Timer-tick notification: wake only the queues whose registered timer is expired.
 ///
-/// The table is deadline-ordered and the timer deadline is atomic, so this runs from the tick
-/// without a source lock. Only the due prefix is examined: an idle timer stays in the list but is
-/// not visited on every BSP tick. Expiry latches the scheduled deadline only; the registration
-/// itself survives, so the rearm after delivery or the next `TIMER_SET` still finds it (OpenBSD
+/// The active deadline entries are deadline-ordered, so the tick takes only the due prefix and
+/// never examines or sorts an idle timer. Removing a due entry does not touch its persistent
+/// registration: the rearm after delivery or the next `TIMER_SET` still finds it (OpenBSD
 /// `kern_event.c::filt_dotimerexpire` re-arms the same knote and only
-/// `::filt_timerdetach` removes it). A latched entry sorts after every armed entry and
-/// [`reschedule_timer`] restores its deadline, so one expiry wakes a queue once. Wakeups happen
-/// after the table lock is released (NetBSD `callout_softclock` runs the callback with the
-/// callout lock dropped).
+/// `::filt_timerdetach` removes it). Wakeups happen after the index lock is released (NetBSD
+/// `callout_softclock` runs the callback with the callout lock dropped).
 pub fn notify_timers(now: u64) {
     let mut ready: [Option<Arc<EventQueue>>; MAX_QUEUES] = [const { None }; MAX_QUEUES];
     let mut count = 0usize;
     {
-        let mut timers = TIMER_WATCHES.lock();
-        let due = timers.partition_point(|watch| watch.deadline != 0 && watch.deadline <= now);
+        let mut index = TIMER_INDEX.lock();
+        let due = index
+            .deadlines
+            .partition_point(|entry| entry.deadline <= now);
         if due == 0 {
             return;
         }
         TIMER_VISITS.fetch_add(due as u64, Ordering::Relaxed);
-        for watch in timers.iter_mut().take(due) {
-            // Latch the deadline, not the registration. Dropping the entry here is what lost the
-            // second periodic period and every `TIMER_SET` after a first expiry: rearm had no
-            // entry left to update.
-            watch.deadline = 0;
-            let Some(queue) = watch.queue.upgrade() else {
+        for entry in index.deadlines.drain(..due) {
+            let Some(queue) = entry.queue.upgrade() else {
                 continue;
             };
-            queue.state.lock().activate(watch.key);
+            queue.state.lock().activate(entry.key);
             if ready.get(..count).is_some_and(|seen| {
                 seen.iter()
                     .flatten()
@@ -900,10 +1025,6 @@ pub fn notify_timers(now: u64) {
                 count = count.saturating_add(1);
             }
         }
-        // The latched prefix is no longer deadline-ordered. Restore the order that the next tick's
-        // due-prefix search and `register_watch`'s insertion rely on; an armed entry after the
-        // latched ones must still be found.
-        timers.sort_unstable_by_key(|watch| deadline_order(watch.deadline));
     }
     for queue in ready.iter().flatten().take(count) {
         wake_queue(queue);
@@ -952,6 +1073,13 @@ fn s926_evidence() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "s926-eventcheck" || token.starts_with("s926-eventcheck="))
+}
+
+/// True when the S934 registration/deadline counts are printed (`s934-eventcheck`).
+fn s934_evidence() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s934-eventcheck" || token.starts_with("s934-eventcheck="))
 }
 
 /// Upgraded queue snapshot.  Allocation-free: the timer-interrupt path must not allocate, and the
@@ -1075,7 +1203,8 @@ pub fn on_process_exit(process: &Arc<crate::process::Process>) {
     let s38 = close_evidence();
     let s39 = s39_evidence();
     let s893 = s893_evidence();
-    if !s38 && !s39 && !s893 {
+    let s934 = s934_evidence();
+    if !s38 && !s39 && !s893 && !s934 {
         return;
     }
     let total = queues
@@ -1117,6 +1246,20 @@ pub fn on_process_exit(process: &Arc<crate::process::Process>) {
             examined.saturating_sub(EXAMINED_AT_EXIT.swap(examined, Ordering::AcqRel)),
             timer_visits.saturating_sub(TIMER_VISITS_AT_EXIT.swap(timer_visits, Ordering::AcqRel)),
             woken.saturating_sub(WOKEN_AT_EXIT.swap(woken, Ordering::AcqRel))
+        );
+    }
+    if s934 {
+        let visits = TIMER_VISITS.load(Ordering::Relaxed);
+        let rearms = TIMER_REARMS.load(Ordering::Relaxed);
+        let sorts = TIMER_SORTS.load(Ordering::Relaxed);
+        let woken = WOKEN.load(Ordering::Relaxed);
+        crate::kprintln!(
+            "s934: exit pid={} visits={} rearm_visits={} sorts={} wakes={}",
+            process.id,
+            visits.saturating_sub(TIMER_VISITS_AT_934_EXIT.swap(visits, Ordering::AcqRel)),
+            rearms.saturating_sub(TIMER_REARMS_AT_934_EXIT.swap(rearms, Ordering::AcqRel)),
+            sorts.saturating_sub(TIMER_SORTS_AT_934_EXIT.swap(sorts, Ordering::AcqRel)),
+            woken.saturating_sub(WOKEN_AT_934_EXIT.swap(woken, Ordering::AcqRel))
         );
     }
 }

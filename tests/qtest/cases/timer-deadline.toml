@@ -36,10 +36,11 @@ regex = '^s934: exit pid=\d+ visits=5 rearm_visits=5 sorts=0 wakes=5$'
 [[expect]]
 regex = '^s934: rearm ok$'
 
-# The tick removes the expired deadline entry; TIMER_SET and the delivery each rearm the single
-# surviving registration. No waiter was blocked at the expiry, so it is ready when it waits.
+# The tick removes the expired deadline entry (visit 1); TIMER_SET queues the new entry and its
+# expiry is visited once (visit 2), waking the waiter on the surviving registration. The old
+# membership is not level-ready under the new deadline, so it does not wake twice.
 [[expect]]
-regex = '^s934: exit pid=\d+ visits=1 rearm_visits=2 sorts=0 wakes=\d+$'
+regex = '^s934: exit pid=\d+ visits=2 rearm_visits=2 sorts=0 wakes=1$'
 
 [[expect]]
 regex = '^s934: ok$'
