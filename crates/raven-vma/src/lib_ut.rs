@@ -416,7 +416,9 @@ fn protect_one_page_reuses_the_entries_buffer() {
         0b001
     );
     assert_eq!(
-        tree.find(target - PAGE_SIZE).expect("neighbour survives").prot(),
+        tree.find(target - 2 * PAGE_SIZE)
+            .expect("neighbour survives")
+            .prot(),
         0b011
     );
 }
@@ -424,7 +426,10 @@ fn protect_one_page_reuses_the_entries_buffer() {
 #[test]
 fn protect_sparse_range_plans_only_the_intersecting_entries() {
     let mut tree = tree();
-    insert(&mut tree, 1, 4, 0b011);
+    insert(&mut tree, 1, 1, 0b011);
+    insert(&mut tree, 2, 1, 0b011);
+    insert(&mut tree, 3, 1, 0b011);
+    insert(&mut tree, 4, 1, 0b011);
     let mut page = 10u64;
     while page <= 300 {
         insert(&mut tree, page, 1, 0b011);
