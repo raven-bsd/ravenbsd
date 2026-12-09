@@ -122,10 +122,11 @@ pub fn poll<B: SysBackend, L: Lock>(
                     wanted |= EV_SIGNALED;
                 }
                 let handle = reference.poll_handle();
-                if let Some(registration) = registrations
-                    .iter_mut()
-                    .find(|known| known.reference.poll_handle() == handle)
-                {
+                if let Some(registration) = registrations.iter_mut().find(|known| {
+                    #[cfg(test)]
+                    platform.count_poll_comparison();
+                    known.reference.poll_handle() == handle
+                }) {
                     registration.events |= wanted | EV_HUP;
                     registration.entries.push(index);
                 } else {
