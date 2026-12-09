@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S906: an ordinary one-page unmap touches only the affected metadata. The kernel prints one
+# measured `s906: unmap` row per successful unmap while `s906-unmapcheck` is on the command line:
+# pages (unmapped), vma (VMA entries the range touched), frames (private frames released), and
+# objects/inherit/mmio/dma say whether that side table was rebuilt. The anonymous rows must not
+# rebuild the empty side tables, the partial unmap must clip one entry, the object row must
+# release no object-owned frame, and the fixture checks the surviving mappings, the rejected
+# rollback and the ceiling that survives the partial unmap.
+
+name = "s906-unmap-metadata"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s906-unmap-metadata/build.sh"]
+initfs = "build/fixtures/s906-unmap-metadata/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s906-unmapcheck"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s906: case one-page$'
+
+[[expect]]
+regex = '^s906: unmap pages=1 vma=1 frames=1 objects=0 inherit=1 mmio=0 dma=0$'
+
+[[expect]]
+regex = '^s906: one-page ok$'
+
+[[expect]]
+regex = '^s906: case fragmented$'
+
+[[expect]]
+regex = '^s906: unmap pages=1 vma=1 frames=1 objects=0 inherit=1 mmio=0 dma=0$'
+
+[[expect]]
+regex = '^s906: fragmented ok$'
+
+[[expect]]
+regex = '^s906: case partial$'
+
+[[expect]]
+regex = '^s906: unmap pages=2 vma=1 frames=2 objects=0 inherit=1 mmio=0 dma=0$'
+
+[[expect]]
+regex = '^s906: partial ok$'
+
+[[expect]]
+regex = '^s906: case rollback$'
+
+[[expect]]
+regex = '^s906: rollback ok$'
+
+[[expect]]
+regex = '^s906: case ceiling$'
+
+[[expect]]
+regex = '^s906: unmap pages=1 vma=1 frames=0 objects=1 inherit=1 mmio=0 dma=0$'
+
+[[expect]]
+regex = '^s906: ceiling ok$'
+
+[[expect]]
+regex = '^s906: frames ok$'
+
+[[expect]]
+regex = '^s906: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s906: fail|unmap: revocation unconfirmed'

@@ -139,6 +139,12 @@ struct DmaMapping {
     buffer: Arc<crate::driver::DmaBuffer>,
 }
 
+impl DmaMapping {
+    fn contains(&self, address: u64) -> bool {
+        address >= self.start && address < self.start.saturating_add(self.len)
+    }
+}
+
 /// Reserved virtual window for kernel-owned IPC capture buffers.
 ///
 /// The range is inserted as a zero-protection VMA in every user address space, so the normal
@@ -1383,12 +1389,6 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
-        let mmio = self.mmio.clone();
-        let dma = self
-            .dma
-            .iter()
-            .map(|mapping| (mapping.start, mapping.len))
-            .collect::<Vec<_>>();
         let mut to_free: Vec<u64> = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
@@ -1414,11 +1414,7 @@ impl UserAddressSpace {
                     return Err(Errno::EINVAL);
                 };
                 let vma = self.vmas.find(virt.data()).ok_or(Errno::EINVAL)?;
-                let in_device_range = mmio.iter().any(|m| m.contains(virt.data()))
-                    || dma.iter().any(|(map_start, map_len)| {
-                        virt.data() >= *map_start
-                            && virt.data() < map_start.saturating_add(*map_len)
-                    });
+                let in_device_range = address_in_device_range(virt.data(), &self.mmio, &self.dma);
                 let private =
                     !in_device_range && private_frame(vma, &self.objects, virt.data(), physical.0);
                 let owns = private && page_owned(vma, &self.objects, virt.data(), physical.0);
@@ -1454,11 +1450,21 @@ impl UserAddressSpace {
                 }
             }
         }
-        self.vmas.remove(start, len).map_err(vma_errno)?;
-        self.remove_object_range(start, len);
-        self.remove_inherit_range(start, len);
-        self.remove_mmio_range(start, len);
-        self.remove_dma_range(start, len);
+        let removed = self.vmas.remove(start, len).map_err(vma_errno)?;
+        let objects = self.remove_object_range(start, len);
+        let inherit = self.remove_inherit_range(start, len);
+        let mmio = self.remove_mmio_range(start, len);
+        let dma = self.remove_dma_range(start, len);
+        if trace_s906() {
+            crate::kprintln!(
+                "s906: unmap pages={pages} vma={removed} frames={} objects={} inherit={} mmio={} dma={}",
+                to_free.len(),
+                u8::from(objects),
+                u8::from(inherit),
+                u8::from(mmio),
+                u8::from(dma)
+            );
+        }
         self.bump_generation();
         // The caller drops the address-space mutex before `finish`; waiting for a remote TLB
         // acknowledgement under that mutex can starve an aarch64 peer that is blocked on it.
@@ -2028,59 +2034,85 @@ impl UserAddressSpace {
         }
     }
 
-    fn remove_object_range(&mut self, start: u64, len: u64) {
+    /// Clip the object side table to the range. Returns true when the table intersecting the
+    /// range was edited; a table with no intersection is left untouched and not rebuilt.
+    fn remove_object_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.objects.len().saturating_add(2));
-        for mapping in &self.objects {
-            let mapping_end = mapping.start.saturating_add(mapping.len);
-            if mapping_end <= start || mapping.start >= end {
-                next.push(mapping.clone());
-                continue;
-            }
-            if mapping.start < start {
-                next.push(ObjectMapping {
-                    len: start.saturating_sub(mapping.start),
-                    ..mapping.clone()
-                });
-            }
-            if mapping_end > end {
-                next.push(ObjectMapping {
-                    start: end,
-                    len: mapping_end.saturating_sub(end),
-                    offset: mapping
-                        .offset
-                        .saturating_add(end.saturating_sub(mapping.start)),
-                    ..mapping.clone()
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, mapping) in self.objects.iter().enumerate() {
+            if mapping.start.saturating_add(mapping.len) > start && mapping.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.objects = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_mapping), Some(last_mapping)) = (
+            self.objects.get(first),
+            self.objects.get(last.saturating_sub(1)),
+        ) else {
+            return false;
+        };
+        let left = (first_mapping.start < start).then(|| ObjectMapping {
+            len: start.saturating_sub(first_mapping.start),
+            ..first_mapping.clone()
+        });
+        let right =
+            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| ObjectMapping {
+                start: end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
+                offset: last_mapping
+                    .offset
+                    .saturating_add(end.saturating_sub(last_mapping.start)),
+                ..last_mapping.clone()
+            });
+        self.objects
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 
-    fn remove_inherit_range(&mut self, start: u64, len: u64) {
+    /// Clip the inheritance side table to the range. Returns true when it was edited.
+    fn remove_inherit_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.inherit.len().saturating_add(2));
-        for range in &self.inherit {
-            let range_end = range.start.saturating_add(range.len);
-            if range_end <= start || range.start >= end {
-                next.push(*range);
-                continue;
-            }
-            if range.start < start {
-                next.push(InheritRange {
-                    len: start.saturating_sub(range.start),
-                    ..*range
-                });
-            }
-            if range_end > end {
-                next.push(InheritRange {
-                    start: end,
-                    len: range_end.saturating_sub(end),
-                    ..*range
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, range) in self.inherit.iter().enumerate() {
+            if range.start.saturating_add(range.len) > start && range.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.inherit = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_range), Some(last_range)) = (
+            self.inherit.get(first),
+            self.inherit.get(last.saturating_sub(1)),
+        ) else {
+            return false;
+        };
+        let first_range = *first_range;
+        let last_range = *last_range;
+        let left = (first_range.start < start).then(|| InheritRange {
+            len: start.saturating_sub(first_range.start),
+            ..first_range
+        });
+        let right = (last_range.start.saturating_add(last_range.len) > end).then(|| InheritRange {
+            start: end,
+            len: last_range
+                .start
+                .saturating_add(last_range.len)
+                .saturating_sub(end),
+            ..last_range
+        });
+        self.inherit
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 
     fn overlaps_mmio(&self, start: u64, len: u64) -> bool {
@@ -2090,60 +2122,84 @@ impl UserAddressSpace {
             .any(|mapping| start < mapping.start.saturating_add(mapping.len) && mapping.start < end)
     }
 
-    fn remove_mmio_range(&mut self, start: u64, len: u64) {
+    /// Clip the MMIO side table to the range. Returns true when it was edited.
+    fn remove_mmio_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.mmio.len().saturating_add(2));
-        for mapping in &self.mmio {
-            let mapping_end = mapping.start.saturating_add(mapping.len);
-            if mapping_end <= start || mapping.start >= end {
-                next.push(*mapping);
-                continue;
-            }
-            if mapping.start < start {
-                next.push(MmioMapping {
-                    start: mapping.start,
-                    len: start.saturating_sub(mapping.start),
-                });
-            }
-            if mapping_end > end {
-                next.push(MmioMapping {
-                    start: end,
-                    len: mapping_end.saturating_sub(end),
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, mapping) in self.mmio.iter().enumerate() {
+            if mapping.start.saturating_add(mapping.len) > start && mapping.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.mmio = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_mapping), Some(last_mapping)) =
+            (self.mmio.get(first), self.mmio.get(last.saturating_sub(1)))
+        else {
+            return false;
+        };
+        let first_mapping = *first_mapping;
+        let last_mapping = *last_mapping;
+        let left = (first_mapping.start < start).then(|| MmioMapping {
+            start: first_mapping.start,
+            len: start.saturating_sub(first_mapping.start),
+        });
+        let right =
+            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| MmioMapping {
+                start: end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
+            });
+        self.mmio
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 
-    fn remove_dma_range(&mut self, start: u64, len: u64) {
+    /// Clip the DMA side table to the range. Returns true when it was edited.
+    fn remove_dma_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.dma.len().saturating_add(2));
-        for mapping in self.dma.drain(..) {
-            let mapping_end = mapping.start.saturating_add(mapping.len);
-            if mapping_end <= start || mapping.start >= end {
-                next.push(mapping);
-                continue;
-            }
-            if mapping.start < start {
-                next.push(DmaMapping {
-                    start: mapping.start,
-                    len: start.saturating_sub(mapping.start),
-                    offset: mapping.offset,
-                    buffer: Arc::clone(&mapping.buffer),
-                });
-            }
-            if mapping_end > end {
-                next.push(DmaMapping {
-                    start: end,
-                    len: mapping_end.saturating_sub(end),
-                    offset: mapping
-                        .offset
-                        .saturating_add(end.saturating_sub(mapping.start)),
-                    buffer: mapping.buffer,
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, mapping) in self.dma.iter().enumerate() {
+            if mapping.start.saturating_add(mapping.len) > start && mapping.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.dma = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_mapping), Some(last_mapping)) =
+            (self.dma.get(first), self.dma.get(last.saturating_sub(1)))
+        else {
+            return false;
+        };
+        let left = (first_mapping.start < start).then(|| DmaMapping {
+            len: start.saturating_sub(first_mapping.start),
+            offset: first_mapping.offset,
+            buffer: Arc::clone(&first_mapping.buffer),
+            ..*first_mapping
+        });
+        let right =
+            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| DmaMapping {
+                start: end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
+                offset: last_mapping
+                    .offset
+                    .saturating_add(end.saturating_sub(last_mapping.start)),
+                buffer: Arc::clone(&last_mapping.buffer),
+            });
+        self.dma
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 }
 
@@ -2199,11 +2255,24 @@ fn in_device_ranges(start: u64, len: u64, mmio: &[MmioMapping], dma: &[(u64, u64
         })
 }
 
+/// True when `address` lies in an MMIO or DMA window, whose frames are not process-owned.
+fn address_in_device_range(address: u64, mmio: &[MmioMapping], dma: &[DmaMapping]) -> bool {
+    mmio.iter().any(|mapping| mapping.contains(address))
+        || dma.iter().any(|mapping| mapping.contains(address))
+}
+
 fn pages_in(len: u64) -> Result<u64, Errno> {
     if len == 0 || !len.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
     }
     Ok(len / PAGE_SIZE)
+}
+
+/// True when the S906 unmap metadata diagnostics are enabled (`s906-unmapcheck`).
+fn trace_s906() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s906-unmapcheck")
 }
 
 fn leaf_flags(prot: u8, writable: bool) -> PageFlags {
