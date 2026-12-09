@@ -5,7 +5,6 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use alloc::borrow::ToOwned;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
@@ -1548,7 +1547,25 @@ pub fn user_string(
     let mut buffer = alloc::vec![0u8; length];
     let source = UserSlice::new(address, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?;
     copy_from_user(&mut buffer, source)?;
-    core::str::from_utf8(&buffer)
-        .map(|text| text.to_owned())
-        .map_err(|_| Errno::EINVAL)
+    // Reuse the owned bytes as the result string. `String::from_utf8` validates in place and keeps
+    // the vector's allocation; `core::str::from_utf8(..).to_owned()` allocated a second buffer and
+    // copied the path into it.
+    let owned = buffer.as_ptr();
+    let text = match alloc::string::String::from_utf8(buffer) {
+        Ok(text) => text,
+        Err(_) => {
+            if crate::process::s919_trace() {
+                crate::kprintln!("s919: pathname len={} invalid", length);
+            }
+            return Err(Errno::EINVAL);
+        }
+    };
+    if crate::process::s919_trace() {
+        crate::kprintln!(
+            "s919: pathname len={} realloc={}",
+            length,
+            if text.as_ptr() == owned { 0 } else { 1 }
+        );
+    }
+    Ok(text)
 }

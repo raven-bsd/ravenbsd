@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S919 stack/pathname staging fixture. `/init` validates the bootstrap C8 stack it
+# received, then drives a 256-byte UTF-8 pathname and a non-UTF-8 pathname through OPEN.
+[workspace]
+
+[package]
+name = "raven-s919-stack-path-staging"
+version = "0.1.0"
+description = "S919 bootstrap stack and pathname staging fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s919-stack-path-staging-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

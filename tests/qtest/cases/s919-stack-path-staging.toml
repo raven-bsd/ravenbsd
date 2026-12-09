@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S919 stack suffix staging and pathname reuse.
+#
+# `s919-stackpathcheck` turns on the production diagnostics. R01: the bootstrap stack is built
+# for a small argument set, so the staging vector and copy volume stay in the used suffix (five
+# digits at most) although all 64 reserved stack pages are still backed. R03: the pre-/init probe
+# builds a 64-argument/64-variable stack, reads the block back and refuses an over-ARG_MAX list.
+# R02: /init then issues a 256-byte UTF-8 OPEN and a non-UTF-8 OPEN; the kernel reports that the
+# owned pathname buffer was reused and that invalid UTF-8 still fails with EINVAL.
+
+name = "s919-stack-path-staging"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s919-stack-path-staging/build.sh"]
+initfs = "build/fixtures/s919-stack-path-staging/s919-stack-path-staging.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s919-stackpathcheck"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+# R01: the bootstrap staging vector is the used suffix, not the full 256 KiB stack, while the
+# reserved stack still maps all 64 pages.
+[[expect]]
+regex = '^s919: stack staging=[0-9]{1,5} mapped=64 copied=[0-9]+ copied-bytes=[0-9]{1,5}$'
+unordered = true
+
+# R03: the large-argument stack is built and read back from the live mapping.
+[[expect]]
+regex = '^s919: selftest args=64 env=64 ok$'
+unordered = true
+
+# R03: an over-ARG_MAX argument list is refused before any mapping.
+[[expect]]
+regex = '^s919: selftest overlength=ArgTooLong$'
+unordered = true
+
+# R02: the 256-byte pathname string reuses its owned buffer.
+[[expect]]
+regex = '^s919: pathname len=256 realloc=0$'
+unordered = true
+
+# R02: invalid UTF-8 still fails with EINVAL and no reallocation row.
+[[expect]]
+regex = '^s919: pathname len=4 invalid$'
+unordered = true
+
+# R03: the bootstrap C8 block the guest reads matches the kernel layout.
+[[expect]]
+regex = '^s919: bootstrap argc=1 pagesz=4096 random=present execfn=ok$'
+unordered = true
+
+[[expect]]
+regex = '^s919: long-path errno=EINVAL$'
+unordered = true
+
+[[expect]]
+regex = '^s919: invalid-path errno=EINVAL$'
+unordered = true
+
+[[expect]]
+regex = '^s919: ok$'
+unordered = true
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s919: long-path unexpected-ok|s919: invalid-path unexpected-ok'
