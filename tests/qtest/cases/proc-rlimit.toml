@@ -16,13 +16,14 @@ boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
-[[expect]]
-regex = '^proc-rlimit: root defaults=1 cpu=1 nofile=1 infinity=1 reset=1 invalid=1$'
-
 # S925: a CPU-only child with an idle parent is reaped by the timer path. The soft limit must
-# deliver SIGXCPU (handler exit 42) and the hard limit must terminate with SIGKILL.
+# deliver SIGXCPU (handler exit 42) and the hard limit must terminate with SIGKILL. It runs
+# before the existing sequence, which installs its own 1 s limit.
 [[expect]]
 regex = '^proc-rlimit: cpu-only soft=1 hard=1$'
+
+[[expect]]
+regex = '^proc-rlimit: root defaults=1 cpu=1 nofile=1 infinity=1 reset=1 invalid=1$'
 
 [[expect]]
 regex = '^proc-rlimit: user raise-cpu=1 raise-nofile=1 soft=1 clamp=1 invalid=1 infinity=1$'

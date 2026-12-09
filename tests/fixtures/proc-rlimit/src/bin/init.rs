@@ -112,9 +112,42 @@ proc_rlimit_cpu_entry:
 "#
 );
 
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global proc_rlimit_tests_entry
+    .type proc_rlimit_tests_entry, @function
+proc_rlimit_tests_entry:
+    call proc_rlimit_tests_body
+    mov edi, eax
+    mov eax, 0x21
+    syscall
+    ud2
+    .size proc_rlimit_tests_entry, . - proc_rlimit_tests_entry
+"#
+);
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global proc_rlimit_tests_entry
+    .type proc_rlimit_tests_entry, %function
+proc_rlimit_tests_entry:
+    bl proc_rlimit_tests_body
+    mov x8, #0x21
+    svc #0
+1:
+    b 1b
+    .size proc_rlimit_tests_entry, . - proc_rlimit_tests_entry
+"#
+);
+
 unsafe extern "C" {
     fn proc_rlimit_child_entry();
     fn proc_rlimit_cpu_entry();
+    fn proc_rlimit_tests_entry();
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -419,19 +452,31 @@ pub extern "C" fn proc_rlimit_cpu_body() -> i32 {
     0
 }
 
-fn run_cpu_child(role: u64) -> Result<i32, Errno> {
-    write64(CONTROL + SLOT_CPU_ROLE * 8, role);
+/// Fork child: run the existing privilege, inheritance and exec sequence with fresh accounting.
+#[unsafe(no_mangle)]
+pub extern "C" fn proc_rlimit_tests_body() -> i32 {
+    match run_existing_tests() {
+        Ok(()) => 0,
+        Err(error) => {
+            println!("proc-rlimit: fail {error:?}");
+            1
+        }
+    }
+}
+
+fn run_entry(entry: usize) -> Result<i32, Errno> {
     let child = proc_fork(Handle::SELF_PROC)?;
     let pid = i32::try_from(handle_info(child)?).map_err(|_| Errno::EINVAL)?;
-    thread_create(
-        child,
-        proc_rlimit_cpu_entry as *const () as usize,
-        stack_top(),
-    )?;
+    thread_create(child, entry, stack_top())?;
     let mut status = 0i32;
     wait_ex(P_PID, pid, &mut status)?;
     close(child)?;
     Ok(status)
+}
+
+fn run_cpu_child(role: u64) -> Result<i32, Errno> {
+    write64(CONTROL + SLOT_CPU_ROLE * 8, role);
+    run_entry(proc_rlimit_cpu_entry as *const () as usize)
 }
 
 /// Fork child: publish whether the CPU limits survived the fork.
@@ -460,8 +505,8 @@ fn run() -> Result<(), Errno> {
     // R01: a finite RLIMIT_CPU must fire for a process that never makes a syscall while the
     // parent is blocked in wait. The soft limit delivers SIGXCPU to the handler (exit 42); the
     // hard limit terminates with SIGKILL. Before the fix the spinner returns normally and the
-    // status is the plain exit 0. The parent still has the default unlimited CPU limit here, so
-    // its blocked wait cannot itself trip any limit.
+    // status is the plain exit 0. This parent keeps the default unlimited CPU limit, so its
+    // blocked waits cannot trip any limit.
     let cpu_soft = run_cpu_child(CPU_ROLE_SOFT)?;
     let cpu_hard = run_cpu_child(CPU_ROLE_HARD)?;
     let cpu_soft_ok = cpu_soft == SOFT_EXIT_STATUS;
@@ -480,6 +525,18 @@ fn run() -> Result<(), Errno> {
         u8::from(cpu_hard_ok)
     );
 
+    // The existing privilege/inheritance/exec sequence installs a 1 s CPU limit on itself. Run
+    // it in a fresh child so the parent's blocked CPU-only waits never charge that limit, while
+    // the sequence keeps its own clean accounting and all of its original assertions.
+    let status = run_entry(proc_rlimit_tests_entry as *const () as usize)?;
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(Errno::EINVAL)
+    }
+}
+
+fn run_existing_tests() -> Result<(), Errno> {
     let defaults = getrlimit(RESOURCE_CPU)? == [INF, INF]
         && getrlimit(RESOURCE_NOFILE)? == [32 * 1024, 32 * 1024]
         && getrlimit(RESOURCE_VMM)? == [INF, INF]
