@@ -76,6 +76,32 @@ delay_ms = 100
 wait = '^aarch64-ufs-login-ok$'
 timeout_secs = 30
 
+# The staged /bin tools are the dynamic uutils slice; the shell has no ls/cat builtin, so
+# these must exec the dynamic images and return to the prompt.
+[[step]]
+send = "ls /bin\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ls$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "cat /etc/motd\n"
+delay_ms = 100
+
+[[step]]
+wait = '^RavenBSD 0\.1\.0$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
 [[step]]
 send = "/sbin/poweroff\n"
 delay_ms = 100
