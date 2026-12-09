@@ -1,0 +1,372 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S943: reconcile the advertised POSIX options with the live runtime.
+#
+# R01: every `_POSIX_*`/`_XOPEN_*` option advertised by <unistd.h> appears in the
+# standards/profile matrix (raven-libc-platform/src/conf/sysconf.rs) and the sysconf answer for
+# its `_SC_*` id is the matrix value.
+# R02: a positive claim has a working target path; a negative claim returns its documented error
+# (ENOSYS, ENOTSUP, EAFNOSUPPORT, ESOCKTNOSUPPORT). `_POSIX_ASYNCHRONOUS_IO`,
+# `_POSIX_MESSAGE_PASSING`, `_POSIX_SEMAPHORES`, `_POSIX_THREAD_PROCESS_SHARED`,
+# `_POSIX_THREAD_PRIORITY_SCHEDULING` and `_POSIX_THREAD_CPUTIME` are negative here.
+# R03: the fixture queries macros, sysconf and the actual API on the live runtime. It is `/init`,
+# so namespace-free interfaces only; the file-backed rows (fsync/fadvise, shm, posix_spawn) are
+# covered by the platform host tests and the system image's `/tmp` ramfs.
+
+name = "posix-options"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/fixtures/posix-options/build.sh"]
+initfs = "build/fixtures/posix-options/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^posix-options: asynchronous-io: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: message-passing: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: semaphores: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-process-shared: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-priority-scheduling: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-cputime: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: ipv6: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: raw-sockets: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: realtime-signals: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: xopen-enhanced-i18n: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: threads: macro=202405 sysconf=202405$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: timers: macro=202405 sysconf=202405$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: barriers: macro=202405 sysconf=202405$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: shared-memory-objects: macro=202405 sysconf=202405$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: asynchronous-io ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: message-passing ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: semaphores ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-process-shared ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-priority-scheduling ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-cputime ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: ipv6 ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: raw-sockets ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: realtime-signals ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: xopen-enhanced-i18n ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: threads ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-safe-functions ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-attr-stackaddr ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-attr-stacksize ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: timers ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: timeouts ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: monotonic-clock ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: cputime ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: clock-selection ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: barriers ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: spin-locks ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: reader-writer-locks ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: advisory-info ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: fsync ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: mapped-files ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: memlock ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: memlock-range ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: memory-protection ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: shared-memory-objects ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: spawn ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: regexp ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: shell ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: job-control ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: saved-ids ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: version ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: xopen-version ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: xopen-unix ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: chown-restricted ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: no-trunc ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: vdisable ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: c-bind ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: lp64-off64 ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: unsupported-limits ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: aio-read-enosys ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: mq-open-enosys ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: sem-open-enosys ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: mutex-pshared-enotsup ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: cond-pshared-enotsup ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: rwlock-pshared-enotsup ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: barrier-pshared-enotsup ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: priority-enotsup ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: priority-attr-enotsup ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-cputime-enotsup ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: ipv6-eafnosupport ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: raw-sockets-esocktnosupport ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: timers-create-delete ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: barriers-wait ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: spin-locks-use ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: reader-writer-locks-use ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: threads-create-join ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: thread-attr-stack ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: monotonic-clock-get ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: cputime-process ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: clock-selection-absolute ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: timeouts-sem-clockwait ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: mapped-files-use ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: memlock-use ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: memory-protection-use ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: regexp-use ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: saved-ids-round-trip ok$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: done$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|posix-options: FAIL'

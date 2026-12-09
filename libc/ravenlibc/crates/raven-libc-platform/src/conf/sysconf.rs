@@ -78,9 +78,9 @@ impl Default for SysconfInputs {
 }
 
 // POSIX minimums and Raven values from doc 11 section 3.2.
-const POSIX_VERSION: i64 = 200_809;
-const POSIX2_VERSION: i64 = 200_809;
-const POSIX2_C_BIND: i64 = 1;
+const POSIX_VERSION: i64 = 202_405;
+const POSIX2_VERSION: i64 = POSIX_VERSION;
+const POSIX2_C_BIND: i64 = POSIX_VERSION;
 const POSIX2_C_DEV: i64 = 1;
 const POSIX2_CHAR_TERM: i64 = 1;
 const POSIX2_LOCALEDEF: i64 = 1;
@@ -116,6 +116,266 @@ const SC_LEVEL3_CACHE_LINESIZE: i32 = 196;
 const SC_LEVEL4_CACHE_SIZE: i32 = 197;
 const SC_LEVEL4_CACHE_ASSOC: i32 = 198;
 const SC_LEVEL4_CACHE_LINESIZE: i32 = 199;
+
+/// One row of the POSIX standards/profile matrix.
+///
+/// The matrix is the single source of truth for the `<unistd.h>` option constants and the
+/// matching `sysconf` answers: [`sysconf`] returns [`PosixOption::value`] for every query id in
+/// the table, and the host test in `sysconf_ut.rs` parses the installed header and fails when a
+/// constant disagrees. A positive value is only allowed when the option's target path exists;
+/// `-1` means the option is not supported by this runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PosixOption {
+    /// The `<unistd.h>` constant that advertises the option, e.g. `_POSIX_TIMERS`.
+    pub header: &'static str,
+    /// The `_SC_*` id that reports the option, when POSIX defines one.
+    pub sc: Option<i32>,
+    /// The advertised value: a POSIX version/minimum, `1`, or `-1` when unsupported.
+    pub value: i64,
+}
+
+/// The standards/profile matrix for every option advertised by `<unistd.h>`.
+///
+/// FreeBSD `lib/libc/gen/sysconf.c::sysconf` (133344405f532bd54ff3629a77d4c4e062f01fdb,
+/// BSD-3-Clause) answers each `_SC_*` option from the matching `_POSIX_*` constant; this table
+/// keeps that one-source rule and records the live capability behind each value. Options whose
+/// target path does not exist are `-1` (POSIX "not supported"), not a positive claim.
+pub const POSIX_OPTIONS: &[PosixOption] = &[
+    PosixOption {
+        header: "_XOPEN_VERSION",
+        sc: Some(sysconf::_SC_XOPEN_VERSION),
+        value: XOPEN_VERSION,
+    },
+    PosixOption {
+        header: "_XOPEN_UNIX",
+        sc: Some(sysconf::_SC_XOPEN_UNIX),
+        value: 1,
+    },
+    PosixOption {
+        header: "_XOPEN_ENH_I18N",
+        sc: Some(sysconf::_SC_XOPEN_ENH_I18N),
+        value: -1,
+    },
+    PosixOption {
+        header: "_POSIX_VERSION",
+        sc: Some(sysconf::_SC_VERSION),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX2_VERSION",
+        sc: Some(sysconf::_SC_2_VERSION),
+        value: POSIX2_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX2_C_BIND",
+        sc: Some(sysconf::_SC_2_C_BIND),
+        value: POSIX2_C_BIND,
+    },
+    PosixOption {
+        header: "_POSIX_ADVISORY_INFO",
+        sc: Some(sysconf::_SC_ADVISORY_INFO),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_CHOWN_RESTRICTED",
+        sc: None,
+        value: 1,
+    },
+    PosixOption {
+        // No IPv6 endpoint: `raven-libc-net` answers EAFNOSUPPORT without the PG-42 capability.
+        header: "_POSIX_IPV6",
+        sc: Some(sysconf::_SC_IPV6),
+        value: -1,
+    },
+    PosixOption {
+        header: "_POSIX_JOB_CONTROL",
+        sc: Some(sysconf::_SC_JOB_CONTROL),
+        value: POSIX_JOB_CONTROL,
+    },
+    PosixOption {
+        header: "_POSIX_MAPPED_FILES",
+        sc: Some(sysconf::_SC_MAPPED_FILES),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_MEMLOCK",
+        sc: Some(sysconf::_SC_MEMLOCK),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_MEMLOCK_RANGE",
+        sc: Some(sysconf::_SC_MEMLOCK_RANGE),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_MEMORY_PROTECTION",
+        sc: Some(sysconf::_SC_MEMORY_PROTECTION),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        // No message-queue server; `mq_open` reports ENOSYS.
+        header: "_POSIX_MESSAGE_PASSING",
+        sc: Some(sysconf::_SC_MESSAGE_PASSING),
+        value: -1,
+    },
+    PosixOption {
+        header: "_POSIX_FSYNC",
+        sc: Some(sysconf::_SC_FSYNC),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_NO_TRUNC",
+        sc: None,
+        value: 1,
+    },
+    PosixOption {
+        // `socket(SOCK_RAW)` has no backend; `raven-libc-net` reports ESOCKTNOSUPPORT.
+        header: "_POSIX_RAW_SOCKETS",
+        sc: Some(sysconf::_SC_RAW_SOCKETS),
+        value: -1,
+    },
+    PosixOption {
+        // Not a working realtime-signal set: a queued signal is delivered with the default
+        // action instead of staying blocked, and `sigtimedwait` does not consume it. The option
+        // stays negative so a program is not told the contract exists.
+        header: "_POSIX_REALTIME_SIGNALS",
+        sc: Some(sysconf::_SC_REALTIME_SIGNALS),
+        value: -1,
+    },
+    PosixOption {
+        header: "_POSIX_REGEXP",
+        sc: Some(sysconf::_SC_REGEXP),
+        value: 1,
+    },
+    PosixOption {
+        header: "_POSIX_SAVED_IDS",
+        sc: Some(sysconf::_SC_SAVED_IDS),
+        value: POSIX_SAVED_IDS,
+    },
+    PosixOption {
+        header: "_POSIX_SHELL",
+        sc: Some(sysconf::_SC_SHELL),
+        value: 1,
+    },
+    PosixOption {
+        header: "_POSIX_SPAWN",
+        sc: Some(sysconf::_SC_SPAWN),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_VDISABLE",
+        sc: None,
+        value: 0xff,
+    },
+    PosixOption {
+        header: "_POSIX_THREADS",
+        sc: Some(sysconf::_SC_THREADS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        // The live kernel caps are `KernelCaps::minimal()` plus TLS, so `shared_futex` is off
+        // and every `*_setpshared(PTHREAD_PROCESS_SHARED)` reports ENOTSUP.
+        header: "_POSIX_THREAD_PROCESS_SHARED",
+        sc: Some(sysconf::_SC_THREAD_PROCESS_SHARED),
+        value: -1,
+    },
+    PosixOption {
+        header: "_POSIX_THREAD_SAFE_FUNCTIONS",
+        sc: Some(sysconf::_SC_THREAD_SAFE_FUNCTIONS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_THREAD_ATTR_STACKADDR",
+        sc: Some(sysconf::_SC_THREAD_ATTR_STACKADDR),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_THREAD_ATTR_STACKSIZE",
+        sc: Some(sysconf::_SC_THREAD_ATTR_STACKSIZE),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        // `kernel.caps().sched` is off: only SCHED_OTHER/priority 0 is accepted, a non-zero
+        // priority or another policy reports ENOTSUP/ENOSYS.
+        header: "_POSIX_THREAD_PRIORITY_SCHEDULING",
+        sc: Some(sysconf::_SC_THREAD_PRIORITY_SCHEDULING),
+        value: -1,
+    },
+    PosixOption {
+        // No per-thread CPU counter and no `pthread_getcpuclockid` target path.
+        header: "_POSIX_THREAD_CPUTIME",
+        sc: Some(sysconf::_SC_THREAD_CPUTIME),
+        value: -1,
+    },
+    PosixOption {
+        header: "_POSIX_TIMERS",
+        sc: Some(sysconf::_SC_TIMERS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_TIMEOUTS",
+        sc: Some(sysconf::_SC_TIMEOUTS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_MONOTONIC_CLOCK",
+        sc: Some(sysconf::_SC_MONOTONIC_CLOCK),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_CPUTIME",
+        sc: Some(sysconf::_SC_CPUTIME),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_CLOCK_SELECTION",
+        sc: Some(sysconf::_SC_CLOCK_SELECTION),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_BARRIERS",
+        sc: Some(sysconf::_SC_BARRIERS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_SPIN_LOCKS",
+        sc: Some(sysconf::_SC_SPIN_LOCKS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_READER_WRITER_LOCKS",
+        sc: Some(sysconf::_SC_READER_WRITER_LOCKS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        // No kernel asynchronous-I/O primitive; `aio_read` reports ENOSYS.
+        header: "_POSIX_ASYNCHRONOUS_IO",
+        sc: Some(sysconf::_SC_ASYNCHRONOUS_IO),
+        value: -1,
+    },
+    PosixOption {
+        // Unnamed semaphores work, but the Semaphores option also requires `sem_open`/
+        // `sem_close`/`sem_unlink`, which report ENOSYS: the option is not supported.
+        header: "_POSIX_SEMAPHORES",
+        sc: Some(sysconf::_SC_SEMAPHORES),
+        value: -1,
+    },
+    PosixOption {
+        header: "_POSIX_SHARED_MEMORY_OBJECTS",
+        sc: Some(sysconf::_SC_SHARED_MEMORY_OBJECTS),
+        value: POSIX_VERSION,
+    },
+    PosixOption {
+        header: "_POSIX_V6_LP64_OFF64",
+        sc: Some(sysconf::_SC_V6_LP64_OFF64),
+        value: 1,
+    },
+    PosixOption {
+        header: "_POSIX_V7_LP64_OFF64",
+        sc: Some(sysconf::_SC_V7_LP64_OFF64),
+        value: 1,
+    },
+];
 
 /// Every `_SC_*` id this implementation names, as `(name, value)`.
 ///
@@ -303,6 +563,11 @@ pub const NAMED: &[(&str, i32)] = &[
 
 /// Evaluate one `_SC_*` name.
 pub fn sysconf(name: i32, inputs: &SysconfInputs) -> Result<i64, Errno> {
+    // The option rows come from the matrix, so a header claim and the live `sysconf` answer
+    // cannot drift apart.
+    if let Some(option) = POSIX_OPTIONS.iter().find(|option| option.sc == Some(name)) {
+        return Ok(option.value);
+    }
     let value = match name {
         sysconf::_SC_ARG_MAX => arg_max(inputs),
         sysconf::_SC_CHILD_MAX => inputs.child_max,
@@ -311,9 +576,6 @@ pub fn sysconf(name: i32, inputs: &SysconfInputs) -> Result<i64, Errno> {
         sysconf::_SC_OPEN_MAX => inputs.open_max,
         sysconf::_SC_STREAM_MAX => FOPEN_MAX,
         sysconf::_SC_TZNAME_MAX => POSIX_TZNAME_MAX,
-        sysconf::_SC_JOB_CONTROL => POSIX_JOB_CONTROL,
-        sysconf::_SC_SAVED_IDS => POSIX_SAVED_IDS,
-        sysconf::_SC_VERSION => POSIX_VERSION,
         sysconf::_SC_PAGESIZE => i64::from(raven_abi::PAGE_SIZE as i32),
         sysconf::_SC_NPROCESSORS_CONF => inputs.cpus_conf,
         sysconf::_SC_NPROCESSORS_ONLN => inputs.cpus_online,
@@ -342,21 +604,18 @@ pub fn sysconf(name: i32, inputs: &SysconfInputs) -> Result<i64, Errno> {
         | SC_LEVEL4_CACHE_SIZE
         | SC_LEVEL4_CACHE_ASSOC
         | SC_LEVEL4_CACHE_LINESIZE => 0,
-        sysconf::_SC_2_VERSION => POSIX2_VERSION,
-        sysconf::_SC_2_C_BIND => POSIX2_C_BIND,
         sysconf::_SC_2_C_DEV => POSIX2_C_DEV,
         sysconf::_SC_2_CHAR_TERM => POSIX2_CHAR_TERM,
         sysconf::_SC_2_FORT_DEV | sysconf::_SC_2_FORT_RUN => -1,
         sysconf::_SC_2_LOCALEDEF => POSIX2_LOCALEDEF,
         sysconf::_SC_2_SW_DEV => POSIX2_SW_DEV,
         sysconf::_SC_2_UPE => POSIX2_UPE,
-        sysconf::_SC_XOPEN_VERSION => XOPEN_VERSION,
-        sysconf::_SC_XOPEN_UNIX => 1,
         sysconf::_SC_XOPEN_CRYPT => -1,
-        sysconf::_SC_XOPEN_ENH_I18N => -1,
         sysconf::_SC_XOPEN_SHM => -1,
-        sysconf::_SC_XOPEN_REALTIME => 1,
-        sysconf::_SC_XOPEN_REALTIME_THREADS => 1,
+        // The XSI Realtime option needs AIO, message queues, realtime signals and scheduling,
+        // none of which this runtime provides.
+        sysconf::_SC_XOPEN_REALTIME => -1,
+        sysconf::_SC_XOPEN_REALTIME_THREADS => -1,
         sysconf::_SC_XOPEN_LEGACY => -1,
         sysconf::_SC_BC_BASE_MAX => POSIX2_BC_BASE_MAX,
         sysconf::_SC_BC_DIM_MAX => POSIX2_BC_DIM_MAX,
@@ -373,57 +632,23 @@ pub fn sysconf(name: i32, inputs: &SysconfInputs) -> Result<i64, Errno> {
         sysconf::_SC_THREAD_KEYS_MAX => i64::from(limits::PTHREAD_KEYS_MAX),
         sysconf::_SC_THREAD_STACK_MIN => i64::from(limits::PTHREAD_STACK_MIN),
         sysconf::_SC_THREAD_THREADS_MAX => -1,
-        sysconf::_SC_THREADS => POSIX_VERSION,
-        sysconf::_SC_THREAD_SAFE_FUNCTIONS => POSIX_VERSION,
-        sysconf::_SC_THREAD_ATTR_STACKADDR => POSIX_VERSION,
-        sysconf::_SC_THREAD_ATTR_STACKSIZE => POSIX_VERSION,
-        sysconf::_SC_MONOTONIC_CLOCK => POSIX_VERSION,
-        sysconf::_SC_AIO_LISTIO_MAX => 2,
-        sysconf::_SC_AIO_MAX => 8,
-        sysconf::_SC_AIO_PRIO_DELTA_MAX => 0,
+        // Limits of options this runtime does not provide are -1, not a fabricated capacity.
+        sysconf::_SC_AIO_LISTIO_MAX | sysconf::_SC_AIO_MAX | sysconf::_SC_AIO_PRIO_DELTA_MAX => -1,
         sysconf::_SC_DELAYTIMER_MAX => 32,
-        sysconf::_SC_MQ_OPEN_MAX => 8,
-        sysconf::_SC_MQ_PRIO_MAX => 32,
-        sysconf::_SC_RTSIG_MAX => 32,
-        sysconf::_SC_SEM_NSEMS_MAX => 256,
-        sysconf::_SC_SEM_VALUE_MAX => 0x7fff_ffff,
-        sysconf::_SC_SIGQUEUE_MAX => 32,
+        sysconf::_SC_MQ_OPEN_MAX | sysconf::_SC_MQ_PRIO_MAX => -1,
+        // No fixed documented realtime-signal or queue limit; -1 is "no limit advertised".
+        sysconf::_SC_RTSIG_MAX | sysconf::_SC_SIGQUEUE_MAX => -1,
+        sysconf::_SC_SEM_NSEMS_MAX | sysconf::_SC_SEM_VALUE_MAX => -1,
         sysconf::_SC_TIMER_MAX => 32,
-        sysconf::_SC_ASYNCHRONOUS_IO => -1,
-        sysconf::_SC_FSYNC => POSIX_VERSION,
-        sysconf::_SC_MAPPED_FILES => POSIX_VERSION,
-        sysconf::_SC_MEMLOCK => POSIX_VERSION,
-        sysconf::_SC_MEMLOCK_RANGE => POSIX_VERSION,
-        sysconf::_SC_MEMORY_PROTECTION => POSIX_VERSION,
-        sysconf::_SC_MESSAGE_PASSING => -1,
         sysconf::_SC_PRIORITIZED_IO => -1,
         sysconf::_SC_PRIORITY_SCHEDULING => -1,
-        sysconf::_SC_REALTIME_SIGNALS => -1,
-        sysconf::_SC_SEMAPHORES => -1,
-        sysconf::_SC_SHARED_MEMORY_OBJECTS => -1,
         sysconf::_SC_SYNCHRONIZED_IO => POSIX_VERSION,
-        sysconf::_SC_TIMERS => -1,
-        sysconf::_SC_ADVISORY_INFO => -1,
-        sysconf::_SC_BARRIERS => -1,
-        sysconf::_SC_CLOCK_SELECTION => POSIX_VERSION,
-        sysconf::_SC_CPUTIME => -1,
-        sysconf::_SC_IPV6 => -1,
-        sysconf::_SC_RAW_SOCKETS => -1,
-        sysconf::_SC_READER_WRITER_LOCKS => POSIX_VERSION,
-        sysconf::_SC_REGEXP => POSIX_VERSION,
-        sysconf::_SC_SHELL => POSIX_VERSION,
-        sysconf::_SC_SPAWN => POSIX_VERSION,
-        sysconf::_SC_SPIN_LOCKS => POSIX_VERSION,
         sysconf::_SC_SPORADIC_SERVER => -1,
-        sysconf::_SC_THREAD_CPUTIME => -1,
-        sysconf::_SC_THREAD_PROCESS_SHARED => -1,
-        sysconf::_SC_THREAD_PRIORITY_SCHEDULING => -1,
         sysconf::_SC_THREAD_PRIO_INHERIT => -1,
         sysconf::_SC_THREAD_PRIO_PROTECT => -1,
         sysconf::_SC_THREAD_ROBUST_PRIO_INHERIT => -1,
         sysconf::_SC_THREAD_ROBUST_PRIO_PROTECT => -1,
         sysconf::_SC_THREAD_SPORADIC_SERVER => -1,
-        sysconf::_SC_TIMEOUTS => POSIX_VERSION,
         sysconf::_SC_TYPED_MEMORY_OBJECTS => -1,
         sysconf::_SC_V6_ILP32_OFF32
         | sysconf::_SC_V6_ILP32_OFFBIG
@@ -431,7 +656,6 @@ pub fn sysconf(name: i32, inputs: &SysconfInputs) -> Result<i64, Errno> {
         | sysconf::_SC_V7_ILP32_OFF32
         | sysconf::_SC_V7_ILP32_OFFBIG
         | sysconf::_SC_V7_LPBIG_OFFBIG => -1,
-        sysconf::_SC_V6_LP64_OFF64 | sysconf::_SC_V7_LP64_OFF64 => 1,
         sysconf::_SC_2_PBS
         | sysconf::_SC_2_PBS_ACCOUNTING
         | sysconf::_SC_2_PBS_CHECKPOINT
