@@ -65,6 +65,7 @@ use spin::{Mutex as SpinMutex, MutexGuard as SpinMutexGuard};
 
 use crate::kprintln;
 use crate::process::Process;
+use crate::process::status;
 use crate::sync;
 use crate::time;
 
@@ -175,6 +176,15 @@ static TERMINAL: [TerminalSlot; MAX_CPUS] = [const { TerminalSlot::new() }; MAX_
 static TERMINAL_PENDING: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
 /// Monotonic nanosecond stamp of the last `RLIMIT_CPU` scan (one scan per second).
 static LAST_CPU_SCAN_NS: AtomicU64 = AtomicU64::new(0);
+/// Set when any process installs a finite `RLIMIT_CPU` soft limit.
+///
+/// FreeBSD `kern_proc_setrlimit` arms `p_limco` only for a finite `p_cpulimit`; this is the
+/// machine-wide arm for Raven's scheduler path. It is deliberately sticky: a forked child
+/// inherits its parent's finite limit without another `setrlimit`, so clearing the flag on the
+/// parent's later unlimited transition could miss a live child. Before the first finite limit
+/// is installed (the common boot and the unlimited-syscall path) neither the timer nor the
+/// syscall-return fallback reads the clock or visits the process table for this feature.
+static CPU_LIMIT_ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Publish that a captured terminal thread has left its CPU.
 fn terminal_switch_out(thread: &Thread, cpu: usize) {
@@ -1106,6 +1116,70 @@ pub fn syscall_return() {
     preempt_if_needed();
 }
 
+/// Arm the timer-based `RLIMIT_CPU` enforcement after a finite soft limit is installed.
+pub fn arm_cpu_limit() {
+    CPU_LIMIT_ARMED.store(true, Ordering::Release);
+}
+
+/// Take the wall time the current thread spent blocked during the current syscall.
+///
+/// The blocking primitives add each interval to `user_enter_ns` (zero in kernel mode); the
+/// syscall wrapper subtracts the total so blocked time is not charged as CPU time.
+pub fn take_blocked_ns() -> u64 {
+    with_current_thread(|thread| thread.user_enter_ns.swap(0, Ordering::AcqRel)).unwrap_or(0)
+}
+
+/// Classify the current user process's `RLIMIT_CPU` use against its limits.
+///
+/// The timer return path calls this from the current process's user-return boundary. Only the
+/// running process is examined: CPU time accrues only while a process runs, so an armed child
+/// is checked on whichever CPU it occupies without a per-process timer wheel. `live` is the
+/// user interval that has not yet been folded into `user_ns` (x86 accounts it at the next
+/// switch; aarch64 accounts it at exception entry, so its `user_enter_ns` is zero here).
+pub fn cpu_limit_due(now: u64) -> status::CpuLimitAction {
+    if !CPU_LIMIT_ARMED.load(Ordering::Acquire) {
+        return status::CpuLimitAction::None;
+    }
+    with_current_thread(|thread| {
+        if !thread.user {
+            return status::CpuLimitAction::None;
+        }
+        let process = &thread.process;
+        let (soft, hard) = {
+            let limits = process.limits.lock();
+            match limits.get(status::RLIMIT_CPU) {
+                Some(limit) => (limit.cur, limit.max),
+                None => return status::CpuLimitAction::None,
+            }
+        };
+        if soft == status::RLIM_INFINITY && hard == status::RLIM_INFINITY {
+            return status::CpuLimitAction::None;
+        }
+        let start = thread.user_enter_ns.load(Ordering::Acquire);
+        let live = if start == 0 {
+            0
+        } else {
+            now.saturating_sub(start)
+        };
+        let used = process
+            .user_ns
+            .load(Ordering::Acquire)
+            .saturating_add(process.system_ns.load(Ordering::Acquire))
+            .saturating_add(live);
+        let action = status::cpu_limit_action(used, soft, hard);
+        if action == status::CpuLimitAction::Signal
+            && let Some(limit) = process.limits.lock().get_mut(status::RLIMIT_CPU)
+            && limit.cur < limit.max
+        {
+            // NetBSD raises the soft limit by five seconds after the signal; keep the hard limit
+            // untouched so the next hard crossing still kills.
+            limit.cur = limit.cur.saturating_add(5);
+        }
+        action
+    })
+    .unwrap_or(status::CpuLimitAction::None)
+}
+
 /// Enforce finite `RLIMIT_CPU` values once per second at the syscall user-return boundary.
 ///
 /// NetBSD `sys/kern/kern_synch.c::schedcpu` checks every process once a second: over the soft
@@ -1114,9 +1188,7 @@ pub fn syscall_return() {
 /// never from the timer ISR. Any process's syscall return drives the clock, so a CPU-bound
 /// process is still reaped even when it never makes a syscall itself.
 fn cpu_limit_scan() {
-    use crate::process::status;
-
-    if !INITIALIZED.load(Ordering::Acquire) {
+    if !INITIALIZED.load(Ordering::Acquire) || !CPU_LIMIT_ARMED.load(Ordering::Acquire) {
         return;
     }
     let now = time::now_ns();
@@ -1312,10 +1384,18 @@ pub fn sleep_until(deadline: u64) -> isize {
     // stack can never be dropped. The scheduler keeps the thread alive through the parked
     // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
     drop(current);
+    let block_start = time::now_ns();
     schedule_locked(SwitchReason::Voluntary);
     let Some(current) = current_thread() else {
         return 0;
     };
+    // Wall time spent blocked is not CPU time: accumulate it for `dispatch` to subtract from the
+    // syscall interval. `user_enter_ns` is zero while the thread is in kernel mode, so it is free
+    // for this use until the syscall-return path starts the next user interval.
+    let blocked = time::now_ns().saturating_sub(block_start);
+    if blocked != 0 {
+        current.user_enter_ns.fetch_add(blocked, Ordering::AcqRel);
+    }
     // A woken thread of a terminal process must not return to user mode and must not exit on
     // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
     // caller, and a dead stack is freed without running destructors (S170: one surviving
@@ -1563,10 +1643,18 @@ pub fn block_current() -> isize {
     // stack can never be dropped. The scheduler keeps the thread alive through the parked
     // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
     drop(current);
+    let block_start = time::now_ns();
     schedule_locked(SwitchReason::Voluntary);
     let Some(current) = current_thread() else {
         return 0;
     };
+    // Wall time spent blocked is not CPU time: accumulate it for `dispatch` to subtract from the
+    // syscall interval. `user_enter_ns` is zero while the thread is in kernel mode, so it is free
+    // for this use until the syscall-return path starts the next user interval.
+    let blocked = time::now_ns().saturating_sub(block_start);
+    if blocked != 0 {
+        current.user_enter_ns.fetch_add(blocked, Ordering::AcqRel);
+    }
     // A woken thread of a terminal process must not return to user mode and must not exit on
     // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
     // caller, and a dead stack is freed without running destructors (S170: one surviving

@@ -2386,6 +2386,12 @@ pub fn setrlimit(frame: &SyscallFrame) -> Result<usize, Errno> {
     let privileged = caller.ids.lock().euid == 0;
     let mut limits = caller.limits.lock();
     let slot = limits.get_mut(resource).ok_or(Errno::EINVAL)?;
-    *slot = rlimit_set(*slot, limit, privileged)?;
+    let next = rlimit_set(*slot, limit, privileged)?;
+    *slot = next;
+    if resource == status::RLIMIT_CPU && next.cur != RLIM_INFINITY {
+        // FreeBSD `kern_proc_setrlimit` arms `p_limco` when the new soft CPU limit is finite;
+        // the scheduler's timer path takes over the once-per-second `lim_cb` check.
+        crate::sched::arm_cpu_limit();
+    }
     Ok(0)
 }

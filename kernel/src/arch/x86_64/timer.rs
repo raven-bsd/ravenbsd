@@ -6,8 +6,10 @@
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use crate::arch::x86_64::trapframe::TrapFrame;
 use crate::arch::x86_64::{apic, idt, pic, tsc, tsc::TscSource};
 use crate::kprintln;
+use crate::process::status;
 use crate::time;
 
 /// Timer interrupt frequency.
@@ -247,7 +249,62 @@ core::arch::global_asm!(
     .size \name, . - \name
     .endm
 
-    isr_stub timer_isr, timer_interrupt
+    /* The timer entry builds the full `TrapFrame` (all 15 GPRs, vector and dummy error code)
+     * because the return-to-user handoff may deliver a pending signal with the interrupted
+     * register state, exactly like the syscall stub. The spurious entry keeps the compact form. */
+    .global timer_isr
+    .type timer_isr, @function
+timer_isr:
+    test byte ptr [rsp+8], 3
+    jz 1f
+    swapgs
+1:
+    cld
+    push 0
+    push 0x20
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbp, rsp
+    and rsp, -16
+    mov rdi, rbp
+    call timer_interrupt
+    mov rsp, rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
+    test byte ptr [rsp+8], 3
+    jz 2f
+    swapgs
+2:
+    iretq
+    .size timer_isr, . - timer_isr
+
     isr_stub spurious_isr, spurious_interrupt
 "#
 );
@@ -266,14 +323,38 @@ fn spurious_isr_address() -> u64 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn timer_interrupt(rsp: u64) {
-    // The stub saves ten GPRs above the CPU frame: RIP is at `rsp + 80`, CS at `rsp + 88`.
-    // SAFETY: `rsp` is the interrupted kernel stack pointer passed by the stub; the CPU frame is
-    // present and the read is a plain aligned read.
-    let cs = unsafe { core::ptr::read_volatile(rsp.saturating_add(88) as *const u64) };
+extern "C" fn timer_interrupt(frame: &mut TrapFrame) {
+    let from_user = frame.cs & 3 == 3;
     time::on_tick();
     crate::sched::tick();
-    crate::sched::timer_return(cs & 3 == 3);
+    if from_user {
+        // The accounting above and the timer locks are released; this is the user-return
+        // boundary where a pending signal may safely be built from the interrupted frame.
+        deliver_cpu_limit(frame);
+    }
+    crate::sched::timer_return(from_user);
+}
+
+/// Apply a crossed `RLIMIT_CPU` at the timer's user-return boundary.
+///
+/// The tick only decides; the frame is delivered here, outside the scheduler accounting and with
+/// the interrupted user context live. FreeBSD `lim_cb` queues `SIGXCPU`/`SIGKILL` and `ast()`
+/// delivers on the way back to user mode; this is the same split for a process that never
+/// syscalls.
+fn deliver_cpu_limit(frame: &mut TrapFrame) {
+    match crate::sched::cpu_limit_due(time::now_ns()) {
+        status::CpuLimitAction::None => {}
+        status::CpuLimitAction::Signal => {
+            let Some(process) = crate::process::current() else {
+                return;
+            };
+            let _ = crate::process::deliver_signal(&process, status::SIGXCPU, 0);
+            crate::arch::x86_64::syscall::deliver_signal(frame);
+        }
+        status::CpuLimitAction::Kill => {
+            crate::process::exit_process((status::SIGKILL as i32).wrapping_neg());
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
