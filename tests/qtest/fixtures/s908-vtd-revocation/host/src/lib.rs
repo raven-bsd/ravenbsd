@@ -8,5 +8,8 @@
 
 extern crate alloc;
 
+// The library target exists only to compile the kernel module for its tests;
+// the non-test build intentionally uses none of its items.
+#[allow(dead_code)]
 #[path = "../../../../../../kernel/src/arch/x86_64/vtd_revocation.rs"]
 mod vtd_revocation;

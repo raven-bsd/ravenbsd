@@ -62,6 +62,7 @@ pub enum Revoked {
 /// Holds revoked mappings until a global invalidation is confirmed.
 pub struct Revocations {
     retained: Vec<Retained>,
+    quarantined: Vec<Retained>,
 }
 
 impl Revocations {
@@ -69,15 +70,19 @@ impl Revocations {
     pub const fn new() -> Self {
         Self {
             retained: Vec::new(),
+            quarantined: Vec::new(),
         }
     }
 
-    /// Number of mappings still retained.
+    /// Number of mappings still retained or quarantined.
     pub fn retained(&self) -> usize {
-        self.retained.len()
+        self.retained.len().saturating_add(self.quarantined.len())
     }
 
     /// Apply one invalidation outcome to a mapping that was just unmapped.
+    ///
+    /// Only `Complete` returns the IOVA to `allocator` and releases the frames;
+    /// `TimedOut` and `Failed` keep both unavailable and quarantine the mapping.
     pub fn revoke(
         &mut self,
         allocator: &mut IovaAllocator,
@@ -85,20 +90,53 @@ impl Revocations {
         len: u64,
         frames: Vec<u64>,
         quota: Option<Arc<AtomicU64>>,
-        _outcome: Invalidation,
+        outcome: Invalidation,
     ) -> Revoked {
-        let _ = allocator.release(iova, len);
-        Revoked::Confirmed(alloc::vec![Retained {
+        match outcome {
+            Invalidation::Complete => {
+                let mut released = self.confirm(allocator);
+                let _ = allocator.release(iova, len);
+                released.push(Retained {
+                    iova,
+                    len,
+                    frames,
+                    quota,
+                });
+                Revoked::Confirmed(released)
+            }
+            Invalidation::TimedOut | Invalidation::Failed => {
+                self.retained.push(Retained {
+                    iova,
+                    len,
+                    frames,
+                    quota,
+                });
+                Revoked::Retained
+            }
+        }
+    }
+
+    /// Retain a mapping whose page-table removal failed.
+    ///
+    /// A later invalidation cannot confirm this mapping: the page-table entry
+    /// may still be present, so the resources stay quarantined until it is
+    /// repaired and explicitly released.
+    pub fn retain(&mut self, iova: u64, len: u64, frames: Vec<u64>, quota: Option<Arc<AtomicU64>>) {
+        self.quarantined.push(Retained {
             iova,
             len,
             frames,
             quota,
-        }])
+        });
     }
 
     /// Confirm every retained mapping; returns those released by this confirmation.
-    pub fn confirm(&mut self, _allocator: &mut IovaAllocator) -> Vec<Retained> {
-        core::mem::take(&mut self.retained)
+    pub fn confirm(&mut self, allocator: &mut IovaAllocator) -> Vec<Retained> {
+        let released = core::mem::take(&mut self.retained);
+        for entry in &released {
+            let _ = allocator.release(entry.iova, entry.len);
+        }
+        released
     }
 }
 

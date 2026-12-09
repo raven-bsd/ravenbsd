@@ -10,8 +10,10 @@
 //! exactly once.
 
 use super::*;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use raven_iommu::{IovaAllocator, PAGE_SIZE};
 
 const START: u64 = 0x10_0000;
@@ -48,6 +50,13 @@ impl MockFrames {
     fn reusable(&self, address: u64) -> bool {
         self.free.contains(&address)
     }
+}
+
+#[test]
+fn the_invalidation_states_are_distinct() {
+    assert_ne!(Invalidation::Complete.text(), Invalidation::TimedOut.text());
+    assert_ne!(Invalidation::TimedOut.text(), Invalidation::Failed.text());
+    assert_ne!(Invalidation::Complete.text(), Invalidation::Failed.text());
 }
 
 #[test]
@@ -132,6 +141,32 @@ fn a_failed_invalidation_keeps_the_iova_and_frames_unavailable() {
     assert_eq!(allocator.free_bytes(), total - LEN);
     assert!(!frames.reusable(backing[0]));
     assert!(!frames.reusable(backing[1]));
+}
+
+#[test]
+fn an_unremovable_mapping_is_retained_with_its_quota() {
+    let mut allocator = allocator();
+    let total = allocator.free_bytes();
+    let iova = allocator.allocate(LEN, PAGE_SIZE).expect("IOVA");
+    let quota = Arc::new(AtomicU64::new(LEN));
+    let mut revocations = Revocations::new();
+
+    revocations.retain(iova, LEN, vec![0x1000, 0x2000], Some(Arc::clone(&quota)));
+
+    assert_eq!(revocations.retained(), 1);
+    assert_eq!(allocator.free_bytes(), total - LEN);
+    let released = revocations.confirm(&mut allocator);
+    assert!(
+        released.is_empty(),
+        "an unremovable mapping was released by a later invalidation"
+    );
+    assert_eq!(revocations.retained(), 1);
+    assert_eq!(allocator.free_bytes(), total - LEN);
+    assert_eq!(
+        quota.load(Ordering::Acquire),
+        LEN,
+        "a quarantined mapping released its DMA quota"
+    );
 }
 
 #[test]
