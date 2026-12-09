@@ -37,6 +37,9 @@ use alloc::vec::Vec;
 
 use raven_libc_nss::{ColonScanner, FileSource};
 
+pub mod policy;
+pub use policy::PolicySource;
+
 /// A positive C `errno`.
 pub type Errno = i32;
 
