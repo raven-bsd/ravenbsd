@@ -3742,10 +3742,7 @@ fn s919_selftest() {
     }
     let mut env_data: Vec<Vec<u8>> = Vec::new();
     for _ in 0..ENV_COUNT {
-        let mut variable = vec![b'v'; STRING_LEN];
-        variable[0] = b'S';
-        variable[1] = b'=';
-        env_data.push(variable);
+        env_data.push(vec![b'S'; STRING_LEN]);
     }
     let args: Vec<&[u8]> = args_data.iter().map(Vec::as_slice).collect();
     let envs: Vec<&[u8]> = env_data.iter().map(Vec::as_slice).collect();
