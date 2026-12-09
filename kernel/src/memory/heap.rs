@@ -117,7 +117,7 @@ fn record_fail(size: usize, align: usize) {
 use raven_abi::layout::aarch64::{KERNEL_HEAP_BASE, KERNEL_HEAP_END};
 #[cfg(target_arch = "x86_64")]
 use raven_abi::layout::x86_64::{KERNEL_HEAP_BASE, KERNEL_HEAP_END};
-use raven_kmem::{KmemGeneric, SIZE_CLASSES, classify, class_align};
+use raven_kmem::{KmemGeneric, SIZE_CLASSES, class_align, classify};
 use raven_vmem::VmemGeneric;
 
 use crate::kprintln;
@@ -214,7 +214,11 @@ impl ObjectCache {
         if length >= OBJECT_ROUNDS {
             return false;
         }
-        let Some(slot) = self.objects.get_mut(class).and_then(|list| list.get_mut(length)) else {
+        let Some(slot) = self
+            .objects
+            .get_mut(class)
+            .and_then(|list| list.get_mut(length))
+        else {
             return false;
         };
         *slot = address;
@@ -618,8 +622,7 @@ impl ProbeResults {
 
 static PROBE: ProbeResults = ProbeResults::new();
 /// Pointers warmed on CPU 0 and freed by CPU 1.
-static PROBE_POINTERS: [AtomicUsize; PROBE_WARM] =
-    [const { AtomicUsize::new(0) }; PROBE_WARM];
+static PROBE_POINTERS: [AtomicUsize; PROBE_WARM] = [const { AtomicUsize::new(0) }; PROBE_WARM];
 
 /// The probe object layout: one 64-byte size class, naturally aligned.
 fn probe_layout() -> Option<Layout> {
@@ -855,10 +858,9 @@ fn probe_cross() {
         u32::try_from(frame.stranded_after).unwrap_or(0),
         Ordering::Release,
     );
-    PROBE.frame_freed.store(
-        u32::try_from(frame.freed).unwrap_or(0),
-        Ordering::Release,
-    );
+    PROBE
+        .frame_freed
+        .store(u32::try_from(frame.freed).unwrap_or(0), Ordering::Release);
 
     crate::sched::smp::percpu::preempt_dec();
     PROBE.stage.store(2, Ordering::Release);
@@ -875,8 +877,8 @@ fn probe_monitor() {
         }
         crate::sched::sleep::sleep_ns(1_000_000);
     }
-    let failed = PROBE.failed.load(Ordering::Acquire) != 0
-        || PROBE.stage.load(Ordering::Acquire) != 2;
+    let failed =
+        PROBE.failed.load(Ordering::Acquire) != 0 || PROBE.stage.load(Ordering::Acquire) != 2;
     kprintln!(
         "s929: object warm={} cross-free={} realloc-hits={} realloc-misses={}",
         PROBE.warmed.load(Ordering::Acquire),

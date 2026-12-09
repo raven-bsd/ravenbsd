@@ -843,9 +843,12 @@ pub fn cache_probe() -> FrameCacheReport {
     let mut batch = [PhysAddr(0); 8];
     let count = alloc_zeroed_batch(&mut batch);
     report.batch_frames = count;
-    report.batch_local =
-        usize::try_from(BATCH_LOCAL_FRAMES.load(Ordering::Acquire).saturating_sub(local_before))
-            .unwrap_or(0);
+    report.batch_local = usize::try_from(
+        BATCH_LOCAL_FRAMES
+            .load(Ordering::Acquire)
+            .saturating_sub(local_before),
+    )
+    .unwrap_or(0);
     report.batch_global = count.saturating_sub(report.batch_local);
     report.batch_zeroed = match batch.first() {
         Some(frame) if count > 0 => {
@@ -884,7 +887,11 @@ pub fn cache_probe() -> FrameCacheReport {
     if let Some(run) = run {
         let mut page = 0u64;
         while page < 8 {
-            if free_frame(PhysAddr(run.0.saturating_add(page.saturating_mul(PAGE_SIZE)))).is_ok() {
+            if free_frame(PhysAddr(
+                run.0.saturating_add(page.saturating_mul(PAGE_SIZE)),
+            ))
+            .is_ok()
+            {
                 freed = freed.saturating_add(1);
             }
             page = page.saturating_add(1);
