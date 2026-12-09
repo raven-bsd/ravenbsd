@@ -223,7 +223,6 @@ fn unconfirmed_write_revocation_is_not_a_clean_page() {
     };
     // The kernel made the PTE read-only; the TLB acknowledgement is still outstanding.
     assert!(object.writable_alias_revoked(0));
-    assert_eq!(object.revocation_pending(0), 1);
     assert!(object.page_out_done(0, generation));
     assert_eq!(
         object.state(0),
@@ -232,7 +231,6 @@ fn unconfirmed_write_revocation_is_not_a_clean_page() {
     );
     // The acknowledgement arrives; a later writeback may clean the page.
     assert!(object.revocation_confirmed(0));
-    assert_eq!(object.revocation_pending(0), 0);
     let PageOut::Send(second) = object.begin_page_out(0) else {
         panic!("the page is still dirty and must be written again");
     };

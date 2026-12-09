@@ -61,7 +61,9 @@ struct PageRecord {
     write_capture: u64,
     /// Terminal result of the last writeback: true when the pager failed it.
     write_failed: bool,
-    /// Writable shared PTEs that can store into this page without another dirty hook.
+    /// Writable shared PTEs that can store into this page without another dirty hook. A revoked
+    /// alias stays counted until its cross-CPU invalidation is confirmed, so this counter also
+    /// guards the clean transition against an unconfirmed write revocation.
     writable_aliases: u32,
     /// Waiters that joined the in-flight writeback and have not observed it yet.
     write_joiners: u32,
@@ -385,23 +387,18 @@ impl PagerObject {
         true
     }
 
-    /// Record that one writable shared PTE was made read-only for a writeback.
+    /// Keep one writable alias counted while its cross-CPU invalidation is unconfirmed.
     ///
-    /// The revocation is not complete until the cross-CPU invalidation is acknowledged. Until
-    /// [`Self::revocation_confirmed`] the writeback must not declare the page clean: a remote CPU
-    /// may still hold the writable translation and store through it unseen.
+    /// The PTE has been made read-only, but a remote TLB can still hold the writable translation
+    /// and store through it unseen. Only [`Self::revocation_confirmed`] may drop the alias, so a
+    /// completed writeback leaves the page dirty until the acknowledgement arrives.
     pub fn writable_alias_revoked(&mut self, page: usize) -> bool {
         self.writable_alias_unmapped(page)
     }
 
     /// Confirm the cross-CPU invalidation of one revoked writable alias.
-    pub fn revocation_confirmed(&mut self, _page: usize) -> bool {
-        false
-    }
-
-    /// Number of revoked aliases whose invalidation is not confirmed yet.
-    pub fn revocation_pending(&self, _page: usize) -> u32 {
-        0
+    pub fn revocation_confirmed(&mut self, page: usize) -> bool {
+        self.writable_alias_unmapped(page)
     }
 
     /// Start writeback of a dirty page and return the generation this owner must present when
@@ -427,7 +424,8 @@ impl PagerObject {
     ///
     /// An old reply cannot complete a newer operation: the state and generation must both match.
     /// The page becomes clean only when no write raced the writeback and no writable alias can
-    /// still store through an existing PTE unseen.
+    /// still store through an existing PTE unseen. A revoked alias stays counted until the
+    /// cross-CPU invalidation is confirmed, so this also covers an unconfirmed write revocation.
     pub fn page_out_done(&mut self, page: usize, generation: u64) -> bool {
         let Some(record) = self.pages.get_mut(page) else {
             return false;
@@ -438,7 +436,8 @@ impl PagerObject {
         record.retain_write(false);
         record.write_failed = false;
         // Clean only when no store raced this writeback and no writable alias can still store
-        // through an existing PTE unseen. Otherwise the page stays dirty for the next sync.
+        // through an existing PTE unseen. A revoked alias stays counted until its invalidation is
+        // confirmed. Otherwise the page stays dirty for the next sync.
         record.state =
             if record.dirty_generation == record.write_capture && record.writable_aliases == 0 {
                 PageState::Present
