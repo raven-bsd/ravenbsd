@@ -1414,7 +1414,10 @@ fn header_and_sysconf_share_the_matrix() {
 #[test]
 fn every_advertised_option_has_a_matrix_row() {
     let header = header_options();
-    assert!(!header.is_empty(), "no option constants found in the header");
+    assert!(
+        !header.is_empty(),
+        "no option constants found in the header"
+    );
     for name in header.keys() {
         assert!(
             super::POSIX_OPTIONS
