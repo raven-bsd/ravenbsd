@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S921: the DMA, entropy and diagnostic tail paths after S908 revocation.
+#
+# The fixture binds an eight-page DMA buffer to the `edu` device and closes it.
+# After the confirmed invalidation the kernel must reclaim the contiguous run as
+# one batch (`frames=8 batches=1`), not one free per page. The same guest draws a
+# four-KiB GETRANDOM from the qualified pool, calls uname twice for the cached
+# boot record, and reads bounded kernel ring records.
+
+name = "s921-dma-entropy-diag"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s921-dma-entropy-diag/build.sh"]
+initfs = "build/fixtures/s921-dma-entropy-diag/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 iommu=on"
+qemu_extra = ["-cpu", "max", "-device", "intel-iommu,pt=off", "-device", "edu"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^entropy: source=(rdrand|rndr)$'
+unordered = true
+
+[[expect]]
+regex = '^vtd: dmar units=1 drhd=0x[0-9a-f]+ haw=[0-9]+ levels=[234] flags=0x[0-9a-f]+ rmrr=[0-9]+ atsr=[0-9]+ scopes=[0-9]+ cap=0x[0-9a-f]+ ecap=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s921: edu bdf=00:[0-9a-f]{2}\.0$'
+
+[[expect]]
+regex = '^vtd: domain id=[1-9][0-9]* bdf=[0-9a-f]{2}:[0-9a-f]{2}\.[0-9] iova=0x[0-9a-f]+-0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s921: buffer bus=0x[0-9a-f]+ pages=8 protected=yes$'
+
+[[expect]]
+regex = '^s921: dma closed$'
+
+[[expect]]
+regex = '^s921: uname cached ok sysname=RavenBSD release=0\.1 version=.+$'
+
+[[expect]]
+regex = '^s921: getrandom ok bytes=4096$'
+
+[[expect]]
+regex = '^s921: klog ok bytes=[1-9][0-9]*$'
+
+[[expect]]
+regex = '^s921: done$'
+
+# The fixture keeps the buffer mapped, so the last reference is dropped at
+# process teardown: the confirmed revocation and the batched reclaim appear
+# after the guest's final line and before `init exited`.
+[[expect]]
+regex = '^vtd: revoke iova=0x[0-9a-f]+ len=32768 domain=[1-9][0-9]* confirmed$'
+
+[[expect]]
+regex = '^vtd: reclaim domain=[1-9][0-9]* frames=8 batches=1$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vtd: revoke .* retained|s921: .*differ|s921: .*timed out'
