@@ -12,5 +12,6 @@ cd "$root"
 
 timeout 600 cargo xtask libc-pack --arch x86_64
 timeout 900 python3 tests/conformance/harness/runner.py \
+    --profile libc-test \
     --topic tests/conformance/posix-mq \
     --service posix-mq-conformance
