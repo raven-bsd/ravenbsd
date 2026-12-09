@@ -53,7 +53,7 @@ pub mod smp;
 pub mod smp;
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use alloc::format;
 use alloc::string::String;
@@ -141,6 +141,17 @@ static USER_TRACE: AtomicBool = AtomicBool::new(false);
 static USER_FIRST: AtomicBool = AtomicBool::new(false);
 /// One-shot per-CPU marker for the first user thread (trace evidence only).
 static USER_RAN: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+/// `s920-trace=1`: count current-thread resolutions on the native syscall fast path.
+///
+/// The counters separate the per-CPU published-pointer resolution (the donor `curthread`
+/// shape) from the old slot-lock fallback and the owning `Arc` clones. They are inert unless
+/// the boot command line asks for them, so a normal boot pays one relaxed load per lookup.
+static S920_TRACE: AtomicU8 = AtomicU8::new(2);
+static S920_SYSCALLS: AtomicU64 = AtomicU64::new(0);
+static S920_FAST: AtomicU64 = AtomicU64::new(0);
+static S920_SLOW: AtomicU64 = AtomicU64::new(0);
+static S920_ARCS: AtomicU64 = AtomicU64::new(0);
 
 /// One process-teardown handoff slot per CPU: the sibling that CPU was running when the
 /// terminal process published `exiting`. The slot is cleared exactly once when that thread
@@ -424,7 +435,11 @@ pub fn init() -> Result<(), Errno> {
             kernel_cr3,
         }));
     }
+    let idle_pointer = Arc::as_ptr(&idle) as u64;
     *lock_cpu(0) = Some(CpuSched::new(idle));
+    // Publish the boot context the same way `context::switch` publishes every later thread, so
+    // the per-CPU shortcut resolves CPU 0 before its first switch.
+    smp::percpu::set_current_thread(idle_pointer);
     smp::set_online(1);
     INITIALIZED.store(true, Ordering::Release);
     Ok(())
@@ -505,27 +520,144 @@ pub fn ap_main(cpu: usize) -> ! {
     idle::run()
 }
 
-/// The current thread on this CPU, if the scheduler has started.
-pub fn current_thread() -> Option<Arc<Thread>> {
-    if !INITIALIZED.load(Ordering::Acquire) {
-        return None;
+/// True when the S920 fast-path counter trace is enabled (`s920-trace=1`).
+fn s920_trace() -> bool {
+    match S920_TRACE.load(Ordering::Relaxed) {
+        2 => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s920-trace=1");
+            S920_TRACE.store(u8::from(enabled), Ordering::Release);
+            enabled
+        }
+        value => value == 1,
     }
-    let _guard = sync::critical();
+}
+
+/// Count one native syscall dispatch for the S920 microbenchmark.
+pub(crate) fn s920_note_syscall() {
+    if s920_trace() {
+        S920_SYSCALLS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn s920_note_fast() {
+    if s920_trace() {
+        S920_FAST.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn s920_note_slow() {
+    if s920_trace() {
+        S920_SLOW.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn s920_note_arc() {
+    if s920_trace() {
+        S920_ARCS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Print the S920 fast-path counters for `pid` at its final thread exit.
+///
+/// The fixed path resolves the published per-CPU pointer and never takes the CPU slot lock.
+/// `arcs` counts owning clones anywhere in the syscall path; the signal-delivery return path
+/// under `arch/` still owns its references and is outside this ticket's Owns. The bound is the
+/// slot-lock count and a bounded number of per-CPU reads per syscall, so a restored lock-based
+/// lookup fails it.
+pub(crate) fn s920_trace_report(pid: u64) {
+    if !s920_trace() {
+        return;
+    }
+    let syscalls = S920_SYSCALLS.load(Ordering::Relaxed);
+    let fast = S920_FAST.load(Ordering::Relaxed);
+    let slow = S920_SLOW.load(Ordering::Relaxed);
+    let arcs = S920_ARCS.load(Ordering::Relaxed);
+    let bound = slow == 0 && fast <= syscalls.saturating_mul(16);
+    kprintln!(
+        "s920: trace pid={pid} syscalls={syscalls} fast_lookups={fast} slow_lookups={slow} arcs={arcs} bound={}",
+        if bound { "pass" } else { "fail" }
+    );
+}
+
+/// The thread pointer this CPU published in its per-CPU block at the last switch.
+///
+/// The scheduler stores the owning `Arc<Thread>` in [`CpuSched::current`] and the same pointer
+/// in the architecture block on every switch (FreeBSD `curthread = PCPU_GET(curthread)`,
+/// NetBSD `curlwp = curcpu()->ci_curlwp`). A zero value means the CPU has not switched yet.
+#[inline]
+fn published_current_thread(cpu: usize) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    let pointer = crate::arch::x86_64::ap_start::block(cpu)
+        .current_thread
+        .load(Ordering::Acquire);
+    #[cfg(target_arch = "aarch64")]
+    let pointer = crate::arch::aarch64::percpu::block(cpu)
+        .current_thread
+        .load(Ordering::Acquire);
+    pointer
+}
+
+/// Slow fallback: resolve the current thread through the CPU slot lock.
+///
+/// Only reached when the CPU has not published a thread pointer yet (before the first switch).
+fn lookup_current_thread_slow() -> Option<Arc<Thread>> {
+    s920_note_slow();
     let slot = lock_cpu(this_cpu());
     slot.as_ref().and_then(|state| state.current.clone())
 }
 
+/// Run `f` against the current thread without taking the CPU slot lock or cloning its `Arc`.
+///
+/// The borrow is scoped to the call: the scheduler critical section prevents this CPU from
+/// switching away while `f` runs, and the per-CPU slot's `current` field keeps the same thread
+/// alive until that switch. Callers that need an owning reference use [`current_thread`].
+pub fn with_current_thread<R>(f: impl FnOnce(&Thread) -> R) -> Option<R> {
+    if !INITIALIZED.load(Ordering::Acquire) {
+        return None;
+    }
+    let _guard = sync::critical();
+    let pointer = published_current_thread(this_cpu());
+    if pointer == 0 {
+        return lookup_current_thread_slow().map(|thread| f(&thread));
+    }
+    s920_note_fast();
+    // SAFETY: while this CPU holds the scheduler critical section it cannot switch away, and
+    // the per-CPU slot keeps the same `Arc<Thread>` in `current` until the next switch. The
+    // pointer is published by `context::switch` with `Release` and read with `Acquire`.
+    let thread = unsafe { &*(pointer as *const Thread) };
+    Some(f(thread))
+}
+
+/// The current thread on this CPU, if the scheduler has started.
+pub fn current_thread() -> Option<Arc<Thread>> {
+    with_current_thread(|thread| {
+        s920_note_arc();
+        let pointer = thread as *const Thread;
+        // SAFETY: `with_current_thread` keeps the per-CPU owning reference alive for the
+        // duration of the closure; the incremented count becomes a normal owning `Arc`.
+        unsafe {
+            Arc::increment_strong_count(pointer);
+            Arc::from_raw(pointer)
+        }
+    })
+}
+
 /// The process owning the current thread.
 pub fn current_process() -> Option<Arc<Process>> {
-    current_thread().map(|thread| Arc::clone(&thread.process))
+    with_current_thread(|thread| {
+        s920_note_arc();
+        Arc::clone(&thread.process)
+    })
 }
 
 /// True when the calling thread belongs to a terminal process.
 ///
 /// The syscall-return boundary uses this to exit the thread after a blocking syscall of a
-/// terminal process has unwound; the temporary `Arc<Thread>` never escapes.
+/// terminal process has unwound; no owning reference escapes.
 pub fn current_process_exiting() -> bool {
-    current_thread().is_some_and(|thread| thread.process.exiting.load(Ordering::Acquire))
+    with_current_thread(|thread| thread.process.exiting.load(Ordering::Acquire)).unwrap_or(false)
 }
 
 /// True once [`init`] published the scheduler.
@@ -1659,6 +1791,7 @@ pub fn exit_thread(code: i32) -> ! {
     // `end_block`, so the timeout entry (which holds an `Arc<Thread>`) must be removed here.
     cancel_thread_sleepers(thread.id);
     if thread.process.thread_exited() {
+        s920_trace_report(thread.process.id);
         crate::process::notify_exit(code);
     }
     // The frame that switches away is abandoned on the dead stack, so its `Arc` local can never
