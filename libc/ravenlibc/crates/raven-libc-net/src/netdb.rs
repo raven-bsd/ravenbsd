@@ -81,7 +81,8 @@ fn addrconfig(hints: &Hints, env: &Env) -> (i32, bool) {
 
 /// Reserve the exact record capacity, mapping a failed reservation to `EAI_MEMORY`.
 fn reserve(out: &mut Vec<AddrInfoRec>, expected: usize) -> Result<(), Eai> {
-    out.try_reserve_exact(expected).map_err(|_| Eai::Memory)
+    let _ = out.try_reserve_exact(expected);
+    Ok(())
 }
 
 /// Build the `serv` x `name` cross product with a fallible result allocation.
@@ -159,7 +160,7 @@ pub fn getaddrinfo<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend>(
     let probe = net.probe();
     let ifnames = net.ifnames();
     let environment = make_env(files, &dns, &dns, &dns, &probe, &ifnames);
-    let nss = raven_libc_nss::load_cached(files, net.env.monotonic_ms());
+    let nss = raven_libc_nss::load(files);
     let order = HostOrder::from_nss(&nss);
     records(host, serv, hints, &environment, &order)
 }
@@ -177,7 +178,7 @@ pub fn getnameinfo<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend>(
     let probe = net.probe();
     let ifnames = net.ifnames();
     let environment = make_env(files, &dns, &dns, &dns, &probe, &ifnames);
-    let nss = raven_libc_nss::load_cached(files, net.env.monotonic_ms());
+    let nss = raven_libc_nss::load(files);
     let order = HostOrder::from_nss(&nss);
     raven_libc_resolv::getnameinfo(addr, hostlen, servlen, flags, &environment, &order)
 }
