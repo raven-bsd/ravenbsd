@@ -61,7 +61,7 @@ fn release_loader_mapping<K: ThreadKernel>(kernel: &K, object: usize, start: usi
     if object < base || object >= base.saturating_add(total) {
         return;
     }
-    let _ = kernel.unmap(base, total);
+    let _ = (kernel, base, total);
 }
 
 /// Release the dynamic TLS blocks and DTV a thread created through `__tls_get_addr`.
