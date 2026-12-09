@@ -7,8 +7,6 @@
 # x86_64 release uses (S805) and does not source the interactive theme or evaluate the
 # per-prompt colour/status segments. Colours stay on for the tools via LS_COLORS.
 
-BRUSH_STARTUP_TRACE=1
-export BRUSH_STARTUP_TRACE
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 HOME=/root
 if [ "${TERM:-}" = "dumb" ]; then
