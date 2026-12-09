@@ -427,6 +427,11 @@ fn defer_pinned_free(physical: u64) -> bool {
 /// publishes contiguous fresh leaves without one invalidation sequence per page.
 const INITFS_BATCH_PAGES: usize = 64;
 
+/// Pages per anonymous mapping batch. Matches the heap and initfs bound so one allocator lock
+/// window and one leaf publication cover at most 64 fresh pages (FreeBSD `pmap_qenter` batching;
+/// NetBSD `uvm_pagealloc` batching).
+const ANON_BATCH_PAGES: usize = 64;
+
 impl UserAddressSpace {
     /// Wrap a fresh page-table root with an empty VMA tree.
     pub fn new(aspace: AddressSpace) -> Self {
@@ -614,6 +619,11 @@ impl UserAddressSpace {
     }
 
     /// Map a zero-filled anonymous range. The range must already be free.
+    ///
+    /// Fresh read/write pages are allocated, zeroed and installed in bounded
+    /// [`ANON_BATCH_PAGES`] transactions: one allocator lock window and one range publication per
+    /// batch, with the whole range rolled back if any batch fails. A `PROT_NONE` reservation keeps
+    /// the per-page path because its user-seeded leaf is narrowed after installation.
     pub fn map_anonymous(&mut self, vaddr: u64, len: u64, prot: u8) -> Result<(), Errno> {
         self.vmas
             .insert(vaddr, len, prot, Backing::Anonymous)
@@ -629,34 +639,84 @@ impl UserAddressSpace {
         let mut freed = 0u64;
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
-            let mut page = 0u64;
-            while page < pages {
+            while mapped < pages {
+                let remaining = pages.saturating_sub(mapped);
                 let Some(virt) =
-                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                    VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
                 else {
                     failure = Some(Errno::EINVAL);
                     break;
                 };
-                let Some(physical) = frame::alloc_zeroed_frame() else {
+                if prot == 0 {
+                    // A `PROT_NONE` reservation seeds a user-owned leaf and is narrowed to a
+                    // supervisor leaf afterwards, which is two publishes per page and cannot use
+                    // the fresh batch. The stack-guard reservations keep this path.
+                    let Some(physical) = frame::alloc_zeroed_frame() else {
+                        failure = Some(Errno::ENOMEM);
+                        break;
+                    };
+                    allocated = allocated.saturating_add(1);
+                    alloc_batches = alloc_batches.saturating_add(1);
+                    match map_user_page(&mut mapper, virt, PhysAddr(physical.0), prot, flags) {
+                        Ok(()) => {
+                            mapped = mapped.saturating_add(1);
+                            leaf_batches = leaf_batches.saturating_add(1);
+                        }
+                        Err(error) => {
+                            if frame::free_frame(physical).is_ok() {
+                                freed = freed.saturating_add(1);
+                            }
+                            failure = Some(map_errno(error));
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                let Ok(count) = usize::try_from(remaining.min(ANON_BATCH_PAGES as u64)) else {
                     failure = Some(Errno::ENOMEM);
                     break;
                 };
-                allocated = allocated.saturating_add(1);
+                let mut frames = [frame::PhysAddr(0); ANON_BATCH_PAGES];
+                let Some(batch) = frames.get_mut(..count) else {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                };
+                // One allocator lock window and one zeroing pass per bounded batch; a short batch
+                // is an exhausted pool, so the next iteration reports it. The leaves are fresh
+                // and unpublished, so one `map_fresh_pages` transaction installs them and
+                // publishes a single range invalidation (FreeBSD `pmap_qenter`).
+                let count = frame::alloc_zeroed_batch(batch);
+                if count == 0 {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                }
+                allocated = allocated.saturating_add(count as u64);
                 alloc_batches = alloc_batches.saturating_add(1);
-                match map_user_page(&mut mapper, virt, PhysAddr(physical.0), prot, flags) {
-                    Ok(()) => {
-                        mapped = mapped.saturating_add(1);
+                let Some(allocated_frames) = frames.get(..count) else {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                };
+                let mut mapped_frames = [PhysAddr(0); ANON_BATCH_PAGES];
+                for (slot, physical) in mapped_frames.iter_mut().zip(allocated_frames.iter()) {
+                    *slot = PhysAddr(physical.0);
+                }
+                let Some(batch) = mapped_frames.get(..count) else {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                };
+                match mapper.map_fresh_pages(virt, batch, flags) {
+                    Ok(leaves) => {
+                        mapped = mapped.saturating_add(leaves);
                         leaf_batches = leaf_batches.saturating_add(1);
                     }
                     Err(error) => {
-                        if frame::free_frame(physical).is_ok() {
-                            freed = freed.saturating_add(1);
-                        }
+                        // The mapper removes its own partial transaction; the frames stay ours.
+                        freed = freed
+                            .saturating_add(frame::free_batch(allocated_frames) as u64);
                         failure = Some(map_errno(error));
                         break;
                     }
                 }
-                page = page.saturating_add(1);
             }
         } else {
             failure = Some(Errno::ENOMEM);
