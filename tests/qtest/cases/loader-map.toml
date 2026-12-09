@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S945 (audit L-09): the loader must read the ELF header and the whole program header table in
+# one or two reads, map eligible non-executable file segments through the file server's pager,
+# and still relocate a symbol and enforce RELRO. The fixture's DSO has an 8 MiB read-only
+# segment; the loader's `LD_DEBUG=files` line reports the header read count and the file-backed
+# and copy-load byte counts. A copy fallback is forbidden: it means the pager path was not used.
+
+name = "loader-map"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/loader-map/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The kernel refuses to build a child stack without a qualified entropy source.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s945: start$'
+
+[[expect]]
+regex = '^s945: value 45$'
+
+[[expect]]
+regex = '^s945: big 90 90$'
+
+[[expect]]
+regex = '^s945: relro s945-relro$'
+
+[[expect]]
+regex = '^s945: ok$'
+
+[[expect]]
+regex = '^s945: child exit=0$'
+
+[[expect]]
+regex = '^s945: runner ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s945: .*fail|ld-map: copy-fallback'

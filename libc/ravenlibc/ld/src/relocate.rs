@@ -35,9 +35,12 @@
 //
 //! Relocation phases, the symbol resolver and the RELRO/IFUNC order.
 
+use alloc::vec::Vec;
+
 use raven_libc_elf::{
     BindMode, IfuncArg, MemView, ObjId, ObjTable, Phase, RelocError, SymDef, SymLook, SymResolver,
-    apply_object, scope::symlook_default,
+    apply_object, consts::STB_LOCAL, consts::STT_GNU_IFUNC, consts::STT_TLS,
+    scope::symlook_default,
 };
 
 use crate::loadobj::{LoadError, Loader, ObjectTable};
@@ -49,6 +52,12 @@ struct Resolver<'a, M: MemView> {
     mem: &'a M,
     scope: &'a raven_libc_elf::Scope,
     dynamic_weak: bool,
+    /// Per-object symbol cache: `None` is unresolved, `Some(None)` is a cached weak undefined,
+    /// `Some(Some(def))` is the cached definition (FreeBSD `SymCache` in `find_symdef`).
+    cache: Vec<Option<Option<SymDef>>>,
+    /// The number of scope lookups actually performed (used by the relocation unit test).
+    #[cfg(test)]
+    lookups: usize,
 }
 
 impl<M: MemView> SymResolver for Resolver<'_, M> {
@@ -57,34 +66,71 @@ impl<M: MemView> SymResolver for Resolver<'_, M> {
         referencing: ObjId,
         sym_index: u32,
     ) -> Result<Option<SymDef>, RelocError> {
+        let index = usize::try_from(sym_index).map_err(|_| RelocError::BadSymbol)?;
+        let cached = self
+            .cache
+            .get(index)
+            .copied()
+            .ok_or(RelocError::BadSymbol)?;
+        if let Some(definition) = cached {
+            return Ok(definition);
+        }
         let view = self.table.view(referencing).ok_or(RelocError::BadSymbol)?;
         let sym = view.sym(self.mem, sym_index).ok_or(RelocError::BadSymbol)?;
-        let name = view
-            .name_at(self.mem, sym.name)
-            .map_err(|_| RelocError::BadSymbol)?;
-        let request = SymLook::new(name);
-        let hit = symlook_default(
-            self.table,
-            self.mem,
-            self.scope,
-            &request,
-            referencing,
-            self.dynamic_weak,
-        )
-        .map_err(|_| RelocError::BadSymbol)?;
-        match hit {
-            Some(hit) => Ok(Some(SymDef {
-                obj: hit.obj,
-                value: hit.value,
-                st_value: hit.sym.value,
-                size: hit.sym.size,
-                is_ifunc: hit.is_ifunc,
-                is_tls: hit.is_tls,
+        let definition = if sym.bind() == STB_LOCAL {
+            // FreeBSD `find_symdef`: a local symbol binds to the referencing module; skipping
+            // the scope lookup is both the donor behaviour and the fast path for `.text`
+            // relative symbols.
+            let is_tls = sym.typ() == STT_TLS;
+            Some(SymDef {
+                obj: referencing,
+                value: if is_tls {
+                    sym.value
+                } else {
+                    view.bias.saturating_add(sym.value)
+                },
+                st_value: sym.value,
+                size: sym.size,
+                is_ifunc: sym.typ() == STT_GNU_IFUNC,
+                is_tls,
                 weak_undef: false,
-            })),
-            None if sym.bind() == raven_libc_elf::consts::STB_WEAK => Ok(None),
-            None => Err(RelocError::Undefined(sym_index)),
+            })
+        } else {
+            let name = view
+                .name_at(self.mem, sym.name)
+                .map_err(|_| RelocError::BadSymbol)?;
+            let request = SymLook::new(name);
+            #[cfg(test)]
+            {
+                self.lookups = self.lookups.saturating_add(1);
+            }
+            let hit = symlook_default(
+                self.table,
+                self.mem,
+                self.scope,
+                &request,
+                referencing,
+                self.dynamic_weak,
+            )
+            .map_err(|_| RelocError::BadSymbol)?;
+            match hit {
+                Some(hit) => Some(SymDef {
+                    obj: hit.obj,
+                    value: hit.value,
+                    st_value: hit.sym.value,
+                    size: hit.sym.size,
+                    is_ifunc: hit.is_ifunc,
+                    is_tls: hit.is_tls,
+                    weak_undef: false,
+                }),
+                None if sym.bind() == raven_libc_elf::consts::STB_WEAK => None,
+                None => return Err(RelocError::Undefined(sym_index)),
+            }
+        };
+        if let Some(slot) = self.cache.get_mut(index) {
+            *slot = Some(definition);
         }
+        Ok(definition)
     }
 }
 
@@ -121,11 +167,16 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         let mem = &self.mem;
         let scope = &self.scope;
         let applier = &mut self.applier;
+        let mut cache = Vec::new();
+        cache.resize(usize::try_from(view.dynsymcount).unwrap_or(0), None);
         let mut resolver = Resolver {
             table: &table,
             mem,
             scope,
             dynamic_weak: true,
+            cache,
+            #[cfg(test)]
+            lookups: 0,
         };
         let result = apply_object(
             self.arch,
@@ -198,3 +249,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "relocate_ut.rs"]
+mod tests;
