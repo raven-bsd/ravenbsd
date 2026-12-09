@@ -5,6 +5,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
@@ -139,15 +140,17 @@ struct CloseNotice {
 /// Deferred last-close notifications owned by one server, in creation order.
 struct ServerCloseNotices {
     server: Arc<Process>,
-    notices: Vec<CloseNotice>,
+    notices: VecDeque<CloseNotice>,
 }
 
-/// Last-close notifications produced by `SchemeFile::drop`, grouped by owning server.
+/// Last-close notifications produced by `SchemeFile::drop`, keyed by the owning server id.
 ///
 /// A drop can run inside the deep server `SEND` path (when an in-flight request was the last
-/// holder), so the notice is queued instead of building requests there. A server's `recv` drains
-/// only its own queue, so an unrelated server's latency and queue memory are not coupled to it.
-static CLOSE_NOTICES: Mutex<Vec<ServerCloseNotices>> = Mutex::new(Vec::new());
+/// holder), so the notice is queued instead of building requests there. Each server owns one
+/// FIFO entry: `recv` looks it up by id and services only that entry, so another server's
+/// backlog is never scanned, and an unrelated server's latency is not coupled to it. The entry
+/// keeps the owning `Arc<Process>` so a notice outlives the client but never the server.
+static CLOSE_NOTICES: Mutex<BTreeMap<u64, ServerCloseNotices>> = Mutex::new(BTreeMap::new());
 
 /// Close requests one `RECV` may add to its own server queue.
 ///
@@ -1256,14 +1259,14 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
     };
     {
         let mut queues = CLOSE_NOTICES.lock();
-        if let Some(queue) = queues.iter_mut().find(|queue| queue.server.id == server.id) {
-            queue.notices.push(notice);
-        } else {
-            queues.push(ServerCloseNotices {
+        queues
+            .entry(server.id)
+            .or_insert_with(|| ServerCloseNotices {
                 server: Arc::clone(server),
-                notices: alloc::vec![notice],
-            });
-        }
+                notices: VecDeque::new(),
+            })
+            .notices
+            .push_back(notice);
     }
     server.scheme_waiters.wake_all();
     // The deferred close is a source transition: a server blocked in its event queue must see
@@ -1309,7 +1312,7 @@ pub fn close_notice_stats() -> (usize, usize, usize) {
     let mut queued = 0usize;
     let mut dead_clients = 0usize;
     let mut dead_servers = 0usize;
-    for queue in queues.iter() {
+    for queue in queues.values() {
         let count = queue.notices.len();
         queued = queued.saturating_add(count);
         if queue.server.torn_down.load(Ordering::Acquire) {
@@ -1336,20 +1339,19 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
     let trace = s918_trace();
     let mut queues = CLOSE_NOTICES.lock();
     let dropped = queues
-        .iter()
-        .filter(|queue| queue.server.id == process.id)
-        .map(|queue| queue.notices.len())
-        .sum::<usize>();
+        .get(&process.id)
+        .map_or(0, |queue| queue.notices.len());
     let before_notices = queues
-        .iter()
+        .values()
         .map(|queue| queue.notices.len())
         .sum::<usize>();
-    let dead_before = queues
-        .iter()
-        .filter(|queue| queue.server.id == process.id)
-        .flat_map(|queue| queue.notices.iter())
-        .filter(|notice| notice_client_dead(notice))
-        .count();
+    let dead_before = queues.get(&process.id).map_or(0, |queue| {
+        queue
+            .notices
+            .iter()
+            .filter(|notice| notice_client_dead(notice))
+            .count()
+    });
     if trace && dropped > 0 {
         crate::kprintln!(
             "s918: exit pid={} dropped={} before_notices={} before_dead_clients={}",
@@ -1359,7 +1361,7 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
             dead_before
         );
     }
-    queues.retain(|queue| queue.server.id != process.id);
+    queues.remove(&process.id);
     drop(queues);
     if trace && dropped > 0 {
         let (queued, dead_clients, dead_servers) = close_notice_stats();
@@ -1379,7 +1381,7 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
 pub(crate) fn close_notice_count() -> usize {
     CLOSE_NOTICES
         .lock()
-        .iter()
+        .values()
         .map(|queue| queue.notices.len())
         .sum()
 }
@@ -1414,7 +1416,7 @@ fn close_notice_counts(server: &Arc<Process>) -> CloseNoticeCounts {
         own_bytes: 0,
         own_dead: 0,
     };
-    for queue in queues.iter() {
+    for queue in queues.values() {
         let refs = queue
             .notices
             .iter()
@@ -1437,59 +1439,65 @@ fn close_notice_counts(server: &Arc<Process>) -> CloseNoticeCounts {
     counts
 }
 
-/// Take one reference from the front notice of `server`'s queue.
-fn take_close_notice(server: &Arc<Process>, stats: &mut DrainStats) -> Option<CloseNotice> {
+/// Take up to `limit` references from the front of `server`'s FIFO queue.
+///
+/// The keyed lookup visits only the caller's entry and the deque's front operations move no
+/// elements, so the drain records no global scan and no front shift. References are returned in
+/// creation order; the remainder stays at the head for the next drain.
+fn take_close_notices(
+    server: &Arc<Process>,
+    limit: usize,
+    stats: &mut DrainStats,
+) -> Vec<CloseNotice> {
+    let mut taken = Vec::new();
+    if limit == 0 {
+        return taken;
+    }
     let mut queues = CLOSE_NOTICES.lock();
     stats.locks = stats.locks.saturating_add(1);
-    let index = queues.iter().position(|queue| {
-        stats.scans = stats.scans.saturating_add(1);
-        queue.server.id == server.id
-    })?;
-    let taken = {
-        let queue = queues.get_mut(index)?;
-        let notice = queue.notices.first_mut()?;
-        let taken = CloseNotice {
+    let Some(queue) = queues.get_mut(&server.id) else {
+        return taken;
+    };
+    // The keyed lookup visits only this entry and the deque's front operations move no element,
+    // so `stats.scans` and `stats.shifts` stay zero; the instrumented baseline records the scan
+    // and shift cost of the replaced vector path.
+    while taken.len() < limit {
+        let Some(notice) = queue.notices.front_mut() else {
+            break;
+        };
+        taken.push(CloseNotice {
             client: notice.client.clone(),
             id: notice.id,
             cookie: notice.cookie,
             count: 1,
-        };
+        });
         notice.count = notice.count.saturating_sub(1);
-        if notice.count == 0 {
-            stats.shifts = stats.shifts.saturating_add(queue.notices.len().saturating_sub(1));
-            queue.notices.remove(0);
+        let finished = notice.count == 0;
+        if finished {
+            queue.notices.pop_front();
         }
-        taken
-    };
-    if queues
-        .get(index)
-        .is_some_and(|queue| queue.notices.is_empty())
-    {
-        queues.remove(index);
     }
-    Some(taken)
+    if queue.notices.is_empty() {
+        queues.remove(&server.id);
+    }
+    taken
 }
 
-/// Return references that could not be submitted to the front of their server queue.
+/// Return references that could not be submitted to the front of their server queue, in order.
 fn requeue_close_notices(server: &Arc<Process>, notices: Vec<CloseNotice>, stats: &mut DrainStats) {
     if notices.is_empty() {
         return;
     }
     let mut queues = CLOSE_NOTICES.lock();
     stats.locks = stats.locks.saturating_add(1);
-    match queues.iter_mut().find(|queue| queue.server.id == server.id) {
-        Some(queue) => {
-            for notice in notices.into_iter().rev() {
-                stats.shifts = stats.shifts.saturating_add(queue.notices.len());
-                queue.notices.insert(0, notice);
-            }
-        }
-        None => {
-            queues.push(ServerCloseNotices {
-                server: Arc::clone(server),
-                notices,
-            });
-        }
+    let queue = queues
+        .entry(server.id)
+        .or_insert_with(|| ServerCloseNotices {
+            server: Arc::clone(server),
+            notices: VecDeque::new(),
+        });
+    for notice in notices.into_iter().rev() {
+        queue.notices.push_front(notice);
     }
 }
 
@@ -1512,10 +1520,12 @@ pub(crate) fn drain_close_notices(server: &Arc<Process>) {
     let foreign = before.refs.saturating_sub(before.own_refs);
     let mut stats = DrainStats::default();
     let mut submitted = 0usize;
-    while server.scheme_queue.lock().len() < MAX_CLOSE_QUEUE {
-        let Some(notice) = take_close_notice(server, &mut stats) else {
-            break;
-        };
+    // Bound one batch by the room left in the server queue, taken from the FIFO front under a
+    // single structure lock; the rest of a notice stays queued for later receives.
+    let room = MAX_CLOSE_QUEUE.saturating_sub(server.scheme_queue.lock().len());
+    let taken = take_close_notices(server, room, &mut stats);
+    let mut pending = taken.into_iter();
+    while let Some(notice) = pending.next() {
         let client = notice
             .client
             .as_ref()
@@ -1532,7 +1542,10 @@ pub(crate) fn drain_close_notices(server: &Arc<Process>) {
             RequestBuffers::default(),
         );
         if submit_close(&request).is_err() {
-            requeue_close_notices(server, alloc::vec![notice], &mut stats);
+            let mut again = Vec::new();
+            again.push(notice);
+            again.extend(pending);
+            requeue_close_notices(server, again, &mut stats);
             break;
         }
         submitted = submitted.saturating_add(1);
