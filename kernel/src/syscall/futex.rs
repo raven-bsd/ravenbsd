@@ -19,13 +19,14 @@
 //! `sys/kern/kern_synch.c::_tsleep_remove` (three-condition BSD) removes its sleep-queue entry
 //! directly.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::futex;
+use raven_sched_core::MAX_THREADS;
 use raven_usercopy::UserSlice;
 
 use crate::process;
@@ -60,6 +61,81 @@ struct FutexWait {
 /// Live futex waits; the exact owner index for teardown and the completion lookup.
 static FUTEX_WAITS: IrqSpinLock<Vec<Arc<FutexWait>>> = IrqSpinLock::new(Vec::new());
 
+/// Reusable per-thread wait records, direct-mapped by thread id.
+///
+/// FreeBSD `sys/kern/kern_umtx.c::umtx_thread_init` allocates one `umtx_q` per thread and
+/// `::umtx_thread_alloc` reuses it for every wait; `::umtxq_remove_queue` and
+/// `::umtxq_insert_queue` move that same record between chains. Raven keeps the record and
+/// its exact-membership link for the thread lifetime, so only the first blocking wait pays
+/// the two `Arc` allocations. The table is direct-mapped: a slot owned by another live
+/// thread falls back to an uncached record instead of taking a global scan lock.
+static FUTEX_RECORDS: [IrqSpinLock<Option<Arc<FutexWait>>>; MAX_THREADS] =
+    [const { IrqSpinLock::new(None) }; MAX_THREADS];
+
+const _: () = assert!(MAX_THREADS.is_power_of_two());
+
+/// `s905-trace` boot flag cache: 2 unknown, 1 enabled, 0 disabled.
+static TRACE_STATE: AtomicU8 = AtomicU8::new(2);
+/// WAKE calls counted for the `s905-trace` summary.
+static WAKE_CALLS: AtomicUsize = AtomicUsize::new(0);
+/// Queue entries inspected by those WAKE calls.
+static WAKE_INSPECTIONS: AtomicUsize = AtomicUsize::new(0);
+/// Largest bucket occupancy seen at a WAKE.
+static WAKE_MAX_OCCUPANCY: AtomicUsize = AtomicUsize::new(0);
+/// Bitmap of the buckets that served a WAKE.
+static WAKE_BUCKETS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// `s905-trace` boot flag, parsed once from the kernel command line.
+fn trace() -> bool {
+    match TRACE_STATE.load(Ordering::Acquire) {
+        0 => false,
+        1 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| {
+                    token == "s905-trace"
+                        || token
+                            .strip_prefix("s905-trace")
+                            .is_some_and(|rest| rest.starts_with('='))
+                });
+            TRACE_STATE.store(u8::from(enabled), Ordering::Release);
+            enabled
+        }
+    }
+}
+
+/// Record one traced WAKE for the teardown summary.
+fn note_wake(bucket: usize, occupancy: usize, inspected: usize) {
+    WAKE_CALLS.fetch_add(1, Ordering::Relaxed);
+    WAKE_INSPECTIONS.fetch_add(inspected, Ordering::Relaxed);
+    WAKE_MAX_OCCUPANCY.fetch_max(occupancy, Ordering::Relaxed);
+    if let Some(word) = WAKE_BUCKETS.get(bucket.wrapping_shr(6)) {
+        word.fetch_or(
+            1u64.wrapping_shl(bucket.wrapping_rem(64) as u32),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// Print the `s905-trace` bucket/inspection summary at process teardown.
+fn print_stats() {
+    if !trace() {
+        return;
+    }
+    let mut buckets = 0usize;
+    for word in &WAKE_BUCKETS {
+        buckets = buckets.saturating_add(word.load(Ordering::Relaxed).count_ones() as usize);
+    }
+    crate::kprintln!(
+        "s905: stats wakes={} buckets={} max_occupancy={} inspections={}",
+        WAKE_CALLS.load(Ordering::Relaxed),
+        buckets,
+        WAKE_MAX_OCCUPANCY.load(Ordering::Relaxed),
+        WAKE_INSPECTIONS.load(Ordering::Relaxed)
+    );
+}
+
 /// `futex(addr, op, val, arg4, addr2, val3)`.
 pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     let addr = frame.rdi;
@@ -79,7 +155,14 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
         futex::WAIT => wait(slice, space, key, val, timeout_ns),
         futex::WAKE => {
             let max = val.min(i32::MAX as u32) as usize;
-            let count = bucket(space, key).wake(space, key, max);
+            let queue = bucket(space, key);
+            let count = if trace() {
+                let (count, inspected, occupancy) = queue.wake_counted(space, key, max);
+                note_wake(bucket_index(space, key), occupancy, inspected);
+                count
+            } else {
+                queue.wake(space, key, max)
+            };
             Ok(count)
         }
         futex::REQUEUE => requeue(frame, &process, private, space, key, val),
@@ -141,6 +224,15 @@ fn wait(
     expected: u32,
     timeout_ns: u64,
 ) -> Result<usize, Errno> {
+    // FreeBSD `kern_umtx.c::do_wait` compares the user word before the queue lock, so a
+    // mismatch returns `EAGAIN` without building a wait record; the queue-locked check below
+    // still closes the waker race.
+    let mut bytes = [0u8; 4];
+    copy_from_user(&mut bytes, slice)?;
+    if u32::from_le_bytes(bytes) != expected {
+        return Err(Errno::EAGAIN);
+    }
+
     let thread = sched::current_thread().ok_or(Errno::ESRCH)?;
     let thread_id = thread.id;
     let token = sched::begin_block_interruptible()?;
@@ -154,17 +246,14 @@ fn wait(
     }
 
     // Register before enqueue: a process/range teardown that runs between the two sees the wait
-    // and cancels it, and the completion below removes the just-enqueued entry.
-    let link = Arc::new(WaitLink::new(space, key));
-    let record = Arc::new(FutexWait {
-        thread: Arc::clone(&thread),
-        thread_id,
-        link: Arc::clone(&link),
-        canceled: AtomicBool::new(false),
-    });
+    // and cancels it, and the completion below removes the just-enqueued entry. The record is
+    // thread-owned and reused, so re-arm its link for this key before publishing it.
+    let record = take_thread_record(&thread);
+    record.link.reset(space, key);
+    record.canceled.store(false, Ordering::Release);
     register(Arc::clone(&record));
-    drop(record);
 
+    let link = Arc::clone(&record.link);
     let queue = bucket(space, key);
     let queued = queue.enqueue_if_linked(space, key, &link, || {
         let mut bytes = [0u8; 4];
@@ -174,6 +263,7 @@ fn wait(
     // No `Arc` may stay on this stack across `block_current`: a terminal-process filter can reap
     // the thread without resuming it and never run these destructors.
     drop(link);
+    drop(record);
     drop(thread);
     match queued {
         Ok(true) => {}
@@ -207,6 +297,62 @@ fn wait(
 /// Publish a live wait for completion, exit and teardown.
 fn register(wait: Arc<FutexWait>) {
     FUTEX_WAITS.lock().push(wait);
+}
+
+/// Direct-map index of a thread's reusable wait record.
+fn record_slot(thread_id: u64) -> usize {
+    (thread_id as usize) & (MAX_THREADS - 1)
+}
+
+/// Fetch the thread's wait record, creating it on the first blocking wait.
+fn take_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
+    let Some(slot_lock) = FUTEX_RECORDS.get(record_slot(thread.id)) else {
+        return new_thread_record(thread);
+    };
+    {
+        let slot = slot_lock.lock();
+        if let Some(record) = slot.as_ref()
+            && record.thread_id == thread.id
+        {
+            return Arc::clone(record);
+        }
+        if slot.is_some() {
+            // The home slot names another live thread; keep this wait correct without a
+            // shared scan or a lock held across the allocation.
+            return new_thread_record(thread);
+        }
+    }
+    // Allocate outside the slot lock, then install the first record for this thread.
+    let record = new_thread_record(thread);
+    let mut slot = slot_lock.lock();
+    if slot.is_none() {
+        *slot = Some(Arc::clone(&record));
+    }
+    record
+}
+
+/// One uncached wait record for `thread`.
+fn new_thread_record(thread: &Arc<Thread>) -> Arc<FutexWait> {
+    Arc::new(FutexWait {
+        thread: Arc::clone(thread),
+        thread_id: thread.id,
+        link: Arc::new(WaitLink::new(0, 0)),
+        canceled: AtomicBool::new(false),
+    })
+}
+
+/// Drop the reusable record of a thread that is exiting.
+fn release_thread_record(thread_id: u64) {
+    let Some(slot_lock) = FUTEX_RECORDS.get(record_slot(thread_id)) else {
+        return;
+    };
+    let mut slot = slot_lock.lock();
+    if slot
+        .as_ref()
+        .is_some_and(|record| record.thread_id == thread_id)
+    {
+        *slot = None;
+    }
 }
 
 /// Remove the wait of `thread_id` from the live registry, if it is still there.
@@ -251,16 +397,16 @@ pub fn wake_process_address(process: &Arc<process::Process>, address: u64, max: 
 
 /// Drop every futex waiter owned by `thread_id` (thread exit and terminal reaping).
 pub fn remove_thread(thread_id: u64) {
-    let Some(wait) = take_thread(thread_id) else {
-        return;
-    };
-    let (queues, found) = wait.link.unlink();
-    if crate::process::s194_trace() {
-        crate::kprintln!(
-            "s894: exit tid={thread_id} queues={queues} found={}",
-            u8::from(found)
-        );
+    if let Some(wait) = take_thread(thread_id) {
+        let (queues, found) = wait.link.unlink();
+        if crate::process::s194_trace() {
+            crate::kprintln!(
+                "s894: exit tid={thread_id} queues={queues} found={}",
+                u8::from(found)
+            );
+        }
     }
+    release_thread_record(thread_id);
 }
 
 /// Non-blocking holder check for the metrics-thread census.
@@ -276,6 +422,7 @@ pub fn remove_process(process_id: u64) {
         Errno::EIO.to_ret(),
     );
     report("process", process_id, records, queues, woken);
+    print_stats();
 }
 
 /// Live futex waiters across all buckets (S36 timeout-retention diagnostic).
@@ -365,10 +512,20 @@ pub fn wake_address(space: u64, addr: u64) {
     let _ = bucket(space, addr).wake(space, addr, usize::MAX);
 }
 
+/// Hash bucket for a futex key.
+///
+/// FreeBSD `sys/kern/kern_umtx.c::umtxq_hash` adds the two key components and multiplies the
+/// sum by the golden ratio, then takes the top bits as the chain number. Raven uses the same
+/// Fibonacci mix over `space + address`: the address and the space identity both move the
+/// result, so private futexes of one process and shared object offsets do not collapse into
+/// one bucket.
+pub(crate) fn bucket_index(space: u64, addr: u64) -> usize {
+    let mixed = space.wrapping_add(addr).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    mixed.wrapping_shr(56) as usize
+}
+
 fn bucket(space: u64, addr: u64) -> &'static WaitQueue {
-    let mixed = addr.rotate_left(17) ^ space.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let index = (mixed as usize) & (BUCKETS - 1);
-    QUEUES.get(index).unwrap_or(&FALLBACK)
+    QUEUES.get(bucket_index(space, addr)).unwrap_or(&FALLBACK)
 }
 
 const _: () = assert!(BUCKETS == 256);

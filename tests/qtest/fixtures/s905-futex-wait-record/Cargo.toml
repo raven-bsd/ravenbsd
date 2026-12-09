@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S905 fixture: the host conformance runner compiles the real
+# kernel futex and wait-queue modules against minimal stubs, and the guest
+# init drives many independent futexes for the qtest measurement.
+[workspace]
+
+[package]
+name = "s905-futex-wait-record-conformance"
+version = "0.1.0"
+description = "S905 host conformance for the futex wait record reuse and key hash."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+name = "s905_futex_wait_record"
+path = "src/lib.rs"
+
+[[bin]]
+name = "s905-futex-wait-record-init"
+path = "src/bin/init.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
+raven-sched-core = { path = "../../../../crates/raven-sched-core" }
+raven-usercopy = { path = "../../../../crates/raven-usercopy" }
