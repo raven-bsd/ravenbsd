@@ -15,7 +15,9 @@ use raven_libc_abi::structs::Pollfd;
 use crate::backend::{FakeSys, SysBackend};
 use crate::fd::OfdKind;
 use crate::platform::Platform;
-use crate::poll::{EV_READABLE, EV_SIGNALED, MAX_POLL_FDS, poll, ppoll, validate_user_range};
+use crate::poll::{
+    EV_HUP, EV_READABLE, EV_SIGNALED, EV_WRITABLE, MAX_POLL_FDS, poll, ppoll, validate_user_range,
+};
 
 #[cfg(target_arch = "aarch64")]
 use raven_abi::layout::aarch64::{USER_END, USER_MIN};
@@ -79,6 +81,101 @@ fn invalid_fd_is_pollnval() {
     }];
     assert_eq!(poll(&platform, &mut fds, 0), Ok(1));
     assert_eq!(fds[0].revents as i32, POLLNVAL);
+}
+
+#[test]
+fn a_ready_regular_file_does_not_hide_a_ready_pipe() {
+    // FreeBSD pollscan sets revents for every descriptor before it decides whether to wait
+    // (sys/kern/sys_generic.c::pollscan); a regular file that is always ready must not make
+    // poll stop before it examines the other descriptors in the same call.
+    let platform = regular_file_platform();
+    let file = platform
+        .open(b"/a", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    let pipe = platform
+        .install(
+            Handle(7),
+            OfdKind::Pipe,
+            fcntl::O_RDONLY as u32,
+            None,
+            false,
+        )
+        .expect("install");
+    platform.backend().ready(Handle(7), EV_READABLE);
+    let mut fds = [
+        Pollfd {
+            fd: file,
+            events: POLLIN as i16,
+            revents: 0,
+        },
+        Pollfd {
+            fd: pipe,
+            events: POLLIN as i16,
+            revents: 0,
+        },
+    ];
+    assert_eq!(poll(&platform, &mut fds, 1000), Ok(2));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+    assert_eq!(fds[1].revents as i32, POLLIN);
+}
+
+#[test]
+fn an_invalid_entry_does_not_hide_a_ready_pipe() {
+    // pollscan marks an unknown fd POLLNVAL and continues the same scan; the other ready
+    // descriptors are still part of the result.
+    let platform = regular_file_platform();
+    let pipe = platform
+        .install(
+            Handle(7),
+            OfdKind::Pipe,
+            fcntl::O_RDONLY as u32,
+            None,
+            false,
+        )
+        .expect("install");
+    platform.backend().ready(Handle(7), EV_READABLE);
+    let mut fds = [
+        Pollfd {
+            fd: 99,
+            events: POLLIN as i16,
+            revents: 0,
+        },
+        Pollfd {
+            fd: pipe,
+            events: POLLIN as i16,
+            revents: 0,
+        },
+    ];
+    assert_eq!(poll(&platform, &mut fds, 1000), Ok(2));
+    assert_eq!(fds[0].revents as i32, POLLNVAL);
+    assert_eq!(fds[1].revents as i32, POLLIN);
+}
+
+#[test]
+fn a_hangup_never_reports_pollout() {
+    // FreeBSD pollscan drops POLLOUT from a revents word that carries POLLHUP; POSIX requires
+    // that the two never appear together.
+    let platform = regular_file_platform();
+    let pipe = platform
+        .install(
+            Handle(7),
+            OfdKind::Pipe,
+            fcntl::O_WRONLY as u32,
+            None,
+            false,
+        )
+        .expect("install");
+    platform.backend().ready(Handle(7), EV_WRITABLE | EV_HUP);
+    let mut fds = [Pollfd {
+        fd: pipe,
+        events: POLLOUT as i16,
+        revents: 0,
+    }];
+    assert_eq!(poll(&platform, &mut fds, 1000), Ok(1));
+    assert_eq!(
+        fds[0].revents as i32, POLLHUP,
+        "a hung-up descriptor must not also be reported writable"
+    );
 }
 
 #[test]
