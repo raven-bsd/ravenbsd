@@ -457,6 +457,29 @@ fn main(_args: raven_rt::Args) -> i32 {
 }
 
 fn run() -> Result<(), Errno> {
+    // R01: a finite RLIMIT_CPU must fire for a process that never makes a syscall while the
+    // parent is blocked in wait. The soft limit delivers SIGXCPU to the handler (exit 42); the
+    // hard limit terminates with SIGKILL. Before the fix the spinner returns normally and the
+    // status is the plain exit 0. The parent still has the default unlimited CPU limit here, so
+    // its blocked wait cannot itself trip any limit.
+    let cpu_soft = run_cpu_child(CPU_ROLE_SOFT)?;
+    let cpu_hard = run_cpu_child(CPU_ROLE_HARD)?;
+    let cpu_soft_ok = cpu_soft == SOFT_EXIT_STATUS;
+    let cpu_hard_ok = cpu_hard == SIGKILL_STATUS;
+    if !(cpu_soft_ok && cpu_hard_ok) {
+        println!(
+            "proc-rlimit: fail cpu-only soft={} hard={}",
+            u8::from(cpu_soft_ok),
+            u8::from(cpu_hard_ok)
+        );
+        return Err(Errno::EINVAL);
+    }
+    println!(
+        "proc-rlimit: cpu-only soft={} hard={}",
+        u8::from(cpu_soft_ok),
+        u8::from(cpu_hard_ok)
+    );
+
     let defaults = getrlimit(RESOURCE_CPU)? == [INF, INF]
         && getrlimit(RESOURCE_NOFILE)? == [32 * 1024, 32 * 1024]
         && getrlimit(RESOURCE_VMM)? == [INF, INF]
@@ -492,28 +515,6 @@ fn run() -> Result<(), Errno> {
         u8::from(root_infinity),
         u8::from(reset),
         u8::from(invalid)
-    );
-
-    // R01: a finite RLIMIT_CPU must fire for a process that never makes a syscall while the
-    // parent is blocked in wait. The soft limit delivers SIGXCPU to the handler (exit 42); the
-    // hard limit terminates with SIGKILL. Before the fix the spinner returns normally and the
-    // status is the plain exit 0.
-    let cpu_soft = run_cpu_child(CPU_ROLE_SOFT)?;
-    let cpu_hard = run_cpu_child(CPU_ROLE_HARD)?;
-    let cpu_soft_ok = cpu_soft == SOFT_EXIT_STATUS;
-    let cpu_hard_ok = cpu_hard == SIGKILL_STATUS;
-    if !(cpu_soft_ok && cpu_hard_ok) {
-        println!(
-            "proc-rlimit: fail cpu-only soft={} hard={}",
-            u8::from(cpu_soft_ok),
-            u8::from(cpu_hard_ok)
-        );
-        return Err(Errno::EINVAL);
-    }
-    println!(
-        "proc-rlimit: cpu-only soft={} hard={}",
-        u8::from(cpu_soft_ok),
-        u8::from(cpu_hard_ok)
     );
 
     setresgid(1000)?;
