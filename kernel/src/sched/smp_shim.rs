@@ -300,6 +300,8 @@ pub mod shootdown {
 
     static ADDRESS: AtomicU64 = AtomicU64::new(0);
     static LENGTH: AtomicU64 = AtomicU64::new(0);
+    /// ASID of the published known user root; 0 selects the all-ASID fallback.
+    static ROOT_ASID: AtomicU64 = AtomicU64::new(0);
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     static PENDING: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static ACKED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -331,14 +333,16 @@ pub mod shootdown {
 
     /// Invalidate `start..start + len` on every online CPU.
     ///
-    /// The local CPU is always flushed. Remote CPUs that can hold a translation of the range
+    /// The local CPU is always flushed. When the caller runs the changed root, the range targets
+    /// that root's generation-owned ASID; an unknown or different root uses the all-ASID walk.
+    /// Remote CPUs that can hold a translation of the range
     /// receive one SGI and acknowledge after executing the invalidation. The set is the CPUs
     /// whose published TTBR0 names the shooter's user root, i.e. the CPUs running the address
     /// space being changed: FreeBSD `pm_active` and NetBSD `pm_cpus` keep the same set. The
     /// broadcast `tlbi` already covers every CPU; the acknowledgement is the quiesce that says
     /// the target can no longer use an older translation. A CPU that later switches to the
-    /// address space invalidates its own ASID in `mmu::switch_ttbr0`, so an inactive CPU cannot
-    /// resurrect a stale entry. A target that misses the 100 ms diagnostic is reported with its
+    /// address space keeps the same generation-owned ASID, so an inactive CPU cannot resurrect a
+    /// stale entry for a different root. A target that misses the 100 ms diagnostic is reported with its
     /// sequence; a target that is still silent at the [`ACK_HOLD_NS`] bound is reported with a
     /// release line and makes the call return `false`, so the caller leaks the frames instead of
     /// recycling them.
@@ -368,7 +372,15 @@ pub mod shootdown {
             || (crate::sched::current_thread().is_some_and(|thread| thread.user)
                 && local_root != 0);
         let target_root = if known_root { root } else { local_root };
-        crate::arch::mmu::tlb_flush_range(start, len);
+        // A root that is running here owns the ASID installed on this CPU for the whole
+        // generation, so the range can target that ASID instead of every ASID. A different or
+        // unknown root keeps the all-ASID fallback.
+        let local_asid = if by_root && target_root != 0 && target_root == local_root {
+            crate::arch::mmu::current_asid(me)
+        } else {
+            0
+        };
+        crate::arch::mmu::tlb_flush_range_asid(start, len, local_asid);
         if online <= 1 {
             return true;
         }
@@ -377,6 +389,7 @@ pub mod shootdown {
         let sequence = SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         ADDRESS.store(start, Ordering::SeqCst);
         LENGTH.store(len, Ordering::SeqCst);
+        ROOT_ASID.store(u64::from(local_asid), Ordering::SeqCst);
 
         let mut targeted = [false; MAX_CPUS];
         let mut cpu = 0usize;
@@ -504,7 +517,8 @@ pub mod shootdown {
         }
         let start = ADDRESS.load(Ordering::SeqCst);
         let len = LENGTH.load(Ordering::SeqCst);
-        crate::arch::mmu::tlb_flush_range(start, len);
+        let asid = ROOT_ASID.load(Ordering::SeqCst) as u8;
+        crate::arch::mmu::tlb_flush_range_asid(start, len, asid);
         if let Some(counter) = FLUSHES.get(cpu) {
             counter.fetch_add(1, Ordering::SeqCst);
         }
@@ -1020,7 +1034,7 @@ pub mod tlb_cost {
     const PAGE_SIZE: u64 = 4096;
     const ONE_PAGE_SAMPLES: usize = 128;
     const BULK_SAMPLES: usize = 128;
-    const BULK_PAGES: u64 = 64;
+    const BULK_PAGES: u64 = 256;
     const SWITCH_SAMPLES: usize = 1024;
     const READY_NS: u64 = 5_000_000_000;
     const JOIN_NS: u64 = 2_000_000_000;
@@ -1139,22 +1153,25 @@ pub mod tlb_cost {
         let switch = counter_delta(switch_after, switch_before);
         let remote_one = remote_after_one.saturating_sub(remote_before);
         let remote_bulk = remote_after_bulk.saturating_sub(remote_after_one);
-        let expected_remote = workers as u64;
+        let expected_one_remote = ONE_PAGE_SAMPLES as u64 * workers as u64;
+        let expected_bulk_remote = BULK_SAMPLES as u64 * workers as u64;
 
         let (one_p50, one_p95, one_p99, one_max) = stats(&mut one_samples);
         kprintln!(
-            "aarch64-smp: tlb-cost one-page cpus={online} samples={ONE_PAGE_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} remote-completions={} p50={one_p50} p95={one_p95} p99={one_p99} max={one_max}",
+            "aarch64-smp: tlb-cost one-page cpus={online} samples={ONE_PAGE_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} asid-bulk={} remote-completions={} p50={one_p50} p95={one_p95} p99={one_p99} max={one_max}",
             one.asid_invalidations,
             one.all_asid_pages,
             one.asid_pages,
+            one.asid_flushes,
             remote_one
         );
         let (bulk_p50, bulk_p95, bulk_p99, bulk_max) = stats(&mut bulk_samples);
         kprintln!(
-            "aarch64-smp: tlb-cost multi-page cpus={online} pages={BULK_PAGES} samples={BULK_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} remote-completions={} p50={bulk_p50} p95={bulk_p95} p99={bulk_p99} max={bulk_max}",
+            "aarch64-smp: tlb-cost multi-page cpus={online} pages={BULK_PAGES} samples={BULK_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} asid-bulk={} remote-completions={} p50={bulk_p50} p95={bulk_p95} p99={bulk_p99} max={bulk_max}",
             bulk.asid_invalidations,
             bulk.all_asid_pages,
             bulk.asid_pages,
+            bulk.asid_flushes,
             remote_bulk
         );
         let (switch_p50, switch_p95, switch_p99, switch_max) = stats(&mut switch_samples);
@@ -1165,20 +1182,25 @@ pub mod tlb_cost {
         );
 
         let expected_one_pages = ONE_PAGE_SAMPLES as u64 * online as u64;
-        let expected_bulk_pages = BULK_SAMPLES as u64 * BULK_PAGES * online as u64;
+        let expected_bulk_flushes = BULK_SAMPLES as u64 * online as u64;
         let page_counts_ok = one.asid_pages == expected_one_pages
-            && bulk.asid_pages == expected_bulk_pages
+            && one.asid_flushes == 0
+            && bulk.asid_pages == 0
+            && bulk.asid_flushes == expected_bulk_flushes
             && one.all_asid_pages == 0
             && bulk.all_asid_pages == 0;
-        let completion_ok = remote_one == expected_remote && remote_bulk == expected_remote;
+        let completion_ok =
+            remote_one == expected_one_remote && remote_bulk == expected_bulk_remote;
         let switch_ok = switch.asid_invalidations == 0
             && switch.switches == SWITCH_SAMPLES as u64
             && rollover_delta > 0;
         if !one_ok || !bulk_ok || !page_counts_ok || !completion_ok || !switch_ok {
             kprintln!(
-                "aarch64-smp: tlb-cost failed one-ok={one_ok} bulk-ok={bulk_ok} pages-ok={page_counts_ok} completion-ok={completion_ok} switch-ok={switch_ok} one-asid-pages={} bulk-asid-pages={} one-all-asid-pages={} bulk-all-asid-pages={} switch-invalidations={}",
+                "aarch64-smp: tlb-cost failed one-ok={one_ok} bulk-ok={bulk_ok} pages-ok={page_counts_ok} completion-ok={completion_ok} switch-ok={switch_ok} one-asid-pages={} bulk-asid-pages={} one-asid-bulk={} bulk-asid-bulk={} one-all-asid-pages={} bulk-all-asid-pages={} switch-invalidations={}",
                 one.asid_pages,
                 bulk.asid_pages,
+                one.asid_flushes,
+                bulk.asid_flushes,
                 one.all_asid_pages,
                 bulk.all_asid_pages,
                 switch.asid_invalidations
@@ -1186,7 +1208,7 @@ pub mod tlb_cost {
             return false;
         }
         kprintln!(
-            "aarch64-smp: tlb-cost ok cpus={online} one-asid-pages={expected_one_pages} multi-asid-pages={expected_bulk_pages} rollovers={rollover_delta} remote-completions={}",
+            "aarch64-smp: tlb-cost ok cpus={online} one-asid-pages={expected_one_pages} multi-asid-bulk={expected_bulk_flushes} rollovers={rollover_delta} remote-completions={}",
             remote_one.saturating_add(remote_bulk)
         );
         true
@@ -1233,6 +1255,7 @@ pub mod tlb_cost {
                 .saturating_sub(before.asid_invalidations),
             all_asid_pages: after.all_asid_pages.saturating_sub(before.all_asid_pages),
             asid_pages: after.asid_pages.saturating_sub(before.asid_pages),
+            asid_flushes: after.asid_flushes.saturating_sub(before.asid_flushes),
             all_flushes: after.all_flushes.saturating_sub(before.all_flushes),
         }
     }

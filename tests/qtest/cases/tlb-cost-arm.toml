@@ -19,16 +19,16 @@ expect_exit = "success"
 regex = '^aarch64-smp: online cpus=4$'
 
 [[expect]]
-regex = '^aarch64-smp: tlb-cost one-page cpus=4 samples=128 asid-invalidations=0 all-asid-pages=0 asid-pages=512 remote-completions=384 p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
+regex = '^aarch64-smp: tlb-cost one-page cpus=4 samples=128 asid-invalidations=0 all-asid-pages=0 asid-pages=512 asid-bulk=0 remote-completions=384 p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
 
 [[expect]]
-regex = '^aarch64-smp: tlb-cost multi-page cpus=4 pages=64 samples=128 asid-invalidations=0 all-asid-pages=0 asid-pages=32768 remote-completions=384 p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
+regex = '^aarch64-smp: tlb-cost multi-page cpus=4 pages=256 samples=128 asid-invalidations=0 all-asid-pages=0 asid-pages=0 asid-bulk=512 remote-completions=384 p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
 
 [[expect]]
 regex = '^aarch64-smp: tlb-cost rollover cpus=4 switches=1024 rollovers=[1-9][0-9]* asid-invalidations=0 all-flushes=[1-9][0-9]* p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
 
 [[expect]]
-regex = '^aarch64-smp: tlb-cost ok cpus=4 one-asid-pages=512 multi-asid-pages=32768 rollovers=[1-9][0-9]* remote-completions=768$'
+regex = '^aarch64-smp: tlb-cost ok cpus=4 one-asid-pages=512 multi-asid-bulk=512 rollovers=[1-9][0-9]* remote-completions=768$'
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|aarch64-smp: .*failed|aarch64-smp: timeout'

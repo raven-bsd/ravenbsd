@@ -8,6 +8,9 @@
 //! ASID that generation ownership already protects, and a known-root shootdown must invalidate
 //! that ASID rather than walk every ASID page by page.
 
+// The crate exists only for this source-conformance test target.
+#![cfg(test)]
+
 const MMU: &str = include_str!("../../../../../kernel/src/arch/aarch64/mmu.rs");
 const SMP: &str = include_str!("../../../../../kernel/src/sched/smp_shim.rs");
 
@@ -52,6 +55,20 @@ fn known_root_range_invalidates_the_asid() {
     assert!(
         all_body.contains("tlbi vaae1is"),
         "the unknown-root fallback must keep the all-ASID walk"
+    );
+}
+
+#[test]
+fn large_ranges_use_the_bulk_invalidation() {
+    let asid_body = function_body(MMU, "tlb_flush_range_asid");
+    assert!(
+        asid_body.contains("MAX_INVAL_PAGES") && asid_body.contains("tlb_flush_asid(asid)"),
+        "a large known-root range must use one ASID-wide invalidation"
+    );
+    let all_body = function_body(MMU, "tlb_flush_range");
+    assert!(
+        all_body.contains("MAX_INVAL_PAGES") && all_body.contains("tlb_flush_all()"),
+        "a large unknown-root range must use one full invalidation"
     );
 }
 
