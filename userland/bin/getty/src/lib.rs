@@ -49,6 +49,15 @@ pub const LOGIN_ERROR: &[u8] = b"login: unable to start login\n";
 /// The session shell could not be started.
 pub const SHELL_ERROR: &[u8] = b"login: unable to start the session shell\n";
 
+/// Runtime marker for the console-session milestone.
+///
+/// `getty` creates it once the authenticated session shell has drawn its prompt. `svcd` starts
+/// the optional services after it appears instead of after a fixed delay, so the shell startup
+/// cannot race their root reads on a single vCPU. This is the Raven form of the NetBSD rc.d
+/// `LOGIN` pseudo-service: services that run after the console is up are background work. The
+/// init constant must match this path.
+pub const CONSOLE_READY_PATH: &str = "/tmp/console-session-ready";
+
 /// A console or spawn operation failed; getty only needs success/failure, not a reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionError;
