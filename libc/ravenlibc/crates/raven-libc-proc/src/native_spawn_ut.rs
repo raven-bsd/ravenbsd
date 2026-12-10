@@ -9,6 +9,7 @@ use crate::consts::{
     POSIX_SPAWN_SETSCHEDPARAM, POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID, WCONTINUED, WNOHANG,
 };
 use crate::errors::{EBADF, ECHILD, EOPNOTSUPP};
+use raven_libc_abi::generated::signal::{CLD_EXITED, SIGCHLD};
 
 use core::cell::{Cell, RefCell};
 
@@ -66,8 +67,11 @@ impl Loader for FakeLoader {
         if options & WNOHANG != 0 {
             return Ok((0, 0));
         }
-        if self.waited.replace(true) {
+        if self.waited.get() && options & crate::consts::WNOWAIT == 0 {
             return Err(ECHILD);
+        }
+        if options & crate::consts::WNOWAIT == 0 {
+            self.waited.set(true);
         }
         Ok((42, self.code << 8))
     }
@@ -220,6 +224,50 @@ fn wait_encodes_the_exit_status_and_closes_the_handle() {
     assert_eq!(result.pid, 42);
     assert_eq!(result.status, 42 << 8);
     assert_eq!(spawner.loader.close_calls.get(), 1);
+    assert_eq!(spawner.wait(P_PID, 42, 0), Err(ECHILD));
+}
+
+/// Read one little-endian `i32` from a `siginfo_t` byte record.
+fn siginfo_word(info: &[u8; 128], offset: usize) -> i32 {
+    let mut bytes = [0u8; 4];
+    bytes.copy_from_slice(&info[offset..offset + 4]);
+    i32::from_le_bytes(bytes)
+}
+
+/// `waitid` must report the child event, not a zero record: `si_signo`, `si_code`, `si_pid`
+/// and `si_status` come from the completed wait, `WNOWAIT` leaves the event reapable, and
+/// `wait4`-style usage is not discarded.
+#[test]
+fn waitid_reports_the_real_child_event() {
+    let loader = FakeLoader::new(7, 42);
+    let spawner = NativeSpawner::new(
+        loader,
+        FakeInfo {
+            pid: 42,
+            fail: false,
+        },
+    );
+    spawner
+        .spawn(&request(b"/bin/ls", b"/", &[]))
+        .expect("spawn");
+
+    let miss = spawner.wait(P_ALL, 0, WNOHANG).expect("wnohang");
+    assert_eq!(miss.pid, 0);
+    assert!(miss.siginfo.iter().all(|byte| *byte == 0));
+
+    let event = spawner.wait(P_PID, 42, crate::consts::WNOWAIT).expect("waitid");
+    assert_eq!(event.pid, 42);
+    assert_eq!(siginfo_word(&event.siginfo, 0), SIGCHLD);
+    assert_eq!(siginfo_word(&event.siginfo, 8), CLD_EXITED);
+    assert_eq!(siginfo_word(&event.siginfo, 16), 42);
+    assert_eq!(siginfo_word(&event.siginfo, 24), 42);
+    assert!(
+        event.rusage.iter().any(|byte| *byte != 0),
+        "wait4 usage must carry the completed child accounting"
+    );
+
+    let reaped = spawner.wait(P_PID, 42, 0).expect("reap");
+    assert_eq!(reaped.pid, 42);
     assert_eq!(spawner.wait(P_PID, 42, 0), Err(ECHILD));
 }
 
