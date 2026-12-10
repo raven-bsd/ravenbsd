@@ -25,6 +25,9 @@ extern crate alloc;
 mod trace;
 
 mod chunk;
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+// caller is target-only; host tests the pager identity table
+mod pager;
 mod pivot;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 // caller is target-only; host tests the routing helpers
@@ -57,6 +60,7 @@ mod program {
     };
     use raven_vfs_core::{DEFAULT_MOUNTS, MountTable, normalized, parse_mounts};
 
+    use crate::pager::{PagerKey, PagerRegion, PagerTable};
     use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
 
     entry!(main);
@@ -94,15 +98,6 @@ mod program {
         prefix
     }
 
-    #[derive(Clone, Copy)]
-    struct PagerRegion {
-        file: u64,
-        target: Handle,
-        offset: u64,
-        shared: bool,
-        object: Handle,
-    }
-
     struct Proxy {
         target: Handle,
         path: String,
@@ -126,7 +121,7 @@ mod program {
     struct VfsHandler {
         table: MountTable,
         opens: OpenTable<Proxy>,
-        pagers: BTreeMap<u32, PagerRegion>,
+        pagers: PagerTable,
         mount_generation: u32,
         probe: crate::trace::Probe,
         trace: bool,
@@ -142,7 +137,7 @@ mod program {
             Self {
                 table,
                 opens: OpenTable::new(),
-                pagers: BTreeMap::new(),
+                pagers: PagerTable::new(),
                 mount_generation: 1,
                 probe: crate::trace::Probe::server(),
                 trace,
@@ -347,18 +342,41 @@ mod program {
             if offset >= stat.size {
                 return Err(Errno::EINVAL.into());
             }
+            let key = PagerKey {
+                ino: stat.ino,
+                offset,
+                len,
+            };
+            if shared && let Some(object) = self.pagers.shared(&key) {
+                let mut reply = CallReply::new(0);
+                reply.attach(
+                    Handle(object),
+                    Rights::READ.union(Rights::WRITE).union(Rights::MAP).bits(),
+                )?;
+                return Ok(reply);
+            }
             let object = raven_rt::sys::memobj_create_pager(
                 usize::try_from(len).map_err(|_| Errno::ENOMEM)?,
             )?;
+            let rights = Rights::READ
+                .union(Rights::WRITE)
+                .union(Rights::DUP)
+                .union(Rights::MAP)
+                .union(Rights::TRANSFER);
+            let backing = match Client::new().dup(target, rights.bits()) {
+                Ok(backing) => backing,
+                Err(error) => {
+                    let _ = raven_rt::sys::handle_close(object);
+                    return Err(error.into());
+                }
+            };
             self.pagers.insert(
-                object.0,
                 PagerRegion {
-                    file,
-                    target,
-                    offset,
-                    shared,
-                    object,
+                    object: object.0,
+                    target: backing.0,
+                    key,
                 },
+                shared,
             );
             let mut reply = CallReply::new(0);
             reply.attach(
@@ -369,18 +387,20 @@ mod program {
         }
 
         fn pager_call(&mut self, packet: PagerPacket) -> HandlerResult<CallReply> {
-            let Some(region) = self.pagers.get(&packet.object).copied() else {
+            let Some(region) = self.pagers.get(packet.object) else {
                 return Err(Errno::EIO.into());
             };
+            let target = Handle(region.target);
             if packet.len != PAGE as u64 {
                 return Err(Errno::EINVAL.into());
             }
             let page_offset = usize::try_from(packet.offset).map_err(|_| Errno::EINVAL)?;
             let file_offset = region
+                .key
                 .offset
                 .checked_add(packet.offset)
                 .ok_or(Errno::EINVAL)?;
-            let stat = Client::new().fstat(region.target)?;
+            let stat = Client::new().fstat(target)?;
             match packet.kind {
                 PAGE_IN => {
                     if file_offset >= stat.size {
@@ -389,8 +409,7 @@ mod program {
                     let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
                         .map_err(|_| Errno::EINVAL)?;
                     let mut page = [0u8; PAGE];
-                    let read =
-                        Client::new().pread(region.target, file_offset, &mut page[..want])?;
+                    let read = Client::new().pread(target, file_offset, &mut page[..want])?;
                     if read < want {
                         return Err(Errno::EIO.into());
                     }
@@ -411,13 +430,11 @@ mod program {
                     if file_offset < stat.size {
                         let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
                             .map_err(|_| Errno::EINVAL)?;
-                        let written =
-                            Client::new().pwrite(region.target, file_offset, &page[..want])?;
+                        let written = Client::new().pwrite(target, file_offset, &page[..want])?;
                         if written < want {
                             return Err(Errno::EIO.into());
                         }
                     }
-                    let _ = region.shared;
                     Ok(CallReply::new(0))
                 }
                 _ => Err(Errno::EINVAL.into()),
@@ -1322,9 +1339,13 @@ mod program {
             if let Some(proxy) = self.opens.close(file)? {
                 let target = proxy.target;
                 let _ = Client::new().close(target);
-                // The target is the last duplicate of this open, so no page can be supplied
-                // through it anymore; return the pager handles now.
-                self.retire_pagers(file, target);
+                // FreeBSD `vn_mmap`: the mapping owns the vnode reference and vm_object, so the
+                // source descriptor close retires no pager. The hook still releases anything a
+                // future retirement rule returns for this source.
+                for region in self.pagers.source_closed(file, target.0) {
+                    let _ = Client::new().close(Handle(region.target));
+                    let _ = raven_rt::sys::handle_close(Handle(region.object));
+                }
             }
             Ok(())
         }
@@ -1368,21 +1389,14 @@ mod program {
     }
 
     impl VfsHandler {
-        /// Drop the pager keys created from `file`/`target`.
+        /// Retire the pager keys for one backing object after a shrinking truncate.
         ///
-        /// The client's mappings keep the object alive, and when the client unmaps/closes it the
-        /// frames are freed; without this the server's pager key holds every mapped page for the
-        /// life of vfsd (the S36 rev103 red row and C18 truncate lifetime).
-        fn retire_pagers(&mut self, file: u64, target: Handle) {
-            let objects: Vec<Handle> = self
-                .pagers
-                .iter()
-                .filter(|(_, region)| region.file == file || region.target == target)
-                .map(|(_, region)| region.object)
-                .collect();
-            for object in objects {
-                self.pagers.remove(&object.0);
-                let _ = raven_rt::sys::handle_close(object);
+        /// A shrink invalidates the pages past the new length. Only this identity's pager keys
+        /// are dropped; the client's existing mappings keep the object alive until they unmap it.
+        fn retire_pagers(&mut self, ino: u64) {
+            for region in self.pagers.retire_identity(ino) {
+                let _ = Client::new().close(Handle(region.target));
+                let _ = raven_rt::sys::handle_close(Handle(region.object));
             }
         }
 
@@ -1498,7 +1512,7 @@ mod program {
                     // created from this open; the client's mappings keep the object alive until
                     // it unmaps/closes it. A grow or same-size truncate keeps the keys.
                     if size < stat.size {
-                        self.retire_pagers(file, target);
+                        self.retire_pagers(stat.ino);
                     }
                     Ok(result)
                 }
