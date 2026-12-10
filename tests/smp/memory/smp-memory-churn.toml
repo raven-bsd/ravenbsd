@@ -13,7 +13,10 @@ timeout_secs = 2100
 pre = ["sh tests/smp/memory/build.sh"]
 initfs = "build/smp-memory/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1 s24-framecheck init=/churn"
-qemu_extra = []
+# Expose RDRAND so the TCG guest has the qualified entropy source that protected exec
+# requires. The default qemu64 model has no RDRAND, so the kernel pool is weak-only and
+# PROC_EXEC correctly fails closed before the K540 cycles can start.
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
