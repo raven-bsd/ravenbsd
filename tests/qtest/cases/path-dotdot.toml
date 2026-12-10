@@ -13,6 +13,7 @@ timeout_secs = 240
 pre = ["sh tests/qtest/fixtures/path-dotdot/build.sh"]
 initfs = "build/fixtures/path-dotdot/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]

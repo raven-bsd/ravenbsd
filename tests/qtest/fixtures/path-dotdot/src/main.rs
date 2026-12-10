@@ -20,8 +20,8 @@ use core::ffi::{c_char, c_int};
 
 use raven_abi::errno::Errno;
 use raven_initfs::Initfs;
-use raven_libc_abi::fcntl::AT_FDCWD;
-use raven_proto_fs::{O_CREAT, O_RDONLY, O_RDWR};
+use raven_libc_abi::fcntl::{AT_FDCWD, O_DIRECTORY};
+use raven_proto_fs::O_RDONLY;
 use raven_rt::entry;
 use raven_rt::fs;
 use raven_rt::println;
@@ -31,7 +31,6 @@ entry!(main);
 
 const DIR: &str = "/tmp/path-dotdot";
 const PRESENT: &str = "/tmp/path-dotdot/present";
-const PRESENT_FILE: &str = "/tmp/path-dotdot/present/file";
 const SUB: &str = "/tmp/path-dotdot/sub";
 const TARGET: &str = "/tmp/path-dotdot/sub/target";
 const MARKER: &str = "/tmp/path-dotdot/sub/marker";
@@ -105,8 +104,7 @@ fn setup() -> Result<(), String> {
     mkdir(PRESENT)?;
     mkdir(SUB)?;
     mkdir(TARGET)?;
-    create(PRESENT_FILE)?;
-    create(MARKER)?;
+    mkdir(MARKER)?;
     // `link` is a relative link to `sub/target`: its parent is `sub`, not the lexical `DIR`.
     fs::symlink(LINK, "sub/target").map_err(|error| format!("symlink: {}", error.description()))?;
     println!("path-dotdot: setup ok");
@@ -120,28 +118,19 @@ fn mkdir(path: &str) -> Result<(), String> {
     }
 }
 
-fn create(path: &str) -> Result<(), String> {
-    let mut file = fs::open(path, O_CREAT | O_RDWR)
-        .map_err(|error| format!("create {path}: {}", error.description()))?;
-    file.write(b"x")
-        .map_err(|error| format!("write {path}: {}", error.description()))?;
-    file.close()
-        .map_err(|error| format!("close {path}: {}", error.description()))
-}
-
 fn missing_before_parent() -> Result<(), String> {
     expect_open_errno(
-        "/tmp/path-dotdot/missing/../present/file",
-        Errno::ENOENT.0,
-        "open missing/../present/file",
+        "/tmp/path-dotdot/missing/../present",
+        Errno::ENOENT,
+        "open missing/../present",
     )?;
     expect_openat_errno(
-        "/tmp/path-dotdot/missing/../present/file",
-        Errno::ENOENT.0,
-        "openat missing/../present/file",
+        "/tmp/path-dotdot/missing/../present",
+        Errno::ENOENT,
+        "openat missing/../present",
     )?;
-    // Positive control: the same file without the erased component opens.
-    expect_open_ok(PRESENT_FILE, "open present/file")?;
+    // Positive control: the same directory without the erased component opens.
+    expect_open_ok(PRESENT, "open present")?;
     println!("path-dotdot: missing-before-parent ok");
     Ok(())
 }
@@ -151,7 +140,7 @@ fn symlink_parent() -> Result<(), String> {
     // `marker`; the old collapsing resolver would have looked there and failed.
     expect_open_errno(
         "/tmp/path-dotdot/marker",
-        Errno::ENOENT.0,
+        Errno::ENOENT,
         "open lexical marker",
     )?;
     expect_open_ok("/tmp/path-dotdot/link/../marker", "open link/../marker")?;
@@ -165,9 +154,9 @@ fn relative_cwd() -> Result<(), String> {
         return Err(format!("chdir {DIR}: errno {}", libc_errno()));
     }
     expect_open_errno(
-        "missing/../present/file",
-        Errno::ENOENT.0,
-        "relative missing/../present/file",
+        "missing/../present",
+        Errno::ENOENT,
+        "relative missing/../present",
     )?;
     expect_open_ok("link/../marker", "relative link/../marker")?;
     println!("path-dotdot: relative-cwd ok");
@@ -175,51 +164,55 @@ fn relative_cwd() -> Result<(), String> {
 }
 
 fn expect_open_ok(path: &str, label: &str) -> Result<(), String> {
-    let fd = with_path(path, |pointer| unsafe { open(pointer, O_RDONLY as c_int) });
-    if fd < 0 {
-        return Err(format!("{label}: open errno {}", libc_errno()));
-    }
-    // SAFETY: `fd` is the descriptor just returned by `open`.
-    unsafe { close(fd) };
-    Ok(())
+    let fd = with_path(path, |pointer| unsafe { open(pointer, directory_flags()) });
+    finish_ok(fd, label)
 }
 
 fn expect_openat_ok(path: &str, label: &str) -> Result<(), String> {
     let fd = with_path(path, |pointer| unsafe {
-        openat(AT_FDCWD, pointer, O_RDONLY as c_int)
+        openat(AT_FDCWD, pointer, directory_flags())
     });
+    finish_ok(fd, label)
+}
+
+fn expect_open_errno(path: &str, expected: Errno, label: &str) -> Result<(), String> {
+    let fd = with_path(path, |pointer| unsafe { open(pointer, directory_flags()) });
+    finish_errno(fd, expected, label)
+}
+
+fn expect_openat_errno(path: &str, expected: Errno, label: &str) -> Result<(), String> {
+    let fd = with_path(path, |pointer| unsafe {
+        openat(AT_FDCWD, pointer, directory_flags())
+    });
+    finish_errno(fd, expected, label)
+}
+
+fn finish_ok(fd: c_int, label: &str) -> Result<(), String> {
     if fd < 0 {
-        return Err(format!("{label}: openat errno {}", libc_errno()));
+        return Err(format!("{label}: open errno {}", libc_errno()));
     }
-    // SAFETY: `fd` is the descriptor just returned by `openat`.
+    // SAFETY: `fd` is the descriptor just returned by open/openat.
     unsafe { close(fd) };
     Ok(())
 }
 
-fn expect_open_errno(path: &str, expected: c_int, label: &str) -> Result<(), String> {
-    let fd = with_path(path, |pointer| unsafe { open(pointer, O_RDONLY as c_int) });
-    expect_errno(fd, expected, label)
-}
-
-fn expect_openat_errno(path: &str, expected: c_int, label: &str) -> Result<(), String> {
-    let fd = with_path(path, |pointer| unsafe {
-        openat(AT_FDCWD, pointer, O_RDONLY as c_int)
-    });
-    expect_errno(fd, expected, label)
-}
-
-fn expect_errno(fd: c_int, expected: c_int, label: &str) -> Result<(), String> {
+fn finish_errno(fd: c_int, expected: Errno, label: &str) -> Result<(), String> {
     if fd >= 0 {
         // SAFETY: a successful open returned this descriptor.
         unsafe { close(fd) };
         return Err(format!("{label}: unexpectedly opened"));
     }
     let errno = libc_errno();
-    if errno == expected {
+    if errno == i32::from(expected.0) {
         Ok(())
     } else {
-        Err(format!("{label}: errno {errno}, expected {expected}"))
+        Err(format!("{label}: errno {errno}, expected {}", expected.0))
     }
+}
+
+fn directory_flags() -> c_int {
+    // `O_RDONLY` is zero; the directory bit makes the target type explicit.
+    O_DIRECTORY
 }
 
 fn with_path<T>(path: &str, run: impl FnOnce(*const c_char) -> T) -> T {
