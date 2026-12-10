@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S975: the default pthread stack reservation is demand-zero. The guest performs the exact
+# sequence the production `SysKernel::map` uses (PROT_NONE anonymous reservation, then PROTECT
+# read/write on the 8 MiB body) and reads the kernel frame census around every step.
+#
+# R01: the PROT_NONE reservation and the read/write PROTECT commit zero frames.
+# R02: the first touched stack page commits exactly one frame; the guard still rejects a kernel
+#      user copy with EFAULT; virtual length and guard stay the default 8 MiB + 4 KiB.
+
+name = "thread-stack-lazy"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/cases/thread-stack-lazy/build.sh"]
+initfs = "build/fixtures/thread-stack-lazy/thread-stack-lazy.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max", "-smp", "1"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s975: start$'
+
+[[expect]]
+regex = '^s975: reserve len=8392704 pages=2049 free-before=[0-9]+ free-after=[0-9]+ committed=0$'
+
+[[expect]]
+regex = '^s975: protect ok free=[0-9]+ committed=0$'
+
+[[expect]]
+regex = '^s975: touch ok first=[1-4] marginal=1 next=1 free=[0-9]+$'
+
+[[expect]]
+regex = '^s975: guard ok$'
+
+[[expect]]
+regex = '^s975: unmap ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s975: failed'
