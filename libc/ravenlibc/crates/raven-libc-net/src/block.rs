@@ -3,7 +3,25 @@
 
 //! Client-side blocking deadlines.
 
+use raven_libc_platform::backend::SysBackend;
+
 use crate::NetEnv;
+
+/// Read the kernel monotonic clock in milliseconds for the network seams.
+///
+/// `CLOCK_GET` accepts the kernel wire id ([`raven_libc_sys::sys::WIRE_CLOCK_MONOTONIC`]),
+/// not the public C ABI `CLOCK_MONOTONIC` value (4). Passing the public value returned
+/// `EINVAL`, so this adapter read zero and a deadline never counted down across a
+/// readiness retry. A failed read still returns zero; the caller waits on readiness.
+pub fn monotonic_ms<B: SysBackend>(backend: &B) -> u64 {
+    match backend.clock_get(raven_libc_sys::sys::WIRE_CLOCK_MONOTONIC) {
+        Ok(time) => u64::try_from(time.tv_sec)
+            .unwrap_or(0)
+            .saturating_mul(1000)
+            .saturating_add(u64::try_from(time.tv_nsec).unwrap_or(0) / 1_000_000),
+        Err(_) => 0,
+    }
+}
 
 /// A monotonic deadline; `None` means "wait forever".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

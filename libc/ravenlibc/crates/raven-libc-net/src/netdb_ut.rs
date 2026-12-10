@@ -10,7 +10,7 @@ use core::cell::{Cell, RefCell};
 
 use raven_libc_abi::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use raven_libc_nss::FileSource;
-use raven_libc_platform::backend::{FakeSys, SysBackend};
+use raven_libc_platform::backend::FakeSys;
 use raven_libc_resolv::{AddrInfoRec, Eai, Hints};
 
 use super::*;
@@ -206,16 +206,7 @@ struct NetworkClock<'a> {
 
 impl NetEnv for NetworkClock<'_> {
     fn monotonic_ms(&self) -> u64 {
-        match self
-            .kernel
-            .clock_get(raven_libc_abi::time::CLOCK_MONOTONIC as u32)
-        {
-            Ok(time) => u64::try_from(time.tv_sec)
-                .unwrap_or(0)
-                .saturating_mul(1000)
-                .saturating_add(u64::try_from(time.tv_nsec).unwrap_or(0) / 1_000_000),
-            Err(_) => 0,
-        }
+        crate::block::monotonic_ms(self.kernel)
     }
 
     fn entropy(&self, _buf: &mut [u8]) -> bool {
