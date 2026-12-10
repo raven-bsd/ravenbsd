@@ -746,20 +746,35 @@ fn keepalive_linger_reuseport_change_provider() {
 }
 
 #[test]
-fn stored_options_roundtrip() {
+fn stored_options_without_a_provider_consumer_are_rejected() {
     let net = net_without_unix(Caps::default());
     let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
-    net.setsockopt(fd, SOL_SOCKET, 9, &1i32.to_le_bytes())
-        .expect("keepalive");
+    assert_eq!(
+        net.setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &1i32.to_le_bytes()),
+        Err(Errno::ENOPROTOOPT)
+    );
     let mut value = [0u8; 4];
-    assert_eq!(net.getsockopt(fd, SOL_SOCKET, 9, &mut value), Ok(4));
-    assert_eq!(i32::from_le_bytes(value), 1);
-    net.setsockopt(fd, SOL_SOCKET, 13, &[1, 0, 0, 0, 2, 0, 0, 0])
-        .expect("linger");
+    assert_eq!(
+        net.getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &mut value),
+        Err(Errno::ENOPROTOOPT)
+    );
+    assert_eq!(
+        net.setsockopt(fd, SOL_SOCKET, SO_LINGER, &[1, 0, 0, 0, 2, 0, 0, 0]),
+        Err(Errno::ENOPROTOOPT)
+    );
     let mut linger = [0u8; 8];
-    assert_eq!(net.getsockopt(fd, SOL_SOCKET, 13, &mut linger), Ok(8));
-    assert_eq!(&linger[..4], &1i32.to_le_bytes());
-    assert_eq!(&linger[4..], &2i32.to_le_bytes());
+    assert_eq!(
+        net.getsockopt(fd, SOL_SOCKET, SO_LINGER, &mut linger),
+        Err(Errno::ENOPROTOOPT)
+    );
+    assert_eq!(
+        net.setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &1i32.to_le_bytes()),
+        Err(Errno::ENOPROTOOPT)
+    );
+    assert_eq!(
+        net.getsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &mut value),
+        Err(Errno::ENOPROTOOPT)
+    );
 }
 
 #[test]
@@ -1381,7 +1396,9 @@ trait Reenter {
 
 impl Reenter for Net<ReentrantBackend, FakeNetd, FakeNetd> {
     fn reenter(&self, fd: i32) -> Result<(), Errno> {
-        self.setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &1i32.to_ne_bytes())
+        let mut timeout = [0u8; 16];
+        timeout[8..].copy_from_slice(&5_000i64.to_le_bytes());
+        self.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout)
     }
 }
 
@@ -1495,10 +1512,10 @@ fn independent_socket_calls_do_not_race() {
     assert_eq!(written, 4);
     assert_eq!(i32::from_ne_bytes(error), 0);
     assert_eq!(&*backend.last_reentry.borrow(), &Some(Ok(())));
-    let mut keepalive = [0u8; 4];
-    net.getsockopt(server, SOL_SOCKET, SO_KEEPALIVE, &mut keepalive)
-        .expect("keepalive");
-    assert_eq!(i32::from_ne_bytes(keepalive), 1);
+    let mut reentered = [0u8; 16];
+    net.getsockopt(server, SOL_SOCKET, SO_RCVTIMEO, &mut reentered)
+        .expect("reentered timeout");
+    assert_eq!(&reentered[8..], &5_000i64.to_le_bytes());
 
     // One socket is inside a blocking wait; the other socket still proceeds.
     let mut timeout = [0u8; 16];
