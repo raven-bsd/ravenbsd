@@ -154,6 +154,8 @@ pub struct Platform<B: SysBackend, L: Lock = NoLock> {
     lock: L,
     fd: RefCell<FdTable>,
     ofd: RefCell<OfdArena>,
+    /// Live socket handle -> OFD slot, so a wait resolves its endpoint by index, not by scan.
+    socket_ofd: RefCell<alloc::collections::BTreeMap<u32, u32>>,
     cwd: Cwd,
     fdsan: FdsanState,
     root: RefCell<Option<Handle>>,
@@ -183,6 +185,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             lock,
             fd: RefCell::new(FdTable::new(rlimits.nofile_soft, rlimits.nofile_hard)),
             ofd: RefCell::new(OfdArena::new()),
+            socket_ofd: RefCell::new(alloc::collections::BTreeMap::new()),
             cwd: Cwd::new(),
             fdsan: FdsanState::default(),
             root: RefCell::new(None),
@@ -380,6 +383,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let handles = arena
                 .release(index)
                 .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()]);
+            self.untrack_socket_ofd(handles[0]);
             (handles, pipe)
         } else {
             ([Handle::NONE; 2], false)
@@ -570,9 +574,13 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             return Err(Errno::EINVAL);
         }
         let _guard = guard(&self.lock);
-        let mut arena = self.ofd.borrow_mut();
-        let slot = arena.get_mut(ofd).ok_or(Errno::EBADF)?;
-        slot.set_handle(handle)
+        {
+            let mut arena = self.ofd.borrow_mut();
+            let slot = arena.get_mut(ofd).ok_or(Errno::EBADF)?;
+            slot.set_handle(handle)?;
+        }
+        self.track_socket_ofd(handle, ofd);
+        Ok(())
     }
 
     /// Install a handle at exactly `fd`, closing any displaced OFD.
@@ -621,14 +629,19 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 let _ = arena.release(index);
                 return Err(error);
             }
+            if kind == OfdKind::Socket {
+                self.track_socket_ofd(handle, index);
+            }
             let close = displaced.and_then(|entry| {
                 if arena.drop_ref(entry.ofd) {
                     let pipe = arena
                         .get(entry.ofd)
                         .is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
-                    arena
-                        .release(entry.ofd)
-                        .map(|ofd| ([ofd.handle.get(), ofd.event.get()], pipe))
+                    let released = arena.release(entry.ofd);
+                    if let Some(ofd) = released.as_ref() {
+                        self.untrack_socket_ofd(ofd.handle.get());
+                    }
+                    released.map(|ofd| ([ofd.handle.get(), ofd.event.get()], pipe))
                 } else {
                     None
                 }
@@ -1108,18 +1121,30 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         }
     }
 
+    /// Record the OFD that owns a live socket handle.
+    fn track_socket_ofd(&self, handle: Handle, index: u32) {
+        if handle != Handle::NONE {
+            self.socket_ofd.borrow_mut().insert(handle.0, index);
+        }
+    }
+
+    /// Forget a socket handle whose OFD is gone or has been replaced.
+    fn untrack_socket_ofd(&self, handle: Handle) {
+        if handle != Handle::NONE {
+            self.socket_ofd.borrow_mut().remove(&handle.0);
+        }
+    }
+
     /// The fd currently attached to a socket handle, if any.
     ///
-    /// The net adapter receives a kernel `Sock` (handle), while `poll` is fd-based. This lookup
-    /// closes that gap for `accept`/`recv` waits without exposing the whole table.
+    /// The net adapter receives a kernel `Sock` (handle), while `poll` is fd-based. The
+    /// handle->OFD and OFD->fd indexes close that gap in O(log n); FreeBSD
+    /// `kern_descrip.c::fget_unlocked` and `sys_generic.c::pollscan` likewise resolve one
+    /// descriptor without walking the rest of the table.
     pub fn fd_for_socket_handle(&self, handle: Handle) -> Option<i32> {
         let _guard = guard(&self.lock);
-        let entries = self.fd.borrow().open_entries();
-        let arena = self.ofd.borrow();
-        entries.into_iter().find_map(|(fd, entry)| {
-            let ofd = arena.get(entry.ofd)?;
-            (ofd.kind == OfdKind::Socket && ofd.handle.get() == handle).then_some(fd)
-        })
+        let ofd = *self.socket_ofd.borrow().get(&handle.0)?;
+        self.fd.borrow().fd_for_ofd(ofd)
     }
 
     /// Request the provider's synchronized completion for a flagged write.
@@ -2561,6 +2586,9 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 self.release_ofd_ref(ofd);
                 return Err(error);
             }
+            if entry.kind == OfdKind::Socket {
+                self.track_socket_ofd(Handle(entry.handle), ofd);
+            }
         }
         Ok(())
     }
@@ -2872,6 +2900,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 && let Some(ofd) = self.ofd.borrow_mut().get_mut(index)
             {
                 ofd.handle.set(duplicate);
+                if kind == OfdKind::Socket {
+                    self.untrack_socket_ofd(handle);
+                    self.track_socket_ofd(duplicate, index);
+                }
             }
         }
     }

@@ -234,3 +234,42 @@ fn fcntl_getfd_uses_the_table_lock() {
     );
     assert_eq!(platform.close(fd), Ok(()));
 }
+
+#[test]
+fn ofd_reverse_index_follows_dup_and_close() {
+    let mut table = table();
+    table.install_at(3, 7, false, 0).expect("install");
+    assert_eq!(table.fd_for_ofd(7), Some(3));
+    // `dup` shares the OFD; either fd is a valid representative.
+    table.install_at(4, 7, false, 0).expect("dup install");
+    assert!(matches!(table.fd_for_ofd(7), Some(3 | 4)));
+    assert_eq!(table.remove(4).map(|entry| entry.ofd), Some(7));
+    assert_eq!(table.fd_for_ofd(7), Some(3));
+    assert_eq!(table.remove(3).map(|entry| entry.ofd), Some(7));
+    assert_eq!(table.fd_for_ofd(7), None);
+}
+
+#[test]
+fn ofd_reverse_index_drops_a_displaced_slot() {
+    let mut table = table();
+    table.install_at(3, 7, false, 0).expect("install");
+    table.install_at(3, 9, false, 0).expect("replace");
+    assert_eq!(table.fd_for_ofd(7), None);
+    assert_eq!(table.fd_for_ofd(9), Some(3));
+}
+
+#[test]
+fn open_entries_counts_the_walk_slots() {
+    let mut table = FdTable::new(64, 256);
+    table.install_at(3, 7, false, 0).expect("install");
+    let before = table.slot_visits();
+    let _ = table.open_entries();
+    assert_eq!(table.slot_visits() - before, u64::from(table.hard_limit()));
+    let before = table.slot_visits();
+    assert_eq!(table.fd_for_ofd(7), Some(3));
+    assert_eq!(
+        table.slot_visits(),
+        before,
+        "the indexed lookup must not walk fd slots"
+    );
+}
