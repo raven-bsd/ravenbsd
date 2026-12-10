@@ -28,3 +28,7 @@ pub unsafe extern "C" fn msgrcv(
     let _ = fail(sysv::unsupported());
     -1
 }
+
+#[cfg(test)]
+#[path = "msgrcv_ut.rs"]
+mod tests;

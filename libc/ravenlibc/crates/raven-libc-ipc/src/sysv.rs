@@ -4,7 +4,9 @@
 //!
 //! `ftok` is a pure derivation over `stat(2)` data and is implemented for real. The object
 //! calls (`msgget`, `semget`, `shmget`, ...) need kernel objects that do not exist, so they
-//! report [`unsupported`] instead of inventing identifiers.
+//! report [`unsupported`] instead of inventing identifiers. The XSI profile option
+//! `_XOPEN_UNIX` is therefore -1: a positive claim requires real shared IDs, permission checks
+//! and `IPC_RMID`, which this runtime does not provide (audit LC-21).
 
 use raven_libc_abi::errno::Errno;
 

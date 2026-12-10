@@ -132,7 +132,7 @@ static void value_rows(void)
 
     RL_CHECK("version", _POSIX_VERSION == 202405L && sysconf(_SC_VERSION) == 202405L);
     RL_CHECK("xopen-version", _XOPEN_VERSION == 700 && sysconf(_SC_XOPEN_VERSION) == 700);
-    RL_CHECK("xopen-unix", _XOPEN_UNIX == 1 && sysconf(_SC_XOPEN_UNIX) == 1);
+    RL_CHECK("xopen-unix", _XOPEN_UNIX == -1 && sysconf(_SC_XOPEN_UNIX) == -1);
     RL_CHECK("chown-restricted", _POSIX_CHOWN_RESTRICTED == 1);
     RL_CHECK("no-trunc", _POSIX_NO_TRUNC == 1);
     RL_CHECK("vdisable", _POSIX_VDISABLE == 0xff);

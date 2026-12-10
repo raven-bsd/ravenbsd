@@ -20,3 +20,7 @@ pub unsafe extern "C" fn semop(_semid: c_int, operations: *mut c_void, _count: u
     }
     fail(sysv::unsupported())
 }
+
+#[cfg(test)]
+#[path = "semop_ut.rs"]
+mod tests;

@@ -18,3 +18,7 @@ use super::fail;
 pub unsafe extern "C" fn semget(_key: key_t, _count: c_int, _flags: c_int) -> c_int {
     fail(sysv::unsupported())
 }
+
+#[cfg(test)]
+#[path = "semget_ut.rs"]
+mod tests;

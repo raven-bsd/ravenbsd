@@ -147,9 +147,12 @@ pub const POSIX_OPTIONS: &[PosixOption] = &[
         value: XOPEN_VERSION,
     },
     PosixOption {
+        // FreeBSD `include/unistd.h` defines `_XOPEN_UNIX` as -1: the XSI System V IPC
+        // objects are not part of its live surface. Raven has no SysV object provider, so
+        // the matching compat calls stay ENOSYS (audit LC-21).
         header: "_XOPEN_UNIX",
         sc: Some(sysconf::_SC_XOPEN_UNIX),
-        value: 1,
+        value: -1,
     },
     PosixOption {
         header: "_XOPEN_ENH_I18N",
