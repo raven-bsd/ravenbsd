@@ -472,3 +472,68 @@ fn fork_raw_takes_no_cooperative_locks() {
     reset_registry();
     reset_handlers();
 }
+
+/// LC-27: an ordinary multithreaded fork and `_Fork` that overlap must each keep the signal mask
+/// and lock acquisitions of their own invocation. The raw call runs on another thread while the
+/// ordinary fork still holds its handler lock and cooperative locks; it must not clear the
+/// ordinary call's multi-thread flag or overwrite its saved mask.
+#[test]
+fn concurrent_fork_keeps_per_call_mask_and_locks() {
+    let _serial = crate::test_support::serial();
+    reset_registry();
+    reset_handlers();
+    let ordinary = MockKernel::with_caps(KernelCaps::full());
+    let raw = MockKernel::with_caps(KernelCaps::full());
+    crate::libc_state::LIBC.reset(ordinary.tcb());
+    crate::libc_state::LIBC.set_threads(2);
+    crate::libc_state::LIBC.set_need_locks(1);
+
+    // The two calling threads carry different pre-fork masks, so a shared saved slot is visible.
+    let ordinary_mask: u64 = 0b1010;
+    let raw_mask: u64 = 0b0101;
+    crate::thread::current_pthread(&ordinary)
+        .sigmask
+        .store(ordinary_mask, Ordering::Release);
+    crate::thread::current_pthread(&raw)
+        .sigmask
+        .store(raw_mask, Ordering::Release);
+
+    L3.store(0, Ordering::Release);
+    register_lock(&L3, 3);
+
+    // The ordinary fork starts first and takes the handler lock and its cooperative locks.
+    fork_prepare(&ordinary);
+    assert!(
+        L3.load(Ordering::Acquire) < 0,
+        "the ordinary prepare did not take the registered lock"
+    );
+
+    // While it is still in flight, another thread's `_Fork` prepares, forks and returns.
+    fork_prepare_raw(&raw);
+    fork_parent_raw(&raw);
+    assert_eq!(
+        crate::thread::sigmask::current_mask(&raw),
+        raw_mask,
+        "the raw parent restored the other call's mask"
+    );
+    assert!(
+        L3.load(Ordering::Acquire) < 0,
+        "the raw call released a lock it never took"
+    );
+
+    // The ordinary parent must release every lock it took and restore its own saved mask.
+    fork_parent(&ordinary);
+    assert_eq!(
+        crate::thread::sigmask::current_mask(&ordinary),
+        ordinary_mask,
+        "the ordinary parent restored the other call's mask"
+    );
+    assert_eq!(
+        L3.load(Ordering::Acquire),
+        0,
+        "the ordinary parent stranded its registered lock"
+    );
+
+    reset_registry();
+    reset_handlers();
+}
