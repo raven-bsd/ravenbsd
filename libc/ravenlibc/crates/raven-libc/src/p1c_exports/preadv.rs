@@ -20,3 +20,14 @@ pub unsafe extern "C" fn preadv(fd: c_int, iovs: *const Iovec, count: c_int, off
         offset,
     ))
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+#[path = "preadv_ut.rs"]
+mod tests;
