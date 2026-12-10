@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S998: a libc pipe write end inherited across fork owns exactly one child reference. The child
+# closes every visible writer but stays alive on a second pipe; the parent must see EOF before
+# it releases the child, and the child then exits 0.
+
+name = "fork-handles"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/fork-handles/build.sh"]
+initfs = "build/fixtures/fork-handles/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# RDRAND (the libc hardened allocator needs a qualified seed before `fork` can allocate).
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^fork-handles: start$'
+
+[[expect]]
+regex = '^fork-handles: eof=1 sync=1 exited=1$'
+
+[[expect]]
+regex = '^fork-handles: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|fork-handles: FAIL'

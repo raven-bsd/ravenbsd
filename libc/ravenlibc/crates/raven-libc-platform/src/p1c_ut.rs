@@ -381,24 +381,32 @@ fn fork_child_pipe_close_keeps_the_parents_read_end_open() {
         .open(b"/a", fcntl::O_RDONLY as u32, 0)
         .expect("file");
     let file_handle = platform.get(file).expect("file").handle();
-    let pipe_handle = platform.backend().dup(file_handle, 0).expect("pipe handle");
+    // The kernel gives the child a copied handle slot and the parent keeps its own: model both
+    // sides explicitly so the child's close cannot stand in for the parent's close.
+    let parent_pipe = platform
+        .backend()
+        .dup(file_handle, 0)
+        .expect("parent pipe handle");
+    let child_pipe = platform
+        .backend()
+        .dup(parent_pipe, 0)
+        .expect("child pipe handle");
     let pipe = platform
         .install(
-            pipe_handle,
+            child_pipe,
             OfdKind::Pipe,
             fcntl::O_RDONLY as u32,
             None,
             false,
         )
         .expect("pipe");
-    let old_pipe = platform.get(pipe).expect("pipe").handle();
     let index = platform.get(pipe).expect("pipe").index();
 
     platform.fork_child_inherit();
 
     let new_pipe = platform.get(pipe).expect("pipe").handle();
     assert_ne!(
-        new_pipe, old_pipe,
+        new_pipe, child_pipe,
         "the child takes a fresh scheme handle for the pipe"
     );
     assert_eq!(
@@ -406,22 +414,28 @@ fn fork_child_pipe_close_keeps_the_parents_read_end_open() {
         Some(new_pipe),
         "the OFD is the authority for the live pipe handle"
     );
+    let mut byte = [0u8; 1];
+    assert_eq!(
+        platform.backend().read(child_pipe, &mut byte),
+        Err(Errno::EBADF),
+        "the child releases the inherited slot at fork"
+    );
 
     // The child closes its duplicate first; the parent's read end must still be open.
     platform.close(pipe).expect("child close");
-    let mut byte = [0u8; 1];
     assert_eq!(
-        platform.backend().read(old_pipe, &mut byte),
+        platform.backend().read(parent_pipe, &mut byte),
         Ok(1),
         "the parent pipe read stays open after the child close"
     );
 
     // The last close releases the pipe: a further read sees no handle (EOF at the OFD level).
-    platform.backend().close(old_pipe).expect("parent close");
+    platform.backend().close(parent_pipe).expect("parent close");
     assert_eq!(
-        platform.backend().read(old_pipe, &mut byte),
+        platform.backend().read(parent_pipe, &mut byte),
         Err(Errno::EBADF)
     );
+    platform.close(file).expect("file close");
 }
 
 #[test]

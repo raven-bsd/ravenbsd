@@ -585,6 +585,36 @@ fn fork_into_preserves_numbers_rights_and_lineage() {
 }
 
 #[test]
+fn fork_child_owns_one_reference_per_inherited_ofd() {
+    use alloc::sync::Arc;
+
+    let object = Arc::new(());
+    let mut parent = HandleTable::<Arc<()>>::new();
+    let inherited = parent
+        .insert(Arc::clone(&object), Rights::ALL)
+        .expect("insert");
+    assert_eq!(Arc::strong_count(&object), 2, "caller plus the parent slot");
+
+    let mut child = HandleTable::<Arc<()>>::new();
+    child
+        .fork_into(&parent, |value| Ok(Arc::clone(value)))
+        .expect("fork");
+    assert_eq!(
+        Arc::strong_count(&object),
+        3,
+        "the child copy is exactly one reference, not a second slot per inherited fd"
+    );
+
+    // Closing the child's inherited slot releases exactly that one reference; the parent keeps
+    // its own slot, so the two tables never alias one object through two child handles.
+    child.close(inherited).expect("close child");
+    assert_eq!(Arc::strong_count(&object), 2);
+    assert_eq!(child.get(inherited, Rights::NONE), Err(Errno::EBADF));
+    parent.close(inherited).expect("close parent");
+    assert_eq!(Arc::strong_count(&object), 1);
+}
+
+#[test]
 fn fork_into_preserves_retired_slots() {
     let mut source = table();
     let first = source.insert(TestObject(1), Rights::READ).expect("insert");

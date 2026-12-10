@@ -737,3 +737,100 @@ fn socket_handle_lookup_tracks_install_attach_dup_and_close() {
     platform.close(pending).expect("close pending");
     assert_eq!(platform.fd_for_socket_handle(attached), None);
 }
+
+#[test]
+fn fork_child_owns_one_reference_per_inherited_ofd() {
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.file(b"/a", b"x");
+    let platform = Platform::new(fake);
+
+    // The kernel copies the parent handle table into the child: an inherited pipe/socket OFD
+    // carries one handle slot. Model that inherited slot and a second, unrelated inherited file
+    // so a leaked reference is visible after the child closes the visible descriptor.
+    let file = platform
+        .open(b"/a", fcntl::O_RDONLY as u32, 0)
+        .expect("file");
+    let file_handle = platform.get(file).expect("file").handle();
+    let inherited_pipe = platform
+        .backend()
+        .dup(file_handle, Rights::ALL.bits())
+        .expect("inherited pipe handle");
+    let pipe = platform
+        .install(
+            inherited_pipe,
+            OfdKind::Pipe,
+            fcntl::O_RDONLY as u32,
+            None,
+            false,
+        )
+        .expect("pipe");
+    let pipe_index = platform.get(pipe).expect("pipe").index();
+    let inherited_socket = platform
+        .backend()
+        .dup(file_handle, Rights::ALL.bits())
+        .expect("inherited socket handle");
+    let socket = platform
+        .install(inherited_socket, OfdKind::Socket, 2, None, false)
+        .expect("socket");
+    let socket_index = platform.get(socket).expect("socket").index();
+    let before_fork = platform.backend().open_handles();
+
+    platform.fork_child_inherit();
+
+    let child_pipe = platform.get(pipe).expect("pipe").handle();
+    let child_socket = platform.get(socket).expect("socket").handle();
+    assert_ne!(
+        child_pipe, inherited_pipe,
+        "the child takes a fresh scheme handle for the pipe"
+    );
+    assert_ne!(
+        child_socket, inherited_socket,
+        "the child takes a fresh scheme handle for the socket"
+    );
+    assert_eq!(
+        platform.ofd_handle(pipe_index),
+        Some(child_pipe),
+        "the OFD is the authority for the live pipe handle"
+    );
+    assert_eq!(
+        platform.ofd_handle(socket_index),
+        Some(child_socket),
+        "the OFD is the authority for the live socket handle"
+    );
+    assert_eq!(
+        platform.fd_for_socket_handle(inherited_socket),
+        None,
+        "the inherited socket handle is no longer indexed"
+    );
+    assert_eq!(
+        platform.fd_for_socket_handle(child_socket),
+        Some(socket),
+        "the fresh socket handle resolves to the inherited descriptor"
+    );
+    let mut byte = [0u8; 1];
+    for (inherited, what) in [(inherited_pipe, "pipe"), (inherited_socket, "socket")] {
+        assert_eq!(
+            platform.backend().read(inherited, &mut byte),
+            Err(Errno::EBADF),
+            "the inherited {what} slot is released at fork, not kept until child exit"
+        );
+    }
+    assert_eq!(
+        platform.backend().open_handles(),
+        before_fork,
+        "each DUP replaces its inherited reference one-for-one"
+    );
+
+    // Closing the visible descriptors releases the one child reference each. A second reference
+    // would keep a writer alive past the close and the parent reader could miss EOF.
+    platform.close(pipe).expect("child pipe close");
+    platform.close(socket).expect("child socket close");
+    assert_eq!(
+        platform.backend().open_handles(),
+        before_fork - 2,
+        "no pipe/socket reference is leaked past the child's close"
+    );
+    platform.close(file).expect("file close");
+    assert_eq!(platform.backend().open_handles(), before_fork - 3);
+}

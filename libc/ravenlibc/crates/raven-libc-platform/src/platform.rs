@@ -2830,47 +2830,73 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// open file. A parent `close` must therefore not be the last reference while the child still
     /// holds the descriptor. `DUP` both gives the child its own handle and sends the server the
     /// duplicate notification; `closef`-style last-reference release then works on both sides.
+    /// The inherited slot is the parent's handle copied into this table, so the child must release
+    /// its copy after the DUP: otherwise every inherited pipe/socket keeps an extra reference and
+    /// a visible `close` never reaches the last-reference EOF until the child exits.
     /// Sockets, tty/pty masters and pipes are scheme-backed: an sshd session forks after opening
     /// the accepted socket, the pty master and the privsep/channel pipes, and the parent's close
     /// must not release the server-side object while the session child still owns it.
     pub fn fork_child_inherit(&self) {
         let mut seen = alloc::collections::BTreeSet::new();
-        let indices: Vec<u32> = self
-            .fd
-            .borrow()
-            .open_entries()
-            .into_iter()
-            .map(|(_, entry)| entry.ofd)
-            .collect();
-        for index in indices {
-            if !seen.insert(index) {
+        let mut ofds: Vec<(u32, OfdKind, Handle)> = Vec::new();
+        for (_, entry) in self.fd.borrow().open_entries() {
+            if !seen.insert(entry.ofd) {
                 continue;
             }
-            let (kind, handle) = {
-                let arena = self.ofd.borrow();
-                let Some(ofd) = arena.get(index) else {
-                    continue;
-                };
-                (ofd.kind, ofd.handle.get())
+            let arena = self.ofd.borrow();
+            let Some(ofd) = arena.get(entry.ofd) else {
+                continue;
             };
-            // A pty master/slave keeps the kernel's single server reference across fork. Dupping
-            // it gave the child a second server reference that only its process exit released,
-            // so the server saw the master CLOSE after the foreground process was gone. The
-            // kernel `SchemeFile` Arc already tracks both handles and sends the CLOSE at the
-            // last one; FreeBSD `tty_pty.c` `ptyclose` hangs up on that last master close.
-            if !matches!(kind, OfdKind::Socket | OfdKind::Pipe) || handle == Handle::NONE {
+            ofds.push((entry.ofd, ofd.kind, ofd.handle.get()));
+        }
+        // One DUP per inherited handle, shared by every OFD that references it. The pty
+        // master/slave keeps the kernel's single server reference across fork: dupping it gave
+        // the child a second server reference that only its process exit released, so the server
+        // saw the master CLOSE after the foreground process was gone.
+        let mut duplicates = alloc::collections::BTreeMap::new();
+        for (_, kind, handle) in &ofds {
+            if !matches!(kind, OfdKind::Socket | OfdKind::Pipe) || *handle == Handle::NONE {
+                continue;
+            }
+            if duplicates.contains_key(&handle.0) {
                 continue;
             }
             if let Ok(duplicate) = self
                 .backend
-                .dup(handle, raven_abi::types::Rights::ALL.bits())
-                && let Some(ofd) = self.ofd.borrow_mut().get_mut(index)
+                .dup(*handle, raven_abi::types::Rights::ALL.bits())
             {
+                duplicates.insert(handle.0, (*handle, duplicate));
+            }
+        }
+        for (index, kind, handle) in &ofds {
+            if !matches!(kind, OfdKind::Socket | OfdKind::Pipe) {
+                continue;
+            }
+            let Some((_, duplicate)) = duplicates.get(&handle.0).copied() else {
+                continue;
+            };
+            if let Some(ofd) = self.ofd.borrow_mut().get_mut(*index) {
                 ofd.handle.set(duplicate);
-                if kind == OfdKind::Socket {
-                    self.untrack_socket_ofd(handle);
-                    self.track_socket_ofd(duplicate, index);
-                }
+            }
+            if *kind == OfdKind::Socket {
+                self.untrack_socket_ofd(*handle);
+                self.track_socket_ofd(duplicate, *index);
+            }
+        }
+        // Release each child copy. A File/Tty OFD may share the inherited handle value, so keep
+        // it while any open OFD still holds it.
+        let live: alloc::collections::BTreeSet<u32> = {
+            let arena = self.ofd.borrow();
+            self.fd
+                .borrow()
+                .open_entries()
+                .into_iter()
+                .filter_map(|(_, entry)| arena.get(entry.ofd).map(|ofd| ofd.handle.get().0))
+                .collect()
+        };
+        for (original, _) in duplicates.values() {
+            if !live.contains(&original.0) {
+                let _ = self.backend.handle_close(*original);
             }
         }
     }

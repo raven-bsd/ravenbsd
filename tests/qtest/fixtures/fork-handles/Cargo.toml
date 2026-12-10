@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S998 fixture: a libc pipe writer inherited across fork must release EOF to the
+# parent as soon as the child closes its visible writer, while the child is still alive.
+[workspace]
+
+[package]
+name = "raven-fork-handles"
+version = "0.1.0"
+description = "S998 fork handle inheritance: one reference per inherited OFD."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "raven-fork-handles-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-libc = { path = "../../../../libc/ravenlibc/crates/raven-libc" }
+raven-libc-sys = { path = "../../../../libc/ravenlibc/crates/raven-libc-sys" }
