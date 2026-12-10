@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -149,6 +150,16 @@ static int accept_marker(int listen_fd, unsigned char marker, char word[5])
         return fd;
     }
     return -1;
+}
+
+/* LC-20: the native declaration is the FreeBSD seven-argument, int-returning
+ * file-to-socket call. The assignment fails to compile if the installed header
+ * still exposes the Linux four-argument, ssize_t-returning shape. */
+static int row_sendfile(void)
+{
+    int (*call)(int, int, off_t, size_t, struct sf_hdtr *, off_t *, int) = sendfile;
+    (void)call;
+    return pass("sendfile", "FreeBSD seven-argument ABI");
 }
 
 static int row_layout(void)
@@ -464,9 +475,10 @@ static int row_shutrdwr(int listen_fd)
 int main(void)
 {
     int listen_fd;
-    int total = 10;
+    int total = 11;
     setvbuf(stdout, NULL, _IOLBF, 0);
     (void)signal(SIGPIPE, SIG_IGN);
+    row_sendfile();
     row_layout();
     listen_fd = listener();
     if (listen_fd < 0) {
