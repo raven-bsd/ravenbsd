@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S1013: the guest rows for the effective and explicit time locale, the wide formatter and
+# the numeric _l parser on the booted image. The AArch64 artifact is the one whose public
+# double-returning C ABI the packed libc serves, so strtod_l is read from d0.
+
+name = "time-locale"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/time-locale/build.sh"]
+initfs = "build/fixtures/time-locale/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+# The aarch64 `virt` machine has no RNDR, and the C start path requires a qualified AT_RANDOM.
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^time-locale: strftime-c PASS$'
+
+[[expect]]
+regex = '^time-locale: strftime-loaded PASS$'
+
+[[expect]]
+regex = '^time-locale: strftime-explicit PASS$'
+
+[[expect]]
+regex = '^time-locale: strptime-loaded PASS$'
+
+[[expect]]
+regex = '^time-locale: strptime-explicit PASS$'
+
+[[expect]]
+regex = '^time-locale: wcsftime-loaded PASS$'
+
+[[expect]]
+regex = '^time-locale: strtod-explicit PASS$'
+
+[[expect]]
+regex = '^time-locale: strtod-current PASS$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|time-locale: [a-z-]+ FAIL|killed by page fault'
