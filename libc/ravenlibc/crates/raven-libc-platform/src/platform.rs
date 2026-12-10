@@ -19,7 +19,10 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_libc_abi::fcntl;
 use raven_libc_abi::structs::Stat;
-use raven_proto_fs::{Call, CallRequest, CallResponse, S_IFIFO, S_IFMT, SetTime, Stat as WireStat};
+use raven_proto_fs::{
+    ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials,
+    MAX_GROUPS, S_IFIFO, S_IFMT, SetTime, Stat as WireStat,
+};
 
 use crate::backend::SysBackend;
 use crate::fd::fdsan::{Action, FdsanState, Mismatch};
@@ -56,6 +59,43 @@ impl TimeUpdate {
             Self::Now => SetTime::Now,
             Self::Omit => SetTime::Omit,
         }
+    }
+}
+
+/// The real or effective credential snapshot used by one `access` check.
+///
+/// `access` uses the real user/group ids; `faccessat` with `AT_EACCESS` uses the effective
+/// ids. Supplementary groups belong to both sets. FreeBSD `kern_accessat` builds the same
+/// temporary credential for the real-id case (`sys/kern/vfs_syscalls.c`), and `vaccess`
+/// selects the owner, group or other class from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccessCredentials {
+    credentials: Credentials,
+}
+
+impl AccessCredentials {
+    /// Largest supplementary-group set carried by one check.
+    pub const MAX_GROUPS: usize = MAX_GROUPS;
+
+    /// The device-root credential set.
+    pub const ROOT: Self = Self {
+        credentials: Credentials::ROOT,
+    };
+
+    /// Build one snapshot from the selected ids and the caller's supplementary groups.
+    #[must_use]
+    pub fn from_slice(uid: u32, gid: u32, groups: &[u32]) -> Self {
+        let count = groups.len().min(Self::MAX_GROUPS);
+        let mut list = [0u32; Self::MAX_GROUPS];
+        list[..count].copy_from_slice(&groups[..count]);
+        Self {
+            credentials: Credentials::new(uid, uid, gid, gid, list, count as u32, 0),
+        }
+    }
+
+    /// The permission verdict for this credential set.
+    fn permitted(&self, mode: u16, owner: u32, group: u32, want: u16) -> bool {
+        self.credentials.permitted(mode, owner, group, want)
     }
 }
 
@@ -1418,21 +1458,53 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         result
     }
 
-    /// `access`/`faccessat`: mode bits against the cached credentials (uid 0 until PG-28).
+    /// `access` with the device-root credential set.
+    ///
+    /// The public `access`/`faccessat` exports supply the real or effective snapshot through
+    /// [`Self::access_with_credentials`]; this wrapper keeps the remaining aliases on the
+    /// identity the kernel reports for the current device root.
     pub fn access(&self, path: &[u8], mode: i32) -> Result<(), Errno> {
+        self.access_with_credentials(path, mode, AccessCredentials::ROOT, false)
+    }
+
+    /// `access`/`faccessat` with an explicit caller credential snapshot.
+    ///
+    /// `mode` is the `access(2)` request (`F_OK` is zero). `nofollow` selects `lstat` instead
+    /// of `stat`, so `AT_SYMLINK_NOFOLLOW` checks the link itself. The path must already be
+    /// resolved for the `*at` form; the plain `access` export calls this with the cwd base.
+    pub fn access_with_credentials(
+        &self,
+        path: &[u8],
+        mode: i32,
+        credentials: AccessCredentials,
+        nofollow: bool,
+    ) -> Result<(), Errno> {
         if mode & !(fcntl::R_OK | fcntl::W_OK | fcntl::X_OK) != 0 {
             return Err(Errno::EINVAL);
         }
-        let stat = self.stat(path)?;
-        if mode & fcntl::X_OK != 0 {
-            let execute = raven_libc_abi::stat::S_IXUSR
-                | raven_libc_abi::stat::S_IXGRP
-                | raven_libc_abi::stat::S_IXOTH;
-            if u32::from(stat.st_mode) & execute == 0 {
-                return Err(Errno::EACCES);
-            }
+        let stat = if nofollow {
+            self.lstat(path)?
+        } else {
+            self.stat(path)?
+        };
+        if mode == 0 {
+            return Ok(());
         }
-        Ok(())
+        let mut want = 0u16;
+        if mode & fcntl::R_OK != 0 {
+            want |= ACCESS_READ;
+        }
+        if mode & fcntl::W_OK != 0 {
+            want |= ACCESS_WRITE;
+        }
+        if mode & fcntl::X_OK != 0 {
+            want |= ACCESS_EXEC;
+        }
+        if credentials.permitted(stat.st_mode, stat.st_uid, stat.st_gid, want) {
+            Ok(())
+        } else {
+            Err(Errno::EACCES)
+        }
     }
 
     /// `chmod` through `OP_CHMOD` on the root handle.
