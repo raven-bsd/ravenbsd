@@ -133,58 +133,57 @@ mod aarch64_fp_abi {
     pub fn flat(text: &str) -> String {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
-}
 
-/// The public variadic entry must save `d0`-`d7` and start `vr_offs` at the hard-float
-/// register area, even when the Rust artifact itself is built for the soft-float target.
-#[cfg(not(target_os = "none"))]
-#[test]
-fn aarch64_variadic_fp_reads_d0() {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let trampoline = manifest.join("src/va/trampoline.rs");
-    let source = format!(
-        "#![no_std]\n\
-         #![allow(unexpected_cfgs)]\n\
-         #[path = \"{}\"]\n\
-         mod trampoline;\n\
-         unsafe extern \"C\" {{\n    fn vdemo(a: usize, b: usize, c: usize, ap: *mut u8) -> i32;\n}}\n\
-         crate::raven_variadic!(prefix: \"t_\", export: \"snprintf\", target: vdemo, named: 3);\n",
-        trampoline.display()
-    );
-    let object = aarch64_fp_abi::compile(
-        &source,
-        "variadic-fp",
-        &["raven_va_verified_aarch64", "raven_va_c_hardfloat"],
-    );
-    let text = aarch64_fp_abi::disassemble(&object);
-    let flat = aarch64_fp_abi::flat(&text);
-    assert!(text.contains("<t_snprintf>"), "stub missing:\n{text}");
-    let frame = flat
-        .find("stp x29, x30, [sp, #-240]!")
-        .unwrap_or_else(|| panic!("stub frame missing:\n{text}"));
-    let spill = flat
-        .find("stp q0, q1, [sp, #80]")
-        .unwrap_or_else(|| panic!("vector argument area is not saved:\n{text}"));
-    assert!(
-        frame < spill,
-        "the frame must be allocated before the vector area is written:\n{text}"
-    );
-    assert!(
-        flat.contains("stp q6, q7, [sp, #176]"),
-        "the vector argument area is incomplete:\n{text}"
-    );
-    assert!(
-        flat.contains("mov w9, #-128"),
-        "vr_offs must start at -128 (eight vector slots):\n{text}"
-    );
-    assert!(
-        flat.contains("str w9, [sp, #236]"),
-        "vr_offs is not stored in the va_list:\n{text}"
-    );
+    /// The public variadic entry must save `d0`-`d7` and start `vr_offs` at the hard-float
+    /// register area, even when the Rust artifact itself is built for the soft-float target.
+    #[test]
+    fn aarch64_variadic_fp_reads_d0() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let trampoline = manifest.join("src/va/trampoline.rs");
+        let source = format!(
+            "#![no_std]\n\
+             #![allow(unexpected_cfgs)]\n\
+             #[path = \"{}\"]\n\
+             mod trampoline;\n\
+             unsafe extern \"C\" {{\n    fn vdemo(a: usize, b: usize, c: usize, ap: *mut u8) -> i32;\n}}\n\
+             crate::raven_variadic!(prefix: \"t_\", export: \"snprintf\", target: vdemo, named: 3);\n",
+            trampoline.display()
+        );
+        let object = compile(
+            &source,
+            "variadic-fp",
+            &["raven_va_verified_aarch64", "raven_va_c_hardfloat"],
+        );
+        let text = disassemble(&object);
+        let flat = flat(&text);
+        assert!(text.contains("<t_snprintf>"), "stub missing:\n{text}");
+        let frame = flat
+            .find("stp x29, x30, [sp, #-240]!")
+            .unwrap_or_else(|| panic!("stub frame missing:\n{text}"));
+        let spill = flat
+            .find("stp q0, q1, [sp, #80]")
+            .unwrap_or_else(|| panic!("vector argument area is not saved:\n{text}"));
+        assert!(
+            frame < spill,
+            "the frame must be allocated before the vector area is written:\n{text}"
+        );
+        assert!(
+            flat.contains("stp q6, q7, [sp, #176]"),
+            "the vector argument area is incomplete:\n{text}"
+        );
+        assert!(
+            flat.contains("mov w9, #-128"),
+            "vr_offs must start at -128 (eight vector slots):\n{text}"
+        );
+        assert!(
+            flat.contains("str w9, [sp, #236]"),
+            "vr_offs is not stored in the va_list:\n{text}"
+        );
+    }
 }
 
 // `stdlib` (and therefore `strtod_l.rs`) is target-only, so its public return-ABI row is
 // hosted here, next to the other AArch64 C-boundary rows.
 #[cfg(not(target_os = "none"))]
 #[path = "../stdlib/strtod_l_ut.rs"]
-mod strtod_l_abi;
+mod aarch64_fp_abi_strtod;
