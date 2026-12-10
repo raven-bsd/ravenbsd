@@ -1231,7 +1231,7 @@ impl SysBackend for FakeSys {
                     .checked_add(len)
                     .and_then(|end| usize::try_from(end).ok())
                     .ok_or(Errno::EFBIG)?;
-                let node = world.nodes.get_mut(&key(&open.path)).ok_or(Errno::ENOENT)?;
+                let node = world.nodes.get_mut(&open.path).ok_or(Errno::ENOENT)?;
                 if end > node.data.len() {
                     node.data.resize(end, 0);
                 }
