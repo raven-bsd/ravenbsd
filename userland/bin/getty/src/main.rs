@@ -18,6 +18,7 @@ extern crate alloc;
 #[cfg(target_os = "none")]
 mod program {
     use alloc::string::String;
+    use core::sync::atomic::{AtomicBool, Ordering};
 
     use login::tty::{Console, PtyPair, forward_console_to_pty};
     use login::{
@@ -27,12 +28,34 @@ mod program {
     use raven_abi::types::{Handle, prot};
     use raven_getty::{Account, Session, SessionError, run_session};
     use raven_initfs::Initfs;
+    use raven_proto_fs::{O_CREAT, O_TRUNC, O_WRONLY};
     use raven_rt::entry;
     use raven_rt::fs;
+    use raven_rt::priority::{PRIO_PROCESS, setpriority};
     use raven_rt::spawn::{RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_image_with_fdmap};
 
     /// Stack for the console-to-pty forwarder thread.
     const RELAY_STACK: usize = 16 * 1024;
+
+    /// Set once the console-session milestone has been published.
+    static CONSOLE_READY: AtomicBool = AtomicBool::new(false);
+
+    /// The final prompt marker of the plain console session (root and non-root).
+    ///
+    /// `docs/bobtheshell-prompt.md` defines `raven# ` / `raven$ ` as the stable plain prompt;
+    /// `getty` sets `RAVEN_PROMPT=plain` for the session, so the relay can treat the marker as
+    /// the end of the shell startup.
+    const SESSION_PROMPT: &[u8] = b"raven# ";
+    const SESSION_PROMPT_USER: &[u8] = b"raven$ ";
+
+    /// Interactive priority for the console session.
+    ///
+    /// `svcd` demotes itself to background priority after the boot closure, so a getty that
+    /// restarts after a logout inherits that value. The console session normalizes itself back
+    /// to the default priority before it prompts; the background services keep the lower one.
+    /// POSIX `setpriority` is the FreeBSD `login.conf` priority mechanism; failure is non-fatal
+    /// and never blocks the login.
+    const CONSOLE_NICE: i32 = 0;
 
     entry!(main);
 
@@ -163,6 +186,9 @@ mod program {
         let Ok(initfs) = raven_rt::sys::map_initfs_metadata() else {
             return 1;
         };
+        // Best effort: the console session outranks the optional boot services; a denied
+        // priority change must never fail the login.
+        let _ = setpriority(PRIO_PROCESS, 0, CONSOLE_NICE);
         let mut session = ConsoleSession {
             console,
             initfs,
@@ -217,11 +243,25 @@ mod program {
             status: 2,
             event: 0,
         }];
-        match spawn_verified(initfs, path, options, &meta) {
+        spawn_path(initfs, path, options, &meta)
+    }
+
+    /// Spawn from the verified initfs, or from the mounted root after the root pivot.
+    ///
+    /// The bootstrap initfs does not carry `login` or the session shell after the pivot
+    /// (`raven_rt::spawn::spawn` K176 behaviour). `spawn_verified` reports `NotFound` for those
+    /// paths, so fall back to the file-server image exactly as the shell spawn does.
+    fn spawn_path(
+        initfs: &Initfs<'_>,
+        path: &str,
+        options: &SpawnOptions<'_>,
+        fdmap: &[SpawnFd],
+    ) -> Result<Handle, SpawnError> {
+        match spawn_verified(initfs, path, options, fdmap) {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
-                spawn_image_with_fdmap(&image, path, options, &meta, &mut RtSys)
+                spawn_image_with_fdmap(&image, path, options, fdmap, &mut RtSys)
             }
             Err(error) => Err(error),
         }
@@ -300,6 +340,28 @@ mod program {
     /// The shell's stdout and stderr are the console, but a program that opens `/dev/tty`
     /// (OpenDoas) writes its prompt and diagnostics to the session terminal. The pty slave's
     /// output arrives on the master; getty owns the pair, so it forwards it to the console.
+    /// Publish the console-session milestone once.
+    ///
+    /// A failed write is not fatal: `svcd` falls back to its bounded deadline and still starts
+    /// the background services.
+    fn publish_console_ready() {
+        if CONSOLE_READY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let flags = O_WRONLY | O_CREAT | O_TRUNC;
+        if let Ok(mut file) = fs::open(raven_getty::CONSOLE_READY_PATH, flags) {
+            let _ = file.write(b"1\n");
+            let _ = file.close();
+        }
+    }
+
+    /// Whether `tail` ends with one of the stable plain-prompt markers.
+    fn prompt_drawn(tail: &[u8]) -> bool {
+        [SESSION_PROMPT, SESSION_PROMPT_USER]
+            .iter()
+            .any(|marker| tail.windows(marker.len()).any(|window| window == *marker))
+    }
+
     fn forward_pty_to_console(argument: usize) {
         let Ok(raw) = u32::try_from(argument) else {
             return;
@@ -309,6 +371,8 @@ mod program {
         };
         let master = Handle(raw);
         let mut buffer = [0u8; 256];
+        // Only the last few bytes matter for the prompt marker.
+        let mut tail = alloc::vec::Vec::new();
         loop {
             match raven_rt::sys::read(master, &mut buffer) {
                 Ok(0) => return,
@@ -318,6 +382,14 @@ mod program {
                     };
                     if console.write(chunk).is_err() {
                         return;
+                    }
+                    tail.extend_from_slice(chunk);
+                    if tail.len() > 32 {
+                        let excess = tail.len() - 32;
+                        tail.drain(..excess);
+                    }
+                    if prompt_drawn(&tail) {
+                        publish_console_ready();
                     }
                 }
                 Err(raven_abi::errno::Errno::EAGAIN) => {
@@ -334,7 +406,7 @@ mod program {
         path: &str,
         options: &SpawnOptions<'_>,
     ) -> Result<i32, SessionError> {
-        let process = spawn_verified(initfs, path, options, &[]).map_err(|_| SessionError)?;
+        let process = spawn_path(initfs, path, options, &[]).map_err(|_| SessionError)?;
         let mut code = 0i32;
         let waited = RtSys.proc_wait(process, &mut code);
         let _ = raven_rt::handle_close(process);

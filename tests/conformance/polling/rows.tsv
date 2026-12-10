@@ -3,6 +3,7 @@
 #
 # S173 polling table: name <TAB> requirement <TAB> gate.
 pipe-readable	S173-R01	1
+mixed-ready	S962-R01	1
 pipe-hup	S173-R01	1
 select-readable	S173-R01	1
 timeout	S173-R01	1

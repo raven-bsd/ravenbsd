@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S965: POSIX message-queue conformance probe. `-cpu max` and virtio-rng give the child exec a
+# qualified AT_RANDOM source; the probe itself is the one-shot service.
+name = "posix-mq-conformance"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 180
+initfs = "build/conformance/posix-mq/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-smp", "4", "-cpu", "max", "-device", "virtio-rng-pci"]
+expect_exit = "any"
+
+[[expect]]
+regex = 'CONFORM posix-mq begin'
+
+[[expect]]
+regex = 'CONFORM posix-mq done failures=0'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=posix-mq begin=priority-lifo'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=posix-mq end=priority-lifo failures=1'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=posix-mq begin=ignore-full'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=posix-mq end=ignore-full failures=1'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

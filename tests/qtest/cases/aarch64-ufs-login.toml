@@ -65,8 +65,11 @@ send = "raven\n"
 delay_ms = 100
 
 [[step]]
+# S951-R03: the password-to-prompt leg is the measured release latency. One second is the
+# hard bound (300 ms target); the k152 baseline on the same image was 7.66-12.99 s, so this
+# step fails on the unfixed tree and passes only when the console session path is fixed.
 wait = '^raven# '
-timeout_secs = 120
+timeout_secs = 1
 
 [[step]]
 send = "echo aarch64-ufs-login-ok\n"

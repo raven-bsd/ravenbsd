@@ -154,10 +154,10 @@ pub fn poll<B: SysBackend, L: Lock>(
             }
         }
     }
-    // A POLNVAL/regular-file verdict from the build pass is final; no source is registered.
-    if ready > 0 {
-        return Ok(ready);
-    }
+    // FreeBSD pollscan sets revents for every descriptor before `kern_poll_kfds` decides
+    // whether to wait, so a regular-file or POLLNVAL verdict from this pass must not stop the
+    // scan before the remaining descriptors have reported their current level.
+    let pre_ready = ready;
     // Group the eligible entries by the pinned handle in one sort instead of searching the
     // growing registration vector; the entry positions stay in one shared vector.
     candidates.sort_by_key(|candidate| candidate.handle.0);
@@ -212,7 +212,7 @@ pub fn poll<B: SysBackend, L: Lock>(
     // deadline.
     let mut first_wait = true;
     loop {
-        let mut ready = 0usize;
+        let mut ready = pre_ready;
         // A terminal that answers `GET_READY` gives the live level. Its endpoint has no event
         // source yet (PG-25), so it is not put on the event queue: the kernel's scheme-file
         // fallback would wake spuriously and a read issued on that hint can block in the server.
@@ -239,10 +239,16 @@ pub fn poll<B: SysBackend, L: Lock>(
             };
             ready = ready.saturating_add(apply_bits(registration, &entry_indices, fds, bits));
         }
-        if ready > 0 {
+        // A live tty/scheme verdict keeps the old immediate return. When the build pass already
+        // had a ready entry, the remaining kernel-backed sources still need one non-blocking
+        // collection pass before the call returns.
+        if ready > 0 && pre_ready == 0 {
             return Ok(ready);
         }
         if registrations.is_empty() {
+            if ready > 0 {
+                return Ok(ready);
+            }
             // POSIX: with no descriptors nothing can become ready, so poll waits for the
             // timeout (or a signal). FreeBSD `sys/kern/sys_generic.c:kern_poll` still sleeps on
             // the caller's timeout with an empty set; NetBSD `sys/kern/sys_select.c` does the
@@ -277,6 +283,11 @@ pub fn poll<B: SysBackend, L: Lock>(
             .iter()
             .all(|registration| registration.tty_live)
         {
+            // Every source was already probed live, so a ready entry from the build pass is the
+            // complete verdict; there is no kernel source left to collect.
+            if pre_ready > 0 {
+                return Ok(ready);
+            }
             if timeout_ms == 0 {
                 return Ok(0);
             }
@@ -304,11 +315,15 @@ pub fn poll<B: SysBackend, L: Lock>(
             }
             None => 0,
         };
-        // Keep the re-probe interval short when a terminal endpoint is also in the set.
-        let timeout_ns = if registrations
+        // A build-pass verdict is already ready, so collect the remaining kernel sources
+        // without sleeping (FreeBSD pollscan never waits once any descriptor is ready).
+        let timeout_ns = if pre_ready > 0 {
+            0
+        } else if registrations
             .iter()
             .any(|registration| registration.tty_live)
         {
+            // Keep the re-probe interval short when a terminal endpoint is also in the set.
             if timeout_ns == 0 {
                 TTY_RETRY_NS
             } else {
@@ -350,7 +365,11 @@ pub fn poll<B: SysBackend, L: Lock>(
         let waited = if added == 0 {
             Ok(0)
         } else {
-            backend.evq_wait(queue, &mut events, timeout_ns)
+            // One record per registration is the whole scan bound. A level-triggered source is
+            // re-queued by the kernel, so asking for MAX_POLL_FDS records makes a single ready
+            // pipe repeat itself up to the array length instead of returning one verdict.
+            let capacity = registrations.len().max(1);
+            backend.evq_wait(queue, &mut events[..capacity], timeout_ns)
         };
         for registration in &registrations {
             if registration.tty_live {
@@ -383,6 +402,11 @@ pub fn poll<B: SysBackend, L: Lock>(
             }
             fired =
                 fired.saturating_add(apply_mask(registration, &entry_indices, fds, event.events));
+        }
+        if pre_ready > 0 {
+            // This pass was non-blocking; report every entry now carrying revents, including
+            // the live and build-pass verdicts that were already counted.
+            return Ok(fds.iter().filter(|entry| entry.revents != 0).count());
         }
         if fired > 0 {
             return Ok(fired);
@@ -438,6 +462,7 @@ fn apply_bits<B: SysBackend, L: Lock>(
         if bits & READY_ERROR != 0 {
             revents |= POLLERR as i16;
         }
+        let revents = without_pollout_after_hup(revents);
         if revents != 0 {
             entry.revents = revents;
             fired = fired.saturating_add(1);
@@ -459,7 +484,11 @@ fn apply_mask<B: SysBackend, L: Lock>(
             continue;
         };
         let requested = i32::from(entry.events);
-        let revents = delivered_revents(mask, requested, registration.reference.is_eof());
+        let revents = without_pollout_after_hup(delivered_revents(
+            mask,
+            requested,
+            registration.reference.is_eof(),
+        ));
         if revents != 0 {
             entry.revents = revents;
             fired = fired.saturating_add(1);
@@ -551,6 +580,15 @@ pub fn wait_writable<B: SysBackend, L: Lock>(
         revents: 0,
     }];
     poll(platform, &mut fds, timeout_ms)
+}
+
+/// POSIX and FreeBSD `pollscan` require `POLLOUT` never to accompany `POLLHUP`.
+fn without_pollout_after_hup(revents: i16) -> i16 {
+    if revents & (POLLHUP as i16) != 0 {
+        revents & !(POLLOUT as i16)
+    } else {
+        revents
+    }
 }
 
 /// Translate a kernel readiness mask into the caller's `poll` bits.

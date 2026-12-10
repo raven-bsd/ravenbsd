@@ -1,35 +1,47 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//! `mqueue.h` policy: POSIX message-queue names and attributes.
+//! `mqueue.h` policy: POSIX message-queue names, attributes and argument limits.
 //!
-//! No message-queue server exists, so `mq_open`/`mq_unlink` report [`unsupported`] and every
-//! operation on a queue descriptor reports [`queue_descriptor_error`] (`EBADF`). The validation
-//! here is real, so a caller gets `EINVAL`/`ENAMETOOLONG` for a malformed name before the
-//! honest "no queue service" answer.
+//! The queue object is the file-backed `/tmp` facility in
+//! `raven-libc/src/compat/mq_state.rs`; this crate owns the parts that do not need a
+//! filesystem or a syscall: the name rules, the FreeBSD `O_CREAT` attribute bounds and the
+//! send/receive argument checks. The C-ABI shell turns the typed error into `-1` with `errno`
+//! set.
+//!
+//! Donor: FreeBSD `sys/kern/uipc_mqueue.c` (`kern_kmq_open`, `mqueue_send`,
+//! `mqueue_receive`) and `sys/sys/mqueue.h`, BSD-2-Clause. Raven's kernel has no mqueue
+//! primitive, so the object itself is a Raven file and record-lock composition; the checks
+//! below keep the donor's order and values.
 
 use raven_libc_abi::errno::Errno;
 
-use crate::consts::{EINVAL, ENAMETOOLONG, ENOSYS, NAME_MAX};
+use crate::consts::{EINVAL, ENAMETOOLONG, NAME_MAX};
 
-/// `O_NONBLOCK` from `<bits/fcntl.h>`.
-pub const O_NONBLOCK: i64 = 0o4000;
+/// `O_NONBLOCK` from `<bits/fcntl.h>` (the FreeBSD-profile value).
+pub const O_NONBLOCK: i64 = raven_libc_abi::fcntl::O_NONBLOCK as i64;
 
-/// The answer `mq_open`/`mq_unlink` give while no queue service exists.
-#[must_use]
-pub const fn unsupported() -> Errno {
-    ENOSYS
-}
+/// The highest accepted message priority (`MQ_PRIO_MAX`).
+pub const MQ_PRIO_MAX: u32 = 32;
 
-/// The answer every operation on a message-queue descriptor gives.
-#[must_use]
-pub const fn queue_descriptor_error() -> Errno {
-    crate::consts::EBADF
-}
+/// The largest accepted `mq_maxmsg` (FreeBSD `maxmsg`).
+pub const MQ_MAXMSG: i64 = 100;
+
+/// The largest accepted `mq_msgsize` (FreeBSD `maxmsgsize`).
+pub const MQ_MSGSIZE: i64 = 16384;
+
+/// The `mq_maxmsg` used when `O_CREAT` has no `struct mq_attr` (FreeBSD `default_maxmsg`).
+pub const DEFAULT_MAXMSG: i64 = 10;
+
+/// The `mq_msgsize` used when `O_CREAT` has no `struct mq_attr` (FreeBSD `default_msgsize`).
+pub const DEFAULT_MSGSIZE: i64 = 1024;
+
+/// A message larger than the queue's `mq_msgsize`, or an undersized receive buffer.
+pub const EMSGSIZE: Errno = Errno(raven_libc_abi::errno::EMSGSIZE as u16);
 
 /// Validate a POSIX message-queue name (without its terminating NUL).
 ///
 /// The name must begin with `/`, contain no other `/`, and carry `1..=NAME_MAX` characters
-/// after the leading slash.
+/// after the leading slash. `.` and `..` are rejected as the donor's magic directories.
 ///
 /// # Errors
 /// `EINVAL` for a malformed name, `ENAMETOOLONG` when the name part exceeds [`NAME_MAX`].
@@ -64,13 +76,49 @@ pub const fn validate_flags(flags: i64) -> Result<(), Errno> {
     }
 }
 
-/// Validate the queue geometry of an `mq_attr`.
+/// Validate the creation geometry of an `mq_attr`.
+///
+/// FreeBSD checks these bounds only when `O_CREAT` carries an explicit attribute; a missing
+/// attribute uses [`DEFAULT_MAXMSG`] and [`DEFAULT_MSGSIZE`]. `mq_curmsgs` is ignored on input.
 ///
 /// # Errors
-/// `EINVAL` for a negative `mq_maxmsg`, `mq_msgsize` or `mq_curmsgs`.
-pub const fn validate_attr(maxmsg: i64, msgsize: i64, curmsgs: i64) -> Result<(), Errno> {
-    if maxmsg < 0 || msgsize < 0 || curmsgs < 0 {
-        Err(EINVAL)
+/// `EINVAL` for a non-positive or oversized `mq_maxmsg`/`mq_msgsize`.
+pub const fn validate_create_attr(maxmsg: i64, msgsize: i64) -> Result<(), Errno> {
+    if maxmsg <= 0 || maxmsg > MQ_MAXMSG {
+        return Err(EINVAL);
+    }
+    if msgsize <= 0 || msgsize > MQ_MSGSIZE {
+        return Err(EINVAL);
+    }
+    Ok(())
+}
+
+/// Validate a send's priority and message size against the queue geometry.
+///
+/// The donor checks the priority first and then the size.
+///
+/// # Errors
+/// `EINVAL` when `priority >= MQ_PRIO_MAX`; `EMSGSIZE` when `length` exceeds `msgsize`.
+pub const fn validate_send(priority: u32, length: usize, msgsize: i64) -> Result<(), Errno> {
+    if priority >= MQ_PRIO_MAX {
+        return Err(EINVAL);
+    }
+    if length > msgsize as usize {
+        return Err(EMSGSIZE);
+    }
+    Ok(())
+}
+
+/// Validate a receive buffer against the queue geometry.
+///
+/// POSIX and the donor require the caller's buffer to hold a full `mq_msgsize` message, not
+/// merely the next message's length.
+///
+/// # Errors
+/// `EMSGSIZE` when `length < msgsize`.
+pub const fn validate_receive_length(length: usize, msgsize: i64) -> Result<(), Errno> {
+    if length < msgsize as usize {
+        Err(EMSGSIZE)
     } else {
         Ok(())
     }

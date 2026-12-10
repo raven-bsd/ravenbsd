@@ -12,8 +12,9 @@ pre = ["sh tests/fixtures/proc-rlimit/build.sh"]
 initfs = "build/fixtures/proc-rlimit/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 # The service profile needs a CPU model that exposes the entropy source; without it svcd cannot
-# spawn any service and the fixture never runs.
-qemu_extra = ["-cpu", "max"]
+# spawn any service and the fixture never runs. Pin one vCPU so the CPU-time row is deterministic
+# on both arches; the SMP coverage lives in the dedicated SMP cases.
+qemu_extra = ["-cpu", "max", "-smp", "1"]
 expect_exit = "success"
 
 # S925: a CPU-only child with an idle parent is reaped by the timer path. The soft limit must

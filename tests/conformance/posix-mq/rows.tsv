@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S965 POSIX message-queue table: name <TAB> requirement <TAB> gate.
+open-create	S965-R01	1
+attr-defaults	S965-R01	1
+open-excl	S965-R01	1
+open-missing	S965-R01	1
+name-invalid	S965-R01	1
+attr-limits	S965-R01	1
+msgsize	S965-R02	1
+priority-order	S965-R02	1
+full-queue	S965-R02	1
+timeout	S965-R02	1
+unlink	S965-R01	1
+bad-descriptor	S965-R02	1
+two-process	S965-R03	1

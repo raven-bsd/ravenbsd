@@ -38,19 +38,19 @@ const SELF: &[u8] = b"/bin/conformance-probe\0";
 const O_RDONLY: c_int = 0;
 const O_WRONLY: c_int = 1;
 const O_RDWR: c_int = 2;
-const O_CREAT: c_int = 0o100;
-const O_EXCL: c_int = 0o200;
-const O_TRUNC: c_int = 0o1000;
-const O_APPEND: c_int = 0o2000;
-const O_NONBLOCK: c_int = 0o4000;
-const O_CLOEXEC: c_int = 0o2000000;
+const O_CREAT: c_int = 0x0000_0200;
+const O_EXCL: c_int = 0x0000_0800;
+const O_TRUNC: c_int = 0x0000_0400;
+const O_APPEND: c_int = 0x0000_0008;
+const O_NONBLOCK: c_int = 0x0000_0004;
+const O_CLOEXEC: c_int = 0x0010_0000;
 
 const F_DUPFD: c_int = 0;
 const F_GETFD: c_int = 1;
 const F_SETFD: c_int = 2;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
-const F_DUPFD_CLOEXEC: c_int = 1030;
+const F_DUPFD_CLOEXEC: c_int = 17;
 const FD_CLOEXEC: c_int = 1;
 
 const SEEK_SET: c_int = 0;
@@ -58,7 +58,7 @@ const SEEK_CUR: c_int = 1;
 
 const EINTR: c_int = 4;
 const EBADF: c_int = 9;
-const EAGAIN: c_int = 11;
+const EAGAIN: c_int = 35;
 const EEXIST: c_int = 17;
 const EINVAL: c_int = 22;
 const EPIPE: c_int = 32;
@@ -510,11 +510,19 @@ fn row_dup_offset(state: &mut State, mutation: bool) {
 
 fn row_dup2_dupfd(state: &mut State) {
     let path = path_for("dup2");
+    let target_path = path_for("dup2-target");
     unsafe {
         unlink(path.as_ptr());
+        unlink(target_path.as_ptr());
     }
     let fd = unsafe { open(path.as_ptr(), O_RDWR | O_CREAT | O_TRUNC, 0o600 as c_int) };
-    let target = unsafe { open(b"/dev/null\0".as_ptr() as *const c_char, O_RDONLY) };
+    let target = unsafe {
+        open(
+            target_path.as_ptr(),
+            O_RDWR | O_CREAT | O_TRUNC,
+            0o600 as c_int,
+        )
+    };
     let mut ok = fd >= 0
         && target >= 0
         && write_all_file(fd, b"abcdef") == 6
@@ -595,6 +603,7 @@ fn row_dup2_dupfd(state: &mut State) {
     }
     unsafe {
         unlink(path.as_ptr());
+        unlink(target_path.as_ptr());
     }
 }
 

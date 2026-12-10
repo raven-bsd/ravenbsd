@@ -11,6 +11,7 @@ the image and maps the rows to an exit status.
 | Row | Contract asserted |
 |---|---|
 | `pipe-readable` | `poll(0)` reports no `POLLIN` on an empty pipe and exactly `POLLIN` after one byte |
+| `mixed-ready` | a ready regular file and a ready pipe in the same `poll` call both report `POLLIN` and the count is 2 |
 | `pipe-hup` | after the writer closes and the data is drained, `poll(0)` reports `POLLHUP` |
 | `select-readable` | `select` with a zero timeout reports the same byte on the read set |
 | `timeout` | `poll(50)` on an idle pipe returns 0 after at least the requested milliseconds |

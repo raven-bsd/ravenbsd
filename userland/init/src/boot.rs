@@ -37,6 +37,21 @@ static FALLBACK_MS: AtomicU64 = AtomicU64::new(0);
 static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
 /// True once getty has been released: optional service lines must not follow the prompt.
 static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
+/// Priority for work started after the boot closure.
+///
+/// The console session runs at the default priority; the optional daemons start at this lower
+/// one so their startup cannot starve the interactive path on a single vCPU. This is the
+/// scheduling side of the NetBSD rc.d `LOGIN` ordering: services that run after the console is
+/// up are background work.
+const BACKGROUND_NICE: i32 = 10;
+
+/// Console-session milestone written by getty (`raven_getty::CONSOLE_READY_PATH`).
+const CONSOLE_READY_PATH: &str = "/tmp/console-session-ready";
+/// Upper bound for the console-session wait before the background services start anyway.
+///
+/// A boot that nobody logs into must still bring the network up, so the wait is bounded and is
+/// not a readiness bypass; it only lets an actual login shell finish its startup first.
+const CONSOLE_READY_TIMEOUT_MS: u64 = 5_000;
 
 /// Stack for the PID 1 orphan reaper thread.
 const REAPER_STACK: usize = 16 * 1024;
@@ -449,6 +464,22 @@ fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
     (closure, optional)
 }
 
+/// Wait for getty's console-session milestone, or give up at the bounded deadline.
+///
+/// `getty` writes [`CONSOLE_READY_PATH`] after the session shell has drawn its prompt. The
+/// optional services then start behind an interactive session that is already up, so their root
+/// reads cannot slow the password-to-prompt leg on a single vCPU. A boot where nobody logs in
+/// proceeds after [`CONSOLE_READY_TIMEOUT_MS`] and still brings the network up.
+fn wait_for_console_ready() {
+    let deadline = now_ms().saturating_add(CONSOLE_READY_TIMEOUT_MS);
+    while now_ms() < deadline {
+        if raven_rt::fs::stat(CONSOLE_READY_PATH).is_ok() {
+            return;
+        }
+        let _ = raven_rt::nanosleep(10_000_000);
+    }
+}
+
 /// Start the optional services after the prompt.
 ///
 /// The prompt is already on the console, so waiting here cannot affect the boot
@@ -576,8 +607,17 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         // R08: getty owns the console from here. Optional workers start silently; their
         // lifecycle and timing rows must not follow the login prompt.
         CONSOLE_QUIET.store(true, Ordering::Release);
-        // Give the login shell the first slice before the optional 20 MiB of root reads start.
-        let _ = raven_rt::nanosleep(1_000_000_000);
+        // The console owns the interactive path. Wait for getty's session milestone (the login
+        // shell's drawn prompt) so the optional services' root reads cannot race the shell's
+        // own profile load; a boot without a login still proceeds at the bounded deadline.
+        wait_for_console_ready();
+        // Everything started after the boot closure is background work. NetBSD rc.d orders
+        // services that REQUIRE `LOGIN` after the console is up; the lower foreground/background
+        // priority makes that ordering effective on a single TCG vCPU as well. `getty`
+        // normalizes its own session priority when it (re)starts, so a console session never
+        // inherits this value.
+        let _ =
+            raven_rt::priority::setpriority(raven_rt::priority::PRIO_PROCESS, 0, BACKGROUND_NICE);
         start_optional(core, &optional, only_unstarted);
     }
     None
