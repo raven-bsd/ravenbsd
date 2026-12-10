@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::kernel::KernelCaps;
-use crate::limits::{EAGAIN, EINVAL, ENOSYS, ENOTSUP, EOVERFLOW, ETIMEDOUT, SEM_VALUE_MAX};
+use crate::limits::{EAGAIN, EINVAL, ENOTSUP, EOVERFLOW, ETIMEDOUT, SEM_VALUE_MAX};
 
 fn kernel() -> crate::test_support::MockKernel {
     crate::test_support::MockKernel::new()
@@ -122,11 +122,34 @@ fn clockwait_is_the_same_core() {
 }
 
 #[test]
-fn sem_open_close_unlink_are_enosys() {
-    assert_eq!(open(b"/x", 0), Err(ENOSYS));
-    let sem = Sem::new();
-    assert_eq!(close(&sem), Err(ENOSYS));
-    assert_eq!(unlink(b"/x"), Err(ENOSYS));
+fn a_named_header_carries_the_count_magic_and_named_flag() {
+    let bytes = named_header(7).expect("header");
+    assert_eq!(bytes.len(), 32);
+    assert_eq!(&bytes[..4], &7u32.to_ne_bytes());
+    assert_eq!(&bytes[12..16], &SEM_MAGIC.to_ne_bytes());
+    assert_eq!(&bytes[16..20], &SEM_NAMED.to_ne_bytes());
+
+    let mut sem = Sem::new();
+    for (word, value) in bytes.chunks_exact(4).enumerate() {
+        if let Some(slot) = sem.val.get_mut(word) {
+            slot.store(
+                u32::from_ne_bytes(value.try_into().expect("four bytes")),
+                Ordering::Release,
+            );
+        }
+    }
+    assert!(is_named(&sem));
+    assert_eq!(sem.value(), 7);
+    assert_eq!(destroy(&sem), Err(EINVAL));
+    assert_eq!(named_header(SEM_VALUE_MAX as u32 + 1), Err(EINVAL));
+}
+
+#[test]
+fn an_unnamed_handle_is_not_named() {
+    let kernel = kernel();
+    let mut sem = Sem::new();
+    init(&kernel, &mut sem, 0, 1).expect("init");
+    assert!(!is_named(&sem));
 }
 
 #[test]
