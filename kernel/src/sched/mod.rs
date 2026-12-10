@@ -734,7 +734,7 @@ fn thread_retiring(thread: &Thread) -> bool {
 /// The exec caller never carries the marker; every sibling does, and the syscall-return
 /// boundary exits it after its handler frames have unwound.
 pub fn current_thread_retiring() -> bool {
-    with_current_thread(|thread| thread_retiring(thread)).unwrap_or(false)
+    with_current_thread(thread_retiring).unwrap_or(false)
 }
 
 /// True once [`init`] published the scheduler.
