@@ -281,8 +281,8 @@ fn tcsetattr_actions_order_and_flush_semantics() {
         "a break must not report a missing syscall"
     );
 
-    // The action switch must apply TCSADRAIN and discard input for TCSAFLUSH before installing
-    // the record: a failed input flush must leave the attributes untouched.
+    // The action switch must apply TCSADRAIN and issue the TCSAFLUSH input discard; a failed
+    // flush must leave the attributes untouched.
     let (platform, fd) = tty_platform();
     let mut raw = default_termios();
     cfmakeraw(&mut raw);
@@ -311,7 +311,7 @@ fn tcsetattr_actions_order_and_flush_semantics() {
     assert_eq!(
         tcgetattr(&platform, fd).expect("tcgetattr"),
         before,
-        "TCSAFLUSH must flush before installing the record"
+        "a failed TCSAFLUSH input discard leaves the attributes unchanged"
     );
     assert_eq!(
         tcsetattr_action(&platform, fd, 3, &changed),
