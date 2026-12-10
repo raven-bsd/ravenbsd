@@ -14,7 +14,7 @@ use core::ffi::c_int;
 
 use raven_libc_abi::errno::{EINVAL, Errno};
 use raven_libc_abi::structs::{PosixSpawnFileActionsT, PosixSpawnattrT, Rlimit, Rusage, SiginfoT};
-use raven_libc_proc::backend::{ProcBackend, WaitResult};
+use raven_libc_proc::backend::ProcBackend;
 use raven_libc_proc::consts::{P_ALL, SCHED_BATCH, SCHED_FIFO, SCHED_IDLE, SCHED_OTHER, SCHED_RR};
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
@@ -602,16 +602,6 @@ pub(crate) unsafe fn actions_view<'a>(
 ) -> &'a mut FileActionsView {
     // SAFETY: C36 asserts the blob is 80 bytes, align 8; the view is the same size.
     unsafe { &mut *pointer.cast::<FileActionsView>() }
-}
-
-/// One completed wait, for the host tests.
-pub(crate) fn wait_result(pid: i32, status: i32) -> WaitResult {
-    WaitResult {
-        pid,
-        status,
-        siginfo: [0; 128],
-        rusage: [0; 144],
-    }
 }
 
 #[cfg(test)]
