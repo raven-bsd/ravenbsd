@@ -37,6 +37,11 @@ static TLS_DESC_INDICES: [TlsDescIndex; crate::dlfcn::MAX_TLS_DESCRIPTORS] =
 /// The live descriptor ownership ledger.
 static TLS_DESC_LEDGER: crate::dlfcn::TlsDescLedger = crate::dlfcn::TlsDescLedger::new();
 
+/// The live descriptor ownership ledger that backs the loader's slot releases.
+pub(crate) fn tls_desc_ledger() -> &'static crate::dlfcn::TlsDescLedger {
+    &TLS_DESC_LEDGER
+}
+
 /// Return every descriptor slot owned by `id`.
 pub fn release_tls_desc(id: raven_libc_elf::ObjId) {
     TLS_DESC_LEDGER.release(id);

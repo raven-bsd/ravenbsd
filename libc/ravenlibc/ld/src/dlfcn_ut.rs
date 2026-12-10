@@ -240,6 +240,13 @@ fn loader() -> (Loader<TestPlatform, SliceMem<'static>, TestApplier>, ObjId) {
     (loader, id)
 }
 
+/// The host instance of the `TLSDESC` ledger: the target table lives in `raw::memview`.
+static TEST_TLS_DESC_LEDGER: TlsDescLedger = TlsDescLedger::new();
+
+pub(super) fn test_tls_desc_ledger() -> &'static TlsDescLedger {
+    &TEST_TLS_DESC_LEDGER
+}
+
 fn insert_library(
     loader: &mut Loader<TestPlatform, SliceMem<'static>, TestApplier>,
     name: &[u8],
@@ -319,8 +326,11 @@ fn dlvsym_invokes_ifunc_and_returns_thread_local_address() {
 
 #[test]
 fn tlsdesc_slot_outlives_a_retained_object_close() {
+    let ledger = &TEST_TLS_DESC_LEDGER;
+    ledger.release_not_in(0);
     let (mut loader, _main) = loader();
     let retained = insert_library(&mut loader, b"libretained.so", true, true);
+    let plain = insert_library(&mut loader, b"libplain.so", false, false);
     assert_eq!(
         loader
             .dlopen_new(b"libretained.so", 0)
@@ -328,6 +338,22 @@ fn tlsdesc_slot_outlives_a_retained_object_close() {
             .id,
         retained
     );
+    assert_eq!(
+        loader
+            .dlopen_new(b"libplain.so", 0)
+            .expect("open plain library")
+            .id,
+        plain
+    );
+    // The target relocator reserves one slot per relocated descriptor; the test models the
+    // resulting ownership directly so the close/reopen decisions are observable on the host.
+    let retained_slot = ledger.reserve(retained).expect("retained slot");
+    let plain_slot = ledger.reserve(plain).expect("plain slot");
+    assert_ne!(
+        retained_slot, plain_slot,
+        "independent modules keep distinct slots"
+    );
+
     let plan = loader.dlclose_prepare(retained).expect("close plan");
     loader.dlclose_finish(plan);
     assert!(
@@ -337,6 +363,38 @@ fn tlsdesc_slot_outlives_a_retained_object_close() {
     assert!(
         !plan.retire_tls,
         "closing the last direct handle of a retained object must not return its TLSDESC slots"
+    );
+    assert_eq!(
+        ledger.owners[retained_slot].load(Ordering::Acquire),
+        retained.0,
+        "the retained object keeps its descriptor slot"
+    );
+
+    // Reopening a retained object takes the already-loaded path; it must still own its slot.
+    assert_eq!(
+        loader
+            .dlopen_new(b"libretained.so", 0)
+            .expect("reopen retained library")
+            .id,
+        retained
+    );
+    assert_ne!(
+        ledger.reserve(ObjId(63)),
+        Some(retained_slot),
+        "a reopen must not hand the retained object's slot to another module"
+    );
+
+    // An object that really unloads returns its slot.
+    let plan = loader.dlclose_prepare(plain).expect("close plain plan");
+    loader.dlclose_finish(plan);
+    assert!(
+        loader.object(plain).is_none(),
+        "an unreferenced plain object unloads"
+    );
+    assert_eq!(
+        ledger.owners[plain_slot].load(Ordering::Acquire),
+        NO_TLS_DESC_OWNER,
+        "an unloaded object returns its descriptor slot"
     );
 }
 
