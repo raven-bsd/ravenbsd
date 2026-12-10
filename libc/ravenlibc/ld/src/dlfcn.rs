@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use raven_libc_elf::{
-    ObjId, SymLook, lookup::SymFlags, lookup::lookup_obj, scope::symlook_default,
+    IfuncArg, ObjId, SymHit, SymLook, lookup::lookup_obj, scope::symlook_default,
     scope::symlook_needed,
 };
 
@@ -42,6 +42,38 @@ pub const MAX_TLS_DESCRIPTORS: usize = 64;
 
 /// No object owns this descriptor slot.
 const NO_TLS_DESC_OWNER: u32 = u32::MAX;
+
+/// The calling thread's TLS base.
+///
+/// The target reads the live thread pointer; a host build has no loader-managed static TLS
+/// block, so zero is its base. [`resolve_tls_address`] takes the pointer explicitly so the
+/// target formula is testable without a live thread.
+fn thread_pointer() -> usize {
+    #[cfg(target_os = "none")]
+    {
+        crate::raw::exports::thread_pointer()
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        0
+    }
+}
+
+/// The address a TLS definition has in one thread.
+///
+/// `module_offset` is the static `TPOFF` base the loader assigned to the defining object and
+/// `sym_value` is the symbol's offset inside that module. The result is the `TPOFF64` relocation
+/// value added to `thread_pointer`, the same formula [`crate::tls::desc_argument`] uses.
+pub(crate) fn resolve_tls_address(
+    thread_pointer: usize,
+    arch: raven_libc_elf::Arch,
+    sym_value: u64,
+    module_offset: usize,
+) -> Option<usize> {
+    let offset = i64::try_from(module_offset).ok()?;
+    let relative = crate::tls::desc_argument(arch, sym_value, 0, offset);
+    Some(thread_pointer.wrapping_add(usize::try_from(relative).ok()?))
+}
 
 /// Descriptor ownership, indexed by the `TLSDESC` slot.
 ///
@@ -326,13 +358,16 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         release_tls_desc_not_in(before);
     }
 
-    /// Resolve `name` in `handle`; `caller` is the return address for `RTLD_NEXT`.
-    pub fn dlsym(&mut self, handle: Option<ObjId>, name: &[u8], caller: usize) -> Option<usize> {
-        let request = SymLook::new(name).with_flags(SymFlags::NO_TLS);
-        let value = if handle == Some(RTLD_NEXT) {
+    /// Resolve one request through the handle's search order.
+    fn lookup_symbol(
+        &mut self,
+        handle: Option<ObjId>,
+        caller: usize,
+        request: &SymLook<'_>,
+    ) -> Option<SymHit> {
+        if handle == Some(RTLD_NEXT) {
             let caller_id = self.dladdr(caller).unwrap_or(self.scope.main);
             let start = usize::try_from(caller_id.0).ok()?.saturating_add(1);
-            let mut found = None;
             for index in start..MAX_OBJECTS {
                 let Some(object) = self.objects.get(index).and_then(|slot| slot.as_ref()) else {
                     continue;
@@ -340,41 +375,82 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 let Ok(id) = u32::try_from(index) else {
                     continue;
                 };
-                if let Ok(Some(hit)) = lookup_obj(ObjId(id), &object.view, &self.mem, &request) {
-                    found = Some(hit.value);
-                    break;
+                if let Ok(Some(hit)) = lookup_obj(ObjId(id), &object.view, &self.mem, request) {
+                    return Some(hit);
                 }
             }
-            found
+            None
         } else if handle.is_none() || handle == Some(RTLD_DEFAULT) {
             let table = self.table();
             let refobj = self.scope.main;
-            symlook_default(&table, &self.mem, &self.scope, &request, refobj, true)
+            symlook_default(&table, &self.mem, &self.scope, request, refobj, true)
                 .ok()
                 .flatten()
-                .map(|hit| hit.value)
         } else {
             let table = self.table();
             let id = handle?;
-            if self
-                .object(id)
-                .is_none_or(|object| object.dl_open && self.dl_refcount(id) == 0)
-            {
-                self.error.set(format_args!("dlsym: invalid handle"));
-                return None;
-            }
-            symlook_needed(&table, &self.mem, id, &request, &mut [].to_vec())
+            symlook_needed(&table, &self.mem, id, request, &mut [].to_vec())
                 .ok()
                 .flatten()
-                .map(|hit| hit.value)
-        };
-        match value.and_then(|value| usize::try_from(value).ok()) {
+        }
+    }
+
+    /// The caller-visible address of a resolved definition.
+    ///
+    /// An IFUNC definition's `value` is its resolver; the caller gets the resolver's result. A
+    /// TLS definition's `value` is a module offset; the caller gets the address in the calling
+    /// thread's static block. FreeBSD `do_dlsym` calls the resolver; glibc `_dl_tls_symaddr`
+    /// returns `__tls_get_addr({module, st_value})` for a TLS symbol, which for Raven's assigned
+    /// static block is the thread pointer plus the module's `TPOFF`.
+    fn symbol_address(&mut self, hit: &SymHit) -> Option<usize> {
+        if hit.is_ifunc {
+            let address = self
+                .applier
+                .call_ifunc(
+                    hit.value,
+                    &IfuncArg {
+                        hwcap: 0,
+                        hwcap2: 0,
+                    },
+                )
+                .ok()?;
+            return usize::try_from(address).ok();
+        }
+        if hit.is_tls {
+            let object = self.object(hit.obj)?;
+            return resolve_tls_address(
+                thread_pointer(),
+                self.arch,
+                hit.sym.value,
+                object.tls_offset,
+            );
+        }
+        usize::try_from(hit.value).ok()
+    }
+
+    /// Resolve `name` in `handle`; `caller` is the return address for `RTLD_NEXT`.
+    pub fn dlsym(&mut self, handle: Option<ObjId>, name: &[u8], caller: usize) -> Option<usize> {
+        if let Some(id) = handle
+            && id != RTLD_NEXT
+            && id != RTLD_DEFAULT
+            && self
+                .object(id)
+                .is_none_or(|object| object.dl_open && self.dl_refcount(id) == 0)
+        {
+            self.error.set(format_args!("dlsym: invalid handle"));
+            return None;
+        }
+        let request = SymLook::new(name);
+        let hit = self.lookup_symbol(handle, caller, &request);
+        match hit.and_then(|hit| self.symbol_address(&hit)) {
             Some(value) => {
                 self.error.clear();
                 Some(value)
             }
             None => {
-                self.error.set(format_args!("dlsym: symbol not found"));
+                if self.error.as_bytes().is_empty() {
+                    self.error.set(format_args!("dlsym: symbol not found"));
+                }
                 None
             }
         }
@@ -393,11 +469,10 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             None | Some(RTLD_DEFAULT) => self.scope.main,
             Some(id) => id,
         };
-        let value = symlook_needed(&table, &self.mem, id, &request, &mut [].to_vec())
+        let hit = symlook_needed(&table, &self.mem, id, &request, &mut [].to_vec())
             .ok()
-            .flatten()
-            .and_then(|hit| usize::try_from(hit.value).ok());
-        match value {
+            .flatten();
+        match hit.and_then(|hit| self.symbol_address(&hit)) {
             Some(value) => {
                 self.error.clear();
                 Some(value)

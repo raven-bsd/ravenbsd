@@ -228,26 +228,35 @@ fn loaded_object() -> LoadedObject {
     }
 }
 
-fn loader() -> (
-    Loader<TestPlatform, SliceMem<'static>, TestApplier>,
-    ObjId,
-) {
+fn loader() -> (Loader<TestPlatform, SliceMem<'static>, TestApplier>, ObjId) {
     let bytes: &'static [u8] = Box::leak(image().into_boxed_slice());
-    let mut loader = Loader::new(TestPlatform, SliceMem::new(0, bytes), TestApplier {
-        last_resolver: 0,
-    });
+    let mut loader = Loader::new(
+        TestPlatform,
+        SliceMem::new(0, bytes),
+        TestApplier { last_resolver: 0 },
+    );
     let id = loader.insert(loaded_object()).expect("insert");
     loader.scope = Scope::new(id);
     (loader, id)
 }
 
 fn thread_local_address(thread_pointer: usize, arch: raven_libc_elf::Arch) -> usize {
-    thread_pointer.wrapping_add(crate::tls::desc_argument(
-        arch,
-        TLS_VALUE,
-        0,
-        TLS_OFFSET as i64,
-    ) as usize)
+    thread_pointer
+        .wrapping_add(crate::tls::desc_argument(arch, TLS_VALUE, 0, TLS_OFFSET as i64) as usize)
+}
+
+#[test]
+fn tls_address_uses_the_calling_thread_pointer() {
+    let (loader, _) = loader();
+    let arch = loader.arch;
+    let thread_pointer = 0x7000_0000usize;
+    let address = resolve_tls_address(thread_pointer, arch, TLS_VALUE, TLS_OFFSET)
+        .expect("thread-local address");
+    assert_eq!(address, thread_local_address(thread_pointer, arch));
+    assert_ne!(
+        address,
+        resolve_tls_address(0, arch, TLS_VALUE, TLS_OFFSET).unwrap()
+    );
 }
 
 #[test]
@@ -255,7 +264,10 @@ fn dlsym_invokes_ifunc_and_returns_thread_local_address() {
     let (mut loader, id) = loader();
     let arch = loader.arch;
     let expected_tls = thread_local_address(0, arch);
-    let symbols = (loader.dlsym(None, b"ifunc_sym", 0), loader.dlsym(None, b"tls_sym", 0));
+    let symbols = (
+        loader.dlsym(None, b"ifunc_sym", 0),
+        loader.dlsym(None, b"tls_sym", 0),
+    );
     assert_eq!(
         symbols,
         (Some(IFUNC_RESULT), Some(expected_tls)),
@@ -283,7 +295,10 @@ fn dlvsym_invokes_ifunc_and_returns_thread_local_address() {
         (Some(IFUNC_RESULT), Some(expected_tls)),
         "dlvsym must return the IFUNC result and the calling thread's TLS address"
     );
-    assert_eq!(loader.dlvsym(Some(id), b"tls_sym", b"VER_1"), Some(expected_tls));
+    assert_eq!(
+        loader.dlvsym(Some(id), b"tls_sym", b"VER_1"),
+        Some(expected_tls)
+    );
 }
 
 #[test]
