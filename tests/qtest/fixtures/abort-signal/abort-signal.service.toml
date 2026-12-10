@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S1014: the one-shot abort-signal probe. It is the only service whose exit ends the boot.
+
+name = "abort-signal"
+exec = "/bin/abort-signal"
+needs = ["scheme:file", "consd"]
+grants = ["initfs"]
+readiness = "exit"
+restart = "never"
+max_restarts = 0
+ready_timeout_ms = 60_000
