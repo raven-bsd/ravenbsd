@@ -60,7 +60,8 @@ pub trait SystemBackend {
     fn spawn_sh(&mut self, cmd: &[u8]) -> Result<i32, Errno>;
     /// Install `SIG_IGN` for the given signals.
     fn ignore(&mut self, s: &[Sig]);
-    /// Unblock `SIGINT`/`SIGQUIT` on the first call; on the second, restore the saved mask and
+    /// Unblock `SIGINT`/`SIGQUIT` on the first call after `ignore`; on the next call, or on the
+    /// first call when `ignore` was never installed (a spawn failure), restore the saved mask and
     /// the saved `SIGINT`/`SIGQUIT` actions.
     fn unblock_and_restore(&mut self);
     /// `waitpid(pid, ...)`; returns the wait status.
