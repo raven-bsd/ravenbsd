@@ -154,12 +154,14 @@ pub struct DlopenOutcome {
 pub struct DlclosePlan {
     /// The closed handle.
     pub id: ObjId,
-    /// The finalisers must run.
+    /// The finalisers must run for the closed root.
     pub run_fini: bool,
-    /// The object becomes unreferenced and may unload.
+    /// The DAG reference is being dropped and its unreferenced members may unload.
     pub unload: bool,
     /// The last reference is gone; its TLS descriptors can be retired.
     pub retire_tls: bool,
+    /// The doomed DAG members in finalisation order (dependents first).
+    pub fini: [Option<ObjId>; MAX_OBJECTS],
 }
 
 impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
@@ -184,12 +186,13 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             return Err(LoadError::NotFound);
         }
         if let Some(object) = self.object_mut(id) {
-            object.refcount = object.refcount.saturating_add(1);
             object.dl_open = true;
             if flags & RTLD_NODELETE != 0 {
                 object.nodelete = true;
             }
         }
+        self.add_dl_ref(id);
+        self.ref_dag(id);
         if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
             self.scope.global.push(id);
         }
@@ -215,14 +218,17 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                         .set(format_args!("dlopen: cannot relocate object"));
                     return Err(error);
                 }
-                if let Some(object) = self.object_mut(id) {
-                    object.refcount = object.refcount.saturating_add(1);
-                    object.dl_open = true;
-                    if flags & RTLD_NODELETE != 0 {
-                        object.nodelete = true;
-                    }
+            }
+            if let Some(object) = self.object_mut(id) {
+                object.dl_open = true;
+                if flags & RTLD_NODELETE != 0 {
+                    object.nodelete = true;
                 }
             }
+            // FreeBSD `dlopen_object` takes the DAG reference for an already-loaded object
+            // whether or not `RTLD_NOLOAD` selected it.
+            self.add_dl_ref(id);
+            self.ref_dag(id);
             if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
                 self.scope.global.push(id);
             }
@@ -277,21 +283,23 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         // or `TPOFF64` in the object needs the offset in the applier now.
         if let Err(error) = self.assign_tls_offsets() {
             self.error.set(format_args!("dlopen: TLS layout failed"));
+            self.unref_dag(id);
             self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Err(error) = self.init_static_tls(id) {
             self.error.set(format_args!("dlopen: TLS init failed"));
+            self.unref_dag(id);
             self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Some(object) = self.object_mut(id) {
-            object.refcount = 1;
             object.dl_open = true;
             if flags & RTLD_NODELETE != 0 {
                 object.nodelete = true;
             }
         }
+        self.add_dl_ref(id);
         if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
             self.scope.global.push(id);
         }
@@ -299,6 +307,8 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         if let Err(error) = self.relocate_all() {
             self.error
                 .set(format_args!("dlopen: cannot relocate object"));
+            self.clear_dl_refs(id);
+            self.unref_dag(id);
             self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
@@ -348,7 +358,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             let id = handle?;
             if self
                 .object(id)
-                .is_none_or(|object| object.dl_open && object.refcount == 0)
+                .is_none_or(|object| object.dl_open && self.dl_refcount(id) == 0)
             {
                 self.error.set(format_args!("dlsym: invalid handle"));
                 return None;
@@ -404,25 +414,41 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// The caller runs [`Self::fini_calls`] outside the loader lock, then calls
     /// [`Self::dlclose_finish`] (FreeBSD `dlclose`/`objlist_call_fini`/`unload_object`).
     pub fn dlclose_prepare(&mut self, id: ObjId) -> Option<DlclosePlan> {
-        let is_main = self.object(id).is_some_and(|object| object.main);
-        let Some(object) = self.object_mut(id) else {
+        if self.object(id).is_none() {
             self.error.set(format_args!("dlclose: invalid handle"));
             return None;
-        };
-        if object.refcount > 0 {
-            object.refcount = object.refcount.saturating_sub(1);
         }
-        let closed = object.refcount == 0;
+        let is_main = self.object(id).is_some_and(|object| object.main);
+        self.drop_dl_ref(id);
+        let closed = self.dl_refcount(id) == 0;
+        let reference_count = self.object(id)?.refcount;
         // The main program is owned by the process; a `dlclose` of a `dlopen(NULL)` handle
-        // only drops the reference, as FreeBSD never unloads `obj_main`.
-        let run_fini = closed && !is_main && !object.fini_done;
-        let unload = closed && !is_main && !object.nodelete && !object.has_tls();
+        // only drops the reference, as FreeBSD never unloads `obj_main`. A raw-loaded object
+        // that never took a reference (test/entry glue) is still released on its close.
+        let doomed = closed && !is_main && reference_count <= 1;
         let retire_tls = closed && !is_main;
+        let mut fini = [None; MAX_OBJECTS];
+        if doomed {
+            let mut order = self.dag_order(id);
+            order.reverse();
+            let mut position = 0usize;
+            for member in order {
+                let doomed_member = self.object(member).is_some_and(|object| {
+                    object.refcount <= 1 && !object.main && !object.nodelete && !object.fini_done
+                });
+                if doomed_member && let Some(slot) = fini.get_mut(position) {
+                    *slot = Some(member);
+                    position = position.saturating_add(1);
+                }
+            }
+        }
+        let run_fini = fini.iter().flatten().any(|member| *member == id);
         Some(DlclosePlan {
             id,
             run_fini,
-            unload,
+            unload: doomed,
             retire_tls,
+            fini,
         })
     }
 
@@ -431,8 +457,9 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         if plan.retire_tls {
             release_tls_desc(plan.id);
         }
+        self.unref_dag(plan.id);
         if plan.unload {
-            let _ = self.unload_object(plan.id);
+            let _ = self.unload_dag(plan.id);
         }
     }
 
@@ -441,8 +468,8 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         let Some(plan) = self.dlclose_prepare(id) else {
             return -1;
         };
-        if plan.run_fini {
-            let _ = self.run_fini(id);
+        for member in plan.fini.into_iter().flatten() {
+            let _ = self.run_fini(member);
         }
         self.dlclose_finish(plan);
         self.error.clear();
@@ -518,7 +545,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// The live public `link_map` for `id`, or `None` for an invalid/closed handle.
     pub fn linkmap_for(&mut self, id: ObjId) -> Option<*mut LinkMap> {
         let object = self.object(id)?;
-        if object.dl_open && object.refcount == 0 {
+        if object.dl_open && self.dl_refcount(id) == 0 {
             return None;
         }
         self.sync_linkmap();
