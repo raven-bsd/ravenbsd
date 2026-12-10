@@ -11,6 +11,7 @@ case; no product code and no shared harness file is changed.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,6 +21,32 @@ sys.path.insert(0, str(ROOT / "tests/conformance/harness"))
 import runner  # noqa: E402
 
 _original_write_case = runner.write_case
+_original_run_step = runner.run_step
+
+GETTY = ROOT / "tests/conformance/posix-aio/getty.toml"
+BASE_INITFS = ROOT / "build/x86_64/initfs.img"
+OVERLAY = ROOT / "target/debug/raven-b70-overlay"
+
+
+def run_step_with_getty(label: str, argv: list[str], timeout: int):
+    code, output = _original_run_step(label, argv, timeout)
+    if label == "initfs" and code == 0:
+        patched = BASE_INITFS.with_suffix(".patched.img")
+        subprocess.run(
+            [
+                str(OVERLAY),
+                str(BASE_INITFS),
+                str(patched),
+                f"/etc/services.d/getty.toml={GETTY}:0644",
+            ],
+            cwd=str(ROOT),
+            check=True,
+        )
+        patched.replace(BASE_INITFS)
+    return code, output
+
+
+runner.run_step = run_step_with_getty
 
 
 def write_case_with_entropy(
