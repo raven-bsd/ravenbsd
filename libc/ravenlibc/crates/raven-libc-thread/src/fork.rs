@@ -44,10 +44,18 @@ static REG_RANK: [AtomicU8; REGISTRY_MAX] = [const { AtomicU8::new(0) }; REGISTR
 static REG_LEN: AtomicUsize = AtomicUsize::new(0);
 static REG_LOCK: AtomicBool = AtomicBool::new(false);
 
-/// The signal mask saved by [`fork_prepare`] and restored on both paths.
+/// The signal mask saved by the ordinary [`fork_prepare`] and restored by its epilogues.
+///
+/// The ordinary path holds the atfork handler-list lock from `fork_prepare` until its parent or
+/// child epilogue, so exactly one ordinary invocation is in flight and this slot belongs to it.
 static FORK_OLD_MASK: AtomicU64 = AtomicU64::new(0);
-/// Whether [`fork_prepare`] took the cooperative locks and the thread-list lock.
+/// Whether the ordinary [`fork_prepare`] took the cooperative locks and the thread-list lock.
 static FORK_MULTI: AtomicBool = AtomicBool::new(false);
+/// The signal mask saved by [`fork_prepare_raw`], restored by the raw parent and child epilogues.
+///
+/// The raw path never writes the two ordinary slots above: a `_Fork` overlapping an ordinary
+/// fork cannot clear its multi-thread flag or overwrite its saved mask (LC-27).
+static FORK_RAW_OLD_MASK: AtomicU64 = AtomicU64::new(0);
 
 fn registry_lock() {
     while REG_LOCK
@@ -235,12 +243,16 @@ fn fork_prepare_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
         atfork::run_prepare();
     }
     let old_mask = sigmask::block_app_sigs(kernel);
-    let multi = handlers && LIBC.threads() > 1;
-    FORK_OLD_MASK.store(old_mask, Ordering::Release);
-    FORK_MULTI.store(multi, Ordering::Release);
-    if multi {
-        take_locks(kernel);
-        list::lock(kernel);
+    if handlers {
+        let multi = LIBC.threads() > 1;
+        FORK_OLD_MASK.store(old_mask, Ordering::Release);
+        FORK_MULTI.store(multi, Ordering::Release);
+        if multi {
+            take_locks(kernel);
+            list::lock(kernel);
+        }
+    } else {
+        FORK_RAW_OLD_MASK.store(old_mask, Ordering::Release);
     }
 }
 
@@ -258,14 +270,16 @@ pub fn fork_parent_raw<K: ThreadKernel>(kernel: &K) {
 }
 
 fn fork_parent_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
-    if FORK_MULTI.load(Ordering::Acquire) {
-        list::unlock(kernel);
-        release_locks(kernel);
-    }
-    sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
     if handlers {
+        if FORK_MULTI.load(Ordering::Acquire) {
+            list::unlock(kernel);
+            release_locks(kernel);
+        }
+        sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
         atfork::run_after(false);
         atfork::unlock_handlers(kernel);
+    } else {
+        sigmask::restore_sigs(kernel, FORK_RAW_OLD_MASK.load(Ordering::Acquire));
     }
 }
 
@@ -308,6 +322,8 @@ fn fork_child_after_impl<K: ThreadKernel>(kernel: &K, handlers: bool) {
     if handlers {
         atfork::run_after(true);
         atfork::unlock_handlers(kernel);
+        sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
+    } else {
+        sigmask::restore_sigs(kernel, FORK_RAW_OLD_MASK.load(Ordering::Acquire));
     }
-    sigmask::restore_sigs(kernel, FORK_OLD_MASK.load(Ordering::Acquire));
 }
