@@ -236,8 +236,22 @@ fn same_message(stored: &[u8], expected: &[u8]) -> bool {
 }
 
 fn prepare(pointer: &[u8], maxmsg: i64, msgsize: i64) -> Option<c_int> {
+    conformance::emit(format_args!(
+        "CONFORM posix-mq note=prepare name={:?} begin",
+        core::str::from_utf8(pointer).unwrap_or("?")
+    ));
     reset(pointer);
-    expect_open(pointer, maxmsg, msgsize)
+    conformance::emit(format_args!(
+        "CONFORM posix-mq note=prepare name={:?} reset",
+        core::str::from_utf8(pointer).unwrap_or("?")
+    ));
+    let result = expect_open(pointer, maxmsg, msgsize);
+    conformance::emit(format_args!(
+        "CONFORM posix-mq note=prepare name={:?} open={:?}",
+        core::str::from_utf8(pointer).unwrap_or("?"),
+        result
+    ));
+    result
 }
 
 fn row_lifecycle(state: &mut State, pointer: &[u8]) {
