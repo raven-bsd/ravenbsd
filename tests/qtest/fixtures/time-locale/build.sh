@@ -19,14 +19,12 @@ case "$arch" in
         rustflags="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld"
         linker_script=$root/tests/libc/target/x86_64.ld
         linker_flavor=
-        fp_flags="-mno-sse -mno-mmx -msoft-float"
         ;;
     aarch64)
         target=aarch64-unknown-none-softfloat
         rustflags="-C relocation-model=static -C force-frame-pointers=yes -C link-arg=-T$root/userland/linker/aarch64.ld"
         linker_script=$root/userland/linker/aarch64.ld
         linker_flavor="-Wl,-m,aarch64linux"
-        fp_flags=-mgeneral-regs-only
         ;;
     *)
         echo "time-locale fixture: unsupported architecture $arch" >&2
@@ -65,7 +63,7 @@ fi
 
 "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" \
     -std=gnu11 -O1 -g0 -Wall -Wextra -Werror=implicit-function-declaration \
-    -D__ravenbsd__=1 -D__unix__=1 $fp_flags \
+    -D__ravenbsd__=1 -D__unix__=1 \
     -I "$root/libc/ravenlibc/tests/c" \
     -c "$root/tests/qtest/fixtures/time-locale/time-locale.c" \
     -o "$out/time-locale.o"
