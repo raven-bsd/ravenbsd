@@ -4,23 +4,59 @@
 //! The process time-zone cache and the POSIX `tzname`/`timezone`/`daylight` data symbols.
 //!
 //! `raven-libc-time` owns the TZif/POSIX parser and the reentrant cache; the shell reads
-//! `TZ`, reloads the cache and publishes the C globals. The shell is single-threaded until
-//! C57, so the cache and the three data symbols live in plain `static mut` storage.
+//! `TZ`, reloads the cache and publishes the C globals. One lock serialises the lazy load,
+//! `tzset`'s reload and every reader, so a conversion always sees one zone snapshot and no
+//! reload can replace the state under it (FreeBSD `contrib/tzcode/localtime.c`
+//! `localtime_tzset`/`tzset_unlocked`: the lock is taken around `tzset_unlocked` and the
+//! conversion, not only around the result buffer).
 
+use core::cell::UnsafeCell;
 use core::ffi::c_char;
 
 use raven_libc_time::TzCache;
+
+use crate::ffi::lock::SpinLock;
 
 use super::sys::ShellTime;
 
 /// The abbreviation used by `gmtime` and by a `strftime` on a gmtime result.
 static GMT_BYTES: [u8; 4] = *b"GMT\0";
 
-static mut CACHE: Option<TzCache> = None;
+/// The one process cache and the lock that guards every access to it.
+struct CacheCell {
+    lock: SpinLock,
+    cache: UnsafeCell<Option<TzCache>>,
+}
 
-fn cache() -> &'static mut TzCache {
-    // SAFETY: one process cache; the shell is single-threaded until C57.
-    unsafe { (&mut *(&raw mut CACHE)).get_or_insert_with(TzCache::new) }
+// SAFETY: `lock` is the only way to reach `cache`; every initialisation, reload and conversion
+// holds it for the whole access, so no two threads alias the `TzCache`.
+unsafe impl Sync for CacheCell {}
+
+static CACHE: CacheCell = CacheCell {
+    lock: SpinLock::new(),
+    cache: UnsafeCell::new(None),
+};
+
+/// Releases the cache lock on every return path, including a panic inside the closure.
+struct CacheGuard;
+
+impl Drop for CacheGuard {
+    fn drop(&mut self) {
+        CACHE.lock.release();
+    }
+}
+
+fn lock_cache() -> CacheGuard {
+    CACHE.lock.acquire();
+    CacheGuard
+}
+
+/// Run `f` with the initialised cache while holding the process cache lock.
+fn with_locked<R>(f: impl FnOnce(&mut TzCache) -> R) -> R {
+    let _guard = lock_cache();
+    // SAFETY: `_guard` holds the lock and no other reference to the cell escapes it.
+    let slot = unsafe { &mut *CACHE.cache.get() };
+    f(slot.get_or_insert_with(TzCache::new))
 }
 
 fn c_string(name: &[u8]) -> *mut c_char {
@@ -42,26 +78,29 @@ fn publish(cache: &TzCache) {
 
 /// Reload the cache unconditionally for `tzset`.
 pub(crate) fn reload() {
-    let tz = crate::stdlib::env_support::get(b"TZ");
-    let cache = cache();
-    cache.reload(&ShellTime, tz, 0);
-    publish(cache);
+    with_locked(|cache| {
+        let tz = crate::stdlib::env_support::get(b"TZ");
+        cache.reload(&ShellTime, tz, 0);
+        publish(cache);
+    });
 }
 
-/// Reload the cache when `TZ` changed since the last load.
-pub(crate) fn ensure() {
+/// Reload the cache when `TZ` changed since the last load. The caller holds the cache lock.
+fn ensure(cache: &mut TzCache) {
     let tz = crate::stdlib::env_support::get(b"TZ");
-    let cache = cache();
     if cache.needs_reload(tz, 0) {
         cache.reload(&ShellTime, tz, 0);
         publish(cache);
     }
 }
 
-/// Run `f` with the current cache after the lazy `TZ` check.
+/// Run `f` with the current cache after the lazy `TZ` check, holding the cache lock so a
+/// concurrent `tzset` cannot replace the zone while the conversion uses it.
 pub(crate) fn with_cache<R>(f: impl FnOnce(&TzCache) -> R) -> R {
-    ensure();
-    f(cache())
+    with_locked(|cache| {
+        ensure(cache);
+        f(cache)
+    })
 }
 
 /// The `tm_zone` pointer for the current zone and DST state.
