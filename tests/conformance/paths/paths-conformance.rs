@@ -36,6 +36,7 @@ const O_RDONLY: c_int = 0;
 const O_RDWR: c_int = 2;
 const O_CREAT: c_int = 0o100;
 const O_EXCL: c_int = 0o200;
+const O_DIRECTORY: c_int = 0x20000;
 
 const ENOENT: c_int = 2;
 const ELOOP: c_int = 62;
@@ -106,8 +107,21 @@ const _: () = assert!(core::mem::size_of::<Stat>() == 128);
 
 unsafe extern "C" {
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn mkdir(path: *const c_char, mode: u32) -> c_int;
+    fn mkdirat(dirfd: c_int, path: *const c_char, mode: u32) -> c_int;
+    fn fchmodat(dirfd: c_int, path: *const c_char, mode: u32, flags: c_int) -> c_int;
+    fn fchownat(dirfd: c_int, path: *const c_char, owner: u32, group: u32, flags: c_int)
+    -> c_int;
+    fn linkat(
+        olddirfd: c_int,
+        oldpath: *const c_char,
+        newdirfd: c_int,
+        newpath: *const c_char,
+        flags: c_int,
+    ) -> c_int;
+    fn symlinkat(target: *const c_char, dirfd: c_int, link: *const c_char) -> c_int;
     fn lstat(path: *const c_char, buffer: *mut Stat) -> c_int;
     fn rename(from: *const c_char, to: *const c_char) -> c_int;
     fn symlink(target: *const c_char, path: *const c_char) -> c_int;
@@ -360,6 +374,99 @@ fn row_rename_max(state: &mut State) {
     );
 }
 
+fn row_at_identity(state: &mut State) {
+    let mut dir = Cs::new();
+    dir.base(b"/tmp/paths/at-identity");
+    let made = make_dir(&mut dir);
+    // SAFETY: `dir.ptr()` is a NUL-terminated array owned by `dir`.
+    let fd = unsafe { open(dir.ptr(), O_RDONLY | O_DIRECTORY) };
+    let mut renamed = Cs::new();
+    renamed.base(b"/tmp/paths/at-identity-renamed");
+    // SAFETY: both pointers are NUL-terminated arrays owned by the builders.
+    let renamed_ok = unsafe { rename(dir.ptr(), renamed.ptr()) } == 0;
+
+    let mut child = Cs::new();
+    child.base(b"child");
+    // SAFETY: `fd` is the open directory and `child.ptr()` is NUL terminated.
+    let child_fd = unsafe { openat(fd, child.ptr(), O_CREAT | O_RDWR, MODE_FILE) };
+    let opened = child_fd >= 0;
+    if opened {
+        // SAFETY: `child_fd` is an open descriptor returned above.
+        let _ = unsafe { close(child_fd) };
+    }
+
+    // SAFETY: the descriptor and the NUL-terminated relative names are valid.
+    let chmod_ok = unsafe { fchmodat(fd, child.ptr(), 0o600, 0) } == 0;
+    // ID_NO_CHANGE: the ownership is unchanged but the call must still reach the held directory.
+    // SAFETY: same contract as `fchmodat`.
+    let chown_ok = unsafe { fchownat(fd, child.ptr(), u32::MAX, u32::MAX, 0) } == 0;
+
+    let mut sub = Cs::new();
+    sub.base(b"sub");
+    // SAFETY: `fd` is the open directory and `sub.ptr()` is NUL terminated.
+    let mkdir_ok = unsafe { mkdirat(fd, sub.ptr(), MODE_DIR) } == 0;
+
+    let mut link = Cs::new();
+    link.base(b"link");
+    // SAFETY: the literal target and the NUL-terminated link name outlive the call.
+    let symlink_ok = unsafe { symlinkat(b"child\0".as_ptr().cast(), fd, link.ptr()) } == 0;
+
+    let mut hard = Cs::new();
+    hard.base(b"hard");
+    // SAFETY: both relative names and the directory descriptor are valid.
+    let linkat_ok = unsafe { linkat(fd, child.ptr(), fd, hard.ptr(), 0) } == 0;
+
+    // The absolute form must ignore an unusable descriptor.
+    let mut absolute = Cs::new();
+    absolute.base(b"/tmp/paths/at-identity-renamed/child");
+    // SAFETY: `absolute.ptr()` is NUL terminated; `-1` must be ignored for an absolute path.
+    let absolute_fd = unsafe { openat(-1, absolute.ptr(), O_RDONLY) };
+    let absolute_ok = absolute_fd >= 0;
+    if absolute_ok {
+        // SAFETY: `absolute_fd` is an open descriptor returned above.
+        let _ = unsafe { close(absolute_fd) };
+    }
+
+    let mut child_abs = Cs::new();
+    child_abs.base(b"/tmp/paths/at-identity-renamed/child");
+    let child_exists = lstat_path(&mut child_abs).is_some();
+    let mut sub_abs = Cs::new();
+    sub_abs.base(b"/tmp/paths/at-identity-renamed/sub");
+    let sub_exists = lstat_path(&mut sub_abs).is_some();
+    let mut link_abs = Cs::new();
+    link_abs.base(b"/tmp/paths/at-identity-renamed/link");
+    let link_exists = lstat_path(&mut link_abs).is_some();
+    let mut hard_abs = Cs::new();
+    hard_abs.base(b"/tmp/paths/at-identity-renamed/hard");
+    let hard_exists = lstat_path(&mut hard_abs).is_some();
+
+    if fd >= 0 {
+        // SAFETY: `fd` is an open descriptor returned above.
+        let _ = unsafe { close(fd) };
+    }
+    state.check(
+        "at-identity",
+        made
+            && fd >= 0
+            && renamed_ok
+            && opened
+            && chmod_ok
+            && chown_ok
+            && mkdir_ok
+            && symlink_ok
+            && linkat_ok
+            && absolute_ok
+            && child_exists
+            && sub_exists
+            && link_exists
+            && hard_exists,
+        format_args!(
+            "made={made} fd={fd} renamed={renamed_ok} opened={opened} chmod={chmod_ok} chown={chown_ok} mkdir={mkdir_ok} symlink={symlink_ok} link={linkat_ok} absolute={absolute_ok} child={child_exists} sub={sub_exists} link={link_exists} hard={hard_exists} errno={}",
+            errno()
+        ),
+    );
+}
+
 fn row_component_limit(state: &mut State) {
     let mut max = Cs::new();
     max.base(b"/tmp/paths");
@@ -445,6 +552,7 @@ fn run_normal(prepared: bool) -> i32 {
     max_widths[15] = 244;
     row_levels(&mut state, "long-path-max", b'q', &max_widths);
     row_rename_max(&mut state);
+    row_at_identity(&mut state);
     row_component_limit(&mut state);
     row_symlink_suffix(&mut state);
     row_absolute_symlink(&mut state);
