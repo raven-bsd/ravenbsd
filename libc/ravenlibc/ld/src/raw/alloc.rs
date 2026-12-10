@@ -50,23 +50,15 @@ fn unlock() {
 }
 
 fn round_up(value: usize, align: usize) -> Option<usize> {
-    value.checked_add(align - 1).map(|value| value & !(align - 1))
+    value
+        .checked_add(align - 1)
+        .map(|value| value & !(align - 1))
 }
 
 fn map_chunk(len: usize) -> *mut u8 {
     // SAFETY: the arguments are the anonymous RW `MAP` form; the kernel validates the length
     // and picks a free address because `addr` is a zero hint and `MAP_FIXED` is clear.
-    let address = unsafe {
-        sys::syscall6(
-            sys::MAP,
-            SELF,
-            NONE,
-            0,
-            0,
-            len,
-            PROT_READ | PROT_WRITE,
-        )
-    };
+    let address = unsafe { sys::syscall6(sys::MAP, SELF, NONE, 0, 0, len, PROT_READ | PROT_WRITE) };
     if address <= 0 {
         core::ptr::null_mut()
     } else {
@@ -93,10 +85,7 @@ unsafe impl GlobalAlloc for LdGlobalAlloc {
                 return core::ptr::null_mut();
             }
         };
-        if start
-            .checked_add(size)
-            .is_some_and(|end| end <= capacity)
-        {
+        if start.checked_add(size).is_some_and(|end| end <= capacity) {
             USED.store(start + size, Ordering::Relaxed);
             let base = BASE.load(Ordering::Relaxed);
             unlock();
