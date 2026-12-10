@@ -34,10 +34,8 @@ pub(crate) unsafe extern "C" fn strtod_l_body(
     let decimal = unsafe { crate::locale::nl_langinfo_l_impl(RADIXCHAR, locale) };
     // SAFETY: `nl_langinfo` returns a NUL-terminated string that lives with the installed data.
     let decimal = unsafe { crate::ffi::cstr::slice(decimal) };
-    let _ = decimal;
-    // Mutation: the pre-fix parser always used the C decimal point.
     let numeric = NumericLocale {
-        decimal_point: b".",
+        decimal_point: decimal,
     };
     let mut context = DtoaCtx::new();
     match dtoa_strtod(&mut context, bytes, &numeric, Rounding::Nearest) {
