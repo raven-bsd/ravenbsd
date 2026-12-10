@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S995 probe. It links the staged ravenlibc and drives the public pthread
+# cancellation and join contracts on the target kernel.
+
+[workspace]
+
+[package]
+name = "raven-s995-pthread-cancel"
+version = "0.1.0"
+description = "S995 target probe: pthread_cancel wakes a blocked join and keeps the target joinable."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "raven-s995-pthread-cancel"
+path = "src/main.rs"
+test = false

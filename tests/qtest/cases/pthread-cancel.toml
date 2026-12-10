@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S995: a joiner blocked in pthread_join is cancelled through THREAD_KICK. The join must
+# wake, run the joiner's cleanup handler and return PTHREAD_CANCELED, while the join target
+# stays joinable and is reaped normally afterwards.
+
+name = "pthread-cancel"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/cases/pthread-cancel/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# S805/K156: a static libc probe needs a qualified entropy source under TCG so every service
+# exec can build a qualified AT_RANDOM; the one QEMU CPU model that provides RDRAND is `max`.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s995: start$'
+
+[[expect]]
+regex = '^s995: create ok$'
+
+[[expect]]
+regex = '^s995: cancel accepted ok$'
+
+[[expect]]
+regex = '^s995: cancelled join returned ok$'
+
+[[expect]]
+regex = '^s995: cancel result ok$'
+
+[[expect]]
+regex = '^s995: cleanup ran ok$'
+
+[[expect]]
+regex = '^s995: joiner did not return ok$'
+
+[[expect]]
+regex = '^s995: target rejoined ok$'
+
+[[expect]]
+regex = '^s995: target result ok$'
+
+[[expect]]
+regex = '^s995: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s995: .*FAIL'
