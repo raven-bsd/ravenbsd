@@ -26,6 +26,23 @@ fn entry(owner: u64, kind: i16, start: u64, end: u64) -> Entry {
 }
 
 #[test]
+fn flock_timeout_reads_the_relative_nanoseconds() {
+    assert_eq!(
+        flock_timeout(FLOCKW, &lock(WRLCK, 5, 0, SEEK_SET)),
+        Ok(None)
+    );
+    assert_eq!(
+        flock_timeout(FLOCKWT, &lock(WRLCK, 0, 0, SEEK_SET)),
+        Ok(None)
+    );
+    assert_eq!(
+        flock_timeout(FLOCKWT, &lock(WRLCK, 5, 0, SEEK_SET)),
+        Ok(Some(5))
+    );
+    assert!(flock_timeout(FLOCKWT, &lock(WRLCK, -1, 0, SEEK_SET)).is_err());
+}
+
+#[test]
 fn resolves_set_end_and_open_ended_ranges() {
     assert_eq!(
         resolve_range(&lock(WRLCK, 10, 5, SEEK_SET), 100).expect("set"),

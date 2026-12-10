@@ -14,6 +14,7 @@
 //! below keep the donor's order and values.
 
 use raven_libc_abi::errno::Errno;
+use raven_libc_abi::signal::{SIGEV_NONE, SIGEV_SIGNAL};
 
 use crate::consts::{EINVAL, ENAMETOOLONG, NAME_MAX};
 
@@ -73,6 +74,29 @@ pub const fn validate_flags(flags: i64) -> Result<(), Errno> {
         Ok(())
     } else {
         Err(EINVAL)
+    }
+}
+
+/// Validate the `sigev_notify`/`sigev_signo` of an `mq_notify` registration.
+///
+/// FreeBSD `sys/kern/uipc_mqueue.c::kern_kmq_notify` accepts `SIGEV_SIGNAL`,
+/// `SIGEV_THREAD_ID` and `SIGEV_NONE`. Raven's procd path delivers a process-directed signal
+/// with the registration's value, so `SIGEV_THREAD_ID` would silently target the process
+/// instead of the requested thread: it is refused explicitly rather than misdelivered.
+///
+/// # Errors
+/// `EINVAL` for an undefined notify mode or an invalid signal number.
+pub const fn validate_notify(notify: i32, signo: i32) -> Result<(), Errno> {
+    match notify {
+        SIGEV_NONE => Ok(()),
+        SIGEV_SIGNAL => {
+            if signo >= 1 && signo <= 64 && !(signo >= 32 && signo <= 34) {
+                Ok(())
+            } else {
+                Err(EINVAL)
+            }
+        }
+        _ => Err(EINVAL),
     }
 }
 

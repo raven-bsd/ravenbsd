@@ -21,7 +21,8 @@
 #![no_std]
 #![no_main]
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "../harness/conformance.rs"]
 mod conformance;
@@ -46,6 +47,16 @@ const ETIMEDOUT: c_int = 60;
 
 const CLOCK_REALTIME: c_int = 0;
 const MQ_PRIO_MAX: u32 = 32;
+const SIGUSR1: c_int = 30;
+const SIGEV_NONE: c_int = 0;
+const SIGEV_SIGNAL: c_int = 1;
+const EBUSY: c_int = 16;
+
+static NOTIFIED: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn on_usr1(_signal: c_int) {
+    NOTIFIED.store(1, Ordering::Release);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -86,6 +97,28 @@ struct Timespec {
     tv_nsec: i64,
 }
 
+/// The 64-byte `struct sigevent`: one `sigval`, then `sigev_signo` and `sigev_notify` in the
+/// second word, then reserved words.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sigevent {
+    value: u64,
+    signo: c_int,
+    notify: c_int,
+    padding: [u64; 6],
+}
+
+impl Sigevent {
+    const fn new(notify: c_int, signo: c_int, value: u64) -> Self {
+        Self {
+            value,
+            signo,
+            notify,
+            padding: [0; 6],
+        }
+    }
+}
+
 unsafe extern "C" {
     fn mq_open(name: *const c_char, flags: c_int, mode: u32, attr: *const MqAttr) -> c_int;
     fn mq_close(mqd: c_int) -> c_int;
@@ -108,6 +141,8 @@ unsafe extern "C" {
         timeout: *const Timespec,
     ) -> isize;
     fn mq_unlink(name: *const c_char) -> c_int;
+    fn mq_notify(mqd: c_int, notification: *const Sigevent) -> c_int;
+    fn signal(signal: c_int, handler: usize) -> usize;
     fn __errno_location() -> *mut c_int;
     fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
     fn fork() -> c_int;
@@ -173,6 +208,8 @@ const NAME_FULL: &[u8] = b"/s965mq-full\0";
 const NAME_TIMEOUT: &[u8] = b"/s965mq-timeout\0";
 const NAME_UNLINK: &[u8] = b"/s965mq-unlink\0";
 const NAME_PROCESS: &[u8] = b"/s965mq-process\0";
+const NAME_SAME: &[u8] = b"/s977mq-same\0";
+const NAME_NOTIFY: &[u8] = b"/s977mq-notify\0";
 const NAME_MUT_PRIORITY: &[u8] = b"/s965mq-mut-priority\0";
 const NAME_MUT_FULL: &[u8] = b"/s965mq-mut-full\0";
 
@@ -705,21 +742,166 @@ fn row_two_process(state: &mut State, pointer: &[u8]) {
     let _ = unlink_name(pointer);
 }
 
+fn row_same_process(state: &mut State, pointer: &[u8]) {
+    let Some(first) = prepare(pointer, 2, 16) else {
+        state.check(
+            "same-process-opens",
+            false,
+            format_args!("open failed errno={}", errno()),
+        );
+        return;
+    };
+    let second = open_flags(pointer, O_RDWR);
+    let sent = send_text(first, b"same", 6);
+    let mut attr = MqAttr::zero();
+    let getattr = if second >= 0 {
+        // SAFETY: `attr` is a live writable record.
+        unsafe { mq_getattr(second, &mut attr) }
+    } else {
+        -1
+    };
+    let mut buffer = [0u8; 16];
+    let mut priority = 0u32;
+    let received = if second >= 0 {
+        receive_text(second, &mut buffer, &mut priority)
+    } else {
+        -1
+    };
+    state.check(
+        "same-process-opens",
+        first >= 0
+            && second >= 0
+            && sent == 0
+            && getattr == 0
+            && attr.mq_curmsgs == 1
+            && received == 4
+            && priority == 6
+            && same_message(&buffer[..4], b"same"),
+        format_args!(
+            "first={} second={} sent={} getattr={} cur={} received={}/{}",
+            first, second, sent, getattr, attr.mq_curmsgs, received, priority
+        ),
+    );
+    close(second);
+    close(first);
+    let _ = unlink_name(pointer);
+}
+
+fn row_notify(state: &mut State, pointer: &[u8]) {
+    let Some(mqd) = prepare(pointer, 2, 16) else {
+        state.check("notify", false, format_args!("open failed errno={}", errno()));
+        return;
+    };
+    NOTIFIED.store(0, Ordering::Release);
+    // SAFETY: the handler has the C `signal` signature; the probe restores the old one below.
+    let old = unsafe { signal(SIGUSR1, on_usr1 as *const () as usize) };
+    let event = Sigevent::new(SIGEV_SIGNAL, SIGUSR1, 0x51);
+    // SAFETY: `event` is a live readable record.
+    let registered = unsafe { mq_notify(mqd, &event) };
+    // A second registration while this one is active is EBUSY.
+    // SAFETY: `event` is a live readable record.
+    let second = unsafe { mq_notify(mqd, &event) };
+    let second_errno = if second < 0 { errno() } else { 0 };
+    let sent = send_text(mqd, b"note", 4);
+    let mut waited = 0usize;
+    while NOTIFIED.load(Ordering::Acquire) == 0 && waited < 200 {
+        let delay = Timespec {
+            tv_sec: 0,
+            tv_nsec: 5_000_000,
+        };
+        // SAFETY: `delay` is a live readable record; no remainder is requested.
+        unsafe {
+            nanosleep(&delay, core::ptr::null_mut());
+        }
+        waited += 1;
+    }
+    let delivered = NOTIFIED.load(Ordering::Acquire);
+    let mut buffer = [0u8; 16];
+    let mut priority = 0u32;
+    let _ = receive_text(mqd, &mut buffer, &mut priority);
+    NOTIFIED.store(0, Ordering::Release);
+    // `SIGEV_NONE` consumes a registration without a signal.
+    let none = Sigevent::new(SIGEV_NONE, 0, 0);
+    // SAFETY: `none` is a live readable record.
+    let registered_none = unsafe { mq_notify(mqd, &none) };
+    let sent_none = send_text(mqd, b"none", 4);
+    let none_delay = Timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
+    };
+    // SAFETY: `none_delay` is a live readable record; no remainder is requested.
+    unsafe {
+        nanosleep(&none_delay, core::ptr::null_mut());
+    }
+    let none_delivered = NOTIFIED.load(Ordering::Acquire);
+    let _ = receive_text(mqd, &mut buffer, &mut priority);
+    // SAFETY: a null notification deregisters; `old` restores the previous disposition.
+    unsafe {
+        let _ = mq_notify(mqd, core::ptr::null());
+        let _ = signal(SIGUSR1, old);
+    }
+    state.check(
+        "notify",
+        registered == 0
+            && second < 0
+            && second_errno == EBUSY
+            && sent == 0
+            && delivered == 1
+            && registered_none == 0
+            && sent_none == 0
+            && none_delivered == 0,
+        format_args!(
+            "registered={} second={}/{} sent={} delivered={} none_reg={} none_sent={} none_delivered={}",
+            registered,
+            second,
+            second_errno,
+            sent,
+            delivered,
+            registered_none,
+            sent_none,
+            none_delivered
+        ),
+    );
+    close(mqd);
+    let _ = unlink_name(pointer);
+}
+
+fn step(name: &str) {
+    conformance::emit(format_args!("CONFORM {TOPIC} step={name}\n"));
+}
+
 fn run_normal() -> i32 {
     let mut state = State::begin(TOPIC);
+    step("open-create");
     row_lifecycle(&mut state, NAME_CREATE);
+    step("attr-defaults");
     row_defaults(&mut state, NAME_DEFAULT);
+    step("open-excl");
     row_open_excl(&mut state, NAME_EXCL);
+    step("open-missing");
     row_open_missing(&mut state, NAME_MISSING);
+    step("name-invalid");
     row_name_invalid(&mut state);
+    step("attr-limits");
     row_attr_limits(&mut state);
+    step("msgsize");
     row_size_and_priority_limits(&mut state, NAME_CREATE);
+    step("priority-order");
     row_priority(&mut state, NAME_PRIORITY, false);
+    step("full-queue");
     row_full(&mut state, NAME_FULL, false);
+    step("timeout");
     row_timeout(&mut state, NAME_TIMEOUT);
+    step("unlink");
     row_unlink(&mut state, NAME_UNLINK);
+    step("bad-descriptor");
     row_bad_descriptor(&mut state);
+    step("two-process");
     row_two_process(&mut state, NAME_PROCESS);
+    step("same-process-opens");
+    row_same_process(&mut state, NAME_SAME);
+    step("notify");
+    row_notify(&mut state, NAME_NOTIFY);
     state.finish()
 }
 

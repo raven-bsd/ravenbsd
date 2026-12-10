@@ -29,6 +29,10 @@ the release initfs, and runs it under QEMU.
 - `bad-descriptor` - an unknown `mqd_t` is `EBADF` on getattr/send/close.
 - `two-process` - a forked producer sends to a queue opened separately in the parent; the
   blocked parent receives the exact bytes and priority after the child writes.
+- `same-process-opens` - two open descriptions of one queue in one process see the same
+  `mq_curmsgs` and the message sent through one is received through the other.
+- `notify` - a `SIGEV_SIGNAL` registration is exclusive (`EBUSY`), fires once on the enqueue,
+  and a `SIGEV_NONE` registration consumes the transition without a signal.
 
 ## Mutations
 

@@ -2,6 +2,20 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 use super::*;
 
+use raven_libc_abi::signal::{SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD_ID};
+
+#[test]
+fn notify_accepts_none_and_a_valid_signal_and_refuses_the_rest() {
+    assert!(validate_notify(SIGEV_NONE, 0).is_ok());
+    assert!(validate_notify(SIGEV_SIGNAL, 30).is_ok());
+    assert!(validate_notify(SIGEV_SIGNAL, 64).is_ok());
+    assert_eq!(validate_notify(SIGEV_SIGNAL, 0), Err(EINVAL));
+    assert_eq!(validate_notify(SIGEV_SIGNAL, 65), Err(EINVAL));
+    assert_eq!(validate_notify(SIGEV_SIGNAL, 32), Err(EINVAL));
+    assert_eq!(validate_notify(SIGEV_THREAD_ID, 30), Err(EINVAL));
+    assert_eq!(validate_notify(99, 30), Err(EINVAL));
+}
+
 #[test]
 fn valid_names_are_accepted() {
     assert!(validate_name(b"/work").is_ok());
