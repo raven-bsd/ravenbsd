@@ -95,6 +95,7 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     serial.write_bytes(b"")
     argv = [
         "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-smp", "4",
+        "-cpu", "qemu64,+rdrand",
         "-serial", f"file:{serial}", "-display", "none", "-monitor", "none",
         "-no-reboot",
         "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
