@@ -32,7 +32,9 @@ use crate::fd::table::{FD_CLOEXEC, FdTable};
 use crate::fd::{DEFAULT_HARD_NOFILE, DEFAULT_SOFT_NOFILE};
 use crate::lock::{Lock, NoLock, guard};
 use crate::path::cwd::Cwd;
-use crate::path::resolve::{DEFAULT_LIMITS, Limits, Resolved, file_path, resolve};
+use crate::path::resolve::{
+    DEFAULT_LIMITS, Limits, Resolved, file_path, resolve, resolve_components,
+};
 use crate::path::special::{special_fd, target_fd};
 use crate::stat::StatSource;
 use crate::xlat;
@@ -1552,10 +1554,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `chmod` through `OP_CHMOD` on the root handle.
     pub fn chmod(&self, path: &[u8], mode: u32) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         self.chmod_absolute(&resolved.abs, mode)
     }
 
@@ -1589,6 +1588,16 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         })
     }
 
+    /// Resolve a path relative to the cwd for a filesystem request.
+    ///
+    /// The assembled name keeps `..` components so the filesystem resolves them in order
+    /// (`namei`): an intermediate name must exist and a symbolic link is followed before its
+    /// parent step is applied.
+    fn resolve_path(&self, path: &[u8], empty_ok: bool) -> Result<Resolved, Errno> {
+        resolve_components(&self.cwd.get(), path, empty_ok, &self.limits)
+            .map_err(crate::path::path_errno)
+    }
+
     /// Resolve a path relative to `dirfd` (or the cwd) for the `*at` calls.
     ///
     /// An absolute path ignores `dirfd`, as POSIX requires; the descriptor is not even looked
@@ -1596,13 +1605,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// rename keeps the call inside the same directory.
     pub(crate) fn resolve_at(&self, dirfd: i32, path: &[u8]) -> Result<Resolved, Errno> {
         if path.starts_with(b"/") || dirfd == fcntl::AT_FDCWD {
-            return self
-                .cwd
-                .resolve(path, false, &self.limits)
-                .map_err(crate::path::path_errno);
+            return self.resolve_path(path, false);
         }
         let base = self.base_for(dirfd)?;
-        resolve(&base, path, false, &self.limits).map_err(crate::path::path_errno)
+        resolve_components(&base, path, false, &self.limits).map_err(crate::path::path_errno)
     }
 
     /// Resolve a path relative to `dirfd` and return only its absolute form.
@@ -1612,10 +1618,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `chown` through `OP_CHOWN` on the root handle.
     pub fn chown(&self, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         // See `chmod`: the pty slave node metadata is server-owned and read-only. OpenSSH's
         // `pty_setowner` treats `EROFS` on a root-owned tty as "warn and continue".
         if pty_slave_wire(&resolved.abs).is_some() {
@@ -1665,10 +1668,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `lchown` through `OP_LCHOWN` on the root handle.
     pub fn lchown(&self, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, true, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, true)?;
         self.root_call(Call::Lchown {
             uid,
             gid,
@@ -1709,10 +1709,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `utime` through `OP_UTIMENS`; `None` omits that timestamp.
     pub fn utime(&self, path: &[u8], atime: Option<i64>, mtime: Option<i64>) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         self.root_call(Call::Utimens {
             path: &resolved.abs,
             atime: atime.map_or(SetTime::Omit, SetTime::Set),
@@ -1922,10 +1919,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `mkdir`.
     pub fn mkdir(&self, path: &[u8], mode: u32) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         self.mkdir_absolute(&resolved.abs, mode)
     }
 
@@ -1943,10 +1937,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `rmdir`.
     pub fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         self.root_call(Call::Rmdir {
             path: &resolved.abs,
         })
@@ -1954,10 +1945,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `unlink`: a trailing slash is `EISDIR` (Linux) before the server is asked.
     pub fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         if resolved.must_be_dir {
             return Err(Errno::EISDIR);
         }
@@ -2066,14 +2054,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// Both names resolve against the cwd; the server decides whether the final component of
     /// `old` is followed (FreeBSD `kern_linkat` passes `AT_SYMLINK_FOLLOW` for `link`).
     pub fn link(&self, old: &[u8], new: &[u8]) -> Result<(), Errno> {
-        let old = self
-            .cwd
-            .resolve(old, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
-        let new = self
-            .cwd
-            .resolve(new, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let old = self.resolve_path(old, false)?;
+        let new = self.resolve_path(new, false)?;
         self.root_call(Call::Link {
             path: &new.abs,
             target: &old.abs,
@@ -2106,10 +2088,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `symlink`.
     pub fn symlink(&self, target: &[u8], link: &[u8]) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(link, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(link, false)?;
         self.symlink_absolute(target, &resolved.abs)
     }
 
@@ -2128,10 +2107,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `readlink`.
     pub fn readlink(&self, path: &[u8], buf: &mut [u8]) -> Result<usize, Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         let mut request = [0u8; raven_proto_fs::CALL_HEADER_LEN + 2 + raven_proto_fs::MAX_PATH];
         let encoded = CallRequest::new(Call::Readlink {
             path: &resolved.abs,
@@ -2171,10 +2147,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `chdir`: resolve, verify with an `O_DIRECTORY` open, then store.
     pub fn chdir(&self, path: &[u8]) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(path, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(path, false)?;
         let fd = self.open(
             &resolved.abs,
             (fcntl::O_RDONLY | fcntl::O_DIRECTORY) as u32,
@@ -2235,10 +2208,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `mount(source, target, fstype, flags, data)`: `source` becomes `fstype + ":"`.
     pub fn mount(&self, source: &[u8], target: &[u8], fstype: &[u8]) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(target, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(target, false)?;
         let mut scheme = Vec::with_capacity(fstype.len() + 1);
         scheme.extend_from_slice(fstype);
         scheme.push(b':');
@@ -2255,10 +2225,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `umount`.
     pub fn umount(&self, target: &[u8]) -> Result<(), Errno> {
-        let resolved = self
-            .cwd
-            .resolve(target, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_path(target, false)?;
         self.root_call(Call::Umount {
             path: &resolved.abs,
         })

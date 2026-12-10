@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The lexical resolver of doc 11 section 3.4 (algorithm 5a-5f).
+//! Path resolution of doc 11 section 3.4 (algorithm 5a-5f).
+//!
+//! [`resolve`] is the lexical helper used to canonicalise the inherited `PWD` value and to test
+//! the working-directory cell. A filesystem request uses [`resolve_components`]: it assembles the
+//! absolute name but leaves `..` in place, so the server walks the components in order, checks
+//! intermediate names and follows symlinks before applying a parent step (FreeBSD `namei`).
 
 use alloc::vec::Vec;
 
@@ -50,22 +55,50 @@ pub struct Resolved {
     pub must_be_dir: bool,
 }
 
-/// Resolve `path` against the absolute `base`.
+/// Resolve `path` against the absolute `base`, collapsing `.` and `..` lexically.
 ///
 /// An empty path is `ENOENT` unless `empty_ok` (`AT_EMPTY_PATH`), in which case the base itself is
 /// returned. Absolute paths ignore the base. `..` at the root stays at the root, which is the
 /// POSIX rule and keeps `/..` a directory.
+///
+/// This is the lexical working-directory helper (`PWD`). A pathname service must call
+/// [`resolve_components`] instead so the filesystem sees `..` and resolves it in order.
 pub fn resolve(
     base: &[u8],
     path: &[u8],
     empty_ok: bool,
     limits: &Limits,
 ) -> Result<Resolved, PathReason> {
+    resolve_with(base, path, empty_ok, limits, false)
+}
+
+/// Resolve `path` against the absolute `base`, preserving every `..` component.
+///
+/// The assembled absolute name is handed to the filesystem unchanged (apart from `.` and empty
+/// components), so a missing intermediate name is reported before a parent step and a symlink is
+/// followed before `..` is applied. `..` at the root is dropped because the root's parent is the
+/// root itself.
+pub fn resolve_components(
+    base: &[u8],
+    path: &[u8],
+    empty_ok: bool,
+    limits: &Limits,
+) -> Result<Resolved, PathReason> {
+    resolve_with(base, path, empty_ok, limits, true)
+}
+
+fn resolve_with(
+    base: &[u8],
+    path: &[u8],
+    empty_ok: bool,
+    limits: &Limits,
+    preserve_dotdot: bool,
+) -> Result<Resolved, PathReason> {
     if path.is_empty() {
         if !empty_ok {
             return Err(PathReason::Empty);
         }
-        let abs = normalize_absolute(base, limits)?;
+        let abs = normalize_absolute(base, limits, preserve_dotdot)?;
         return Ok(Resolved {
             abs,
             must_be_dir: true,
@@ -97,6 +130,17 @@ pub fn resolve(
     for component in path.split(|&byte| byte == b'/') {
         match component {
             b"" | b"." => {}
+            b".." if preserve_dotdot => {
+                // The root's parent is the root. Leave every other `..` for the filesystem:
+                // the preceding component may not exist, or may be a symbolic link whose
+                // target decides the real parent directory.
+                if absolute.len() > 1 {
+                    if !absolute.ends_with(b"/") {
+                        absolute.push(b'/');
+                    }
+                    absolute.extend_from_slice(b"..");
+                }
+            }
             b".." => {
                 if absolute.len() > 1 {
                     if absolute.ends_with(b"/") {
@@ -141,8 +185,12 @@ pub fn resolve(
     })
 }
 
-fn normalize_absolute(base: &[u8], limits: &Limits) -> Result<Vec<u8>, PathReason> {
-    let resolved = resolve(b"/", base, false, limits)?;
+fn normalize_absolute(
+    base: &[u8],
+    limits: &Limits,
+    preserve_dotdot: bool,
+) -> Result<Vec<u8>, PathReason> {
+    let resolved = resolve_with(b"/", base, false, limits, preserve_dotdot)?;
     if resolved.abs.len() > limits.transport_max {
         return Err(PathReason::TooLong);
     }

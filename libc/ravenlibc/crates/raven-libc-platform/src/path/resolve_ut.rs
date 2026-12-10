@@ -6,7 +6,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::path::resolve::{DEFAULT_LIMITS, Limits, PathReason, file_path, resolve};
+use crate::path::resolve::{
+    DEFAULT_LIMITS, Limits, PathReason, file_path, resolve, resolve_components,
+};
 use crate::path::special::{SpecialName, special_fd, target_fd};
 
 const OK: &[(&str, &str, bool, &str, bool)] = &[
@@ -151,6 +153,19 @@ fn dotdot_is_not_collapsed_before_filesystem_resolution() {
         ),
         Err(Errno::ENOENT)
     );
+
+    // The filesystem receives the components in order. `link/..` keeps the symlink name so the
+    // server can follow it before taking its parent; `..` at the root is already the root.
+    let resolved = resolve_components(b"/work", b"missing/../present", false, &DEFAULT_LIMITS)
+        .expect("relative path");
+    assert_eq!(resolved.abs, b"/work/missing/../present");
+    assert!(!resolved.must_be_dir);
+    let resolved =
+        resolve_components(b"/work", b"link/..", false, &DEFAULT_LIMITS).expect("parent step");
+    assert_eq!(resolved.abs, b"/work/link/..");
+    assert!(resolved.must_be_dir);
+    let resolved = resolve_components(b"/", b"/../x", false, &DEFAULT_LIMITS).expect("root parent");
+    assert_eq!(resolved.abs, b"/x");
 }
 
 #[test]
