@@ -6,8 +6,8 @@
 //! Anonymous private mappings pass `Handle::NONE`; anonymous shared mappings create a memory
 //! object first; a file mapping asks the owning VFS server for a pager-backed `MemObject` and
 //! maps the attached handle. `MAP_FIXED` uses `map::REPLACE` when PG-13 exists; today it unmaps
-//! the target range and maps again, which is not atomic (documented deviation). `mlock*` is an
-//! accepted no-op: pages are never pinned.
+//! the target range and maps again, which is not atomic (documented deviation). `mlock*` has no
+//! page-wiring backend and reports `ENOTSUP` instead of a false success.
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, map, prot};
@@ -209,7 +209,8 @@ pub fn madvise<B: SysBackend, L: Lock>(
     }
 }
 
-/// `mlock`: accepted, no-op (documented).
+/// `mlock`: the kernel has no page-wiring backend, so the request fails rather than claiming
+/// residency it cannot provide.
 pub fn mlock<B: SysBackend, L: Lock>(
     _platform: &Platform<B, L>,
     addr: usize,
@@ -218,10 +219,10 @@ pub fn mlock<B: SysBackend, L: Lock>(
     if len == 0 || !addr.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
     }
-    Ok(())
+    Err(Errno::ENOTSUP)
 }
 
-/// `munlock`: accepted, no-op.
+/// `munlock`: nothing can be wired, so unlocking is unsupported as well.
 pub fn munlock<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     addr: usize,
@@ -230,17 +231,17 @@ pub fn munlock<B: SysBackend, L: Lock>(
     mlock(platform, addr, len)
 }
 
-/// `mlockall`: accepted, no-op.
+/// `mlockall`: `MCL_CURRENT`/`MCL_FUTURE` cannot be honoured without page wiring.
 pub fn mlockall<B: SysBackend, L: Lock>(
     _platform: &Platform<B, L>,
     _flags: i32,
 ) -> Result<(), Errno> {
-    Ok(())
+    Err(Errno::ENOTSUP)
 }
 
-/// `munlockall`: accepted, no-op.
+/// `munlockall`: unsupported because no lock was ever established.
 pub fn munlockall<B: SysBackend, L: Lock>(_platform: &Platform<B, L>) -> Result<(), Errno> {
-    Ok(())
+    Err(Errno::ENOTSUP)
 }
 
 /// `brk`/`sbrk`: class B, `ENOSYS`; malloc uses `MAP`.
