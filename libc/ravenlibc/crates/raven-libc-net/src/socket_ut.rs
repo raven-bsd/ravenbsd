@@ -15,8 +15,9 @@ use crate::fake::{FakeNetd, WireLog};
 use crate::unix::{UnixBackend, UnixRecv};
 use raven_libc_abi::socket::{
     AF_INET, AF_INET6, AF_ROUTE, AF_UNIX, MSG_CTRUNC, MSG_NOSIGNAL, MSG_OOB, MSG_TRUNC, PF_ROUTE,
-    SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE,
-    SOCK_DGRAM, SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
+    SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_LINGER, SO_PROTOCOL, SO_RCVBUF,
+    SO_RCVTIMEO, SO_REUSEPORT, SO_TYPE, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM,
+    SOL_SOCKET,
 };
 use raven_libc_platform::Handle;
 use raven_libc_platform::fd::{InheritedSocket, SocketEndpoint, SocketMeta};
@@ -703,6 +704,45 @@ fn options_record_and_error_clear() {
         net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut [0u8; 3]),
         Err(Errno::EINVAL)
     );
+}
+
+#[test]
+fn keepalive_linger_reuseport_change_provider() {
+    let net = net_without_unix(Caps::default());
+    let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
+    net.connect(fd, &addr([127, 0, 0, 1], 9199))
+        .expect("connect");
+    let cases: [(i32, Vec<u8>); 3] = [
+        (SO_KEEPALIVE, 1i32.to_le_bytes().to_vec()),
+        (SO_LINGER, [1, 0, 0, 0, 2, 0, 0, 0].to_vec()),
+        (SO_REUSEPORT, 1i32.to_le_bytes().to_vec()),
+    ];
+    for (name, value) in cases {
+        let before = logs(&net).len();
+        let set = net.setsockopt(fd, SOL_SOCKET, name, &value);
+        let provider_call = logs(&net)[before..]
+            .iter()
+            .any(|entry| matches!(entry, WireLog::Call(Call::SetSockOpt { .. })));
+        match set {
+            Ok(()) => assert!(
+                provider_call,
+                "option {name} returned success without reaching the provider"
+            ),
+            Err(Errno::ENOPROTOOPT) => {}
+            Err(error) => panic!("option {name} returned unexpected {error:?}"),
+        }
+        let mut out = [0u8; 8];
+        let got = net.getsockopt(fd, SOL_SOCKET, name, &mut out);
+        if set == Err(Errno::ENOPROTOOPT) {
+            assert_eq!(
+                got,
+                Err(Errno::ENOPROTOOPT),
+                "option {name} get must fail when set failed"
+            );
+        } else {
+            assert!(got.is_ok(), "option {name} set succeeded but get failed");
+        }
+    }
 }
 
 #[test]
