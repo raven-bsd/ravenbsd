@@ -34,7 +34,7 @@ use core::sync::atomic::Ordering;
 
 use crate::kernel::ThreadKernel;
 use crate::libc_state::LIBC;
-use crate::limits::{EAGAIN, Errno};
+use crate::limits::Errno;
 use crate::raw;
 use crate::sched_point;
 use crate::thread::{list, stack, tsd};
@@ -132,11 +132,9 @@ pub fn exit<K: ThreadKernel>(kernel: &K, result: usize) -> ! {
                 self_pthread.map_size,
             );
         }
-        if stack::push_zombie(self_pthread.map_base, self_pthread.map_size, tcb).is_err() {
-            // The zombie cap is the documented leak bound; the stack stays mapped and the
-            // process continues.
-            let _ = EAGAIN;
-        }
+        // The unlinked TCB is the record that owns the mapping until a reaper confirms
+        // death, so this push cannot drop the stack for capacity.
+        stack::push_zombie(self_pthread.map_base, self_pthread.map_size, tcb);
     }
     self_pthread.exit_word.store(1, Ordering::Release);
     kernel.futex_wake(raw::as_u32(&self_pthread.exit_word), u32::MAX);
