@@ -123,8 +123,8 @@ fn every_claimed_interface_compiles_in_posix_and_xsi_mode() {
 fn termios_speed_logic_is_real() {
     let mut record = Termios::ZERO;
     assert_eq!(termios::cfgetispeed(&record), termios::B0);
-    assert_eq!(termios::cfsetispeed(&mut record, 0o15), Ok(()));
-    assert_eq!(termios::cfgetispeed(&record), 0o15);
+    assert_eq!(termios::cfsetispeed(&mut record, termios::B57600), Ok(()));
+    assert_eq!(termios::cfgetispeed(&record), termios::B57600);
     assert_eq!(termios::cfsetospeed(&mut record, termios::B57600), Ok(()));
     assert_eq!(termios::cfgetospeed(&record), termios::B57600);
     assert_eq!(termios::cfsetspeed(&mut record, termios::B38400), Ok(()));
