@@ -209,6 +209,10 @@ pub(crate) mod sigsetmask_host;
 #[cfg(test)]
 #[path = "signal/sigvec.rs"]
 pub(crate) mod sigvec_host;
+// `system`'s shell adapter is target-only; its inheritance row is hosted here for the test gate.
+#[cfg(test)]
+#[path = "stdlib/system.rs"]
+pub(crate) mod system_host;
 // C64a's sigsetjmp wrapper is target-only; its cross-compile regression row is hosted here.
 #[cfg(test)]
 #[path = "setjmp/sigsetjmp_ut.rs"]
