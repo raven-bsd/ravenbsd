@@ -8,5 +8,8 @@ monotonic	S176-R01	1
 monotonic-smp	S176-R01	1
 sleep	S176-R01	1
 eintr	S176-R01	1
+timer-null	LC-15-R02	1
+timer-signal	LC-15-R02	1
+timer-none	LC-15-R02	1
 gettimeofday	S176-R01	1
 rates	S176-R01	1

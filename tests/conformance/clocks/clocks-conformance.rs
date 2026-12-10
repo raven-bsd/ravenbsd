@@ -24,7 +24,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 #[path = "../harness/conformance.rs"]
 mod conformance;
@@ -39,12 +39,22 @@ const CLOCK_MONOTONIC: c_int = 1;
 const EINTR: c_int = 4;
 
 const SIGUSR1: c_int = 10;
+const SIGALRM: c_int = 14;
+
+const SIGEV_NONE: c_int = 0;
+const SIGEV_SIGNAL: c_int = 1;
+const SA_SIGINFO: c_int = 0x40;
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const SLEEP_NS: i64 = 100_000_000;
 const SAMPLES: i32 = 10_000;
+const TIMER_ARM_NS: i64 = 40_000_000;
+const TIMER_WAIT_NS: i64 = 1_000_000_000;
 
 static SIGNAL_SEEN: AtomicI32 = AtomicI32::new(0);
+static TIMER_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static TIMER_CODE: AtomicI32 = AtomicI32::new(0);
+static TIMER_VALUE: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -98,6 +108,37 @@ struct Sigaction {
 
 const _: () = assert!(core::mem::size_of::<Sigaction>() == 152);
 
+/// The public 64-byte `struct sigevent`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sigevent {
+    bytes: [u64; 8],
+}
+
+/// The public 128-byte `siginfo_t` (`si_signo`, `si_errno`, `si_code`, pad, union).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Siginfo {
+    si_signo: i32,
+    si_errno: i32,
+    si_code: i32,
+    _pad: i32,
+    fields: [u64; 14],
+}
+
+const _: () = assert!(core::mem::size_of::<Sigevent>() == 64);
+const _: () = assert!(core::mem::size_of::<Siginfo>() == 128);
+
+/// POSIX `struct itimerspec`: two `timespec`s.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Itimerspec {
+    it_interval: Timespec,
+    it_value: Timespec,
+}
+
+const _: () = assert!(core::mem::size_of::<Itimerspec>() == 32);
+
 unsafe extern "C" {
     fn clock_gettime(id: c_int, value: *mut Timespec) -> c_int;
     fn clock_getres(id: c_int, value: *mut Timespec) -> c_int;
@@ -117,6 +158,15 @@ unsafe extern "C" {
     ) -> c_int;
     fn pthread_join(thread: usize, result: *mut *mut c_void) -> c_int;
     fn __errno_location() -> *mut c_int;
+    fn timer_create(clock_id: c_int, event: *const Sigevent, timer: *mut *mut c_void) -> c_int;
+    fn timer_settime(
+        timer: *mut c_void,
+        flags: c_int,
+        new_value: *const Itimerspec,
+        old_value: *mut Itimerspec,
+    ) -> c_int;
+    fn timer_gettime(timer: *mut c_void, value: *mut Itimerspec) -> c_int;
+    fn timer_delete(timer: *mut c_void) -> c_int;
     fn _exit(status: c_int) -> !;
 }
 
@@ -167,6 +217,222 @@ fn install_signal(signal: c_int) -> bool {
         sigemptyset(&mut action.sa_mask);
         sigaction(signal, &action, null_mut()) == 0
     }
+}
+
+extern "C" fn note_timer_signal(signal: c_int, info: *mut Siginfo, _context: *mut c_void) {
+    TIMER_SIGNAL.store(signal, Ordering::SeqCst);
+    if !info.is_null() {
+        // SAFETY: the kernel passes a readable `siginfo_t` for this frame.
+        let info = unsafe { &*info };
+        TIMER_CODE.store(info.si_code, Ordering::SeqCst);
+        TIMER_VALUE.store(info.fields[1], Ordering::SeqCst);
+    }
+}
+
+fn install_timer_handler(signal: c_int) -> bool {
+    let mut action = Sigaction {
+        sa_handler: note_timer_signal as *const () as usize,
+        sa_mask: Sigset::ZERO,
+        sa_flags: SA_SIGINFO,
+        _pad: 0,
+        sa_restorer: 0,
+    };
+    // SAFETY: the action and mask are fully initialized.
+    unsafe {
+        sigemptyset(&mut action.sa_mask);
+        sigaction(signal, &action, null_mut()) == 0
+    }
+}
+
+fn sigevent(notify: c_int, signo: c_int, value: u64) -> Sigevent {
+    let word = u64::from(signo as u32) | (u64::from(notify as u32) << 32);
+    Sigevent {
+        bytes: [value, word, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+fn one_shot(ns: i64) -> Itimerspec {
+    Itimerspec {
+        it_interval: Timespec::ZERO,
+        it_value: Timespec {
+            tv_sec: ns / NANOS_PER_SECOND,
+            tv_nsec: ns % NANOS_PER_SECOND,
+        },
+    }
+}
+
+fn create_and_arm(event: *const Sigevent) -> Option<*mut c_void> {
+    let mut timer: *mut c_void = null_mut();
+    // SAFETY: `event` is NULL or readable and `timer` is writable.
+    if unsafe { timer_create(CLOCK_REALTIME, event, &mut timer) } != 0 {
+        return None;
+    }
+    let spec = one_shot(TIMER_ARM_NS);
+    // SAFETY: `timer` came from `timer_create`, `spec` is readable, a NULL old value is allowed.
+    if unsafe { timer_settime(timer, 0, &spec, null_mut()) } != 0 {
+        // SAFETY: `timer` is a live timer created above.
+        unsafe { timer_delete(timer) };
+        return None;
+    }
+    Some(timer)
+}
+
+fn reset_timer_signal() {
+    TIMER_SIGNAL.store(0, Ordering::SeqCst);
+    TIMER_CODE.store(0, Ordering::SeqCst);
+    TIMER_VALUE.store(u64::MAX, Ordering::SeqCst);
+}
+
+fn wait_timer_signal(signal: c_int) -> bool {
+    let step = Timespec {
+        tv_sec: 0,
+        tv_nsec: 5_000_000,
+    };
+    let mut waited = 0i64;
+    while waited < TIMER_WAIT_NS {
+        if TIMER_SIGNAL.load(Ordering::SeqCst) == signal {
+            return true;
+        }
+        // SAFETY: `step` is readable and a NULL remainder is allowed; a handled signal may cut
+        // the sleep short, which only makes the poll run again.
+        unsafe {
+            nanosleep(&step, null_mut());
+        }
+        waited += 5_000_000;
+    }
+    TIMER_SIGNAL.load(Ordering::SeqCst) == signal
+}
+
+fn row_timer_null(state: &mut State) {
+    reset_timer_signal();
+    if !install_timer_handler(SIGALRM) {
+        state.check(
+            "timer-null",
+            false,
+            format_args!("sigaction_errno={}", errno()),
+        );
+        return;
+    }
+    let Some(timer) = create_and_arm(core::ptr::null()) else {
+        state.check(
+            "timer-null",
+            false,
+            format_args!("create_errno={}", errno()),
+        );
+        return;
+    };
+    let fired = wait_timer_signal(SIGALRM);
+    // SAFETY: `timer` came from `timer_create`.
+    unsafe {
+        timer_delete(timer);
+    }
+    let value = TIMER_VALUE.load(Ordering::SeqCst);
+    let ok = fired && value == 0;
+    state.check(
+        "timer-null",
+        ok,
+        format_args!(
+            "fired={} signo={} code={} value=0x{:x} errno={}",
+            flag(fired),
+            TIMER_SIGNAL.load(Ordering::SeqCst),
+            TIMER_CODE.load(Ordering::SeqCst),
+            value,
+            errno()
+        ),
+    );
+}
+
+fn row_timer_signal(state: &mut State) {
+    reset_timer_signal();
+    if !install_timer_handler(SIGUSR1) {
+        state.check(
+            "timer-signal",
+            false,
+            format_args!("sigaction_errno={}", errno()),
+        );
+        return;
+    }
+    let event = sigevent(SIGEV_SIGNAL, SIGUSR1, 0x2a);
+    let Some(timer) = create_and_arm(&event) else {
+        state.check(
+            "timer-signal",
+            false,
+            format_args!("create_errno={}", errno()),
+        );
+        return;
+    };
+    let fired = wait_timer_signal(SIGUSR1);
+    // SAFETY: `timer` came from `timer_create`.
+    unsafe {
+        timer_delete(timer);
+    }
+    let value = TIMER_VALUE.load(Ordering::SeqCst);
+    let ok = fired && value == 0x2a;
+    state.check(
+        "timer-signal",
+        ok,
+        format_args!(
+            "fired={} signo={} code={} value=0x{:x} expect=0x2a errno={}",
+            flag(fired),
+            TIMER_SIGNAL.load(Ordering::SeqCst),
+            TIMER_CODE.load(Ordering::SeqCst),
+            value,
+            errno()
+        ),
+    );
+}
+
+fn row_timer_none(state: &mut State) {
+    reset_timer_signal();
+    if !install_timer_handler(SIGALRM) {
+        state.check(
+            "timer-none",
+            false,
+            format_args!("sigaction_errno={}", errno()),
+        );
+        return;
+    }
+    let event = sigevent(SIGEV_NONE, 0, 0);
+    let Some(timer) = create_and_arm(&event) else {
+        state.check(
+            "timer-none",
+            false,
+            format_args!("create_errno={}", errno()),
+        );
+        return;
+    };
+    let step = Timespec {
+        tv_sec: 0,
+        tv_nsec: TIMER_ARM_NS.saturating_mul(4),
+    };
+    // SAFETY: `step` is readable and a NULL remainder is allowed.
+    unsafe {
+        nanosleep(&step, null_mut());
+    }
+    let mut remaining = Itimerspec {
+        it_interval: Timespec::ZERO,
+        it_value: Timespec::ZERO,
+    };
+    // SAFETY: `timer` is live and `remaining` is writable.
+    let read = unsafe { timer_gettime(timer, &mut remaining) };
+    // SAFETY: `timer` came from `timer_create`.
+    unsafe {
+        timer_delete(timer);
+    }
+    let left = ns_of(&remaining.it_value);
+    let signalled = TIMER_SIGNAL.load(Ordering::SeqCst);
+    let ok = read == 0 && left == 0 && signalled == 0;
+    state.check(
+        "timer-none",
+        ok,
+        format_args!(
+            "read_rc={} remaining_ns={} signal={} errno={}",
+            read,
+            left,
+            signalled,
+            errno()
+        ),
+    );
 }
 
 fn row_ids(state: &mut State) {
@@ -486,6 +752,9 @@ fn run_normal() -> i32 {
     row_monotonic_smp(&mut state);
     row_sleep(&mut state, false);
     row_eintr(&mut state);
+    row_timer_null(&mut state);
+    row_timer_signal(&mut state);
+    row_timer_none(&mut state);
     row_gettimeofday(&mut state);
     row_rates(&mut state);
     state.finish()

@@ -9,14 +9,17 @@
 //! the clock chosen at `timer_create` is kept for the absolute-arm conversion.
 
 use core::ffi::{c_int, c_void};
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use raven_abi::types::Handle;
-use raven_libc_abi::errno::{EINVAL, Errno};
-use raven_libc_abi::signal::SIGEV_NONE;
-use raven_libc_abi::structs::{Itimerspec, Sigevent, Timespec};
+use raven_libc_abi::errno::{EAGAIN, EINVAL, Errno};
+use raven_libc_abi::signal::{SIGALRM, SIGEV_NONE, SIGEV_SIGNAL, SIGRTMAX};
+use raven_libc_abi::structs::{Itimerspec, Sigevent, Sigval, Timespec};
 use raven_libc_abi::time::{CLOCK_MONOTONIC, CLOCK_REALTIME, TIMER_ABSTIME};
+use raven_libc_sys::sys::{EvqEvent, evq_create, evq_ctl, evq_wait};
 use raven_libc_time::sys::ClockId;
-use raven_libc_time::timer::{ITimerSpec, Notify, Now};
+use raven_libc_time::timer::{Action, ITimerSpec, Notify, Now};
 
 use super::timer_registry::{Backend, Registry};
 
@@ -25,6 +28,113 @@ fn yield_cpu() {
 }
 
 static TIMERS: Registry = Registry::new(yield_cpu);
+
+const EVQ_ADD: u32 = 1;
+const EVQ_DEL: u32 = 3;
+const EVQ_SIGNALED: u32 = 8;
+const DELIVERY_EVENTS: usize = 8;
+
+static DELIVERY_QUEUE: AtomicU32 = AtomicU32::new(0);
+static DELIVERY_READY: AtomicBool = AtomicBool::new(false);
+static DELIVERY_STARTING: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" {
+    fn pthread_create(
+        thread: *mut usize,
+        attr: *const c_void,
+        start: Option<extern "C" fn(*mut c_void) -> *mut c_void>,
+        arg: *mut c_void,
+    ) -> c_int;
+    fn pthread_detach(thread: usize) -> c_int;
+}
+
+fn monotonic_ns() -> u64 {
+    match raven_libc_sys::sys::clock_get(raven_abi::types::clock::MONOTONIC) {
+        Ok(time) => (time.tv_sec.max(0) as u64)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(time.tv_nsec.max(0) as u64),
+        Err(_) => 0,
+    }
+}
+
+/// Raise the configured signal for each delivered timer expiry.
+///
+/// This is the libc half of the donor `itimer_fire`: the kernel timer is an event-queue source,
+/// so one detached thread waits on the queue and queues the signal through the same
+/// `sigqueue` path the async-I/O completions use.
+extern "C" fn delivery_thread(arg: *mut c_void) -> *mut c_void {
+    let queue = Handle(arg as usize as u32);
+    let mut events = [EvqEvent::default(); DELIVERY_EVENTS];
+    loop {
+        let count = match evq_wait(queue, &mut events, 0) {
+            Ok(count) => count,
+            Err(_) => return ptr::null_mut(),
+        };
+        let now = monotonic_ns();
+        let Some(ready) = events.get(..count) else {
+            continue;
+        };
+        for event in ready {
+            if let Some(Action::Signal { signo, value }) = TIMERS.on_event(event.cookie, now) {
+                let _ = raven_libc_signal::sigqueue(
+                    &raven_libc_signal::SysKernel,
+                    crate::process::getpid::getpid(),
+                    signo,
+                    Sigval {
+                        bytes: [value as u64],
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn start_delivery() -> Result<Handle, Errno> {
+    let queue = evq_create(0).map_err(sys_error)?;
+    let mut thread = 0usize;
+    // SAFETY: `delivery_thread` is a valid C entry point and the argument is the queue handle.
+    let created = unsafe {
+        pthread_create(
+            &mut thread,
+            ptr::null(),
+            Some(delivery_thread),
+            queue.0 as usize as *mut c_void,
+        )
+    };
+    if created != 0 {
+        let _ = raven_libc_sys::sys::handle_close(queue);
+        return Err(Errno::from_generated(EAGAIN));
+    }
+    // SAFETY: `thread` came from a successful `pthread_create`.
+    unsafe {
+        let _ = pthread_detach(thread);
+    }
+    DELIVERY_QUEUE.store(queue.0, Ordering::Release);
+    Ok(queue)
+}
+
+/// The one process-wide delivery queue, created on the first signal-notifying timer.
+fn delivery_queue() -> Result<Handle, Errno> {
+    let queue = DELIVERY_QUEUE.load(Ordering::Acquire);
+    if DELIVERY_READY.load(Ordering::Acquire) && queue != 0 {
+        return Ok(Handle(queue));
+    }
+    if DELIVERY_STARTING.swap(true, Ordering::AcqRel) {
+        while DELIVERY_STARTING.load(Ordering::Acquire) {
+            yield_cpu();
+        }
+        let queue = DELIVERY_QUEUE.load(Ordering::Acquire);
+        return if DELIVERY_READY.load(Ordering::Acquire) && queue != 0 {
+            Ok(Handle(queue))
+        } else {
+            Err(Errno::from_generated(EAGAIN))
+        };
+    }
+    let result = start_delivery();
+    DELIVERY_READY.store(result.is_ok(), Ordering::Release);
+    DELIVERY_STARTING.store(false, Ordering::Release);
+    result
+}
 
 /// The shell's timer backend: kernel `TIMER_*` and the two clocks.
 struct KernelBackend;
@@ -64,6 +174,18 @@ impl Backend for KernelBackend {
         raven_libc_sys::sys::handle_close(handle).map_err(sys_error)
     }
 
+    fn watch(&self, handle: Handle, cookie: u64) -> Result<(), Errno> {
+        let queue = delivery_queue()?;
+        evq_ctl(queue, EVQ_ADD, handle, EVQ_SIGNALED, cookie).map_err(sys_error)
+    }
+
+    fn unwatch(&self, handle: Handle) {
+        let queue = DELIVERY_QUEUE.load(Ordering::Acquire);
+        if queue != 0 {
+            let _ = evq_ctl(Handle(queue), EVQ_DEL, handle, 0, 0);
+        }
+    }
+
     fn now(&self, clock: ClockId) -> Result<Now, Errno> {
         let mono = raven_libc_time::clock::clock_gettime(&super::sys::ShellTime, CLOCK_MONOTONIC)?;
         let clock_value =
@@ -86,20 +208,33 @@ fn decode(timer: *mut c_void) -> u64 {
 
 /// Decode the caller's notification request.
 ///
-/// Only `SIGEV_NONE` needs no expiry delivery. The libc has no signal or thread delivery path
-/// for a POSIX timer, so every other mode, and the POSIX NULL default (`SIGEV_SIGNAL` with
-/// `SIGALRM`), is refused instead of reporting a working timer that never notifies.
+/// A NULL `sigevent` is the POSIX default: `SIGEV_SIGNAL` with `SIGALRM` and an empty value
+/// (FreeBSD `kern_ktimer_create`). An explicit `SIGEV_SIGNAL` keeps its signal number and
+/// `sigev_value`; `SIGEV_NONE` arms without delivery. The libc does not run a notification
+/// function on a thread, so `SIGEV_THREAD`/`SIGEV_THREAD_ID` and unknown modes are `EINVAL`.
 fn notify_from(event: *const Sigevent) -> Result<Notify, Errno> {
-    if event.is_null() {
-        return Err(Errno::from_generated(EINVAL));
-    }
-    // SAFETY: the caller passes a readable `struct sigevent`.
-    let bytes = unsafe { (*event).bytes };
-    let notify = (bytes.get(1).copied().unwrap_or(0) >> 32) as i32;
-    if notify == SIGEV_NONE {
-        Ok(Notify::None)
-    } else {
-        Err(Errno::from_generated(EINVAL))
+    // SAFETY: the caller passes NULL or a readable `struct sigevent`.
+    let Some(event) = (unsafe { event.as_ref() }) else {
+        return Ok(Notify::Signal {
+            signo: SIGALRM,
+            value: 0,
+        });
+    };
+    let word = event.bytes.get(1).copied().unwrap_or(0);
+    let notify = (word >> 32) as i32;
+    match notify {
+        SIGEV_NONE => Ok(Notify::None),
+        SIGEV_SIGNAL => {
+            let signo = word as i32;
+            if !(1..=SIGRTMAX).contains(&signo) {
+                return Err(Errno::from_generated(EINVAL));
+            }
+            Ok(Notify::Signal {
+                signo,
+                value: event.bytes.first().copied().unwrap_or(0) as i64,
+            })
+        }
+        _ => Err(Errno::from_generated(EINVAL)),
     }
 }
 

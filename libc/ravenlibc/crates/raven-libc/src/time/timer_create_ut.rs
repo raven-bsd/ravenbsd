@@ -14,9 +14,15 @@
     clippy::arithmetic_side_effects
 )]
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use super::*;
 use raven_libc_abi::errno::EINVAL;
-use raven_libc_abi::signal::{SIGALRM, SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD, SIGEV_THREAD_ID, SIGUSR1};
+use raven_libc_abi::signal::{
+    SIGALRM, SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD, SIGEV_THREAD_ID, SIGUSR1,
+};
+use raven_libc_time::timer::Action;
+use raven_libc_time::timer::{ITimerSpec, Notify};
 
 fn event(notify: i32, signo: i32, value: u64) -> Sigevent {
     // `sigev_value`, then `sigev_signo` and `sigev_notify` in the next word.
@@ -59,7 +65,10 @@ fn timer_create_explicit_signal_carries_signo_and_value() {
 
 #[test]
 fn timer_create_rejects_undeliverable_modes() {
-    assert_eq!(notify_from(&event(SIGEV_THREAD, SIGUSR1, 0)), Err(invalid()));
+    assert_eq!(
+        notify_from(&event(SIGEV_THREAD, SIGUSR1, 0)),
+        Err(invalid())
+    );
     assert_eq!(
         notify_from(&event(SIGEV_THREAD_ID, SIGUSR1, 0)),
         Err(invalid())
@@ -71,4 +80,108 @@ fn timer_create_rejects_undeliverable_modes() {
 fn timer_create_rejects_an_out_of_range_signal() {
     assert_eq!(notify_from(&event(SIGEV_SIGNAL, 0, 0)), Err(invalid()));
     assert_eq!(notify_from(&event(SIGEV_SIGNAL, 65, 0)), Err(invalid()));
+}
+
+/// A backend that records the expiry registration and the arm.
+#[derive(Default)]
+struct Recording {
+    watched: AtomicBool,
+    unwatched: AtomicBool,
+    cookie: AtomicU64,
+}
+
+impl Backend for Recording {
+    fn create(&self, _clock: ClockId) -> Result<Handle, Errno> {
+        Ok(Handle(1))
+    }
+
+    fn set(&self, _handle: Handle, _initial_ns: u64, _interval_ns: u64) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn close(&self, _handle: Handle) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn watch(&self, _handle: Handle, cookie: u64) -> Result<(), Errno> {
+        self.cookie.store(cookie, Ordering::SeqCst);
+        self.watched.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn unwatch(&self, _handle: Handle) {
+        self.unwatched.store(true, Ordering::SeqCst);
+    }
+
+    fn now(&self, _clock: ClockId) -> Result<Now, Errno> {
+        Ok(Now {
+            clock: Timespec::ZERO,
+            mono_ns: 0,
+        })
+    }
+}
+
+fn no_yield() {}
+
+fn one_shot(seconds: i64) -> ITimerSpec {
+    ITimerSpec {
+        interval: Timespec::ZERO,
+        value: Timespec {
+            tv_sec: seconds,
+            tv_nsec: 0,
+        },
+    }
+}
+
+#[test]
+fn timer_create_signal_timer_delivers_the_configured_signal() {
+    let registry = Registry::new(no_yield);
+    let backend = Recording::default();
+    let id = registry
+        .create(
+            &backend,
+            CLOCK_REALTIME,
+            Notify::Signal {
+                signo: SIGUSR1,
+                value: 7,
+            },
+        )
+        .expect("create");
+    assert!(
+        backend.watched.load(Ordering::SeqCst),
+        "signal timer is watched"
+    );
+    assert_eq!(backend.cookie.load(Ordering::SeqCst), id);
+    registry
+        .settime(&backend, id, false, one_shot(1))
+        .expect("arm");
+    assert_eq!(
+        registry.on_event(id, 1_000_000_000),
+        Some(Action::Signal {
+            signo: SIGUSR1,
+            value: 7
+        })
+    );
+    registry.delete(&backend, id).expect("delete");
+    assert!(
+        backend.unwatched.load(Ordering::SeqCst),
+        "delete unregisters"
+    );
+}
+
+#[test]
+fn timer_create_none_timer_needs_no_delivery_registration() {
+    let registry = Registry::new(no_yield);
+    let backend = Recording::default();
+    let id = registry
+        .create(&backend, CLOCK_REALTIME, Notify::None)
+        .expect("create");
+    assert!(
+        !backend.watched.load(Ordering::SeqCst),
+        "none timer is not watched"
+    );
+    registry
+        .settime(&backend, id, false, one_shot(1))
+        .expect("arm");
+    assert_eq!(registry.on_event(id, 1_000_000_000), Some(Action::Nothing));
 }
