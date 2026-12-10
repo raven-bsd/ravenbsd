@@ -1873,8 +1873,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         // The renamed object keeps its identity but changes name. Every held directory name
         // under it is now stale, so refresh the open descriptions (and the cwd) in place; the
         // `*at` calls then resolve through the same held object at its new name.
-        // controlled mutation: the old behaviour leaves held names stale.
-        // self.rename_held_paths(&source.abs, &target.abs);
+        self.rename_held_paths(&source.abs, &target.abs);
         Ok(())
     }
 
