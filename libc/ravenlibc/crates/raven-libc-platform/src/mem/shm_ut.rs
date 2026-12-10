@@ -129,18 +129,19 @@ fn sem_create_map_close_and_unlink_round_trip() {
         image.to_vec(),
         "the initial sem_t image is written to the backing file"
     );
-    // The cached `file:/` root plus the one backing file kept alive for the mapping's pager.
+    // The cached `file:/` root only: the mapping owns the backing reference and the source fd
+    // is closed after the object is installed (FreeBSD `_sem_open`).
     assert_eq!(
         platform.backend().open_handles(),
-        2,
-        "one backing fd per handle"
+        1,
+        "the source fd is closed after the mapping"
     );
 
     assert_eq!(sem_close(&platform, addr), Ok(()));
     assert_eq!(
         platform.backend().open_handles(),
         1,
-        "close releases the mapping"
+        "close releases the mapped object"
     );
     assert!(
         platform.backend().mapped(addr).is_none(),
