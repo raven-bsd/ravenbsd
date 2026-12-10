@@ -18,7 +18,11 @@ timeout_secs = 300
 pre = ["sh tests/fixtures/ssh-daemon/build.sh"]
 image = "build/fixtures/ssh-daemon/ssh-daemon.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+# K156/S805: the static release brush needs a qualified entropy source under TCG;
+# without it getty blocks before the login prompt and the probe never starts.
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
 expect_exit = "success"
 
 [[expect]]

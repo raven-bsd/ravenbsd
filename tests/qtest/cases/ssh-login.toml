@@ -18,7 +18,10 @@ profile = "release"
 timeout_secs = 300
 pre = ["sh tests/ssh/ssh-login.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
+# K156/S805: the static release brush needs a qualified entropy source under TCG;
+# without it getty blocks before the login prompt.
 qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",

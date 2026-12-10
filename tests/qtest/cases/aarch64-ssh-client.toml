@@ -11,7 +11,13 @@ arch = "aarch64"
 profile = "release"
 timeout_secs = 600
 boot_cmdline = "console=ttyS0 test-exit=1 spawn-debug"
-qemu_extra = ["-nic", "none"]
+# K156/S805 on aarch64: the QEMU `virt` board has no RNDR, so the release
+# brush needs the kernel qemu_rng virtio-mmio source before the login prompt.
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+]
 expect_exit = "success"
 
 [[expect]]
