@@ -128,6 +128,40 @@ fn augmenting_a_stack_inserts_pairs_before_at_null() {
 }
 
 #[test]
+fn augmenting_a_stack_preserves_at_execfn() {
+    let word = core::mem::size_of::<usize>();
+    let mut image = Vec::new();
+    push_word(&mut image, 1); // argc
+    push_word(&mut image, 0x1000); // argv[0]
+    push_word(&mut image, 0); // argv null
+    push_word(&mut image, 0); // env null
+    push_word(&mut image, 31); // AT_EXECFN
+    push_word(&mut image, 0x2000);
+    push_word(&mut image, 0); // AT_NULL
+    push_word(&mut image, 0);
+    image.extend_from_slice(b"/bin/ssh-keygen\0");
+
+    let (rewritten, _shift) = augment_stack(
+        &image,
+        &[(AT_RAVEN_FDMAP, 0x3000), (AT_RAVEN_FDMAP_N, 1)],
+    )
+    .expect("rewrite");
+    let argc = read_word(&rewritten, 0);
+    let auxv = word * (1 + argc + 1 + 1);
+    let mut offset = auxv;
+    loop {
+        let key = read_word(&rewritten, offset);
+        let value = read_word(&rewritten, offset + word);
+        if key == 31 {
+            assert_eq!(value, 0x2000);
+            break;
+        }
+        assert_ne!(key, 0, "AT_EXECFN missing");
+        offset += 2 * word;
+    }
+}
+
+#[test]
 fn an_unterminated_stack_is_rejected() {
     let mut image = stack_image();
     image.truncate(4 * core::mem::size_of::<usize>());

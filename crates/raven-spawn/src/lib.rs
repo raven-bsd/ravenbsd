@@ -956,9 +956,35 @@ pub fn spawn_file_image_with<S: Sys>(
     options: &SpawnOptions<'_>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
+    spawn_file_image_with_exec(path, path, options, sys)
+}
+
+/// Spawn a file image, separating the image-source path from the child executable path.
+///
+/// The image is opened at `path` (for example `file:/root/bin/ssh-keygen`), while the loader
+/// receives `exec_path` (`/bin/ssh-keygen`) as `AT_EXECFN`. The two differ on a root-prefixed
+/// service launch: the image is read from the host/root mount, but the child's root makes the
+/// executable path relative to `/`. Conflating them made the loader open an empty or
+/// unreachable name.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn spawn_file_image_with_exec<S: Sys>(
+    path: &str,
+    exec_path: &str,
+    options: &SpawnOptions<'_>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
     let client = Client::new();
     let file = open_image_file(&client, path)?;
-    let result = spawn_open_image_with(&client, file, path, options, b"/", &[], None, sys);
+    let result = spawn_open_image_with(
+        &client,
+        file,
+        exec_path,
+        options,
+        b"/",
+        &[],
+        None,
+        sys,
+    );
     let _ = client.close(file);
     result
 }
@@ -996,7 +1022,7 @@ pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
 fn spawn_open_image_with<S: Sys>(
     client: &Client,
     file: Handle,
-    path: &str,
+    exec_path: &str,
     options: &SpawnOptions<'_>,
     cwd: &[u8],
     fdmap: &[SpawnFd],
@@ -1014,7 +1040,7 @@ fn spawn_open_image_with<S: Sys>(
             Ok(read)
         },
         read_file_image,
-        path,
+        exec_path,
         options,
         cwd,
         fdmap,

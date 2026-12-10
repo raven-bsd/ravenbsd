@@ -1149,7 +1149,12 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
             grants: grants.clone(),
             prefixes: prefixes.clone(),
         };
-        match raven_rt::spawn::spawn_file_image_with(&path, &options, &mut sys) {
+        match raven_rt::spawn::spawn_file_image_with_exec(
+            &path,
+            &manifest.exec,
+            &options,
+            &mut sys,
+        ) {
             Ok(child) => return Ok(child),
             Err(SpawnError::FileNotFound) => {
                 raven_rt::println!(
