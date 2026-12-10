@@ -137,29 +137,129 @@ pub fn pwrite64<B: SysBackend, L: Lock>(
     platform.pwrite(fd, buf, offset)
 }
 
-/// `preadv`: requires PG-22.
+/// `preadv`: one positioned read per vector chunk at an advancing offset.
+///
+/// The shared file cursor is untouched; a short read, EOF or an error after some bytes
+/// returns the bytes already read (FreeBSD `kern_preadv`).
 pub fn preadv<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
-    _bufs: &mut [&mut [u8]],
-    _offset: i64,
+    bufs: &mut [&mut [u8]],
+    offset: i64,
 ) -> Result<usize, Errno> {
-    let _ = platform.get(fd)?;
-    Err(Errno::ENOSYS)
+    let total = bufs
+        .iter()
+        .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+        .ok_or(Errno::EOVERFLOW)?;
+    // POSIX finishes a zero-length vector with 0 and no other result.
+    if total == 0 {
+        return Ok(0);
+    }
+    let mut done = 0usize;
+    let mut at = offset;
+    while done < total {
+        let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+        let mut bounce = alloc::vec![0u8; want];
+        let count = match platform.pread(fd, &mut bounce, at) {
+            Ok(count) => count.min(want),
+            Err(_) if done != 0 => break,
+            Err(error) => return Err(error),
+        };
+        if count == 0 {
+            break;
+        }
+        let end = done.saturating_add(count);
+        let mut base = 0usize;
+        for buf in bufs.iter_mut() {
+            let limit = base.saturating_add(buf.len());
+            let from = done.max(base);
+            let to = end.min(limit);
+            if from < to {
+                let source = from.saturating_sub(done);
+                let target = from.saturating_sub(base);
+                let length = to.saturating_sub(from);
+                if let (Some(src), Some(dst)) = (
+                    bounce.get(source..source.saturating_add(length)),
+                    buf.get_mut(target..target.saturating_add(length)),
+                ) {
+                    dst.copy_from_slice(src);
+                }
+            }
+            base = limit;
+        }
+        at = at
+            .checked_add(i64::try_from(count).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        done = end;
+        if count < want {
+            break;
+        }
+    }
+    Ok(done)
 }
 
-/// `pwritev`: requires PG-22.
+/// `pwritev`: one positioned write per vector chunk at an advancing offset.
+///
+/// The shared file cursor is untouched; a short write or an error after some bytes returns
+/// the bytes already written (FreeBSD `kern_pwritev`).
 pub fn pwritev<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
-    _bufs: &[&[u8]],
-    _offset: i64,
+    bufs: &[&[u8]],
+    offset: i64,
 ) -> Result<usize, Errno> {
-    let _ = platform.get(fd)?;
-    Err(Errno::ENOSYS)
+    let total = bufs
+        .iter()
+        .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+        .ok_or(Errno::EOVERFLOW)?;
+    // POSIX finishes a zero-length vector with 0 and no other result.
+    if total == 0 {
+        return Ok(0);
+    }
+    let mut done = 0usize;
+    let mut at = offset;
+    while done < total {
+        let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+        let mut bounce = alloc::vec![0u8; want];
+        let end = done.saturating_add(want);
+        let mut base = 0usize;
+        for buf in bufs {
+            let limit = base.saturating_add(buf.len());
+            let from = done.max(base);
+            let to = end.min(limit);
+            if from < to {
+                let source = from.saturating_sub(base);
+                let target = from.saturating_sub(done);
+                let length = to.saturating_sub(from);
+                if let (Some(src), Some(dst)) = (
+                    buf.get(source..source.saturating_add(length)),
+                    bounce.get_mut(target..target.saturating_add(length)),
+                ) {
+                    dst.copy_from_slice(src);
+                }
+            }
+            base = limit;
+        }
+        let count = match platform.pwrite(fd, &bounce, at) {
+            Ok(count) => count.min(want),
+            Err(_) if done != 0 => break,
+            Err(error) => return Err(error),
+        };
+        if count == 0 {
+            break;
+        }
+        at = at
+            .checked_add(i64::try_from(count).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        done = done.saturating_add(count);
+        if count < want {
+            break;
+        }
+    }
+    Ok(done)
 }
 
-/// `preadv2`: requires PG-22.
+/// `preadv2`: the positioned vectored read with the supported flag set.
 pub fn preadv2<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
@@ -170,7 +270,7 @@ pub fn preadv2<B: SysBackend, L: Lock>(
     preadv(platform, fd, bufs, offset)
 }
 
-/// `pwritev2`: requires PG-22.
+/// `pwritev2`: the positioned vectored write with the supported flag set.
 pub fn pwritev2<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
@@ -267,13 +367,8 @@ pub fn faccessat<B: SysBackend, L: Lock>(
     if flags & !(fcntl::AT_EACCESS | fcntl::AT_SYMLINK_NOFOLLOW) != 0 {
         return Err(Errno::EINVAL);
     }
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.access(path, mode);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, path, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.access(&resolved.abs, mode)
+    let absolute = platform.absolute_at(dirfd, path)?;
+    platform.access(&absolute, mode)
 }
 
 /// `eaccess`.
@@ -294,7 +389,7 @@ pub fn euidaccess<B: SysBackend, L: Lock>(
     platform.access(path, mode)
 }
 
-/// `fchmodat`: `AT_SYMLINK_NOFOLLOW` is `EOPNOTSUPP`; the cwd form works.
+/// `fchmodat`: `AT_SYMLINK_NOFOLLOW` is `EOPNOTSUPP`; the descriptor-relative form works.
 pub fn fchmodat<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     dirfd: i32,
@@ -302,16 +397,20 @@ pub fn fchmodat<B: SysBackend, L: Lock>(
     mode: u32,
     flags: i32,
 ) -> Result<(), Errno> {
-    if flags & fcntl::AT_SYMLINK_NOFOLLOW != 0 {
-        return Err(Errno::EOPNOTSUPP);
-    }
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.chmod(path, mode);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, path, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.chmod(&resolved.abs, mode)
+    platform.fchmodat(dirfd, path, mode, flags)
+}
+
+/// `fchownat`: the descriptor-relative ownership change; `AT_SYMLINK_NOFOLLOW` selects
+/// `OP_LCHOWN`.
+pub fn fchownat<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    dirfd: i32,
+    path: &[u8],
+    uid: u32,
+    gid: u32,
+    flags: i32,
+) -> Result<(), Errno> {
+    platform.fchownat(dirfd, path, uid, gid, flags)
 }
 
 /// `lchmod`: `EOPNOTSUPP` (Linux behaviour).
@@ -331,16 +430,7 @@ pub fn symlinkat<B: SysBackend, L: Lock>(
     dirfd: i32,
     link: &[u8],
 ) -> Result<(), Errno> {
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.symlink(target, link);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, link, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.root_call(raven_proto_fs::Call::Symlink {
-        path: &resolved.abs,
-        target,
-    })
+    platform.symlinkat(target, dirfd, link)
 }
 
 /// `readlinkat`.
@@ -350,13 +440,20 @@ pub fn readlinkat<B: SysBackend, L: Lock>(
     path: &[u8],
     buf: &mut [u8],
 ) -> Result<usize, Errno> {
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.readlink(path, buf);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, path, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.readlink(&resolved.abs, buf)
+    let absolute = platform.absolute_at(dirfd, path)?;
+    platform.readlink(&absolute, buf)
+}
+
+/// `linkat`: each path resolves against its own directory descriptor.
+pub fn linkat<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    olddirfd: i32,
+    oldpath: &[u8],
+    newdirfd: i32,
+    newpath: &[u8],
+    flags: i32,
+) -> Result<(), Errno> {
+    platform.linkat(olddirfd, oldpath, newdirfd, newpath, flags)
 }
 
 /// `renameat`.
@@ -377,10 +474,7 @@ pub fn mkdirat<B: SysBackend, L: Lock>(
     path: &[u8],
     mode: u32,
 ) -> Result<(), Errno> {
-    if dirfd != fcntl::AT_FDCWD {
-        return Err(Errno::ENOSYS);
-    }
-    platform.mkdir(path, mode)
+    platform.mkdirat(dirfd, path, mode)
 }
 
 /// `umask`.

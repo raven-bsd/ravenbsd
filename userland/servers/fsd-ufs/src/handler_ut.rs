@@ -25,6 +25,7 @@ struct FakeFs {
     writable: bool,
     created: Vec<Vec<u8>>,
     created_file: Option<(u16, u32, u32)>,
+    reserved: Vec<(u32, u64, u64)>,
 }
 
 impl FakeFs {
@@ -34,6 +35,7 @@ impl FakeFs {
             writable: false,
             created: Vec::new(),
             created_file: None,
+            reserved: Vec::new(),
         }
     }
 
@@ -99,7 +101,27 @@ impl FileSystem for FakeFs {
     }
 
     fn stat(&mut self, ino: u32) -> Result<Stat, Errno> {
-        Ok(Self::stat_for(ino))
+        let mut stat = Self::stat_for(ino);
+        if ino == FILE {
+            stat.size = self.data.len() as u64;
+        }
+        Ok(stat)
+    }
+
+    fn write(&mut self, ino: u32, offset: u64, data: &[u8]) -> Result<usize, Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        if ino != FILE {
+            return Err(Errno::EISDIR);
+        }
+        let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        let end = start.checked_add(data.len()).ok_or(Errno::EFBIG)?;
+        if end > self.data.len() {
+            self.data.resize(end, 0);
+        }
+        self.data[start..end].copy_from_slice(data);
+        Ok(data.len())
     }
 
     fn read(&mut self, ino: u32, offset: u64, buffer: &mut [u8]) -> Result<usize, Errno> {
@@ -160,6 +182,14 @@ impl FileSystem for FakeFs {
 
     fn is_read_only(&self) -> bool {
         !self.writable
+    }
+
+    fn fallocate(&mut self, ino: u32, offset: u64, len: u64) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.reserved.push((ino, offset, len));
+        Ok(())
     }
 
     fn create_file(
@@ -296,6 +326,41 @@ fn read_advances_the_file_cursor() {
             .expect_err("bad file"),
         HandlerError::Errno(Errno::EBADF)
     );
+}
+
+#[test]
+fn append_writes_use_the_vnode_eof() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    let append =
+        OpenFlags::from_linux(raven_proto_fs::O_WRONLY | raven_proto_fs::O_APPEND).expect("append");
+    open(&mut handler, 7, "/file", append);
+    open(&mut handler, 8, "/file", append);
+
+    // Two independent append opens retain both writes instead of overwriting at their
+    // stale open-time cursor.
+    assert_eq!(handler.write(7, 0, b"a").expect("first append"), 1);
+    assert_eq!(handler.write(8, 0, b"b").expect("second append"), 1);
+    assert_eq!(handler.fs.data, b"hello\nab");
+
+    // An intervening seek does not redirect the next append write.
+    handler.seek(7, 0, 0).expect("seek to start");
+    assert_eq!(handler.write(7, 0, b"c").expect("append after seek"), 1);
+    assert_eq!(handler.fs.data, b"hello\nabc");
+
+    // A status update delivered to the provider is honoured on the next write.
+    open(&mut handler, 9, "/file", OpenFlags::WRITE);
+    handler.opens.get_mut(9).expect("open 9").flags = append;
+    assert_eq!(
+        handler
+            .write(9, 0, b"d")
+            .expect("append after status update"),
+        1
+    );
+    assert_eq!(handler.fs.data, b"hello\nabcd");
+
+    // A positioned write keeps its explicit offset and never appends.
+    assert_eq!(handler.pwrite(7, 1, b"Z").expect("positioned write"), 1);
+    assert_eq!(handler.fs.data, b"hZllo\nabcd");
 }
 
 #[test]
@@ -475,5 +540,48 @@ fn calls_need_an_open_file() {
             .call(7, &encoded[..length], &mut response)
             .expect_err("not open"),
         HandlerError::Errno(Errno::EBADF)
+    );
+}
+
+#[test]
+fn fallocate_reserves_the_whole_range_on_a_writable_file() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    match open(&mut handler, 7, "/file", OpenFlags::WRITE) {
+        Opened::File(7) => {}
+        other => panic!("unexpected open result: {other:?}"),
+    }
+    let request = CallRequest::new(Call::Fallocate {
+        offset: 4096,
+        len: 8192,
+    });
+    let mut encoded = [0u8; 64];
+    let length = request.encode(&mut encoded).expect("encode");
+    let mut response = [0u8; 64];
+    let length = handler
+        .call(7, &encoded[..length], &mut response)
+        .expect("call");
+    assert_eq!(
+        CallResponse::decode(request.op(), &response[..length]).expect("response"),
+        CallResponse::Status(0)
+    );
+    assert_eq!(handler.fs.reserved, vec![(FILE, 4096, 8192)]);
+}
+
+#[test]
+fn fallocate_requires_a_writable_descriptor() {
+    let mut handler = opened();
+    let request = CallRequest::new(Call::Fallocate {
+        offset: 0,
+        len: 4096,
+    });
+    let mut encoded = [0u8; 64];
+    let length = request.encode(&mut encoded).expect("encode");
+    let mut response = [0u8; 64];
+    let length = handler
+        .call(7, &encoded[..length], &mut response)
+        .expect("call");
+    assert_eq!(
+        CallResponse::decode(request.op(), &response[..length]).expect("response"),
+        CallResponse::Status(-i32::from(Errno::EBADF.0))
     );
 }

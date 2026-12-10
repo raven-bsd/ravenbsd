@@ -29,7 +29,7 @@ use crate::fd::table::{FD_CLOEXEC, FdTable};
 use crate::fd::{DEFAULT_HARD_NOFILE, DEFAULT_SOFT_NOFILE};
 use crate::lock::{Lock, NoLock, guard};
 use crate::path::cwd::Cwd;
-use crate::path::resolve::{DEFAULT_LIMITS, Limits, file_path, resolve};
+use crate::path::resolve::{DEFAULT_LIMITS, Limits, Resolved, file_path, resolve};
 use crate::path::special::{special_fd, target_fd};
 use crate::stat::StatSource;
 use crate::xlat;
@@ -881,9 +881,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         {
             return self.dup(target_fd(special), 0, false);
         }
-        let base = self.base_for(dirfd)?;
-        let resolved =
-            resolve(&base, path, false, &self.limits).map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_at(dirfd, path)?;
         let spec = xlat::open_flags(flags)?;
         // `/dev/tty` names the process's controlling terminal, not a VFS node. FreeBSD `cttyopen`
         // resolves it from the session's controlling vnode; Raven asks the kernel for the live
@@ -1075,11 +1073,21 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let handle = reference.handle();
         let pipe = reference.kind() == OfdKind::Pipe;
         let blocking = reference.status() & fcntl::O_NONBLOCK as u32 == 0;
+        // The provider owns the file cursor. `F_SETFL(O_APPEND)` changes the shared
+        // description here only, so an append write must move that provider cursor to the
+        // current EOF before the write (FreeBSD `vn_write` reads the vnode size at write
+        // time for `IO_APPEND`). A descriptor opened with `O_APPEND` already carries the
+        // flag in the provider and ignores the cursor there; the seek is harmless for it.
+        let append =
+            reference.status() & fcntl::O_APPEND as u32 != 0 && reference.kind() == OfdKind::File;
         if pipe && blocking && !buf.is_empty() {
             // The kernel pipe end is always non-blocking (see `pipe2`); a blocking descriptor
             // waits here for ring space and loops until every byte is accepted.
             self.write_pipe_blocking(fd, handle, buf)
         } else {
+            if append {
+                self.backend.seek(handle, 0, fcntl::SEEK_END as u32)?;
+            }
             crate::intr::cancellable(|| {
                 crate::intr::run(
                     crate::intr::CallClass::Restartable,
@@ -1401,35 +1409,58 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             .cwd
             .resolve(path, false, &self.limits)
             .map_err(crate::path::path_errno)?;
+        self.chmod_absolute(&resolved.abs, mode)
+    }
+
+    /// `fchmodat`: change the mode relative to `dirfd`.
+    ///
+    /// FreeBSD `kern_fchmodat` accepts only `AT_SYMLINK_NOFOLLOW`; Raven has no `lchmod`, so the
+    /// no-follow form stays `EOPNOTSUPP` instead of following the link.
+    pub fn fchmodat(&self, dirfd: i32, path: &[u8], mode: u32, flags: i32) -> Result<(), Errno> {
+        if flags & !fcntl::AT_SYMLINK_NOFOLLOW != 0 {
+            return Err(Errno::EINVAL);
+        }
+        if flags & fcntl::AT_SYMLINK_NOFOLLOW != 0 {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        let absolute = self.absolute_at(dirfd, path)?;
+        self.chmod_absolute(&absolute, mode)
+    }
+
+    fn chmod_absolute(&self, path: &[u8], mode: u32) -> Result<(), Errno> {
         // The public pty slave name is a scheme endpoint, not a VFS node: the pty server owns
         // the node metadata (`fstat` reports a root-owned 0600 chr device). FreeBSD devfs allows
         // `chmod` on the pts node; Raven models that node as read-only, and OpenSSH
         // `sshpty.c` `pty_setowner` explicitly tolerates `EROFS` for a root-owned tty whose mode
         // has no group/other bits.
-        if pty_slave_wire(&resolved.abs).is_some() {
+        if pty_slave_wire(path).is_some() {
             return Err(Errno::EROFS);
         }
         self.root_call(Call::Chmod {
             mode: mode & 0o7777,
-            path: &resolved.abs,
+            path,
         })
     }
 
     /// Resolve a path relative to `dirfd` (or the cwd) for the `*at` calls.
-    fn absolute_at(&self, dirfd: i32, path: &[u8]) -> Result<Vec<u8>, Errno> {
-        if dirfd == fcntl::AT_FDCWD {
+    ///
+    /// An absolute path ignores `dirfd`, as POSIX requires; the descriptor is not even looked
+    /// up. A relative path uses the directory name held by the descriptor, so a successful
+    /// rename keeps the call inside the same directory.
+    pub(crate) fn resolve_at(&self, dirfd: i32, path: &[u8]) -> Result<Resolved, Errno> {
+        if path.starts_with(b"/") || dirfd == fcntl::AT_FDCWD {
             return self
                 .cwd
                 .resolve(path, false, &self.limits)
-                .map(|resolved| resolved.abs)
                 .map_err(crate::path::path_errno);
         }
-        let mut base = self.base_for(dirfd)?;
-        if base.last() != Some(&b'/') {
-            base.push(b'/');
-        }
-        base.extend_from_slice(path);
-        Ok(base)
+        let base = self.base_for(dirfd)?;
+        resolve(&base, path, false, &self.limits).map_err(crate::path::path_errno)
+    }
+
+    /// Resolve a path relative to `dirfd` and return only its absolute form.
+    pub(crate) fn absolute_at(&self, dirfd: i32, path: &[u8]) -> Result<Vec<u8>, Errno> {
+        self.resolve_at(dirfd, path).map(|resolved| resolved.abs)
     }
 
     /// `chown` through `OP_CHOWN` on the root handle.
@@ -1448,6 +1479,41 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             gid,
             path: &resolved.abs,
         })
+    }
+
+    /// `fchownat`: change ownership relative to `dirfd`.
+    ///
+    /// FreeBSD `kern_fchownat` follows the final symlink unless the caller passes
+    /// `AT_SYMLINK_NOFOLLOW`; that form uses `OP_LCHOWN`.
+    pub fn fchownat(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        uid: u32,
+        gid: u32,
+        flags: i32,
+    ) -> Result<(), Errno> {
+        if flags & !fcntl::AT_SYMLINK_NOFOLLOW != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let follow = flags & fcntl::AT_SYMLINK_NOFOLLOW == 0;
+        let absolute = self.absolute_at(dirfd, path)?;
+        if follow && pty_slave_wire(&absolute).is_some() {
+            return Err(Errno::EROFS);
+        }
+        if follow {
+            self.root_call(Call::Chown {
+                uid,
+                gid,
+                path: &absolute,
+            })
+        } else {
+            self.root_call(Call::Lchown {
+                uid,
+                gid,
+                path: &absolute,
+            })
+        }
     }
 
     /// `lchown` through `OP_LCHOWN` on the root handle.
@@ -1669,18 +1735,19 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(())
     }
 
-    /// `posix_fallocate`: extend the file to `offset + len` through the file server.
+    /// `posix_fallocate`: reserve the whole `[offset, offset + len)` range in one server call.
     ///
     /// FreeBSD `kern_posix_fallocate` order: a negative `offset` or non-positive `len` is
     /// `EINVAL`, an overflowing `offset + len` is `EFBIG`, then the descriptor lookup and the
-    /// write-mode check. The range is allocated by the serving filesystem through `OP_TRUNCATE`
-    /// when it ends past EOF; libc never writes zeros. A range already inside the file is a
-    /// no-op, so the file is never shrunk.
+    /// write-mode check. The serving filesystem allocates every block in the requested range
+    /// under its own synchronization through `OP_FALLOCATE`; libc never stats and never sends an
+    /// exact-size truncate, so a concurrent extension cannot be shrunk. A filesystem that cannot
+    /// reserve the range returns its error instead of a false success.
     pub fn posix_fallocate(&self, fd: i32, offset: i64, len: i64) -> Result<(), Errno> {
         if offset < 0 || len <= 0 {
             return Err(Errno::EINVAL);
         }
-        let end = offset.checked_add(len).ok_or(Errno::EFBIG)?;
+        offset.checked_add(len).ok_or(Errno::EFBIG)?;
         let reference = self.get(fd)?;
         if reference.kind() == OfdKind::Pipe {
             return Err(Errno::ESPIPE);
@@ -1688,22 +1755,18 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if !reference.snapshot_writable() {
             return Err(Errno::EBADF);
         }
-        let mut record = [0u8; raven_proto_fs::STAT_LEN];
-        self.backend.fstat(reference.handle(), &mut record)?;
-        let wire = WireStat::decode(&record).map_err(|error| error.errno())?;
-        let size = i64::try_from(wire.size).map_err(|_| Errno::EOVERFLOW)?;
-        if end <= size {
-            return Ok(());
-        }
         let mut request = [0u8; 64];
-        let encoded = CallRequest::new(Call::Truncate { size: end as u64 })
-            .encode(&mut request)
-            .map_err(|error| error.errno())?;
+        let encoded = CallRequest::new(Call::Fallocate {
+            offset: offset as u64,
+            len: len as u64,
+        })
+        .encode(&mut request)
+        .map_err(|error| error.errno())?;
         let mut response = [0u8; 8];
         let count = self
             .backend
             .call(reference.handle(), &request[..encoded], &mut response)?;
-        let call_response = CallResponse::decode(raven_proto_fs::OP_TRUNCATE, &response[..count])
+        let call_response = CallResponse::decode(raven_proto_fs::OP_FALLOCATE, &response[..count])
             .map_err(|error| error.errno())?;
         xlat::call_status(call_response.status())
     }
@@ -1716,12 +1779,19 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             .cwd
             .resolve(path, false, &self.limits)
             .map_err(crate::path::path_errno)?;
+        self.mkdir_absolute(&resolved.abs, mode)
+    }
+
+    /// `mkdirat`: create the directory relative to `dirfd`.
+    pub fn mkdirat(&self, dirfd: i32, path: &[u8], mode: u32) -> Result<(), Errno> {
+        let absolute = self.absolute_at(dirfd, path)?;
+        self.mkdir_absolute(&absolute, mode)
+    }
+
+    fn mkdir_absolute(&self, path: &[u8], mode: u32) -> Result<(), Errno> {
         // The server applies the kernel-recorded mask at directory creation.
         let mode = mode & 0o7777;
-        self.root_call(Call::Mkdir {
-            mode,
-            path: &resolved.abs,
-        })
+        self.root_call(Call::Mkdir { mode, path })
     }
 
     /// `rmdir`.
@@ -1754,9 +1824,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if flags & !fcntl::AT_REMOVEDIR != 0 {
             return Err(Errno::EINVAL);
         }
-        let base = self.base_for(dirfd)?;
-        let resolved =
-            resolve(&base, path, false, &self.limits).map_err(crate::path::path_errno)?;
+        let resolved = self.resolve_at(dirfd, path)?;
         if flags & fcntl::AT_REMOVEDIR != 0 {
             self.root_call(Call::Rmdir {
                 path: &resolved.abs,
@@ -1788,12 +1856,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         newdirfd: i32,
         to: &[u8],
     ) -> Result<(), Errno> {
-        let source_base = self.base_for(olddirfd)?;
-        let target_base = self.base_for(newdirfd)?;
-        let source =
-            resolve(&source_base, from, false, &self.limits).map_err(crate::path::path_errno)?;
-        let target =
-            resolve(&target_base, to, false, &self.limits).map_err(crate::path::path_errno)?;
+        let source = self.resolve_at(olddirfd, from)?;
+        let target = self.resolve_at(newdirfd, to)?;
         if source.must_be_dir {
             let stat = self.stat(&source.abs)?;
             if u32::from(stat.st_mode) & raven_libc_abi::stat::S_IFMT
@@ -1805,7 +1869,48 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         self.root_call(Call::Rename {
             from: &source.abs,
             to: &target.abs,
-        })
+        })?;
+        // The renamed object keeps its identity but changes name. Every held directory name
+        // under it is now stale, so refresh the open descriptions (and the cwd) in place; the
+        // `*at` calls then resolve through the same held object at its new name.
+        self.rename_held_paths(&source.abs, &target.abs);
+        Ok(())
+    }
+
+    /// Rewrite every held path at or below `from` to the `to` prefix after a successful rename.
+    fn rename_held_paths(&self, from: &[u8], to: &[u8]) {
+        let mut updates: Vec<(u32, Box<[u8]>)> = Vec::new();
+        {
+            let arena = self.ofd.borrow();
+            for (_fd, entry) in self.fd.borrow().open_entries() {
+                let Some(ofd) = arena.get(entry.ofd) else {
+                    continue;
+                };
+                let Some(path) = ofd.path.as_deref() else {
+                    continue;
+                };
+                let under =
+                    path == from || (path.starts_with(from) && path.get(from.len()) == Some(&b'/'));
+                if under {
+                    let mut renamed = to.to_vec();
+                    renamed.extend_from_slice(&path[from.len()..]);
+                    updates.push((entry.ofd, renamed.into_boxed_slice()));
+                }
+            }
+        }
+        let mut arena = self.ofd.borrow_mut();
+        for (index, path) in updates {
+            if let Some(ofd) = arena.get_mut(index) {
+                ofd.path = Some(path);
+            }
+        }
+        let cwd = self.cwd.get();
+        let under = cwd == from || (cwd.starts_with(from) && cwd.get(from.len()) == Some(&b'/'));
+        if under {
+            let mut renamed = to.to_vec();
+            renamed.extend_from_slice(&cwd[from.len()..]);
+            self.cwd.set(&renamed);
+        }
     }
 
     /// `link`: create `new` as a second name for `old`.
@@ -1827,19 +1932,50 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         })
     }
 
+    /// `linkat`: create `newpath` as a second name for `oldpath`, each relative to its own
+    /// directory descriptor.
+    ///
+    /// `AT_SYMLINK_FOLLOW` is the only accepted flag (FreeBSD `kern_linkat`); the hard link
+    /// itself is always made on the resolved target, exactly as the non-`at` `link`.
+    pub fn linkat(
+        &self,
+        olddirfd: i32,
+        oldpath: &[u8],
+        newdirfd: i32,
+        newpath: &[u8],
+        flags: i32,
+    ) -> Result<(), Errno> {
+        if flags & !fcntl::AT_SYMLINK_FOLLOW != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let old = self.absolute_at(olddirfd, oldpath)?;
+        let new = self.absolute_at(newdirfd, newpath)?;
+        self.root_call(Call::Link {
+            path: &new,
+            target: &old,
+        })
+    }
+
     /// `symlink`.
     pub fn symlink(&self, target: &[u8], link: &[u8]) -> Result<(), Errno> {
-        if target.is_empty() {
-            return Err(Errno::ENOENT);
-        }
         let resolved = self
             .cwd
             .resolve(link, false, &self.limits)
             .map_err(crate::path::path_errno)?;
-        self.root_call(Call::Symlink {
-            path: &resolved.abs,
-            target,
-        })
+        self.symlink_absolute(target, &resolved.abs)
+    }
+
+    /// `symlinkat`: create the link relative to `dirfd`.
+    pub fn symlinkat(&self, target: &[u8], dirfd: i32, link: &[u8]) -> Result<(), Errno> {
+        let absolute = self.absolute_at(dirfd, link)?;
+        self.symlink_absolute(target, &absolute)
+    }
+
+    fn symlink_absolute(&self, target: &[u8], path: &[u8]) -> Result<(), Errno> {
+        if target.is_empty() {
+            return Err(Errno::ENOENT);
+        }
+        self.root_call(Call::Symlink { path, target })
     }
 
     /// `readlink`.
@@ -2093,6 +2229,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             Call::Statvfs => raven_proto_fs::OP_STATVFS,
             Call::Lstat { .. } => raven_proto_fs::OP_LSTAT,
             Call::Mmap { .. } => raven_proto_fs::OP_MMAP,
+            Call::Fallocate { .. } => raven_proto_fs::OP_FALLOCATE,
         };
         let call_response =
             CallResponse::decode(op, &response[..count]).map_err(|error| error.errno())?;

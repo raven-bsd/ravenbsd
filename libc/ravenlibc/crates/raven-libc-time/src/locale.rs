@@ -62,6 +62,71 @@ const ABMON: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+/// A time-locale table built from loaded `LC_TIME` strings.
+///
+/// The fields borrow the installed category data (or the C table), so the table never owns
+/// storage. The shell resolves the strings for the effective or explicit locale; this type
+/// only maps them to the engine's seam.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadedTimeLocale<'a> {
+    /// Abbreviated weekday names, Sunday is 0.
+    pub abday: [&'a str; 7],
+    /// Full weekday names, Sunday is 0.
+    pub day: [&'a str; 7],
+    /// Abbreviated month names, January is 0.
+    pub abmon: [&'a str; 12],
+    /// Full month names, January is 0.
+    pub mon: [&'a str; 12],
+    /// `AM` and `PM`.
+    pub am_pm: [&'a str; 2],
+    /// `%c` format.
+    pub d_t_fmt: &'a str,
+    /// `%x` format.
+    pub d_fmt: &'a str,
+    /// `%X` format.
+    pub t_fmt: &'a str,
+    /// `%r` format.
+    pub t_fmt_ampm: &'a str,
+}
+
+impl TimeLocale for LoadedTimeLocale<'_> {
+    fn day(&self, index: usize) -> &str {
+        self.day.get(index).copied().unwrap_or("")
+    }
+
+    fn abday(&self, index: usize) -> &str {
+        self.abday.get(index).copied().unwrap_or("")
+    }
+
+    fn mon(&self, index: usize) -> &str {
+        self.mon.get(index).copied().unwrap_or("")
+    }
+
+    fn abmon(&self, index: usize) -> &str {
+        self.abmon.get(index).copied().unwrap_or("")
+    }
+
+    fn am_pm(&self, index: usize) -> &str {
+        self.am_pm.get(index).copied().unwrap_or("")
+    }
+
+    fn d_t_fmt(&self) -> &str {
+        self.d_t_fmt
+    }
+
+    fn d_fmt(&self) -> &str {
+        self.d_fmt
+    }
+
+    fn t_fmt(&self) -> &str {
+        self.t_fmt
+    }
+
+    fn t_fmt_ampm(&self) -> &str {
+        self.t_fmt_ampm
+    }
+}
+
 impl TimeLocale for CLocale {
     fn day(&self, index: usize) -> &str {
         DAY.get(index).copied().unwrap_or("")

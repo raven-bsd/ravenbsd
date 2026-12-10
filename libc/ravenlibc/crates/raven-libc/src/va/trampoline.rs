@@ -171,11 +171,14 @@ macro_rules! raven_variadic {
             export: $export,
         }
 
-        // aarch64 AAPCS64, hard-float and verified: both register groups are saved.
+        // aarch64 AAPCS64, hard-float and verified: both register groups are saved. The public
+        // C ABI is hard-float even when the Rust artifact uses the soft-float target (the pack
+        // sets `raven_va_c_hardfloat`); `raven_va_softfloat` is the explicit soft-float ABI.
         #[cfg(all(
             target_arch = "aarch64",
             raven_va_verified_aarch64,
-            not(any(target_abi = "softfloat", raven_va_softfloat))
+            not(raven_va_softfloat),
+            any(raven_va_c_hardfloat, not(target_abi = "softfloat"))
         ))]
         $crate::__global_asm_a64! {
             prefix: $prefix,
@@ -189,7 +192,10 @@ macro_rules! raven_variadic {
         #[cfg(all(
             target_arch = "aarch64",
             raven_va_verified_aarch64,
-            any(target_abi = "softfloat", raven_va_softfloat)
+            any(
+                raven_va_softfloat,
+                all(target_abi = "softfloat", not(raven_va_c_hardfloat))
+            )
         ))]
         $crate::__global_asm_a64! {
             prefix: $prefix,
@@ -300,9 +306,9 @@ macro_rules! __global_asm_a64 {
                 ".type ", $prefix, $export, ",%function\n",
                 $prefix, $export, ":\n",
                 "  .cfi_startproc\n",
-                $crate::__a64_fp_spill!($($softfloat)?),
                 "  stp x29, x30, [sp, #-240]!\n",
                 "  mov x29, sp\n",
+                $crate::__a64_fp_spill!($($softfloat)?),
                 "  stp x0, x1, [sp, #16]\n",
                 "  stp x2, x3, [sp, #32]\n",
                 "  stp x4, x5, [sp, #48]\n",
@@ -332,6 +338,9 @@ macro_rules! __global_asm_a64 {
 }
 
 /// The VR spill of the hard-float aarch64 arm, or nothing on the soft-float arm.
+///
+/// The spill is emitted after the 240-byte frame is allocated: its offsets (`sp + 80` and up)
+/// address the stub's own VR area, never the caller's stack.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __a64_fp_spill {

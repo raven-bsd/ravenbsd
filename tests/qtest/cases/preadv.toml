@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S979: one logical preadv/pwritev on a regular file. The fixture proves the positioned read
+# and write keep the shared cursor, the vector order, the partial vector at EOF, and the POSIX
+# negative-offset (EINVAL) and bad-descriptor (EBADF) results through the real C ABI.
+
+name = "preadv"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/fixtures/preadv/build.sh",
+]
+
+[[expect]]
+regex = '^preadv: positioned=1$'
+
+[[expect]]
+regex = '^preadv: partial=1$'
+
+[[expect]]
+regex = '^preadv: errors=1$'
+
+[[expect]]
+regex = '^preadv: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|preadv: fail'

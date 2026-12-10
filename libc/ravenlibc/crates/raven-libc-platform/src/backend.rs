@@ -711,6 +711,20 @@ fn key(path: &[u8]) -> Vec<u8> {
     full
 }
 
+/// Stable inode number for a fake regular-file node.
+///
+/// A real filesystem keeps one inode across independent opens; the per-handle number is only the
+/// pty endpoint identity (`docs/pty.md`), so regular files use a path-derived value. Without this
+/// two opens of one file look like different files to the file-identity seams.
+fn inode(path: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in path {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash.max(1)
+}
+
 fn open_kind(wire_flags: u32) -> (bool, bool) {
     (
         wire_flags & raven_proto_fs::WIRE_OPEN_READ as u32 != 0,
@@ -920,7 +934,11 @@ impl SysBackend for FakeSys {
         let open = world.open_files.get(&file).ok_or(Errno::EBADF)?;
         let node = world.nodes.get(&open.path).ok_or(Errno::ENOENT)?;
         let record = raven_proto_fs::Stat {
-            ino: u64::from(handle.0) + 100,
+            ino: if open.kind == OfdKind::Tty {
+                u64::from(handle.0) + 100
+            } else {
+                inode(&open.path)
+            },
             size: node.data.len() as u64,
             blocks: node.data.len().div_ceil(512) as u64,
             mtime: 1_700_000_000,
@@ -1226,6 +1244,17 @@ impl SysBackend for FakeSys {
             | raven_proto_fs::Call::Mknod { .. }
             | raven_proto_fs::Call::Utimens { .. }
             | raven_proto_fs::Call::Mmap { .. } => raven_proto_fs::CallResponse::Status(0),
+            raven_proto_fs::Call::Fallocate { offset, len } => {
+                let end = offset
+                    .checked_add(len)
+                    .and_then(|end| usize::try_from(end).ok())
+                    .ok_or(Errno::EFBIG)?;
+                let node = world.nodes.get_mut(&open.path).ok_or(Errno::ENOENT)?;
+                if end > node.data.len() {
+                    node.data.resize(end, 0);
+                }
+                raven_proto_fs::CallResponse::Status(0)
+            }
         };
         let _ = open;
         response.encode(resp).map_err(|error| error.errno())

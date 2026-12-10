@@ -29,6 +29,7 @@ use crate::process::{self, Process};
 use crate::sched;
 use crate::sched::wait::WaitQueue;
 use crate::syscall::SyscallFrame;
+use crate::time;
 use crate::usercopy::{copy_from_user, copy_to_user};
 
 /// `SEEK_SET` for `l_whence`.
@@ -43,6 +44,12 @@ const SEEK_END: i16 = 2;
 pub const FLOCK: u32 = 8;
 /// BSD `flock` wire command: whole-file lock on the open file description, blocking.
 pub const FLOCKW: u32 = 9;
+/// BSD `flock` wire command: blocking whole-file lock with a relative timeout.
+///
+/// The locked range fields are unused for a whole-file lock, so `l_start` carries the
+/// relative timeout in nanoseconds (0 waits forever). This is the Raven form of the donor's
+/// `msleep` timed wait used by `mq_timedreceive` in FreeBSD `sys/kern/uipc_mqueue.c`.
+pub const FLOCKWT: u32 = 10;
 
 /// Global lock table.
 static TABLE: Mutex<Table> = Mutex::new(Table::new());
@@ -277,7 +284,7 @@ pub fn record_lock(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let cmd = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-    if !matches!(cmd, GETLK | SETLK | SETLKW | FLOCK | FLOCKW) {
+    if !matches!(cmd, GETLK | SETLK | SETLKW | FLOCK | FLOCKW | FLOCKWT) {
         return Err(Errno::EINVAL);
     }
     let mut raw = [0u8; 32];
@@ -296,7 +303,7 @@ pub fn record_lock(frame: &SyscallFrame) -> Result<usize, Errno> {
     let size = u64::from_le_bytes([
         stat[8], stat[9], stat[10], stat[11], stat[12], stat[13], stat[14], stat[15],
     ]);
-    if matches!(cmd, FLOCK | FLOCKW) {
+    if matches!(cmd, FLOCK | FLOCKW | FLOCKWT) {
         return flock_ofd(&file, ino, &lock, cmd);
     }
     let owner = caller.id;
@@ -495,6 +502,15 @@ fn try_flock(ofd: u64, server: u64, ino: u64, kind: i16) -> bool {
     true
 }
 
+/// The relative timeout of a `FLOCKWT` request, or `None` for an untimed lock command.
+fn flock_timeout(cmd: u32, lock: &RecordLock) -> Result<Option<u64>, Errno> {
+    if cmd != FLOCKWT {
+        return Ok(None);
+    }
+    let ns = u64::try_from(lock.l_start).map_err(|_| Errno::EINVAL)?;
+    Ok((ns != 0).then_some(ns))
+}
+
 /// Apply the descriptor's `flock` request. The file identity and the OFD id are already
 /// resolved, so the lock belongs to the description and not to the calling process.
 fn flock_ofd(
@@ -509,6 +525,7 @@ fn flock_ofd(
         let _ = try_flock(ofd, server, ino, UNLCK);
         return Ok(0);
     }
+    let timeout = flock_timeout(cmd, lock)?;
     if cmd == FLOCK {
         if !try_flock(ofd, server, ino, lock.l_type) {
             return Err(Errno::EWOULDBLOCK);
@@ -525,6 +542,8 @@ fn flock_ofd(
     if lock.l_type == WRLCK {
         let _ = try_flock(ofd, server, ino, UNLCK);
     }
+    let deadline = timeout.map(|ns| time::now_ns().saturating_add(ns));
+    let thread_id = sched::current_thread().map(|thread| thread.id);
     loop {
         if try_flock(ofd, server, ino, lock.l_type) {
             file.has_flock.store(true, Ordering::Release);
@@ -534,6 +553,9 @@ fn flock_ofd(
         if sched::take_kick() {
             sched::end_block(token);
             return Err(Errno::EINTR);
+        }
+        if let Some(deadline) = deadline {
+            sched::add_sleep(token, deadline, Errno::ETIMEDOUT.to_ret());
         }
         let queued = FLOCK_WAIT.enqueue_if(0, 0, || {
             let table = FLOCK_TABLE.lock();
@@ -546,7 +568,16 @@ fn flock_ofd(
         let status = sched::block_current();
         sched::end_block(token);
         if status == Errno::EINTR.to_ret() {
+            if let Some(id) = thread_id {
+                FLOCK_WAIT.remove(0, 0, id);
+            }
             return Err(Errno::EINTR);
+        }
+        if status == Errno::ETIMEDOUT.to_ret() {
+            if let Some(id) = thread_id {
+                FLOCK_WAIT.remove(0, 0, id);
+            }
+            return Err(Errno::ETIMEDOUT);
         }
     }
 }

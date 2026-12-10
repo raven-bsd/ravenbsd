@@ -2832,16 +2832,16 @@ impl Process {
     /// ignore, so it is not selected here.
     pub fn next_kernel_signal(&self, blocked: u64) -> Option<(PendingSignal, SigAction)> {
         let thread = crate::sched::current_thread();
-        if let Some(thread) = &thread {
-            // The wait reason is consumed together with the delivery that returns to user; any
-            // signal still queued blocks again on its own pending record.
-            thread.signal_wake.store(false, Ordering::Release);
-        }
         // A live legacy `SIG_SETUP` entry owns its own dispositions and consumes the process
         // queue through `PROC_SIGRECV_EX`; the kernel table is not authoritative for it. Only a
         // genuinely caught kernel record is delivered here in that mode, exactly as before the
         // C19 migration completes.
         if self.has_signal_entry() {
+            if let Some(thread) = &thread {
+                // The retired entry owns the wake word; delivering its record consumes the
+                // reason on the same return.
+                thread.signal_wake.store(false, Ordering::Release);
+            }
             let sigacts = self.sigacts.lock();
             let caught = |signal: &PendingSignal| {
                 blocked & signal_bit(signal.signo) == 0 && sigacts.get(signal.signo).is_caught()
@@ -2871,6 +2871,16 @@ impl Process {
             if action.is_caught() {
                 if self.ensure_sigcode_page().is_err() {
                     exit_process(Errno::ENOMEM.to_ret() as i32);
+                }
+                // The signal is delivered on this syscall return. If the mask change already set
+                // the wake reason before the wait began, that interruption is still owed to the
+                // wait; keep it sticky until `sched::kick_pending` consumes it (LC-14).
+                if let Some(thread) = &thread
+                    && thread.signal_wake.load(Ordering::Acquire)
+                {
+                    thread
+                        .kick_bits
+                        .fetch_or(crate::sched::KICK_SIGNAL, Ordering::AcqRel);
                 }
                 return Some((record, action));
             }

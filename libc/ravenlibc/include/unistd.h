@@ -269,10 +269,12 @@ int ftruncate64(int, off_t);
  * `sysconf` answers in raven-libc-platform/src/conf/sysconf.rs come from the same table and the
  * `sysconf_ut.rs` matrix test fails if the two disagree. An option is positive only when its
  * target path exists. `_XOPEN_ENH_I18N` is -1: collation and per-locale wide classification are
- * not implemented yet (locale audit L-01).
+ * not implemented yet (locale audit L-01). `_XOPEN_UNIX` is -1: the System V IPC object calls
+ * (semget/semop/shmget/shmat/msgget/msgsnd/msgrcv) have no provider and answer ENOSYS; FreeBSD
+ * `include/unistd.h` makes the same claim (audit LC-21).
  */
 #define _XOPEN_VERSION          700
-#define _XOPEN_UNIX             1
+#define _XOPEN_UNIX             -1
 #define _XOPEN_ENH_I18N         -1
 
 #define _POSIX_VERSION          202405L
@@ -284,8 +286,9 @@ int ftruncate64(int, off_t);
 #define _POSIX_IPV6             -1
 #define _POSIX_JOB_CONTROL      1
 #define _POSIX_MAPPED_FILES     _POSIX_VERSION
-#define _POSIX_MEMLOCK          _POSIX_VERSION
-#define _POSIX_MEMLOCK_RANGE    _POSIX_VERSION
+/* -1: no page-wiring backend; mlock/mlockall report ENOTSUP. */
+#define _POSIX_MEMLOCK          -1
+#define _POSIX_MEMLOCK_RANGE    -1
 #define _POSIX_MEMORY_PROTECTION _POSIX_VERSION
 /* -1: no message-queue server; mq_open reports ENOSYS. */
 #define _POSIX_MESSAGE_PASSING  -1

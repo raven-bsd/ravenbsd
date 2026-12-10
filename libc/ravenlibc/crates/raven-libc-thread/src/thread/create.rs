@@ -307,7 +307,9 @@ pub fn create<K: ThreadKernel>(
         }
     };
     let tcb = plan.tcb;
-    let tid = LIBC.next_tid();
+    // Provisional identity for the thread-list insert; `thread_start` replaces it with the
+    // kernel's system-wide tid before any user code runs.
+    let tid = LIBC.allocate_tid();
     let parent = crate::thread::current_pthread(kernel);
     let parent_sigmask = parent.sigmask.load(Ordering::Acquire);
     let parent_canary = parent.canary;
@@ -398,6 +400,11 @@ fn sched_point_before_create<K: ThreadKernel>(kernel: &K) {
 /// `thread_start`: the Rust body behind the assembly entry stub.
 pub fn thread_start<K: ThreadKernel>(kernel: &K, args_address: usize) -> ! {
     crate::sched_point!(kernel, "thread_start");
+    // The kernel knows this thread's system-wide id; the provisional id assigned by `create`
+    // came from the creator's process-local counter.
+    crate::thread::current_pthread(kernel)
+        .tid
+        .store(LIBC.next_tid(), Ordering::Release);
     let args = raw::start_args(args_address);
     let start = args.start;
     let argument = args.arg;

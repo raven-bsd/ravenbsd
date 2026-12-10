@@ -6,7 +6,7 @@
 use core::ffi::{c_char, c_void};
 
 use raven_libc_abi::structs::Tm as AbiTm;
-use raven_libc_time::locale::CLocale;
+use raven_libc_time::locale::{CLocale, TimeLocale};
 
 use super::{convert, read_abi_tm, zone};
 
@@ -16,35 +16,35 @@ pub extern "C" fn tzset() {
     zone::reload();
 }
 
-/// `strftime_l`: `strftime` with a locale object (the object is accepted and ignored).
+/// `strftime_l`: `strftime` with an explicit locale object.
 ///
 /// # Safety
-/// The `strftime` buffer/string contract applies.
+/// The `strftime` buffer/string contract applies; `locale` is a live locale object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strftime_l(
     out: *mut c_char,
     max: usize,
     format: *const c_char,
     tm: *const AbiTm,
-    _locale: *mut c_void,
+    locale: *mut c_void,
 ) -> usize {
     // SAFETY: forwarded C contract.
-    unsafe { super::strftime::strftime(out, max, format, tm) }
+    unsafe { super::strftime::strftime_in(out, max, format, tm, locale) }
 }
 
-/// `strptime_l`: `strptime` with a locale object (the object is accepted and ignored).
+/// `strptime_l`: `strptime` with an explicit locale object.
 ///
 /// # Safety
-/// The `strptime` buffer/string contract applies.
+/// The `strptime` buffer/string contract applies; `locale` is a live locale object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strptime_l(
     buf: *const c_char,
     format: *const c_char,
     tm: *mut AbiTm,
-    _locale: *mut c_void,
+    locale: *mut c_void,
 ) -> *mut c_char {
     // SAFETY: forwarded C contract.
-    unsafe { super::strftime::strptime(buf, format, tm) }
+    unsafe { super::strftime::strptime_in(buf, format, tm, locale) }
 }
 
 /// `wcsftime`: format wide text through the UTF-8 `strftime` engine.
@@ -74,6 +74,12 @@ pub unsafe extern "C" fn wcsftime(
     let source = unsafe { &*tm };
     let value = read_abi_tm(source);
     let gmt = source.tm_zone == zone::gmt_pointer().cast::<core::ffi::c_void>();
+    // SAFETY: the process locale selection is the effective table.
+    let loaded = unsafe { super::strftime::loaded(core::ptr::null_mut()) };
+    let table: &dyn TimeLocale = match loaded.as_ref() {
+        Some(table) => table,
+        None => &CLocale,
+    };
     zone::with_cache(|cache| {
         let state = cache.state();
         let names = cache.tzname();
@@ -88,6 +94,6 @@ pub unsafe extern "C" fn wcsftime(
                 localtime: Some(convert::localtime_r),
             }
         };
-        raven_libc_time::wcsftime::wcsftime(state, &CLocale, buffer, fmt, &value, &ctx)
+        raven_libc_time::wcsftime::wcsftime(state, table, buffer, fmt, &value, &ctx)
     })
 }

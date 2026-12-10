@@ -5,11 +5,17 @@
 //!
 //! The machine context is the Linux AArch64 `mcontext_t`: fault address at 0, `regs[0..30]` at
 //! words 1..31, `sp` at word 32, `pc` at 33, `pstate` at 34, then the 4096-byte reserved area.
-//! This crate keeps `d8-d15` at 280..343, `FPCR` at 344 and `FPSR` at 348 (hard-float profile);
-//! the soft-float profile leaves the slots zero but keeps the same sizes. `x19` holds the
-//! `ucontext` pointer in a `makecontext` function, `x20` the function and `x21` `uc_link`.
+//! This crate keeps `d8-d15` at 280..343, `FPCR` at 344 and `FPSR` at 348 in the hard-float
+//! profile; the soft-float profile leaves the slots zero but keeps the same sizes (H-20).
+//! `swapcontext` keeps its `oucp`/`ucp`/return-address bookkeeping on the stack so the saver
+//! stores the caller's `x19-x21`. `x19` holds the `ucontext` pointer in a `makecontext` function,
+//! `x20` the function and `x21` `uc_link`.
 
-#[cfg(all(not(raven_va_softfloat), target_feature = "fp-armv8"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    not(raven_va_softfloat),
+    target_feature = "fp-armv8"
+))]
 core::arch::global_asm!(
     r#"
     .text
@@ -77,23 +83,31 @@ __rl_setcontext:
     .hidden __rl_swapcontext
     .type __rl_swapcontext,%function
 __rl_swapcontext:
-    mov x19, x30
-    mov x20, x1
-    mov x21, x0
+    sub sp, sp, #32
+    stp x0, x1, [sp]
+    str x30, [sp,#16]
     bl __rl_getcontext
-    adr x10, 2f
-    str x10, [x21,#264]
-    mov x0, x20
+    mov x3, x0
+    ldp x2, x9, [sp]
+    ldr x30, [sp,#16]
+    add sp, sp, #32
+    mov x4, sp
+    str x4, [x2,#256]
+    str x30, [x2,#264]
+    cbnz x3, 1f
+    mov x0, x9
     b __rl_setcontext
-2:
-    mov x30, x19
-    mov w0, #0
+1:
+    mov x0, x3
     ret
 
 "#
 );
 
-#[cfg(any(raven_va_softfloat, not(target_feature = "fp-armv8")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(raven_va_softfloat, not(target_feature = "fp-armv8"))
+))]
 core::arch::global_asm!(
     r#"
     .text
@@ -145,18 +159,27 @@ __rl_setcontext:
     .hidden __rl_swapcontext
     .type __rl_swapcontext,%function
 __rl_swapcontext:
-    mov x19, x30
-    mov x20, x1
-    mov x21, x0
+    sub sp, sp, #32
+    stp x0, x1, [sp]
+    str x30, [sp,#16]
     bl __rl_getcontext
-    adr x10, 2f
-    str x10, [x21,#264]
-    mov x0, x20
+    mov x3, x0
+    ldp x2, x9, [sp]
+    ldr x30, [sp,#16]
+    add sp, sp, #32
+    mov x4, sp
+    str x4, [x2,#256]
+    str x30, [x2,#264]
+    cbnz x3, 1f
+    mov x0, x9
     b __rl_setcontext
-2:
-    mov x30, x19
-    mov w0, #0
+1:
+    mov x0, x3
     ret
 
 "#
 );
+
+#[cfg(test)]
+#[path = "context_aarch64_ut.rs"]
+mod aarch64_context_swap;

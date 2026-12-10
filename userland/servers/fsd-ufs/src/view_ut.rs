@@ -141,7 +141,7 @@ fn a_symlink_keeps_the_remaining_suffix() {
 fn non_utf8_names_round_trip_through_the_filesystem() {
     let mut view = rw_view();
     let path = b"/\xff\xfe";
-    let ino = view.create_file(path, 0o644, true).expect("create");
+    let ino = view.create_file(path, 0o644, 0, 0, true).expect("create");
     assert_eq!(view.resolve(path), Ok(ino));
     let root = view.resolve(b"/").expect("root");
     let mut buffer = [0u8; 4096];

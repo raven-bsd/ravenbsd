@@ -18,3 +18,7 @@ use super::fail;
 pub unsafe extern "C" fn shmget(_key: key_t, _size: usize, _flags: c_int) -> c_int {
     fail(sysv::unsupported())
 }
+
+#[cfg(test)]
+#[path = "shmget_ut.rs"]
+mod tests;

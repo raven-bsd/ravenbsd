@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S1010 LC-40: the public terminal action and control contract on a real pty. The probe applies
+# TCSANOW/TCSADRAIN/TCSAFLUSH, checks the tcflush queue selectors, transmits VSTOP/VSTART through
+# tcflow, and proves tcdrain/tcflow/tcsendbreak report their own outcome instead of ENOSYS.
+
+name = "tty-actions"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/tty-actions/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^tty-actions: start$'
+
+[[expect]]
+regex = '^tty-actions: tcdrain ok$'
+
+[[expect]]
+regex = '^tty-actions: tcooff-unsupported ok$'
+
+[[expect]]
+regex = '^tty-actions: tcoon-unsupported ok$'
+
+[[expect]]
+regex = '^tty-actions: tcioff ok$'
+
+[[expect]]
+regex = '^tty-actions: tcion ok$'
+
+[[expect]]
+regex = '^tty-actions: tcsendbreak-unsupported ok$'
+
+[[expect]]
+regex = '^tty-actions: tcoflush ok$'
+
+[[expect]]
+regex = '^tty-actions: tciflush ok$'
+
+[[expect]]
+regex = '^tty-actions: tcioflush ok$'
+
+[[expect]]
+regex = '^tty-actions: tcsflush ok$'
+
+[[expect]]
+regex = '^tty-actions: tcsdrain ok$'
+
+[[expect]]
+regex = '^tty-actions: tcsetattr-action-invalid ok$'
+
+[[expect]]
+regex = '^tty-actions: tcflush-queue-invalid ok$'
+
+[[expect]]
+regex = '^tty-actions: tcflow-action-invalid ok$'
+
+[[expect]]
+regex = '^tty-actions: ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|page fault|tty-actions: .*FAIL'

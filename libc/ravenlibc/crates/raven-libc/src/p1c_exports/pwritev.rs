@@ -16,8 +16,20 @@ pub unsafe extern "C" fn pwritev(
     count: c_int,
     offset: i64,
 ) -> isize {
+    if !(0..=raven_libc_abi::limits::IOV_MAX).contains(&count) {
+        crate::ffi::errno::set(raven_libc_abi::errno::Errno(
+            raven_libc_abi::errno::EINVAL as u16,
+        ));
+        return -1;
+    }
     // SAFETY: the caller supplied `count` readable iovec records.
-    let bufs = unsafe { iovec_ref(iovs, count) };
+    let bufs = match unsafe { crate::ffi::iov::slices(iovs, count) } {
+        Ok(bufs) => bufs,
+        Err(error) => {
+            crate::ffi::errno::set(error);
+            return -1;
+        }
+    };
     ssize(raven_libc_platform::compat::pwritev(
         global(),
         fd,
@@ -25,3 +37,14 @@ pub unsafe extern "C" fn pwritev(
         offset,
     ))
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+#[path = "pwritev_ut.rs"]
+mod tests;

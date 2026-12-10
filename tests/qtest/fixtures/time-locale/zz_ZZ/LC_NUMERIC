@@ -1,0 +1,9 @@
+# RavLocale 1 LC_NUMERIC zz_ZZ
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S1013 test data: a numeric category whose decimal point is not the C '.'.
+,
+.
+3
+# EOF

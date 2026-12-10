@@ -195,6 +195,9 @@ pub(crate) mod regex;
 #[cfg(target_os = "none")]
 pub(crate) mod sched;
 #[cfg(test)]
+#[path = "personality_bsd/sendfile.rs"]
+pub(crate) mod sendfile_host;
+#[cfg(test)]
 #[path = "signal/sigblock.rs"]
 pub(crate) mod sigblock_host;
 #[cfg(test)]
@@ -206,6 +209,10 @@ pub(crate) mod sigsetmask_host;
 #[cfg(test)]
 #[path = "signal/sigvec.rs"]
 pub(crate) mod sigvec_host;
+// C64a's sigsetjmp wrapper is target-only; its cross-compile regression row is hosted here.
+#[cfg(test)]
+#[path = "setjmp/sigsetjmp_ut.rs"]
+mod sigsetjmp_host;
 #[cfg(target_os = "none")]
 pub(crate) mod socket;
 #[cfg(any(target_os = "none", test))]

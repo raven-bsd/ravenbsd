@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1017 LC-47: an exported gettext result keeps its text across other ordinary lookups and
+# across threads translating different messages. The C locale exercises the fallback ownership
+# path; catalog and rebinding lifetimes are covered by the host libc row that loads two `.mo`
+# images. Before the fix every result was copied into one process-wide buffer.
+
+name = "gettext-stable"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/gettext-stable/build.sh"]
+initfs = "build/fixtures/gettext-stable/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s1017-gettext: start$'
+
+[[expect]]
+regex = '^s1017-gettext: fallback lifetime ok$'
+
+[[expect]]
+regex = '^s1017-gettext: domain fallback lifetime ok$'
+
+[[expect]]
+regex = '^s1017-gettext: concurrent ok$'
+
+[[expect]]
+regex = '^s1017-gettext: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s1017-gettext: fail'

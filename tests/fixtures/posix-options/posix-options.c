@@ -119,8 +119,8 @@ static void value_rows(void)
     check_supported("advisory-info", _POSIX_ADVISORY_INFO, _SC_ADVISORY_INFO);
     check_supported("fsync", _POSIX_FSYNC, _SC_FSYNC);
     check_supported("mapped-files", _POSIX_MAPPED_FILES, _SC_MAPPED_FILES);
-    check_supported("memlock", _POSIX_MEMLOCK, _SC_MEMLOCK);
-    check_supported("memlock-range", _POSIX_MEMLOCK_RANGE, _SC_MEMLOCK_RANGE);
+    check_unsupported("memlock", _POSIX_MEMLOCK, _SC_MEMLOCK);
+    check_unsupported("memlock-range", _POSIX_MEMLOCK_RANGE, _SC_MEMLOCK_RANGE);
     check_supported("memory-protection", _POSIX_MEMORY_PROTECTION, _SC_MEMORY_PROTECTION);
     check_supported("shared-memory-objects", _POSIX_SHARED_MEMORY_OBJECTS,
                     _SC_SHARED_MEMORY_OBJECTS);
@@ -132,7 +132,7 @@ static void value_rows(void)
 
     RL_CHECK("version", _POSIX_VERSION == 202405L && sysconf(_SC_VERSION) == 202405L);
     RL_CHECK("xopen-version", _XOPEN_VERSION == 700 && sysconf(_SC_XOPEN_VERSION) == 700);
-    RL_CHECK("xopen-unix", _XOPEN_UNIX == 1 && sysconf(_SC_XOPEN_UNIX) == 1);
+    RL_CHECK("xopen-unix", _XOPEN_UNIX == -1 && sysconf(_SC_XOPEN_UNIX) == -1);
     RL_CHECK("chown-restricted", _POSIX_CHOWN_RESTRICTED == 1);
     RL_CHECK("no-trunc", _POSIX_NO_TRUNC == 1);
     RL_CHECK("vdisable", _POSIX_VDISABLE == 0xff);
@@ -323,12 +323,14 @@ static void memory_rows(void)
     if (mapped) {
         ((volatile unsigned char *)region)[0] = 0x5a;
     }
-    int locked = mapped && mlock(region, PAGE) == 0;
-    int unlocked = locked && munlock(region, PAGE) == 0;
+    errno = 0;
+    int locked = mapped && mlock(region, PAGE) == -1 && errno == ENOTSUP;
+    errno = 0;
+    int unlocked = mapped && munlock(region, PAGE) == -1 && errno == ENOTSUP;
     int protected = mapped && mprotect(region, PAGE, PROT_READ) == 0;
     int released = mapped && munmap(region, PAGE) == 0;
     RL_CHECK("mapped-files-use", mapped && released);
-    RL_CHECK("memlock-use", locked && unlocked);
+    RL_CHECK("memlock-use-unsupported", locked && unlocked);
     RL_CHECK("memory-protection-use", protected);
 }
 

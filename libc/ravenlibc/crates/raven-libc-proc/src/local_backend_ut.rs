@@ -174,8 +174,14 @@ fn rusage_is_zeroed() {
 }
 
 #[test]
-fn prio_get_is_zero_and_set_is_enosys() {
+fn priority_is_not_fabricated_without_a_kernel_seam() {
     let backend = LocalBackend::new(None);
-    assert_eq!(backend.prio(0, 0, None), Ok(0));
-    assert_eq!(backend.prio(0, 0, Some(5)), Err(ENOSYS));
+    assert_eq!(
+        backend.prio(crate::consts::PRIO_PROCESS, 0, None),
+        Err(ENOSYS)
+    );
+    assert_eq!(
+        backend.prio(crate::consts::PRIO_PROCESS, 7, Some(5)),
+        Err(ENOSYS)
+    );
 }

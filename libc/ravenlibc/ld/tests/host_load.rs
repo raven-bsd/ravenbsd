@@ -120,10 +120,8 @@ fn host_load_ifunc_and_dependency_cycle() {
     let id = load(&mut loader, &dir, "libifunc.so");
     eprintln!("loaded libifunc");
     let pick = loader.dlsym(Some(id), b"pick", 0).expect("pick");
-    // SAFETY: `pick` returns the implementation address.
-    let implementation = unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(pick)() };
-    // SAFETY: the implementation is a no-argument integer function.
-    let value = unsafe { std::mem::transmute::<usize, extern "C" fn() -> i32>(implementation)() };
+    // SAFETY: `dlsym` resolved the IFUNC to its implementation, a no-argument integer function.
+    let value = unsafe { std::mem::transmute::<usize, extern "C" fn() -> i32>(pick)() };
     assert_eq!(value, 1);
 
     eprintln!("load libcycle_a");

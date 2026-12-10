@@ -495,6 +495,13 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
             .map_err(|error| self.note_error(error))
     }
 
+    fn fallocate(&mut self, ino: u32, offset: u64, len: u64) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .fallocate(ino, offset, len)
+            .map_err(|error| self.note_error(error))
+    }
+
     fn write(&mut self, ino: u32, offset: u64, data: &[u8]) -> Result<usize, Errno> {
         self.ensure_writable()?;
         self.ufs

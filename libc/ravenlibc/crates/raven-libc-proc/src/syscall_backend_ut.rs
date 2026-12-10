@@ -6,6 +6,7 @@
 use core::cell::{Cell, RefCell};
 
 use crate::backend::ProcBackend;
+use crate::consts::PRIO_PROCESS;
 use crate::errors::{EINVAL, ESRCH};
 use crate::ids::SetCred;
 use crate::syscall_backend::{CredInfo, SelfInfo, Syscall, SyscallBackend};
@@ -20,6 +21,8 @@ struct Fake {
     cred: Cell<Option<u32>>,
     sid: i32,
     login: RefCell<alloc::vec::Vec<u8>>,
+    nice: Cell<i32>,
+    priority_target: Cell<Option<(u32, i32)>>,
 }
 
 impl Fake {
@@ -59,6 +62,8 @@ impl Fake {
             cred: Cell::new(None),
             sid: 42,
             login: RefCell::new(alloc::vec::Vec::new()),
+            nice: Cell::new(0),
+            priority_target: Cell::new(None),
         }
     }
 }
@@ -121,6 +126,17 @@ impl Syscall for Fake {
         let count = core::cmp::min(out.len(), name.len());
         out[..count].copy_from_slice(&name[..count]);
         Ok(count)
+    }
+
+    fn getpriority(&self, which: u32, who: i32) -> Result<i32, i32> {
+        self.priority_target.set(Some((which, who)));
+        Ok(self.nice.get())
+    }
+
+    fn setpriority(&self, which: u32, who: i32, nice: i32) -> Result<(), i32> {
+        self.priority_target.set(Some((which, who)));
+        self.nice.set(nice);
+        Ok(())
     }
 }
 
@@ -202,4 +218,15 @@ fn groups_are_read_from_the_seam_and_not_invented() {
     assert_eq!(backend.getgroups(&mut groups), Ok(2));
     assert_eq!(groups[..2], [11, 12]);
     assert_eq!(backend.getgroups(&mut []), Ok(2));
+}
+
+#[test]
+fn priority_reads_and_writes_the_target_through_the_seam() {
+    let backend = SyscallBackend::new(Fake::new());
+    backend.sys.nice.set(7);
+    assert_eq!(backend.prio(PRIO_PROCESS, 7, None), Ok(7));
+    assert_eq!(backend.sys.priority_target.get(), Some((PRIO_PROCESS, 7)));
+    assert_eq!(backend.prio(PRIO_PROCESS, 7, Some(3)), Ok(3));
+    assert_eq!(backend.sys.priority_target.get(), Some((PRIO_PROCESS, 7)));
+    assert_eq!(backend.prio(PRIO_PROCESS, 7, None), Ok(3));
 }

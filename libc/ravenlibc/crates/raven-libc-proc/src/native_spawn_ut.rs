@@ -6,7 +6,7 @@
 use super::*;
 use crate::consts::{
     KERNEL_WCONTINUED, P_ALL, P_PID, POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETPGROUP,
-    POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID, WCONTINUED, WNOHANG,
+    POSIX_SPAWN_SETSCHEDPARAM, POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID, WCONTINUED, WNOHANG,
 };
 use crate::errors::{EBADF, ECHILD, EOPNOTSUPP};
 
@@ -303,16 +303,42 @@ fn unsupported_spawn_attributes_are_rejected_explicitly() {
         },
     );
     for flag in [
-        POSIX_SPAWN_RESETIDS,
-        POSIX_SPAWN_SETPGROUP,
         POSIX_SPAWN_SETSID,
         POSIX_SPAWN_SETSCHEDULER,
+        POSIX_SPAWN_SETSCHEDPARAM,
     ] {
         let mut spawn = request(b"/bin/ls", b"/", &[]);
         spawn.spawn_flags = u32::from(flag as u16);
         assert_eq!(spawner.spawn(&spawn), Err(EOPNOTSUPP));
     }
     assert_eq!(*spawner.loader.load_path.borrow(), "");
+}
+
+#[test]
+fn spawn_setpgroup_and_resetids_take_effect() {
+    let loader = FakeLoader::new(7, 0);
+    let spawner = NativeSpawner::new(
+        loader,
+        FakeInfo {
+            pid: 42,
+            fail: false,
+        },
+    );
+    let mut spawn = request(b"/bin/ls", b"/", &[]);
+    spawn.spawn_flags = u32::from((POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_RESETIDS) as u16);
+    spawn.pgroup = 0;
+    assert_eq!(
+        spawner.spawn(&spawn),
+        Ok(42),
+        "valid process-group and reset-id attributes must take effect"
+    );
+    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
+
+    let mut invalid = request(b"/bin/ls", b"/", &[]);
+    invalid.spawn_flags = u32::from(POSIX_SPAWN_SETPGROUP as u16);
+    invalid.pgroup = -1;
+    assert_eq!(spawner.spawn(&invalid), Err(EINVAL));
+    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
 }
 
 #[test]

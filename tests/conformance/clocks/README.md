@@ -17,6 +17,11 @@ initfs, and runs it under QEMU. No product source is changed.
 - `sleep` - `nanosleep` takes at least the 100 ms request.
 - `eintr` - a handled SIGUSR1 interrupts a 1 s `nanosleep` with `-1`/`EINTR` and a positive unslept
   remainder smaller than the request.
+- `timer-null` - `timer_create(CLOCK_REALTIME, NULL, &id)` arms and delivers the default `SIGALRM`
+  with an empty `sigev_value`.
+- `timer-signal` - an explicit `SIGEV_SIGNAL`/`SIGUSR1` timer delivers `siginfo` with the requested
+  `sigev_value`.
+- `timer-none` - `SIGEV_NONE` arms without a signal and `timer_gettime` reaches zero after expiry.
 - `gettimeofday` - wall-clock and `CLOCK_REALTIME` agree within 50 ms.
 - `rates` - both clocks advance at least 50 ms over a 100 ms sleep and differ by at most 50 ms.
 

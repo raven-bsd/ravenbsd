@@ -75,6 +75,29 @@ fn truncate_golden_bytes() {
 }
 
 #[test]
+fn fallocate_golden_bytes() {
+    assert_eq!(
+        encoded(&CallRequest::new(Call::Fallocate {
+            offset: 0x0000_0001_0000_0002,
+            len: 0x0000_0003_0000_0004,
+        })),
+        [
+            0x01, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00
+        ]
+    );
+}
+
+#[test]
+fn fallocate_round_trips_with_offset_and_length() {
+    roundtrip(Call::Fallocate {
+        offset: 0x1000,
+        len: 0x4000,
+    });
+    roundtrip(Call::Fallocate { offset: 0, len: 1 });
+}
+
+#[test]
 fn symlink_golden_bytes() {
     assert_eq!(
         encoded(&CallRequest::new(Call::Symlink {
@@ -176,6 +199,10 @@ fn every_call_roundtrips() {
         },
         Call::Truncate {
             size: 0x1234_5678_9abc_def0,
+        },
+        Call::Fallocate {
+            offset: 0x1234_5678_9abc_def0,
+            len: 0x0fed_cba9_8765_4321,
         },
         Call::Symlink {
             path: b"l",
@@ -453,6 +480,7 @@ fn path_count_table_is_complete() {
         OP_RMDIR,
         OP_RENAME,
         OP_TRUNCATE,
+        OP_FALLOCATE,
         OP_SYMLINK,
         OP_READLINK,
         OP_CHMOD,

@@ -9,7 +9,7 @@
 //! export of `shm_open`/`shm_unlink` is a separate ABI decision; this module is the platform seam.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, map, prot};
@@ -32,7 +32,6 @@ struct SemEntry {
     addr: AtomicUsize,
     len: AtomicUsize,
     object: AtomicU32,
-    fd: AtomicI32,
     dev: AtomicU64,
     ino: AtomicU64,
     count: AtomicU32,
@@ -44,7 +43,6 @@ impl SemEntry {
             addr: AtomicUsize::new(0),
             len: AtomicUsize::new(0),
             object: AtomicU32::new(0),
-            fd: AtomicI32::new(-1),
             dev: AtomicU64::new(0),
             ino: AtomicU64::new(0),
             count: AtomicU32::new(0),
@@ -84,7 +82,7 @@ fn sem_lookup(dev: u64, ino: u64) -> Option<usize> {
 }
 
 /// Record one mapped semaphore; `None` when the advertised table is full.
-fn sem_register(dev: u64, ino: u64, addr: usize, len: usize, object: Handle, fd: i32) -> bool {
+fn sem_register(dev: u64, ino: u64, addr: usize, len: usize, object: Handle) -> bool {
     sem_lock();
     let mut registered = false;
     for entry in &SEM_TABLE {
@@ -93,7 +91,6 @@ fn sem_register(dev: u64, ino: u64, addr: usize, len: usize, object: Handle, fd:
             entry.ino.store(ino, Ordering::Release);
             entry.len.store(len, Ordering::Release);
             entry.object.store(object.0, Ordering::Release);
-            entry.fd.store(fd, Ordering::Release);
             entry.addr.store(addr, Ordering::Release);
             entry.count.store(1, Ordering::Release);
             registered = true;
@@ -181,12 +178,14 @@ pub fn sem_open<B: SysBackend, L: Lock>(
             return Err(error);
         }
     };
-    if sem_register(stat.st_dev, stat.st_ino, addr, page, object, fd) {
+    // FreeBSD `lib/libc/gen/sem_new.c::_sem_open` closes the source descriptor once the object
+    // is mapped: the mapping owns the backing reference, not the descriptor.
+    let _ = platform.close(fd);
+    if sem_register(stat.st_dev, stat.st_ino, addr, page, object) {
         Ok(addr)
     } else {
         let _ = munmap(platform, addr, page);
         let _ = platform.backend().handle_close(object);
-        let _ = platform.close(fd);
         Err(Errno::ENOSPC)
     }
 }
@@ -274,21 +273,16 @@ pub fn sem_close<B: SysBackend, L: Lock>(
     }
     let len = entry.len.load(Ordering::Acquire);
     let object = Handle(entry.object.load(Ordering::Acquire));
-    let fd = entry.fd.load(Ordering::Acquire);
     let unmapped = munmap(platform, addr, len);
     let closed = platform.backend().handle_close(object);
-    // vfsd retires the pager region when the opened file is closed, so the handle stays open
-    // for the whole mapping lifetime (unlike FreeBSD, whose vnode outlives the fd).
-    let file = platform.close(fd);
-    match (unmapped, closed, file) {
-        (Ok(()), Ok(()), Ok(())) => {
+    match (unmapped, closed) {
+        (Ok(()), Ok(())) => {
             entry.count.store(0, Ordering::Release);
             entry.addr.store(0, Ordering::Release);
-            entry.fd.store(-1, Ordering::Release);
             sem_unlock();
             Ok(())
         }
-        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+        (Err(error), _) | (_, Err(error)) => {
             sem_unlock();
             Err(error)
         }

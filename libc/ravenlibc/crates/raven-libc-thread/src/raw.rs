@@ -99,6 +99,26 @@ pub fn prev_thread(current: &Pthread) -> &'static Pthread {
     unsafe { &*current.prev }
 }
 
+/// The next record in the detached-stack list rooted at the stack module's zombie head.
+///
+/// The owner has already left the active thread list, so its `next` word is free for the
+/// stack module's GC list. The stack module holds `ZOMBIE_LOCK` around every read and write.
+#[must_use]
+pub fn zombie_link(owner: usize) -> usize {
+    // SAFETY: `owner` is an unlinked TCB whose mapping is still live; the stack module
+    // serialises the link with its zombie lock and reads it before releasing the mapping.
+    unsafe { (*(owner as *const Pthread)).next as usize }
+}
+
+/// Store the next record in the detached-stack list; see [`zombie_link`].
+pub fn set_zombie_link(owner: usize, next: usize) {
+    // SAFETY: as `zombie_link`; `next` is another unlinked TCB or null, never an active-list
+    // neighbour, because the owner has been unlinked before its stack is pushed.
+    unsafe {
+        (*(owner as *mut Pthread)).next = next as *mut Pthread;
+    }
+}
+
 /// Store the list links of `current`.
 pub fn set_links(current: &Pthread, prev: usize, next: usize) {
     // SAFETY: the list lock is held, so no other thread reads or writes these two words.
@@ -216,6 +236,9 @@ pub struct SysKernel;
 
 /// `THREAD_CREATE` syscall number (`raven_abi::syscall::Syscall::THREAD_CREATE`).
 const THREAD_CREATE: usize = 0x20;
+/// `THREAD_KICK` syscall number (`raven_abi::syscall::THREAD_KICK`).
+#[cfg(target_os = "none")]
+const THREAD_KICK: usize = 0x81;
 /// `THREAD_CREATE` flag selecting the [`ThreadCreateEx`] payload.
 const THREAD_CREATE_EX: usize = 1;
 /// Linux `struct robust_list_head` size (`next`, `futex_offset`, `list_op_pending`).
@@ -307,6 +330,26 @@ fn invoke_create(call: &CreateCall) -> Result<u32, Errno> {
         .and_then(|value| u32::try_from(value).map_err(|_| EOVERFLOW))
 }
 
+/// The kernel's 32-bit kick word; the trait carries a signal-bit value for historical callers.
+#[cfg(any(target_os = "none", test))]
+fn kick_word(bits: u64) -> Result<u32, Errno> {
+    u32::try_from(bits).map_err(|_| EINVAL)
+}
+
+/// Invoke `THREAD_KICK` for `handle` with a validated kick word.
+#[cfg(target_os = "none")]
+fn invoke_kick(handle: u32, bits: u64) -> Result<(), Errno> {
+    let bits = kick_word(bits)?;
+    // `pthread_t` uses 0 for the main thread; the kernel names that `Handle::NONE`.
+    let handle = if handle == 0 { u32::MAX } else { handle };
+    // SAFETY: THREAD_KICK takes two scalar words; the kernel validates the handle and bits.
+    let raw =
+        unsafe { raven_libc_sys::arch::syscall2(THREAD_KICK, handle as usize, bits as usize) };
+    raven_libc_sys::errno::ret(raw)
+        .map(|_| ())
+        .map_err(|error| Errno(error.0))
+}
+
 impl SysKernel {
     /// The production kernel.
     #[must_use]
@@ -392,9 +435,18 @@ impl ThreadKernel for SysKernel {
     }
 
     fn map(&self, len: usize) -> Result<usize, Errno> {
-        raven_libc_sys::pages::SysPageProvider::new()
-            .map_pages(len, 16, 3)
-            .ok_or(ENOMEM)
+        // NetBSD `lib/libpthread/pthread.c::pthread__getstack` maps the stack read/write and then
+        // protects the guard; the anonymous pages are zero-filled on first fault, not at map
+        // time. Raven expresses the same contract with an unbacked `PROT_NONE` reservation that
+        // `PROTECT` turns read/write: no page is committed until the thread touches it. The
+        // guard is narrowed back to `PROT_NONE` by the caller.
+        let provider = raven_libc_sys::pages::SysPageProvider::new();
+        let base = provider.map_pages(len, 16, 0).ok_or(ENOMEM)?;
+        if !provider.protect(base, len, 3) {
+            let _ = provider.unmap(base, len);
+            return Err(ENOMEM);
+        }
+        Ok(base)
     }
 
     fn unmap(&self, addr: usize, len: usize) -> Result<(), Errno> {
@@ -413,8 +465,16 @@ impl ThreadKernel for SysKernel {
         }
     }
 
-    fn kick(&self, _handle: u32, _bits: u64) -> Result<(), Errno> {
-        Err(ENOSYS)
+    fn kick(&self, handle: u32, bits: u64) -> Result<(), Errno> {
+        #[cfg(target_os = "none")]
+        {
+            invoke_kick(handle, bits)
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            let _ = (handle, bits);
+            Err(ENOSYS)
+        }
     }
 
     fn yield_now(&self) {

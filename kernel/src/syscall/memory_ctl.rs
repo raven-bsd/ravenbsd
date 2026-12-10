@@ -220,17 +220,23 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         .vmas()
         .iter()
         .fold(0u64, |total, vma| total.saturating_add(vma.len()));
-    if !status::address_space_admits(address_space_limit, mapped, len) {
+    if replace {
+        // A replacement releases the reservation it overwrites, so admission is against the
+        // net footprint. Both checks stay before the commit below.
+        replacement_admission(
+            address_space.is_reservation(addr, len),
+            address_space_limit,
+            mapped,
+            len,
+        )?;
+    } else if !status::address_space_admits(address_space_limit, mapped, len) {
         return Err(Errno::ENOMEM);
     }
     target.authorize_map(protection, replace, !Arc::ptr_eq(&caller, &target))?;
     let mut deferred = None;
     let vaddr = if replace {
-        // CR-24: REPLACE is the atomic form of FIXED for a PROT_NONE reservation. It refuses a
-        // range carrying any real mapping (EEXIST) instead of silently discarding it.
-        if !address_space.is_reservation(addr, len) {
-            return Err(Errno::EEXIST);
-        }
+        // CR-24 validated the target as an anonymous PROT_NONE reservation above; the unmap
+        // and the map below are the one commit while the address-space lock is held.
         deferred = Some(address_space.unmap(addr, len)?);
         addr
     } else if fixed {
@@ -727,6 +733,27 @@ fn trace_s927_create(object: &MemObject, paged: bool, heap_before: usize) {
     );
 }
 
+/// Validate a fixed replacement before the address space is changed.
+///
+/// `REPLACE` may only overwrite an anonymous `PROT_NONE` reservation (CR-24). Admission is
+/// computed against the footprint after the replaced range is released, so a same-size
+/// replacement does not count the old and new range together. A target that is not a
+/// reservation is refused with `EEXIST` before any VMA or page-table change.
+fn replacement_admission(
+    is_reservation: bool,
+    limit: u64,
+    mapped: u64,
+    len: u64,
+) -> Result<(), Errno> {
+    if !is_reservation {
+        return Err(Errno::EEXIST);
+    }
+    if !status::address_space_admits(limit, mapped.saturating_sub(len), len) {
+        return Err(Errno::ENOMEM);
+    }
+    Ok(())
+}
+
 fn validate_range(addr: u64, len: u64) -> Result<(), Errno> {
     if len == 0 || !len.is_multiple_of(PAGE_SIZE) || !addr.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
@@ -737,3 +764,7 @@ fn validate_range(addr: u64, len: u64) -> Result<(), Errno> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "memory_ctl_ut.rs"]
+mod tests;

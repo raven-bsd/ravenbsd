@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# S963 posix_fallocate: the fixture starts initfsd/ramfsd/vfsd directly and drives the
-# real Platform over a ramfs file. It checks the EINVAL/EBADF/EFBIG precedence, that a
-# range past EOF extends the file through the file server, that the existing prefix and
-# the new zeros are intact, and that a range already inside the file does not shrink it.
+# S972 posix_fallocate: the fixture starts initfsd/ramfsd/vfsd directly and drives the
+# real Platform over a ramfs file through one OP_FALLOCATE reserve request. It checks the
+# EINVAL/EBADF/EFBIG precedence, that a range past EOF reserves/grows the whole range with the
+# existing prefix and new zeros intact, that a smaller range does not shrink the file, that a
+# refused reservation returns ENOSPC with the size unchanged, and the read-only descriptor error.
 
 name = "posix-fallocate"
 arch = "x86_64"
@@ -23,10 +24,13 @@ regex = '^posix-fallocate: services ok$'
 regex = '^posix-fallocate: start$'
 
 [[expect]]
-regex = '^posix-fallocate: extend size=4096 content ok$'
+regex = '^posix-fallocate: reserve size=4096 content ok$'
 
 [[expect]]
 regex = '^posix-fallocate: inside size=4096$'
+
+[[expect]]
+regex = '^posix-fallocate: refused size=4096$'
 
 [[expect]]
 regex = '^posix-fallocate: ok$'

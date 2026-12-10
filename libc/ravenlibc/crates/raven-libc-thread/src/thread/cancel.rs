@@ -51,8 +51,8 @@ pub struct Cleanup {
     pub arg: usize,
 }
 
-/// Signal bit used by `pthread_cancel` (`SIGCANCEL` = 33, zero-based bit 32).
-pub const SIGCANCEL_BIT: u64 = 1 << 32;
+/// `THREAD_KICK` bit 1: cancellation (`raven_abi::signal::KICK_CANCEL`).
+pub const SIGCANCEL_BIT: u64 = 1 << 1;
 
 /// The cancellation window (`__cp_begin`/`__cp_end`/`__cp_cancel`).
 static WINDOW_BEGIN: AtomicUsize = AtomicUsize::new(0);

@@ -32,7 +32,7 @@
 use core::sync::atomic::Ordering;
 
 use crate::kernel::ThreadKernel;
-use crate::limits::{EBUSY, EINVAL, ENOTSUP, ESRCH, Errno, PTHREAD_CANCEL_DISABLE, Timespec};
+use crate::limits::{EBUSY, EINVAL, ENOTSUP, ESRCH, Errno, Timespec};
 use crate::raw;
 use crate::sched_point;
 use crate::thread::{list, stack};
@@ -78,9 +78,12 @@ pub fn timedjoin<K: ThreadKernel>(
     }
     crate::thread::cancel::cancel_point_check(kernel);
     let pthread = raw::tcb(thread);
-    let old = crate::thread::cancel::set_state_raw(kernel, PTHREAD_CANCEL_DISABLE);
     let mut outcome = Ok(());
     loop {
+        // FreeBSD `join_common` tests cancellation at the top of every wait iteration, so a
+        // request delivered while the joiner is blocked exits here and leaves the target
+        // joinable. The reaping below is outside the cancellation point on purpose.
+        crate::thread::cancel::cancel_point_check(kernel);
         let state = pthread.detach_state.load(Ordering::Acquire);
         if state == raven_libc_tls::tcb::DT_DETACHED {
             outcome = Err(EINVAL);
@@ -105,7 +108,6 @@ pub fn timedjoin<K: ThreadKernel>(
             break;
         }
     }
-    crate::thread::cancel::restore_state_raw(kernel, old);
     outcome?;
     // The kernel must confirm death before the stack is unmapped.
     let mut spins = 0u32;

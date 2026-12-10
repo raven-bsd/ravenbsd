@@ -12,3 +12,6 @@ name	S964-R02	1
 second-process	S964-R03	1
 second-process-unlink	S964-R03	1
 permission	S964-R01	1
+map-after-fd-close	S974-R02	1
+shared-wake	S974-R02	1
+shared-page	S974-R02	1

@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use raven_libc_elf::{
-    ObjId, SymLook, lookup::SymFlags, lookup::lookup_obj, scope::symlook_default,
+    IfuncArg, ObjId, SymHit, SymLook, lookup::lookup_obj, scope::symlook_default,
     scope::symlook_needed,
 };
 
@@ -43,12 +43,44 @@ pub const MAX_TLS_DESCRIPTORS: usize = 64;
 /// No object owns this descriptor slot.
 const NO_TLS_DESC_OWNER: u32 = u32::MAX;
 
+/// The calling thread's TLS base.
+///
+/// The target reads the live thread pointer; a host build has no loader-managed static TLS
+/// block, so zero is its base. [`resolve_tls_address`] takes the pointer explicitly so the
+/// target formula is testable without a live thread.
+fn thread_pointer() -> usize {
+    #[cfg(target_os = "none")]
+    {
+        crate::raw::exports::thread_pointer()
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        0
+    }
+}
+
+/// The address a TLS definition has in one thread.
+///
+/// `module_offset` is the static `TPOFF` base the loader assigned to the defining object and
+/// `sym_value` is the symbol's offset inside that module. The result is the `TPOFF64` relocation
+/// value added to `thread_pointer`, the same formula [`crate::tls::desc_argument`] uses.
+pub(crate) fn resolve_tls_address(
+    thread_pointer: usize,
+    arch: raven_libc_elf::Arch,
+    sym_value: u64,
+    module_offset: usize,
+) -> Option<usize> {
+    let offset = i64::try_from(module_offset).ok()?;
+    let relative = crate::tls::desc_argument(arch, sym_value, 0, offset);
+    Some(thread_pointer.wrapping_add(usize::try_from(relative).ok()?))
+}
+
 /// Descriptor ownership, indexed by the `TLSDESC` slot.
 ///
 /// The loader fills the descriptor words in `raw::memview`; this ledger records which object the
-/// slot belongs to so a failed load or a `dlclose` returns it. FreeBSD `free_tls_offset`
-/// releases the object's static TLS allocation when the object is unloaded; the descriptor table
-/// needs the same explicit ownership because it is not part of the static TLS layout.
+/// slot belongs to so a failed load or an unload returns it. FreeBSD `reloc_tlsdesc_alloc`
+/// couples the descriptor to the relocated object's mapping lifetime, so a retained object (TLS
+/// or `RTLD_NODELETE`) keeps its slots until it actually leaves the object table.
 ///
 /// This is a value type, not a static: the loader self-relocates before the modules listed in
 /// `main_flow_ut` may own pointer statics. The target instance lives in `raw::memview`.
@@ -119,25 +151,39 @@ impl Default for TlsDescLedger {
     }
 }
 
+/// The ledger that owns this build's descriptor slots.
+///
+/// The target ledger lives in `raw::memview` because this module is reachable before the loader
+/// self-relocates. A host test has no live descriptor table, so the test module owns one to
+/// observe the lifetime decisions made here.
+fn tls_desc_ledger() -> Option<&'static TlsDescLedger> {
+    #[cfg(target_os = "none")]
+    {
+        Some(crate::raw::memview::tls_desc_ledger())
+    }
+    #[cfg(all(test, not(target_os = "none")))]
+    {
+        Some(tests::test_tls_desc_ledger())
+    }
+    #[cfg(all(not(test), not(target_os = "none")))]
+    {
+        None
+    }
+}
+
 /// Return every descriptor slot owned by `id` in the live loader.
-#[cfg(target_os = "none")]
 pub fn release_tls_desc(id: ObjId) {
-    crate::raw::memview::release_tls_desc(id);
+    if let Some(ledger) = tls_desc_ledger() {
+        ledger.release(id);
+    }
 }
 
-/// Return every descriptor slot owned by `id` in the live loader.
-#[cfg(not(target_os = "none"))]
-pub fn release_tls_desc(_id: ObjId) {}
-
 /// Return every descriptor slot whose owner is not in the live-object mask.
-#[cfg(target_os = "none")]
 pub fn release_tls_desc_not_in(live: u64) {
-    crate::raw::memview::release_tls_desc_not_in(live);
+    if let Some(ledger) = tls_desc_ledger() {
+        ledger.release_not_in(live);
+    }
 }
-
-/// Return every descriptor slot whose owner is not in the live-object mask.
-#[cfg(not(target_os = "none"))]
-pub fn release_tls_desc_not_in(_live: u64) {}
 
 /// The result of a runtime `dlopen`: the handle and the newly loaded objects whose
 /// initialisers must run, dependency first, after the loader lock is released.
@@ -154,12 +200,14 @@ pub struct DlopenOutcome {
 pub struct DlclosePlan {
     /// The closed handle.
     pub id: ObjId,
-    /// The finalisers must run.
+    /// The finalisers must run for the closed root.
     pub run_fini: bool,
-    /// The object becomes unreferenced and may unload.
+    /// The DAG reference is being dropped and its unreferenced members may unload.
     pub unload: bool,
     /// The last reference is gone; its TLS descriptors can be retired.
     pub retire_tls: bool,
+    /// The doomed DAG members in finalisation order (dependents first).
+    pub fini: [Option<ObjId>; MAX_OBJECTS],
 }
 
 impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
@@ -184,12 +232,13 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             return Err(LoadError::NotFound);
         }
         if let Some(object) = self.object_mut(id) {
-            object.refcount = object.refcount.saturating_add(1);
             object.dl_open = true;
             if flags & RTLD_NODELETE != 0 {
                 object.nodelete = true;
             }
         }
+        self.add_dl_ref(id);
+        self.ref_dag(id);
         if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
             self.scope.global.push(id);
         }
@@ -215,14 +264,17 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                         .set(format_args!("dlopen: cannot relocate object"));
                     return Err(error);
                 }
-                if let Some(object) = self.object_mut(id) {
-                    object.refcount = object.refcount.saturating_add(1);
-                    object.dl_open = true;
-                    if flags & RTLD_NODELETE != 0 {
-                        object.nodelete = true;
-                    }
+            }
+            if let Some(object) = self.object_mut(id) {
+                object.dl_open = true;
+                if flags & RTLD_NODELETE != 0 {
+                    object.nodelete = true;
                 }
             }
+            // FreeBSD `dlopen_object` takes the DAG reference for an already-loaded object
+            // whether or not `RTLD_NOLOAD` selected it.
+            self.add_dl_ref(id);
+            self.ref_dag(id);
             if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
                 self.scope.global.push(id);
             }
@@ -277,21 +329,23 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         // or `TPOFF64` in the object needs the offset in the applier now.
         if let Err(error) = self.assign_tls_offsets() {
             self.error.set(format_args!("dlopen: TLS layout failed"));
+            self.unref_dag(id);
             self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Err(error) = self.init_static_tls(id) {
             self.error.set(format_args!("dlopen: TLS init failed"));
+            self.unref_dag(id);
             self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Some(object) = self.object_mut(id) {
-            object.refcount = 1;
             object.dl_open = true;
             if flags & RTLD_NODELETE != 0 {
                 object.nodelete = true;
             }
         }
+        self.add_dl_ref(id);
         if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
             self.scope.global.push(id);
         }
@@ -299,6 +353,8 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         if let Err(error) = self.relocate_all() {
             self.error
                 .set(format_args!("dlopen: cannot relocate object"));
+            self.clear_dl_refs(id);
+            self.unref_dag(id);
             self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
@@ -316,13 +372,16 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         release_tls_desc_not_in(before);
     }
 
-    /// Resolve `name` in `handle`; `caller` is the return address for `RTLD_NEXT`.
-    pub fn dlsym(&mut self, handle: Option<ObjId>, name: &[u8], caller: usize) -> Option<usize> {
-        let request = SymLook::new(name).with_flags(SymFlags::NO_TLS);
-        let value = if handle == Some(RTLD_NEXT) {
+    /// Resolve one request through the handle's search order.
+    fn lookup_symbol(
+        &mut self,
+        handle: Option<ObjId>,
+        caller: usize,
+        request: &SymLook<'_>,
+    ) -> Option<SymHit> {
+        if handle == Some(RTLD_NEXT) {
             let caller_id = self.dladdr(caller).unwrap_or(self.scope.main);
             let start = usize::try_from(caller_id.0).ok()?.saturating_add(1);
-            let mut found = None;
             for index in start..MAX_OBJECTS {
                 let Some(object) = self.objects.get(index).and_then(|slot| slot.as_ref()) else {
                     continue;
@@ -330,41 +389,82 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 let Ok(id) = u32::try_from(index) else {
                     continue;
                 };
-                if let Ok(Some(hit)) = lookup_obj(ObjId(id), &object.view, &self.mem, &request) {
-                    found = Some(hit.value);
-                    break;
+                if let Ok(Some(hit)) = lookup_obj(ObjId(id), &object.view, &self.mem, request) {
+                    return Some(hit);
                 }
             }
-            found
+            None
         } else if handle.is_none() || handle == Some(RTLD_DEFAULT) {
             let table = self.table();
             let refobj = self.scope.main;
-            symlook_default(&table, &self.mem, &self.scope, &request, refobj, true)
+            symlook_default(&table, &self.mem, &self.scope, request, refobj, true)
                 .ok()
                 .flatten()
-                .map(|hit| hit.value)
         } else {
             let table = self.table();
             let id = handle?;
-            if self
-                .object(id)
-                .is_none_or(|object| object.dl_open && object.refcount == 0)
-            {
-                self.error.set(format_args!("dlsym: invalid handle"));
-                return None;
-            }
-            symlook_needed(&table, &self.mem, id, &request, &mut [].to_vec())
+            symlook_needed(&table, &self.mem, id, request, &mut [].to_vec())
                 .ok()
                 .flatten()
-                .map(|hit| hit.value)
-        };
-        match value.and_then(|value| usize::try_from(value).ok()) {
+        }
+    }
+
+    /// The caller-visible address of a resolved definition.
+    ///
+    /// An IFUNC definition's `value` is its resolver; the caller gets the resolver's result. A
+    /// TLS definition's `value` is a module offset; the caller gets the address in the calling
+    /// thread's static block. FreeBSD `do_dlsym` calls the resolver; glibc `_dl_tls_symaddr`
+    /// returns `__tls_get_addr({module, st_value})` for a TLS symbol, which for Raven's assigned
+    /// static block is the thread pointer plus the module's `TPOFF`.
+    fn symbol_address(&mut self, hit: &SymHit) -> Option<usize> {
+        if hit.is_ifunc {
+            let address = self
+                .applier
+                .call_ifunc(
+                    hit.value,
+                    &IfuncArg {
+                        hwcap: 0,
+                        hwcap2: 0,
+                    },
+                )
+                .ok()?;
+            return usize::try_from(address).ok();
+        }
+        if hit.is_tls {
+            let object = self.object(hit.obj)?;
+            return resolve_tls_address(
+                thread_pointer(),
+                self.arch,
+                hit.sym.value,
+                object.tls_offset,
+            );
+        }
+        usize::try_from(hit.value).ok()
+    }
+
+    /// Resolve `name` in `handle`; `caller` is the return address for `RTLD_NEXT`.
+    pub fn dlsym(&mut self, handle: Option<ObjId>, name: &[u8], caller: usize) -> Option<usize> {
+        if let Some(id) = handle
+            && id != RTLD_NEXT
+            && id != RTLD_DEFAULT
+            && self
+                .object(id)
+                .is_none_or(|object| object.dl_open && self.dl_refcount(id) == 0)
+        {
+            self.error.set(format_args!("dlsym: invalid handle"));
+            return None;
+        }
+        let request = SymLook::new(name);
+        let hit = self.lookup_symbol(handle, caller, &request);
+        match hit.and_then(|hit| self.symbol_address(&hit)) {
             Some(value) => {
                 self.error.clear();
                 Some(value)
             }
             None => {
-                self.error.set(format_args!("dlsym: symbol not found"));
+                if self.error.as_bytes().is_empty() {
+                    self.error.set(format_args!("dlsym: symbol not found"));
+                }
                 None
             }
         }
@@ -383,11 +483,10 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             None | Some(RTLD_DEFAULT) => self.scope.main,
             Some(id) => id,
         };
-        let value = symlook_needed(&table, &self.mem, id, &request, &mut [].to_vec())
+        let hit = symlook_needed(&table, &self.mem, id, &request, &mut [].to_vec())
             .ok()
-            .flatten()
-            .and_then(|hit| usize::try_from(hit.value).ok());
-        match value {
+            .flatten();
+        match hit.and_then(|hit| self.symbol_address(&hit)) {
             Some(value) => {
                 self.error.clear();
                 Some(value)
@@ -404,35 +503,63 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// The caller runs [`Self::fini_calls`] outside the loader lock, then calls
     /// [`Self::dlclose_finish`] (FreeBSD `dlclose`/`objlist_call_fini`/`unload_object`).
     pub fn dlclose_prepare(&mut self, id: ObjId) -> Option<DlclosePlan> {
-        let is_main = self.object(id).is_some_and(|object| object.main);
-        let Some(object) = self.object_mut(id) else {
+        if self.object(id).is_none() {
             self.error.set(format_args!("dlclose: invalid handle"));
             return None;
-        };
-        if object.refcount > 0 {
-            object.refcount = object.refcount.saturating_sub(1);
         }
-        let closed = object.refcount == 0;
+        let is_main = self.object(id).is_some_and(|object| object.main);
+        // A TLS or `RTLD_NODELETE` object stays mapped after its last direct handle closes, so
+        // its relocated descriptors must keep pointing at its own slot (FreeBSD couples the
+        // `TLSDESC` data to the object mapping lifetime).
+        let retained = self
+            .object(id)
+            .is_some_and(|object| object.nodelete || object.has_tls());
+        self.drop_dl_ref(id);
+        let closed = self.dl_refcount(id) == 0;
+        let reference_count = self.object(id)?.refcount;
         // The main program is owned by the process; a `dlclose` of a `dlopen(NULL)` handle
-        // only drops the reference, as FreeBSD never unloads `obj_main`.
-        let run_fini = closed && !is_main && !object.fini_done;
-        let unload = closed && !is_main && !object.nodelete && !object.has_tls();
-        let retire_tls = closed && !is_main;
+        // only drops the reference, as FreeBSD never unloads `obj_main`. A raw-loaded object
+        // that never took a reference (test/entry glue) is still released on its close.
+        let doomed = closed && !is_main && reference_count <= 1;
+        let retire_tls = closed && !is_main && !retained;
+        let mut fini = [None; MAX_OBJECTS];
+        if doomed {
+            let mut order = self.dag_order(id);
+            order.reverse();
+            let mut position = 0usize;
+            for member in order {
+                let doomed_member = self.object(member).is_some_and(|object| {
+                    object.refcount <= 1 && !object.main && !object.nodelete && !object.fini_done
+                });
+                if doomed_member && let Some(slot) = fini.get_mut(position) {
+                    *slot = Some(member);
+                    position = position.saturating_add(1);
+                }
+            }
+        }
+        let run_fini = fini.iter().flatten().any(|member| *member == id);
         Some(DlclosePlan {
             id,
             run_fini,
-            unload,
+            unload: doomed,
             retire_tls,
+            fini,
         })
     }
 
     /// Complete a `dlclose` after its finalisers returned.
+    ///
+    /// Descriptor slots are returned only after the objects have left the table. A close that a
+    /// hold, a live dependent, `RTLD_NODELETE` or static TLS keeps mapped therefore leaves the
+    /// relocated descriptors intact; the dependent-first unload returns the slots of every
+    /// object this close actually removed.
     pub fn dlclose_finish(&mut self, plan: DlclosePlan) {
-        if plan.retire_tls {
-            release_tls_desc(plan.id);
-        }
+        self.unref_dag(plan.id);
         if plan.unload {
-            let _ = self.unload_object(plan.id);
+            let _ = self.unload_dag(plan.id);
+        }
+        if plan.retire_tls {
+            release_tls_desc_not_in(self.live_mask());
         }
     }
 
@@ -441,8 +568,8 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         let Some(plan) = self.dlclose_prepare(id) else {
             return -1;
         };
-        if plan.run_fini {
-            let _ = self.run_fini(id);
+        for member in plan.fini.into_iter().flatten() {
+            let _ = self.run_fini(member);
         }
         self.dlclose_finish(plan);
         self.error.clear();
@@ -518,7 +645,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// The live public `link_map` for `id`, or `None` for an invalid/closed handle.
     pub fn linkmap_for(&mut self, id: ObjId) -> Option<*mut LinkMap> {
         let object = self.object(id)?;
-        if object.dl_open && object.refcount == 0 {
+        if object.dl_open && self.dl_refcount(id) == 0 {
             return None;
         }
         self.sync_linkmap();

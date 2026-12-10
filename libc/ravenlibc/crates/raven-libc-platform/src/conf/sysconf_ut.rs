@@ -419,20 +419,14 @@ fn sc_mapped_files() {
 
 #[test]
 fn sc_memlock() {
-    let value = evaluate(sysconf::_SC_MEMLOCK, &inputs());
-    assert!(
-        value.is_ok() || value == Err(Errno::EINVAL),
-        "_SC_MEMLOCK: {value:?}"
-    );
+    // The lock calls have no page-wiring backend and report ENOTSUP, so the option answer
+    // must not claim the capability.
+    assert_eq!(evaluate(sysconf::_SC_MEMLOCK, &inputs()), Ok(-1));
 }
 
 #[test]
 fn sc_memlock_range() {
-    let value = evaluate(sysconf::_SC_MEMLOCK_RANGE, &inputs());
-    assert!(
-        value.is_ok() || value == Err(Errno::EINVAL),
-        "_SC_MEMLOCK_RANGE: {value:?}"
-    );
+    assert_eq!(evaluate(sysconf::_SC_MEMLOCK_RANGE, &inputs()), Ok(-1));
 }
 
 #[test]

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S975 thread-stack demand-zero fixture. The program performs exactly the mapping sequence the
+# production `SysKernel::map` uses for a default pthread stack: a page-aligned PROT_NONE
+# anonymous reservation covering the guard and the 8 MiB stack body, then PROTECT read/write on
+# the body. No frame may be committed by either step; the first touched stack page commits one.
+[workspace]
+
+[package]
+name = "raven-thread-stack-lazy"
+version = "0.1.0"
+description = "S975 demand-zero pthread stack reservation fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "thread-stack-lazy-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

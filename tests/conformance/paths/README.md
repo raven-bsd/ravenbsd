@@ -14,6 +14,9 @@ path travels in the request buffer and the filesystem wire carries up to 4095 by
   4113-byte control request is captured and served, so the whole public path boundary is proven.
 * `rename-max` - a `rename` whose source and destination are both 4095 bytes; the 8210-byte
   two-path request is captured, the destination stats and the source is gone.
+* `at-identity` - after a directory is renamed, the held dirfd still resolves `openat`,
+  `fchmodat`, `fchownat`, `mkdirat`, `symlinkat` and `linkat` inside the renamed directory; an
+  absolute path ignores an unusable dirfd.
 * `component-255` - a 255-byte component is a directory; a 256-byte component returns
   `ENAMETOOLONG`.
 * `symlink-suffix` - opening `link/<remaining>` reaches the link target plus the unprocessed

@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S983 LC-13: the native posix_spawn boundary applies POSIX_SPAWN_SETPGROUP and accepts
+# POSIX_SPAWN_RESETIDS. The parent checks the child's process group through getpgid; a negative
+# group is EINVAL and the unsupported session control stays EOPNOTSUPP.
+
+name = "spawn-attrs"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/spawn-attrs/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^spawn-attrs: start$'
+
+[[expect]]
+regex = '^spawn-attrs: spawn pgroup ok$'
+
+[[expect]]
+regex = '^spawn-attrs: pgroup applied ok$'
+
+[[expect]]
+regex = '^spawn-attrs: pgroup wait ok$'
+
+[[expect]]
+regex = '^spawn-attrs: spawn resetids ok$'
+
+[[expect]]
+regex = '^spawn-attrs: resetids wait ok$'
+
+[[expect]]
+regex = '^spawn-attrs: negative pgroup ok$'
+
+[[expect]]
+regex = '^spawn-attrs: setsid unsupported ok$'
+
+[[expect]]
+regex = '^spawn-attrs: done$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|page fault|spawn-attrs: FAIL'

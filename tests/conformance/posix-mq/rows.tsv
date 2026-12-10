@@ -15,3 +15,5 @@ timeout	S965-R02	1
 unlink	S965-R01	1
 bad-descriptor	S965-R02	1
 two-process	S965-R03	1
+same-process-opens	LC-07-R02	1
+notify	LC-07-R02	1
