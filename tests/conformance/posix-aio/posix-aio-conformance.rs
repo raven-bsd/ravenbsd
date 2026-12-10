@@ -150,7 +150,6 @@ const AIO_NOTCANCELED: c_int = 1;
 const AIO_ALLDONE: c_int = 2;
 
 const LIO_WAIT: c_int = 0;
-const LIO_READ: c_int = 0;
 const LIO_WRITE: c_int = 1;
 
 const O_RDWR: c_int = 2;
