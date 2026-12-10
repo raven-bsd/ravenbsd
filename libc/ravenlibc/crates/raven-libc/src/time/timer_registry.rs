@@ -23,7 +23,7 @@ use raven_abi::types::Handle;
 use raven_libc_abi::errno::EINVAL;
 use raven_libc_abi::errno::Errno;
 use raven_libc_time::sys::ClockId;
-use raven_libc_time::timer::{ITimerSpec, KernelOp, Notify, Now, TimerId, TimerTable};
+use raven_libc_time::timer::{Action, ITimerSpec, KernelOp, Notify, Now, TimerId, TimerTable};
 
 /// Most live POSIX timers one process may own.
 const MAX_TIMERS: usize = 64;
@@ -68,6 +68,12 @@ pub(crate) trait Backend {
     fn set(&self, handle: Handle, initial_ns: u64, interval_ns: u64) -> Result<(), Errno>;
     /// Close the kernel timer object.
     fn close(&self, handle: Handle) -> Result<(), Errno>;
+    /// Register the kernel timer as an expiry event source. The cookie is the timer id.
+    fn watch(&self, _handle: Handle, _cookie: u64) -> Result<(), Errno> {
+        Ok(())
+    }
+    /// Drop the expiry registration before the handle is closed.
+    fn unwatch(&self, _handle: Handle) {}
     /// Read the timer clock and the monotonic clock for one operation.
     fn now(&self, clock: ClockId) -> Result<Now, Errno>;
 }
@@ -158,6 +164,13 @@ impl Registry {
                     return Err(error);
                 }
             };
+            if !matches!(notify, Notify::None)
+                && let Err(error) = backend.watch(handle, id.0)
+            {
+                let _ = backend.close(handle);
+                let _ = state.table.delete(id);
+                return Err(error);
+            }
             state.handles.push(Entry {
                 id: id.0,
                 handle,
@@ -218,6 +231,11 @@ impl Registry {
         })
     }
 
+    /// Dispatch one expiry cookie (the timer id) to the model and return its delivery action.
+    pub(crate) fn on_event(&self, cookie: u64, now_mono_ns: u64) -> Option<Action> {
+        self.with(|state| state.table.on_event(cookie, now_mono_ns))
+    }
+
     /// Delete a timer, close its kernel object and drop the handle.
     pub(crate) fn delete<B: Backend>(&self, backend: &B, id: u64) -> Result<(), Errno> {
         self.with(|state| {
@@ -227,6 +245,7 @@ impl Registry {
                 .get(index)
                 .copied()
                 .ok_or(Errno::from_generated(EINVAL))?;
+            backend.unwatch(entry.handle);
             state.table.delete(TimerId(id))?;
             let _ = backend.close(entry.handle);
             state.handles.remove(index);

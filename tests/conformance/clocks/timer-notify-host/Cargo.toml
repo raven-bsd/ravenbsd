@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Host model for the S985 `timer_create` notification seam. It compiles the production
+# `raven-libc/src/time/timer_create.rs` (and its registry) unchanged, so `cargo nextest` drives
+# the same decode the shell links. The `time` module is target-only in the real crate, so the
+# host model supplies the shell's `ffi`, `process` and clock seams.
+
+[workspace]
+
+[package]
+name = "raven-timer-notify-host-model"
+version = "0.1.0"
+description = "S985 timer_create notification host model."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+publish = false
+
+[lib]
+name = "raven_timer_notify_host_model"
+path = "src/lib.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-libc-abi = { path = "../../../../libc/ravenlibc/crates/raven-libc-abi" }
+raven-libc-time = { path = "../../../../libc/ravenlibc/crates/raven-libc-time" }
+raven-libc-sys = { path = "../../../../libc/ravenlibc/crates/raven-libc-sys" }
+raven-libc-signal = { path = "../../../../libc/ravenlibc/crates/raven-libc-signal" }
