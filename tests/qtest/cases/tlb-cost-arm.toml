@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S958: measured aarch64 TLB cost. The `selftest=smp` monitor installs one synthetic root on the
+# boot processor and every application processor, then measures one-page shootdowns, a 64-page
+# shootdown and repeated root switches across ASID generations. The structural row requires a
+# switch to avoid the redundant incoming-ASID invalidation and a known-root range to invalidate
+# that ASID instead of walking every ASID. p50/p95/p99 are recorded in the same rows.
+name = "tlb-cost-arm"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = []
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=smp s958-tlb-cost=1"
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^aarch64-smp: online cpus=4$'
+
+[[expect]]
+regex = '^aarch64-smp: tlb-cost one-page cpus=4 samples=128 asid-invalidations=0 all-asid-pages=0 asid-pages=512 asid-bulk=0 remote-completions=384 p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
+
+[[expect]]
+regex = '^aarch64-smp: tlb-cost multi-page cpus=4 pages=256 samples=128 asid-invalidations=0 all-asid-pages=0 asid-pages=0 asid-bulk=512 remote-completions=384 p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
+
+[[expect]]
+regex = '^aarch64-smp: tlb-cost rollover cpus=4 switches=1024 rollovers=[1-9][0-9]* asid-invalidations=0 all-flushes=[1-9][0-9]* p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ max=[0-9]+$'
+
+[[expect]]
+regex = '^aarch64-smp: tlb-cost ok cpus=4 one-asid-pages=512 multi-asid-bulk=512 rollovers=[1-9][0-9]* remote-completions=768$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|aarch64-smp: .*failed|aarch64-smp: timeout'

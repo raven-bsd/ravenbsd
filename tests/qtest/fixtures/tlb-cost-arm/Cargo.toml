@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "s958-tlb-cost-conformance"
+version = "0.1.0"
+description = "S958 source conformance for the measured aarch64 TLB cost path."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+# Standalone package: the source assertion is run directly, not as a root-workspace member.
+[workspace]
+
+[lib]
+name = "s958_tlb_cost"
+path = "src/lib.rs"
