@@ -240,6 +240,22 @@ fn loader() -> (Loader<TestPlatform, SliceMem<'static>, TestApplier>, ObjId) {
     (loader, id)
 }
 
+fn insert_library(
+    loader: &mut Loader<TestPlatform, SliceMem<'static>, TestApplier>,
+    name: &[u8],
+    tls: bool,
+    nodelete: bool,
+) -> ObjId {
+    let mut object = loaded_object();
+    object.main = false;
+    object.nodelete = nodelete;
+    object.names[0] = Name::new(name).expect("name");
+    if !tls {
+        object.view.tls = None;
+    }
+    loader.insert(object).expect("insert library")
+}
+
 fn thread_local_address(thread_pointer: usize, arch: raven_libc_elf::Arch) -> usize {
     thread_pointer
         .wrapping_add(crate::tls::desc_argument(arch, TLS_VALUE, 0, TLS_OFFSET as i64) as usize)
@@ -298,6 +314,29 @@ fn dlvsym_invokes_ifunc_and_returns_thread_local_address() {
     assert_eq!(
         loader.dlvsym(Some(id), b"tls_sym", b"VER_1"),
         Some(expected_tls)
+    );
+}
+
+#[test]
+fn tlsdesc_slot_outlives_a_retained_object_close() {
+    let (mut loader, _main) = loader();
+    let retained = insert_library(&mut loader, b"libretained.so", true, true);
+    assert_eq!(
+        loader
+            .dlopen_new(b"libretained.so", 0)
+            .expect("open retained library")
+            .id,
+        retained
+    );
+    let plan = loader.dlclose_prepare(retained).expect("close plan");
+    loader.dlclose_finish(plan);
+    assert!(
+        loader.object(retained).is_some(),
+        "a TLS object stays mapped after its last direct close"
+    );
+    assert!(
+        !plan.retire_tls,
+        "closing the last direct handle of a retained object must not return its TLSDESC slots"
     );
 }
 
