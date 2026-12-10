@@ -342,7 +342,7 @@ const AT_RAVEN_SIGIGNORE: usize = 0x700A;
 #[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
 const AT_RAVEN_ABI: usize = 0x7006;
 
-/// One page of initial signal state written below the child stack.
+/// The three signal sets written into the lowest page of the child stack.
 #[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
 struct SignalPage {
     bytes: Vec<u8>,
@@ -474,55 +474,29 @@ struct CommandSys<'a> {
     last_write: Option<(usize, Vec<u8>)>,
     stack_map: Option<(usize, usize)>,
     stack_shift: Option<usize>,
-    attribute_base: usize,
-    child_maps: Vec<(usize, usize)>,
     deferred_unmap: Option<(usize, usize)>,
     transferred: BTreeMap<u32, u32>,
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 impl CommandSys<'_> {
+    /// Copy the signal sets into the lowest page of the child's stack and add the auxiliary
+    /// pointers that name them.
+    ///
+    /// The sets live inside the stack memory object, so they move with the loader's stack slide
+    /// and need no fixed mapping below the stack. The parent writes them through the same shared
+    /// scratch mapping that carries the stack image, before the child's private stack is mapped,
+    /// so the child's first read observes the final bytes.
     fn install_attributes(
         &mut self,
-        child: Handle,
         image: &[u8],
         write_address: usize,
+        scratch: usize,
+        stack_base: usize,
     ) -> Result<usize, AbiErrno> {
         let page = SignalPage::build(&self.signals).ok_or(AbiErrno::EINVAL)?;
-        let len = page
-            .bytes
-            .len()
-            .checked_add(4095)
-            .map(|value| value / 4096 * 4096)
-            .ok_or(AbiErrno::E2BIG)?;
-        let object = self.inner.memobj_create(len)?;
-        let scratch_flags = map::pack(prot::READ | prot::WRITE, map::SHARED);
-        let scratch = match self
-            .inner
-            .map(Handle::SELF_PROC, object, 0, 0, len, scratch_flags)
-        {
-            Ok(address) => address,
-            Err(error) => {
-                let _ = self.inner.handle_close(object);
-                return Err(error);
-            }
-        };
         self.inner.write_parent_mem(scratch, &page.bytes);
-        if let Err(error) = self.inner.unmap(Handle::SELF_PROC, scratch, len) {
-            let _ = self.inner.handle_close(object);
-            return Err(error);
-        }
-        let address = self
-            .attribute_base
-            .checked_sub(len)
-            .ok_or(AbiErrno::E2BIG)?;
-        let child_flags = map::pack(prot::READ, map::SHARED | map::FIXED);
-        if let Err(error) = self.inner.map(child, object, 0, address, len, child_flags) {
-            let _ = self.inner.handle_close(object);
-            return Err(error);
-        }
-        let _ = self.inner.handle_close(object);
-        let pairs = page.auxv(address);
+        let pairs = page.auxv(stack_base);
         let (block, shift) = augment_stack(image, &pairs)?;
         let start = write_address.checked_sub(shift).ok_or(AbiErrno::E2BIG)?;
         self.inner.write_parent_mem(start, &block);
@@ -573,27 +547,19 @@ impl raven_spawn::Sys for CommandSys<'_> {
             && let Some((write_address, image)) = self.last_write.take()
         {
             // The loader writes the stack image into the parent scratch mapping immediately
-            // before this child mapping. Install the signal page and augment that image now:
-            // the child stack is private, so it must be mapped from the final image rather than
-            // patched after the mapping already exists.
+            // before this child mapping. Install the signal sets in the stack's lowest page and
+            // augment that image now: the child stack is private, so it must be mapped from the
+            // final image rather than patched after the mapping already exists.
             //
-            // The loader may already have mapped the descriptor block immediately below the
-            // stack. The attribute page goes below that block, never over it.
-            self.attribute_base = self
-                .child_maps
-                .iter()
-                .filter(|(base, size)| *base != addr && base.checked_add(*size) == Some(addr))
-                .map(|(base, _)| *base)
-                .min()
-                .unwrap_or(addr);
-            let shift = self.install_attributes(proc, &image, write_address)?;
+            // The stack image ends at the top of the memobj, so its length gives the offset of
+            // the image start and therefore the scratch base.
+            let head = len.checked_sub(image.len()).ok_or(AbiErrno::E2BIG)?;
+            let scratch = write_address.checked_sub(head).ok_or(AbiErrno::E2BIG)?;
+            let shift = self.install_attributes(&image, write_address, scratch, addr)?;
             self.stack_map = Some((addr, len));
             self.stack_shift = Some(shift);
         }
         let address = self.inner.map(proc, memobj, offset, addr, len, flags)?;
-        if self.child == Some(proc) {
-            self.child_maps.push((address, len));
-        }
         // A parent write is only the stack image when the very next child mapping consumes it.
         self.last_write = None;
         Ok(address)
@@ -717,8 +683,6 @@ impl Loader for RtLoader {
             last_write: None,
             stack_map: None,
             stack_shift: None,
-            attribute_base: 0,
-            child_maps: Vec::new(),
             deferred_unmap: None,
             transferred: BTreeMap::new(),
         };
