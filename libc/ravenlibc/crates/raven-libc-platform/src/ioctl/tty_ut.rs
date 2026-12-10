@@ -11,10 +11,15 @@ use crate::backend::{FakeSys, Fault};
 use crate::ioctl::tty::{
     B38400, ECHO, ICANON, OP_GET_FG, OP_SET_FG, VEOF, VINTR, VMIN, VTIME, Winsize, cfgetispeed,
     cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, custom_arg0, custom_body, default_termios,
-    tcdrain, tcflow, tcflush, tcgetattr, tcgetwinsize, tcsendbreak, tcsetattr, tcsetwinsize,
+    tcdrain, tcflow, tcflush, tcgetattr, tcgetwinsize, tcsendbreak, tcsetattr, tcsetattr_action,
+    tcsetwinsize,
 };
 use crate::platform::Platform;
 
+const TCSANOW: i32 = 0;
+const TCSADRAIN: i32 = 1;
+const TCSAFLUSH: i32 = 2;
+const TCSASOFT: i32 = 0x10;
 const TCIFLUSH: i32 = 1;
 const TCOFLUSH: i32 = 2;
 const TCIOFLUSH: i32 = 3;
@@ -274,6 +279,54 @@ fn tcsetattr_actions_order_and_flush_semantics() {
         tcsendbreak(&platform, fd, 0),
         Err(Errno::EOPNOTSUPP),
         "a break must not report a missing syscall"
+    );
+
+    // The action switch must apply TCSADRAIN and discard input for TCSAFLUSH before installing
+    // the record: a failed input flush must leave the attributes untouched.
+    let (platform, fd) = tty_platform();
+    let mut raw = default_termios();
+    cfmakeraw(&mut raw);
+    assert_eq!(
+        tcsetattr_action(&platform, fd, TCSADRAIN, &raw),
+        Ok(()),
+        "TCSADRAIN applies the record after draining"
+    );
+    let after_drain = tcgetattr(&platform, fd).expect("tcgetattr");
+    assert_eq!(
+        after_drain.c_lflag & ICANON,
+        0,
+        "TCSADRAIN applied raw mode"
+    );
+
+    let (platform, fd) = tty_platform();
+    let before = tcgetattr(&platform, fd).expect("tcgetattr");
+    let mut changed = before;
+    changed.c_lflag ^= ECHO;
+    platform.backend().fail_next(Fault::Call, Errno::EIO);
+    assert_eq!(
+        tcsetattr_action(&platform, fd, TCSAFLUSH, &changed),
+        Err(Errno::EIO),
+        "TCSAFLUSH reports a failed input flush"
+    );
+    assert_eq!(
+        tcgetattr(&platform, fd).expect("tcgetattr"),
+        before,
+        "TCSAFLUSH must flush before installing the record"
+    );
+    assert_eq!(
+        tcsetattr_action(&platform, fd, 3, &changed),
+        Err(Errno::EINVAL),
+        "an unknown action is invalid"
+    );
+    assert_eq!(
+        tcsetattr_action(&platform, fd, TCSANOW | TCSASOFT, &changed),
+        Ok(()),
+        "TCSASOFT selects the action without changing the pty hardware field"
+    );
+    assert_eq!(
+        tcsetattr_action(&platform, fd, TCSANOW, &before),
+        Ok(()),
+        "TCSANOW restores the record"
     );
 
     // Non-terminals reject every one of these operations with ENOTTY.

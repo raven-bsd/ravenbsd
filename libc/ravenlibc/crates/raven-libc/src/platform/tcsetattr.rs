@@ -6,19 +6,18 @@ use core::ffi::c_int;
 
 use raven_libc_abi::structs::Termios;
 
-/// Apply `termios_p` to the terminal `fd`.
+/// Apply `termios_p` to the terminal `fd` with the requested FreeBSD action.
 ///
-/// The platform seam exposes `TCSETS` (the `TCSANOW` action); the drain/flush variants share
-/// the same attribute copy here because the tty scheme applies the settings synchronously.
-/// `TCSADRAIN` is safe by construction: the pty applies the record without touching the master
-/// output queue, so bytes queued before the call are still readable afterwards (K444).
+/// `TCSANOW` installs the record immediately, `TCSADRAIN` first waits for pending output, and
+/// `TCSAFLUSH` also discards pending input before the record is installed
+/// (`lib/libc/gen/termios.c::tcsetattr`).
 ///
 /// # Safety
 /// `termios_p` is NULL or points to a readable `struct termios`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tcsetattr(
     fd: c_int,
-    _optional_actions: c_int,
+    optional_actions: c_int,
     termios_p: *const Termios,
 ) -> c_int {
     if termios_p.is_null() {
@@ -29,7 +28,12 @@ pub unsafe extern "C" fn tcsetattr(
     }
     // SAFETY: `termios_p` is the caller's readable struct termios.
     let value = unsafe { core::ptr::read(termios_p) };
-    match raven_libc_platform::ioctl::ioctl_tcsets(crate::ffi::platform::global(), fd, &value) {
+    match raven_libc_platform::ioctl::tty::tcsetattr_action(
+        crate::ffi::platform::global(),
+        fd,
+        optional_actions,
+        &value,
+    ) {
         Ok(()) => 0,
         Err(error) => {
             crate::ffi::errno::set(crate::platform::map_error(error));
