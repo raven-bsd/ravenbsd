@@ -19,7 +19,7 @@ use raven_abi::syscall::THREAD_SELF;
 use raven_dtrace_user::abi::{SYSCALL_RETURN_ID, name, provider};
 use raven_dtrace_user::sys::SyscallKernel;
 use raven_dtrace_user::{
-    Consumer, CpuStats, ProbeInfo, Record, USDT_PROBES, format_record, site_opcode,
+    Consumer, CpuStats, ProbeInfo, Record, Target, USDT_PROBES, format_record, site_opcode,
 };
 use raven_rt::entry;
 use raven_rt::println;
@@ -147,7 +147,24 @@ fn main(_args: raven_rt::Args) -> i32 {
         return fail("wrap clear");
     }
 
-    // 4. USDT marker and descriptor.
+    // 4. Live strace output: an entry line is written before the return is consumed.
+    if consumer.clear().is_err()
+        || consumer.enable(1).is_err()
+        || consumer.enable(2).is_err()
+    {
+        return fail("live enable");
+    }
+    self_syscall();
+    let mut live = Writer;
+    if consumer
+        .trace_strace_live(1, Target::new(0, 0), &mut live)
+        .is_err()
+    {
+        return fail("live trace");
+    }
+    println!("dtrace-user: live ok");
+
+    // 5. USDT marker and descriptor.
     if USDT_PROBES.len() != 1 {
         return fail("usdt count");
     }

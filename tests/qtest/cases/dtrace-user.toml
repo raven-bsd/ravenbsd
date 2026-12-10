@@ -23,6 +23,12 @@ regex = '^cpu=[0-9]+ probe=1 tid=[0-9]+ syscall=36 ts=[0-9]+ args=0x[0-9a-f]+,0x
 regex = '^dtrace-user: wrap produced=4096 retained=4096 dropped=[0-9]+$'
 
 [[expect]]
+regex = '^\[pid=[0-9]+ ppid=[0-9]+ tid=[0-9]+\] [a-z_]+\(.*\) <unfinished>$'
+
+[[expect]]
+regex = '^dtrace-user: live ok$'
+
+[[expect]]
 regex = '^dtrace-user: usdt provider=raven name=usdt-test opcode=0x90$'
 
 [[expect]]
