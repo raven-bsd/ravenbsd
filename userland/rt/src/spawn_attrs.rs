@@ -73,6 +73,16 @@ pub struct SpawnAttributes<'a> {
 pub trait HandleTransfer {
     /// Transfer `source` into `destination` with all usable rights.
     fn transfer_to(&mut self, destination: Handle, source: Handle) -> Result<Handle, Errno>;
+
+    /// Transfer capability grants into `child` before any stdio descriptors are installed.
+    ///
+    /// A fresh child has handles 0 (self process), 1 (initfs) and 2 (namespace); a service's
+    /// root grant is installed at [`Handle::ROOT_DEVICE`] (3). The fdmap transfers allocate the
+    /// next free slots, so they must come after the grants: otherwise the first stdio handle
+    /// takes slot 3 and `ROOT_DEVICE` names a `/dev/null` file instead of the root device.
+    fn prepare_child(&mut self, _child: Handle) -> Result<(), Errno> {
+        Ok(())
+    }
 }
 
 impl HandleTransfer for raven_spawn::RtSys {
@@ -304,6 +314,25 @@ fn read_word(image: &[u8], offset: usize) -> Option<usize> {
     Some(usize::from_le_bytes(value))
 }
 
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+fn transfer_fds<S: HandleTransfer>(
+    sys: &mut S,
+    child: Handle,
+    fdmap: &[(i32, u32)],
+) -> Result<Vec<(i32, u32)>, SpawnError> {
+    // The grants claim the reserved slots first. A fresh child has 0..=2 installed, so the
+    // root grant lands at `Handle::ROOT_DEVICE` (3) and the stdio handles follow at 4.. .
+    sys.prepare_child(child).map_err(SpawnError::Sys)?;
+    let mut transferred = Vec::with_capacity(fdmap.len());
+    for (fd, source) in fdmap {
+        let handle = sys
+            .transfer_to(child, Handle(*source))
+            .map_err(SpawnError::Sys)?;
+        transferred.push((*fd, handle.0));
+    }
+    Ok(transferred)
+}
+
 /// A `Sys` proxy that observes the stack layout and installs the attribute page.
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 struct AttributeSys<'a, S: Sys + HandleTransfer> {
@@ -446,14 +475,7 @@ impl<S: Sys + HandleTransfer> Sys for AttributeSys<'_, S> {
 
         let result = (|| -> Result<usize, SpawnError> {
             crate::proc::set_command(child, self.command).map_err(SpawnError::Sys)?;
-            let mut transferred = Vec::with_capacity(self.attributes.fdmap.len());
-            for (fd, source) in self.attributes.fdmap {
-                let handle = self
-                    .inner
-                    .transfer_to(child, Handle(*source))
-                    .map_err(SpawnError::Sys)?;
-                transferred.push((*fd, handle.0));
-            }
+            let transferred = transfer_fds(self.inner, child, self.attributes.fdmap)?;
             let pairs = self.prepare_page(child, stack_base, &transferred)?;
             let (block, shift) = augment_stack(&image, &pairs)?;
             let start = write_address

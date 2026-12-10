@@ -1148,6 +1148,7 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         let mut sys = GrantSys {
             grants: grants.clone(),
             prefixes: prefixes.clone(),
+            grants_sent: false,
         };
         match raven_rt::spawn::spawn_file_image_with_exec(
             &path,
@@ -1168,7 +1169,11 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         }
     }
 
-    let mut sys = GrantSys { grants, prefixes };
+    let mut sys = GrantSys {
+        grants,
+        prefixes,
+        grants_sent: false,
+    };
     // A service has no controlling terminal. Give its shell and children `/dev/null` on fds
     // 0..2; an empty fd map leaves them with no standard descriptors, which breaks utilities
     // that read or write them (ssh-keygen, sshd). The null handle is transferred to the child.
@@ -1251,6 +1256,24 @@ struct Grant {
 struct GrantSys {
     grants: Vec<Grant>,
     prefixes: Vec<String>,
+    grants_sent: bool,
+}
+
+impl GrantSys {
+    /// Transfer every manifest grant into `proc` once.
+    ///
+    /// The root grant must be installed while the child still has only handles 0..=2, so it
+    /// lands at `Handle::ROOT_DEVICE`; the stdio fdmap is transferred afterwards.
+    fn send_grants(&mut self, proc: Handle) -> Result<(), Errno> {
+        if self.grants_sent {
+            return Ok(());
+        }
+        for grant in &self.grants {
+            raven_rt::handle_transfer(proc, grant.handle, grant.rights)?;
+        }
+        self.grants_sent = true;
+        Ok(())
+    }
 }
 
 impl Sys for GrantSys {
@@ -1302,9 +1325,7 @@ impl Sys for GrantSys {
         stack_top: usize,
         arg: usize,
     ) -> Result<Handle, Errno> {
-        for grant in &self.grants {
-            raven_rt::handle_transfer(proc, grant.handle, grant.rights)?;
-        }
+        self.send_grants(proc)?;
         RtSys.thread_create(proc, entry, stack_top, arg)
     }
 
@@ -1320,6 +1341,10 @@ impl Sys for GrantSys {
 impl HandleTransfer for GrantSys {
     fn transfer_to(&mut self, destination: Handle, source: Handle) -> Result<Handle, Errno> {
         raven_rt::handle_transfer(destination, source, Rights::ALL)
+    }
+
+    fn prepare_child(&mut self, child: Handle) -> Result<(), Errno> {
+        self.send_grants(child)
     }
 }
 

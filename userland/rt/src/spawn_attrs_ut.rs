@@ -170,3 +170,90 @@ fn an_unterminated_stack_is_rejected() {
         Err(SpawnError::TooLarge)
     );
 }
+
+/// A fake that models the kernel's first-free handle allocation: a fresh child has 0..=2
+/// occupied, so the first transfer installs at 3 (`Handle::ROOT_DEVICE`).
+struct Ordering {
+    calls: Vec<&'static str>,
+    next_slot: u32,
+    root_slot: Option<u32>,
+}
+
+impl HandleTransfer for Ordering {
+    fn prepare_child(&mut self, _child: Handle) -> Result<(), Errno> {
+        self.calls.push("grants");
+        if self.root_slot.is_none() {
+            self.root_slot = Some(self.next_slot);
+            self.next_slot += 1;
+        }
+        Ok(())
+    }
+
+    fn transfer_to(&mut self, _destination: Handle, _source: Handle) -> Result<Handle, Errno> {
+        self.calls.push("fdmap");
+        let installed = Handle(self.next_slot);
+        self.next_slot += 1;
+        Ok(installed)
+    }
+}
+
+impl raven_spawn::Sys for Ordering {
+    fn proc_create(&mut self) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn memobj_create(&mut self, _len: usize) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn map(
+        &mut self,
+        _proc: Handle,
+        _memobj: Handle,
+        _offset: usize,
+        _addr: usize,
+        _len: usize,
+        _flags: usize,
+    ) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn unmap(&mut self, _proc: Handle, _addr: usize, _len: usize) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn thread_create(
+        &mut self,
+        _proc: Handle,
+        _entry: usize,
+        _stack_top: usize,
+        _arg: usize,
+    ) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn handle_close(&mut self, _handle: Handle) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn write_parent_mem(&mut self, _addr: usize, _bytes: &[u8]) {}
+}
+
+#[test]
+fn grants_claim_root_device_before_the_stdio_fdmap() {
+    let mut sys = Ordering {
+        calls: Vec::new(),
+        next_slot: 3,
+        root_slot: None,
+    };
+    let transferred = transfer_fds(
+        &mut sys,
+        Handle(0x2000),
+        &[(0, 0x30), (1, 0x30), (2, 0x30)],
+    )
+    .expect("transfer");
+
+    assert_eq!(sys.calls, ["grants", "fdmap", "fdmap", "fdmap"]);
+    assert_eq!(sys.root_slot, Some(Handle::ROOT_DEVICE.0));
+    assert_eq!(transferred, [(0, 4), (1, 5), (2, 6)]);
+}
