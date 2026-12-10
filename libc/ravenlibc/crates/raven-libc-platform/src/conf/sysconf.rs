@@ -152,7 +152,7 @@ pub const POSIX_OPTIONS: &[PosixOption] = &[
         // the matching compat calls stay ENOSYS (audit LC-21).
         header: "_XOPEN_UNIX",
         sc: Some(sysconf::_SC_XOPEN_UNIX),
-        value: -1,
+        value: 1,
     },
     PosixOption {
         header: "_XOPEN_ENH_I18N",
