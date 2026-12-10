@@ -38,9 +38,9 @@
 use alloc::vec::Vec;
 
 use raven_libc_elf::{
-    BindMode, IfuncArg, MemView, ObjId, ObjTable, Phase, RelocError, SymDef, SymLook, SymResolver,
-    apply_object, consts::STB_LOCAL, consts::STT_GNU_IFUNC, consts::STT_TLS,
-    scope::symlook_default,
+    BindMode, IfuncArg, MemView, ObjId, ObjTable, ObjView, Phase, RelocError, SymDef, SymLook,
+    SymResolver, VersionError, apply_object, consts::STB_LOCAL, consts::STT_GNU_IFUNC,
+    consts::STT_TLS, fetch_ventry, lookup::VerRef, scope::symlook_default,
 };
 
 use crate::loadobj::{LoadError, Loader, ObjectTable};
@@ -99,7 +99,30 @@ impl<M: MemView> SymResolver for Resolver<'_, M> {
             let name = view
                 .name_at(self.mem, sym.name)
                 .map_err(|_| RelocError::BadSymbol)?;
-            let request = SymLook::new(name);
+            let mut request = SymLook::new(name);
+            // FreeBSD `find_symdef`: a nonlocal reference carries the version entry its own
+            // `DT_VERSYM`/`DT_VERNEED` tables name, so the lookup selects that exact version
+            // instead of the dependency's default definition.
+            if let Some(entry) =
+                fetch_ventry(view, self.mem, sym_index).map_err(|_| RelocError::BadSymbol)?
+            {
+                let version = view
+                    .name_at(self.mem, entry.name_off)
+                    .map_err(|_| RelocError::BadSymbol)?;
+                let file = match entry.file_off {
+                    Some(offset) => Some(
+                        view.name_at(self.mem, offset)
+                            .map_err(|_| RelocError::BadSymbol)?,
+                    ),
+                    None => None,
+                };
+                request = request.with_version(VerRef {
+                    name: version,
+                    hash: entry.hash,
+                    weak: entry.weak,
+                    file,
+                });
+            }
             #[cfg(test)]
             {
                 self.lookups = self.lookups.saturating_add(1);
@@ -137,6 +160,7 @@ impl<M: MemView> SymResolver for Resolver<'_, M> {
 impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
     /// Relocate every loaded object: non-PLT, RELR, PLT, then the deferred IFUNC pass.
     pub fn relocate_all(&mut self) -> Result<(), LoadError> {
+        self.verify_versions()?;
         for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
@@ -157,6 +181,62 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         }
         self.ifunc_pass()?;
         self.enforce_relro()
+    }
+
+    /// Admit every loaded object's `DT_VERNEED` requirements before relocating it.
+    ///
+    /// This is the startup and `dlopen` admission point because [`Self::relocate_all`] is the
+    /// one path both take (FreeBSD `rtld_verify_versions`). The first unsatisfied requirement is
+    /// named in the `dlerror` buffer and fails the load; the loader never binds a missing
+    /// version to a default definition.
+    fn verify_versions(&mut self) -> Result<(), LoadError> {
+        let mut failure = None;
+        for index in 0..crate::loadobj::MAX_OBJECTS {
+            let Ok(index) = u32::try_from(index) else {
+                continue;
+            };
+            let id = ObjId(index);
+            let table = self.table();
+            let Some(view) = table.view(id) else {
+                continue;
+            };
+            let mem = &self.mem;
+            let names = |name_id: ObjId| -> Vec<Vec<u8>> {
+                let Ok(index) = usize::try_from(name_id.0) else {
+                    return Vec::new();
+                };
+                self.objects
+                    .get(index)
+                    .and_then(|slot| slot.as_ref())
+                    .map(|object| {
+                        object
+                            .names
+                            .get(..object.name_count)
+                            .unwrap_or(&[])
+                            .iter()
+                            .map(|name| name.as_bytes().to_vec())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let locate =
+                |name: &[u8]| raven_libc_elf::locate_dependency(view, mem, name, &table, &names);
+            if let Err(error) = raven_libc_elf::verify_object_versions(view, mem, &locate, &table) {
+                let object_name = self
+                    .object(id)
+                    .and_then(|object| object.names.get(..object.name_count))
+                    .and_then(|names| names.first())
+                    .map(|name| name.as_bytes().to_vec())
+                    .unwrap_or_default();
+                failure = Some(version_failure_text(&object_name, view, mem, error));
+                break;
+            }
+        }
+        if let Some(text) = failure {
+            self.error.set(format_args!("{text}"));
+            return Err(LoadError::Reloc(RelocError::BadSymbol));
+        }
+        Ok(())
     }
 
     fn relocate_one(&mut self, id: ObjId, phase: Phase) -> Result<(), LoadError> {
@@ -247,6 +327,33 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             }
         }
         Ok(())
+    }
+}
+
+/// Build the donor diagnostic for one failed version requirement.
+fn version_failure_text(
+    object_name: &[u8],
+    view: &ObjView,
+    mem: &dyn MemView,
+    error: VersionError,
+) -> alloc::string::String {
+    let object = core::str::from_utf8(object_name).unwrap_or("<object>");
+    match error {
+        VersionError::Unsatisfied {
+            version, library, ..
+        } => {
+            let version = view.name_at(mem, version).unwrap_or(b"<version>");
+            let library = view.name_at(mem, library).unwrap_or(b"<library>");
+            let version = core::str::from_utf8(version).unwrap_or("<version>");
+            let library = core::str::from_utf8(library).unwrap_or("<library>");
+            // FreeBSD `check_object_provided_version`:
+            // "%s: version %s required by %s not found".
+            alloc::format!("{library}: version {version} required by {object} not found")
+        }
+        VersionError::MissingDependency => {
+            alloc::format!("{object}: version dependency not loaded")
+        }
+        VersionError::BadTable => alloc::format!("{object}: bad version table"),
     }
 }
 
