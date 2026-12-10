@@ -403,7 +403,28 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// returns `__tls_get_addr({module, st_value})` for a TLS symbol, which for Raven's assigned
     /// static block is the thread pointer plus the module's `TPOFF`.
     fn symbol_address(&mut self, hit: &SymHit) -> Option<usize> {
-        // Mutation check S1009: the pre-fix body returned the raw symbol value.
+        if hit.is_ifunc {
+            let address = self
+                .applier
+                .call_ifunc(
+                    hit.value,
+                    &IfuncArg {
+                        hwcap: 0,
+                        hwcap2: 0,
+                    },
+                )
+                .ok()?;
+            return usize::try_from(address).ok();
+        }
+        if hit.is_tls {
+            let object = self.object(hit.obj)?;
+            return resolve_tls_address(
+                thread_pointer(),
+                self.arch,
+                hit.sym.value,
+                object.tls_offset,
+            );
+        }
         usize::try_from(hit.value).ok()
     }
 
