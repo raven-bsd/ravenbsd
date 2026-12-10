@@ -18,12 +18,124 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::{self, Write};
 
-#[path = "../harness/conformance.rs"]
-mod conformance;
-
-use conformance::State;
-
 const TOPIC: &str = "posix-aio";
+
+/// One serial line, built on the stack.
+const LINE: usize = 1024;
+
+struct Buffer {
+    data: [u8; LINE],
+    len: usize,
+}
+
+impl Buffer {
+    const fn new() -> Self {
+        Self {
+            data: [0; LINE],
+            len: 0,
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+}
+
+impl fmt::Write for Buffer {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let bytes = text.as_bytes();
+        if self.len + bytes.len() > self.data.len() {
+            return Err(fmt::Error);
+        }
+        self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+/// Write one line to the kernel debug console (the serial console).
+///
+/// The service's stdout is attached after the console daemon; the debug console is available
+/// from the first user instruction, so the row contract cannot be lost to a startup race.
+fn emit(arguments: fmt::Arguments<'_>) {
+    let mut buffer = Buffer::new();
+    let _ = buffer.write_fmt(arguments);
+    let bytes = buffer.as_bytes();
+    let number = 0x03usize;
+    let _result: isize;
+    // SAFETY: DEBUG_WRITE reads `bytes.len()` bytes from the valid stack slice; the syscall
+    // number and the register convention are the raven-abi contract.
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number as isize => _result,
+            in("rdi") bytes.as_ptr() as usize,
+            in("rsi") bytes.len(),
+            clobber_abi("C"),
+            options(nostack),
+        );
+    }
+}
+
+/// Row bookkeeping for this topic.
+struct State {
+    topic: &'static str,
+    total: u32,
+    passed: u32,
+    failed: u32,
+}
+
+impl State {
+    fn begin(topic: &'static str) -> Self {
+        emit(format_args!("CONFORM {topic} begin\n"));
+        Self {
+            topic,
+            total: 0,
+            passed: 0,
+            failed: 0,
+        }
+    }
+
+    fn check(&mut self, name: &str, pass: bool, detail: fmt::Arguments<'_>) {
+        self.total += 1;
+        if pass {
+            self.passed += 1;
+        } else {
+            self.failed += 1;
+        }
+        let status = if pass { "PASS" } else { "FAIL" };
+        emit(format_args!(
+            "CONFORM {} row={} status={} detail={}\n",
+            self.topic, name, status, detail
+        ));
+    }
+
+    fn finish(self) -> c_int {
+        emit(format_args!(
+            "CONFORM {} summary passed={} total={} failures={}\n",
+            self.topic, self.passed, self.total, self.failed
+        ));
+        emit(format_args!(
+            "CONFORM {} done failures={}\n",
+            self.topic, self.failed
+        ));
+        if self.failed == 0 { 0 } else { 1 }
+    }
+}
+
+fn mutation_begin(topic: &str, mutation: &str) {
+    emit(format_args!(
+        "CONFORM-MUTATION topic={topic} begin={mutation}\n"
+    ));
+}
+
+fn mutation_end(state: &State, mutation: &str) -> c_int {
+    emit(format_args!(
+        "CONFORM-MUTATION topic={} end={} failures={}\n",
+        state.topic, mutation, state.failed
+    ));
+    if state.failed == 0 { 0 } else { 1 }
+}
 
 const EAGAIN: c_int = 35;
 const EBADF: c_int = 9;
@@ -806,12 +918,12 @@ fn run_mutation(name: &str) -> c_int {
         passed: 0,
         failed: 0,
     };
-    conformance::mutation_begin(TOPIC, name);
+    mutation_begin(TOPIC, name);
     match name {
         "stub-accepted" => row_submit_result(&mut state, true),
         _ => state.check(name, false, format_args!("unknown mutation")),
     }
-    conformance::mutation_end(&state, name)
+    mutation_end(&state, name)
 }
 
 fn argument_is(argument: *const c_char, expected: &[u8]) -> bool {
@@ -845,7 +957,7 @@ pub extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
-    conformance::emit(format_args!("CONFORM {TOPIC} panic\n"));
+    emit(format_args!("CONFORM {TOPIC} panic\n"));
     loop {
         core::hint::spin_loop();
     }
