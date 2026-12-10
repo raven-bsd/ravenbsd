@@ -218,15 +218,17 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                         .set(format_args!("dlopen: cannot relocate object"));
                     return Err(error);
                 }
-                if let Some(object) = self.object_mut(id) {
-                    object.dl_open = true;
-                    if flags & RTLD_NODELETE != 0 {
-                        object.nodelete = true;
-                    }
-                }
-                self.add_dl_ref(id);
-                self.ref_dag(id);
             }
+            if let Some(object) = self.object_mut(id) {
+                object.dl_open = true;
+                if flags & RTLD_NODELETE != 0 {
+                    object.nodelete = true;
+                }
+            }
+            // FreeBSD `dlopen_object` takes the DAG reference for an already-loaded object
+            // whether or not `RTLD_NOLOAD` selected it.
+            self.add_dl_ref(id);
+            self.ref_dag(id);
             if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
                 self.scope.global.push(id);
             }
