@@ -15,7 +15,7 @@ use raven_libc_platform::{Errno, Lock, Platform, SysBackend};
 ///
 /// Mode 0 is the only supported mode; any other mode is `EOPNOTSUPP` before the descriptor
 /// is inspected, exactly like the existing 32-bit export. A mode-0 call forwards to
-/// [`Platform::posix_fallocate`], which is also `EOPNOTSUPP` until PG-21 supplies a primitive.
+/// [`Platform::posix_fallocate`].
 pub(crate) fn fallocate64_impl<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: c_int,

@@ -23,12 +23,12 @@ fn open_file() -> (
 }
 
 #[test]
-fn mode_zero_reports_the_missing_primitive_without_writing() {
+fn mode_zero_allocates_through_the_platform() {
     let (platform, fd) = open_file();
     errno::set_raw(0);
 
-    assert_eq!(fallocate64_impl(&platform, fd, 0, 0, 4), -1);
-    assert_eq!(errno::get(), Errno::EOPNOTSUPP.0.into());
+    assert_eq!(fallocate64_impl(&platform, fd, 0, 0, 4), 0);
+    assert_eq!(errno::get(), 0);
 }
 
 #[test]
@@ -63,5 +63,5 @@ fn full_width_offsets_and_lengths_reach_the_platform() {
     errno::set_raw(0);
 
     assert_eq!(fallocate64_impl(&platform, fd, 0, i64::MAX, i64::MAX), -1);
-    assert_eq!(errno::get(), Errno::EOPNOTSUPP.0.into());
+    assert_eq!(errno::get(), Errno::EFBIG.0.into());
 }

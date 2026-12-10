@@ -21,7 +21,7 @@ pub unsafe extern "C" fn __raven_tls_set_get_addr(resolver: usize) {
     LOADER_TLS_RESOLVER.store(resolver, Ordering::Release);
 }
 
-/// `fallocate`: no Raven primitive; `posix_fallocate` is the documented `EOPNOTSUPP`.
+/// `fallocate`: mode 0 forwards to the platform `posix_fallocate` allocation path.
 ///
 /// # Safety
 /// The descriptor is read through the libc table; no pointer arguments.
