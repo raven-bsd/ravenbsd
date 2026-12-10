@@ -31,13 +31,13 @@
 // TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-//! The 128-byte `sigset_t` operations.
+//! `sigset_t` members and the FreeBSD `lib/libc/gen/sigsetops.c` operations.
 //!
-//! musl stores `_NSIG = 65` signals in `unsigned long __bits[128/sizeof(long)]`; bit `n-1` is
-//! signal `n`, words 1..15 stay zero, and the internal signals 32..34 are refused by
-//! `sigaddset`/`sigdelset` but are ordinary members for `sigismember`. `sigfillset` stores
-//! `0xfffffffc7fffffff`, which leaves the internal bits clear so an application full mask can
-//! never block `SIGCANCEL` (A-sig-2).
+//! The public set follows the FreeBSD profile: `_SIG_MAXSIG` is 128, bit `n-1` is signal `n`,
+//! and `sigaddset`/`sigdelset`/`sigismember` reject a number outside `1..=SIG_MAXSIG` with
+//! `EINVAL` (FreeBSD `lib/libc/gen/sigsetops.c`). `sigfillset` stores every supported bit, so an
+//! application full mask can never block the kernel-unblockable `SIGKILL`/`SIGSTOP`; the kernel
+//! applies that gate when the mask is installed (A-sig-2).
 
 use crate::errors::EINVAL_ERR;
 use raven_libc_abi::errno::Errno;
@@ -99,12 +99,9 @@ impl SigSet {
         Ok(())
     }
 
-    /// Whether `sig` is a member. Numbers outside 1..=SIG_MAXSIG are simply not members (musl
-    /// `sigismember` does not set `errno`).
+    /// Whether `sig` is a member. Numbers outside 1..=SIG_MAXSIG are `EINVAL`, as FreeBSD
+    /// `lib/libc/gen/sigsetops.c::sigismember` returns.
     pub fn is_member(&self, sig: i32) -> Result<bool, Errno> {
-        if !(1..=SIG_MAXSIG as i32).contains(&sig) {
-            return Ok(false);
-        }
         let (index, shift) = signal_index(sig)?;
         Ok(self
             .0
