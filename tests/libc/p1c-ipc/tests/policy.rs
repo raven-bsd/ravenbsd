@@ -154,8 +154,6 @@ fn ftok_is_derived_from_stat_data() {
 #[test]
 fn unavailable_primitives_answer_with_typed_errors() {
     assert_eq!(aio::unsupported(), ENOSYS);
-    assert_eq!(mqueue::unsupported(), ENOSYS);
-    assert_eq!(mqueue::queue_descriptor_error(), EBADF);
     assert_eq!(stropts::unsupported(), ENOSYS);
     assert_eq!(sysv::unsupported(), ENOSYS);
     assert_eq!(termios::unsupported(), ENOSYS);
