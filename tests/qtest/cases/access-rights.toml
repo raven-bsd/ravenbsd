@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S994: access(2)/faccessat credential and follow-mode verdicts.
+# R01 - the public entries select the real or effective credential set and check every requested
+#       bit in the owner/group/other class; X_OK is not satisfied by an unrelated execute bit.
+# R02 - AT_SYMLINK_NOFOLLOW checks the link itself and AT_EACCESS selects the effective ids.
+
+name = "access-rights"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/access-rights/build.sh"]
+initfs = "build/fixtures/access-rights/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^access-rights: services ok$'
+
+[[expect]]
+regex = '^access-rights: root ok$'
+
+[[expect]]
+regex = '^access-rights: real-effective ok$'
+
+[[expect]]
+regex = '^access-rights: uid1000 ok$'
+
+[[expect]]
+regex = '^access-rights: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|access-rights: fail'
