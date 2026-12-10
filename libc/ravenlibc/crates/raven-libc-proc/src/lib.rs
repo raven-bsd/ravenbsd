@@ -45,7 +45,7 @@ pub mod consts;
 pub mod daemon;
 pub mod errors;
 pub mod exec_path;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 pub mod exec_raw;
 #[cfg(any(target_os = "none", test))]
 pub mod exec_request;
