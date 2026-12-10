@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Host tests for `Platform::posix_fallocate` validation and range extension.
+//! Host tests for `Platform::posix_fallocate` validation and range reservation.
 //!
-//! The fake backend records no file growth, so the success path is proven through the
-//! injected `call` fault: a range past EOF must reach the server call, a range inside the
-//! file must not.
+//! The reserve request is inspected on the wire: the platform must send one
+//! `OP_FALLOCATE` request carrying the caller's whole `(offset, len)` range and must never
+//! send the exact-size `OP_TRUNCATE`. A recording backend models the server response so the
+//! in-range hole and the refused-reservation paths are observable without a real filesystem.
 
 use super::*;
 use crate::backend::{FakeSys, Fault};
+
+use core::cell::RefCell;
+
+use raven_abi::types::Rights;
+use raven_libc_abi::structs::Timespec;
+use raven_libc_sys::sys::EvqEvent;
+
+/// Wire opcode of `OP_FALLOCATE`; kept as a literal so this red test compiles against the
+/// tree before the operation exists.
+const OP_FALLOCATE: u16 = 24;
 
 fn platform_with_file(data: &[u8]) -> Platform<FakeSys> {
     let fake = FakeSys::new();
@@ -57,32 +68,260 @@ fn posix_fallocate_on_a_pipe_is_espipe() {
     assert_eq!(platform.posix_fallocate(reader, 0, 4), Err(Errno::ESPIPE));
 }
 
+/// A backend that records every server request and answers the reserve/truncate operations
+/// from a controllable status. `fstat` can report a stale, smaller size to model a concurrent
+/// extension between libc's old stat and truncate calls.
+struct Recorded {
+    inner: FakeSys,
+    calls: RefCell<Vec<Vec<u8>>>,
+    reserve_status: i32,
+    reported_size: Option<u64>,
+}
+
+impl Recorded {
+    fn new(data: &[u8]) -> Self {
+        let inner = FakeSys::new();
+        inner.dir(b"/");
+        inner.file(b"/f", data);
+        Self {
+            inner,
+            calls: RefCell::new(Vec::new()),
+            reserve_status: 0,
+            reported_size: None,
+        }
+    }
+
+    fn last_op(&self) -> Option<u16> {
+        let calls = self.calls.borrow();
+        calls.last().map(|request| wire_op(request))
+    }
+
+    fn reserve_range(&self) -> Option<(u64, u64)> {
+        let calls = self.calls.borrow();
+        calls
+            .iter()
+            .rev()
+            .find(|request| wire_op(request) == OP_FALLOCATE)
+            .map(|request| wire_range(request))
+    }
+}
+
+fn wire_op(request: &[u8]) -> u16 {
+    u16::from_le_bytes([request[2], request[3]])
+}
+
+fn wire_range(request: &[u8]) -> (u64, u64) {
+    let offset = u64::from(u32::from_le_bytes([
+        request[8],
+        request[9],
+        request[10],
+        request[11],
+    ])) | (u64::from(u32::from_le_bytes([
+        request[12],
+        request[13],
+        request[14],
+        request[15],
+    ])) << 32);
+    let len = u64::from_le_bytes([
+        request[16],
+        request[17],
+        request[18],
+        request[19],
+        request[20],
+        request[21],
+        request[22],
+        request[23],
+    ]);
+    (offset, len)
+}
+
+impl SysBackend for Recorded {
+    fn open(&self, path: &[u8], wire_flags: u32) -> Result<Handle, Errno> {
+        self.inner.open(path, wire_flags)
+    }
+
+    fn open_mode(&self, path: &[u8], wire_flags: u32, mode: u32) -> Result<Handle, Errno> {
+        self.inner.open_mode(path, wire_flags, mode)
+    }
+
+    fn umask(&self, mask: u32) -> Result<u32, Errno> {
+        self.inner.umask(mask)
+    }
+
+    fn read(&self, _handle: Handle, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn write(&self, _handle: Handle, _buf: &[u8]) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn close(&self, handle: Handle) -> Result<(), Errno> {
+        self.inner.close(handle)
+    }
+
+    fn dup(&self, _handle: Handle, _rights: u32) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn fstat(&self, handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno> {
+        match self.reported_size {
+            Some(size) => WireStat {
+                size,
+                ..WireStat::default()
+            }
+            .encode(out)
+            .map_err(|error| error.errno()),
+            None => self.inner.fstat(handle, out),
+        }
+    }
+
+    fn call(&self, _handle: Handle, req: &[u8], resp: &mut [u8]) -> Result<usize, Errno> {
+        self.calls.borrow_mut().push(req.to_vec());
+        let op = wire_op(req);
+        let status = match op {
+            OP_FALLOCATE => self.reserve_status,
+            raven_proto_fs::OP_TRUNCATE => self.reserve_status,
+            _ => -i32::from(Errno::ENOENT.0),
+        };
+        CallResponse::Status(status)
+            .encode(resp)
+            .map_err(|error| error.errno())
+    }
+
+    fn handle_transfer(
+        &self,
+        _dest: Handle,
+        _src: Handle,
+        _rights: Rights,
+    ) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn evq_create(&self) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn evq_ctl(
+        &self,
+        _queue: Handle,
+        _op: u32,
+        _handle: Handle,
+        _events: u32,
+        _cookie: u64,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn evq_wait(
+        &self,
+        _queue: Handle,
+        _out: &mut [EvqEvent],
+        _timeout_ns: u64,
+    ) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn map(
+        &self,
+        _memobj: Handle,
+        _offset: usize,
+        _addr: usize,
+        _len: usize,
+        _prot: u32,
+        _flags: u32,
+    ) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn unmap(&self, _addr: usize, _len: usize) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn protect(&self, _addr: usize, _len: usize, _prot: u32) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn msync(&self, _addr: usize, _len: usize, _flags: u32) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn memobj_create(&self, _len: usize, _flags: u32) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn clock_get(&self, _id: u32) -> Result<Timespec, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn nanosleep(&self, _ns: u64) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+}
+
 #[test]
-fn posix_fallocate_within_the_file_does_not_issue_a_server_call() {
-    let platform = platform_with_file(b"data");
+fn posix_fallocate_reserves_without_truncate() {
+    // An in-range request still has to reserve the range: the old stat-and-succeed path
+    // returned Ok without a server request.
+    let in_range = Recorded::new(b"data");
+    let platform = Platform::new(in_range);
     let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
-    // A call would surface the injected fault; a range already inside the 4-byte file must
-    // return success without touching the server.
-    platform.backend().fail_next(Fault::Call, Errno::EIO);
     assert_eq!(platform.posix_fallocate(fd, 0, 4), Ok(()));
+    assert_eq!(platform.backend().last_op(), Some(OP_FALLOCATE));
+    assert_eq!(platform.backend().reserve_range(), Some((0, 4)));
+    assert_eq!(platform.close(fd), Ok(()));
+
+    // The grow path must send the caller's whole range, never the exact end as a truncate.
+    let grow = Recorded::new(b"data");
+    let platform = Platform::new(grow);
+    let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
+    assert_eq!(platform.posix_fallocate(fd, 0, 32), Ok(()));
+    assert_eq!(platform.backend().last_op(), Some(OP_FALLOCATE));
+    assert_eq!(platform.backend().reserve_range(), Some((0, 32)));
+    assert_eq!(platform.close(fd), Ok(()));
+
+    // A concurrent extension must not be shrunk: even a stale small fstat must not turn the
+    // request into an exact-size OP_TRUNCATE.
+    let mut concurrent = Recorded::new(b"data");
+    concurrent.reported_size = Some(4);
+    let platform = Platform::new(concurrent);
+    let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
+    assert_eq!(platform.posix_fallocate(fd, 4096, 4096), Ok(()));
+    assert_eq!(platform.backend().last_op(), Some(OP_FALLOCATE));
+    assert_eq!(platform.backend().reserve_range(), Some((4096, 4096)));
     assert_eq!(platform.close(fd), Ok(()));
 }
 
 #[test]
-fn posix_fallocate_extends_a_short_file_through_the_server() {
-    let platform = platform_with_file(b"data");
+fn posix_fallocate_refused_reservation_leaves_the_size() {
+    let mut recorded = Recorded::new(b"data");
+    recorded.reserve_status = -i32::from(Errno::ENOSPC.0);
+    let platform = Platform::new(recorded);
     let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
-    // The 4-byte file cannot satisfy a 32-byte request without the server call.
-    platform.backend().fail_next(Fault::Call, Errno::ENOSPC);
-    assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::ENOSPC));
+    // In-range: the old path returned Ok without asking the server.
+    assert_eq!(platform.posix_fallocate(fd, 0, 4), Err(Errno::ENOSPC));
+    assert_eq!(platform.backend().last_op(), Some(OP_FALLOCATE));
+    let stat = platform.fstat(fd).expect("fstat");
+    assert_eq!(stat.st_size, 4);
     assert_eq!(platform.close(fd), Ok(()));
 }
 
 #[test]
 fn posix_fallocate_propagates_the_server_unsupported_error() {
+    let mut recorded = Recorded::new(b"data");
+    recorded.reserve_status = -i32::from(Errno::EOPNOTSUPP.0);
+    let platform = Platform::new(recorded);
+    let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
+    assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::EOPNOTSUPP));
+    assert_eq!(platform.backend().last_op(), Some(OP_FALLOCATE));
+    assert_eq!(platform.close(fd), Ok(()));
+}
+
+#[test]
+fn posix_fallocate_still_reports_a_server_call_fault() {
     let platform = platform_with_file(b"data");
     let fd = platform.open(b"/f", fcntl::O_RDWR as u32, 0).expect("open");
-    platform.backend().fail_next(Fault::Call, Errno::EOPNOTSUPP);
-    assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::EOPNOTSUPP));
+    platform.backend().fail_next(Fault::Call, Errno::EIO);
+    assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::EIO));
     assert_eq!(platform.close(fd), Ok(()));
 }

@@ -691,6 +691,27 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 }
                 Self::status(response, self.fs.truncate(open.file.ino, size, now))
             }
+            Call::Fallocate { offset, len } => {
+                let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let stat = self.fs.stat(open.file.ino)?;
+                if stat.mode & S_IFMT == S_IFDIR {
+                    return Err(Errno::EISDIR.into());
+                }
+                if !creds.permitted(
+                    (stat.mode & 0o7777) as u16,
+                    stat.uid,
+                    stat.gid,
+                    ACCESS_WRITE,
+                ) {
+                    return Self::status(response, Err(Errno::EACCES));
+                }
+                let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
+                // ramfs has no sparse holes: reserve by extending to the range end only.
+                if end <= stat.size {
+                    return Self::status(response, Ok(()));
+                }
+                Self::status(response, self.fs.truncate(open.file.ino, end, now))
+            }
             Call::Symlink { path, target } => {
                 let path = text(path)?;
                 let (parent, _, parent_stat) =

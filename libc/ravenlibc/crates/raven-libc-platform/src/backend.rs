@@ -1226,6 +1226,17 @@ impl SysBackend for FakeSys {
             | raven_proto_fs::Call::Mknod { .. }
             | raven_proto_fs::Call::Utimens { .. }
             | raven_proto_fs::Call::Mmap { .. } => raven_proto_fs::CallResponse::Status(0),
+            raven_proto_fs::Call::Fallocate { offset, len } => {
+                let end = offset
+                    .checked_add(len)
+                    .and_then(|end| usize::try_from(end).ok())
+                    .ok_or(Errno::EFBIG)?;
+                let node = world.nodes.get_mut(&open.path).ok_or(Errno::ENOENT)?;
+                if end > node.data.len() {
+                    node.data.resize(end, 0);
+                }
+                raven_proto_fs::CallResponse::Status(0)
+            }
         };
         let _ = open;
         response.encode(resp).map_err(|error| error.errno())

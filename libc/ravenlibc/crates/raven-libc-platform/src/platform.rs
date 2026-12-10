@@ -1669,18 +1669,19 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(())
     }
 
-    /// `posix_fallocate`: extend the file to `offset + len` through the file server.
+    /// `posix_fallocate`: reserve the whole `[offset, offset + len)` range in one server call.
     ///
     /// FreeBSD `kern_posix_fallocate` order: a negative `offset` or non-positive `len` is
     /// `EINVAL`, an overflowing `offset + len` is `EFBIG`, then the descriptor lookup and the
-    /// write-mode check. The range is allocated by the serving filesystem through `OP_TRUNCATE`
-    /// when it ends past EOF; libc never writes zeros. A range already inside the file is a
-    /// no-op, so the file is never shrunk.
+    /// write-mode check. The serving filesystem allocates every block in the requested range
+    /// under its own synchronization through `OP_FALLOCATE`; libc never stats and never sends an
+    /// exact-size truncate, so a concurrent extension cannot be shrunk. A filesystem that cannot
+    /// reserve the range returns its error instead of a false success.
     pub fn posix_fallocate(&self, fd: i32, offset: i64, len: i64) -> Result<(), Errno> {
         if offset < 0 || len <= 0 {
             return Err(Errno::EINVAL);
         }
-        let end = offset.checked_add(len).ok_or(Errno::EFBIG)?;
+        offset.checked_add(len).ok_or(Errno::EFBIG)?;
         let reference = self.get(fd)?;
         if reference.kind() == OfdKind::Pipe {
             return Err(Errno::ESPIPE);
@@ -1688,22 +1689,18 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if !reference.snapshot_writable() {
             return Err(Errno::EBADF);
         }
-        let mut record = [0u8; raven_proto_fs::STAT_LEN];
-        self.backend.fstat(reference.handle(), &mut record)?;
-        let wire = WireStat::decode(&record).map_err(|error| error.errno())?;
-        let size = i64::try_from(wire.size).map_err(|_| Errno::EOVERFLOW)?;
-        if end <= size {
-            return Ok(());
-        }
         let mut request = [0u8; 64];
-        let encoded = CallRequest::new(Call::Truncate { size: end as u64 })
-            .encode(&mut request)
-            .map_err(|error| error.errno())?;
+        let encoded = CallRequest::new(Call::Fallocate {
+            offset: offset as u64,
+            len: len as u64,
+        })
+        .encode(&mut request)
+        .map_err(|error| error.errno())?;
         let mut response = [0u8; 8];
         let count = self
             .backend
             .call(reference.handle(), &request[..encoded], &mut response)?;
-        let call_response = CallResponse::decode(raven_proto_fs::OP_TRUNCATE, &response[..count])
+        let call_response = CallResponse::decode(raven_proto_fs::OP_FALLOCATE, &response[..count])
             .map_err(|error| error.errno())?;
         xlat::call_status(call_response.status())
     }
@@ -2093,6 +2090,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             Call::Statvfs => raven_proto_fs::OP_STATVFS,
             Call::Lstat { .. } => raven_proto_fs::OP_LSTAT,
             Call::Mmap { .. } => raven_proto_fs::OP_MMAP,
+            Call::Fallocate { .. } => raven_proto_fs::OP_FALLOCATE,
         };
         let call_response =
             CallResponse::decode(op, &response[..count]).map_err(|error| error.errno())?;

@@ -25,6 +25,7 @@ struct FakeFs {
     writable: bool,
     created: Vec<Vec<u8>>,
     created_file: Option<(u16, u32, u32)>,
+    reserved: Vec<(u32, u64, u64)>,
 }
 
 impl FakeFs {
@@ -34,6 +35,7 @@ impl FakeFs {
             writable: false,
             created: Vec::new(),
             created_file: None,
+            reserved: Vec::new(),
         }
     }
 
@@ -160,6 +162,14 @@ impl FileSystem for FakeFs {
 
     fn is_read_only(&self) -> bool {
         !self.writable
+    }
+
+    fn fallocate(&mut self, ino: u32, offset: u64, len: u64) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.reserved.push((ino, offset, len));
+        Ok(())
     }
 
     fn create_file(
@@ -475,5 +485,48 @@ fn calls_need_an_open_file() {
             .call(7, &encoded[..length], &mut response)
             .expect_err("not open"),
         HandlerError::Errno(Errno::EBADF)
+    );
+}
+
+#[test]
+fn fallocate_reserves_the_whole_range_on_a_writable_file() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    match open(&mut handler, 7, "/file", OpenFlags::WRITE) {
+        Opened::File(7) => {}
+        other => panic!("unexpected open result: {other:?}"),
+    }
+    let request = CallRequest::new(Call::Fallocate {
+        offset: 4096,
+        len: 8192,
+    });
+    let mut encoded = [0u8; 64];
+    let length = request.encode(&mut encoded).expect("encode");
+    let mut response = [0u8; 64];
+    let length = handler
+        .call(7, &encoded[..length], &mut response)
+        .expect("call");
+    assert_eq!(
+        CallResponse::decode(request.op(), &response[..length]).expect("response"),
+        CallResponse::Status(0)
+    );
+    assert_eq!(handler.fs.reserved, vec![(FILE, 4096, 8192)]);
+}
+
+#[test]
+fn fallocate_requires_a_writable_descriptor() {
+    let mut handler = opened();
+    let request = CallRequest::new(Call::Fallocate {
+        offset: 0,
+        len: 4096,
+    });
+    let mut encoded = [0u8; 64];
+    let length = request.encode(&mut encoded).expect("encode");
+    let mut response = [0u8; 64];
+    let length = handler
+        .call(7, &encoded[..length], &mut response)
+        .expect("call");
+    assert_eq!(
+        CallResponse::decode(request.op(), &response[..length]).expect("response"),
+        CallResponse::Status(-i32::from(Errno::EBADF.0))
     );
 }
