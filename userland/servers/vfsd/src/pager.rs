@@ -58,8 +58,8 @@ impl PagerTable {
     }
 
     /// The shared pager object already serving `key`.
-    pub(crate) fn shared(&self, _key: &PagerKey) -> Option<u32> {
-        None
+    pub(crate) fn shared(&self, key: &PagerKey) -> Option<u32> {
+        self.shared.get(key).copied()
     }
 
     /// Record a region; a shared region also becomes the identity's canonical object.
@@ -76,7 +76,7 @@ impl PagerTable {
     /// nothing. The returned list is the contract's retirement set and stays empty; the caller
     /// still closes anything a future rule returns.
     pub(crate) fn source_closed(&mut self, _file: u64, _target: u32) -> Vec<PagerRegion> {
-        self.regions.values().copied().collect()
+        Vec::new()
     }
 
     /// Retire every pager for one backing object identity and return them for handle release.
