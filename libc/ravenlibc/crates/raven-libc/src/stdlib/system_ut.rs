@@ -117,7 +117,12 @@ impl ProcBackend for FakeBackend {
 
     fn wait(&self, _idtype: u32, id: i64, _options: u32) -> Result<WaitResult, ProcErrno> {
         self.log.borrow_mut().push(Event::Wait);
-        Ok(crate::ffi::map_proc::wait_result(id as i32, self.status))
+        Ok(WaitResult {
+            pid: id as i32,
+            status: self.status,
+            siginfo: [0; 128],
+            rusage: [0; 144],
+        })
     }
 
     fn kill(&self, _pid: i64, _sig: u32, _queue_value: Option<u64>) -> Result<(), ProcErrno> {
