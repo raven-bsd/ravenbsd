@@ -417,19 +417,6 @@ wait_for_listen(const char *log, int attempts)
 }
 
 static void
-wait_for_file(const char *path, int attempts)
-{
-	struct stat info;
-	int index;
-
-	for (index = 0; index < attempts; index++) {
-		if (stat(path, &info) == 0)
-			return;
-		sleep_ms(100);
-	}
-}
-
-static void
 probe_shape(const char *name, const char *shape, int port, const char *log)
 {
 	pid_t child = start_sshd(name, shape, port, log);
@@ -460,10 +447,8 @@ main(void)
 	describe("/usr/libexec/sshd-session");
 	describe("/usr/libexec/sshd-auth");
 	describe("/etc/ssh/sshd_config");
-	wait_for_file("/tmp/ssh/ssh_host_ed25519_key", 100);
 	describe("/tmp/ssh/ssh_host_ed25519_key");
 
-	(void)wait_for_listen("/tmp/sshd.log", 100);
 	(void)run_client("service", SERVICE_PORT);
 	probe_shape("debug", "-d", DEBUG_PORT, "/tmp/sshd-debug.log");
 	probe_shape("daemon", "-D", DAEMON_PORT, "/tmp/sshd-daemon.log");

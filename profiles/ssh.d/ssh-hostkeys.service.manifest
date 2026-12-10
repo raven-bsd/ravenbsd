@@ -19,8 +19,8 @@
 
 name = "ssh-hostkeys"
 exec = "/bin/rsh"
-args = ["/bin/rsh", "-c", "export OPENSSL_CONF=/dev/null; export OPENSSL_MODULES=/nonexistent; /bin/mkdir -p /tmp/ssh; /bin/ssh-keygen -q -t ed25519 -N '' -f /tmp/ssh/ssh_host_ed25519_key"]
-needs = ["vfsd", "tmpfs"]
+args = ["/bin/rsh", "-c", "export OPENSSL_CONF=/dev/null; export OPENSSL_MODULES=/nonexistent; mkdir -p /tmp/ssh; ssh-keygen -q -t ed25519 -N '' -f /tmp/ssh/ssh_host_ed25519_key"]
+needs = ["vfsd"]
 readiness = "exit"
 restart = "never"
 max_restarts = 0
