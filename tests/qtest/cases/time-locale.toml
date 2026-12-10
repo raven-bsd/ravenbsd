@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S1013: the guest rows for the effective and explicit time locale, the wide formatter and
+# the numeric _l parser on the booted image.
+
+name = "time-locale"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/time-locale/build.sh"]
+initfs = "build/fixtures/time-locale/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^time-locale: strftime-c PASS$'
+
+[[expect]]
+regex = '^time-locale: strftime-loaded PASS$'
+
+[[expect]]
+regex = '^time-locale: strftime-explicit PASS$'
+
+[[expect]]
+regex = '^time-locale: strptime-loaded PASS$'
+
+[[expect]]
+regex = '^time-locale: strptime-explicit PASS$'
+
+[[expect]]
+regex = '^time-locale: wcsftime-loaded PASS$'
+
+[[expect]]
+regex = '^time-locale: strtod-explicit PASS$'
+
+[[expect]]
+regex = '^time-locale: strtod-current PASS$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|time-locale: [a-z-]+ FAIL|killed by page fault'

@@ -10,6 +10,47 @@
 
 use super::aarch64_fp_abi;
 
+#[path = "strtod_l.rs"]
+mod implementation;
+
+/// The synthetic installed numeric category with a comma decimal point.
+fn comma_numeric(name: &[u8], file: &[u8]) -> Option<Vec<u8>> {
+    if name == b"zz_ZZ" && file == b"LC_NUMERIC" {
+        Some(b"# RavLocale 1 LC_NUMERIC zz_ZZ\n,\n.\n3\n# EOF\n".to_vec())
+    } else {
+        None
+    }
+}
+
+#[test]
+fn strtod_l_uses_the_requested_locale() {
+    use core::ffi::{c_char, c_int};
+
+    use raven_libc_abi::misc::LC_NUMERIC_MASK;
+
+    let _guard = crate::ffi::TestLock::acquire();
+    // SAFETY: the provider returns the synthetic installed LC_NUMERIC category.
+    unsafe { crate::locale::install_data_provider(comma_numeric) };
+    // SAFETY: the name is NUL terminated; a NULL base starts from the C locale.
+    let object = unsafe {
+        crate::locale::newlocale_impl(
+            LC_NUMERIC_MASK as c_int,
+            b"zz_ZZ\0".as_ptr().cast::<c_char>(),
+            core::ptr::null_mut(),
+        )
+    };
+    assert!(!object.is_null(), "newlocale(zz_ZZ) failed");
+    let mut end: *mut c_char = core::ptr::null_mut();
+    // SAFETY: `object` is a live locale; the input is NUL terminated.
+    let value =
+        unsafe { implementation::strtod_l_body(b"1,5x\0".as_ptr().cast(), &mut end, object) };
+    assert_eq!(value, 1.5, "strtod_l ignored the requested decimal point");
+    // SAFETY: the end pointer is inside the input buffer.
+    assert_eq!(unsafe { crate::ffi::cstr::slice(end) }, b"x");
+    // SAFETY: `object` is live and no longer needed.
+    unsafe { crate::locale::freelocale_impl(object) };
+}
+
 #[test]
 fn strtod_l_returns_in_d0_abi() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
