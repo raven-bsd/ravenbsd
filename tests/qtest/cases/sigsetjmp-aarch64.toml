@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1008: AArch64 sigsetjmp must return to the caller continuation and siglongjmp must restore
+# the kernel-authoritative mask saved with savemask=1. The C probe links the packed libc.a, so
+# the pre-fix wrapper loses x30 on the initial return and the pre-fix tail restores only the
+# Pthread mirror. It prints `sigsetjmp: ok` after the fix.
+
+name = "sigsetjmp-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/sigsetjmp-aarch64/build.sh"]
+initfs = "build/qtest/fixtures/sigsetjmp-aarch64/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+# The aarch64 `virt` machine has no RNDR, and the C start path requires a qualified AT_RANDOM.
+# Attach the same virtio-rng device the other aarch64 C/service cells use.
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^sigsetjmp: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|sigsetjmp: fail|killed by page fault'
