@@ -16,7 +16,6 @@ use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, map, prot};
 /// Page size from `raven-abi` (4096 on all three architectures).
 pub const PAGE_SIZE: usize = raven_abi::PAGE_SIZE;
-use raven_libc_abi::fcntl;
 use raven_libc_abi::mman;
 use raven_proto_fs::{Call, CallRequest};
 
@@ -104,15 +103,6 @@ pub fn mmap<B: SysBackend, L: Lock>(
         }
     } else {
         let reference = platform.get(fd)?;
-        // FreeBSD `sys/kern/vfs_vnops.c::vn_mmap`: a shared writable mapping is dictated by the
-        // backing open's `FWRITE`; a private writable view is copy-on-write and needs no write
-        // access on the descriptor. Admit the shared case here, before the pager request.
-        if shared
-            && protection & prot::WRITE as i32 != 0
-            && reference.status() & fcntl::O_ACCMODE as u32 == fcntl::O_RDONLY as u32
-        {
-            return Err(Errno::EACCES);
-        }
         let request = CallRequest::new(Call::Mmap {
             offset: offset as u64,
             len: len as u64,
