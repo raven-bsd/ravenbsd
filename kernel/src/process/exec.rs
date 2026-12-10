@@ -14,7 +14,8 @@
 //! each `PT_LOAD` page is copied directly from the caller's still-live image, so the 4 MiB kernel
 //! heap never holds the multi-MiB image.
 
-use alloc::sync::Arc;
+use alloc::collections::VecDeque;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
@@ -23,7 +24,11 @@ use raven_abi::types::Handle;
 use raven_elf::Elf;
 
 use super::handle::Object;
-use super::{AddressSpace, Process, ProcessError, ProcessState, UserAddressSpace};
+use super::{
+    AddressSpace, PendingSignal, Process, ProcessError, ProcessState, SIG_IGN, SigActs,
+    UserAddressSpace,
+};
+use crate::sched::thread::Thread;
 
 /// Largest exec image accepted from the caller.
 ///
@@ -219,11 +224,31 @@ pub fn replace_image_from_user(
     for handle in to_close {
         let _ = crate::event::close_handle(caller, handle);
     }
-    caller.pending_signals.lock().clear();
-    // C19/FreeBSD `execsigs`: caught handlers reset to SIG_DFL (ignored stay ignored), the
-    // alternate stack is disabled, and no handler/entry from the old image survives. The signal
-    // mask is preserved across exec (FreeBSD keeps `td_sigmask`).
-    caller.sigacts.lock().exec_reset();
+    // C19/FreeBSD `execsigs`: a pending signal caught by the old image is dropped because its
+    // disposition is about to become `SIG_DFL`; held, ignored and default signals stay queued
+    // (FreeBSD `sig_drop_caught`). The blocked mask is preserved across exec (`td_sigmask`).
+    let sigacts = caller.sigacts.lock().clone();
+    let threads: Vec<Arc<Thread>> = caller
+        .threads_live
+        .lock()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    retain_pending_signals(&sigacts, &mut caller.pending_signals.lock());
+    for thread in threads {
+        retain_pending_signals(&sigacts, &mut thread.pending_signals.lock());
+    }
+    {
+        let mut sigacts = caller.sigacts.lock();
+        sigacts.exec_reset();
+        // FreeBSD `execsigs` clears the no-zombies state: an ignored SIGCHLD becomes default.
+        if sigacts.get(crate::process::status::SIGCHLD).handler == SIG_IGN {
+            sigacts.set(
+                crate::process::status::SIGCHLD,
+                crate::process::SigAction::default_action(),
+            );
+        }
+    }
     if let Some(thread) = crate::sched::current_thread() {
         thread.signal_entry.store(0, Ordering::Release);
         thread.signal_ctx_offset.store(0, Ordering::Release);
@@ -231,7 +256,6 @@ pub fn replace_image_from_user(
         thread.signal_flags.store(0, Ordering::Release);
         thread.signal_active_ctx.store(0, Ordering::Release);
         thread.signal_depth.store(0, Ordering::Release);
-        thread.signal_mask.store(0, Ordering::Release);
         thread.resend.store(false, Ordering::Release);
         thread.kick_bits.store(0, Ordering::Release);
         thread.sig_alt_sp.store(0, Ordering::Release);
@@ -266,6 +290,18 @@ fn elf_type(image: &[u8]) -> Option<u16> {
 pub fn take_pending() -> Option<ExecContext> {
     super::current()?.pending_exec.lock().take()
 }
+
+/// Drop only the pending signals whose old disposition was caught.
+///
+/// FreeBSD `sig_drop_caught` removes a pending caught signal because `execsigs` is about to
+/// reset that disposition to `SIG_DFL`; held, ignored and default signals remain queued.
+fn retain_pending_signals(sigacts: &SigActs, pending: &mut VecDeque<PendingSignal>) {
+    pending.retain(|signal| !sigacts.get(signal.signo).is_caught());
+}
+
+#[cfg(test)]
+#[path = "exec_ut.rs"]
+mod tests;
 
 fn process_errno(error: ProcessError) -> Errno {
     match error {
