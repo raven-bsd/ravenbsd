@@ -521,7 +521,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         // only drops the reference, as FreeBSD never unloads `obj_main`. A raw-loaded object
         // that never took a reference (test/entry glue) is still released on its close.
         let doomed = closed && !is_main && reference_count <= 1;
-        let retire_tls = closed && !is_main && !retained;
+        let retire_tls = closed && !is_main;
         let mut fini = [None; MAX_OBJECTS];
         if doomed {
             let mut order = self.dag_order(id);
@@ -554,12 +554,12 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     /// relocated descriptors intact; the dependent-first unload returns the slots of every
     /// object this close actually removed.
     pub fn dlclose_finish(&mut self, plan: DlclosePlan) {
+        if plan.retire_tls {
+            release_tls_desc(plan.id);
+        }
         self.unref_dag(plan.id);
         if plan.unload {
             let _ = self.unload_dag(plan.id);
-        }
-        if plan.retire_tls {
-            release_tls_desc_not_in(self.live_mask());
         }
     }
 
