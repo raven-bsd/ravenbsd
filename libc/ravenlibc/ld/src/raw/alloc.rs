@@ -11,6 +11,8 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::raw::sys;
+
 const POOL: usize = 1 << 20;
 
 #[repr(align(16))]
@@ -21,6 +23,20 @@ unsafe impl Sync for Pool {}
 
 static POOL_DATA: Pool = Pool(UnsafeCell::new([0; POOL]));
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn write_u32(mut value: u32) {
+    let mut buffer = [0u8; 10];
+    let mut index = buffer.len();
+    loop {
+        index -= 1;
+        buffer[index] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    sys::debug_write(&buffer[index..]);
+}
 
 /// The target allocator.
 pub struct LdGlobalAlloc;
@@ -38,6 +54,11 @@ unsafe impl GlobalAlloc for LdGlobalAlloc {
             .unwrap_or(usize::MAX);
         let end = aligned.saturating_add(layout.size());
         if end > POOL {
+            sys::debug_write(b"ld alloc fail size=");
+            write_u32(layout.size() as u32);
+            sys::debug_write(b" used=");
+            write_u32(start as u32);
+            sys::debug_write(b"\n");
             return core::ptr::null_mut();
         }
         NEXT.store(end, Ordering::Relaxed);
