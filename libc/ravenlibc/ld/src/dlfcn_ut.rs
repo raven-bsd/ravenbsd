@@ -428,6 +428,23 @@ fn a_failed_load_releases_only_the_descriptors_of_the_new_objects() {
 }
 
 #[test]
+fn dlopen_initialises_an_already_loaded_uninitialised_object() {
+    let (mut loader, _) = loader();
+    let id = insert_library(&mut loader, b"libpending.so", false, false);
+    if let Some(object) = loader.object_mut(id) {
+        object.init_done = false;
+    }
+    let outcome = loader
+        .dlopen_new(b"libpending.so", RTLD_NOW)
+        .expect("dlopen");
+    assert_eq!(outcome.id, id);
+    assert!(
+        outcome.init.iter().flatten().any(|entry| *entry == id),
+        "FreeBSD dlopen_object must initialise an already loaded, uninitialised object"
+    );
+}
+
+#[test]
 fn the_descriptor_budget_is_bounded_and_reusable() {
     let ledger = TlsDescLedger::new();
     let mut slots = Vec::new();

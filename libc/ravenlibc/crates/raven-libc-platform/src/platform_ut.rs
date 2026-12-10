@@ -599,3 +599,104 @@ fn sync_write_requests_provider_flush() {
     .expect("_SC_SYNCHRONIZED_IO");
     assert!(advertised > 0);
 }
+
+#[test]
+fn access_checks_requested_rights() {
+    // FreeBSD `kern_accessat`/`vn_access`/`vaccess`: select the owner, group or other class for
+    // the caller actually making the check, and require every requested bit in that class.
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.node(b"/f640", b"", 0o100_640, OfdKind::File);
+    fake.node(b"/f100", b"", 0o100_100, OfdKind::File);
+    fake.node(b"/f755", b"", 0o100_755, OfdKind::File);
+    fake.node(b"/f000", b"", 0o100_000, OfdKind::File);
+    let platform = Platform::new(fake);
+
+    // FakeSys nodes are owned by uid/gid 1000. The other class and the effective root set
+    // therefore select different bits for the same file.
+    let owner = AccessCredentials::from_slice(1000, 1000, &[]);
+    let other = AccessCredentials::from_slice(2000, 2000, &[]);
+    let root = AccessCredentials::from_slice(0, 0, &[]);
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, other, false),
+        Err(Errno::EACCES)
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::W_OK, other, false),
+        Err(Errno::EACCES)
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, owner, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::W_OK, owner, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, root, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::W_OK, root, false),
+        Ok(())
+    );
+
+    // The group class is selected by the file gid, including supplementary membership.
+    let group = AccessCredentials::from_slice(2000, 1000, &[]);
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, group, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::W_OK, group, false),
+        Err(Errno::EACCES)
+    );
+    let supplementary = AccessCredentials::from_slice(2000, 2000, &[1000]);
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, supplementary, false),
+        Ok(())
+    );
+
+    // X_OK is not "any execute bit": the owner bit on f100 does not grant the other class.
+    assert_eq!(
+        platform.access_with_credentials(b"/f100", fcntl::X_OK, other, false),
+        Err(Errno::EACCES)
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f100", fcntl::X_OK, owner, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f100", fcntl::X_OK, root, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f755", fcntl::X_OK, other, false),
+        Ok(())
+    );
+
+    // Every requested bit must be present; F_OK only requires the path to exist.
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK | fcntl::W_OK, other, false),
+        Err(Errno::EACCES)
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK | fcntl::W_OK, owner, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", 0, other, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/missing", 0, other, false),
+        Err(Errno::ENOENT)
+    );
+
+    // Unsupported request bits are rejected before the path is consulted.
+    assert_eq!(
+        platform.access_with_credentials(b"/f000", 0o10, other, false),
+        Err(Errno::EINVAL)
+    );
+}

@@ -216,6 +216,28 @@ impl LoadedObject {
     }
 }
 
+/// No thread owns the object's initialiser.
+const INIT_IDLE: u8 = 0;
+/// One thread is running the object's initialisers.
+const INIT_RUNNING: u8 = 1;
+/// The object's initialisers completed.
+const INIT_DONE: u8 = 2;
+
+/// The initialiser lifecycle decision for one `dlopen`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitAction {
+    /// No object occupies the slot.
+    NotLoaded,
+    /// The calling thread must run the initialisers now.
+    Run,
+    /// Another thread is running them; the caller must wait and check again.
+    Wait,
+    /// The calling thread is already running them (a recursive `dlopen`).
+    Reentered,
+    /// The initialisers already completed.
+    Done,
+}
+
 /// The object table view used by C52's scope/lookup code.
 pub struct ObjectTable<'a> {
     pub(crate) objects: &'a [Option<LoadedObject>; MAX_OBJECTS],
@@ -296,6 +318,15 @@ pub struct Loader<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> {
     pub bind_now: bool,
     /// The installed `RtldTable` address, if any.
     pub table_address: u64,
+    /// Per-object initialiser state: idle, running, or done.
+    ///
+    /// FreeBSD `objlist_call_init` sets `init_done` before the application call and records a
+    /// race it cannot close with the bind lock alone. The extra running/owner state lets a
+    /// concurrent `dlopen` wait for the initialiser instead of receiving a half-initialised
+    /// handle, while the owner key keeps a recursive `dlopen` from waiting on itself.
+    pub init_state: [u8; MAX_OBJECTS],
+    /// The thread key that owns a running initialiser (`0` when idle).
+    pub init_owner: [usize; MAX_OBJECTS],
     /// `dlpi_adds`: objects added.
     pub adds: u32,
     /// `dlpi_subs`: objects removed.
@@ -330,6 +361,8 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             debug: DebugWords::default(),
             bind_now: true,
             table_address: 0,
+            init_state: [INIT_IDLE; MAX_OBJECTS],
+            init_owner: [0; MAX_OBJECTS],
             adds: 0,
             subs: 0,
         }
@@ -358,6 +391,78 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             .and_then(|slot| slot.as_mut())
     }
 
+    /// Reserve the initialiser run for `thread`, or report why it must not run.
+    ///
+    /// The transition happens under the loader lock. A running initialiser owned by `thread`
+    /// is a recursive `dlopen` and must return the handle immediately; one owned by another
+    /// thread must wait until [`Self::finish_init`] publishes completion.
+    pub fn init_action(&mut self, id: ObjId, thread: usize) -> InitAction {
+        let Ok(index) = usize::try_from(id.0) else {
+            return InitAction::NotLoaded;
+        };
+        if self
+            .objects
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .is_none()
+        {
+            return InitAction::NotLoaded;
+        }
+        // `init_done` is authoritative when the state was not created by this path (a host
+        // helper or a future caller set it directly).
+        if self.init_state.get(index).copied().unwrap_or(INIT_IDLE) == INIT_IDLE
+            && self
+                .objects
+                .get(index)
+                .and_then(|slot| slot.as_ref())
+                .is_some_and(|object| object.init_done)
+        {
+            return InitAction::Done;
+        }
+        match self.init_state.get(index).copied().unwrap_or(INIT_DONE) {
+            INIT_RUNNING => {
+                if self.init_owner.get(index).copied().unwrap_or(0) == thread {
+                    InitAction::Reentered
+                } else {
+                    InitAction::Wait
+                }
+            }
+            INIT_DONE => InitAction::Done,
+            _ => {
+                if let Some(state) = self.init_state.get_mut(index) {
+                    *state = INIT_RUNNING;
+                }
+                if let Some(owner) = self.init_owner.get_mut(index) {
+                    *owner = thread;
+                }
+                InitAction::Run
+            }
+        }
+    }
+
+    /// Publish the initialiser completion for `id`.
+    pub fn finish_init(&mut self, id: ObjId) {
+        let Ok(index) = usize::try_from(id.0) else {
+            return;
+        };
+        if let Some(state) = self.init_state.get_mut(index) {
+            *state = INIT_DONE;
+        }
+        if let Some(owner) = self.init_owner.get_mut(index) {
+            *owner = 0;
+        }
+    }
+
+    /// Forget any initialiser state for a reused slot.
+    fn reset_init(&mut self, index: usize) {
+        if let Some(state) = self.init_state.get_mut(index) {
+            *state = INIT_IDLE;
+        }
+        if let Some(owner) = self.init_owner.get_mut(index) {
+            *owner = 0;
+        }
+    }
+
     /// Insert one object and return its id.
     pub fn insert(&mut self, object: LoadedObject) -> Option<ObjId> {
         for index in 0..MAX_OBJECTS {
@@ -365,6 +470,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
                 if let Some(slot) = self.objects.get_mut(index) {
                     *slot = Some(object);
                 }
+                self.reset_init(index);
                 if let Some(references) = self.dl_refs.get_mut(index) {
                     *references = 0;
                 }
@@ -411,6 +517,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             if let Some(slot) = self.objects.get_mut(index) {
                 *slot = None;
             }
+            self.reset_init(index);
             if let Some(references) = self.dl_refs.get_mut(index) {
                 *references = 0;
             }
@@ -436,6 +543,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         if let Some(slot) = self.objects.get_mut(index) {
             *slot = None;
         }
+        self.reset_init(index);
         if let Some(references) = self.dl_refs.get_mut(index) {
             *references = 0;
         }

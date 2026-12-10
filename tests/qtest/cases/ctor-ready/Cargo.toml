@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S988 constructor fixture. It stages the dynamic parent, child and DSOs into
+# /tmp/ctor, starts the parent through the product spawner and reports its exit status.
+[workspace]
+
+[package]
+name = "raven-ctor-ready"
+version = "0.1.0"
+description = "S988 startup and dlopen constructor ordering fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+[[bin]]
+name = "raven-ctor-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
+raven-rt = { path = "../../../../userland/rt" }
