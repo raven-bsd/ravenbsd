@@ -9,7 +9,11 @@
 //! the soft-float profile leaves the slots zero but keeps the same sizes. `x19` holds the
 //! `ucontext` pointer in a `makecontext` function, `x20` the function and `x21` `uc_link`.
 
-#[cfg(all(not(raven_va_softfloat), target_feature = "fp-armv8"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    not(raven_va_softfloat),
+    target_feature = "fp-armv8"
+))]
 core::arch::global_asm!(
     r#"
     .text
@@ -93,7 +97,10 @@ __rl_swapcontext:
 "#
 );
 
-#[cfg(any(raven_va_softfloat, not(target_feature = "fp-armv8")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(raven_va_softfloat, not(target_feature = "fp-armv8"))
+))]
 core::arch::global_asm!(
     r#"
     .text
@@ -160,3 +167,7 @@ __rl_swapcontext:
 
 "#
 );
+
+#[cfg(test)]
+#[path = "context_aarch64_ut.rs"]
+mod aarch64_context_swap;

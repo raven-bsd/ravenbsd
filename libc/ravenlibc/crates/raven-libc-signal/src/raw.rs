@@ -55,7 +55,7 @@ pub fn proc_sigqueue(pid: i32, sig: i32, value: u64) -> Result<(), Errno> {
         .map_err(|error| Errno(error.0))
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", test))]
 mod context_aarch64;
 #[cfg(target_arch = "aarch64")]
 mod context_aarch64_handler;
@@ -66,7 +66,7 @@ mod context_riscv64_handler;
 #[cfg(target_arch = "x86_64")]
 mod context_x86_64;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", test))]
 mod setjmp_aarch64;
 #[cfg(target_arch = "riscv64")]
 mod setjmp_riscv64;

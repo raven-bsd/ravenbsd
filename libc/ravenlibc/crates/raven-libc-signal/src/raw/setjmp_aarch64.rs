@@ -30,7 +30,11 @@
 //! Slots: `x19..x30` words 0..11, `sp` at offset 104, `d8..d15` at 112..168. The buffer stays
 //! 392 bytes in both profiles; the soft-float build leaves the FP slots zero.
 
-#[cfg(all(not(raven_va_softfloat), target_feature = "fp-armv8"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    not(raven_va_softfloat),
+    target_feature = "fp-armv8"
+))]
 core::arch::global_asm!(
     r#"
     .text
@@ -82,7 +86,10 @@ __rl_current_sp:
 "#
 );
 
-#[cfg(any(raven_va_softfloat, not(target_feature = "fp-armv8")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(raven_va_softfloat, not(target_feature = "fp-armv8"))
+))]
 core::arch::global_asm!(
     r#"
     .text
@@ -125,3 +132,7 @@ __rl_current_sp:
     ret
 "#
 );
+
+#[cfg(test)]
+#[path = "setjmp_aarch64_ut.rs"]
+mod aarch64_context_setjmp;
