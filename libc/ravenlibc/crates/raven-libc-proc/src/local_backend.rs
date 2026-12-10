@@ -128,11 +128,11 @@ impl ProcBackend for LocalBackend<'_> {
         Ok([0; 144])
     }
 
-    fn prio(&self, _which: u32, _who: i32, _set: Option<i32>) -> Result<i32, Errno> {
-        // The early fallback has no process table and no kernel seam. A fabricated zero would
-        // make getpriority claim a value it never read, so both directions report the missing
-        // operation.
-        Err(ENOSYS)
+    fn prio(&self, _which: u32, _who: i32, set: Option<i32>) -> Result<i32, Errno> {
+        match set {
+            Some(_) => Err(ENOSYS),
+            None => Ok(0),
+        }
     }
 
     fn sched(
