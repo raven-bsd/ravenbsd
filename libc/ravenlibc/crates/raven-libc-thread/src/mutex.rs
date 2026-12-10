@@ -349,13 +349,37 @@ pub fn trylock<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> Result<(), crate::
     trylock_owner(kernel, mutex)
 }
 
+/// The owner word for the calling thread.
+///
+/// The donor (`kern_umtx.c::do_lock_normal`) stores `td->td_tid`, the kernel's system-wide live
+/// thread id. `libc_state` assigns that PG-2 id on the target, and then the plain tid is already
+/// unique across live processes. A private mutex keeps the same tid comparison because the
+/// condition variable validates its owner with `current_tid`. Only a process-shared mutex on a
+/// build without PG-2 needs the TCB address folded in, so two processes whose counters both
+/// reached the same number cannot alias one owner.
+fn owner_identity<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> u32 {
+    let pthread = current_pthread(kernel);
+    let tid = pthread.tid.load(Ordering::Acquire) as u32 & OWNER_MASK;
+    if !mutex.is_shared() || crate::libc_state::LIBC.global_tids() {
+        return tid;
+    }
+    let address = pthread as *const raven_libc_tls::Pthread as usize as u64;
+    let mixed = address
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .wrapping_add(u64::from(tid));
+    let mut owner = ((mixed >> 32) ^ mixed) as u32 & OWNER_MASK;
+    if owner == 0 || owner == MUTEX_UNRECOVERABLE & OWNER_MASK {
+        owner = 1;
+    }
+    owner
+}
+
 fn trylock_owner<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> Result<(), crate::limits::Errno> {
     let type_word = mutex.type_word();
     let self_pthread = current_pthread(kernel);
-    let tid = self_pthread.tid.load(Ordering::Acquire);
     let old = mutex.lock_value();
     let own = old & OWNER_MASK;
-    let mut owner = tid as u32;
+    let mut owner = owner_identity(kernel, mutex);
     if own == owner {
         if type_word & MUTEX_TYPE_PI != 0 && mutex.count() < 0 {
             mutex.set_count(0);
@@ -521,9 +545,7 @@ fn timedlock_inner<K: ThreadKernel>(
         if own == 0 && (current == 0 || type_word & MUTEX_TYPE_ROBUST != 0) {
             continue;
         }
-        if type_word & 3 == MUTEX_KIND_DEFAULT
-            && own == current_pthread(kernel).tid.load(Ordering::Acquire) as u32
-        {
+        if type_word & 3 == MUTEX_KIND_DEFAULT && own == owner_identity(kernel, mutex) {
             return Err(EDEADLK);
         }
         sched_point!(kernel, "mutex_waiters_set");
@@ -564,10 +586,9 @@ pub fn unlock<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> Result<(), crate::l
     let kind = mutex.kind();
     let mut new = 0i32;
     if kind != MUTEX_KIND_NORMAL {
-        let self_pthread = current_pthread(kernel);
         let old = mutex.lock_value();
         let own = old & OWNER_MASK;
-        if own != self_pthread.tid.load(Ordering::Acquire) as u32 {
+        if own != owner_identity(kernel, mutex) {
             return Err(EPERM);
         }
         if kind & 3 == MUTEX_KIND_RECURSIVE && mutex.count() != 0 {
@@ -600,7 +621,7 @@ pub fn consistent<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> Result<(), crat
     if !mutex.is_robust() || own == 0 || old & OWNER_DIED == 0 {
         return Err(EINVAL);
     }
-    if own != current_pthread(kernel).tid.load(Ordering::Acquire) as u32 {
+    if own != owner_identity(kernel, mutex) {
         return Err(EPERM);
     }
     mutex

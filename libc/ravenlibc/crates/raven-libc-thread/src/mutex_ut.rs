@@ -263,6 +263,51 @@ fn shared_recursive_mutex_rejects_a_foreign_owner() {
 }
 
 #[test]
+fn shared_mutex_owner_changes_after_the_fork_child_gets_a_new_tid() {
+    let _serial = crate::test_support::serial();
+    let kernel = kernel();
+    let mut attr = recursive_attr();
+    assert_eq!(
+        attr_setpshared(&kernel, &mut attr, crate::limits::PTHREAD_PROCESS_SHARED),
+        Ok(())
+    );
+    let mut mutex = Mutex::new();
+    init(&mut mutex, Some(&attr));
+    assert_eq!(trylock(&kernel, &mutex), Ok(()));
+    let pthread = crate::thread::current_pthread(&kernel);
+    let parent_tid = pthread.tid.load(Ordering::Acquire);
+    // fork_child gives the surviving child thread a fresh tid; it must not inherit the parent's
+    // owner identity even though the copied TCB sits at the same address.
+    pthread
+        .tid
+        .store(parent_tid.wrapping_add(1), Ordering::Release);
+    assert_eq!(trylock(&kernel, &mutex), Err(EBUSY));
+    pthread.tid.store(parent_tid, Ordering::Release);
+    assert_eq!(trylock(&kernel, &mutex), Ok(()));
+}
+
+#[test]
+fn a_kernel_global_tid_is_the_owner_word() {
+    let _serial = crate::test_support::serial();
+    let kernel = kernel();
+    crate::libc_state::LIBC.reset(kernel.tcb());
+    crate::libc_state::LIBC.set_global_tids(true);
+    let mut attr = recursive_attr();
+    assert_eq!(
+        attr_setpshared(&kernel, &mut attr, crate::limits::PTHREAD_PROCESS_SHARED),
+        Ok(())
+    );
+    let mut mutex = Mutex::new();
+    init(&mut mutex, Some(&attr));
+    assert_eq!(trylock(&kernel, &mutex), Ok(()));
+    let tid = crate::thread::current_pthread(&kernel)
+        .tid
+        .load(Ordering::Acquire) as u32;
+    assert_eq!(mutex.lock_value() & crate::limits::OWNER_MASK, tid);
+    crate::libc_state::LIBC.reset(0);
+}
+
+#[test]
 fn recursive_at_int_max_returns_eagain() {
     let kernel = kernel();
     let mut mutex = Mutex::new();
@@ -337,9 +382,7 @@ fn robust_trylock_after_owner_death_returns_eownerdead() {
     assert_eq!(trylock(&kernel, &mutex), Err(EOWNERDEAD));
     assert_eq!(
         mutex.lock_value() & 0x3fff_ffff,
-        crate::thread::current_pthread(&kernel)
-            .tid
-            .load(Ordering::Acquire) as u32
+        owner_identity(&kernel, &mutex)
     );
 }
 
