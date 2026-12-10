@@ -32,8 +32,8 @@ const TOPIC: &str = "posix-mq";
 
 const O_WRONLY: c_int = 1;
 const O_RDWR: c_int = 2;
-const O_CREAT: c_int = 0o200;
-const O_EXCL: c_int = 0o1000;
+const O_CREAT: c_int = 0x200;
+const O_EXCL: c_int = 0x800;
 const O_NONBLOCK: c_int = 0x4;
 
 const EAGAIN: c_int = 35;
