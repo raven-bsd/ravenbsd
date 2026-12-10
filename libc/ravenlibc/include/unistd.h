@@ -284,8 +284,9 @@ int ftruncate64(int, off_t);
 #define _POSIX_IPV6             -1
 #define _POSIX_JOB_CONTROL      1
 #define _POSIX_MAPPED_FILES     _POSIX_VERSION
-#define _POSIX_MEMLOCK          _POSIX_VERSION
-#define _POSIX_MEMLOCK_RANGE    _POSIX_VERSION
+/* -1: no page-wiring backend; mlock/mlockall report ENOTSUP. */
+#define _POSIX_MEMLOCK          -1
+#define _POSIX_MEMLOCK_RANGE    -1
 #define _POSIX_MEMORY_PROTECTION _POSIX_VERSION
 /* -1: no message-queue server; mq_open reports ENOSYS. */
 #define _POSIX_MESSAGE_PASSING  -1

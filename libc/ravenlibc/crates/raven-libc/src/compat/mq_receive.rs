@@ -12,6 +12,7 @@ use raven_libc_ipc::mqueue;
 use super::__raven_va_mq_open::state;
 use super::__raven_va_mq_open::{checked_queue, platform_fail};
 use super::fail;
+use super::mq_notify::deliver;
 
 /// `mq_receive`.
 ///
@@ -46,7 +47,10 @@ pub unsafe extern "C" fn mq_receive(
     // SAFETY: the caller supplies `length` writable bytes.
     let buffer = unsafe { core::slice::from_raw_parts_mut(message.cast::<u8>(), length) };
     match state::receive(crate::ffi::platform::global(), &description, buffer, None) {
-        Ok((size, value)) => {
+        Ok((size, value, notification)) => {
+            if let Some(notification) = notification {
+                deliver(&notification);
+            }
             if !priority.is_null() {
                 // SAFETY: the caller supplies a writable `unsigned`.
                 unsafe { *priority = value };

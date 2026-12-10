@@ -1503,6 +1503,18 @@ mod program {
                     Ok(result)
                 }
                 Call::Fchown { .. } => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
+                Call::Fallocate { .. } => {
+                    let stat = Client::new().fstat(target)?;
+                    if !creds.permitted(
+                        (stat.mode & 0o7777) as u16,
+                        stat.uid,
+                        stat.gid,
+                        ACCESS_WRITE,
+                    ) {
+                        return Err(Errno::EACCES.into());
+                    }
+                    Ok(proxy_call(&Client::new(), target, &decoded, response)?)
+                }
                 Call::Statvfs => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
                 Call::Link { path, target } => {
                     let path = self.call_path(&root, &base, path, false, creds)?;

@@ -6,6 +6,7 @@
 use core::ffi::c_int;
 
 use raven_libc_abi::errno::Errno;
+use raven_libc_proc::backend::ProcBackend;
 
 use super::__raven_va_mq_open::state;
 use super::__raven_va_mq_open::{forget, platform_fail};
@@ -26,7 +27,11 @@ pub unsafe extern "C" fn mq_close(mqd: c_int) -> c_int {
     {
         return fail(Errno::from_generated(raven_libc_abi::errno::EBADF));
     }
-    match state::close(crate::ffi::platform::global(), &description) {
+    match state::close(
+        crate::ffi::platform::global(),
+        &description,
+        crate::ffi::procbackend::backend().getpid(),
+    ) {
         Ok(()) => 0,
         Err(error) => platform_fail(error),
     }

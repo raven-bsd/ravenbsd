@@ -5,6 +5,11 @@
 
 use super::*;
 
+use crate::backend::ProcBackend;
+use crate::errors::ENOSYS;
+use crate::local_backend::LocalBackend;
+use crate::syscall_backend::{CredInfo, SelfInfo, Syscall, SyscallBackend};
+
 struct Fake {
     old: i32,
     get_calls: usize,
@@ -104,4 +109,58 @@ fn getpriority_errors_pass_through() {
     ops.get_error = Some(crate::errors::ESRCH);
     assert_eq!(nice(&mut ops, 0), Err(crate::errors::ESRCH));
     assert_eq!(ops.set_calls, 0);
+}
+
+/// A syscall seam with no priority operation.
+struct NoPrioritySeam;
+
+impl Syscall for NoPrioritySeam {
+    fn self_info(&self) -> Result<SelfInfo, i32> {
+        Err(ENOSYS)
+    }
+
+    fn pid_info(&self, _pid: i32) -> Result<SelfInfo, i32> {
+        Err(ENOSYS)
+    }
+
+    fn cred_info(&self) -> Result<CredInfo, i32> {
+        Err(ENOSYS)
+    }
+
+    fn groups(&self, _out: &mut [u32]) -> Result<usize, i32> {
+        Err(ENOSYS)
+    }
+
+    fn setcred_ex(&self, _request: &crate::ids::SetCred) -> Result<(), i32> {
+        Err(ENOSYS)
+    }
+
+    fn setpgid(&self, _pid: i32, _pgid: i32) -> Result<(), i32> {
+        Err(ENOSYS)
+    }
+
+    fn setsid(&self) -> Result<i32, i32> {
+        Err(ENOSYS)
+    }
+
+    fn set_login(&self, _name: &[u8]) -> Result<(), i32> {
+        Err(ENOSYS)
+    }
+
+    fn get_login(&self, _out: &mut [u8]) -> Result<usize, i32> {
+        Err(ENOSYS)
+    }
+}
+
+#[test]
+fn priority_query_reads_the_target_or_fails() {
+    // The syscall backend does not fabricate a value: with no priority seam it reports the
+    // unsupported operation, and a platform that supplies the seam returns the stored value.
+    let backend = SyscallBackend::new(NoPrioritySeam);
+    assert_eq!(backend.prio(PRIO_PROCESS, 0, None), Err(ENOSYS));
+
+    // The early fallback has no process table, so a query and an update both fail honestly.
+    let fallback = LocalBackend::new(None);
+    assert_eq!(fallback.prio(PRIO_PROCESS, 0, None), Err(ENOSYS));
+    assert_eq!(fallback.prio(PRIO_PROCESS, 0, Some(5)), Err(ENOSYS));
 }

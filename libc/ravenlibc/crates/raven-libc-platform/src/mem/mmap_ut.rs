@@ -7,7 +7,9 @@ use raven_abi::errno::Errno;
 use raven_libc_abi::mman;
 
 use crate::backend::FakeSys;
-use crate::mem::{brk, getpagesize, madvise, mlock, mmap, mprotect, msync, munmap};
+use crate::mem::{
+    brk, getpagesize, madvise, mlock, mlockall, mmap, mprotect, msync, munlock, munlockall, munmap,
+};
 use crate::platform::Platform;
 
 const PAGE: usize = 4096;
@@ -232,9 +234,17 @@ fn madvise_normal_succeeds_and_dontneed_is_tbd() {
 }
 
 #[test]
-fn mlock_is_an_accepted_no_op() {
+fn mlock_without_a_lock_backend_is_not_success() {
     let platform = Platform::new(FakeSys::new());
-    assert_eq!(mlock(&platform, 0x1000, PAGE), Ok(()));
+    // There is no page-wiring backend: every lock request must report the unsupported
+    // operation instead of the false success the old accepted no-op returned.
+    assert_eq!(mlock(&platform, 0x1000, PAGE), Err(Errno::ENOTSUP));
+    assert_eq!(munlock(&platform, 0x1000, PAGE), Err(Errno::ENOTSUP));
+    assert_eq!(
+        mlockall(&platform, mman::MCL_CURRENT | mman::MCL_FUTURE),
+        Err(Errno::ENOTSUP)
+    );
+    assert_eq!(munlockall(&platform), Err(Errno::ENOTSUP));
 }
 
 #[test]

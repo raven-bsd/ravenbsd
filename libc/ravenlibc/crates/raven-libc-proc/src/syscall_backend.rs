@@ -4,9 +4,9 @@
 //! The P2a syscall seam for real process identity.
 //!
 //! The pure [`ProcBackend`] implementation calls a small [`Syscall`] trait. The target shell
-//! supplies a raw-syscall implementation; host tests supply a deterministic fake. Non-identity
-//! operations continue through [`LocalBackend`], the early fallback for callers that have not
-//! wired the kernel path yet.
+//! supplies a raw-syscall implementation; host tests supply a deterministic fake. Identity and
+//! priority operations use that seam; the remaining non-identity operations continue through
+//! [`LocalBackend`], the early fallback for callers that have not wired the kernel path yet.
 
 use alloc::vec::Vec;
 
@@ -96,6 +96,20 @@ pub trait Syscall {
     fn set_login(&self, name: &[u8]) -> Result<(), i32>;
     /// Read the session login name into `out`; returns the byte count.
     fn get_login(&self, out: &mut [u8]) -> Result<usize, i32>;
+    /// Read one target priority (`getpriority(which, who)`).
+    ///
+    /// A platform without a priority syscall returns `ENOSYS`; it must never report a value
+    /// for a target it did not read.
+    fn getpriority(&self, _which: u32, _who: i32) -> Result<i32, i32> {
+        Err(crate::errors::ENOSYS)
+    }
+    /// Write one target priority (`setpriority(which, who, nice)`).
+    ///
+    /// A platform without a priority syscall returns `ENOSYS`; it must never claim that a
+    /// priority changed when the kernel was not asked.
+    fn setpriority(&self, _which: u32, _who: i32, _nice: i32) -> Result<(), i32> {
+        Err(crate::errors::ENOSYS)
+    }
 }
 
 /// A `ProcBackend` whose identity methods execute the P2a syscall seam.
@@ -236,7 +250,10 @@ impl<S: Syscall> ProcBackend for SyscallBackend<S> {
     }
 
     fn prio(&self, which: u32, who: i32, set: Option<i32>) -> Result<i32, i32> {
-        self.local.prio(which, who, set)
+        match set {
+            Some(nice) => self.sys.setpriority(which, who, nice).map(|()| nice),
+            None => self.sys.getpriority(which, who),
+        }
     }
 
     fn sched(
