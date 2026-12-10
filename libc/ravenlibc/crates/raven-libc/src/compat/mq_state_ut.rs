@@ -4,12 +4,25 @@
 //! Host tests for the file-backed queue object over the deterministic `FakeSys` world.
 
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
+use raven_abi::types::fcntl::{RecordLock, UNLCK, WRLCK};
+use raven_abi::types::{Handle, Rights};
 use raven_libc_abi::fcntl::{O_CREAT, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY};
 use raven_libc_abi::structs::Timespec;
-use raven_libc_platform::{FakeSys, Platform};
+use raven_libc_platform::{FakeSys, Platform, SysBackend};
+use raven_libc_sys::sys::EvqEvent;
 
 use super::*;
+
+/// Wire command for a non-blocking open-file-description lock (S881 `flock`).
+const FLOCK: u32 = 8;
+/// Wire command for a blocking open-file-description lock.
+const FLOCKW: u32 = 9;
+/// Wire command for a blocking open-file-description lock with `l_start` nanoseconds.
+const FLOCKWT: u32 = 10;
 
 fn fake() -> Platform<FakeSys> {
     let fake = FakeSys::new();
@@ -18,8 +31,8 @@ fn fake() -> Platform<FakeSys> {
     Platform::new(fake)
 }
 
-fn create(
-    platform: &Platform<FakeSys>,
+fn create<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
     name: &[u8],
     flags: i32,
     maxmsg: i64,
@@ -219,4 +232,394 @@ fn malformed_names_and_bad_descriptors_are_rejected() {
         return;
     };
     assert_eq!(queue.matches(&platform, 999), Err(Errno::EBADF));
+}
+
+/// Lock state of the shared test backend.
+#[derive(Default)]
+struct LockWorld {
+    held: alloc::collections::BTreeMap<u32, i16>,
+    waiters: usize,
+}
+
+/// A backend that models the kernel's open-file-description `flock` and can pause a
+/// read-modify-write window deterministically.
+#[derive(Clone)]
+struct SharedBackend {
+    state: Arc<SharedState>,
+}
+
+struct SharedState {
+    inner: Mutex<FakeSys>,
+    locks: Mutex<LockWorld>,
+    wake: Condvar,
+    gate_arrivals: Mutex<usize>,
+    gate: Condvar,
+    gate_armed: AtomicBool,
+    sleeps: std::sync::atomic::AtomicUsize,
+}
+
+impl core::ops::Deref for SharedBackend {
+    type Target = SharedState;
+
+    fn deref(&self) -> &SharedState {
+        &self.state
+    }
+}
+
+impl SharedBackend {
+    fn new() -> Self {
+        let inner = FakeSys::new();
+        inner.dir(b"/");
+        inner.dir(b"/tmp");
+        Self {
+            state: Arc::new(SharedState {
+                inner: Mutex::new(inner),
+                locks: Mutex::new(LockWorld::default()),
+                wake: Condvar::new(),
+                gate_arrivals: Mutex::new(0),
+                gate: Condvar::new(),
+                gate_armed: AtomicBool::new(false),
+                sleeps: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    fn arm_gate(&self) {
+        self.gate_armed.store(true, Ordering::Release);
+    }
+
+    fn sleeps(&self) -> usize {
+        self.sleeps.load(Ordering::Acquire)
+    }
+
+    /// Wait until a thread is blocked in a blocking `flock`.
+    fn wait_for_waiter(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut world = self.locks.lock().unwrap();
+        while world.waiters == 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self.wake.wait_timeout(world, deadline - now).unwrap();
+            world = next;
+        }
+        true
+    }
+
+    /// Pause the two first message-payload writes of one queue so two unguarded
+    /// read-modify-write transactions overlap; each call is bounded.
+    fn pause_payload(&self) {
+        if !self.gate_armed.load(Ordering::Acquire) {
+            return;
+        }
+        let mut arrivals = self.gate_arrivals.lock().unwrap();
+        if *arrivals >= 2 {
+            return;
+        }
+        *arrivals += 1;
+        if *arrivals >= 2 {
+            self.gate.notify_all();
+            return;
+        }
+        let _ = self
+            .gate
+            .wait_timeout(arrivals, Duration::from_millis(200))
+            .unwrap();
+    }
+
+    fn flock(&self, handle: Handle, command: u32, lock: &RecordLock) -> Result<(), Errno> {
+        let ofd = handle.0;
+        let kind = lock.l_type;
+        let mut world = self.locks.lock().unwrap();
+        if kind == UNLCK {
+            world.held.remove(&ofd);
+            drop(world);
+            self.wake.notify_all();
+            return Ok(());
+        }
+        let conflicts = |world: &LockWorld| {
+            world
+                .held
+                .iter()
+                .any(|(other, held)| *other != ofd && (kind == WRLCK || *held == WRLCK))
+        };
+        match command {
+            FLOCK => {
+                if conflicts(&world) {
+                    return Err(Errno::EWOULDBLOCK);
+                }
+            }
+            FLOCKW => {
+                world.waiters = world.waiters.saturating_add(1);
+                while conflicts(&world) {
+                    world = self.wake.wait(world).unwrap();
+                }
+                world.waiters = world.waiters.saturating_sub(1);
+            }
+            FLOCKWT => {
+                let ns = u64::try_from(lock.l_start).map_err(|_| Errno::EINVAL)?;
+                world.waiters = world.waiters.saturating_add(1);
+                if ns == 0 {
+                    while conflicts(&world) {
+                        world = self.wake.wait(world).unwrap();
+                    }
+                } else {
+                    let (next, timeout) = self
+                        .wake
+                        .wait_timeout_while(world, Duration::from_nanos(ns), |world| {
+                            conflicts(world)
+                        })
+                        .unwrap();
+                    world = next;
+                    if timeout.timed_out() && conflicts(&world) {
+                        world.waiters = world.waiters.saturating_sub(1);
+                        return Err(Errno::ETIMEDOUT);
+                    }
+                }
+                world.waiters = world.waiters.saturating_sub(1);
+            }
+            _ => return Err(Errno::EINVAL),
+        }
+        world.held.insert(ofd, kind);
+        Ok(())
+    }
+
+    fn release(&self, handle: Handle) {
+        let mut world = self.locks.lock().unwrap();
+        world.held.remove(&handle.0);
+        drop(world);
+        self.wake.notify_all();
+    }
+
+    fn inner(&self) -> std::sync::MutexGuard<'_, FakeSys> {
+        self.inner.lock().unwrap()
+    }
+}
+
+impl SysBackend for SharedBackend {
+    fn open(&self, path: &[u8], wire_flags: u32) -> Result<Handle, Errno> {
+        self.inner().open(path, wire_flags)
+    }
+
+    fn open_mode(&self, path: &[u8], wire_flags: u32, mode: u32) -> Result<Handle, Errno> {
+        self.inner().open_mode(path, wire_flags, mode)
+    }
+
+    fn umask(&self, mask: u32) -> Result<u32, Errno> {
+        self.inner().umask(mask)
+    }
+
+    fn read(&self, handle: Handle, buf: &mut [u8]) -> Result<usize, Errno> {
+        self.inner().read(handle, buf)
+    }
+
+    fn write(&self, handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
+        self.inner().write(handle, buf)
+    }
+
+    fn pread(&self, handle: Handle, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        self.inner().pread(handle, buf, offset)
+    }
+
+    fn pwrite(&self, handle: Handle, buf: &[u8], offset: u64) -> Result<usize, Errno> {
+        if offset >= (HEADER_LEN + SLOT_HEADER) as u64 {
+            self.pause_payload();
+        }
+        self.inner().pwrite(handle, buf, offset)
+    }
+
+    fn close(&self, handle: Handle) -> Result<(), Errno> {
+        let result = self.inner().close(handle);
+        self.release(handle);
+        result
+    }
+
+    fn handle_close(&self, handle: Handle) -> Result<(), Errno> {
+        let result = self.inner().handle_close(handle);
+        self.release(handle);
+        result
+    }
+
+    fn dup(&self, handle: Handle, rights: u32) -> Result<Handle, Errno> {
+        self.inner().dup(handle, rights)
+    }
+
+    fn fstat(&self, handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno> {
+        self.inner().fstat(handle, out)
+    }
+
+    fn record_lock(
+        &self,
+        handle: Handle,
+        command: u32,
+        lock: &mut RecordLock,
+    ) -> Result<(), Errno> {
+        match command {
+            raven_abi::types::fcntl::GETLK => self.inner().record_lock(handle, command, lock),
+            // A POSIX record lock belongs to the process, so every open in this test process
+            // sees it as re-entrant. This is the old queue protocol; it cannot exclude two
+            // open descriptions of the same queue.
+            raven_abi::types::fcntl::SETLK | raven_abi::types::fcntl::SETLKW => Ok(()),
+            FLOCK | FLOCKW | FLOCKWT => self.flock(handle, command, lock),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+
+    fn call(&self, handle: Handle, req: &[u8], resp: &mut [u8]) -> Result<usize, Errno> {
+        self.inner().call(handle, req, resp)
+    }
+
+    fn handle_transfer(&self, dest: Handle, src: Handle, rights: Rights) -> Result<Handle, Errno> {
+        self.inner().handle_transfer(dest, src, rights)
+    }
+
+    fn evq_create(&self) -> Result<Handle, Errno> {
+        self.inner().evq_create()
+    }
+
+    fn evq_ctl(
+        &self,
+        queue: Handle,
+        op: u32,
+        handle: Handle,
+        events: u32,
+        cookie: u64,
+    ) -> Result<(), Errno> {
+        self.inner().evq_ctl(queue, op, handle, events, cookie)
+    }
+
+    fn evq_wait(
+        &self,
+        queue: Handle,
+        out: &mut [EvqEvent],
+        timeout_ns: u64,
+    ) -> Result<usize, Errno> {
+        self.inner().evq_wait(queue, out, timeout_ns)
+    }
+
+    fn map(
+        &self,
+        memobj: Handle,
+        offset: usize,
+        addr: usize,
+        len: usize,
+        prot: u32,
+        flags: u32,
+    ) -> Result<usize, Errno> {
+        self.inner().map(memobj, offset, addr, len, prot, flags)
+    }
+
+    fn unmap(&self, addr: usize, len: usize) -> Result<(), Errno> {
+        self.inner().unmap(addr, len)
+    }
+
+    fn protect(&self, addr: usize, len: usize, prot: u32) -> Result<(), Errno> {
+        self.inner().protect(addr, len, prot)
+    }
+
+    fn msync(&self, addr: usize, len: usize, flags: u32) -> Result<(), Errno> {
+        self.inner().msync(addr, len, flags)
+    }
+
+    fn memobj_create(&self, len: usize, flags: u32) -> Result<Handle, Errno> {
+        self.inner().memobj_create(len, flags)
+    }
+
+    fn clock_get(&self, id: u32) -> Result<Timespec, Errno> {
+        self.inner().clock_get(id)
+    }
+
+    fn nanosleep(&self, ns: u64) -> Result<(), Errno> {
+        self.sleeps.fetch_add(1, Ordering::AcqRel);
+        std::thread::sleep(Duration::from_nanos(ns.clamp(1, 1_000_000)));
+        Ok(())
+    }
+}
+
+#[test]
+fn two_opens_of_one_queue_serialize_and_wake() {
+    let backend = SharedBackend::new();
+    let writer = Platform::new(backend.clone());
+    let Some((_first_fd, first)) = create(&writer, b"/shared", O_RDWR | O_CREAT, 8, 32) else {
+        return;
+    };
+    let second_platform = Platform::new(backend.clone());
+    let Some((_second_fd, second)) = open(&second_platform, b"/shared", O_RDWR, 0, None).ok()
+    else {
+        return;
+    };
+    // A non-blocking reader makes the exactly-once check bounded on the old body.
+    let attribute = Attr {
+        flags: i64::from(O_NONBLOCK),
+        ..Attr::default()
+    };
+    match setattr(&writer, &first, Some(attribute)) {
+        Ok(old) => assert_eq!(old.flags, 0),
+        Err(_) => return,
+    }
+
+    // Two open descriptions of one queue, one process. Both transactions must exclude each
+    // other even when the fake backend pauses the read-modify-write window.
+    backend.arm_gate();
+    let left = {
+        let backend = backend.clone();
+        std::thread::spawn(move || {
+            let platform = Platform::new(backend);
+            let Some((_fd, queue)) = open(&platform, b"/shared", O_RDWR, 0, None).ok() else {
+                return Err(Errno::EBADF);
+            };
+            send(&platform, &queue, b"a", 1, None)
+        })
+    };
+    let right = {
+        let backend = backend.clone();
+        std::thread::spawn(move || {
+            let platform = Platform::new(backend);
+            let Some((_fd, queue)) = open(&platform, b"/shared", O_RDWR, 0, None).ok() else {
+                return Err(Errno::EBADF);
+            };
+            send(&platform, &queue, b"b", 2, None)
+        })
+    };
+    assert_eq!(left.join().expect("sender a"), Ok(()));
+    assert_eq!(right.join().expect("sender b"), Ok(()));
+
+    let mut high = [0u8; 32];
+    let mut low = [0u8; 32];
+    assert_eq!(receive(&writer, &first, &mut high, None), Ok((1, 2)));
+    assert_eq!(&high[..1], b"b");
+    assert_eq!(receive(&writer, &first, &mut low, None), Ok((1, 1)));
+    assert_eq!(&low[..1], b"a");
+    assert_eq!(
+        receive(&writer, &first, &mut low, None),
+        Err(Errno::EAGAIN),
+        "one message per send"
+    );
+
+    // A receive that finds the queue empty must park on a queue transition instead of
+    // re-checking with a 1 ms sleep, and the post must wake it.
+    backend.sleeps.store(0, Ordering::Release);
+    let reader = {
+        let backend = backend.clone();
+        std::thread::spawn(move || {
+            let platform = Platform::new(backend);
+            let Some((_fd, queue)) = open(&platform, b"/shared", O_RDWR, 0, None).ok() else {
+                return (Err(Errno::EBADF), [0u8; 32]);
+            };
+            let mut buffer = [0u8; 32];
+            let result = receive(&platform, &queue, &mut buffer, None);
+            (result, buffer)
+        })
+    };
+    let _ = backend.wait_for_waiter(Duration::from_millis(150));
+    assert_eq!(send(&second_platform, &second, b"wake", 3, None), Ok(()));
+    let (result, buffer) = reader.join().expect("receiver");
+    assert_eq!(result, Ok((4, 3)));
+    assert_eq!(&buffer[..4], b"wake");
+    assert_eq!(
+        backend.sleeps(),
+        0,
+        "a blocked receive must sleep on a queue transition, not the 1 ms recheck"
+    );
 }
