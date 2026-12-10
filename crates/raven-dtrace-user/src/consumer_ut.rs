@@ -320,10 +320,9 @@ fn trace_strace_prints_a_completed_path_call() {
 #[test]
 fn trace_strace_live_prints_the_entry_before_the_return() {
     let fake = Fake::default();
-    fake.records.borrow_mut().extend([
-        pathed_entry(7, 41, "/live"),
-        pathed_return(7, 41, -2, 2),
-    ]);
+    fake.records
+        .borrow_mut()
+        .extend([pathed_entry(7, 41, "/live"), pathed_return(7, 41, -2, 2)]);
     let consumer = Consumer::new(fake);
     let mut text = String::new();
     let tally = consumer

@@ -75,9 +75,7 @@ pub fn split_output<'a>(args: &[&'a str]) -> Result<(Output<'a>, Vec<&'a str>), 
 mod program {
     use core::fmt::{self, Write};
 
-    use raven_dtrace_user::abi::{
-        SYSCALL_ENTRY_ID, SYSCALL_RETURN_ID, name, provider,
-    };
+    use raven_dtrace_user::abi::{SYSCALL_ENTRY_ID, SYSCALL_RETURN_ID, name, provider};
     use raven_dtrace_user::sys::SyscallKernel;
     use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, Target, parse_args};
     use raven_proto_fs::{O_CREAT, O_RDWR};

@@ -455,7 +455,7 @@ pub fn format_strace<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fm
 /// A blocked syscall has no return record; this line is what makes it visible at strace level.
 pub fn format_strace_entry<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fmt::Result {
     format_strace_prefix(call, writer)?;
-    write!(writer, ") <unfinished>\n")
+    writeln!(writer, ") <unfinished>")
 }
 
 /// Format one record as a single line.
