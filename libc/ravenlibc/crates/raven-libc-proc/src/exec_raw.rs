@@ -15,17 +15,24 @@
 
 use alloc::vec::Vec;
 
+#[cfg(target_os = "none")]
 use raven_abi::types::Handle;
 
-use crate::errors::{E2BIG, EFBIG, EINVAL, ENAMETOOLONG, ENOENT, ENOEXEC, Errno};
+#[cfg(target_os = "none")]
+use crate::errors::E2BIG;
+use crate::errors::{EFBIG, EINVAL, ENAMETOOLONG, ENOENT, ENOEXEC, Errno};
+#[cfg(target_os = "none")]
 use crate::exec_request::{KernelRequest, encode_request};
+#[cfg(target_os = "none")]
 use crate::request::ExecRequest;
 
 /// Raw `proc_exec(request) -> 0` number (the ABI crate is reviewer-owned).
 pub const PROC_EXEC: usize = 0x6a;
 /// Maximum argv or envp entries, matching the kernel.
+#[cfg(target_os = "none")]
 const MAX_ARG_COUNT: usize = 4096;
 /// Maximum combined argv/envp string bytes, matching the kernel.
+#[cfg(target_os = "none")]
 const MAX_ARG_BYTES: usize = 128 * 1024;
 /// Maximum path bytes, matching the kernel.
 const MAX_PATH: usize = 4096;
@@ -34,6 +41,7 @@ const MAX_PATH: usize = 4096;
 ///
 /// On success the kernel replaces the caller and this function does not return. A failure is a
 /// positive `errno` and leaves the caller's image untouched.
+#[cfg(target_os = "none")]
 pub fn exec(request: &ExecRequest) -> Errno {
     let mut image = match read_image(request) {
         Ok(image) => image,
@@ -206,6 +214,7 @@ pub fn shebang_argv(shebang: &Shebang, script: &[u8], argv: &[Vec<u8>]) -> Vec<V
 }
 
 /// Resolve an interpreter name against the caller's working directory.
+#[cfg(target_os = "none")]
 fn interpreter_path(name: &[u8], cwd: &[u8]) -> Result<Vec<u8>, Errno> {
     if name.starts_with(b"/") {
         return Ok(name.to_vec());
@@ -238,6 +247,7 @@ pub fn staged_exec_image(header: &[u8], file_size: u64) -> Result<usize, Errno> 
     raven_spawn::staged_image_len(header, file_size).map_err(spawn_errno)
 }
 
+#[cfg(target_os = "none")]
 fn read_image(request: &ExecRequest) -> Result<Vec<u8>, Errno> {
     if request.fd_handle != u32::MAX {
         // The descriptor's cursor is not the image start: FreeBSD executes the file, not the
@@ -263,6 +273,7 @@ fn spawn_errno(error: raven_spawn::SpawnError) -> Errno {
     }
 }
 
+#[cfg(target_os = "none")]
 fn pack(strings: &mut Vec<u8>, list: &[Vec<u8>], offsets: &mut Vec<u64>) -> Result<(), Errno> {
     offsets
         .try_reserve(list.len())
@@ -283,3 +294,7 @@ fn pack(strings: &mut Vec<u8>, list: &[Vec<u8>], offsets: &mut Vec<u64>) -> Resu
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "exec_raw_ut.rs"]
+mod tests;

@@ -9,7 +9,9 @@ use super::*;
 #[test]
 fn exec_commit_applies_shebang_cloexec_and_signal_inheritance() {
     let script = b"#!/bin/sh -e\necho hi\n";
-    let shebang = parse_shebang(script).expect("valid script").expect("shebang");
+    let shebang = parse_shebang(script)
+        .expect("valid script")
+        .expect("shebang");
     assert_eq!(shebang.interpreter, b"/bin/sh");
     assert_eq!(shebang.argument.as_deref(), Some(b"-e".as_slice()));
 

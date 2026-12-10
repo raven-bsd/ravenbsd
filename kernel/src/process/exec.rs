@@ -80,12 +80,6 @@ pub fn replace_image_from_user(
     if header.is_empty() || image_len == 0 || image_len > MAX_EXEC_IMAGE as u64 {
         return Err(Errno::EFBIG);
     }
-    // The current thread must be the only thread: this slice has no scheduler-side thread list
-    // to suspend the siblings before the old address space is freed. Single-threaded exec is the
-    // common libc path; a multi-threaded caller is refused without touching its image.
-    if caller.threads.load(Ordering::Acquire) != 1 {
-        return Err(Errno::EBUSY);
-    }
     if *caller.state.lock() != ProcessState::Running {
         return Err(Errno::ESRCH);
     }
@@ -165,6 +159,14 @@ pub fn replace_image_from_user(
     if let (Some(interp), Some(data)) = (&interpreter, interpreter_data) {
         super::load_segments(&mut new_space, interp, data, interpreter_bias)
             .map_err(process_errno)?;
+    }
+    // Retire every sibling before the main image is read from the caller's still-live address
+    // space. A sibling that kept running could write a page the new image is about to copy; the
+    // kernel transition must be atomic at commit (FreeBSD `thread_single(p, SINGLE_EXIT)` after
+    // `exec_new_vmspace`). The caller is exempt and continues with its old image until the swap.
+    crate::sched::quiesce_exec(caller);
+    if caller.threads.load(Ordering::Acquire) != 1 {
+        return Err(Errno::EBUSY);
     }
     let image_end =
         super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)

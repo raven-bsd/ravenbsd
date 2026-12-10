@@ -43,7 +43,7 @@ use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 use raven_abi::types::{map, prot};
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[cfg(any(feature = "alloc", test))]
 use raven_elf::ElfError;
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 use raven_elf::{Elf, LoadMode, Machine, MapStep, StepKind};
@@ -84,10 +84,7 @@ const IMAGE_READ_CHUNK: usize = 1024 * 1024;
 /// The kernel's `PROC_EXEC` reader accepts at most 64 program headers (3.5 KiB), so one 64 KiB
 /// header window covers the ELF header, the complete program-header table and any `PT_INTERP`
 /// string without staging the whole file.
-#[cfg(any(
-    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
-    test
-))]
+#[cfg(any(feature = "alloc", test))]
 const STAGE_HEADER: usize = 64 * 1024;
 
 /// Bytes of a `#!` script read before its interpreter is resolved.
@@ -106,10 +103,7 @@ pub const SHEBANG_STAGE: usize = 4096;
 /// # Errors
 /// [`SpawnError::BadElf`] when the ELF header or program-header table is malformed,
 /// [`SpawnError::TooLarge`] when the loadable extent exceeds [`MAX_FILE_IMAGE`].
-#[cfg(any(
-    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
-    test
-))]
+#[cfg(any(feature = "alloc", test))]
 pub fn staged_image_len(header: &[u8], file_size: u64) -> Result<usize, SpawnError> {
     if header.starts_with(b"#!") {
         return usize::try_from(file_size.min(SHEBANG_STAGE as u64))
@@ -178,30 +172,21 @@ pub fn staged_image_len(header: &[u8], file_size: u64) -> Result<usize, SpawnErr
     Ok(end)
 }
 
-#[cfg(any(
-    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
-    test
-))]
+#[cfg(any(feature = "alloc", test))]
 fn read_half(bytes: &[u8], offset: u64) -> Option<u16> {
     let offset = usize::try_from(offset).ok()?;
     let end = offset.checked_add(2)?;
     Some(u16::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
 
-#[cfg(any(
-    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
-    test
-))]
+#[cfg(any(feature = "alloc", test))]
 fn read_u32(bytes: &[u8], offset: u64) -> Option<u32> {
     let offset = usize::try_from(offset).ok()?;
     let end = offset.checked_add(4)?;
     Some(u32::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
 
-#[cfg(any(
-    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
-    test
-))]
+#[cfg(any(feature = "alloc", test))]
 fn read_word(bytes: &[u8], offset: u64) -> Option<u64> {
     let offset = usize::try_from(offset).ok()?;
     let end = offset.checked_add(8)?;

@@ -484,6 +484,9 @@ pub struct Thread {
     pub signal_wake: AtomicBool,
     /// True while the thread is in an interruptible blocking wait.
     pub interruptible: AtomicBool,
+    /// Set by an exec in this process: the thread must leave the CPU and never return to user
+    /// mode. The caller performing the exec never carries this marker.
+    pub exec_retire: AtomicBool,
     /// Registered `SIG_SETUP` entry point; zero means no signal delivery (S44).
     pub signal_entry: AtomicU64,
     /// Registered context-area offset relative to the TLS base.
@@ -681,6 +684,7 @@ impl Thread {
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
             signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
+            exec_retire: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
             signal_ctx_abs: AtomicU64::new(0),
@@ -805,6 +809,7 @@ impl Thread {
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
             signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
+            exec_retire: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
             signal_ctx_abs: AtomicU64::new(0),
@@ -871,6 +876,7 @@ impl Thread {
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
             signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
+            exec_retire: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
             signal_ctx_abs: AtomicU64::new(0),
