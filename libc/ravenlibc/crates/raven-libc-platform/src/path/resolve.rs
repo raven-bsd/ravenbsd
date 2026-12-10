@@ -84,7 +84,7 @@ pub fn resolve_components(
     empty_ok: bool,
     limits: &Limits,
 ) -> Result<Resolved, PathReason> {
-    resolve_with(base, path, empty_ok, limits, true)
+    resolve_with(base, path, empty_ok, limits, false)
 }
 
 fn resolve_with(
