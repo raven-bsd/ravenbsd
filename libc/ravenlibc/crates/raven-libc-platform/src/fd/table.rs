@@ -4,8 +4,10 @@
 //! The fd entry array: 128 inline entries, an overflow array sized by the hard `RLIMIT_NOFILE`,
 //! and a 64-bit-word bitmap with a `first_free` hint.
 
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use raven_abi::errno::Errno;
 
@@ -55,6 +57,16 @@ pub struct FdTable {
     first_free: u32,
     soft_limit: u32,
     hard_limit: u32,
+    /// Diagnostic count of slots examined by a linear table walk (`open_entries`).
+    ///
+    /// A socket wait must resolve its endpoint through the indexed reverse lookup and leave
+    /// this unchanged; the host test asserts that no `fd < hard_limit` walk happens.
+    slot_visits: Cell<u64>,
+    /// Live fds per OFD slot, so an OFD can reach a descriptor without a table walk.
+    ///
+    /// `dup` keeps two fds on one OFD; every listed fd is live and the last one is a valid
+    /// representative until its own `remove`.
+    ofd_fds: BTreeMap<u32, Vec<i32>>,
 }
 
 impl Default for FdTable {
@@ -78,7 +90,14 @@ impl FdTable {
             first_free: 0,
             soft_limit: soft_limit.min(hard),
             hard_limit: hard,
+            slot_visits: Cell::new(0),
+            ofd_fds: BTreeMap::new(),
         }
+    }
+
+    /// Slots examined by a linear walk since the table was created.
+    pub fn slot_visits(&self) -> u64 {
+        self.slot_visits.get()
     }
 
     /// The current soft limit.
@@ -219,6 +238,8 @@ impl FdTable {
             return Err(Errno::EBADF);
         }
         self.ensure_capacity(fd)?;
+        // A displaced slot may still be indexed under its previous OFD.
+        self.unlink_ofd_fd(fd as i32);
         self.set_used(fd);
         let entry = self.entry_mut(fd as i32).ok_or(Errno::EBADF)?;
         *entry = FdEntry {
@@ -226,6 +247,7 @@ impl FdTable {
             fd_flags: if cloexec { FD_CLOEXEC } else { 0 },
             tag,
         };
+        self.ofd_fds.entry(ofd).or_default().push(fd as i32);
         Ok(())
     }
 
@@ -235,6 +257,7 @@ impl FdTable {
         if entry.is_free() {
             return None;
         }
+        self.unlink_ofd_fd(fd);
         if let Some(slot) = self.entry_mut(fd) {
             *slot = FdEntry::FREE;
         }
@@ -242,6 +265,31 @@ impl FdTable {
             self.set_free(index);
         }
         Some(entry)
+    }
+
+    /// Drop `fd` from its OFD's reverse-fd list when it is live.
+    fn unlink_ofd_fd(&mut self, fd: i32) {
+        let Some(entry) = self.entry(fd).copied() else {
+            return;
+        };
+        if entry.is_free() {
+            return;
+        }
+        let Some(fds) = self.ofd_fds.get_mut(&entry.ofd) else {
+            return;
+        };
+        fds.retain(|candidate| *candidate != fd);
+        if fds.is_empty() {
+            self.ofd_fds.remove(&entry.ofd);
+        }
+    }
+
+    /// A live fd referencing `ofd`, if any.
+    ///
+    /// This is the indexed reverse of the fd-table entry's `ofd`; a socket wait reaches its
+    /// descriptor through it instead of a table walk.
+    pub fn fd_for_ofd(&self, ofd: u32) -> Option<i32> {
+        self.ofd_fds.get(&ofd).and_then(|fds| fds.last().copied())
     }
 
     /// Set or clear `FD_CLOEXEC`.
@@ -279,6 +327,8 @@ impl FdTable {
         let mut out = Vec::new();
         let mut fd = 0u32;
         while fd < self.hard_limit {
+            self.slot_visits
+                .set(self.slot_visits.get().saturating_add(1));
             if self.is_used(fd)
                 && let Ok(index) = i32::try_from(fd)
                 && let Some(entry) = self.entry(index)

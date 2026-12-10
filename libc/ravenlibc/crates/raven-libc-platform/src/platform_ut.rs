@@ -700,3 +700,40 @@ fn access_checks_requested_rights() {
         Err(Errno::EINVAL)
     );
 }
+
+#[test]
+fn socket_handle_lookup_tracks_install_attach_dup_and_close() {
+    let fake = FakeSys::new();
+    fake.file(b"/s", b"");
+    let handle = fake.open(b"file:/s", 3).expect("handle");
+    let attached = fake.open(b"file:/s", 3).expect("second handle");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .install(handle, OfdKind::Socket, 2, None, false)
+        .expect("socket");
+    assert_eq!(platform.fd_for_socket_handle(handle), Some(fd));
+
+    // A pending socket has no handle until `attach_handle`.
+    let pending = platform
+        .install_pending(OfdKind::Socket, 2, None, false)
+        .expect("pending");
+    assert_eq!(platform.fd_for_socket_handle(attached), None);
+    let index = platform.get(pending).expect("pending ref").index();
+    platform.attach_handle(index, attached).expect("attach");
+    assert_eq!(platform.fd_for_socket_handle(attached), Some(pending));
+
+    // `dup` keeps the handle reachable; closing one fd leaves the other.
+    let duplicate = platform.dup(fd, 0, false).expect("dup");
+    assert!(matches!(
+        platform.fd_for_socket_handle(handle),
+        Some(value) if value == fd || value == duplicate
+    ));
+    platform.close(duplicate).expect("close duplicate");
+    assert_eq!(platform.fd_for_socket_handle(handle), Some(fd));
+
+    // The last descriptor detaches the handle.
+    platform.close(fd).expect("close");
+    assert_eq!(platform.fd_for_socket_handle(handle), None);
+    platform.close(pending).expect("close pending");
+    assert_eq!(platform.fd_for_socket_handle(attached), None);
+}
