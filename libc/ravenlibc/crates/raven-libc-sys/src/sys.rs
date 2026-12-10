@@ -432,7 +432,16 @@ pub fn debug_write(bytes: &[u8]) -> Result<usize, Errno> {
     })
 }
 
-/// Read a clock (`clock::REALTIME` or `clock::MONOTONIC`).
+/// The kernel `CLOCK_GET` wire id for the realtime clock.
+pub const WIRE_CLOCK_REALTIME: u32 = raven_abi::types::clock::REALTIME;
+
+/// The kernel `CLOCK_GET` wire id for the monotonic clock.
+///
+/// The public C ABI names this clock `CLOCK_MONOTONIC = 4`; the kernel seam keeps its own
+/// two-number wire encoding and accepts only this id and [`WIRE_CLOCK_REALTIME`].
+pub const WIRE_CLOCK_MONOTONIC: u32 = raven_abi::types::clock::MONOTONIC;
+
+/// Read a clock by its kernel wire id ([`WIRE_CLOCK_REALTIME`] or [`WIRE_CLOCK_MONOTONIC`]).
 pub fn clock_get(clock_id: u32) -> Result<Timespec, Errno> {
     let mut timespec = Timespec::default();
     // SAFETY: CLOCK_GET writes one `Timespec` into the valid `&mut timespec` pointer.

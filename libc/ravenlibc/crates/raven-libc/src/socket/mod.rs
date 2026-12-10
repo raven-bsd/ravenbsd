@@ -18,7 +18,7 @@ use raven_libc_net::NetEnv;
 use raven_libc_net::backend_platform::PlatformBackend;
 use raven_libc_net::fdglue::FdGlue;
 use raven_libc_net::{Net, SendErr};
-use raven_libc_platform::backend::RealSys;
+use raven_libc_platform::backend::{RealSys, SysBackend};
 
 use crate::ffi::platform::ShellLock;
 
@@ -42,12 +42,7 @@ pub(crate) struct ShellEnv;
 
 impl NetEnv for ShellEnv {
     fn monotonic_ms(&self) -> u64 {
-        match raven_libc_sys::sys::clock_get(raven_libc_abi::time::CLOCK_MONOTONIC as u32) {
-            Ok(time) => (time.tv_sec.max(0) as u64)
-                .saturating_mul(1000)
-                .saturating_add(time.tv_nsec.max(0) as u64 / 1_000_000),
-            Err(_) => 0,
-        }
+        raven_libc_net::block::monotonic_ms(crate::ffi::platform::global().backend())
     }
 
     fn entropy(&self, buf: &mut [u8]) -> bool {
@@ -57,7 +52,9 @@ impl NetEnv for ShellEnv {
     }
 
     fn now_secs(&self) -> i64 {
-        raven_libc_sys::sys::clock_get(raven_libc_abi::time::CLOCK_REALTIME as u32)
+        crate::ffi::platform::global()
+            .backend()
+            .clock_get(raven_libc_sys::sys::WIRE_CLOCK_REALTIME)
             .map(|time| time.tv_sec)
             .unwrap_or(0)
     }
