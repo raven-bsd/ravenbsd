@@ -129,6 +129,12 @@ fn concurrent_gettext_results_are_stable() {
             FIRST,
             "an ordinary lookup in another thread changed catalog A's result"
         );
+        assert_eq!(
+            // SAFETY: the catalog slice is NUL terminated in the retained `.mo` image.
+            unsafe { *pointer.add(length) },
+            0,
+            "catalog A's result is not a C string"
+        );
         for _ in 0..100 {
             let mut gettext = gettext_state();
             let result = gettext.dcngettext(
