@@ -117,6 +117,79 @@ fn thrd_exit_uses_the_same_tail() {
 }
 
 #[test]
+fn detached_exit_does_not_lose_the_stack_record() {
+    let _serial = crate::test_support::serial();
+    crate::thread::stack::reset();
+    let kernel = crate::test_support::MockKernel::with_caps(
+        crate::kernel::KernelCaps::full().with(crate::kernel::CapFlag::ExitEx, false),
+    );
+    crate::libc_state::LIBC.reset(kernel.tcb());
+    crate::libc_state::LIBC.add_thread();
+    crate::thread::list::reset_for_fork_child();
+    let self_pthread = crate::thread::current_pthread_mut(&kernel);
+    let self_address = self_pthread as *mut raven_libc_tls::Pthread as usize;
+    let peer_kernel = crate::test_support::MockKernel::new();
+    let peer = crate::thread::current_pthread_mut(&peer_kernel);
+    let peer_address = peer as *mut raven_libc_tls::Pthread as usize;
+    raw::set_links(peer, self_address, self_address);
+    raw::set_links(self_pthread, peer_address, peer_address);
+
+    // Occupy every slot of the old fixed queue with live records: their threads have
+    // not set `exit_word`, so a reaper cannot reclaim them yet.
+    let mut live_owners = std::vec::Vec::new();
+    for index in 0..crate::limits::ZOMBIE_MAX {
+        let owner_kernel = crate::test_support::MockKernel::new();
+        let owner = owner_kernel.tcb();
+        raw::tcb(owner).exit_word.store(0, Ordering::Release);
+        crate::thread::stack::push_zombie(
+            0x6000_0000 + index * 0x200000,
+            crate::limits::DEFAULT_STACK_SIZE + 4096,
+            owner,
+        );
+        live_owners.push(owner);
+    }
+    assert_eq!(crate::thread::stack::zombies(), crate::limits::ZOMBIE_MAX);
+
+    self_pthread
+        .detach_state
+        .store(raven_libc_tls::tcb::DT_DETACHED, Ordering::Release);
+    self_pthread.map_base = 0x5000_0000;
+    self_pthread.map_size = crate::limits::DEFAULT_STACK_SIZE + 4096;
+    raw::install_exit_hook(|code| std::panic::panic_any(code));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exit(&kernel, 0)));
+    assert!(result.is_err());
+
+    // The exiting thread's mapping must keep exactly one record even with the old
+    // queue at capacity; the record cannot be silently dropped.
+    assert_eq!(
+        crate::thread::stack::zombies(),
+        crate::limits::ZOMBIE_MAX + 1
+    );
+
+    // Every record becomes reclaimable once its owner is confirmed dead, and the
+    // burst returns the backing to the fixed cache baseline with one unmap.
+    for owner in live_owners {
+        raw::tcb(owner).exit_word.store(1, Ordering::Release);
+    }
+    crate::thread::stack::reap(&kernel);
+    assert_eq!(crate::thread::stack::zombies(), 0);
+    assert_eq!(
+        crate::thread::stack::cached(),
+        crate::limits::STACK_CACHE_MAX
+    );
+    assert_eq!(
+        kernel.unmap_calls(),
+        crate::limits::ZOMBIE_MAX + 1 - crate::limits::STACK_CACHE_MAX
+    );
+    crate::thread::stack::reset();
+    raw::install_exit_hook(|_| -> ! {
+        loop {
+            std::thread::yield_now();
+        }
+    });
+}
+
+#[test]
 fn a_robust_mutex_is_marked_owner_died_on_exit_without_pg5() {
     let _serial = crate::test_support::serial();
     let kernel = crate::test_support::MockKernel::with_caps(

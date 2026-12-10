@@ -16,6 +16,8 @@ maps the rows to an exit status.
 | `suspend-timeout` | an empty pipe leaves a read pending; a 50 ms `aio_suspend` returns `EAGAIN`; the write unblocks the worker and the read completes |
 | `submit-errors` | bad descriptor `EBADF`, bad fsync op `EINVAL`, unsupported notification `EINVAL`, negative list count `EINVAL`, null list `EFAULT`, null block `EINVAL` |
 | `fsync` | `aio_fsync(O_SYNC)` and `aio_fsync(O_DSYNC)` queue, complete with error 0 and return 0 |
+| `accepted-file` | a queued read survives the caller closing and reusing the descriptor number; the result comes from the accepted file, not the reused number |
+| `listio` | `lio_listio(LIO_WAIT)` queues every entry, waits for all of them and returns 0; both writes complete with their own counts and read back |
 | `two-processes` | two forked children each run an independent write/read-back cycle and exit 0 |
 | `submit-result` | `aio_write` returns 0 for a valid request |
 

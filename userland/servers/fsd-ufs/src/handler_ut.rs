@@ -101,7 +101,27 @@ impl FileSystem for FakeFs {
     }
 
     fn stat(&mut self, ino: u32) -> Result<Stat, Errno> {
-        Ok(Self::stat_for(ino))
+        let mut stat = Self::stat_for(ino);
+        if ino == FILE {
+            stat.size = self.data.len() as u64;
+        }
+        Ok(stat)
+    }
+
+    fn write(&mut self, ino: u32, offset: u64, data: &[u8]) -> Result<usize, Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        if ino != FILE {
+            return Err(Errno::EISDIR);
+        }
+        let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        let end = start.checked_add(data.len()).ok_or(Errno::EFBIG)?;
+        if end > self.data.len() {
+            self.data.resize(end, 0);
+        }
+        self.data[start..end].copy_from_slice(data);
+        Ok(data.len())
     }
 
     fn read(&mut self, ino: u32, offset: u64, buffer: &mut [u8]) -> Result<usize, Errno> {
@@ -306,6 +326,41 @@ fn read_advances_the_file_cursor() {
             .expect_err("bad file"),
         HandlerError::Errno(Errno::EBADF)
     );
+}
+
+#[test]
+fn append_writes_use_the_vnode_eof() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    let append =
+        OpenFlags::from_linux(raven_proto_fs::O_WRONLY | raven_proto_fs::O_APPEND).expect("append");
+    open(&mut handler, 7, "/file", append);
+    open(&mut handler, 8, "/file", append);
+
+    // Two independent append opens retain both writes instead of overwriting at their
+    // stale open-time cursor.
+    assert_eq!(handler.write(7, 0, b"a").expect("first append"), 1);
+    assert_eq!(handler.write(8, 0, b"b").expect("second append"), 1);
+    assert_eq!(handler.fs.data, b"hello\nab");
+
+    // An intervening seek does not redirect the next append write.
+    handler.seek(7, 0, 0).expect("seek to start");
+    assert_eq!(handler.write(7, 0, b"c").expect("append after seek"), 1);
+    assert_eq!(handler.fs.data, b"hello\nabc");
+
+    // A status update delivered to the provider is honoured on the next write.
+    open(&mut handler, 9, "/file", OpenFlags::WRITE);
+    handler.opens.get_mut(9).expect("open 9").flags = append;
+    assert_eq!(
+        handler
+            .write(9, 0, b"d")
+            .expect("append after status update"),
+        1
+    );
+    assert_eq!(handler.fs.data, b"hello\nabcd");
+
+    // A positioned write keeps its explicit offset and never appends.
+    assert_eq!(handler.pwrite(7, 1, b"Z").expect("positioned write"), 1);
+    assert_eq!(handler.fs.data, b"hZllo\nabcd");
 }
 
 #[test]

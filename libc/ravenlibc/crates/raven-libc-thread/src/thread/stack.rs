@@ -12,7 +12,7 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::kernel::ThreadKernel;
-use crate::limits::{EAGAIN, EINVAL, Errno, STACK_CACHE_MAX, ZOMBIE_MAX};
+use crate::limits::{EAGAIN, EINVAL, Errno, STACK_CACHE_MAX};
 use crate::raw;
 
 const PAGE: usize = 4096;
@@ -57,9 +57,9 @@ static CACHE_SIZE: [AtomicUsize; STACK_CACHE_MAX] =
 static CACHE_LEN: AtomicUsize = AtomicUsize::new(0);
 
 static ZOMBIE_LOCK: AtomicBool = AtomicBool::new(false);
-static ZOMBIE_BASE: [AtomicUsize; ZOMBIE_MAX] = [const { AtomicUsize::new(0) }; ZOMBIE_MAX];
-static ZOMBIE_SIZE: [AtomicUsize; ZOMBIE_MAX] = [const { AtomicUsize::new(0) }; ZOMBIE_MAX];
-static ZOMBIE_OWNER: [AtomicUsize; ZOMBIE_MAX] = [const { AtomicUsize::new(0) }; ZOMBIE_MAX];
+/// Unlinked TCBs whose detached stack has not been released yet; the TCB's `next` word links
+/// the list and its `map_base`/`map_size` describe the mapping (FreeBSD `_thread_gc_list`).
+static ZOMBIE_HEAD: AtomicUsize = AtomicUsize::new(0);
 static ZOMBIE_LEN: AtomicUsize = AtomicUsize::new(0);
 
 fn spin_lock(flag: &AtomicBool) {
@@ -78,6 +78,7 @@ fn spin_unlock(flag: &AtomicBool) {
 /// Empty both caches (startup and each serialised host test).
 pub fn reset() {
     CACHE_LEN.store(0, Ordering::Release);
+    ZOMBIE_HEAD.store(0, Ordering::Release);
     ZOMBIE_LEN.store(0, Ordering::Release);
 }
 
@@ -177,73 +178,70 @@ pub fn acquire_cached(map_size: usize) -> Option<StackAlloc> {
 
 /// Push a detached thread's stack on the zombie list.
 ///
-/// # Errors
-///
-/// `EAGAIN` when the list is full (the cap is the documented leak bound).
-pub fn push_zombie(base: usize, size: usize, owner: usize) -> Result<(), Errno> {
+/// The unlinked TCB is the record: its `map_base`/`map_size` describe the mapping and its
+/// `next` word links the list, so the list is bounded by live mappings, not a fixed slot table.
+/// `owner`, `base` and `size` are the exiting thread's own non-zero TCB and mapping.
+pub fn push_zombie(base: usize, size: usize, owner: usize) {
+    debug_assert!(
+        owner != 0 && base != 0 && size != 0,
+        "a detached stack record needs an unlinked TCB and a mapping"
+    );
+    if owner == 0 || base == 0 || size == 0 {
+        return;
+    }
+    let pthread = raw::tcb_mut(owner);
+    pthread.map_base = base;
+    pthread.map_size = size;
     spin_lock(&ZOMBIE_LOCK);
-    let length = ZOMBIE_LEN.load(Ordering::Acquire);
-    if length >= ZOMBIE_MAX {
-        spin_unlock(&ZOMBIE_LOCK);
-        return Err(EAGAIN);
-    }
-    if let (Some(base_slot), Some(size_slot), Some(owner_slot)) = (
-        ZOMBIE_BASE.get(length),
-        ZOMBIE_SIZE.get(length),
-        ZOMBIE_OWNER.get(length),
-    ) {
-        base_slot.store(base, Ordering::Release);
-        size_slot.store(size, Ordering::Release);
-        owner_slot.store(owner, Ordering::Release);
-    }
-    ZOMBIE_LEN.store(length.wrapping_add(1), Ordering::Release);
+    let head = ZOMBIE_HEAD.load(Ordering::Acquire);
+    raw::set_zombie_link(owner, head);
+    ZOMBIE_HEAD.store(owner, Ordering::Release);
+    ZOMBIE_LEN.fetch_add(1, Ordering::AcqRel);
     spin_unlock(&ZOMBIE_LOCK);
-    Ok(())
 }
 
 /// Reap zombies whose owner's `exit_word` is set after one yield.
+///
+/// The list is detached under the lock before death is confirmed; a producer that runs while
+/// this reaper inspects the list appends to an empty head and is never overwritten by the
+/// reaper's length store. Survivors are relinked under the same lock afterwards.
 pub fn reap<K: ThreadKernel>(kernel: &K) {
     kernel.yield_now();
-    let mut index = 0usize;
-    let mut write = 0usize;
-    loop {
-        let length = ZOMBIE_LEN.load(Ordering::Acquire);
-        if index >= length {
-            break;
-        }
-        let base = ZOMBIE_BASE
-            .get(index)
-            .map_or(0, |slot| slot.load(Ordering::Acquire));
-        let size = ZOMBIE_SIZE
-            .get(index)
-            .map_or(0, |slot| slot.load(Ordering::Acquire));
-        let owner = ZOMBIE_OWNER
-            .get(index)
-            .map_or(0, |slot| slot.load(Ordering::Acquire));
-        index += 1;
-        let exited = owner != 0
-            && raw::tcb(owner).exit_word.load(Ordering::Acquire) == 1
-            && kernel.thread_is_dead(owner);
+    spin_lock(&ZOMBIE_LOCK);
+    let mut node = ZOMBIE_HEAD.swap(0, Ordering::AcqRel);
+    ZOMBIE_LEN.store(0, Ordering::Release);
+    spin_unlock(&ZOMBIE_LOCK);
+
+    let mut live_head = 0usize;
+    while node != 0 {
+        let next = raw::zombie_link(node);
+        let pthread = raw::tcb(node);
+        let exited = pthread.exit_word.load(Ordering::Acquire) == 1 && kernel.thread_is_dead(node);
         if exited {
+            let base = pthread.map_base;
+            let size = pthread.map_size;
             if !cache_push(base, size) {
                 let _ = kernel.unmap(base, size);
             }
         } else {
-            if write != index - 1
-                && let (Some(base_slot), Some(size_slot), Some(owner_slot)) = (
-                    ZOMBIE_BASE.get(write),
-                    ZOMBIE_SIZE.get(write),
-                    ZOMBIE_OWNER.get(write),
-                )
-            {
-                base_slot.store(base, Ordering::Release);
-                size_slot.store(size, Ordering::Release);
-                owner_slot.store(owner, Ordering::Release);
-            }
-            write += 1;
+            raw::set_zombie_link(node, live_head);
+            live_head = node;
         }
+        node = next;
     }
-    ZOMBIE_LEN.store(write, Ordering::Release);
+
+    if live_head != 0 {
+        spin_lock(&ZOMBIE_LOCK);
+        while live_head != 0 {
+            let next = raw::zombie_link(live_head);
+            let head = ZOMBIE_HEAD.load(Ordering::Acquire);
+            raw::set_zombie_link(live_head, head);
+            ZOMBIE_HEAD.store(live_head, Ordering::Release);
+            ZOMBIE_LEN.fetch_add(1, Ordering::AcqRel);
+            live_head = next;
+        }
+        spin_unlock(&ZOMBIE_LOCK);
+    }
 }
 
 /// Reserve the mapping for one thread.

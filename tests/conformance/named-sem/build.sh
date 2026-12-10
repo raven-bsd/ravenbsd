@@ -34,6 +34,7 @@ cat >"$out/named_sem.c" <<'NAMED_SEM_C'
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -153,6 +154,42 @@ static void normal_rows(void) {
     }
 }
 
+static void shared_rows(void) {
+    sem_unlink("/s974share");
+    sem_t *sem = sem_open("/s974share", O_CREAT | O_EXCL, 0600, 0);
+    errno = 0;
+    int posted_rc = sem == SEM_FAILED ? -1 : sem_post(sem);
+    int posted_value = -1;
+    int get_rc = sem == SEM_FAILED ? -1 : sem_getvalue(sem, &posted_value);
+    int posted = sem != SEM_FAILED && posted_rc == 0 && get_rc == 0 && posted_value == 1;
+    char posted_detail[96];
+    snprintf(posted_detail, sizeof(posted_detail), "post=%d,errno=%d,get=%d,value=%d",
+        posted_rc, errno, get_rc, posted_value);
+    row("map-after-fd-close", posted, posted_detail);
+    if (sem == SEM_FAILED) {
+        return;
+    }
+    if (posted) {
+        sem_wait(sem);
+    }
+
+    char *argv[] = {SELF, "--child-post", "/s974share", NULL};
+    pid_t pid = -1;
+    int spawned = posix_spawn(&pid, SELF, NULL, NULL, argv, environ);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 5;
+    int waited = spawned == 0 ? sem_timedwait(sem, &deadline) : -1;
+    int status = 0;
+    int reaped = spawned == 0 && waitpid(pid, &status, 0) == pid;
+    int child_ok = reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    row("shared-wake", spawned == 0 && waited == 0 && child_ok,
+        "post-from-child,wait=0");
+    row("shared-page", value_is(sem, 0), "count=0-after-wait");
+    sem_close(sem);
+    sem_unlink("/s974share");
+}
+
 static void mutation_section(void) {
     printf("CONFORM-MUTATION topic=named-sem begin=excl-not-enforced\n");
     sem_t *first = sem_open("/mutation", O_CREAT | O_EXCL, 0600, 1);
@@ -171,6 +208,15 @@ static void mutation_section(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "--child-post") == 0) {
+        sem_t *sem = sem_open(argv[2], 0);
+        if (sem == SEM_FAILED) {
+            return 2;
+        }
+        int ok = sem_post(sem) == 0;
+        sem_close(sem);
+        return ok ? 0 : 3;
+    }
     if (argc == 4 && strcmp(argv[1], "--child-open") == 0) {
         sem_t *sem = sem_open(argv[2], 0);
         if (sem == SEM_FAILED) {
@@ -191,6 +237,7 @@ int main(int argc, char **argv) {
     }
 
     printf("CONFORM named-sem begin\n");
+    shared_rows();
     normal_rows();
     int normal_failures = failures;
     printf("CONFORM named-sem summary passed=%d total=%d failures=%d\n", passed, total, failures);
