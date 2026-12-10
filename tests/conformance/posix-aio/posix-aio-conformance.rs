@@ -947,7 +947,7 @@ pub extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     while index < argc {
         // SAFETY: index is inside argv, which is NUL-terminated.
         let argument = unsafe { *argv.add(index as usize) };
-        if argument_is(argument, b"--all\0") {
+        if argument_is(argument, b"--all") {
             failures |= run_mutation("stub-accepted");
         }
         index += 1;
