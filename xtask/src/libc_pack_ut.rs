@@ -182,6 +182,11 @@ fn aarch64_build_spec_drops_the_x86_only_code_model_flag() {
     assert!(flags.contains("relocation-model=pic"));
     assert!(flags.contains("lto=thin"));
     assert!(flags.contains("embed-bitcode=yes"));
+    assert!(flags.contains("--cfg raven_va_verified_aarch64"));
+    assert!(
+        flags.contains("--cfg raven_va_c_hardfloat"),
+        "the packed AArch64 public C ABI is hard-float: {flags}"
+    );
     assert_eq!(spec.env_remove, vec!["CARGO_ENCODED_RUSTFLAGS".to_string()]);
 }
 

@@ -615,8 +615,10 @@ fn build_spec(
     }
     if arch == Arch::Aarch64 {
         // The AAPCS64 reader has passed the host model/golden sweep; link the real variadic
-        // implementations instead of the H-16 link-time failing stubs.
-        flags.push_str(" --cfg raven_va_verified_aarch64");
+        // implementations instead of the H-16 link-time failing stubs. The public C ABI stays
+        // hard-float even though the Rust artifact uses the soft-float target: C callers pass
+        // floating arguments in v0-v7 and read `double` results from d0.
+        flags.push_str(" --cfg raven_va_verified_aarch64 --cfg raven_va_c_hardfloat");
     }
     if arch == Arch::Riscv64 {
         // The riscv64 psABI reader has passed the host model/golden sweep; link the real
