@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Diagnostic SSH boot with the live syscall tracer. This is a separate profile:
+# the release image never starts the tracer, so the release gates measure the
+# product path. Use it when a trace of a boot-time SSH service is required.
+
+name = "ssh-trace"
+extends = "release"

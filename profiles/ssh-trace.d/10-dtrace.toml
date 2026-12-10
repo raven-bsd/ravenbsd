@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Diagnostic: stage the DTrace consumer and the boot-time syscall tracer service.
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Stage the DTrace consumer and the boot-time syscall tracer service. Kept out of
+# `release.d`: the release gates must run without diagnostic tracing.
+
 [[initfs.programs]]
 package = "raven-dtrace"
 path = "/bin/dtrace"

@@ -20,7 +20,7 @@
 name = "ssh-hostkeys"
 exec = "/bin/ssh-keygen"
 args = ["/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/tmp/ssh_host_ed25519_key"]
-needs = ["vfsd", "dtrace"]
+needs = ["vfsd"]
 readiness = "exit"
 restart = "never"
 max_restarts = 0
