@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Diagnostic syscall tracer: enable entry/return and record all processes.
+name = "dtrace"
+exec = "/bin/rsh"
+args = ["/bin/rsh", "-c", "/bin/dtrace -p 0 -r 200000 -o /tmp/dtrace.log"]
+needs = ["vfsd", "tmpfs"]
+readiness = "none"
+restart = "never"
+required = false

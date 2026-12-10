@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Stage the DTrace consumer and the boot-time syscall tracer service.
+[[initfs.programs]]
+package = "raven-dtrace"
+path = "/bin/dtrace"
+
+[[initfs.files]]
+src = "profiles/ssh-dtrace.d/dtrace.service.manifest"
+path = "/etc/services.d/dtrace.toml"
+mode = 0o644
