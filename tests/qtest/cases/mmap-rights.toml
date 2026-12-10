@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1012 LC-42: shared writable file mapping follows the backing open rights.
+# R01 - the read-only open refuses MAP_SHARED|PROT_WRITE with EACCES at admission.
+# R02 - private copy-on-write stays writable on the same read-only open; a shared writable
+#       mapping of a writable open writes through the pager; mprotect follows the open rights.
+# R05 - run through the normal qtest gate on the Candidate.
+
+name = "mmap-rights"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/mmap-rights/build.sh"]
+initfs = "build/fixtures/mmap-rights/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^mmap-rights: services ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-write-readonly-denied ok$'
+
+[[expect]]
+regex = '^mmap-rights: private-write-readonly-allowed ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-readonly-protect-denied ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-write-writable-open-allowed ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-readonly-protect-allowed ok$'
+
+[[expect]]
+regex = '^mmap-rights: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|mmap-rights: fail'

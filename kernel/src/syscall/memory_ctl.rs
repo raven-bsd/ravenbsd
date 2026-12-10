@@ -556,7 +556,7 @@ fn resolve_object(
                     .is_ok_and(|rights| rights.contains(Rights::EXEC));
                 Ok((
                     MappedObject::Initfs,
-                    mapping_ceiling(protection, exec_authorized),
+                    mapping_ceiling(protection, false, exec_authorized),
                 ))
             }
             _ => Err(Errno::EBADF),
@@ -601,29 +601,30 @@ fn resolve_object(
                             .is_ok_and(|rights| rights.contains(Rights::EXEC));
                         Ok((
                             MappedObject::Initfs,
-                            mapping_ceiling(protection, exec_authorized),
+                            mapping_ceiling(protection, false, exec_authorized),
                         ))
                     }
                     _ => Err(Errno::EBADF),
                 }
             }
             Kind::Memory => {
-                let mut needed = Rights::MAP;
-                if shared && protection & (prot::WRITE as u8) != 0 {
-                    needed = needed.union(Rights::WRITE);
-                }
-                if exec {
-                    needed = needed.union(Rights::EXEC);
-                }
+                let needed = memory_mapping_rights(protection, shared);
                 let handles = caller.handles.lock();
                 match handles.get(handle, needed)? {
                     Object::Memory(object) => {
                         let exec_authorized = handles
                             .rights(handle)
                             .is_ok_and(|rights| rights.contains(Rights::EXEC));
+                        let write_authorized = handles
+                            .rights(handle)
+                            .is_ok_and(|rights| rights.contains(Rights::WRITE));
                         Ok((
                             MappedObject::MemObject(Arc::clone(object)),
-                            mapping_ceiling(protection, exec_authorized),
+                            mapping_ceiling(
+                                protection,
+                                !shared || write_authorized,
+                                exec_authorized,
+                            ),
                         ))
                     }
                     _ => Err(Errno::EBADF),
@@ -691,18 +692,39 @@ fn resolve_object(
     }
 }
 
+/// Rights a file-backed memory object must carry for one mapping request.
+///
+/// FreeBSD `sys/kern/vfs_vnops.c::vn_mmap` takes a shared mapping's write permission from the
+/// backing open (`FWRITE`); a private writable view is copy-on-write and must not require
+/// `WRITE` on the object. `EXEC` remains a capability of the mapped object.
+fn memory_mapping_rights(protection: u8, shared: bool) -> Rights {
+    let mut needed = Rights::MAP;
+    if shared && protection & (prot::WRITE as u8) != 0 {
+        needed = needed.union(Rights::WRITE);
+    }
+    if protection & (prot::EXEC as u8) != 0 {
+        needed = needed.union(Rights::EXEC);
+    }
+    needed
+}
+
 /// Maximum protection a new capability-backed mapping may later hold.
 ///
-/// Only `Rights::EXEC` on the mapped object grants `EXEC`. A writable mapping is not an
-/// execution grant: a process with `MAP|WRITE` must not be able to write code into an object it
-/// was not given execution authority over and then protect it executable. Anonymous mappings
-/// keep the full ceiling and are the explicit JIT case (they pass no object capability);
-/// `memobj_create` gives the creator the `EXEC` right, so a loader that creates its own image
-/// object can map it executable or narrow the writable text it wrote to RX. A delegated handle
-/// without `EXEC` cannot.
-fn mapping_ceiling(protection: u8, exec_authorized: bool) -> u8 {
+/// FreeBSD `sys/kern/vfs_vnops.c::vn_mmap` builds `maxprot` from the backing open: a shared
+/// mapping may later gain `WRITE` only when the open is writable, while a private mapping is
+/// copy-on-write and always may. Only `Rights::EXEC` on the mapped object grants `EXEC`. A
+/// writable mapping is not an execution grant: a process with `MAP|WRITE` must not be able to
+/// write code into an object it was not given execution authority over and then protect it
+/// executable. Anonymous mappings keep the full ceiling and are the explicit JIT case (they
+/// pass no object capability); `memobj_create` gives the creator the `EXEC` right, so a loader
+/// that creates its own image object can map it executable or narrow the writable text it wrote
+/// to RX. A delegated handle without `EXEC` cannot.
+fn mapping_ceiling(protection: u8, max_write: bool, max_exec: bool) -> u8 {
     let mut max = protection;
-    if exec_authorized {
+    if max_write {
+        max |= prot::WRITE as u8;
+    }
+    if max_exec {
         max |= prot::EXEC as u8;
     }
     max

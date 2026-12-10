@@ -14,6 +14,8 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use raven_abi::types::Rights;
+
 /// Identity of one backing range: the filesystem object and the mapped window in it.
 ///
 /// The wire `Stat` carries only the inode number; `st_dev` is zero in this profile (doc 11
@@ -28,6 +30,19 @@ pub(crate) struct PagerKey {
     pub len: u64,
 }
 
+/// Rights attached to the pager object returned for one file mapping.
+///
+/// FreeBSD `sys/kern/vfs_vnops.c::vn_mmap` takes a shared mapping's write permission from the
+/// backing open (`FWRITE`); a private view is copy-on-write and never needs `WRITE` on the
+/// backing object. The kernel rejects a shared writable mapping whose object lacks `WRITE`.
+pub(crate) fn mmap_object_rights(writable: bool) -> Rights {
+    let mut rights = Rights::READ.union(Rights::MAP);
+    if writable {
+        rights = rights.union(Rights::WRITE);
+    }
+    rights
+}
+
 /// One pager-backed mapping region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PagerRegion {
@@ -37,6 +52,8 @@ pub(crate) struct PagerRegion {
     pub target: u32,
     /// The backing range this object serves.
     pub key: PagerKey,
+    /// Whether `target` carries `WRITE` for a shared writable view.
+    pub writable: bool,
 }
 
 /// Live pager regions, indexed by object handle and, for shared views, by backing identity.
@@ -60,6 +77,22 @@ impl PagerTable {
     /// The shared pager object already serving `key`.
     pub(crate) fn shared(&self, key: &PagerKey) -> Option<u32> {
         self.shared.get(key).copied()
+    }
+
+    /// Give a shared region a writable backing and return the old target for release.
+    ///
+    /// A pager created from a read-only open shares its identity with a later writable open of
+    /// the same file range. The later open is the one that can authorize writeback, so its
+    /// target replaces the read-only duplicate; the caller closes the returned handle.
+    pub(crate) fn upgrade_shared(&mut self, object: u32, target: u32) -> Option<u32> {
+        let region = self.regions.get_mut(&object)?;
+        if region.writable {
+            return None;
+        }
+        let previous = region.target;
+        region.target = target;
+        region.writable = true;
+        Some(previous)
     }
 
     /// Record a region; a shared region also becomes the identity's canonical object.
