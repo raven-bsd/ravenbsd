@@ -565,10 +565,10 @@ pub(crate) fn send<B: SysBackend, L: Lock>(
     priority: u32,
     timeout: Option<&Timespec>,
 ) -> Result<(), Errno> {
-    mqueue::validate_send(priority, message.len(), queue.msgsize()).map_err(abi)?;
     if queue.access & O_ACCMODE == O_RDONLY {
         return Err(Errno::EBADF);
     }
+    mqueue::validate_send(priority, message.len(), queue.msgsize()).map_err(abi)?;
     let mut checked = false;
     loop {
         {
@@ -639,10 +639,10 @@ pub(crate) fn receive<B: SysBackend, L: Lock>(
     buffer: &mut [u8],
     timeout: Option<&Timespec>,
 ) -> Result<(usize, u32), Errno> {
-    mqueue::validate_receive_length(buffer.len(), queue.msgsize()).map_err(abi)?;
     if queue.access & O_ACCMODE == O_WRONLY {
         return Err(Errno::EBADF);
     }
+    mqueue::validate_receive_length(buffer.len(), queue.msgsize()).map_err(abi)?;
     let mut checked = false;
     loop {
         {

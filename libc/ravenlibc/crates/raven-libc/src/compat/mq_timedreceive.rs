@@ -6,6 +6,7 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use raven_libc_abi::errno::Errno;
+use raven_libc_abi::fcntl::{O_ACCMODE, O_WRONLY};
 use raven_libc_abi::structs::Timespec;
 use raven_libc_ipc::mqueue;
 
@@ -33,6 +34,10 @@ pub unsafe extern "C" fn mq_timedreceive(
             return -1;
         }
     };
+    if description.access() & O_ACCMODE == O_WRONLY {
+        let _ = fail(Errno::from_generated(raven_libc_abi::errno::EBADF));
+        return -1;
+    }
     if let Err(error) = mqueue::validate_receive_length(length, description.msgsize()) {
         let _ = fail(error);
         return -1;
