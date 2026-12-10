@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `mq_timedsend`. A null message is `EFAULT`; otherwise the descriptor is `EBADF`. Nothing is
-//! queued.
+//! `mq_timedsend`: copy one caller message with an absolute realtime deadline.
 
 use core::ffi::{c_char, c_int, c_void};
 
+use raven_libc_abi::errno::Errno;
+use raven_libc_abi::structs::Timespec;
 use raven_libc_ipc::mqueue;
 
+use super::__raven_va_mq_open::state;
+use super::__raven_va_mq_open::{checked_queue, platform_fail};
 use super::fail;
 
 /// `mq_timedsend`.
@@ -16,14 +19,42 @@ use super::fail;
 /// `message` points to at least `length` readable bytes; `timeout` is NULL or readable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mq_timedsend(
-    _mqd: c_int,
+    mqd: c_int,
     message: *const c_char,
-    _length: usize,
-    _priority: u32,
-    _timeout: *const c_void,
+    length: usize,
+    priority: u32,
+    timeout: *const c_void,
 ) -> c_int {
-    if message.is_null() {
-        return fail(raven_libc_ipc::EFAULT);
+    let description = match checked_queue(mqd) {
+        Ok(description) => description,
+        Err(error) => return platform_fail(error),
+    };
+    if let Err(error) = mqueue::validate_send(priority, length, description.msgsize()) {
+        return fail(error);
     }
-    fail(mqueue::queue_descriptor_error())
+    let bytes: &[u8] = if length == 0 {
+        &[]
+    } else {
+        if message.is_null() {
+            return fail(Errno::from_generated(raven_libc_abi::errno::EFAULT));
+        }
+        // SAFETY: the caller supplies `length` readable bytes.
+        unsafe { core::slice::from_raw_parts(message.cast::<u8>(), length) }
+    };
+    let deadline: Option<Timespec> = if timeout.is_null() {
+        None
+    } else {
+        // SAFETY: the caller supplies a readable `struct timespec`.
+        Some(unsafe { core::ptr::read_unaligned(timeout.cast::<Timespec>()) })
+    };
+    match state::send(
+        crate::ffi::platform::global(),
+        &description,
+        bytes,
+        priority,
+        deadline.as_ref(),
+    ) {
+        Ok(()) => 0,
+        Err(error) => platform_fail(error),
+    }
 }

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `mq_unlink`. A valid POSIX name still reports `ENOSYS`.
+//! `mq_unlink`: remove the queue name; open descriptions keep working.
 
-use core::ffi::c_char;
+use core::ffi::{c_char, c_int};
 
-use raven_libc_ipc::mqueue;
+use raven_libc_abi::errno::Errno;
 
+use super::__raven_va_mq_open::{platform_fail, state};
 use super::fail;
 
 /// `mq_unlink`.
@@ -14,14 +15,14 @@ use super::fail;
 /// # Safety
 /// `name` is a NUL-terminated string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mq_unlink(name: *const c_char) -> core::ffi::c_int {
+pub unsafe extern "C" fn mq_unlink(name: *const c_char) -> c_int {
     if name.is_null() {
-        return fail(raven_libc_ipc::EINVAL);
+        return fail(Errno::from_generated(raven_libc_abi::errno::EINVAL));
     }
     // SAFETY: the caller supplies a NUL-terminated name.
     let bytes = unsafe { crate::ffi::cstr::slice(name) };
-    if let Err(error) = mqueue::validate_name(bytes) {
-        return fail(error);
+    match state::unlink(crate::ffi::platform::global(), bytes) {
+        Ok(()) => 0,
+        Err(error) => platform_fail(error),
     }
-    fail(mqueue::unsupported())
 }
