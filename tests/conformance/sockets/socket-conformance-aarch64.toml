@@ -57,7 +57,7 @@ regex = '^.*CONFORM shutrdwr PASS .*$'
 regex = '^.*CONFORM rebound PASS .*$'
 
 [[expect]]
-regex = '^.*CONFORM SUMMARY PASS 10/10$'
+regex = '^.*CONFORM SUMMARY PASS 11/11$'
 
 [[expect]]
 regex = '^.*init exited \(0\)$'

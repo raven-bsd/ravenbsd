@@ -62,13 +62,13 @@ regex = '^.*CONFORM shutrdwr PASS .*$'
 regex = '^.*CONFORM rebound PASS .*$'
 
 [[expect]]
-regex = '^.*CONFORM SUMMARY PASS 10/10$'
+regex = '^.*CONFORM SUMMARY PASS 11/11$'
 
 [[expect]]
 regex = '^.*init exited \(0\)$'
 
 # S186 stops a case at the first forbidden line. A row-level FAIL must not abort the run before
-# the remaining rows print; the expects above already require every row PASS and SUMMARY 10/10.
+# the remaining rows print; the expects above already require every row PASS and SUMMARY 11/11.
 # Only a crash is forbidden here.
 [[forbid]]
 regex = '(?i)panic|EXCEPTION'
