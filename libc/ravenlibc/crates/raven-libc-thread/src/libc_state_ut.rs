@@ -109,3 +109,11 @@ fn reset_clears_the_global_tid_source() {
     assert!(!state.global_tids());
     assert_eq!(state.allocate_tid(), 100);
 }
+
+#[test]
+fn a_fallback_tid_clears_the_global_source() {
+    let state = LibcThreads::new();
+    state.set_global_tids(true);
+    assert_eq!(state.next_tid(), 100);
+    assert!(!state.global_tids());
+}

@@ -126,6 +126,9 @@ impl LibcThreads {
             self.global_tids.store(true, Ordering::Release);
             tid
         } else {
+            // The fallback counter is not system-unique; a shared mutex must use its
+            // address-mixed owner in this state.
+            self.global_tids.store(false, Ordering::Release);
             self.allocate_tid()
         }
     }
