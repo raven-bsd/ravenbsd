@@ -202,6 +202,33 @@ fn pselect_restores_the_mask_after_an_argument_error() {
 }
 
 #[test]
+fn pselect_restores_the_mask_after_an_interrupted_wait() {
+    let fake = FakeSys::new();
+    let platform = Platform::new(fake);
+    platform
+        .backend()
+        .fail_next(crate::backend::Fault::EvqWait, Errno::EINTR);
+    let mut masks = FakeMasks::new(MASK_A);
+    let result = pselect(
+        &platform,
+        0,
+        &mut [],
+        &mut [],
+        &mut [],
+        Some(&Timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        }),
+        Some(&[MASK_B]),
+        &mut masks,
+    );
+    assert_eq!(result, Err(Errno::EINTR));
+    assert_eq!(masks.current, MASK_A);
+    assert_eq!(masks.installs, 1);
+    assert_eq!(masks.restores, 1);
+}
+
+#[test]
 fn pselect_without_a_mask_does_not_touch_the_mask() {
     let platform = Platform::new(FakeSys::new());
     let mut masks = FakeMasks::new(MASK_A);

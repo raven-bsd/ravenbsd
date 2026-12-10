@@ -61,6 +61,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+use raven_abi::signal::KICK_CHECK;
 use spin::{Mutex as SpinMutex, MutexGuard as SpinMutexGuard};
 
 use crate::kprintln;
@@ -1542,6 +1543,14 @@ fn begin_block_inner(interruptible: bool) -> Result<u64, Errno> {
     Ok(token)
 }
 
+/// Internal sticky reason: a caught signal was delivered on a syscall return after the mask
+/// changed, and its interruption is still owed to the next interruptible wait.
+///
+/// This is not a user-settable `THREAD_KICK` bit; `raven-abi::signal::KICK_KNOWN` keeps the
+/// public word bounded. It closes the pre-delivery window in `ppoll`/`pselect`: the handler has
+/// already run, but the wait that the caller was setting up must still see `EINTR`.
+pub const KICK_SIGNAL: u32 = 1 << 31;
+
 /// True when the calling thread has a sticky kick pending.
 ///
 /// A kick without a `SIG_SETUP` registration is consumed here and is not an interrupt: it must
@@ -1558,13 +1567,32 @@ pub fn take_kick() -> bool {
 /// kick without either stays a plain wake. NetBSD `sleepq_block` has the same shape:
 /// `LW_CATCHINTR` plus a catchable pending signal (`sigispending`/`issignal`), never a bare wake.
 fn kick_pending(thread: &Thread) -> bool {
-    if thread.kick_bits.load(Ordering::Acquire) == 0 {
+    let bits = thread.kick_bits.load(Ordering::Acquire);
+    if bits & KICK_SIGNAL != 0 {
+        // A caught signal was delivered between the mask install and this wait. Consume the
+        // owed interruption together with the signal reason; the pending record still drives
+        // the return-to-user handler entry.
+        thread
+            .kick_bits
+            .fetch_and(!(KICK_SIGNAL | KICK_CHECK), Ordering::AcqRel);
+        thread.signal_wake.store(false, Ordering::Release);
+        return true;
+    }
+    if bits == 0 {
         return false;
     }
-    if thread.signal_entry.load(Ordering::Acquire) != 0
-        || thread.signal_wake.load(Ordering::Acquire)
-    {
+    if thread.signal_entry.load(Ordering::Acquire) != 0 {
         return true;
+    }
+    if thread.signal_wake.swap(false, Ordering::AcqRel) {
+        // A mask change alone sets the reason: only a signal actually queued for this thread is
+        // an interruption (FreeBSD `sigispending` before `sleepq_block` returns `EINTR`).
+        let blocked = thread.sig_blocked.load(Ordering::Acquire);
+        if thread.process.has_signal_for(Some(thread), !blocked) {
+            return true;
+        }
+        thread.kick_bits.fetch_and(!KICK_CHECK, Ordering::AcqRel);
+        return false;
     }
     thread.kick_bits.swap(0, Ordering::AcqRel);
     false
