@@ -156,3 +156,7 @@ where
         result.map(|ready| c_int::try_from(ready).unwrap_or(c_int::MAX)),
     )
 }
+
+#[cfg(test)]
+#[path = "ppoll_ut.rs"]
+mod tests;
