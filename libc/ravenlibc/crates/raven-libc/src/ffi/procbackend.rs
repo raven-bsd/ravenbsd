@@ -193,6 +193,35 @@ impl Syscall for RealSyscall {
         raven_libc_sys::errno::ret_i32(raw).map_err(errno)
     }
 
+    fn set_login(&self, name: &[u8]) -> Result<(), i32> {
+        if name.len() >= raven_abi::syscall::MAXLOGNAME {
+            return Err(i32::from(raven_libc_proc::errors::EINVAL));
+        }
+        let mut buffer = [0u8; raven_abi::syscall::MAXLOGNAME];
+        buffer[..name.len()].copy_from_slice(name);
+        // SAFETY: `buffer` is a live NUL-terminated array for the duration of the call; the
+        // kernel copyinstr reads at most MAXLOGNAME bytes.
+        let raw = unsafe {
+            raven_libc_sys::arch::syscall1(
+                raven_abi::syscall::PROC_SETLOGIN,
+                buffer.as_ptr() as usize,
+            )
+        };
+        raven_libc_sys::errno::ret(raw).map(|_| ()).map_err(errno)
+    }
+
+    fn get_login(&self, out: &mut [u8]) -> Result<usize, i32> {
+        // SAFETY: `out` is a live writable slice; the kernel copies at most `out.len()` bytes.
+        let raw = unsafe {
+            raven_libc_sys::arch::syscall2(
+                raven_abi::syscall::PROC_GETLOGIN,
+                out.as_mut_ptr() as usize,
+                out.len(),
+            )
+        };
+        raven_libc_sys::errno::ret(raw).map_err(errno)
+    }
+
     fn cred_info(&self) -> Result<CredInfo, i32> {
         let mut words = [0u64; 6];
         // SAFETY: `words` is a live six-word array; the kernel writes exactly six u64 values.

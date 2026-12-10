@@ -22,6 +22,12 @@ use raven_tty_core::{Discipline, Event, Output, Settings};
 /// Largest amount of backpressured output retained per sink.
 pub const MAX_PENDING: usize = 64 * 1024;
 
+/// Largest sink write issued synchronously by [`Multiplexer::write_all`].
+///
+/// The kernel `DEBUG_WRITE` syscall rejects a transfer above 4096 bytes
+/// (`kernel/src/syscall/basic.rs`), so a larger queued burst stays for the flusher.
+pub const MAX_WRITE_BURST: usize = 4096;
+
 /// A byte input source.
 pub trait ConsoleInput: Send {
     /// Read available bytes. `WouldBlock` means no byte is ready; `EndOfFile`/`Closed` retire the
@@ -57,6 +63,34 @@ pub enum OutputError {
     Closed,
     /// A transport error; the sink is retired.
     Io,
+}
+
+/// The single output path `consd` attaches at startup.
+///
+/// The userspace `fb:console` provider is the primary sink: it emits through `DEBUG_WRITE`, so
+/// the same stream reaches HDMI and UART exactly once. UART is the fallback when the provider is
+/// absent or lost; keeping both live would duplicate every console byte on the UART.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputPlan {
+    /// Attach the direct UART sink.
+    pub uart: bool,
+    /// Attach the `fb:console` scheme sink.
+    pub framebuffer: bool,
+}
+
+/// Choose the startup output path from provider availability.
+#[must_use]
+pub fn initial_output_plan(framebuffer_present: bool) -> OutputPlan {
+    OutputPlan {
+        uart: !framebuffer_present,
+        framebuffer: framebuffer_present,
+    }
+}
+
+/// Whether a lost provider sink requires attaching the UART fallback.
+#[must_use]
+pub fn attach_uart_fallback(live_outputs: usize, uart_attached: bool) -> bool {
+    live_outputs == 0 && !uart_attached
 }
 
 struct OutputChannel {
@@ -253,12 +287,16 @@ impl Multiplexer {
         fed
     }
 
-    /// Write bytes to every live sink, retaining backpressured bytes per sink.
+    /// Enqueue one write and drain it before returning.
     ///
-    /// Returns the number of bytes accepted into the output queues; `Closed` when no sink is
-    /// live, `Full` when a sink's bounded queue would overflow.
+    /// The caller holds the console lock for the whole call, so a complete scheme `WRITE`
+    /// reaches the sink under one lock hold and, at or below [`MAX_WRITE_BURST`], in one
+    /// `DEBUG_WRITE`. That is the FreeBSD `ttydisc_write` shape: the user buffer is drained
+    /// before `write` returns, so another console writer cannot land inside the frame. Bytes
+    /// a full sink rejects, or a burst above the kernel transfer cap, stay queued for the
+    /// flusher thread. Returns the number of bytes accepted; `Closed` when no sink is live,
+    /// `Full` when a sink's bounded queue would overflow.
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<usize, OutputError> {
-        let _ = self.flush_outputs();
         if !self.outputs.iter().any(|channel| !channel.closed) {
             return Err(OutputError::Closed);
         }
@@ -275,20 +313,44 @@ impl Multiplexer {
                 channel.pending.extend(bytes.iter().copied());
             }
         }
-        let _ = self.flush_outputs();
+        // A drain failure only retires a dead sink or leaves a full sink's bytes for the
+        // flusher; the write itself was accepted into the queues above.
+        let _ = self.flush_outputs_budget(bytes.len().min(MAX_WRITE_BURST));
         Ok(bytes.len())
     }
 
+    /// Bytes still queued for at least one live sink.
+    pub fn pending_len(&self) -> usize {
+        self.outputs
+            .iter()
+            .filter(|channel| !channel.closed)
+            .map(|channel| channel.pending.len())
+            .sum()
+    }
+
     /// Retry every sink's pending bytes. Full sinks stay queued; closed sinks are removed.
-    pub fn flush_outputs(&mut self) -> Result<(), OutputError> {
+    ///
+    /// `budget` bounds the bytes written to the sinks in this call so the flusher can release
+    /// the console lock between short UART bursts.
+    ///
+    /// Returns true when at least one sink still has pending bytes.
+    pub fn flush_outputs_budget(&mut self, budget: usize) -> Result<bool, OutputError> {
+        let mut remaining = budget;
         let mut first_error = None;
+        let mut more = false;
         for channel in &mut self.outputs {
-            while !channel.closed && !channel.pending.is_empty() {
+            while !channel.closed && !channel.pending.is_empty() && remaining > 0 {
                 channel.pending.make_contiguous();
                 let (slice, _) = channel.pending.as_slices();
-                match channel.sink.write(slice) {
+                let cap = slice.len().min(remaining);
+                let Some(chunk) = slice.get(..cap) else {
+                    break;
+                };
+                match channel.sink.write(chunk) {
                     Ok(count) if count > 0 => {
-                        channel.pending.drain(..count.min(channel.pending.len()));
+                        let count = count.min(channel.pending.len());
+                        channel.pending.drain(..count);
+                        remaining = remaining.saturating_sub(count);
                     }
                     Ok(_) | Err(OutputError::Full) => {
                         if first_error.is_none() {
@@ -301,14 +363,29 @@ impl Multiplexer {
                         if first_error.is_none() {
                             first_error = Some(error);
                         }
+                        break;
                     }
                 }
+            }
+            if !channel.closed && !channel.pending.is_empty() {
+                more = true;
             }
         }
         self.outputs.retain(|channel| !channel.closed);
         match first_error {
             Some(error) => Err(error),
-            None => Ok(()),
+            None => Ok(more),
+        }
+    }
+
+    /// Drain every sink without a budget (host tests and shutdown paths).
+    pub fn flush_outputs(&mut self) -> Result<(), OutputError> {
+        loop {
+            match self.flush_outputs_budget(usize::MAX) {
+                Ok(false) => return Ok(()),
+                Ok(true) => continue,
+                Err(error) => return Err(error),
+            }
         }
     }
 }

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::kernel::KernelCaps;
-use crate::limits::{EINVAL, ENOTSUP};
+use crate::limits::{EBUSY, EINVAL, ENOTSUP};
 
 fn kernel() -> crate::test_support::MockKernel {
     crate::test_support::MockKernel::new()
@@ -57,11 +57,26 @@ fn a_one_thread_barrier_returns_serial() {
 }
 
 #[test]
-fn a_shared_barrier_wait_is_enotsup() {
+fn a_shared_barrier_round_returns_serial() {
+    let kernel = kernel();
+    let mut attr = attr_init();
+    attr_setpshared(&kernel, &mut attr, crate::limits::PTHREAD_PROCESS_SHARED).unwrap();
+    let mut barrier = Barrier::new();
+    init(&mut barrier, Some(&attr), 1).unwrap();
+    assert_eq!(
+        wait_barrier(&kernel, &barrier),
+        Ok(PTHREAD_BARRIER_SERIAL_THREAD)
+    );
+}
+
+#[test]
+fn destroying_a_shared_barrier_with_an_arrival_is_ebusy() {
     let kernel = kernel();
     let barrier = Barrier::new();
+    // count 2, shared.
     barrier.words[2].store((i32::MIN | 1) as u32, Ordering::Release);
-    assert_eq!(wait_barrier(&kernel, &barrier), Err(ENOTSUP));
+    barrier.shared_arrived().store(1, Ordering::Release);
+    assert_eq!(destroy(&kernel, &barrier), Err(EBUSY));
 }
 
 #[test]

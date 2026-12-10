@@ -39,14 +39,43 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub(crate) const EINVAL: c_int = 22;
-pub(crate) const ENOMEM: c_int = 12;
-pub(crate) const ERANGE: c_int = 34;
-pub(crate) const ENOSPC: c_int = 28;
-pub(crate) const ENOSYS: c_int = 38;
-pub(crate) const ENOTTY: c_int = 25;
-pub(crate) const ENOENT: c_int = 2;
-pub(crate) const ENAMETOOLONG: c_int = 36;
+#[cfg(target_os = "none")]
+pub(crate) mod k602;
+
+#[cfg(target_os = "none")]
+pub(crate) mod directio;
+#[cfg(target_os = "none")]
+pub(crate) mod getpagesizes;
+#[cfg(target_os = "none")]
+pub(crate) mod klogctl;
+#[cfg(target_os = "none")]
+pub(crate) mod mount;
+#[cfg(target_os = "none")]
+pub(crate) mod pthread_set_name_np;
+pub(crate) mod raven_va_ptrace;
+#[cfg(target_os = "none")]
+pub(crate) mod reboot;
+#[cfg(target_os = "none")]
+#[path = "swapon.rs"]
+pub(crate) mod swap;
+#[cfg(target_os = "none")]
+#[path = "raven_va_ulimit.rs"]
+pub(crate) mod ulimit;
+
+#[cfg(all(test, not(target_os = "none")))]
+#[path = "../netdb/ether_hostton.rs"]
+pub(crate) mod ether_hostton_host;
+
+pub(crate) mod adjtime;
+pub(crate) mod getdtablecount;
+pub(crate) mod utmpname;
+
+// The single source of truth for native errno values is the generated ABI table. The shell must
+// not carry its own numbers: the Linux numbering it used to duplicate (ENOSYS 38, ENAMETOOLONG
+// 36) collides with the native table (ENOTSOCK 38, ENAMETOOLONG 63, ENOSYS 78).
+pub(crate) use raven_libc_abi::errno::{
+    EINVAL, ENAMETOOLONG, ENOENT, ENOMEM, ENOSPC, ENOSYS, ENOTTY, ERANGE,
+};
 
 unsafe extern "C" {
     /// The libc allocator (implemented by the malloc crate).
@@ -59,10 +88,9 @@ unsafe extern "C" {
 
 /// Set `errno`.
 pub(crate) unsafe fn set_errno(value: c_int) {
-    // SAFETY: `__errno_location` returns this thread's valid errno cell.
-    unsafe {
-        *__errno_location() = value;
-    }
+    // The shell's `__errno_location` returns this same cell; write it directly so a host unit
+    // test observes exactly the value the target would.
+    crate::ffi::errno::set_raw(value);
 }
 
 /// Return the C failure value with `ENOSYS` set, for the unimplemented pty entry points.
@@ -136,7 +164,16 @@ pub(crate) const MAX_CSTR: usize = 1024 * 1024;
 /// The maximum size of a caller buffer the shell copies a name into.
 pub(crate) const MAX_NAME: usize = 4096;
 
+pub mod __libc_single_threaded;
 pub mod addmntent;
+pub mod auth_hostok;
+pub mod auth_timeok;
+pub mod b64_ntop;
+#[path = "__b64_ntop.rs"]
+pub mod b64_ntop_internal;
+pub mod b64_pton;
+#[path = "__b64_pton.rs"]
+pub mod b64_pton_internal;
 pub mod backtrace;
 pub mod backtrace_symbols;
 pub mod backtrace_symbols_fd;
@@ -150,47 +187,93 @@ pub mod cgetnum;
 pub mod cgetset;
 pub mod cgetstr;
 pub mod cgetustr;
+pub mod copy_file_range;
 pub mod crypt;
 pub mod crypt_r;
 pub mod devname;
 pub mod endmntent;
 pub mod endttyent;
 pub mod endusershell;
+pub mod endutent;
 pub mod endutxent;
+#[path = "verr.rs"]
+pub mod err;
 pub mod expand_number;
+pub mod fgetgrent;
+pub mod fgetpwent;
 pub mod fmt_scaled;
 pub mod forkpty;
 pub mod fparseln;
 pub mod getbsize;
 pub mod getcap_state;
+pub mod getdomainname;
+#[path = "_getlong.rs"]
+pub mod getlong;
 pub mod getmntent;
 pub mod getmntent_r;
 pub mod getmode;
+pub mod getpeerucred;
+#[path = "_getshort.rs"]
+pub mod getshort;
+pub mod gettid;
 pub mod getttyent;
 pub mod getttynam;
 pub mod getusershell;
+pub mod getutent;
+pub mod getutent_r;
+pub mod getutid;
+pub mod getutid_r;
+pub mod getutline;
+pub mod getutline_r;
 pub mod getutxent;
 pub mod getutxid;
 pub mod getutxline;
+pub mod getutxuser;
 pub mod grantpt;
 pub mod hasmntopt;
 pub mod humanize_number;
+pub mod innetgr;
+pub mod login;
+pub(crate) mod login_cap_state;
+pub mod login_close;
+pub mod login_getcapbool;
+pub mod login_getcapnum;
+pub mod login_getcapstr;
+pub mod login_getcaptime;
+pub mod login_getclass;
+pub mod login_getpwclass;
 pub mod login_tty;
+pub mod logout;
+pub mod logwtmp;
+pub mod mallinfo;
+pub mod mallinfo2;
 pub mod mntent_state;
+pub mod mremap;
+#[path = "adjtimex.rs"]
+pub mod ntp_adjtime;
 pub mod nvis;
+#[path = "obstack_begin.rs"]
+pub mod obstack;
+#[cfg(target_os = "none")]
+pub mod obstack_printf;
 pub mod openpty;
 pub mod pidfile;
 pub mod posix_openpt;
 pub mod ptsname;
 pub mod ptsname_r;
 pub mod pty_state;
+pub mod pututline;
 pub mod pututxline;
 pub mod readpassphrase;
+pub mod sbrk;
 pub mod scan_scaled;
+pub mod sched_cpucount;
 pub mod setmntent;
 pub mod setmode;
 pub mod setttyent;
 pub mod setusershell;
+pub mod setutent;
+pub mod setutxdb;
 pub mod setutxent;
 pub mod sl_add;
 pub mod sl_find;
@@ -213,8 +296,10 @@ pub mod svis;
 pub mod ttyent_state;
 pub mod unlockpt;
 pub mod unvis;
+pub mod updwtmp;
 pub mod updwtmpx;
 pub mod usershell_state;
+pub(crate) mod utmpx_state;
 pub mod utmpxname;
 pub mod uuid_compare;
 pub mod uuid_create;
@@ -228,7 +313,10 @@ pub mod uuid_from_string;
 pub mod uuid_hash;
 pub mod uuid_is_nil;
 pub mod uuid_to_string;
+pub mod valloc;
 pub mod vis;
+#[path = "vwarn.rs"]
+pub mod vwarn;
 
 // P1c-ipc-tty: one module per exported symbol or alias group. The archive check K4 limits a
 // member to four global text symbols, so the AIO `64` spellings share their base module and
@@ -285,6 +373,19 @@ pub mod tcsendbreak;
 pub mod tcsetwinsize;
 pub mod tty_ipc_state;
 
+/// Release every chunk and object at or above `obj`.
+///
+/// The K4 archive rule counts C text symbols per member; the begin/grow/alloc/finish family
+/// already fills `compat/obstack.rs`, so the free entry point lives here.
+///
+/// # Safety
+/// `obstack` is a live initialised obstack; `obj` is null or points into it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obstack_free(obstack: *mut obstack::Obstack, obj: *mut c_void) {
+    // SAFETY: the caller's obstack contract.
+    unsafe { obstack::free_impl(obstack, obj) }
+}
+
 /// The C `FILE` type (opaque to this shell; the stdio crate owns its layout).
 pub(crate) type File = c_void;
 
@@ -339,8 +440,12 @@ pub(crate) const O_RDWR: c_int = 2;
 /// `O_NOCTTY`.
 pub(crate) const O_NOCTTY: c_int = 0o400;
 /// `TIOCSCTTY`.
-pub(crate) const TIOCSCTTY: core::ffi::c_ulong = 0x540e;
+pub(crate) const TIOCSCTTY: core::ffi::c_ulong = 0x2000_7461;
 /// `TIOCSWINSZ`.
-pub(crate) const TIOCSWINSZ: core::ffi::c_ulong = 0x5414;
+pub(crate) const TIOCSWINSZ: core::ffi::c_ulong = 0x8008_7467;
 /// `SEEK_END`.
 pub(crate) const SEEK_END: c_int = 2;
+
+#[cfg(test)]
+#[path = "mod_ut.rs"]
+mod tests;

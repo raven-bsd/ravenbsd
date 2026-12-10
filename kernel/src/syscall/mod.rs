@@ -23,6 +23,8 @@ pub mod futex;
 pub mod handle_xfer;
 /// Scheme IPC (`0x60..0x69`) is shared by x86-64 and aarch64.
 pub mod ipc;
+/// Kernel log ring reader (`KLOG_READ`, S51b).
+pub mod klog;
 /// Linux-personality trap routing to the per-process userspace handler (S41).
 pub mod linux;
 pub mod memory_ctl;
@@ -30,10 +32,13 @@ pub mod pipe;
 pub mod priority;
 pub mod process_ctl;
 pub mod record_lock;
+pub mod sysinfo;
 pub mod thread;
 /// `TRACE_SET` (R-OBS-6): the calling thread's current trace id.
 pub mod trace;
 pub mod tty;
+/// `USER_COPY` (S173b): fault-safe copy between two ranges of the caller's address space.
+pub mod user_copy;
 
 use core::sync::atomic::Ordering;
 
@@ -45,12 +50,21 @@ use crate::process;
 
 /// Dispatch one syscall frame, accounting kernel time to the caller.
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
+    crate::sched::s920_note_syscall();
     let start = crate::time::now_ns();
     let result = dispatch_inner(frame);
-    if let Some(caller) = process::current() {
-        let elapsed = crate::time::now_ns().saturating_sub(start);
-        caller.system_ns.fetch_add(elapsed, Ordering::AcqRel);
-    }
+    // S57/K660: the return probe observes the same result the caller receives. A call that never
+    // returns (process or thread exit) never reaches this point and has no return record.
+    dtrace::syscall_return_probe(frame, &result);
+    let elapsed = crate::time::now_ns().saturating_sub(start);
+    // A blocking syscall stays on this thread's stack across the switch; the blocking primitives
+    // accumulated the off-CPU intervals. Charge only the on-CPU remainder as system time, so
+    // `RLIMIT_CPU` counts CPU time rather than wall time (FreeBSD `ruxagg` runtime).
+    let blocked = crate::sched::take_blocked_ns();
+    let on_cpu = elapsed.saturating_sub(blocked);
+    crate::sched::with_current_thread(|thread| {
+        thread.process.system_ns.fetch_add(on_cpu, Ordering::AcqRel);
+    });
     result
 }
 
@@ -81,9 +95,15 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     // S41: a Linux-personality process never enters the native table. Route the
     // raw number to the process handler before interpreting any native meaning;
     // in particular Linux `write` (1) must not reach native `EXIT`.
-    if let Some(caller) = process::current()
-        && caller.personality.lock().personality == Personality::Linux
-    {
+    //
+    // The native fast path only needs the personality bit, so it reads it through the per-CPU
+    // current-thread shortcut. The owning process reference is resolved inside the Linux branch,
+    // where the handler may block and the temporary reference is dropped by the normal unwind.
+    let linux = crate::sched::with_current_thread(|thread| {
+        thread.process.personality.lock().personality == Personality::Linux
+    })
+    .unwrap_or(false);
+    if linux && let Some(caller) = process::current() {
         return match linux::trap(&caller, frame) {
             Ok(value) => Ok(value as usize),
             Err(error) => process::exit_process(error.to_ret() as i32),
@@ -171,6 +191,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == tty::PROC_CTTY_SET_FG {
         return tty::set_pgrp(frame);
     }
+    if number == tty::PROC_CTTY_HANDLE {
+        return tty::ctty_handle();
+    }
     if number == process_ctl::PROC_SELF_INFO {
         return process_ctl::self_info(frame);
     }
@@ -179,6 +202,12 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     if number == process_ctl::PROC_SETSID {
         return process_ctl::setsid();
+    }
+    if number == raven_abi::syscall::PROC_SETLOGIN {
+        return process_ctl::setlogin(frame);
+    }
+    if number == raven_abi::syscall::PROC_GETLOGIN {
+        return process_ctl::getlogin(frame);
     }
     if number == process_ctl::PROC_SETCRED {
         return process_ctl::setcred(frame);
@@ -207,6 +236,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == process_ctl::PROC_WAIT_EX {
         return process_ctl::wait_ex(frame);
     }
+    if number == raven_abi::syscall::PROC_WAIT6 {
+        return process_ctl::wait6(frame);
+    }
     if number == process_ctl::PROC_GETPGID {
         return process_ctl::getpgid(frame);
     }
@@ -234,11 +266,40 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == process_ctl::PROC_SETRLIMIT {
         return process_ctl::setrlimit(frame);
     }
+    if number == raven_abi::syscall::PROC_UMASK {
+        return process_ctl::umask(frame);
+    }
+    if number == raven_abi::syscall::PROC_CREATION_CONTEXT {
+        return process_ctl::creation_context(frame);
+    }
+    if number == raven_abi::syscall::PROC_DELEGATE {
+        return process_ctl::delegate(frame);
+    }
     if number == raven_abi::syscall::PROC_SET_PERSONALITY {
         return process_ctl::set_personality(frame);
     }
     if number == raven_abi::syscall::THREAD_SET_TLS {
         return thread::set_tls(frame);
+    }
+    if number == raven_abi::syscall::SIGACTION {
+        return thread::sigaction(frame);
+    }
+    if number == raven_abi::syscall::SIGPROCMASK {
+        return thread::sigprocmask(frame);
+    }
+    if number == raven_abi::syscall::SIGALTSTACK {
+        return thread::sigaltstack(frame);
+    }
+    // S711 native provider operations: thread-directed send, authoritative pending query and
+    // synchronous pending consumption with an atomic temporary mask.
+    if number == raven_abi::syscall::THREAD_SIGQUEUE {
+        return process_ctl::thread_sigqueue(frame);
+    }
+    if number == raven_abi::syscall::SIGPENDING {
+        return process_ctl::sigpending(frame);
+    }
+    if number == raven_abi::syscall::SIGWAIT {
+        return process_ctl::sigwait(frame);
     }
     if number == raven_abi::syscall::THREAD_KICK {
         return thread::kick(frame);
@@ -264,6 +325,17 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::signal::SIGRESEND {
         return thread::sigresend(frame);
     }
+    // C19: the kernel sigacts table (`sigaction`/`sigprocmask`/`sigaltstack`), raw constants
+    // assigned by the lead in `raven_abi::syscall`.
+    if number == raven_abi::syscall::SIGACTION {
+        return thread::sigaction(frame);
+    }
+    if number == raven_abi::syscall::SIGPROCMASK {
+        return thread::sigprocmask(frame);
+    }
+    if number == raven_abi::syscall::SIGALTSTACK {
+        return thread::sigaltstack(frame);
+    }
     // S72: wall-clock and entropy syscalls, dispatched by reviewer-assigned raw numbers that are
     // not yet `raven-abi` variants (see `basic::{GETRANDOM, CLOCK_SET}` for the required diff).
     if number == basic::GETRANDOM {
@@ -280,11 +352,30 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::syscall::RECORD_LOCK {
         return record_lock::record_lock(frame);
     }
+    // S51b: KLOG_READ (raw number 0x0E; not a Syscall variant).
+    if number == raven_abi::syscall::KLOG_READ {
+        return klog::read(frame);
+    }
+    // S173b: USER_COPY (raw number 0x8F; not a Syscall variant). 0x8E is PROC_WAIT6 (C21).
+    if number == raven_abi::syscall::USER_COPY {
+        return user_copy::user_copy(frame);
+    }
+    // PG-21: SYSINFO (raw number 0x0A; 0x09 is S72's CLOCK_SET).
+    if number == raven_abi::syscall::SYSINFO {
+        return sysinfo::get(frame);
+    }
+    // DMA1-R01: raw 0x77 DMA_SYNC (contract C22) before the enum dispatch.
+    if number == raven_abi::syscall::DMA_SYNC {
+        return crate::driver::dma_sync(frame);
+    }
     match Syscall::from_usize(number) {
         // EXIT is process-wide: every thread of the process terminates.
         Some(Syscall::EXIT) => {
             if let Some(current) = process::current() {
                 record_lock::release_process(current.id);
+                // PID 1 halts inside the teardown before `sched::exit_thread` runs, so the
+                // S920 counter line is emitted here while the calling process is still current.
+                crate::sched::s920_trace_report(current.id);
             }
             process::exit_process(frame.rdi as i32)
         }
@@ -342,10 +433,24 @@ fn result_value(result: Result<usize, Errno>) -> u64 {
     }
 }
 
+/// Exit the calling thread at the syscall-return boundary when its process is terminal.
+///
+/// A blocking syscall of a terminal process returns `EINTR` from `sched::block_current` so the
+/// handler frames unwind and drop every `Arc<Process>` they hold. Doing the exit here, on the
+/// last frame, frees those references through normal destructors; exiting inside the blocking
+/// frame abandoned them on a dead stack (S170: `refs=2` per terminated `sshd-session`). The
+/// process still never returns to user mode.
+fn exit_if_terminal() {
+    if crate::sched::current_process_exiting() {
+        crate::sched::exit_thread(0);
+    }
+}
+
 /// Install a successful exec's entry and stack on the saved user frame.
 ///
-/// The old image is already gone; every general register is cleared so no old-pointer value
-/// leaks into the new program. `_start` takes the C8 stack from `rsp`/`sp`, not from a GPR.
+/// The old image is already gone; every general register except the C8 argument register is
+/// cleared so no old-pointer value leaks into the new program. C8 puts `sp0` in `rdi` and keeps
+/// the same value in `rsp`.
 #[cfg(target_arch = "x86_64")]
 fn apply_exec_context(
     frame: &mut crate::arch::x86_64::trapframe::TrapFrame,
@@ -359,7 +464,7 @@ fn apply_exec_context(
     frame.rcx = 0;
     frame.rdx = 0;
     frame.rsi = 0;
-    frame.rdi = 0;
+    frame.rdi = context.stack;
     frame.rbp = 0;
     frame.r8 = 0;
     frame.r9 = 0;
@@ -372,12 +477,16 @@ fn apply_exec_context(
 }
 
 /// Install a successful exec's entry and stack on the saved user frame.
+///
+/// C8 puts `sp0` in `x0` and keeps the same value in `sp`; every other register is cleared so no
+/// old-image value leaks into the new program.
 #[cfg(target_arch = "aarch64")]
 fn apply_exec_context(
     frame: &mut crate::arch::aarch64::vectors::TrapFrame,
     context: crate::process::exec::ExecContext,
 ) {
     frame.x = [0; 31];
+    frame.x[0] = context.stack;
     frame.sp = context.stack;
     frame.elr = context.entry;
     frame.spsr = 0;
@@ -394,15 +503,21 @@ fn apply_exec_context(
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::TrapFrame) {
     // B21a: the Linux trap carries the full user frame; a handler may resume the thread at a
-    // different RIP/RSP. The compact `dispatch` path remains for native calls.
+    // different RIP/RSP. The compact `dispatch` path remains for native calls. The native fast
+    // path reads only the personality bit through the per-CPU shortcut; the owning process
+    // reference is resolved inside the Linux branch.
     #[cfg(target_arch = "x86_64")]
-    if let Some(caller) = process::current()
-        && caller.personality.lock().personality == Personality::Linux
-    {
+    let linux = crate::sched::with_current_thread(|thread| {
+        thread.process.personality.lock().personality == Personality::Linux
+    })
+    .unwrap_or(false);
+    #[cfg(target_arch = "x86_64")]
+    if linux && let Some(caller) = process::current() {
         match linux::trap_x86_64(&caller, frame) {
             Ok(value) => frame.rax = value as u64,
             Err(error) => process::exit_process(error.to_ret() as i32),
         }
+        exit_if_terminal();
         crate::arch::x86_64::syscall::deliver_signal(frame);
         crate::sched::syscall_return();
         return;
@@ -421,13 +536,18 @@ pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::T
             Ok(()) => crate::arch::x86_64::syscall::deliver_signal(frame),
             Err(error) => frame.rax = error.to_ret() as u64,
         }
+        exit_if_terminal();
+        crate::sched::syscall_return();
+        return;
+    }
+    frame.rax = result_value(dispatch(&registers));
+    // A blocking syscall of a terminal process unwound with `EINTR`: leave here, before a
+    // signal frame or a fresh exec image is installed, so no handler frame is abandoned.
+    exit_if_terminal();
+    if let Some(context) = process::exec::take_pending() {
+        apply_exec_context(frame, context);
     } else {
-        frame.rax = result_value(dispatch(&registers));
-        if let Some(context) = process::exec::take_pending() {
-            apply_exec_context(frame, context);
-        } else {
-            crate::arch::x86_64::syscall::deliver_signal(frame);
-        }
+        crate::arch::x86_64::syscall::deliver_signal(frame);
     }
     crate::sched::syscall_return();
 }
@@ -458,16 +578,25 @@ pub fn svc_dispatch(frame: &mut crate::arch::aarch64::vectors::TrapFrame) {
                 }
             }
         }
+        exit_if_terminal();
+        crate::sched::syscall_return();
+        return;
+    }
+    let value = result_value(dispatch(&registers));
+    if let Some(slot) = frame.x.get_mut(0) {
+        *slot = value;
+    }
+    // The terminal-process exit runs on the syscall-boundary frame, after the handler has
+    // unwound and released its process references (S778).
+    exit_if_terminal();
+    if let Some(context) = process::exec::take_pending() {
+        apply_exec_context(frame, context);
     } else {
-        let value = result_value(dispatch(&registers));
-        if let Some(slot) = frame.x.get_mut(0) {
-            *slot = value;
-        }
-        if let Some(context) = process::exec::take_pending() {
-            apply_exec_context(frame, context);
-        } else {
-            crate::arch::aarch64::vectors::deliver_signal(frame);
-        }
+        crate::arch::aarch64::vectors::deliver_signal(frame);
     }
     crate::sched::syscall_return();
 }
+
+#[cfg(test)]
+#[path = "mod_ut.rs"]
+mod tests;

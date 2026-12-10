@@ -45,7 +45,13 @@ fn spawn_child(initfs: &Initfs<'_>, path: &str) -> Result<Handle, Errno> {
 
 fn spawn_child_args(initfs: &Initfs<'_>, path: &str, args: &[&str]) -> Result<Handle, Errno> {
     let options = SpawnOptions { args, env: &[] };
-    spawn(initfs, path, &options).map_err(|_| Errno::EIO)
+    match spawn(initfs, path, &options) {
+        Ok(handle) => Ok(handle),
+        Err(error) => {
+            println!("s32: spawn {path} failed: {error:?}");
+            Err(Errno::EIO)
+        }
+    }
 }
 
 /// K511 matrix: 10k capture cycles, the 8-slot burst bound, a cancelled capture whose server
@@ -102,9 +108,16 @@ fn matrix(initfs: &Initfs<'_>) -> Result<(), Errno> {
     let close_request = spawn_child_args(initfs, CLIENT, &["client", "close-request"])?;
     let mut status = None;
     for _ in 0..100 {
-        if let Ok(Some(code)) = proc_try_wait(close_request) {
-            status = Some(code);
-            break;
+        match proc_try_wait(close_request) {
+            Ok(Some(code)) => {
+                status = Some(code);
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                println!("s32: close-request wait error {error:?}");
+                break;
+            }
         }
         let _ = nanosleep(10_000_000);
     }
@@ -118,9 +131,16 @@ fn matrix(initfs: &Initfs<'_>) -> Result<(), Errno> {
     let revoke_request = spawn_child_args(initfs, CLIENT, &["client", "revoke-request"])?;
     let mut status = None;
     for _ in 0..100 {
-        if let Ok(Some(code)) = proc_try_wait(revoke_request) {
-            status = Some(code);
-            break;
+        match proc_try_wait(revoke_request) {
+            Ok(Some(code)) => {
+                status = Some(code);
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                println!("s32: revoke-request wait error {error:?}");
+                break;
+            }
         }
         let _ = nanosleep(10_000_000);
     }

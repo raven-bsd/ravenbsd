@@ -23,6 +23,7 @@ members = [
     "tests/fixtures/audio-tools/gen",
     "tests/fixtures/hw-sound/client",
     "tests/fixtures/s09-futex",
+    "tests/fixtures/futex-requeue",
     "tests/fixtures/echo-dialogue",
     "tests/fixtures/s24-spawn/parent",
     "tests/fixtures/s24-spawn/child",
@@ -38,6 +39,7 @@ members = [
     "tests/fixtures/proc-registry",
     "tests/fixtures/proc-credentials",
     "tests/fixtures/proc-spawn-attrs",
+    "tests/fixtures/proc-ifetch",
     "tests/fixtures/required-utils",
     "tests/fixtures/tty",
     "tests/fixtures/s11-echo",
@@ -54,10 +56,14 @@ members = [
     "tests/fixtures/service-restart",
     "tests/fixtures/proc-pgrp",
     "tests/fixtures/proc-orphan",
+    "tests/fixtures/proc-wait",
     "tests/fixtures/proc-times",
+    "tests/fixtures/proc-rss",
     "tests/fixtures/fault",
     "tests/fixtures/s21-edu",
     "tests/fixtures/s21d-aarch64",
+    "tests/fixtures/dma-sync",
+    "tests/fixtures/dma-isolation",
     "tests/fixtures/b47a-ipc",
     "tests/fixtures/b47-plat",
     "tests/fixtures/k66-fs",
@@ -73,6 +79,7 @@ members = [
     "tests/fixtures/s40-teardown",
     "tests/fixtures/proc-death-cleanup",
     "tests/fixtures/smp-user",
+    "tests/fixtures/signal",
     "tests/fixtures/smp-tlb",
     "tests/fixtures/smp-soak-aarch64",
     "tests/fixtures/dynamic-exec",
@@ -113,12 +120,14 @@ members = [
     "tests/fixtures/usb-core/probe",
     "tests/fixtures/pi4-devd/driver",
     "tests/fixtures/pi4-platd",
+    "tests/fixtures/pi4-pcie",
     "tests/fixtures/proc",
     "tests/fixtures/proc-rlimit",
     "tests/fixtures/devfs",
     "tests/fixtures/random",
     "tests/fixtures/http-fetch/patch-initfs",
     "tests/fixtures/pipe",
+    "tests/fixtures/pipe-restart/kernel",
     "profiles/iommu-fixture",
     "tests/qtest/cases/linux-trap-fixture",
     "tests/qtest/cases/linux-root-fixture",
@@ -128,12 +137,15 @@ members = [
     "tests/qtest/cases/signal-entry-fixture",
     "tests/qtest/cases/signal-fault-fixture",
     "tests/qtest/cases/sigresend-fixture",
+    "tests/qtest/cases/sigprocmask-fixture",
     "tests/qtest/cases/shared-futex-fixture",
     "tests/qtest/cases/robust-futex-fixture",
     "tests/qtest/cases/handle-copy-fixture",
+    "tests/qtest/cases/kernel-log-fixture",
     "tests/qtest/cases/proc-fork-fixture",
     "tests/qtest/cases/thread-tid-fixture",
     "xtask",
+    "tests/host/kernel-conformance",
     "tests/qtest",
     "tests/genet",
     "tests/ufs-oracle",
@@ -290,6 +302,7 @@ members = [
     "userland/bin/df",
     "userland/servers/logd",
     "userland/servers/sysd",
+    "userland/servers/procfsd",
     "userland/servers/randd",
     "userland/servers/zerod",
     "userland/servers/nulld",
@@ -305,6 +318,7 @@ members = [
     "userland/servers/initfsd-probe",
     "userland/servers/pcid",
     "userland/servers/devd",
+    "userland/servers/fmd",
     "userland/servers/netd",
     "userland/servers/vfsd",
     "userland/servers/crond",
@@ -313,6 +327,7 @@ members = [
     "userland/servers/coretest",
     "userland/servers/consd",
     "userland/servers/consd-probe",
+    "userland/servers/fbconsd",
     "userland/servers/audiod",
     "userland/servers/linuxd",
     "tests/net/packetdrill-harness",
@@ -383,14 +398,14 @@ members = [
     "libc/ravenlibc/crt",
     "libc/ravenlibc/ld",
 ]
-default-members = ["crates/*", "libc/ravenlibc/crates/*", "tests/genet"]
+default-members = ["crates/*", "libc/ravenlibc/crates/*", "tests/genet", "tests/host/kernel-conformance"]
 
 [workspace.package]
 edition = "2024"
 license = "BSD-3-Clause"
 authors = ["Bo Maryniuk and RavenBSD contributors"]
 repository = "https://example.invalid/ravenbsd"
-rust-version = "1.97"
+rust-version = "1.97.1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

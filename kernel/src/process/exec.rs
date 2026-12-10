@@ -4,10 +4,10 @@
 //! Same-pid image replacement (`PROC_EXEC`).
 //!
 //! The new image is parsed and mapped into a fresh address space before the caller's live space
-//! is touched. On success the process keeps its pid, ids, credentials, namespace and handle
-//! table; the old address space is freed, the current thread's cached root is updated, and the
-//! syscall-return path installs the new entry/stack. Any failure drops the temporary space and
-//! returns the error with the old image and registers intact.
+//! is touched. On success the process keeps its pid, ids, credentials, file-creation mask,
+//! namespace and handle table; the old address space is freed, the current thread's cached root
+//! is updated, and the syscall-return path installs the new entry/stack. Any failure drops the
+//! temporary space and returns the error with the old image and registers intact.
 //!
 //! The loader uses the kernel's `raven-elf` planner and the C8 stack builder used by `/init`.
 //! Only the ELF header, program headers and `PT_INTERP` string are copied into kernel memory;
@@ -70,6 +70,7 @@ pub fn replace_image_from_user(
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
     close: &[Handle],
+    cwd: &[u8],
 ) -> Result<(), Errno> {
     if header.is_empty() || image_len == 0 || image_len > MAX_EXEC_IMAGE as u64 {
         return Err(Errno::EFBIG);
@@ -143,6 +144,15 @@ pub fn replace_image_from_user(
         base: interpreter_bias,
         entry: main_entry,
         phnum: elf.phnum() as u64,
+        // The bootstrap initfs carries the dynamic libc next to the loader. Publishing its
+        // archive offset lets the loader map it zero-copy instead of asking the post-pivot file
+        // server for a path the UFS root may not have.
+        libc: match &interpreter {
+            Some(_) => crate::initfs::lookup("/lib/libc.so.1")
+                .map(|entry| entry.data_offset)
+                .unwrap_or(0),
+            None => 0,
+        },
     };
     let ids = *caller.ids.lock();
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
@@ -151,11 +161,12 @@ pub fn replace_image_from_user(
         super::load_segments(&mut new_space, interp, data, interpreter_bias)
             .map_err(process_errno)?;
     }
-    super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)
-        .map_err(process_errno)?;
+    let image_end =
+        super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)
+            .map_err(process_errno)?;
     let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
-    let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, &ids, aux)
+    let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
         .map_err(process_errno)?;
 
     // Collect the handle exits before the switch: the image and stack are now fully built, so a
@@ -209,9 +220,33 @@ pub fn replace_image_from_user(
         let _ = crate::event::close_handle(caller, handle);
     }
     caller.pending_signals.lock().clear();
+    // C19/FreeBSD `execsigs`: caught handlers reset to SIG_DFL (ignored stay ignored), the
+    // alternate stack is disabled, and no handler/entry from the old image survives. The signal
+    // mask is preserved across exec (FreeBSD keeps `td_sigmask`).
+    caller.sigacts.lock().exec_reset();
+    if let Some(thread) = crate::sched::current_thread() {
+        thread.signal_entry.store(0, Ordering::Release);
+        thread.signal_ctx_offset.store(0, Ordering::Release);
+        thread.signal_ctx_abs.store(0, Ordering::Release);
+        thread.signal_flags.store(0, Ordering::Release);
+        thread.signal_active_ctx.store(0, Ordering::Release);
+        thread.signal_depth.store(0, Ordering::Release);
+        thread.signal_mask.store(0, Ordering::Release);
+        thread.resend.store(false, Ordering::Release);
+        thread.kick_bits.store(0, Ordering::Release);
+        thread.sig_alt_sp.store(0, Ordering::Release);
+        thread.sig_alt_size.store(0, Ordering::Release);
+        thread
+            .sig_alt_flags
+            .store(crate::process::SS_DISABLE, Ordering::Release);
+        thread.sig_on_altstack.store(false, Ordering::Release);
+    }
     caller.exec_done.store(true, Ordering::Release);
     let command = super::command_from_argv(argv, path);
     *caller.command.lock() = command;
+    // The new image owns a fresh heap: the break restarts at the first page after the main
+    // image, discarding the old image's heap (NetBSD `exec` rebuilds `vm_daddr`/`vm_dsize`).
+    caller.reset_program_break(image_end);
     caller.pending_exec.lock().replace(ExecContext {
         entry: initial_entry,
         stack,

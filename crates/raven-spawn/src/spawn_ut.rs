@@ -345,6 +345,12 @@ enum Call {
         proc: u32,
         file: u32,
         nosuid: bool,
+        image: u32,
+        interp: u32,
+    },
+    HandleTransfer {
+        dest: u32,
+        source: u32,
     },
     HandleClose(u32),
     WriteParentMem {
@@ -368,8 +374,16 @@ struct Mock {
     fail_close: Option<u32>,
     fail_thread: bool,
     fail_exec: bool,
+    fail_entropy: bool,
+    vary_entropy: bool,
+    entropy: RefCell<u8>,
     maps: usize,
     image: RefCell<Vec<u8>>,
+    child_stack: RefCell<Vec<u8>>,
+    /// Return a real writable buffer for `SELF_PROC` scratch maps so a direct reader has memory
+    /// to fill. The default returns the fixed [`SCRATCH`] sentinel the call-sequence tests assert.
+    real_self_map: bool,
+    scratch: RefCell<Vec<u8>>,
 }
 
 impl Mock {
@@ -384,6 +398,10 @@ impl Mock {
     fn map_failure(&mut self) -> bool {
         self.maps += 1;
         self.fail_map == Some(self.maps)
+    }
+
+    fn child_stack(&self) -> Vec<u8> {
+        self.child_stack.borrow().clone()
     }
 }
 
@@ -426,8 +444,21 @@ impl Sys for Mock {
         if self.map_failure() {
             return Err(Errno::EIO);
         }
+        // Model the contract's visibility: the child's stack mapping sees the
+        // parent's filled pages at map time.  A private COW mapping is a
+        // snapshot of the object's present pages; a shared mapping would keep
+        // following later parent writes.  The test below asserts the snapshot.
+        if proc == CHILD && memobj == MEMOBJ && len == STACK_SIZE {
+            *self.child_stack.borrow_mut() = self.image.borrow().clone();
+        }
         if proc == Handle::SELF_PROC && addr == 0 {
-            Ok(SCRATCH)
+            if self.real_self_map {
+                let mut scratch = self.scratch.borrow_mut();
+                scratch.resize(len, 0);
+                Ok(scratch.as_mut_ptr() as usize)
+            } else {
+                Ok(SCRATCH)
+            }
         } else {
             Ok(addr)
         }
@@ -482,11 +513,20 @@ impl Sys for Mock {
         }
     }
 
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
         self.push(Call::ExecCred {
             proc: proc.0,
             file: file.0,
             nosuid,
+            image: image.0,
+            interp: interp.0,
         });
         if self.fail_exec {
             Err(Errno::EIO)
@@ -504,6 +544,14 @@ impl Sys for Mock {
         }
     }
 
+    fn handle_transfer(&mut self, dest: Handle, source: Handle) -> Result<Handle, Errno> {
+        self.push(Call::HandleTransfer {
+            dest: dest.0,
+            source: source.0,
+        });
+        Ok(Handle(source.0.saturating_add(0x1000)))
+    }
+
     fn write_parent_mem(&mut self, addr: usize, bytes: &[u8]) {
         self.push(Call::WriteParentMem {
             addr,
@@ -518,6 +566,23 @@ impl Sys for Mock {
             source,
             len,
         });
+    }
+
+    fn random_fill(&mut self, out: &mut [u8]) -> Result<(), Errno> {
+        if self.fail_entropy {
+            return Err(Errno::EAGAIN);
+        }
+        if self.vary_entropy {
+            let value = *self.entropy.borrow();
+            out.fill(value);
+            *self.entropy.borrow_mut() = value.wrapping_add(1);
+        } else {
+            out.fill(0);
+            if let Some(last) = out.last_mut() {
+                *last = 1;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -683,6 +748,90 @@ fn success_call_sequence() {
 }
 
 #[test]
+fn contract_c13_stack_sequence_and_visibility() {
+    let image = valid_initfs();
+    let initfs = Initfs::parse(&image).unwrap();
+    let mut mock = Mock::default();
+    spawn_with(
+        &initfs,
+        "/child",
+        &options(&["/child", "world"], &[]),
+        &mut mock,
+    )
+    .unwrap();
+    let calls = mock.calls();
+
+    let memobj_at = calls
+        .iter()
+        .position(|call| matches!(call, Call::MemobjCreate(len) if *len == STACK_SIZE))
+        .expect("stack MEMOBJ_CREATE");
+    let scratch = calls
+        .iter()
+        .enumerate()
+        .skip(memobj_at)
+        .find_map(|(index, call)| match call {
+            Call::Map {
+                proc,
+                memobj,
+                flags,
+                ..
+            } if *proc == Handle::SELF_PROC.0 && *memobj == MEMOBJ.0 => Some((index, *flags)),
+            _ => None,
+        })
+        .expect("parent stack MAP");
+    let fill_at = calls
+        .iter()
+        .enumerate()
+        .skip(scratch.0 + 1)
+        .find_map(|(index, call)| matches!(call, Call::WriteParentMem { .. }).then_some(index))
+        .expect("stack fill");
+    let child = calls
+        .iter()
+        .enumerate()
+        .skip(fill_at + 1)
+        .find_map(|(index, call)| match call {
+            Call::Map {
+                proc,
+                memobj,
+                flags,
+                ..
+            } if *proc == CHILD.0 && *memobj == MEMOBJ.0 => Some((index, *flags)),
+            _ => None,
+        })
+        .expect("child stack MAP");
+
+    assert!(memobj_at < scratch.0);
+    assert!(scratch.0 < fill_at);
+    assert!(fill_at < child.0);
+    assert_eq!(scratch.1, map::pack(prot::READ | prot::WRITE, map::SHARED));
+    // C13 correction (donor tie-break): the parent scratch is SHARED so it can
+    // populate the object, but the child stack is private COW.  NetBSD
+    // uvm_mmap.c:1057 `uvm_mmap_anon` uses MAP_PRIVATE|MAP_ANON; uvm_map.c:4626
+    // `uvmspace_fork` shares only MAP_INHERIT_SHARE entries and copies the
+    // private ones.  Illumos vm_as.c:1626 maps AS_MAP_STACK under MAP_PRIVATE.
+    // A shared stack would be visible across fork and let a child scribble on
+    // the parent's frames.
+    assert_eq!(child.1, map::pack(prot::READ | prot::WRITE, map::FIXED));
+    // Map flags live at `map::SHIFT`; the unpacked `prot|SHARED` form is not used.
+    assert_ne!(scratch.1, prot::READ | prot::WRITE | map::SHARED);
+    assert_ne!(scratch.1 & (map::SHARED << map::SHIFT), 0);
+    assert_eq!(child.1 & (map::SHARED << map::SHIFT), 0);
+
+    // The child sees the parent's filled stack at map time.
+    let snapshot = mock.child_stack();
+    assert!(snapshot.windows(6).any(|window| window == b"/child"));
+    assert!(snapshot.windows(5).any(|window| window == b"world"));
+    // A private COW mapping would not see a later parent write.
+    mock.write_parent_mem(SCRATCH, b"LATE-WRITE");
+    assert!(
+        !mock
+            .child_stack()
+            .windows(10)
+            .any(|window| window == b"LATE-WRITE")
+    );
+}
+
+#[test]
 fn an_image_open_requests_the_read_wire_bit() {
     let flags = image_open_flags().expect("image open flags");
     assert_eq!(
@@ -763,7 +912,9 @@ fn interpreter_at_zero_parses_before_biasing() {
         Ok(_) => panic!("the old parse window unexpectedly accepted vaddr=0"),
     }
 
-    let (_, plan, bias) = plan_image(&interpreter, true).expect("vaddr-0 interpreter must plan");
+    let mut mock = Mock::default();
+    let (_, plan, bias) =
+        plan_image(&mut mock, &interpreter, true).expect("vaddr-0 interpreter must plan");
     assert_eq!(bias, INTERP_BASE);
     let mut steps = plan;
     let first = steps
@@ -824,6 +975,74 @@ fn interpreter_is_mapped_and_the_thread_starts_at_its_entry() {
         call,
         Call::ThreadCreate { entry, .. } if *entry == interp_base + 0x0040_0100
     )));
+}
+
+#[test]
+fn initfs_subrange_spawn_maps_from_the_declared_offsets() {
+    let main = child_elf(true, false);
+    let interpreter = interp_elf();
+    let image = two_file_initfs(&main, &interpreter);
+    let initfs = Initfs::parse(&image).unwrap();
+    let child_entry = initfs.get("/child").expect("/child");
+    let interp_entry = initfs.get("/lib/ld.so").expect("/lib/ld.so");
+    assert_eq!(interpreter_path(child_entry.data), Ok(Some("/lib/ld.so")));
+
+    let mut mock = Mock::default();
+    let child = spawn_initfs_image_with(
+        child_entry.data,
+        child_entry.data_offset,
+        Some((interp_entry.data, interp_entry.data_offset)),
+        Some(4096),
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let interp_base = usize::try_from(INTERP_BASE).unwrap();
+    let calls = mock.calls();
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Map {
+            proc,
+            memobj,
+            addr,
+            ..
+        } if *proc == CHILD.0
+            && *memobj == Handle::INITFS.0
+            && *addr == interp_base + 0x0040_0000
+    )));
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Map {
+            proc,
+            memobj,
+            addr,
+            ..
+        } if *proc == CHILD.0
+            && *memobj == Handle::INITFS.0
+            && *addr == 0x0040_0000
+    )));
+}
+
+#[test]
+fn initfs_subrange_spawn_rejects_a_missing_interpreter() {
+    let main = child_elf(true, false);
+    let mut mock = Mock::default();
+    let result = spawn_initfs_image_with(
+        &main,
+        0,
+        None,
+        None,
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        &mut mock,
+    );
+    assert_eq!(result.err(), Some(SpawnError::NotFound));
 }
 
 #[test]
@@ -942,7 +1161,13 @@ fn auxv_has_the_pg50_keys_and_at_base() {
 fn no_alloc_fdmap_rejects_inherited_descriptors() {
     assert_eq!(no_alloc_fdmap(&[]), Ok(()));
     assert_eq!(
-        no_alloc_fdmap(&[(1, 7)]),
+        no_alloc_fdmap(&[SpawnFd {
+            fd: 1,
+            handle: 7,
+            kind: 4,
+            status: 2,
+            event: 0,
+        }]),
         Err(SpawnError::Sys(Errno::ENOTSUP))
     );
 }
@@ -958,20 +1183,82 @@ fn fdmap_auxv_and_the_rfdm_block_are_encoded() {
     assert!(has(0x7004, 2));
     assert!(has(0x7006, raven_abi::ABI_VERSION as usize));
 
-    let block = encode_fdmap(&[(1, 7), (2, 8)]).unwrap();
+    let block = encode_fdmap(&[
+        SpawnFd {
+            fd: 1,
+            handle: 7,
+            kind: 4,
+            status: 0,
+            event: 9,
+        },
+        SpawnFd {
+            fd: 2,
+            handle: 8,
+            kind: 2,
+            status: 2,
+            event: 0,
+        },
+    ])
+    .unwrap();
+    // Version 5, two 53-byte entries, no string table.
     assert_eq!(block.get(..4), Some(b"RFDM".as_slice()));
+    assert_eq!(block.get(4..6), Some(5u16.to_le_bytes().as_slice()));
     assert_eq!(block.get(6..8), Some(2u16.to_le_bytes().as_slice()));
-    assert_eq!(block.len(), 8 + 2 * 18);
+    assert_eq!(block.len(), 8 + 2 * 53);
+    // Entry 1: fd 1, handle 7, kind Pipe (4), blocking status, NO_PATH, event 9.
+    assert_eq!(block.get(8..12), Some(1i32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(12..16), Some(7u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(16), Some(&4u8));
+    assert_eq!(block.get(18..22), Some(0u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(22..26), Some(u32::MAX.to_le_bytes().as_slice()));
+    assert_eq!(block.get(26..30), Some(9u32.to_le_bytes().as_slice()));
+    // Entry 2 starts at 8 + 53: handle 8, kind Tty (2), event 0.
+    assert_eq!(block.get(61..65), Some(2i32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(65..69), Some(8u32.to_le_bytes().as_slice()));
+    assert_eq!(block.get(69), Some(&2u8));
+    assert_eq!(block.get(79..83), Some(0u32.to_le_bytes().as_slice()));
 }
 
 #[test]
-fn strict_tail_is_rejected() {
+fn fdmap_transfers_the_data_and_event_handles() {
+    let elf = child_elf(false, true);
+    let mut mock = Mock::default();
+    let fds = [SpawnFd {
+        fd: 0,
+        handle: 7,
+        kind: 4,
+        status: 0,
+        event: 9,
+    }];
+    let child =
+        spawn_image_with_fdmap(&elf, "/child", &options(&[], &[]), &fds, &mut mock).unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: 7,
+    }));
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: 9,
+    }));
+    assert!(calls.contains(&Call::MemobjCreate(4096)));
+}
+
+#[test]
+fn copy_tail_is_planned_for_non_page_aligned_initfs() {
     let image = initfs_with(&child_elf(false, true));
     let initfs = Initfs::parse(&image).unwrap();
     let mut mock = Mock::default();
-    let error = spawn_with(&initfs, "/child", &options(&[], &[]), &mut mock).unwrap_err();
-    assert_eq!(error, SpawnError::BadElf(ElfError::FileTailNotPageAligned));
-    assert!(mock.calls().is_empty());
+    let child = spawn_with(&initfs, "/child", &options(&[], &[]), &mut mock).unwrap();
+    assert_eq!(child, CHILD);
+    // The partial file page is copied through a scratch memory object, exactly as the kernel
+    // `Copy` rule does for a file-backed ET_EXEC.
+    assert!(
+        mock.calls()
+            .iter()
+            .any(|call| matches!(call, Call::MemobjCreate(_)))
+    );
 }
 
 #[test]
@@ -1180,6 +1467,276 @@ fn image_spawn_rejects_an_oversized_image() {
     assert!(mock.calls().is_empty());
 }
 
+/// A mock whose `SELF_PROC` scratch mapping is real memory the direct reader can fill.
+fn object_mock() -> Mock {
+    Mock {
+        real_self_map: true,
+        scratch: RefCell::new(Vec::with_capacity(2 * STACK_SIZE)),
+        ..Mock::default()
+    }
+}
+
+/// A reader that hands `image` out in whatever pieces the loader asks for.
+fn elf_reader(image: &[u8]) -> impl FnMut(&mut [u8]) -> Result<usize, Errno> + '_ {
+    let mut offset = 0usize;
+    move |buffer| {
+        let take = (image.len() - offset).min(buffer.len());
+        buffer[..take].copy_from_slice(&image[offset..offset + take]);
+        offset += take;
+        Ok(take)
+    }
+}
+
+#[test]
+fn an_object_image_is_not_staged_through_a_second_full_copy() {
+    let image = child_elf(false, false);
+    let mut mock = object_mock();
+    let child = spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&["/child"], &[]),
+        b"/",
+        &[],
+        None,
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    let image_copy_bytes: usize = calls
+        .iter()
+        .take_while(|call| !matches!(call, Call::ProcCreate))
+        .map(|call| match call {
+            Call::WriteParentMem { len, .. } | Call::CopyMapping { len, .. } => *len,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(
+        image_copy_bytes, 0,
+        "the file bytes must reach the memory object without a whole-image staging copy: {calls:?}"
+    );
+    assert_eq!(calls.first(), Some(&Call::MemobjCreate(4096)));
+}
+
+#[test]
+fn an_object_image_read_failure_closes_the_object_without_a_child() {
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        4096,
+        |_buffer| Err(Errno::EIO),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EIO));
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleClose(MEMOBJ.0)), "{calls:?}");
+    assert!(!calls.iter().any(|call| matches!(call, Call::ProcCreate)));
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Unmap { proc, .. } if *proc == Handle::SELF_PROC.0
+    )));
+}
+
+#[test]
+fn a_truncated_object_image_fails_closed() {
+    let mut reads = 0usize;
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        4096,
+        |buffer| {
+            reads += 1;
+            if reads == 1 {
+                buffer[..100].fill(0x7F);
+                Ok(100)
+            } else {
+                Ok(0)
+            }
+        },
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EIO));
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleClose(MEMOBJ.0)), "{calls:?}");
+    assert!(!calls.iter().any(|call| matches!(call, Call::ProcCreate)));
+}
+
+#[test]
+fn an_object_image_over_the_bound_is_rejected_before_any_object() {
+    let mut mock = object_mock();
+    let error = spawn_object_image_with(
+        MAX_FILE_IMAGE + 1,
+        |_buffer| Ok(0),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        None,
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::TooLarge);
+    assert!(mock.calls().is_empty());
+}
+
+#[test]
+fn an_object_image_applies_credentials_with_the_same_open_handle() {
+    let image = child_elf(true, false);
+    let interpreter = interp_elf();
+    let mut mock = object_mock();
+    let child = spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |path| {
+            assert_eq!(path, "/lib/ld.so");
+            Ok(interpreter.clone())
+        },
+        "/child",
+        &options(&["/child"], &[]),
+        b"/",
+        &[],
+        Some((FILE, false)),
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, Call::ExecCred { .. }))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+    assert!(calls.contains(&Call::ExecCred {
+        proc: CHILD.0,
+        file: FILE.0,
+        nosuid: false,
+        image: MEMOBJ.0,
+        interp: MEMOBJ.0,
+    }));
+    let exec = calls
+        .iter()
+        .position(|call| matches!(call, Call::ExecCred { .. }))
+        .unwrap();
+    let thread = calls
+        .iter()
+        .position(|call| matches!(call, Call::ThreadCreate { .. }))
+        .unwrap();
+    assert!(exec < thread, "credentials must precede the first thread");
+}
+
+#[test]
+fn a_file_image_spawn_carries_cwd_fdmap_and_exec_credential() {
+    let image = child_elf(false, false);
+    let mut mock = object_mock();
+    let child = spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&["/child"], &[]),
+        b"/home/raven",
+        &[SpawnFd {
+            fd: 1,
+            handle: FILE.0,
+            kind: 3,
+            status: 1,
+            event: 0,
+        }],
+        Some((FILE, false)),
+        &mut mock,
+    )
+    .unwrap();
+    assert_eq!(child, CHILD);
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::HandleTransfer {
+        dest: CHILD.0,
+        source: FILE.0,
+    }));
+    let exec = calls
+        .iter()
+        .position(|call| matches!(call, Call::ExecCred { .. }))
+        .expect("the opened image is the exec credential source");
+    assert_eq!(
+        calls[exec],
+        Call::ExecCred {
+            proc: CHILD.0,
+            file: FILE.0,
+            nosuid: false,
+            image: MEMOBJ.0,
+            interp: Handle::NONE.0,
+        }
+    );
+    let thread = calls
+        .iter()
+        .position(|call| matches!(call, Call::ThreadCreate { .. }))
+        .expect("first thread");
+    assert!(exec < thread, "credentials must precede the first thread");
+    let stack = mock.image.borrow();
+    assert!(
+        stack
+            .windows(b"/home/raven".len())
+            .any(|word| word == b"/home/raven"),
+        "the child cwd must reach the stack image"
+    );
+}
+
+#[test]
+fn an_object_image_keeps_the_copy_tail_and_bss_zero_pages() {
+    let image = child_elf(false, true);
+    let mut mock = object_mock();
+    spawn_object_image_with(
+        image.len(),
+        elf_reader(&image),
+        |_| Err(SpawnError::NotFound),
+        "/child",
+        &options(&[], &[]),
+        b"/",
+        &[],
+        None,
+        &mut mock,
+    )
+    .unwrap();
+    let calls = mock.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, Call::CopyMapping { len: 0x800, .. })),
+        "the partial file page keeps its CopyTail fill: {calls:?}"
+    );
+    // The rest of the tail page stays zero because it comes from a fresh, zero-filled object;
+    // only the file bytes are copied into it.
+    assert!(
+        calls.iter().any(|call| matches!(
+            call,
+            Call::Map {
+                proc,
+                memobj,
+                len: 0x1000,
+                ..
+            } if *proc == CHILD.0 && *memobj == MEMOBJ.0
+        )),
+        "the BSS part of the tail page keeps its zero mapping: {calls:?}"
+    );
+}
+
 #[test]
 fn exec_spawn_applies_credentials_before_the_first_thread() {
     let elf = child_elf(false, false);
@@ -1205,6 +1762,8 @@ fn exec_spawn_applies_credentials_before_the_first_thread() {
             proc: CHILD.0,
             file: FILE.0,
             nosuid: false,
+            image: MEMOBJ.0,
+            interp: Handle::NONE.0,
         }
     );
     let stack_image = calls
@@ -1353,4 +1912,221 @@ fn a_short_read_is_an_io_error() {
     });
     assert!(matches!(result, Err(SpawnError::Sys(Errno::EIO))));
     assert_eq!(calls, 2);
+}
+
+/// CONTRACTS C8: `_start` receives `sp0` in `rdi` (x86-64), `x0` (aarch64) or `a0` (riscv64).
+///
+/// The trampoline may copy the argument register into the stack register and align that stack
+/// register before the Rust entry, but it must not write the argument register. If it derives
+/// `sp0` from `rsp`/`sp` instead, it overwrites the C8 carrier and `__raven_start` receives a
+/// value the kernel did not put there. This asserts the real trampoline source, the same way the
+/// C4 kernel-entry conformance test pins its `rdi`. A runtime comparison of the two registers
+/// cannot catch this, because the kernel sets both to `sp0`.
+#[test]
+fn c8_start_keeps_the_argument_register() {
+    let source = include_str!("../../../userland/rt/src/entry.rs");
+    for (arch, branch, carrier, writes) in [
+        (
+            "x86_64",
+            "call __raven_start",
+            "mov %rdi, %rsp",
+            &["mov %rsp, %rdi", "mov %esp, %edi"][..],
+        ),
+        (
+            "aarch64",
+            "bl __raven_start",
+            "mov sp, x0",
+            &["mov x0, sp", "and x0, x0"][..],
+        ),
+        (
+            "riscv64",
+            "call __raven_start",
+            "mv sp, a0",
+            &["mv a0, sp"][..],
+        ),
+    ] {
+        let trampoline = start_trampoline(source, arch, branch);
+        for write in writes {
+            assert!(
+                !trampoline.contains(write),
+                "C8: the {arch} `_start` must pass the argument register through to \
+                 __raven_start, but it writes it: {write:?} in {trampoline}"
+            );
+        }
+        assert!(
+            trampoline.contains(carrier),
+            "C8: the {arch} `_start` must load the stack register from the argument register \
+             with {carrier:?}, got: {trampoline}"
+        );
+    }
+}
+
+fn start_trampoline<'a>(source: &'a str, arch: &str, branch: &str) -> &'a str {
+    let marker = format!("target_arch = \"{arch}\"");
+    let guard = source.find(&marker).expect("architecture asm block");
+    let start = source[guard..]
+        .find("\"_start:\"")
+        .map(|at| guard + at)
+        .expect("`_start` label");
+    let end = source[start..]
+        .find(branch)
+        .map(|at| start + at)
+        .expect("__raven_start call");
+    &source[start..end]
+}
+
+#[test]
+fn spawn_pie_and_interp_are_randomized() {
+    let mut main = child_elf(true, false);
+    put_u16(&mut main, 16, 3);
+    let interpreter = interp_elf();
+    let mut pies = Vec::new();
+    let mut interps = Vec::new();
+    for seed in 1..=4u8 {
+        let mut mock = Mock {
+            vary_entropy: true,
+            entropy: RefCell::new(seed.wrapping_mul(7)),
+            ..Mock::default()
+        };
+        spawn_image_with_interp(
+            &main,
+            Some(&interpreter),
+            "/child",
+            &options(&[], &[]),
+            &mut mock,
+        )
+        .unwrap();
+        let calls = mock.calls();
+        let pie = calls.iter().find_map(|call| match call {
+            Call::Map { proc, addr, .. }
+                if *proc == CHILD.0
+                    && *addr as u64 >= MAIN_PIE_BASE
+                    && *addr as u64 - MAIN_PIE_BASE < PIE_WINDOW =>
+            {
+                Some(*addr as u64)
+            }
+            _ => None,
+        });
+        let interp = calls.iter().find_map(|call| match call {
+            Call::Map { proc, addr, .. }
+                if *proc == CHILD.0
+                    && *addr as u64 >= INTERP_BASE
+                    && *addr as u64 - INTERP_BASE < INTERP_WINDOW =>
+            {
+                Some(*addr as u64)
+            }
+            _ => None,
+        });
+        pies.push(pie.expect("the PIE main image is mapped in its window"));
+        interps.push(interp.expect("the interpreter is mapped in its window"));
+    }
+    for base in pies.iter().chain(interps.iter()) {
+        assert!(base.is_multiple_of(PAGE), "base {base:#x} is page aligned");
+    }
+    assert!(distinct(&pies) >= 2, "PIE bases vary: {pies:?}");
+    assert!(
+        distinct(&interps) >= 2,
+        "interpreter bases vary: {interps:?}"
+    );
+
+    let fixed = child_elf(false, false);
+    let mut mock = Mock {
+        vary_entropy: true,
+        ..Mock::default()
+    };
+    spawn_image_with(&fixed, "/child", &options(&[], &[]), &mut mock).unwrap();
+    assert!(
+        mock.calls().iter().any(|call| matches!(
+            call,
+            Call::Map { proc, addr, .. } if *proc == CHILD.0 && *addr == 0x0040_0000
+        )),
+        "a non-PIE image stays at its linked address"
+    );
+}
+
+#[test]
+fn spawn_stack_is_randomized() {
+    let mut main = child_elf(true, false);
+    put_u16(&mut main, 16, 3);
+    let interpreter = interp_elf();
+    let mut stacks = Vec::new();
+    for seed in 1..=4u8 {
+        let mut mock = Mock {
+            vary_entropy: true,
+            entropy: RefCell::new(seed.wrapping_mul(11)),
+            ..Mock::default()
+        };
+        spawn_image_with_interp(
+            &main,
+            Some(&interpreter),
+            "/child",
+            &options(&[], &[]),
+            &mut mock,
+        )
+        .unwrap();
+        let base = mock.calls().iter().find_map(|call| match call {
+            Call::Map {
+                proc, len, addr, ..
+            } if *proc == CHILD.0 && *len == STACK_SIZE => Some(*addr as u64),
+            _ => None,
+        });
+        stacks.push(base.expect("the child stack is mapped"));
+    }
+    let size = STACK_SIZE as u64;
+    let lowest = USER_END - size - (STACK_WINDOW - PAGE);
+    for base in &stacks {
+        assert!(
+            base.is_multiple_of(PAGE),
+            "stack base {base:#x} is page aligned"
+        );
+        assert!(*base >= lowest && *base <= USER_END - size);
+    }
+    assert!(distinct(&stacks) >= 2, "stack bases vary: {stacks:?}");
+}
+
+#[test]
+fn spawn_fails_closed_without_entropy() {
+    let mut main = child_elf(true, false);
+    put_u16(&mut main, 16, 3);
+    let interpreter = interp_elf();
+    let mut mock = Mock {
+        fail_entropy: true,
+        ..Mock::default()
+    };
+    let error = spawn_image_with_interp(
+        &main,
+        Some(&interpreter),
+        "/child",
+        &options(&[], &[]),
+        &mut mock,
+    )
+    .unwrap_err();
+    assert_eq!(error, SpawnError::Sys(Errno::EAGAIN));
+    assert!(
+        mock.calls().is_empty(),
+        "no process is created without qualified entropy"
+    );
+}
+
+#[test]
+fn zero_canary_is_rejected() {
+    assert_eq!(
+        nonzero_seed([0u8; RANDOM_LEN]),
+        Err(SpawnError::Sys(Errno::EAGAIN)),
+        "an all-zero AT_RANDOM is not a guard seed"
+    );
+    assert!(
+        nonzero_seed([7u8; RANDOM_LEN]).is_ok(),
+        "a qualified seed is accepted"
+    );
+}
+
+fn distinct(values: &[u64]) -> usize {
+    let mut unique = Vec::new();
+    for value in values {
+        if !unique.contains(value) {
+            unique.push(*value);
+        }
+    }
+    unique.len()
 }

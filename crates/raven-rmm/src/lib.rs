@@ -15,6 +15,8 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod arch;
 pub mod page;
 
@@ -23,7 +25,8 @@ pub use arch::x86_64::{
     PHYS_ADDR_MASK, entry_address, entry_flags, is_canonical,
 };
 pub use page::{
-    Aarch64Encoding, Encoding, Entry, Mapper, PageFlags, PageSize, PageTable, X86_64Encoding,
+    Aarch64Encoding, Encoding, Entry, FreshMap, Mapper, MappingStats, PageFlags, PageList,
+    PageSize, PageTable, Publications, UnmapRange, X86_64Encoding, mapping_stats,
 };
 
 use core::fmt;
@@ -139,6 +142,22 @@ pub trait PhysMemory {
 pub trait TlbFlusher {
     /// Invalidate one virtual page.
     fn flush(&mut self, virt: VirtAddr);
+
+    /// Invalidate `len` bytes starting at `start`.
+    ///
+    /// The default keeps the per-page fallback for backends that cannot prove a range flush is
+    /// safe. An implementation with a range instruction overrides this so a batch pays one
+    /// invalidation sequence instead of one per leaf (FreeBSD `pmap_invalidate_range`).
+    fn flush_range(&mut self, start: VirtAddr, len: u64) {
+        let end = start.data().saturating_add(len);
+        let mut address = start.data() & !(crate::PAGE_SIZE - 1);
+        while address < end {
+            if let Some(virt) = VirtAddr::new_raw(address) {
+                self.flush(virt);
+            }
+            address = address.saturating_add(crate::PAGE_SIZE);
+        }
+    }
 
     /// Invalidate the whole TLB.
     fn flush_all(&mut self);

@@ -27,20 +27,40 @@ fn malformed_names_are_rejected() {
 }
 
 #[test]
-fn flags_and_attributes_are_bounded() {
+fn flags_are_bounded_to_nonblock() {
+    assert_eq!(O_NONBLOCK, 0x4);
     assert!(validate_flags(0).is_ok());
     assert!(validate_flags(O_NONBLOCK).is_ok());
     assert_eq!(validate_flags(1), Err(EINVAL));
-
-    assert!(validate_attr(0, 0, 0).is_ok());
-    assert!(validate_attr(10, 8192, 3).is_ok());
-    assert_eq!(validate_attr(-1, 8192, 0), Err(EINVAL));
-    assert_eq!(validate_attr(10, -1, 0), Err(EINVAL));
-    assert_eq!(validate_attr(10, 8192, -1), Err(EINVAL));
+    assert_eq!(validate_flags(O_NONBLOCK | 2), Err(EINVAL));
 }
 
 #[test]
-fn no_queue_service_is_advertised() {
-    assert_eq!(unsupported(), crate::consts::ENOSYS);
-    assert_eq!(queue_descriptor_error(), crate::consts::EBADF);
+fn creation_attributes_use_the_donor_bounds() {
+    assert!(validate_create_attr(1, 1).is_ok());
+    assert!(validate_create_attr(DEFAULT_MAXMSG, DEFAULT_MSGSIZE).is_ok());
+    assert!(validate_create_attr(MQ_MAXMSG, MQ_MSGSIZE).is_ok());
+    assert_eq!(validate_create_attr(0, 64), Err(EINVAL));
+    assert_eq!(validate_create_attr(-1, 64), Err(EINVAL));
+    assert_eq!(validate_create_attr(MQ_MAXMSG + 1, 64), Err(EINVAL));
+    assert_eq!(validate_create_attr(4, 0), Err(EINVAL));
+    assert_eq!(validate_create_attr(4, -1), Err(EINVAL));
+    assert_eq!(validate_create_attr(4, MQ_MSGSIZE + 1), Err(EINVAL));
+}
+
+#[test]
+fn send_checks_priority_before_size() {
+    assert!(validate_send(0, 8, 8).is_ok());
+    assert!(validate_send(MQ_PRIO_MAX - 1, 0, 8).is_ok());
+    assert_eq!(validate_send(MQ_PRIO_MAX, 8, 8), Err(EINVAL));
+    assert_eq!(validate_send(MQ_PRIO_MAX, 9, 8), Err(EINVAL));
+    assert_eq!(validate_send(1, 9, 8), Err(EMSGSIZE));
+}
+
+#[test]
+fn receive_needs_a_full_message_buffer() {
+    assert!(validate_receive_length(8, 8).is_ok());
+    assert!(validate_receive_length(9, 8).is_ok());
+    assert_eq!(validate_receive_length(7, 8), Err(EMSGSIZE));
+    assert_eq!(validate_receive_length(0, 1), Err(EMSGSIZE));
 }

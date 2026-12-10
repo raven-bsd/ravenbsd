@@ -7,8 +7,11 @@
 //! the global frame allocator. Each `UserAddressSpace` owns one `AddressSpace` (the page-table
 //! root) plus the memory-object mappings that keep shared or private object frames alive.
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
@@ -23,11 +26,15 @@ use raven_rmm::page::{NO_EXECUTE, PRESENT};
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
 
+use crate::initfs;
+use crate::kdebug;
 use crate::memory::aslr;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
+use crate::memory::program_break::{BreakAction, BreakChange};
 use crate::process::handle::MemObject;
+use spin::Mutex;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
 #[derive(Clone)]
@@ -96,6 +103,58 @@ pub enum FaultError {
     Pager(PagerFault),
 }
 
+/// One writable pager alias made read-only while its cross-CPU invalidation is unconfirmed.
+///
+/// The entry lives in the owning address space until a successful flush covers it; a confirmed
+/// entry drops the pager's alias count. An entry that is still here keeps its page dirty, so a
+/// stale writable translation cannot be certified clean.
+struct PagerRevocation {
+    id: u64,
+    object: Arc<MemObject>,
+    page: u64,
+    address: u64,
+}
+
+/// The outstanding pager write revocations of one address space.
+///
+/// Kept outside [`UserAddressSpace`] so the `Process` value stays inside its syscall-entry stack
+/// budget; the page-table root identifies the owner for the lifetime of the address space.
+struct PagerRevocations {
+    root: u64,
+    entries: Vec<PagerRevocation>,
+    /// Monotonic id of the next entry; a flush settles exactly the ids it observed, never one
+    /// that a later store re-armed while the flush was in flight.
+    next_id: u64,
+}
+
+static PAGER_REVOCATIONS: Mutex<Vec<PagerRevocations>> = Mutex::new(Vec::new());
+
+impl PagerRevocations {
+    fn new(root: u64) -> Self {
+        Self {
+            root,
+            entries: Vec::new(),
+            next_id: 1,
+        }
+    }
+}
+
+/// Dirty or writing pager pages that must be written back, the virtual range whose revoked write
+/// access needs a TLB flush, and the revocations that this flush covers (`(id, address)`).
+type PagerWriteback = (
+    Vec<(Arc<MemObject>, u64)>,
+    Option<(u64, u64)>,
+    Vec<(u64, u64)>,
+);
+
+/// Pages one bounded writeback batch may contain.
+///
+/// FreeBSD `vm_object_page_clean_flush` walks a resident-page cluster bounded by
+/// `BLIST_MAX_ALLOC` (`sys/sys/blist.h`: `sizeof(u_daddr_t) * 8`, 64 on 64-bit); the batch is the
+/// unit that owns one dirty-generation observation. Raven keeps the bound even though its pager
+/// wire contract carries one page per `PageOut` packet.
+pub(crate) const PAGER_CLEAN_BATCH: usize = 64;
+
 /// The token `process::handle_page_fault` consumes after releasing the address-space lock.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub struct PagerFault {
@@ -127,6 +186,12 @@ struct DmaMapping {
     len: u64,
     offset: u64,
     buffer: Arc<crate::driver::DmaBuffer>,
+}
+
+impl DmaMapping {
+    fn contains(&self, address: u64) -> bool {
+        address >= self.start && address < self.start.saturating_add(self.len)
+    }
 }
 
 /// Reserved virtual window for kernel-owned IPC capture buffers.
@@ -176,27 +241,72 @@ pub struct UserAddressSpace {
 pub struct UnmapDeferred {
     start: u64,
     len: u64,
+    root: u64,
     frames: Vec<u64>,
+}
+
+/// Frames whose cross-CPU revocation was never confirmed.
+///
+/// A failed shootdown means the local and remote TLBs may still translate the range, so the
+/// frames must not return to the allocator. They stay here for the lifetime of the kernel and
+/// are exposed through [`quarantined_frames`] and [`quarantined_ranges`]; this is a deliberate
+/// fail-stop for the affected frames, not a retry counter. No policy can prove the stale entry
+/// is gone without a successful invalidation of the same range.
+static QUARANTINE: spin::Mutex<Vec<u64>> = spin::Mutex::new(Vec::new());
+static QUARANTINED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static QUARANTINED_RANGES: AtomicU64 = AtomicU64::new(0);
+
+/// Number of frames retained because a revocation was unconfirmed.
+pub fn quarantined_frames() -> u64 {
+    QUARANTINED_FRAMES.load(Ordering::Acquire)
+}
+
+/// Number of unmaps that ended in quarantine.
+pub fn quarantined_ranges() -> u64 {
+    QUARANTINED_RANGES.load(Ordering::Acquire)
+}
+
+fn quarantine(frames: Vec<u64>) {
+    if frames.is_empty() {
+        return;
+    }
+    let count = frames.len() as u64;
+    QUARANTINE.lock().extend(frames);
+    QUARANTINED_FRAMES.fetch_add(count, Ordering::AcqRel);
+    QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
 }
 
 impl UnmapDeferred {
     /// Flush every remote TLB, then recycle the frames that were owned by the mapping.
     ///
-    /// Returns false when a remote CPU timed out; in that case the frames are deliberately
-    /// leaked rather than recycled under a potentially stale translation.
+    /// Returns false when the invalidation was not confirmed; the frames are then quarantined
+    /// rather than recycled under a possibly stale translation, and the caller must report the
+    /// failure. Release happens only after the acknowledgement of the exact target set whose TLB
+    /// could hold the range.
     pub fn finish(self) -> bool {
-        let flushed = crate::sched::smp::shootdown::flush_range(self.start, self.len);
-        if flushed {
-            for physical in self.frames {
-                let physical = frame::PhysAddr(physical);
-                if frame::is_shared(physical) {
-                    frame::release_shared(physical);
-                } else {
-                    let _ = frame::free_frame(physical);
+        let Self {
+            start,
+            len,
+            root,
+            frames,
+        } = self;
+        let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
+        match crate::memory::protect_complete::unmap_disposition(completed) {
+            crate::memory::protect_complete::FrameDisposition::Release => {
+                for physical in frames {
+                    let physical = frame::PhysAddr(physical);
+                    if frame::is_shared(physical) {
+                        frame::release_shared(physical);
+                    } else if !frame::defer_pinned_free(physical.0) {
+                        let _ = frame::free_frame(physical);
+                    }
                 }
             }
+            crate::memory::protect_complete::FrameDisposition::Quarantine => {
+                quarantine(frames);
+            }
         }
-        flushed
+        completed
     }
 }
 
@@ -204,12 +314,19 @@ impl UnmapDeferred {
 pub struct ProtectDeferred {
     start: u64,
     len: u64,
+    root: u64,
 }
 
 impl ProtectDeferred {
     /// Flush the range after the caller releases the address-space mutex.
-    pub fn finish(self) {
-        let _ = crate::sched::smp::shootdown::flush_range(self.start, self.len);
+    ///
+    /// Returns the public result for the architecture completion. The page tables and the VMA
+    /// tree already hold the new protection; a failed completion is reported, not hidden and not
+    /// rolled back, because undoing it would need a second shootdown that can fail the same way.
+    pub fn finish(self) -> Result<(), Errno> {
+        let completed =
+            crate::sched::smp::shootdown::flush_range_for_root(self.root, self.start, self.len);
+        crate::memory::protect_complete::protect_result(completed)
     }
 }
 
@@ -219,6 +336,34 @@ impl From<Errno> for FaultError {
         FaultError::Errno(error)
     }
 }
+
+/// True when the S928 frame-identity hold diagnostics are enabled.
+///
+/// The first call parses the command line once; every later hold path pays one cached atomic
+/// load, so the diagnostic never adds a command-line scan to pin or share transitions.
+pub(crate) fn trace_s928() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s928-pincheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// Pages per initfs mapping batch. Mirrors the heap batch so a bounded transaction installs and
+/// publishes contiguous fresh leaves without one invalidation sequence per page.
+const INITFS_BATCH_PAGES: usize = 64;
+
+/// Pages per anonymous mapping batch. Matches the heap and initfs bound so one allocator lock
+/// window and one leaf publication cover at most 64 fresh pages (FreeBSD `pmap_qenter` batching;
+/// NetBSD `uvm_pagealloc` batching).
+const ANON_BATCH_PAGES: usize = 64;
 
 impl UserAddressSpace {
     /// Wrap a fresh page-table root with an empty VMA tree.
@@ -285,6 +430,26 @@ impl UserAddressSpace {
     /// Mutable VMA view.
     pub fn vmas_mut(&mut self) -> &mut Vmas {
         &mut self.vmas
+    }
+
+    /// Backing `MemObject` id and byte offset for `address`, if a memory-object mapping covers it.
+    ///
+    /// The executable-image authority uses this to prove that a VMA belongs to the object the
+    /// caller presented; `None` covers anonymous, initfs, MMIO and DMA mappings, which are not
+    /// attributable to a caller-supplied image object.
+    pub fn object_at(&self, address: u64) -> Option<(u64, u64)> {
+        self.objects.iter().find_map(|mapping| {
+            let end = mapping.start.checked_add(mapping.len)?;
+            if address < mapping.start || address >= end {
+                return None;
+            }
+            Some((
+                mapping.object.id(),
+                mapping
+                    .offset
+                    .saturating_add(address.saturating_sub(mapping.start)),
+            ))
+        })
     }
 
     /// True when every page of `start..start + len` is a `PROT_NONE` reservation.
@@ -387,92 +552,275 @@ impl UserAddressSpace {
     }
 
     /// Map a zero-filled anonymous range. The range must already be free.
+    ///
+    /// Fresh read/write pages are allocated, zeroed and installed in bounded
+    /// [`ANON_BATCH_PAGES`] transactions: one allocator lock window and one range publication per
+    /// batch, with the whole range rolled back if any batch fails. A `PROT_NONE` reservation keeps
+    /// the per-page path because its user-seeded leaf is narrowed after installation.
     pub fn map_anonymous(&mut self, vaddr: u64, len: u64, prot: u8) -> Result<(), Errno> {
         self.vmas
             .insert(vaddr, len, prot, Backing::Anonymous)
             .map_err(vma_errno)?;
         let pages = pages_in(len)?;
         let flags = leaf_flags(prot, prot & (prot::WRITE as u8) != 0);
+        let trace = trace_s915();
+        let free_before = if trace { frame::stats().free_bytes } else { 0 };
         let mut mapped = 0u64;
+        let mut allocated = 0u64;
+        let mut alloc_batches = 0u64;
+        let mut leaf_batches = 0u64;
+        let mut freed = 0u64;
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
-            let mut page = 0u64;
-            while page < pages {
+            while mapped < pages {
+                let remaining = pages.saturating_sub(mapped);
                 let Some(virt) =
-                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                    VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
                 else {
                     failure = Some(Errno::EINVAL);
                     break;
                 };
-                let Some(physical) = frame::alloc_zeroed_frame() else {
+                if prot == 0 {
+                    // A `PROT_NONE` reservation seeds a user-owned leaf and is narrowed to a
+                    // supervisor leaf afterwards, which is two publishes per page and cannot use
+                    // the fresh batch. The stack-guard reservations keep this path.
+                    let Some(physical) = frame::alloc_zeroed_frame() else {
+                        failure = Some(Errno::ENOMEM);
+                        break;
+                    };
+                    allocated = allocated.saturating_add(1);
+                    alloc_batches = alloc_batches.saturating_add(1);
+                    match map_user_page(&mut mapper, virt, PhysAddr(physical.0), prot, flags) {
+                        Ok(()) => {
+                            mapped = mapped.saturating_add(1);
+                            leaf_batches = leaf_batches.saturating_add(1);
+                        }
+                        Err(error) => {
+                            if frame::free_frame(physical).is_ok() {
+                                freed = freed.saturating_add(1);
+                            }
+                            failure = Some(map_errno(error));
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                let Ok(count) = usize::try_from(remaining.min(ANON_BATCH_PAGES as u64)) else {
                     failure = Some(Errno::ENOMEM);
                     break;
                 };
-                match map_user_page(&mut mapper, virt, PhysAddr(physical.0), prot, flags) {
-                    Ok(()) => mapped = mapped.saturating_add(1),
+                let mut frames = [frame::PhysAddr(0); ANON_BATCH_PAGES];
+                let Some(batch) = frames.get_mut(..count) else {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                };
+                // One allocator lock window and one zeroing pass per bounded batch; a short batch
+                // is an exhausted pool, so the next iteration reports it. The leaves are fresh
+                // and unpublished, so one `map_fresh_pages` transaction installs them and
+                // publishes a single range invalidation (FreeBSD `pmap_qenter`).
+                let count = frame::alloc_zeroed_batch(batch);
+                if count == 0 {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                }
+                allocated = allocated.saturating_add(count as u64);
+                alloc_batches = alloc_batches.saturating_add(1);
+                let Some(allocated_frames) = frames.get(..count) else {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                };
+                let mut mapped_frames = [PhysAddr(0); ANON_BATCH_PAGES];
+                for (slot, physical) in mapped_frames.iter_mut().zip(allocated_frames.iter()) {
+                    *slot = PhysAddr(physical.0);
+                }
+                let Some(batch) = mapped_frames.get(..count) else {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                };
+                match mapper.map_fresh_pages(virt, batch, flags) {
+                    Ok(leaves) => {
+                        mapped = mapped.saturating_add(leaves);
+                        leaf_batches = leaf_batches.saturating_add(1);
+                    }
                     Err(error) => {
-                        let _ = frame::free_frame(physical);
+                        // The mapper removes its own partial transaction; the frames stay ours.
+                        freed = freed.saturating_add(frame::free_batch(allocated_frames) as u64);
                         failure = Some(map_errno(error));
                         break;
                     }
                 }
-                page = page.saturating_add(1);
             }
         } else {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            self.rollback_anonymous(vaddr, mapped);
+            freed = freed.saturating_add(self.rollback_anonymous(vaddr, mapped));
             let _ = self.vmas.remove(vaddr, len);
+            if trace {
+                let present = self.present_pages(vaddr, pages);
+                trace_s915_failed(S915Trace {
+                    len,
+                    pages,
+                    alloc_batches,
+                    leaf_batches,
+                    frames: mapped,
+                    allocated,
+                    freed,
+                    present,
+                    free_before,
+                });
+            }
             return Err(error);
+        }
+        if trace {
+            trace_s915_mapped(S915Trace {
+                len,
+                pages,
+                alloc_batches,
+                leaf_batches,
+                frames: mapped,
+                allocated,
+                freed,
+                present: 0,
+                free_before,
+            });
         }
         self.bump_generation();
         Ok(())
     }
 
-    /// Map a private copy-on-write view of initfs bytes at `offset`.
-    pub fn map_initfs(&mut self, vaddr: u64, len: u64, offset: u64, prot: u8) -> Result<(), Errno> {
-        let (base, image_len) = initfs_physical_range().ok_or(Errno::EINVAL)?;
-        let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
-        if end > image_len {
-            return Err(Errno::EINVAL);
+    /// Apply one validated process-break change to this address space.
+    ///
+    /// Growth maps fresh zero-filled writable pages through [`Self::map_anonymous`], which
+    /// releases every page it mapped and removes the VMA when allocation fails, so a failed
+    /// grow leaves the address space unchanged. A collision with any existing VMA is reported
+    /// as `ENOMEM`, the break contract's allocation failure (Illumos `as_map` and Linux
+    /// `do_brk` both fail that way). Shrink returns the deferred frame release the caller must
+    /// finish after dropping the address-space lock.
+    pub fn set_break(&mut self, change: BreakChange) -> Result<Option<UnmapDeferred>, Errno> {
+        match change.action() {
+            BreakAction::None => Ok(None),
+            BreakAction::Grow { start, len } => {
+                self.map_anonymous(start, len, (prot::READ | prot::WRITE) as u8)
+                    .map_err(|error| {
+                        if error == Errno::EEXIST {
+                            Errno::ENOMEM
+                        } else {
+                            error
+                        }
+                    })?;
+                Ok(None)
+            }
+            BreakAction::Shrink { start, len } => self.unmap(start, len).map(Some),
         }
+    }
+
+    /// Map a private copy-on-write view of initfs bytes at `offset`.
+    ///
+    /// The requested range must lie inside the verified boot witness. A fresh range is installed
+    /// in bounded 4 KiB batches, each published with one range invalidation; the batch is only for
+    /// previously unmapped leaves. `PROT_NONE` keeps the seeding path because its supervisor leaf
+    /// has to be narrowed after the user table exists.
+    pub fn map_initfs(
+        &mut self,
+        vaddr: u64,
+        len: u64,
+        offset: u64,
+        prot: u8,
+        max_prot: u8,
+    ) -> Result<(), Errno> {
+        let (base, _) = initfs_physical_range().ok_or(Errno::EINVAL)?;
+        // The verified witness is the mapping authority: refuse a range the strict boot parse did
+        // not cover so unverified bytes never reach a user address space.
+        initfs::verified_range(offset, len).ok_or(Errno::EINVAL)?;
         self.vmas
-            .insert(vaddr, len, prot, Backing::Initfs { offset })
+            .insert_with_max(vaddr, len, prot, max_prot, Backing::Initfs { offset })
             .map_err(vma_errno)?;
         let pages = pages_in(len)?;
         // Writable file pages start read-only; the first write fault copies the page.
         let flags = leaf_flags(prot, false);
         let mut mapped = 0u64;
+        let mut batches = 0u64;
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
-            let mut page = 0u64;
-            while page < pages {
-                let Some(virt) =
-                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
-                else {
-                    failure = Some(Errno::EINVAL);
-                    break;
-                };
-                let physical = base
-                    .checked_add(offset)
-                    .and_then(|value| value.checked_add(page.saturating_mul(PAGE_SIZE)))
-                    .ok_or(Errno::EINVAL);
-                let physical = match physical {
-                    Ok(physical) => physical,
-                    Err(error) => {
-                        failure = Some(error);
+            if prot == 0 {
+                // A `PROT_NONE` reservation seeds a user-owned leaf and narrows it afterwards,
+                // which is two publishes per page and cannot use the fresh batch.
+                while mapped < pages {
+                    let Some(virt) =
+                        VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
+                    else {
+                        failure = Some(Errno::EINVAL);
                         break;
-                    }
-                };
-                match map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags) {
-                    Ok(()) => mapped = mapped.saturating_add(1),
-                    Err(error) => {
-                        failure = Some(map_errno(error));
-                        break;
+                    };
+                    let physical = base
+                        .checked_add(offset)
+                        .and_then(|value| value.checked_add(mapped.saturating_mul(PAGE_SIZE)))
+                        .ok_or(Errno::EINVAL);
+                    let physical = match physical {
+                        Ok(physical) => physical,
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    };
+                    match map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags) {
+                        Ok(()) => {
+                            mapped = mapped.saturating_add(1);
+                            batches = batches.saturating_add(1);
+                        }
+                        Err(error) => {
+                            failure = Some(map_errno(error));
+                            break;
+                        }
                     }
                 }
-                page = page.saturating_add(1);
+            } else {
+                // Contiguous initfs bytes are fresh, unpublished leaves. Install at most
+                // `INITFS_BATCH_PAGES` per transaction and publish one range invalidation per
+                // batch, as `paging::heap_frames` does. Huge leaves are not used: a write fault
+                // splits the private COW copy with a single 4 KiB unmap.
+                while mapped < pages {
+                    let count =
+                        pages.saturating_sub(mapped).min(INITFS_BATCH_PAGES as u64) as usize;
+                    let mut frames = [PhysAddr(0); INITFS_BATCH_PAGES];
+                    let mut physical = base
+                        .checked_add(offset)
+                        .and_then(|value| value.checked_add(mapped.saturating_mul(PAGE_SIZE)));
+                    let mut valid = true;
+                    for slot in frames.iter_mut().take(count) {
+                        let Some(address) = physical else {
+                            valid = false;
+                            break;
+                        };
+                        *slot = PhysAddr(address);
+                        physical = address.checked_add(PAGE_SIZE);
+                    }
+                    if !valid {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    }
+                    let Some(virt) =
+                        VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
+                    else {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    };
+                    let Some(batch) = frames.get(..count) else {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    };
+                    match mapper.map_fresh_pages(virt, batch, flags) {
+                        Ok(leaves) => {
+                            mapped = mapped.saturating_add(leaves);
+                            batches = batches.saturating_add(1);
+                        }
+                        Err(error) => {
+                            failure = Some(map_errno(error));
+                            break;
+                        }
+                    }
+                }
             }
         } else {
             failure = Some(Errno::ENOMEM);
@@ -483,16 +831,19 @@ impl UserAddressSpace {
             return Err(error);
         }
         self.bump_generation();
+        kdebug!("initfs-map: offset={offset} len={len} leaves={mapped} batches={batches}");
         Ok(())
     }
 
     /// Map a memory object, shared or private copy-on-write.
+    #[allow(clippy::too_many_arguments)] // range, object offset, protection, ceiling, object, sharing
     pub fn map_memobj(
         &mut self,
         vaddr: u64,
         len: u64,
         offset: u64,
         prot: u8,
+        max_prot: u8,
         object: Arc<MemObject>,
         shared: bool,
     ) -> Result<(), Errno> {
@@ -502,11 +853,17 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         self.vmas
-            .insert(vaddr, len, prot, Backing::Anonymous)
+            .insert_with_max(vaddr, len, prot, max_prot, Backing::Anonymous)
             .map_err(vma_errno)?;
         let pages = pages_in(len)?;
         let writable = shared && prot & (prot::WRITE as u8) != 0;
         let flags = leaf_flags(prot, writable);
+        let mut writable_pages: Vec<u64> = Vec::new();
+        if writable {
+            writable_pages
+                .try_reserve(usize::try_from(pages).unwrap_or(0))
+                .map_err(|_| Errno::ENOMEM)?;
+        }
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
             let mut page = 0u64;
@@ -529,8 +886,12 @@ impl UserAddressSpace {
                 match map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags) {
                     Ok(()) => {
                         if writable {
-                            // C18: a shared writable mapping is conservatively dirty.
+                            // C18: a shared writable mapping is conservatively dirty. The alias
+                            // count keeps the page from being declared clean while this PTE can
+                            // still store without another dirty hook.
                             object.mark_dirty(object_page);
+                            object.writable_alias_mapped(object_page);
+                            writable_pages.push(object_page);
                         }
                     }
                     Err(error) => {
@@ -545,8 +906,12 @@ impl UserAddressSpace {
         }
         if let Some(error) = failure {
             // A pager object may have present pages after absent ones, so unmap every page in
-            // the attempted range instead of assuming a contiguous prefix was mapped.
+            // the attempted range instead of assuming a contiguous prefix was mapped. The
+            // aliases counted above disappear with those PTEs.
             self.rollback_foreign(vaddr, pages);
+            for object_page in writable_pages {
+                object.writable_alias_unmapped(object_page);
+            }
             let _ = self.vmas.remove(vaddr, len);
             return Err(error);
         }
@@ -558,6 +923,156 @@ impl UserAddressSpace {
             shared,
         });
         self.bump_generation();
+        Ok(())
+    }
+
+    /// Replace an existing image VMA with a kernel-owned private object.
+    ///
+    /// The caller has authenticated the bytes and owns `object`; the range must already be one
+    /// VMA of exactly `len` bytes. The target is threadless under the process state lock, so its
+    /// image pages have never been write-faulted and the old PTEs belong to the image object;
+    /// replacing them drops only the target's reference to frames the object still owns. The VMA
+    /// stays in place (same vaddr, length and protection) and the object side table now names the
+    /// private object, so a later alias of the original object cannot reach the sealed code or its
+    /// control data.
+    pub fn remap_image_private(
+        &mut self,
+        start: u64,
+        len: u64,
+        prot: u8,
+        object: Arc<MemObject>,
+    ) -> Result<ProtectDeferred, Errno> {
+        if overlaps_capture_window(start, len) {
+            return Err(Errno::EINVAL);
+        }
+        let vma = self.vmas.find(start).ok_or(Errno::ENOEXEC)?;
+        if vma.start() != start || vma.len() != len || vma.prot() != prot {
+            return Err(Errno::ENOEXEC);
+        }
+        if object.len() < len {
+            return Err(Errno::EINVAL);
+        }
+        let pages = pages_in(len)?;
+        let flags = leaf_flags(prot, false);
+        {
+            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+            let mut page = 0u64;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
+                    return Err(Errno::EINVAL);
+                };
+                let Some(physical) = object.frame_at(page) else {
+                    return Err(Errno::ENOMEM);
+                };
+                // The old executable page is read-only and the target has no thread, so its
+                // frame is owned by the image object, not by a private copy this space must free.
+                let _ = mapper.unmap(virt);
+                map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags)
+                    .map_err(map_errno)?;
+                page = page.saturating_add(1);
+            }
+        }
+        self.remove_object_range(start, len);
+        self.objects.push(ObjectMapping {
+            start,
+            len,
+            offset: 0,
+            object,
+            shared: false,
+        });
+        self.bump_generation();
+        Ok(ProtectDeferred {
+            start,
+            len,
+            root: self.root().0,
+        })
+    }
+
+    /// Read `out.len()` bytes at `address` from this address space's present pages.
+    ///
+    /// The credential constructor uses this to inspect the C8 start stack of a threadless child.
+    /// The range must be readable in a live VMA and every page must have a present PTE; a pager
+    /// page that has not been faulted is not readable here and yields `EFAULT`.
+    pub fn read_user(&mut self, address: u64, out: &mut [u8]) -> Result<(), Errno> {
+        let mut done = 0usize;
+        while done < out.len() {
+            let current = address
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EFAULT)?)
+                .ok_or(Errno::EFAULT)?;
+            let page = current & !(PAGE_SIZE - 1);
+            let inside = usize::try_from(current & (PAGE_SIZE - 1)).map_err(|_| Errno::EFAULT)?;
+            let chunk = out.len().saturating_sub(done).min(
+                usize::try_from(PAGE_SIZE)
+                    .map_err(|_| Errno::EFAULT)?
+                    .saturating_sub(inside),
+            );
+            let vma = self.vmas.find(current).ok_or(Errno::EFAULT)?;
+            if vma.prot() & (prot::READ as u8) == 0 {
+                return Err(Errno::EFAULT);
+            }
+            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+            let virt = VirtAddr::new(page).ok_or(Errno::EFAULT)?;
+            let (physical, _, _) = mapper.translate(virt).ok_or(Errno::EFAULT)?;
+            let source = frame::phys_to_virt(frame::PhysAddr(physical.0));
+            if source.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // SAFETY: `physical` is the present frame backing `page`, `inside + chunk` stays in
+            // that page, and `done + chunk` stays in `out`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.add(inside),
+                    out.as_mut_ptr().add(done),
+                    chunk,
+                );
+            }
+            done = done.saturating_add(chunk);
+        }
+        Ok(())
+    }
+
+    /// Write `data` at `address` into this address space's present pages.
+    ///
+    /// Used by the credential boundary to rewrite the start-stack auxv before the first thread
+    /// exists. The VMA must be writable; a private read-only PTE is written through its present
+    /// frame because a threadless target cannot have a copy-on-write copy yet.
+    pub fn write_user(&mut self, address: u64, data: &[u8]) -> Result<(), Errno> {
+        let mut done = 0usize;
+        while done < data.len() {
+            let current = address
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EFAULT)?)
+                .ok_or(Errno::EFAULT)?;
+            let page = current & !(PAGE_SIZE - 1);
+            let inside = usize::try_from(current & (PAGE_SIZE - 1)).map_err(|_| Errno::EFAULT)?;
+            let chunk = data.len().saturating_sub(done).min(
+                usize::try_from(PAGE_SIZE)
+                    .map_err(|_| Errno::EFAULT)?
+                    .saturating_sub(inside),
+            );
+            let vma = self.vmas.find(current).ok_or(Errno::EFAULT)?;
+            if vma.prot() & (prot::WRITE as u8) == 0 {
+                return Err(Errno::EFAULT);
+            }
+            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+            let virt = VirtAddr::new(page).ok_or(Errno::EFAULT)?;
+            let (physical, _, _) = mapper.translate(virt).ok_or(Errno::EFAULT)?;
+            let destination = frame::phys_to_virt(frame::PhysAddr(physical.0));
+            if destination.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // SAFETY: `physical` is the present frame backing `page`, `inside + chunk` stays in
+            // that page, and `done + chunk` stays in `data`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr().add(done),
+                    destination.add(inside),
+                    chunk,
+                );
+            }
+            done = done.saturating_add(chunk);
+        }
         Ok(())
     }
 
@@ -573,6 +1088,8 @@ impl UserAddressSpace {
         if self.vmas.len() != 1 || !self.objects.is_empty() {
             return Err(Errno::EINVAL);
         }
+        let trace = trace_s928();
+        let mut shared_pages = 0u64;
         // fork inherits the parent layout exactly; only exec draws a new one.
         self.mmap_base = source.mmap_base;
         self.stack_base = source.stack_base;
@@ -585,6 +1102,9 @@ impl UserAddressSpace {
             .iter()
             .map(|mapping| (mapping.start, mapping.len))
             .collect();
+        // The parent's root is the one whose remote translations the write-protect changes;
+        // capture it before the mapper borrows the address space.
+        let parent_root = source.root().0;
         // Install the object side table before mapping any page: a later failure drops this
         // address space and `free_user_frames` must be able to tell object-owned pages from
         // private copies even when only part of the clone was built.
@@ -620,7 +1140,7 @@ impl UserAddressSpace {
                 vma.backing()
             };
             self.vmas
-                .insert(vma.start(), vma.len(), vma.prot(), backing)
+                .insert_with_max(vma.start(), vma.len(), vma.prot(), vma.max_prot(), backing)
                 .map_err(vma_errno)?;
 
             let pages = pages_in(vma.len())?;
@@ -667,8 +1187,27 @@ impl UserAddressSpace {
                         .iter()
                         .find(|mapping| mapping.contains(address))
                         .is_some_and(|mapping| mapping.shared);
+                let pager_alias = if writable {
+                    objects
+                        .iter()
+                        .find(|mapping| {
+                            mapping.contains(address) && mapping.object.is_paged() && mapping.shared
+                        })
+                        .map(|mapping| {
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(address.saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            (Arc::clone(&mapping.object), object_page)
+                        })
+                } else {
+                    None
+                };
                 if private {
-                    frame::share_frame(frame::PhysAddr(physical.0));
+                    if !frame::share_frame(frame::PhysAddr(physical.0)) {
+                        return Err(Errno::EFAULT);
+                    }
+                    shared_pages = shared_pages.saturating_add(1);
                 }
                 if let Err(error) = map_user_page(
                     &mut child_mapper,
@@ -682,6 +1221,9 @@ impl UserAddressSpace {
                     }
                     return Err(map_errno(error));
                 }
+                if let Some((object, object_page)) = pager_alias {
+                    object.writable_alias_mapped(object_page);
+                }
                 if private && pte_flags.is_writable() {
                     if let Err(error) = parent_mapper.protect(virt, leaf_flags(vma.prot(), false)) {
                         return Err(map_errno(error));
@@ -691,7 +1233,11 @@ impl UserAddressSpace {
                 page = page.saturating_add(1);
             }
             if parent_changed {
-                let _ = crate::sched::smp::shootdown::flush_range(vma.start(), vma.len());
+                let _ = crate::sched::smp::shootdown::flush_range_for_root(
+                    parent_root,
+                    vma.start(),
+                    vma.len(),
+                );
             }
             self.inherit.push(InheritRange {
                 start: vma.start(),
@@ -701,6 +1247,14 @@ impl UserAddressSpace {
             });
         }
 
+        if trace && shared_pages > 0 {
+            crate::kprintln!(
+                "s928: fork shares={} share-releases=0 share-lookups={} share-compares=0 share-locks={}",
+                shared_pages,
+                shared_pages,
+                shared_pages
+            );
+        }
         self.bump_generation();
         Ok(())
     }
@@ -850,16 +1404,18 @@ impl UserAddressSpace {
         } else {
             PageFlags::user_ro()
         };
-        #[cfg(target_arch = "x86_64")]
         if non_cacheable {
-            flags = flags.union(PageFlags::mmio_attribute());
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            // aarch64 devices are not guaranteed to snoop the CPU cache and the ABI has no
-            // cache-maintenance syscall, so every DMA buffer is Normal-NC (MAIR attr2).
-            let _ = non_cacheable;
-            flags = flags.union(PageFlags::from_bits(raven_rmm::page::NON_CACHEABLE));
+            // x86-64 selects the device attributes; aarch64 selects Normal-NC (MAIR attr2).
+            // Without the flag the cached Normal-WB default stays, and the driver must bracket
+            // every transfer with `DMA_SYNC` (contract C22).
+            #[cfg(target_arch = "x86_64")]
+            {
+                flags = flags.union(PageFlags::mmio_attribute());
+            }
+            #[cfg(target_arch = "aarch64")]
+            {
+                flags = flags.union(PageFlags::from_bits(raven_rmm::page::NON_CACHEABLE));
+            }
         }
         let mut mapped = 0u64;
         let mut failure = None;
@@ -918,16 +1474,15 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
-        let mmio = self.mmio.clone();
-        let dma = self
-            .dma
-            .iter()
-            .map(|mapping| (mapping.start, mapping.len))
-            .collect::<Vec<_>>();
-        let mut to_free: Vec<u64> = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
+        // The completion list is the only page-proportional temporary: frames cannot be recycled
+        // before the deferred TLB acknowledgement. It grows with the pages that actually own a
+        // frame; it is not reserved for the requested page count.
+        let mut to_free: Vec<u64> = Vec::new();
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-            let mut owned = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
+            // First pass: prove every page is present or backed by an unfaulted pager page before
+            // changing any PTE. A rejected unmap therefore leaves the whole range untouched, as
+            // the previous owned-work list did, without allocating per page.
             let mut page = 0u64;
             while page < pages {
                 let Some(virt) =
@@ -935,50 +1490,94 @@ impl UserAddressSpace {
                 else {
                     return Err(Errno::EINVAL);
                 };
-                let Some((physical, _, _)) = mapper.translate(virt) else {
+                if mapper.translate(virt).is_none() {
                     // A pager-backed page that was never faulted has no PTE yet; it is still
                     // part of the VMA and must be dropped with the range (C18).
                     let pager_page = self
                         .objects
                         .iter()
                         .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    if pager_page {
-                        page = page.saturating_add(1);
-                        continue;
+                    if !pager_page {
+                        return Err(Errno::EINVAL);
                     }
+                }
+                page = page.saturating_add(1);
+            }
+            // Second pass: recompute the ownership of each present page and unmap it. Absent
+            // pages were proved pager-backed above, so they are skipped.
+            page = 0;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
                     return Err(Errno::EINVAL);
                 };
+                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                    page = page.saturating_add(1);
+                    continue;
+                };
                 let vma = self.vmas.find(virt.data()).ok_or(Errno::EINVAL)?;
-                let in_device_range = mmio.iter().any(|m| m.contains(virt.data()))
-                    || dma.iter().any(|(map_start, map_len)| {
-                        virt.data() >= *map_start
-                            && virt.data() < map_start.saturating_add(*map_len)
-                    });
+                let in_device_range = address_in_device_range(virt.data(), &self.mmio, &self.dma);
                 let private =
                     !in_device_range && private_frame(vma, &self.objects, virt.data(), physical.0);
                 let owns = private && page_owned(vma, &self.objects, virt.data(), physical.0);
                 let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
-                owned.push((virt, physical.0, owns || shared));
+                let pager_alias = if pte_flags.is_writable() {
+                    self.objects
+                        .iter()
+                        .find(|mapping| {
+                            mapping.contains(virt.data())
+                                && mapping.object.is_paged()
+                                && mapping.shared
+                        })
+                        .map(|mapping| {
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(virt.data().saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            (Arc::clone(&mapping.object), object_page)
+                        })
+                } else {
+                    None
+                };
+                mapper.unmap(virt).map_err(map_errno)?;
+                if let Some((object, object_page)) = pager_alias {
+                    object.writable_alias_unmapped(object_page);
+                }
+                if owns || shared {
+                    to_free.push(physical.0);
+                }
                 page = page.saturating_add(1);
             }
-            for (virt, physical, releasable) in owned {
-                mapper.unmap(virt).map_err(map_errno)?;
-                if releasable {
-                    to_free.push(physical);
-                }
-            }
         }
-        self.vmas.remove(start, len).map_err(vma_errno)?;
-        self.remove_object_range(start, len);
-        self.remove_inherit_range(start, len);
-        self.remove_mmio_range(start, len);
-        self.remove_dma_range(start, len);
+        let removed = self.vmas.remove(start, len).map_err(vma_errno)?;
+        let objects = self.remove_object_range(start, len);
+        let inherit = self.remove_inherit_range(start, len);
+        let mmio = self.remove_mmio_range(start, len);
+        let dma = self.remove_dma_range(start, len);
+        if trace_s906() {
+            crate::kprintln!(
+                "s906: unmap pages={pages} vma={removed} frames={} objects={} inherit={} mmio={} dma={}",
+                to_free.len(),
+                u8::from(objects),
+                u8::from(inherit),
+                u8::from(mmio),
+                u8::from(dma)
+            );
+        }
+        if trace_s931() {
+            crate::kprintln!(
+                "s931: unmap pages={pages} vma={removed} frames={} temp-vectors=1",
+                to_free.len()
+            );
+        }
         self.bump_generation();
         // The caller drops the address-space mutex before `finish`; waiting for a remote TLB
         // acknowledgement under that mutex can starve an aarch64 peer that is blocked on it.
         Ok(UnmapDeferred {
             start,
             len,
+            root: self.root().0,
             frames: to_free,
         })
     }
@@ -1009,10 +1608,20 @@ impl UserAddressSpace {
         if !self.vmas.is_fully_mapped(start, len) {
             return Err(Errno::ENOMEM);
         }
+        // The ceiling check runs before any page-table change: a denial must leave the whole
+        // mapping, including a partial or multi-VMA range, untouched (NetBSD
+        // `uvm_map_protect` first pass).
+        self.vmas
+            .check_protect(start, len, new_prot)
+            .map_err(vma_errno)?;
         let pages = pages_in(len)?;
+        let trace = trace_s931();
+        let mut find_probes = 0usize;
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-            let mut plans = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
+            // First pass: validate every page before changing any PTE, without planning a page
+            // vector. This is the NetBSD `uvm_map_protect` ceiling-first shape; the initfs and
+            // pager checks are Raven's page-level invariants.
             let mut page = 0u64;
             while page < pages {
                 let Some(virt) =
@@ -1030,44 +1639,115 @@ impl UserAddressSpace {
                 {
                     return Err(Errno::EACCES);
                 }
-                let Some((physical, _, _)) = mapper.translate(virt) else {
+                if mapper.translate(virt).is_none() {
                     let pager_page = self
                         .objects
                         .iter()
                         .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    if pager_page {
-                        page = page.saturating_add(1);
-                        continue;
+                    if !pager_page {
+                        return Err(Errno::ENOMEM);
                     }
-                    return Err(Errno::ENOMEM);
+                }
+                page = page.saturating_add(1);
+            }
+            // Second pass: apply one page at a time. Absent pager pages were proved above and are
+            // skipped; the VMA tree is changed after the page-table walk succeeds.
+            let mut page = 0u64;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
+                    return Err(Errno::EINVAL);
+                };
+                let vma = if trace {
+                    let (vma, examined) = self.vmas.find_examined(virt.data());
+                    find_probes = find_probes.saturating_add(examined);
+                    vma.ok_or(Errno::ENOMEM)?
+                } else {
+                    self.vmas.find(virt.data()).ok_or(Errno::ENOMEM)?
+                };
+                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                    page = page.saturating_add(1);
+                    continue;
                 };
                 let writable_now = new_prot & (prot::WRITE as u8) != 0
                     && private_frame(vma, &self.objects, virt.data(), physical.0)
                     && !frame::is_shared(frame::PhysAddr(physical.0));
-                plans.push((virt, leaf_flags(new_prot, writable_now)));
+                let flags = leaf_flags(new_prot, writable_now);
+                let pager_alias = if pte_flags.is_writable() && !flags.is_writable() {
+                    self.objects
+                        .iter()
+                        .find(|mapping| {
+                            mapping.contains(virt.data())
+                                && mapping.object.is_paged()
+                                && mapping.shared
+                        })
+                        .map(|mapping| {
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(virt.data().saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            (Arc::clone(&mapping.object), object_page)
+                        })
+                } else {
+                    None
+                };
+                mapper.protect(virt, flags).map_err(map_errno)?;
+                if let Some((object, object_page)) = pager_alias {
+                    object.writable_alias_unmapped(object_page);
+                }
                 page = page.saturating_add(1);
             }
-            for (virt, flags) in plans {
-                mapper.protect(virt, flags).map_err(map_errno)?;
-            }
         }
-        self.vmas.protect(start, len, new_prot).map_err(vma_errno)?;
+        let stats = self.vmas.protect(start, len, new_prot).map_err(vma_errno)?;
+        if trace {
+            crate::kprintln!(
+                "s931: protect pages={pages} entries={} planned={} reserved={} temp-bytes={} find-probes={find_probes}",
+                stats.examined,
+                stats.planned,
+                stats.reserved,
+                stats.reserved.saturating_mul(core::mem::size_of::<Vma>())
+            );
+        }
         self.bump_generation();
-        Ok(ProtectDeferred { start, len })
+        Ok(ProtectDeferred {
+            start,
+            len,
+            root: self.root().0,
+        })
     }
 
     /// Handle a user page fault at `cr2`.
     ///
     /// A resolved COW fault returns `Ok(())`; a pager-backed absent page returns a `PagerFault`
     /// token so the caller can drop the address-space lock before the PageIn wait (C18).
+    ///
+    /// This entry point issues the deferred shootdown before returning. The page-fault path calls
+    /// [`Self::resolve_fault`] instead and flushes after it drops the address-space lock: a
+    /// sibling thread that spins on that lock with interrupts masked could never take the SGI.
+    #[cfg(target_arch = "x86_64")] // The address-space selftest is the only lock-free caller.
     pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
+        if let Some((start, len)) = self.resolve_fault(cr2, write)?.0 {
+            let root = self.root().0;
+            let _ = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
+        }
+        Ok(())
+    }
+
+    /// Resolve a user page fault, returning the range whose remote shootdown must be issued
+    /// after the address-space lock is released, plus whether this resolution installed or made
+    /// accessible a page (a minor page fault) rather than only retiring a stale translation.
+    pub fn resolve_fault(
+        &mut self,
+        cr2: u64,
+        write: bool,
+    ) -> Result<(Option<(u64, u64)>, bool), FaultError> {
         if !(USER_MIN..USER_END).contains(&cr2) {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
-        let vma = self
-            .vmas
-            .find(cr2)
-            .ok_or(FaultError::Errno(Errno::EFAULT))?;
+        let Some(vma) = self.vmas.find(cr2) else {
+            return Err(FaultError::Errno(Errno::EFAULT));
+        };
         let writable_vma = vma.prot() & (prot::WRITE as u8) != 0;
         if let Some(mapping) = self
             .objects
@@ -1091,7 +1771,10 @@ impl UserAddressSpace {
                     // frame in the PTE. Shared writeback marks the page dirty when it maps it
                     // writable.
                     if !write || mapping.shared {
-                        return self.map_pager_page(cr2).map_err(FaultError::Errno);
+                        return self
+                            .map_pager_page(cr2)
+                            .map(|range| (range, true))
+                            .map_err(FaultError::Errno);
                     }
                     let pte_writable = {
                         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1))
@@ -1105,7 +1788,7 @@ impl UserAddressSpace {
                     if pte_writable {
                         // A protect() callback may make an already-private COW page writable
                         // again. Remapping the object frame here would discard the private copy.
-                        return Ok(());
+                        return Ok((None, false));
                     }
                     // A write to a private pager page must COW the present frame below.
                 }
@@ -1124,22 +1807,32 @@ impl UserAddressSpace {
         }
         let page = cr2 & !(PAGE_SIZE - 1);
         let virt = VirtAddr::new(page).ok_or(FaultError::Errno(Errno::EFAULT))?;
-        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-        let Some((physical, flags, _)) = mapper.translate(virt) else {
-            return Err(FaultError::Errno(Errno::EFAULT));
+        let (physical, leaf) = {
+            let mut probe = self.aspace.mapper().map_err(map_errno)?;
+            let Some((physical, flags, _)) = probe.translate(virt) else {
+                return Err(FaultError::Errno(Errno::EFAULT));
+            };
+            (physical, flags)
         };
-        if flags.is_writable() {
-            return Err(FaultError::Errno(Errno::EFAULT));
+        if leaf.is_writable() {
+            // The leaf already grants this access, so the fault cannot be a permission
+            // violation: this CPU holds a translation the page table no longer describes.
+            // Invalidate the entry on every CPU that can run this address space and let the
+            // faulting instruction retry, exactly as NetBSD `uvm_fault` returns to the retry
+            // loop when the pmap already satisfies the access and FreeBSD `vm_fault` returns
+            // `0` for an already-mapped page.
+            self.bump_generation();
+            return Ok((Some((page, PAGE_SIZE)), false));
         }
         let private = private_frame(vma, &self.objects, cr2, physical.0);
         let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
+        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         if private && !shared {
             let flags = leaf_flags(vma.prot(), true);
             let result = mapper.protect(virt, flags).map_err(map_errno);
             result.map_err(FaultError::Errno)?;
-            let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
             self.bump_generation();
-            return Ok(());
+            return Ok((Some((page, PAGE_SIZE)), true));
         }
         // Copy-on-write: the faulting page points into the initfs, the memory object, or a
         // frame still shared with a forked child.
@@ -1172,13 +1865,15 @@ impl UserAddressSpace {
         if shared {
             frame::release_shared(frame::PhysAddr(physical.0));
         }
-        let _ = crate::sched::smp::shootdown::flush_range(page, PAGE_SIZE);
         self.bump_generation();
-        Ok(())
+        Ok((Some((page, PAGE_SIZE)), true))
     }
 
     /// Map a supplied pager page into the faulting address space.
-    pub fn map_pager_page(&mut self, cr2: u64) -> Result<(), Errno> {
+    ///
+    /// Returns the range whose remote shootdown must be issued after the address-space lock is
+    /// released.
+    pub fn map_pager_page(&mut self, cr2: u64) -> Result<Option<(u64, u64)>, Errno> {
         let mapping = self
             .objects
             .iter()
@@ -1195,7 +1890,9 @@ impl UserAddressSpace {
         let flags = leaf_flags(vma.prot(), writable);
         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1)).ok_or(Errno::EFAULT)?;
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-        match mapper.translate(virt) {
+        let previous = mapper.translate(virt);
+        let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());
+        match previous {
             Some((current, _, _)) if current.0 == physical => {
                 mapper.protect(virt, flags).map_err(map_errno)?;
             }
@@ -1209,19 +1906,61 @@ impl UserAddressSpace {
                     .map_err(map_errno)?;
             }
         }
+        if mapping.shared {
+            if was_writable && !writable {
+                mapping.object.writable_alias_unmapped(object_page);
+            } else if !was_writable && writable {
+                // A fault re-armed write access after a writeback revoked it; from now on a
+                // store can pass through this PTE without another fault.
+                mapping.object.writable_alias_mapped(object_page);
+            }
+        }
         if writable {
             mapping.object.mark_dirty(object_page);
         }
-        let _ = crate::sched::smp::shootdown::flush_range(virt.data(), PAGE_SIZE);
         self.bump_generation();
-        Ok(())
+        Ok(Some((virt.data(), PAGE_SIZE)))
     }
 
-    /// Dirty pager pages touched by an unmap range, for PageOut after the address-space lock is
-    /// released.
-    pub fn collect_pager_dirty(&self, start: u64, len: u64) -> Vec<(Arc<MemObject>, u64)> {
+    /// Whether this address space has a shared writable mapping of `(object, page)`.
+    fn has_writable_pager_alias(&self, object_id: u64, page: u64) -> bool {
+        self.objects.iter().any(|mapping| {
+            if !mapping.shared || mapping.object.id() != object_id {
+                return false;
+            }
+            let first = mapping.offset / PAGE_SIZE;
+            let pages = mapping.len / PAGE_SIZE;
+            if page < first || page >= first.saturating_add(pages) {
+                return false;
+            }
+            let address = mapping
+                .start
+                .saturating_add(page.saturating_sub(first).saturating_mul(PAGE_SIZE));
+            self.vmas
+                .find(address)
+                .is_some_and(|vma| vma.prot() & (prot::WRITE as u8) != 0)
+        })
+    }
+
+    /// Dirty or writing pager pages touched by a range, for PageOut after the address-space lock
+    /// is released, plus the virtual range whose revoked write access needs a TLB flush and the
+    /// revocations that flush covers.
+    ///
+    /// Every writable alias of each in-scope page in this address space is made read-only before
+    /// the pager reads the frame (FreeBSD `vm_object_page_remove_write` -> `pmap_remove_write`),
+    /// so a later store faults and marks the page dirty instead of passing through an existing
+    /// writable PTE unseen. The alias is recorded as revocation-pending and only a confirmed
+    /// cross-CPU invalidation drops it; an unconfirmed one keeps the page dirty.
+    pub fn collect_pager_writeback(&mut self, start: u64, len: u64) -> PagerWriteback {
         let end = start.saturating_add(len);
-        let mut dirty = Vec::new();
+        let trace = trace_s930();
+
+        // Dirty/alias index keyed by `(object id, page)`. One pass over the mappings collects the
+        // in-scope pages; the sorted page vector collapses aliases of the same object page without
+        // the old per-page scan of the accumulated target list. FreeBSD
+        // `vm_object_page_clean_pass1` marks the resident pages before the flush pass; Raven's
+        // dirty state already lives on the object page record, so this index is that pass.
+        let mut index: BTreeMap<u64, (Arc<MemObject>, Vec<u64>)> = BTreeMap::new();
         for mapping in &self.objects {
             if !mapping.object.is_paged() || !mapping.shared {
                 continue;
@@ -1241,17 +1980,257 @@ impl UserAddressSpace {
                 / PAGE_SIZE;
             let mut page = first;
             while page <= last {
-                if mapping.object.page_state(page) == Some(PageState::Dirty) {
-                    dirty.push((Arc::clone(&mapping.object), page));
+                let state = mapping.object.page_state(page);
+                // A page that another caller is already writing is joined only when this
+                // address space has a writable alias of it. A read-only alias (the pager server
+                // reading the frame) has nothing to write back and must not wait on the very
+                // writeback it is serving.
+                let join = match state {
+                    Some(PageState::Dirty) => true,
+                    Some(PageState::Writing) => {
+                        self.has_writable_pager_alias(mapping.object.id(), page)
+                    }
+                    _ => false,
+                };
+                if join {
+                    index
+                        .entry(mapping.object.id())
+                        .or_insert_with(|| (Arc::clone(&mapping.object), Vec::new()))
+                        .1
+                        .push(page);
                 }
                 page = page.saturating_add(1);
             }
         }
-        dirty
+        for (_, pages) in index.values_mut() {
+            pages.sort_unstable();
+            pages.dedup();
+        }
+
+        // Alias index: every shared mapping of a target object contributes the target pages it
+        // maps, including aliases outside the requested VA range. The page slice is binary
+        // searched, so a mapping costs one probe plus the aliases it actually covers.
+        let mut aliases: Vec<(u64, Arc<MemObject>, u64, u8)> = Vec::new();
+        let mut alias_lookups = 0u64;
+        for mapping in &self.objects {
+            alias_lookups = alias_lookups.saturating_add(1);
+            if !mapping.shared {
+                continue;
+            }
+            let Some((object, pages)) = index.get(&mapping.object.id()) else {
+                continue;
+            };
+            let first = mapping.offset / PAGE_SIZE;
+            let last = first.saturating_add(mapping.len / PAGE_SIZE);
+            let from = pages.partition_point(|page| *page < first);
+            for page in pages.get(from..).unwrap_or(&[]) {
+                if *page >= last {
+                    break;
+                }
+                let address = mapping
+                    .start
+                    .saturating_add(page.saturating_sub(first).saturating_mul(PAGE_SIZE));
+                let prot = self.vmas.find(address).map_or(0, |vma| vma.prot());
+                aliases.push((address, Arc::clone(object), *page, prot));
+            }
+        }
+        let alias_count = aliases.len();
+
+        let root = self.root().0;
+        let mut flush_start = u64::MAX;
+        let mut flush_end = 0u64;
+        let mut covered: Vec<(u64, u64)> = Vec::new();
+        let mut revocation_probes = 0u64;
+        // Retry the invalidation of an alias whose earlier flush was not acknowledged. The PTE
+        // is already read-only; only the cross-CPU entry is outstanding.
+        {
+            let table = PAGER_REVOCATIONS.lock();
+            if let Some(revocations) = table.iter().find(|revocations| revocations.root == root) {
+                for revocation in &revocations.entries {
+                    revocation_probes = revocation_probes.saturating_add(1);
+                    let targeted = index
+                        .get(&revocation.object.id())
+                        .is_some_and(|(_, pages)| pages.binary_search(&revocation.page).is_ok());
+                    if targeted {
+                        covered.push((revocation.id, revocation.address));
+                        flush_start = flush_start.min(revocation.address);
+                        flush_end = flush_end.max(revocation.address.saturating_add(PAGE_SIZE));
+                    }
+                }
+            }
+        }
+        let mut newly_revoked: Vec<(u64, Arc<MemObject>, u64)> = Vec::new();
+        if let Ok(mut mapper) = self.aspace.mapper() {
+            for (address, object, page, prot) in aliases {
+                let Some(virt) = VirtAddr::new(address) else {
+                    continue;
+                };
+                let Some((_, flags, _)) = mapper.translate(virt) else {
+                    continue;
+                };
+                if !flags.is_writable() {
+                    continue;
+                }
+                if mapper.protect(virt, leaf_flags(prot, false)).is_ok() {
+                    newly_revoked.push((address, Arc::clone(&object), page));
+                }
+            }
+        }
+        if !newly_revoked.is_empty() {
+            let mut table = PAGER_REVOCATIONS.lock();
+            let slot = match table
+                .iter()
+                .position(|revocations| revocations.root == root)
+            {
+                Some(index) => Some(index),
+                None => {
+                    table.push(PagerRevocations::new(root));
+                    table.len().checked_sub(1)
+                }
+            };
+            if let Some(revocations) = slot.and_then(|slot| table.get_mut(slot)) {
+                for (address, object, page) in newly_revoked {
+                    let id = revocations.next_id;
+                    revocations.next_id = id.wrapping_add(1);
+                    revocations.entries.push(PagerRevocation {
+                        id,
+                        object,
+                        page,
+                        address,
+                    });
+                    // The alias stays counted until the invalidation is confirmed; the fault
+                    // path re-arms a new write after the pager reads the frame.
+                    covered.push((id, address));
+                    flush_start = flush_start.min(address);
+                    flush_end = flush_end.max(address.saturating_add(PAGE_SIZE));
+                }
+            }
+        }
+        let flush = (flush_end > flush_start).then_some((flush_start, flush_end));
+
+        // Object/page order is the bounded batch order the transport walks. It is stable, so a
+        // contiguous dirty range reaches the pager as one run.
+        let mut targets: Vec<(Arc<MemObject>, u64)> = Vec::new();
+        for (object, pages) in index.values() {
+            for page in pages {
+                targets.push((Arc::clone(object), *page));
+            }
+        }
+        if trace {
+            crate::kprintln!(
+                "s930: collect dirty={} mappings={} aliases={} alias-lookups={} target-probes=0 revocation-probes={} flush={}",
+                targets.len(),
+                self.objects.len(),
+                alias_count,
+                alias_lookups,
+                revocation_probes,
+                flush.is_some() as u8
+            );
+        }
+        (targets, flush, covered)
+    }
+
+    /// Settle the revocations covered by a confirmed flush.
+    ///
+    /// The covered ids are sorted once and merged with the id-ordered pending list, so a batch is
+    /// confirmed in one pass instead of searching the covered vector for every pending entry and
+    /// shifting it out. Only the entries observed by the flush are removed; a store that re-armed
+    /// an alias while the flush was in flight created a new id and stays pending for the next
+    /// sync.
+    pub fn confirm_pager_revocations(&mut self, covered: &[(u64, u64)]) {
+        let root = self.root().0;
+        let trace = trace_s930();
+        let mut table = PAGER_REVOCATIONS.lock();
+        let Some(index) = table
+            .iter()
+            .position(|revocations| revocations.root == root)
+        else {
+            return;
+        };
+        let Some(revocations) = table.get_mut(index) else {
+            return;
+        };
+        let mut observed = covered.to_vec();
+        observed.sort_unstable_by_key(|(id, _)| *id);
+        let entries = revocations.entries.len();
+        let mut probes = u64::try_from(observed.len()).unwrap_or(u64::MAX);
+        let mut cursor = 0usize;
+        let mut confirmed: Vec<PagerRevocation> = Vec::new();
+        revocations.entries.retain(|revocation| {
+            probes = probes.saturating_add(1);
+            while observed
+                .get(cursor)
+                .is_some_and(|(id, _)| *id < revocation.id)
+            {
+                cursor = cursor.saturating_add(1);
+                probes = probes.saturating_add(1);
+            }
+            let matched = observed.get(cursor).is_some_and(|(id, address)| {
+                *id == revocation.id && *address == revocation.address
+            });
+            if matched {
+                confirmed.push(PagerRevocation {
+                    id: revocation.id,
+                    object: Arc::clone(&revocation.object),
+                    page: revocation.page,
+                    address: revocation.address,
+                });
+                false
+            } else {
+                true
+            }
+        });
+        for revocation in &confirmed {
+            revocation.object.writable_alias_unmapped(revocation.page);
+        }
+        if revocations.entries.is_empty() {
+            table.remove(index);
+        }
+        drop(table);
+        if trace {
+            crate::kprintln!(
+                "s930: confirm entries={} covered={} probes={} removed={}",
+                entries,
+                covered.len(),
+                probes,
+                confirmed.len()
+            );
+        }
+    }
+
+    /// Count the present user pages in this address space (K449 test-only metric).
+    ///
+    /// Walks every VMA and counts translated 4 KiB leaves, including initfs and memory-object
+    /// pages. The kernel-owned capture window is skipped. This is diagnostic and changes no
+    /// mapping.
+    pub fn mapped_pages(&mut self) -> u64 {
+        let vmas: Vec<Vma> = self.vmas.iter().copied().collect();
+        let mut pages = 0u64;
+        if let Ok(mut mapper) = self.aspace.mapper() {
+            for vma in vmas {
+                if overlaps_capture_window(vma.start(), vma.len()) {
+                    continue;
+                }
+                let count = pages_in(vma.len()).unwrap_or(0);
+                let mut page = 0u64;
+                while page < count {
+                    let address = vma.start().saturating_add(page.saturating_mul(PAGE_SIZE));
+                    if let Some(virt) = VirtAddr::new(address)
+                        && mapper.translate(virt).is_some()
+                    {
+                        pages = pages.saturating_add(1);
+                    }
+                    page = page.saturating_add(1);
+                }
+            }
+        }
+        pages
     }
 
     /// Free every data frame owned by this address space and clear the VMA tree.
     pub fn free_user_frames(&mut self) {
+        let trace = trace_s928();
+        let mut share_releases = 0u64;
         let vmas: Vec<Vma> = self.vmas.iter().copied().collect();
         let objects = self.objects.clone();
         let mmio = self.mmio.clone();
@@ -1274,20 +2253,40 @@ impl UserAddressSpace {
                             address >= *map_start && address < map_start.saturating_add(*map_len)
                         })
                         || is_capture_address(address);
-                    if let Some((physical, _, _)) = mapper.translate(virt)
+                    if let Some((physical, pte_flags, _)) = mapper.translate(virt)
                         && !in_device_range
-                        && private_frame(vma, &objects, address, physical.0)
                     {
-                        let physical = frame::PhysAddr(physical.0);
-                        if frame::is_shared(physical) {
-                            frame::release_shared(physical);
-                        } else if page_owned(vma, &objects, address, physical.0) {
-                            let _ = frame::free_frame(physical);
+                        if pte_flags.is_writable()
+                            && let Some(mapping) = objects.iter().find(|mapping| {
+                                mapping.contains(address)
+                                    && mapping.object.is_paged()
+                                    && mapping.shared
+                            })
+                        {
+                            let object_page = mapping
+                                .offset
+                                .saturating_add(address.saturating_sub(mapping.start))
+                                / PAGE_SIZE;
+                            mapping.object.writable_alias_unmapped(object_page);
+                        }
+                        if private_frame(vma, &objects, address, physical.0) {
+                            let physical = frame::PhysAddr(physical.0);
+                            if frame::is_shared(physical) {
+                                frame::release_shared(physical);
+                                share_releases = share_releases.saturating_add(1);
+                            } else if page_owned(vma, &objects, address, physical.0)
+                                && !frame::defer_pinned_free(physical.0)
+                            {
+                                let _ = frame::free_frame(physical);
+                            }
                         }
                     }
                     page = page.saturating_add(1);
                 }
             }
+        }
+        if trace && share_releases > 0 {
+            crate::kprintln!("s928: teardown share-releases={share_releases} pin-releases=0");
         }
         self.vmas = Vmas::new(USER_MIN..USER_END);
         self.objects.clear();
@@ -1304,7 +2303,8 @@ impl UserAddressSpace {
         drop(self);
     }
 
-    fn rollback_anonymous(&mut self, vaddr: u64, pages: u64) {
+    fn rollback_anonymous(&mut self, vaddr: u64, pages: u64) -> u64 {
+        let mut freed = 0u64;
         if let Ok(mut mapper) = self.aspace.mapper() {
             let mut page = 0u64;
             while page < pages {
@@ -1313,12 +2313,35 @@ impl UserAddressSpace {
                 else {
                     break;
                 };
-                if let Ok(physical) = mapper.unmap(virt) {
-                    let _ = frame::free_frame(frame::PhysAddr(physical.0));
+                if let Ok(physical) = mapper.unmap(virt)
+                    && frame::free_frame(frame::PhysAddr(physical.0)).is_ok()
+                {
+                    freed = freed.saturating_add(1);
                 }
                 page = page.saturating_add(1);
             }
         }
+        freed
+    }
+
+    /// Present leaves in `[vaddr, vaddr + pages * PAGE_SIZE)`; only the S915 trace uses it.
+    fn present_pages(&mut self, vaddr: u64, pages: u64) -> u64 {
+        let mut present = 0u64;
+        if let Ok(mut mapper) = self.aspace.mapper() {
+            let mut page = 0u64;
+            while page < pages {
+                let Some(virt) =
+                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                else {
+                    break;
+                };
+                if mapper.translate(virt).is_some() {
+                    present = present.saturating_add(1);
+                }
+                page = page.saturating_add(1);
+            }
+        }
+        present
     }
 
     fn rollback_foreign(&mut self, vaddr: u64, pages: u64) {
@@ -1336,59 +2359,85 @@ impl UserAddressSpace {
         }
     }
 
-    fn remove_object_range(&mut self, start: u64, len: u64) {
+    /// Clip the object side table to the range. Returns true when the table intersecting the
+    /// range was edited; a table with no intersection is left untouched and not rebuilt.
+    fn remove_object_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.objects.len().saturating_add(2));
-        for mapping in &self.objects {
-            let mapping_end = mapping.start.saturating_add(mapping.len);
-            if mapping_end <= start || mapping.start >= end {
-                next.push(mapping.clone());
-                continue;
-            }
-            if mapping.start < start {
-                next.push(ObjectMapping {
-                    len: start.saturating_sub(mapping.start),
-                    ..mapping.clone()
-                });
-            }
-            if mapping_end > end {
-                next.push(ObjectMapping {
-                    start: end,
-                    len: mapping_end.saturating_sub(end),
-                    offset: mapping
-                        .offset
-                        .saturating_add(end.saturating_sub(mapping.start)),
-                    ..mapping.clone()
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, mapping) in self.objects.iter().enumerate() {
+            if mapping.start.saturating_add(mapping.len) > start && mapping.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.objects = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_mapping), Some(last_mapping)) = (
+            self.objects.get(first),
+            self.objects.get(last.saturating_sub(1)),
+        ) else {
+            return false;
+        };
+        let left = (first_mapping.start < start).then(|| ObjectMapping {
+            len: start.saturating_sub(first_mapping.start),
+            ..first_mapping.clone()
+        });
+        let right =
+            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| ObjectMapping {
+                start: end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
+                offset: last_mapping
+                    .offset
+                    .saturating_add(end.saturating_sub(last_mapping.start)),
+                ..last_mapping.clone()
+            });
+        self.objects
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 
-    fn remove_inherit_range(&mut self, start: u64, len: u64) {
+    /// Clip the inheritance side table to the range. Returns true when it was edited.
+    fn remove_inherit_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.inherit.len().saturating_add(2));
-        for range in &self.inherit {
-            let range_end = range.start.saturating_add(range.len);
-            if range_end <= start || range.start >= end {
-                next.push(*range);
-                continue;
-            }
-            if range.start < start {
-                next.push(InheritRange {
-                    len: start.saturating_sub(range.start),
-                    ..*range
-                });
-            }
-            if range_end > end {
-                next.push(InheritRange {
-                    start: end,
-                    len: range_end.saturating_sub(end),
-                    ..*range
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, range) in self.inherit.iter().enumerate() {
+            if range.start.saturating_add(range.len) > start && range.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.inherit = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_range), Some(last_range)) = (
+            self.inherit.get(first),
+            self.inherit.get(last.saturating_sub(1)),
+        ) else {
+            return false;
+        };
+        let first_range = *first_range;
+        let last_range = *last_range;
+        let left = (first_range.start < start).then(|| InheritRange {
+            len: start.saturating_sub(first_range.start),
+            ..first_range
+        });
+        let right = (last_range.start.saturating_add(last_range.len) > end).then(|| InheritRange {
+            start: end,
+            len: last_range
+                .start
+                .saturating_add(last_range.len)
+                .saturating_sub(end),
+            ..last_range
+        });
+        self.inherit
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 
     fn overlaps_mmio(&self, start: u64, len: u64) -> bool {
@@ -1398,66 +2447,94 @@ impl UserAddressSpace {
             .any(|mapping| start < mapping.start.saturating_add(mapping.len) && mapping.start < end)
     }
 
-    fn remove_mmio_range(&mut self, start: u64, len: u64) {
+    /// Clip the MMIO side table to the range. Returns true when it was edited.
+    fn remove_mmio_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.mmio.len().saturating_add(2));
-        for mapping in &self.mmio {
-            let mapping_end = mapping.start.saturating_add(mapping.len);
-            if mapping_end <= start || mapping.start >= end {
-                next.push(*mapping);
-                continue;
-            }
-            if mapping.start < start {
-                next.push(MmioMapping {
-                    start: mapping.start,
-                    len: start.saturating_sub(mapping.start),
-                });
-            }
-            if mapping_end > end {
-                next.push(MmioMapping {
-                    start: end,
-                    len: mapping_end.saturating_sub(end),
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, mapping) in self.mmio.iter().enumerate() {
+            if mapping.start.saturating_add(mapping.len) > start && mapping.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.mmio = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_mapping), Some(last_mapping)) =
+            (self.mmio.get(first), self.mmio.get(last.saturating_sub(1)))
+        else {
+            return false;
+        };
+        let first_mapping = *first_mapping;
+        let last_mapping = *last_mapping;
+        let left = (first_mapping.start < start).then(|| MmioMapping {
+            start: first_mapping.start,
+            len: start.saturating_sub(first_mapping.start),
+        });
+        let right =
+            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| MmioMapping {
+                start: end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
+            });
+        self.mmio
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 
-    fn remove_dma_range(&mut self, start: u64, len: u64) {
+    /// Clip the DMA side table to the range. Returns true when it was edited.
+    fn remove_dma_range(&mut self, start: u64, len: u64) -> bool {
         let end = start.saturating_add(len);
-        let mut next = Vec::with_capacity(self.dma.len().saturating_add(2));
-        for mapping in self.dma.drain(..) {
-            let mapping_end = mapping.start.saturating_add(mapping.len);
-            if mapping_end <= start || mapping.start >= end {
-                next.push(mapping);
-                continue;
-            }
-            if mapping.start < start {
-                next.push(DmaMapping {
-                    start: mapping.start,
-                    len: start.saturating_sub(mapping.start),
-                    offset: mapping.offset,
-                    buffer: Arc::clone(&mapping.buffer),
-                });
-            }
-            if mapping_end > end {
-                next.push(DmaMapping {
-                    start: end,
-                    len: mapping_end.saturating_sub(end),
-                    offset: mapping
-                        .offset
-                        .saturating_add(end.saturating_sub(mapping.start)),
-                    buffer: mapping.buffer,
-                });
+        let mut first = None;
+        let mut last = 0usize;
+        for (index, mapping) in self.dma.iter().enumerate() {
+            if mapping.start.saturating_add(mapping.len) > start && mapping.start < end {
+                first.get_or_insert(index);
+                last = index.saturating_add(1);
             }
         }
-        self.dma = next;
+        let Some(first) = first else {
+            return false;
+        };
+        let (Some(first_mapping), Some(last_mapping)) =
+            (self.dma.get(first), self.dma.get(last.saturating_sub(1)))
+        else {
+            return false;
+        };
+        let left = (first_mapping.start < start).then(|| DmaMapping {
+            len: start.saturating_sub(first_mapping.start),
+            offset: first_mapping.offset,
+            buffer: Arc::clone(&first_mapping.buffer),
+            ..*first_mapping
+        });
+        let right =
+            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| DmaMapping {
+                start: end,
+                len: last_mapping
+                    .start
+                    .saturating_add(last_mapping.len)
+                    .saturating_sub(end),
+                offset: last_mapping
+                    .offset
+                    .saturating_add(end.saturating_sub(last_mapping.start)),
+                buffer: Arc::clone(&last_mapping.buffer),
+            });
+        self.dma
+            .splice(first..last, [left, right].into_iter().flatten());
+        true
     }
 }
 
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
         self.free_user_frames();
+        let root = self.root().0;
+        PAGER_REVOCATIONS
+            .lock()
+            .retain(|revocations| revocations.root != root);
     }
 }
 
@@ -1507,11 +2584,122 @@ fn in_device_ranges(start: u64, len: u64, mmio: &[MmioMapping], dma: &[(u64, u64
         })
 }
 
+/// True when `address` lies in an MMIO or DMA window, whose frames are not process-owned.
+fn address_in_device_range(address: u64, mmio: &[MmioMapping], dma: &[DmaMapping]) -> bool {
+    mmio.iter().any(|mapping| mapping.contains(address))
+        || dma.iter().any(|mapping| mapping.contains(address))
+}
+
 fn pages_in(len: u64) -> Result<u64, Errno> {
     if len == 0 || !len.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
     }
     Ok(len / PAGE_SIZE)
+}
+
+/// True when the S906 unmap metadata diagnostics are enabled (`s906-unmapcheck`).
+fn trace_s906() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s906-unmapcheck")
+}
+
+/// True when the S931 affected-entry VMA diagnostics are enabled (`s931-vmacheck`).
+///
+/// The token is read once: the boot command line is immutable and protect/unmap are hot paths.
+fn trace_s931() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s931-vmacheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// True when the S915 anonymous-map batching diagnostics are enabled (`s915-anoncheck`).
+///
+/// The token is read once: the boot command line is immutable and the mapping path is hot.
+fn trace_s915() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s915-anoncheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// True when the S930 pager writeback batching counters are enabled (`s930-pagercheck`).
+pub(crate) fn trace_s930() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s930-pagercheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// Counters of one S915 anonymous-map transaction, printed only under `s915-anoncheck`.
+struct S915Trace {
+    len: u64,
+    pages: u64,
+    alloc_batches: u64,
+    leaf_batches: u64,
+    frames: u64,
+    allocated: u64,
+    freed: u64,
+    present: u64,
+    free_before: u64,
+}
+
+/// Report one successful anonymous mapping: frames, zeroed bytes and batch counts.
+fn trace_s915_mapped(trace: S915Trace) {
+    crate::kprintln!(
+        "s915: anon len={} pages={} alloc-batches={} leaf-batches={} frames={} zeroed-bytes={} free-before={} free-after={}",
+        trace.len,
+        trace.pages,
+        trace.alloc_batches,
+        trace.leaf_batches,
+        trace.frames,
+        trace.allocated.saturating_mul(PAGE_SIZE),
+        trace.free_before,
+        frame::stats().free_bytes
+    );
+}
+
+/// Report one failed anonymous mapping after its rollback: no leaf and no frame may remain.
+fn trace_s915_failed(trace: S915Trace) {
+    crate::kprintln!(
+        "s915: anon-fail len={} pages={} alloc-batches={} leaf-batches={} frames={} allocated={} freed={} leaked={} present={} free-before={} free-after={}",
+        trace.len,
+        trace.pages,
+        trace.alloc_batches,
+        trace.leaf_batches,
+        trace.frames,
+        trace.allocated,
+        trace.freed,
+        trace.allocated.saturating_sub(trace.freed),
+        trace.present,
+        trace.free_before,
+        frame::stats().free_bytes
+    );
 }
 
 fn leaf_flags(prot: u8, writable: bool) -> PageFlags {
@@ -1625,6 +2813,7 @@ fn vma_errno(error: VmaError) -> Errno {
     match error {
         VmaError::Overlap => Errno::EEXIST,
         VmaError::Unmapped => Errno::EINVAL,
+        VmaError::AuthorityExceeded => Errno::EACCES,
         _ => Errno::EINVAL,
     }
 }
@@ -1658,6 +2847,9 @@ pub unsafe fn activate_user_root(root: u64, asid: u16) {
                 options(nostack, preserves_flags),
             );
         }
+        // A shootdown for this root must target this CPU from now on; the CR3 reload has
+        // already dropped the old root's non-global entries.
+        crate::sched::context::publish_user_root(root);
     }
     #[cfg(target_arch = "aarch64")]
     {
@@ -1698,4 +2890,5 @@ unsafe fn activate_root(root: u64) {
             options(nostack, preserves_flags),
         );
     }
+    crate::sched::context::publish_user_root(root);
 }

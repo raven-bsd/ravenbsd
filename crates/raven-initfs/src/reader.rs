@@ -32,6 +32,30 @@ pub struct Entry<'a> {
     pub mtime: u64,
     /// Offset of [`Entry::data`] from the start of the image.
     pub data_offset: u64,
+    /// Declared length of the entry data in the image.
+    ///
+    /// It equals `data.len()` for a complete parse. A metadata view parses only the header,
+    /// entry table and names blob, so it reports the length without borrowing the payload.
+    pub data_len: u64,
+}
+
+/// One file record from a metadata-only initfs view.
+///
+/// The kernel validates the complete boot image before `/init`; a consumer that only needs the
+/// name table maps the verified metadata subrange and reads each payload through a second
+/// verified subrange. This record carries the payload range without borrowing the bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MetadataEntry<'a> {
+    /// Absolute path inside the archive, starting with `/`.
+    pub path: &'a str,
+    /// Unix permission bits from the entry header.
+    pub mode: u32,
+    /// Modification time in seconds since the Unix epoch.
+    pub mtime: u64,
+    /// Offset of the file data from the start of the image.
+    pub data_offset: u64,
+    /// Declared length of the file data.
+    pub data_len: u64,
 }
 
 /// Why an initfs image was rejected.
@@ -59,7 +83,8 @@ pub enum InitfsError {
 /// A parsed initfs image.
 ///
 /// [`Initfs::parse`] validates every entry's CRC up front; [`Initfs::parse_unchecked`] checks
-/// the structure only, and [`Initfs::get`] verifies each entry it returns.
+/// the structure only, and [`Initfs::get`] verifies each entry it returns unless the image came
+/// from a strict parse.
 #[derive(Clone, Copy, Debug)]
 pub struct Initfs<'a> {
     image: &'a [u8],
@@ -67,6 +92,42 @@ pub struct Initfs<'a> {
     names_offset: usize,
     version: u32,
     image_epoch: u64,
+    total_size: u64,
+    crc_validated: bool,
+    /// True for a [`Initfs::parse_metadata`] view that does not cover the payload region.
+    partial: bool,
+}
+
+/// Identity of a strictly validated archive.
+///
+/// It is derived from the validated bytes without a second payload scan: the header, entry
+/// table and names blob are CRC-32 scanned once and the per-entry CRC values are folded in
+/// validation order. A witness therefore names the exact archive it was built from; the same
+/// tuple for different bytes is a CRC-32 collision, the primitive the format already uses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ArchiveId {
+    /// Archive length in bytes (`total_size`).
+    pub len: u64,
+    /// Image build epoch.
+    pub epoch: u64,
+    /// Number of entries.
+    pub entry_count: u32,
+    /// CRC-32 of the header, entry table and names blob.
+    pub metadata_crc: u32,
+    /// Fold of every validated entry CRC, in entry order.
+    pub entries_crc: u32,
+}
+
+/// A strictly validated initfs archive.
+///
+/// The only constructor is [`VerifiedInitfs::parse`], which runs the full strict parse including
+/// every entry CRC. The witness borrows the immutable image for its lifetime, so arbitrary bytes,
+/// a failed parse or an invalid loader handoff cannot produce one. Lookups through [`Self::get`]
+/// do not rescan payloads: the strict parse already validated the complete archive.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifiedInitfs<'a> {
+    initfs: Initfs<'a>,
+    identity: ArchiveId,
 }
 
 impl<'a> Initfs<'a> {
@@ -74,7 +135,7 @@ impl<'a> Initfs<'a> {
     ///
     /// All arithmetic is checked and no input can make this function panic.
     pub fn parse(image: &'a [u8]) -> Result<Initfs<'a>, InitfsError> {
-        Self::parse_inner(image, true)
+        Self::parse_inner(image, true, false, false).map(|(initfs, _)| initfs)
     }
 
     /// Parse the structure without computing any entry CRC.
@@ -85,10 +146,79 @@ impl<'a> Initfs<'a> {
     ///
     /// All arithmetic is checked and no input can make this function panic.
     pub fn parse_unchecked(image: &'a [u8]) -> Result<Initfs<'a>, InitfsError> {
-        Self::parse_inner(image, false)
+        Self::parse_inner(image, false, false, false).map(|(initfs, _)| initfs)
     }
 
-    fn parse_inner(image: &'a [u8], validate_crc: bool) -> Result<Initfs<'a>, InitfsError> {
+    /// Parse the header, entry table and names blob of a verified archive prefix.
+    ///
+    /// The boot image is strictly validated by the kernel witness before any user process runs.
+    /// A metadata consumer maps only the verified metadata subrange and uses this view for the
+    /// paths and payload ranges; it must read payload bytes through a separate verified
+    /// subrange. The declared `total_size` may exceed `image.len()` here, but it must still be
+    /// page-aligned and no smaller than the mapped prefix.
+    ///
+    /// This is the same parser as [`Initfs::parse`] in metadata mode: it does not compute entry
+    /// CRCs and [`Initfs::get`] refuses the view, so no caller can mistake absent payload bytes
+    /// for an empty file.
+    ///
+    /// All arithmetic is checked and no input can make this function panic.
+    pub fn parse_metadata(image: &'a [u8]) -> Result<Initfs<'a>, InitfsError> {
+        Self::parse_inner(image, false, false, true).map(|(initfs, _)| initfs)
+    }
+
+    /// Length in bytes of the header, entry table and names blob.
+    ///
+    /// A metadata consumer maps this many bytes (rounded up to a page) and passes the result to
+    /// [`Initfs::parse_metadata`]. Only the fixed header fields needed for that arithmetic are
+    /// read; the full structural validation happens in the parse.
+    pub fn metadata_len(image: &[u8]) -> Result<usize, InitfsError> {
+        if image.len() < HEADER_SIZE {
+            return Err(InitfsError::TooShort);
+        }
+        if image.get(..MAGIC.len()) != Some(&MAGIC[..]) {
+            return Err(InitfsError::BadMagic);
+        }
+        let version = read_u32(image, HEADER_VERSION_OFFSET).ok_or(InitfsError::BadHeader)?;
+        if version != LEGACY_VERSION && version != VERSION {
+            return Err(InitfsError::BadVersion);
+        }
+        let header_size = read_u32(image, HEADER_SIZE_OFFSET).ok_or(InitfsError::BadHeader)?;
+        let entry_size = read_u32(image, HEADER_ENTRY_SIZE_OFFSET).ok_or(InitfsError::BadHeader)?;
+        if header_size as usize != HEADER_SIZE || entry_size as usize != ENTRY_SIZE {
+            return Err(InitfsError::BadHeader);
+        }
+        let entry_count = usize::try_from(
+            read_u32(image, HEADER_ENTRY_COUNT_OFFSET).ok_or(InitfsError::BadHeader)?,
+        )
+        .map_err(|_| InitfsError::BadHeader)?;
+        let names_offset =
+            usize::try_from(read_u64(image, HEADER_NAMES_OFFSET).ok_or(InitfsError::BadHeader)?)
+                .map_err(|_| InitfsError::BadHeader)?;
+        let names_len = usize::try_from(
+            read_u64(image, HEADER_NAMES_LEN_OFFSET).ok_or(InitfsError::BadHeader)?,
+        )
+        .map_err(|_| InitfsError::BadHeader)?;
+        let table_end = HEADER_SIZE
+            .checked_add(
+                entry_count
+                    .checked_mul(ENTRY_SIZE)
+                    .ok_or(InitfsError::BadHeader)?,
+            )
+            .ok_or(InitfsError::BadHeader)?;
+        if names_offset < table_end {
+            return Err(InitfsError::BadHeader);
+        }
+        names_offset
+            .checked_add(names_len)
+            .ok_or(InitfsError::BadHeader)
+    }
+
+    fn parse_inner(
+        image: &'a [u8],
+        validate_crc: bool,
+        with_identity: bool,
+        partial: bool,
+    ) -> Result<(Initfs<'a>, Option<ArchiveId>), InitfsError> {
         if image.len() < HEADER_SIZE {
             return Err(InitfsError::TooShort);
         }
@@ -141,7 +271,14 @@ impl<'a> Initfs<'a> {
         };
 
         let image_len = u64::try_from(image.len()).map_err(|_| InitfsError::BadHeader)?;
-        if total_size_u64 != image_len || total_size_u64 % PAGE_SIZE as u64 != 0 {
+        if total_size_u64 % PAGE_SIZE as u64 != 0 {
+            return Err(InitfsError::BadHeader);
+        }
+        if partial {
+            if total_size_u64 < image_len {
+                return Err(InitfsError::BadHeader);
+            }
+        } else if total_size_u64 != image_len {
             return Err(InitfsError::BadHeader);
         }
 
@@ -169,12 +306,13 @@ impl<'a> Initfs<'a> {
             return Err(InitfsError::BadHeader);
         }
         let data_start = align_up(names_end, PAGE_SIZE).ok_or(InitfsError::BadHeader)?;
-        if data_start > image.len() {
+        if !partial && data_start > image.len() {
             return Err(InitfsError::BadHeader);
         }
 
         let mut previous_name: Option<&[u8]> = None;
         let mut previous_data_end = data_start as u64;
+        let mut entries_crc = 0u32;
 
         for index in 0..entry_count {
             let entry_index = u32::try_from(index).map_err(|_| InitfsError::BadHeader)?;
@@ -273,30 +411,66 @@ impl<'a> Initfs<'a> {
                 usize::try_from(data_off).map_err(|_| InitfsError::OutOfBounds(entry_index))?;
             let data_end =
                 usize::try_from(data_end).map_err(|_| InitfsError::OutOfBounds(entry_index))?;
-            let data = image
-                .get(data_begin..data_end)
-                .ok_or(InitfsError::OutOfBounds(entry_index))?;
-            if validate_crc && crc32(data) != crc {
-                return Err(InitfsError::BadChecksum(entry_index));
+            let data = image.get(data_begin..data_end);
+            if !partial && data.is_none() {
+                return Err(InitfsError::OutOfBounds(entry_index));
+            }
+            if validate_crc {
+                let data = data.ok_or(InitfsError::OutOfBounds(entry_index))?;
+                if crc32(data) != crc {
+                    return Err(InitfsError::BadChecksum(entry_index));
+                }
+                if with_identity {
+                    entries_crc = entries_crc.rotate_left(1) ^ crc;
+                }
             }
         }
 
-        Ok(Initfs {
-            image,
-            entry_count,
-            names_offset,
-            version,
-            image_epoch,
-        })
+        let identity = if with_identity {
+            let metadata = image.get(..data_start).ok_or(InitfsError::BadHeader)?;
+            Some(ArchiveId {
+                len: total_size_u64,
+                epoch: image_epoch,
+                entry_count: entry_count_u32,
+                metadata_crc: crc32(metadata),
+                entries_crc,
+            })
+        } else {
+            None
+        };
+
+        Ok((
+            Initfs {
+                image,
+                entry_count,
+                names_offset,
+                version,
+                image_epoch,
+                total_size: total_size_u64,
+                crc_validated: validate_crc,
+                partial,
+            },
+            identity,
+        ))
     }
 
-    /// Look up an exact path and verify the entry's CRC-32.
+    /// Look up an exact path and, for a structurally parsed image, verify the entry's CRC-32.
     ///
-    /// Returns `None` when the path is absent or the entry fails its checksum. Callers that only
-    /// need metadata can use [`Initfs::entries`]; this is the data-returning lookup.
+    /// Returns `None` when the path is absent or the entry fails its checksum. An image from
+    /// [`Initfs::parse`] was validated in full, so the lookup does not rescan the payload; an
+    /// image from [`Initfs::parse_unchecked`] hashes the selected entry each time. Callers that
+    /// only need metadata can use [`Initfs::entries`]; this is the data-returning lookup.
     pub fn get(&self, path: &str) -> Option<Entry<'a>> {
+        if self.partial {
+            // A metadata view does not borrow the payload region; returning an empty slice would
+            // be indistinguishable from a zero-length file.
+            return None;
+        }
         let index = self.find_index(path)?;
         let entry = self.entry_at(index)?;
+        if self.crc_validated {
+            return Some(entry);
+        }
         let base = HEADER_SIZE.checked_add(index.checked_mul(ENTRY_SIZE)?)?;
         let crc = read_u32(self.image, base.checked_add(ENTRY_CRC_OFFSET)?)?;
         (crc32(entry.data) == crc).then_some(entry)
@@ -309,7 +483,7 @@ impl<'a> Initfs<'a> {
         let mut high = self.entry_count;
         while low < high {
             let mid = low + (high - low) / 2;
-            let entry = self.entry_at(mid)?;
+            let entry = self.metadata_at(mid)?;
             match entry.path.as_bytes().cmp(needle) {
                 Ordering::Less => low = mid.checked_add(1)?,
                 Ordering::Greater => high = mid,
@@ -321,9 +495,34 @@ impl<'a> Initfs<'a> {
 
     /// Iterate over all entries in name order.
     ///
-    /// The CRCs are not checked here; use [`Initfs::get`] to obtain a verified data entry.
+    /// The CRCs are not checked here; use [`Initfs::get`] to obtain a verified data entry. A
+    /// metadata view yields no entries through this iterator; use [`Initfs::entries_metadata`].
     pub fn entries(&self) -> impl Iterator<Item = Entry<'a>> + '_ {
-        (0..self.entry_count).filter_map(|index| self.entry_at(index))
+        let partial = self.partial;
+        (0..self.entry_count).filter_map(
+            move |index| {
+                if partial { None } else { self.entry_at(index) }
+            },
+        )
+    }
+
+    /// Iterate over every entry's metadata in name order.
+    ///
+    /// The records borrow only the path bytes, not the payload. This is the iteration a
+    /// metadata view uses; it is also valid for a complete parse.
+    pub fn entries_metadata(&self) -> impl Iterator<Item = MetadataEntry<'a>> + '_ {
+        (0..self.entry_count).filter_map(|index| self.metadata_at(index))
+    }
+
+    /// Metadata of an exact path, or `None`.
+    pub fn find_metadata(&self, path: &str) -> Option<MetadataEntry<'a>> {
+        let index = self.find_index(path)?;
+        self.metadata_at(index)
+    }
+
+    /// Declared archive length in bytes (`total_size`).
+    pub fn total_len(&self) -> u64 {
+        self.total_size
     }
 
     /// Number of entries in the archive.
@@ -371,7 +570,7 @@ impl<'a> Initfs<'a> {
 
         let data_start = usize::try_from(data_off).ok()?;
         let data_end = usize::try_from(data_off.checked_add(data_len)?).ok()?;
-        let data = self.image.get(data_start..data_end)?;
+        let data = self.image.get(data_start..data_end).unwrap_or(&[]);
 
         Some(Entry {
             path,
@@ -379,7 +578,98 @@ impl<'a> Initfs<'a> {
             mode,
             mtime,
             data_offset: data_off,
+            data_len,
         })
+    }
+
+    /// One entry's metadata without borrowing the payload.
+    fn metadata_at(&self, index: usize) -> Option<MetadataEntry<'a>> {
+        if index >= self.entry_count {
+            return None;
+        }
+        let base = HEADER_SIZE.checked_add(index.checked_mul(ENTRY_SIZE)?)?;
+        let name_off = read_u32(self.image, base.checked_add(ENTRY_NAME_OFF_OFFSET)?)?;
+        let name_len = read_u32(self.image, base.checked_add(ENTRY_NAME_LEN_OFFSET)?)?;
+        let data_off = read_u64(self.image, base.checked_add(ENTRY_DATA_OFF_OFFSET)?)?;
+        let data_len = read_u64(self.image, base.checked_add(ENTRY_DATA_LEN_OFFSET)?)?;
+        let mode = read_u32(self.image, base.checked_add(ENTRY_MODE_OFFSET)?)?;
+        let raw_mtime = if self.version == VERSION {
+            read_u64(self.image, base.checked_add(ENTRY_MTIME_OFFSET)?)?
+        } else {
+            0
+        };
+        let mtime = if raw_mtime == 0 {
+            self.image_epoch
+        } else {
+            raw_mtime
+        };
+
+        let name_start = self
+            .names_offset
+            .checked_add(usize::try_from(name_off).ok()?)?;
+        let name_end = name_start.checked_add(usize::try_from(name_len).ok()?)?;
+        let path = core::str::from_utf8(self.image.get(name_start..name_end)?).ok()?;
+
+        Some(MetadataEntry {
+            path,
+            mode,
+            mtime,
+            data_offset: data_off,
+            data_len,
+        })
+    }
+}
+
+impl<'a> VerifiedInitfs<'a> {
+    /// Strictly parse and validate `image`, producing the verified witness.
+    ///
+    /// Checks the header, entry table, names blob, every path, every data range and every entry
+    /// CRC. No input can make this function panic.
+    pub fn parse(image: &'a [u8]) -> Result<VerifiedInitfs<'a>, InitfsError> {
+        let (initfs, identity) = Initfs::parse_inner(image, true, true, false)?;
+        let identity = identity.ok_or(InitfsError::BadHeader)?;
+        Ok(VerifiedInitfs { initfs, identity })
+    }
+
+    /// Look up an exact path without rescanning its payload.
+    ///
+    /// The strict parse already verified every entry of this archive, so `None` here means the
+    /// path is absent, never a checksum failure.
+    pub fn get(&self, path: &str) -> Option<Entry<'a>> {
+        self.initfs.get(path)
+    }
+
+    /// Iterate over all entries in name order.
+    pub fn entries(&self) -> impl Iterator<Item = Entry<'a>> + '_ {
+        self.initfs.entries()
+    }
+
+    /// Number of entries in the archive.
+    pub fn len(&self) -> usize {
+        self.initfs.len()
+    }
+
+    /// True when the archive contains no files.
+    pub fn is_empty(&self) -> bool {
+        self.initfs.is_empty()
+    }
+
+    /// The archive build epoch.
+    pub fn image_epoch(&self) -> u64 {
+        self.initfs.image_epoch()
+    }
+
+    /// The validated archive identity.
+    pub fn identity(&self) -> ArchiveId {
+        self.identity
+    }
+
+    /// Borrow the validated structure for APIs that take an [`Initfs`].
+    ///
+    /// The returned value carries the same validated state, so its lookups also avoid rescanning
+    /// payloads.
+    pub fn as_initfs(&self) -> &Initfs<'a> {
+        &self.initfs
     }
 }
 

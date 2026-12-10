@@ -83,7 +83,7 @@ mod program {
         let image = raven_rt::map_initfs().map_err(|error| error.description().to_string())?;
         let initfs = Initfs::parse(image).map_err(|error| error.to_string())?;
         let shell = su::shell_path(user);
-        let arguments = su::shell_arguments(options);
+        let arguments = su::shell_arguments(&shell, options);
         let mut environment: Vec<String> = su::environment(user, options.login);
         if let Some(term) = args.env_get("TERM") {
             environment.push(format!("TERM={term}"));
@@ -107,11 +107,51 @@ mod program {
         console
             .write(prompt.as_bytes())
             .map_err(|error| error.description().to_string())?;
-        console.set_echo(false);
-        let result = console.read_line();
-        console.set_echo(true);
+        // The console getty runs the session shell on a `pty:` pair, forwards console input
+        // into its master and keeps the console echo off; the pty slave is the session's
+        // controlling terminal. Read the password from that terminal, not from a second
+        // `tty:console` handle, or the getty relay consumes the line and the console echoes it.
+        let result = match raven_rt::fs::open("pty:slave", raven_proto_fs::O_RDWR) {
+            Ok(mut session) => read_session_line(&mut session),
+            Err(_) => {
+                // A profile without the pty service reads the console directly; its echo is
+                // the only place the password could be printed, so turn it off around the read.
+                console.set_echo(false);
+                let line = console.read_line();
+                console.set_echo(true);
+                line
+            }
+        };
         let _ = console.write(b"\n");
         result.map_err(|error| error.description().to_string())
+    }
+
+    /// Read one canonical line from the getty session pty.
+    fn read_session_line(
+        session: &mut raven_rt::fs::File,
+    ) -> Result<String, raven_abi::errno::Errno> {
+        let mut line: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 64];
+        loop {
+            match session.read(&mut buffer) {
+                Ok(0) => return Err(raven_abi::errno::Errno::EIO),
+                Ok(count) => {
+                    for &byte in &buffer[..count] {
+                        if byte == b'\n' {
+                            return Ok(String::from_utf8_lossy(&line).into_owned());
+                        }
+                        if line.len() < login::tty::MAX_LINE {
+                            line.push(byte);
+                        }
+                    }
+                }
+                Err(raven_abi::errno::Errno::EAGAIN) => {
+                    let _ = raven_rt::nanosleep(10_000_000);
+                }
+                Err(raven_abi::errno::Errno::EINTR) => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 

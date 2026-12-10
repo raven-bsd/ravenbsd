@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S923: reconcile the resource IDs and enforce the advertised limits.
+#
+# The fixture drives the public IDs from the generated libc ABI. A finite RLIMIT_CPU must deliver
+# SIGXCPU at the soft limit and terminate at the hard limit. A finite RLIMIT_AS must reject the
+# mapping that crosses the boundary. RLIMIT_SBSIZE must not be the address-space ID, and the
+# 17th advertised ID (RLIMIT_VMM = 16) must be accepted. A set/get round-trip alone fails the
+# cpu rows and the as-reject row.
+
+name = "s923-rlimit-enforcement"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s923-rlimit-enforcement/build.sh"]
+initfs = "build/fixtures/s923-rlimit-enforcement/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s923: cpu-soft=1$'
+
+[[expect]]
+regex = '^s923: cpu-hard=1$'
+
+[[expect]]
+regex = '^s923: as reject=1$'
+
+[[expect]]
+regex = '^s923: as under=1$'
+
+[[expect]]
+regex = '^s923: sbsize independent=1$'
+
+[[expect]]
+regex = '^s923: id16 accept=1$'
+
+[[expect]]
+regex = '^s923: as=1$'
+
+[[expect]]
+regex = '^s923: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

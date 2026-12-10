@@ -4,6 +4,7 @@
 //! `MEMOBJ_CREATE`, `MAP`, `UNMAP` and `PROTECT`.
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
@@ -15,8 +16,9 @@ use raven_usercopy::UserSlice;
 use raven_vma::PAGE_SIZE;
 
 use crate::driver::DmaBuffer;
-use crate::memory::uspace::{InheritIdentity, MapInherit};
+use crate::memory::uspace::{InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930};
 use crate::process::handle::MmioRegion;
+use crate::process::status;
 use crate::process::{self, Process, handle::MemObject, handle::Object};
 use crate::syscall::SyscallFrame;
 use crate::usercopy::copy_from_user;
@@ -68,14 +70,24 @@ pub fn memobj_create(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let paged = flags & memobj::PAGER != 0;
+    let trace = trace_s927();
+    let heap_before = if trace {
+        crate::memory::heap::stats().0
+    } else {
+        0
+    };
     let object = if paged {
         MemObject::new_paged(len / PAGE_SIZE, &caller)?
     } else {
         MemObject::new(len / PAGE_SIZE)?
     };
+    if trace {
+        trace_s927_create(&object, paged, heap_before);
+    }
     let rights = Rights::READ
         .union(Rights::WRITE)
         .union(Rights::MAP)
+        .union(Rights::EXEC)
         .union(Rights::DUP)
         .union(Rights::TRANSFER);
     let raw = caller
@@ -117,6 +129,14 @@ pub fn pager_supply(frame: &SyscallFrame) -> Result<usize, Errno> {
     let source = UserSlice::new(frame.rdx, data_len as u64)?;
     copy_from_user(&mut buffer, source)?;
     object.supply_page(offset / PAGE_SIZE, &buffer)?;
+    if trace_s927() {
+        crate::kprintln!(
+            "s927: supply page={} pager-records={} pager-bytes={}",
+            offset / PAGE_SIZE,
+            object.pager_records(),
+            object.pager_bytes()
+        );
+    }
     Ok(0)
 }
 
@@ -162,7 +182,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
 
-    let object = resolve_object(&caller, raw_memobj, offset, len, protection, shared)?;
+    let (object, max_prot) = resolve_object(&caller, raw_memobj, offset, len, protection, shared)?;
     let inherit = if nofork {
         MapInherit::NoFork
     } else if zero_on_fork {
@@ -185,9 +205,25 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     }
 
+    // Read the target's soft address-space limit before taking the address-space lock; the
+    // limit is only consumed here and never needs to be held with the mapping tree.
+    let address_space_limit = target
+        .limits
+        .lock()
+        .get(status::RLIMIT_AS)
+        .map_or(status::RLIM_INFINITY, |limit| limit.cur);
+
     let mut guard = target.address_space.lock();
     let probe = AddressSpaceLockProbe::held();
     let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+    let mapped = address_space
+        .vmas()
+        .iter()
+        .fold(0u64, |total, vma| total.saturating_add(vma.len()));
+    if !status::address_space_admits(address_space_limit, mapped, len) {
+        return Err(Errno::ENOMEM);
+    }
+    target.authorize_map(protection, replace, !Arc::ptr_eq(&caller, &target))?;
     let mut deferred = None;
     let vaddr = if replace {
         // CR-24: REPLACE is the atomic form of FIXED for a PROT_NONE reservation. It refuses a
@@ -216,9 +252,9 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
 
     let mapped = match object {
         MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
-        MappedObject::Initfs => address_space.map_initfs(vaddr, len, offset, protection),
+        MappedObject::Initfs => address_space.map_initfs(vaddr, len, offset, protection, max_prot),
         MappedObject::MemObject(object) => {
-            address_space.map_memobj(vaddr, len, offset, protection, object, shared)
+            address_space.map_memobj(vaddr, len, offset, protection, max_prot, object, shared)
         }
         MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
             Some(physical) => {
@@ -228,7 +264,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             None => Err(Errno::EINVAL),
         },
         MappedObject::BootBlob(object) => {
-            address_space.map_memobj(vaddr, len, offset, protection, object, false)
+            address_space.map_memobj(vaddr, len, offset, protection, max_prot, object, false)
         }
         MappedObject::Dma(buffer) => {
             let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
@@ -265,6 +301,28 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(vaddr as usize)
 }
 
+/// Write back one collected target list in bounded batches.
+///
+/// FreeBSD `vm_object_page_clean_flush` flushes a resident-page cluster as one unit bounded by
+/// `BLIST_MAX_ALLOC`; Raven's pager wire contract carries one page per `PageOut` packet, so a
+/// batch is a bounded run of page calls and the backend sees one call per page in that run.
+fn writeback_batches(
+    caller: &Arc<Process>,
+    dirty: &[(Arc<MemObject>, u64)],
+    label: &str,
+) -> Result<(), Errno> {
+    let batches = dirty.len().div_ceil(PAGER_CLEAN_BATCH);
+    for batch in dirty.chunks(PAGER_CLEAN_BATCH) {
+        for (object, page) in batch {
+            crate::memory::pager::page_out(caller, object, *page)?;
+        }
+    }
+    if trace_s930() {
+        crate::kprintln!("s930: {} dirty={} batches={}", label, dirty.len(), batches);
+    }
+    Ok(())
+}
+
 /// `unmap(proc, addr, len) -> 0`.
 pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
@@ -272,39 +330,85 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let addr = frame.rsi;
     let len = frame.rdx;
     validate_range(addr, len)?;
-    let (dirty, shared_range, deferred) = {
+    let (dirty, flush, covered, shared_range, deferred, root, end) = {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        target.authorize_image_write(addr, end, 0, !Arc::ptr_eq(&caller, &target))?;
         let shared_range = address_space.shared_futex_range(addr, len);
+        let root = address_space.root().0;
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
-        // PageOut requests below.
-        let dirty = address_space.collect_pager_dirty(addr, len);
+        // PageOut requests below. Collection also revokes write access on every alias.
+        let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
         let deferred = address_space.unmap(addr, len)?;
-        (dirty, shared_range, deferred)
+        (dirty, flush, covered, shared_range, deferred, root, end)
     };
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
-    deferred.finish();
+    // An unconfirmed revocation quarantines the frames instead of recycling them.
+    let completed = deferred.finish();
+    if !completed {
+        crate::kprintln!(
+            "unmap: revocation unconfirmed pid={} quarantined={} ranges={}",
+            target.id,
+            crate::memory::uspace::quarantined_frames(),
+            crate::memory::uspace::quarantined_ranges()
+        );
+    }
+    // Aliases inside the removed range are confirmed by this unmap's own flush. An alias outside
+    // it shares the frame and was revoked too; that alias needs the extra range flush below.
+    if completed && !covered.is_empty() {
+        let mut guard = target.address_space.lock();
+        if let Some(address_space) = guard.as_mut() {
+            let inside: Vec<(u64, u64)> = covered
+                .iter()
+                .copied()
+                .filter(|(_, address)| *address >= addr && *address < end)
+                .collect();
+            address_space.confirm_pager_revocations(&inside);
+        }
+    }
+    let mut alias_completed = true;
+    if let Some((start, flush_end)) = flush {
+        // Alias pages outside the unmapped range were revoked too; the deferred flush only
+        // covered this range.
+        if start < addr || flush_end > end {
+            alias_completed = crate::sched::smp::shootdown::flush_range_for_root(
+                root,
+                start,
+                flush_end.saturating_sub(start),
+            );
+            if alias_completed && !covered.is_empty() {
+                let mut guard = target.address_space.lock();
+                if let Some(address_space) = guard.as_mut() {
+                    address_space.confirm_pager_revocations(&covered);
+                }
+            }
+        }
+    }
     crate::syscall::futex::remove_private_range(target.id, addr, addr.saturating_add(len));
     if let Some((object, start, end)) = shared_range {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
     }
     // C18: the address-space lock is released before the pager IPC wait.
-    #[cfg(target_arch = "x86_64")]
-    for (object, page) in dirty {
-        crate::memory::pager::page_out(&caller, &object, page)?;
+    writeback_batches(&caller, &dirty, "unmap")?;
+    // The mapping is gone, but an unconfirmed revocation must not be reported as success.
+    crate::memory::protect_complete::unmap_result(completed)?;
+    if !alias_completed {
+        return Err(Errno::EAGAIN);
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = dirty;
     Ok(0)
 }
 
 /// `msync(proc, addr, len, flags) -> 0`.
 ///
-/// Only shared pager-backed mappings have dirty pages to write back. `MS_ASYNC` is implemented
-/// synchronously (the writeback is started and completed before returning); `MS_INVALIDATE` has
-/// no additional effect because private copies are never cached across page-outs.
+/// Only shared pager-backed mappings have pages to write back. Both accepted flags use the same
+/// state machine and join an in-flight writeback: `MS_SYNC` returns only after every in-scope page
+/// has a terminal result. This implementation also completes `MS_ASYNC` writeback before returning
+/// (there is no background pageout thread yet), so the caller observes the same error contract.
+/// `MS_INVALIDATE` has no additional effect because private copies are never cached across
+/// page-outs.
 pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let target = lookup_process(&caller, Handle(frame.rdi as u32), Rights::MAP)?;
@@ -315,18 +419,38 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     validate_range(addr, len)?;
-    let dirty = {
-        let guard = target.address_space.lock();
-        let address_space = guard.as_ref().ok_or(Errno::ESRCH)?;
-        address_space.collect_pager_dirty(addr, len)
+    let (dirty, flush, covered, root) = {
+        let mut guard = target.address_space.lock();
+        let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        let root = address_space.root().0;
+        let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
+        (dirty, flush, covered, root)
     };
-    // C18: the address-space lock is released before the pager IPC wait.
-    #[cfg(target_arch = "x86_64")]
-    for (object, page) in dirty {
-        crate::memory::pager::page_out(&caller, &object, page)?;
+    // C18: the address-space lock is released before the pager IPC wait. The write-protect is
+    // published to every CPU that can hold the root before the pager reads the frame. An
+    // unconfirmed revocation is not a successful synchronous writeback: the page stays dirty and
+    // the alias stays counted until a later flush is acknowledged.
+    if let Some((start, end)) = flush
+        && !crate::sched::smp::shootdown::flush_range_for_root(
+            root,
+            start,
+            end.saturating_sub(start),
+        )
+    {
+        return Err(Errno::EAGAIN);
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = dirty;
+    if !covered.is_empty() {
+        let mut guard = target.address_space.lock();
+        if let Some(address_space) = guard.as_mut() {
+            address_space.confirm_pager_revocations(&covered);
+        }
+    }
+    let label = if flags & MS_SYNC != 0 {
+        "msync-sync"
+    } else {
+        "msync-async"
+    };
+    writeback_batches(&caller, &dirty, label)?;
     Ok(0)
 }
 
@@ -371,9 +495,11 @@ pub fn protect(frame: &SyscallFrame) -> Result<usize, Errno> {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        target.authorize_image_write(addr, end, protection, !Arc::ptr_eq(&caller, &target))?;
         address_space.protect(addr, len, protection)?
     };
-    deferred.finish();
+    deferred.finish()?;
     Ok(0)
 }
 
@@ -396,12 +522,12 @@ fn resolve_object(
     len: u64,
     protection: u8,
     shared: bool,
-) -> Result<MappedObject, Errno> {
+) -> Result<(MappedObject, u8), Errno> {
     if raw == Handle::NONE.0 {
         if shared || offset != 0 {
             return Err(Errno::EINVAL);
         }
-        return Ok(MappedObject::Anonymous);
+        return Ok((MappedObject::Anonymous, prot::MASK as u8));
     }
     if !offset.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
@@ -418,7 +544,15 @@ fn resolve_object(
         }
         let handles = caller.handles.lock();
         match handles.get(Handle::INITFS, needed)? {
-            Object::MemObjectInitfs => Ok(MappedObject::Initfs),
+            Object::MemObjectInitfs => {
+                let exec_authorized = handles
+                    .rights(Handle::INITFS)
+                    .is_ok_and(|rights| rights.contains(Rights::EXEC));
+                Ok((
+                    MappedObject::Initfs,
+                    mapping_ceiling(protection, exec_authorized),
+                ))
+            }
             _ => Err(Errno::EBADF),
         }
     } else {
@@ -455,7 +589,15 @@ fn resolve_object(
                 }
                 let handles = caller.handles.lock();
                 match handles.get(handle, needed)? {
-                    Object::MemObjectInitfs => Ok(MappedObject::Initfs),
+                    Object::MemObjectInitfs => {
+                        let exec_authorized = handles
+                            .rights(handle)
+                            .is_ok_and(|rights| rights.contains(Rights::EXEC));
+                        Ok((
+                            MappedObject::Initfs,
+                            mapping_ceiling(protection, exec_authorized),
+                        ))
+                    }
                     _ => Err(Errno::EBADF),
                 }
             }
@@ -469,7 +611,15 @@ fn resolve_object(
                 }
                 let handles = caller.handles.lock();
                 match handles.get(handle, needed)? {
-                    Object::Memory(object) => Ok(MappedObject::MemObject(Arc::clone(object))),
+                    Object::Memory(object) => {
+                        let exec_authorized = handles
+                            .rights(handle)
+                            .is_ok_and(|rights| rights.contains(Rights::EXEC));
+                        Ok((
+                            MappedObject::MemObject(Arc::clone(object)),
+                            mapping_ceiling(protection, exec_authorized),
+                        ))
+                    }
                     _ => Err(Errno::EBADF),
                 }
             }
@@ -494,7 +644,7 @@ fn resolve_object(
                 if end > region.len() {
                     return Err(Errno::EINVAL);
                 }
-                Ok(MappedObject::Mmio(region))
+                Ok((MappedObject::Mmio(region), protection))
             }
             Kind::Blob => {
                 if protection & (prot::WRITE as u8) != 0 {
@@ -505,7 +655,9 @@ fn resolve_object(
                 }
                 let handles = caller.handles.lock();
                 match handles.get(handle, Rights::MAP)? {
-                    Object::BootBlob(object) => Ok(MappedObject::BootBlob(Arc::clone(object))),
+                    Object::BootBlob(object) => {
+                        Ok((MappedObject::BootBlob(Arc::clone(object)), protection))
+                    }
                     _ => Err(Errno::EBADF),
                 }
             }
@@ -527,10 +679,52 @@ fn resolve_object(
                 if end > buffer.len() {
                     return Err(Errno::EINVAL);
                 }
-                Ok(MappedObject::Dma(buffer))
+                Ok((MappedObject::Dma(buffer), protection))
             }
         }
     }
+}
+
+/// Maximum protection a new capability-backed mapping may later hold.
+///
+/// Only `Rights::EXEC` on the mapped object grants `EXEC`. A writable mapping is not an
+/// execution grant: a process with `MAP|WRITE` must not be able to write code into an object it
+/// was not given execution authority over and then protect it executable. Anonymous mappings
+/// keep the full ceiling and are the explicit JIT case (they pass no object capability);
+/// `memobj_create` gives the creator the `EXEC` right, so a loader that creates its own image
+/// object can map it executable or narrow the writable text it wrote to RX. A delegated handle
+/// without `EXEC` cannot.
+fn mapping_ceiling(protection: u8, exec_authorized: bool) -> u8 {
+    let mut max = protection;
+    if exec_authorized {
+        max |= prot::EXEC as u8;
+    }
+    max
+}
+
+/// True when the S927 constructor-footprint diagnostics are enabled (`s927-pagercheck`).
+fn trace_s927() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s927-pagercheck")
+}
+
+/// Print the constructor footprint of a freshly created memory object.
+///
+/// S927 evidence: an ordinary object must carry no pager record, and a lazy pager object must not
+/// build a resident record or a frame slot for every page before first touch.
+fn trace_s927_create(object: &MemObject, paged: bool, heap_before: usize) {
+    let heap_after = crate::memory::heap::stats().0;
+    crate::kprintln!(
+        "s927: create paged={} pages={} pager-records={} pager-bytes={} frame-slots={} frame-slot-bytes={} heap-allocated-bytes={}",
+        paged as u8,
+        object.len() / PAGE_SIZE,
+        object.pager_records(),
+        object.pager_bytes(),
+        object.frame_slots(),
+        object.frame_slot_bytes(),
+        heap_after.saturating_sub(heap_before)
+    );
 }
 
 fn validate_range(addr: u64, len: u64) -> Result<(), Errno> {

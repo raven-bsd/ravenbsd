@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! The allocator instantiation: `raven-libc-malloc`'s tiny backend over the syscall page
+//! The allocator instantiation: the backend selected by the build profile over the syscall page
 //! provider, a spin lock and the shell's `errno` cell.
 //!
 //! This is seam glue, not allocator logic: every rule lives in `raven-libc-malloc` (C49). The
-//! hardened backend and the debug wrapper wait for the thread/tls crates (C57) and for
-//! `__raven_libc_init` (C61); the tiny backend is the `tiny` profile of the hook table.
+//! `base` profile's `hardened-malloc` feature selects the OpenBSD-derived backend; an explicit
+//! `tiny` profile selects the picolibc backend and takes precedence because `base` also enables
+//! hardened. A build with neither feature is rejected below.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "tiny")]
+use raven_libc_malloc::Tiny;
 use raven_libc_malloc::compat::{Mallinfo, Mallinfo2};
-use raven_libc_malloc::{Api, Lock, PageProvider, Platform, Tiny};
+use raven_libc_malloc::{Api, Lock, PageProvider, Platform};
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+use raven_libc_malloc::{Entropy, Hardened};
 use raven_libc_sys::pages::SysPageProvider;
 
 /// The non-allocating page provider over `MAP`/`UNMAP`/`PROTECT`.
@@ -84,9 +89,46 @@ impl Lock for Spin {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Hooks;
 
+/// The TCB identity rule: the allocator may use the cached thread id only when the thread
+/// control block exists and the id is a live, assigned thread. Everything else (early startup
+/// before the main TCB, an unassigned id, or an exiting id) keeps the kernel lookup.
+fn identity_from_tcb(ready: bool, thread_pointer: usize, tid: i32) -> Option<usize> {
+    (ready && thread_pointer != 0 && tid > 0).then(|| tid as usize)
+}
+
+/// The calling thread's stable identity from its live TCB, or `None` before that cache exists.
+///
+/// OpenBSD `getpool` reads the `tib_tid` field that `dlfcn/init.c` and `rthread.c` store in the
+/// per-thread TIB at thread creation; Raven installs the same identity in `Pthread::tid` when
+/// the thread control block is built. Reading the TCB here removes the `THREAD_SELF` syscall
+/// from every warmed allocation while keeping the pre-TCB bootstrap lookup.
+fn cached_thread_id() -> Option<usize> {
+    let ready = raven_libc_tls::errno::thread_control_block_ready();
+    let thread_pointer = if ready {
+        raven_libc_sys::tp::thread_pointer() as usize
+    } else {
+        0
+    };
+    let tid = if thread_pointer != 0 {
+        raven_libc_thread::raw::with_current(thread_pointer, |tcb| tcb.tid.load(Ordering::Acquire))
+    } else {
+        0
+    };
+    identity_from_tcb(ready, thread_pointer, tid)
+}
+
 impl Platform for Hooks {
     fn thread_id(&self) -> usize {
-        1
+        if let Some(tid) = cached_thread_id() {
+            return tid;
+        }
+        match raven_libc_sys::sys::thread_self() {
+            Ok(tid) => tid as usize,
+            Err(_) => {
+                self.write_stderr(b"thread identity unavailable\n");
+                self.abort()
+            }
+        }
     }
 
     fn set_errno(&self, e: i32) {
@@ -102,15 +144,13 @@ impl Platform for Hooks {
         // SAFETY: `DEBUG_WRITE` reads both buffers for their stated lengths and returns a
         // scalar; the slices outlive the call.
         unsafe {
-            let _ = raven_libc_sys::arch::syscall3(
+            let _ = raven_libc_sys::arch::syscall2(
                 raven_abi_syscall::DEBUG_WRITE,
-                2,
                 message.as_ptr() as usize,
                 message.len(),
             );
-            let _ = raven_libc_sys::arch::syscall3(
+            let _ = raven_libc_sys::arch::syscall2(
                 raven_abi_syscall::DEBUG_WRITE,
-                2,
                 b.as_ptr() as usize,
                 b.len(),
             );
@@ -126,7 +166,7 @@ impl Platform for Hooks {
     }
 
     fn process_id(&self) -> u32 {
-        1
+        u32::try_from(crate::process::getpid::getpid()).unwrap_or(0)
     }
 
     fn mallinfo(&self) -> Mallinfo {
@@ -138,17 +178,55 @@ impl Platform for Hooks {
     }
 }
 
+/// The hardened backend's entropy source: the kernel `GETRANDOM`, fail-closed.
+///
+/// The allocator initialises before the platform and its fd table exist, so this must be the raw
+/// syscall; `crate::ffi::platform::global()` allocates the fd table and would re-enter malloc.
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Random;
+
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+impl Entropy for Random {
+    fn fill(&self, buffer: &mut [u8]) -> bool {
+        match raven_libc_sys::sys::getrandom(buffer, 0) {
+            Ok(count) => count == buffer.len(),
+            Err(_) => false,
+        }
+    }
+}
+
 /// The `DEBUG_WRITE` syscall number without a `raven-abi` dependency in the shell.
 mod raven_abi_syscall {
     /// `raven_abi::syscall::Syscall::DEBUG_WRITE`.
     pub(crate) const DEBUG_WRITE: usize = 0x03;
 }
 
-/// The one allocator of the process.
+/// The one hardened allocator of the process.
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+static HEAP: Api<Hardened<Pages, Spin, Random, Hooks>, Hooks> =
+    Api::new(Hardened::new(Pages, Spin::new(), Random, Hooks, b""), Hooks);
+
+/// The one tiny allocator of the process.
+#[cfg(feature = "tiny")]
 static HEAP: Api<Tiny<Pages, Spin, Hooks>, Hooks> =
     Api::new(Tiny::new(Pages, Spin::new(), Hooks), Hooks);
 
+#[cfg(not(any(feature = "tiny", feature = "hardened-malloc")))]
+compile_error!("raven-libc: select `tiny` or `hardened-malloc` for the allocator");
+
 /// The allocator front end.
+#[cfg(all(not(feature = "tiny"), feature = "hardened-malloc"))]
+pub(crate) fn api() -> &'static Api<Hardened<Pages, Spin, Random, Hooks>, Hooks> {
+    &HEAP
+}
+
+/// The allocator front end.
+#[cfg(feature = "tiny")]
 pub(crate) fn api() -> &'static Api<Tiny<Pages, Spin, Hooks>, Hooks> {
     &HEAP
 }
+
+#[cfg(test)]
+#[path = "heap_ut.rs"]
+mod tests;

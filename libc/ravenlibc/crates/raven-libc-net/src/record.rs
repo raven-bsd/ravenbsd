@@ -5,6 +5,7 @@
 use crate::ErrnoExt;
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 
 use raven_libc_abi::errno::Errno;
 use raven_proto_net::Endpoint;
@@ -111,6 +112,11 @@ pub struct SocketRec {
     pub sock: Option<Sock>,
     /// Whether the descriptor is non-blocking.
     pub nonblock: bool,
+    /// Bytes returned by `MSG_PEEK` that the next read must consume first.
+    ///
+    /// The net scheme has no peek operation, so the adapter reads ahead and
+    /// keeps the bytes here; a repeated peek returns the same bytes.
+    pub peek_buf: Vec<u8>,
 }
 
 impl SocketRec {
@@ -134,6 +140,7 @@ impl SocketRec {
             fd,
             sock: None,
             nonblock: false,
+            peek_buf: Vec::new(),
         }
     }
 

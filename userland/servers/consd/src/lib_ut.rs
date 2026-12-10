@@ -56,6 +56,8 @@ struct OutputState {
     log: Vec<u8>,
     capacity: usize,
     closed: bool,
+    /// Sink invocations, one per console-lock hold the flusher or a writer takes.
+    writes: usize,
 }
 
 struct MockOutput {
@@ -68,6 +70,7 @@ impl MockOutput {
             log: Vec::new(),
             capacity,
             closed: false,
+            writes: 0,
         }));
         (
             Box::new(Self {
@@ -84,6 +87,7 @@ impl ConsoleOutput for MockOutput {
         if state.closed {
             return Err(OutputError::Closed);
         }
+        state.writes += 1;
         if state.capacity == 0 {
             return Err(OutputError::Full);
         }
@@ -111,6 +115,7 @@ fn uart_only_echoes_and_delivers_a_canonical_line() {
 
     assert_eq!(console.pump(), 3);
     assert_eq!(take(&mut console, 8), b"hi\n");
+    console.flush_outputs().unwrap();
     assert_eq!(state.lock().unwrap().log, b"hi\r\n");
 }
 
@@ -124,6 +129,7 @@ fn keyboard_only_is_the_same_line_source() {
 
     console.pump();
     assert_eq!(take(&mut console, 8), b"kbd\n");
+    console.flush_outputs().unwrap();
     assert_eq!(state.lock().unwrap().log, b"kbd\r\n");
 }
 
@@ -139,6 +145,7 @@ fn both_inputs_feed_one_discipline_in_source_order() {
 
     console.pump();
     assert_eq!(take(&mut console, 8), b"a\nb\n");
+    console.flush_outputs().unwrap();
     assert_eq!(state.lock().unwrap().log, b"a\r\nb\r\n");
 }
 
@@ -166,6 +173,10 @@ fn output_is_fanned_out_once_per_sink() {
     console.add_output(framebuffer);
 
     assert_eq!(console.write_all(b"login: "), Ok(7));
+    // The write drains synchronously; one sink is live in production, so its whole burst is
+    // one sink call under the console-lock hold.
+    assert_eq!(uart_state.lock().unwrap().log, b"login: ");
+    console.flush_outputs().unwrap();
     assert_eq!(uart_state.lock().unwrap().log, b"login: ");
     assert_eq!(framebuffer_state.lock().unwrap().log, b"login: ");
     assert_eq!(
@@ -190,6 +201,7 @@ fn repeated_prompts_are_not_duplicated_by_fanout() {
 
     console.write_all(b"login: ").unwrap();
     console.write_all(b"login: ").unwrap();
+    console.flush_outputs().unwrap();
     assert_eq!(uart_state.lock().unwrap().log, b"login: login: ");
     assert_eq!(framebuffer_state.lock().unwrap().log, b"login: login: ");
 }
@@ -201,10 +213,78 @@ fn backpressure_retains_bytes_until_the_sink_drains() {
     console.add_output(output);
 
     assert_eq!(console.write_all(b"abcdef"), Ok(6));
+    // The synchronous drain takes what the sink accepts; the rest stays queued.
+    assert_eq!(state.lock().unwrap().log, b"ab");
+    assert_eq!(console.pending_len(), 4);
+    let _ = console.flush_outputs();
     assert_eq!(state.lock().unwrap().log, b"ab");
     state.lock().unwrap().capacity = 16;
     console.flush_outputs().unwrap();
     assert_eq!(state.lock().unwrap().log, b"abcdef");
+}
+
+#[test]
+fn budgeted_flush_drains_short_bursts() {
+    let mut console = Multiplexer::new();
+    let (output, state) = MockOutput::new(3);
+    console.add_output(output);
+
+    assert_eq!(console.write_all(b"abcdef"), Ok(6));
+    // The synchronous drain wrote what the sink accepted; the flusher takes the leftovers.
+    assert_eq!(state.lock().unwrap().log, b"abc");
+    assert_eq!(console.pending_len(), 3);
+    state.lock().unwrap().capacity = 16;
+    assert_eq!(console.flush_outputs_budget(2), Ok(true));
+    assert_eq!(state.lock().unwrap().log, b"abcde");
+    assert_eq!(console.pending_len(), 1);
+    assert_eq!(console.flush_outputs_budget(16), Ok(false));
+    assert_eq!(state.lock().unwrap().log, b"abcdef");
+    assert_eq!(console.pending_len(), 0);
+}
+
+/// The asynchronous flusher budget (`FLUSH_BUDGET` in `main.rs`).
+const FLUSH_BUDGET: usize = 64;
+
+/// The exact 76-byte brush redraw frame the interactive shell wrote in the preserved S871 KVM
+/// capture `tickets/evidence/artifacts/S871-QTEST-REDRAW/kvm4-run-12-raw-serial.bin`
+/// (sha256 `09abab78ed40917dcb8436360b5890ae4457f54b34951f969c9144a8e7c7a7d1`), byte offset
+/// 12105. It is one shell `WRITE` and larger than the flusher budget.
+const S871_REDRAW_FRAME: &[u8] = b"\r\x1b[J\x1b[38;5;183mraven# \x1b[0m\x1b[1;32m/bin/uname\x1b[0m\x1b[90m \x1b[0m\x1b[3;39m-a\x1b[0m\r\x1b[20C";
+
+/// The kernel's own console line, byte-identical to the `kprintln!("init exited ({code})")` in
+/// `kernel/src/process/mod.rs` when pid 1 exits.
+const KERNEL_INIT_EXITED: &[u8] = b"init exited (0)\r\n";
+
+#[test]
+fn kernel_line_never_splits_one_console_write() {
+    let mut console = Multiplexer::new();
+    let (output, state) = MockOutput::new(4096);
+    console.add_output(output);
+
+    // One shell prompt redraw write, then the asynchronous flusher pass with the production
+    // budget, then the kernel's own line written directly to the same UART.
+    assert_eq!(
+        console.write_all(S871_REDRAW_FRAME),
+        Ok(S871_REDRAW_FRAME.len())
+    );
+    let _ = console.flush_outputs_budget(FLUSH_BUDGET);
+    state
+        .lock()
+        .unwrap()
+        .log
+        .extend_from_slice(KERNEL_INIT_EXITED);
+    console.flush_outputs().unwrap();
+
+    let state = state.lock().unwrap();
+    assert_eq!(
+        state.log,
+        [S871_REDRAW_FRAME, KERNEL_INIT_EXITED].concat(),
+        "the kernel line split the console write"
+    );
+    assert_eq!(
+        state.writes, 1,
+        "one console write must reach the sink under one lock hold"
+    );
 }
 
 #[test]
@@ -217,7 +297,7 @@ fn a_lost_output_is_retired_and_the_other_sink_stays_live() {
     lost_state.lock().unwrap().closed = true;
 
     console.write_all(b"x").unwrap();
-    console.flush_outputs().unwrap();
+    let _ = console.flush_outputs();
     assert_eq!(live_state.lock().unwrap().log, b"x");
     assert_eq!(console.output_count(), 1);
 }
@@ -263,6 +343,26 @@ fn kbd_console_bytes_reach_the_console_reader() {
     console.add_output(output);
 
     assert_eq!(console.pump(), 5);
+    console.flush_outputs().unwrap();
     assert_eq!(take(&mut console, 8), b"root\n");
     assert_eq!(state.lock().unwrap().log, b"root\r\n");
+}
+
+#[test]
+fn output_plan_prefers_the_provider_and_never_duplicates_uart() {
+    let with_provider = initial_output_plan(true);
+    assert!(with_provider.framebuffer);
+    assert!(!with_provider.uart);
+
+    let without_provider = initial_output_plan(false);
+    assert!(!without_provider.framebuffer);
+    assert!(without_provider.uart);
+}
+
+#[test]
+fn uart_fallback_is_attached_only_after_the_last_provider_sink_is_lost() {
+    assert!(attach_uart_fallback(0, false));
+    assert!(!attach_uart_fallback(1, false));
+    assert!(!attach_uart_fallback(0, true));
+    assert!(!attach_uart_fallback(2, true));
 }

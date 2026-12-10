@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S944 loader-search fixture. It writes the dynamic image and its two libraries into
+# /tmp/s944, starts the image through the product spawner and reports its exit status.
+[workspace]
+
+[package]
+name = "raven-s944-loader-search"
+version = "0.1.0"
+description = "S944 loader search/fallback and $ORIGIN fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+[[bin]]
+name = "raven-s944-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
+raven-rt = { path = "../../../userland/rt" }

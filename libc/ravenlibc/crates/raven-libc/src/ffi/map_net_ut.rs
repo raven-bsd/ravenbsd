@@ -55,6 +55,28 @@ fn pton_and_ntop_round_trip() {
 }
 
 #[test]
+fn pton_accepts_the_raven_abi_ipv6_family() {
+    let _guard = crate::ffi::TestLock::acquire();
+    let mut address = [0u8; 16];
+    assert_eq!(
+        pton(raven_libc_abi::socket::AF_INET6, b"::1", &mut address),
+        1
+    );
+    assert_eq!(address, raven_libc_resolv::IN6ADDR_LOOPBACK);
+}
+
+#[test]
+fn ntop_accepts_the_raven_abi_ipv6_family() {
+    let _guard = crate::ffi::TestLock::acquire();
+    let address = raven_libc_resolv::IN6ADDR_LOOPBACK;
+    let mut text = [0u8; 64];
+    let pointer = ntop(raven_libc_abi::socket::AF_INET6, &address, &mut text);
+    assert!(!pointer.is_null());
+    // SAFETY: `ntop` wrote a NUL-terminated string.
+    assert_eq!(unsafe { crate::ffi::cstr::slice(pointer) }, b"::1");
+}
+
+#[test]
 fn pton_rejects_a_bad_family_and_ntop_a_short_buffer() {
     let _guard = crate::ffi::TestLock::acquire();
     assert_eq!(pton(99, b"1.2.3.4", &mut []), -1);

@@ -4,6 +4,8 @@
 //
 //! `dlopen`/`dlsym`/`dlclose`/`dladdr` logic over the loaded-object table.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use raven_libc_elf::{
     ObjId, SymLook, lookup::SymFlags, lookup::lookup_obj, scope::symlook_default,
     scope::symlook_needed,
@@ -11,6 +13,7 @@ use raven_libc_elf::{
 
 use crate::loadobj::{LoadError, Loader, MAX_OBJECTS, Name};
 use crate::mapper::Platform;
+use crate::rdebug::{LinkMap, LinkRecord};
 use crate::search;
 use crate::table::RtldTable;
 
@@ -26,31 +29,209 @@ pub const RTLD_LOCAL: i32 = 0;
 pub const RTLD_NOLOAD: i32 = 0x4;
 /// `RTLD_NODELETE`.
 pub const RTLD_NODELETE: i32 = 0x1000;
+/// `RTLD_DI_LINKMAP`.
+pub const RTLD_DI_LINKMAP: i32 = 2;
 
 /// The `RTLD_DEFAULT` pseudo-handle.
 pub const RTLD_DEFAULT: ObjId = ObjId(u32::MAX - 2);
 /// The `RTLD_NEXT` pseudo-handle.
 pub const RTLD_NEXT: ObjId = ObjId(u32::MAX - 1);
 
+/// The AArch64 `TLSDESC` descriptor table size (the loader's reloc descriptor budget).
+pub const MAX_TLS_DESCRIPTORS: usize = 64;
+
+/// No object owns this descriptor slot.
+const NO_TLS_DESC_OWNER: u32 = u32::MAX;
+
+/// Descriptor ownership, indexed by the `TLSDESC` slot.
+///
+/// The loader fills the descriptor words in `raw::memview`; this ledger records which object the
+/// slot belongs to so a failed load or a `dlclose` returns it. FreeBSD `free_tls_offset`
+/// releases the object's static TLS allocation when the object is unloaded; the descriptor table
+/// needs the same explicit ownership because it is not part of the static TLS layout.
+///
+/// This is a value type, not a static: the loader self-relocates before the modules listed in
+/// `main_flow_ut` may own pointer statics. The target instance lives in `raw::memview`.
+pub struct TlsDescLedger {
+    owners: [AtomicU32; MAX_TLS_DESCRIPTORS],
+}
+
+impl TlsDescLedger {
+    /// An empty ledger.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            owners: [const { AtomicU32::new(NO_TLS_DESC_OWNER) }; MAX_TLS_DESCRIPTORS],
+        }
+    }
+
+    /// Reserve one descriptor slot for `id`.
+    ///
+    /// Returns `None` when the 64-entry budget is exhausted; the relocation then fails instead
+    /// of consuming a slot another object owns.
+    pub fn reserve(&self, id: ObjId) -> Option<usize> {
+        for (index, owner) in self.owners.iter().enumerate() {
+            if owner
+                .compare_exchange(NO_TLS_DESC_OWNER, id.0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    /// Return every descriptor slot owned by `id`.
+    pub fn release(&self, id: ObjId) {
+        for owner in &self.owners {
+            let _ = owner.compare_exchange(
+                id.0,
+                NO_TLS_DESC_OWNER,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Return every descriptor slot whose owner is not in the live-object mask.
+    pub fn release_not_in(&self, live: u64) {
+        for owner in &self.owners {
+            let value = owner.load(Ordering::Acquire);
+            if value == NO_TLS_DESC_OWNER {
+                continue;
+            }
+            let live_bit = 1u64.checked_shl(value).unwrap_or(0);
+            if live_bit == 0 || live & live_bit == 0 {
+                let _ = owner.compare_exchange(
+                    value,
+                    NO_TLS_DESC_OWNER,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+        }
+    }
+}
+
+impl Default for TlsDescLedger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Return every descriptor slot owned by `id` in the live loader.
+#[cfg(target_os = "none")]
+pub fn release_tls_desc(id: ObjId) {
+    crate::raw::memview::release_tls_desc(id);
+}
+
+/// Return every descriptor slot owned by `id` in the live loader.
+#[cfg(not(target_os = "none"))]
+pub fn release_tls_desc(_id: ObjId) {}
+
+/// Return every descriptor slot whose owner is not in the live-object mask.
+#[cfg(target_os = "none")]
+pub fn release_tls_desc_not_in(live: u64) {
+    crate::raw::memview::release_tls_desc_not_in(live);
+}
+
+/// Return every descriptor slot whose owner is not in the live-object mask.
+#[cfg(not(target_os = "none"))]
+pub fn release_tls_desc_not_in(_live: u64) {}
+
+/// The result of a runtime `dlopen`: the handle and the newly loaded objects whose
+/// initialisers must run, dependency first, after the loader lock is released.
+#[derive(Clone, Copy, Debug)]
+pub struct DlopenOutcome {
+    /// The loaded object.
+    pub id: ObjId,
+    /// The `dlopen_init_order` list; empty for an already-loaded object.
+    pub init: [Option<ObjId>; MAX_OBJECTS],
+}
+
+/// The reference-count decision for one `dlclose`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DlclosePlan {
+    /// The closed handle.
+    pub id: ObjId,
+    /// The finalisers must run.
+    pub run_fini: bool,
+    /// The object becomes unreferenced and may unload.
+    pub unload: bool,
+    /// The last reference is gone; its TLS descriptors can be retired.
+    pub retire_tls: bool,
+}
+
 impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
     /// Open a library by name; `None` means the global handle.
+    ///
+    /// The initialisers are not run here: the caller releases the loader lock and invokes
+    /// [`Self::init_calls`] for the ids in [`DlopenOutcome::init`] (FreeBSD `dlopen_object`
+    /// builds the init list, `objlist_call_init` calls it outside the binding lock).
     pub fn dlopen(&mut self, name: &[u8], flags: i32) -> Result<ObjId, LoadError> {
+        self.dlopen_new(name, flags).map(|outcome| outcome.id)
+    }
+
+    /// Open the main program (`dlopen(NULL, ...)`).
+    ///
+    /// FreeBSD `dlopen_object`: a NULL name selects `obj_main`, takes a reference and returns it
+    /// through the normal handle path. The main object is already initialised and relocated, so
+    /// there is no initialiser list.
+    pub fn dlopen_main(&mut self, flags: i32) -> Result<DlopenOutcome, LoadError> {
+        let id = self.scope.main;
+        if self.object(id).is_none() {
+            self.error.set(format_args!("dlopen: main object missing"));
+            return Err(LoadError::NotFound);
+        }
+        if let Some(object) = self.object_mut(id) {
+            object.refcount = object.refcount.saturating_add(1);
+            object.dl_open = true;
+            if flags & RTLD_NODELETE != 0 {
+                object.nodelete = true;
+            }
+        }
+        if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
+            self.scope.global.push(id);
+        }
+        self.add_dl_open_dag(id);
+        self.error.clear();
+        Ok(DlopenOutcome {
+            id,
+            init: [None; MAX_OBJECTS],
+        })
+    }
+
+    /// Open a library and return the dependency-first initialiser list.
+    pub fn dlopen_new(&mut self, name: &[u8], flags: i32) -> Result<DlopenOutcome, LoadError> {
         let canonical = search::canonical(name);
         if let Some(id) = self.by_name(name).or_else(|| self.by_name(canonical)) {
-            if flags & RTLD_NOLOAD == 0
-                && let Some(object) = self.object_mut(id)
-            {
-                object.refcount = object.refcount.saturating_add(1);
-                object.dl_open = true;
-                if flags & RTLD_NODELETE != 0 {
-                    object.nodelete = true;
+            if flags & RTLD_NOLOAD == 0 {
+                // A published object must never be returned partially relocated. Raven only
+                // publishes after a complete load, so this is the revalidation guard.
+                if self.object(id).is_some_and(|object| !object.relocated)
+                    && let Err(error) = self.relocate_all()
+                {
+                    self.error
+                        .set(format_args!("dlopen: cannot relocate object"));
+                    return Err(error);
+                }
+                if let Some(object) = self.object_mut(id) {
+                    object.refcount = object.refcount.saturating_add(1);
+                    object.dl_open = true;
+                    if flags & RTLD_NODELETE != 0 {
+                        object.nodelete = true;
+                    }
                 }
             }
             if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
                 self.scope.global.push(id);
             }
+            self.add_dl_open_dag(id);
             self.error.clear();
-            return Ok(id);
+            return Ok(DlopenOutcome {
+                id,
+                init: [None; MAX_OBJECTS],
+            });
         }
         if flags & RTLD_NOLOAD != 0 {
             self.error.set(format_args!("dlopen: object not loaded"));
@@ -64,6 +245,10 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 return Err(LoadError::NotFound);
             }
         };
+        // FreeBSD `dlopen_cleanup`: a failure after the first insert unwinds every object this
+        // call loaded; the pre-existing table is untouched.
+        let before = self.live_mask();
+        let tls_before = self.tls.count;
         let id = match self.load_object(path.as_bytes(), name) {
             Ok(id) => id,
             Err(error) => {
@@ -72,6 +257,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                     core::str::from_utf8(name).unwrap_or("?"),
                     error.text()
                 ));
+                self.rollback_dlopen(before, tls_before);
                 return Err(error);
             }
         };
@@ -81,16 +267,22 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 core::str::from_utf8(name).unwrap_or("?"),
                 error.text()
             ));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
+        // The closure is loaded; every member must see this root as one of its `dlopen` DAGs
+        // before the relocations run (FreeBSD `rtld-elf` `obj->dldags`).
+        self.add_dl_open_dag(id);
         // Assign the new object's static TLS block before its relocations run; a `TLSDESC`
         // or `TPOFF64` in the object needs the offset in the applier now.
         if let Err(error) = self.assign_tls_offsets() {
             self.error.set(format_args!("dlopen: TLS layout failed"));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Err(error) = self.init_static_tls(id) {
             self.error.set(format_args!("dlopen: TLS init failed"));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
         if let Some(object) = self.object_mut(id) {
@@ -100,17 +292,28 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 object.nodelete = true;
             }
         }
-        if flags & RTLD_GLOBAL != 0 {
+        if flags & RTLD_GLOBAL != 0 && !self.scope.global.contains(&id) {
             self.scope.global.push(id);
         }
         self.register_linkmap(id);
         if let Err(error) = self.relocate_all() {
             self.error
                 .set(format_args!("dlopen: cannot relocate object"));
+            self.rollback_dlopen(before, tls_before);
             return Err(error);
         }
+        // FreeBSD `initlist_for_loaded_obj`: only newly loaded objects, dependencies first.
+        let init = self.dlopen_init_order(id);
         self.error.clear();
-        Ok(id)
+        Ok(DlopenOutcome { id, init })
+    }
+
+    /// Undo a failed runtime load: drop the new table entries, scopes, link map rows, TLS
+    /// modules and mappings.
+    fn rollback_dlopen(&mut self, before: u64, tls_before: usize) {
+        self.rollback_loaded(before);
+        self.tls.rollback_to(tls_before);
+        release_tls_desc_not_in(before);
     }
 
     /// Resolve `name` in `handle`; `caller` is the return address for `RTLD_NEXT`.
@@ -196,27 +399,52 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         }
     }
 
-    /// Close a handle; returns 0 on success.
-    pub fn dlclose(&mut self, id: ObjId) -> i32 {
+    /// Drop one reference and decide whether the finalisers and unload are due.
+    ///
+    /// The caller runs [`Self::fini_calls`] outside the loader lock, then calls
+    /// [`Self::dlclose_finish`] (FreeBSD `dlclose`/`objlist_call_fini`/`unload_object`).
+    pub fn dlclose_prepare(&mut self, id: ObjId) -> Option<DlclosePlan> {
+        let is_main = self.object(id).is_some_and(|object| object.main);
         let Some(object) = self.object_mut(id) else {
             self.error.set(format_args!("dlclose: invalid handle"));
-            return -1;
+            return None;
         };
         if object.refcount > 0 {
             object.refcount = object.refcount.saturating_sub(1);
         }
         let closed = object.refcount == 0;
-        let run_fini = closed && !object.fini_done;
-        let unload = closed && !object.nodelete && !object.has_tls();
-        if run_fini {
-            if let Some(object) = self.object_mut(id) {
-                object.fini_done = true;
-            }
+        // The main program is owned by the process; a `dlclose` of a `dlopen(NULL)` handle
+        // only drops the reference, as FreeBSD never unloads `obj_main`.
+        let run_fini = closed && !is_main && !object.fini_done;
+        let unload = closed && !is_main && !object.nodelete && !object.has_tls();
+        let retire_tls = closed && !is_main;
+        Some(DlclosePlan {
+            id,
+            run_fini,
+            unload,
+            retire_tls,
+        })
+    }
+
+    /// Complete a `dlclose` after its finalisers returned.
+    pub fn dlclose_finish(&mut self, plan: DlclosePlan) {
+        if plan.retire_tls {
+            release_tls_desc(plan.id);
+        }
+        if plan.unload {
+            let _ = self.unload_object(plan.id);
+        }
+    }
+
+    /// Close a handle; returns 0 on success.
+    pub fn dlclose(&mut self, id: ObjId) -> i32 {
+        let Some(plan) = self.dlclose_prepare(id) else {
+            return -1;
+        };
+        if plan.run_fini {
             let _ = self.run_fini(id);
         }
-        if unload {
-            let _ = self.unload_object(id);
-        }
+        self.dlclose_finish(plan);
         self.error.clear();
         0
     }
@@ -237,15 +465,70 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         }
     }
 
+    /// Install the loader's lazy TLS resolver into libc's `__raven_tls_set_get_addr`.
+    ///
+    /// libc exports `__tls_get_addr` for `-Wl,-z,defs`, and that copy wins the main-DAG
+    /// lookup over the loader's strong definition. The hook makes the libc copy forward to
+    /// this loader's per-thread lazy allocator instead of libc's executable-only DTV.
+    pub fn install_tls_resolver(&mut self, resolver: usize) -> bool {
+        let Some(address) = self.dlsym(None, b"__raven_tls_set_get_addr", 0) else {
+            return false;
+        };
+        self.platform.install_tls_resolver(address, resolver)
+    }
+
     /// The last error, returned once.
     pub fn dlerror(&mut self) -> Option<&[u8]> {
         self.error.take_once()
     }
 
+    /// Rebuild the public link-map records from the live object table.
+    ///
+    /// FreeBSD keeps the `struct link_map` inside each `Obj_Entry`; Raven's fixed table is the
+    /// same list, rebuilt from the object records so `l_name`, `l_addr`, `l_ld` and the live
+    /// neighbours are current at the `dlinfo` call.
+    pub fn sync_linkmap(&mut self) {
+        let mut records = [LinkRecord::default(); MAX_OBJECTS];
+        let mut count = 0usize;
+        for index in 0..MAX_OBJECTS {
+            let Ok(index) = u32::try_from(index) else {
+                continue;
+            };
+            let id = ObjId(index);
+            let Some(object) = self.object(id) else {
+                continue;
+            };
+            let name_index = usize::from(object.name_count > 1);
+            if let Some(record) = records.get_mut(count) {
+                *record = LinkRecord {
+                    id: id.0,
+                    addr: object.mapped.base,
+                    ld: object.view.dynamic,
+                    name: object
+                        .names
+                        .get(name_index)
+                        .map_or(core::ptr::null(), Name::as_c_ptr) as u64,
+                };
+            }
+            count = count.saturating_add(1);
+        }
+        self.linkmap.sync(&records[..count]);
+    }
+
+    /// The live public `link_map` for `id`, or `None` for an invalid/closed handle.
+    pub fn linkmap_for(&mut self, id: ObjId) -> Option<*mut LinkMap> {
+        let object = self.object(id)?;
+        if object.dl_open && object.refcount == 0 {
+            return None;
+        }
+        self.sync_linkmap();
+        self.linkmap.find(id)
+    }
+
     /// Find the object that contains `address`.
     #[must_use]
     pub fn dladdr(&self, address: usize) -> Option<ObjId> {
-        for index in 0..self.count {
+        for index in 0..MAX_OBJECTS {
             let id = ObjId(u32::try_from(index).ok()?);
             if let Some(object) = self.object(id) {
                 let base = usize::try_from(object.mapped.base).ok()?;
@@ -282,7 +565,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             out[position] = Some(main);
             position = position.saturating_add(1);
         }
-        for index in 0..self.count {
+        for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
             };
@@ -306,3 +589,7 @@ pub fn name_of(loader_name: Name) -> &'static [u8] {
     let _ = loader_name;
     &[]
 }
+
+#[cfg(test)]
+#[path = "dlfcn_ut.rs"]
+mod tests;

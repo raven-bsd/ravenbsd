@@ -25,43 +25,77 @@ impl EnvSource for Empty {
     }
 }
 
+struct Installed;
+impl LocaleValidator for Installed {
+    fn available(&self, _category: usize, name: &[u8]) -> bool {
+        name == b"en_US.UTF-8"
+    }
+}
+
 macro_rules! name_case {
     ($name:ident, $cat:expr, $value:expr) => {
         #[test]
         fn $name() {
             let mut state = LocaleState::new();
             let value: &[u8] = $value;
-            assert_eq!(state.setlocale($cat, Some(value), &Empty), Some(value));
+            assert_eq!(
+                state.setlocale_checked($cat, Some(value), &Empty, &Installed),
+                Some(value)
+            );
         }
     };
 }
 
 name_case!(ctype_en, LC_CTYPE, b"en_US.UTF-8");
-name_case!(ctype_de, LC_CTYPE, b"de_DE.UTF-8");
-name_case!(ctype_fr, LC_CTYPE, b"fr_FR.UTF-8");
-name_case!(ctype_ru, LC_CTYPE, b"ru_RU.KOI8-R");
 name_case!(ctype_c, LC_CTYPE, b"C");
 name_case!(ctype_posix, LC_CTYPE, b"POSIX");
 name_case!(ctype_cutf8, LC_CTYPE, b"C.UTF-8");
-name_case!(ctype_utf8_suffix, LC_CTYPE, b"x.utf8");
-name_case!(numeric_de, LC_NUMERIC, b"de_DE.UTF-8");
+name_case!(numeric_en, LC_NUMERIC, b"en_US.UTF-8");
 name_case!(numeric_c, LC_NUMERIC, b"C");
 name_case!(numeric_posix, LC_NUMERIC, b"POSIX");
-name_case!(time_fr, LC_TIME, b"fr_FR.UTF-8");
+name_case!(time_en, LC_TIME, b"en_US.UTF-8");
 name_case!(time_c, LC_TIME, b"C");
 name_case!(time_cutf8, LC_TIME, b"C.UTF-8");
-name_case!(collate_es, LC_COLLATE, b"es_ES.UTF-8");
+name_case!(collate_en, LC_COLLATE, b"en_US.UTF-8");
 name_case!(collate_c, LC_COLLATE, b"C");
-name_case!(monetary_it, LC_MONETARY, b"it_IT.UTF-8");
+name_case!(monetary_en, LC_MONETARY, b"en_US.UTF-8");
 name_case!(monetary_c, LC_MONETARY, b"C");
-name_case!(messages_pt, LC_MESSAGES, b"pt_BR.UTF-8");
+name_case!(messages_en, LC_MESSAGES, b"en_US.UTF-8");
 name_case!(messages_c, LC_MESSAGES, b"C");
+
+macro_rules! uninstalled_case {
+    ($name:ident, $cat:expr, $value:expr) => {
+        #[test]
+        fn $name() {
+            let mut state = LocaleState::new();
+            let value: &[u8] = $value;
+            assert_eq!(
+                state.setlocale_checked($cat, Some(value), &Empty, &Installed),
+                None
+            );
+            assert_eq!(state.global(), Locale::C);
+        }
+    };
+}
+
+uninstalled_case!(ctype_de, LC_CTYPE, b"de_DE.UTF-8");
+uninstalled_case!(ctype_fr, LC_CTYPE, b"fr_FR.UTF-8");
+uninstalled_case!(ctype_ru, LC_CTYPE, b"ru_RU.KOI8-R");
+uninstalled_case!(ctype_utf8_suffix, LC_CTYPE, b"x.utf8");
+uninstalled_case!(numeric_de, LC_NUMERIC, b"de_DE.UTF-8");
+uninstalled_case!(time_fr, LC_TIME, b"fr_FR.UTF-8");
+uninstalled_case!(collate_es, LC_COLLATE, b"es_ES.UTF-8");
+uninstalled_case!(monetary_it, LC_MONETARY, b"it_IT.UTF-8");
+uninstalled_case!(messages_pt, LC_MESSAGES, b"pt_BR.UTF-8");
 
 #[test]
 fn initial_c_categories() {
     let mut state = LocaleState::new();
     for cat in 0..=LC_ALL {
-        assert_eq!(state.setlocale(cat, None, &Empty), Some(b"C".as_slice()));
+        assert_eq!(
+            state.setlocale_checked(cat, None, &Empty, &Installed),
+            Some(b"C".as_slice())
+        );
     }
 }
 
@@ -69,7 +103,7 @@ fn initial_c_categories() {
 fn c_utf8_round_trip() {
     let mut state = LocaleState::new();
     assert_eq!(
-        state.setlocale(LC_ALL, Some(b"C.UTF-8"), &Empty),
+        state.setlocale_checked(LC_ALL, Some(b"C.UTF-8"), &Empty, &Installed),
         Some(b"C.UTF-8".as_slice())
     );
     assert_eq!(state.global(), Locale::CUTF8);
@@ -79,13 +113,13 @@ fn c_utf8_round_trip() {
 #[test]
 fn composite_round_trip() {
     let mut state = LocaleState::new();
-    let _ = state.setlocale(LC_TIME, Some(b"en_US.UTF-8"), &Empty);
+    let _ = state.setlocale_checked(LC_TIME, Some(b"en_US.UTF-8"), &Empty, &Installed);
     let composite = state
-        .setlocale(LC_ALL, None, &Empty)
+        .setlocale_checked(LC_ALL, None, &Empty, &Installed)
         .expect("query")
         .to_vec();
     let again = state
-        .setlocale(LC_ALL, Some(&composite), &Empty)
+        .setlocale_checked(LC_ALL, Some(&composite), &Empty, &Installed)
         .expect("set")
         .to_vec();
     assert_eq!(composite, again);
@@ -95,11 +129,11 @@ fn composite_round_trip() {
 fn newlocale_mask_and_error() {
     let mut state = LocaleState::new();
     let value = state
-        .newlocale(1 << LC_TIME, b"en_US.UTF-8", None)
+        .newlocale_checked(1 << LC_TIME, b"en_US.UTF-8", None, &Empty, &Installed)
         .expect("newlocale");
     assert!(!value.ctype_is_utf8(state.table()));
     assert_eq!(
-        state.newlocale(1 << 7, b"C", None),
+        state.newlocale_checked(1 << 7, b"C", None, &Empty, &Installed),
         Err(LocaleError::Invalid)
     );
 }

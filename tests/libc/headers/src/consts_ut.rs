@@ -65,8 +65,11 @@ fn generated_defines_and_errno_parity() {
     assert_eq!(defines.get("EPERM").map(String::as_str), Some("1"));
     assert_eq!(defines.get("O_LARGEFILE").map(String::as_str), Some("0"));
     let (numbers, aliases) = errno_parity().expect("errno");
-    assert_eq!(numbers, linux_errno_count() + 14);
-    assert_eq!(aliases, 4);
+    // FreeBSD 1..97 plus the donor aliases EWOULDBLOCK/ENOTSUP, all emitted with explicit
+    // numbers. The Solaris/STREAMS compatibility names are opt-in in <errno.h> and are not
+    // part of the generated native table.
+    assert_eq!(numbers, 99);
+    assert_eq!(aliases, 0);
 }
 
 #[test]

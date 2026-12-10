@@ -106,18 +106,17 @@ void *memmem(const void *, size_t, const void *, size_t);
 #endif
 
 /*
- * RavenBSD: the exported symbol is the XSI `int` form (doc 01 3.6). Under _GNU_SOURCE the name
- * redirects to `__gnu_strerror_r`, which returns `char *` and always fills the buffer.
+ * RavenBSD: the exported symbol is the XSI `int` form (doc 01 3.6). It is the
+ * only `strerror_r`: FreeBSD and musl publish this POSIX signature in every
+ * mode, and autoconf/gnulib probe that exported symbol's return type. A
+ * `_GNU_SOURCE` macro rename would make the probe believe the symbol returns
+ * `char *` and then fail in `#undef strerror_r` replacements (gettext).
  */
 #if __POSIX_VISIBLE >= 200112 || __XSI_VISIBLE || __BSD_VISIBLE
 int strerror_r(int, char *, size_t);
 #endif
 #if __BSD_VISIBLE
 int __xpg_strerror_r(int, char *, size_t);
-#endif
-#if defined(_GNU_SOURCE)
-#define strerror_r __gnu_strerror_r
-char *__gnu_strerror_r(int, char *, size_t);
 #endif
 
 /*
@@ -144,6 +143,9 @@ char *__gnu_basename(const char *);
 
 #if defined(_GNU_SOURCE)
 #define basename __gnu_basename
+const char *sigabbrev_np(int);
+const char *sigdescr_np(int);
+const char *strerrorname_np(int);
 #endif
 
 #if __BSD_VISIBLE
@@ -158,6 +160,22 @@ void *rawmemchr(const void *, int);
 #if __BSD_VISIBLE
 #include <strings.h>
 #endif
+
+#if __EXT1_VISIBLE
+
+#ifndef _RSIZE_T_DEFINED
+#define _RSIZE_T_DEFINED
+typedef size_t rsize_t;
+#endif
+
+#ifndef _ERRNO_T_DEFINED
+#define _ERRNO_T_DEFINED
+typedef int errno_t;
+#endif
+
+/* ISO/IEC 9899:2011 K.3.7.4.1.1 */
+errno_t memset_s(void *, rsize_t, int, rsize_t);
+#endif /* __EXT1_VISIBLE */
 
 __END_DECLS
 

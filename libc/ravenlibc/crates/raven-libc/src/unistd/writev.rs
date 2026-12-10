@@ -2,51 +2,18 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! `writev(2)`: gather a write from the caller's iovec array.
 
-use alloc::vec::Vec;
-
 #[cfg(target_os = "none")]
 use core::ffi::c_int;
 #[cfg(target_os = "none")]
 use raven_libc_abi::limits::IOV_MAX;
 #[cfg(target_os = "none")]
 use raven_libc_abi::structs::Iovec;
-use raven_libc_platform::Errno;
-
-/// Write the iovecs in order and return the byte count.
-///
-/// A short write stops the walk; an error after some bytes returns the bytes
-/// written. The helper is separated from the C entry so the partial cases are
-/// host-testable.
-pub(crate) fn writev_impl<F>(slices: Vec<&[u8]>, mut write: F) -> Result<usize, Errno>
-where
-    F: FnMut(&[u8]) -> Result<usize, Errno>,
-{
-    let mut total = 0usize;
-    for slice in slices {
-        if slice.is_empty() {
-            continue;
-        }
-        match write(slice) {
-            Ok(0) => break,
-            Ok(count) => {
-                let count = count.min(slice.len());
-                total = total.checked_add(count).ok_or(Errno::EOVERFLOW)?;
-                if count < slice.len() {
-                    break;
-                }
-            }
-            Err(error) => {
-                if total == 0 {
-                    return Err(error);
-                }
-                break;
-            }
-        }
-    }
-    Ok(total)
-}
 
 /// `writev(fd, iov, iovcnt)`.
+///
+/// The iovec array is validated once and passed to the typed platform vector write, so a
+/// `PIPE_BUF`-eligible vector reaches the kernel as one write and a message-socket send is one
+/// record (FreeBSD `kern_writev`).
 ///
 /// # Safety
 /// `iov` is NULL with a zero count, or points to `count` initialised entries whose
@@ -69,7 +36,7 @@ pub unsafe extern "C" fn writev(fd: c_int, iov: *const Iovec, count: c_int) -> i
         }
     };
     let platform = crate::ffi::platform::global();
-    crate::ffi::ret::platform_ssize(writev_impl(slices, |buffer| platform.write(fd, buffer)))
+    crate::ffi::ret::platform_ssize(platform.writev(fd, &slices))
 }
 
 #[cfg(test)]

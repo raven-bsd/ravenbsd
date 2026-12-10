@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S801: stage the controlled probe. `tests/fixtures/dtrace-aarch64/build.sh` builds the
+# standalone probe crate; the image builder's `ensure_fixtures` hook runs it when this
+# staged file is missing.
+
+[[initfs.files]]
+src = "build/fixtures/dtrace-aarch64/probe"
+path = "/bin/dtrace-probe"
+mode = 0o755
+generated = true

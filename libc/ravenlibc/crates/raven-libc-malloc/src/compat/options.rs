@@ -32,22 +32,27 @@ pub struct Options {
     pub malloc_stats: bool,
 }
 
+impl Options {
+    /// The donor defaults, usable in a `const` allocator initialiser.
+    pub const DEFAULT: Self = Self {
+        malloc_mutexes: 8,
+        def_malloc_junk: 1,
+        def_maxcache: 64,
+        chunk_canaries: false,
+        malloc_freecheck: false,
+        malloc_freeunmap: false,
+        malloc_realloc: false,
+        malloc_xmalloc: false,
+        malloc_guard: 0,
+        internal_funcs: true,
+        malloc_verbose: false,
+        malloc_stats: false,
+    };
+}
+
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            malloc_mutexes: 8,
-            def_malloc_junk: 1,
-            def_maxcache: 64,
-            chunk_canaries: false,
-            malloc_freecheck: false,
-            malloc_freeunmap: false,
-            malloc_realloc: false,
-            malloc_xmalloc: false,
-            malloc_guard: 0,
-            internal_funcs: true,
-            malloc_verbose: false,
-            malloc_stats: false,
-        }
+        Self::DEFAULT
     }
 }
 

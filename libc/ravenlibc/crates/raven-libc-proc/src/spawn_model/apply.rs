@@ -19,8 +19,29 @@ pub struct FdEntry {
     pub fd: i32,
     /// Scheme handle.
     pub handle: u32,
+    /// OFD kind byte, the `FdMap` encoding.
+    pub kind: u8,
+    /// Access mode and status bits from the parent's open-file description.
+    pub status: u32,
+    /// Scheme notification event handle, or zero.
+    pub event: u32,
     /// Whether the descriptor closes at exec.
     pub cloexec: bool,
+}
+
+/// One descriptor opened by an `Open` action in the parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedFd {
+    /// The parent descriptor number; the caller closes it after the spawn.
+    pub fd: i32,
+    /// The parent's scheme handle for the open file description.
+    pub handle: u32,
+    /// OFD kind byte, the `FdMap` encoding.
+    pub kind: u8,
+    /// Access mode and status bits from the parent's open-file description.
+    pub status: u32,
+    /// Scheme notification event handle, or zero.
+    pub event: u32,
 }
 
 /// The effects the applier needs from the file layer.
@@ -33,6 +54,14 @@ pub trait SpawnEnv {
     fn close_temp(&mut self, handle: u32);
     /// Return the path of `handle`, when the fd table carries one.
     fn fd_path(&mut self, handle: u32) -> Option<Vec<u8>>;
+    /// The OFD identity behind a handle returned by [`SpawnEnv::open`].
+    ///
+    /// The default keeps environments without an fd table on the documented fallback: a file
+    /// opened with the action's access mode.
+    fn opened(&mut self, handle: u32) -> Option<OpenedFd> {
+        let _ = handle;
+        None
+    }
 }
 
 /// The result of applying a file-action list.
@@ -86,6 +115,9 @@ pub fn apply_actions(
         .map(|entry| FdMapEntry {
             fd: entry.fd,
             handle: entry.handle,
+            kind: entry.kind,
+            status: entry.status,
+            event: entry.event,
         })
         .collect();
     Ok(scratch)
@@ -107,11 +139,21 @@ fn apply_inner(
             } => {
                 let handle = env.open(path, *oflag, *mode)?;
                 scratch.temp_handles.push(handle);
+                let opened = env.opened(handle).unwrap_or(OpenedFd {
+                    fd: -1,
+                    handle,
+                    kind: 0,
+                    status: u32::try_from(*oflag & 0o3).unwrap_or_default(),
+                    event: 0,
+                });
                 set_entry(
                     entries,
                     FdEntry {
                         fd: *fd,
                         handle,
+                        kind: opened.kind,
+                        status: opened.status,
+                        event: opened.event,
                         cloexec: false,
                     },
                 );
@@ -127,6 +169,9 @@ fn apply_inner(
                     FdEntry {
                         fd: *newfd,
                         handle: source.handle,
+                        kind: source.kind,
+                        status: source.status,
+                        event: source.event,
                         cloexec: false,
                     },
                 );

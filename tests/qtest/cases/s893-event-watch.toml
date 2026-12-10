@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S893: event watches are queue-owned and timer expiry is deadline-driven.
+#
+# R01/R02: one pipe read end registered in two queues owned by one process; both blocked waiters
+# wake, neither registration aliases the other, DEL removes only the selected queue, and closing
+# the source handle removes every registration (the exit row also proves the process-exit sweep).
+# R03: a writer/waiter handshake crosses the readiness-snapshot/sleep boundary 500 times.
+# R04: 32 unrelated subscriptions plus one source in two queues; the signal examines exactly the
+# two matching registrations (`examined=2`).
+# R05: 30 idle timers at 60 s, one cancelled timer and one expired timer; the tick visits only the
+# expired registration (`timer_visits=1`) and wakes only its queue (`wakes=1`).
+
+name = "s893-event-watch"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s893-event-watch/build.sh"]
+initfs = "build/fixtures/s893-event-watch/s893-event-watch.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s893-eventcheck=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s893: two-queue ok$'
+
+# Queue B's registration survives; both queues were cleared at exit. The three transitions and
+# the drain visited two registrations each, and the teardown release visited the last one.
+[[expect]]
+regex = '^s893: exit pid=\d+ events=1 cleared=2 examined=8 timer_visits=0 wakes=\d+$'
+
+[[expect]]
+regex = '^s893: per-source ok$'
+
+# 34 registrations were created; the signal examined only the two matching registrations. The
+# 32 unrelated user-event subscriptions must not appear in the count.
+[[expect]]
+regex = '^s893: exit pid=\d+ events=32 cleared=34 examined=2 timer_visits=0 wakes=[12]$'
+
+[[expect]]
+regex = '^s893: timer ok$'
+
+# 31 registrations (one expired, 30 idle) were cleared at exit; the tick visited only the expired
+# timer and woke only its queue.
+[[expect]]
+regex = '^s893: exit pid=\d+ events=31 cleared=32 examined=0 timer_visits=1 wakes=1$'
+
+[[expect]]
+regex = '^s893: close ok$'
+
+[[expect]]
+regex = '^s893: exit pid=\d+ events=0 cleared=2 examined=2 timer_visits=0 wakes=0$'
+
+[[expect]]
+regex = '^s893: exit-cleanup ready$'
+
+[[expect]]
+regex = '^s893: exit pid=\d+ events=2 cleared=2 examined=2 timer_visits=0 wakes=0$'
+
+[[expect]]
+regex = '^s893: ready ok$'
+
+[[expect]]
+regex = '^s893: exit pid=\d+ events=1 cleared=1 examined=1001 timer_visits=0 wakes=\d+$'
+
+[[expect]]
+regex = '^s893: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s893: failed'

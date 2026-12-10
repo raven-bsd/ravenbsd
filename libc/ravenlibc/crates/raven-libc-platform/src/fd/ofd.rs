@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::Cell;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
@@ -42,6 +42,15 @@ pub enum OfdKind {
     Unknown,
 }
 
+/// One IPv4 endpoint carried with an inherited socket's peer/local identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SocketEndpoint {
+    /// The address octets.
+    pub ip: [u8; 4],
+    /// The TCP/UDP port.
+    pub port: u16,
+}
+
 /// The socket identity carried across `execve` with an inherited socket OFD.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SocketMeta {
@@ -54,6 +63,10 @@ pub struct SocketMeta {
     /// Encoded `raven_libc_net::SocketState` (0 pending, 1 open, 2 bound, 3 listening,
     /// 4 connecting, 5 connected, 6 shutdown).
     pub state: u8,
+    /// The local endpoint, when the socket had one at `execve`.
+    pub local: Option<SocketEndpoint>,
+    /// The accepted/connected peer endpoint, when the socket had one at `execve`.
+    pub peer: Option<SocketEndpoint>,
 }
 
 /// One open-file description.
@@ -79,6 +92,17 @@ pub struct Ofd {
     pub epoch: u32,
     /// Socket metadata for an inherited socket; `None` for every other kind.
     pub socket: Cell<Option<SocketMeta>>,
+    /// A tty master whose read returned EOF; `poll` reports `POLLHUP` from then on.
+    ///
+    /// The pty server owns the hangup state, but the intervening scheme-file readiness (PG-25)
+    /// does not report it. A non-empty read that reaches EOF is therefore the libc's evidence
+    /// that the terminal hung up, and the condition is sticky like the donor tty state.
+    pub eof: Arc<AtomicBool>,
+    /// The terminal is the `pty:` master (clone/master endpoint), not the slave or console.
+    ///
+    /// The role is recorded at open time from the scheme path, so a public clone path such as
+    /// `/dev/ptmx` is a master even though its OFD remembers that path.
+    pub pty_master: Cell<bool>,
 }
 
 impl Ofd {
@@ -101,6 +125,8 @@ impl Ofd {
             dir_cursor_ok: false,
             epoch,
             socket: Cell::new(None),
+            eof: Arc::new(AtomicBool::new(false)),
+            pty_master: Cell::new(false),
         }
     }
 
@@ -113,6 +139,26 @@ impl Ofd {
     /// Record the socket metadata used to re-register the OFD after `execve`.
     pub fn set_socket_meta(&self, meta: SocketMeta) {
         self.socket.set(Some(meta));
+    }
+
+    /// Mark a tty master that reached EOF; the condition is sticky.
+    pub fn set_eof(&self) {
+        self.eof.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether this tty master has reached EOF.
+    pub fn is_eof(&self) -> bool {
+        self.eof.load(Ordering::Relaxed)
+    }
+
+    /// Record that the terminal is the pty master.
+    pub fn set_pty_master(&self) {
+        self.pty_master.set(true);
+    }
+
+    /// Whether the terminal is the pty master.
+    pub fn is_pty_master(&self) -> bool {
+        self.pty_master.get()
     }
 
     /// Set the kernel handle of a pending OFD.
@@ -294,6 +340,56 @@ impl OfdArena {
     }
 }
 
+/// A coherent copy of the fields an fd operation reads from one OFD.
+///
+/// The reference captures it once, under the table lock and the OFD borrow that also takes the
+/// reference, so every accessor of that operation sees the same state without cloning the OFD
+/// (and its path and `Arc`s) again.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OfdView {
+    handle: Handle,
+    event: Handle,
+    kind: OfdKind,
+    status: u32,
+    socket: Option<SocketMeta>,
+    eof: bool,
+    pty_master: bool,
+}
+
+impl OfdView {
+    /// Copy the stable fields out of an OFD that is already referenced.
+    pub(crate) fn capture(ofd: &Ofd) -> Self {
+        Self {
+            handle: ofd.handle.get(),
+            event: ofd.event.get(),
+            kind: ofd.kind,
+            status: ofd.status.load(Ordering::Relaxed),
+            socket: ofd.socket.get(),
+            eof: ofd.is_eof(),
+            pty_master: ofd.is_pty_master(),
+        }
+    }
+
+    /// The OFD kind.
+    pub(crate) fn kind(&self) -> OfdKind {
+        self.kind
+    }
+
+    /// The handle `poll`/`epoll` should watch.
+    pub(crate) fn poll_handle(&self) -> Handle {
+        if self.event != Handle::NONE {
+            self.event
+        } else {
+            self.handle
+        }
+    }
+
+    /// Whether the watched handle is a notification event rather than the data handle.
+    pub(crate) fn poll_signaled(&self) -> bool {
+        self.event != Handle::NONE
+    }
+}
+
 /// A counted reference to an OFD.
 ///
 /// The reference keeps the kernel handle alive even after another thread closes the fd: the
@@ -302,12 +398,23 @@ impl OfdArena {
 pub struct OfdRef<'a, B: SysBackend, L: Lock> {
     platform: &'a Platform<B, L>,
     index: u32,
+    view: Cell<OfdView>,
 }
 
 impl<'a, B: SysBackend, L: Lock> OfdRef<'a, B, L> {
-    /// Create a new counted reference; the caller already incremented the count.
-    pub fn new(platform: &'a Platform<B, L>, index: u32) -> Self {
-        Self { platform, index }
+    /// Create a new counted reference; the caller already incremented the count and captured
+    /// the coherent view under the same lock.
+    pub(crate) fn new(platform: &'a Platform<B, L>, index: u32, view: OfdView) -> Self {
+        Self {
+            platform,
+            index,
+            view: Cell::new(view),
+        }
+    }
+
+    /// The coherent view captured when the reference was acquired.
+    pub(crate) fn view(&self) -> OfdView {
+        self.view.get()
     }
 
     /// The arena slot.
@@ -315,45 +422,72 @@ impl<'a, B: SysBackend, L: Lock> OfdRef<'a, B, L> {
         self.index
     }
 
-    fn snapshot(&self) -> Option<Ofd> {
-        self.platform.ofd_snapshot(self.index)
-    }
-
     /// The kernel handle.
     pub fn handle(&self) -> Handle {
-        self.snapshot().map_or(Handle::NONE, |ofd| ofd.handle.get())
+        self.view().handle
     }
 
     /// The OFD kind.
     pub fn kind(&self) -> OfdKind {
-        self.snapshot().map_or(OfdKind::Unknown, |ofd| ofd.kind)
+        self.view().kind
     }
 
     /// The inherited socket metadata, when this OFD is a socket.
     pub fn socket_meta(&self) -> Option<SocketMeta> {
-        self.snapshot().and_then(|ofd| ofd.socket.get())
+        self.view().socket
     }
 
     /// Record the socket metadata used to re-register the OFD after `execve`.
     pub fn set_socket_meta(&self, meta: SocketMeta) {
         self.platform.set_ofd_socket_meta(self.index, meta);
+        let mut view = self.view();
+        view.socket = Some(meta);
+        self.view.set(view);
+    }
+
+    /// Mark a tty master that reached EOF.
+    pub fn set_eof(&self) {
+        self.platform.set_ofd_eof(self.index);
+        let mut view = self.view();
+        view.eof = true;
+        self.view.set(view);
+    }
+
+    /// Whether this tty master has reached EOF.
+    pub fn is_eof(&self) -> bool {
+        self.view().eof
+    }
+
+    /// Record that the terminal is the pty master.
+    pub fn set_pty_master(&self) {
+        self.platform.set_ofd_pty_master(self.index);
+        let mut view = self.view();
+        view.pty_master = true;
+        self.view.set(view);
+    }
+
+    /// Whether the terminal is the pty master.
+    pub fn is_pty_master(&self) -> bool {
+        self.view().pty_master
     }
 
     /// The OFD status (`F_GETFL`).
     pub fn status(&self) -> u32 {
-        self.snapshot().map_or(0, |ofd| {
-            ofd.status.load(core::sync::atomic::Ordering::Relaxed)
-        })
+        self.view().status
     }
 
     /// The remembered absolute path.
     pub fn path(&self) -> Option<Box<[u8]>> {
-        self.snapshot().and_then(|ofd| ofd.path)
+        self.platform.ofd_path(self.index)
     }
 
     /// Change the cached status and return the old value.
     pub fn set_status(&self, status: u32) -> u32 {
-        self.platform.set_ofd_status(self.index, status)
+        let old = self.platform.set_ofd_status(self.index, status);
+        let mut view = self.view();
+        view.status = status;
+        self.view.set(view);
+        old
     }
 
     /// The handle `poll`/`epoll` should watch.
@@ -361,13 +495,12 @@ impl<'a, B: SysBackend, L: Lock> OfdRef<'a, B, L> {
     /// Scheme-backed sockets watch the attached notification event; every other OFD watches its
     /// own kernel handle.
     pub fn poll_handle(&self) -> Handle {
-        self.snapshot()
-            .map_or(Handle::NONE, |ofd| ofd.poll_handle())
+        self.view().poll_handle()
     }
 
     /// Whether the watched handle is a notification event rather than the data handle.
     pub fn poll_signaled(&self) -> bool {
-        self.snapshot().is_some_and(|ofd| ofd.poll_signaled())
+        self.view().poll_signaled()
     }
 
     /// Remember the readiness a completed `poll` delivered.
@@ -376,20 +509,20 @@ impl<'a, B: SysBackend, L: Lock> OfdRef<'a, B, L> {
     /// queue still holds level-ready data would otherwise go silent after one poll. The next
     /// poll replays this mask once; a read that drains the queue then blocks normally.
     pub fn set_poll_rearm(&self, events: u32) {
-        if let Some(ofd) = self.snapshot() {
-            ofd.rearm.fetch_or(events, Ordering::Relaxed);
-        }
+        self.platform.set_ofd_rearm(self.index, events);
     }
 
     /// Take the one-shot rearm mask.
     pub fn take_poll_rearm(&self) -> u32 {
-        self.snapshot()
-            .map_or(0, |ofd| ofd.rearm.swap(0, Ordering::Relaxed))
+        self.platform.take_ofd_rearm(self.index)
     }
 
     /// Change the remembered kind (a successful probe caches it).
     pub fn set_kind(&self, kind: OfdKind) {
         self.platform.set_ofd_kind(self.index, kind);
+        let mut view = self.view();
+        view.kind = kind;
+        self.view.set(view);
     }
 
     /// Mark the directory cursor as rewindable.
@@ -417,6 +550,8 @@ impl Clone for Ofd {
             dir_cursor_ok: self.dir_cursor_ok,
             epoch: self.epoch,
             socket: Cell::new(self.socket.get()),
+            eof: Arc::clone(&self.eof),
+            pty_master: Cell::new(self.pty_master.get()),
         }
     }
 }

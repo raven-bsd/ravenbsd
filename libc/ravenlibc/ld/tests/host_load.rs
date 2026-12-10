@@ -10,9 +10,9 @@ mod host_mapper;
 
 use host_mapper::{Event, HostApplier, HostMapper, HostMem};
 use raven_libc_elf::{DigestError, Ehdr, ElfError, MemView, ObjId, Phdr};
-use raven_libc_rtld::dlfcn::{RTLD_GLOBAL, RTLD_NEXT, RTLD_NODELETE, RTLD_NOLOAD};
+use raven_libc_rtld::dlfcn::{RTLD_GLOBAL, RTLD_NEXT, RTLD_NODELETE, RTLD_NOLOAD, RTLD_NOW};
 use raven_libc_rtld::loadobj::{LoadError, Loader};
-use raven_libc_rtld::main_flow::{StartCtx, rtld_main};
+use raven_libc_rtld::main_flow::{StartCtx, rtld_main, trust_from_aux};
 use raven_libc_rtld::table::RtldTable;
 
 /// `HostMapper` maps at fixed addresses; serialise the tests so two mappings cannot race.
@@ -22,6 +22,7 @@ fn loader() -> Option<(Loader<HostMapper, HostMem, HostApplier>, std::path::Path
     let dir = fixtures::required()?;
     let (mapper, mem, applier) = HostMapper::new();
     let mut loader = Loader::new(mapper, mem, applier);
+    loader.trust = true;
     let _ = loader.add_library_path(dir.as_os_str().as_encoded_bytes());
     Some((loader, dir))
 }
@@ -354,6 +355,7 @@ fn rpath_runpath_and_environment_order_are_kept() {
     };
     let (mapper, mem, applier) = HostMapper::new();
     let mut loader = Loader::new(mapper, mem, applier);
+    loader.trust = true;
     let rpath = dir.join("libsearch_rpath.so");
     let rpath_id = loader
         .load_object(rpath.as_os_str().as_encoded_bytes(), b"libsearch_rpath.so")
@@ -564,6 +566,36 @@ fn an_untrusted_start_ignores_the_library_path() {
 }
 
 #[test]
+fn secure_process_ignores_ld_library_path() {
+    let (mapper, mem, applier) = HostMapper::new();
+    let mut loader = Loader::new(mapper, mem, applier);
+    assert_eq!(loader.library_path_count, 0);
+    // `AT_SECURE=1` is the kernel's setuid decision: the process is untrusted and the
+    // environment directory must not become a search path.
+    let secure = trust_from_aux(Some(true), Some(0), Some(0), Some(0), Some(0));
+    assert!(!secure);
+    loader.trust = secure;
+    assert!(!loader.add_library_path(b"/tmp/s882-env"));
+    assert_eq!(loader.library_path_count, 0);
+    // Without `AT_SECURE`, NetBSD `_rtld_trust` falls back to the published ids; a mismatch or
+    // a stack carrying neither is not trusted by accident.
+    assert!(!trust_from_aux(
+        None,
+        Some(1000),
+        Some(0),
+        Some(1000),
+        Some(0)
+    ));
+    assert!(!trust_from_aux(None, Some(0), Some(0), Some(1000), Some(0)));
+    assert!(!trust_from_aux(None, None, None, None, None));
+    assert!(trust_from_aux(None, Some(0), Some(0), Some(0), Some(0)));
+    // `AT_SECURE=0` preserves ordinary behaviour: the environment path is added again.
+    loader.trust = trust_from_aux(Some(false), None, None, None, None);
+    assert!(loader.add_library_path(b"/tmp/s882-env"));
+    assert_eq!(loader.library_path_count, 1);
+}
+
+#[test]
 fn a_ring_two_alias_reuses_the_loaded_object() {
     let _guard = HOST_LOCK.lock().expect("lock");
     let Some((mut loader, dir)) = loader() else {
@@ -681,6 +713,66 @@ fn dlclose_runs_fini_array_in_reverse_order() {
         })
         .collect();
     assert_eq!(calls, vec![fini_b, fini_a]);
+}
+
+#[test]
+fn dlopen_null_selects_the_main_object_and_keeps_it_loaded() {
+    let _guard = HOST_LOCK.lock().expect("lock");
+    let Some((mut loader, dir)) = loader() else {
+        return;
+    };
+    let path = dir.join("libval.so");
+    let paths = [dir.as_os_str().as_encoded_bytes()];
+    let ctx = StartCtx {
+        main_path: path.as_os_str().as_encoded_bytes(),
+        main_name: b"libval.so",
+        library_path: &paths,
+        args: &[],
+        preload: &[],
+        debug: b"",
+        arch: raven_libc_elf::Arch::X86_64,
+        trust: true,
+    };
+    rtld_main(&mut loader, ctx).expect("start");
+    let main = loader.scope.main;
+    let before = loader.object(main).expect("main").refcount;
+    let outcome = loader.dlopen_main(RTLD_NOW).expect("dlopen(NULL)");
+    assert_eq!(outcome.id, main);
+    assert_eq!(loader.object(main).expect("main").refcount, before + 1);
+    assert!(loader.dlsym(Some(main), b"val", 0).is_some());
+    assert_eq!(loader.dlclose(main), 0);
+    assert!(
+        loader.object(main).is_some(),
+        "the main object must never unload"
+    );
+}
+
+#[test]
+fn dlinfo_linkmap_returns_the_live_public_record() {
+    let _guard = HOST_LOCK.lock().expect("lock");
+    let Some((mut loader, _dir)) = loader() else {
+        return;
+    };
+    let low = loader.dlopen(b"libdeep.so", 0).expect("low");
+    let high = loader.dlopen(b"libval.so", 0).expect("high");
+    let low_map = loader.linkmap_for(low).expect("low map");
+    let high_map = loader.linkmap_for(high).expect("high map");
+    // SAFETY: both pointers address entries of the loader's live link-map table, and the
+    // loader is not moved while the test reads them.
+    unsafe {
+        let high_record = &*high_map;
+        assert_ne!(high_record.l_addr, 0);
+        assert_ne!(high_record.l_ld, 0);
+        let name = std::ffi::CStr::from_ptr(high_record.l_name as *const std::ffi::c_char);
+        assert!(name.to_bytes().ends_with(b"libval.so"), "{name:?}");
+        assert_eq!(high_record.l_prev, low_map);
+        let low_record = &*low_map;
+        assert_eq!(low_record.l_next, high_map);
+        assert!(low_record.l_prev.is_null());
+        assert!(high_record.l_next.is_null());
+    }
+    assert!(loader.linkmap_for(raven_libc_elf::ObjId(999)).is_none());
+    assert!(loader.linkmap_for(RTLD_NEXT).is_none());
 }
 
 #[test]

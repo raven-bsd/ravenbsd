@@ -35,6 +35,55 @@ static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 static FALLBACK_MS: AtomicU64 = AtomicU64::new(0);
 /// True after a successful root pivot: merged root services execute from `/`, not `/root`.
 static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
+/// True once getty has been released: optional service lines must not follow the prompt.
+static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
+/// Priority for work started after the boot closure.
+///
+/// The console session runs at the default priority; the optional daemons start at this lower
+/// one so their startup cannot starve the interactive path on a single vCPU. This is the
+/// scheduling side of the NetBSD rc.d `LOGIN` ordering: services that run after the console is
+/// up are background work.
+const BACKGROUND_NICE: i32 = 10;
+
+/// Console-session milestone written by getty (`raven_getty::CONSOLE_READY_PATH`).
+const CONSOLE_READY_PATH: &str = "/tmp/console-session-ready";
+/// Upper bound for the console-session wait before the background services start anyway.
+///
+/// A boot that nobody logs into must still bring the network up, so the wait is bounded and is
+/// not a readiness bypass; it only lets an actual login shell finish its startup first.
+const CONSOLE_READY_TIMEOUT_MS: u64 = 5_000;
+
+/// Stack for the PID 1 orphan reaper thread.
+const REAPER_STACK: usize = 16 * 1024;
+/// Retry delay when init has no children or the wait cannot make progress.
+const REAPER_RETRY_NS: u64 = 50_000_000;
+/// POSIX `P_ALL` from `<sys/wait.h>`; the kernel value is `process::status::P_ALL`.
+const WAIT_ANY: u32 = 7;
+
+/// Reap every exited direct child, including the session children reparented to PID 1.
+///
+/// FreeBSD `sys/kern/kern_exit.c` `exit1` reparents a dying process's children to `initproc`,
+/// and PID 1 is the reaper of last resort (FreeBSD `sbin/init/init.c`, NetBSD `sbin/init`).
+/// The per-service workers wait on their own process handle; `process::reap_pid` only removes
+/// the exited child from the pid registry, so the handle wait still reads its exit code from
+/// the process record. `wait_ex` with no options blocks until a child exits and is woken by
+/// the same child-exit notification as the handle wait.
+fn reap_orphans(_argument: usize) {
+    loop {
+        match raven_rt::spawn::wait_ex(WAIT_ANY, 0, 0) {
+            Ok((pid, _status)) if pid > 0 => continue,
+            Err(Errno::EINTR) => continue,
+            _ => {}
+        }
+        let _ = raven_rt::nanosleep(REAPER_RETRY_NS);
+    }
+}
+
+/// Whether svcd may still write service lifecycle lines to the console.
+#[must_use]
+pub(crate) fn console_quiet() -> bool {
+    CONSOLE_QUIET.load(Ordering::Acquire)
+}
 
 /// State shared by the boot thread, workers and the `svc:` server.
 pub(crate) struct Core {
@@ -44,8 +93,6 @@ pub(crate) struct Core {
     pub(crate) pending_starts: Vec<StartRequest>,
     pub(crate) pending_terminations: Vec<Handle>,
     pub(crate) all_up_printed: bool,
-    /// True when the image asks for the per-service timing diagnostics.
-    pub(crate) verbose: bool,
     /// The health record read from the UFS root, when the image carries one.
     pub(crate) health: Option<Health>,
     /// True once the marker write has been attempted for this boot.
@@ -144,7 +191,6 @@ pub fn run() -> i32 {
             .any(|service| service.name == *name)
     });
     let root_exec = alloc::vec![false; supervisor.len()];
-    let verbose = boot_timing_enabled(&initfs);
     let core = Arc::new(Mutex::new(Core {
         supervisor,
         config,
@@ -152,7 +198,6 @@ pub fn run() -> i32 {
         pending_starts: Vec::new(),
         pending_terminations: Vec::new(),
         all_up_printed: false,
-        verbose,
         health: None,
         health_written: false,
         root_exec,
@@ -179,10 +224,16 @@ pub fn run() -> i32 {
             return 1;
         }
     }
+    match raven_rt::thread::spawn(reap_orphans, 0, REAPER_STACK) {
+        Ok(_thread) => {}
+        Err(_) => {
+            raven_rt::println!("svcd: reaper: cannot create the thread");
+        }
+    }
 
     core.lock().health = read_initfs_health(&initfs);
     if root_capable {
-        let selected = bootstrap_selection(core.lock().supervisor.services());
+        let selected = bootstrap_selection(core.lock().supervisor.services(), pivot_requested());
         {
             let guard = core.lock();
             raven_rt::println!(
@@ -249,20 +300,28 @@ pub fn run() -> i32 {
                 guard.config.exit_when_settled,
             )
         };
-        if all_up_first {
+        if all_up_first && !console_quiet() {
             raven_rt::println!("svcd: all services up");
         }
         if health_due {
-            raven_rt::println!("svcd: required services ready");
+            if !console_quiet() {
+                raven_rt::println!("svcd: required services ready");
+            }
             if let Some(health) = core.lock().health {
                 match crate::health::mark(health) {
-                    Ok(()) => raven_rt::println!("svcd: health marker written"),
+                    Ok(()) => {
+                        if !console_quiet() {
+                            raven_rt::println!("svcd: health marker written");
+                        }
+                    }
                     Err(error) => raven_rt::eprintln!("svcd: health marker: {error}"),
                 }
             }
         }
         if exit_when_settled && settled {
-            raven_rt::println!("svcd: settled");
+            if !console_quiet() {
+                raven_rt::println!("svcd: settled");
+            }
             return settled_code;
         }
         let _ = raven_rt::nanosleep(10_000_000);
@@ -354,38 +413,175 @@ fn start_and_wait(
     }
 }
 
-/// True when the image asks for the per-service timing diagnostics.
-///
-/// `/etc/raven/boot-verbose` enables them explicitly; `/etc/raven/boot-quiet` is staged by the
-/// release profile for the concise default. Images with neither keep the diagnostics used by
-/// the shell/test transcript cases.
-fn boot_timing_enabled(initfs: &Initfs<'_>) -> bool {
-    let verbose = initfs
-        .get("/etc/raven/boot-verbose")
-        .is_some_and(|entry| !entry.data.is_empty() && entry.data != b"0" && entry.data != b"0\n");
-    verbose || initfs.get("/etc/raven/boot-quiet").is_none()
-}
-
 /// Run the full plan with the login service held back until everything else is up.
 ///
+/// Split the plan into getty's transitive `needs` closure and the optional services.
+///
+/// The closure (getty and every dependency, directly or through a scheme provider) is started
+/// and awaited before the prompt. The optional list is started on its workers only after getty
+/// so a service that cannot start on this board never delays the login. This mirrors the
+/// FreeBSD rcorder/rc.d split between the login prerequisite graph and the remaining daemons.
+fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
+    let mut closure = alloc::vec![false; services.len()];
+    let mut stack = alloc::vec![getty];
+    while let Some(index) = stack.pop() {
+        if closure.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(slot) = closure.get_mut(index) {
+            *slot = true;
+        }
+        let Some(service) = services.get(index) else {
+            continue;
+        };
+        for need in &service.needs {
+            let provider = if need.starts_with("scheme:") {
+                services.iter().position(|candidate| {
+                    candidate.enable
+                        && candidate
+                            .provides
+                            .iter()
+                            .any(|provide| provide.as_str() == need.as_str())
+                })
+            } else {
+                services
+                    .iter()
+                    .position(|candidate| candidate.enable && candidate.name == *need)
+            };
+            if let Some(provider) = provider {
+                stack.push(provider);
+            }
+        }
+    }
+    let optional = services
+        .iter()
+        .enumerate()
+        .filter(|(index, service)| {
+            service.enable && *index != getty && !closure.get(*index).copied().unwrap_or(false)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    (closure, optional)
+}
+
+/// Wait for getty's console-session milestone, or give up at the bounded deadline.
+///
+/// `getty` writes [`CONSOLE_READY_PATH`] after the session shell has drawn its prompt. The
+/// optional services then start behind an interactive session that is already up, so their root
+/// reads cannot slow the password-to-prompt leg on a single vCPU. A boot where nobody logs in
+/// proceeds after [`CONSOLE_READY_TIMEOUT_MS`] and still brings the network up.
+fn wait_for_console_ready() {
+    let deadline = now_ms().saturating_add(CONSOLE_READY_TIMEOUT_MS);
+    while now_ms() < deadline {
+        if raven_rt::fs::stat(CONSOLE_READY_PATH).is_ok() {
+            return;
+        }
+        let _ = raven_rt::nanosleep(10_000_000);
+    }
+}
+
+/// Start the optional services after the prompt.
+///
+/// The prompt is already on the console, so waiting here cannot affect the boot
+/// budget. Running the optional wave preserves manifest order: ssh-chmod and
+/// ssh-hostkeys reach their dependencies before sshd, and sshd only starts once
+/// the host key exists. Console output stays suppressed by [`console_quiet`].
+fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
+    let (prerequisites, rest) = {
+        let guard = core.lock();
+        let services = guard.supervisor.services();
+        let mut prerequisites = alloc::vec![false; services.len()];
+        for index in optional.iter().copied() {
+            let Some(service) = services.get(index) else {
+                continue;
+            };
+            for need in &service.needs {
+                let provider = if need.starts_with("scheme:") {
+                    services.iter().position(|candidate| {
+                        candidate.enable
+                            && candidate
+                                .provides
+                                .iter()
+                                .any(|provide| provide.as_str() == need.as_str())
+                    })
+                } else {
+                    services
+                        .iter()
+                        .position(|candidate| candidate.enable && candidate.name == *need)
+                };
+                if let Some(provider) = provider
+                    && optional.contains(&provider)
+                    && let Some(slot) = prerequisites.get_mut(provider)
+                {
+                    *slot = true;
+                }
+            }
+        }
+        let rest: Vec<usize> = optional
+            .iter()
+            .copied()
+            .filter(|index| !prerequisites.get(*index).copied().unwrap_or(false))
+            .collect();
+        (prerequisites, rest)
+    };
+    // The prompt is already on the console; waiting for the optional prerequisites cannot
+    // affect the boot budget, but it keeps ssh-chmod/ssh-hostkeys ahead of sshd.
+    let _ = run_waves(
+        core,
+        Some(prerequisites.as_slice()),
+        only_unstarted,
+        false,
+        Some(prerequisites.as_slice()),
+    );
+    if !rest.is_empty() {
+        let mut mask = {
+            let guard = core.lock();
+            alloc::vec![false; guard.supervisor.len()]
+        };
+        for index in rest {
+            if let Some(slot) = mask.get_mut(index) {
+                *slot = true;
+            }
+        }
+        let no_critical = alloc::vec![false; mask.len()];
+        let _ = run_waves(
+            core,
+            Some(mask.as_slice()),
+            only_unstarted,
+            false,
+            Some(no_critical.as_slice()),
+        );
+    }
+}
+
 /// The getty banner/login is the user-visible last line; printing the concise boot report before
 /// it keeps later service lines from scrolling the prompt away. A getty failure still prints and
 /// still fails the boot.
 fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) -> Option<i32> {
-    let (getty, critical) = {
+    let (getty, closure, optional) = {
         let guard = core.lock();
         let getty = guard
             .supervisor
             .services()
             .iter()
             .position(|service| service.name == "getty" && service.enable);
-        let critical = getty.map(|index| guard.supervisor.dependency_closure(index));
-        (getty, critical)
+        match getty {
+            Some(index) => {
+                let (closure, optional) = boot_order(guard.supervisor.services(), index);
+                (Some(index), closure, optional)
+            }
+            None => (None, Vec::new(), Vec::new()),
+        }
     };
-    let selected = getty.map(|index| {
-        let mut mask = alloc::vec![true; core.lock().supervisor.len()];
-        if let Some(slot) = mask.get_mut(index) {
-            *slot = false;
+    let selected = getty.map(|getty| {
+        let mut mask = alloc::vec![false; core.lock().supervisor.len()];
+        for (index, member) in closure.iter().copied().enumerate() {
+            if member
+                && index != getty
+                && let Some(slot) = mask.get_mut(index)
+            {
+                *slot = true;
+            }
         }
         mask
     });
@@ -394,7 +590,7 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         selected.as_deref(),
         only_unstarted,
         serial,
-        critical.as_deref(),
+        selected.as_deref(),
     ) {
         return Some(code);
     }
@@ -408,6 +604,21 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         if let Some(generation) = generation {
             spawn_worker(core, index, generation);
         }
+        // R08: getty owns the console from here. Optional workers start silently; their
+        // lifecycle and timing rows must not follow the login prompt.
+        CONSOLE_QUIET.store(true, Ordering::Release);
+        // The console owns the interactive path. Wait for getty's session milestone (the login
+        // shell's drawn prompt) so the optional services' root reads cannot race the shell's
+        // own profile load; a boot without a login still proceeds at the bounded deadline.
+        wait_for_console_ready();
+        // Everything started after the boot closure is background work. NetBSD rc.d orders
+        // services that REQUIRE `LOGIN` after the console is up; the lower foreground/background
+        // priority makes that ordering effective on a single TCG vCPU as well. `getty`
+        // normalizes its own session priority when it (re)starts, so a console session never
+        // inherits this value.
+        let _ =
+            raven_rt::priority::setpriority(raven_rt::priority::PRIO_PROCESS, 0, BACKGROUND_NICE);
+        start_optional(core, &optional, only_unstarted);
     }
     None
 }
@@ -517,12 +728,9 @@ fn boot_color() -> bool {
 }
 
 /// Select the bootstrap services and every dependency they need by service name or scheme.
-fn bootstrap_selection(services: &[Manifest]) -> Vec<bool> {
-    const SEEDS: &[&str] = &[
-        "logd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "blockd", "fsd-ufs", "vfsd", "devd",
-    ];
+fn bootstrap_selection(services: &[Manifest], pivot: bool) -> Vec<bool> {
     let mut selected = alloc::vec![false; services.len()];
-    for seed in SEEDS {
+    for seed in crate::boot_seeds::bootstrap_seeds(pivot) {
         if let Some(index) = services.iter().position(|service| service.name == *seed) {
             selected[index] = true;
         }
@@ -825,7 +1033,7 @@ pub(crate) fn spawn_worker(core: &Arc<Mutex<Core>>, index: usize, generation: u6
 
 /// Print the supervisor's notices.
 pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
-    if notices.is_empty() {
+    if notices.is_empty() || console_quiet() {
         return;
     }
     let guard = core.lock();
@@ -863,15 +1071,13 @@ pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
     }
 }
 
-/// Print the per-service readiness timing on its own line.
+/// Print the standard per-unit timing line.
 ///
 /// The lifecycle lines (`svcd: <name> up`) stay byte-exact because the qtests anchor them with
-/// `^...$`; this diagnostic line follows them and carries the generation, the deadline base and
-/// the spawn, first-poll and finish timestamps in monotonic milliseconds.
+/// `^...$`; this line follows them and carries the unit name plus the four release-critical
+/// stamps (`start`, `spawn`, `first-ready`, `ready`) in monotonic milliseconds. It is standard on
+/// every image, including the quiet release profile, so the release image measures itself.
 fn emit_ready_timing(guard: &Core, index: usize, finish_label: &str) {
-    if !guard.verbose {
-        return;
-    }
     let Some(service) = guard.supervisor.services().get(index) else {
         return;
     };
@@ -887,25 +1093,9 @@ fn emit_ready_timing(guard: &Core, index: usize, finish_label: &str) {
         return;
     }
     raven_rt::println!(
-        "svcd: {} timing: generation={} start={} spawn={} first_poll={} deadline={} stalled={} {}={}",
-        service.name,
-        timing.generation,
-        timing_ms(timing.start_ms),
-        timing_ms(timing.spawned_ms),
-        timing_ms(timing.first_poll_ms),
-        timing_ms(timing.deadline_ms),
-        timing.stalled_ms,
-        finish_label,
-        timing_ms(timing.finished_ms),
+        "{}",
+        crate::state::format_ready_timing(&service.name, &timing, finish_label)
     );
-}
-
-/// Format one optional monotonic millisecond stamp for the readiness diagnostic.
-fn timing_ms(value: Option<u64>) -> String {
-    match value {
-        Some(ms) => alloc::format!("{ms}"),
-        None => "none".to_string(),
-    }
 }
 
 /// Spawn `manifest.exec` with its args, environment and grants.
@@ -936,7 +1126,15 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         args: &args,
         env: &environment,
     };
-    let prefixes = namespace_prefixes();
+    let mut prefixes = namespace_prefixes();
+    // K156: a manifest may name schemes that register after the service starts (a late
+    // `net:` or `nic:` provider). Granting the name prefix before the child's first
+    // thread makes the later registration visible without adding a boot-closure wait.
+    for name in &manifest.namespace {
+        if !prefixes.iter().any(|prefix| prefix == name) {
+            prefixes.push(name.clone());
+        }
+    }
 
     if from_root {
         let path = if ROOT_PIVOTED.load(Ordering::Acquire) {
@@ -944,20 +1142,12 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         } else {
             alloc::format!("file:/root{}", manifest.exec)
         };
-        match raven_rt::spawn::read_file_image(&path) {
-            Ok(image) => {
-                let mut sys = GrantSys {
-                    grants: grants.clone(),
-                    prefixes: prefixes.clone(),
-                };
-                return raven_rt::spawn::spawn_image_with(
-                    &image,
-                    &manifest.exec,
-                    &options,
-                    &mut sys,
-                )
-                .map_err(describe_spawn);
-            }
+        let mut sys = GrantSys {
+            grants: grants.clone(),
+            prefixes: prefixes.clone(),
+        };
+        match raven_rt::spawn::spawn_file_image_with(&path, &options, &mut sys) {
+            Ok(child) => return Ok(child),
             Err(SpawnError::FileNotFound) => {
                 raven_rt::println!(
                     "svcd: {}: {} not found, using initfs {}",
@@ -1147,3 +1337,7 @@ pub(crate) fn describe_graph_error(error: &GraphError) -> String {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "boot_order_ut.rs"]
+mod boot_order_tests;

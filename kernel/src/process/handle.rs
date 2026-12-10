@@ -40,9 +40,147 @@ pub struct PagerEndpoint {
     process: Weak<Process>,
 }
 
+/// Plain frame storage of one memory object.
+///
+/// An ordinary object is eager: every page owns a resident frame, so the store is a dense array.
+/// A pager-backed object is lazy: only a page the pager has supplied has a frame, so the store
+/// holds just those pages. This is the resident-frame half of the NetBSD `uvm_pagelookup`
+/// seam (`sys/uvm/uvm_page.c`): a page the pager never populated has no entry.
+enum FrameStore {
+    /// One resident frame per page, indexed by page number.
+    Resident(Vec<u64>),
+    /// Resident frames of a lazy pager object, sorted by page number.
+    Sparse(Vec<(usize, u64)>),
+}
+
+/// Free every frame in a dense resident list.
+fn free_frames(frames: &[u64]) {
+    for physical in frames {
+        let _ = frame::free_frame(frame::PhysAddr(*physical));
+    }
+}
+
+impl FrameStore {
+    /// Allocate and zero one frame per page in bounded batches.
+    ///
+    /// A partial batch frees the frames it received and every frame allocated so far, so a failed
+    /// construction returns the whole reservation (`alloc_zeroed_batch` is the donor-batched
+    /// allocation already used by the anonymous map path).
+    fn resident(pages: usize) -> Result<Self, Errno> {
+        /// Frames allocated under one allocator lock; matches the anonymous map batch.
+        const BATCH: usize = 64;
+        let mut frames = Vec::new();
+        frames.try_reserve(pages).map_err(|_| Errno::ENOMEM)?;
+        let mut batch = [frame::PhysAddr(0); BATCH];
+        let mut allocated = 0usize;
+        while allocated < pages {
+            let want = core::cmp::min(BATCH, pages.saturating_sub(allocated));
+            let Some(slots) = batch.get_mut(..want) else {
+                free_frames(&frames);
+                return Err(Errno::ENOMEM);
+            };
+            let count = frame::alloc_zeroed_batch(slots);
+            let Some(filled) = batch.get(..count) else {
+                free_frames(&frames);
+                return Err(Errno::ENOMEM);
+            };
+            for physical in filled {
+                frames.push(physical.0);
+            }
+            allocated = allocated.saturating_add(count);
+            if count < want {
+                free_frames(&frames);
+                return Err(Errno::ENOMEM);
+            }
+        }
+        Ok(Self::Resident(frames))
+    }
+
+    /// An empty lazy frame store.
+    fn sparse() -> Self {
+        Self::Sparse(Vec::new())
+    }
+
+    /// Resident frame of `page`.
+    fn get(&self, page: usize) -> Option<u64> {
+        match self {
+            Self::Resident(frames) => frames.get(page).copied(),
+            Self::Sparse(frames) => {
+                let position = frames
+                    .binary_search_by_key(&page, |(index, _)| *index)
+                    .ok()?;
+                frames.get(position).map(|(_, physical)| *physical)
+            }
+        }
+    }
+
+    /// Record `physical` as the resident frame of `page`.
+    ///
+    /// False for an eager store (it never takes a new frame after construction) or when the sparse
+    /// index cannot grow; the caller then frees the frame it allocated.
+    fn insert(&mut self, page: usize, physical: u64) -> bool {
+        let Self::Sparse(frames) = self else {
+            return false;
+        };
+        match frames.binary_search_by_key(&page, |(index, _)| *index) {
+            Ok(position) => match frames.get_mut(position) {
+                Some((_, slot)) => {
+                    *slot = physical;
+                    true
+                }
+                None => false,
+            },
+            Err(position) => {
+                if frames.try_reserve(1).is_err() {
+                    return false;
+                }
+                frames.insert(position, (page, physical));
+                true
+            }
+        }
+    }
+
+    /// Number of frame slots held.
+    fn slots(&self) -> usize {
+        match self {
+            Self::Resident(frames) => frames.len(),
+            Self::Sparse(frames) => frames.len(),
+        }
+    }
+
+    /// Heap bytes held by the slot storage.
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Resident(frames) => frames
+                .capacity()
+                .saturating_mul(core::mem::size_of::<u64>()),
+            Self::Sparse(frames) => frames
+                .capacity()
+                .saturating_mul(core::mem::size_of::<(usize, u64)>()),
+        }
+    }
+
+    /// Free every resident frame.
+    fn free(&mut self) {
+        match self {
+            Self::Resident(frames) => {
+                for physical in frames.drain(..) {
+                    let _ = frame::free_frame(frame::PhysAddr(physical));
+                }
+            }
+            Self::Sparse(frames) => {
+                for (_, physical) in frames.drain(..) {
+                    let _ = frame::free_frame(frame::PhysAddr(physical));
+                }
+            }
+        }
+    }
+}
+
 struct MemState {
-    frames: Vec<Option<u64>>,
-    pages: raven_pager::PagerObject,
+    frames: FrameStore,
+    /// Pager page state; `None` for an ordinary eager object, which carries no pager record.
+    pages: Option<raven_pager::PagerObject>,
 }
 
 /// A memory object.
@@ -66,26 +204,14 @@ impl MemObject {
     /// Allocate `pages` zeroed frames. On failure every frame allocated so far is returned.
     pub fn new(pages: u64) -> Result<Arc<MemObject>, Errno> {
         let pages = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
-        let page_states = raven_pager::PagerObject::present(pages).ok_or(Errno::ENOMEM)?;
-        let mut frames: Vec<Option<u64>> = Vec::new();
-        frames.try_reserve(pages).map_err(|_| Errno::ENOMEM)?;
-        let mut index = 0u64;
-        while index < pages as u64 {
-            let Some(frame) = frame::alloc_zeroed_frame() else {
-                for physical in frames.iter().flatten() {
-                    let _ = frame::free_frame(frame::PhysAddr(*physical));
-                }
-                return Err(Errno::ENOMEM);
-            };
-            frames.push(Some(frame.0));
-            index = index.saturating_add(1);
-        }
+        // An ordinary object is plain eager frame storage: it carries no pager page table.
+        let frames = FrameStore::resident(pages)?;
         Ok(Arc::new(MemObject {
             id: NEXT_OBJECT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             pages,
             state: Mutex::new(MemState {
                 frames,
-                pages: page_states,
+                pages: None,
             }),
             waiters: crate::sched::wait::WaitQueue::new(),
             pager: None,
@@ -97,16 +223,13 @@ impl MemObject {
     pub fn new_paged(pages: u64, pager: &Arc<Process>) -> Result<Arc<MemObject>, Errno> {
         let pages = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
         let page_states = raven_pager::PagerObject::new(pages).ok_or(Errno::ENOMEM)?;
-        let mut frames: Vec<Option<u64>> = Vec::new();
-        frames.try_reserve(pages).map_err(|_| Errno::ENOMEM)?;
-        frames.resize(pages, None);
         PAGER_OBJECTS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
         Ok(Arc::new(MemObject {
             id: NEXT_OBJECT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             pages,
             state: Mutex::new(MemState {
-                frames,
-                pages: page_states,
+                frames: FrameStore::sparse(),
+                pages: Some(page_states),
             }),
             waiters: crate::sched::wait::WaitQueue::new(),
             pager: Some(PagerEndpoint {
@@ -192,29 +315,48 @@ impl MemObject {
     pub fn frame_at(&self, index: u64) -> Option<u64> {
         usize::try_from(index)
             .ok()
-            .and_then(|index| self.state.lock().frames.get(index).copied().flatten())
+            .and_then(|index| self.state.lock().frames.get(index))
     }
 
-    /// Page state (pager-backed objects).
+    /// Page state. An ordinary object has no pager page table: a resident frame is `Present`.
     pub fn page_state(&self, index: u64) -> Option<raven_pager::PageState> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|index| self.state.lock().pages.state(index))
+        let Ok(index) = usize::try_from(index) else {
+            return None;
+        };
+        let state = self.state.lock();
+        match state.pages.as_ref() {
+            Some(pages) => pages.state(index),
+            None => state
+                .frames
+                .get(index)
+                .map(|_| raven_pager::PageState::Present),
+        }
     }
 
     /// True when the page can be mapped now.
     pub fn page_ready(&self, index: u64) -> bool {
-        usize::try_from(index)
-            .ok()
-            .is_some_and(|index| self.state.lock().pages.ready(index))
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let state = self.state.lock();
+        match state.pages.as_ref() {
+            Some(pages) => pages.ready(index),
+            None => state.frames.get(index).is_some(),
+        }
     }
 
     /// Mark a fault's page: the first fault owns the PageIn, later faults wait.
     pub fn begin_page_in(&self, index: u64) -> raven_pager::PageIn {
-        usize::try_from(index)
-            .ok()
-            .map(|index| self.state.lock().pages.begin_page_in(index))
-            .unwrap_or(raven_pager::PageIn::Failed)
+        let Ok(index) = usize::try_from(index) else {
+            return raven_pager::PageIn::Failed;
+        };
+        let mut state = self.state.lock();
+        let resident = state.frames.get(index).is_some();
+        match state.pages.as_mut() {
+            Some(pages) => pages.begin_page_in(index),
+            None if resident => raven_pager::PageIn::Present,
+            None => raven_pager::PageIn::Failed,
+        }
     }
 
     /// Supply one page from the pager's user buffer.
@@ -224,23 +366,27 @@ impl MemObject {
         }
         let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
         let mut state = self.state.lock();
-        let current = state.pages.state(index);
+        let MemState { frames, pages } = &mut *state;
+        let Some(pager) = pages.as_mut() else {
+            return Err(Errno::EINVAL);
+        };
+        let current = pager.state(index);
         if !matches!(
             current,
             Some(raven_pager::PageState::Absent | raven_pager::PageState::InFlight)
         ) {
             return Err(Errno::EBUSY);
         }
-        let Some(slot) = state.frames.get_mut(index) else {
-            return Err(Errno::EINVAL);
-        };
-        let physical = match *slot {
+        let physical = match frames.get(index) {
             Some(physical) => physical,
             None => {
                 let Some(frame) = frame::alloc_zeroed_frame() else {
                     return Err(Errno::ENOMEM);
                 };
-                *slot = Some(frame.0);
+                if !frames.insert(index, frame.0) {
+                    let _ = frame::free_frame(frame);
+                    return Err(Errno::ENOMEM);
+                }
                 frame.0
             }
         };
@@ -254,8 +400,10 @@ impl MemObject {
             core::ptr::write_bytes(destination, 0, frame::PAGE_SIZE as usize);
             core::ptr::copy_nonoverlapping(data.as_ptr(), destination, data.len());
         }
-        if !state.pages.supply(index) {
-            return Err(Errno::EBUSY);
+        match pager.supply(index) {
+            Ok(()) => {}
+            Err(raven_pager::SupplyError::NoMemory) => return Err(Errno::ENOMEM),
+            Err(_) => return Err(Errno::EBUSY),
         }
         drop(state);
         let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
@@ -270,7 +418,7 @@ impl MemObject {
         };
         let failed = {
             let mut state = self.state.lock();
-            state.pages.fail(index)
+            state.pages.as_mut().is_some_and(|pages| pages.fail(index))
         };
         if failed {
             let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
@@ -280,52 +428,299 @@ impl MemObject {
     /// Mark a present page dirty.
     pub fn mark_dirty(&self, index: u64) {
         if let Ok(index) = usize::try_from(index) {
-            let _ = self.state.lock().pages.mark_dirty(index);
+            let mut state = self.state.lock();
+            if let Some(pages) = state.pages.as_mut() {
+                let _ = pages.mark_dirty(index);
+            }
+        }
+    }
+
+    /// Record one writable shared PTE for the page.
+    pub fn writable_alias_mapped(&self, index: u64) {
+        if let Ok(index) = usize::try_from(index) {
+            let mut state = self.state.lock();
+            if let Some(pages) = state.pages.as_mut() {
+                let _ = pages.writable_alias_mapped(index);
+            }
+        }
+    }
+
+    /// Drop one writable shared PTE for the page.
+    pub fn writable_alias_unmapped(&self, index: u64) {
+        if let Ok(index) = usize::try_from(index) {
+            let mut state = self.state.lock();
+            if let Some(pages) = state.pages.as_mut() {
+                let _ = pages.writable_alias_unmapped(index);
+            }
+        }
+    }
+
+    /// Wait for the PageIn on `index` to reach a terminal state; `EIO` if it failed.
+    ///
+    /// The enqueue predicate is "an operation is still in flight", evaluated under the wait-queue
+    /// lock after the state publisher has already released the state lock. A failure published
+    /// before this waiter enqueues is therefore observed without sleeping, and one published
+    /// after the waiter enqueued is delivered by the wake (NetBSD `uvm_page_unbusy` interlock).
+    pub fn wait_page_in(&self, index: u64) -> Result<(), Errno> {
+        let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
+        loop {
+            let token = crate::sched::begin_block()?;
+            let queued = match self.waiters.enqueue_if(self.id, index as u64, || {
+                let state = self.state.lock();
+                Ok(state
+                    .pages
+                    .as_ref()
+                    .is_some_and(|pages| pages.page_in_pending(index)))
+            }) {
+                Ok(queued) => queued,
+                Err(error) => {
+                    crate::sched::end_block(token);
+                    return Err(error);
+                }
+            };
+            if queued {
+                let _ = crate::sched::block_current();
+            }
+            crate::sched::end_block(token);
+            let state = self.state.lock();
+            let current = state
+                .pages
+                .as_ref()
+                .map_or(Some(raven_pager::PageState::Present), |pages| {
+                    pages.state(index)
+                });
+            drop(state);
+            match current {
+                Some(
+                    raven_pager::PageState::Present
+                    | raven_pager::PageState::Dirty
+                    | raven_pager::PageState::Writing,
+                ) => return Ok(()),
+                Some(raven_pager::PageState::InFlight) => continue,
+                _ => return Err(Errno::EIO),
+            }
+        }
+    }
+
+    /// Wait for the writeback on `index` to reach a terminal state.
+    ///
+    /// The waiter joins the generation that is in flight when it blocks and observes that
+    /// generation's terminal result, never whichever retry happens to be current when it
+    /// resumes. `Ok` means the joined operation published success (the page is clean or was
+    /// re-dirtied by a racing store). `EIO` means the pager, transport or cancellation failed it.
+    pub fn wait_page_out(&self, index: u64) -> Result<(), Errno> {
+        let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
+        let mut joined: Option<u64> = None;
+        loop {
+            let token = match crate::sched::begin_block() {
+                Ok(token) => token,
+                Err(error) => {
+                    if let Some(generation) = joined {
+                        let mut state = self.state.lock();
+                        if let Some(pages) = state.pages.as_mut() {
+                            pages.abandon_page_out(index, generation);
+                        }
+                    }
+                    return Err(error);
+                }
+            };
+            // Join before enqueueing: a terminal publication between the join and the enqueue
+            // is retained for this waiter, and the enqueue predicate then declines to sleep.
+            let wait = {
+                let mut state = self.state.lock();
+                let Some(pages) = state.pages.as_mut() else {
+                    crate::sched::end_block(token);
+                    return Ok(());
+                };
+                match joined {
+                    Some(generation) => pages.page_out_pending(index, generation),
+                    None => match pages.join_page_out(index) {
+                        raven_pager::PageOutJoin::Joined(generation) => {
+                            joined = Some(generation);
+                            true
+                        }
+                        raven_pager::PageOutJoin::Idle => pages.page_busy(index),
+                        raven_pager::PageOutJoin::NoMemory => {
+                            crate::sched::end_block(token);
+                            return Err(Errno::ENOMEM);
+                        }
+                    },
+                }
+            };
+            if wait {
+                let queued = self.waiters.enqueue_if(self.id, index as u64, || {
+                    let state = self.state.lock();
+                    let Some(pages) = state.pages.as_ref() else {
+                        return Ok(false);
+                    };
+                    match joined {
+                        Some(generation) => Ok(pages.page_out_pending(index, generation)),
+                        None => Ok(pages.page_busy(index)),
+                    }
+                });
+                match queued {
+                    Ok(true) => {
+                        let _ = crate::sched::block_current();
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        crate::sched::end_block(token);
+                        if let Some(generation) = joined {
+                            let mut state = self.state.lock();
+                            if let Some(pages) = state.pages.as_mut() {
+                                pages.abandon_page_out(index, generation);
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            crate::sched::end_block(token);
+            if let Some(generation) = joined {
+                let observed = {
+                    let mut state = self.state.lock();
+                    state
+                        .pages
+                        .as_mut()
+                        .and_then(|pages| pages.observe_page_out(index, generation))
+                };
+                match observed {
+                    Some(failed) => return if failed { Err(Errno::EIO) } else { Ok(()) },
+                    None => {
+                        let mut state = self.state.lock();
+                        let pending = state
+                            .pages
+                            .as_ref()
+                            .is_some_and(|pages| pages.page_out_pending(index, generation));
+                        if pending {
+                            continue;
+                        }
+                        // A joined generation always retains its result until observed. Fail
+                        // closed instead of spinning if that invariant is ever broken.
+                        if let Some(pages) = state.pages.as_mut() {
+                            pages.abandon_page_out(index, generation);
+                        }
+                        return Err(Errno::EIO);
+                    }
+                }
+            }
+            let current = {
+                let state = self.state.lock();
+                match state.pages.as_ref() {
+                    Some(pages) => (pages.state(index), pages.writeback_failed(index)),
+                    None => (Some(raven_pager::PageState::Present), false),
+                }
+            };
+            match current.0 {
+                Some(raven_pager::PageState::InFlight | raven_pager::PageState::Writing) => {
+                    continue;
+                }
+                Some(raven_pager::PageState::Failed) => return Err(Errno::EIO),
+                Some(raven_pager::PageState::Dirty) if current.1 => return Err(Errno::EIO),
+                _ => return Ok(()),
+            }
         }
     }
 
     /// Start writeback of a dirty page.
     pub fn begin_page_out(&self, index: u64) -> raven_pager::PageOut {
-        usize::try_from(index)
-            .ok()
-            .map(|index| self.state.lock().pages.begin_page_out(index))
-            .unwrap_or(raven_pager::PageOut::Clean)
-    }
-
-    /// Complete a writeback.
-    pub fn page_out_done(&self, index: u64) {
-        if let Ok(index) = usize::try_from(index) {
-            let _ = self.state.lock().pages.page_out_done(index);
+        let Ok(index) = usize::try_from(index) else {
+            return raven_pager::PageOut::Clean;
+        };
+        let mut state = self.state.lock();
+        match state.pages.as_mut() {
+            Some(pages) => pages.begin_page_out(index),
+            None => raven_pager::PageOut::Clean,
         }
     }
 
-    /// A failed writeback leaves the page dirty.
-    pub fn page_out_fail(&self, index: u64) {
-        if let Ok(index) = usize::try_from(index) {
-            let _ = self.state.lock().pages.page_out_fail(index);
+    /// Complete the writeback owned at `generation` and wake the page's waiters.
+    pub fn page_out_done(&self, index: u64, generation: u64) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let changed = {
+            let mut state = self.state.lock();
+            state
+                .pages
+                .as_mut()
+                .is_some_and(|pages| pages.page_out_done(index, generation))
+        };
+        if changed {
+            let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
         }
+        changed
+    }
+
+    /// Publish a failed writeback, leave the page dirty for a retry and wake its waiters.
+    pub fn page_out_fail(&self, index: u64, generation: u64) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let changed = {
+            let mut state = self.state.lock();
+            state
+                .pages
+                .as_mut()
+                .is_some_and(|pages| pages.page_out_fail(index, generation))
+        };
+        if changed {
+            let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
+        }
+        changed
     }
 
     /// Number of dirty pages (evidence).
     #[allow(dead_code)] // diagnostic API for the pager evidence
     pub fn dirty_pages(&self) -> usize {
-        self.state.lock().pages.dirty_pages()
+        self.state
+            .lock()
+            .pages
+            .as_ref()
+            .map_or(0, raven_pager::PagerObject::dirty_pages)
     }
 
     /// Number of in-flight page requests (evidence).
     #[allow(dead_code)] // diagnostic API for the pager evidence
     pub fn in_flight(&self) -> usize {
-        self.state.lock().pages.in_flight()
+        self.state
+            .lock()
+            .pages
+            .as_ref()
+            .map_or(0, raven_pager::PagerObject::in_flight)
+    }
+
+    /// Resident pager page records held by this object (S927 constructor-footprint evidence).
+    pub fn pager_records(&self) -> usize {
+        self.state
+            .lock()
+            .pages
+            .as_ref()
+            .map_or(0, raven_pager::PagerObject::records)
+    }
+
+    /// Heap bytes held by the resident pager page records (S927 evidence).
+    pub fn pager_bytes(&self) -> usize {
+        self.state
+            .lock()
+            .pages
+            .as_ref()
+            .map_or(0, raven_pager::PagerObject::heap_bytes)
+    }
+
+    /// Frame slots held by this object (S927 evidence).
+    pub fn frame_slots(&self) -> usize {
+        self.state.lock().frames.slots()
+    }
+
+    /// Heap bytes held by the frame-slot storage (S927 evidence).
+    pub fn frame_slot_bytes(&self) -> usize {
+        self.state.lock().frames.heap_bytes()
     }
 
     /// Page wait queue (the kernel's pager service publishes under it).
     pub fn page_waiters(&self) -> &crate::sched::wait::WaitQueue {
         &self.waiters
-    }
-
-    /// Wait-queue key for this object.
-    pub fn object_id(&self) -> u64 {
-        self.id
     }
 }
 
@@ -334,11 +729,22 @@ impl Drop for MemObject {
         if self.pager.is_some() {
             PAGER_OBJECTS.fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
         }
-        let frames = core::mem::take(&mut self.state.lock().frames);
-        for physical in frames.into_iter().flatten() {
-            let _ = frame::free_frame(frame::PhysAddr(physical));
-        }
+        self.state.lock().frames.free();
     }
+}
+
+/// Live thread handles across all processes (S36 timeout-retention diagnostic).
+pub fn thread_handles() -> u64 {
+    let mut total = 0u64;
+    for process in super::processes() {
+        let handles = process.handles.lock();
+        handles.for_each_live(|_, object, _, _| {
+            if matches!(object, Object::Thread(_)) {
+                total = total.saturating_add(1);
+            }
+        });
+    }
+    total
 }
 
 /// A device-memory window a driver can map (`MMIO_CREATE`). Immutable after creation.
@@ -476,6 +882,32 @@ pub fn lineage_nodes() -> u64 {
     raven_handles::live_lineage_nodes()
 }
 
+/// Count handles that still point at a torn-down process (S36b diagnostic).
+///
+/// Returns `(total, top_holder_pid, top_holder_count)`. A growing total while the pid registry is
+/// flat means a long-lived process retains dead children through process handles.
+pub fn dead_process_handles() -> (usize, u64, usize) {
+    let mut total = 0usize;
+    let mut top_pid = 0u64;
+    let mut top_count = 0usize;
+    for holder in crate::process::processes() {
+        let mut count = 0usize;
+        holder.handles.lock().for_each_live(|_, object, _, _| {
+            if let Object::Process(target) = object
+                && target.torn_down.load(core::sync::atomic::Ordering::Acquire)
+            {
+                count = count.saturating_add(1);
+            }
+        });
+        total = total.saturating_add(count);
+        if count > top_count {
+            top_count = count;
+            top_pid = holder.id;
+        }
+    }
+    (total, top_pid, top_count)
+}
+
 /// Install the well-known handles 0, 1 and 2 (and 3 for the first process) in a fresh process.
 ///
 /// Every process gets `READ|MAP|EXEC` on the initfs; only the first process (the spawner) also
@@ -500,3 +932,7 @@ pub fn install_initial(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "handle_ut.rs"]
+mod tests;

@@ -1,0 +1,53 @@
+Reason: platform: the frozen package input declares no ICU, readline or zlib dependency and the Raven sysroot carries none of them, so PostgreSQL defaults those optional features off instead of failing configure
+Class: platform
+--- a/configure.ac
++++ b/configure.ac
+@@ -833,7 +833,7 @@
+ # ICU
+ #
+ AC_MSG_CHECKING([whether to build with ICU support])
+-PGAC_ARG_BOOL(with, icu, yes, [build without ICU support],
++PGAC_ARG_BOOL(with, icu, no, [build without ICU support],
+               [AC_DEFINE([USE_ICU], 1, [Define to build with ICU support. (--with-icu)])])
+ AC_MSG_RESULT([$with_icu])
+ AC_SUBST(with_icu)
+@@ -963,7 +963,7 @@
+ #
+ # Readline
+ #
+-PGAC_ARG_BOOL(with, readline, yes,
++PGAC_ARG_BOOL(with, readline, no,
+               [do not use GNU Readline nor BSD Libedit for editing])
+ # readline on MinGW has problems with backslashes in psql and other bugs.
+ # This is particularly a problem with non-US code pages.
+@@ -1074,7 +1074,7 @@
+ #
+ # Zlib
+ #
+-PGAC_ARG_BOOL(with, zlib, yes,
++PGAC_ARG_BOOL(with, zlib, no,
+               [do not use Zlib])
+ AC_SUBST(with_zlib)
+ 
+--- a/configure
++++ b/configure
+@@ -8197,6 +8197,4 @@
+ else
+-  with_icu=yes
+-
+-$as_echo "#define USE_ICU 1" >>confdefs.h
++  with_icu=no
+ 
+ fi
+@@ -8717,4 +8715,4 @@
+ else
+-  with_readline=yes
++  with_readline=no
+ 
+ fi
+@@ -9111,4 +9109,4 @@
+ else
+-  with_zlib=yes
++  with_zlib=no
+ 
+ fi

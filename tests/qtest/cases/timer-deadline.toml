@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S934: the active deadline entry is separate from the persistent timer registration.
+#
+# R01: 32 idle timers plus one due timer. The due tick visits exactly one deadline entry, wakes
+# exactly one queue and performs no whole-table sort; the idle registrations stay queued.
+# R03: five consecutive periodic wakeups and a TIMER_SET after an expiry on the same watch.
+# The per-process exit rows are the kernel's S934 evidence deltas.
+
+name = "timer-deadline"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/fixtures/timer-deadline/build.sh"]
+initfs = "build/fixtures/timer-deadline/timer-deadline.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s934-eventcheck=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s934: deadline ok$'
+
+# One due deadline entry among 33 registrations; no sort of the watch table. The one rearm visit
+# is the consume-on-delivery reschedule of the expired one-shot. The blocked-wake count depends on
+# whether the waiter reached the queue before the deadline, so only the visit count is asserted.
+[[expect]]
+regex = '^s934: exit pid=\d+ visits=1 rearm_visits=1 sorts=0 wakes=\d+$'
+
+[[expect]]
+regex = '^s934: periodic ok$'
+
+# Five periods and five registrations visited by the five rearm calls; the five rounds prove no
+# period is lost or delivered twice.
+[[expect]]
+regex = '^s934: exit pid=\d+ visits=5 rearm_visits=5 sorts=0 wakes=\d+$'
+
+[[expect]]
+regex = '^s934: rearm ok$'
+
+# The tick removes the expired deadline entry (visit 1); TIMER_SET queues the new entry and its
+# expiry is visited once (visit 2), waking the waiter on the surviving registration. The old
+# membership is not level-ready under the new deadline, so it does not wake twice.
+[[expect]]
+regex = '^s934: exit pid=\d+ visits=2 rearm_visits=2 sorts=0 wakes=1$'
+
+[[expect]]
+regex = '^s934: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s934: failed'

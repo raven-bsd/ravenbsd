@@ -16,14 +16,17 @@ use raven_usercopy::UserSlice;
 
 use crate::ipc::model::{self, NAME_MAX, PATH_MAX};
 use crate::ipc::{registry, router};
+use crate::process::status;
 use crate::process::status::{
-    P_ALL, P_PGID, P_PID, RLIM_INFINITY, RLIMIT_COUNT, RLIMIT_NPROC, Rlimit, SIGKILL, WAIT_OPTIONS,
-    WCONTINUED, WNOHANG, WUNTRACED, WaitEvent, signal_valid,
+    DefaultAction, P_ALL, P_PGID, P_PID, RLIM_INFINITY, RLIMIT_COUNT, RLIMIT_NPROC, Rlimit,
+    SIGKILL, SignalDisposition, WAIT_OPTIONS, WCONTINUED, WNOHANG, WUNTRACED, WaitEvent,
+    signal_disposition, signal_valid,
 };
-use crate::process::{self, Process, ProcessState, handle::Object};
+use crate::process::{self, Process, ProcessState, handle::MemObject, handle::Object};
 use crate::sched;
 use crate::syscall::SyscallFrame;
 use crate::syscall::linux::install_handler;
+use crate::time;
 use crate::usercopy::{copy_from_user, copy_to_user};
 
 /// `proc_create(flags) -> Handle`.
@@ -103,6 +106,7 @@ pub fn chroot(frame: &SyscallFrame) -> Result<usize, Errno> {
         &target,
         context,
         WIRE_OPEN_READ | WIRE_OPEN_DIRECTORY,
+        0,
     )?;
     router::close(&caller, handle)?;
     *caller.root.lock() = target;
@@ -146,6 +150,11 @@ pub fn fork(frame: &SyscallFrame) -> Result<usize, Errno> {
     if *source.state.lock() == ProcessState::Exited {
         return Err(Errno::ESRCH);
     }
+    // An elevated process may fork itself; its unprivileged constructor may not clone the sealed
+    // image into a process it can then reconstruct.
+    if !Arc::ptr_eq(&caller, &source) && source.is_exec_sealed() {
+        return Err(Errno::EPERM);
+    }
     let child = process::new_forked_process(&source)?;
     let raw = caller
         .handles
@@ -166,8 +175,13 @@ pub const PROC_SETCRED: usize = 0x38;
 pub const PROC_PID_INFO: usize = 0x3A;
 /// Raw `proc_set_command(proc, name, len) -> 0` number (P2o).
 pub const PROC_SET_COMMAND: usize = 0x45;
-/// Maximum `PROC_PID_INFO` words: eight identity words, a 256-byte name, and twenty K391 words.
-pub const PROC_INFO_MAX_WORDS: usize = 61;
+/// Maximum `PROC_PID_INFO` words: eight identity words, a 256-byte name, twenty K391 words,
+/// and the calling thread's CPU word.
+pub const PROC_INFO_MAX_WORDS: usize = 62;
+/// Word count that fills the K391 diagnostic block (bytes 328 through 487).
+const PROC_INFO_DIAG_WORDS: usize = 61;
+/// Byte offset of the calling thread's CPU word in a 62-word `PROC_SELF_INFO` answer.
+const PROC_INFO_CPU_OFFSET: usize = 488;
 /// Raw `proc_setcred_ex(which, a, b, c, groups, count) -> 0` number.
 pub const PROC_SETCRED_EX: usize = 0x3B;
 /// Raw `proc_cred_info(out, count) -> 0` number.
@@ -200,8 +214,6 @@ pub const PROC_GETRUSAGE: usize = 0x4D;
 pub const PROC_GETRLIMIT: usize = 0x4E;
 /// Raw `proc_setrlimit(resource, cur, max) -> 0` number.
 pub const PROC_SETRLIMIT: usize = 0x4F;
-/// Exit code used for an uncatchable `SIGKILL` (`128 + 9`).
-const KILL_EXIT_CODE: i32 = 137;
 /// Suppress setuid/setgid bits for this exec.
 pub const EXEC_NOSUID: u64 = 1;
 
@@ -215,7 +227,7 @@ const S_ISGID: u32 = 0o2000;
 /// The first eight words are unchanged from P2a. When `count > 8`, the UTF-8 command name is
 /// written NUL-terminated at byte offset 64, truncated to the remaining buffer at a character
 /// boundary.
-fn encode_info(target: &Process, count: usize) -> Result<Vec<u8>, Errno> {
+fn encode_info(target: &Process, count: usize, caller_cpu: Option<u64>) -> Result<Vec<u8>, Errno> {
     if !(8..=PROC_INFO_MAX_WORDS).contains(&count) {
         return Err(Errno::EINVAL);
     }
@@ -259,7 +271,7 @@ fn encode_info(target: &Process, count: usize) -> Result<Vec<u8>, Errno> {
             slot.copy_from_slice(source);
         }
     }
-    if count >= PROC_INFO_MAX_WORDS {
+    if count >= PROC_INFO_DIAG_WORDS {
         let state = match *target.state.lock() {
             ProcessState::Created => 0u64,
             ProcessState::Running => 1u64,
@@ -317,12 +329,28 @@ fn encode_info(target: &Process, count: usize) -> Result<Vec<u8>, Errno> {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
     }
+    // The 62-word answer appends the executing CPU, the Raven equivalent of FreeBSD
+    // `sys_sched_getcpu` returning `td->td_oncpu`. Only the caller's own answer carries it; a
+    // foreign `PROC_PID_INFO` leaves the word zero.
+    if count > PROC_INFO_DIAG_WORDS
+        && let Some(cpu) = caller_cpu
+    {
+        let slot = bytes
+            .get_mut(PROC_INFO_CPU_OFFSET..PROC_INFO_CPU_OFFSET.saturating_add(8))
+            .ok_or(Errno::EINVAL)?;
+        slot.copy_from_slice(&cpu.to_le_bytes());
+    }
     Ok(bytes)
 }
 
 /// Write the identity words (and optional name) for `target` to user memory.
-fn write_info(target: &Process, out: u64, count: usize) -> Result<usize, Errno> {
-    let bytes = encode_info(target, count)?;
+fn write_info(
+    target: &Process,
+    out: u64,
+    count: usize,
+    caller_cpu: Option<u64>,
+) -> Result<usize, Errno> {
+    let bytes = encode_info(target, count, caller_cpu)?;
     let length = u64::try_from(bytes.len()).map_err(|_| Errno::EINVAL)?;
     copy_to_user(UserSlice::new(out, length)?, &bytes)?;
     Ok(0)
@@ -331,12 +359,15 @@ fn write_info(target: &Process, out: u64, count: usize) -> Result<usize, Errno> 
 /// `proc_self_info(out: *mut u64, count: usize) -> 0`.
 ///
 /// Writes `[pid, ppid, pgid, sid, uid, euid, gid, egid]` as eight little-endian u64 words.
-/// With `count` in `9..=41`, the command name follows at byte offset 64. The destination is
-/// checked by `UserSlice`.
+/// With `count` in `9..=61`, the command name follows at byte offset 64 and the K391
+/// diagnostics fill bytes 328 through 487. With `count == 62`, byte 488 carries the CPU
+/// executing this call, which `sched_getcpu()` reads. The destination is checked by
+/// `UserSlice`.
 pub fn self_info(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let count = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-    write_info(&caller, frame.rdi, count)
+    let cpu = u64::try_from(crate::sched::smp::percpu::this_cpu()).unwrap_or(u64::MAX);
+    write_info(&caller, frame.rdi, count, Some(cpu))
 }
 
 /// `proc_pid_info(pid: i32, out: *mut u64, count: usize) -> 0`.
@@ -358,7 +389,7 @@ pub fn pid_info(frame: &SyscallFrame) -> Result<usize, Errno> {
         target
     };
     let count = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
-    write_info(&target, frame.rsi, count)
+    write_info(&target, frame.rsi, count, None)
 }
 
 /// `proc_set_command(proc: Handle, name: &[u8]) -> 0` (raw 0x45, P2o).
@@ -455,6 +486,7 @@ pub fn setpgid(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EPERM);
     }
     target.ids.lock().pgid = group;
+    process::move_group(target_id, current_group, group);
     Ok(0)
 }
 
@@ -468,11 +500,68 @@ pub fn setsid() -> Result<usize, Errno> {
     if ids.pgid == caller.id {
         return Err(Errno::EPERM);
     }
+    let old_sid = ids.sid;
+    let old_group = ids.pgid;
     ids.pgid = caller.id;
     ids.sid = caller.id;
     drop(ids);
+    crate::process::move_group(caller.id, old_group, caller.id);
+    crate::process::move_session(caller.id, old_sid, caller.id);
     crate::process::tty::clear_session(&caller);
+    crate::process::session::move_process(old_sid, caller.id, caller.id);
     Ok(caller.id as usize)
+}
+
+/// The donor `setlogin` privilege check: the NetBSD default `secmodel_suser`
+/// allows `KAUTH_PROCESS_SETID` only to root, and FreeBSD `sys_setlogin` calls
+/// `priv_check(PRIV_PROC_SETLOGIN)`.
+pub fn login_permitted(euid: u32) -> Result<(), Errno> {
+    if euid == 0 { Ok(()) } else { Err(Errno::EPERM) }
+}
+
+/// `proc_setlogin(name: *const u8) -> 0`.
+///
+/// NetBSD `sys___setlogin` / FreeBSD `sys_setlogin`: effective root only, then
+/// the NUL-terminated user string must fit `MAXLOGNAME` (17 bytes including the
+/// NUL), otherwise `EINVAL`. The name is stored in the caller's session.
+pub fn setlogin(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let ids = *caller.ids.lock();
+    login_permitted(ids.euid)?;
+    let mut buffer = [0u8; raven_abi::syscall::MAXLOGNAME];
+    let mut length = None;
+    for (index, slot) in buffer.iter_mut().enumerate() {
+        let address = frame.rdi.checked_add(index as u64).ok_or(Errno::EFAULT)?;
+        let source = UserSlice::new(address, 1)?;
+        let mut byte = [0u8; 1];
+        copy_from_user(&mut byte, source)?;
+        if byte[0] == 0 {
+            length = Some(index);
+            break;
+        }
+        *slot = byte[0];
+    }
+    let length = length.ok_or(Errno::EINVAL)?;
+    crate::process::session::set_login(ids.sid, buffer.get(..length).ok_or(Errno::EINVAL)?)?;
+    Ok(0)
+}
+
+/// `proc_getlogin(out: *mut u8, len: usize) -> count`.
+///
+/// Copies at most `len` bytes of the caller's session login name and returns the
+/// byte count (NetBSD `sys___getlogin` copies the fixed session buffer; the
+/// libc wrapper owns the NUL/`ERANGE` rule).
+pub fn getlogin(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let ids = *caller.ids.lock();
+    let length = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+    let name = crate::process::session::login(ids.sid);
+    let copy = core::cmp::min(length, name.len());
+    if copy > 0 {
+        let destination = UserSlice::new(frame.rdi, copy as u64)?;
+        copy_to_user(destination, name.get(..copy).ok_or(Errno::EINVAL)?)?;
+    }
+    Ok(copy)
 }
 
 /// `proc_setcred(which: u32, value: u32) -> 0`.
@@ -525,7 +614,138 @@ pub fn cred_info(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(0)
 }
 
-/// `proc_getgroups(out: *mut u32, size: usize) -> count`.
+/// `proc_umask(mask: u32) -> previous` (raw 0x47).
+///
+/// The mask is authoritative kernel process state, not a libc cell. FreeBSD `sys_umask`
+/// (`sys/kern/vfs_syscalls.c`) stores `newmask & ALLPERMS` and returns the previous value; the
+/// atomic exchange gives the same pair of observations without a second lock.
+pub fn umask(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let mask = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
+    Ok(caller.swap_umask(mask) as usize)
+}
+
+/// `proc_creation_context(request, mode, out, len) -> 0` (raw 0x83).
+///
+/// Returns the kernel-authenticated context of the scheme request the caller is serving. The
+/// behaviour follows Illumos `door_ucred` (`usr/src/lib/libc/port/threads/door_calls.c`): the
+/// credentials belong to the immediate caller of the request and are recorded by the kernel, not
+/// supplied by either userspace side. The server-side request handle is the delegation right; it
+/// is inserted only by `RECV` and retired by `SEND`, so a forged, foreign, completed or
+/// non-creation request cannot obtain a context.
+pub fn creation_context(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let requested = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+    let length = usize::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    if length != raven_abi::types::creation::SIZE {
+        return Err(Errno::EINVAL);
+    }
+    let destination = UserSlice::new(
+        frame.rdx,
+        u64::try_from(raven_abi::types::creation::SIZE).map_err(|_| Errno::EINVAL)?,
+    )?;
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
+    let Object::SchemeRequest(request) = object else {
+        return Err(Errno::EINVAL);
+    };
+    // The server-side request is inserted with WRITE. A reduced handle is a lost delegation
+    // right, not a different object type.
+    if caller.handles.lock().get(handle, Rights::WRITE).is_err() {
+        return Err(Errno::EPERM);
+    }
+    // A request is served by exactly one process. A duplicated handle in another process is a
+    // forwarding attempt: refuse it rather than borrowing another server's client authority.
+    if request.server.id != caller.id {
+        return Err(Errno::EPERM);
+    }
+    if request.opcode != crate::ipc::protocol::Opcode::Open
+        && request.opcode != crate::ipc::protocol::Opcode::Call
+        || request.done.load(Ordering::Acquire)
+        || request.cancelled.load(Ordering::Acquire)
+    {
+        return Err(Errno::EINVAL);
+    }
+    let stamp = *request.stamp.lock();
+    let context = raven_abi::types::creation::Context {
+        version: raven_abi::types::creation::VERSION,
+        size: raven_abi::types::creation::SIZE as u32,
+        request_id: request.id,
+        pid: request.client.id,
+        uid: stamp.uid,
+        euid: stamp.euid,
+        gid: stamp.gid,
+        egid: stamp.egid,
+        umask: stamp.umask,
+        mode: raven_abi::types::umask::open_create_mode(requested, stamp.umask),
+        group_count: stamp.group_count,
+        reserved: 0,
+        groups: stamp.groups,
+    };
+    // Encode in the record's declared little-endian field order; the layout asserts in
+    // `raven-abi` keep the offsets and `SIZE` fixed.
+    let mut bytes = Vec::with_capacity(raven_abi::types::creation::SIZE);
+    for word in [context.version, context.size] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in [context.request_id, context.pid] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in [
+        context.uid,
+        context.euid,
+        context.gid,
+        context.egid,
+        context.umask,
+        context.mode,
+        context.group_count,
+        context.reserved,
+    ] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for group in context.groups {
+        bytes.extend_from_slice(&group.to_le_bytes());
+    }
+    if bytes.len() != raven_abi::types::creation::SIZE {
+        return Err(Errno::EINVAL);
+    }
+    copy_to_user(destination, &bytes)?;
+    Ok(0)
+}
+
+/// `proc_delegate(request: Handle) -> 0` (raw 0x8D).
+///
+/// Records the authenticated context of the live creation request the caller serves and applies
+/// it to the next scheme request this thread submits. The caller must hold the server-side request
+/// handle with `WRITE` and be the request's serving process, exactly like
+/// [`creation_context`]. This is the broker hop: `vfsd` delegates the client's `Open`/`Call`
+/// immediately before forwarding the create, so the backing filesystem applies the original
+/// caller's uid/gid and mask instead of the broker's. A request capability that another process
+/// holds is refused; delegation cannot be borrowed.
+pub fn delegate(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
+    let Object::SchemeRequest(request) = object else {
+        return Err(Errno::EINVAL);
+    };
+    if caller.handles.lock().get(handle, Rights::WRITE).is_err() {
+        return Err(Errno::EPERM);
+    }
+    if request.server.id != caller.id {
+        return Err(Errno::EPERM);
+    }
+    if request.opcode != crate::ipc::protocol::Opcode::Open
+        && request.opcode != crate::ipc::protocol::Opcode::Call
+        || request.done.load(Ordering::Acquire)
+        || request.cancelled.load(Ordering::Acquire)
+    {
+        return Err(Errno::EINVAL);
+    }
+    let stamp = *request.stamp.lock();
+    router::set_delegation(stamp)?;
+    Ok(0)
+}
 ///
 /// `size == 0` returns the count without touching user memory. A smaller buffer is `EINVAL`;
 /// a larger buffer receives exactly `count` entries in kernel storage order.
@@ -777,20 +997,27 @@ pub fn handle_info(frame: &SyscallFrame) -> Result<usize, Errno> {
     usize::try_from(target.id).map_err(|_| Errno::EINVAL)
 }
 
-/// `proc_exec_cred(proc, file, flags) -> 0`.
+/// Raw `proc_exec_cred(proc, file, flags, image, interp) -> 0`.
 ///
 /// The caller has already parsed the executable image. This syscall takes the open scheme-file
 /// handle, obtains its `Stat` through the kernel's inline-FSTAT path, checks the caller's execute
 /// permission, then applies a regular file's setuid/setgid bits to the target child's effective
-/// and saved ids. `flags & EXEC_NOSUID` suppresses both bits. The target must be an empty child
-/// (no threads) with a process handle the caller may administer; applying credentials to the
-/// caller itself is refused.
+/// and saved ids. `flags & EXEC_NOSUID` suppresses both bits.
+///
+/// A set-ID transition must also set [`raven_abi::syscall::EXEC_CRED_IMAGE`] and pass the
+/// `MemObject` handles the main ELF and the interpreter were mapped from (`Handle::NONE` when
+/// there is no interpreter). The kernel reads the open file, authenticates the executable pages
+/// against the file bytes and the boot-initfs interpreter, replaces them with kernel-owned private
+/// objects and seals the resulting authority, so a fabricated image, an extra page the caller
+/// mapped, or a writable alias of the image object cannot become elevated code. The target must
+/// be an empty child (no threads) with a process handle the caller may administer; applying
+/// credentials to the caller itself is refused.
 pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let file_handle = Handle(u32::try_from(frame.rsi).map_err(|_| Errno::EBADF)?);
     let flags = frame.rdx;
-    if flags & !EXEC_NOSUID != 0 {
+    if flags & !(EXEC_NOSUID | raven_abi::syscall::EXEC_CRED_IMAGE) != 0 {
         return Err(Errno::EINVAL);
     }
     if handle == Handle::SELF_PROC {
@@ -808,13 +1035,9 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     if Arc::ptr_eq(&target, &caller) {
         return Err(Errno::EPERM);
     }
-    if target.threads.load(Ordering::Acquire) != 0 {
-        return Err(Errno::EINVAL);
-    }
-    if *target.state.lock() == ProcessState::Exited {
-        return Err(Errno::ESRCH);
-    }
 
+    // File authority is checked before the atomic section: the scheme round trip may block and
+    // must not hold the target lock.
     let file = crate::ipc::file_from_handle(&caller, file_handle, Rights::READ)?;
     let bytes = router::fstat_kernel(&caller, &file)?;
     let mode = u32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]);
@@ -838,6 +1061,64 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     if flags & EXEC_NOSUID != 0 {
         return Ok(0);
     }
+    if mode & (S_ISUID | S_ISGID) == 0 {
+        return Ok(0);
+    }
+    // An elevated image is only authority over code the caller can name. A set-ID transition
+    // without the image attribution flag, or with an image the caller cannot map, is refused;
+    // there is no unbound fallback.
+    if flags & raven_abi::syscall::EXEC_CRED_IMAGE == 0 {
+        return Err(Errno::EPERM);
+    }
+    let image_handle = Handle(u32::try_from(frame.r10).map_err(|_| Errno::EBADF)?);
+    let interp_handle = Handle(u32::try_from(frame.r8).map_err(|_| Errno::EBADF)?);
+    let image = mapped_object(&caller, image_handle)?.ok_or(Errno::EPERM)?;
+    let interp = mapped_object(&caller, interp_handle)?;
+    // Authenticate the bytes the kernel will execute. The scheme round trip blocks and must not
+    // hold the target state lock or the target address-space lock.
+    let size = u64::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    if size == 0 {
+        return Err(Errno::ENOEXEC);
+    }
+    if size > crate::process::exec::MAX_EXEC_IMAGE as u64 {
+        return Err(Errno::EFBIG);
+    }
+    let image_bytes = read_exec_image(&caller, &file, size)?;
+
+    // NetBSD `credexec` applies the change under the process credential lock.  Raven also binds
+    // the loaded image here: the state lock is the same one `THREAD_CREATE` holds from its
+    // terminal check to its admission, so no thread can be admitted between the threadless
+    // check and the seal, and no later external map can change the sealed image.
+    let state = target.state.lock();
+    if *state == ProcessState::Exited {
+        return Err(Errno::ESRCH);
+    }
+    if target.threads.load(Ordering::Acquire) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if target.is_exec_sealed() {
+        return Err(Errno::EBUSY);
+    }
+    // A Linux trap handler can resume an elevated thread at a caller-chosen RIP/RSP, so an
+    // elevated image must not carry one installed by its constructor.
+    if target.personality.lock().handler.is_some() {
+        return Err(Errno::EPERM);
+    }
+    let deferred = {
+        let mut address_space = target.address_space.lock();
+        let space = address_space.as_mut().ok_or(Errno::ESRCH)?;
+        let (objects, deferred, image_info) =
+            process::bind_exec_image(space, &image_bytes, &image, interp.as_ref())?;
+        target.seal_exec_authority(space, &objects, image_info)?;
+        deferred
+    };
+    // The pages were replaced under the address-space lock; flush any stale translation only
+    // after the lock is released.
+    for deferred in deferred {
+        let _ = deferred.finish();
+    }
     let mut ids = target.ids.lock();
     if mode & S_ISUID != 0 {
         ids.euid = uid;
@@ -848,6 +1129,113 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
         ids.sgid = gid;
     }
     Ok(0)
+}
+
+/// Resolve the image/interpreter object handle the caller presented for a credential transition.
+fn mapped_object(caller: &Arc<Process>, handle: Handle) -> Result<Option<Arc<MemObject>>, Errno> {
+    if handle == Handle::NONE {
+        return Ok(None);
+    }
+    let handles = caller.handles.lock();
+    match handles.get(handle, Rights::MAP) {
+        Ok(Object::Memory(object)) => Ok(Some(Arc::clone(object))),
+        Ok(_) => Err(Errno::EBADF),
+        Err(Errno::EACCES) => Err(Errno::EPERM),
+        Err(error) => Err(error),
+    }
+}
+
+/// Read the whole open image file into kernel memory for authentication.
+///
+/// The bytes are pulled through the ordinary `PREAD` capture into a caller scratch mapping, then
+/// copied into a kernel buffer and unmapped. The scheme round trip can block, so the caller must
+/// not hold the target state lock or address-space lock; only the caller's own address-space lock
+/// is taken, and only around the map, the copy and the unmap.
+fn read_exec_image(
+    caller: &Arc<Process>,
+    file: &Arc<crate::ipc::SchemeFile>,
+    size: u64,
+) -> Result<Vec<u8>, Errno> {
+    const PAGE: u64 = raven_abi::PAGE_SIZE as u64;
+    if size == 0 {
+        return Err(Errno::ENOEXEC);
+    }
+    if size > crate::process::exec::MAX_EXEC_IMAGE as u64 {
+        return Err(Errno::EFBIG);
+    }
+    let len = size.checked_add(PAGE - 1).ok_or(Errno::EFBIG)? & !(PAGE - 1);
+    let object = MemObject::new(len / PAGE)?;
+    let vaddr = {
+        let mut guard = caller.address_space.lock();
+        let space = guard.as_mut().ok_or(Errno::ESRCH)?;
+        let hint = space.mmap_base();
+        let vaddr = space
+            .vmas()
+            .find_free(len, hint, PAGE)
+            .ok_or(Errno::ENOMEM)?;
+        space.map_memobj(
+            vaddr,
+            len,
+            0,
+            (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u8,
+            (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u8,
+            Arc::clone(&object),
+            true,
+        )?;
+        vaddr
+    };
+    let mut result = Ok(());
+    let mut offset = 0u64;
+    while offset < size {
+        let remaining = size.saturating_sub(offset);
+        let chunk = remaining.min(crate::ipc::protocol::MAX_TRANSFER);
+        let Some(address) = vaddr.checked_add(offset) else {
+            result = Err(Errno::EFAULT);
+            break;
+        };
+        match router::pread(caller, file, address, chunk, offset) {
+            Ok(0) => {
+                result = Err(Errno::EIO);
+                break;
+            }
+            Ok(read) if read as u64 <= chunk => offset = offset.saturating_add(read as u64),
+            Ok(_) => {
+                result = Err(Errno::EIO);
+                break;
+            }
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    if result.is_ok() {
+        if bytes.try_reserve_exact(size as usize).is_err() {
+            result = Err(Errno::ENOMEM);
+        } else {
+            bytes.resize(size as usize, 0);
+            match UserSlice::new(vaddr, size) {
+                Ok(source) => {
+                    if let Err(error) = copy_from_user(&mut bytes, source) {
+                        result = Err(error);
+                    }
+                }
+                Err(error) => result = Err(error),
+            }
+        }
+    }
+    let deferred = {
+        let mut guard = caller.address_space.lock();
+        match guard.as_mut() {
+            Some(space) => space.unmap(vaddr, len).ok(),
+            None => None,
+        }
+    };
+    if let Some(deferred) = deferred {
+        let _ = deferred.finish();
+    }
+    result.map(|()| bytes)
 }
 
 fn executable(ids: &process::ProcessIds, mode: u32, uid: u32, gid: u32) -> bool {
@@ -894,11 +1282,19 @@ pub fn set_personality(frame: &SyscallFrame) -> Result<usize, Errno> {
             Err(error) => return Err(error),
         }
     };
-    if !Arc::ptr_eq(&target, &caller) && target.threads.load(Ordering::Acquire) != 0 {
+    // Serialise the handler install with `THREAD_CREATE` admission and the `PROC_EXEC_CRED`
+    // transition: a handler installed after the seal or before it would let the constructor
+    // choose the elevated thread's syscall RIP/RSP.
+    let state = target.state.lock();
+    if *state == ProcessState::Exited {
+        return Err(Errno::ESRCH);
+    }
+    let external = !Arc::ptr_eq(&target, &caller);
+    if external && target.threads.load(Ordering::Acquire) != 0 {
         return Err(Errno::EINVAL);
     }
-    if *target.state.lock() == ProcessState::Exited {
-        return Err(Errno::ESRCH);
+    if external && target.is_exec_sealed() {
+        return Err(Errno::EPERM);
     }
 
     let new_handler = install_handler(&caller, &target, handler)?;
@@ -910,6 +1306,7 @@ pub fn set_personality(frame: &SyscallFrame) -> Result<usize, Errno> {
         state.handler = new_handler;
         old
     };
+    drop(state);
     if let Some(old) = old
         && new_handler != Some(old)
     {
@@ -924,7 +1321,9 @@ pub fn set_personality(frame: &SyscallFrame) -> Result<usize, Errno> {
 /// the `SIGNAL` right; an unprivileged caller gets `EPERM`, a terminal target `ESRCH`.
 pub fn terminate(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let handle = Handle(frame.rdi as u32);
+    // A register value outside the 32-bit Handle encoding is an invalid handle, not a
+    // truncation: `0x1_0000_0000` must not alias `SELF_PROC` (C16 EBADF).
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let code = frame.rsi as i32;
     let target = {
         let handles = caller.handles.lock();
@@ -993,7 +1392,8 @@ pub fn namespace(frame: &SyscallFrame) -> Result<usize, Errno> {
 /// `proc_wait(proc, out_code) -> 0`.
 pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let handle = Handle(frame.rdi as u32);
+    // Same invalid-handle rule as `terminate`: do not truncate a raw register to 32 bits.
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let target = {
         let handles = caller.handles.lock();
         match handles.get(handle, Rights::READ)? {
@@ -1006,6 +1406,7 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let destination = UserSlice::new(frame.rsi, 4)?;
 
+    let mut interrupted = false;
     loop {
         let state = target.state.lock();
         if *state == ProcessState::Exited {
@@ -1023,10 +1424,18 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
             let _ = process::reap_pid(&target);
             continue;
         }
+        // The child exit queues SIGCHLD and kicks this thread; the target state may already be
+        // terminal on the wakeup. Re-check it before reporting the interruption as `EINTR`.
+        if interrupted {
+            drop(state);
+            return Err(Errno::EINTR);
+        }
         let token = sched::begin_block_interruptible()?;
         if sched::take_kick() {
             sched::end_block(token);
-            return Err(Errno::EINTR);
+            drop(state);
+            interrupted = true;
+            continue;
         }
         // The state lock is held, so the process cannot pass Exited between the check above and
         // the enqueue; `mark_exited` takes the same lock before waking.
@@ -1046,9 +1455,7 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
         let status = sched::block_current();
         let kicked = sched::take_kick();
         sched::end_block(token);
-        if status == Errno::EINTR.to_ret() || kicked {
-            return Err(Errno::EINTR);
-        }
+        interrupted = status == Errno::EINTR.to_ret() || kicked;
     }
 }
 
@@ -1071,38 +1478,45 @@ fn can_create_child(caller: &Arc<Process>) -> bool {
             process.ids.lock().uid == uid && *process.state.lock() != ProcessState::Exited
         })
         .count();
-    (count as u64) < limit
+    let admitted = (count as u64) < limit;
+    if !admitted {
+        crate::kprintln!("proc: nproc deny uid={uid} count={count} limit={limit}");
+    }
+    admitted
 }
 
-/// Snapshot the children selected by a wait id type.
+/// Snapshot the children selected by a `P_PGID`/`P_ALL` wait.
+///
+/// `P_PID` is served directly by [`ready_child`] and never reaches this snapshot, so it cannot
+/// allocate a one-item vector.
 fn children_for(caller: &Arc<Process>, idtype: u32, id: i32) -> Result<Vec<Arc<Process>>, Errno> {
     match idtype {
-        P_PID => {
-            let pid = u64::try_from(id).map_err(|_| Errno::ECHILD)?;
-            let child = process::lookup_pid(pid).ok_or(Errno::ECHILD)?;
-            if child.ids.lock().ppid != caller.id {
-                return Err(Errno::ECHILD);
-            }
-            Ok(vec![child])
-        }
         P_PGID => {
             let group = if id == 0 {
                 caller.ids.lock().pgid
             } else {
                 u64::try_from(id).map_err(|_| Errno::EINVAL)?
             };
-            Ok(process::processes()
+            let pids = process::child_pids(caller.id);
+            caller.note_wait_scan(1, u32::try_from(pids.len()).unwrap_or(u32::MAX));
+            Ok(pids
                 .into_iter()
+                .filter_map(process::lookup_pid)
                 .filter(|child| {
                     let ids = *child.ids.lock();
                     ids.ppid == caller.id && ids.pgid == group
                 })
                 .collect())
         }
-        P_ALL => Ok(process::processes()
-            .into_iter()
-            .filter(|child| child.ids.lock().ppid == caller.id)
-            .collect()),
+        P_ALL => {
+            let pids = process::child_pids(caller.id);
+            caller.note_wait_scan(1, u32::try_from(pids.len()).unwrap_or(u32::MAX));
+            Ok(pids
+                .into_iter()
+                .filter_map(process::lookup_pid)
+                .filter(|child| child.ids.lock().ppid == caller.id)
+                .collect())
+        }
         _ => Err(Errno::EINVAL),
     }
 }
@@ -1135,35 +1549,64 @@ fn take_event(child: &Process, event: WaitEvent) {
     }
 }
 
-/// `proc_wait_ex(idtype, id, options, out_status) -> pid`.
-///
-/// `P_PID`, `P_PGID` and `P_ALL` select children; `WNOHANG` returns 0 when no
-/// event is ready. Exit, stop and continue statuses use the POSIX encoding from
-/// [`crate::process::status`]. A blocking wait sleeps on the caller's child queue
-/// and is woken by exit/stop/continue notifications.
-pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
-    let caller = process::current().ok_or(Errno::ESRCH)?;
-    let idtype = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
-    let id = frame.rsi as u32 as i32;
-    let options = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
-    if options & !WAIT_OPTIONS != 0 {
-        return Err(Errno::EINVAL);
-    }
-    let destination = UserSlice::new(frame.r10, 4)?;
+/// One ready child event, not yet consumed.
+struct ReadyChild {
+    child: Arc<Process>,
+    event: WaitEvent,
+}
 
-    loop {
-        let children = children_for(&caller, idtype, id)?;
-        if children.is_empty() {
+/// Select one ready child event without consuming it.
+///
+/// The caller's selection is re-checked at every pass: a child exit may race a signal kick
+/// (`SIGCHLD`), and the status must win over `EINTR` when both are ready. This mirrors the
+/// FreeBSD `kern_wait6` loop, which re-scans the child list after `msleep` before returning the
+/// interrupted error.
+fn ready_child(
+    caller: &Arc<Process>,
+    idtype: u32,
+    id: i32,
+    options: u32,
+) -> Result<Option<ReadyChild>, Errno> {
+    if idtype == P_PID {
+        let pid = u64::try_from(id).map_err(|_| Errno::ECHILD)?;
+        let child = process::lookup_pid(pid).ok_or(Errno::ECHILD)?;
+        if child.ids.lock().ppid != caller.id {
             return Err(Errno::ECHILD);
         }
-        for child in &children {
-            if let Some(event) = peek_event(child, options) {
-                let status = event.status();
-                take_event(child, event);
-                let pid = usize::try_from(child.id).map_err(|_| Errno::EINVAL)?;
-                copy_to_user(destination, &status.to_le_bytes())?;
-                return Ok(pid);
-            }
+        caller.note_wait_scan(0, 1);
+        return Ok(peek_event(&child, options).map(|event| ReadyChild { child, event }));
+    }
+    let children = children_for(caller, idtype, id)?;
+    if children.is_empty() {
+        return Err(Errno::ECHILD);
+    }
+    for child in children {
+        if let Some(event) = peek_event(&child, options) {
+            return Ok(Some(ReadyChild { child, event }));
+        }
+    }
+    Ok(None)
+}
+
+/// Blocking wait loop shared by `PROC_WAIT_EX` and `PROC_WAIT6`.
+///
+/// `deliver` consumes the selected event and returns the child pid. The loop sleeps on the
+/// caller's child queue and is woken by exit/stop/continue notifications; a caught signal that
+/// interrupts the sleep returns `EINTR` (FreeBSD `kern_wait6` `msleep(... PCATCH)`, NetBSD
+/// `find_stopped_child`), and the status stays queued.
+fn wait_loop<F>(
+    caller: &Arc<Process>,
+    idtype: u32,
+    id: i32,
+    options: u32,
+    mut deliver: F,
+) -> Result<usize, Errno>
+where
+    F: FnMut(Arc<Process>, WaitEvent) -> Result<usize, Errno>,
+{
+    loop {
+        if let Some(ready) = ready_child(caller, idtype, id, options)? {
+            return deliver(ready.child, ready.event);
         }
         if options & WNOHANG != 0 {
             return Ok(0);
@@ -1175,13 +1618,12 @@ pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
             return Err(Errno::EINTR);
         }
         let queued = caller.child_waiters.enqueue_if(caller.id, 0, || {
-            let children = children_for(&caller, idtype, id)?;
-            if children.is_empty() {
-                return Ok(false);
+            match ready_child(caller, idtype, id, options) {
+                Ok(Some(_)) => Ok(false),
+                Ok(None) => Ok(true),
+                Err(Errno::ECHILD) => Ok(false),
+                Err(error) => Err(error),
             }
-            Ok(!children
-                .iter()
-                .any(|child| peek_event(child, options).is_some()))
         });
         match queued {
             Ok(true) => {}
@@ -1198,9 +1640,134 @@ pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
         let kicked = sched::take_kick();
         sched::end_block(token);
         if status == Errno::EINTR.to_ret() || kicked {
+            // A child-exit notification is a plain wake, but its `SIGCHLD` queue entry kicks
+            // this thread through the PG-7 bridge. If the status is already ready, return it;
+            // only a signal with no child event is an interruption.
+            if let Some(ready) = ready_child(caller, idtype, id, options)? {
+                return deliver(ready.child, ready.event);
+            }
             return Err(Errno::EINTR);
         }
     }
+}
+
+/// `proc_wait_ex(idtype, id, options, out_status) -> pid`.
+///
+/// `P_PID`, `P_PGID` and `P_ALL` select children; `WNOHANG` returns 0 when no
+/// event is ready. Exit, stop and continue statuses use the POSIX encoding from
+/// [`crate::process::status`]. A blocking wait sleeps on the caller's child queue
+/// and is woken by exit/stop/continue notifications. A caught signal that
+/// interrupts the sleep returns `EINTR` (FreeBSD `kern_wait6` `msleep(... PCATCH)`,
+/// NetBSD `find_stopped_child`); the caller retries and the status stays queued.
+pub fn wait_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let idtype = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
+    let id = frame.rsi as u32 as i32;
+    let options = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if options & !WAIT_OPTIONS != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let destination = UserSlice::new(frame.r10, 4)?;
+
+    wait_loop(&caller, idtype, id, options, |child, event| {
+        let status = event.status();
+        take_event(&child, event);
+        let pid = usize::try_from(child.id).map_err(|_| Errno::EINVAL)?;
+        copy_to_user(destination, &status.to_le_bytes())?;
+        Ok(pid)
+    })
+}
+
+/// Validate one optional `PROC_WAIT6` output pointer.
+fn wait6_output(pointer: u64, length: usize) -> Result<Option<UserSlice>, Errno> {
+    if pointer == 0 {
+        Ok(None)
+    } else {
+        let length = u64::try_from(length).map_err(|_| Errno::EOVERFLOW)?;
+        UserSlice::new(pointer, length).map(Some)
+    }
+}
+
+/// True when the child's death is a core dump under its own `RLIMIT_CORE`.
+fn wait6_core_dump(child: &Process, event: WaitEvent) -> bool {
+    let WaitEvent::Exited(code) = event else {
+        return false;
+    };
+    if code >= 0 {
+        return false;
+    }
+    let signo = code.unsigned_abs() & 0x7f;
+    let limit = child
+        .limits
+        .lock()
+        .get(status::RLIMIT_CORE)
+        .map_or(0, |limit| limit.cur);
+    status::core_dump(signo, limit)
+}
+
+/// Zero the outputs of a `WNOHANG` miss as contract C21 requires.
+fn write_wait6_miss(
+    status_out: Option<UserSlice>,
+    wrusage_out: Option<UserSlice>,
+    siginfo_out: Option<UserSlice>,
+) -> Result<(), Errno> {
+    if let Some(destination) = status_out {
+        copy_to_user(destination, &0i32.to_le_bytes())?;
+    }
+    if let Some(destination) = siginfo_out {
+        copy_to_user(destination, &[0u8; status::SIGINFO_SIZE])?;
+    }
+    if let Some(destination) = wrusage_out {
+        copy_to_user(destination, &[0u8; status::WAIT6_WRUSAGE_SIZE])?;
+    }
+    Ok(())
+}
+
+/// `proc_wait6(idtype, id, options, status, wrusage, siginfo) -> pid` (contract C21).
+///
+/// The option word is validated before any child scan (`options == 0`, an unknown bit or no
+/// `WEXITED`/`WUNTRACED`/`WCONTINUED` selector is `EINVAL`). Each non-null output pointer is
+/// written with the fault-safe copyout; a null pointer skips that output. `WNOWAIT` reports the
+/// event without reaping it, and a `WNOHANG` miss returns 0 with zeroed outputs.
+pub fn wait6(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let idtype = u32::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
+    let id = frame.rsi as u32 as i32;
+    let options = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if !status::wait6_options_valid(options) {
+        return Err(Errno::EINVAL);
+    }
+    let status_out = wait6_output(frame.r10, 4)?;
+    let wrusage_out = wait6_output(frame.r8, status::WAIT6_WRUSAGE_SIZE)?;
+    let siginfo_out = wait6_output(frame.r9, status::SIGINFO_SIZE)?;
+
+    let pid = wait_loop(&caller, idtype, id, options, |child, event| {
+        let pid = i32::try_from(child.id).map_err(|_| Errno::EOVERFLOW)?;
+        let uid = child.ids.lock().uid;
+        let core = wait6_core_dump(&child, event);
+        if let Some(destination) = status_out {
+            copy_to_user(
+                destination,
+                &status::wait6_status(event, core).to_le_bytes(),
+            )?;
+        }
+        if let Some(destination) = siginfo_out {
+            copy_to_user(destination, &status::wait6_siginfo(event, pid, uid, core))?;
+        }
+        if let Some(destination) = wrusage_out {
+            // Resource accounting is not wired yet; the 288-byte product record is a documented
+            // zero gap, not a stub of the wait itself.
+            copy_to_user(destination, &[0u8; status::WAIT6_WRUSAGE_SIZE])?;
+        }
+        if options & status::WNOWAIT == 0 {
+            take_event(&child, event);
+        }
+        usize::try_from(pid).map_err(|_| Errno::EINVAL)
+    })?;
+    if pid == 0 {
+        write_wait6_miss(status_out, wrusage_out, siginfo_out)?;
+    }
+    Ok(pid)
 }
 
 /// `proc_getpgid(pid) -> pgid`. Zero means the caller.
@@ -1243,12 +1810,60 @@ fn signal_one_info(
     value: u64,
 ) -> Result<(), Errno> {
     if signo == SIGKILL {
-        if Arc::ptr_eq(caller, target) {
-            process::exit_process(KILL_EXIT_CODE);
-        }
-        return process::terminate(target, KILL_EXIT_CODE);
+        return terminate_by_signal(caller, target, SIGKILL, false);
     }
-    process::deliver_signal_info(target, signo, caller.id, code, uid, value)
+    // The legacy libc entry keeps its own pending set and applies default actions after its
+    // `PROC_SIGRECV_EX`; a kernel default must not pre-empt it. Ignore and caught decisions are
+    // still made here so a `SIG_IGN` install from the kernel table discards immediately.
+    let legacy = target.has_signal_entry();
+    let (caught, ignored) = {
+        let sigacts = target.sigacts.lock();
+        let action = sigacts.get(signo);
+        (action.is_caught(), action.handler == process::SIG_IGN)
+    };
+    // A process-directed signal is held only when no live thread can accept it now
+    // (FreeBSD `sigtd`/`tdsendsignal`: SIG_HOLD while every thread masks it).
+    let blocked = !target.accepts_signal(signo);
+    match signal_disposition(signo, caught, ignored, blocked) {
+        SignalDisposition::Discard => Ok(()),
+        SignalDisposition::Deliver | SignalDisposition::Defer => {
+            process::deliver_signal_info(target, signo, caller.id, code, uid, value)
+        }
+        SignalDisposition::Default(_) if legacy => {
+            // The legacy entry decides the default from its own table.
+            process::deliver_signal_info(target, signo, caller.id, code, uid, value)
+        }
+        SignalDisposition::Default(action) => match action {
+            DefaultAction::Terminate => terminate_by_signal(caller, target, signo, false),
+            DefaultAction::Core => terminate_by_signal(caller, target, signo, true),
+            DefaultAction::Ignore => Ok(()),
+            // Stop/continue keep the existing job-control bookkeeping in `deliver_signal_info`.
+            DefaultAction::Stop | DefaultAction::Continue => {
+                process::deliver_signal_info(target, signo, caller.id, code, uid, value)
+            }
+        },
+    }
+}
+
+/// Apply the default terminate action for a process without a registered libc entry.
+///
+/// The exit code is negative so `WaitEvent::status` reports the POSIX signal status (low seven
+/// bits, plus the core bit) rather than a normal exit byte.
+fn terminate_by_signal(
+    caller: &Arc<Process>,
+    target: &Arc<Process>,
+    signo: u32,
+    core: bool,
+) -> Result<(), Errno> {
+    let raw = (signo & 0x7f) | if core { 0x80 } else { 0 };
+    let code = i32::try_from(raw)
+        .ok()
+        .and_then(i32::checked_neg)
+        .unwrap_or(i32::MIN);
+    if Arc::ptr_eq(caller, target) {
+        process::exit_process(code);
+    }
+    process::terminate(target, code)
 }
 
 /// Resolve a `PROC_SIGNAL` target into the concrete processes it names.
@@ -1269,12 +1884,9 @@ fn resolve_targets(caller: &Arc<Process>, target: i32) -> Result<Vec<Arc<Process
         } else {
             u64::from(target.unsigned_abs())
         };
-        process::processes()
-            .into_iter()
-            .filter(|process| {
-                process.ids.lock().pgid == group && *process.state.lock() != ProcessState::Exited
-            })
-            .collect()
+        let members = process::group_processes(group);
+        caller.note_wait_scan(1, u32::try_from(members.len()).unwrap_or(u32::MAX));
+        members
     };
     if targets.is_empty() {
         return Err(Errno::ESRCH);
@@ -1333,6 +1945,198 @@ pub fn sigqueue(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(0)
 }
 
+/// `thread_sigqueue(thread, signo, value) -> 0` (raw 0x8A).
+///
+/// FreeBSD `tdsendsignal` with an explicit thread targets `td_sigqueue`; the record is queued
+/// exactly like a process-directed `sigqueue` record but consumed by that thread first.
+/// `signo == 0` is the POSIX `kill(pid, 0)`-style permission/existence check.
+pub fn thread_sigqueue(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let signo = (frame.rsi as u32) as i32;
+    if signo < 0 || signo > status::SIG_MAX as i32 {
+        return Err(Errno::EINVAL);
+    }
+    let signo = signo as u32;
+    let target = if handle == Handle::NONE {
+        sched::current_thread().ok_or(Errno::ESRCH)?
+    } else {
+        let handles = caller.handles.lock();
+        match handles.get(handle, Rights::SIGNAL) {
+            Ok(Object::Thread(thread)) => Arc::clone(thread),
+            Ok(_) => return Err(Errno::EBADF),
+            Err(Errno::EACCES) => return Err(Errno::EPERM),
+            Err(error) => return Err(error),
+        }
+    };
+    if target.state() == crate::sched::thread::ThreadState::Dead {
+        return Err(Errno::ESRCH);
+    }
+    if !signal_allowed(&caller, &target.process) {
+        return Err(Errno::EPERM);
+    }
+    if signo == 0 {
+        return Ok(0);
+    }
+    let uid = caller.ids.lock().uid;
+    signal_one_thread(
+        &caller,
+        &target,
+        signo,
+        process::SI_QUEUE_CODE,
+        uid,
+        frame.rdx,
+    )?;
+    Ok(0)
+}
+
+/// Deliver one thread-directed record, applying the same disposition order as `PROC_SIGNAL`.
+fn signal_one_thread(
+    caller: &Arc<Process>,
+    thread: &Arc<crate::sched::thread::Thread>,
+    signo: u32,
+    code: u32,
+    uid: u32,
+    value: u64,
+) -> Result<(), Errno> {
+    let target = &thread.process;
+    if signo == SIGKILL {
+        return terminate_by_signal(caller, target, SIGKILL, false);
+    }
+    let (caught, ignored) = {
+        let sigacts = target.sigacts.lock();
+        let action = sigacts.get(signo);
+        (action.is_caught(), action.handler == process::SIG_IGN)
+    };
+    let blocked = thread.sig_blocked.load(Ordering::Acquire) & process::signal_bit(signo) != 0;
+    match signal_disposition(signo, caught, ignored, blocked) {
+        SignalDisposition::Discard => Ok(()),
+        SignalDisposition::Deliver | SignalDisposition::Defer => {
+            Process::deliver_thread_signal(thread, signo, caller.id, code, uid, value);
+            Ok(())
+        }
+        SignalDisposition::Default(action) => match action {
+            DefaultAction::Terminate => terminate_by_signal(caller, target, signo, false),
+            DefaultAction::Core => terminate_by_signal(caller, target, signo, true),
+            DefaultAction::Ignore => Ok(()),
+            DefaultAction::Stop | DefaultAction::Continue => {
+                process::deliver_signal_info(target, signo, caller.id, code, uid, value)
+            }
+        },
+    }
+}
+
+/// `sigpending(out) -> count` (raw 0x8B).
+///
+/// The word is the kernel's authoritative pending set for the calling thread, not libc's mirror:
+/// the thread-directed queue ORed with the process queue.
+pub fn sigpending(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let thread = sched::current_thread().ok_or(Errno::ESRCH)?;
+    let destination = UserSlice::new(frame.rdi, 8)?;
+    let (mask, count) = caller.pending_snapshot(Some(&thread));
+    copy_to_user(destination, &mask.to_le_bytes())?;
+    Ok(count)
+}
+
+/// Write the six-word `PROC_SIGRECV_EX` record to `destination`.
+fn write_signal_record(
+    destination: UserSlice,
+    signal: &process::PendingSignal,
+) -> Result<(), Errno> {
+    let values = [
+        u64::from(signal.signo),
+        signal.sender,
+        u64::from(signal.code),
+        u64::from(signal.uid),
+        signal.value,
+        0,
+    ];
+    let mut bytes = [0u8; 48];
+    for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
+        chunk.copy_from_slice(&value.to_le_bytes());
+    }
+    copy_to_user(destination, &bytes)
+}
+
+/// `sigwait(set, out, timeout_ns, flags) -> signo` (raw 0x8C).
+///
+/// Atomically installs `blocked & !set` as the temporary mask, then consumes the oldest pending
+/// record in `set` without running its handler. The mask is restored on every return. A signal
+/// that arrives after the mask is installed is either already queued (the predicate check) or
+/// wakes the published waiter, so no wakeup is lost. This is the native provider operation the
+/// `sigwait`/`sigtimedwait` family needs; libc keeps its user-side mirror for the legacy path.
+pub fn sigwait(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let thread = sched::current_thread().ok_or(Errno::ESRCH)?;
+    let flags = u32::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    if flags & !raven_abi::syscall::SIGWAIT_POLL != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if frame.rdi == 0 || frame.rsi == 0 {
+        return Err(Errno::EINVAL);
+    }
+    let mut set = 0u64;
+    let bytes = unsafe {
+        // SAFETY: `set` is a live u64; the mutable byte view covers exactly 8 bytes and the copy
+        // fills it before it is read.
+        core::slice::from_raw_parts_mut(&mut set as *mut u64 as *mut u8, 8)
+    };
+    copy_from_user(bytes, UserSlice::new(frame.rdi, 8)?)?;
+    let destination = UserSlice::new(frame.rsi, 48)?;
+    let unblockable = process::signal_bit(status::SIGKILL) | process::signal_bit(status::SIGSTOP);
+    let old = thread.sig_blocked.load(Ordering::Acquire);
+    let temporary = old & !set & !unblockable;
+    let deadline = (frame.rdx != 0).then(|| time::now_ns().saturating_add(frame.rdx));
+    loop {
+        thread.sig_blocked.store(temporary, Ordering::Release);
+        if let Some(signal) = caller.pop_signal_for(Some(&thread), set) {
+            thread.sig_blocked.store(old, Ordering::Release);
+            write_signal_record(destination, &signal)?;
+            return Ok(signal.signo as usize);
+        }
+        if flags & raven_abi::syscall::SIGWAIT_POLL != 0 {
+            thread.sig_blocked.store(old, Ordering::Release);
+            return Err(Errno::EAGAIN);
+        }
+        let token = match sched::begin_block_interruptible() {
+            Ok(token) => token,
+            Err(error) => {
+                thread.sig_blocked.store(old, Ordering::Release);
+                return Err(error);
+            }
+        };
+        if let Some(deadline) = deadline {
+            sched::add_sleep(token, deadline, Errno::ETIMEDOUT.to_ret());
+        }
+        let queued = caller.signal_waiters.enqueue_if(caller.id, 0, || {
+            Ok(!caller.has_signal_for(Some(&thread), set))
+        });
+        match queued {
+            Ok(true) => {}
+            Ok(false) => {
+                sched::end_block(token);
+                continue;
+            }
+            Err(error) => {
+                sched::end_block(token);
+                thread.sig_blocked.store(old, Ordering::Release);
+                return Err(error);
+            }
+        }
+        let status = sched::block_current();
+        let kicked = sched::take_kick();
+        sched::end_block(token);
+        if status == Errno::ETIMEDOUT.to_ret() {
+            thread.sig_blocked.store(old, Ordering::Release);
+            return Err(Errno::EAGAIN);
+        }
+        // A matching signal, an unrelated kick or a spurious check: re-test the queue under the
+        // temporary mask before blocking again.
+        let _ = kicked;
+    }
+}
+
 /// `proc_sigrecv(out, flags) -> signo`.
 ///
 /// Writes `[signo, sender_pid, 0]` as three little-endian u64 words. `WNOHANG`
@@ -1361,7 +2165,11 @@ fn signal_bit(signo: u32) -> u64 {
 /// Shared receive path for the legacy three-word and the extended six-word call.
 fn receive(frame: &SyscallFrame, words: usize, extended: bool) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let destination = UserSlice::new(frame.rdi, (words * 8) as u64)?;
+    let byte_len = words.saturating_mul(8);
+    let destination = UserSlice::new(
+        frame.rdi,
+        u64::try_from(byte_len).map_err(|_| Errno::EINVAL)?,
+    )?;
     let flags = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
     let allowed = if extended {
         WNOHANG | SIGRECV_DELIVERABLE
@@ -1396,7 +2204,8 @@ fn receive(frame: &SyscallFrame, words: usize, extended: bool) -> Result<usize, 
             for (chunk, value) in bytes.chunks_exact_mut(8).zip(values).take(words) {
                 chunk.copy_from_slice(&value.to_le_bytes());
             }
-            copy_to_user(destination, &bytes[..words * 8])?;
+            let written = bytes.get(..byte_len).ok_or(Errno::EINVAL)?;
+            copy_to_user(destination, written)?;
             return Ok(signal.signo as usize);
         }
         if flags & WNOHANG != 0 {
@@ -1469,19 +2278,44 @@ pub fn getrusage(frame: &SyscallFrame) -> Result<usize, Errno> {
     if count != 8 {
         return Err(Errno::EINVAL);
     }
-    let (user, system) = match who {
-        0 => (
-            caller.user_ns.load(Ordering::Acquire),
-            caller.system_ns.load(Ordering::Acquire),
-        ),
+    let (user, system, maxrss, minflt, majflt, nvcsw, nivcsw) = match who {
+        0 => {
+            caller.update_maxrss();
+            (
+                caller.user_ns.load(Ordering::Acquire),
+                caller.system_ns.load(Ordering::Acquire),
+                caller.maxrss_bytes.load(Ordering::Acquire),
+                caller.usage.minflt.load(Ordering::Acquire),
+                caller.usage.majflt.load(Ordering::Acquire),
+                caller.usage.nvcsw.load(Ordering::Acquire),
+                caller.usage.nivcsw.load(Ordering::Acquire),
+            )
+        }
         -1 => (
             caller.child_user_ns.load(Ordering::Acquire),
             caller.child_system_ns.load(Ordering::Acquire),
+            caller.child_maxrss_bytes.load(Ordering::Acquire),
+            caller.usage.child_minflt.load(Ordering::Acquire),
+            caller.usage.child_majflt.load(Ordering::Acquire),
+            caller.usage.child_nvcsw.load(Ordering::Acquire),
+            caller.usage.child_nivcsw.load(Ordering::Acquire),
         ),
+        // RUSAGE_THREAD (1) and every unknown selector have no per-thread `td_ru`/`lwp_ru`
+        // accounting in Raven, so the documented unsupported-selector answer is EINVAL. Never
+        // answer success with four fabricated zero fault/context-switch counters.
         _ => return Err(Errno::EINVAL),
     };
     let destination = UserSlice::new(frame.rsi, 64)?;
-    let values = [user, system, 0, 0, 0, 0, 0, caller.start_ns];
+    let values = [
+        user,
+        system,
+        maxrss,
+        minflt,
+        majflt,
+        nvcsw,
+        nivcsw,
+        caller.start_ns,
+    ];
     let mut bytes = [0u8; 64];
     for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
         chunk.copy_from_slice(&value.to_le_bytes());
@@ -1552,6 +2386,12 @@ pub fn setrlimit(frame: &SyscallFrame) -> Result<usize, Errno> {
     let privileged = caller.ids.lock().euid == 0;
     let mut limits = caller.limits.lock();
     let slot = limits.get_mut(resource).ok_or(Errno::EINVAL)?;
-    *slot = rlimit_set(*slot, limit, privileged)?;
+    let next = rlimit_set(*slot, limit, privileged)?;
+    *slot = next;
+    if resource == status::RLIMIT_CPU && next.cur != RLIM_INFINITY {
+        // FreeBSD `kern_proc_setrlimit` arms `p_limco` when the new soft CPU limit is finite;
+        // the scheduler's timer path takes over the once-per-second `lim_cb` check.
+        crate::sched::arm_cpu_limit();
+    }
     Ok(0)
 }

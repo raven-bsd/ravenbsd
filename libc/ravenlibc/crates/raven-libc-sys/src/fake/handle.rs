@@ -45,14 +45,16 @@ pub enum Object {
     Event(usize),
     /// A thread handle.
     Thread(usize),
+    /// The fake root device capability (`Handle::ROOT_DEVICE`).
+    RootDevice,
     /// An interrupt source (driver calls are `ENOSYS` in the fake).
     Irq,
     /// An MMIO region (driver calls are `ENOSYS` in the fake).
     Mmio,
     /// A boot blob (driver calls are `ENOSYS` in the fake).
     BootBlob,
-    /// A DMA buffer (driver calls are `ENOSYS` in the fake).
-    Dma,
+    /// A DMA buffer, indexed into the fake DMA world.
+    Dma(usize),
 }
 
 /// One handle-table entry.
@@ -112,6 +114,15 @@ impl HandleTable {
                 entry: None,
             });
         }
+        // The first process also holds the root device capability (`Handle::ROOT_DEVICE`).
+        table.slots[Handle::ROOT_DEVICE.index() as usize] = Slot {
+            generation: 0,
+            entry: Some(Entry {
+                rights: Rights::ALL,
+                root: 0,
+                object: Object::RootDevice,
+            }),
+        };
         table
     }
 

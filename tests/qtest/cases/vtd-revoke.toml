@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S956: a closed DMA buffer's IOVA and frames are released only after the VT-d
+# IOTLB invalidation is confirmed.
+#
+# The fixture runs a four-page buffer through a live RAM<->edu round trip, then
+# unmaps its CPU window and closes the handle. The kernel must log the confirmed
+# revocation and the contiguous-run reclaim before the next allocation in the
+# same domain. A retained or silently discarded invalidation leaves no confirmed
+# row and fails this case.
+
+name = "vtd-revoke"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/vtd-revoke/build.sh"]
+initfs = "build/fixtures/vtd-revoke/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 iommu=on"
+qemu_extra = ["-device", "intel-iommu,pt=off", "-device", "edu"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vtd: dmar units=1 drhd=0x[0-9a-f]+ haw=[0-9]+ levels=[234] flags=0x[0-9a-f]+ rmrr=[0-9]+ atsr=[0-9]+ scopes=[0-9]+ cap=0x[0-9a-f]+ ecap=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s956: edu bdf=00:[0-9a-f]{2}\.0$'
+
+[[expect]]
+regex = '^vtd: domain id=[1-9][0-9]* bdf=[0-9a-f]{2}:[0-9a-f]{2}\.[0-9] iova=0x[0-9a-f]+-0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s956: buffer a bus=0x[0-9a-f]+ domain=[1-9][0-9]* protected=yes$'
+
+[[expect]]
+regex = '^s956: roundtrip a ok$'
+
+[[expect]]
+regex = '^vtd: revoke iova=0x[0-9a-f]+ len=16384 domain=[1-9][0-9]* confirmed$'
+
+[[expect]]
+regex = '^vtd: reclaim domain=[1-9][0-9]* frames=4 batches=1$'
+
+[[expect]]
+regex = '^s956: a closed$'
+
+[[expect]]
+regex = '^s956: buffer b bus=0x[0-9a-f]+ domain=[1-9][0-9]* protected=yes$'
+
+[[expect]]
+regex = '^s956: roundtrip b ok$'
+
+[[expect]]
+regex = '^s956: b closed$'
+
+[[expect]]
+regex = '^s956: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vtd: revoke .* retained|vtd: map failed|s956: dma data differs|s956: edu dma timed out'

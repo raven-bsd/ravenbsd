@@ -37,14 +37,15 @@ __BEGIN_DECLS
 #include <bits/alltypes.h>
 #endif
 
+/* RavenBSD: DR-69 FreeBSD include/netdb.h; ai_canonname precedes ai_addr. */
 struct addrinfo {
 	int ai_flags;
 	int ai_family;
 	int ai_socktype;
 	int ai_protocol;
 	socklen_t ai_addrlen;
-	struct sockaddr *ai_addr;
 	char *ai_canonname;
+	struct sockaddr *ai_addr;
 	struct addrinfo *ai_next;
 };
 
@@ -157,6 +158,9 @@ const char *hstrerror(int);
 int gethostbyname_r(const char *, struct hostent *, char *, size_t, struct hostent **, int *);
 int gethostbyname2_r(const char *, int, struct hostent *, char *, size_t, struct hostent **, int *);
 struct hostent *gethostbyname2(const char *, int);
+/* FreeBSD/NetBSD legacy explicit-family lookup; freed by freehostent. */
+struct hostent *getipnodebyname(const char *, int, int, int *);
+void freehostent(struct hostent *);
 int gethostbyaddr_r(const void *, socklen_t, int, struct hostent *, char *, size_t, struct hostent **, int *);
 int getservbyport_r(int, const char *, struct servent *, char *, size_t, struct servent **);
 int getservbyname_r(const char *, const char *, struct servent *, char *, size_t, struct servent **);

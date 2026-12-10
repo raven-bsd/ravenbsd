@@ -38,6 +38,8 @@ const AT_PAGESZ: usize = 6;
 const AT_CLKTCK: usize = 17;
 /// `AT_RANDOM`: 16 random bytes.
 const AT_RANDOM: usize = 25;
+/// Bytes the kernel publishes for `AT_RANDOM`.
+const RANDOM_BYTES: usize = 16;
 /// `AT_PHDR`: the program-header table address (`PG-50` publishes it).
 const AT_PHDR: usize = 3;
 /// `AT_BASE`: the interpreter load bias.
@@ -52,6 +54,16 @@ const AT_PHNUM: usize = 5;
 const AT_HWCAP: usize = 16;
 /// `AT_HWCAP2`: the second CPU feature word (C67 `getisax`).
 const AT_HWCAP2: usize = 26;
+/// `AT_SECURE`: the kernel's setuid/setgid decision (S882, audit L-02).
+const AT_SECURE: usize = 23;
+/// `AT_UID`: the real user id the kernel published (the secure-state fallback).
+const AT_UID: usize = 11;
+/// `AT_EUID`: the effective user id the kernel published.
+const AT_EUID: usize = 12;
+/// `AT_GID`: the real group id the kernel published.
+const AT_GID: usize = 13;
+/// `AT_EGID`: the effective group id the kernel published.
+const AT_EGID: usize = 14;
 /// `AT_RAVEN_FDMAP`: the mapped `RFDM` inheritance block (`PG-50`).
 const AT_RAVEN_FDMAP: usize = 0x7003;
 /// `AT_RAVEN_FDMAP_N`: the number of entries in the inheritance block.
@@ -88,6 +100,15 @@ struct StartStack {
     argv: *const *const u8,
     envp: *const *const u8,
     auxv: *const usize,
+}
+
+/// The start-stack words the secure-execution decision needs; `None` means the key is absent.
+struct SecurityAux {
+    secure: Option<bool>,
+    uid: Option<usize>,
+    euid: Option<usize>,
+    gid: Option<usize>,
+    egid: Option<usize>,
 }
 
 /// The page size from `AT_PAGESZ`, default 4096 (`C54` has no startup block yet; C61 RD-new).
@@ -170,6 +191,30 @@ pub(crate) fn saved_aux(key: usize) -> Option<usize> {
         AT_HWCAP2 if mask & 4 != 0 => Some(SAVED_HWCAP2.load(Ordering::Relaxed)),
         _ => None,
     }
+}
+
+/// The stack-guard seed from the kernel's `AT_RANDOM` word.
+///
+/// A missing pointer or an all-zero word is not a qualified seed. The start path must not
+/// install either as the process guard: a predictable canary is equivalent to no canary, so
+/// the caller follows the constrained failure path instead. The raw word is used unchanged;
+/// the SSP consumer owns any terminator-byte convention.
+fn guard_seed(random_address: usize) -> Option<usize> {
+    if random_address == 0 {
+        return None;
+    }
+    let mut bytes = [0u8; RANDOM_BYTES];
+    // SAFETY: the kernel or the spawner publishes AT_RANDOM as 16 readable bytes on the
+    // initial stack; the pointer is non-zero and the copy is exactly that length.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            random_address as *const u8,
+            bytes.as_mut_ptr(),
+            RANDOM_BYTES,
+        );
+    }
+    let word = usize::from_ne_bytes(bytes[..core::mem::size_of::<usize>()].try_into().ok()?);
+    (word != 0).then_some(word)
 }
 
 unsafe extern "C" {
@@ -278,8 +323,15 @@ pub unsafe extern "C" fn __raven_libc_start(
     // STEP 3: fill the 64-slot auxiliary table on the stack; the Raven keys use the eight
     // slots at 56..64 (`key - 0x7000 + 56`).
     let mut aux = [0usize; 64];
+    let mut security = SecurityAux {
+        secure: None,
+        uid: None,
+        euid: None,
+        gid: None,
+        egid: None,
+    };
     // SAFETY: the parser found the `(key, value)` pairs and their `(0, 0)` terminator.
-    let aux_present = unsafe { fill_auxv(stack.auxv, &mut aux) };
+    let aux_present = unsafe { fill_auxv(stack.auxv, &mut aux, &mut security) };
 
     // STEP 4: the five program-name aliases point into `argv`; no string is copied.
     // SAFETY: `argv[0]` is a NUL-terminated C8 string when `argc > 0`, and `AT_EXECFN` is one
@@ -289,6 +341,15 @@ pub unsafe extern "C" fn __raven_libc_start(
     }
 
     // STEP 5: page size, clock ticks and the random pointer, in that order.
+    // The secure-execution state is captured first: the environment is adopted lazily, but no
+    // `getenv`/`secure_getenv`/`getauxval` can run before the start path returns (S882 L-02).
+    raven_libc_stdlib::env::capture_at_secure(raven_libc_stdlib::env::secure_from_aux(
+        security.secure,
+        security.uid,
+        security.euid,
+        security.gid,
+        security.egid,
+    ));
     let pagesz = if aux_value(&aux, AT_PAGESZ) == 0 {
         4096
     } else {
@@ -313,11 +374,17 @@ pub unsafe extern "C" fn __raven_libc_start(
     SAVED_BASE.store(aux_value(&aux, AT_BASE), Ordering::Relaxed);
     SAVED_ENTRY.store(aux_value(&aux, AT_ENTRY), Ordering::Relaxed);
     SAVED_AUX_MASK.store(aux_present, Ordering::Release);
-    let mut canary = 0usize;
-    if aux_value(&aux, AT_RANDOM) != 0 {
-        // SAFETY: `AT_RANDOM` names 16 readable bytes on the initial stack.
-        canary = unsafe { *(aux_value(&aux, AT_RANDOM) as *const usize) };
-    }
+    // A protected image never runs with a zero or absent guard: the start fails closed with a
+    // fixed diagnostic instead of installing a predictable canary. The bootstrap PID 1 is a
+    // no_std program and does not link this start path, so it cannot reach this decision.
+    let canary = match guard_seed(aux_value(&aux, AT_RANDOM)) {
+        Some(canary) => canary,
+        None => {
+            // SAFETY: DEBUG_WRITE is the kernel's diagnostic sink and the message is static.
+            let _ = raven_libc_sys::sys::debug_write(b"libc: no qualified AT_RANDOM\n");
+            raven_libc_sys::sys::exit(127)
+        }
+    };
 
     // STEP 6: a static non-PIE executable owns its `IRELATIVE` range; `Scrt1` and `rcrt1` pass
     // 0, 0 because the loader or the self-relocator already applied it.
@@ -376,18 +443,39 @@ pub unsafe extern "C" fn __raven_libc_start(
 #[unsafe(no_mangle)]
 pub extern "C" fn __raven_libc_init() {
     crate::hooks::install_all();
+    // SAFETY: the restart hook is a static function that only reads the signal area's
+    // `__eintr_valid_flag`; it stays valid for the process lifetime.
+    unsafe { raven_libc_sys::cancel::install_eintr_hook(eintr_restart) };
     install_float_hook();
     // The C `stdin`/`stdout`/`stderr` data symbols must be valid before the program's
     // constructors run; attaching the static buffers does not allocate or open a file.
     crate::stdio::streams::init();
 }
 
-// The float-digit plug-in is an optional member (R-13, mechanism M2): a program requests it
-// with `-u __rl_fmt_float_impl` (or through a float conversion API), and the link pulls the
-// strong member. This weak reference is zero on the bare floor, so the start path installs the
-// hook when it is present without forcing `raven-libc-dtoa` into every program.
-core::arch::global_asm!(".weak __rl_fmt_float_impl");
+/// The class-R restart decision: retry after `EINTR` unless a handler was installed without
+/// `SA_RESTART`.
+///
+/// musl's `__eintr_valid_flag` and FreeBSD's `sigact_flag_test(act, SA_RESTART)` are the same
+/// decision at this boundary: a signal with only restarting handlers does not make a blocking
+/// call return `EINTR`.
+///
+/// # Safety
+///
+/// Installed as a `raven_libc_sys::cancel` function pointer and called from an interrupted
+/// wrapper; it only reads the signal area's static flag.
+unsafe fn eintr_restart() -> raven_libc_sys::cancel::RestartAction {
+    if raven_libc_signal::action::eintr_valid() {
+        raven_libc_sys::cancel::RestartAction::Return
+    } else {
+        raven_libc_sys::cancel::RestartAction::Restart
+    }
+}
 
+// The float-digit plug-in (R-13, mechanism M2) lives in `hooks/fmt_float.rs` and pulls
+// `raven-libc-dtoa`. A weak reference alone lets `--gc-sections` drop the definition, which
+// leaves the hook cell at its dummy and prints `*float*` for every conversion. Reference it
+// strongly: the member is in the libc archive, so a program that links this start object gets
+// the real digits.
 unsafe extern "C" {
     fn __rl_fmt_float_impl();
 }
@@ -468,6 +556,7 @@ unsafe fn stage2(
     let main: extern "C" fn(c_int, *const *const u8, *const *const u8) -> c_int =
         unsafe { core::mem::transmute(entry) };
     let code = main(argc as c_int, argv, envp);
+    crate::stdlib::exit::trace(b"stage2-main=", code as usize);
     crate::stdlib::exit::exit(code)
 }
 
@@ -513,10 +602,17 @@ unsafe fn parse_stack(sp0: *const usize) -> Option<StartStack> {
 
 /// Zero the table and copy every `(key, value)` pair the self-relocator and start need.
 ///
+/// The secure-execution keys are recorded with their presence: a published zero (`AT_UID` 0 is
+/// root, `AT_SECURE` 0 is an ordinary exec) is not the same as an absent key.
+///
 /// # Safety
 ///
 /// `auxv` must be the C8 auxiliary array terminated by `(0, 0)`.
-unsafe fn fill_auxv(auxv: *const usize, table: &mut [usize; 64]) -> usize {
+unsafe fn fill_auxv(
+    auxv: *const usize,
+    table: &mut [usize; 64],
+    security: &mut SecurityAux,
+) -> usize {
     let mut index = 0usize;
     let mut present = 0usize;
     loop {
@@ -531,6 +627,11 @@ unsafe fn fill_auxv(auxv: *const usize, table: &mut [usize; 64]) -> usize {
             AT_EXECFN => present |= 1,
             AT_HWCAP => present |= 2,
             AT_HWCAP2 => present |= 4,
+            AT_SECURE => security.secure = Some(value != 0),
+            AT_UID => security.uid = Some(value),
+            AT_EUID => security.euid = Some(value),
+            AT_GID => security.gid = Some(value),
+            AT_EGID => security.egid = Some(value),
             _ => {}
         }
         if key < table.len() {

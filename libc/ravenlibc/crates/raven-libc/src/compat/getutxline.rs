@@ -1,16 +1,31 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//
-// RavenBSD: C-ABI shell for the getutxline export (ticket C65, `17` section 13). The logic is in
-// `raven-libc-compat`; this file owns the C struct, the caller buffers and the errno write.
-//! `getutxline` C-ABI export (ticket C65).
+//! `getutxline` C-ABI export.
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_void;
 
 /// `getutxline`.
+///
+/// # Safety
+/// `line` is NULL or points to the caller's `struct utmpx`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn getutxline(_line: *const core::ffi::c_void) -> *mut core::ffi::c_void {
-    // SAFETY: the errno cell is this thread's.
-    unsafe { super::set_errno(super::ENOENT) };
-    core::ptr::null_mut()
+pub unsafe extern "C" fn getutxline(line: *const c_void) -> *mut c_void {
+    let Some(key) = (unsafe { super::utmpx_state::utmpx(line) }) else {
+        // SAFETY: the errno cell is this thread's.
+        unsafe { super::set_errno(super::EINVAL) };
+        return core::ptr::null_mut();
+    };
+    // SAFETY: the C utmp state is the donor's process-wide stream.
+    let mut database = unsafe { super::utmpx_state::db() };
+    match database
+        .utmpx
+        .getutxline(&mut super::utmpx_state::RealUtmpIo, key)
+    {
+        Ok(Some(record)) => super::utmpx_state::store_utmpx(record),
+        Ok(None) => core::ptr::null_mut(),
+        Err(error) => {
+            super::utmpx_state::fail(error);
+            core::ptr::null_mut()
+        }
+    }
 }

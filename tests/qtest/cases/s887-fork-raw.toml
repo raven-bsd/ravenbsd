@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S887-R03: the SIGALRM handler calls _Fork while a worker thread is inside the ordinary fork
+# prologue and owns the atfork handler lock. The raw child exits immediately and the parent reaps
+# it within the bounded case timeout; the worker's ordinary fork still completes.
+
+name = "s887-fork-raw"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 60
+pre = ["sh tests/qtest/fixtures/s887-fork-raw/build.sh"]
+initfs = "build/fixtures/s887-fork-raw/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The hardened libc start path refuses an unqualified AT_RANDOM; `-cpu max` supplies RDRAND
+# (x86_64) or RNDR (aarch64), as the qualified entropy cases do.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s887-fork: start$'
+
+[[expect]]
+regex = '^s887-fork: raw child reaped$'
+
+[[expect]]
+regex = '^s887-fork: ordinary child reaped$'
+
+[[expect]]
+regex = '^s887-fork: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s887-fork: fail'

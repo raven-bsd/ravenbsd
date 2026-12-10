@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S911 process-wait fixture. It drives the raw wait/signal API so the qtest observes
+# the scoped PID/group/any-child wait paths, group-signal resolution and session release with
+# unrelated processes present.
+[workspace]
+
+[package]
+name = "raven-s911-process-waits"
+version = "0.1.0"
+description = "S911 process waits: direct PID lookup, scoped child/group/session waits and counts."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s911-process-waits-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

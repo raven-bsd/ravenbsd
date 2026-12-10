@@ -1,0 +1,76 @@
+Reason: platform: exim has no Raven build config and builds its config.h and macro generators with the target compiler, so add the local build configuration, classify the target IP options layout, and compile the two generators with the host compiler
+Class: platform
+--- /dev/null
++++ b/Local/Makefile
+@@ -0,0 +1,37 @@
++BIN_DIRECTORY=/usr/sbin
++CONFIGURE_FILE=/etc/exim/configure
++EXIM_USER=ref:exim
++SPOOL_DIRECTORY=/var/spool/exim
++ROUTER_ACCEPT=yes
++ROUTER_DNSLOOKUP=yes
++ROUTER_IPLITERAL=yes
++ROUTER_MANUALROUTE=yes
++ROUTER_QUERYPROGRAM=yes
++ROUTER_REDIRECT=yes
++TRANSPORT_APPENDFILE=yes
++TRANSPORT_AUTOREPLY=yes
++TRANSPORT_PIPE=yes
++TRANSPORT_SMTP=yes
++LOOKUP_LSEARCH=yes
++LOOKUP_DNSDB=yes
++FIXED_NEVER_USERS=root
++HEADERS_CHARSET="ISO-8859-1"
++SYSLOG_LOG_PID=yes
++EXICYCLOG_MAX=10
++COMPRESS_COMMAND=/usr/bin/gzip
++COMPRESS_SUFFIX=gz
++ZCAT_COMMAND=/usr/bin/zcat
++SYSTEM_ALIASES_FILE=/etc/aliases
++EXIM_TMPDIR="/tmp"
++DISABLE_TLS=yes
++USE_SQLITE=yes
++DBMLIB=
++INCLUDE=
++export CPATH=$(CURDIR)/../../../pcre2/dest/usr/include:$(CURDIR)/../../../sqlite/dest/usr/include
++PCRE_LIBS=-L../../../pcre2/dest/usr/lib -lpcre2-8
++LOOKUP_LIBS=-L../../../sqlite/dest/usr/lib -lsqlite3
++LIBS=-L../../../sqlite/dest/usr/lib -lsqlite3 -lcrypt -lm
++CFLAGS=-O -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -fPIE
++BUILD_CC=cc
++BUILD_CFLAGS=-O
++BUILD_LIBS=
+--- a/OS/os.h-Linux
++++ b/OS/os.h-Linux
+@@ -14,7 +14,7 @@
+ 
+ 
+ #define CRYPT_H
+-#define GLIBC_IP_OPTIONS
++#define MUSL_IP_OPTIONS
+ #define HAVE_MMAP
+ #define HAVE_BSD_GETLOADAVG
+ #define HAVE_SYS_STATVFS_H
+--- a/OS/Makefile-Base
++++ b/OS/Makefile-Base
+@@ -231,6 +231,9 @@
+ 	@echo "$(CC) -DMACRO_PREDEF miscmods/signing.c"
+ 	$(FE)$(CC) -c $(CFLAGS) -DMACRO_PREDEF $(INCLUDE) -o $@ miscmods/signing.c
+ 
++macro_predef: override CC = $(BUILD_CC)
++macro_predef: override CFLAGS = $(BUILD_CFLAGS)
++
+ macro_predef: $(OBJ_MACRO)
+ 	@echo "$(LNCC) -o $@"
+ 	$(FE)$(LNCC) -o $@ $(LFLAGS) $(OBJ_MACRO)
+@@ -257,8 +260,8 @@
+ 
+ # Targets for special-purpose configuration header builders
+ buildconfig: buildconfig.c
+-	@echo "$(CC) buildconfig.c"
+-	$(FE)$(CC) $(CFLAGS) $(INCLUDE) -o buildconfig buildconfig.c $(LIBS)
++	@echo "$(BUILD_CC) buildconfig.c"
++	$(FE)$(BUILD_CC) $(BUILD_CFLAGS) -o buildconfig buildconfig.c $(BUILD_LIBS)
+ 
+ 
+ util_deps: config ../src/utils/msgid.frag

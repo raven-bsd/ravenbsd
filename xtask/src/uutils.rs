@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::build::Arch;
 use crate::process::{CommandSpec, run as run_command};
 
 /// First selected set: Unix name and uutils crate. The binary name is the Unix name.
@@ -46,6 +47,7 @@ pub(crate) const SELECTED: &[(&str, &str)] = &[
     ("id", "uu_id"),
     ("chmod", "uu_chmod"),
     ("chown", "uu_chown"),
+    ("tty", "uu_tty"),
 ];
 
 const USAGE: &str = "\
@@ -166,6 +168,29 @@ pub(crate) fn install_path(root: &Path, options: &Options, name: &str) -> PathBu
         .join(name)
 }
 
+/// The architecture of a parsed option set.
+fn arch_for(options: &Options) -> Result<Arch> {
+    Arch::parse(&options.arch)
+        .ok_or_else(|| anyhow::anyhow!("unknown architecture `{}`", options.arch))
+}
+
+/// The RUSTFLAGS link plan for one architecture.
+///
+/// This is the shared dynamic userland recipe S899 proved on brush: a std PIE keeps the C
+/// startup handoff, so the only startup object is the libc pack's `Scrt1.o`. The Raven std
+/// target defaults to `crt-static`; disabling that feature is what makes rustc emit the
+/// dynamic PIE link with `PT_INTERP /libexec/ld-elf.so.1` and `NEEDED libc.so.1`.
+fn link_plan(root: &Path, arch: Arch) -> String {
+    let scrt = root.join("build").join(arch.as_str()).join("Scrt1.o");
+    let shared =
+        crate::build::rustflags_string(crate::build::Component::User, arch, root, None, true);
+    format!(
+        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C target-feature=-crt-static \
+         -C link-arg={} {shared}",
+        scrt.display()
+    )
+}
+
 /// Build and stage every selected utility.
 pub(crate) fn run(root: &Path, args: &[String]) -> Result<u8> {
     let options = parse_options(args)?;
@@ -183,37 +208,20 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<u8> {
         if options.release { ", release" } else { "" }
     );
     let head = crate::repo::head_info(root)?;
-    // K25a: the Raven std target does not add `-lc` itself; the static ralibc archive
-    // and the getrandom custom-backend cfg are supplied here, next to the build.
-    let stage = root.join("build").join(&options.arch);
-    let libc = stage.join("libc.a");
-    let crt = stage.join("crt1.o");
-    let crti = stage.join("crti.o");
-    let crtn = stage.join("crtn.o");
-    let std_linker = root
-        .join("userland/uutils")
-        .join(format!("{}.ld", options.arch));
-    let linker = if std_linker.is_file() {
-        std_linker
-    } else {
-        root.join("userland/linker")
-            .join(format!("{}.ld", options.arch))
-    };
-    let code_model = if options.arch == "x86_64" {
-        " -C code-model=small"
-    } else {
-        ""
-    };
-    let rustflags = format!(
-        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C relocation-model=static{} \
-         -C link-arg={} -C link-arg={} -C link-arg={} -C link-arg={} -C link-arg=-T{}",
-        code_model,
-        crt.display(),
-        crti.display(),
-        libc.display(),
-        crtn.display(),
-        linker.display()
-    );
+    let arch = arch_for(&options)?;
+    let libc_dir = root.join("build").join(arch.as_str());
+    let scrt1 = libc_dir.join("Scrt1.o");
+    let libc_so = libc_dir.join("sysroot/lib/libc.so.1");
+    for required in [&scrt1, &libc_so] {
+        if !required.is_file() {
+            bail!(
+                "missing {}; run `cargo xtask libc-pack --arch {}` first",
+                required.display(),
+                arch.as_str()
+            );
+        }
+    }
+    let rustflags = link_plan(root, arch);
     let spec = CommandSpec::new("cargo", command_args(root, &options), root)
         .env("RUSTFLAGS", rustflags)
         .env("SOURCE_DATE_EPOCH", head.epoch.to_string())
@@ -238,6 +246,11 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<u8> {
                 destination.display()
             )
         })?;
+        // The precompiled aarch64 std carries text relocations; the loader rejects
+        // `DF_TEXTREL`, so the staged copy is rewritten the same way brush is.
+        if arch == Arch::Aarch64 {
+            crate::build::patch_aarch64_textrel(&destination)?;
+        }
         println!("    {}", destination.display());
     }
     Ok(0)

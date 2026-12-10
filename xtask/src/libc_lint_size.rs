@@ -89,19 +89,20 @@ pub(crate) fn run(root: &Path, files: &[PathBuf], violations: &mut Vec<Violation
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
+        let mask = crate::libc_lint::test_line_mask(&rel, &text);
         if is_libc_source(&rel) && rel.ends_with(".rs") && !is_test_file(&rel) {
             check_one_symbol(&rel, &text, &allow, violations);
-            check_no_mangle_scope(&rel, &text, &allow, violations);
-            check_no_fmt(&rel, &text, &allow, violations);
-            check_panic_handler(&rel, &text, violations);
-            check_no_registry(&rel, &text, violations);
-            check_statics(&rel, &text, violations);
-            check_hooks(root, &rel, &text, &hooks, violations);
-            check_reloc_table(&rel, &text, &allow, violations);
-            check_dyn(&rel, &text, &allow, violations);
+            check_no_mangle_scope(&rel, &text, &mask, &allow, violations);
+            check_no_fmt(&rel, &text, &mask, &allow, violations);
+            check_panic_handler(&rel, &text, &mask, violations);
+            check_no_registry(&rel, &text, &mask, violations);
+            check_statics(&rel, &text, &mask, violations);
+            check_hooks(root, &rel, &text, &mask, &hooks, violations);
+            check_reloc_table(&rel, &text, &mask, &allow, violations);
+            check_dyn(&rel, &text, &mask, &allow, violations);
         }
         if is_sections_scope(&rel) && !rel.ends_with("_ut.rs") {
-            check_sections(&rel, &text, &allow, violations);
+            check_sections(&rel, &text, &mask, &allow, violations);
         }
     }
     Ok(())
@@ -154,7 +155,15 @@ fn check_one_symbol(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<V
     if symbols.is_empty() {
         return;
     }
-    if symbols.len() > 4 {
+    // Two `#[cfg(...)]`-gated definitions of the same symbol are one export on
+    // every target, not two: count and name the distinct symbol set.
+    let mut distinct = Vec::new();
+    for symbol in symbols {
+        if !distinct.contains(&symbol) {
+            distinct.push(symbol);
+        }
+    }
+    if distinct.len() > 4 {
         violations.push(error(
             "size",
             "one-symbol",
@@ -162,7 +171,7 @@ fn check_one_symbol(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<V
             0,
             format!(
                 "{} exported items in one file (R-1 of 16 3.A.2; fix: at most four aliases of one function)",
-                symbols.len()
+                distinct.len()
             ),
         ));
     }
@@ -170,7 +179,12 @@ fn check_one_symbol(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<V
         .file_stem()
         .map(|value| value.to_string_lossy().to_string())
         .unwrap_or_default();
-    let first = symbols.first().map(String::as_str).unwrap_or_default();
+    // A module root (`mod.rs`) has no symbol stem: its name is always `mod`, so the
+    // "first export names the file" rule cannot apply. The export-count rule still does.
+    if stem == "mod" {
+        return;
+    }
+    let first = distinct.first().map(String::as_str).unwrap_or_default();
     if normalize(first) != normalize(&stem) {
         violations.push(error(
             "size",
@@ -205,11 +219,20 @@ fn normalize(value: &str) -> String {
     value.trim_start_matches('_').to_string()
 }
 
-fn check_no_mangle_scope(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Violation>) {
+fn check_no_mangle_scope(
+    rel: &str,
+    text: &str,
+    mask: &[bool],
+    allow: &Allow,
+    violations: &mut Vec<Violation>,
+) {
     if is_shell(rel) || Allow::allowed(&allow.no_mangle, rel) {
         return;
     }
     for (index, line) in text.lines().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if line.contains("no_mangle") && line.trim_start().starts_with('#') {
             violations.push(error(
                 "size",
@@ -238,11 +261,20 @@ const FORBIDDEN_FMT: &[&str] = &[
     "debug_assert_ne!",
 ];
 
-fn check_no_fmt(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Violation>) {
+fn check_no_fmt(
+    rel: &str,
+    text: &str,
+    mask: &[bool],
+    allow: &Allow,
+    violations: &mut Vec<Violation>,
+) {
     if !is_shell(rel) || Allow::allowed(&allow.no_fmt, rel) {
         return;
     }
     for (index, line) in crate::libc_lint_scan::scan(text).iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         for token in FORBIDDEN_FMT {
             if line.code.contains(token) {
                 violations.push(error(
@@ -268,12 +300,15 @@ fn check_no_fmt(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Viola
     }
 }
 
-fn check_panic_handler(rel: &str, text: &str, violations: &mut Vec<Violation>) {
+fn check_panic_handler(rel: &str, text: &str, mask: &[bool], violations: &mut Vec<Violation>) {
     if !is_shell(rel) {
         return;
     }
     let lines: Vec<&str> = text.lines().collect();
     for (index, line) in lines.iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if !line.contains("#[panic_handler]") {
             continue;
         }
@@ -341,8 +376,11 @@ fn check_panic_count(root: &Path, files: &[PathBuf], violations: &mut Vec<Violat
     }
 }
 
-fn check_no_registry(rel: &str, text: &str, violations: &mut Vec<Violation>) {
+fn check_no_registry(rel: &str, text: &str, mask: &[bool], violations: &mut Vec<Violation>) {
     for (index, line) in crate::libc_lint_scan::scan(text).iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         for token in ["inventory::", "linkme", "init_all"] {
             if line.code.contains(token) {
                 violations.push(error(
@@ -377,8 +415,11 @@ fn check_no_registry(rel: &str, text: &str, violations: &mut Vec<Violation>) {
     }
 }
 
-fn check_statics(rel: &str, text: &str, violations: &mut Vec<Violation>) {
+fn check_statics(rel: &str, text: &str, mask: &[bool], violations: &mut Vec<Violation>) {
     for (index, line) in crate::libc_lint_scan::scan(text).iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         for token in [
             "lazy_static",
             "OnceLock",
@@ -425,12 +466,22 @@ fn load_hook_names(root: &Path) -> Result<Hooks> {
     })
 }
 
-fn check_hooks(root: &Path, rel: &str, text: &str, hooks: &Hooks, violations: &mut Vec<Violation>) {
+fn check_hooks(
+    root: &Path,
+    rel: &str,
+    text: &str,
+    mask: &[bool],
+    hooks: &Hooks,
+    violations: &mut Vec<Violation>,
+) {
     if !is_shell(rel) {
         return;
     }
     let lines: Vec<&str> = text.lines().collect();
     for (index, line) in lines.iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if !line.contains("weak_hook!") {
             continue;
         }
@@ -500,11 +551,20 @@ fn hook_member(root: &Path, name: &str) -> Option<PathBuf> {
     Some(directory.join(format!("{hook_stem}.rs")))
 }
 
-fn check_reloc_table(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Violation>) {
+fn check_reloc_table(
+    rel: &str,
+    text: &str,
+    mask: &[bool],
+    allow: &Allow,
+    violations: &mut Vec<Violation>,
+) {
     if Allow::allowed(&allow.reloc_table, rel) {
         return;
     }
     for (index, line) in crate::libc_lint_scan::scan(text).iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         let code = &line.code;
         if code.contains("static")
             && (code.contains("&'static [&'static str]")
@@ -522,11 +582,14 @@ fn check_reloc_table(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<
     }
 }
 
-fn check_dyn(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Violation>) {
+fn check_dyn(rel: &str, text: &str, mask: &[bool], allow: &Allow, violations: &mut Vec<Violation>) {
     if !is_shell(rel) || Allow::allowed(&allow.dyn_, rel) {
         return;
     }
     for (index, line) in crate::libc_lint_scan::scan(text).iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if line.code.contains("dyn ") {
             violations.push(error(
                 "size",
@@ -539,7 +602,13 @@ fn check_dyn(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Violatio
     }
 }
 
-fn check_sections(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Violation>) {
+fn check_sections(
+    rel: &str,
+    text: &str,
+    mask: &[bool],
+    allow: &Allow,
+    violations: &mut Vec<Violation>,
+) {
     if Allow::allowed(&allow.sections, rel) {
         return;
     }
@@ -555,6 +624,9 @@ fn check_sections(rel: &str, text: &str, allow: &Allow, violations: &mut Vec<Vio
         lines.iter().map(|line| (*line).to_string()).collect()
     };
     for (index, code) in scanned.iter().enumerate() {
+        if mask.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if code.contains("link_section") {
             let near_function = lines
                 .iter()

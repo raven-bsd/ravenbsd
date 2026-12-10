@@ -382,6 +382,9 @@ fn a8_c64_family_symbols_are_defined() {
         "inet_pton",
         "__progname",
         "in6addr_any",
+        // `bsd_signal` is declared by <signal.h> and referenced by GNU make's gnulib
+        // signal module; the dynamic loader refuses the binary when it is absent.
+        "bsd_signal",
     ] {
         assert!(names.contains(required), "C64 symbol {required} is missing");
     }
@@ -552,6 +555,8 @@ fn a13_c61_start_link_symbols_are_defined() {
         "__cxa_atexit",
         "atexit",
         "__cxa_finalize",
+        "__cxa_thread_atexit",
+        "__cxa_thread_atexit_impl",
         "__stack_chk_guard",
     ];
     for name in expected {
@@ -577,6 +582,147 @@ fn a13_c61_start_link_symbols_are_defined() {
         assert!(
             !unresolved.contains(name),
             "`{name}` is referenced but not defined anywhere in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a14_c60_stack_protector_failure_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["__stack_chk_fail", "__chk_fail"] {
+        assert!(
+            names.contains(name),
+            "stack-protector symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a18_c55_reentrant_syslog_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["syslog_r", "vsyslog_r"] {
+        assert!(
+            names.contains(name),
+            "reentrant syslog symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a17_c40_wmempcpy_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        names.contains("wmempcpy"),
+        "`wmempcpy` is not defined in libc.a"
+    );
+}
+
+#[test]
+fn a16_c40_gnu_strerror_r_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["__gnu_strerror_r", "__xpg_strerror_r", "strerror_r"] {
+        assert!(
+            names.contains(name),
+            "strerror_r symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a15_c56_stdio_ext_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in [
+        "_flushlbf",
+        "__fbufsize",
+        "__flbf",
+        "__fpending",
+        "__fpurge",
+        "__freadahead",
+        "__freadable",
+        "__freadptr",
+        "__freadptrinc",
+        "__freading",
+        "__fsetlocking",
+        "__fseterr",
+        "__fwritable",
+        "__fwriting",
+        "fpurge",
+    ] {
+        assert!(
+            names.contains(name),
+            "stdio_ext symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a19_c65_unsupported_clock_adjust_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in ["adjtimex", "ntp_adjtime"] {
+        assert!(
+            names.contains(name),
+            "clock-adjust symbol `{name}` is not defined in libc.a"
+        );
+    }
+}
+
+#[test]
+fn a20_c65_settimeofday_is_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        names.contains("settimeofday"),
+        "`settimeofday` is not defined in libc.a"
+    );
+}
+
+#[test]
+fn a21_k600_libc_package_symbols_are_defined() {
+    let names = defined()
+        .into_iter()
+        .map(|(_, _, name)| name)
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in [
+        "__libc_free",
+        "__tls_get_addr",
+        "directio",
+        "getpagesizes",
+        "klogctl",
+        "mount",
+        "pthread_set_name_np",
+        "ptrace",
+        "reboot",
+        "swapoff",
+        "swapon",
+        "sync_file_range",
+        "ulimit",
+        "umount",
+        "umount2",
+        "vmsplice",
+    ] {
+        assert!(
+            names.contains(name),
+            "K600-LIBC package symbol `{name}` is not defined in libc.a"
         );
     }
 }

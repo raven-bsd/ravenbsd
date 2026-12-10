@@ -15,6 +15,7 @@ use raven_libc_proc::request::{ExecRequest, ForkRequest, SpawnRequest};
 
 struct FakeBackend {
     requests: RefCell<alloc::vec::Vec<SpawnRequest>>,
+    exec_requests: RefCell<alloc::vec::Vec<ExecRequest>>,
     wait_results: RefCell<alloc::vec::Vec<Result<WaitResult, ProcErrno>>>,
     exec_error: Cell<Option<ProcErrno>>,
 }
@@ -23,6 +24,7 @@ impl FakeBackend {
     fn new() -> Self {
         Self {
             requests: RefCell::new(alloc::vec::Vec::new()),
+            exec_requests: RefCell::new(alloc::vec::Vec::new()),
             wait_results: RefCell::new(alloc::vec::Vec::new()),
             exec_error: Cell::new(None),
         }
@@ -87,7 +89,8 @@ impl ProcBackend for FakeBackend {
         Ok(100)
     }
 
-    fn exec(&self, _req: &ExecRequest) -> ProcErrno {
+    fn exec(&self, req: &ExecRequest) -> ProcErrno {
+        self.exec_requests.borrow_mut().push(req.clone());
         self.exec_error.take().unwrap_or(ENOSYS)
     }
 
@@ -215,6 +218,27 @@ fn exec_reports_the_backend_error() {
     assert_eq!(exec(&backend, b"/", b"/missing", &[], &[], None), ENOENT);
     backend.fail_next_exec(EACCES);
     assert_eq!(exec(&backend, b"/", b"/noexec", &[], &[], None), EACCES);
+}
+
+#[test]
+fn exec_carries_the_resolved_native_handle() {
+    let backend = FakeBackend::new();
+    backend.fail_next_exec(ENOENT);
+    assert_eq!(
+        exec(&backend, b"/", b"", &[], &[], Some(0x4000_0001)),
+        ENOENT
+    );
+    let requests = backend.exec_requests.borrow();
+    assert_eq!(requests.last().unwrap().fd_handle, 0x4000_0001);
+}
+
+#[test]
+fn exec_without_a_descriptor_uses_the_sentinel() {
+    let backend = FakeBackend::new();
+    backend.fail_next_exec(ENOENT);
+    assert_eq!(exec(&backend, b"/", b"/image", &[], &[], None), ENOENT);
+    let requests = backend.exec_requests.borrow();
+    assert_eq!(requests.last().unwrap().fd_handle, u32::MAX);
 }
 
 #[test]
@@ -350,13 +374,23 @@ fn scheduler_table() {
 }
 
 #[test]
-fn affinity_reports_cpu_zero() {
+fn affinity_reports_online_cpus() {
     let mut set = [0xffu8; 16];
-    assert_eq!(fill_affinity(&mut set), Ok(()));
-    assert_eq!(set[0], 1);
-    assert_eq!(set[1], 0);
+    assert_eq!(fill_affinity(&mut set, 4), Ok(()));
+    assert_eq!(&set[..2], &[0x0f, 0x00]);
+    assert!(set[2..].iter().all(|byte| *byte == 0));
     let mut tiny = [0u8; 4];
-    assert_eq!(fill_affinity(&mut tiny), Err(EINVAL));
+    assert_eq!(fill_affinity(&mut tiny, 4), Err(EINVAL));
+}
+
+#[test]
+fn affinity_is_bounded_by_the_caller_set() {
+    let mut set = [0u8; 8];
+    assert_eq!(fill_affinity(&mut set, 64), Ok(()));
+    assert!(set.iter().all(|byte| *byte == 0xff));
+    let mut one = [0u8; 8];
+    assert_eq!(fill_affinity(&mut one, 1), Ok(()));
+    assert_eq!(one, [1, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -399,4 +433,10 @@ fn groups_go_through_the_backend() {
     let mut list = [0u32; 4];
     assert_eq!(getgroups(&backend, 4, list.as_mut_ptr()), Ok(0));
     assert_eq!(setgroups(&backend, 0, core::ptr::null()), Err(ENOSYS));
+}
+
+#[test]
+fn setlogin_reaches_the_backend_with_the_name() {
+    let backend = FakeBackend::new();
+    assert_eq!(setlogin(&backend, b"alice"), Err(ENOSYS));
 }

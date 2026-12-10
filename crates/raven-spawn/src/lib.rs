@@ -21,8 +21,8 @@ extern crate std;
 // `PROC_WAIT`.
 //
 // Two image sources are supported: the read-only initfs archive (zero-copy segment mapping) and
-// bytes read from a `file:` path (bounded copy into a memory object, then segment mapping). The
-// latter is how root services start from a UFS root.
+// an image read from a `file:` path straight into its memory object (no whole-file staging copy).
+// The latter is how root services start from a UFS root.
 //
 // PG-49 adds `PT_INTERP`: an `ET_DYN` interpreter is loaded at INTERP_BASE, the main image at
 // MAIN_PIE_BASE when it is `ET_DYN`, and the first thread starts at the interpreter entry with
@@ -32,7 +32,9 @@ mod spawn_error;
 mod sys;
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-pub use crate::sys::{close_handle, pid_for_handle, wait_ex, wait_process};
+pub use crate::sys::{
+    close_handle, ctty_handle, ctty_set, pid_for_handle, setsid, wait_ex, wait_process,
+};
 
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 use alloc_crate::vec::Vec;
@@ -164,11 +166,21 @@ pub trait Sys {
     ) -> Result<Handle, Errno>;
     /// Apply the setuid/setgid policy to an empty child process before its first thread starts.
     ///
-    /// `file` is the open scheme-file handle for the image. The target implementation is
-    /// [`RtSys`]; test doubles may record or override it. The default fails closed so a caller
-    /// never silently skips the credential transition.
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
-        let _ = (proc, file, nosuid);
+    /// `file` is the open scheme-file handle for the image; `image` is the `MemObject` the main
+    /// ELF was mapped from and `interp` is the interpreter's `MemObject` (or `Handle::NONE`).
+    /// The kernel attributes every executable VMA to those objects, so the caller must keep both
+    /// alive across the call. The target implementation is [`RtSys`]; test doubles may record or
+    /// override it. The default fails closed so a caller never silently skips the credential
+    /// transition.
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
+        let _ = (proc, file, nosuid, image, interp);
         Err(Errno::ENOSYS)
     }
     /// Close a handle.
@@ -184,6 +196,27 @@ pub trait Sys {
         // `source` is readable, each at least `len` bytes, and they do not overlap.
         unsafe {
             core::ptr::copy_nonoverlapping(source as *const u8, destination as *mut u8, len);
+        }
+    }
+    /// Fill `out` from the kernel's qualified entropy pool.
+    ///
+    /// The target asks the kernel with `GETRANDOM` and fails closed when the pool has no
+    /// qualified seed. The host default is a deterministic test placeholder; host tests that
+    /// depend on the placement inject their own source.
+    fn random_fill(&mut self, out: &mut [u8]) -> Result<(), Errno> {
+        #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+        {
+            crate::sys::getrandom(out)
+        }
+        #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
+        {
+            // A deterministic host placeholder: the last byte is one, so the seed is non-zero
+            // while every page-slide window (all powers of two) still selects slide zero.
+            out.fill(0);
+            if let Some(last) = out.last_mut() {
+                *last = 1;
+            }
+            Ok(())
         }
     }
 }
@@ -212,12 +245,28 @@ pub fn spawn_with<S: Sys>(
     options: &SpawnOptions<'_>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
+    spawn_with_fdmap(initfs, path, options, b"/", &[], sys)
+}
+
+/// Spawn `/path` from the initfs with an explicit cwd and inherited descriptors.
+///
+/// The image and its `PT_INTERP` are read directly from the archive, so this path needs no file
+/// server before the child starts. `cwd` follows the same validation as the file-image path.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+pub fn spawn_with_fdmap<S: Sys>(
+    initfs: &Initfs<'_>,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
     let entry = initfs.get(path).ok_or(SpawnError::NotFound)?;
-    let (main, main_steps, main_bias) = plan_image(entry.data, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, entry.data, false)?;
     let interp = match main.interp() {
         Some(interp_path) => {
             let interpreter = initfs.get(interp_path).ok_or(SpawnError::NotFound)?;
-            let (elf, steps, bias) = plan_image(interpreter.data, true)?;
+            let (elf, steps, bias) = plan_image(sys, interpreter.data, true)?;
             Some((
                 elf,
                 steps,
@@ -245,10 +294,75 @@ pub fn spawn_with<S: Sys>(
         main_bias,
         interp,
         libc,
-        b"/",
+        cwd,
         path,
         options,
-        &[],
+        fdmap,
+        None,
+        sys,
+    )
+}
+
+/// Return the `PT_INTERP` path of `image`, if it has one.
+///
+/// A subrange consumer needs the interpreter path before it maps the interpreter's verified
+/// pages. The parse uses the same window and machine rules as [`spawn_image_with`], so an image
+/// accepted here is planned identically by the spawn entry points.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+pub fn interpreter_path(image: &[u8]) -> Result<Option<&str>, SpawnError> {
+    let elf = Elf::parse(image, target_machine(), 0..USER_END).map_err(SpawnError::BadElf)?;
+    Ok(elf.interp())
+}
+
+/// Spawn an initfs image from caller-mapped bytes at a verified archive offset.
+///
+/// `image` is used only to plan the ELF; the child maps its segments zero-copy from the initfs
+/// handle at `image_offset` exactly as [`spawn_with_fdmap`] does. The caller maps `image` and
+/// the optional interpreter bytes from verified initfs subranges and unmaps them after this
+/// returns. `libc` is the archive offset published as `AT_RAVEN_LIBC` for a dynamic image.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[allow(clippy::too_many_arguments)] // image, interpreter, libc, entry state, fdmap and syscall sink
+pub fn spawn_initfs_image_with<S: Sys>(
+    image: &[u8],
+    image_offset: u64,
+    interpreter: Option<(&[u8], u64)>,
+    libc: Option<u64>,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
+    let interp = match (main.interp(), interpreter) {
+        (Some(_), Some((data, offset))) => {
+            let (elf, steps, bias) = plan_image(sys, data, true)?;
+            Some((
+                elf,
+                steps,
+                ImageSource::Initfs {
+                    data_offset: offset,
+                },
+                bias,
+            ))
+        }
+        (Some(_), None) => return Err(SpawnError::NotFound),
+        (None, Some(_)) => return Err(SpawnError::BadElf(ElfError::BadType)),
+        (None, None) => None,
+    };
+    spawn_elf(
+        &main,
+        main_steps,
+        ImageSource::Initfs {
+            data_offset: image_offset,
+        },
+        main_bias,
+        interp,
+        libc,
+        cwd,
+        path,
+        options,
+        fdmap,
         None,
         sys,
     )
@@ -270,7 +384,7 @@ pub fn spawn_image_with<S: Sys>(
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
     let Some(interp_path) = main.interp() else {
         return spawn_elf(
             &main,
@@ -301,18 +415,37 @@ pub fn spawn_image_with<S: Sys>(
     }
 }
 
+/// One inherited descriptor for the child, in the version-5 `FdMap` shape.
+///
+/// `kind`, `status`, `event` and the transferred `handle` are the parent's open-file-description
+/// values. The child rebuilds the same table the exec path restores; it never re-derives a kind
+/// by probing a handle, and a scheme-backed stdio descriptor keeps its blocking doorbell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnFd {
+    /// Descriptor number in the child.
+    pub fd: i32,
+    /// Parent handle to transfer into the child.
+    pub handle: u32,
+    /// OFD kind byte, matching `raven_libc_platform::fd::inherit` (`4` is `OfdKind::Pipe`).
+    pub kind: u8,
+    /// Access mode and status bits from the parent's open-file description.
+    pub status: u32,
+    /// Scheme notification event handle, or zero.
+    pub event: u32,
+}
+
 /// Spawn an in-memory image and inherit `fdmap` descriptors into the child.
 ///
-/// Each `(child_fd, parent_handle)` is transferred with `HANDLE_TRANSFER`; the child handles are
-/// packed into the `RFDM` block published as `AT_RAVEN_FDMAP`/`AT_RAVEN_FDMAP_N`. Only static
-/// ET_EXEC images are supported on this path; an interpreter is a separate dynamic-loading
-/// feature.
+/// Each `SpawnFd.handle` is transferred with `HANDLE_TRANSFER`, and its notification event when
+/// present; the child handles and their kind, status and event are packed into the version-5
+/// `RFDM` block published as `AT_RAVEN_FDMAP`/`AT_RAVEN_FDMAP_N`. Only static ET_EXEC images are
+/// supported on this path; an interpreter is a separate dynamic-loading feature.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 pub fn spawn_image_with_fdmap<S: Sys>(
     image: &[u8],
     path: &str,
     options: &SpawnOptions<'_>,
-    fdmap: &[(i32, u32)],
+    fdmap: &[SpawnFd],
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
     spawn_image_with_fdmap_cwd(image, path, options, b"/", fdmap, sys)
@@ -322,29 +455,52 @@ pub fn spawn_image_with_fdmap<S: Sys>(
 ///
 /// The cwd is written as a NUL-terminated stack string and published as `AT_RAVEN_CWD`; the libc
 /// process start reads it before `main`. An empty, relative, NUL-containing or overlong cwd fails
-/// the spawn instead of silently starting in `/`.
+/// the spawn instead of silently starting in `/`. A `PT_INTERP` image loads its interpreter from
+/// the same file namespace, so a shared application spawns exactly as the kernel executes it.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 pub fn spawn_image_with_fdmap_cwd<S: Sys>(
     image: &[u8],
     path: &str,
     options: &SpawnOptions<'_>,
     cwd: &[u8],
-    fdmap: &[(i32, u32)],
+    fdmap: &[SpawnFd],
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
-    if main.interp().is_some() {
-        return Err(SpawnError::NotFound);
-    }
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
+    let interp_path = main.interp();
+    // A shared application is an ordinary exec: read its `PT_INTERP` image from the same file
+    // namespace and hand both plans to the mapping code. Refusing the interpreter here made the
+    // shell report "command not found" for every dynamic `/opt` program.
+    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+    let interpreter_data = match interp_path {
+        Some(path) => Some(read_file_image(path)?),
+        None => None,
+    };
+    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+    let interp = match (interp_path, interpreter_data.as_deref()) {
+        (Some(_), Some(data)) => {
+            let (elf, steps, bias) = plan_image(sys, data, true)?;
+            Some((elf, steps, ImageSource::Bytes(data), bias))
+        }
+        (Some(_), None) => return Err(SpawnError::NotFound),
+        (None, _) => None,
+    };
+    #[cfg(not(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc")))]
+    let interp = {
+        if interp_path.is_some() {
+            return Err(SpawnError::NotFound);
+        }
+        None
+    };
     spawn_elf(
         &main,
         main_steps,
         ImageSource::Bytes(image),
         main_bias,
-        None,
+        interp,
         None,
         cwd,
         path,
@@ -371,13 +527,13 @@ pub fn spawn_image_with_interp<S: Sys>(
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
     let interp = match (main.interp(), interpreter) {
         (Some(_), Some(data)) => {
             if data.len() > MAX_FILE_IMAGE {
                 return Err(SpawnError::TooLarge);
             }
-            let (elf, steps, bias) = plan_image(data, true)?;
+            let (elf, steps, bias) = plan_image(sys, data, true)?;
             Some((elf, steps, ImageSource::Bytes(data), bias))
         }
         (Some(_), None) => return Err(SpawnError::NotFound),
@@ -411,6 +567,148 @@ pub fn spawn_image(
     spawn_image_with(image, path, options, &mut sys)
 }
 
+/// Read a file image straight into a memory object and spawn it.
+///
+/// This is the persistent-root path: the length comes from `FSTAT` on the same open handle, the
+/// reader fills the final object, and `spawn_elf` maps that object into the child. No whole-file
+/// `Vec` staging buffer and no second full-file copy exist between the file server and the child.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[allow(clippy::too_many_arguments)] // the source, entry state, credential handle and syscall sink
+fn spawn_object_image_with<S, F, I>(
+    size: usize,
+    mut read: F,
+    mut interpreter: I,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    exec: Option<(Handle, bool)>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError>
+where
+    S: Sys,
+    F: FnMut(&mut [u8]) -> Result<usize, Errno>,
+    I: FnMut(&str) -> Result<Vec<u8>, SpawnError>,
+{
+    if size > MAX_FILE_IMAGE {
+        return Err(SpawnError::TooLarge);
+    }
+    if size == 0 {
+        return Err(SpawnError::BadElf(ElfError::TooShort));
+    }
+    let page_len = size
+        .checked_add(PAGE as usize - 1)
+        .ok_or(SpawnError::TooLarge)?
+        / PAGE as usize
+        * PAGE as usize;
+    let object = sys.memobj_create(page_len).map_err(SpawnError::Sys)?;
+    let scratch_flags = map::pack(prot::READ | prot::WRITE, map::SHARED);
+    let scratch = match sys.map(Handle::SELF_PROC, object, 0, 0, page_len, scratch_flags) {
+        Ok(address) => address,
+        Err(error) => {
+            let _ = sys.handle_close(object);
+            return Err(SpawnError::Sys(error));
+        }
+    };
+    let result = {
+        // SAFETY: `scratch` is a writable `SELF_PROC` mapping of `page_len` bytes in this
+        // process, so the first `size <= page_len` bytes are a live mutable slice. The mapping
+        // stays alive until `spawn_elf` returns because the planned `Elf` borrows it.
+        let data = unsafe { core::slice::from_raw_parts_mut(scratch as *mut u8, size) };
+        spawn_mapped_object_image(
+            data,
+            &mut read,
+            &mut interpreter,
+            object,
+            path,
+            options,
+            cwd,
+            fdmap,
+            exec,
+            sys,
+        )
+    };
+    let _ = sys.unmap(Handle::SELF_PROC, scratch, page_len);
+    result
+}
+
+/// Fill a mapped object from the opened image and spawn it.
+///
+/// `object` ownership passes to [`spawn_elf`] on success; every failure before that closes it.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[allow(clippy::too_many_arguments)] // the mapped bytes, source readers, entry state and syscall sink
+fn spawn_mapped_object_image<S, F, I>(
+    data: &mut [u8],
+    read: &mut F,
+    interpreter: &mut I,
+    object: Handle,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    exec: Option<(Handle, bool)>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError>
+where
+    S: Sys,
+    F: FnMut(&mut [u8]) -> Result<usize, Errno>,
+    I: FnMut(&str) -> Result<Vec<u8>, SpawnError>,
+{
+    if let Err(error) = read_exact_into(data, read) {
+        let _ = sys.handle_close(object);
+        return Err(error);
+    }
+    let (main, main_steps, main_bias) = match plan_image(sys, data, false) {
+        Ok(planned) => planned,
+        Err(error) => {
+            let _ = sys.handle_close(object);
+            return Err(error);
+        }
+    };
+    let mut interpreter_data: Option<Vec<u8>> = None;
+    if let Some(interp_path) = main.interp() {
+        match interpreter(interp_path) {
+            Ok(data) if data.len() <= MAX_FILE_IMAGE => interpreter_data = Some(data),
+            Ok(_) => {
+                let _ = sys.handle_close(object);
+                return Err(SpawnError::TooLarge);
+            }
+            Err(error) => {
+                let _ = sys.handle_close(object);
+                return Err(error);
+            }
+        }
+    }
+    let interp = match (main.interp(), interpreter_data.as_deref()) {
+        (Some(_), Some(data)) => match plan_image(sys, data, true) {
+            Ok((elf, steps, bias)) => Some((elf, steps, ImageSource::Bytes(data), bias)),
+            Err(error) => {
+                let _ = sys.handle_close(object);
+                return Err(error);
+            }
+        },
+        (Some(_), None) => {
+            let _ = sys.handle_close(object);
+            return Err(SpawnError::NotFound);
+        }
+        (None, _) => None,
+    };
+    spawn_elf(
+        &main,
+        main_steps,
+        ImageSource::Object(object),
+        main_bias,
+        interp,
+        None,
+        cwd,
+        path,
+        options,
+        fdmap,
+        exec,
+        sys,
+    )
+}
+
 /// Spawn an image with the setuid/setgid policy applied to its child process.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 pub fn spawn_image_with_exec<S: Sys>(
@@ -424,7 +722,7 @@ pub fn spawn_image_with_exec<S: Sys>(
     if image.len() > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let (main, main_steps, main_bias) = plan_image(image, false)?;
+    let (main, main_steps, main_bias) = plan_image(sys, image, false)?;
     let exec = Some((file, nosuid));
     let Some(interp_path) = main.interp() else {
         return spawn_elf(
@@ -445,7 +743,7 @@ pub fn spawn_image_with_exec<S: Sys>(
     #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
     {
         let interpreter = read_file_image(interp_path)?;
-        let (elf, steps, bias) = plan_image(&interpreter, true)?;
+        let (elf, steps, bias) = plan_image(sys, &interpreter, true)?;
         spawn_elf(
             &main,
             main_steps,
@@ -483,10 +781,89 @@ pub fn read_file_handle_at(file: Handle) -> Result<Vec<u8>, SpawnError> {
     })
 }
 
+/// Spawn the persistent-root executable at `path` straight into its final memory object.
+///
+/// The path is opened once read-only, `FSTAT` on that handle bounds the image, every byte is
+/// read with `PREAD` into the mapped object, and the ELF plan and mappings are built from that
+/// same object. No whole-file staging buffer is allocated and no second full-file copy is made.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn spawn_file_image_with<S: Sys>(
+    path: &str,
+    options: &SpawnOptions<'_>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let client = Client::new();
+    let file = open_image_file(&client, path)?;
+    let result = spawn_open_image_with(&client, file, path, options, b"/", &[], None, sys);
+    let _ = client.close(file);
+    result
+}
+
+/// Spawn a file image from a path with an explicit child cwd and inherited descriptors.
+///
+/// The image is opened once, read from that handle into its final memory object and passed to
+/// `PROC_EXEC_CRED` as the same open-file description, so the kernel checks and applies the
+/// setuid/setgid bits of exactly the bytes that were loaded. `nosuid` is the mount policy the
+/// caller obtained for the image's filesystem: the release root is not mounted `nosuid`, so the
+/// product spawn callers pass `false` (the `spawn_file` contract) until the mount table publishes
+/// its flags.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    nosuid: bool,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let client = Client::new();
+    let file = open_image_file(&client, path)?;
+    let result = spawn_open_image_with(&client, file, path, options, cwd, fdmap, Some(nosuid), sys);
+    let _ = client.close(file);
+    result
+}
+
+/// Spawn an open image handle directly into a memory object.
+///
+/// `FSTAT`, every `PREAD` and the credential transition all use `file`, so the loaded image is
+/// the same open-file description the kernel checks. `nosuid` is present only on the exec path.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+#[allow(clippy::too_many_arguments)] // the opened image, cwd/fdmap entry state and syscall sink
+fn spawn_open_image_with<S: Sys>(
+    client: &Client,
+    file: Handle,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    nosuid: Option<bool>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let size = image_size(client, file)?;
+    let mut offset = 0u64;
+    let exec = nosuid.map(|nosuid| (file, nosuid));
+    spawn_object_image_with(
+        size,
+        |buffer| {
+            let read = client.pread(file, offset, buffer)?;
+            offset = offset.saturating_add(read as u64);
+            Ok(read)
+        },
+        read_file_image,
+        path,
+        options,
+        cwd,
+        fdmap,
+        exec,
+        sys,
+    )
+}
+
 /// Spawn an ELF from an open scheme-file handle.
 ///
-/// The handle is stat'ed and read from offset zero; its open-file description keeps the inode
-/// stable while the image is loaded. `nosuid` is the mount policy the caller obtained from the
+/// The handle is stat'ed and read directly into the image memory object from offset zero; its
+/// open-file description keeps the inode stable while the image is loaded, and the same handle
+/// carries the credential transition. `nosuid` is the mount policy the caller obtained from the
 /// mount table. On success the child process has no credential transition until the kernel's
 /// `proc_exec_cred` has checked the execute bit and applied any setuid/setgid bits.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
@@ -496,9 +873,18 @@ pub fn spawn_file(
     options: &SpawnOptions<'_>,
     nosuid: bool,
 ) -> Result<Handle, SpawnError> {
-    let image = read_file_handle(file)?;
+    let client = Client::new();
     let mut sys = RtSys;
-    spawn_image_with_exec(&image, path, options, file, nosuid, &mut sys)
+    spawn_open_image_with(
+        &client,
+        file,
+        path,
+        options,
+        b"/",
+        &[],
+        Some(nosuid),
+        &mut sys,
+    )
 }
 
 /// Read an open `file:` handle into a bounded image buffer.
@@ -535,21 +921,27 @@ fn image_open_flags() -> Result<raven_proto_fs::OpenFlags, SpawnError> {
         .map_err(|_| SpawnError::Sys(Errno::EINVAL))
 }
 
-/// Open and read a `file:` path into a bounded image buffer.
-///
-/// Every call opens its own handle, so concurrent readers do not share a file cursor.
+/// Open a `file:` image path read-only, mapping a missing file to [`SpawnError::FileNotFound`].
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-pub fn read_file_image(path: &str) -> Result<Vec<u8>, SpawnError> {
+fn open_image_file(client: &Client, path: &str) -> Result<Handle, SpawnError> {
     let scheme_path = image_scheme_path(path);
     let flags = image_open_flags()?;
-    let client = Client::new();
-    let handle = client.open_flags(&scheme_path, flags).map_err(|error| {
+    client.open_flags(&scheme_path, flags).map_err(|error| {
         if error == Errno::ENOENT {
             SpawnError::FileNotFound
         } else {
             SpawnError::Sys(error)
         }
-    })?;
+    })
+}
+
+/// Open and read a `file:` path into a bounded image buffer.
+///
+/// Every call opens its own handle, so concurrent readers do not share a file cursor.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn read_file_image(path: &str) -> Result<Vec<u8>, SpawnError> {
+    let client = Client::new();
+    let handle = open_image_file(&client, path)?;
     let result = read_image_handle(&client, handle);
     let _ = client.close(handle);
     result
@@ -576,31 +968,45 @@ fn image_size(client: &Client, handle: Handle) -> Result<usize, SpawnError> {
     Ok(size)
 }
 
-/// Read exactly `size` image bytes through `read` in [`IMAGE_READ_CHUNK`] pieces.
+/// Fill `target` exactly from `read` in [`IMAGE_READ_CHUNK`] maximum pieces.
+///
+/// A zero or oversized return is a short read: the caller asked for `target.len()` exact bytes
+/// from a file whose length was taken from the same open handle, so it fails closed with `EIO`.
 #[cfg(any(
     all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
     test
 ))]
-fn collect_exact<F>(size: usize, mut read: F) -> Result<Vec<u8>, SpawnError>
+fn read_exact_into<F>(target: &mut [u8], mut read: F) -> Result<(), SpawnError>
+where
+    F: FnMut(&mut [u8]) -> Result<usize, Errno>,
+{
+    let mut position = 0usize;
+    while position < target.len() {
+        let remaining = target.len() - position;
+        let want = remaining.min(IMAGE_READ_CHUNK);
+        let read_len = read(&mut target[position..position + want]).map_err(SpawnError::Sys)?;
+        if read_len == 0 || read_len > want {
+            return Err(SpawnError::Sys(Errno::EIO));
+        }
+        position += read_len;
+    }
+    Ok(())
+}
+
+/// Read exactly `size` image bytes into a new buffer through [`read_exact_into`].
+#[cfg(any(
+    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
+    test
+))]
+fn collect_exact<F>(size: usize, read: F) -> Result<Vec<u8>, SpawnError>
 where
     F: FnMut(&mut [u8]) -> Result<usize, Errno>,
 {
     if size > MAX_FILE_IMAGE {
         return Err(SpawnError::TooLarge);
     }
-    let mut data = Vec::with_capacity(size);
-    let mut buffer = alloc_crate::vec![0u8; IMAGE_READ_CHUNK.min(size)];
-    while data.len() < size {
-        let remaining = size - data.len();
-        let want = remaining.min(buffer.len());
-        let read_len =
-            read(buffer.get_mut(..want).ok_or(SpawnError::TooLarge)?).map_err(SpawnError::Sys)?;
-        if read_len == 0 || read_len > want {
-            return Err(SpawnError::Sys(Errno::EIO));
-        }
-        let chunk = buffer.get(..read_len).ok_or(SpawnError::TooLarge)?;
-        data.extend_from_slice(chunk);
-    }
+    let mut data = alloc_crate::vec![0u8; size];
+    read_exact_into(&mut data, read)?;
     Ok(data)
 }
 
@@ -615,6 +1021,8 @@ enum ImageSource<'a> {
     },
     /// An in-memory ELF image.
     Bytes(&'a [u8]),
+    /// A memory object already holding the exact file bytes at offset zero.
+    Object(Handle),
 }
 
 /// Where mapped pages read their file data from.
@@ -634,6 +1042,9 @@ fn prepare_source<S: Sys>(
 ) -> Result<(MapSource, Option<Handle>), SpawnError> {
     match source {
         ImageSource::Initfs { data_offset } => Ok((MapSource::Initfs { data_offset }, None)),
+        // The object already holds the file bytes; it is not a staging buffer, so the loader
+        // maps it in place and closes it after the child has its own mappings.
+        ImageSource::Object(handle) => Ok((MapSource::Object(handle), Some(handle))),
         ImageSource::Bytes(bytes) => {
             let page_len = bytes
                 .len()
@@ -681,7 +1092,7 @@ fn map_plan<S: Sys>(
 fn child_identity(child: Handle) -> Result<ProcessIdentity, SpawnError> {
     #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
     {
-        return crate::sys::child_ids(child).map_err(SpawnError::Sys);
+        crate::sys::child_ids(child).map_err(SpawnError::Sys)
     }
     #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
     {
@@ -700,7 +1111,7 @@ fn file_secure(file: Handle, nosuid: bool) -> Result<bool, SpawnError> {
         const S_ISUID: u32 = 0o4000;
         const S_ISGID: u32 = 0o2000;
         let stat = Client::new().fstat(file).map_err(SpawnError::Sys)?;
-        return Ok(!nosuid && stat.mode & (S_ISUID | S_ISGID) != 0);
+        Ok(!nosuid && stat.mode & (S_ISUID | S_ISGID) != 0)
     }
     #[cfg(not(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc")))]
     {
@@ -714,7 +1125,7 @@ fn file_secure(file: Handle, nosuid: bool) -> Result<bool, SpawnError> {
 fn caller_identity() -> Result<ProcessIdentity, SpawnError> {
     #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
     {
-        return crate::sys::self_ids().map_err(SpawnError::Sys);
+        crate::sys::self_ids().map_err(SpawnError::Sys)
     }
     #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
     {
@@ -734,7 +1145,7 @@ fn spawn_elf<S: Sys>(
     cwd: &[u8],
     path: &str,
     options: &SpawnOptions<'_>,
-    fdmap: &[(i32, u32)],
+    fdmap: &[SpawnFd],
     exec: Option<(Handle, bool)>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
@@ -785,38 +1196,75 @@ fn spawn_elf<S: Sys>(
         let _ = sys.handle_close(child);
         return Err(error);
     }
-    if let Some((_, steps, map, _, object)) = interp_map {
-        if let Err(error) = map_plan(sys, child, map, steps) {
-            close_objects(sys, main_object, object);
+    let interp_object = interp_map.as_ref().and_then(|entry| entry.4);
+    if let Some((_, steps, map, _, object)) = interp_map
+        && let Err(error) = map_plan(sys, child, map, steps)
+    {
+        close_objects(sys, main_object, object);
+        let _ = sys.handle_close(child);
+        return Err(error);
+    }
+    // Apply the credential transition while the main image and interpreter objects are still
+    // alive: the kernel attributes the child's executable VMAs to those objects. The transition
+    // happens before the fdmap and stack maps; the seal permits those non-executable external
+    // maps and the single authorized first start that follow.
+    if let Some((file, nosuid)) = exec {
+        let image = main_object.unwrap_or(Handle::NONE);
+        let interp = interp_object.unwrap_or(Handle::NONE);
+        if let Err(error) = sys.exec_cred(child, file, nosuid, image, interp) {
+            close_objects(sys, main_object, interp_object);
+            let _ = sys.handle_close(child);
+            return Err(SpawnError::Sys(error));
+        }
+    }
+    close_objects(sys, main_object, interp_object);
+
+    let stack_base = match random_stack_base(sys) {
+        Ok(base) => base,
+        Err(error) => {
             let _ = sys.handle_close(child);
             return Err(error);
         }
-        if let Some(object) = object {
-            let _ = sys.handle_close(object);
-        }
-    }
-    if let Some(object) = main_object {
-        let _ = sys.handle_close(object);
-    }
-
-    let stack_base = STACK_TOP
-        .checked_sub(STACK_SIZE as u64)
-        .ok_or(SpawnError::TooLarge)?;
+    };
     let stack_base_address = usize::try_from(stack_base).map_err(|_| SpawnError::TooLarge)?;
+    let stack_top = stack_base
+        .checked_add(u64::try_from(STACK_SIZE).map_err(|_| SpawnError::TooLarge)?)
+        .ok_or(SpawnError::TooLarge)?;
 
     #[cfg(any(feature = "alloc", test))]
     let fdmap_info = if fdmap.is_empty() {
         None
     } else {
         let mut entries = alloc_crate::vec::Vec::with_capacity(fdmap.len());
-        for (fd, source) in fdmap {
-            match sys.handle_transfer(child, Handle(*source)) {
-                Ok(handle) => entries.push((*fd, handle.0)),
+        for entry in fdmap {
+            let handle = match sys.handle_transfer(child, Handle(entry.handle)) {
+                Ok(handle) => handle.0,
                 Err(error) => {
                     let _ = sys.handle_close(child);
                     return Err(SpawnError::Sys(error));
                 }
-            }
+            };
+            // The notification event is a separate kernel handle and the blocking read contract
+            // depends on it; a scheme-backed stdio descriptor without its doorbell fails with
+            // EAGAIN. Transfer it like the data handle and fail closed if that is impossible.
+            let event = if entry.event == 0 {
+                0
+            } else {
+                match sys.handle_transfer(child, Handle(entry.event)) {
+                    Ok(event) => event.0,
+                    Err(error) => {
+                        let _ = sys.handle_close(child);
+                        return Err(SpawnError::Sys(error));
+                    }
+                }
+            };
+            entries.push(SpawnFd {
+                fd: entry.fd,
+                handle,
+                kind: entry.kind,
+                status: entry.status,
+                event,
+            });
         }
         let block = match encode_fdmap(&entries) {
             Ok(block) => block,
@@ -888,10 +1336,6 @@ fn spawn_elf<S: Sys>(
         }
     };
     let (identity, secure) = if let Some((file, nosuid)) = exec {
-        if let Err(error) = sys.exec_cred(child, file, nosuid) {
-            let _ = sys.handle_close(child);
-            return Err(SpawnError::Sys(error));
-        }
         let identity = match child_identity(child) {
             Ok(identity) => identity,
             Err(error) => {
@@ -925,7 +1369,7 @@ fn spawn_elf<S: Sys>(
         identity,
         secure,
     );
-    let random = match random_bytes() {
+    let random = match random_bytes(sys) {
         Ok(random) => random,
         Err(error) => {
             let _ = sys.handle_close(child);
@@ -961,7 +1405,7 @@ fn spawn_elf<S: Sys>(
 
     let (image_offset, sp0) = match build_stack(
         &mut stack_buffer,
-        STACK_TOP,
+        stack_top,
         path,
         options.args,
         options.env,
@@ -1281,12 +1725,27 @@ impl Sys for RtSys {
         handle_from_ret(result)
     }
 
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
-        let flags = usize::from(nosuid);
-        // SAFETY: `PROC_EXEC_CRED` takes a target process handle, an open scheme-file handle and
-        // a scalar flags word; the kernel validates both handles, rights and the file's Stat.
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
+        let flags = usize::from(nosuid) | raven_abi::syscall::EXEC_CRED_IMAGE as usize;
+        // SAFETY: `PROC_EXEC_CRED` takes a target process handle, an open scheme-file handle, a
+        // scalar flags word and the two image-object handles; the kernel validates the handles,
+        // rights, the file's Stat and the image attribution.
         let result = unsafe {
-            crate::sys::syscall3(PROC_EXEC_CRED, proc.0 as usize, file.0 as usize, flags)
+            crate::sys::syscall5(
+                PROC_EXEC_CRED,
+                proc.0 as usize,
+                file.0 as usize,
+                flags,
+                image.0 as usize,
+                interp.0 as usize,
+            )
         };
         Errno::from_ret(result).map(|_| ())
     }
@@ -1391,12 +1850,24 @@ const AT_EXECFN: usize = 31;
 const AT_MINSIGSTKSZ: usize = 51;
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const RANDOM_LEN: usize = 16;
-/// Address where an `ET_DYN` main image is based.
+/// Base address of an `ET_DYN` main-image window (16 TiB).
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const MAIN_PIE_BASE: u64 = 0x0000_1000_0000_0000;
-/// Address where a `PT_INTERP` image is based.
+/// Main-image slide window: 1 GiB.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const PIE_WINDOW: u64 = 0x4000_0000;
+/// Base address of a `PT_INTERP` image window (32 TiB).
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const INTERP_BASE: u64 = 0x0000_2000_0000_0000;
+/// Interpreter slide window: 1 GiB.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const INTERP_WINDOW: u64 = 0x4000_0000;
+/// Stack slide window: 2,048 pages = 8 MiB, the same window as the kernel's `aslr`.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const STACK_WINDOW: u64 = 8 * 1024 * 1024;
+/// Guard page below the initial stack.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+const STACK_GUARD: u64 = 4096;
 /// Size of one ELF64 program header.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 const PHENT: usize = 56;
@@ -1683,6 +2154,61 @@ fn page_ceil(value: u64) -> Option<u64> {
     }
 }
 
+/// One page-aligned slide in `0..window`, drawn from the kernel's qualified pool.
+///
+/// This is the userspace half of the single placement policy in
+/// `kernel/src/memory/aslr.rs`: the same windows, the same page granularity and the same
+/// `GETRANDOM` source. A pool without a qualified seed is an error, never a fixed fallback.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn page_slide<S: Sys>(sys: &mut S, window: u64) -> Result<u64, SpawnError> {
+    let pages = window / PAGE;
+    if pages == 0 {
+        return Ok(0);
+    }
+    let mut bytes = [0u8; 8];
+    sys.random_fill(&mut bytes).map_err(SpawnError::Sys)?;
+    Ok(u64::from_le_bytes(bytes)
+        .checked_rem(pages)
+        .unwrap_or(0)
+        .saturating_mul(PAGE))
+}
+
+/// Biased base of one relocatable image, or zero for a fixed `ET_EXEC` image.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn image_bias<S: Sys>(sys: &mut S, kind: u16, interpreter: bool) -> Result<u64, SpawnError> {
+    if interpreter {
+        if kind != 3 {
+            return Err(SpawnError::BadElf(ElfError::BadType));
+        }
+        return Ok(INTERP_BASE.saturating_add(page_slide(sys, INTERP_WINDOW)?));
+    }
+    match kind {
+        2 => Ok(0),
+        3 => Ok(MAIN_PIE_BASE.saturating_add(page_slide(sys, PIE_WINDOW)?)),
+        _ => Err(SpawnError::BadElf(ElfError::BadType)),
+    }
+}
+
+/// Initial stack VMA base for a fresh child, page aligned inside the stack window.
+///
+/// The unmapped page immediately below this base is the guard; the child stack grows down into
+/// it and can never silently overlap the previous mapping.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn random_stack_base<S: Sys>(sys: &mut S) -> Result<u64, SpawnError> {
+    let size = u64::try_from(STACK_SIZE).map_err(|_| SpawnError::TooLarge)?;
+    let base = STACK_TOP
+        .checked_sub(size)
+        .ok_or(SpawnError::TooLarge)?
+        .checked_sub(page_slide(sys, STACK_WINDOW)?)
+        .ok_or(SpawnError::TooLarge)?;
+    // The page immediately below the stack stays unmapped as the guard; a base that cannot
+    // leave one is not a usable stack.
+    if base < USER_MIN.saturating_add(STACK_GUARD) {
+        return Err(SpawnError::TooLarge);
+    }
+    Ok(base)
+}
+
 /// Parse and plan one image. `interpreter` selects the `PT_INTERP` rules: the file must be
 /// `ET_DYN` and is based at [`INTERP_BASE`].
 ///
@@ -1690,7 +2216,8 @@ fn page_ceil(value: u64) -> Option<u64> {
 /// `ld-elf.so.1` interpreter) may have raw segments at `vaddr=0`. `plan_biased` applies the
 /// non-zero bias and then enforces `USER_MIN..USER_END`, so page 0 is never mapped.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-fn plan_image<'a>(
+fn plan_image<'a, S: Sys>(
+    sys: &mut S,
     data: &'a [u8],
     interpreter: bool,
 ) -> Result<(Elf<'a>, BiasedPlan, u64), SpawnError> {
@@ -1701,39 +2228,30 @@ fn plan_image<'a>(
         return Err(SpawnError::BadElf(ElfError::BadPhdr));
     }
     let kind = elf_type(data);
-    let bias = if interpreter {
-        if kind != 3 {
-            return Err(SpawnError::BadElf(ElfError::BadType));
-        }
-        INTERP_BASE
-    } else {
-        match kind {
-            2 => 0,
-            3 => MAIN_PIE_BASE,
-            _ => return Err(SpawnError::BadElf(ElfError::BadType)),
-        }
-    };
-    let mode = if kind == 3 {
-        LoadMode::Copy
-    } else {
-        LoadMode::Strict
-    };
-    let steps = plan_biased(&elf, PAGE, bias, mode).map_err(SpawnError::BadElf)?;
+    let bias = image_bias(sys, kind, interpreter)?;
+    // The spawn path always maps into a memory object it can write, and the kernel `PROC_EXEC`
+    // path uses `LoadMode::Copy` for the same image. A file-backed `ET_EXEC` may end in a
+    // partial page (the linker does not pad the last segment), so `Strict` would reject a valid
+    // libc-world binary with `FileTailNotPageAligned` while the kernel executes it. Plan every
+    // image with the kernel's `Copy` rule: the partial tail is copied and zero-filled.
+    let steps = plan_biased(&elf, PAGE, bias, LoadMode::Copy).map_err(SpawnError::BadElf)?;
     Ok((elf, steps, bias))
 }
 
 /// Encode the `RFDM` block consumed by `raven_libc_platform::fd::inherit::FdMap::decode`.
 ///
-/// Entries carry no path or status; the child's `restore_fdmap` creates unknown-kind OFDs with
-/// read/write status and the transferred handles. The loader only publishes this block for
-/// inherited stdio and ordinary file descriptors.
+/// This is the version-5 record: the parent's real kind, status and notification event plus the
+/// transferred handles. It is the same block the exec path restores, so a spawned standard
+/// descriptor blocks exactly like an executed one; no field is re-derived by probing a handle in
+/// the child.
+///
 /// Reject an inherited fd map when the crate is built without `alloc`.
 ///
-/// The wire block is built in a heap `Vec`; a no-alloc image cannot publish it.  Empty is the
+/// The wire block is built in a heap `Vec`; a no-alloc image cannot publish it. Empty is the
 /// common case and stays supported (K463).
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 #[allow(dead_code)] // ravenbsd target builds compile this for the no-alloc path; the alloc build uses encode_fdmap
-fn no_alloc_fdmap(fdmap: &[(i32, u32)]) -> Result<(), SpawnError> {
+fn no_alloc_fdmap(fdmap: &[SpawnFd]) -> Result<(), SpawnError> {
     if fdmap.is_empty() {
         Ok(())
     } else {
@@ -1745,19 +2263,35 @@ fn no_alloc_fdmap(fdmap: &[(i32, u32)]) -> Result<(), SpawnError> {
     test,
     all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc")
 ))]
-fn encode_fdmap(entries: &[(i32, u32)]) -> Result<alloc_crate::vec::Vec<u8>, SpawnError> {
+fn encode_fdmap(entries: &[SpawnFd]) -> Result<alloc_crate::vec::Vec<u8>, SpawnError> {
+    /// One version-5 `FdMap` entry, the 53-byte record the decoder reads.
+    const FDMAP_V5_ENTRY: usize = 53;
     let count = u16::try_from(entries.len()).map_err(|_| SpawnError::TooLarge)?;
-    let mut out = alloc_crate::vec::Vec::with_capacity(8usize.saturating_add(18 * entries.len()));
+    let mut out = alloc_crate::vec::Vec::with_capacity(
+        8usize.saturating_add(FDMAP_V5_ENTRY.saturating_mul(entries.len())),
+    );
     out.extend_from_slice(b"RFDM");
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&5u16.to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
-    for (fd, handle) in entries {
-        out.extend_from_slice(&fd.to_le_bytes());
-        out.extend_from_slice(&handle.to_le_bytes());
-        out.push(255); // OfdKind::Unknown
+    for entry in entries {
+        out.extend_from_slice(&entry.fd.to_le_bytes());
+        out.extend_from_slice(&entry.handle.to_le_bytes());
+        out.push(entry.kind);
         out.push(0); // FD_CLOEXEC already filtered by apply_actions
-        out.extend_from_slice(&2u32.to_le_bytes()); // O_RDWR
+        out.extend_from_slice(&entry.status.to_le_bytes());
         out.extend_from_slice(&u32::MAX.to_le_bytes()); // NO_PATH
+        out.extend_from_slice(&entry.event.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // readiness starts empty in a new process
+        out.extend_from_slice(&0i32.to_le_bytes()); // socket.domain
+        out.extend_from_slice(&0i32.to_le_bytes()); // socket.type
+        out.extend_from_slice(&0i32.to_le_bytes()); // socket.proto
+        out.push(0); // socket.state
+        out.push(0); // socket endpoint flags
+        for _ in 0..2 {
+            out.extend_from_slice(&[0u8; 4]); // local/peer ip
+            out.extend_from_slice(&0u16.to_le_bytes()); // local/peer port
+        }
+        out.push(0); // pty_master
     }
     Ok(out)
 }
@@ -2084,21 +2618,27 @@ fn align_down(value: u64, align: u64) -> u64 {
 }
 
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-/// Fill 16 bytes for `AT_RANDOM` from the kernel's boot-seeded pool.
+/// Fill 16 bytes for `AT_RANDOM` from the kernel's qualified pool.
 ///
-/// A pool failure aborts the exec with the kernel's error; there is no clock/address
-/// fallback in this crate.
-fn random_bytes() -> Result<[u8; RANDOM_LEN], SpawnError> {
-    #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-    {
-        let mut bytes = [0u8; RANDOM_LEN];
-        crate::sys::getrandom(&mut bytes).map_err(SpawnError::Sys)?;
-        Ok(bytes)
+/// The caller must not start a protected image without a seed: a pool that has no qualified
+/// seed is a `GETRANDOM` `EAGAIN`, and the spawn fails closed. An all-zero `AT_RANDOM` word is
+/// also rejected by the libc start, so there is no zero-guard continuation on either path.
+fn random_bytes<S: Sys>(sys: &mut S) -> Result<[u8; RANDOM_LEN], SpawnError> {
+    let mut bytes = [0u8; RANDOM_LEN];
+    sys.random_fill(&mut bytes).map_err(SpawnError::Sys)?;
+    nonzero_seed(bytes)
+}
+
+/// Reject an all-zero `AT_RANDOM` from an otherwise successful fill.
+///
+/// A qualified 128-bit draw is zero with probability `2^-128`; treating zero as success would
+/// hand protected code a predictable guard. The libc start applies the same check.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn nonzero_seed(bytes: [u8; RANDOM_LEN]) -> Result<[u8; RANDOM_LEN], SpawnError> {
+    if bytes.iter().all(|byte| *byte == 0) {
+        return Err(SpawnError::Sys(Errno::EAGAIN));
     }
-    #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
-    {
-        Ok([0u8; RANDOM_LEN])
-    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

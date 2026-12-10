@@ -213,6 +213,9 @@ int sigandset(sigset_t *, const sigset_t *, const sigset_t *);
 #if __BSD_VISIBLE
 typedef void (*sig_t)(int);
 
+int sigblock(int);
+int sigsetmask(int);
+
 #define SYS_SECCOMP 1
 #define SYS_USER_DISPATCH 2
 #endif

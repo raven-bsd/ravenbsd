@@ -177,12 +177,12 @@ fn scheme_wrappers_route_to_a_registered_server() {
             b"/hello", b"world",
         )])),
     );
-    let handle = open(b"test:/hello", 0).unwrap();
+    let handle = open(b"test:/hello", 0, 0).unwrap();
     let mut buffer = [0u8; 16];
     assert_eq!(read(handle, &mut buffer).unwrap(), 5);
     assert_eq!(&buffer[..5], b"world");
     close(handle).unwrap();
-    assert_eq!(open(b"nope:/hello", 0), Err(Errno::ENOENT));
+    assert_eq!(open(b"nope:/hello", 0, 0), Err(Errno::ENOENT));
 }
 
 #[cfg(feature = "host-fake")]
@@ -255,4 +255,139 @@ fn pipe2_wrapper_returns_two_handles_and_rejects_bad_flags() {
     handle_close(read).expect("close read");
     handle_close(write).expect("close write");
     assert_eq!(pipe2(0x4000_0000), Err(Errno::EINVAL));
+}
+
+#[test]
+fn dma_sync_wrapper_is_named_and_the_wrapper_count_is_unchanged() {
+    assert_eq!(DMA_SYNC, 0x77);
+    assert_eq!(WRAPPER_COUNT, Syscall::ALL.len());
+    assert!(Syscall::from_usize(DMA_SYNC).is_none());
+    assert_eq!(
+        DMA_FLAGS_MASK,
+        DMA_FLAG_NON_CACHEABLE | DMA_FLAG_REQUIRE_ISOLATED
+    );
+    assert_eq!(
+        DMA_INFO_ISOLATION_MASK,
+        DMA_INFO_UNPROTECTED | DMA_INFO_ISOLATED | DMA_INFO_WINDOW
+    );
+    assert_eq!(DMA_SYNC_TO_DEVICE, 1);
+    assert_eq!(DMA_SYNC_FROM_DEVICE, 2);
+    assert_eq!(DMA_SYNC_BIDIRECTIONAL, 3);
+}
+
+#[cfg(feature = "host-fake")]
+#[test]
+fn dma_wrappers_record_alloc_info_and_sync() {
+    use crate::fake::dma::{Call, Sync};
+
+    let _guard = crate::fake::test_lock();
+    crate::fake::reset();
+    let cached = dma_alloc(Handle::ROOT_DEVICE, 8192, 4096, 32, 0).expect("cached alloc");
+    let info = dma_info(cached).expect("cached info");
+    assert_eq!(info.len, 8192);
+    assert_eq!(info.flags & DMA_INFO_ISOLATION_MASK, DMA_INFO_UNPROTECTED);
+    assert_ne!(info.flags & DMA_INFO_SYNC_REQUIRED, 0);
+    dma_sync(cached, 4096, 4096, DMA_SYNC_FROM_DEVICE).expect("sync");
+
+    let uncached = dma_alloc(Handle::ROOT_DEVICE, 8192, 4096, 32, DMA_FLAG_NON_CACHEABLE)
+        .expect("uncached alloc");
+    let info = dma_info(uncached).expect("uncached info");
+    assert_eq!(info.flags & DMA_INFO_SYNC_REQUIRED, 0);
+
+    let calls = crate::fake::dma_calls();
+    assert_eq!(calls.len(), 5);
+    assert!(matches!(
+        calls[0],
+        Call::Alloc {
+            len: 8192,
+            align: 4096,
+            mask_bits: 32,
+            flags: 0
+        }
+    ));
+    assert!(matches!(calls[1], Call::Info { handle } if handle == cached));
+    assert!(matches!(
+        calls[2],
+        Call::Sync(Sync {
+            handle,
+            offset: 4096,
+            len: 4096,
+            op: DMA_SYNC_FROM_DEVICE,
+        }) if handle == cached
+    ));
+    assert!(matches!(
+        calls[3],
+        Call::Alloc {
+            flags: DMA_FLAG_NON_CACHEABLE,
+            ..
+        }
+    ));
+    assert!(matches!(calls[4], Call::Info { handle } if handle == uncached));
+}
+
+#[cfg(feature = "host-fake")]
+#[test]
+fn dma_alloc_validation_mirrors_the_domain() {
+    let _guard = crate::fake::test_lock();
+    crate::fake::reset();
+    assert_eq!(
+        dma_alloc(Handle::SELF_PROC, 4096, 4096, 32, 0),
+        Err(Errno::EPERM)
+    );
+    assert_eq!(
+        dma_alloc(Handle::ROOT_DEVICE, 0, 4096, 32, 0),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        dma_alloc(Handle::ROOT_DEVICE, 4096, 32, 32, 0),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        dma_alloc(Handle::ROOT_DEVICE, 4096, 4096, 19, 0),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        dma_alloc(Handle::ROOT_DEVICE, 4096, 4096, 32, DMA_FLAGS_MASK + 1),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        dma_alloc(
+            Handle::ROOT_DEVICE,
+            4096,
+            4096,
+            32,
+            DMA_FLAG_REQUIRE_ISOLATED
+        ),
+        Err(Errno::EOPNOTSUPP)
+    );
+}
+
+#[cfg(feature = "host-fake")]
+#[test]
+fn dma_sync_rejects_bad_range_op_and_handle() {
+    let _guard = crate::fake::test_lock();
+    crate::fake::reset();
+    let buffer = dma_alloc(Handle::ROOT_DEVICE, 4096, 4096, 32, 0).expect("alloc");
+    assert_eq!(
+        dma_sync(buffer, 4096, 4096, DMA_SYNC_TO_DEVICE),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        dma_sync(buffer, 4096, u64::MAX, DMA_SYNC_TO_DEVICE),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        dma_sync(buffer, 0, 4096, DMA_SYNC_BIDIRECTIONAL + 1),
+        Err(Errno::EOPNOTSUPP)
+    );
+    assert_eq!(
+        dma_sync(Handle(0xffff), 0, 4096, DMA_SYNC_TO_DEVICE),
+        Err(Errno::EBADF)
+    );
+    let event = event_create(0).expect("event");
+    assert_eq!(
+        dma_sync(event, 0, 4096, DMA_SYNC_TO_DEVICE),
+        Err(Errno::EBADF)
+    );
+    assert_eq!(dma_sync(buffer, 0, 0, DMA_SYNC_TO_DEVICE), Ok(()));
 }

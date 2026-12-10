@@ -40,6 +40,8 @@ impl<K: Kernel> Client<K> {
 
     /// Open a scheme path with raw S11 wire flags.
     ///
+    /// This entry has no creation mode: a create through it uses the documented `0666` default.
+    /// Callers that have a requested mode send it with the `OPEN` syscall instead.
     /// Prefer [`Client::open_flags`] with a validated [`OpenFlags`] value.
     pub fn open(&self, path: &str, flags: u32) -> Result<Handle, Errno> {
         self.kernel.open(path, flags)

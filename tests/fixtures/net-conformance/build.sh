@@ -11,7 +11,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 
-out=build/fixtures/net-conformance
+out=${NETCONF_OUT:-build/fixtures/net-conformance}
+profile=${NETCONF_PROFILE:-network-config-test}
 mkdir -p "$out"
 arch=${RAVEN_QT_ARCH:-x86_64}
 if [ "$arch" != x86_64 ]; then
@@ -19,16 +20,9 @@ if [ "$arch" != x86_64 ]; then
     exit 77
 fi
 
-sysroot=$root/build/$arch/sysroot
-if [ ! -f "$sysroot/usr/lib/libc.a" ] || [ ! -f "$sysroot/usr/lib/crt1.o" ]; then
-    cargo xtask libc-pack --arch "$arch"
-fi
-for file in crt1.o crti.o crtn.o libc.a; do
-    [ -f "$sysroot/usr/lib/$file" ] || {
-        echo "net-conformance fixture: missing $sysroot/usr/lib/$file" >&2
-        exit 1
-    }
-done
+sysroot=${RAVENLIBC_SYSROOT:-$root/build/$arch/sysroot}
+. "$root/tests/fixtures/libc-sysroot.sh"
+ensure_libc_sysroot "$root" "$arch" "$sysroot" net-conformance
 
 CC=${CC:-clang}
 command -v "$CC" >/dev/null 2>&1 || {
@@ -77,7 +71,7 @@ else
         "$sysroot/usr/lib/crtn.o" -o "$out/netconf"
 fi
 
-cargo xtask initfs --arch "$arch" --profile network-config-test > /dev/null
+cargo xtask initfs --arch "$arch" --profile "$profile" > /dev/null
 cp build/"$arch"/initfs.img "$out/base.img"
 
 cargo build -q -p raven-b70-overlay
@@ -85,6 +79,7 @@ target_dir=${CARGO_TARGET_DIR:-$root/target}
 overlay=$target_dir/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
     "/bin/netconf=$out/netconf:0755" \
-    "/etc/services.d/netconf.toml=$root/tests/fixtures/net-conformance/netconf.toml"
+    "/etc/services.d/netconf.toml=$root/tests/fixtures/net-conformance/netconf.toml" \
+    "/etc/raven/conf.d/network.toml=$root/profiles/network-config-test/network.toml"
 
-echo "net-conformance fixture: staged $out/initfs.img"
+echo "net-conformance fixture: staged $out/initfs.img profile=$profile"

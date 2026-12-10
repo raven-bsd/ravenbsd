@@ -124,15 +124,42 @@ impl From<MapError> for PagingError {
     }
 }
 
+/// Page-table frames currently allocated through [`KernelFrameAllocator`] (test-only metric).
+static PAGE_TABLE_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// Page-table frames currently allocated (K449 test-only metric).
+#[allow(dead_code)] // Retained for the next diagnostic image; the sampler zeroed the column (20a6cb182).
+pub fn page_table_frames() -> u64 {
+    PAGE_TABLE_FRAMES.load(Ordering::Acquire)
+}
+
+/// Release one page-table frame allocated through [`KernelFrameAllocator`].
+///
+/// Address-space teardown frees the table frames directly instead of going through the mapper,
+/// so it must update the same live counter here; otherwise the metric only ever grows.
+fn release_page_table_frame(physical: PhysAddr) {
+    let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        count.checked_sub(1)
+    });
+    let _ = frame::free_frame(frame_phys(physical));
+}
+
 /// A frame allocator backed by the kernel's own bitmap allocator.
 pub struct KernelFrameAllocator;
 
 impl RmmFrameAllocator for KernelFrameAllocator {
     fn allocate(&mut self) -> Option<PhysAddr> {
-        frame::alloc_zeroed_frame().map(rmm_phys)
+        let physical = frame::alloc_zeroed_frame().map(rmm_phys);
+        if physical.is_some() {
+            PAGE_TABLE_FRAMES.fetch_add(1, Ordering::AcqRel);
+        }
+        physical
     }
 
     fn free(&mut self, frame: PhysAddr) {
+        let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            count.checked_sub(1)
+        });
         let _ = frame::free_frame(frame_phys(frame));
     }
 }
@@ -182,9 +209,50 @@ impl TlbFlusher for KernelTlb {
         crate::arch::mmu::tlb_flush_page(virt.data());
     }
 
+    fn flush_range(&mut self, start: VirtAddr, len: u64) {
+        // One `dsb ishst`/`dsb ish` pair around the whole walk, never one barrier pair per leaf
+        // (FreeBSD `pmap_invalidate_range`).
+        crate::arch::mmu::tlb_flush_range(start.data(), len);
+    }
+
     fn flush_all(&mut self) {
         crate::arch::mmu::tlb_flush_all();
     }
+}
+
+/// Publish page-table writes before the new root becomes active.
+///
+/// FreeBSD `pmap_qenter` stores every fresh leaf and then issues one `dsb(ishst)` when the old
+/// entries were invalid. No TLB invalidation is needed: a leaf that was never present has no
+/// cached translation to remove.
+#[cfg(target_arch = "aarch64")]
+fn publish_table_writes() {
+    // SAFETY: DSB ISHST is a memory barrier with no memory operand.
+    unsafe {
+        core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn publish_table_writes() {}
+
+/// TLB backend for a root that is not active yet.
+///
+/// Fresh leaves are published with the architecture ordering barrier once per batch. There is no
+/// translation to invalidate because the root has never been installed (FreeBSD `pmap_qenter`,
+/// old entries invalid: one `dsb(ishst)` and no `tlbi`).
+struct InactiveKernelTlb;
+
+impl TlbFlusher for InactiveKernelTlb {
+    fn flush(&mut self, _virt: VirtAddr) {
+        publish_table_writes();
+    }
+
+    fn flush_range(&mut self, _start: VirtAddr, _len: u64) {
+        publish_table_writes();
+    }
+
+    fn flush_all(&mut self) {}
 }
 
 /// The kernel mapper over the active root.
@@ -230,7 +298,7 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
     let root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
     let mut allocator = KernelFrameAllocator;
     let memory = KernelPhysMemory;
-    let mut tlb = KernelTlb;
+    let mut tlb = InactiveKernelTlb;
     let mut mapper = Mapper::new(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
 
     let mut hhdm_bytes = 0u64;
@@ -242,7 +310,7 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
             .checked_add(region.base)
             .ok_or(PagingError::Overflow)?;
         let virt = VirtAddr::new(virt).ok_or(MapError::NotCanonical)?;
-        mapper.map_range(
+        mapper.map_fresh_range(
             virt,
             rmm_phys(frame::PhysAddr(region.base)),
             region.len,
@@ -294,8 +362,14 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
     let user_root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
     let mut allocator = KernelFrameAllocator;
     let memory = KernelPhysMemory;
-    let mut tlb = KernelTlb;
-    let mut mapper = Mapper::with_encoding(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
+    let mut tlb = InactiveKernelTlb;
+    let mut mapper: Mapper<
+        '_,
+        KernelFrameAllocator,
+        KernelPhysMemory,
+        InactiveKernelTlb,
+        raven_rmm::Aarch64Encoding,
+    > = Mapper::with_encoding(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
 
     let mut hhdm_bytes = 0u64;
     for region in data.memory_map {
@@ -312,7 +386,7 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
         } else {
             PageFlags::kernel_rw()
         };
-        mapper.map_range(
+        mapper.map_fresh_range(
             virt,
             rmm_phys(frame::PhysAddr(region.base)),
             region.len,
@@ -402,50 +476,109 @@ pub fn cmdline() -> &'static str {
     }
 }
 
-/// Map `len` bytes of freshly allocated frames at `HEAP_BASE + offset` with RW+NX flags.
+/// The heap virtual base plus `offset`.
 #[cfg(target_arch = "x86_64")]
-pub fn map_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
-    let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
-    let base = raven_abi::layout::x86_64::KERNEL_HEAP_BASE
+fn heap_base(offset: u64) -> Result<u64, MapError> {
+    raven_abi::layout::x86_64::KERNEL_HEAP_BASE
         .checked_add(offset)
-        .ok_or(MapError::NotCanonical)?;
-    heap_frames(offset, length, base)
+        .ok_or(MapError::NotCanonical)
 }
 
-/// Map `len` bytes of freshly allocated frames at the aarch64 `HEAP_BASE + offset` with RW+NX
-/// flags.
+/// The heap virtual base plus `offset`.
 #[cfg(target_arch = "aarch64")]
-pub fn map_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
-    let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
-    let base = raven_abi::layout::aarch64::KERNEL_HEAP_BASE
+fn heap_base(offset: u64) -> Result<u64, MapError> {
+    raven_abi::layout::aarch64::KERNEL_HEAP_BASE
         .checked_add(offset)
-        .ok_or(MapError::NotCanonical)?;
-    heap_frames(offset, length, base)
+        .ok_or(MapError::NotCanonical)
 }
 
-/// Shared body of [`map_heap_range`]: map `length` bytes of fresh frames at `base + offset`.
-fn heap_frames(offset: u64, length: u64, base: u64) -> Result<(), MapError> {
-    let _ = offset;
+/// Map `len` bytes of freshly allocated frames at `HEAP_BASE + offset` with RW+NX flags.
+pub fn map_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
+    let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
+    let base = heap_base(offset)?;
+    heap_frames(length, base)
+}
+
+/// Unmap `len` bytes of previously mapped heap frames and return them to the allocator.
+pub fn unmap_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
+    let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
+    let base = heap_base(offset)?;
+    rollback_heap_frames(base, length);
+    Ok(())
+}
+
+/// Frames per heap allocation/mapping batch. Bounds the allocator lock window to 64 frames.
+const HEAP_BATCH_FRAMES: usize = 64;
+
+/// Shared body of [`map_heap_range`]: map `length` bytes of fresh frames at `base`.
+///
+/// Frames are allocated in bounded batches under one allocator lock and published with one range
+/// invalidation per batch (FreeBSD `pmap_qenter`: store the fresh leaves, then one `dsb(ishst)`).
+/// Any failure unwinds the pages mapped by this call and returns their frames.
+fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
     let mut mapped = 0u64;
     while mapped < length {
+        let remaining = length.saturating_sub(mapped);
+        let pages = usize::try_from((remaining / frame::PAGE_SIZE).min(HEAP_BATCH_FRAMES as u64))
+            .map_err(|_| MapError::NotCanonical)?;
+        let mut frames = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+        let Some(batch) = frames.get_mut(..pages) else {
+            return Err(MapError::OutOfFrames);
+        };
+        let count = frame::alloc_zeroed_batch(batch);
+        if count == 0 {
+            rollback_heap_frames(base, mapped);
+            return Err(MapError::OutOfFrames);
+        }
         let virt = VirtAddr::new(base.checked_add(mapped).ok_or(MapError::NotCanonical)?)
             .ok_or(MapError::NotCanonical)?;
-        let frame = frame::alloc_zeroed_frame().ok_or(MapError::OutOfFrames)?;
+        let mut rmm_frames = [PhysAddr(0); HEAP_BATCH_FRAMES];
+        for (slot, frame) in rmm_frames.iter_mut().zip(frames.iter()) {
+            *slot = rmm_phys(*frame);
+        }
+        let Some(rmm_batch) = rmm_frames.get(..count) else {
+            for frame in frames.iter().take(count) {
+                let _ = frame::free_frame(*frame);
+            }
+            rollback_heap_frames(base, mapped);
+            return Err(MapError::OutOfFrames);
+        };
         let result = with_kernel_mapper(|mapper| {
-            mapper.map(
-                virt,
-                rmm_phys(frame),
-                PageFlags::kernel_rw(),
-                PageSize::Size4K,
-            )
-        })?;
+            mapper.map_fresh_pages(virt, rmm_batch, PageFlags::kernel_rw())
+        })
+        .and_then(|leaves| leaves);
         if let Err(error) = result {
-            let _ = frame::free_frame(frame);
+            for frame in frames.iter().take(count) {
+                let _ = frame::free_frame(*frame);
+            }
+            rollback_heap_frames(base, mapped);
             return Err(error);
         }
-        mapped = mapped.saturating_add(frame::PAGE_SIZE);
+        mapped = mapped.saturating_add((count as u64).saturating_mul(frame::PAGE_SIZE));
     }
     Ok(())
+}
+
+/// Remove and free the heap pages mapped before a failed batch.
+fn rollback_heap_frames(base: u64, mapped: u64) {
+    if mapped == 0 {
+        return;
+    }
+    let _ = with_kernel_mapper(|mapper| {
+        let mut offset = 0u64;
+        while offset < mapped {
+            let Some(address) = base.checked_add(offset) else {
+                return;
+            };
+            let Some(virt) = VirtAddr::new(address) else {
+                return;
+            };
+            if let Ok(physical) = mapper.unmap(virt) {
+                let _ = frame::free_frame(frame_phys(physical));
+            }
+            offset = offset.saturating_add(frame::PAGE_SIZE);
+        }
+    });
 }
 
 /// Count pages that are both writable and executable in the active kernel tables.
@@ -546,7 +679,7 @@ pub fn free_user_tables(root: PhysAddr) {
             free_table(entry.address(), 2, &memory);
         }
     }
-    let _ = frame::free_frame(frame_phys(root));
+    release_page_table_frame(root);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -563,7 +696,7 @@ fn free_table(table_phys: PhysAddr, level: u8, memory: &KernelPhysMemory) {
             }
         }
     }
-    let _ = frame::free_frame(frame_phys(table_phys));
+    release_page_table_frame(table_phys);
 }
 
 /// Free the user half of an aarch64 address-space root (TTBR0), including the root frame.
@@ -585,7 +718,7 @@ pub fn free_user_tables(root: PhysAddr) {
             free_table_aarch64(entry.address(), table.level().saturating_sub(1), &memory);
         }
     }
-    let _ = frame::free_frame(frame_phys(root));
+    release_page_table_frame(root);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -603,7 +736,7 @@ fn free_table_aarch64(table_phys: PhysAddr, level: u8, memory: &KernelPhysMemory
             }
         }
     }
-    let _ = frame::free_frame(frame_phys(table_phys));
+    release_page_table_frame(table_phys);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -752,7 +885,10 @@ unsafe extern "C" {
     static __boot_stack_top: u8;
 }
 
-fn map_kernel_image(mapper: &mut KernelMapper<'_>, kernel_offset: u64) -> Result<(), PagingError> {
+fn map_kernel_image<T: TlbFlusher, E: raven_rmm::Encoding>(
+    mapper: &mut Mapper<'_, KernelFrameAllocator, KernelPhysMemory, T, E>,
+    kernel_offset: u64,
+) -> Result<(), PagingError> {
     let segments = [
         (
             core::ptr::addr_of!(__text_start) as u64,
@@ -795,8 +931,8 @@ fn map_kernel_image(mapper: &mut KernelMapper<'_>, kernel_offset: u64) -> Result
     Ok(())
 }
 
-fn map_segment(
-    mapper: &mut KernelMapper<'_>,
+fn map_segment<T: TlbFlusher, E: raven_rmm::Encoding>(
+    mapper: &mut Mapper<'_, KernelFrameAllocator, KernelPhysMemory, T, E>,
     start: u64,
     end: u64,
     flags: PageFlags,
@@ -813,7 +949,8 @@ fn map_segment(
         .ok_or(PagingError::BadKernelAddress)?;
     let virt = VirtAddr::new(start).ok_or(MapError::NotCanonical)?;
     mapper
-        .map_range(virt, rmm_phys(frame::PhysAddr(physical)), length, flags)
+        .map_fresh_range(virt, rmm_phys(frame::PhysAddr(physical)), length, flags)
+        .map(|_leaves| ())
         .map_err(PagingError::Map)
 }
 

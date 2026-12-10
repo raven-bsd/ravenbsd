@@ -11,7 +11,13 @@ profile = "libc-test"
 timeout_secs = 300
 pre = ["sh tests/fixtures/dynamic-exec-aarch64/build.sh"]
 boot_cmdline = "console=ttyAMA0 test-exit=1"
-qemu_extra = []
+# The aarch64 `virt` machine has no RNDR. The kernel entropy pool is weak without a qualified
+# source, and init/svcd's service bring-up takes the EAGAIN path when GETRANDOM cannot satisfy
+# the pool. The aarch64 login cell attaches the same virtio-rng device for the same reason.
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
 expect_exit = "success"
 
 [[expect]]

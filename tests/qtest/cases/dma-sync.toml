@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# DMA1 R02 on aarch64: a cached DMA allocation reports DMA_INFO_SYNC_REQUIRED and an explicit
+# Normal-NC allocation does not; both map and round-trip; DMA_FLAG_REQUIRE_ISOLATED is refused
+# with EOPNOTSUPP on the unprotected QEMU virt domain. The cache maintenance itself is the
+# native Pi 4 probe (R05); QEMU TCG does not model the data cache.
+
+name = "dma-sync"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dma-sync/build.sh"]
+initfs = "build/fixtures/dma-sync/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^dma-sync: start$'
+
+[[expect]]
+regex = '^dma-sync: cached bus=0x[0-9a-f]+ len=8192 flags=0x9 sync=yes$'
+
+[[expect]]
+regex = '^dma-sync: cached roundtrip ok$'
+
+[[expect]]
+regex = '^dma-sync: uncached bus=0x[0-9a-f]+ len=8192 flags=0x1 sync=no$'
+
+[[expect]]
+regex = '^dma-sync: uncached roundtrip ok$'
+
+[[expect]]
+regex = '^dma-sync: isolated refused$'
+
+[[expect]]
+regex = '^dma-sync: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

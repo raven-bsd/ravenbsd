@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-RELEASE-SU-DOAS: the release privilege tool. `su` verifies the target account and
+# switches credentials, so the image installs it root-owned with the setuid bit. NetBSD
+# `usr.bin/su/Makefile` installs it the same way (`BINOWN=root`, `BINMODE=4555`); the
+# profile program mode is the Raven builder's equivalent of that install rule.
+#
+# No `sudo`, no `pfexec` and no RBAC: the release image carries exactly `su` (and, on the
+# extended image, OpenDoas `doas`).
+
+[[initfs.programs]]
+package = "su"
+path = "/bin/su"
+mode = 0o4755

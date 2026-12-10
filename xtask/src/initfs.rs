@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use raven_elf::{Elf, Machine};
 use raven_initfs::InitfsBuilder;
 
 use crate::build::{self, Arch, Component};
@@ -31,30 +32,13 @@ pub(crate) fn image_epoch(root: &Path) -> u64 {
         .unwrap_or(raven_initfs::DEFAULT_EPOCH)
 }
 
-/// Shell-visible first-party `/bin` tools that must be statically linked.
-///
-/// The release/shell userland links `/bin` programs as dynamic PIE, but libc `posix_spawn`
-/// refuses an interpreter image through `spawn_image_with_fdmap`; the shell would report a
-/// dynamic tool as "command not found". `/sbin` programs are static by path; this list covers
-/// the `/bin` tools the login shell runs. `raven-getty` and `login` stay dynamic so the release
-/// gate keeps exercising the loader and libc startup path.
-const STATIC_SHELL_PACKAGES: &[&str] = &[
-    "curl",
-    "ed",
-    "man",
-    "raven-date",
-    "raven-hostname",
-    "raven-ps",
-    "raven-rsh",
-    "raven-sleep",
-    "raven-svcctl",
-    "raven-uname",
-    "wget",
-];
-
 /// Whether a profile program is built static rather than PIE.
+///
+/// The shell/release userland links every `/bin` program as dynamic PIE; `posix_spawn` loads
+/// the interpreter image through the PG-49 `PT_INTERP` path. `/init` and the `/sbin` services
+/// stay static by path because they run before the dynamic runtime is staged.
 fn program_is_static(program: &Program) -> bool {
-    !program.path.starts_with("/bin/") || STATIC_SHELL_PACKAGES.contains(&program.package.as_str())
+    !program.path.starts_with("/bin/")
 }
 
 /// Build `build/<arch>/initfs.img` from the profile's programs.
@@ -127,7 +111,7 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
                 program.package
             )
         })?;
-        builder.add_file(&program.path, &data, 0o755)?;
+        pack_program(&mut builder, program, &data)?;
     }
     for (path, source) in dynamic_stage_files(arch, profile.initfs.dynamic) {
         let data = fs::read(root.join(&source)).with_context(|| {
@@ -147,10 +131,12 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
                 source.display()
             )
         })?;
+        verify_staged_elf(arch, &source, &data)
+            .with_context(|| format!("initfs path {}", file.path))?;
         builder.add_file(&file.path, &data, file.mode)?;
     }
     let image = builder.build();
-    verify_dynamic_payload(&image, root, arch, profile.initfs.dynamic)?;
+    verify_dynamic_payload(&image, root, arch, stages_dynamic_runtime(&profile))?;
     let output = root.join("build").join(arch.as_str()).join("initfs.img");
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)
@@ -158,6 +144,14 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
     }
     fs::write(&output, image).with_context(|| format!("cannot write {}", output.display()))?;
     Ok(output)
+}
+
+/// Add one profile program to the image with its declared file mode.
+fn pack_program(builder: &mut InitfsBuilder, program: &Program, data: &[u8]) -> Result<()> {
+    builder
+        .add_file(&program.path, data, program.mode)
+        .with_context(|| format!("cannot pack program {} ({})", program.path, program.package))?;
+    Ok(())
 }
 
 /// Resolve the user-program profile from the profile's `[initfs] release` switch and
@@ -209,6 +203,21 @@ pub(crate) fn dynamic_stage_files(arch: Arch, dynamic: bool) -> Vec<(&'static st
     ]
 }
 
+/// Whether the profile packs the dynamic loader pair into its initfs.
+///
+/// A profile can stage the pair explicitly without enabling the dynamic `/bin` userland: the
+/// release profile keeps `/bin` static for early boot but stages the dynamic add-on pair
+/// (`85-ssh.toml`) for the ssh/openrsync programs. The pair still has to be relinked from the
+/// current sources after the release purge, so a staged loader is a dynamic-runtime profile.
+pub(crate) fn stages_dynamic_runtime(profile: &Profile) -> bool {
+    profile.initfs.dynamic
+        || profile
+            .initfs
+            .files
+            .iter()
+            .any(|file| file.path == "/libexec/ld-elf.so.1")
+}
+
 fn libc_outputs(arch: Arch, dynamic: bool) -> Vec<String> {
     let mut names: Vec<&str> = LIBC_OUTPUTS.to_vec();
     if dynamic {
@@ -225,6 +234,28 @@ fn libc_missing(arch: Arch, dynamic: bool, exists: impl Fn(&str) -> bool) -> Vec
         .into_iter()
         .filter(|path| !exists(path))
         .collect()
+}
+
+/// True when the libc stamp's source hash matches the current libc tree.
+///
+/// `libc-pack --verify` uses the same stamp for the archive and sysroot hashes; the image
+/// path only needs the source gate, because a matching source hash means the pack was made
+/// from this tree.
+pub(crate) fn libc_stamp_current(root: &Path, arch: Arch) -> bool {
+    let stamp = root
+        .join("build")
+        .join(arch.as_str())
+        .join(crate::libc_pack::STAMP_FILE);
+    let Ok(text) = fs::read_to_string(stamp) else {
+        return false;
+    };
+    let Some(sources) = crate::libc_pack::stamp_field(&text, "sources") else {
+        return false;
+    };
+    let Ok(sources) = u64::from_str_radix(sources, 16) else {
+        return false;
+    };
+    crate::libc_pack::source_hash(root).is_ok_and(|hash| hash == sources)
 }
 
 fn brush_path(arch: Arch) -> String {
@@ -264,7 +295,7 @@ pub(crate) fn prerequisite_plan(
     arch: Arch,
     exists: impl Fn(&str) -> bool,
 ) -> PrerequisitePlan {
-    let dynamic = profile.initfs.dynamic && build::dynamic_supported(arch);
+    let dynamic = stages_dynamic_runtime(profile) && build::dynamic_supported(arch);
     let needs_libc = brush_requested(profile, arch) || uutils_requested(profile, arch) || dynamic;
     PrerequisitePlan {
         libc: if needs_libc {
@@ -277,22 +308,20 @@ pub(crate) fn prerequisite_plan(
     }
 }
 
-/// Staged and target paths that a release image must not inherit from an older build.
+/// Staged paths that a release image must not inherit from an older build.
 ///
-/// `build/<arch>/brush`/`uutils` are copied into the image, the cargo target directories can
-/// carry a stale feature set, RUSTFLAGS or vendored dependency build, and the dynamic
-/// `libc.so.1`/`ld-elf.so.1` pair is linked from the current sources. A release image must be
-/// reproducible from the current checkout, not from whichever cache happens to exist.
+/// `build/<arch>/brush`/`uutils` are copied into the image and the dynamic
+/// `libc.so.1`/`ld-elf.so.1` pair is linked from the current sources, so those outputs are
+/// discarded first: a release image must be reproducible from the current checkout.
+///
+/// The cargo target caches (`build/cargo/brush-*`, `build/cargo/uutils-*`) are deliberately
+/// kept. Cargo fingerprints the feature set and RUSTFLAGS, and the staged tree is rebuilt from
+/// the cache, so keeping the cache cannot pack a stale binary; it only avoids paying the full
+/// cold compile of both slices on every release image (K548 image wall).
 pub(crate) fn release_userspace_paths(root: &Path, arch: Arch) -> Vec<PathBuf> {
     vec![
         root.join(brush_path(arch)),
         root.join("build").join(arch.as_str()).join("uutils"),
-        root.join("build")
-            .join("cargo")
-            .join(format!("brush-{}", arch.as_str())),
-        root.join("build")
-            .join("cargo")
-            .join(format!("uutils-{}", arch.as_str())),
         root.join("build").join(arch.as_str()).join("libc.so.1"),
         root.join("build").join(arch.as_str()).join("ld-elf.so.1"),
         crate::libc_link::loader_manifest_path(root, arch.as_str()),
@@ -315,8 +344,9 @@ fn purge_release_userspace(root: &Path, arch: Arch) -> Result<()> {
 ///
 /// Each step runs at most once per call and only when its outputs are missing. libc is checked
 /// first because brush and uutils link against its archive and crt objects. A release profile
-/// discards the staged brush/uutils tree and their target caches first, so a stale binary or a
-/// stale feature/RUSTFLAGS target cannot be packed into the image.
+/// discards the staged brush/uutils outputs and the dynamic loader first, then rebuilds them
+/// from the cargo target cache; cargo's own fingerprint (features/RUSTFLAGS/sources) decides what
+/// recompiles, so a stale binary cannot be packed but the cold compile is not paid every image.
 pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
     let release = release_user_programs(
         profile.initfs.release,
@@ -326,9 +356,12 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
         purge_release_userspace(root, arch)?;
     }
     let plan = prerequisite_plan(profile, arch, |source| root.join(source).is_file());
-    let dynamic = profile.initfs.dynamic && build::dynamic_supported(arch);
+    let dynamic = stages_dynamic_runtime(profile) && build::dynamic_supported(arch);
+    let needs_libc = brush_requested(profile, arch) || uutils_requested(profile, arch) || dynamic;
     let manifest_stale = dynamic && !crate::libc_link::loader_manifest_matches(root, arch.as_str());
-    if !plan.libc.is_empty() || manifest_stale {
+    let sources_stale = needs_libc && !libc_stamp_current(root, arch);
+    let dso_stale = dynamic && !crate::libc_link::dso_stamp_current(root, arch.as_str());
+    if !plan.libc.is_empty() || manifest_stale || sources_stale || dso_stale {
         ensure_libc(root, arch, dynamic)?;
     }
     if plan.brush {
@@ -394,15 +427,29 @@ where
 /// loader when its manifest is missing or does not describe the file on disk.
 pub(crate) fn ensure_libc(root: &Path, arch: Arch, dynamic: bool) -> Result<()> {
     let manifest_stale = dynamic && !crate::libc_link::loader_manifest_matches(root, arch.as_str());
+    let sources_stale = !libc_stamp_current(root, arch);
+    let dso_stale = dynamic && !crate::libc_link::dso_stamp_current(root, arch.as_str());
     let missing = libc_missing(arch, dynamic, |source| root.join(source).is_file());
-    if missing.is_empty() && !manifest_stale {
+    if missing.is_empty() && !manifest_stale && !sources_stale && !dso_stale {
         return Ok(());
     }
     if missing.is_empty() {
-        println!(
-            "==> libc {}: relinking the dynamic loader (missing or stale manifest)",
-            arch.as_str()
-        );
+        if sources_stale {
+            println!(
+                "==> libc {}: packing changed sources (the sysroot stamp is stale)",
+                arch.as_str()
+            );
+            let code =
+                crate::libc_pack::run(root, &["--arch".to_string(), arch.as_str().to_string()])?;
+            if code != 0 {
+                bail!("libc-pack failed with exit code {code}");
+            }
+        } else {
+            println!(
+                "==> libc {}: relinking the dynamic loader (missing or stale manifest)",
+                arch.as_str()
+            );
+        }
     } else {
         println!(
             "==> libc {}: packing missing prerequisites ({})",
@@ -417,7 +464,7 @@ pub(crate) fn ensure_libc(root: &Path, arch: Arch, dynamic: bool) -> Result<()> 
     let dynamic_missing = missing
         .iter()
         .any(|source| DYNAMIC_OUTPUTS.iter().any(|name| source.ends_with(name)));
-    if dynamic && (dynamic_missing || manifest_stale) {
+    if dynamic && (dynamic_missing || manifest_stale || sources_stale || dso_stale) {
         let code = crate::libc_link::run(root, &["--arch".to_string(), arch.as_str().to_string()])?;
         if code != 0 {
             bail!("libc-link failed with exit code {code}");
@@ -518,14 +565,44 @@ pub(crate) fn ensure_brush(root: &Path, arch: Arch, profile: &Profile) -> Result
     Ok(())
 }
 
-/// Resolve a profile source; the legacy mutable `build/brush` maps to the arch-correct path.
+/// The ELF machine the target expects for a staged executable.
+fn expected_machine(arch: Arch) -> Machine {
+    match arch {
+        Arch::X86_64 => Machine::X86_64,
+        Arch::Aarch64 => Machine::Aarch64,
+        Arch::Riscv64 => Machine::Riscv64,
+    }
+}
+
+/// Mirror of `raven-abi`'s user mapping end; only the ELF header is inspected here.
+const USER_END: u64 = 0x0000_7FFF_FFFF_F000;
+
+/// Reject a staged executable whose ELF machine does not match the image architecture.
+///
+/// The target loader refuses a foreign-arch ELF at spawn (`bad ELF: BadMachine`). Staging must
+/// fail at build time instead of embedding a binary the image cannot run. Non-ELF files
+/// (configuration, firmware, device trees) are passed through unchanged.
+pub(crate) fn verify_staged_elf(arch: Arch, source: &Path, data: &[u8]) -> Result<()> {
+    if data.len() < 4 || !data.starts_with(b"\x7fELF") {
+        return Ok(());
+    }
+    match Elf::parse(data, expected_machine(arch), 0..USER_END) {
+        Err(raven_elf::ElfError::BadMachine) => bail!(
+            "staged ELF {} is not a {} executable: the target loader rejects a foreign e_machine (bad ELF: BadMachine)",
+            source.display(),
+            arch.as_str()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Resolve a profile source; `{arch}` expands to the target and the legacy mutable
+/// `build/brush` maps to the arch-correct path.
 pub(crate) fn source_path(root: &Path, arch: Arch, source: &str) -> PathBuf {
     if source == "build/brush" {
         root.join(brush_path(arch))
-    } else if let Some(rest) = source.strip_prefix("build/{arch}/") {
-        root.join("build").join(arch.as_str()).join(rest)
     } else {
-        root.join(source)
+        root.join(source.replace("{arch}", arch.as_str()))
     }
 }
 

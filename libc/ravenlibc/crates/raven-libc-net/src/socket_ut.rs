@@ -5,15 +5,19 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use super::*;
 use crate::ErrnoExt;
 use crate::fake::{FakeNetd, WireLog};
+use crate::unix::{UnixBackend, UnixRecv};
 use raven_libc_abi::socket::{
-    AF_INET, AF_INET6, AF_UNIX, MSG_NOSIGNAL, MSG_OOB, SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR,
-    SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM,
-    SOL_SOCKET,
+    AF_INET, AF_INET6, AF_ROUTE, AF_UNIX, MSG_CTRUNC, MSG_NOSIGNAL, MSG_OOB, MSG_TRUNC, PF_ROUTE,
+    SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE, SOCK_DGRAM,
+    SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
 };
+use raven_libc_platform::Handle;
+use raven_libc_platform::fd::{InheritedSocket, SocketEndpoint, SocketMeta};
 use raven_proto_net::{Call, Endpoint, SockOpt};
 
 fn net(caps: Caps) -> Net<FakeNetd, FakeNetd, FakeNetd, FakeNetd> {
@@ -45,6 +49,36 @@ fn socket_is_pending_today() {
 }
 
 #[test]
+fn exec_meta_survives_the_original_fd_close() {
+    let caps = Caps {
+        bare_open: true,
+        ..Caps::default()
+    };
+    let fake = FakeNetd::with_caps(caps);
+    let net = Net::with_unix(fake.clone(), fake.clone(), fake.clone(), Some(fake.clone()));
+    // sshd accepts, then dup2()s the accepted socket onto stdio and closes the original fd.
+    // The OFD (and its netd file) still lives on the duplicated fd; the socket identity must
+    // still be published by the table's OFD key, not by resolving the closed original fd.
+    let ofd = 7u32;
+    let mut rec = SocketRec::new(AF_INET, SOCK_STREAM, 6, SocketState::Connected, 4);
+    rec.sock = Some(Sock(42));
+    net.table.borrow_mut().insert(ofd, rec).expect("insert");
+    assert!(fake.resolve(4).is_err(), "the original accepted fd is gone");
+    net.sync_meta();
+    assert_eq!(
+        fake.socket_meta(ofd),
+        Some(crate::SocketMeta {
+            domain: AF_INET,
+            ty: SOCK_STREAM,
+            proto: 6,
+            state: SocketState::Connected.code(),
+            local: None,
+            peer: None,
+        })
+    );
+}
+
+#[test]
 fn bare_socket_opens_immediately() {
     let caps = Caps {
         bare_open: true,
@@ -69,6 +103,39 @@ fn mptcp_socket_opens_immediately_without_bare_open() {
         .expect("protocol");
     assert_eq!(written, 4);
     assert_eq!(i32::from_ne_bytes(protocol), crate::mptcp::IPPROTO_MPTCP);
+}
+
+#[test]
+fn mptcp_bind_reaches_the_server_and_listen_reports_the_assigned_port() {
+    let net = net_without_unix(Caps::default());
+    let fd = net
+        .socket(AF_INET, SOCK_STREAM, crate::mptcp::IPPROTO_MPTCP)
+        .expect("mptcp socket");
+    let requested = addr([127, 0, 0, 1], 0);
+    net.bind(fd, &requested).expect("bind port 0");
+    let calls = logs(&net);
+    assert!(
+        calls.contains(&WireLog::Call(Call::Bind(Endpoint {
+            ip: [127, 0, 0, 1],
+            port: 0
+        }))),
+        "bind on the bare-opened MPTCP handle must reach netd: {calls:?}"
+    );
+    let mut out = [0u8; 16];
+    assert_eq!(net.getsockname(fd, &mut out), Ok(16));
+    let assigned = crate::parse_sockaddr(&out).expect("parse").port();
+    assert_ne!(assigned, 0, "the server must assign the ephemeral port");
+    net.listen(fd, 1).expect("listen on the assigned port");
+    let calls = logs(&net);
+    let bind_at = calls
+        .iter()
+        .position(|entry| matches!(entry, WireLog::Call(Call::Bind(_))))
+        .expect("bind call on the wire");
+    let listen_at = calls
+        .iter()
+        .position(|entry| matches!(entry, WireLog::Call(Call::Listen { .. })))
+        .expect("listen call on the wire");
+    assert!(bind_at < listen_at, "bind must precede listen: {calls:?}");
 }
 
 #[test]
@@ -163,6 +230,20 @@ fn type_flags_and_errors() {
 }
 
 #[test]
+fn route_sockets_are_explicitly_unsupported() {
+    // R31/O-abi-6 and PG-42: AF_ROUTE is a public constant, but this milestone has no route
+    // provider. Every route socket request must fail EAFNOSUPPORT and must not open a dummy
+    // descriptor or reach the backend.
+    let net = net(Caps::default());
+    for domain in [AF_ROUTE, PF_ROUTE] {
+        for ty in [SOCK_RAW, SOCK_DGRAM] {
+            assert_eq!(net.socket(domain, ty, 0), Err(Errno::EAFNOSUPPORT));
+        }
+    }
+    assert_eq!(logs(&net), Vec::new());
+}
+
+#[test]
 fn socketpair_default_and_fake() {
     let net = net(Caps::default());
     let pair = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
@@ -246,7 +327,10 @@ fn tcp_client_wire_sequence() {
             WireLog::Call(Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            }))
+            })),
+            WireLog::Call(Call::GetSockOpt {
+                opt: SockOpt::Error
+            })
         ]
     );
     let mut out = [0u8; 16];
@@ -254,6 +338,18 @@ fn tcp_client_wire_sequence() {
     assert_eq!(
         crate::parse_sockaddr(&out).expect("parse").ipv4(),
         Some([10, 0, 0, 2])
+    );
+}
+
+#[test]
+fn blocking_connect_on_a_fresh_handle_reports_the_refusal() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
+    fake.refuse_next_connect();
+    assert_eq!(
+        net.connect(fd, &addr([10, 0, 0, 2], 80)),
+        Err(Errno::ECONNREFUSED)
     );
 }
 
@@ -342,6 +438,51 @@ fn accept_two_round_trips_and_peer() {
 }
 
 #[test]
+fn inherited_accepted_socket_keeps_its_peer_and_local() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let peer = Endpoint {
+        ip: [10, 0, 2, 2],
+        port: 40_000,
+    };
+    let local = Endpoint {
+        ip: [10, 0, 2, 15],
+        port: 22,
+    };
+    fake.push_inherited(InheritedSocket {
+        fd: 7,
+        ofd: 9,
+        handle: Handle(0x55),
+        status: 0,
+        socket: SocketMeta {
+            domain: AF_INET,
+            ty: SOCK_STREAM,
+            proto: 0,
+            state: 5,
+            local: Some(SocketEndpoint {
+                ip: local.ip,
+                port: local.port,
+            }),
+            peer: Some(SocketEndpoint {
+                ip: peer.ip,
+                port: peer.port,
+            }),
+        },
+    });
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let mut out = [0u8; 16];
+    assert_eq!(net.getpeername(7, &mut out), Ok(16));
+    let parsed = crate::parse_sockaddr(&out).expect("peer");
+    assert_eq!(parsed.ipv4(), Some(peer.ip));
+    assert_eq!(parsed.port(), peer.port);
+
+    let mut local_out = [0u8; 16];
+    assert_eq!(net.getsockname(7, &mut local_out), Ok(16));
+    let parsed = crate::parse_sockaddr(&local_out).expect("local");
+    assert_eq!(parsed.ipv4(), Some(local.ip));
+    assert_eq!(parsed.port(), local.port);
+}
+
+#[test]
 fn connect_twice_is_eisconn() {
     let net = net_without_unix(Caps::default());
     let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
@@ -363,6 +504,47 @@ fn nonblocking_connect_reports_einprogress_then_error_zero() {
         Err(Errno::EINPROGRESS)
     );
     let mut value = [0xffu8; 4];
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), 0);
+}
+
+/// S174: a non-blocking connect that fails must read `ECONNREFUSED` from `SO_ERROR` once, then 0.
+#[test]
+fn so_error_reads_the_deferred_refusal_once() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net
+        .socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0)
+        .expect("socket");
+    fake.refuse_next_connect();
+    assert_eq!(
+        net.connect(fd, &addr([10, 0, 0, 2], 80)),
+        Err(Errno::EINPROGRESS)
+    );
+    let mut value = [0xffu8; 4];
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), i32::from(Errno::ECONNREFUSED.0));
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), 0);
+}
+
+/// S174: a loopback refusal that is already known at `CONNECT` still surfaces through SO_ERROR
+/// for a non-blocking socket, even though the server has torn the socket down.
+#[test]
+fn nonblocking_immediate_refusal_is_deferred_to_so_error() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let net = Net::new(fake.clone(), fake.clone(), fake.clone());
+    let fd = net
+        .socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0)
+        .expect("socket");
+    fake.fail_next(crate::fake::FakeOp::Call, Errno::ECONNREFUSED);
+    assert_eq!(
+        net.connect(fd, &addr([127, 0, 0, 1], 9)),
+        Err(Errno::EINPROGRESS)
+    );
+    let mut value = [0xffu8; 4];
+    assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
+    assert_eq!(i32::from_le_bytes(value), i32::from(Errno::ECONNREFUSED.0));
     assert_eq!(net.getsockopt(fd, SOL_SOCKET, SO_ERROR, &mut value), Ok(4));
     assert_eq!(i32::from_le_bytes(value), 0);
 }
@@ -475,14 +657,16 @@ fn send_errors_and_large_datagram() {
 }
 
 #[test]
-fn recv_rejects_peek_without_capability_and_oob() {
+fn recv_rejects_oob_and_peeks_an_unconnected_socket() {
+    // MSG_PEEK is emulated by the adapter now (see the peek tests below), so the
+    // old capability gate is gone; an unconnected record still has no handle.
     let net = net_without_unix(Caps::default());
     let fd = net.socket(AF_INET, SOCK_DGRAM, 0).expect("socket");
     let mut buffer = [0u8; 8];
     let mut iov = [&mut buffer[..]];
     assert_eq!(
         net.recvmsg(fd, &mut [], &mut iov, &mut [], MSG_PEEK),
-        Err(Errno::EOPNOTSUPP)
+        Err(Errno::ENOTCONN)
     );
     assert_eq!(
         net.recvmsg(fd, &mut [], &mut iov, &mut [], MSG_OOB),
@@ -711,6 +895,46 @@ fn truncation_flag_is_gated_by_the_capability() {
 }
 
 #[test]
+fn peek_is_emulated_when_the_backend_has_no_peek_capability() {
+    // The net scheme has no READ_PEEK; a POSIX client (GNU wget fd_read_hunk)
+    // still expects MSG_PEEK to return the available bytes without consuming
+    // them.  The adapter buffers them and the next read drains that buffer.
+    let net = net_without_unix(Caps::default());
+    let (_listener, client, server) = connected_pair(&net, 9105);
+    net.sendmsg(client, None, &[b"peek"], &[], 0).expect("send");
+    let mut first = [0u8; 8];
+    let mut iov = [&mut first[..]];
+    let peeked = net
+        .recvmsg(server, &mut [], &mut iov, &mut [], MSG_PEEK)
+        .expect("peek");
+    assert_eq!(peeked.len, 4);
+    assert_eq!(&first[..4], b"peek");
+    let mut second = [0u8; 8];
+    let mut iov = [&mut second[..]];
+    let received = net
+        .recvmsg(server, &mut [], &mut iov, &mut [], 0)
+        .expect("recv");
+    assert_eq!(received.len, 4);
+    assert_eq!(&second[..4], b"peek");
+}
+
+#[test]
+fn a_second_peek_repeats_the_buffered_bytes() {
+    let net = net_without_unix(Caps::default());
+    let (_listener, client, server) = connected_pair(&net, 9106);
+    net.sendmsg(client, None, &[b"peek"], &[], 0).expect("send");
+    for _ in 0..2 {
+        let mut buffer = [0u8; 8];
+        let mut iov = [&mut buffer[..]];
+        let peeked = net
+            .recvmsg(server, &mut [], &mut iov, &mut [], MSG_PEEK)
+            .expect("peek");
+        assert_eq!(peeked.len, 4);
+        assert_eq!(&buffer[..4], b"peek");
+    }
+}
+
+#[test]
 fn restart_surfaces_econnreset() {
     let net = net_without_unix(Caps::default());
     let (_listener, _client, server) = connected_pair(&net, 9104);
@@ -788,11 +1012,13 @@ fn probe_route_failure_and_loopback() {
 fn unix_named_bind_and_control_are_unsupported() {
     let net = net(Caps::default());
     let fd = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
-    let mut path = [0u8; 110];
+    let mut path_bytes = [0u8; crate::addr::SUN_PATH_LEN];
+    path_bytes[..4].copy_from_slice(b"/tmp");
+    let mut path = [0u8; 6];
     crate::write_sockaddr(
         &crate::SockAddr::Un {
-            path: [0u8; 108],
-            len: 0,
+            path: path_bytes,
+            len: 4,
         },
         &mut path,
     );
@@ -833,7 +1059,7 @@ fn getsockname_truncation_and_unconnected_peer() {
     net.bind(fd, &addr([10, 0, 0, 1], 1234)).expect("bind");
     let mut small = [0u8; 4];
     assert_eq!(net.getsockname(fd, &mut small), Ok(16));
-    assert_eq!(small, [2, 0, 4, 210]);
+    assert_eq!(small, [16, 2, 4, 210]);
     assert_eq!(net.getpeername(fd, &mut small), Err(Errno::ENOTCONN));
 }
 
@@ -965,7 +1191,10 @@ fn all_wire_options_reach_the_backend_in_call_order() {
             Call::Connect(Endpoint {
                 ip: [10, 0, 0, 2],
                 port: 80
-            })
+            }),
+            Call::GetSockOpt {
+                opt: SockOpt::Error
+            }
         ]
     );
 }
@@ -1046,4 +1275,59 @@ fn refresh_handles_replaces_a_stale_socket_cache() {
         net.table.borrow().get(info.ofd).expect("record").sock,
         Some(live)
     );
+}
+
+/// An `AF_UNIX` backend that returns one canned receive result.
+struct FixedUnix {
+    inner: FakeNetd,
+    next: RefCell<Option<UnixRecv>>,
+}
+
+impl UnixBackend for FixedUnix {
+    fn pair(&self, ty: i32) -> Result<(Sock, Sock), Errno> {
+        self.inner.pair(ty)
+    }
+
+    fn bind(&self, _path: &[u8]) -> Result<Sock, Errno> {
+        Err(Errno::EAFNOSUPPORT)
+    }
+
+    fn connect(&self, _path: &[u8]) -> Result<Sock, Errno> {
+        Err(Errno::EAFNOSUPPORT)
+    }
+
+    fn unix_recvmsg<B: crate::NetBackend + ?Sized>(
+        &self,
+        _backend: &B,
+        _sock: Sock,
+        _data: &mut [u8],
+        _control_capacity: usize,
+        _flags: i32,
+    ) -> Result<UnixRecv, Errno> {
+        self.next.borrow_mut().take().ok_or(Errno::EAGAIN)
+    }
+}
+
+#[test]
+fn unix_receive_propagates_control_truncation() {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let unix = FixedUnix {
+        inner: fake.clone(),
+        next: RefCell::new(Some(UnixRecv {
+            len: 1,
+            control: Vec::new(),
+            flags: MSG_CTRUNC,
+        })),
+    };
+    let net = Net::with_unix(fake.clone(), fake.clone(), fake.clone(), Some(unix));
+    let pair = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
+    let mut data = [0u8; 4];
+    let mut iov = [&mut data[..]];
+    let mut control = [0u8; 24];
+    let reply = net
+        .recvmsg(pair[1], &mut [], &mut iov, &mut control, 0)
+        .expect("recv");
+    assert_eq!(reply.len, 1);
+    assert_eq!(reply.flags, MSG_CTRUNC);
+    assert_eq!(reply.flags & MSG_TRUNC, 0);
 }

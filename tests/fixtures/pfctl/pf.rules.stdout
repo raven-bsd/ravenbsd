@@ -1,0 +1,5 @@
+scrub in on em0 all
+pass in quick on em0 proto tcp from any to <web> port = 443 flags S/SA keep state
+pass in on em0 proto tcp from any to any port { 80, 443 } flags any keep state
+block return in quick all
+anchor "spam"

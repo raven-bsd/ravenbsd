@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S942: one logical readv/writev per vector. The fixture proves file gather/scatter and a
+# partial result, PIPE_BUF-eligible pipe atomicity (EAGAIN instead of a split 3000-byte write) and
+# a record-socket receive that returns the whole datagram across two iovecs.
+
+name = "vectored-io"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/fixtures/vectored-io/build.sh",
+]
+
+[[expect]]
+regex = '^vectored-io: file=1 partial=1$'
+
+[[expect]]
+regex = '^vectored-io: pipe=1$'
+
+[[expect]]
+regex = '^vectored-io: socket=1$'
+
+[[expect]]
+regex = '^vectored-io: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vectored-io: fail'

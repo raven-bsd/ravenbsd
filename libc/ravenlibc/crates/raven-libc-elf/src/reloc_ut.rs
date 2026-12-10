@@ -62,6 +62,16 @@ impl SymResolver for Resolver {
     }
 }
 
+/// The loader's resolver rejects the undefined symbol 0 instead of returning a weak zero,
+/// so a `DTPMOD64` that names the referencing module must not ask it for symbol 0.
+struct ZeroRejectingResolver;
+
+impl SymResolver for ZeroRejectingResolver {
+    fn resolve(&mut self, _: ObjId, index: u32) -> Result<Option<SymDef>, RelocError> {
+        Err(RelocError::Undefined(index))
+    }
+}
+
 struct Applier {
     memory: Vec<u8>,
     log: Vec<(u64, u64)>,
@@ -579,6 +589,25 @@ fn a_copy_relocation_in_a_shared_object_is_rejected() {
         ),
         Err(RelocError::UnexpectedCopy)
     );
+}
+
+#[test]
+fn dtpmod_with_the_undefined_symbol_names_the_referencing_module() {
+    let bias = 0x2000;
+    let (image, view) = build(&[(SLOT, 0, R_X86_64_DTPMOD64, 0)], &[], bias);
+    let mut resolver = ZeroRejectingResolver;
+    let mut applier = Applier::new(0);
+    apply(
+        Arch::X86_64,
+        &image,
+        &view,
+        bias,
+        &mut resolver,
+        &mut applier,
+        Phase::NonPlt,
+    )
+    .unwrap();
+    assert_eq!(applier.read(bias + SLOT), Some(3));
 }
 
 #[test]

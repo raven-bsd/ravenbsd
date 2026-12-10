@@ -1,0 +1,26 @@
+# RavLocale 1 LC_MONETARY en_US.UTF-8
+# SPDX-License-Identifier: BSD-3-Clause
+# Derived from NetBSD share/locale/monetary/en_US.UTF-8.src (Unicode data file terms);
+# see ../README.md.
+USD 
+$
+.
+,
+3
+
+-
+2
+2
+1
+0
+1
+0
+1
+1
+1
+0
+1
+0
+1
+1
+# EOF

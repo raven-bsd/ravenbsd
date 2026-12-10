@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S962: descriptor side of the cross-fd matrix. The descriptor conformance probe runs every S172
+# row and both controlled mutations. -cpu max qualifies the TCG entropy pool on hosts without
+# RDRAND.
+
+name = "fd-socket-descriptors"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/fd-socket/descriptors/build.sh"]
+initfs = "build/fixtures/fd-socket-descriptors/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "any"
+
+[[expect]]
+regex = 'CONFORM descriptors row=dup-offset status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=dup2-dupfd status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=append status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=open-flags status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=fd-flags status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=cloexec status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=eof status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=short-read status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=eintr status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=nonblock status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=epipe-sigpipe status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors row=fstat-identity status=PASS'
+
+[[expect]]
+regex = 'CONFORM descriptors summary passed=12 total=12 failures=0'
+
+[[expect]]
+regex = 'CONFORM descriptors done failures=0'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=descriptors begin=dup-copies-offset'
+
+[[expect]]
+regex = 'CONFORM descriptors row=dup-offset status=FAIL'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=descriptors end=dup-copies-offset failures=1'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=descriptors begin=cloexec-survives'
+
+[[expect]]
+regex = 'CONFORM descriptors row=cloexec status=FAIL'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=descriptors end=cloexec-survives failures=1'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

@@ -25,7 +25,7 @@ mod program {
 
     use raven_abi::errno::Errno;
     use raven_abi::types::clock;
-    use raven_proto_fs::{S_IFCHR, Stat};
+    use raven_proto_fs::{S_IFCHR, S_IFDIR, Stat};
     use raven_proto_tty::{self, Request, Response, decode_request, encode_response};
     use raven_ptyd::{Pairs, SignalSink};
     use raven_rt::entry;
@@ -96,6 +96,8 @@ mod program {
         /// Capture buffer mapped by the kernel for this deferred request.
         capture: usize,
         length: usize,
+        /// Which end of the pair the blocked read belongs to.
+        role: Role,
         /// `VTIME` deadline in nanoseconds; zero means wait for data only.
         vtime_ns: u64,
         start_ns: u64,
@@ -106,7 +108,13 @@ mod program {
     enum Role {
         Master,
         Slave,
+        /// The `/dev/pts` mount root: a directory, not a pair endpoint.
+        Root,
     }
+
+    /// The scheme `Stat` has no `st_rdev`; the root is a mount point, not a device, so its
+    /// inode is outside the `2N+1`/`2N+2` endpoint identity.
+    const ROOT_INO: u64 = 0;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct FileEntry {
@@ -158,6 +166,7 @@ mod program {
             token: u64,
             capture: usize,
             length: usize,
+            role: Role,
             vtime: u64,
         ) -> Result<(), Errno> {
             let Some(completer) = self.completer.clone() else {
@@ -170,6 +179,7 @@ mod program {
                     token,
                     capture,
                     length,
+                    role,
                     vtime_ns,
                     start_ns: now_ns(),
                     completer,
@@ -191,8 +201,8 @@ mod program {
             Ok(())
         }
 
-        /// Complete this pair's blocked reads from data the writer just queued.
-        fn complete_pair(&mut self, pair: u64) {
+        /// Complete this pair's blocked reads on `role` from data the writer just queued.
+        fn complete_pair(&mut self, pair: u64, role: Role) {
             let jobs = {
                 let mut map = self.deferred.lock();
                 map.remove(&pair)
@@ -207,6 +217,10 @@ mod program {
                 if job.vtime_ns != 0 {
                     has_vtime = true;
                 }
+                if job.role != role {
+                    keep.push(job);
+                    continue;
+                }
                 let Some(pty) = self.pairs.get_mut(pair) else {
                     completed.push((job, Err(Errno::EBADF)));
                     continue;
@@ -216,7 +230,12 @@ mod program {
                 // the timer cannot see it until a non-empty keep vector is reinserted.
                 let buffer =
                     unsafe { core::slice::from_raw_parts_mut(job.capture as *mut u8, job.length) };
-                match pty.read_slave(buffer) {
+                let result = match role {
+                    Role::Master => pty.read_master(buffer),
+                    Role::Slave => pty.read_slave(buffer),
+                    Role::Root => Err(Errno::EISDIR),
+                };
+                match result {
                     Ok(count) => completed.push((job, Ok(count))),
                     Err(Errno::EAGAIN) => keep.push(job),
                     Err(error) => completed.push((job, Err(error))),
@@ -235,7 +254,15 @@ mod program {
         }
 
         /// Complete every blocked read for a pair (hangup/close), leaving no capture dangling.
-        fn complete_all(&mut self, pair: u64, result: Result<usize, Errno>) {
+        ///
+        /// A master reader gets `EIO` once the slave side is gone (FreeBSD
+        /// `sys/kern/tty_pts.c:223 ptsdev_read`); a slave reader keeps the `0` EOF contract.
+        fn complete_all(
+            &mut self,
+            pair: u64,
+            master: Result<usize, Errno>,
+            slave: Result<usize, Errno>,
+        ) {
             let jobs = {
                 let mut map = self.deferred.lock();
                 map.remove(&pair)
@@ -245,6 +272,10 @@ mod program {
             };
             let has_vtime = jobs.iter().any(|job| job.vtime_ns != 0);
             for job in jobs {
+                let result = match job.role {
+                    Role::Master => master,
+                    Role::Slave | Role::Root => slave,
+                };
                 let _ = job.completer.complete(job.token, result);
             }
             if has_vtime {
@@ -299,7 +330,7 @@ mod program {
             let mut next = None;
             {
                 let mut map = jobs.lock();
-                for (_, list) in map.iter_mut() {
+                for list in map.values_mut() {
                     let mut keep = Vec::new();
                     for job in list.drain(..) {
                         if job.vtime_ns != 0 && now.saturating_sub(job.start_ns) >= job.vtime_ns {
@@ -336,30 +367,56 @@ mod program {
         ) -> HandlerResult<Opened> {
             let path = path.strip_prefix('/').unwrap_or(path);
             let (pair, role) = match path {
-                // `svcd` probes a resident scheme with the bare `pty:` path; pair 0 is the
-                // historical named pair and is safe to create for the probe.
-                "" | "master" => (0u64, Role::Master),
+                // The scheme root is the `/dev/pts` mount directory. `svcd` also probes a
+                // resident scheme with the bare `pty:` path, so the root must open cleanly.
+                "" => (0u64, Role::Root),
+                // The historical named pair 0 (`docs/pty.md`).
+                "master" => (0u64, Role::Master),
+                "slave" => (0u64, Role::Slave),
                 // `posix_openpt` opens the clone device; the server allocates the unit, then
                 // `fstat` gives the caller the pair id through the endpoint inode.
                 "ptmx" => (self.pairs.alloc(), Role::Master),
-                "slave" => (0u64, Role::Slave),
                 _ => {
-                    let (role, id) = if let Some(rest) = path.strip_prefix("master/") {
-                        (Role::Master, rest)
-                    } else if let Some(rest) = path.strip_prefix("slave/") {
-                        (Role::Slave, rest)
+                    // The `/dev/pts` namespace mount maps `/dev/pts/<N>` to `pty:<N>`; the
+                    // public slave number names the live pair's slave endpoint (the same inode
+                    // `fstat` reports, 2N+2).
+                    if let Ok(id) = path.parse::<u64>() {
+                        // Only a live pair has a `/dev/pts/<N>` node: the donor devfs installs the
+                        // slave node when the master allocates the unit (FreeBSD `pts_alloc`), so
+                        // an unallocated number is `ENOENT`, never an implicit new pair.
+                        if self.pairs.get_mut(id).is_none() {
+                            return Err(Errno::ENOENT.into());
+                        }
+                        (id, Role::Slave)
                     } else {
-                        return Err(Errno::ENOENT.into());
-                    };
-                    (id.parse::<u64>().map_err(|_| Errno::ENOENT)?, role)
+                        let (role, id) = if let Some(rest) = path.strip_prefix("master/") {
+                            (Role::Master, rest)
+                        } else if let Some(rest) = path.strip_prefix("slave/") {
+                            (Role::Slave, rest)
+                        } else {
+                            return Err(Errno::ENOENT.into());
+                        };
+                        let id = id.parse::<u64>().map_err(|_| Errno::ENOENT)?;
+                        // A named endpoint is also a live-pair node: opening `slave/<N>` for a
+                        // closed unit must not resurrect the pair (the pty-path release row
+                        // stats `/dev/pts/<N>` after the last close).
+                        if self.pairs.get_mut(id).is_none() {
+                            return Err(Errno::ENOENT.into());
+                        }
+                        (id, role)
+                    }
                 }
             };
             let readable = flags & 1 != 0;
             let writable = flags & 2 != 0;
-            if !readable && !writable {
+            if !readable && !writable && role != Role::Root {
                 return Err(Errno::EACCES.into());
             }
-            self.pairs.open(pair);
+            // The mount root owns no pair; creating pair 0 for it left `files=0 pairs=1` after
+            // the first `/dev/pts` stat (the pty-churn final row).
+            if role != Role::Root {
+                self.pairs.open(pair);
+            }
             let id = self.next;
             self.next = self.next.wrapping_add(1);
             self.files.insert(id, FileEntry { pair, role });
@@ -368,10 +425,14 @@ mod program {
 
         fn read(&mut self, file: u64, _offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
             let entry = self.file(file)?;
+            if entry.role == Role::Root {
+                return Err(Errno::EISDIR.into());
+            }
             let pty = self.pairs.get_mut(entry.pair).ok_or(Errno::EBADF)?;
             let count = match entry.role {
                 Role::Master => pty.read_master(buffer),
                 Role::Slave => pty.read_slave(buffer),
+                Role::Root => return Err(Errno::EISDIR.into()),
             }
             .map_err(HandlerError::Errno)?;
             Ok(count)
@@ -385,8 +446,31 @@ mod program {
             ctx: &Ctx,
         ) -> HandlerResult<usize> {
             let entry = self.file(file)?;
-            if entry.role == Role::Master || buffer.is_empty() {
+            if entry.role == Role::Root {
+                return Err(Errno::EISDIR.into());
+            }
+            if buffer.is_empty() {
                 return self.read(file, 0, buffer);
+            }
+            if entry.role == Role::Master {
+                {
+                    let pty = self.pairs.get_mut(entry.pair).ok_or(Errno::EBADF)?;
+                    match pty.read_master(buffer) {
+                        Ok(count) => return Ok(count),
+                        Err(Errno::EAGAIN) => {}
+                        Err(error) => return Err(HandlerError::Errno(error)),
+                    }
+                }
+                self.defer_read(
+                    entry.pair,
+                    ctx.token,
+                    buffer.as_mut_ptr() as usize,
+                    buffer.len(),
+                    Role::Master,
+                    0,
+                )
+                .map_err(HandlerError::Errno)?;
+                return Err(HandlerError::Defer(ctx.token));
             }
             let (vmin, vtime) = {
                 let pty = self.pairs.get_mut(entry.pair).ok_or(Errno::EBADF)?;
@@ -406,6 +490,7 @@ mod program {
                 ctx.token,
                 buffer.as_mut_ptr() as usize,
                 buffer.len(),
+                Role::Slave,
                 vtime,
             )
             .map_err(HandlerError::Errno)?;
@@ -414,21 +499,39 @@ mod program {
 
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
             let entry = self.file(file)?;
+            if entry.role == Role::Root {
+                return Err(Errno::EISDIR.into());
+            }
             {
                 let pty = self.pairs.get_mut(entry.pair).ok_or(Errno::EBADF)?;
                 match entry.role {
                     Role::Master => pty.write_master(buffer),
                     Role::Slave => pty.write_slave(buffer),
+                    Role::Root => return Err(Errno::EISDIR.into()),
                 }
             }
             if entry.role == Role::Master {
-                self.complete_pair(entry.pair);
+                self.complete_pair(entry.pair, Role::Slave);
+            } else {
+                self.complete_pair(entry.pair, Role::Master);
             }
             Ok(buffer.len())
         }
 
         fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
             let entry = self.file(file)?;
+            if entry.role == Role::Root {
+                // The mount root is a namespace node: a generic filesystem Sync has no
+                // persistent state to flush here and must not abort the global sync before
+                // the real filesystems (initfs/ramfs/ufs) are reached. Tty ioctls on the
+                // root still answer ENOTTY below.
+                if let Ok(control) = raven_proto_fs::CallRequest::decode(request)
+                    && control.call == raven_proto_fs::Call::Sync
+                {
+                    return Ok(0);
+                }
+                return Err(Errno::ENOTTY.into());
+            }
             let pty = self.pairs.get_mut(entry.pair).ok_or(Errno::EBADF)?;
             if request.len() < raven_proto_tty::CALL_LEN
                 || response.len() < raven_proto_tty::CALL_LEN
@@ -475,6 +578,10 @@ mod program {
                     response[..body.len()].copy_from_slice(&body);
                     Ok(body.len())
                 }
+                raven_proto_tty::OP_GET_READY => {
+                    let bits = pty.readiness(entry.role == Role::Slave);
+                    write_custom(response, raven_proto_tty::OP_GET_READY, bits, 0)
+                }
                 raven_proto_tty::OP_GET_TERMIOS | raven_proto_tty::OP_SET_TERMIOS => {
                     match raven_proto_tty::decode_termios_request(request)
                         .map_err(|_| Errno::EINVAL)?
@@ -519,15 +626,34 @@ mod program {
                 }
             };
             if hangup {
-                self.complete_all(entry.pair, Ok(0));
+                self.complete_all(entry.pair, Err(Errno::EIO), Ok(0));
             }
             result
         }
 
         fn fstat(&mut self, file: u64) -> HandlerResult<Stat> {
             let entry = self.file(file)?;
+            if entry.role == Role::Root {
+                // `/dev/pts` is the namespace mount, so its root stats as a directory. A char
+                // device here made `stat("/dev/pts")` fail `S_ISDIR` and broke the mount row.
+                return Ok(Stat {
+                    mode: S_IFDIR | 0o755,
+                    nlink: 2,
+                    ino: ROOT_INO,
+                    ..Stat::default()
+                });
+            }
+            // The slave is the session's tty node: root-owned and 0600, like a devfs pty node
+            // after `pty_setowner`. OpenSSH treats a chown/chmod `EROFS` on such a node as a
+            // read-only device and continues. The master is opened by the session owner and
+            // keeps the permissive device mode.
+            let mode = if entry.role == Role::Slave {
+                S_IFCHR | 0o600
+            } else {
+                S_IFCHR | 0o666
+            };
             Ok(Stat {
-                mode: S_IFCHR | 0o666,
+                mode,
                 nlink: 1,
                 // The donor devfs pty node has a device inode. The scheme Stat has `ino`, so
                 // report the pair/role identity that the SCM_RIGHTS exchange can compare.
@@ -540,24 +666,34 @@ mod program {
             let Some(entry) = self.files.remove(&file) else {
                 return Err(Errno::EBADF.into());
             };
+            if entry.role == Role::Root {
+                // The mount root owns no pair, so closing it must not touch the pair table.
+                return Ok(());
+            }
             // The kernel delivers CLOSE once the last duplicate of the slave is gone; from
-            // then on the master sees EOF instead of an empty read. Any deferred slave read
-            // is completed with 0 as well, so a hanging reader cannot outlive its pair.
+            // then on the master sees EIO (FreeBSD tty_pts.c:223) after any queued data. A
+            // deferred slave read is completed with 0, so a hanging reader cannot outlive its
+            // pair.
+            let last_master = entry.role == Role::Master
+                && !self
+                    .files
+                    .values()
+                    .any(|other| other.pair == entry.pair && other.role == Role::Master);
             let last_slave = entry.role == Role::Slave
                 && !self
                     .files
                     .values()
                     .any(|other| other.pair == entry.pair && other.role == Role::Slave);
-            if last_slave {
+            if last_master || last_slave {
                 if let Some(pty) = self.pairs.get_mut(entry.pair) {
                     pty.hangup();
                 }
-                self.complete_all(entry.pair, Ok(0));
+                self.complete_all(entry.pair, Err(Errno::EIO), Ok(0));
             }
             // The donor releases the pty unit when its last endpoint closes; a pair that
             // survives every close is a leak that only shows up after many SSH sessions.
             if !self.files.values().any(|other| other.pair == entry.pair) {
-                self.complete_all(entry.pair, Ok(0));
+                self.complete_all(entry.pair, Err(Errno::EIO), Ok(0));
                 self.pairs.remove(entry.pair);
                 if self.files.is_empty() {
                     let (user, system) = cpu_times();

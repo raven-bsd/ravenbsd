@@ -47,6 +47,12 @@ fn initfs_header_rejects_bad_total_size() {
 }
 
 #[test]
+fn zero_length_subrange_runs_without_a_mapping() {
+    let result = with_initfs_subrange(0, 0, prot::READ, |bytes| bytes.len());
+    assert_eq!(result, Ok(0));
+}
+
+#[test]
 fn initfs_size_must_fit_the_fixed_window() {
     let window = USER_END - INITFS_WINDOW;
     assert_eq!(validate_initfs_size(window as u64), Ok(window));
@@ -106,4 +112,35 @@ fn transfer_validation_accepts_real_arguments() {
 fn handle_return_maps_errno_and_values() {
     assert_eq!(handle_from_ret(Errno::EPERM.to_ret()), Err(Errno::EPERM));
     assert_eq!(handle_from_ret(7), Ok(Handle(7)));
+}
+
+#[test]
+fn dma_sync_accepts_the_three_contract_operations() {
+    assert_eq!(
+        dma_sync_operation(raven_abi::syscall::DMA_SYNC_TO_DEVICE),
+        Ok(())
+    );
+    assert_eq!(
+        dma_sync_operation(raven_abi::syscall::DMA_SYNC_FROM_DEVICE),
+        Ok(())
+    );
+    assert_eq!(
+        dma_sync_operation(raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL),
+        Ok(())
+    );
+}
+
+#[test]
+fn dma_sync_rejects_an_unknown_operation_before_the_syscall() {
+    assert_eq!(dma_sync_operation(0), Err(Errno::EOPNOTSUPP));
+    assert_eq!(dma_sync_operation(4), Err(Errno::EOPNOTSUPP));
+}
+
+#[test]
+fn dma_flags_match_the_contract_c22_values() {
+    assert_eq!(DMA_FLAG_NON_CACHEABLE, 1);
+    assert_eq!(DMA_FLAG_REQUIRE_ISOLATED, 2);
+    assert_eq!(DMA_INFO_UNPROTECTED, 1);
+    assert_eq!(DMA_INFO_ISOLATED, 2);
+    assert_eq!(DMA_INFO_SYNC_REQUIRED, 8);
 }

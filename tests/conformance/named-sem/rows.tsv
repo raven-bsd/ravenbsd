@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S964 named-semaphore rows: name <TAB> requirement <TAB> gate.
+create	S964-R01	1
+post	S964-R02	1
+wait	S964-R02	1
+reopen	S964-R01	1
+unlink	S964-R01	1
+excl	S964-R02	1
+name	S964-R02	1
+second-process	S964-R03	1
+second-process-unlink	S964-R03	1
+permission	S964-R01	1

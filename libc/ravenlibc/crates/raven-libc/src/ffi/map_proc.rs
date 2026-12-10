@@ -45,19 +45,20 @@ pub(crate) fn fork<B: ProcBackend>(backend: &B) -> Result<i32, ProcErrno> {
 }
 
 /// The `exec` request and its result (the call never returns on success).
+///
+/// `fd` is the native image handle resolved from an `fexecve` descriptor, not a public fd
+/// number.
 pub(crate) fn exec<B: ProcBackend>(
     backend: &B,
     cwd: &[u8],
     path: &[u8],
     argv: &[alloc::vec::Vec<u8>],
     envp: &[alloc::vec::Vec<u8>],
-    fd: Option<i32>,
+    fd: Option<u32>,
 ) -> ProcErrno {
     backend.exec(&ExecRequest {
         exec_flags: 0,
-        fd_handle: fd
-            .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or(u32::MAX),
+        fd_handle: fd.unwrap_or(u32::MAX),
         path: path.to_vec(),
         cwd: cwd.to_vec(),
         argv: argv.to_vec(),
@@ -183,14 +184,17 @@ pub(crate) fn sched_bounds(policy: c_int) -> Result<(c_int, c_int), ProcErrno> {
     }
 }
 
-/// Report every CPU of the single-CPU system: CPU 0.
-pub(crate) fn fill_affinity(set: &mut [u8]) -> Result<(), ProcErrno> {
+/// Fill `set` with the first `cpus` CPU ids, bounded by the caller's set size.
+pub(crate) fn fill_affinity(set: &mut [u8], cpus: u32) -> Result<(), ProcErrno> {
     if set.len() < core::mem::size_of::<u64>() {
         return Err(EINVAL);
     }
     set.fill(0);
-    if let Some(first) = set.first_mut() {
-        *first = 1;
+    let bits = set.len().saturating_mul(8);
+    for cpu in 0..(cpus as usize).min(bits) {
+        if let Some(byte) = set.get_mut(cpu / 8) {
+            *byte |= 1u8 << (cpu % 8);
+        }
     }
     Ok(())
 }
@@ -260,6 +264,11 @@ pub(crate) fn nice<B: ProcBackend>(backend: &B, increment: c_int) -> Result<c_in
 /// `getlogin`: the backend's login name.
 pub(crate) fn login<B: ProcBackend>(backend: &B) -> Result<alloc::vec::Vec<u8>, ProcErrno> {
     backend.login(None)
+}
+
+/// `setlogin`: hand the login name to the backend.
+pub(crate) fn setlogin<B: ProcBackend>(backend: &B, name: &[u8]) -> Result<(), ProcErrno> {
+    backend.login(Some(name)).map(|_| ())
 }
 
 /// The one `struct tms` shape (four `clock_t`, i.e. four `i64`).

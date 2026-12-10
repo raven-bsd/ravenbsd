@@ -3,13 +3,18 @@
 
 # K97/K97c: the dynamic userland gate. The pre step builds the selected profile's initfs and
 # asserts the staged /bin programs carry PT_INTERP /libexec/ld-elf.so.1 and DT_NEEDED libc.so.1
-# while /init and /sbin stay static. The boot then starts the dynamic /bin/rsh service and
-# requires its `rsh: ready` line, which can only print after the loader has entered its main.
+# while /init and /sbin stay static. The boot then starts the dynamic /bin/rsh service, requires
+# its `rsh: ready` line (which can only print after the loader has entered its main), and runs
+# the dynamic /bin/uname from the login shell through the native spawn path.
 #
 # `--arch aarch64` overrides the case arch and boots the same profile on the harness's generic
 # `virt,gic-version=2` machine (the Pi 4 disk image cannot be booted by this harness: QEMU 6.2
 # has no `raspi4b` machine). The pre step selects `pi4-release` for aarch64 and verifies the
 # real Pi 4 binary staging separately; see tickets/kevin/reports/K97c.md.
+#
+# `-cpu max` supplies a qualified boot entropy source on both arches: RDRAND on x86-64 TCG and
+# FEAT_RNG (RNDR) on the aarch64 `virt` model, matching `aslr` and `random-aslr-aarch64`. The
+# kernel refuses service spawns from the weak-jitter pool, so without it svcd never comes up.
 
 name = "dynamic-userland"
 arch = "x86_64"
@@ -17,7 +22,7 @@ profile = "shell-test"
 timeout_secs = 900
 pre = ["sh tests/fixtures/dynamic-userland/check.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
@@ -30,11 +35,110 @@ regex = '^rsh: ready$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|relocation failed|undefined symbol|rsh: .*command not found'
+regex = '(?i)panic|EXCEPTION|relocation failed|undefined symbol|command not found'
 
 [[step]]
 wait = '^raven# $'
 timeout_secs = 600
+
+[[step]]
+send = "/bin/uname -a\n"
+delay_ms = 100
+
+[[step]]
+wait = '^RavenBSD \S+ 0\.1 RavenBSD 0\.1 \(\S+\) #\d+: .+ (x86_64|aarch64)$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+# S903: every remaining shell tool is a dynamic PIE. Run one representative command per tool
+# family from the login shell; `--selftest` exercises the clock, hostname, timer and service
+# table through the loader-backed image and prints an exact marker.
+[[step]]
+send = "/bin/date --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^date: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/hostname --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^hostname: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/sleep --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^sleep: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/ps --selftest\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ps: selftest ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/svcctl list\n"
+delay_ms = 100
+
+[[step]]
+wait = '^rsh running [0-9]+$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/ed --help\n"
+delay_ms = 100
+
+[[step]]
+wait = '^usage: ed \[-s\] \[file\]$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "grep name /etc/services.d/rsh.toml\n"
+delay_ms = 100
+
+[[step]]
+wait = '^name = "rsh"$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
 
 [[step]]
 send = "exit 0\n"

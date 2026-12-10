@@ -63,10 +63,38 @@ fn format_float(s: *mut c_char, n: usize, format: *const c_char, value: f64) -> 
     }
 }
 
+/// `strfromf` body: the soft-float `f32` argument arrives in `ecx`.
+///
+/// # Safety
+/// As `strfromd`.
+unsafe fn format_float32(s: *mut c_char, n: usize, format: *const c_char, value: f32) -> c_int {
+    // SAFETY: the caller's buffer and format contract.
+    unsafe { format_float(s, n, format, f64::from(value)) }
+}
+
 /// `strfromd`: format one `double` into a bounded buffer.
 ///
 /// # Safety
 /// `s` has `n` writable bytes; `format` is NUL-terminated.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strfromd() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "movq rcx, xmm0",
+        "call {f}",
+        "add rsp, 8",
+        "ret",
+        f = sym format_float,
+    )
+}
+
+/// `strfromd`: format one `double` into a bounded buffer.
+///
+/// # Safety
+/// `s` has `n` writable bytes; `format` is NUL-terminated.
+#[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strfromd(
     s: *mut c_char,
@@ -81,6 +109,25 @@ pub unsafe extern "C" fn strfromd(
 ///
 /// # Safety
 /// As `strfromd`.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn strfromf() -> ! {
+    core::arch::naked_asm!(
+        "sub rsp, 8",
+        "movd ecx, xmm0",
+        "call {f}",
+        "add rsp, 8",
+        "ret",
+        f = sym format_float32,
+    )
+}
+
+/// `strfromf`: format one `float` into a bounded buffer.
+///
+/// # Safety
+/// As `strfromd`.
+#[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strfromf(
     s: *mut c_char,

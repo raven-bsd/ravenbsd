@@ -228,6 +228,8 @@ impl PiPlatform {
         rng: MmioRegion,
     ) -> Result<Self, Errno> {
         let mut rng = Rng200::new(MmioRegisters { region: rng });
+        // S790-R02: the early kernel seeds from this window and then stops the RBG before the
+        // scheduler starts; this init is the single-owner handoff point for `platd`.
         rng.init()?;
         Ok(Self {
             mailbox: HardwareMailbox::new(mailbox, mailbox_buffer),

@@ -9,7 +9,7 @@
 
 use raven_libc_elf::{Arch, ObjId, ObjView};
 
-use crate::loadobj::{LoadError, LoadedObject, Loader, MAX_DEPS, Name};
+use crate::loadobj::{LoadError, LoadedObject, Loader, MAX_DAGS, MAX_DEPS, Name};
 use crate::mapper::{Mapped, Platform};
 
 /// The start-up inputs.
@@ -40,6 +40,29 @@ pub struct StartResult {
     pub entry: usize,
     /// The exit function address (zero when none).
     pub exit_proc: usize,
+}
+
+/// The secure-exec trust decision from the kernel's start-stack metadata.
+///
+/// NetBSD `libexec/ld.elf_so/rtld.c` (`_rtld_trust`) trusts a process only when its real and
+/// effective ids match. Raven's spawner publishes the kernel's setuid decision as `AT_SECURE`;
+/// when it is present it is authoritative. Without it, the ids the kernel published decide, and
+/// a stack that publishes neither is untrusted rather than trusted by accident.
+#[must_use]
+pub fn trust_from_aux(
+    secure: Option<bool>,
+    uid: Option<u32>,
+    euid: Option<u32>,
+    gid: Option<u32>,
+    egid: Option<u32>,
+) -> bool {
+    match secure {
+        Some(secure) => !secure,
+        None => match (uid, euid, gid, egid) {
+            (Some(uid), Some(euid), Some(gid), Some(egid)) => uid == euid && gid == egid,
+            _ => false,
+        },
+    }
 }
 
 /// Run the host-testable start-up steps.
@@ -100,6 +123,9 @@ pub fn rtld_main<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::Rel
     // STEP 7: preload the trusted objects before the main dependency closure.
     loader.load_preload_objects()?;
     // STEP 8: the breadth-first `DT_NEEDED` closure; keep the preload roots in the scope.
+    if let Some(object) = loader.object_mut(main) {
+        object.main = true;
+    }
     loader.scope.main = main;
     loader.load_needed_objects(main)?;
     // STEP 9: version verification is C52's lookup/version path.
@@ -158,6 +184,9 @@ pub fn register_main<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf:
     name: &[u8],
 ) -> Result<ObjId, LoadError> {
     let id = register_object(loader, phdr, phnum, name)?;
+    if let Some(object) = loader.object_mut(id) {
+        object.main = true;
+    }
     loader.scope.main = id;
     Ok(id)
 }
@@ -214,6 +243,8 @@ fn register_object<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::R
         name_count: 0,
         deps: [ObjId(u32::MAX); MAX_DEPS],
         dep_count: 0,
+        dldags: [ObjId(u32::MAX); MAX_DAGS],
+        dldag_count: 0,
         refcount: 0,
         nodelete: false,
         tls_offset: 0,
@@ -222,7 +253,10 @@ fn register_object<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::R
         relocated: false,
         ifunc_done: false,
         fini_done: false,
+        init_done: false,
+        holdcount: 0,
         dl_open: false,
+        main: false,
     };
     // `dl_iterate_phdr` reports the main program with an empty `dlpi_name`; the path is an
     // alias used by diagnostics.
@@ -278,6 +312,24 @@ pub fn split_paths<'a>(value: &'a [u8], out: &'a mut [Name]) -> usize {
     }
     count
 }
+
+// The envp reader is raw-pointer code, so it lives in `src/raw/` (the DR-39 allow-listed
+// directory). It is declared here, not in `raw/mod.rs`, because the start-stack reader is
+// host-testable and `raw` itself is target-only.
+#[path = "raw/env.rs"]
+mod env;
+
+/// The maximum number of environment entries scanned at start-up.
+pub use env::MAX_ENV_ENTRIES;
+/// The maximum length of one environment string scanned at start-up.
+pub use env::MAX_ENV_STRING;
+
+/// Find `<name>=<value>` in a NUL-terminated environment pointer array.
+///
+/// FreeBSD `rtld-elf/rtld.c` scans the start-stack environment for `LD_LIBRARY_PATH` and
+/// `LD_PRELOAD` before the dependency closure; this is the bounded value reader it needs.
+/// The unsafe reader lives in `raw/env.rs`, the crate's audited raw-pointer module.
+pub use env::env_value;
 
 /// The parsed direct-execution command line (`ld-elf.so.1 prog args`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

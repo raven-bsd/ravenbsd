@@ -12,12 +12,13 @@
 
 __BEGIN_DECLS
 
-char *gettext(const char *);
-char *dgettext(const char *, const char *);
-char *dcgettext(const char *, const char *, int);
-char *ngettext(const char *, const char *, unsigned long int);
-char *dngettext(const char *, const char *, const char *, unsigned long int);
-char *dcngettext(const char *, const char *, const char *, unsigned long int, int);
+char *gettext(const char *) __format_arg(1);
+char *dgettext(const char *, const char *) __format_arg(2);
+char *dcgettext(const char *, const char *, int) __format_arg(2);
+char *ngettext(const char *, const char *, unsigned long int) __format_arg(1);
+char *dngettext(const char *, const char *, const char *, unsigned long int) __format_arg(2);
+char *dcngettext(const char *, const char *, const char *, unsigned long int, int)
+    __format_arg(2);
 char *textdomain(const char *);
 char *bindtextdomain(const char *, const char *);
 char *bind_textdomain_codeset(const char *, const char *);

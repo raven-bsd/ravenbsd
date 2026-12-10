@@ -39,6 +39,34 @@ const IA32_GS_BASE: u32 = 0xC000_0101;
 #[cfg(target_arch = "x86_64")]
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
+/// Page-table root currently installed in CR3 on each CPU.
+///
+/// FreeBSD keeps the equivalent set in `pmap_invalidate_cpu_mask(pmap)` (`pm_active`): only the
+/// CPUs whose CR3 names the changed root can hold a translation of it. The TLB shootdown copies
+/// this set before sending, and a CPU that switches CR3 later drops its old non-global entries in
+/// the `mov cr3` itself, so it cannot resurrect a stale translation.
+#[cfg(target_arch = "x86_64")]
+static PUBLISHED_ROOT: [core::sync::atomic::AtomicU64; crate::sched::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::sched::smp::MAX_CPUS];
+
+/// Publish the page-table root this CPU is about to run.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn publish_user_root(root: u64) {
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    if let Some(slot) = PUBLISHED_ROOT.get(cpu) {
+        slot.store(root & !0xfff, Ordering::Release);
+    }
+}
+
+/// The page-table root published by `cpu`, or 0 when none is known.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn published_user_root(cpu: usize) -> u64 {
+    PUBLISHED_ROOT
+        .get(cpu)
+        .map(|slot| slot.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
 #[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
     r#"
@@ -178,6 +206,7 @@ pub fn prepare_stack(top: u64) -> Result<u64, Errno> {
 }
 
 /// Account the user-mode interval that ends now, then clear the entry stamp.
+#[cfg(target_arch = "x86_64")]
 fn account_user_time(thread: &Thread) {
     if !thread.user {
         return;
@@ -192,6 +221,7 @@ fn account_user_time(thread: &Thread) {
 }
 
 /// Start a user-mode interval when the thread is about to run in ring 3.
+#[cfg(target_arch = "x86_64")]
 fn start_user_time(thread: &Thread) {
     if thread.user {
         thread
@@ -204,11 +234,6 @@ fn start_user_time(thread: &Thread) {
 #[cfg(target_arch = "x86_64")]
 fn thread_in_syscall(thread: &Thread) -> bool {
     thread.user && thread.fpu_saved.load(Ordering::Acquire)
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-fn thread_in_syscall(_thread: &Thread) -> bool {
-    false
 }
 
 /// Switch from `from` to `to`.
@@ -247,6 +272,9 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     if current != to.cr3 {
         write_cr3(to.cr3);
     }
+    // The published root follows the installed CR3 even when it did not change: the TLB
+    // shootdown targets only CPUs whose root matches the changed address space.
+    publish_user_root(to.cr3);
 
     // Install the incoming user thread's TLS base. Kernel threads always get
     // zero, so a stale user FS base never leaks into kernel execution.
@@ -301,14 +329,10 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     }
     let current = read_cr3();
     if current != to.cr3 {
-        // User pages carry `nG`; a fixed per-process ASID avoids a full flush on every switch.
-        // Kernel threads use ASID 0 with the empty TTBR0 root.
-        let asid = if to.user {
-            u16::try_from(to.process.id).unwrap_or(0) & 0xff
-        } else {
-            0
-        };
-        crate::arch::mmu::switch_ttbr0(to.cr3, asid);
+        // User pages carry `nG`; the ASID is generation-owned by the address-space root, so the
+        // switch resolves it instead of deriving it from the process id. Kernel threads use
+        // ASID 0 with the empty TTBR0 root.
+        crate::arch::mmu::switch_ttbr0(to.cr3, 0);
     }
     crate::arch::percpu::set_current_thread(to as *const Thread as u64);
 
@@ -653,29 +677,37 @@ pub extern "C" fn sched_syscall_enter(frame: *const crate::arch::x86_64::trapfra
         crate::sched::smp::percpu::note_user_flags(flags);
         crate::sched::smp::percpu::note_syscall_number(number);
     }
-    let Some(thread) = crate::sched::current_thread() else {
+    // The per-CPU shortcut borrows the current thread for this call: no CPU slot lock and no
+    // owning `Arc` clone on the syscall entry path. The borrow ends before interrupts are opened
+    // below, so it never spans a point where this thread could be switched out.
+    let Some(user) = crate::sched::with_current_thread(|thread| {
+        if !thread.user {
+            return false;
+        }
+        if !frame.is_null() {
+            // SAFETY: the syscall stub passes its live trap frame in `rdi`; this call owns it.
+            let number = unsafe { (*frame).rax };
+            // SAFETY: `frame` is the live trap frame the syscall stub passed in `rdi`; the
+            // enclosing `!frame.is_null()` check proves it is non-null, and the stub keeps the
+            // frame alive for the duration of this call.
+            let pc = unsafe { (*frame).rip };
+            thread.process.last_syscall.store(number, Ordering::Relaxed);
+            thread.process.last_pc.store(pc, Ordering::Relaxed);
+            thread.process.in_syscall.fetch_add(1, Ordering::Relaxed);
+        }
+        account_user_time(thread);
+        if !thread.fpu_saved.swap(true, Ordering::AcqRel) {
+            // SAFETY: the syscall entry path owns the CPU and the thread is current.
+            unsafe {
+                fpu::save(thread.fpu_area_ptr());
+            }
+        }
+        true
+    }) else {
         return;
     };
-    if !thread.user {
+    if !user {
         return;
-    }
-    if !frame.is_null() {
-        // SAFETY: the syscall stub passes its live trap frame in `rdi`; this call owns it.
-        let number = unsafe { (*frame).rax };
-        // SAFETY: `frame` is the live trap frame the syscall stub passed in `rdi`; the
-        // enclosing `!frame.is_null()` check proves it is non-null, and the stub keeps the
-        // frame alive for the duration of this call.
-        let pc = unsafe { (*frame).rip };
-        thread.process.last_syscall.store(number, Ordering::Relaxed);
-        thread.process.last_pc.store(pc, Ordering::Relaxed);
-        thread.process.in_syscall.fetch_add(1, Ordering::Relaxed);
-    }
-    account_user_time(&thread);
-    if !thread.fpu_saved.swap(true, Ordering::AcqRel) {
-        // SAFETY: the syscall entry path owns the CPU and the thread is current.
-        unsafe {
-            fpu::save(thread.fpu_area_ptr());
-        }
     }
     // syscall entry masks IF. The memory, scheme IPC and futex syscalls can be long; keep only
     // those interruptible so a target CPU can take an SMP TLB IPI while the other syscall paths
@@ -724,25 +756,24 @@ pub extern "C" fn sched_syscall_exit() {
     // Keep the swapgs/sysretq return path non-interruptible: after swapgs the GS pair is in the
     // user state and a kernel-mode interrupt would read the wrong per-CPU block.
     ap_start::disable_local_interrupts();
-    let Some(thread) = crate::sched::current_thread() else {
-        return;
-    };
-    if !thread.user {
-        return;
-    }
-    let _ = thread
-        .process
-        .in_syscall
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-            Some(value.saturating_sub(1))
-        });
-    if thread.fpu_saved.swap(false, Ordering::AcqRel) {
-        // SAFETY: the syscall return path owns the CPU and the thread is current.
-        unsafe {
-            fpu::restore(thread.fpu_area_const_ptr());
+    // Same per-CPU borrow as the entry path: no slot lock, no `Arc` clone. Interrupts stay
+    // masked until `sysretq`, so the thread cannot switch while the closure uses it.
+    crate::sched::with_current_thread(|thread| {
+        if thread.user {
+            let _ = thread.process.in_syscall.fetch_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |value| Some(value.saturating_sub(1)),
+            );
+            if thread.fpu_saved.swap(false, Ordering::AcqRel) {
+                // SAFETY: the syscall return path owns the CPU and the thread is current.
+                unsafe {
+                    fpu::restore(thread.fpu_area_const_ptr());
+                }
+            }
+            start_user_time(thread);
         }
-    }
-    start_user_time(&thread);
+    });
 }
 
 /// Read the current stack pointer.

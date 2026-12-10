@@ -378,6 +378,62 @@ fn a_notfound_action_without_a_previous_source_is_ignored() {
 }
 
 #[test]
+fn policy_for_a_missing_database_is_the_builtin_default() {
+    let nss = Nsswitch::parse(b"hosts: dns\n");
+    let entries: Vec<_> = nss.policy(Database::Passwd).iter().collect();
+    assert_eq!(entries, vec![entry(Source::Files, false)]);
+}
+
+#[test]
+fn policy_keeps_the_configured_source_order() {
+    let nss = Nsswitch::parse(b"hosts: dns files\n");
+    let entries: Vec<_> = nss.policy(Database::Hosts).iter().collect();
+    assert_eq!(
+        entries,
+        vec![entry(Source::Dns, false), entry(Source::Files, false)]
+    );
+}
+
+#[test]
+fn policy_secure_mode_never_calls_a_source_outside_the_database_map() {
+    let nss = Nsswitch::parse(b"passwd: dns files\n");
+    let list = nss.policy(Database::Passwd);
+    let mut calls = Vec::new();
+    let status = dispatch(&list, |source| {
+        calls.push(source);
+        Status::Success
+    });
+    assert_eq!(status, Status::Success);
+    assert_eq!(calls, vec![Source::Files]);
+}
+
+#[test]
+fn policy_dispatch_continues_on_a_continue_action() {
+    let nss = Nsswitch::parse(b"hosts: files dns\n");
+    let list = nss.policy(Database::Hosts);
+    let mut calls = Vec::new();
+    let status = dispatch(&list, |source| {
+        calls.push(source);
+        Status::NotFound
+    });
+    assert_eq!(status, Status::Unavail);
+    assert_eq!(calls, vec![Source::Files, Source::Dns]);
+}
+
+#[test]
+fn policy_dispatch_stops_on_a_return_action() {
+    let nss = Nsswitch::parse(b"hosts: files [NOTFOUND=return] dns\n");
+    let list = nss.policy(Database::Hosts);
+    let mut calls = Vec::new();
+    let status = dispatch(&list, |source| {
+        calls.push(source);
+        Status::NotFound
+    });
+    assert_eq!(status, Status::NotFound);
+    assert_eq!(calls, vec![Source::Files]);
+}
+
+#[test]
 fn a_hosts_dns_files_order_parses() {
     let nss = Nsswitch::parse(b"hosts: dns files\n");
     let entries: Vec<_> = nss.sources(Database::Hosts).iter().collect();

@@ -113,9 +113,15 @@ fn supplementary_groups_drop_the_primary() {
 }
 
 #[test]
-fn commands_are_passed_with_c() {
+fn commands_are_passed_with_c_after_the_shell_argv0() {
     let options = parse_args(["-c", "echo hello", "root"]).expect("parse");
-    assert_eq!(shell_arguments(&options), vec!["-c", "echo hello"]);
+    assert_eq!(
+        shell_arguments("/bin/brush", &options),
+        vec!["/bin/brush", "-c", "echo hello"]
+    );
     let interactive = parse_args([]).expect("interactive");
-    assert!(shell_arguments(&interactive).is_empty());
+    assert_eq!(
+        shell_arguments("/bin/brush", &interactive),
+        vec!["/bin/brush"]
+    );
 }

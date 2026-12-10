@@ -20,22 +20,8 @@ use raven_libc_tls::tcb;
 use crate::critical::SigThreadState;
 #[cfg(not(target_os = "none"))]
 use crate::errors::ENOSYS_ERR;
-
-/// `SIG_SETUP(entry, ctx_offset, flags) -> 0` (committed raw 0x80).
 #[cfg(target_os = "none")]
-const SIG_SETUP: usize = 0x80;
-/// `THREAD_KICK(thread, bits) -> 0` (committed raw 0x81).
-#[cfg(target_os = "none")]
-const THREAD_KICK: usize = 0x81;
-/// `PROC_SIGRECV_EX(out, flags, deliverable) -> signo` (six-word output).
-#[cfg(target_os = "none")]
-const PROC_SIGRECV_EX: usize = 0x85;
-/// `PROC_SIGQUEUE(target, signo, value) -> 0`.
-#[cfg(target_os = "none")]
-const PROC_SIGQUEUE: usize = 0x86;
-/// `PROC_SIGRECV_EX` flag: select only signals whose bit is in the deliverable mask.
-#[cfg(target_os = "none")]
-const SIGRECV_DELIVERABLE: u32 = 2;
+use raven_abi::syscall::{PROC_SIGQUEUE, PROC_SIGRECV_DELIVERABLE, PROC_SIGRECV_EX, THREAD_KICK};
 
 /// Receive one queued process signal, selecting only a deliverable one.
 ///
@@ -50,7 +36,7 @@ pub fn proc_sigrecv_ex(words: &mut [u64; 6], deliverable: u64) -> Result<i32, Er
         raven_libc_sys::arch::syscall3(
             PROC_SIGRECV_EX,
             words.as_mut_ptr() as usize,
-            (raven_libc_sys::signal::WNOHANG | SIGRECV_DELIVERABLE) as usize,
+            (raven_libc_sys::signal::WNOHANG | PROC_SIGRECV_DELIVERABLE) as usize,
             deliverable as usize,
         )
     };
@@ -81,13 +67,6 @@ mod context_riscv64_handler;
 mod context_x86_64;
 
 #[cfg(target_arch = "aarch64")]
-mod entry_aarch64;
-#[cfg(target_arch = "riscv64")]
-mod entry_riscv64;
-#[cfg(target_arch = "x86_64")]
-mod entry_x86_64;
-
-#[cfg(target_arch = "aarch64")]
 mod setjmp_aarch64;
 #[cfg(target_arch = "riscv64")]
 mod setjmp_riscv64;
@@ -116,7 +95,7 @@ pub const JMP_SS_MASK_PTR: usize = 280;
 /// constant is the host/fixture default.
 pub const SIG_CTX_AREA_OFFSET: usize = 4096;
 /// `SIG_SETUP` flag: the second argument is an absolute address (K443).
-pub const SIG_SETUP_ABS: u32 = 2;
+pub use raven_abi::signal::SIG_SETUP_ABS;
 /// The ABI page size used for a dedicated context window.
 const CONTEXT_PAGE: usize = 4096;
 
@@ -383,6 +362,17 @@ pub fn set_ctx_area(tp: usize, address: usize) {
     with_state(tp, |state| state.set_ctx_area(address));
 }
 
+/// Reset the per-thread signal delivery state for a fork child.
+///
+/// C19 has no user entry to re-register; the child keeps the inherited mask and the process-wide
+/// kernel dispositions, while the thread-directed pending and deferred records are cleared. The
+/// return value stays `false` for the caller that historically re-registered an entry.
+pub fn reset_after_fork(tp: usize) -> bool {
+    with_state(tp, |state| state.reset_for_fork());
+    pending_store(tp, 0);
+    false
+}
+
 /// COPY-IN: copy the kernel area into a `ucontext_t`.
 pub fn copy_ctx_in(tp: usize, context: &mut UcontextT) {
     let source = ctx_area(tp) as *const u8;
@@ -559,12 +549,8 @@ unsafe extern "C" {
         arg2: usize,
         arg3: usize,
     ) -> usize;
-    fn __rl_sigreturn_stub() -> !;
-    fn __raven_sigentry();
     fn __rl_start_context();
     fn __rl_current_sp() -> usize;
-    /// The function pointer the `__raven_sigentry` stub calls.
-    static __rl_entry_fn: AtomicUsize;
 }
 
 /// Save the callee-saved context into `buffer`.
@@ -640,55 +626,6 @@ pub fn call_handler(stack: usize, handler: usize, arg1: usize, arg2: usize, arg3
     // SAFETY: `stack` is either the application's alternate stack (with room) or the interrupted
     // stack below its live frame; `handler` is the application function address.
     unsafe { __rl_call_handler(stack, handler, arg1, arg2, arg3) }
-}
-
-/// `SIGRETURN` (syscall 0x82, PROPOSED PG-7).
-pub fn sigreturn() -> ! {
-    // SAFETY: the kernel contract restores the context area and never returns here.
-    unsafe { __rl_sigreturn_stub() }
-}
-
-/// Set the C-ABI function the `__raven_sigentry` stub calls (the shell's entry body).
-pub fn set_entry_function(function: usize) {
-    // SAFETY: the cell is defined by the linked asm object with the same type.
-    unsafe { __rl_entry_fn.store(function, Ordering::Release) };
-}
-
-/// The registered entry function address (0 until the shell installs it).
-#[must_use]
-pub fn entry_function() -> usize {
-    // SAFETY: as `set_entry_function`; the load is atomic.
-    unsafe { __rl_entry_fn.load(Ordering::Acquire) }
-}
-
-/// The address of the assembly entry stub the kernel resumes at.
-#[must_use]
-pub fn sigentry_address() -> usize {
-    __raven_sigentry as *const () as usize
-}
-
-/// Register the entry and the TLS context offset for the calling thread.
-///
-/// # Errors
-///
-/// The kernel's `EINVAL` (bad offset/flags) or `EFAULT` (entry not executable).
-pub fn sig_setup(entry: usize, ctx_area_offset: usize, flags: u32) -> Result<(), Errno> {
-    #[cfg(target_os = "none")]
-    {
-        // SAFETY: SIG_SETUP takes three scalar words; the kernel validates the executable entry
-        // and the context window before storing either.
-        let result = unsafe {
-            raven_libc_sys::arch::syscall3(SIG_SETUP, entry, ctx_area_offset, flags as usize)
-        };
-        raven_libc_sys::errno::ret(result)
-            .map(|_| ())
-            .map_err(|error| Errno(error.0))
-    }
-    #[cfg(not(target_os = "none"))]
-    {
-        let _ = (entry, ctx_area_offset, flags);
-        Err(ENOSYS_ERR)
-    }
 }
 
 /// Set the calling thread's sticky kick word and wake an interruptible wait.

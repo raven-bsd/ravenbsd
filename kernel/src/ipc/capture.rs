@@ -14,21 +14,47 @@
 //! live kernel-owned memory. Server death releases the frames after the client has been woken.
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::prot;
-use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
+use raven_rmm::{MapError, PageFlags, PageList, PhysAddr, VirtAddr};
 
 use crate::memory::frame;
-use crate::memory::uspace::capture_window;
+use crate::memory::uspace::{capture_window, trace_s928};
 use crate::process::Process;
 
 use super::protocol::MAX_TRANSFER;
 
 /// Page size.
 const PAGE: u64 = 4096;
+
+/// Direction of a cross-process capture relative to the server.
+///
+/// The kernel copies only the client bytes the protocol operation actually transfers: an input
+/// capture starts from the requested client range, an output capture starts zeroed and a
+/// bidirectional capture starts from the range and copies the validated result back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// The server only reads the client's bytes (`WRITE` request, `CALL` request).
+    Input,
+    /// The server only writes the client's buffer (`READ`, `FSTAT`, `CALL` response).
+    Output,
+    /// The server reads the initial range and writes a result (`InOut`).
+    InOut,
+}
+
+impl Direction {
+    /// True when the client's requested range is copied into the capture at create.
+    const fn copies_in(self) -> bool {
+        matches!(self, Self::Input | Self::InOut)
+    }
+
+    /// True when the server's validated result is copied back to the client.
+    const fn copies_back(self) -> bool {
+        matches!(self, Self::Output | Self::InOut)
+    }
+}
 
 /// Kernel-owned capture frames currently in use (debug leak probe).
 static CAPTURE_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -45,6 +71,12 @@ pub fn frames_in_use() -> u64 {
 
 /// Pages in one capture-window slot.
 const SLOT_PAGES: usize = (capture_window::SLOT_SIZE / PAGE) as usize;
+/// Frames requested per allocator lock in one capture batch.
+///
+/// The heap uses the same bounded batch size. A capture is at most one window slot (1024 pages),
+/// so a large capture takes 16 lock windows, never one per page; each batch is zeroed after the
+/// allocator lock is released.
+const CAPTURE_BATCH_FRAMES: usize = 64;
 /// 64-bit words in one slot's page bitmap.
 const SLOT_WORDS: usize = SLOT_PAGES.div_ceil(64);
 
@@ -270,35 +302,71 @@ impl Default for CaptureSlots {
 
 /// Kernel-owned frames for one capture.
 struct OwnedFrames {
-    frames: Vec<u64>,
+    frames: PageList,
 }
 
 impl OwnedFrames {
     /// Empty set (same-process captures).
     const fn empty() -> Self {
-        Self { frames: Vec::new() }
+        Self {
+            frames: PageList::new(),
+        }
     }
 
-    /// Allocate `pages` zeroed frames. On failure the partial set is released by `Drop`.
+    /// Allocate `pages` zeroed frames in bounded batches. On failure the partial set is
+    /// released by `Drop`.
     fn allocate(pages: u64) -> Result<Self, Errno> {
         let count = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
         let mut owned = Self {
-            frames: Vec::with_capacity(count),
+            frames: PageList::with_capacity(count),
         };
-        let mut page = 0u64;
-        while page < pages {
-            let Some(physical) = frame::alloc_zeroed_frame() else {
+        let mut batch = [frame::PhysAddr(0); CAPTURE_BATCH_FRAMES];
+        let mut remaining = count;
+        let mut batches = 0usize;
+        while remaining > 0 {
+            let take = remaining.min(CAPTURE_BATCH_FRAMES);
+            let Some(slot) = batch.get_mut(..take) else {
                 return Err(Errno::ENOMEM);
             };
-            owned.frames.push(physical.0);
-            CAPTURE_FRAMES.fetch_add(1, Ordering::AcqRel);
-            page = page.saturating_add(1);
+            let allocated = frame::alloc_zeroed_batch(slot);
+            for physical in slot.iter().take(allocated) {
+                owned.frames.push(PhysAddr(physical.0));
+                CAPTURE_FRAMES.fetch_add(1, Ordering::AcqRel);
+            }
+            batches = batches.saturating_add(1);
+            if allocated != take {
+                if trace_s896() {
+                    crate::kprintln!(
+                        "s896: alloc pages={} batches={} frames={} ok=false",
+                        pages,
+                        batches,
+                        allocated
+                    );
+                }
+                return Err(Errno::ENOMEM);
+            }
+            remaining = remaining.saturating_sub(allocated);
+        }
+        if trace_s896() {
+            crate::kprintln!(
+                "s896: alloc pages={} batches={} frames={} ok=true",
+                pages,
+                batches,
+                count
+            );
         }
         Ok(owned)
     }
 
     fn physical(&self, page: u64) -> Option<u64> {
-        self.frames.get(usize::try_from(page).ok()?).copied()
+        self.frames
+            .get(usize::try_from(page).ok()?)
+            .map(PhysAddr::data)
+    }
+
+    /// Contiguous page list for a fresh-map transaction.
+    fn pages(&self) -> &[PhysAddr] {
+        self.frames.as_slice()
     }
 
     /// Keep the frames and their counter in place after a failed TLB shootdown. Freeing them
@@ -310,9 +378,37 @@ impl OwnedFrames {
 
 impl Drop for OwnedFrames {
     fn drop(&mut self) {
-        for physical in self.frames.drain(..) {
-            let _ = frame::free_frame(frame::PhysAddr(physical));
-            CAPTURE_FRAMES.fetch_sub(1, Ordering::AcqRel);
+        let released = self.frames.len();
+        let trace = trace_s917();
+        let before = if trace {
+            frame::release_stats()
+        } else {
+            (0, 0, 0)
+        };
+        let mut batch = [frame::PhysAddr(0); CAPTURE_BATCH_FRAMES];
+        for chunk in self.frames.as_slice().chunks(CAPTURE_BATCH_FRAMES) {
+            for (slot, physical) in batch.iter_mut().zip(chunk.iter()) {
+                *slot = frame::PhysAddr(physical.0);
+            }
+            let taken = chunk.len();
+            if let Some(slice) = batch.get(..taken) {
+                let _ = frame::free_batch(slice);
+            }
+            CAPTURE_FRAMES.fetch_sub(taken as u64, Ordering::AcqRel);
+        }
+        self.frames.clear();
+        if released > 0 && trace {
+            let (batches, _, locks) = frame::release_stats();
+            crate::kprintln!(
+                "s917: release frames={} locks={} batches={} local-hits={}",
+                released,
+                locks.saturating_sub(before.2),
+                batches.saturating_sub(before.0),
+                frame::local_hits()
+            );
+        }
+        if released > 0 && trace_s896() {
+            crate::kprintln!("s896: release frames={}", released);
         }
     }
 }
@@ -330,19 +426,33 @@ pub struct Capture {
     base: u64,
     /// Page-aligned client address of the first captured byte.
     client_start: u64,
+    /// Offset of the requested range inside the first captured page.
+    offset: u64,
+    /// Number of requested bytes; copy-back must not touch the rest of the page.
+    len: u64,
     pages: u64,
     frames: OwnedFrames,
     /// Client physical frames observed at create; copy-back only touches the same frame.
-    client_frames: Vec<u64>,
+    client_frames: PageList,
     /// Client page-table root at create. A new root means exec replaced the address space.
     client_root: u64,
-    /// The server may write the capture and the frames are copied back on completion.
-    writable: bool,
+    /// Direction of the transfer; selects the initial copy and the copy-back.
+    direction: Direction,
+    /// Client frames held through the request so the allocator cannot recycle one under the
+    /// copy-back (a pinned frame is never handed to a new mapping).
+    pinned: PageList,
     /// Copy-back is still owed (cleared by completion or cancellation).
     copy_back_pending: bool,
     /// The frames are mapped into the server at `base`.
     mapped: bool,
 }
+
+/// The per-capture page lists stay bounded even though they are carried by the request.
+///
+/// The archived S192 bound is about the process-create frame; a capture value is heap-owned by
+/// `PendingRequest`, and this assertion keeps the stack temporary in `create` inside the same
+/// envelope instead of letting an inline table grow without limit.
+const _: () = assert!(core::mem::size_of::<Capture>() <= 512);
 
 /// True when the client still has the page-table root captured at create.
 ///
@@ -361,6 +471,37 @@ fn page_copy_allowed(original_frame: u64, current_frame: Option<u64>, writable: 
     writable && current_frame == Some(original_frame)
 }
 
+/// Byte range of the requested window inside one captured page.
+///
+/// Returns `(skip, count)`: the first byte and the number of bytes to copy back into that page.
+/// A capture of `len` bytes that starts at `offset` in the first page must never write the page
+/// bytes outside `[offset, offset + len)`; the server did not produce them and the frame's tail
+/// is a kernel-zeroed copy. `None` means the page holds no requested byte.
+fn copy_window(page: u64, offset: u64, len: u64) -> Option<(usize, usize)> {
+    let page_start = page.checked_mul(PAGE)?;
+    let page_end = page_start.checked_add(PAGE)?;
+    let begin = offset.max(page_start);
+    let end = offset.checked_add(len)?.min(page_end);
+    if end <= begin {
+        return None;
+    }
+    let skip = usize::try_from(begin.checked_sub(page_start)?).ok()?;
+    let count = usize::try_from(end.checked_sub(begin)?).ok()?;
+    Some((skip, count))
+}
+
+/// Bytes of a capture the client may receive when the request completes.
+///
+/// A failed request delivers no buffer bytes (the client sees only the errno), and a successful
+/// reply may deliver at most the validated result prefix. A result larger than the requested
+/// window is a protocol violation and fails closed instead of writing an arbitrary prefix.
+fn copyback_len(status: i32, result: u64, requested: u64) -> u64 {
+    if status != 0 || result > requested {
+        return 0;
+    }
+    result
+}
+
 impl Capture {
     /// Server-side virtual address of the first requested byte.
     pub fn address(&self) -> u64 {
@@ -372,16 +513,24 @@ impl Capture {
         self.slot
     }
 
-    /// Copy the kernel frames back into the client range when it is still the same mapping.
+    /// Copy the validated result prefix back into the client range when it is still the same
+    /// mapping.
     ///
-    /// Pages the client unmapped or remapped during the request are skipped; the server always
-    /// wrote to its own frames, so a skipped page never receives bytes from another mapping.
-    pub fn copy_back(&mut self) {
-        if !self.writable || !self.copy_back_pending || self.pages == 0 {
+    /// `status` and `result_len` are the terminal reply values validated by the router. A failed
+    /// reply copies nothing, a successful reply copies exactly `result_len` bytes (bounded by the
+    /// requested window), and the unused destination tail keeps the client's bytes. Pages the
+    /// client unmapped or remapped during the request are skipped; the server always wrote to its
+    /// own frames, so a skipped page never receives bytes from another mapping.
+    pub fn copy_back(&mut self, status: i32, result_len: u64) {
+        if !self.direction.copies_back() || !self.copy_back_pending || self.pages == 0 {
             self.copy_back_pending = false;
             return;
         }
         self.copy_back_pending = false;
+        let len = copyback_len(status, result_len, self.len);
+        if len == 0 {
+            return;
+        }
         let trace = crate::ipc::trace_k147() && K147_COPYBACK.fetch_add(1, Ordering::Relaxed) < 64;
         let trace_start = if trace { crate::time::now_ns() } else { 0 };
         let mut space = self.client.address_space.lock();
@@ -407,6 +556,10 @@ impl Capture {
         };
         let mut page = 0u64;
         while page < self.pages {
+            let Some((skip, count)) = copy_window(page, self.offset, len) else {
+                page = page.saturating_add(1);
+                continue;
+            };
             let Some(virt) =
                 VirtAddr::new(self.client_start.saturating_add(page.saturating_mul(PAGE)))
             else {
@@ -419,12 +572,11 @@ impl Capture {
             let Some(original) = self
                 .client_frames
                 .get(usize::try_from(page).unwrap_or(usize::MAX))
-                .copied()
             else {
                 page = page.saturating_add(1);
                 continue;
             };
-            if !page_copy_allowed(original, Some(physical.0), flags.is_writable()) {
+            if !page_copy_allowed(original.0, Some(physical.0), flags.is_writable()) {
                 // The page was unmapped, made read-only, or remapped to another frame.
                 page = page.saturating_add(1);
                 continue;
@@ -444,9 +596,10 @@ impl Capture {
             };
             // SAFETY: both pointers refer to whole 4 KiB frames; the source is a live
             // kernel-owned capture frame and the destination is the client's current frame of
-            // the original mapping.
+            // the original mapping. Only the validated result prefix is written back, so a
+            // short capture never clobbers the client's neighbouring bytes or tail.
             unsafe {
-                core::ptr::copy_nonoverlapping(source, destination, PAGE as usize);
+                core::ptr::copy_nonoverlapping(source.add(skip), destination.add(skip), count);
             }
             page = page.saturating_add(1);
         }
@@ -480,39 +633,117 @@ fn trace_s40() -> bool {
         .any(|token| token == "s40-teardowncheck")
 }
 
+/// True when the S896 batch-allocation diagnostics are enabled.
+fn trace_s896() -> bool {
+    crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s896-capturecheck")
+}
+
+/// True when the S917 heap/frame-release diagnostics are enabled.
+fn trace_s917() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s917-heapcheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// True when the S907 capture lifecycle diagnostics are enabled.
+///
+/// The first call parses the command line once; every later capture pays one cached atomic load,
+/// so the diagnostic never adds a command-line scan to the hot path.
+fn trace_s907() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s907-capturecheck");
+            STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// Stable direction label for the S907 diagnostic.
+const fn direction_name(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Input => "input",
+        Direction::Output => "output",
+        Direction::InOut => "inout",
+    }
+}
+
+/// Kernel heap objects currently in use, or zero before the heap is initialised.
+fn heap_in_use() -> u64 {
+    crate::memory::heap::kmem_counters()
+        .map(|(_, _, in_use)| in_use)
+        .unwrap_or(0)
+}
+
+/// Remote TLB notifications delivered since boot.
+///
+/// x86-64 counts the targeted CPUs; aarch64 counts the SGIs sent to them. Both are the remote
+/// side of the shootdown, never the local invalidation.
+fn remote_notifications() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        crate::sched::smp::shootdown::target_count()
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::sched::smp::shootdown::ipi_count()
+    }
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         let trace = crate::ipc::trace_k147() && K147_DROP.fetch_add(1, Ordering::Relaxed) < 64;
         let trace_start = if trace { crate::time::now_ns() } else { 0 };
+        let diagnose = trace_s907();
+        let targets_before = if diagnose { remote_notifications() } else { 0 };
+        let mut server_root = 0u64;
         let mut released = true;
+        let mut unmap = raven_rmm::UnmapRange::default();
         if self.mapped && self.pages > 0 {
+            let size = self.pages.saturating_mul(PAGE);
             let mut space = self.server.address_space.lock();
             if let Some(space) = space.as_mut() {
+                server_root = space.root().0;
                 match space.mapper() {
-                    Ok(mut mapper) => {
-                        let mut page = 0u64;
-                        while page < self.pages {
-                            let Some(virt) =
-                                VirtAddr::new(self.base.saturating_add(page.saturating_mul(PAGE)))
-                            else {
-                                released = false;
-                                break;
-                            };
-                            if mapper.unmap(virt).is_err() {
-                                released = false;
-                            }
-                            page = page.saturating_add(1);
-                        }
-                    }
+                    Ok(mut mapper) => match VirtAddr::new(self.base) {
+                        Some(virt) => match mapper.unmap_range(virt, size) {
+                            Ok(result) => unmap = result,
+                            Err(_) => released = false,
+                        },
+                        None => released = false,
+                    },
                     Err(_) => released = false,
                 }
+            } else {
+                released = false;
             }
         }
         let trace_unmap = if trace { crate::time::now_ns() } else { 0 };
         if self.mapped && self.pages > 0 {
             let size = self.pages.saturating_mul(PAGE);
-            let flushed = released && crate::sched::smp::shootdown::flush_range(self.base, size);
-            if !flushed {
+            // The server root was read under the address-space lock above. Only CPUs that can
+            // still hold a translation of that root need the invalidation (FreeBSD
+            // `smp_targeted_tlb_shootdown_native`, DragonFly `pmap_inval_smp`); the unrelated
+            // online peers keep their TLB untouched.
+            let flushed =
+                crate::sched::smp::shootdown::flush_range_for_root(server_root, self.base, size);
+            if !released || !flushed {
                 if trace_s40() {
                     crate::kprintln!(
                         "s40: capture drop leak slot={:?} base={:#x} pages={} released={}",
@@ -526,6 +757,20 @@ impl Drop for Capture {
                 // capture counter expose the leak instead of recycling them.
                 self.frames.leak();
             }
+            if diagnose {
+                let targets = remote_notifications().saturating_sub(targets_before);
+                crate::kprintln!(
+                    "s907: drop dir={} pages={} root={:#x} targets={} removed={} page_inv={} range_inv={} frames={}",
+                    direction_name(self.direction),
+                    self.pages,
+                    server_root,
+                    targets,
+                    unmap.leaves,
+                    unmap.publications.pages,
+                    unmap.publications.ranges,
+                    self.pages
+                );
+            }
         }
         let trace_flush = if trace { crate::time::now_ns() } else { 0 };
         if let Some(slot) = self.slot.take() {
@@ -534,6 +779,23 @@ impl Drop for Capture {
                 page: self.slot_page,
                 pages: self.pages,
             });
+        }
+        if !self.pinned.is_empty() {
+            let batch = frame::unpin_frames(self.pinned.as_slice());
+            self.pinned.clear();
+            if trace_s928() {
+                crate::kprintln!(
+                    "s928: capture-unpin client={} dir={} pages={} pin-holds=0 pin-releases={} pin-lookups={} pin-compares={} pin-locks={} pin-freed={}",
+                    self.client.id,
+                    direction_name(self.direction),
+                    self.pages,
+                    batch.releases,
+                    batch.lookups,
+                    batch.compares,
+                    batch.locks,
+                    batch.freed
+                );
+            }
         }
         if trace {
             let trace_end = crate::time::now_ns();
@@ -558,16 +820,17 @@ fn non_null(pointer: *mut u8) -> Option<*mut u8> {
 
 /// Map `client_addr..client_addr + len` into `server`.
 ///
-/// `writable` is true when the server writes into the client buffer (`Read`); the kernel frames
-/// are copied back on completion if the client range is still the original mapping. For a
-/// read-only capture (`Write`/`Call` request) the client range is copied in at create and the
-/// server only ever reads the snapshot.
+/// `direction` selects what the kernel transfers: an [`Direction::Input`] capture starts from the
+/// requested client bytes, an [`Direction::Output`] capture starts zeroed and gives the server no
+/// access to the client's preexisting bytes, and an [`Direction::InOut`] capture does both. The
+/// copy-back is bounded by the validated result length and only runs while the client mapping is
+/// still the same instance.
 pub fn create(
     client: &Arc<Process>,
     server: &Arc<Process>,
     client_addr: u64,
     len: u64,
-    writable: bool,
+    direction: Direction,
 ) -> Result<Capture, Errno> {
     if len == 0 {
         return Err(Errno::EINVAL);
@@ -584,11 +847,16 @@ pub fn create(
             address: client_addr,
             base: 0,
             client_start: 0,
+            offset: 0,
+            len: 0,
             pages: 0,
             frames: OwnedFrames::empty(),
-            client_frames: Vec::new(),
+            client_frames: PageList::new(),
             client_root: 0,
-            writable: false,
+            // The same-process capture is a direct view of the caller's buffer: both sides see
+            // the same bytes, so it is the one capture that is genuinely in-out.
+            direction: Direction::InOut,
+            pinned: PageList::new(),
             copy_back_pending: false,
             mapped: false,
         });
@@ -608,8 +876,19 @@ pub fn create(
         return Err(Errno::E2BIG);
     }
 
-    let mut client_frames = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
+    // Allocate before taking the client address-space lock: the frame allocator must never run
+    // under that lock.
+    let diagnose = trace_s907();
+    let heap_before = if diagnose { heap_in_use() } else { 0 };
+    let frames = OwnedFrames::allocate(pages)?;
+    let mut client_frames = PageList::with_capacity(usize::try_from(pages).unwrap_or(0));
+    let mut pinned = if direction.copies_back() {
+        PageList::with_capacity(usize::try_from(pages).unwrap_or(0))
+    } else {
+        PageList::new()
+    };
     let client_root;
+    let mut pin_batch = None;
     {
         let mut client_space = client.address_space.lock();
         let Some(address_space) = client_space.as_mut() else {
@@ -627,7 +906,7 @@ pub fn create(
             if vma.prot() & (prot::READ as u8) == 0 {
                 return Err(Errno::EFAULT);
             }
-            if writable && vma.prot() & (prot::WRITE as u8) == 0 {
+            if direction.copies_back() && vma.prot() & (prot::WRITE as u8) == 0 {
                 return Err(Errno::EFAULT);
             }
             page = page.saturating_add(1);
@@ -640,39 +919,94 @@ pub fn create(
             let Some((frame, flags, _)) = mapper.translate(virt) else {
                 return Err(Errno::EFAULT);
             };
-            if writable && !flags.is_writable() {
+            if direction.copies_back() && !flags.is_writable() {
                 return Err(Errno::EFAULT);
             }
-            client_frames.push(frame.0);
+            client_frames.push(frame);
             page = page.saturating_add(1);
+        }
+        // A copy-back must reach the same frame the client has now. Pin those frames so an
+        // unmap cannot hand the frame to a replacement mapping at the same address.
+        if direction.copies_back() {
+            let Some(batch) = frame::pin_frames(client_frames.as_slice()) else {
+                return Err(Errno::EFAULT);
+            };
+            for physical in client_frames.as_slice() {
+                pinned.push(*physical);
+            }
+            pin_batch = Some(batch);
+        }
+        // Copy the requested input range while the client lock still pins the source mapping.
+        if direction.copies_in() {
+            page = 0;
+            while page < pages {
+                let Some((skip, count)) = copy_window(page, offset, len) else {
+                    page = page.saturating_add(1);
+                    continue;
+                };
+                let Some(source) = client_frames
+                    .get(usize::try_from(page).unwrap_or(usize::MAX))
+                    .and_then(|value| non_null(frame::phys_to_virt(frame::PhysAddr(value.0))))
+                else {
+                    release_pins(&mut pinned);
+                    return Err(Errno::EFAULT);
+                };
+                let Some(destination) = frames
+                    .physical(page)
+                    .and_then(|value| non_null(frame::phys_to_virt(frame::PhysAddr(value))))
+                else {
+                    release_pins(&mut pinned);
+                    return Err(Errno::EFAULT);
+                };
+                // SAFETY: both pointers refer to whole 4 KiB frames; the source is the client's
+                // mapped page and the destination is a live kernel-owned capture frame. Only the
+                // bytes inside the requested range are copied, so the frame's remaining bytes
+                // stay at their allocation-time zero.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(source.add(skip), destination.add(skip), count);
+                }
+                page = page.saturating_add(1);
+            }
         }
         client_root = address_space.root().0;
     }
-
-    let mut frames = OwnedFrames::allocate(pages)?;
-    let mut page = 0u64;
-    while page < pages {
-        let Some(source) = client_frames
-            .get(usize::try_from(page).unwrap_or(usize::MAX))
-            .copied()
-            .and_then(|value| non_null(frame::phys_to_virt(frame::PhysAddr(value))))
-        else {
-            return Err(Errno::EFAULT);
-        };
-        let Some(destination) = frames
-            .physical(page)
-            .and_then(|value| non_null(frame::phys_to_virt(frame::PhysAddr(value))))
-        else {
-            return Err(Errno::EFAULT);
-        };
-        // SAFETY: both pointers refer to whole 4 KiB frames; the source is the client's mapped
-        // page and the destination is a live kernel-owned capture frame.
-        unsafe {
-            core::ptr::copy_nonoverlapping(source, destination, PAGE as usize);
-        }
-        page = page.saturating_add(1);
+    if let Some(batch) = pin_batch
+        && trace_s928()
+    {
+        crate::kprintln!(
+            "s928: capture-pin client={} dir={} pages={} pin-holds={} pin-releases=0 pin-lookups={} pin-compares={} pin-locks={} pin-freed=0",
+            client.id,
+            direction_name(direction),
+            pages,
+            batch.holds,
+            batch.lookups,
+            batch.compares,
+            batch.locks
+        );
     }
     let trace_copy = if trace { crate::time::now_ns() } else { 0 };
+
+    // Build the capture before mapping it so every later failure path releases the pins, the
+    // frames and the slot exactly once through `Drop`.
+    let mut capture = Capture {
+        slot: None,
+        slot_page: 0,
+        client: Arc::clone(client),
+        server: Arc::clone(server),
+        address: 0,
+        base: 0,
+        client_start: start,
+        offset,
+        len,
+        pages,
+        frames,
+        client_frames,
+        client_root,
+        direction,
+        pinned,
+        copy_back_pending: direction.copies_back(),
+        mapped: false,
+    };
 
     let allocation = match server.capture_slots.lock().acquire(pages) {
         Some(allocation) => allocation,
@@ -703,89 +1037,64 @@ pub fn create(
             return Err(Errno::ENOMEM);
         }
     };
-    let slot = allocation.slot;
-    let slot_page = allocation.page;
+    capture.slot = Some(allocation.slot);
+    capture.slot_page = allocation.page;
     let trace_slot = if trace { crate::time::now_ns() } else { 0 };
     let base = capture_window::BASE
-        .saturating_add((slot as u64).saturating_mul(capture_window::SLOT_SIZE))
-        .saturating_add((slot_page as u64).saturating_mul(PAGE));
-    let flags = if writable {
+        .saturating_add((allocation.slot as u64).saturating_mul(capture_window::SLOT_SIZE))
+        .saturating_add((allocation.page as u64).saturating_mul(PAGE));
+    capture.base = base;
+    capture.address = base.saturating_add(offset);
+    let flags = if direction.copies_back() {
         PageFlags::user_rw()
     } else {
         PageFlags::user_ro()
     };
 
-    let mut mapped = 0u64;
-    {
+    let (mapped_leaves, mapped_publications) = {
         let mut server_space = server.address_space.lock();
         let Some(address_space) = server_space.as_mut() else {
-            server.capture_slots.lock().release(SlotRange {
-                slot,
-                page: slot_page,
-                pages,
-            });
             return Err(Errno::ESRCH);
         };
         let mut mapper = match address_space.mapper() {
             Ok(mapper) => mapper,
-            Err(error) => {
-                server.capture_slots.lock().release(SlotRange {
-                    slot,
-                    page: slot_page,
-                    pages,
-                });
-                return Err(map_errno(error));
-            }
+            Err(error) => return Err(map_errno(error)),
         };
-        while mapped < pages {
-            let Some(virt) = VirtAddr::new(base.saturating_add(mapped.saturating_mul(PAGE))) else {
-                if !unmap_partial(&mut mapper, base, mapped) {
-                    frames.leak();
-                }
-                server.capture_slots.lock().release(SlotRange {
-                    slot,
-                    page: slot_page,
-                    pages,
-                });
-                return Err(Errno::EINVAL);
-            };
-            let Some(physical) = frames.physical(mapped) else {
-                if !unmap_partial(&mut mapper, base, mapped) {
-                    frames.leak();
-                }
-                server.capture_slots.lock().release(SlotRange {
-                    slot,
-                    page: slot_page,
-                    pages,
-                });
-                return Err(Errno::EFAULT);
-            };
-            if mapper
-                .map(virt, PhysAddr(physical), flags, PageSize::Size4K)
-                .is_err()
-            {
+        let Some(virt) = VirtAddr::new(base) else {
+            return Err(Errno::EINVAL);
+        };
+        // The slot allocator handed out a range that no live capture owns, so every leaf is
+        // fresh. One transaction installs them and publishes one range invalidation; on failure
+        // `map_fresh_pages_counted` removes its own installed prefix before returning.
+        match mapper.map_fresh_pages_counted(virt, capture.frames.pages(), flags) {
+            Ok(mapped) => (mapped.leaves, mapped.publications),
+            Err(error) => {
                 if trace_s40() {
                     crate::kprintln!(
-                        "s40: capture map failed slot={} page={} base={:#x}",
-                        slot,
-                        mapped,
-                        base
+                        "s40: capture map failed slot={} base={:#x} error={:?}",
+                        allocation.slot,
+                        base,
+                        error
                     );
                 }
-                if !unmap_partial(&mut mapper, base, mapped) {
-                    frames.leak();
-                }
-                server.capture_slots.lock().release(SlotRange {
-                    slot,
-                    page: slot_page,
-                    pages,
-                });
-                return Err(Errno::ENOMEM);
+                return Err(map_errno(error));
             }
-            mapped = mapped.saturating_add(1);
         }
-    }
+    };
+    capture.mapped = true;
     let trace_map = if trace { crate::time::now_ns() } else { 0 };
+    if diagnose {
+        crate::kprintln!(
+            "s907: create dir={} pages={} frames={} heap={} fresh={} page_inv={} range_inv={}",
+            direction_name(direction),
+            pages,
+            pages,
+            heap_in_use().saturating_sub(heap_before),
+            mapped_leaves,
+            mapped_publications.pages,
+            mapped_publications.ranges
+        );
+    }
     if trace {
         crate::kprintln!(
             "k147 cap create pages={} copy={} slot={} map={} total={}",
@@ -796,43 +1105,15 @@ pub fn create(
             trace_map.saturating_sub(trace_start)
         );
     }
-
-    Ok(Capture {
-        slot: Some(slot),
-        slot_page,
-        client: Arc::clone(client),
-        server: Arc::clone(server),
-        address: base.saturating_add(offset),
-        base,
-        client_start: start,
-        pages,
-        frames,
-        client_frames,
-        client_root,
-        writable,
-        copy_back_pending: writable,
-        mapped: true,
-    })
+    Ok(capture)
 }
 
-fn unmap_partial(
-    mapper: &mut crate::memory::paging::KernelMapper<'_>,
-    base: u64,
-    pages: u64,
-) -> bool {
-    let mut clean = true;
-    let mut page = 0u64;
-    while page < pages {
-        let address = base.saturating_add(page.saturating_mul(PAGE));
-        if let Some(virt) = VirtAddr::new(address)
-            && mapper.unmap(virt).is_err()
-        {
-            clean = false;
-        }
-        page = page.saturating_add(1);
+/// Release every pin a create path took before the capture object owned them.
+fn release_pins(pinned: &mut PageList) {
+    if !pinned.is_empty() {
+        let _ = frame::unpin_frames(pinned.as_slice());
     }
-    let flushed = crate::sched::smp::shootdown::flush_range(base, pages.saturating_mul(PAGE));
-    clean && flushed
+    pinned.clear();
 }
 
 fn map_errno(error: MapError) -> Errno {

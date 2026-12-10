@@ -327,11 +327,16 @@ pub fn early_init() -> Result<(), ()> {
     Ok(())
 }
 
-/// Recalibrate the BSP LAPIC timer and return the periodic initial count.
+/// Return the periodic LAPIC initial count for the application processors.
 ///
-/// `timer::init` already calibrated once, but it does not publish the count. Stopping the timer
-/// here is safe: the scheduler has not started and interrupts are still disabled.
+/// `timer::init` calibrated the BSP timer and published the count; every AP shares that LAPIC
+/// bus clock, so reusing it avoids a second 10 ms PIT measurement on the boot path. The fallback
+/// remains for a bring-up path that reaches this before the timer is published.
 fn calibrate_timer() -> u32 {
+    let published = timer::lapic_initial_count();
+    if published != 0 {
+        return published;
+    }
     apic::timer_stop();
     let divisor = raven_timemath::lapic_divisor_bits(16).unwrap_or(0);
     apic::timer_set_divisor(divisor);
@@ -564,16 +569,26 @@ fn serialize() {
     }
 }
 
-/// Send INIT, wait, then one SIPI to `apic_id`; the caller retries the sequence on timeout.
+mod sequence;
+
+pub(crate) use sequence::AP_START_WAIT_NS;
+use sequence::{reset_sequence, start_sequence};
+
+/// Run one per-AP start sequence.
 pub fn start_ap(apic_id: u32) {
-    const INIT_ASSERT: u32 = (0b101 << 8) | (1 << 14) | (1 << 15);
-    const INIT_DEASSERT: u32 = (0b101 << 8) | (1 << 15);
-    const SIPI: u32 = (0b110 << 8) | (TRAMPOLINE_VECTOR as u32) | (1 << 14) | (1 << 15);
-    send_icr(apic_id, INIT_ASSERT);
-    time::delay_ns(10_000_000);
-    send_icr(apic_id, INIT_DEASSERT);
-    time::delay_ns(200_000);
-    send_icr(apic_id, SIPI);
+    run_sequence(apic_id, &start_sequence(TRAMPOLINE_VECTOR));
+}
+
+/// Park an AP that did not come online, before its trampoline mapping is dropped.
+pub fn reset_ap(apic_id: u32) {
+    run_sequence(apic_id, &reset_sequence());
+}
+
+fn run_sequence(apic_id: u32, steps: &[sequence::StartStep]) {
+    for step in steps {
+        send_icr(apic_id, step.icr);
+        time::delay_ns(step.delay_ns);
+    }
 }
 
 fn send_icr(destination: u32, value: u32) {

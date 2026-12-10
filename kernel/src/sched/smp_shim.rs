@@ -4,8 +4,9 @@
 //! aarch64 SMP: per-CPU state, PSCI bring-up, cross-CPU reschedule IPIs and TLB shootdown.
 //!
 //! This replaces the single-CPU `smp_shim` stand-in. Kernel and user threads may run on
-//! application processors; the scheduler spreads user threads when `smp_user=on`, and every user
-//! mapping change is broadcast to the other CPUs through the SGI mailbox below.
+//! application processors; the scheduler spreads user threads by default (`smp_user=off` is the
+//! emergency disable), and every user mapping change is broadcast to the other CPUs through the
+//! SGI mailbox below.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -144,6 +145,11 @@ pub mod percpu {
 pub mod bringup {
     /// Start the secondary CPUs and publish how many completed bring-up.
     pub fn platform_init() {
+        let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+        super::shootdown::set_ack_injections(
+            cmdline.flag("s210-tlb-late-ack"),
+            cmdline.flag("s210a-tlb-ack-lost"),
+        );
         let _ = crate::arch::aarch64::gic::init_cpu();
         let online = crate::arch::aarch64::ap_start::bring_up();
         super::set_online(online);
@@ -171,13 +177,34 @@ pub mod bringup {
 ///   A second shooter waits with interrupts enabled (preemption stays disabled), so it can take
 ///   the active shooter's TLB SGI instead of timing out. The acknowledgement wait also enables
 ///   interrupts; the guard restores the caller's original DAIF on every path.
-/// * A missing acknowledgement times out after 100 ms. The target's pending slot is cleared so a
-///   late SGI acknowledges nothing, the timeout counter is bumped, and `false` is returned.
+/// * The 100 ms deadline is diagnostic only. A late acknowledgement is still an acknowledgement:
+///   the pending sequence stays published, so a target that takes the SGI after the shooter has
+///   moved on still invalidates its own TLB.
+/// * The wait itself is bounded by [`ACK_HOLD_NS`]. aarch64 delivers the shootdown through a
+///   maskable IRQ and `DAIF` is masked for every exception entry, so a target inside a long
+///   kernel path (a page fault or a syscall that waits on the address-space mutex the shooter
+///   holds) cannot acknowledge at all. S210 waited without a bound and that turned the boot into
+///   a hang after `getty up` on a four-CPU machine. When the bound expires the shooter reports
+///   `false`; `UnmapDeferred::finish` then quarantines the frames with accounting and the syscall
+///   reports `EAGAIN`, so no frame is reused under a possibly stale translation. The permissive
+///   donors avoid an unbounded per-CPU TLB wait the same way:
+///   NetBSD `pmap_tlb` resets the ASID and lets the target re-allocate instead of waiting, and
+///   FreeBSD `pmap_tlb_shootdown_bystanders` sends the IPI and returns.
 ///
 /// Memory ordering: the shooter stores the range and the per-CPU pending sequence with `SeqCst`
 /// before sending the SGI; the handler loads them with `SeqCst`, invalidates the range, then
 /// stores the acknowledgement with `SeqCst`. The shooter's `SeqCst` acknowledgement load
 /// therefore observes the flush before the caller reuses the frames.
+///
+/// # Fault injection
+///
+/// The `s210-tlb-late-ack` boot flag arms a one-shot late acknowledgement: one target delays
+/// inside the SGI handler for longer than the diagnostic bound. It exists so the regression test
+/// can place a real acknowledgement after the deadline; it never fires unless the flag is present.
+/// The `s210a-tlb-ack-lost` flag arms a one-shot lost acknowledgement: every delivery of one
+/// sequence returns without acknowledging it, which models a target that cannot take the maskable
+/// SGI at all. It exists so the boot-path regression can prove that an unacknowledged shootdown
+/// releases the wait instead of stopping the boot.
 pub mod shootdown {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -188,8 +215,13 @@ pub mod shootdown {
 
     use super::MAX_CPUS;
 
-    /// Acknowledgement deadline. The x86-64 mailbox uses the same bound.
-    const TIMEOUT_NS: u64 = 100_000_000;
+    /// Diagnostic acknowledgement-delay bound, not a give-up bound.
+    const ACK_DELAY_NS: u64 = 100_000_000;
+    /// How long a shooter waits for a target acknowledgement before it releases the wait.
+    ///
+    /// The bound is one second: every resolved late acknowledgement in the recorded aarch64 boot
+    /// runs settled well inside it, while the stalls that hang the boot never resolve at all.
+    const ACK_HOLD_NS: u64 = 1_000_000_000;
 
     /// Save DAIF and mask all interrupts, mirroring `sync::disable_interrupts` without changing
     /// the shared lock module. The guard restores the exact caller state.
@@ -268,6 +300,8 @@ pub mod shootdown {
 
     static ADDRESS: AtomicU64 = AtomicU64::new(0);
     static LENGTH: AtomicU64 = AtomicU64::new(0);
+    /// ASID of the published known user root; 0 selects the all-ASID fallback.
+    static ROOT_ASID: AtomicU64 = AtomicU64::new(0);
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     static PENDING: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static ACKED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -275,14 +309,52 @@ pub mod shootdown {
     static FLUSHES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
     static IPIS: AtomicU64 = AtomicU64::new(0);
-    static TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+    static DELIVERY_FAILURES: AtomicU64 = AtomicU64::new(0);
+    /// One-shot late-acknowledgement delay armed by `s210-tlb-late-ack`; 0 when disarmed.
+    static INJECT_ACK_DELAY_NS: AtomicU64 = AtomicU64::new(0);
+    /// One-shot lost-acknowledgement injection armed by `s210a-tlb-ack-lost`.
+    static INJECT_LOST_ACK: AtomicBool = AtomicBool::new(false);
+    /// Sequence whose acknowledgement is dropped; every delivery of it is dropped, so a
+    /// duplicate SGI cannot rescue the shooter.
+    static DROP_ACK_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    /// Delay one target's acknowledgement; consumed by the SGI handler.
+    static NEXT_ACK_DELAY_NS: AtomicU64 = AtomicU64::new(0);
+    /// Target delay used by `s210-tlb-late-ack`; past the 100 ms diagnostic, inside the hold bound.
+    const LATE_ACK_DELAY_NS: u64 = 150_000_000;
+
+    /// Arm the one-shot acknowledgement injections from the boot command line.
+    pub fn set_ack_injections(late_ack: bool, lost_ack: bool) {
+        INJECT_ACK_DELAY_NS.store(
+            if late_ack { LATE_ACK_DELAY_NS } else { 0 },
+            Ordering::Release,
+        );
+        INJECT_LOST_ACK.store(lost_ack, Ordering::Release);
+    }
 
     /// Invalidate `start..start + len` on every online CPU.
     ///
-    /// The local CPU is always flushed. Remote CPUs receive one SGI and acknowledge after
-    /// executing the invalidation; a missing acknowledgement is counted, logged and reported as
-    /// `false` without hanging the system.
+    /// The local CPU is always flushed. When the caller runs the changed root, the range targets
+    /// that root's generation-owned ASID; an unknown or different root uses the all-ASID walk.
+    /// Remote CPUs that can hold a translation of the range
+    /// receive one SGI and acknowledge after executing the invalidation. The set is the CPUs
+    /// whose published TTBR0 names the shooter's user root, i.e. the CPUs running the address
+    /// space being changed: FreeBSD `pm_active` and NetBSD `pm_cpus` keep the same set. The
+    /// broadcast `tlbi` already covers every CPU; the acknowledgement is the quiesce that says
+    /// the target can no longer use an older translation. A CPU that later switches to the
+    /// address space keeps the same generation-owned ASID, so an inactive CPU cannot resurrect a
+    /// stale entry for a different root. A target that misses the 100 ms diagnostic is reported with its
+    /// sequence; a target that is still silent at the [`ACK_HOLD_NS`] bound is reported with a
+    /// release line and makes the call return `false`, so the caller leaks the frames instead of
+    /// recycling them.
     pub fn flush_range(start: u64, len: u64) -> bool {
+        flush_range_for_root(0, start, len)
+    }
+
+    /// Invalidate `start..start + len` in the address space rooted at `root`.
+    ///
+    /// `root == 0` means the caller does not know the address space; the shooter's own user root
+    /// is used when it has one, and every CPU is targeted for a kernel context.
+    pub fn flush_range_for_root(root: u64, start: u64, len: u64) -> bool {
         debug_assert!(
             !crate::sched::smp::percpu::unmap_lock_held(),
             "TLB shootdown while holding the address-space lock"
@@ -292,7 +364,23 @@ pub mod shootdown {
         }
         let me = crate::sched::smp::percpu::this_cpu();
         let online = super::online_cpus();
-        crate::arch::mmu::tlb_flush_range(start, len);
+        let local_root = crate::arch::mmu::local_user_root();
+        let known_root = root != 0;
+        // A kernel context has no user root to compare; target every CPU so a kernel mapping
+        // change is never assumed to be local.
+        let by_root = known_root
+            || (crate::sched::current_thread().is_some_and(|thread| thread.user)
+                && local_root != 0);
+        let target_root = if known_root { root } else { local_root };
+        // A root that is running here owns the ASID installed on this CPU for the whole
+        // generation, so the range can target that ASID instead of every ASID. A different or
+        // unknown root keeps the all-ASID fallback.
+        let local_asid = if by_root && target_root != 0 && target_root == local_root {
+            crate::arch::mmu::current_asid(me)
+        } else {
+            0
+        };
+        crate::arch::mmu::tlb_flush_range_asid(start, len, local_asid);
         if online <= 1 {
             return true;
         }
@@ -301,10 +389,21 @@ pub mod shootdown {
         let sequence = SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         ADDRESS.store(start, Ordering::SeqCst);
         LENGTH.store(len, Ordering::SeqCst);
+        ROOT_ASID.store(u64::from(local_asid), Ordering::SeqCst);
 
+        let mut targeted = [false; MAX_CPUS];
         let mut cpu = 0usize;
         while cpu < online {
-            if cpu != me {
+            let target = crate::memory::protect_complete::targets_cpu(
+                by_root,
+                target_root,
+                crate::arch::mmu::current_user_root(cpu),
+                cpu == me,
+            );
+            if let Some(slot) = targeted.get_mut(cpu) {
+                *slot = target;
+            }
+            if target {
                 if let Some(acked) = ACKED.get(cpu) {
                     acked.store(0, Ordering::SeqCst);
                 }
@@ -315,11 +414,25 @@ pub mod shootdown {
             cpu = cpu.saturating_add(1);
         }
 
+        let mut delivered = [false; MAX_CPUS];
         let mut sent = 0u64;
         cpu = 0;
         while cpu < online {
-            if cpu != me && gic::send_sgi(cpu, super::SGI_TLB).is_ok() {
-                sent = sent.saturating_add(1);
+            if targeted.get(cpu).copied().unwrap_or(false) {
+                if INJECT_LOST_ACK.swap(false, Ordering::AcqRel) {
+                    DROP_ACK_SEQUENCE.store(sequence, Ordering::SeqCst);
+                }
+                let inject = INJECT_ACK_DELAY_NS.swap(0, Ordering::AcqRel);
+                if inject != 0 {
+                    NEXT_ACK_DELAY_NS.store(inject, Ordering::Release);
+                }
+                let ok = gic::send_sgi(cpu, super::SGI_TLB).is_ok();
+                if let Some(slot) = delivered.get_mut(cpu) {
+                    *slot = ok;
+                }
+                if ok {
+                    sent = sent.saturating_add(1);
+                }
             }
             cpu = cpu.saturating_add(1);
         }
@@ -329,22 +442,46 @@ pub mod shootdown {
         // A target that is inside this module waiting for the active slot must be able to take
         // the SGI. The guard restores the caller's original DAIF when this function returns.
         enable_local_interrupts();
-        let deadline = time::now_ns().saturating_add(TIMEOUT_NS);
+        let shot = time::now_ns();
+        let wait = crate::memory::protect_complete::TlbWait::new(shot, ACK_DELAY_NS, ACK_HOLD_NS);
         let mut all_acked = true;
+        let mut warned = false;
         cpu = 0;
         while cpu < online {
-            if cpu != me {
+            if targeted.get(cpu).copied().unwrap_or(false) {
+                if !delivered.get(cpu).copied().unwrap_or(false) {
+                    // A target that could not be signalled never acknowledges. Clear its
+                    // mailbox and report the failed delivery without waiting for an ack.
+                    if let Some(pending) = PENDING.get(cpu) {
+                        pending.store(0, Ordering::SeqCst);
+                    }
+                    DELIVERY_FAILURES.fetch_add(1, Ordering::SeqCst);
+                    all_acked = false;
+                    cpu = cpu.saturating_add(1);
+                    continue;
+                }
                 let Some(acked) = ACKED.get(cpu) else {
                     cpu = cpu.saturating_add(1);
                     continue;
                 };
                 while acked.load(Ordering::SeqCst) != sequence {
-                    if time::now_ns() > deadline {
-                        if let Some(pending) = PENDING.get(cpu) {
-                            pending.store(0, Ordering::SeqCst);
-                        }
-                        TIMEOUTS.fetch_add(1, Ordering::SeqCst);
-                        kprintln!("aarch64-smp: tlb shootdown timeout on cpu {cpu}");
+                    let now = time::now_ns();
+                    if wait.past_diagnostic(now) && !warned {
+                        // The target is late. Keep the request published so a target that takes
+                        // the SGI later still invalidates its own TLB, and report the sequence.
+                        warned = true;
+                        kprintln!(
+                            "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
+                        );
+                    }
+                    if wait.released(now) {
+                        // The target never acknowledged inside the hold bound. A maskable SGI
+                        // cannot reach a CPU that has been in a masked kernel path since the
+                        // send; stop waiting and let the caller quarantine the frames instead
+                        // of reusing them under a possibly stale translation.
+                        kprintln!(
+                            "aarch64-smp: tlb shootdown ack release on cpu {cpu} seq={sequence}"
+                        );
                         all_acked = false;
                         break;
                     }
@@ -360,6 +497,16 @@ pub mod shootdown {
     /// Handle the TLB SGI on this CPU: invalidate the published range and acknowledge it.
     pub fn handle_ipi() {
         let cpu = crate::sched::smp::percpu::this_cpu();
+        let drop = DROP_ACK_SEQUENCE.load(Ordering::SeqCst);
+        if drop != 0 && PENDING.get(cpu).map(|slot| slot.load(Ordering::SeqCst)) == Some(drop) {
+            // Fault injection: model a target that cannot take the maskable SGI. The sequence
+            // stays published and no acknowledgement is written for any delivery of it.
+            return;
+        }
+        let delay = NEXT_ACK_DELAY_NS.swap(0, Ordering::AcqRel);
+        if delay != 0 {
+            time::delay_ns(delay);
+        }
         let Some(pending) = PENDING.get(cpu) else {
             return;
         };
@@ -370,7 +517,8 @@ pub mod shootdown {
         }
         let start = ADDRESS.load(Ordering::SeqCst);
         let len = LENGTH.load(Ordering::SeqCst);
-        crate::arch::mmu::tlb_flush_range(start, len);
+        let asid = ROOT_ASID.load(Ordering::SeqCst) as u8;
+        crate::arch::mmu::tlb_flush_range_asid(start, len, asid);
         if let Some(counter) = FLUSHES.get(cpu) {
             counter.fetch_add(1, Ordering::SeqCst);
         }
@@ -400,9 +548,10 @@ pub mod shootdown {
         IPIS.load(Ordering::Relaxed)
     }
 
-    /// Number of remote CPUs that did not acknowledge in time.
+    /// Number of remote CPUs that could not be signalled. A late acknowledgement is not a
+    /// failure; only a failed SGI delivery is counted here.
     pub fn timeout_count() -> u64 {
-        TIMEOUTS.load(Ordering::Relaxed)
+        DELIVERY_FAILURES.load(Ordering::Relaxed)
     }
 }
 
@@ -467,7 +616,9 @@ pub mod selftest {
                 crate::boot::exit_qemu(0x11);
             }
         }
-        if let Err(error) = sched::spawn_kernel("aarch64-smp-monitor", monitor) {
+        // Keep the monitor on the boot processor: the ASID rollover workers run with interrupts
+        // masked on every application processor and must not starve the coordinator.
+        if let Err(error) = sched::spawn_kernel_on(0, "aarch64-smp-monitor", monitor) {
             kprintln!("aarch64-smp: monitor spawn failed: {error:?}");
             crate::boot::exit_qemu(0x11);
         }
@@ -652,6 +803,17 @@ pub mod selftest {
         kprintln!("aarch64-smp: fpu ok rounds={FPU_ROUNDS}");
         let online = super::online_cpus();
         tlb_shootdown_proof(online);
+        if crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline())
+            .flag("s932-asid-rollover")
+            && !super::asid_rollover::run(online)
+        {
+            crate::boot::exit_qemu(0x11);
+        }
+        if crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline()).flag("s958-tlb-cost")
+            && !super::tlb_cost::run(online)
+        {
+            crate::boot::exit_qemu(0x11);
+        }
         let mut cpu = 1usize;
         while cpu < online {
             let seen = SEEN
@@ -667,5 +829,465 @@ pub mod selftest {
         }
         kprintln!("aarch64-smp: ok cpus={online} counter={total}");
         crate::boot::exit_qemu(0x10)
+    }
+}
+
+/// `s932-asid-rollover=1`: prove that concurrent root switches and ASID rollover never reuse an
+/// assignment that is still installed.
+///
+/// The kernel threads below install synthetic page-table roots. The kernel runs from the shared
+/// TTBR1 half, so TTBR0 is never dereferenced here; the physical root only feeds the architectural
+/// ASID assignment and the per-CPU publication. One worker per application processor installs a
+/// fresh root, keeps it installed while the others keep switching, and reads every published
+/// `(root, ASID)` pair. Two CPUs may share an ASID only for the same root. A rollover that
+/// reclaims an assignment between its allocation and its publication makes another root install
+/// that ASID while the first root is still installed, and the duplicate is reported as a failure.
+///
+/// Interrupts stay masked on the workers so the published pair names the root that is really
+/// installed while it is checked. The monitor stays on the boot processor.
+pub mod asid_rollover {
+    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+    use crate::kprintln;
+    use crate::sched;
+
+    use super::MAX_CPUS;
+
+    /// Runtime of the proof. The workers switch continuously; this is a measured bound, not a
+    /// delay to reach a state.
+    const RUN_NS: u64 = 20_000_000_000;
+    /// How long the monitor waits for the workers to leave after it sets `STOP`.
+    const JOIN_NS: u64 = 2_000_000_000;
+
+    static START: AtomicBool = AtomicBool::new(false);
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static FAIL: AtomicBool = AtomicBool::new(false);
+    static DONE: AtomicU32 = AtomicU32::new(0);
+    static SWITCHES: AtomicU64 = AtomicU64::new(0);
+    /// First worker that saw a reclaimed lease, and the installed pair that was lost.
+    static FAIL_CPU: AtomicU32 = AtomicU32::new(0);
+    static FAIL_ROOT: AtomicU64 = AtomicU64::new(0);
+    static FAIL_ASID: AtomicU32 = AtomicU32::new(0);
+
+    pub fn run(online: usize) -> bool {
+        let workers = online.saturating_sub(1).min(MAX_CPUS.saturating_sub(1));
+        if workers < 2 {
+            kprintln!("aarch64-smp: asid-rollover skipped cpus={online}");
+            return true;
+        }
+        START.store(false, Ordering::Release);
+        STOP.store(false, Ordering::Release);
+        FAIL.store(false, Ordering::Release);
+        DONE.store(0, Ordering::Release);
+        let mut cpu = 1usize;
+        while cpu <= workers {
+            if let Err(error) = sched::spawn_kernel_on(cpu, "asid-rollover-worker", worker_entry) {
+                kprintln!("aarch64-smp: asid-rollover spawn cpu={cpu} failed: {error:?}");
+                return false;
+            }
+            cpu = cpu.saturating_add(1);
+        }
+        START.store(true, Ordering::Release);
+
+        let deadline = crate::time::now_ns().saturating_add(RUN_NS);
+        while crate::time::now_ns() < deadline
+            && !FAIL.load(Ordering::Acquire)
+            && (DONE.load(Ordering::Acquire) as usize) < workers
+        {
+            crate::sched::sleep::sleep_ns(1_000_000);
+        }
+        STOP.store(true, Ordering::Release);
+        let join = crate::time::now_ns().saturating_add(JOIN_NS);
+        while (DONE.load(Ordering::Acquire) as usize) < workers && crate::time::now_ns() < join {
+            crate::sched::sleep::sleep_ns(1_000_000);
+        }
+
+        let switches = SWITCHES.load(Ordering::Acquire);
+        let rollovers = crate::arch::mmu::asid_rollovers();
+        let done = DONE.load(Ordering::Acquire) as usize;
+        if FAIL.load(Ordering::Acquire) || done != workers {
+            let cpu = FAIL_CPU.load(Ordering::Acquire);
+            let root = FAIL_ROOT.load(Ordering::Acquire);
+            let asid = FAIL_ASID.load(Ordering::Acquire);
+            kprintln!(
+                "aarch64-smp: asid-rollover failed done={done}/{workers} switches={switches} rollovers={rollovers} cpu={cpu} root={root:#x} asid={asid}"
+            );
+            return false;
+        }
+        kprintln!(
+            "aarch64-smp: asid-rollover ok cpus={online} workers={workers} switches={switches} rollovers={rollovers}"
+        );
+        true
+    }
+
+    fn worker_entry() {
+        let cpu = crate::sched::smp::percpu::this_cpu();
+        let index = cpu.saturating_sub(1);
+        let flags = save_and_disable_interrupts();
+        while !START.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        let mut trial = 0u64;
+        let mut root = 0u64;
+        let mut asid = 0u8;
+        while !STOP.load(Ordering::Acquire) {
+            // The currently installed root must still own its lease before we switch away from
+            // it; a rollover that reclaimed it shows up here even without another CPU reusing it.
+            if !owns(root, asid) {
+                fail(cpu, root, asid);
+                break;
+            }
+            root = synthetic_root(index, trial);
+            trial = trial.saturating_add(1);
+            crate::arch::mmu::switch_ttbr0(root, 0);
+            asid = crate::arch::mmu::current_asid(cpu);
+            SWITCHES.fetch_add(1, Ordering::Relaxed);
+            // And the new assignment must still own the ASID that was just installed.
+            if !owns(root, asid) {
+                fail(cpu, root, asid);
+                break;
+            }
+        }
+        if let Some(empty) = crate::memory::paging::empty_user_root() {
+            crate::arch::mmu::switch_ttbr0(empty.0, 0);
+        }
+        restore_interrupts(flags);
+        DONE.fetch_add(1, Ordering::AcqRel);
+        sched::exit_thread(0)
+    }
+
+    /// A fresh synthetic root per switch; distinct for every worker and every trial.
+    ///
+    /// The root is never dereferenced: the kernel runs from TTBR1 and no user address is touched.
+    fn synthetic_root(index: usize, trial: u64) -> u64 {
+        0x0000_0000_4000_0000u64
+            .saturating_add(((index as u64).saturating_add(1)) << 24)
+            .saturating_add(trial << 12)
+    }
+
+    /// True when the installed `(root, asid)` lease is still owned by `root`.
+    fn owns(root: u64, asid: u8) -> bool {
+        root == 0 || asid == 0 || crate::arch::mmu::asid_ownership_intact(root, asid)
+    }
+
+    fn fail(cpu: usize, root: u64, asid: u8) {
+        if !FAIL.swap(true, Ordering::AcqRel) {
+            FAIL_CPU.store(cpu as u32, Ordering::Release);
+            FAIL_ROOT.store(root, Ordering::Release);
+            FAIL_ASID.store(u32::from(asid), Ordering::Release);
+        }
+        STOP.store(true, Ordering::Release);
+    }
+
+    fn save_and_disable_interrupts() -> u64 {
+        let flags: u64;
+        // SAFETY: DAIF is an EL1 system register; the paired restore writes the saved value.
+        unsafe {
+            core::arch::asm!(
+                "mrs {flags}, daif",
+                "msr daifset, #0xf",
+                flags = out(reg) flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        flags
+    }
+
+    fn restore_interrupts(flags: u64) {
+        // SAFETY: the value was captured by `save_and_disable_interrupts` on this CPU.
+        unsafe {
+            core::arch::asm!(
+                "msr daif, {flags}",
+                flags = in(reg) flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+}
+
+/// `s958-tlb-cost=1`: measure the aarch64 switch and invalidation cost on four CPUs.
+///
+/// The row keeps one synthetic root installed on the monitor and every application processor,
+/// then measures three matched-CPU phases:
+///
+/// * one-page shootdowns (ASID ownership, target selection and remote completion),
+/// * a 64-page shootdown (the per-page all-ASID walk),
+/// * repeated root switches long enough to cross several ASID generations.
+///
+/// The pass condition is structural, not a wall-clock threshold: a switch must not invalidate an
+/// ASID that ownership already protects, and a known-root range must invalidate that ASID rather
+/// than walk every ASID. The p50/p95/p99 samples are recorded for the ticket's measured row.
+pub mod tlb_cost {
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    use crate::arch::mmu::{self, TlbCostCounters};
+    use crate::kprintln;
+    use crate::sched;
+    use crate::time;
+
+    use super::MAX_CPUS;
+
+    /// Synthetic TTBR0 root shared by the monitor and the application processors.
+    const ROOT: u64 = 0x0000_0000_5000_0000;
+    /// Base user virtual address used by the flush phases; no page is touched.
+    const VA_BASE: u64 = 0x0000_0000_6000_0000;
+    const PAGE_SIZE: u64 = 4096;
+    const ONE_PAGE_SAMPLES: usize = 128;
+    const BULK_SAMPLES: usize = 128;
+    const BULK_PAGES: u64 = 256;
+    const SWITCH_SAMPLES: usize = 1024;
+    const READY_NS: u64 = 5_000_000_000;
+    const JOIN_NS: u64 = 2_000_000_000;
+
+    static START: AtomicBool = AtomicBool::new(false);
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static READY: AtomicU32 = AtomicU32::new(0);
+    static DONE: AtomicU32 = AtomicU32::new(0);
+
+    pub fn run(online: usize) -> bool {
+        if online < 4 {
+            kprintln!("aarch64-smp: tlb-cost skipped cpus={online}");
+            return true;
+        }
+        let workers = online.saturating_sub(1).min(MAX_CPUS.saturating_sub(1));
+        START.store(false, Ordering::Release);
+        STOP.store(false, Ordering::Release);
+        READY.store(0, Ordering::Release);
+        DONE.store(0, Ordering::Release);
+
+        let mut cpu = 1usize;
+        while cpu <= workers {
+            if let Err(error) = sched::spawn_kernel_on(cpu, "tlb-cost-worker", worker_entry) {
+                kprintln!("aarch64-smp: tlb-cost spawn cpu={cpu} failed: {error:?}");
+                return false;
+            }
+            cpu = cpu.saturating_add(1);
+        }
+        START.store(true, Ordering::Release);
+
+        let ready_deadline = time::now_ns().saturating_add(READY_NS);
+        while READY.load(Ordering::Acquire) < workers as u32 {
+            if time::now_ns() > ready_deadline {
+                kprintln!(
+                    "aarch64-smp: tlb-cost failed ready={} workers={workers}",
+                    READY.load(Ordering::Acquire)
+                );
+                STOP.store(true, Ordering::Release);
+                return false;
+            }
+            sched::sleep::sleep_ns(1_000_000);
+        }
+        cpu = 1;
+        while cpu <= workers {
+            if mmu::current_user_root(cpu) != ROOT {
+                kprintln!(
+                    "aarch64-smp: tlb-cost failed cpu={cpu} root={:#x}",
+                    mmu::current_user_root(cpu)
+                );
+                STOP.store(true, Ordering::Release);
+                return false;
+            }
+            cpu = cpu.saturating_add(1);
+        }
+
+        mmu::switch_ttbr0(ROOT, 0);
+        let one_before = mmu::tlb_cost_counters();
+        let remote_before = remote_completions(online);
+        let mut one_samples = [0u64; ONE_PAGE_SAMPLES];
+        let mut one_ok = true;
+        let mut sample = 0usize;
+        while sample < ONE_PAGE_SAMPLES {
+            let start = time::now_ns();
+            let address = VA_BASE.saturating_add((sample as u64).saturating_mul(PAGE_SIZE));
+            let completed = super::shootdown::flush_range_for_root(ROOT, address, PAGE_SIZE);
+            if let Some(slot) = one_samples.get_mut(sample) {
+                *slot = time::now_ns().saturating_sub(start);
+            }
+            one_ok &= completed;
+            sample = sample.saturating_add(1);
+        }
+        let one_after = mmu::tlb_cost_counters();
+        let remote_after_one = remote_completions(online);
+
+        let bulk_before = mmu::tlb_cost_counters();
+        let mut bulk_samples = [0u64; BULK_SAMPLES];
+        let mut bulk_ok = true;
+        sample = 0;
+        while sample < BULK_SAMPLES {
+            let start = time::now_ns();
+            let address = VA_BASE
+                .saturating_add(0x0010_0000)
+                .saturating_add((sample as u64).saturating_mul(BULK_PAGES * PAGE_SIZE));
+            let completed =
+                super::shootdown::flush_range_for_root(ROOT, address, BULK_PAGES * PAGE_SIZE);
+            if let Some(slot) = bulk_samples.get_mut(sample) {
+                *slot = time::now_ns().saturating_sub(start);
+            }
+            bulk_ok &= completed;
+            sample = sample.saturating_add(1);
+        }
+        let bulk_after = mmu::tlb_cost_counters();
+        let remote_after_bulk = remote_completions(online);
+
+        let switch_before = mmu::tlb_cost_counters();
+        let rollover_before = mmu::asid_rollovers();
+        let mut switch_samples = [0u64; SWITCH_SAMPLES];
+        {
+            let _critical = crate::sync::critical();
+            sample = 0;
+            while sample < SWITCH_SAMPLES {
+                let start = time::now_ns();
+                mmu::switch_ttbr0(synthetic_root(sample), 0);
+                if let Some(slot) = switch_samples.get_mut(sample) {
+                    *slot = time::now_ns().saturating_sub(start);
+                }
+                sample = sample.saturating_add(1);
+            }
+        }
+        let switch_after = mmu::tlb_cost_counters();
+        let rollover_delta = mmu::asid_rollovers().saturating_sub(rollover_before);
+
+        restore_empty_root();
+        STOP.store(true, Ordering::Release);
+        let join_deadline = time::now_ns().saturating_add(JOIN_NS);
+        while DONE.load(Ordering::Acquire) < workers as u32 && time::now_ns() < join_deadline {
+            sched::sleep::sleep_ns(1_000_000);
+        }
+
+        let one = counter_delta(one_after, one_before);
+        let bulk = counter_delta(bulk_after, bulk_before);
+        let switch = counter_delta(switch_after, switch_before);
+        let remote_one = remote_after_one.saturating_sub(remote_before);
+        let remote_bulk = remote_after_bulk.saturating_sub(remote_after_one);
+        let expected_one_remote = (ONE_PAGE_SAMPLES as u64).saturating_mul(workers as u64);
+        let expected_bulk_remote = (BULK_SAMPLES as u64).saturating_mul(workers as u64);
+
+        let (one_p50, one_p95, one_p99, one_max) = stats(&mut one_samples);
+        kprintln!(
+            "aarch64-smp: tlb-cost one-page cpus={online} samples={ONE_PAGE_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} asid-bulk={} remote-completions={} p50={one_p50} p95={one_p95} p99={one_p99} max={one_max}",
+            one.asid_invalidations,
+            one.all_asid_pages,
+            one.asid_pages,
+            one.asid_flushes,
+            remote_one
+        );
+        let (bulk_p50, bulk_p95, bulk_p99, bulk_max) = stats(&mut bulk_samples);
+        kprintln!(
+            "aarch64-smp: tlb-cost multi-page cpus={online} pages={BULK_PAGES} samples={BULK_SAMPLES} asid-invalidations={} all-asid-pages={} asid-pages={} asid-bulk={} remote-completions={} p50={bulk_p50} p95={bulk_p95} p99={bulk_p99} max={bulk_max}",
+            bulk.asid_invalidations,
+            bulk.all_asid_pages,
+            bulk.asid_pages,
+            bulk.asid_flushes,
+            remote_bulk
+        );
+        let (switch_p50, switch_p95, switch_p99, switch_max) = stats(&mut switch_samples);
+        kprintln!(
+            "aarch64-smp: tlb-cost rollover cpus={online} switches={SWITCH_SAMPLES} rollovers={rollover_delta} asid-invalidations={} all-flushes={} p50={switch_p50} p95={switch_p95} p99={switch_p99} max={switch_max}",
+            switch.asid_invalidations,
+            switch.all_flushes
+        );
+
+        let expected_one_pages = (ONE_PAGE_SAMPLES as u64).saturating_mul(online as u64);
+        let expected_bulk_flushes = (BULK_SAMPLES as u64).saturating_mul(online as u64);
+        let page_counts_ok = one.asid_pages == expected_one_pages
+            && one.asid_flushes == 0
+            && bulk.asid_pages == 0
+            && bulk.asid_flushes == expected_bulk_flushes
+            && one.all_asid_pages == 0
+            && bulk.all_asid_pages == 0;
+        let completion_ok =
+            remote_one == expected_one_remote && remote_bulk == expected_bulk_remote;
+        let switch_ok = switch.asid_invalidations == 0
+            && switch.switches == SWITCH_SAMPLES as u64
+            && rollover_delta > 0;
+        if !one_ok || !bulk_ok || !page_counts_ok || !completion_ok || !switch_ok {
+            kprintln!(
+                "aarch64-smp: tlb-cost failed one-ok={one_ok} bulk-ok={bulk_ok} pages-ok={page_counts_ok} completion-ok={completion_ok} switch-ok={switch_ok} one-asid-pages={} bulk-asid-pages={} one-asid-bulk={} bulk-asid-bulk={} one-all-asid-pages={} bulk-all-asid-pages={} switch-invalidations={}",
+                one.asid_pages,
+                bulk.asid_pages,
+                one.asid_flushes,
+                bulk.asid_flushes,
+                one.all_asid_pages,
+                bulk.all_asid_pages,
+                switch.asid_invalidations
+            );
+            return false;
+        }
+        kprintln!(
+            "aarch64-smp: tlb-cost ok cpus={online} one-asid-pages={expected_one_pages} multi-asid-bulk={expected_bulk_flushes} rollovers={rollover_delta} remote-completions={}",
+            remote_one.saturating_add(remote_bulk)
+        );
+        true
+    }
+
+    fn worker_entry() {
+        while !START.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        mmu::switch_ttbr0(ROOT, 0);
+        READY.fetch_add(1, Ordering::AcqRel);
+        while !STOP.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        restore_empty_root();
+        DONE.fetch_add(1, Ordering::AcqRel);
+        sched::exit_thread(0)
+    }
+
+    fn restore_empty_root() {
+        let root = crate::memory::paging::empty_user_root().map_or(0, |empty| empty.0);
+        mmu::switch_ttbr0(root, 0);
+    }
+
+    fn synthetic_root(sample: usize) -> u64 {
+        0x0000_0000_8000_0000u64.saturating_add((sample as u64).saturating_mul(PAGE_SIZE))
+    }
+
+    fn remote_completions(online: usize) -> u64 {
+        let mut total = 0u64;
+        let mut cpu = 1usize;
+        while cpu < online {
+            total = total.saturating_add(super::shootdown::flush_count(cpu));
+            cpu = cpu.saturating_add(1);
+        }
+        total
+    }
+
+    fn counter_delta(after: TlbCostCounters, before: TlbCostCounters) -> TlbCostCounters {
+        TlbCostCounters {
+            switches: after.switches.saturating_sub(before.switches),
+            asid_invalidations: after
+                .asid_invalidations
+                .saturating_sub(before.asid_invalidations),
+            all_asid_pages: after.all_asid_pages.saturating_sub(before.all_asid_pages),
+            asid_pages: after.asid_pages.saturating_sub(before.asid_pages),
+            asid_flushes: after.asid_flushes.saturating_sub(before.asid_flushes),
+            all_flushes: after.all_flushes.saturating_sub(before.all_flushes),
+        }
+    }
+
+    fn stats(samples: &mut [u64]) -> (u64, u64, u64, u64) {
+        samples.sort_unstable();
+        let max = samples.last().copied().unwrap_or(0);
+        (
+            percentile(samples, 50),
+            percentile(samples, 95),
+            percentile(samples, 99),
+            max,
+        )
+    }
+
+    fn percentile(samples: &[u64], percent: u8) -> u64 {
+        if samples.is_empty() {
+            return 0;
+        }
+        let rank = samples
+            .len()
+            .saturating_mul(usize::from(percent))
+            .div_ceil(100);
+        samples
+            .get(rank.saturating_sub(1).min(samples.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0)
     }
 }

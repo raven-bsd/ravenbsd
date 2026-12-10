@@ -21,16 +21,23 @@ mod program {
     entry!(main);
 
     fn main(args: raven_rt::Args) -> i32 {
-        let options = match parse(args.iter().skip(1)) {
+        let mut options = match parse(args.iter().skip(1)) {
             Ok(options) => options,
             Err(_) => {
                 raven_rt::eprintln!(
                     "{}",
-                    usage("grep", "[-i -v -n -l -q -c -E -F] pattern [file ...]")
+                    usage(
+                        "grep",
+                        "[-i -v -n -l -q -c -E -F] [--color[=WHEN]] pattern [file ...]"
+                    )
                 );
                 return EXIT_USAGE;
             }
         };
+        options.grep_colors = args.env_get("GREP_COLORS");
+        options.term_dumb = args.env_get("TERM") == Some("dumb");
+        options.no_color = args.env_get("NO_COLOR").is_some();
+        options.clicolor_zero = args.env_get("CLICOLOR") == Some("0");
         if options.files.is_empty() {
             raven_rt::eprintln!("grep: standard input is not available in this image");
             return EXIT_USAGE;

@@ -37,9 +37,10 @@ refused; `2` usage, I/O or a missing required input; `77` a required host tool i
 zlib bzip2 lua dash, plus the computed `tier1` .. `tier5`. Build order is topological over `needs`,
 ties by `(tier, n)`.
 
-Build keys `ac`, `mk`, `cf`, `cm` and `kc` are implemented. `me`, `py`, `ca`, `go` and `b2` are
-`skipped: builder-not-implemented:<key>` and never count as built (RD-new; the C++/Rust/Go rows
-also need runtimes the scaffold does not have).
+Build keys `ac`, `mk`, `cf`, `cm`, `kc`, `bs`, `ca`, `b2`, `go` and `py` are implemented.
+`me` is `skipped: builder-not-implemented:me` and never counts as built. The `py` builder
+installs a pure-Python package with the host interpreter into the staged target `python3`
+dependency's `lib/python3.X/site-packages`; no target code runs.
 
 ## What a run writes
 

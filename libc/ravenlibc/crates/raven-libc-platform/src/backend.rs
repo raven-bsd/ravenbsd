@@ -52,10 +52,28 @@ pub enum PendingCall {
 pub trait SysBackend {
     /// Open a scheme path with wire open flags.
     fn open(&self, path: &[u8], wire_flags: u32) -> Result<Handle, Errno>;
+    /// Open a scheme path with wire open flags and the requested creation mode.
+    ///
+    /// The kernel records the mode and the caller's mask so the serving filesystem applies them
+    /// at inode creation. A backend without creation support may still implement this by
+    /// forwarding the mode; the platform never repairs permissions after the open.
+    fn open_mode(&self, path: &[u8], wire_flags: u32, mode: u32) -> Result<Handle, Errno>;
+    /// Swap the process file-creation mask and return the previous value.
+    fn umask(&self, mask: u32) -> Result<u32, Errno>;
     /// Read from a handle.
     fn read(&self, handle: Handle, buf: &mut [u8]) -> Result<usize, Errno>;
     /// Write to a handle.
     fn write(&self, handle: Handle, buf: &[u8]) -> Result<usize, Errno>;
+    /// Read from a handle at an explicit offset without moving its cursor.
+    ///
+    /// The default answers `ENOSYS`; [`RealSys`] forwards to the native `PREAD` path.
+    fn pread(&self, _handle: Handle, _buf: &mut [u8], _offset: u64) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+    /// Write to a handle at an explicit offset without moving its cursor.
+    fn pwrite(&self, _handle: Handle, _buf: &[u8], _offset: u64) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
     /// Close a handle.
     fn close(&self, handle: Handle) -> Result<(), Errno>;
     /// Close a kernel handle that is not a scheme file: an event, queue or timer.
@@ -68,6 +86,14 @@ pub trait SysBackend {
     }
     /// Duplicate a handle with a rights mask.
     fn dup(&self, handle: Handle, rights: u32) -> Result<Handle, Errno>;
+    /// A new handle for the caller's controlling terminal, or `ENXIO`.
+    ///
+    /// `/dev/tty` names the process's controlling terminal rather than a VFS node. The default
+    /// answers `ENOSYS` for backends without a process/ctty model; [`RealSys`] forwards to the
+    /// native `PROC_CTTY_HANDLE` syscall.
+    fn ctty_handle(&self) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
     /// Fill the 64-byte `FSTAT` record.
     fn fstat(&self, handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno>;
     /// Apply a POSIX byte-range lock operation to `handle`.
@@ -162,7 +188,15 @@ pub struct RealSys;
 
 impl SysBackend for RealSys {
     fn open(&self, path: &[u8], wire_flags: u32) -> Result<Handle, Errno> {
-        raven_libc_sys::sys::open(path, wire_flags)
+        raven_libc_sys::sys::open(path, wire_flags, 0)
+    }
+
+    fn open_mode(&self, path: &[u8], wire_flags: u32, mode: u32) -> Result<Handle, Errno> {
+        raven_libc_sys::sys::open(path, wire_flags, mode)
+    }
+
+    fn umask(&self, mask: u32) -> Result<u32, Errno> {
+        raven_libc_sys::sys::umask(mask)
     }
 
     fn read(&self, handle: Handle, buf: &mut [u8]) -> Result<usize, Errno> {
@@ -171,6 +205,14 @@ impl SysBackend for RealSys {
 
     fn write(&self, handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
         raven_libc_sys::sys::write(handle, buf)
+    }
+
+    fn pread(&self, handle: Handle, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        raven_libc_sys::sys::pread(handle, buf, offset)
+    }
+
+    fn pwrite(&self, handle: Handle, buf: &[u8], offset: u64) -> Result<usize, Errno> {
+        raven_libc_sys::sys::pwrite(handle, buf, offset)
     }
 
     fn close(&self, handle: Handle) -> Result<(), Errno> {
@@ -183,6 +225,10 @@ impl SysBackend for RealSys {
 
     fn dup(&self, handle: Handle, rights: u32) -> Result<Handle, Errno> {
         raven_libc_sys::sys::dup(handle, rights)
+    }
+
+    fn ctty_handle(&self) -> Result<Handle, Errno> {
+        raven_libc_sys::sys::ctty_handle()
     }
 
     fn fstat(&self, handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno> {
@@ -273,6 +319,10 @@ impl SysBackend for RealSys {
     fn nanosleep(&self, ns: u64) -> Result<(), Errno> {
         raven_libc_sys::sys::nanosleep(ns)
     }
+
+    fn sysinfo(&self) -> Result<SysInfo, Errno> {
+        raven_libc_sys::sys::sysinfo()
+    }
 }
 
 /// A fault injected into [`FakeSys`] by a test.
@@ -328,6 +378,8 @@ struct FakeWorld {
     open_files: BTreeMap<u32, FakeOpen>,
     tty_termios: BTreeMap<Vec<u8>, raven_proto_tty::Termios>,
     tty_winsize: BTreeMap<Vec<u8>, raven_proto_tty::Winsize>,
+    /// `GET_READY` level per fake handle; absent means writable only.
+    tty_ready: BTreeMap<u32, u32>,
     next_handle: u32,
     next_file: u32,
     objects: BTreeMap<u32, Vec<u8>>,
@@ -344,6 +396,10 @@ struct FakeWorld {
     record_lock_calls: Vec<(Handle, u32, RecordLock)>,
     record_lock_reply: RecordLock,
     record_lock_error: Option<Errno>,
+    /// Handle returned for the caller's controlling terminal (`/dev/tty`), if any.
+    ctty_handle: Option<Handle>,
+    /// File-creation mask of the fake process (kernel state in the real system).
+    umask: u32,
 }
 
 /// Deterministic in-memory backend for host tests.
@@ -372,6 +428,7 @@ impl FakeSys {
                 open_files: BTreeMap::new(),
                 tty_termios: BTreeMap::new(),
                 tty_winsize: BTreeMap::new(),
+                tty_ready: BTreeMap::new(),
                 next_handle: 5,
                 next_file: 100,
                 objects: BTreeMap::new(),
@@ -391,8 +448,16 @@ impl FakeSys {
                     ..RecordLock::default()
                 },
                 record_lock_error: None,
+                ctty_handle: None,
+                umask: 0o022,
             }),
         }
+    }
+
+    /// Publish the handle returned for `/dev/tty` (the fake's controlling terminal).
+    pub fn ctty(&self, handle: Handle) -> &Self {
+        self.world.borrow_mut().ctty_handle = Some(handle);
+        self
     }
 
     /// Create or replace a regular file at an absolute POSIX path.
@@ -418,7 +483,8 @@ impl FakeSys {
         self
     }
 
-    fn node(&self, path: &[u8], data: &[u8], mode: u32, kind: OfdKind) {
+    /// Install one fake node with an explicit type for the FIFO classification test.
+    pub fn node(&self, path: &[u8], data: &[u8], mode: u32, kind: OfdKind) {
         self.world.borrow_mut().nodes.insert(
             key(path),
             FakeNode {
@@ -531,6 +597,11 @@ impl FakeSys {
         self.world.borrow_mut().ready.insert(handle.0, events);
     }
 
+    /// Set the live `GET_READY` level of a fake terminal handle.
+    pub fn tty_ready(&self, handle: Handle, bits: u32) {
+        self.world.borrow_mut().tty_ready.insert(handle.0, bits);
+    }
+
     /// Number of open kernel handles (for leak checks).
     pub fn open_handles(&self) -> usize {
         self.world.borrow().handles.len()
@@ -607,11 +678,17 @@ impl FakeSys {
 
     fn close_in_world(&self, handle: Handle) -> Result<(), Errno> {
         let mut world = self.world.borrow_mut();
-        let file = world.handles.remove(&handle.0).ok_or(Errno::EBADF)?;
-        if !world.handles.values().any(|candidate| *candidate == file) {
-            world.open_files.remove(&file);
+        if let Some(file) = world.handles.remove(&handle.0) {
+            if !world.handles.values().any(|candidate| *candidate == file) {
+                world.open_files.remove(&file);
+            }
+            return Ok(());
         }
-        Ok(())
+        // A memory object is a kernel handle in the same table, without a scheme open file.
+        if world.objects.remove(&handle.0).is_some() {
+            return Ok(());
+        }
+        Err(Errno::EBADF)
     }
 
     /// How many handles were closed through `HANDLE_CLOSE` rather than `CLOSE`.
@@ -643,6 +720,10 @@ fn open_kind(wire_flags: u32) -> (bool, bool) {
 
 impl SysBackend for FakeSys {
     fn open(&self, path: &[u8], wire_flags: u32) -> Result<Handle, Errno> {
+        self.open_mode(path, wire_flags, 0o666)
+    }
+
+    fn open_mode(&self, path: &[u8], wire_flags: u32, mode: u32) -> Result<Handle, Errno> {
         self.take_fault(Fault::Open)?;
         self.record(0x4F50_454E);
         let mut world = self.world.borrow_mut();
@@ -658,7 +739,8 @@ impl SysBackend for FakeSys {
             None if create => {
                 let node = FakeNode {
                     data: Vec::new(),
-                    mode: 0o100_666,
+                    mode: 0o100_000
+                        | (raven_abi::types::umask::open_create_mode(mode, world.umask) & 0o7777),
                     kind: OfdKind::File,
                     target: None,
                     legacy_tty: false,
@@ -704,6 +786,13 @@ impl SysBackend for FakeSys {
         );
         world.handles.insert(handle, file);
         Ok(Handle(handle))
+    }
+
+    fn umask(&self, mask: u32) -> Result<u32, Errno> {
+        let mut world = self.world.borrow_mut();
+        let previous = world.umask;
+        world.umask = mask & raven_abi::types::umask::ALLPERMS;
+        Ok(previous)
     }
 
     fn read(&self, handle: Handle, buf: &mut [u8]) -> Result<usize, Errno> {
@@ -752,6 +841,49 @@ impl SysBackend for FakeSys {
         Ok(buf.len())
     }
 
+    fn pread(&self, handle: Handle, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        self.take_fault(Fault::Read)?;
+        self.record(0x5052_4541);
+        let world = self.world.borrow();
+        let file = *world.handles.get(&handle.0).ok_or(Errno::EBADF)?;
+        let open = world.open_files.get(&file).ok_or(Errno::EBADF)?;
+        if open.kind == OfdKind::Dir {
+            return Err(Errno::EISDIR);
+        }
+        let node = world.nodes.get(&open.path).ok_or(Errno::ENOENT)?;
+        let start = usize::try_from(offset)
+            .map_err(|_| Errno::EOVERFLOW)?
+            .min(node.data.len());
+        let available = node.data.get(start..).unwrap_or(&[]);
+        let count = available.len().min(buf.len());
+        buf.get_mut(..count)
+            .ok_or(Errno::EINVAL)?
+            .copy_from_slice(available.get(..count).unwrap_or(&[]));
+        Ok(count)
+    }
+
+    fn pwrite(&self, handle: Handle, buf: &[u8], offset: u64) -> Result<usize, Errno> {
+        self.take_fault(Fault::Write)?;
+        self.record(0x5057_5249);
+        let mut world = self.world.borrow_mut();
+        let file = *world.handles.get(&handle.0).ok_or(Errno::EBADF)?;
+        let open = world.open_files.get(&file).cloned().ok_or(Errno::EBADF)?;
+        if !open.writable {
+            return Err(Errno::EBADF);
+        }
+        let start = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
+        let end = start.checked_add(buf.len()).ok_or(Errno::EOVERFLOW)?;
+        let node = world.nodes.get_mut(&open.path).ok_or(Errno::ENOENT)?;
+        if end > node.data.len() {
+            node.data.resize(end, 0);
+        }
+        match node.data.get_mut(start..end) {
+            Some(slice) => slice.copy_from_slice(buf),
+            None => return Err(Errno::EIO),
+        }
+        Ok(buf.len())
+    }
+
     fn close(&self, handle: Handle) -> Result<(), Errno> {
         self.take_fault(Fault::Close)?;
         self.record(0x434C_4F53);
@@ -772,6 +904,12 @@ impl SysBackend for FakeSys {
         world.next_handle = world.next_handle.saturating_add(1);
         world.handles.insert(new, file);
         Ok(Handle(new))
+    }
+
+    fn ctty_handle(&self) -> Result<Handle, Errno> {
+        // `ENOSYS` keeps the fake's ordinary `/dev/tty` node path; a test that models a real
+        // controlling terminal publishes one with `FakeSys::ctty`.
+        self.world.borrow().ctty_handle.ok_or(Errno::ENOSYS)
     }
 
     fn fstat(&self, handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno> {
@@ -859,6 +997,18 @@ impl SysBackend for FakeSys {
                 )
             {
                 return Err(Errno::ENOSYS);
+            }
+            if op == raven_proto_tty::OP_GET_READY {
+                let Some(bits) = world.tty_ready.get(&handle.0).copied() else {
+                    return Err(Errno::ENOSYS);
+                };
+                let mut body = [0u8; raven_proto_tty::CALL_LEN];
+                raven_proto_tty::encode_get_ready_response(bits, &mut body);
+                let copied = body.len().min(resp.len());
+                resp.get_mut(..copied)
+                    .ok_or(Errno::EINVAL)?
+                    .copy_from_slice(body.get(..copied).unwrap_or(&[]));
+                return Ok(copied);
             }
             if matches!(
                 op,
@@ -964,11 +1114,12 @@ impl SysBackend for FakeSys {
             },
             raven_proto_fs::Call::Mkdir { mode, path } => {
                 let full = key(path);
+                let mode = (mode & 0o7777) & !world.umask;
                 world.nodes.insert(
                     full,
                     FakeNode {
                         data: Vec::new(),
-                        mode: raven_libc_abi::stat::S_IFDIR | (mode & 0o7777),
+                        mode: raven_libc_abi::stat::S_IFDIR | mode,
                         kind: OfdKind::Dir,
                         target: None,
                         legacy_tty: false,

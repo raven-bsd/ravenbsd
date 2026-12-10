@@ -4,17 +4,19 @@
 //! Host tests for the P9a native spawner.
 
 use super::*;
-use crate::consts::{KERNEL_WCONTINUED, P_ALL, P_PID, WCONTINUED, WNOHANG};
-use crate::errors::{EBADF, ECHILD};
+use crate::consts::{
+    KERNEL_WCONTINUED, P_ALL, P_PID, POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETPGROUP,
+    POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID, WCONTINUED, WNOHANG,
+};
+use crate::errors::{EBADF, ECHILD, EOPNOTSUPP};
 
 use core::cell::{Cell, RefCell};
 
 struct FakeLoader {
-    image: RefCell<Vec<u8>>,
-    read_path: RefCell<String>,
     load_path: RefCell<String>,
     argv: RefCell<Vec<String>>,
     cwd: RefCell<Vec<u8>>,
+    signals: RefCell<SpawnSignals>,
     handle: u32,
     code: i32,
     close_calls: Cell<usize>,
@@ -25,11 +27,10 @@ struct FakeLoader {
 impl FakeLoader {
     fn new(handle: u32, code: i32) -> Self {
         Self {
-            image: RefCell::new(vec![0x7f, b'E', b'L', b'F']),
-            read_path: RefCell::new(String::new()),
             load_path: RefCell::new(String::new()),
             argv: RefCell::new(Vec::new()),
             cwd: RefCell::new(Vec::new()),
+            signals: RefCell::new(SpawnSignals::default()),
             handle,
             code,
             close_calls: Cell::new(0),
@@ -40,24 +41,19 @@ impl FakeLoader {
 }
 
 impl Loader for FakeLoader {
-    fn read_image(&self, path: &str) -> Result<Vec<u8>, Errno> {
-        *self.read_path.borrow_mut() = path.into();
-        Ok(self.image.borrow().clone())
-    }
-
     fn load(
         &self,
-        image: &[u8],
         path: &str,
         argv: &[&str],
         _env: &[&str],
         cwd: &[u8],
-        _fdmap: &[(i32, u32)],
+        _fdmap: &[raven_spawn::SpawnFd],
+        signals: &SpawnSignals,
     ) -> Result<u32, Errno> {
-        assert_eq!(image, self.image.borrow().as_slice());
         *self.load_path.borrow_mut() = path.into();
         *self.cwd.borrow_mut() = cwd.to_vec();
         *self.argv.borrow_mut() = argv.iter().map(|value| (*value).into()).collect();
+        *self.signals.borrow_mut() = *signals;
         self.waited.set(false);
         Ok(self.handle)
     }
@@ -130,7 +126,6 @@ fn spawn_resolves_a_relative_path_and_records_the_pid() {
         ))
         .expect("spawn");
     assert_eq!(pid, 42);
-    assert_eq!(*spawner.loader.read_path.borrow(), "/bin/ls");
     assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
     assert_eq!(*spawner.loader.cwd.borrow(), b"/bin");
     assert_eq!(
@@ -176,11 +171,11 @@ fn spawn_keeps_an_absolute_path_and_a_scheme_path() {
     spawner
         .spawn(&request(b"/bin/ls", b"/tmp", &[]))
         .expect("absolute spawn");
-    assert_eq!(*spawner.loader.read_path.borrow(), "/bin/ls");
+    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
     spawner
         .spawn(&request(b"file:/root/bin/ls", b"/tmp", &[]))
         .expect("scheme spawn");
-    assert_eq!(*spawner.loader.read_path.borrow(), "file:/root/bin/ls");
+    assert_eq!(*spawner.loader.load_path.borrow(), "file:/root/bin/ls");
 }
 
 #[test]
@@ -192,7 +187,7 @@ fn spawn_closes_the_handle_when_pid_conversion_fails() {
 }
 
 #[test]
-fn non_utf8_arguments_are_rejected_before_the_image_is_read() {
+fn non_utf8_arguments_are_rejected_before_the_loader() {
     let loader = FakeLoader::new(7, 0);
     let spawner = NativeSpawner::new(
         loader,
@@ -205,7 +200,7 @@ fn non_utf8_arguments_are_rejected_before_the_image_is_read() {
         spawner.spawn(&request(b"/bin/ls", b"/", &[b"\xff".as_slice()])),
         Err(EINVAL)
     );
-    assert_eq!(*spawner.loader.read_path.borrow(), "");
+    assert_eq!(*spawner.loader.load_path.borrow(), "");
 }
 
 #[test]
@@ -295,6 +290,107 @@ fn wait_translates_public_continued_to_the_kernel_word() {
         .expect("spawn");
     spawner.wait(P_PID, 42, WCONTINUED).expect("wait");
     assert_eq!(spawner.loader.last_options.get(), KERNEL_WCONTINUED);
+}
+
+#[test]
+fn unsupported_spawn_attributes_are_rejected_explicitly() {
+    let loader = FakeLoader::new(7, 0);
+    let spawner = NativeSpawner::new(
+        loader,
+        FakeInfo {
+            pid: 1,
+            fail: false,
+        },
+    );
+    for flag in [
+        POSIX_SPAWN_RESETIDS,
+        POSIX_SPAWN_SETPGROUP,
+        POSIX_SPAWN_SETSID,
+        POSIX_SPAWN_SETSCHEDULER,
+    ] {
+        let mut spawn = request(b"/bin/ls", b"/", &[]);
+        spawn.spawn_flags = u32::from(flag as u16);
+        assert_eq!(spawner.spawn(&spawn), Err(EOPNOTSUPP));
+    }
+    assert_eq!(*spawner.loader.load_path.borrow(), "");
+}
+
+#[test]
+fn signal_attributes_are_forwarded_to_the_loader() {
+    let loader = FakeLoader::new(7, 0);
+    let spawner = NativeSpawner::new(
+        loader,
+        FakeInfo {
+            pid: 1,
+            fail: false,
+        },
+    );
+    let mut spawn = request(b"/bin/ls", b"/", &[]);
+    spawn.sigmask = [1; 128];
+    spawn.sigdefault = [2; 128];
+    spawn.ignored = [3; 128];
+    spawner.spawn(&spawn).expect("spawn");
+    assert_eq!(
+        *spawner.loader.signals.borrow(),
+        SpawnSignals {
+            sigmask: [1; 128],
+            sigdefault: [2; 128],
+            ignored: [3; 128],
+        }
+    );
+}
+
+#[test]
+fn an_empty_signal_request_builds_no_attribute_page() {
+    assert!(SignalPage::build(&SpawnSignals::default()).is_none());
+}
+
+#[test]
+fn the_attribute_page_carries_all_three_signal_sets() {
+    let signals = SpawnSignals {
+        sigmask: [1; 128],
+        sigdefault: [2; 128],
+        ignored: [3; 128],
+    };
+    let page = SignalPage::build(&signals).expect("page");
+    assert_eq!(page.bytes.len(), 384);
+    assert_eq!(page.bytes.get(..128), Some(&signals.sigmask[..]));
+    assert_eq!(page.bytes.get(128..256), Some(&signals.sigdefault[..]));
+    assert_eq!(page.bytes.get(256..384), Some(&signals.ignored[..]));
+    assert_eq!(
+        page.auxv(0x1000),
+        alloc::vec![
+            (AT_RAVEN_SIGMASK, 0x1000),
+            (AT_RAVEN_SIGDEFAULT, 0x1080),
+            (AT_RAVEN_SIGIGNORE, 0x1100),
+            (AT_RAVEN_ABI, raven_abi::ABI_VERSION as usize),
+        ]
+    );
+}
+
+#[test]
+fn the_stack_augmentation_keeps_strings_and_moves_the_auxv() {
+    let word = core::mem::size_of::<usize>();
+    // argc=1, argv[0]=0xAA, NULL, env NULL, auxv (AT_PAGESZ,7), (AT_NULL,0).
+    let mut image = Vec::new();
+    image.extend_from_slice(&1usize.to_le_bytes());
+    image.extend_from_slice(&0xAAusize.to_le_bytes());
+    image.extend_from_slice(&0usize.to_le_bytes());
+    image.extend_from_slice(&0usize.to_le_bytes());
+    image.extend_from_slice(&6usize.to_le_bytes());
+    image.extend_from_slice(&7usize.to_le_bytes());
+    image.extend_from_slice(&[0u8; 16]);
+    let (rewritten, shift) = augment_stack(&image, &[(AT_RAVEN_SIGMASK, 0x1000)]).expect("stack");
+    assert_eq!(shift, word * 2);
+    assert_eq!(rewritten.len(), image.len() + shift);
+    // The original prefix through the last real auxv pair is unchanged.
+    assert_eq!(
+        rewritten.get(..image.len() - 16),
+        image.get(..image.len() - 16)
+    );
+    let pair_at = image.len() - 16;
+    assert_eq!(read_word(&rewritten, pair_at), Some(AT_RAVEN_SIGMASK));
+    assert_eq!(read_word(&rewritten, pair_at + word), Some(0x1000));
 }
 
 #[test]

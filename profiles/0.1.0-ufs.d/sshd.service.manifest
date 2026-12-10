@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786: the unmodified upstream OpenSSH server for the UFS product image.
+#
+# sshd is not boot-critical: getty must not wait for it. The key and
+# /var/empty preparation run in their own non-critical workers; sshd waits for
+# their declared readiness before it starts, and neither worker is allowed to
+# stay in `starting` (the key one-shot treats an existing key as success).
+#
+# -D keeps the listener in the foreground so svcd supervises the real process.
+# -E writes the daemon log to /tmp. -f pins the target config path because the
+# K200 configure baked an absolute host SSHDIR.
+#
+# readiness = "file": sshd logs this exact line only after listen() succeeded.
+
+name = "sshd"
+exec = "/sbin/sshd"
+args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
+needs = ["netd", "vfsd", "consd", "ptyd", "ssh-chmod", "ssh-hostkeys"]
+readiness = "file"
+ready_file = "/tmp/sshd.log"
+ready_match = "Server listening on 0.0.0.0 port 22."
+ready_timeout_ms = 30_000
+restart = "never"
+max_restarts = 0
+required = false
+
+[env]
+OPENSSL_CONF = "/dev/null"
+OPENSSL_MODULES = "/nonexistent"

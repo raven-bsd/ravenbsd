@@ -116,13 +116,15 @@ fn termios_constants_match_the_header() {
         "VEOF",
         "VTIME",
         "VMIN",
-        "VSWTC",
+        "VERASE2",
         "VSTART",
         "VSTOP",
         "VSUSP",
         "VEOL",
         "VREPRINT",
         "VDISCARD",
+        "VDSUSP",
+        "VSTATUS",
         "VWERASE",
         "VLNEXT",
         "VEOL2",
@@ -200,26 +202,62 @@ fn scalar_types_match_the_abi() {
 
 #[test]
 fn stat_layout_matches_the_abi() {
+    // FreeBSD 133344405 `struct stat` (224 bytes): nlink is 64-bit, mode 16-bit, the
+    // birth timespec follows ctim, and the tail is blksize/flags/gen/filerev/spare.
     const FIELDS: &[&str] = &[
-        "u64", "u64", "u32", "u32", "u32", "u32", "u64", "u64", "i64", "i32", "i32", "i64", "i64",
-        "i64", "i64", "i64", "i64", "i64", "[u32; 2]",
+        "u64", "u64", "u64", "u16", "i16", "u32", "u32", "i32", "u64", "i64", "i64", "i64", "i64",
+        "i64", "i64", "i64", "i64", "i64", "i64", "i32", "u32", "u64", "u64", "[u64; 9]",
     ];
     assert_clean(compare_struct("stat", FIELDS), "stat");
 }
 
 #[test]
 fn statvfs_layout_matches_the_abi() {
+    // FreeBSD `struct statvfs` is eleven 64-bit words (88 bytes); the old snapshot
+    // carried two extra padding words.
     const FIELDS: &[&str] = &[
-        "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u32",
-        "[i32; 5]",
+        "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64", "u64",
     ];
     assert_clean(compare_struct("statvfs", FIELDS), "statvfs");
 }
 
 #[test]
+fn termios_ioctl_values_are_the_pinned_freebsd_encodings() {
+    // Pinned FreeBSD `sys/sys/ttycom.h` with the 44-byte termios record:
+    // `_IOR('t', 19, struct termios)` / `_IOW('t', 20..22, struct termios)`.
+    let toolchain = evaluate(TOOLCHAIN_LIBC);
+    for (name, value) in [
+        ("TIOCGETA", 0x402c_7413_i128),
+        ("TIOCSETA", 0x802c_7414_i128),
+        ("TIOCSETAW", 0x802c_7415_i128),
+        ("TIOCSETAF", 0x802c_7416_i128),
+    ] {
+        assert_eq!(toolchain.get(name).copied(), Some(value), "{name}");
+    }
+}
+
+#[test]
 fn termios_layout_matches_the_abi() {
-    const FIELDS: &[&str] = &["u32", "u32", "u32", "u32", "u8", "[u8; 32]", "u32", "u32"];
+    const FIELDS: &[&str] = &["u32", "u32", "u32", "u32", "[u8; 20]", "u32", "u32"];
     assert_clean(compare_struct("termios", FIELDS), "termios");
+}
+
+#[test]
+fn termios_public_header_is_the_pinned_freebsd_record() {
+    let header = strip_comments(TERMIOS_HEADER);
+    assert!(header.contains("struct termios"), "termios record");
+    assert!(header.contains("#define NCCS 20"), "NCCS=20");
+    assert!(header.contains("c_cc[NCCS]"), "c_cc[NCCS]");
+    assert!(header.contains("c_ispeed"), "c_ispeed");
+    assert!(header.contains("c_ospeed"), "c_ospeed");
+    assert!(!header.contains("c_line"), "no c_line in the public record");
+    assert!(header.contains("VERASE2"), "FreeBSD VERASE2");
+    assert!(
+        !header.contains("VSWTC"),
+        "VSWTC is not a FreeBSD public name"
+    );
+    assert!(header.contains("VDSUSP") && header.contains("VSTATUS"));
+    assert!(header.contains("_POSIX_VDISABLE 0xff"));
 }
 
 #[test]
@@ -256,6 +294,49 @@ fn c64i_exports_are_in_the_abi_list() {
     }
 }
 
+const SPAWN_PATCH: &str =
+    include_str!("../../../../toolchain/patches/0003-posix-spawn-ravenbsd.patch");
+
+/// Apply the 0003 module hunks to the module produced by 0002, using the same
+/// `patch -p1` tool the toolchain build uses. The 0002 body is the pre-0003
+/// source; the vendor module is the post-0003 source, so the oracle must apply
+/// 0003 before comparing. Only the ravenbsd module section is applied.
+fn apply_spawn_patch(module: &str) -> String {
+    use std::io::Write as _;
+    let marker = "--- a/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs\n";
+    let start = SPAWN_PATCH.find(marker).expect("0003 module section");
+    let body_start = start + marker.len();
+    let body_end = SPAWN_PATCH[body_start..]
+        .find("\n--- a/")
+        .map_or(SPAWN_PATCH.len(), |offset| body_start + offset);
+    let section = &SPAWN_PATCH[start..body_end];
+    let dir = std::env::temp_dir().join(format!("raven-s759-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("library/libc-ravenbsd/src/unix/ravenbsd/mod.rs");
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("temp tree");
+    std::fs::write(&file, module).expect("write module");
+    let mut child = std::process::Command::new("patch")
+        .args(["-p1", "-d"])
+        .arg(&dir)
+        .arg("--batch")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run patch");
+    child
+        .stdin
+        .as_mut()
+        .expect("patch stdin")
+        .write_all(section.as_bytes())
+        .expect("write patch");
+    let status = child.wait().expect("patch status");
+    assert!(status.success(), "patch 0003 failed: {status}");
+    let patched = std::fs::read_to_string(&file).expect("read patched module");
+    let _ = std::fs::remove_dir_all(&dir);
+    patched
+}
+
 #[test]
 fn vendored_module_is_the_patched_toolchain_module() {
     let marker = "+++ b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs\n";
@@ -270,10 +351,98 @@ fn vendored_module_is_the_patched_toolchain_module() {
             module.push('\n');
         }
     }
-    let mut vendor = String::new();
-    for line in TOOLCHAIN_LIBC.lines().skip(3) {
-        vendor.push_str(line);
-        vendor.push('\n');
-    }
+    let patched = apply_spawn_patch(&module);
+    let module: String = patched.lines().map(|line| format!("{line}\n")).collect();
+    let vendor: String = TOOLCHAIN_LIBC
+        .lines()
+        .skip(3)
+        .map(|line| format!("{line}\n"))
+        .collect();
     assert_eq!(module, vendor, "toolchain patch and vendored module differ");
+}
+
+#[test]
+fn epoll_event_layout_matches_the_c_abi() {
+    // C authority: sys/epoll.h packs the events/data record only on x86_64.
+    let header = strip_comments(EPOLL_HEADER);
+    assert!(header.contains("uint32_t events;"), "C record events field");
+    assert!(header.contains("epoll_data_t data;"), "C record data field");
+    assert!(
+        header.contains("#ifdef __x86_64__\n__attribute__ ((__packed__))\n#endif"),
+        "the C record is packed only on x86_64"
+    );
+
+    // Rust mirror: the two C fields, and the packed attribute gated on x86_64 only.
+    assert_clean(
+        compare_struct("epoll_event", &["u32", "u64"]),
+        "epoll_event",
+    );
+    let declaration = struct_declaration(TOOLCHAIN_LIBC, "epoll_event").expect("epoll_event");
+    assert!(
+        declaration.contains("cfg_attr(target_arch = \"x86_64\", repr(packed))"),
+        "Rust record is packed on x86_64: {declaration}"
+    );
+
+    // The generated ABI byte budget agrees with the C record on both architectures.
+    assert!(
+        ABI_STRUCTS.contains(
+            "assert!(core::mem::size_of::<EpollEvent>() == 12 && core::mem::align_of::<EpollEvent>() == 1)"
+        ),
+        "x86_64 EpollEvent must be 12 bytes, align 1"
+    );
+    assert!(
+        ABI_STRUCTS.contains(
+            "assert!(core::mem::size_of::<EpollEvent>() == 16 && core::mem::align_of::<EpollEvent>() == 8)"
+        ),
+        "aarch64/riscv64 EpollEvent must be 16 bytes, align 8"
+    );
+}
+
+/// Host twin of the vendored record: same fields and the same arch-gated packing.
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct EpollRecord {
+    events: u32,
+    u64: u64,
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EpollRecord {
+    events: u32,
+    u64: u64,
+}
+
+#[test]
+fn epoll_event_record_round_trips_the_c_bytes() {
+    // A C peer writes `events` at 0 and `data.u64` at the layout offset; the Rust consumer
+    // reads the same bytes back. The offsets below are measured, not transcribed.
+    #[cfg(target_arch = "x86_64")]
+    let (size, align, data_offset) = (12usize, 1usize, 4usize);
+    #[cfg(not(target_arch = "x86_64"))]
+    let (size, align, data_offset) = (16usize, 8usize, 8usize);
+    assert_eq!(std::mem::size_of::<EpollRecord>(), size);
+    assert_eq!(std::mem::align_of::<EpollRecord>(), align);
+    assert_eq!(core::mem::offset_of!(EpollRecord, events), 0);
+    assert_eq!(core::mem::offset_of!(EpollRecord, u64), data_offset);
+
+    const EPOLLIN: u32 = 0x001;
+    const WAKER: u64 = 0x2a;
+    let record = EpollRecord {
+        events: EPOLLIN,
+        u64: WAKER,
+    };
+    let mut bytes = [0u8; 16];
+    bytes[core::mem::offset_of!(EpollRecord, events)..][..std::mem::size_of::<u32>()]
+        .copy_from_slice(&record.events.to_ne_bytes());
+    bytes[core::mem::offset_of!(EpollRecord, u64)..][..std::mem::size_of::<u64>()]
+        .copy_from_slice(&record.u64.to_ne_bytes());
+
+    assert_eq!(u32::from_ne_bytes(bytes[0..4].try_into().unwrap()), EPOLLIN);
+    assert_eq!(
+        u64::from_ne_bytes(bytes[data_offset..data_offset + 8].try_into().unwrap()),
+        WAKER
+    );
 }

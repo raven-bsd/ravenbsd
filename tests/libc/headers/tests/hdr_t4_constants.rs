@@ -107,8 +107,10 @@ fn family_prefix_scan_matches_the_generator() {
 #[test]
 fn errno_parity_with_c36() {
     let (numbers, aliases) = consts::errno_parity().expect("errno parity");
-    assert_eq!(numbers, consts::linux_errno_count() + 14);
-    assert_eq!(consts::linux_errno_count(), 131);
-    assert_eq!(aliases, 4);
-    println!("T4(c): {numbers} errno numbers, {aliases} aliases, 41/58 absent");
+    // FreeBSD 1..97 plus the donor aliases EWOULDBLOCK/ENOTSUP, all emitted with explicit
+    // numbers. The Solaris/STREAMS compatibility names are opt-in in <errno.h> and are not
+    // part of the generated native table.
+    assert_eq!(numbers, 99);
+    assert_eq!(aliases, 0);
+    println!("T4(c): {numbers} errno numbers, {aliases} aliases");
 }

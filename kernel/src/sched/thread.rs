@@ -3,7 +3,7 @@
 
 //! Thread objects and kernel-stack allocation.
 //!
-//! A thread owns a 28 KiB kernel stack with an unmapped guard page below it. Exiting threads
+//! A thread owns a 32 KiB kernel stack with an unmapped guard page below it. Exiting threads
 //! return their stacks to a cache bounded by the live-thread admission bound; reuse zeroes the
 //! mapped frames and leaves the guard unmapped. The heap block is never returned because its
 //! guard page mapping cannot be restored from the general heap.
@@ -39,13 +39,16 @@ pub const PRIORITY_DEFAULT: u8 = 16;
 /// Priority of the per-CPU idle thread.
 pub const PRIORITY_IDLE: u8 = PRIORITY_MAX;
 
-/// Number of pages in one kernel stack (28 KiB).
+/// Number of pages in one kernel stack (32 KiB).
 ///
 /// P2g measured the aarch64 `PROC_FORK`/`PROC_SIGNAL` chain at 24,816 bytes including the 288-byte
-/// exception frame: the fork/COW frames are deeper than the five-page stack left for them. Seven
-/// mapped pages restore about 3.9 KiB of headroom on both architectures; the same latent depth
-/// exists on x86_64 even though its current test path is shallower.
-const KERNEL_STACK_PAGES: u64 = 7;
+/// exception frame: the fork/COW frames are deeper than the five-page stack left for them. S217
+/// then measured the aarch64 `exec` VMA-insertion chain (`Vmas::insert` -> heap grow -> raven_kmem
+/// -> raven_vmem carve) filling all seven mapped pages, so the exception entry wrote into the guard
+/// page. NetBSD aarch64 reserves one 32 KiB `USPACE` for the uarea and trap frame
+/// (`sys/arch/aarch64/include/vmparam.h`); eight mapped pages restore one page of headroom on both
+/// architectures, where the same latent depth exists even though the x86_64 test path is shallower.
+const KERNEL_STACK_PAGES: u64 = 8;
 /// Page size.
 const PAGE: u64 = 4096;
 /// Total reserved pages, including the guard.
@@ -62,6 +65,193 @@ static NEXT_TID: AtomicU32 = AtomicU32::new(1);
 /// [`MAX_THREADS`] and sizing every level to the same bound means the queue can never refuse a
 /// runnable thread. Idle threads are never enqueued and are excluded.
 static LIVE_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Every thread object ever created, weakly (S36b leaked-thread diagnostic only).
+static ALL_THREADS: Mutex<Vec<alloc::sync::Weak<Thread>>> = Mutex::new(Vec::new());
+/// Prune dead weak entries once the registry reaches this length.
+const ALL_THREADS_PRUNE: usize = 256;
+
+fn remember_thread(thread: &Arc<Thread>) {
+    let mut registry = ALL_THREADS.lock();
+    // A Weak keeps the ArcInner allocation alive after the value is dropped. The diagnostic
+    // registry must not retain the 960-byte Thread block of every exited thread: prune weak
+    // entries whose strong count is zero, keeping live and genuinely leaked threads visible.
+    if registry.len() >= ALL_THREADS_PRUNE {
+        registry.retain(|weak| weak.strong_count() > 0);
+    }
+    registry.push(Arc::downgrade(thread));
+}
+
+/// Count live threads that still reference `process` (`s36-holders`).
+pub fn process_thread_refs(process: &alloc::sync::Arc<crate::process::Process>) -> u64 {
+    let mut refs = 0u64;
+    for weak in ALL_THREADS.lock().iter() {
+        let Some(thread) = weak.upgrade() else {
+            continue;
+        };
+        if Arc::ptr_eq(&thread.process, process) {
+            refs = refs.saturating_add(1);
+        }
+    }
+    refs
+}
+
+/// Leaked thread objects (thread whose process is torn down) and their strong-ref histogram.
+///
+/// Returns `(leaked, external_refs_1, external_refs_2plus, blocked, ready, dead, token_set,
+/// self_process)`. The caller's own exiting thread is counted in `self_process`, not in
+/// `leaked`: it is still on its exit stack when the S36b row prints, and counting it made the
+/// S170 churn gate fail on the row it was printing.
+pub fn leaked_thread_objects() -> [u64; 8] {
+    let mut stats = [0u64; 8];
+    let self_process = crate::process::current();
+    for weak in ALL_THREADS.lock().iter() {
+        let Some(thread) = weak.upgrade() else {
+            continue;
+        };
+        if !thread.process.torn_down.load(Ordering::Acquire) {
+            continue;
+        }
+        if self_process
+            .as_ref()
+            .is_some_and(|own| Arc::ptr_eq(own, &thread.process))
+        {
+            stats[7] = stats[7].saturating_add(1);
+            continue;
+        }
+        stats[0] = stats[0].saturating_add(1);
+        match Arc::strong_count(&thread).saturating_sub(1) {
+            0 | 1 => stats[1] = stats[1].saturating_add(1),
+            _ => stats[2] = stats[2].saturating_add(1),
+        }
+        match thread.state() {
+            ThreadState::Blocked => stats[3] = stats[3].saturating_add(1),
+            ThreadState::Ready => stats[4] = stats[4].saturating_add(1),
+            ThreadState::Dead => stats[5] = stats[5].saturating_add(1),
+            ThreadState::Running => {}
+        }
+        if thread.block_token.load(Ordering::Acquire) != 0 {
+            stats[6] = stats[6].saturating_add(1);
+        }
+    }
+    stats
+}
+
+/// Holder census for leaked thread objects (S36 diagnostic).
+///
+/// Returns `(total, current, runqueue, sleepers, reap, threads_live, process_waiters, futex,
+/// handles, multi_holder, unexplained, request_waiters)`. A weak `threads_live` entry is counted
+/// separately: it is not a strong owner, but it shows the unregister path missed the thread.
+/// `request_waiters` is the client wait queue of every queued or active `PendingRequest`; that
+/// queue holds an `Arc<Thread>` until the request completes or is withdrawn.
+pub fn thread_holder_stats() -> [u64; 12] {
+    let Some(registry) = ALL_THREADS.try_lock() else {
+        return [0u64; 12];
+    };
+    let self_process = crate::process::current();
+    let threads: Vec<Arc<Thread>> = registry
+        .iter()
+        .filter_map(|weak| weak.upgrade())
+        .filter(|thread| thread.process.torn_down.load(Ordering::Acquire))
+        .filter(|thread| {
+            !self_process
+                .as_ref()
+                .is_some_and(|own| Arc::ptr_eq(own, &thread.process))
+        })
+        .collect();
+    drop(registry);
+    let Some(processes) = crate::process::processes_try() else {
+        return [0u64; 12];
+    };
+    let mut requests = Vec::new();
+    for process in &processes {
+        if let Some(queue) = process.scheme_queue.try_lock() {
+            requests.extend(queue.iter().cloned());
+        }
+        if let Some(queue) = process.active_requests.try_lock() {
+            requests.extend(queue.iter().cloned());
+        }
+        if let Some(queue) = process.client_requests.try_lock() {
+            requests.extend(queue.iter().cloned());
+        }
+    }
+    let mut stats = [0u64; 12];
+    for thread in &threads {
+        stats[0] = stats[0].saturating_add(1);
+        let mut holders = 0u64;
+        let sched = crate::sched::holder_state(thread.id);
+        for (index, count) in sched.iter().enumerate() {
+            if *count != 0 {
+                if let Some(entry) = stats.get_mut(index.saturating_add(1)) {
+                    *entry = entry.saturating_add(1);
+                }
+                holders = holders.saturating_add(1);
+            }
+        }
+        if let Some(live) = thread.process.threads_live.try_lock()
+            && live.iter().any(|weak| {
+                weak.upgrade()
+                    .is_some_and(|entry| Arc::ptr_eq(&entry, thread))
+            })
+        {
+            stats[5] = stats[5].saturating_add(1);
+            holders = holders.saturating_add(1);
+        }
+        // Handles before queues: the process teardown path holds a process's handle table and then
+        // takes wait-queue locks, so the census must not invert that order.
+        let handle = processes.iter().any(|process| {
+            let Some(handles) = process.handles.try_lock() else {
+                return false;
+            };
+            let mut found = false;
+            handles.for_each_live(|_, object, _, _| {
+                if let crate::process::handle::Object::Thread(target) = object
+                    && Arc::ptr_eq(target, thread)
+                {
+                    found = true;
+                }
+            });
+            found
+        });
+        if handle {
+            stats[8] = stats[8].saturating_add(1);
+            holders = holders.saturating_add(1);
+        }
+        let process_waiters = processes.iter().any(|process| {
+            [
+                &process.waiters,
+                &process.signal_waiters,
+                &process.child_waiters,
+                &process.scheme_waiters,
+            ]
+            .iter()
+            .any(|queue| queue.try_contains_thread(thread.id) == Some(true))
+        });
+        if process_waiters {
+            stats[6] = stats[6].saturating_add(1);
+            holders = holders.saturating_add(1);
+        }
+        if crate::syscall::futex::try_contains_thread(thread.id) == Some(true) {
+            stats[7] = stats[7].saturating_add(1);
+            holders = holders.saturating_add(1);
+        }
+        if requests
+            .iter()
+            .any(|request| request.waiters.try_contains_thread(thread.id) == Some(true))
+        {
+            stats[11] = stats[11].saturating_add(1);
+            holders = holders.saturating_add(1);
+        }
+        if holders > 1 {
+            stats[9] = stats[9].saturating_add(1);
+        }
+        if holders == 0 {
+            stats[10] = stats[10].saturating_add(1);
+        }
+    }
+    stats
+}
+
 /// Admission denials since boot (K530 churn diagnostic).
 static SLOT_DENIES: AtomicUsize = AtomicUsize::new(0);
 /// Slots released since boot (K530 churn diagnostic).
@@ -79,7 +269,7 @@ impl ThreadSlot {
         if live >= MAX_THREADS {
             LIVE_THREADS.fetch_sub(1, Ordering::AcqRel);
             let denied = SLOT_DENIES.fetch_add(1, Ordering::AcqRel).saturating_add(1);
-            if denied == 1 || denied % 1_000 == 0 {
+            if denied == 1 || denied.is_multiple_of(1_000) {
                 crate::kprintln!(
                     "slot: deny n={denied} live={live} max={MAX_THREADS} dropped={}",
                     SLOTS_DROPPED.load(Ordering::Acquire)
@@ -110,6 +300,34 @@ impl Drop for ThreadSlot {
 pub fn live_threads() -> usize {
     LIVE_THREADS.load(Ordering::Acquire)
 }
+
+/// Thread-slot drops since boot (diagnostic).
+pub fn slots_dropped() -> usize {
+    SLOTS_DROPPED.load(Ordering::Acquire)
+}
+
+/// Every Thread object still reachable from the weak registry.
+///
+/// Returns `(alive, strong_refs_1, strong_refs_2plus, dead_state)`.
+pub fn all_thread_census() -> [u64; 4] {
+    let mut stats = [0u64; 4];
+    for weak in ALL_THREADS.lock().iter() {
+        let Some(thread) = weak.upgrade() else {
+            continue;
+        };
+        stats[0] = stats[0].saturating_add(1);
+        if Arc::strong_count(&thread).saturating_sub(1) <= 1 {
+            stats[1] = stats[1].saturating_add(1);
+        } else {
+            stats[2] = stats[2].saturating_add(1);
+        }
+        if thread.state() == ThreadState::Dead {
+            stats[3] = stats[3].saturating_add(1);
+        }
+    }
+    stats
+}
+
 /// Mask keeping a tid in the musl lock-word / PG-2 30-bit range.
 const TID_MASK: u32 = 0x3fff_ffff;
 
@@ -241,12 +459,29 @@ pub struct Thread {
     pub last_cpu: AtomicU32,
     /// Pinned threads are never stolen by another CPU (deterministic SMP self-test workers).
     pub pinned: AtomicBool,
+    /// Owning `Arc<Thread>` parked while this thread is switched out.
+    ///
+    /// `schedule_locked` moves its self-reference here before the context switch and takes it
+    /// back on resume; the deferred reaper drops it when the terminal-process filter removes the
+    /// thread from the run queue without resuming it. Zero while the thread is running.
+    pub parked: AtomicUsize,
     /// User TLS base (`IA32_FS_BASE` / `TPIDR_EL0`), installed on switch-in.
     pub tls_base: AtomicU64,
     /// Monotonic timestamp when this user thread last entered user mode; zero in kernel mode.
     pub user_enter_ns: AtomicU64,
     /// Sticky thread-kick bits (PG-8).
     pub kick_bits: AtomicU32,
+    /// Signals whose disposition is caught and that are pending for this thread only.
+    ///
+    /// FreeBSD keeps a thread-directed queue (`td_sigqueue`) beside the process queue
+    /// (`p_sigqueue`); `sigtd`/`issignal` merge both, and `postsig` consumes the thread queue
+    /// first. A thread-directed send (`THREAD_SIGQUEUE`) lands here.
+    pub pending_signals: Mutex<alloc::collections::VecDeque<crate::process::PendingSignal>>,
+    /// Sticky reason for an interruptible wait: a caught signal is queued for this thread.
+    ///
+    /// `sched::wake` must not downgrade this `EINTR` to a bare successful wake just because the
+    /// retired `SIG_SETUP` entry is absent (C19 kernel `sigaction` model).
+    pub signal_wake: AtomicBool,
     /// True while the thread is in an interruptible blocking wait.
     pub interruptible: AtomicBool,
     /// Registered `SIG_SETUP` entry point; zero means no signal delivery (S44).
@@ -263,6 +498,23 @@ pub struct Thread {
     pub signal_depth: AtomicU32,
     /// User signal mask restored by the last `SIGRESEND` (passed to the entry).
     pub signal_mask: AtomicU64,
+    /// Per-thread blocked mask for the kernel sigaction model (signal 1 is bit 0).
+    pub sig_blocked: AtomicU64,
+    /// Alternate signal stack base (`ss_sp`); zero while disabled.
+    pub sig_alt_sp: AtomicU64,
+    /// Alternate signal stack size (`ss_size`).
+    pub sig_alt_size: AtomicU64,
+    /// Alternate signal stack flags (`SS_DISABLE`/`SS_ONSTACK`).
+    pub sig_alt_flags: AtomicU32,
+    /// True while execution is on the alternate signal stack.
+    ///
+    /// One flag, not a per-frame stack: the NetBSD `l_sigstk.ss_flags` model keeps
+    /// `SS_ONSTACK` set across a nested delivery that runs on the normal stack, and each
+    /// `ucontext_t` records the previous state in `uc_flags` (`_UC_SETSTACK`/`_UC_CLRSTACK`)
+    /// so `SIGRETURN` restores it. There is no kernel frame pointer or "in handler" boolean:
+    /// the return path derives and validates the frame from the trap frame itself, so nested
+    /// frames restore independently.
+    pub sig_on_altstack: AtomicBool,
     /// A `SIGRESEND` re-entry is waiting for the return-to-user path.
     pub resend: AtomicBool,
     /// Current cross-process trace id (`R-OBS-6`); zero means "not traced".
@@ -422,9 +674,12 @@ impl Thread {
             idle,
             last_cpu: AtomicU32::new(0),
             pinned: AtomicBool::new(false),
+            parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
+            pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
+            signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -433,6 +688,11 @@ impl Thread {
             signal_active_ctx: AtomicU64::new(0),
             signal_depth: AtomicU32::new(0),
             signal_mask: AtomicU64::new(0),
+            sig_blocked: AtomicU64::new(0),
+            sig_alt_sp: AtomicU64::new(0),
+            sig_alt_size: AtomicU64::new(0),
+            sig_alt_flags: AtomicU32::new(crate::process::SS_DISABLE),
+            sig_on_altstack: AtomicBool::new(false),
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
             _thread_slot: slot,
@@ -464,7 +724,21 @@ impl Thread {
         unsafe {
             thread.set_saved_rsp(saved);
         }
+        remember_thread(&thread);
         Ok(thread)
+    }
+
+    /// Copy the creating thread's blocked mask before the thread is published.
+    ///
+    /// POSIX `pthread_create` and NetBSD `pthread_create.3` ("The signal mask is inherited from
+    /// the creating thread"); FreeBSD `kern_thread.c` `thread_alloc` copies the target process
+    /// mask. The new thread is not on any run queue yet, so the write is private; `sched::enqueue`
+    /// publishes it under the run-queue lock.
+    pub fn inherit_signal_mask(&self, creator: &Thread) {
+        self.sig_blocked.store(
+            creator.sig_blocked.load(Ordering::Acquire),
+            Ordering::Release,
+        );
     }
 
     /// Create a kernel thread that starts at `entry`.
@@ -486,12 +760,13 @@ impl Thread {
         unsafe {
             thread.set_saved_rsp(saved);
         }
+        remember_thread(&thread);
         Ok(thread)
     }
 
     /// Create the in-place idle thread for the boot CPU.
     pub fn new_idle(process: Arc<Process>, current_rsp: u64, cr3: u64) -> Arc<Thread> {
-        Arc::new(Thread {
+        let thread = Arc::new(Thread {
             id: NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed),
             tid: next_tid(),
             clear_tid: AtomicU64::new(0),
@@ -523,9 +798,12 @@ impl Thread {
             idle: true,
             last_cpu: AtomicU32::new(0),
             pinned: AtomicBool::new(false),
+            parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
+            pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
+            signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -534,10 +812,17 @@ impl Thread {
             signal_active_ctx: AtomicU64::new(0),
             signal_depth: AtomicU32::new(0),
             signal_mask: AtomicU64::new(0),
+            sig_blocked: AtomicU64::new(0),
+            sig_alt_sp: AtomicU64::new(0),
+            sig_alt_size: AtomicU64::new(0),
+            sig_alt_flags: AtomicU32::new(crate::process::SS_DISABLE),
+            sig_on_altstack: AtomicBool::new(false),
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
             _thread_slot: ThreadSlot::idle(),
-        })
+        });
+        remember_thread(&thread);
+        thread
     }
 
     /// Create the idle thread for an application processor.
@@ -547,7 +832,7 @@ impl Thread {
     /// `sched_switch` saves the live stack pointer.
     pub fn new_idle_ap(process: Arc<Process>, cr3: u64) -> Result<Arc<Thread>, Errno> {
         let (base, top) = allocate_kernel_stack().ok_or(Errno::ENOMEM)?;
-        Ok(Arc::new(Thread {
+        let thread = Arc::new(Thread {
             id: NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed),
             tid: next_tid(),
             clear_tid: AtomicU64::new(0),
@@ -579,9 +864,12 @@ impl Thread {
             idle: true,
             last_cpu: AtomicU32::new(0),
             pinned: AtomicBool::new(false),
+            parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
+            pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
+            signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -590,10 +878,17 @@ impl Thread {
             signal_active_ctx: AtomicU64::new(0),
             signal_depth: AtomicU32::new(0),
             signal_mask: AtomicU64::new(0),
+            sig_blocked: AtomicU64::new(0),
+            sig_alt_sp: AtomicU64::new(0),
+            sig_alt_size: AtomicU64::new(0),
+            sig_alt_flags: AtomicU32::new(crate::process::SS_DISABLE),
+            sig_on_altstack: AtomicBool::new(false),
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
             _thread_slot: ThreadSlot::idle(),
-        }))
+        });
+        remember_thread(&thread);
+        Ok(thread)
     }
 }
 

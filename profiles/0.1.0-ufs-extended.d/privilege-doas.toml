@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-RELEASE-SU-DOAS: the extended release image also carries OpenDoas. The binary is
+# the pinned OpenDoas 6.8.2 package input (out-of-tree C, ISC), built by the existing K600
+# package lane and staged read-only by `scripts/rc1-image.sh` at
+# `build/rc1/privilege/doas` with the package's install mode `0o4755`.
+#
+# OpenBSD `usr.bin/doas/Makefile` installs the same binary (`BINOWN=root`, `BINMODE=4555`)
+# and `usr.bin/doas/doas.c` refuses to run unless it is setuid (`not installed setuid`).
+# The policy file is root-owned `0o600`, as `doas.conf(5)` requires for the rule set.
+
+[[initfs.files]]
+src = "build/rc1/privilege/doas"
+path = "/bin/doas"
+mode = 0o4755
+generated = true
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs-extended.d/privilege-doas.conf"
+path = "/etc/doas.conf"
+mode = 0o600

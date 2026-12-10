@@ -23,6 +23,7 @@ fn profile(files: &[(&str, &str)]) -> Profile {
                 .collect(),
             release: false,
             dynamic: false,
+            dynamic_override: None,
         },
         image: Image::default(),
         boot: Boot {
@@ -36,15 +37,18 @@ fn program(package: &str, path: &str) -> Program {
     Program {
         package: package.to_string(),
         path: path.to_string(),
+        mode: 0o755,
     }
 }
 
 #[test]
-fn shell_bin_tools_link_statically_but_getty_and_login_stay_dynamic() {
+fn every_bin_program_links_dynamically_while_init_and_sbin_stay_static() {
     for package in [
         "curl",
+        "ed",
         "man",
         "raven-date",
+        "raven-grep",
         "raven-hostname",
         "raven-ps",
         "raven-rsh",
@@ -54,8 +58,8 @@ fn shell_bin_tools_link_statically_but_getty_and_login_stay_dynamic() {
         "wget",
     ] {
         assert!(
-            program_is_static(&program(package, "/bin/tool")),
-            "{package} must be static"
+            !program_is_static(&program(package, "/bin/tool")),
+            "{package} must be dynamic"
         );
     }
     assert!(!program_is_static(&program("raven-getty", "/bin/getty")));
@@ -261,6 +265,39 @@ fn a_dynamic_profile_requires_the_loader_and_libc_prerequisites() {
 }
 
 #[test]
+fn staged_loader_or_dynamic_userland_needs_the_dynamic_runtime() {
+    let staged = profile(&[("build/x86_64/ld-elf.so.1", "/libexec/ld-elf.so.1")]);
+    assert!(stages_dynamic_runtime(&staged));
+    let mut dynamic = profile(&[]);
+    dynamic.initfs.dynamic = true;
+    assert!(stages_dynamic_runtime(&dynamic));
+    let static_profile = profile(&[("etc/profile", "/etc/profile")]);
+    assert!(!stages_dynamic_runtime(&static_profile));
+}
+
+#[test]
+fn a_staged_loader_requires_the_dynamic_prerequisites() {
+    // 85-ssh stages the dynamic pair for the static release userland. The purge still has to
+    // rebuild the pair and its manifest from the current sources, so a staged loader is a
+    // dynamic-runtime profile even when the `/bin` userland stays static.
+    let staged = profile(&[
+        ("build/x86_64/libc.so.1", "/lib/libc.so.1"),
+        ("build/x86_64/ld-elf.so.1", "/libexec/ld-elf.so.1"),
+    ]);
+    let plan = prerequisite_plan(&staged, Arch::X86_64, |_| false);
+    assert!(
+        plan.libc.contains(&"build/x86_64/libc.so.1".to_string()),
+        "staged loader profile must require libc.so.1: {:?}",
+        plan.libc
+    );
+    assert!(
+        plan.libc.contains(&"build/x86_64/ld-elf.so.1".to_string()),
+        "staged loader profile must require ld-elf.so.1: {:?}",
+        plan.libc
+    );
+}
+
+#[test]
 fn legacy_and_arch_brush_sources_select_the_arch_path() {
     assert!(is_brush_source("build/brush", Arch::X86_64));
     assert!(is_brush_source("build/x86_64/brush", Arch::X86_64));
@@ -383,36 +420,36 @@ fn missing_fixtures_skips_existing_sources() {
 }
 
 #[test]
-fn release_userspace_paths_cover_staged_and_target_caches() {
+fn release_userspace_paths_keep_the_cargo_target_caches() {
     let root = Path::new("/repo");
+    let x86 = release_userspace_paths(root, Arch::X86_64);
     assert_eq!(
-        release_userspace_paths(root, Arch::X86_64),
+        x86,
         [
             PathBuf::from("/repo/build/x86_64/brush"),
             PathBuf::from("/repo/build/x86_64/uutils"),
-            PathBuf::from("/repo/build/cargo/brush-x86_64"),
-            PathBuf::from("/repo/build/cargo/uutils-x86_64"),
             PathBuf::from("/repo/build/x86_64/libc.so.1"),
             PathBuf::from("/repo/build/x86_64/ld-elf.so.1"),
             PathBuf::from("/repo/build/x86_64/loader-manifest.toml"),
         ]
     );
+    assert!(!x86.iter().any(|path| path.starts_with("/repo/build/cargo")));
+    let arm = release_userspace_paths(root, Arch::Aarch64);
     assert_eq!(
-        release_userspace_paths(root, Arch::Aarch64),
+        arm,
         [
             PathBuf::from("/repo/build/aarch64/brush"),
             PathBuf::from("/repo/build/aarch64/uutils"),
-            PathBuf::from("/repo/build/cargo/brush-aarch64"),
-            PathBuf::from("/repo/build/cargo/uutils-aarch64"),
             PathBuf::from("/repo/build/aarch64/libc.so.1"),
             PathBuf::from("/repo/build/aarch64/ld-elf.so.1"),
             PathBuf::from("/repo/build/aarch64/loader-manifest.toml"),
         ]
     );
+    assert!(!arm.iter().any(|path| path.starts_with("/repo/build/cargo")));
 }
 
 #[test]
-fn release_purge_removes_staged_target_caches_and_the_loader() {
+fn release_purge_removes_staged_outputs_and_keeps_target_caches() {
     let root = std::env::temp_dir().join(format!("raven-k131-purge-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("build/x86_64/uutils")).unwrap();
@@ -420,8 +457,8 @@ fn release_purge_removes_staged_target_caches_and_the_loader() {
     std::fs::create_dir_all(root.join("build/cargo/uutils-x86_64")).unwrap();
     std::fs::write(root.join("build/x86_64/brush"), b"stale").unwrap();
     std::fs::write(root.join("build/x86_64/uutils/ls"), b"stale").unwrap();
-    std::fs::write(root.join("build/cargo/brush-x86_64/artifact"), b"stale").unwrap();
-    std::fs::write(root.join("build/cargo/uutils-x86_64/artifact"), b"stale").unwrap();
+    std::fs::write(root.join("build/cargo/brush-x86_64/artifact"), b"warm").unwrap();
+    std::fs::write(root.join("build/cargo/uutils-x86_64/artifact"), b"warm").unwrap();
     // The K131 stale shape: a non-ELF loader plus a manifest from another build.
     std::fs::write(root.join("build/x86_64/ld-elf.so.1"), b"STALE-NOT-ELF").unwrap();
     std::fs::write(root.join("build/x86_64/libc.so.1"), b"stale libc").unwrap();
@@ -431,5 +468,145 @@ fn release_purge_removes_staged_target_caches_and_the_loader() {
     for path in release_userspace_paths(&root, Arch::X86_64) {
         assert!(!path.exists(), "{} still exists", path.display());
     }
+    // The cargo target caches are reused: cargo fingerprints features and RUSTFLAGS, and the
+    // staged outputs are rebuilt from them, so a stale image binary still cannot be packed.
+    assert!(root.join("build/cargo/brush-x86_64/artifact").exists());
+    assert!(root.join("build/cargo/uutils-x86_64/artifact").exists());
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn libc_stamp_tracks_the_source_hash() {
+    let root = std::env::temp_dir().join(format!("raven-k548-libc-stamp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let source = root.join("libc/ravenlibc/crates/raven-libc/src.rs");
+    std::fs::create_dir_all(source.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&source, b"one").expect("write");
+    let stamp = root.join("build/x86_64/libc.stamp");
+    std::fs::create_dir_all(stamp.parent().expect("parent")).expect("mkdir");
+    let hash = crate::libc_pack::source_hash(&root).expect("hash");
+    std::fs::write(
+        &stamp,
+        format!("format=k441.1\narch=x86_64\nset=server\nsources={hash:016x}\n"),
+    )
+    .expect("stamp");
+    assert!(libc_stamp_current(&root, Arch::X86_64));
+    std::fs::write(&source, b"two").expect("rewrite");
+    assert!(!libc_stamp_current(&root, Arch::X86_64));
+    std::fs::remove_file(&stamp).expect("remove stamp");
+    assert!(!libc_stamp_current(&root, Arch::X86_64));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn source_path_resolves_arch_in_any_position() {
+    let root = Path::new("/repo");
+    assert_eq!(
+        source_path(root, Arch::Aarch64, "build/ssh/{arch}/bin/sshd"),
+        root.join("build/ssh/aarch64/bin/sshd")
+    );
+    assert_eq!(
+        source_path(root, Arch::X86_64, "build/{arch}/uutils/ls"),
+        root.join("build/x86_64/uutils/ls")
+    );
+}
+
+/// Write one temporary profile and return its repository root.
+fn temp_profile(name: &str, programs: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "raven-k600-privilege-{}-{}",
+        std::process::id(),
+        name
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("profiles")).expect("mkdir profiles");
+    std::fs::write(
+        root.join("profiles").join(format!("{name}.toml")),
+        format!(
+            "name = \"{name}\"\n\n[initfs]\n{programs}\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n"
+        ),
+    )
+    .expect("write profile");
+    root
+}
+
+#[test]
+fn program_mode_defaults_to_0755_and_an_explicit_setuid_mode_round_trips() {
+    let root = temp_profile(
+        "program-mode",
+        "[[initfs.programs]]\npackage = \"raven-init\"\npath = \"/init\"\n\n\
+         [[initfs.programs]]\npackage = \"su\"\npath = \"/bin/su\"\nmode = 0o4755\n",
+    );
+    let profile = Profile::load(&root, "program-mode").expect("profile");
+    assert_eq!(profile.initfs.programs[0].mode, 0o755);
+    assert_eq!(profile.initfs.programs[1].mode, 0o4755);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_initfs_packer_carries_each_program_mode() {
+    let mut builder = InitfsBuilder::new();
+    pack_program(
+        &mut builder,
+        &Program {
+            package: "raven-init".to_string(),
+            path: "/init".to_string(),
+            mode: 0o755,
+        },
+        b"init",
+    )
+    .expect("pack init");
+    pack_program(
+        &mut builder,
+        &Program {
+            package: "su".to_string(),
+            path: "/bin/su".to_string(),
+            mode: 0o4755,
+        },
+        b"su",
+    )
+    .expect("pack su");
+    let image = builder.build();
+    let initfs = Initfs::parse(&image).expect("parse");
+    assert_eq!(initfs.get("/init").expect("init").mode, 0o755);
+    assert_eq!(initfs.get("/bin/su").expect("su").mode, 0o4755);
+}
+
+fn elf_header(machine: u16) -> Vec<u8> {
+    let mut data = vec![0u8; 64];
+    data[..4].copy_from_slice(b"\x7fELF");
+    data[4] = 2;
+    data[5] = 1;
+    data[6] = 1;
+    data[16..18].copy_from_slice(&2u16.to_le_bytes());
+    data[18..20].copy_from_slice(&machine.to_le_bytes());
+    data
+}
+
+#[test]
+fn foreign_arch_elf_is_rejected_for_aarch64() {
+    let data = elf_header(62);
+    let error = verify_staged_elf(Arch::Aarch64, Path::new("build/ssh/x86_64/bin/sshd"), &data)
+        .expect_err("a foreign-arch ELF must not be staged");
+    let text = format!("{error:#}");
+    assert!(text.contains("BadMachine"), "{text}");
+    assert!(text.contains("aarch64"), "{text}");
+}
+
+#[test]
+fn matching_arch_elf_is_accepted() {
+    let data = elf_header(183);
+    assert!(
+        verify_staged_elf(
+            Arch::Aarch64,
+            Path::new("build/ssh/aarch64/bin/sshd"),
+            &data
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn non_elf_staged_file_is_ignored() {
+    assert!(verify_staged_elf(Arch::Aarch64, Path::new("etc/rc.conf"), b"sshd=YES\n").is_ok());
 }

@@ -19,6 +19,25 @@ const VOLUME_ID: u32 = 0x4e41_5652;
 const VOLUME_LABEL: [u8; 11] = *b"RAVENESP   ";
 const DEFAULT_EPOCH: i64 = 315_532_800; // 1980-01-01T00:00:00Z
 
+/// FAT32 needs at least 65525 data clusters. The margin keeps the FAT and reserved sectors from
+/// pushing a volume below that floor when the cluster size is raised.
+const FAT32_MIN_CLUSTERS: u64 = 66_000;
+
+/// Largest valid FAT32 cluster size for a volume, capped at 2048 bytes.
+///
+/// The firmware walks the FAT cluster chain while the loader reads the initfs. The 512-byte
+/// default makes the 101 MB release initfs a chain of about 197000 clusters; 2048 bytes cuts that
+/// to about 49000 and the measured loader read from 407 ms to the range reported in S805. The
+/// release ESP (220 MB) keeps FAT32 valid at 2048 bytes; smaller test volumes stay at 1024/512.
+fn cluster_bytes_for(size_bytes: usize) -> u32 {
+    for bytes in [2048u32, 1024, 512] {
+        if (size_bytes as u64) / u64::from(bytes) >= FAT32_MIN_CLUSTERS {
+            return bytes;
+        }
+    }
+    512
+}
+
 /// A deterministic FAT32 image builder.
 pub(crate) struct FatImageBuilder {
     size_bytes: usize,
@@ -72,6 +91,7 @@ impl FatImageBuilder {
             .map_err(|_| anyhow::anyhow!("FAT image is too large"))?;
         let options = FormatVolumeOptions::new()
             .total_sectors(total_sectors)
+            .bytes_per_cluster(cluster_bytes_for(self.size_bytes))
             .fat_type(FatType::Fat32)
             .volume_id(VOLUME_ID)
             .volume_label(VOLUME_LABEL);

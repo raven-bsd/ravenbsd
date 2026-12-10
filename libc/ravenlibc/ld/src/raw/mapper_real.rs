@@ -8,7 +8,9 @@
 //! memory object. The reservation probe and the final fixed mappings are the same
 //! `MAP`/`UNMAP`/`PROTECT` sequence spawn uses for a child.
 
-use crate::mapper::{FileId, LoaderFile, MapErrKind, MapSource, Mapper, Platform, Prot};
+use crate::mapper::{
+    FileId, LoaderFile, MapErrKind, MapSource, Mapper, Platform, Prot, request_len,
+};
 use crate::raw::sys;
 use crate::table::RtldTable;
 
@@ -31,6 +33,18 @@ const OPEN_READ: usize = 1;
 const FILE_SCHEME: &[u8] = b"file:";
 /// Longest path the loader hands to `OPEN`.
 const PATH_MAX: usize = 256;
+/// `CALL`, mirrored from `raven-abi::syscall::CALL`.
+const CALL: usize = 0x67;
+/// `HANDLE_CLOSE`, mirrored from `raven-abi::syscall::HANDLE_CLOSE`.
+const HANDLE_CLOSE: usize = 0x50;
+/// The file protocol version (`raven-proto-fs::VERSION`).
+const FILE_PROTO_VERSION: u16 = 1;
+/// `OP_MMAP`: ask the file server for a pager-backed memory object.
+const FILE_OP_MMAP: u16 = 23;
+/// Version, operation, flags, offset and length, then the `MMAP` flag word.
+const MMAP_REQUEST_LEN: usize = 28;
+/// Page size used by the mapping protocol.
+const PAGE: usize = 4096;
 
 /// The real platform.
 pub struct RealPlatform;
@@ -61,6 +75,75 @@ fn prot_bits(prot: Prot) -> usize {
     bits
 }
 
+fn close_handle(handle: u32) {
+    // SAFETY: HANDLE_CLOSE takes the handle value; the result is intentionally ignored.
+    let _ = unsafe { sys::syscall1(HANDLE_CLOSE, handle as usize) };
+}
+
+/// Encode the `Call::Mmap` request (`raven-proto-fs` version 1, private mapping).
+fn encode_mmap_request(offset: u64, len: usize) -> Result<[u8; MMAP_REQUEST_LEN], MapErrKind> {
+    let mut request = [0u8; MMAP_REQUEST_LEN];
+    request
+        .get_mut(..2)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&FILE_PROTO_VERSION.to_le_bytes());
+    request
+        .get_mut(2..4)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&FILE_OP_MMAP.to_le_bytes());
+    let low = u32::try_from(offset & 0xffff_ffff).map_err(|_| MapErrKind::Inval)?;
+    let high = u32::try_from(offset >> 32).map_err(|_| MapErrKind::Inval)?;
+    request
+        .get_mut(8..12)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&low.to_le_bytes());
+    request
+        .get_mut(12..16)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&high.to_le_bytes());
+    let length = u64::try_from(len).map_err(|_| MapErrKind::Inval)?;
+    request
+        .get_mut(16..24)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&length.to_le_bytes());
+    Ok(request)
+}
+
+/// Ask the file server for a pager-backed object covering `len` bytes at `offset`.
+///
+/// This is the `OP_MMAP` call from `raven-proto-fs`; the reply attaches the memory object as a
+/// handle in the first four response bytes (the same wire shape the libc `mmap` glue uses).
+fn file_object(file: u32, offset: u64, len: usize) -> Result<u32, MapErrKind> {
+    let request = encode_mmap_request(offset, len)?;
+    let mut response = [0u8; 8];
+    // SAFETY: CALL reads the request buffer and writes at most the response length; the kernel
+    // validates the handle and both user ranges.
+    let result = unsafe {
+        sys::syscall6(
+            CALL,
+            file as usize,
+            request.as_ptr() as usize,
+            MMAP_REQUEST_LEN,
+            response.as_mut_ptr() as usize,
+            response.len(),
+            0,
+        )
+    };
+    if result < 0 {
+        return Err(map_err(result));
+    }
+    let count = usize::try_from(result).map_err(|_| MapErrKind::Inval)?;
+    if count < 4 {
+        return Err(MapErrKind::Inval);
+    }
+    let bytes: [u8; 4] = response
+        .get(..4)
+        .ok_or(MapErrKind::Inval)?
+        .try_into()
+        .map_err(|_| MapErrKind::Inval)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
 fn map_self(memobj: usize, offset: usize, addr: usize, len: usize, flags: usize) -> isize {
     // SAFETY: MAP takes scalar arguments; the kernel validates the handles and the range.
     unsafe { sys::syscall6(sys::MAP, SELF, memobj, offset, addr, len, flags) }
@@ -83,16 +166,10 @@ fn read_into(handle: u32, offset: u64, destination: usize, len: usize) -> Result
     while done < len {
         let address = destination.checked_add(done).ok_or(MapErrKind::Inval)?;
         let remaining = len.saturating_sub(done);
-        // SAFETY: PREAD writes `remaining` bytes into the caller's writable mapping.
-        let result = unsafe {
-            sys::syscall4(
-                sys::PREAD,
-                handle as usize,
-                address,
-                remaining,
-                offset + done,
-            )
-        };
+        let request = request_len(remaining);
+        // SAFETY: PREAD writes `request` bytes into the caller's writable mapping.
+        let result =
+            unsafe { sys::syscall4(sys::PREAD, handle as usize, address, request, offset + done) };
         if result < 0 {
             return Err(map_err(result));
         }
@@ -124,8 +201,13 @@ impl Mapper for RealPlatform {
         } else {
             return Err(MapErrKind::Inval);
         }
-        // SAFETY: OPEN reads the path bytes and takes the wire flag word.
-        let result = unsafe { sys::syscall3(sys::OPEN, buffer.as_ptr() as usize, end, OPEN_READ) };
+        // `OPEN` takes `(path, len, flags, mode)`; the loader only opens existing read-only
+        // files, so the creation mode is zero. The fourth argument is part of the wire
+        // contract (S731) and must be passed even when it is unused: a caller that leaves the
+        // register undefined is rejected with `EINVAL` on aarch64.
+        // SAFETY: OPEN reads the path bytes and takes the flag and mode words.
+        let result =
+            unsafe { sys::syscall4(sys::OPEN, buffer.as_ptr() as usize, end, OPEN_READ, 0) };
         if result < 0 {
             return Err(map_err(result));
         }
@@ -208,13 +290,39 @@ impl Mapper for RealPlatform {
                 Ok(())
             }
             MapSource::File { file, offset } => {
-                self.map_copy(file, offset, addr, len, len as u64, prot)
+                if prot_bits(prot) & PROT_EXEC != 0 {
+                    self.map_copy(file, offset, addr, len, len as u64, prot)
+                } else {
+                    match self.map_file(file, offset, addr, len, len as u64, prot) {
+                        Ok(()) => Ok(()),
+                        Err(MapErrKind::NoSys) => {
+                            sys::debug_write(b"ld-map: copy-fallback\n");
+                            self.map_copy(file, offset, addr, len, len as u64, prot)
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
             }
             MapSource::CopyOfFile {
                 file,
                 offset,
                 len: copy,
-            } => self.map_copy(file, offset, addr, len, copy, prot),
+            } => {
+                // The file server attaches a pager object with READ|WRITE|MAP; executable
+                // content needs the separate EXEC right and stays on the copy-load path.
+                if prot_bits(prot) & PROT_EXEC != 0 || copy == 0 {
+                    self.map_copy(file, offset, addr, len, copy, prot)
+                } else {
+                    match self.map_file(file, offset, addr, len, copy, prot) {
+                        Ok(()) => Ok(()),
+                        Err(MapErrKind::NoSys) => {
+                            sys::debug_write(b"ld-map: copy-fallback\n");
+                            self.map_copy(file, offset, addr, len, copy, prot)
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+            }
         }
     }
 
@@ -231,6 +339,63 @@ impl Mapper for RealPlatform {
 }
 
 impl RealPlatform {
+    /// Map `copy` file bytes privately through the file server's pager object.
+    ///
+    /// This is FreeBSD `map_object.c`'s `mmap(MAP_PRIVATE)` segment overlay: the file page is
+    /// shared until a write needs a private copy. The file server's attached object carries no
+    /// `EXEC` right, so executable segments never take this path. The page tail past `copy`
+    /// (the donor's `memset` from `p_filesz`) is cleared through the private copy-on-write page.
+    /// Every file page is faulted before return because `load_object` closes the scheme file
+    /// after mapping, and the server retires its pager key on that close (FreeBSD
+    /// `MAP_PREFAULT_READ`).
+    fn map_file(
+        &mut self,
+        file: u32,
+        offset: u64,
+        addr: usize,
+        len: usize,
+        copy: u64,
+        prot: Prot,
+    ) -> Result<(), MapErrKind> {
+        let copy = usize::try_from(copy).map_err(|_| MapErrKind::Inval)?;
+        if copy > len {
+            return Err(MapErrKind::Inval);
+        }
+        let object = file_object(file, offset, len)?;
+        let writable = (prot_bits(prot) & !PROT_EXEC) | PROT_WRITE;
+        let result = map_self(object as usize, 0, addr, len, writable | MAP_FIXED);
+        if result < 0 {
+            close_handle(object);
+            return Err(map_err(result));
+        }
+        if copy < len {
+            let start = addr.checked_add(copy).ok_or(MapErrKind::Inval)?;
+            // SAFETY: the range is the writable part of the just-mapped private object; the
+            // kernel gives this process a private copy of the pager page on the first write.
+            unsafe {
+                core::ptr::write_bytes(start as *mut u8, 0, len - copy);
+            }
+        }
+        let mut page = 0usize;
+        while page < copy {
+            let address = addr.checked_add(page).ok_or(MapErrKind::Inval)?;
+            // SAFETY: the address is inside the just-mapped private object and page-aligned;
+            // the read faults the pager page in before the scheme file is closed.
+            let _ = unsafe { core::ptr::read_volatile(address as *const u8) };
+            page = page.saturating_add(PAGE);
+        }
+        if prot_bits(prot) != writable {
+            let result = protect_self(addr, len, prot_bits(prot));
+            if result < 0 {
+                let _ = unmap_self(addr, len);
+                close_handle(object);
+                return Err(map_err(result));
+            }
+        }
+        close_handle(object);
+        Ok(())
+    }
+
     fn map_copy(
         &mut self,
         file: u32,
@@ -283,6 +448,17 @@ impl Platform for RealPlatform {
         true
     }
 
+    fn install_tls_resolver(&mut self, address: usize, resolver: usize) -> bool {
+        if address == 0 {
+            return false;
+        }
+        // SAFETY: the symbol lookup returned the ABI of `__raven_tls_set_get_addr`, which
+        // takes the loader's resolver address and stores it for the process lifetime.
+        let install: extern "C" fn(usize) = unsafe { core::mem::transmute(address) };
+        install(resolver);
+        true
+    }
+
     fn call_function(&mut self, address: usize) -> bool {
         if address == 0 {
             return false;
@@ -300,3 +476,7 @@ impl Platform for RealPlatform {
 pub fn empty_file_id() -> FileId {
     FileId::default()
 }
+
+#[cfg(test)]
+#[path = "mapper_real_ut.rs"]
+mod tests;

@@ -473,8 +473,15 @@ impl<S: Sys + HandleTransfer> Sys for AttributeSys<'_, S> {
         }
     }
 
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), Errno> {
-        self.inner.exec_cred(proc, file, nosuid)
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), Errno> {
+        self.inner.exec_cred(proc, file, nosuid, image, interp)
     }
 
     fn handle_close(&mut self, handle: Handle) -> Result<(), Errno> {

@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S801: the aarch64 syscall provider. Lists the entry/return probes, proves the `svc #0`
+# `x8`/`x0..x5` register mapping, the pid/thread filter, per-CPU ring loss, the finite
+# read bounds and the root gate from one guest init.
+
+name = "dtrace-aarch64-ring"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/dtrace-aarch64/build.sh"]
+initfs = "build/fixtures/dtrace-aarch64/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^dtrace-aarch64: probes=2 entry=syscall:entry return=syscall:return$'
+
+[[expect]]
+regex = '^dtrace-aarch64: entry syscall=36 x0=0xa1a1a1a1 x1=0xb2b2b2b2 x2=0xc3c3c3c3 x3=0xd4d4d4d4$'
+
+[[expect]]
+regex = '^dtrace-aarch64: return syscall=36 tid=[1-9][0-9]* ret=[1-9][0-9]* errno=0$'
+
+[[expect]]
+regex = '^dtrace-aarch64: filter pid=[1-9][0-9]* tid=[1-9][0-9]* records=9 main_excluded=1$'
+
+[[expect]]
+regex = '^dtrace-aarch64: drop produced=4096 dropped=904 retained=4096$'
+
+[[expect]]
+regex = '^dtrace-aarch64: bounds short=14 overflow=22 retained=4$'
+
+[[expect]]
+regex = '^dtrace-aarch64: overhead calls=1000 off_ns=[0-9]+ miss_ns=[0-9]+ on_ns=[0-9]+$'
+
+[[expect]]
+regex = '^dtrace-aarch64: root gate euid=1000 enable=1 probe_list=2$'
+
+[[expect]]
+regex = '^dtrace-aarch64: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace-aarch64: fail|killed by page fault'

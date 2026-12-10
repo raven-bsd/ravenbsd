@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S914 pager generation on x86-64: a waiter joins an in-flight writeback, that generation fails,
+# a successful retry completes while the waiter is held off-CPU at nice 19, and the waiter must
+# still observe the terminal result of the generation it joined rather than the retry's success.
+
+name = "s914-pager-generation"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s914-pager-generation/build.sh"]
+initfs = "build/fixtures/s914-pager-generation/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s17-pagecheck"
+# `-cpu max` supplies RDRAND: the entropy policy refuses blocking GETRANDOM on the weak-jitter
+# default, and spawn needs the qualified AT_RANDOM seed for the server and waiter.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s914: server ready$'
+
+[[expect]]
+regex = '^s914: waiter ready$'
+
+[[expect]]
+regex = '^s914: gen1 holds$'
+
+[[expect]]
+regex = '^s914: gen1 failed$'
+
+[[expect]]
+regex = '^s914: owner eio$'
+
+[[expect]]
+regex = '^s914: retry done$'
+
+[[expect]]
+regex = '^s914: waiter eio$'
+
+[[expect]]
+regex = '^s914: pageout=2 failed=1 retried=1 ok$'
+
+[[expect]]
+regex = '^s914: server stop$'
+
+[[expect]]
+regex = '^s914: ok$'
+
+[[expect]]
+regex = '^s17: exit /init pager_objects=0$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s914: failed|waiter success|unexpected value'

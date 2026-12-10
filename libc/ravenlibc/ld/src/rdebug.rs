@@ -33,28 +33,65 @@
 // OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 // SUCH DAMAGE.
 //
-//! The `r_debug` protocol: the object list a debugger reads.
+//! The `r_debug` protocol: the object list a debugger reads and `dlinfo` returns.
+
+use core::ptr;
 
 use raven_libc_elf::ObjId;
 
 /// The maximum number of link-map entries.
 pub const MAX_MAP: usize = 64;
 
-/// One `link_map` entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// One public `struct link_map` record.
+///
+/// The first five fields are the public C layout from `include/link.h`. The object id follows
+/// them and is private to the loader; a caller that reads the declared C struct never sees it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
 pub struct LinkMap {
-    /// The base address.
+    /// The base address (`ElfW(Addr)`).
     pub l_addr: u64,
-    /// The name address (0 until the shell materialises it).
+    /// The NUL-terminated object name.
     pub l_name: u64,
     /// The dynamic section address.
     pub l_ld: u64,
     /// The next object.
-    pub l_next: u32,
+    pub l_next: *mut LinkMap,
     /// The previous object.
-    pub l_prev: u32,
+    pub l_prev: *mut LinkMap,
     /// The loader object id.
     pub id: u32,
+}
+
+impl LinkMap {
+    /// An empty record.
+    pub const EMPTY: Self = Self {
+        l_addr: 0,
+        l_name: 0,
+        l_ld: 0,
+        l_next: ptr::null_mut(),
+        l_prev: ptr::null_mut(),
+        id: 0,
+    };
+}
+
+impl Default for LinkMap {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+/// One object record used to rebuild the live link map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkRecord {
+    /// The loader object id.
+    pub id: u32,
+    /// The mapped base.
+    pub addr: u64,
+    /// The dynamic section address.
+    pub ld: u64,
+    /// The NUL-terminated object name address.
+    pub name: u64,
 }
 
 /// The `r_debug` record.
@@ -90,6 +127,7 @@ impl RDebug {
 pub struct LinkMapTable {
     entries: [LinkMap; MAX_MAP],
     used: [bool; MAX_MAP],
+    count: usize,
 }
 
 impl LinkMapTable {
@@ -97,31 +135,27 @@ impl LinkMapTable {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            entries: [LinkMap {
-                l_addr: 0,
-                l_name: 0,
-                l_ld: 0,
-                l_next: u32::MAX,
-                l_prev: u32::MAX,
-                id: 0,
-            }; MAX_MAP],
+            entries: [LinkMap::EMPTY; MAX_MAP],
             used: [false; MAX_MAP],
+            count: 0,
         }
     }
 
     /// Add an object; returns its link-map index.
-    pub fn add(&mut self, id: ObjId, addr: u64, ld: u64) -> Option<u32> {
+    pub fn add(&mut self, id: ObjId, addr: u64, ld: u64, name: u64) -> Option<u32> {
         for index in 0..MAX_MAP {
             if self.used.get(index).copied() == Some(false) {
                 let slot = self.entries.get_mut(index)?;
                 slot.l_addr = addr;
+                slot.l_name = name;
                 slot.l_ld = ld;
                 slot.id = id.0;
-                slot.l_next = u32::MAX;
-                slot.l_prev = u32::MAX;
+                slot.l_next = ptr::null_mut();
+                slot.l_prev = ptr::null_mut();
                 if let Some(used) = self.used.get_mut(index) {
                     *used = true;
                 }
+                self.count = self.count.saturating_add(1);
                 return u32::try_from(index).ok();
             }
         }
@@ -133,12 +167,91 @@ impl LinkMapTable {
         let Ok(index) = usize::try_from(index) else {
             return false;
         };
-        if let Some(used) = self.used.get_mut(index) {
-            *used = false;
-            true
-        } else {
-            false
+        match self.used.get_mut(index) {
+            Some(used) if *used => {
+                *used = false;
+                self.count = self.count.saturating_sub(1);
+                true
+            }
+            _ => false,
         }
+    }
+
+    /// Remove the entry for `id`, wherever it sits (FreeBSD `linkmap_delete`).
+    pub fn delete_id(&mut self, id: ObjId) -> bool {
+        for index in 0..MAX_MAP {
+            if self.used.get(index).copied() != Some(true) {
+                continue;
+            }
+            let matches = self
+                .entries
+                .get(index)
+                .is_some_and(|entry| entry.id == id.0);
+            if matches {
+                if let Some(used) = self.used.get_mut(index) {
+                    *used = false;
+                }
+                self.count = self.count.saturating_sub(1);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Rebuild the live records and their neighbours in object order.
+    ///
+    /// FreeBSD keeps one `struct link_map` inside each `Obj_Entry`; Raven rebuilds the fixed
+    /// table from the live object records so `l_next`/`l_prev` follow the live list.
+    pub fn sync(&mut self, records: &[LinkRecord]) {
+        self.entries = [LinkMap::EMPTY; MAX_MAP];
+        self.used = [false; MAX_MAP];
+        self.count = 0;
+        for (index, record) in records.iter().take(MAX_MAP).enumerate() {
+            if let Some(slot) = self.entries.get_mut(index) {
+                slot.l_addr = record.addr;
+                slot.l_name = record.name;
+                slot.l_ld = record.ld;
+                slot.id = record.id;
+            }
+            if let Some(used) = self.used.get_mut(index) {
+                *used = true;
+            }
+            self.count = self.count.saturating_add(1);
+        }
+        let mut next = [ptr::null_mut(); MAX_MAP];
+        let mut prev = [ptr::null_mut(); MAX_MAP];
+        for index in 0..self.count {
+            if let Some(after) = index.checked_add(1).filter(|after| *after < self.count) {
+                next[index] = core::ptr::addr_of!(self.entries[after]) as *mut LinkMap;
+            }
+            if let Some(before) = index.checked_sub(1) {
+                prev[index] = core::ptr::addr_of!(self.entries[before]) as *mut LinkMap;
+            }
+        }
+        for index in 0..self.count {
+            if let Some(slot) = self.entries.get_mut(index) {
+                slot.l_next = next[index];
+                slot.l_prev = prev[index];
+            }
+        }
+    }
+
+    /// The record for `id`, if it is live.
+    #[must_use]
+    pub fn find(&self, id: ObjId) -> Option<*mut LinkMap> {
+        for index in 0..MAX_MAP {
+            if self.used.get(index).copied() != Some(true) {
+                continue;
+            }
+            let matches = self
+                .entries
+                .get(index)
+                .is_some_and(|entry| entry.id == id.0);
+            if matches {
+                return Some(core::ptr::addr_of!(self.entries[index]) as *mut LinkMap);
+            }
+        }
+        None
     }
 
     /// The entry at `index`.
@@ -155,13 +268,13 @@ impl LinkMapTable {
     /// The number of entries.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.used.iter().filter(|used| **used).count()
+        self.count
     }
 
     /// Whether the table is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.count == 0
     }
 }
 

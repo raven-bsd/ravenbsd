@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S894 wait-membership fixture. It drives the raw futex, thread and
+# memory syscalls so the qtest observes the kernel waiter-membership contract
+# without libc: normal wake, timeout, kick, requeue race, thread exit, private
+# and shared unmap, and process teardown with a blocked waiter.
+[workspace]
+
+[package]
+name = "raven-s894-wait-membership"
+version = "0.1.0"
+description = "S894 waiter membership: exact unlink, requeue race, range and process teardown."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s894-wait-membership-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

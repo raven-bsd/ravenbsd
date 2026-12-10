@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S908: a protected DMA buffer is torn down through the VT-d path and the
+# domain is reused only after the invalidation is confirmed.
+#
+# The fixture allocates buffer A against the edu device, closes it, then
+# allocates buffer B in the same domain and proves a live RAM<->device round
+# trip. The kernel must log the confirmed revocation between the two
+# allocations; the host state-machine test proves the delayed/failure retention
+# because a guest cannot make the unit refuse an invalidation.
+
+name = "s908-vtd-revocation"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s908-vtd-revocation/build.sh"]
+initfs = "build/fixtures/s908-vtd-revocation/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 iommu=on"
+qemu_extra = ["-device", "intel-iommu,pt=off", "-device", "edu"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vtd: dmar units=1 drhd=0x[0-9a-f]+ haw=[0-9]+ levels=[234] flags=0x[0-9a-f]+ rmrr=[0-9]+ atsr=[0-9]+ scopes=[0-9]+ cap=0x[0-9a-f]+ ecap=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s908: edu bdf=00:[0-9a-f]{2}\.0$'
+
+[[expect]]
+regex = '^vtd: domain id=[1-9][0-9]* bdf=[0-9a-f]{2}:[0-9a-f]{2}\.[0-9] iova=0x[0-9a-f]+-0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^s908: buffer a bus=0x[0-9a-f]+ domain=[1-9][0-9]* protected=yes$'
+
+[[expect]]
+regex = '^vtd: revoke iova=0x[0-9a-f]+ len=8192 domain=[1-9][0-9]* confirmed$'
+
+[[expect]]
+regex = '^s908: buffer b bus=0x[0-9a-f]+ domain=[1-9][0-9]* protected=yes$'
+
+[[expect]]
+regex = '^s908: roundtrip ok$'
+
+[[expect]]
+regex = '^s908: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vtd: revoke .* retained'

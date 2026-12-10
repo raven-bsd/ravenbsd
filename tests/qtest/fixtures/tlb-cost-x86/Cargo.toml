@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S957 x86 TLB-cost fixture: three user readers keep the shared root live on other CPUs while
+# the controller invalidates a one-page and an eight-page range, so the guest receipt records
+# the real selected-peer set, the delivery count and the completion wait.
+
+[package]
+name = "s957-tlb-cost-x86"
+version = "0.1.0"
+description = "S957 x86_64 TLB shootdown cost fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+# Standalone package: built directly, not as a root-workspace member.
+[workspace]
+
+[[bin]]
+name = "tlb-cost-x86-init"
+path = "src/bin/init.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

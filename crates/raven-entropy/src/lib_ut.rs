@@ -334,28 +334,119 @@ fn r06_timer_jitter_cannot_seed_or_rekey() {
     assert_ne!(second, first);
 }
 
-// K565: the explicit weak software seed uses the same `_rs_stir` construction, while the strict
-// `stir(TimerJitter)` path remains rejected above.
+// K565/S790-R01: the explicit weak software seed uses the same `_rs_stir` construction, but it
+// only mixes: it never qualifies the pool for cryptographic output.
 #[test]
-fn weak_software_stir_uses_the_same_construction() {
+fn s790_weak_software_stir_mixes_without_qualifying() {
     let seed = seed_bytes(0x7e);
     let mut weak = Pool::new();
     assert_eq!(weak.stir_weak(&seed), Ok(()));
     let mut strict = Pool::new();
     assert_eq!(strict.stir(SeedSource::Hardware, &seed), Ok(()));
 
-    let mut weak_stream = [0u8; 128];
-    let mut strict_stream = [0u8; 128];
-    assert_eq!(weak.fill(&mut weak_stream), Ok(weak_stream.len()));
-    assert_eq!(strict.fill(&mut strict_stream), Ok(strict_stream.len()));
-    assert_eq!(weak_stream, strict_stream);
+    // Same donor construction: key, IV, interval and buffered state are identical.
+    assert_eq!(weak.chacha.key, strict.chacha.key);
+    assert_eq!(weak.chacha.iv, strict.chacha.iv);
+    assert_eq!(weak.chacha.counter, strict.chacha.counter);
+    assert_eq!(weak.rs_count, strict.rs_count);
+    assert_eq!(weak.rs_have, strict.rs_have);
 
-    let mut before = [0u8; 64];
-    weak.fill(&mut before).unwrap();
-    assert_eq!(weak.stir_weak(&seed_bytes(0x7f)), Ok(()));
+    // Same state, different readiness: only the qualified pool answers.
+    assert!(weak.is_seeded());
+    assert!(!weak.is_qualified());
+    assert!(strict.is_qualified());
+    let mut weak_stream = [0xa5u8; 128];
+    assert_eq!(weak.fill(&mut weak_stream), Err(Error::Unseeded));
+    assert_eq!(weak_stream, [0xa5u8; 128]);
+    let mut strict_stream = [0u8; 128];
+    assert_eq!(strict.fill(&mut strict_stream), Ok(strict_stream.len()));
+}
+
+// S790-R01: a weak-only pool never serves output; the ready-to-serve decision is separate from
+// the key-installed decision. Mutation: make `stir_weak` qualify and this row fails.
+#[test]
+fn s790_weak_only_pool_rejects_output() {
+    let mut pool = Pool::new();
+    assert_eq!(pool.stir_weak(&seed_bytes(0x31)), Ok(()));
+    assert!(!pool.is_qualified());
+    let mut out = [0x5au8; 64];
+    assert_eq!(pool.fill(&mut out), Err(Error::Unseeded));
+    assert_eq!(out, [0x5au8; 64]);
+    assert_eq!(pool.fill(&mut []), Err(Error::Unseeded));
+}
+
+// S790-R01: a qualified seed enables output; a second weak stir mixes through the donor
+// `_rs_stir` rekey path and leaves the pool qualified.
+#[test]
+fn s790_qualified_seed_enables_output_and_weak_later_does_not_disable_it() {
+    let mut pool = Pool::new();
+    assert_eq!(pool.stir(SeedSource::Hardware, &seed_bytes(0x41)), Ok(()));
+    assert!(pool.is_qualified());
+    let mut first = [0u8; 64];
+    assert_eq!(pool.fill(&mut first), Ok(64));
+
+    assert_eq!(pool.stir_weak(&seed_bytes(0x42)), Ok(()));
+    assert!(pool.is_qualified());
+    let mut second = [0u8; 64];
+    assert_eq!(pool.fill(&mut second), Ok(64));
+    assert_ne!(first, second);
+}
+
+// S790-R01: a strong pool reseeds correctly after the interval is exhausted; the reseed changes
+// the stream and keeps the pool qualified.
+#[test]
+fn s790_strong_pool_reseeds_after_exhaustion() {
+    let mut pool = seeded(&seed_bytes(0x51));
+    let count = pool.rs_count;
+    let mut body = std::vec![0u8; count as usize - 1];
+    assert_eq!(pool.fill(&mut body), Ok(body.len()));
+    assert_eq!(pool.fill(&mut [0u8; 1]), Err(Error::NeedsReseed));
+    assert_eq!(pool.stir(SeedSource::Hardware, &seed_bytes(0x52)), Ok(()));
+    assert!(pool.is_qualified());
     let mut after = [0u8; 64];
-    weak.fill(&mut after).unwrap();
-    assert_ne!(before, after);
+    assert_eq!(pool.fill(&mut after), Ok(64));
+    assert_ne!(&after[..], &body[..64]);
+}
+
+// S790-R01: every method takes `&mut self`, so the caller's lock defines concurrency. Under that
+// lock a weak-mixing writer and two fillers are serialised: fills are full-length cryptographic
+// results (never weak or partially served bytes) and a reseed never creates a refusal window on a
+// qualified pool.
+#[test]
+fn s790_concurrent_fill_and_reseed_is_defined() {
+    use std::sync::{Arc, Mutex};
+
+    let mut pool = Pool::new();
+    assert_eq!(pool.stir(SeedSource::Hardware, &seed_bytes(0x61)), Ok(()));
+    let pool = Arc::new(Mutex::new(pool));
+    let mut fillers = std::vec::Vec::new();
+    for _ in 0..2 {
+        let pool = Arc::clone(&pool);
+        fillers.push(std::thread::spawn(move || {
+            let mut seen = std::vec::Vec::new();
+            for _ in 0..500 {
+                let mut out = [0u8; 32];
+                match pool.lock().expect("lock").fill(&mut out) {
+                    Ok(32) => seen.push(out),
+                    Ok(other) => panic!("short fill {other}"),
+                    Err(error) => panic!("qualified pool refused: {error:?}"),
+                }
+            }
+            seen
+        }));
+    }
+    for round in 0..50u8 {
+        let mut guard = pool.lock().expect("lock");
+        let _ = guard.stir_weak(&seed_bytes(round.wrapping_add(0x70)));
+    }
+    let mut all = std::vec::Vec::new();
+    for filler in fillers {
+        all.extend(filler.join().expect("filler"));
+    }
+    let total = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), total, "repeated output across concurrent fills");
 }
 
 // The kernel's legacy `add_entropy` shim must be byte-for-byte the explicit `stir` path.

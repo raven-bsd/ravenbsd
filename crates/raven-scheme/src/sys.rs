@@ -111,13 +111,20 @@ pub(crate) fn scheme_register(name: &str) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// The creation mode a mode-less caller supplies for a create.
+///
+/// This client entry has no mode argument, so a create through it is the documented legacy
+/// `0666` request. The kernel forwards the mode it is given; it never substitutes one, so an
+/// explicit `0000` from a caller that has a mode argument stays zero.
+const CREATE_MODE_DEFAULT: u32 = 0o666;
+
 pub(crate) fn open(path: &str, flags: u32) -> Result<Handle, Errno> {
     let value = checked(syscall6(
         Syscall::OPEN as usize,
         path.as_ptr() as usize,
         path.len(),
         flags as usize,
-        0,
+        CREATE_MODE_DEFAULT as usize,
         0,
         0,
     ))?;

@@ -146,6 +146,13 @@ pub fn send_sgi(cpu: usize, irq: u32) -> Result<(), GicError> {
     // NSATT (bit 15) selects a non-secure SGI for the Group-1 SGI we configure; without it a
     // secure-only Group-0 SGI is not delivered to EL1.
     let value = (1u32 << 15) | ((1u32 << cpu) << 16) | (irq & 0xf);
+    // Order the caller's published request (range and sequence) before the SGI. Without the
+    // store barrier the SGIR write can reach the distributor first and the target services a
+    // stale mailbox; `dsb ishst` is the ARMv8-A ordering the GICv2 SGI path requires.
+    // SAFETY: DSB is a valid EL1 barrier and touches no memory.
+    unsafe {
+        core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+    }
     write32(distributor, GICD_SGIR, value);
     barrier();
     Ok(())

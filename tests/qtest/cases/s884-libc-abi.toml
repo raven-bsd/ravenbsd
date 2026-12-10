@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S884: the vendored Rust `libc` RavenBSD section must match the shipped C headers.
+# The fixture generates the assertions from clang measurements of the C headers for
+# this architecture, builds the vendored target `libc` consumer, and the libc-test
+# profile runs it as its one-shot service. A one-byte or one-field mismatch fails the
+# probe; the host gate in `raven-toolchain-abi` measures the same values.
+
+name = "s884-libc-abi"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 240
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/qtest/fixtures/s884-libc-abi/build.sh",
+]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# S805/K156: the static probe needs a qualified entropy source under TCG. `max` is the one
+# CPU model that provides RDRAND on x86_64 and RNDR on aarch64 QEMU `virt`.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s884-libc-abi: start$'
+
+[[expect]]
+regex = '^s884-libc-abi: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s884-libc-abi: fail'

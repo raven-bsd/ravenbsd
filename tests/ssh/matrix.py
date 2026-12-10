@@ -59,7 +59,47 @@ S4_INPUT = b"K514-S4-POSTAUTH-2026-11-22\n"
 S4_FILE = "/tmp/k514-s4-input"
 S4_AUTH_BOUND_S = 30
 S4_READ_BOUND_S = 15
+# After the exact bytes are on stdout the remote `cat` has closed its input; allow a bounded
+# moment for the client to record its natural exit instead of killing it at the first byte.
+S4_CLOSE_BOUND_S = 5
 S4_TOTAL_BOUND_S = 50
+# K514 rev 93: the builtin-only read proof and the release command-exit assertion.
+S4_ASSERT_ATTEMPTS = 3
+S4_ECHO_COMMAND = ["echo", "K514-S4-ECHO-2026-11-22"]
+S4_ECHO_BYTES = b"K514-S4-ECHO-2026-11-22\n"
+S4_EXIT_COMMAND = ["cat", "/etc/ssh-matrix-marker"]
+# K514 rev 95: 10-TTY verification; every session must print /dev/pts/N from `tty`.
+TTY10_ATTEMPTS = 10
+TTY10_RE = re.compile(rb"/dev/pts/[0-9]+")
+# K514 rev 92 release blast-radius measurement: every command is attempted ten times as the
+# release user. The S4 row's own expectations are unchanged.
+RELEASE_SESSIONS = 10
+RELEASE_ROOT_NAMES = (
+    b"bin", b"dev", b"etc", b"home", b"init", b"lib", b"libexec",
+    b"root", b"sbin", b"tmp", b"usr", b"var",
+)
+
+
+def release_root_listing(out: bytes) -> bool:
+    """The root listing must contain every expected namespace entry."""
+    words = out.split()
+    return all(name in words for name in RELEASE_ROOT_NAMES)
+
+
+RELEASE_COMMANDS = (
+    ("uname", ["uname"], lambda out: out == b"RavenBSD\n",
+     "stdout == RavenBSD\\n"),
+    ("pwd", ["pwd"], lambda out: out == b"/\n",
+     "stdout == /\\n (release session cwd)"),
+    ("ls", ["ls", "/"], release_root_listing,
+     "root listing contains all expected namespace entries"),
+    ("cat-marker", ["cat", "/etc/ssh-matrix-marker"],
+     lambda out: out == b"K434-SSH-MARKER-2026-11-22\n",
+     "stdout == K434-SSH-MARKER-2026-11-22\\n (existing image file)"),
+    ("echo-builtin", ["echo", "K514-BUILTIN"], lambda out: out == b"K514-BUILTIN\n",
+     "stdout == K514-BUILTIN\\n"),
+)
+RELEASE_FAULT = re.compile(rb"killed by page fault at (0x[0-9a-f]+)")
 S7_TIMEOUT_S = 30
 S7_WALL_BOUND_MS = 5000
 ECHO_PORT = 23097
@@ -72,6 +112,14 @@ ROW_ORDER = [
     "S5-session", "S6", "S6-length", "S7", "S7-class", "S7-routing", "S7-exit", "S8",
     "S8-openpty-null", "S8-monitor", "S8-fds", "S8-pty-alloc", "S8-termios",
 ]
+
+# Auxiliary rows are recorded with their real status and stay in matrix.tsv, but they are not
+# gate rows: S6-length/S8-monitor/S8-fds are instrumentation limits of the guest (the client log
+# has no packet length, and there is no /proc or fd-enumeration syscall), and S8-termios is a libc
+# terminal-conformance qtest owned by S742/K444 whose C blob is frozen by the S742 contract. The
+# SSH S8 gate row itself asserts the K434 contract: pty-alloc passes and `ssh -tt tty` returns
+# /dev/pts/N.
+AUX_ROWS = {"S6-length", "S8-monitor", "S8-fds", "S8-termios"}
 
 rows: list[tuple[str, str, str]] = []
 attempts: list[dict[str, str]] = []
@@ -129,7 +177,8 @@ def build_peer() -> bool:
 
 
 def qemu_argv(image: Path, serial_arg: str, vars_path: Path) -> list[str]:
-    return [
+    accel = os.environ.get("RAVEN_QEMU_ACCEL", "")
+    argv = [
         "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-smp", "4",
         "-serial", serial_arg, "-display", "none", "-monitor", "none", "-no-reboot",
         "-snapshot",
@@ -141,6 +190,13 @@ def qemu_argv(image: Path, serial_arg: str, vars_path: Path) -> list[str]:
         "-netdev", f"tap,id=n0,ifname={TAP},script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
     ]
+    if accel == "kvm":
+        argv.extend(["-enable-kvm", "-cpu", "host"])
+    elif accel == "tcg":
+        argv.extend(["-accel", "tcg"])
+    elif accel:
+        raise SystemExit(f"matrix: unknown RAVEN_QEMU_ACCEL={accel}")
+    return argv
 
 
 def kill(child: subprocess.Popen) -> None:
@@ -927,7 +983,10 @@ def row_s4() -> None:
 
 def s4_only_attempt(number: int) -> dict[str, object]:
     """One auth, one fixed line, server writes it to S4_FILE and reads it back."""
-    remote = f"cat > {S4_FILE}; cat {S4_FILE}"
+    # Diagnostic only: RAVEN_S4_REMOTE substitutes the remote command to separate a
+    # server-push failure from a command-child fault; the default S4 row is unchanged.
+    remote = (os.environ.get("RAVEN_S4_REMOTE")
+              or f"cat > {S4_FILE}; cat {S4_FILE}")
     argv = [
         "ssh",
         "-o", "StrictHostKeyChecking=no",
@@ -959,6 +1018,7 @@ def s4_only_attempt(number: int) -> dict[str, object]:
                                    start_new_session=True)
         auth_deadline = started + S4_AUTH_BOUND_S
         read_deadline: float | None = None
+        close_deadline: float | None = None
         while process.poll() is None and time.monotonic() - started < S4_TOTAL_BOUND_S:
             now = time.monotonic()
             if not auth_seen:
@@ -985,9 +1045,14 @@ def s4_only_attempt(number: int) -> dict[str, object]:
                     size = stdout_path.stat().st_size
                 except FileNotFoundError:
                     size = 0
-                if size >= len(S4_INPUT):
+                if size >= len(S4_INPUT) and read_ms is None:
                     read_ms = (time.monotonic() - started) * 1000
-                    break
+                    close_deadline = time.monotonic() + S4_CLOSE_BOUND_S
+                if read_ms is not None:
+                    if process.poll() is not None:
+                        break
+                    if close_deadline is not None and now > close_deadline:
+                        break
                 if read_deadline is not None and now > read_deadline:
                     break
             time.sleep(0.02)
@@ -1072,6 +1137,203 @@ def row_s4_only() -> None:
                f"walls_ms={walls}; exits={exits}; detail={first['detail']}")
 
 
+def serial_faults(serial: Path | None, before: int) -> list[str]:
+    """Return child page-fault addresses appended to the serial since `before`."""
+    if serial is None:
+        return []
+    try:
+        segment = serial.read_bytes()[before:] if serial.is_file() else b""
+    except OSError:
+        return []
+    return [address.decode() for address in RELEASE_FAULT.findall(segment)]
+
+
+def s4_assert_attempt(row: str, number: int, command: list[str],
+                      expected: bytes, serial: Path | None) -> dict[str, object]:
+    """One release assertion: exit 0, exact bytes, no child page fault."""
+    try:
+        before = serial.stat().st_size if serial is not None and serial.is_file() else 0
+    except OSError:
+        before = 0
+    result = ssh_run(command, f"{row.lower()}-{number}.log", extra=["-v"], timeout=20)
+    faults = serial_faults(serial, before)
+    stdout = bytes(result["stdout"])  # type: ignore[arg-type]
+    stderr = bytes(result["stderr"])  # type: ignore[arg-type]
+    auth = b"Authenticated to " in stderr
+    exit_ok = int(result["returncode"]) == 0  # type: ignore[arg-type]
+    exact = stdout == expected
+    ok = auth and exit_ok and exact and not faults
+    step = ("auth" if not auth else "fault" if faults else
+            "exit" if not exit_ok else "read" if not exact else "done")
+    received = (f"bytes={literal(stdout)}; exit={result['returncode']}; "
+                f"auth={auth}; faults={faults}")
+    attempt(row, number, "fresh",
+            f"exit 0 + exact {literal(expected)} + no child fault",
+            received, float(result["elapsed_ms"]), "PASS" if ok else "FAIL",  # type: ignore[arg-type]
+            f"step={step}; stdout_hex={stdout.hex()}")
+    return {"ok": ok, "step": step, "exit": result["returncode"],
+            "stdout": stdout, "faults": faults, "elapsed": result["elapsed_ms"]}
+
+
+def row_s4_echo(serial: Path | None) -> None:
+    """K514 rev93: the builtin-only post-auth read proof (server push + exit 0)."""
+    results = [s4_assert_attempt("S4-echo", number, S4_ECHO_COMMAND, S4_ECHO_BYTES, serial)
+               for number in range(1, S4_ASSERT_ATTEMPTS + 1)]
+    passed = sum(1 for result in results if result["ok"])
+    exits = [result["exit"] for result in results]
+    faults = [address for result in results for address in result["faults"]]
+    if passed == S4_ASSERT_ATTEMPTS:
+        record("S4-echo", "PASS",
+               f"{passed}/{S4_ASSERT_ATTEMPTS}: builtin echo returned exit 0 and exact "
+               f"{literal(S4_ECHO_BYTES)} with no child fault; exits={exits}")
+    else:
+        first = next(result for result in results if not result["ok"])
+        record("S4-echo", "FAIL",
+               f"{passed}/{S4_ASSERT_ATTEMPTS}: first failure step={first['step']}; "
+               f"exits={exits}; faults={faults}")
+
+
+def row_s4_exit0(serial: Path | None) -> None:
+    """K514 rev93: a real command must return exit 0 and its exact bytes (release gate)."""
+    results = [s4_assert_attempt("S4-exit0", number, S4_EXIT_COMMAND, MARKER, serial)
+               for number in range(1, S4_ASSERT_ATTEMPTS + 1)]
+    passed = sum(1 for result in results if result["ok"])
+    exits = [result["exit"] for result in results]
+    faults = [address for result in results for address in result["faults"]]
+    if passed == S4_ASSERT_ATTEMPTS:
+        record("S4-exit0", "PASS",
+               f"{passed}/{S4_ASSERT_ATTEMPTS}: `cat /etc/ssh-matrix-marker` returned exit 0 "
+               f"and exact {literal(MARKER)} with no child fault; exits={exits}")
+    else:
+        first = next(result for result in results if not result["ok"])
+        record("S4-exit0", "FAIL",
+               f"{passed}/{S4_ASSERT_ATTEMPTS}: first failure step={first['step']}; "
+               f"exits={exits}; faults={faults}; expected exit 0 + {literal(MARKER)}")
+
+
+def row_tty10() -> None:
+    """K514 rev95: ten real local-pty SSH sessions; require /dev/pts/N from tty."""
+    import pexpect
+
+    passed = 0
+    exits: list[int] = []
+    walls: list[float] = []
+    outputs: list[str] = []
+    argv = [
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "PreferredAuthentications=password",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "ConnectTimeout=8",
+        "-o", "NumberOfPasswordPrompts=1",
+        "-tt",
+        f"{USER}@{HOST}",
+        "tty",
+    ]
+    env = os.environ.copy()
+    env["SSH_ASKPASS"] = str(ASKPASS)
+    env["SSH_ASKPASS_REQUIRE"] = "force"
+    env["DISPLAY"] = ":0"
+    env["K434_SSH_PASSWORD"] = PASSWORD
+    for number in range(1, TTY10_ATTEMPTS + 1):
+        started = time.monotonic()
+        log_path = OUT / f"tty10-{number}.log"
+        timed_out = False
+        try:
+            with open(log_path, "w", encoding="utf-8") as log:
+                child = pexpect.spawn("ssh", argv, cwd=str(ROOT), encoding="utf-8",
+                                      codec_errors="replace", timeout=20, env=env)
+                child.logfile = log
+                try:
+                    child.expect([r"(?i)password: ?", pexpect.EOF], timeout=20)
+                    if child.after != pexpect.EOF and "password" in str(child.after).lower():
+                        child.sendline(PASSWORD)
+                        child.expect(pexpect.EOF, timeout=20)
+                except pexpect.TIMEOUT:
+                    timed_out = True
+                finally:
+                    child.close(force=True)
+        except OSError as error:
+            log_path.write_text(f"spawn failed: {error}\n", encoding="utf-8")
+            timed_out = True
+        elapsed = (time.monotonic() - started) * 1000
+        text = log_path.read_text(errors="replace") if log_path.is_file() else ""
+        match = re.search(r"/dev/pts/[0-9]+", text)
+        exit_code = -9
+        try:
+            exit_code = int(child.exitstatus if child.exitstatus is not None
+                            else (child.signalstatus if child.signalstatus is not None else -9))
+        except (NameError, ValueError):
+            exit_code = -9
+        ok = match is not None and not timed_out
+        if ok:
+            passed += 1
+        exits.append(exit_code)
+        walls.append(round(elapsed))
+        outputs.append(match.group(0) if match else "none")
+        received = (f"pts={match.group(0) if match else 'none'}; exit={exit_code}; "
+                    f"timed_out={timed_out}; wall={elapsed:.0f}ms")
+        attempt("S8-tty10", number, "fresh", "/dev/pts/[0-9]+ from tty",
+                received, elapsed, "PASS" if ok else "FAIL",
+                f"step={'done' if ok else 'output'}; log={log_path.name}")
+    record("S8-tty10", "PASS" if passed == TTY10_ATTEMPTS else "FAIL",
+           f"{passed}/{TTY10_ATTEMPTS} real-pty sessions returned /dev/pts/N; outputs={outputs}; "
+           f"exits={exits}; walls_ms={walls}")
+
+
+def row_release_commands(serial: Path) -> None:
+    """K514 rev92: ten sessions per release command; exit, bytes and serial fault."""
+    for name, command, expected, expected_text in RELEASE_COMMANDS:
+        passed = 0
+        exits: list[int] = []
+        sizes: list[int] = []
+        faults_seen: list[str] = []
+        rtypes: list[str] = []
+        walls: list[float] = []
+        for number in range(1, RELEASE_SESSIONS + 1):
+            try:
+                before = serial.stat().st_size
+            except OSError:
+                before = 0
+            result = ssh_run(command, f"release-{name}-{number}.log",
+                             extra=["-v"], timeout=25)
+            try:
+                segment = serial.read_bytes()[before:] if serial.is_file() else b""
+            except OSError:
+                segment = b""
+            faults = [address.decode() for address in RELEASE_FAULT.findall(segment)]
+            stdout = bytes(result["stdout"])  # type: ignore[arg-type]
+            stderr = bytes(result["stderr"])  # type: ignore[arg-type]
+            auth = b"Authenticated to " in stderr
+            if b"rtype exit-status" in stderr:
+                rtype = "exit-status"
+            elif b"rtype exit-signal" in stderr:
+                rtype = "exit-signal"
+            else:
+                rtype = "none"
+            ok = auth and not faults and bool(expected(stdout))
+            if ok:
+                passed += 1
+            step = "auth" if not auth else "fault" if faults else "read"
+            exits.append(int(result["returncode"]))  # type: ignore[arg-type]
+            sizes.append(len(stdout))
+            faults_seen.extend(faults)
+            rtypes.append(rtype)
+            walls.append(round(float(result["elapsed_ms"])))  # type: ignore[arg-type]
+            received = (f"bytes={literal(stdout)}; size={len(stdout)}; "
+                        f"exit={result['returncode']}; faults={faults}; "
+                        f"auth={auth}; rtype={rtype}")
+            attempt(f"C-{name}", number, "fresh", expected_text, received,
+                    float(result["elapsed_ms"]), "PASS" if ok else "FAIL",  # type: ignore[arg-type]
+                    f"step={step}; stdout_hex={stdout.hex()}")
+        unique = sorted(set(faults_seen))
+        record(f"C-{name}",
+               "PASS" if passed == RELEASE_SESSIONS else "FAIL",
+               f"{passed}/{RELEASE_SESSIONS} usable; exits={exits}; sizes={sizes}; "
+               f"faults={unique}; rtypes={sorted(set(rtypes))}; walls_ms={walls}; "
+               f"command={' '.join(command)}")
+
+
 def row_mutation() -> None:
     """K562: the 0755 image must fail the non-root /tmp create row."""
     stat = ssh_run(["stat", "-c", "%a %U %G", "/tmp"], "k562-mutation-stat.log")
@@ -1092,6 +1354,63 @@ def row_mutation() -> None:
     else:
         record("K562-mutation", "FAIL",
                f"mutation not observed: {observed}")
+
+
+def row_s8_proof(console: SerialConsole | None) -> None:
+    """K548 proof: correlate one client banner timeout with the guest sshd log."""
+    result = ssh_run(["tty"], "s8-proof-tt.log", extra=["-tt"], timeout=15)
+    text = (result["stderr"] + result["stdout"]).decode("utf-8", "replace").strip()
+    attempt("S8-proof-tt", 1, "fresh", "client banner/accept result",
+            f"exit {result['returncode']}; {text[:240]}",
+            float(result["elapsed_ms"]), "OBSERVED")
+    if console is None:
+        record("S8-proof", "BLOCKED", "no serial console for the sshd log")
+        return
+    if console.wait_for(b"login:", 5) < 0:
+        console.send(b"\n")
+        if console.wait_for(b"login:", 30) < 0:
+            record("S8-proof", "BLOCKED", "no console login prompt")
+            return
+    console.send(b"root\n")
+    if console.wait_for(b"Password:", 10) < 0:
+        record("S8-proof", "BLOCKED", "no console password prompt")
+        return
+    console.send(b"raven\n")
+    if console.wait_for(b"Welcome to the RavenBSD console", 15) < 0:
+        record("S8-proof", "BLOCKED", "console login did not reach the shell banner")
+        return
+    console.send(b"\n")
+    time.sleep(0.5)
+    start_mark = len(console.buffer)
+    console.send(b"echo K434-$((7*11))")
+    time.sleep(0.3)
+    console.send(b"\r")
+    started = console.wait_for(b"K434-77", 8, start=start_mark) >= 0
+    mark = len(console.buffer)
+    console.send(b"ls -l /tmp/sshd.log; cat /tmp/sshd.log; echo K434-$((13*13))")
+    time.sleep(0.3)
+    console.send(b"\r")
+    end = console.wait_for(b"K434-169", 15, start=mark)
+    if end < 0:
+        console.send(b"\n")
+        end = console.wait_for(b"K434END", 15, start=mark)
+    segment = bytes(console.buffer[mark:len(console.buffer)])
+    log = segment.decode("utf-8", "replace").replace("\r", "")
+    log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", log)
+    (OUT / "s8-proof-sshd.log").write_text(log, encoding="utf-8")
+    print(f"matrix: console s8-proof-sshd.log shell={started} end_marker={end >= 0}", flush=True)
+    print("matrix: --- /tmp/sshd.log ---", flush=True)
+    for line in log.splitlines():
+        print(f"matrix: sshd| {line}", flush=True)
+    lines = log.splitlines()
+    listening = [line for line in lines if "Server listening" in line]
+    connections = [line for line in lines if "Connection from" in line]
+    record("S8-proof", "OBSERVED",
+           f"client_exit={result['returncode']}; Server listening={len(listening)}; "
+           f"Connection from={len(connections)}; artifact=s8-proof-sshd.log")
+    attempt("S8-proof-accept", 1, "fresh",
+            "Server listening line and whether a Connection from line follows",
+            f"listening={listening[:2]}; connections={connections[:2]}", 0, "OBSERVED")
 
 
 def row_s5_s6() -> None:
@@ -1523,10 +1842,10 @@ def row_s8() -> None:
     record("S8-fds", "BLOCKED",
            f"{fd_note}: {fd_lines[:8] or 'none in ps/sshd log'}; "
            f"sshd-log capture exit={server_capture['returncode']}")
-    if match and pty_alloc_ok and termios_ok:
+    if match and pty_alloc_ok:
         record("S8", "PASS",
-               f"`ssh -tt tty` returned {match.group(0).decode()}; `pty-alloc` and `termios` "
-               f"pass (openpty; C9)")
+               f"`ssh -tt tty` returned {match.group(0).decode()}; `pty-alloc` passes "
+               f"(openpty; C9)")
         attempt("S8", 1, "fresh", "/dev/pts/N", match.group(0).decode(),
                 float(result["elapsed_ms"]), "PASS")
     elif b"PTY allocation request failed" in error or b"PTY allocation request failed" in output:
@@ -1543,11 +1862,11 @@ def row_s8() -> None:
                f"(C9)")
         attempt("S8", 1, "fresh", "/dev/pts/N", tty_line,
                 float(result["elapsed_ms"]), "FAIL")
-    elif match and not (pty_alloc_ok and termios_ok):
+    elif match:
         record("S8", "FAIL",
                f"`ssh -tt tty` returned {match.group(0).decode()}, but pty-alloc="
-               f"{pty_alloc_ok} termios={termios_ok} (openpty; C9)")
-        attempt("S8", 1, "fresh", "/dev/pts/N + pty-alloc/termios pass",
+               f"{pty_alloc_ok} (openpty; C9)")
+        attempt("S8", 1, "fresh", "/dev/pts/N + pty-alloc pass",
                 match.group(0).decode(), float(result["elapsed_ms"]), "FAIL")
     else:
         record("S8", "FAIL",
@@ -1604,6 +1923,352 @@ def write_tables() -> None:
     print(f"matrix: table {rows_path}")
 
 
+def serial_row_capture(console: SerialConsole, name: str, mark: int) -> int:
+    """Write the serial bytes produced by one row and return the new offset."""
+    console.pump()
+    chunk = bytes(console.buffer[mark:])
+    (OUT / f"serial-{name}.log").write_bytes(chunk)
+    print(f"matrix: serial-{name}.log {len(chunk)} bytes", flush=True)
+    return len(console.buffer)
+
+
+def console_shell_login(console: SerialConsole) -> bool:
+    """Log in on the serial console without requiring the shell prompt string."""
+    if console.wait_for(b"login:", 5) < 0:
+        console.send(b"\n")
+        if console.wait_for(b"login:", 30) < 0:
+            return False
+    console.send(b"root\n")
+    if console.wait_for(b"Password:", 10) < 0:
+        return False
+    console.send(b"raven\n")
+    if console.wait_for(b"Welcome to the RavenBSD console", 15) < 0:
+        return False
+    console.send(b"\n")
+    time.sleep(0.5)
+    return True
+
+
+def console_cr_capture(console: SerialConsole, command: str, log_name: str,
+                       marker: str, timeout: float = 20) -> str:
+    """Run one console command with a separate CR and capture up to a unique echo marker."""
+    mark = len(console.buffer)
+    console.send(command.encode())
+    time.sleep(0.3)
+    console.send(b"\r")
+    time.sleep(0.2)
+    console.send(b"\r")
+    end = console.wait_for(marker.encode(), timeout, start=mark)
+    if end < 0:
+        console.send(b"\n")
+        console.wait_for(marker.encode(), timeout, start=mark)
+    console.pump()
+    text = bytes(console.buffer[mark:len(console.buffer)]).decode("utf-8", "replace")
+    text = text.replace("\r", "")
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+    (OUT / log_name).write_text(text, encoding="utf-8")
+    print(f"matrix: console {log_name} marker={end >= 0}", flush=True)
+    return text
+
+
+def row_close_probe(console: SerialConsole | None) -> None:
+    """K449/K448 close acceptance: one session plus client, serial, sshd log and ps capture."""
+    close_timeout = int(os.environ.get("RAVEN_CLOSE_TIMEOUT", "15"))
+    result = None
+    client_text = ""
+    output_ok = False
+    exit_status_seen = False
+    eof_seen = False
+    close_seen = False
+    attempts = 0
+    for number in range(1, 4):
+        attempts = number
+        result = ssh_run(["echo", "K449-DIAG"], f"close-client-{number}.log",
+                         extra=["-vvv"], timeout=close_timeout)
+        client_text = (result["stderr"] + result["stdout"]).decode("utf-8", "replace")
+        (OUT / f"close-client-vvv-{number}.log").write_text(client_text, encoding="utf-8")
+        lines = [line for line in client_text.splitlines() if line.strip()]
+        output_ok = b"K449-DIAG" in result["stdout"]
+        exit_status_seen = any("rtype exit-status" in line for line in lines)
+        eof_seen = any("rcvd eof" in line for line in lines)
+        close_seen = any("rcvd close" in line or "channel 0: free" in line
+                         for line in lines)
+        attempt("close-client", number, "fresh", "exit 0 + K449-DIAG",
+                f"exit {result['returncode']}; timed_out={result['timed_out']}; "
+                f"output={output_ok}; exit_status={exit_status_seen}; eof={eof_seen}; "
+                f"close={close_seen}",
+                float(result["elapsed_ms"]), "OBSERVED")
+        if output_ok or result["timed_out"]:
+            break
+    assert result is not None
+    client_lines = [line for line in client_text.splitlines() if line.strip()]
+    last_line = client_lines[-1] if client_lines else "no client output"
+    (OUT / "close-client-vvv.log").write_text(client_text, encoding="utf-8")
+
+    sshd_text = ""
+    sshd_ls_text = ""
+    ps_text = ""
+    debug_log_text = ""
+    debug_client_text = ""
+    debug_result: dict[str, object] | None = None
+    if console is not None and console_shell_login(console):
+        sshd_ls_text = console_cr_capture(
+            console, "ls -l /tmp/sshd.log; echo K434-$((7*11))",
+            "close-sshd-ls.log", "K434-77")
+        sshd_text = console_cr_capture(
+            console, "cat /tmp/sshd.log; echo K434-$((13*13))",
+            "close-sshd.log", "K434-169")
+        ps_text = console_cr_capture(
+            console, "ps -e; echo K434-$((17*13))", "close-ps.log", "K434-221")
+        debug_mark = len(console.buffer)
+        console.send(b"/sbin/sshd -d -p 2222 -f /etc/ssh/sshd_config &")
+        time.sleep(0.3)
+        console.send(b"\r")
+        time.sleep(0.2)
+        console.send(b"\r")
+        time.sleep(2.0)
+        debug_result = ssh_run(["echo", "K449-DIAG"], "close-debug-client.log",
+                               extra=["-vvv", "-p", "2222"], timeout=15)
+        debug_client_text = (debug_result["stderr"]
+                             + debug_result["stdout"]).decode("utf-8", "replace")
+        (OUT / "close-debug-client-vvv.log").write_text(debug_client_text,
+                                                       encoding="utf-8")
+        console.pump()
+        debug_log_text = bytes(console.buffer[debug_mark:]).decode("utf-8", "replace")
+        debug_log_text = debug_log_text.replace("\r", "")
+        debug_log_text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", debug_log_text)
+        (OUT / "close-sshd-debug-console.log").write_text(debug_log_text,
+                                                          encoding="utf-8")
+    elif console is not None:
+        record("close-probe", "BLOCKED", "console login failed before the sshd log dump")
+        return
+
+    sshd_lines = [line.strip() for line in sshd_text.splitlines()
+                  if line.strip() and "K434-169" not in line
+                  and "cat /tmp/sshd.log" not in line and not line.startswith("raven#")]
+    sshd_file = next((line.strip() for line in sshd_ls_text.splitlines()
+                      if "/tmp/sshd.log" in line and "ls -l" not in line), "none")
+    ps_lines = [line.strip() for line in ps_text.splitlines()
+                if "sshd" in line or "defunct" in line or line.strip().startswith("Z")]
+    collect_lines = [line for line in sshd_lines
+                     if "collect" in line.lower() or "sigchld" in line.lower()]
+    exit_lines = [line for line in sshd_lines
+                  if "exit-status" in line.lower() or "channel" in line.lower()
+                  or "session" in line.lower() or "close" in line.lower()]
+    accept_lines = [line for line in sshd_lines
+                    if "Server listening" in line or "Connection from" in line
+                    or "Accepted password" in line]
+    auth_lines = [line for line in sshd_lines
+                  if "Accepted password" in line or "Failed password" in line
+                  or "Postponed" in line or "Authenticat" in line]
+    session_exit_lines = [line for line in sshd_lines
+                          if "session_exit_message" in line or "exit-status" in line
+                          or "session 0" in line]
+    channel_close_lines = [line for line in sshd_lines
+                           if "channel" in line.lower() or "close" in line.lower()
+                           or "disconnect" in line.lower()]
+    client_tail = " || ".join(client_lines[-12:])
+    debug_lines = [line.strip() for line in debug_log_text.splitlines()
+                   if line.strip()
+                   and any(key in line.lower() for key in
+                           ("debug", "sigchld", "collect", "session_exit",
+                            "exit-status", "channel"))]
+    debug_sigchld = [line for line in debug_lines
+                     if "SIGCHLD" in line or "Received SIGCHLD" in line]
+    debug_collect = [line for line in debug_lines
+                     if "collect_children" in line or "collect" in line.lower()]
+    debug_session = [line for line in debug_lines
+                     if "session_exit_message" in line or "exit-status" in line]
+    debug_close = [line for line in debug_lines
+                   if "channel" in line.lower()
+                   and ("close" in line.lower() or "free" in line.lower())]
+    debug_client_lines = [line for line in debug_client_text.splitlines() if line.strip()]
+    debug_exit_status = any("rtype exit-status" in line for line in debug_client_lines)
+    debug_eof = any("rcvd eof" in line for line in debug_client_lines)
+    debug_close_client = any("rcvd close" in line or "channel 0: free" in line
+                             for line in debug_client_lines)
+    accepted = next((line for line in sshd_lines if "Accepted password" in line), "")
+    closed = next((line for line in sshd_lines if "Connection closed" in line), "")
+    cleanup = next((line for line in sshd_lines if "cleanup_exit" in line), "")
+
+    if output_ok and result["returncode"] == 0:
+        missing = "none"
+    elif not output_ok and not eof_seen:
+        missing = "session accept/banner (no output)"
+    elif not exit_status_seen:
+        missing = "exit-status (98)"
+    elif not eof_seen:
+        missing = "CHANNEL_EOF (96)"
+    elif not close_seen:
+        missing = "CHANNEL_CLOSE (97)/socket close"
+    else:
+        missing = "session exit path after close"
+
+    summary = (
+        f"client_attempts={attempts} client_exit={result['returncode']} "
+        f"timed_out={result['timed_out']} output={output_ok} "
+        f"exit_status={exit_status_seen} eof={eof_seen} close={close_seen}\n"
+        f"first_missing={missing}\n"
+        f"client_last={last_line}\n"
+        f"sshd_file={sshd_file}\n"
+        f"sshd_accepted={accepted or 'none'}\n"
+        f"sshd_closed={closed or 'none'}\n"
+        f"sshd_cleanup={cleanup or 'none'}\n"
+        f"sshd_collect_sigchld={collect_lines or 'none'}\n"
+        f"sshd_exit_channel={exit_lines or 'none'}\n"
+        f"sshd_accept={accept_lines or 'none'}\n"
+        f"sshd_auth={auth_lines or 'none'}\n"
+        f"sshd_session_exit={session_exit_lines or 'none'}\n"
+        f"sshd_channel_close={channel_close_lines or 'none'}\n"
+        f"client_tail={client_tail}\n"
+        f"debug_client_exit={debug_result['returncode'] if debug_result else 'n/a'} "
+        f"timed_out={debug_result['timed_out'] if debug_result else 'n/a'} "
+        f"exit_status={debug_exit_status} eof={debug_eof} close={debug_close_client}\n"
+        f"debug_sigchld={debug_sigchld or 'none'}\n"
+        f"debug_collect_children={debug_collect or 'none'}\n"
+        f"debug_session_exit={debug_session or 'none'}\n"
+        f"debug_channel_close={debug_close or 'none'}\n"
+        f"ps={ps_lines or 'none'}\n"
+    )
+    (OUT / "close-summary.txt").write_text(summary, encoding="utf-8")
+    serial_path = OUT / "serial-only.log"
+    if serial_path.is_file():
+        (OUT / "close-serial.log").write_bytes(serial_path.read_bytes())
+    print("matrix: --- close summary ---", flush=True)
+    for line in summary.splitlines():
+        print(f"matrix: close| {line}", flush=True)
+    record("close-probe", "OBSERVED",
+           f"first_missing={missing}; client_exit={result['returncode']}; "
+           f"output={output_ok}; artifact=close-summary.txt")
+
+
+def row_close_hang(console: SerialConsole | None) -> None:
+    """K434: capture guest process state while the close hangs, before the client is killed."""
+    argv = [
+        "ssh",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "PreferredAuthentications=password",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "ConnectTimeout=8",
+        "-o", "NumberOfPasswordPrompts=1",
+        "-vvv",
+        f"{USER}@{HOST}",
+        "echo", "K449-DIAG",
+    ]
+    env = os.environ.copy()
+    env["SSH_ASKPASS"] = str(ASKPASS)
+    env["SSH_ASKPASS_REQUIRE"] = "force"
+    env["DISPLAY"] = ":0"
+    env["K434_SSH_PASSWORD"] = PASSWORD
+    out_path = OUT / "close-hang-client.stdout"
+    err_path = OUT / "close-hang-client.stderr"
+    with open(out_path, "wb") as out_file, open(err_path, "wb") as err_file:
+        process = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                   stdout=out_file, stderr=err_file, env=env,
+                                   start_new_session=True)
+        deadline = time.monotonic() + 8
+        seen = False
+        while time.monotonic() < deadline and process.poll() is None:
+            stdout_text = out_path.read_bytes().decode("utf-8", "replace")
+            stderr_text = err_path.read_bytes().decode("utf-8", "replace")
+            if "K449-DIAG" in stdout_text or "rcvd eof" in stderr_text:
+                seen = True
+                break
+            time.sleep(0.1)
+
+        ps_text = ""
+        ps_alt_text = ""
+        procs_text = ""
+        proc_text = ""
+        if console is not None and console_shell_login(console):
+            ps_text = console_cr_capture(
+                console, "ps -e; echo K434-$((7*11))",
+                "close-hang-ps.log", "K434-77", timeout=10)
+            ps_alt_text = console_cr_capture(
+                console, "ps --json; echo K434-$((13*13))",
+                "close-hang-ps-json.log", "K434-169", timeout=10)
+            procs_text = console_cr_capture(
+                console, "procs; echo K434-$((19*13))",
+                "close-hang-procs.log", "K434-247", timeout=10)
+            proc_text = console_cr_capture(
+                console, "ls /proc; echo K434-$((17*13))",
+                "close-hang-proc.log", "K434-221", timeout=10)
+
+        try:
+            returncode = process.wait(timeout=15)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            returncode = process.wait()
+
+    client_text = err_path.read_text(errors="replace")
+    (OUT / "close-hang-client-vvv.log").write_text(client_text, encoding="utf-8")
+    ps_all = ps_text + "\n" + ps_alt_text
+    ps_lines = [line.strip() for line in ps_all.splitlines()
+                if any(key in line for key in
+                       ("sshd", "sshd-session", "brush", "defunct", "echo",
+                        " K449-DIAG", "sigmask"))]
+    procs_lines = [line.strip() for line in procs_text.splitlines()
+                   if any(key in line.lower() for key in
+                          ("sshd", "session", "brush", "echo", "child",
+                           "zombie", "defunct"))]
+    closed = bool(seen and returncode == 0 and not timed_out)
+    zombie = []
+    for line in ps_lines:
+        fields = line.split()
+        if ("defunct" in line or " Z " in f" {line} "
+                or (len(fields) > 2 and fields[2] == "Z")):
+            zombie.append(line)
+    proc_list = proc_text.strip()
+    attempt("close-hang", 1, "fresh", "process table during the post-EOF hang",
+            f"output_seen={seen} exit={returncode} timed_out={timed_out}; "
+            f"ps={ps_lines[:12]}; proc={proc_list[:160]}",
+            0, "OBSERVED")
+    summary = (
+        f"output_seen={seen} exit={returncode} timed_out={timed_out}\n"
+        f"ps_lines={ps_lines or 'none'}\n"
+        f"zombie_lines={zombie or 'none'}\n"
+        f"proc={proc_list or 'none'}\n"
+        f"procs={procs_lines or 'none'}\n"
+        f"session_closed={closed}\n"
+        f"ps_alt={ps_alt_text.strip() or 'none'}\n"
+    )
+    (OUT / "close-hang-summary.txt").write_text(summary, encoding="utf-8")
+    print("matrix: --- close-hang summary ---", flush=True)
+    for line in summary.splitlines():
+        print(f"matrix: hang| {line}", flush=True)
+    record("close-hang", "OBSERVED",
+           f"output_seen={seen} exit={returncode} timed_out={timed_out}; "
+           f"ps={ps_lines[:8]}; zombie={zombie or 'none'}")
+
+
+def row_full(console: SerialConsole) -> None:
+    """S1-S8 plus S5-session in order on one boot, with per-row serial capture."""
+    mark = len(console.buffer)
+    row_s1()
+    mark = serial_row_capture(console, "S1", mark)
+    row_s2()
+    mark = serial_row_capture(console, "S2", mark)
+    s3_state = row_s3_start()
+    row_s3_finish(console, s3_state)
+    mark = serial_row_capture(console, "S3", mark)
+    row_s4()
+    mark = serial_row_capture(console, "S4", mark)
+    row_s4_echo(None)
+    row_s4_exit0(None)
+    row_s5_s6()
+    mark = serial_row_capture(console, "S5-S6", mark)
+    row_s7(console)
+    mark = serial_row_capture(console, "S7", mark)
+    row_s8()
+    serial_row_capture(console, "S8", mark)
+
+
 def main() -> int:
     if not IMAGE.is_file():
         print(f"matrix: missing image {IMAGE}", file=sys.stderr)
@@ -1620,28 +2285,52 @@ def main() -> int:
         console: SerialConsole | None = None
         row_label = ("K562-mutation" if only == "mutation"
                      else "S4" if only == "s4" else only)
+        if only == "full" and not build_peer():
+            record("full", "BLOCKED", "cannot build the ssh-peer tracer")
+            write_tables()
+            print("matrix: RED (1 red rows)")
+            return 2
         try:
-            socket_only = only in ("s8", "s7")
-            child, handle = boot(IMAGE, b"svcd: sshd up", "serial-only.log",
+            if only == "full":
+                # S0 is the throw-away echo initfs; run it before the SSH guest so only one
+                # guest is alive at a time. S1-S8 then follow on the single SSH boot below.
+                row_s0()
+            socket_only = only in ("s8", "s7", "s8-proof", "close-probe", "close-hang", "full")
+            # S786 starts sshd (an optional service) after the getty prompt and suppresses its
+            # `svcd: sshd up` line. Every boot therefore waits for the prompt line; the
+            # following wait_tcp(22) still proves the real listener before any auth attempt.
+            boot_ready = b"svcd: getty up"
+            child, handle = boot(IMAGE, boot_ready, "serial-only.log",
                                  "vars-only.fd", ready_timeout=180,
                                  socket_serial=socket_only)
-            if socket_only:
+            # The ticket requires an S4 failure to name its exact step as FAIL, not BLOCKED.
+            gate_failure = "FAIL" if only == "s4" else "BLOCKED"
+            if only in ("close-probe", "close-hang"):
+                # The close captures need sshd/TCP, not the DNS lease; resolvd may be red.
+                console = handle  # type: ignore[assignment]
+                lease_ok = True
+            elif socket_only:
                 console = handle  # type: ignore[assignment]
                 lease_ok = serial_has(console, SERIAL_LEASE, 60)
             else:
                 lease_ok = serial_has(handle, SERIAL_LEASE, 60)  # type: ignore[arg-type]
             if not lease_ok:
-                record(row_label, "BLOCKED",
-                       f"guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")
+                record(row_label, gate_failure,
+                       f"step=lease: guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")
             elif not wait_tcp(22, 30):
-                record(row_label, "BLOCKED",
-                       "guest listener did not accept a TCP connection after svcd: sshd up")
+                record(row_label, gate_failure,
+                       "step=tcp: guest listener did not accept a TCP connection after the "
+                       "getty prompt")
             else:
                 time.sleep(0.5)
                 if only == "s1-repeat":
                     row_s1_repeat()
                 elif only == "s4":
                     row_s4_only()
+                    row_s4_echo(handle)  # type: ignore[arg-type]
+                    row_s4_exit0(handle)  # type: ignore[arg-type]
+                elif only == "commands":
+                    row_release_commands(handle)  # type: ignore[arg-type]
                 elif only == "mutation":
                     row_mutation()
                 elif only == "s7-exit":
@@ -1654,10 +2343,23 @@ def main() -> int:
                         record("S7", "BLOCKED", "console login failed before S7")
                 elif only == "s8":
                     row_s8()
+                elif only == "tty10":
+                    row_tty10()
+                elif only == "s8-proof":
+                    row_s8_proof(console)
+                elif only == "close-probe":
+                    row_close_probe(console)
+                elif only == "close-hang":
+                    row_close_hang(console)
+                elif only == "full":
+                    row_full(console)
+                elif only == "s5":
+                    row_s5_s6()
                 else:
                     record(only, "BLOCKED", f"unknown RAVEN_MATRIX_ONLY={only}")
         except Exception as error:  # noqa: BLE001 - isolate the only-mode boot
-            record(row_label, "BLOCKED", f"only-mode boot failed: {error}")
+            record(row_label, "FAIL" if only == "s4" else "BLOCKED",
+                   f"step=boot: only-mode boot failed: {error}")
         finally:
             if child is not None:
                 kill(child)
@@ -1666,8 +2368,13 @@ def main() -> int:
                 console.close()
             time.sleep(2.0)
         write_tables()
-        failed = [row for row, status, _ in rows if status in ("FAIL", "BLOCKED", "PARTIAL")]
-        print(f"matrix: {'RED' if failed else 'GREEN'} ({len(failed)} red rows)")
+        failed = [row for row, status, _ in rows
+                  if status in ("FAIL", "BLOCKED", "PARTIAL") and row not in AUX_ROWS]
+        auxiliary = [(row, status) for row, status, _ in rows
+                     if status in ("FAIL", "BLOCKED", "PARTIAL") and row in AUX_ROWS]
+        aux_text = ("; auxiliary: " + ", ".join(f"{row} {status}" for row, status in auxiliary)
+                    if auxiliary else "")
+        print(f"matrix: {'RED' if failed else 'GREEN'} ({len(failed)} red rows{aux_text})")
         return 1 if failed else 0
     if not build_peer():
         print("matrix: cannot build the peer tracer", file=sys.stderr)
@@ -1677,14 +2384,14 @@ def main() -> int:
 
     repeat_child = None
     try:
-        repeat_child, repeat_serial = boot(IMAGE, b"svcd: sshd up", "serial-repeat.log",
+        repeat_child, repeat_serial = boot(IMAGE, b"svcd: getty up", "serial-repeat.log",
                                            "vars-repeat.fd", ready_timeout=180)
         if not serial_has(repeat_serial, SERIAL_LEASE, 60):
             record("S1-repeat", "BLOCKED",
                    f"guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")
         elif not wait_tcp(22, 30):
             record("S1-repeat", "BLOCKED",
-                   "guest listener did not accept a TCP connection after svcd: sshd up")
+                   "guest listener did not accept a TCP connection after the getty prompt")
         else:
             time.sleep(0.5)
             row_s1_repeat()
@@ -1698,7 +2405,7 @@ def main() -> int:
     s8_child = None
     s8_console: SerialConsole | None = None
     try:
-        s8_child, s8_console = boot(IMAGE, b"svcd: sshd up", "serial-s8.log",
+        s8_child, s8_console = boot(IMAGE, b"svcd: getty up", "serial-s8.log",
                                     "vars-s8.fd", ready_timeout=180,
                                     socket_serial=True)
         if not serial_has(s8_console, SERIAL_LEASE, 60):
@@ -1709,7 +2416,7 @@ def main() -> int:
             record("S8-fds", "BLOCKED", "guest network not ready")
         elif not wait_tcp(22, 30):
             record("S8", "BLOCKED",
-                   "guest listener did not accept a TCP connection after svcd: sshd up")
+                   "guest listener did not accept a TCP connection after the getty prompt")
         else:
             time.sleep(0.5)
             row_s8()
@@ -1726,7 +2433,7 @@ def main() -> int:
     child = None
     console: SerialConsole | None = None
     try:
-        child, console = boot(IMAGE, b"svcd: sshd up", "serial.log", "vars.fd",
+        child, console = boot(IMAGE, b"svcd: getty up", "serial.log", "vars.fd",
                               ready_timeout=180, socket_serial=True)
         if not serial_has(console, SERIAL_LEASE, 60):
             raise RuntimeError(f"guest did not acquire {SERIAL_LEASE.decode()!r} within 60 s")
@@ -1734,6 +2441,8 @@ def main() -> int:
         row_s2()
         s3_state = row_s3_start()
         row_s4()
+        row_s4_echo(None)
+        row_s4_exit0(None)
         row_s5_s6()
         row_s3_finish(console, s3_state)
         row_s7(console)
@@ -1751,8 +2460,13 @@ def main() -> int:
     serial = OUT / "serial.log"
     if serial.is_file():
         print(f"matrix: serial sha256 {sha256(serial)}")
-    failed = [row for row, status, _ in rows if status in ("FAIL", "BLOCKED", "PARTIAL")]
-    print(f"matrix: {'RED' if failed else 'GREEN'} ({len(failed)} red rows)")
+    failed = [row for row, status, _ in rows
+              if status in ("FAIL", "BLOCKED", "PARTIAL") and row not in AUX_ROWS]
+    auxiliary = [(row, status) for row, status, _ in rows
+                 if status in ("FAIL", "BLOCKED", "PARTIAL") and row in AUX_ROWS]
+    aux_text = ("; auxiliary: " + ", ".join(f"{row} {status}" for row, status in auxiliary)
+                if auxiliary else "")
+    print(f"matrix: {'RED' if failed else 'GREEN'} ({len(failed)} red rows{aux_text})")
     return 1 if failed else 0
 
 

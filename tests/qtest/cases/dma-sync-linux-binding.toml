@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# DMA1-R04: the Linux KPI `dma_sync_single_for_cpu/device` paths reach the raw
+# 0x77 DMA_SYNC contract. The KPI reports a failed sync once; the forbid rule makes
+# a broken or missing dispatcher red instead of silently passing the DMA transfer.
+
+name = "dma-sync-linux-binding"
+arch = "x86_64"
+profile = "devd-test"
+timeout_secs = 300
+pre = ["sh tests/linux-kpi/build.sh"]
+initfs = "build/fixtures/linux-kpi/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "e1000,netdev=n0,addr=0x4",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^linux-kpi: probe ok mac=[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
+
+[[expect]]
+regex = '^linux-kpi: tx frame [0-9]+ bytes$'
+
+[[expect]]
+regex = '^linux-kpi: done$'
+
+[[forbid]]
+regex = 'linux-kpi: dma sync op=[0-9]+ failed'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

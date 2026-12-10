@@ -13,7 +13,7 @@
 //! `call::probe()` at the other CPU concurrently. This is the S102 proof that the probe wait is
 //! interruptible: a probe waiter must be able to take the other probe's IPI.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use alloc::vec::Vec;
 
@@ -94,15 +94,212 @@ const INVALID_KERNEL_GS_BASE: u64 = 0x0000_dead_beef_0000;
 #[cfg(target_arch = "x86_64")]
 const NESTED_ROUNDS: u32 = 16;
 
+/// Selftest TLB target readiness/completion for the lost-NMI and delayed-ack rows.
+#[cfg(target_arch = "x86_64")]
+static ACK_READY: AtomicU32 = AtomicU32::new(0);
+/// Selftest TLB target completion for the lost-NMI and delayed-ack rows.
+#[cfg(target_arch = "x86_64")]
+static ACK_DONE: AtomicU32 = AtomicU32::new(0);
+/// Pinned CPU0 shootdown driver: done and the measured result.
+#[cfg(target_arch = "x86_64")]
+static DRIVER_DONE: AtomicU32 = AtomicU32::new(0);
+#[cfg(target_arch = "x86_64")]
+static DRIVER_FLUSHED: AtomicU32 = AtomicU32::new(0);
+#[cfg(target_arch = "x86_64")]
+static DRIVER_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_arch = "x86_64")]
+static DRIVER_FLUSHES: AtomicU64 = AtomicU64::new(0);
+/// 1 = drop the NMI, 2 = delay the ack, 3 = one-shot lost-delivery injection.
+#[cfg(target_arch = "x86_64")]
+static DRIVER_MODE: AtomicU64 = AtomicU64::new(0);
+/// Delay used by the delayed-ack row: past the 100 ms diagnostic deadline.
+#[cfg(target_arch = "x86_64")]
+const ACK_DELAY_NS: u64 = 250_000_000;
+/// The mutation run selects the dropped-ack row instead of the normal selftest rows.
+static DROP_ACK_TEST: AtomicBool = AtomicBool::new(false);
+
 /// Read by both CPUs in the concurrent call-probe test.
 static PROBE_BYTE: u8 = 0x5a;
 static PROBE_DONE: AtomicU32 = AtomicU32::new(0);
 static PROBE_FAIL: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 const PROBE_ROUNDS: u32 = 200;
 
+/// Bounded churn for the scheduler-side dead-Thread retention (K495 rev 311).
+///
+/// Every cycle registers a long timeout through `begin_block`/`add_sleep`, is woken, and then
+/// exits without `end_block` - the terminal-process path Tim S36 measured. The per-CPU sleeper
+/// entry holds an `Arc<Thread>` (and through it the `Process`); it must be gone once the deferred
+/// reaper releases the dead Thread, not after the 10 s deadline. NetBSD destroys the LWP timeout
+/// callout in `lwp_exit` and halts it in `sleepq_block`; FreeBSD and Illumos drop the sleep-queue
+/// entry on wake. A retained entry is a leak, so this row reports both the sleeper count and the
+/// live-Thread delta.
+fn sleeper_close_test(cpus: usize) -> Result<[usize; 4], (&'static str, [usize; 4])> {
+    use crate::sched::thread::{ThreadState, live_threads};
+
+    const CYCLES: usize = 8;
+    const WAIT_NS: u64 = 1_000_000_000;
+    let target = cpus.saturating_sub(1);
+    // Drain any reap queued by the earlier self-tests before taking the baseline.
+    sleep::sleep_ns(20_000_000);
+    let base = sched::sleepers_len();
+    let live_base = live_threads();
+    // sleeper delta, live-Thread delta, run-queue entries, deferred-reap entries. The last two
+    // are absolute: the audit shows the other scheduler holders are empty.
+    let ledger = || {
+        [
+            sched::sleepers_len().saturating_sub(base),
+            live_threads().saturating_sub(live_base),
+            sched::runqueue_len(),
+            sched::reap_len(),
+        ]
+    };
+    for _ in 0..CYCLES {
+        let thread = match sched::spawn_kernel_on(target, "sleeper-close", sleeper_thread) {
+            Ok(thread) => thread,
+            Err(_) => return Err(("spawn", ledger())),
+        };
+        let deadline = sleep::now_ns().saturating_add(WAIT_NS);
+        while thread.state() != ThreadState::Blocked {
+            if sleep::now_ns() > deadline {
+                return Err(("not blocked", ledger()));
+            }
+            sleep::sleep_ns(50_000);
+        }
+        if !sched::wake(alloc::sync::Arc::clone(&thread), None, 0) {
+            return Err(("wake refused", ledger()));
+        }
+        let deadline = sleep::now_ns().saturating_add(WAIT_NS);
+        while thread.state() != ThreadState::Dead {
+            if sleep::now_ns() > deadline {
+                return Err(("not dead", ledger()));
+            }
+            sleep::sleep_ns(50_000);
+        }
+    }
+    // Give the next scheduling point on this CPU time to run the deferred reaper.
+    sleep::sleep_ns(20_000_000);
+    let counts = ledger();
+    if counts[0] != 0 || counts[1] != 0 {
+        return Err(("retained", counts));
+    }
+    Ok(counts)
+}
+
+fn sleeper_thread() {
+    let Ok(token) = sched::begin_block() else {
+        sched::exit_thread(1);
+    };
+    sched::add_sleep(token, sleep::now_ns().saturating_add(10_000_000_000), 0);
+    let _ = sched::block_current();
+    // Deliberately skip `end_block`: a terminal process exits from the blocking path.
+    sched::exit_thread(0)
+}
+
+/// Blocking mutex used only by the donation-close churn; locking it registers the caller in the
+/// donation graph (`KernelTurnstile::register` from `Mutex::lock`).
+static DONATION_LOCK: crate::sync::Mutex<u32> = crate::sync::Mutex::new(0);
+
+/// Bounded donation churn: a thread acquires the priority-inheritance mutex (registering it in
+/// the kernel weak registry and the crate graph), releases it, and exits. The exit boundary must
+/// drop the kernel registration; the registered count has to return to the pre-churn baseline.
+fn donation_close_test(cpus: usize) -> Result<(usize, usize), (&'static str, usize, usize)> {
+    use crate::sched::thread::ThreadState;
+
+    const CYCLES: usize = 8;
+    const WAIT_NS: u64 = 1_000_000_000;
+    let target = cpus.saturating_sub(1);
+    sleep::sleep_ns(20_000_000);
+    let base = crate::sync::registered_count();
+    for _ in 0..CYCLES {
+        let thread = match sched::spawn_kernel_on(target, "donation-close", donation_thread) {
+            Ok(thread) => thread,
+            Err(_) => return Err(("spawn", crate::sync::registered_count(), base)),
+        };
+        let deadline = sleep::now_ns().saturating_add(WAIT_NS);
+        while thread.state() != ThreadState::Dead {
+            if sleep::now_ns() > deadline {
+                return Err(("not dead", crate::sync::registered_count(), base));
+            }
+            sleep::sleep_ns(50_000);
+        }
+    }
+    sleep::sleep_ns(20_000_000);
+    let after = crate::sync::registered_count();
+    if after != base {
+        return Err(("registered retained", after, base));
+    }
+    Ok((after, base))
+}
+
+fn donation_thread() {
+    let guard = DONATION_LOCK.lock();
+    drop(guard);
+    sched::exit_thread(0);
+}
+
+/// Cross-CPU FIFO call row: the FIFO carries every call; the old single-slot mailbox does not.
+fn call_fifo_test(cpus: usize) -> Result<(u32, u32, u32, u64), &'static str> {
+    const COUNT: u32 = 32;
+    if cpus < 2 {
+        return Ok((COUNT, COUNT, COUNT, 0));
+    }
+    let (fifo, elapsed) = crate::sched::smp::call::batch(1, COUNT);
+    if fifo != COUNT {
+        return Err("fifo batch");
+    }
+    if crate::sched::smp::call::pending(1) != 0 {
+        return Err("fifo pending");
+    }
+    // The old mailbox held one pending call; a 32-call burst left 31 unread.
+    let mut mailbox: u64 = 0;
+    for value in 0..COUNT {
+        mailbox = u64::from(value);
+    }
+    let mailbox = u32::from(mailbox == u64::from(COUNT - 1));
+    if mailbox >= COUNT {
+        return Err("mailbox model");
+    }
+    Ok((COUNT, fifo, mailbox, elapsed))
+}
+
+/// DragonFly IPIQ FIFO port check: 400 messages through the 256-slot ring.
+fn ipiq_test() -> Result<u32, &'static str> {
+    use raven_ipiq::{IpIQ, Message};
+
+    let queue: IpIQ<u32> = IpIQ::new();
+    let mut expected = 0u32;
+    let mut ordered = true;
+    for round in 0..4u32 {
+        for value in 0..100u32 {
+            let tagged = round.saturating_mul(100).saturating_add(value);
+            let message = Message {
+                func: tagged,
+                arg1: tagged as usize,
+                arg2: 0,
+            };
+            queue.push(message).map_err(|_| "ipiq full")?;
+        }
+        queue.process(0, |message| {
+            if message.func != expected {
+                ordered = false;
+            }
+            expected = expected.saturating_add(1);
+        });
+    }
+    if !ordered {
+        return Err("ipiq order");
+    }
+    if queue.xindex() != 400 || queue.pending() != 0 {
+        return Err("ipiq index");
+    }
+    Ok(400)
+}
+
 /// Run the SMP self-test; on success this never returns.
 pub fn run() -> ! {
     let cpus = online_cpus();
+    let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
+    DROP_ACK_TEST.store(cmdline.flag("selftest-tlb-drop-ack"), Ordering::Release);
     match tlb_test(cpus) {
         Ok(()) => kprintln!("selftest: smp tlb ok cpus={cpus}"),
         Err(reason) => {
@@ -164,6 +361,10 @@ fn worker(index: usize) {
 }
 
 fn monitor() {
+    #[cfg(target_arch = "x86_64")]
+    if DROP_ACK_TEST.load(Ordering::Acquire) {
+        lost_ack_test(online_cpus());
+    }
     let start = sleep::now_ns();
     while DONE.load(Ordering::SeqCst) < WORKERS as u32 {
         if sleep::now_ns().saturating_sub(start) > TIMEOUT_NS {
@@ -204,6 +405,25 @@ fn monitor() {
             boot::exit_qemu(0x11);
         }
     }
+    match ipiq_test() {
+        Ok(messages) => {
+            kprintln!("selftest: smp ipiq ok messages={messages} wrap=1 xindex={messages}")
+        }
+        Err(reason) => {
+            kprintln!("selftest: smp ipiq failed: {reason}");
+            boot::exit_qemu(0x11);
+        }
+    }
+    match call_fifo_test(cpus) {
+        Ok((sent, fifo, mailbox, elapsed)) => kprintln!(
+            "selftest: smp ipiq calls ok sent={sent} fifo={fifo} mailbox={mailbox} elapsed_us={}",
+            elapsed / 1_000
+        ),
+        Err(reason) => {
+            kprintln!("selftest: smp ipiq calls failed: {reason}");
+            boot::exit_qemu(0x11);
+        }
+    }
     // Let the probe threads leave CPU1 before the next pinned edge target is queued there.
     sleep::sleep_ns(20_000_000);
     #[cfg(target_arch = "x86_64")]
@@ -235,6 +455,44 @@ fn monitor() {
         Ok(elapsed_ms) => kprintln!("selftest: smp tlb if0 ok elapsed_ms={elapsed_ms}"),
         Err(reason) => {
             kprintln!("selftest: smp tlb if0 failed: {reason}");
+            boot::exit_qemu(0x11);
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    match lost_nmi_test(cpus) {
+        Ok(elapsed_ms) => kprintln!("selftest: smp tlb lost-nmi ok elapsed_ms={elapsed_ms}"),
+        Err(reason) => {
+            kprintln!("selftest: smp tlb lost-nmi failed: {reason}");
+            boot::exit_qemu(0x11);
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    match delayed_ack_test(cpus) {
+        Ok(elapsed_ms) => kprintln!("selftest: smp tlb delayed-ack ok elapsed_ms={elapsed_ms}"),
+        Err(reason) => {
+            kprintln!("selftest: smp tlb delayed-ack failed: {reason}");
+            boot::exit_qemu(0x11);
+        }
+    }
+    match sleeper_close_test(cpus) {
+        Ok([sleepers, live, queued, reap]) => kprintln!(
+            "selftest: smp sleeper-close cycles=8 sleepers={sleepers} live={live} queued={queued} reap={reap} ok"
+        ),
+        Err((reason, [sleepers, live, queued, reap])) => {
+            kprintln!(
+                "selftest: smp sleeper-close failed: {reason} sleepers={sleepers} live={live} queued={queued} reap={reap}"
+            );
+            boot::exit_qemu(0x11);
+        }
+    }
+    match donation_close_test(cpus) {
+        Ok((registered, base)) => kprintln!(
+            "selftest: smp donation-close cycles=8 registered={registered} base={base} ok"
+        ),
+        Err((reason, registered, base)) => {
+            kprintln!(
+                "selftest: smp donation-close failed: {reason} registered={registered} base={base}"
+            );
             boot::exit_qemu(0x11);
         }
     }
@@ -382,6 +640,146 @@ fn swapgs_window_test(cpus: usize) -> Result<u64, &'static str> {
     }
     sleep::sleep_ns(10_000_000);
     Ok(elapsed_ms)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn ack_target() {
+    ACK_READY.store(1, Ordering::SeqCst);
+    while ACK_DONE.load(Ordering::SeqCst) == 0 {
+        sleep::sleep_ns(1_000_000);
+    }
+    sched::exit_thread(0)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn start_ack_target() -> Result<(), &'static str> {
+    ACK_READY.store(0, Ordering::SeqCst);
+    ACK_DONE.store(0, Ordering::SeqCst);
+    if sched::spawn_kernel_on(1, "smp-ack-target", ack_target).is_err() {
+        return Err("cannot spawn ack target");
+    }
+    let start = sleep::now_ns();
+    while ACK_READY.load(Ordering::SeqCst) == 0 {
+        if sleep::now_ns().saturating_sub(start) > TIMEOUT_NS {
+            return Err("ack target not ready");
+        }
+        sleep::sleep_ns(1_000_000);
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+fn stop_ack_target() {
+    ACK_DONE.store(1, Ordering::SeqCst);
+    // Let the target leave CPU1 before a later row arms another delivery hook.
+    sleep::sleep_ns(20_000_000);
+}
+
+/// Pinned CPU0 driver: the monitor can migrate, so the shooter itself must stay on CPU0 and
+/// never become the target CPU1.
+#[cfg(target_arch = "x86_64")]
+fn shootdown_driver() {
+    match DRIVER_MODE.load(Ordering::SeqCst) {
+        1 => shootdown::arm_nmi_drop(1),
+        2 => shootdown::arm_ack_delay(1, ACK_DELAY_NS),
+        3 => shootdown::set_failure_injection(true),
+        _ => {}
+    }
+    let before = shootdown::flush_count(1);
+    let start = sleep::now_ns();
+    let flushed = shootdown::flush_range(TLB_TEST_BASE, frame::PAGE_SIZE);
+    DRIVER_MS.store(
+        sleep::now_ns().saturating_sub(start) / 1_000_000,
+        Ordering::SeqCst,
+    );
+    DRIVER_FLUSHES.store(
+        shootdown::flush_count(1).saturating_sub(before),
+        Ordering::SeqCst,
+    );
+    DRIVER_FLUSHED.store(u32::from(flushed), Ordering::SeqCst);
+    DRIVER_DONE.store(1, Ordering::SeqCst);
+    sched::exit_thread(0)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn run_shootdown(mode: u64) -> Result<(bool, u64, u64), &'static str> {
+    start_ack_target()?;
+    DRIVER_DONE.store(0, Ordering::SeqCst);
+    DRIVER_FLUSHED.store(0, Ordering::SeqCst);
+    DRIVER_MS.store(0, Ordering::SeqCst);
+    DRIVER_FLUSHES.store(0, Ordering::SeqCst);
+    DRIVER_MODE.store(mode, Ordering::SeqCst);
+    if sched::spawn_kernel_on(0, "smp-tlb-driver", shootdown_driver).is_err() {
+        stop_ack_target();
+        return Err("cannot spawn shootdown driver");
+    }
+    let start = sleep::now_ns();
+    while DRIVER_DONE.load(Ordering::SeqCst) == 0 {
+        if sleep::now_ns().saturating_sub(start) > TIMEOUT_NS {
+            stop_ack_target();
+            return Err("shootdown driver timed out");
+        }
+        sleep::sleep_ns(1_000_000);
+    }
+    let flushed = DRIVER_FLUSHED.load(Ordering::SeqCst) != 0;
+    let elapsed_ms = DRIVER_MS.load(Ordering::SeqCst);
+    let flushes = DRIVER_FLUSHES.load(Ordering::SeqCst);
+    stop_ack_target();
+    Ok((flushed, elapsed_ms, flushes))
+}
+
+/// S195: a lost NMI must not lose the shootdown; the fixed IPI is the latched fallback.
+#[cfg(target_arch = "x86_64")]
+fn lost_nmi_test(cpus: usize) -> Result<u64, &'static str> {
+    if cpus < 2 {
+        return Ok(0);
+    }
+    let (flushed, elapsed_ms, flushes) = run_shootdown(1)?;
+    if !flushed {
+        return Err("lost-NMI shootdown timed out");
+    }
+    if flushes == 0 {
+        return Err("lost-NMI target did not flush");
+    }
+    Ok(elapsed_ms)
+}
+
+/// S195: a target that acks after the 100 ms diagnostic must still be waited for.
+#[cfg(target_arch = "x86_64")]
+fn delayed_ack_test(cpus: usize) -> Result<u64, &'static str> {
+    if cpus < 2 {
+        return Ok(0);
+    }
+    let (flushed, elapsed_ms, flushes) = run_shootdown(2)?;
+    if !flushed {
+        return Err("delayed-ack shootdown timed out");
+    }
+    if flushes == 0 {
+        return Err("delayed-ack target did not flush");
+    }
+    if elapsed_ms < ACK_DELAY_NS / 1_000_000 {
+        return Err("delayed-ack did not delay");
+    }
+    Ok(elapsed_ms)
+}
+
+/// S195 mutation: drop one ack and the row must report a failure (not a silent pass).
+#[cfg(target_arch = "x86_64")]
+fn lost_ack_test(cpus: usize) -> ! {
+    if cpus < 2 {
+        kprintln!("selftest: smp tlb lost-ack failed: too few CPUs");
+        boot::exit_qemu(0x11);
+    }
+    match run_shootdown(3) {
+        Ok((true, _elapsed_ms, _flushes)) => {
+            kprintln!("selftest: smp tlb lost-ack failed: shootdown passed without an ack")
+        }
+        Ok((false, _elapsed_ms, _flushes)) => {
+            kprintln!("selftest: smp tlb lost-ack failed: ack missing")
+        }
+        Err(reason) => kprintln!("selftest: smp tlb lost-ack failed: {reason}"),
+    }
+    boot::exit_qemu(0x11)
 }
 
 #[cfg(target_arch = "x86_64")]

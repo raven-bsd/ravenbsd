@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S910 duplex data-plane/rights-collection fixture. It drives the raw duplex ABI and
+# the diagnostic ownership counters, so the qtest observes the kernel contract directly.
+[workspace]
+
+[package]
+name = "raven-s910-duplex-gc"
+version = "0.1.0"
+description = "S910 duplex fixture: plain-path GC lock separation, collector wake accounting, rights correctness."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s910-duplex-gc-init"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

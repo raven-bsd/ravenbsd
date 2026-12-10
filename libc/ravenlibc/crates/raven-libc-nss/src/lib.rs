@@ -33,6 +33,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+pub mod retained;
+
 /// The error type used by the file seam (the ABI's positive Linux number).
 pub type Errno = i32;
 
@@ -74,6 +76,22 @@ pub enum Source {
     Dns,
     /// A source that is recorded but never called.
     Skipped,
+}
+
+impl Database {
+    /// Whether `source` serves this database in the closed-set model.
+    ///
+    /// `files` serves every database. `dns` serves only `hosts`; the resolver has no
+    /// identity, service or protocol transport, so a `dns` entry for those databases is
+    /// recorded but never called.
+    #[must_use]
+    pub const fn serves(self, source: Source) -> bool {
+        match source {
+            Source::Files => true,
+            Source::Dns => matches!(self, Self::Hosts),
+            Source::Skipped => false,
+        }
+    }
 }
 
 /// The result of one source.
@@ -268,6 +286,33 @@ impl Nsswitch {
             Database::Networks => self.networks,
         }
     }
+
+    /// The effective policy for `db`.
+    ///
+    /// NetBSD `nsswitch.conf(5)` uses the built-in list when the database entry is
+    /// missing or corrupt (`hosts: files dns`, every other database `files`), and a
+    /// source that does not serve the database is recorded but never called.
+    #[must_use]
+    pub fn policy(&self, db: Database) -> SourceList {
+        let configured = self.sources(db);
+        let list = if configured.is_empty() {
+            Self::defaults().sources(db)
+        } else {
+            configured
+        };
+        let mut out = SourceList::new();
+        for entry in list.iter() {
+            out.push(SourceEntry {
+                source: if db.serves(entry.source) {
+                    entry.source
+                } else {
+                    Source::Skipped
+                },
+                on_notfound_return: entry.on_notfound_return,
+            });
+        }
+        out
+    }
 }
 
 impl Default for Nsswitch {
@@ -284,6 +329,28 @@ pub fn load(fs: &dyn FileSource) -> Nsswitch {
         Err(_) => Nsswitch::defaults(),
     }
 }
+
+/// Load `/etc/nsswitch.conf` through the retained reloadable snapshot.
+///
+/// Mirrors OpenBSD `asr_check_reload`: within [`retained::RELOAD_DELAY_MS`] the bytes
+/// already read are reused; after the delay the file is read again and a changed
+/// configuration replaces the old one. An unreadable or malformed file still gives
+/// the defaults, as [`load`] does.
+#[must_use]
+pub fn load_cached(fs: &dyn FileSource, now_ms: u64) -> Nsswitch {
+    match retained::load(
+        &NSSWITCH_SNAPSHOT,
+        fs,
+        "/etc/nsswitch.conf",
+        1024 * 1024,
+        now_ms,
+    ) {
+        Ok(bytes) => Nsswitch::parse(&bytes),
+        Err(_) => Nsswitch::defaults(),
+    }
+}
+
+static NSSWITCH_SNAPSHOT: retained::Snapshot = retained::Snapshot::new();
 
 /// Run the sources until one returns `Success` or a `[NOTFOUND=return]` stops the search.
 pub fn dispatch<F: FnMut(Source) -> Status>(list: &SourceList, mut f: F) -> Status {

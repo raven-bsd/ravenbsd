@@ -47,6 +47,25 @@ mod rtc;
 #[path = "../../crates/raven-entropy/src/lib.rs"]
 mod raven_entropy;
 
+/// The pure RNG200 register/health state machine, compiled from the same source as the
+/// host-tested `raven-plat` crate. Only the Pi 4 early seed consumes it in the kernel; `platd`
+/// owns the same device after boot.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+#[path = "../../crates/raven-plat/src/rng.rs"]
+#[allow(dead_code)]
+// The kernel seeds once; the host-tested `FakeRng` and detach helpers stay crate-only.
+mod rng200;
+
+/// The QEMU `virt` virtio-rng seed source. The Pi 4 board keeps its RNG200 path instead.
+#[cfg(all(target_arch = "aarch64", not(raven_pi4)))]
+#[path = "arch/aarch64/qemu_rng.rs"]
+mod qemu_rng;
+
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+use rng200::Rng as _;
+
+use raven_abi::errno::Errno;
+
 #[cfg(target_arch = "x86_64")]
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_arch = "x86_64")]
@@ -144,19 +163,42 @@ pub fn on_tick() {
 // Cyclic timer integration (L4)
 // ---------------------------------------------------------------------------
 
+/// Called from an application processor's timer interrupt.
+///
+/// DragonFly runs a softclock per CPU, so each CPU drains its own callout wheel. Raven keeps the
+/// global tick counter, wall clock, console poll and event-timer notification on the BSP; an AP
+/// only drains its local cyclic wheel here.
+pub fn on_ap_tick() {
+    cyclic_fire();
+}
+
+// Per-CPU wheel selection ported from DragonFlyBSD sys/kern/kern_timeout.c
+// `softclock_pcpu_ary` and `callout_reset_bycpu` @ 94448f622a06cde90ba42d688e9cab2448ad9ab3
+// (3-clause BSD; The DragonFly Project). Rust reimplementation; no C expression copied.
+
+/// Number of high bits used for the CPU in a cyclic handle.
+const CYCLIC_CPU_SHIFT: u32 = 56;
+/// Mask of the wheel-local cyclic id in a handle.
+const CYCLIC_ID_MASK: u64 = (1u64 << CYCLIC_CPU_SHIFT) - 1;
+
 /// The kernel backend for `raven-cyclic`: records the next deadline and reads [`now_ns`].
 ///
 /// The hardware timer is still periodic (1000 Hz) until the tickless work (L5) reprograms it, so
 /// `program` records the requested deadline for diagnostics and the self-check rather than
 /// reprogramming the LAPIC/generic timer. The periodic tick stays the fallback interrupt source.
-struct CyclicBackend;
+struct CyclicBackend {
+    cpu: usize,
+}
 
-/// The next deadline the backend was last programmed for (0 = disarmed).
-static CYCLIC_NEXT_DEADLINE: AtomicU64 = AtomicU64::new(0);
+/// The next deadline for each CPU's wheel (0 = disarmed).
+static CYCLIC_NEXT_DEADLINE: [AtomicU64; crate::sched::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::sched::smp::MAX_CPUS];
 
 impl cyclic::Backend for CyclicBackend {
     fn program(&mut self, deadline_ns: Option<u64>) {
-        CYCLIC_NEXT_DEADLINE.store(deadline_ns.unwrap_or(0), Ordering::Release);
+        if let Some(slot) = CYCLIC_NEXT_DEADLINE.get(self.cpu) {
+            slot.store(deadline_ns.unwrap_or(0), Ordering::Release);
+        }
     }
 
     fn now_ns(&self) -> u64 {
@@ -164,47 +206,114 @@ impl cyclic::Backend for CyclicBackend {
     }
 }
 
-/// The global per-CPU cyclic registry, seeded lazily on first [`cyclic_add`].
-static CYCLICS: IrqSpinLock<Option<cyclic::Cyclics<CyclicBackend>>> = IrqSpinLock::new(None);
+/// One wheel per CPU, matching DragonFly `softclock_pcpu_ary`, seeded lazily on first add.
+static CYCLICS: [IrqSpinLock<Option<cyclic::Cyclics<CyclicBackend>>>; crate::sched::smp::MAX_CPUS] =
+    [const { IrqSpinLock::new(None) }; crate::sched::smp::MAX_CPUS];
 
 /// Fire-order recording for the cyclic self-test (bounded; extra firings are dropped).
 static CYCLIC_FIRE_LOG: [AtomicU64; 8] = [const { AtomicU64::new(u64::MAX) }; 8];
 static CYCLIC_FIRE_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Firings in the current per-CPU wheel batch (self-test only).
+static CYCLIC_FIRE_BATCH: AtomicU64 = AtomicU64::new(0);
+/// SMP attribution trace, enabled only by `selftest=cyclic-smp` (fixed capacity, no allocation).
+const CYCLIC_TRACE_MAX: usize = 64;
+static CYCLIC_TRACE_ENABLED: AtomicBool = AtomicBool::new(false);
+static CYCLIC_TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static CYCLIC_TRACE_ID: [AtomicU64; CYCLIC_TRACE_MAX] =
+    [const { AtomicU64::new(0) }; CYCLIC_TRACE_MAX];
+static CYCLIC_TRACE_CPU: [AtomicU64; CYCLIC_TRACE_MAX] =
+    [const { AtomicU64::new(0) }; CYCLIC_TRACE_MAX];
+static CYCLIC_TRACE_NS: [AtomicU64; CYCLIC_TRACE_MAX] =
+    [const { AtomicU64::new(0) }; CYCLIC_TRACE_MAX];
+
+fn wheel_cpu(cpu: usize) -> usize {
+    cpu.min(crate::sched::smp::MAX_CPUS.saturating_sub(1))
+}
+
+fn encode_cyclic(cpu: usize, id: cyclic::CyclicId) -> cyclic::CyclicId {
+    ((cpu as u64) << CYCLIC_CPU_SHIFT) | (id & CYCLIC_ID_MASK)
+}
+
+fn decode_cyclic(id: cyclic::CyclicId) -> (usize, cyclic::CyclicId) {
+    ((id >> CYCLIC_CPU_SHIFT) as usize, id & CYCLIC_ID_MASK)
+}
+
+/// Schedule a cyclic on `cpu`'s wheel (DragonFly `callout_reset_bycpu`).
+pub fn cyclic_add_on(cpu: usize, spec: cyclic::CyclicSpec) -> cyclic::CyclicId {
+    let cpu = wheel_cpu(cpu);
+    let Some(wheel) = CYCLICS.get(cpu) else {
+        return 0;
+    };
+    let mut guard = wheel.lock();
+    let registry = guard.get_or_insert_with(|| cyclic::Cyclics::new(CyclicBackend { cpu }));
+    encode_cyclic(cpu, registry.add(spec))
+}
 
 /// Schedule a cyclic timer on this CPU and return its handle.
 pub fn cyclic_add(spec: cyclic::CyclicSpec) -> cyclic::CyclicId {
-    let mut guard = CYCLICS.lock();
-    let registry = guard.get_or_insert_with(|| cyclic::Cyclics::new(CyclicBackend));
-    registry.add(spec)
+    cyclic_add_on(crate::sched::smp::percpu::this_cpu(), spec)
 }
 
 /// Cancel a cyclic timer (idempotent; `false` when unknown or already fired).
 #[allow(dead_code)] // L4 public API; first consumers arrive with R-TIM-9.
 pub fn cyclic_cancel(id: cyclic::CyclicId) -> bool {
-    let mut guard = CYCLICS.lock();
-    guard.as_mut().is_some_and(|registry| registry.cancel(id))
+    let (cpu, local) = decode_cyclic(id);
+    let Some(wheel) = CYCLICS.get(cpu) else {
+        return false;
+    };
+    let mut guard = wheel.lock();
+    guard
+        .as_mut()
+        .is_some_and(|registry| registry.cancel(local))
 }
 
-/// Fire due cyclics and reprogram the next deadline.
+/// Fire due cyclics of `cpu`'s wheel and reprogram its next deadline.
 ///
 /// Runs from the timer interrupt (interrupt context); it performs no allocation. L4 has no cyclic
 /// consumers yet (R-TIM-9), so the fire callback only records the fire order for the self-test.
-fn cyclic_fire() {
-    let mut guard = CYCLICS.lock();
+fn cyclic_fire_on(cpu: usize) {
+    let cpu = wheel_cpu(cpu);
+    let Some(wheel) = CYCLICS.get(cpu) else {
+        return;
+    };
+    let mut guard = wheel.lock();
     if let Some(registry) = guard.as_mut() {
         registry.on_interrupt(now_ns(), |id| {
+            let global = encode_cyclic(cpu, id);
+            CYCLIC_FIRE_BATCH.fetch_add(1, Ordering::Relaxed);
+            if CYCLIC_TRACE_ENABLED.load(Ordering::Relaxed) {
+                let index = CYCLIC_TRACE_COUNT.fetch_add(1, Ordering::AcqRel);
+                if index < CYCLIC_TRACE_MAX {
+                    if let Some(slot) = CYCLIC_TRACE_ID.get(index) {
+                        slot.store(global, Ordering::Release);
+                    }
+                    if let Some(slot) = CYCLIC_TRACE_CPU.get(index) {
+                        slot.store(cpu as u64, Ordering::Release);
+                    }
+                    if let Some(slot) = CYCLIC_TRACE_NS.get(index) {
+                        slot.store(now_ns(), Ordering::Release);
+                    }
+                }
+            }
             let index = CYCLIC_FIRE_COUNT.fetch_add(1, Ordering::Relaxed);
             if let Some(slot) = CYCLIC_FIRE_LOG.get(index) {
-                slot.store(id, Ordering::Relaxed);
+                slot.store(global, Ordering::Relaxed);
             }
         });
     }
 }
 
-/// The recorded next deadline (0 when disarmed); for the self-test and diagnostics.
+/// Fire the due cyclics of this CPU's wheel.
+fn cyclic_fire() {
+    cyclic_fire_on(crate::sched::smp::percpu::this_cpu());
+}
+
+/// The recorded next deadline on this CPU (0 when disarmed); for diagnostics.
 #[allow(dead_code)] // Diagnostic accessor for the tickless (L5) work.
 pub fn cyclic_next_deadline() -> u64 {
-    CYCLIC_NEXT_DEADLINE.load(Ordering::Acquire)
+    CYCLIC_NEXT_DEADLINE
+        .get(wheel_cpu(crate::sched::smp::percpu::this_cpu()))
+        .map_or(0, |slot| slot.load(Ordering::Acquire))
 }
 
 /// Boot-time self-check: three one-shots fire in deadline order with no lost wake.
@@ -262,6 +371,268 @@ fn cyclic_selftest() {
         kprintln!("cyclic: fail fired={count} order={first},{second},{third}");
         boot::exit_qemu(0x11);
     }
+
+    // Per-CPU wheel isolation: a due timer armed for CPU 1 must not fire from CPU 0's wheel.
+    // Both deadlines are in the past when the first wheel fires, so a single shared wheel would
+    // drain both here and leave nothing for CPU 1.
+    let cpu_base = now_ns();
+    let _cpu0 = cyclic_add_on(
+        0,
+        cyclic::CyclicSpec {
+            when: cpu_base.saturating_add(5_000_000),
+            interval: 0,
+            level: cyclic::Level::Normal,
+            slack_ns: 0,
+        },
+    );
+    let _cpu1 = cyclic_add_on(
+        1,
+        cyclic::CyclicSpec {
+            when: cpu_base.saturating_add(10_000_000),
+            interval: 0,
+            level: cyclic::Level::Normal,
+            slack_ns: 0,
+        },
+    );
+    delay_ns(20_000_000);
+    CYCLIC_FIRE_BATCH.store(0, Ordering::Relaxed);
+    cyclic_fire_on(0);
+    let cpu0 = CYCLIC_FIRE_BATCH.swap(0, Ordering::Relaxed);
+    cyclic_fire_on(1);
+    let cpu1 = CYCLIC_FIRE_BATCH.swap(0, Ordering::Relaxed);
+    if cpu0 == 1 && cpu1 == 1 {
+        kprintln!("cyclic: percpu ok cpu0={cpu0} cpu1={cpu1}");
+    } else {
+        kprintln!("cyclic: percpu fail cpu0={cpu0} cpu1={cpu1}");
+        boot::exit_qemu(0x12);
+    }
+}
+
+/// Timer capacity of the SMP attribution test.
+const CYCLIC_SMP_MAX: usize = 16;
+/// A fire later than this after its deadline fails the SMP attribution row.
+const CYCLIC_SMP_WINDOW_NS: u64 = 100_000_000;
+/// Overall wait for the SMP attribution row (all deadlines are <= 160 ms).
+const CYCLIC_SMP_WAIT_NS: u64 = 500_000_000;
+static CYCLIC_SMP_STOP: AtomicBool = AtomicBool::new(false);
+static CYCLIC_SMP_HOPS: AtomicU64 = AtomicU64::new(0);
+
+fn cyclic_smp_spec(when: u64) -> cyclic::CyclicSpec {
+    cyclic::CyclicSpec {
+        when,
+        interval: 0,
+        level: cyclic::Level::Normal,
+        slack_ns: 0,
+    }
+}
+
+fn cyclic_smp_load() {
+    while !CYCLIC_SMP_STOP.load(Ordering::Acquire) {
+        CYCLIC_SMP_HOPS.fetch_add(1, Ordering::Relaxed);
+        core::hint::spin_loop();
+    }
+}
+
+fn cyclic_smp_record(
+    active: &mut [(u64, usize, u64); CYCLIC_SMP_MAX],
+    count: &mut usize,
+    id: u64,
+    cpu: usize,
+    deadline: u64,
+) {
+    if let Some(slot) = active.get_mut(*count) {
+        *slot = (id, cpu, deadline);
+        *count = (*count).saturating_add(1);
+    }
+}
+
+/// `selftest=cyclic-smp`: prove each per-CPU wheel fires on its own CPU under ``-smp 4`` load.
+///
+/// Arms a short, a long, a cancelled and a re-armed timer on every online CPU. One busy kernel
+/// load worker per CPU runs during the window. A fire must match its owner CPU, occur once, and
+/// stay inside [`CYCLIC_SMP_WINDOW_NS`]; a cancelled id must never fire. The BSP wait uses the
+/// scheduler timeout path, so a lost wake would also surface here.
+pub fn cyclic_smp_selftest() {
+    let cpus = crate::sched::smp::online_cpus().min(4);
+    let base = now_ns();
+    if base == 0 {
+        kprintln!("cyclic-smp: skip (no clock)");
+        return;
+    }
+    if cpus < 2 {
+        kprintln!("cyclic-smp: skip cpus={cpus}");
+        return;
+    }
+
+    CYCLIC_SMP_STOP.store(false, Ordering::Release);
+    CYCLIC_SMP_HOPS.store(0, Ordering::Relaxed);
+    let mut load_workers = 0usize;
+    for cpu in 0..cpus {
+        if crate::sched::spawn_kernel_on(cpu, "cyclic-smp-load", cyclic_smp_load).is_ok() {
+            load_workers = load_workers.saturating_add(1);
+        }
+    }
+    if load_workers != cpus {
+        kprintln!("cyclic-smp: fail load_workers={load_workers} cpus={cpus}");
+        boot::exit_qemu(0x14);
+    }
+
+    CYCLIC_TRACE_COUNT.store(0, Ordering::Release);
+    CYCLIC_TRACE_ENABLED.store(true, Ordering::Release);
+    let mut active = [(0u64, 0usize, 0u64); CYCLIC_SMP_MAX];
+    let mut active_count = 0usize;
+    let mut cancelled = [0u64; 4];
+    for cpu in 0..cpus {
+        let short_deadline = base.saturating_add(30_000_000);
+        let short = cyclic_add_on(cpu, cyclic_smp_spec(short_deadline));
+        cyclic_smp_record(&mut active, &mut active_count, short, cpu, short_deadline);
+
+        let long_deadline = base.saturating_add(120_000_000);
+        let long = cyclic_add_on(cpu, cyclic_smp_spec(long_deadline));
+        cyclic_smp_record(&mut active, &mut active_count, long, cpu, long_deadline);
+
+        let cancelled_id = cyclic_add_on(cpu, cyclic_smp_spec(base.saturating_add(60_000_000)));
+        if let Some(slot) = cancelled.get_mut(cpu) {
+            *slot = cancelled_id;
+        }
+        if !cyclic_cancel(cancelled_id) {
+            kprintln!("cyclic-smp: fail cancel armed cpu={cpu}");
+            boot::exit_qemu(0x13);
+        }
+
+        let old = cyclic_add_on(cpu, cyclic_smp_spec(base.saturating_add(50_000_000)));
+        if !cyclic_cancel(old) {
+            kprintln!("cyclic-smp: fail cancel rearm cpu={cpu}");
+            boot::exit_qemu(0x13);
+        }
+        let rearm_deadline = base.saturating_add(160_000_000);
+        let rearm = cyclic_add_on(cpu, cyclic_smp_spec(rearm_deadline));
+        cyclic_smp_record(&mut active, &mut active_count, rearm, cpu, rearm_deadline);
+    }
+
+    let end = base.saturating_add(CYCLIC_SMP_WAIT_NS);
+    while CYCLIC_TRACE_COUNT.load(Ordering::Acquire) < active_count && now_ns() < end {
+        crate::sched::sleep::sleep_ns(1_000_000);
+    }
+    CYCLIC_TRACE_ENABLED.store(false, Ordering::Release);
+
+    let trace_count = CYCLIC_TRACE_COUNT
+        .load(Ordering::Acquire)
+        .min(CYCLIC_TRACE_MAX);
+    let mut delays = [0u64; CYCLIC_SMP_MAX];
+    let mut delay_count = 0usize;
+    let mut per_cpu = [0usize; 4];
+    let mut fired = 0usize;
+    let mut wrong = 0usize;
+    let mut lost = 0usize;
+    let mut dup = 0usize;
+    let mut early = 0usize;
+    let mut late = 0usize;
+    for &(id, owner, deadline) in active.get(..active_count).unwrap_or(&[]) {
+        let mut hits = 0usize;
+        let mut fire_cpu = 0usize;
+        let mut fire_ns = 0u64;
+        for index in 0..trace_count {
+            let trace_id = CYCLIC_TRACE_ID
+                .get(index)
+                .map_or(u64::MAX, |slot| slot.load(Ordering::Acquire));
+            if trace_id != id {
+                continue;
+            }
+            hits = hits.saturating_add(1);
+            fire_cpu = CYCLIC_TRACE_CPU
+                .get(index)
+                .map_or(0, |slot| slot.load(Ordering::Acquire)) as usize;
+            fire_ns = CYCLIC_TRACE_NS
+                .get(index)
+                .map_or(0, |slot| slot.load(Ordering::Acquire));
+        }
+        if hits == 0 {
+            lost = lost.saturating_add(1);
+            continue;
+        }
+        if hits > 1 {
+            dup = dup.saturating_add(1);
+            continue;
+        }
+        fired = fired.saturating_add(1);
+        if fire_cpu != owner {
+            wrong = wrong.saturating_add(1);
+        }
+        if fire_ns < deadline {
+            early = early.saturating_add(1);
+        }
+        let delay = fire_ns.saturating_sub(deadline);
+        if delay > CYCLIC_SMP_WINDOW_NS {
+            late = late.saturating_add(1);
+        }
+        if let Some(slot) = delays.get_mut(delay_count) {
+            *slot = delay;
+            delay_count = delay_count.saturating_add(1);
+        }
+        if let Some(slot) = per_cpu.get_mut(owner) {
+            *slot = (*slot).saturating_add(1);
+        }
+    }
+
+    let mut cancelled_fired = 0usize;
+    for &id in cancelled.get(..cpus).unwrap_or(&[]) {
+        for index in 0..trace_count {
+            if CYCLIC_TRACE_ID
+                .get(index)
+                .is_some_and(|slot| slot.load(Ordering::Acquire) == id)
+            {
+                cancelled_fired = cancelled_fired.saturating_add(1);
+            }
+        }
+    }
+
+    for index in 1..delay_count {
+        let mut cursor = index;
+        while cursor > 0
+            && delays
+                .get(cursor)
+                .zip(delays.get(cursor.saturating_sub(1)))
+                .is_some_and(|(current, previous)| current < previous)
+        {
+            delays.swap(cursor, cursor.saturating_sub(1));
+            cursor = cursor.saturating_sub(1);
+        }
+    }
+
+    let min_us = delays.first().copied().unwrap_or(0) / 1_000;
+    let p50_us = delays.get(delay_count / 2).copied().unwrap_or(0) / 1_000;
+    let max_us = delays
+        .get(delay_count.saturating_sub(1))
+        .copied()
+        .unwrap_or(0)
+        / 1_000;
+    let hops = CYCLIC_SMP_HOPS.load(Ordering::Relaxed);
+    let cpu0 = per_cpu.first().copied().unwrap_or(0);
+    let cpu1 = per_cpu.get(1).copied().unwrap_or(0);
+    let cpu2 = per_cpu.get(2).copied().unwrap_or(0);
+    let cpu3 = per_cpu.get(3).copied().unwrap_or(0);
+    let ok = fired == active_count
+        && wrong == 0
+        && lost == 0
+        && dup == 0
+        && early == 0
+        && late == 0
+        && cancelled_fired == 0;
+
+    if ok {
+        kprintln!(
+            "cyclic-smp: ok cpus={cpus} expected={active_count} fired={fired} cancelled={cpus} wrong=0 lost=0 dup=0 early=0 late=0 min_us={min_us} p50_us={p50_us} max_us={max_us} load_workers={load_workers} load_hops={hops} cpu0={cpu0} cpu1={cpu1} cpu2={cpu2} cpu3={cpu3}"
+        );
+    } else {
+        kprintln!(
+            "cyclic-smp: fail cpus={cpus} expected={active_count} fired={fired} cancelled_fired={cancelled_fired} wrong={wrong} lost={lost} dup={dup} early={early} late={late} min_us={min_us} p50_us={p50_us} max_us={max_us} load_workers={load_workers} load_hops={hops}"
+        );
+        boot::exit_qemu(0x13);
+    }
+
+    CYCLIC_SMP_STOP.store(true, Ordering::Release);
+    crate::sched::sleep::sleep_ns(10_000_000);
 }
 
 /// Uptime as `(seconds, nanoseconds)`.
@@ -440,12 +811,115 @@ static ENTROPY_POOL: IrqSpinLock<Option<raven_entropy::Pool>> = IrqSpinLock::new
 /// Whether the boot seed pass has run.
 static ENTROPY_INIT: AtomicBool = AtomicBool::new(false);
 
+/// The qualified Pi 4 RNG200 boot seed, before [`entropy_init`] consumes it.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+static RNG200_SEED: IrqSpinLock<Option<([u8; raven_entropy::SEED_SIZE], EntropySource)>> =
+    IrqSpinLock::new(None);
+/// Whether the kernel has finished with the RNG200 window; after this only `platd` owns it.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+static RNG200_HANDOFF: AtomicBool = AtomicBool::new(false);
+
+/// Bounded 10 ms poll for the RNG200 seed (contract S790-R02).
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+const RNG200_SEED_TIMEOUT_DIVISOR: u64 = 100;
+
+/// Seed the pool from the Pi 4 RNG200 before the first cryptographic consumer, then hand the
+/// device to `platd`.
+///
+/// `base`/`len` are the device-nGnRE mapping of `/soc/rng@7e104000` from
+/// `fdt::map_node_regs`. NetBSD `rng200_reset`/`rng200_get` run through `raven_plat::rng` with a
+/// bounded poll; a health failure or timeout installs no seed and returns `false`. The RBG is
+/// stopped before returning, so the kernel and `platd` never access the window at the same time.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+pub fn seed_rng200(base: usize, len: usize) -> bool {
+    if RNG200_HANDOFF.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let mut rng = rng200::Rng200::new(Rng200Registers { base, len });
+    if rng.init().is_err() {
+        kprintln!("entropy: rng200 init failed");
+        return false;
+    }
+    let timeout = (arch_timer::frequency() / RNG200_SEED_TIMEOUT_DIVISOR).max(1);
+    let deadline = arch_timer::read_counter().saturating_add(timeout);
+    let mut seed = [0u8; raven_entropy::SEED_SIZE];
+    let mut filled = 0usize;
+    while filled < seed.len() {
+        let take = (seed.len() - filled).min(64);
+        let Some(chunk) = seed.get_mut(filled..filled.saturating_add(take)) else {
+            break;
+        };
+        match rng.fill(chunk) {
+            Ok(written) if written > 0 => filled = filled.saturating_add(written),
+            Ok(_) | Err(Errno::EAGAIN) => {
+                if arch_timer::read_counter() >= deadline {
+                    let _ = rng.stop();
+                    kprintln!("entropy: rng200 timeout");
+                    return false;
+                }
+                core::hint::spin_loop();
+            }
+            Err(error) => {
+                let _ = rng.stop();
+                kprintln!("entropy: rng200 failed {error:?}");
+                return false;
+            }
+        }
+    }
+    if rng.stop().is_err() {
+        kprintln!("entropy: rng200 stop failed");
+        return false;
+    }
+    *RNG200_SEED.lock() = Some((seed, EntropySource::Rng200));
+    true
+}
+
+/// The RNG200 register window as a `raven_plat::rng::Registers` backend.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+struct Rng200Registers {
+    base: usize,
+    len: usize,
+}
+
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+impl Rng200Registers {
+    fn address(&self, offset: usize) -> Result<usize, Errno> {
+        let end = offset.checked_add(4).ok_or(Errno::EINVAL)?;
+        if end > self.len {
+            return Err(Errno::EINVAL);
+        }
+        self.base.checked_add(offset).ok_or(Errno::EINVAL)
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+impl rng200::Registers for Rng200Registers {
+    fn read32(&mut self, offset: usize) -> Result<u32, Errno> {
+        let address = self.address(offset)?;
+        // SAFETY: `address` is 4-byte aligned and inside the device-nGnRE window mapped by
+        // `fdt::map_node_regs`; the register map uses 32-bit aligned offsets.
+        Ok(unsafe { core::ptr::read_volatile(address as *const u32) })
+    }
+
+    fn write32(&mut self, offset: usize, value: u32) -> Result<(), Errno> {
+        let address = self.address(offset)?;
+        // SAFETY: `address` is 4-byte aligned and inside the device-nGnRE window mapped by
+        // `fdt::map_node_regs`; the register map uses 32-bit aligned offsets.
+        unsafe {
+            core::ptr::write_volatile(address as *mut u32, value);
+        }
+        Ok(())
+    }
+}
+
 /// The entropy source the pool was seeded from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // Variants are arch-gated, so one is always unused on a given architecture.
 enum EntropySource {
     Rdrand,
     Rndr,
+    Rng200,
+    Virtio,
     Jitter,
 }
 
@@ -454,6 +928,8 @@ impl EntropySource {
         match self {
             EntropySource::Rdrand => "rdrand",
             EntropySource::Rndr => "rndr",
+            EntropySource::Rng200 => "rng200",
+            EntropySource::Virtio => "virtio",
             EntropySource::Jitter => "jitter",
         }
     }
@@ -476,35 +952,93 @@ struct JitterStats {
 
 /// Fill `out` with pool bytes.
 ///
-/// The pool is seeded once at boot from RDRAND/RNDR; a platform without either uses the measured
-/// timer/RTC jitter fallback through [`raven_entropy::Pool::stir_weak`]. A pool that exhausts its
-/// re-key budget is stirred from the same ordered source selection. A truly source-less platform
-/// returns [`raven_entropy::Error::Unseeded`]/[`raven_entropy::Error::NeedsReseed`] and `GETRANDOM`
-/// maps that to `EAGAIN`. The jitter source is explicitly weak and is never reported as
-/// cryptographic.
+/// The pool is seeded once at boot from a qualified hardware source (RDRAND, RNDR or the Pi 4
+/// RNG200). A platform without one mixes measured timer/RTC jitter through
+/// [`raven_entropy::Pool::stir_weak`], which is recorded in the boot log but never makes the pool
+/// eligible for output. A pool that exhausts its re-key budget is stirred from a qualified source
+/// only; when the platform has none left, [`raven_entropy::Error::NeedsReseed`] is returned and
+/// `GETRANDOM` maps it to `EAGAIN`. Weak jitter is never cryptographic input.
+///
+/// This is the kernel-internal (blocking) entry: if the pool is unqualified it makes one bounded
+/// attempt to install a hardware seed first.
 pub fn entropy_fill(out: &mut [u8]) -> Result<usize, raven_entropy::Error> {
+    entropy_fill_inner(out, true)
+}
+
+/// Fill `out` without attempting to qualify an unqualified pool (`GRND_NONBLOCK`).
+pub fn entropy_fill_nonblock(out: &mut [u8]) -> Result<usize, raven_entropy::Error> {
+    entropy_fill_inner(out, false)
+}
+
+/// `GETRANDOM` body: the syscall error contract for both blocking modes.
+///
+/// `Unseeded` and `NeedsReseed` mean "no qualified seed is available" and map to `EAGAIN`
+/// (FreeBSD `read_random_uio` returns `EWOULDBLOCK`, which is `EAGAIN`); a rejected source maps
+/// to `EIO`. No other error can escape the pool.
+pub fn entropy_read(out: &mut [u8], nonblock: bool) -> Result<usize, Errno> {
+    let result = if nonblock {
+        entropy_fill_nonblock(out)
+    } else {
+        entropy_fill(out)
+    };
+    match result {
+        Ok(written) => Ok(written),
+        Err(raven_entropy::Error::Unseeded | raven_entropy::Error::NeedsReseed) => {
+            Err(Errno::EAGAIN)
+        }
+        Err(raven_entropy::Error::WeakSource) => Err(Errno::EIO),
+    }
+}
+
+fn entropy_fill_inner(out: &mut [u8], qualify: bool) -> Result<usize, raven_entropy::Error> {
+    if entropy_disabled() {
+        return Err(raven_entropy::Error::Unseeded);
+    }
     let mut guard = ENTROPY_POOL.lock();
+    if guard.is_none() {
+        if !qualify {
+            return Err(raven_entropy::Error::Unseeded);
+        }
+        let Some((seed, _source)) = qualified_seed() else {
+            return Err(raven_entropy::Error::Unseeded);
+        };
+        let mut pool = raven_entropy::Pool::new();
+        pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
+        *guard = Some(pool);
+    }
     let Some(pool) = guard.as_mut() else {
         return Err(raven_entropy::Error::Unseeded);
     };
     match pool.fill(out) {
         Ok(written) => Ok(written),
+        Err(raven_entropy::Error::Unseeded) => {
+            // A weak-mixed pool has a key but no qualified seed. Only hardware may qualify it;
+            // jitter is never promoted.
+            if !qualify {
+                return Err(raven_entropy::Error::Unseeded);
+            }
+            let Some((seed, _source)) = qualified_seed() else {
+                return Err(raven_entropy::Error::Unseeded);
+            };
+            pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
+            pool.fill(out)
+        }
         Err(raven_entropy::Error::NeedsReseed) => {
-            let Some((seed, source, _stats)) = seed_source() else {
+            let Some((seed, _source)) = qualified_seed() else {
                 return Err(raven_entropy::Error::NeedsReseed);
             };
-            if source.is_weak() {
-                pool.stir_weak(&seed)?;
-            } else {
-                pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
-            }
+            pool.stir(raven_entropy::SeedSource::Hardware, &seed)?;
             pool.fill(out)
         }
         Err(error) => Err(error),
     }
 }
 
-/// Seed the pool once at boot; the boot log records the source or `none`.
+/// Seed the pool once at boot; the boot log records the source, or `none`.
+///
+/// A weak-jitter seed is installed with [`raven_entropy::Pool::stir_weak`], so the pool exists and
+/// its `entropy: source=weak` line states the measured bound, but `fill` still refuses until a
+/// qualified seed arrives.
 fn entropy_init() {
     if ENTROPY_INIT.swap(true, Ordering::AcqRel) {
         return;
@@ -519,7 +1053,11 @@ fn entropy_init() {
             };
             if result.is_ok() {
                 *ENTROPY_POOL.lock() = Some(pool);
-                kprintln!("entropy: source={}", source.name());
+                if source.is_weak() {
+                    kprintln!("entropy: source=weak qualified=0");
+                } else {
+                    kprintln!("entropy: source={}", source.name());
+                }
                 if let Some(stats) = stats {
                     kprintln!(
                         "entropy: jitter samples={} nonzero={} distinct={} min={} max={} rtc={}",
@@ -538,27 +1076,42 @@ fn entropy_init() {
     kprintln!("entropy: source=none");
 }
 
-/// `entropy=none` disables both hardware and software seeding for the unseeded contract test.
+/// `entropy=none` disables every seed acquisition, including the on-demand blocking attempt, so
+/// the unseeded contract test exercises the fail-closed path.
 fn entropy_disabled() -> bool {
     crate::memory::paging::cmdline()
         .split_ascii_whitespace()
         .any(|token| token == "entropy=none")
 }
 
-/// Ordered seed selection: hardware first, then the measured software jitter fallback.
+/// Boot-time ordered seed selection: qualified hardware first, then the measured software jitter
+/// fallback (recorded, never cryptographic).
 fn seed_source() -> Option<(
     [u8; raven_entropy::SEED_SIZE],
     EntropySource,
     Option<JitterStats>,
 )> {
-    if let Some((seed, source)) = hardware_seed() {
+    if let Some((seed, source)) = qualified_seed() {
         return Some((seed, source, None));
     }
     let (seed, stats) = software_seed()?;
     Some((seed, EntropySource::Jitter, Some(stats)))
 }
 
-/// Sample a hardware entropy source and return the first 40 bytes as a seed.
+/// Take a qualified hardware seed: the Pi 4 RNG200 boot seed once, then the architectural probe.
+fn qualified_seed() -> Option<([u8; raven_entropy::SEED_SIZE], EntropySource)> {
+    #[cfg(all(target_arch = "aarch64", raven_pi4))]
+    if let Some(seed) = RNG200_SEED.lock().take() {
+        return Some(seed);
+    }
+    #[cfg(all(target_arch = "aarch64", not(raven_pi4)))]
+    if let Some(seed) = qemu_rng::seed() {
+        return Some((seed, EntropySource::Virtio));
+    }
+    hardware_seed()
+}
+
+/// Sample an architectural hardware entropy source and return the first 40 bytes as a seed.
 fn hardware_seed() -> Option<([u8; raven_entropy::SEED_SIZE], EntropySource)> {
     #[cfg(target_arch = "x86_64")]
     if let Some(bytes) = rdrand_entropy() {
@@ -599,7 +1152,10 @@ fn software_seed() -> Option<([u8; raven_entropy::SEED_SIZE], JitterStats)> {
         let current = timer_counter();
         let delta = current.wrapping_sub(previous);
         previous = current;
-        deltas[index] = delta;
+        // `index < SAMPLES` is the loop bound; the checked access keeps the invariant explicit.
+        if let Some(sample) = deltas.get_mut(index) {
+            *sample = delta;
+        }
         min_delta = min_delta.min(delta);
         max_delta = max_delta.max(delta);
         if delta != 0 {
@@ -610,14 +1166,19 @@ fn software_seed() -> Option<([u8; raven_entropy::SEED_SIZE], JitterStats)> {
         let word = state ^ delta.rotate_left(23) ^ (current >> 17);
         let offset = (index % 5).saturating_mul(8);
         for (byte_index, byte) in word.to_le_bytes().iter().enumerate() {
-            seed[(offset + byte_index) % raven_entropy::SEED_SIZE] ^= byte;
+            let slot = offset.wrapping_add(byte_index) % raven_entropy::SEED_SIZE;
+            if let Some(entry) = seed.get_mut(slot) {
+                *entry ^= byte;
+            }
         }
         index = index.saturating_add(1);
     }
 
     let mut distinct = 0u32;
     for current in 0..SAMPLES {
-        if !deltas[..current].contains(&deltas[current]) {
+        if let (Some(prefix), Some(value)) = (deltas.get(..current), deltas.get(current))
+            && !prefix.contains(value)
+        {
             distinct = distinct.saturating_add(1);
         }
     }
@@ -626,11 +1187,17 @@ fn software_seed() -> Option<([u8; raven_entropy::SEED_SIZE], JitterStats)> {
     if let Some(ns) = rtc {
         let bytes = ns.to_le_bytes();
         for (index, byte) in bytes.iter().enumerate() {
-            seed[index % raven_entropy::SEED_SIZE] ^= byte;
+            let slot = index % raven_entropy::SEED_SIZE;
+            if let Some(entry) = seed.get_mut(slot) {
+                *entry ^= byte;
+            }
         }
         let word = state.rotate_left(29) ^ ns.rotate_left(11);
         for (index, byte) in word.to_le_bytes().iter().enumerate() {
-            seed[(32 + index) % raven_entropy::SEED_SIZE] ^= byte;
+            let slot = index.wrapping_add(32) % raven_entropy::SEED_SIZE;
+            if let Some(entry) = seed.get_mut(slot) {
+                *entry ^= byte;
+            }
         }
     }
 

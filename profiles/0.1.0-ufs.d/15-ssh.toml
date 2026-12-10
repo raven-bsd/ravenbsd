@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S786: stage the unmodified upstream OpenSSH 10.6p2 add-on (DR-65) into the
+# persistent UFS root. The root keeps every add-on binary and every config/key
+# path; only the login shell is staged in the bootstrap initfs for a fast first
+# prompt. `{arch}` is the image target, not the host, and the initfs builder
+# refuses a foreign-arch ELF. sshd and ssh-hostkeys are optional for the boot
+# report, and the gate still waits for sshd readiness. The ptyd program itself
+# is staged by 10-session.toml.
+#
+# B801 (DR-74): the add-on is dynamic PIE. The binaries request
+# /libexec/ld-elf.so.1 and need libc.so.1, libcrypto.so.3 and libssl.so.3 from
+# the root. The libc pair is staged by the image builder for a dynamic profile
+# (stage_dynamic_root); this fragment stages the upstream OpenSSL shared
+# objects that the add-on build produces.
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libcrypto.so.3"
+path = "/lib/libcrypto.so.3"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libssl.so.3"
+path = "/lib/libssl.so.3"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sshd"
+path = "/sbin/sshd"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/ssh-keygen"
+path = "/bin/ssh-keygen"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/ssh"
+path = "/bin/ssh"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/scp"
+path = "/bin/scp"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sftp"
+path = "/bin/sftp"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sshd-session"
+path = "/usr/libexec/sshd-session"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sshd-auth"
+path = "/usr/libexec/sshd-auth"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sftp-server"
+path = "/usr/libexec/sftp-server"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/sshd_config"
+path = "/etc/ssh/sshd_config"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/sshd.service.manifest"
+path = "/etc/services.d/sshd.toml"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/ssh-hostkeys.service.manifest"
+path = "/etc/services.d/ssh-hostkeys.toml"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/ssh-chmod.service.manifest"
+path = "/etc/services.d/ssh-chmod.toml"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/etc-ssh.keep"
+path = "/etc/ssh/.keep"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/var-empty.keep"
+path = "/var/empty/.keep"
+mode = 0o644

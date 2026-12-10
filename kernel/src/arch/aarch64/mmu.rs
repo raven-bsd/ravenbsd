@@ -14,10 +14,189 @@
 #![allow(dead_code)]
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use raven_rmm::arch::aarch64::{MAIR_EL1, tcr_el1};
 
 use crate::memory::frame::PAGE_SIZE;
+use crate::memory::protect_complete::AsidTable;
+
+/// Maximum CPUs whose current user root is tracked.
+const MAX_CPUS: usize = 64;
+
+/// Per-CPU published TTBR0 root, updated on every switch.
+///
+/// A remote TLB shootdown only has to wait for the CPUs that can hold a translation of the
+/// address space being changed, i.e. the CPUs whose TTBR0 currently names that root. FreeBSD
+/// tracks the same set as `pm_active` and NetBSD as `pm_cpus`; the mailboxes are our own. A
+/// translation cached while a CPU was inactive keeps the root's generation ASID, so it can only
+/// be used by that same root; a rollover flushes all ASIDs before it reclaims one.
+static CURRENT_ROOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Per-CPU published ASID, updated with [`CURRENT_ROOT`] on every switch.
+static CURRENT_ASID: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Generation-owned ASID ownership: one interrupt-safe lock around allocation and the rollover
+/// invalidation, so a preemption on the holding CPU cannot re-enter the switch path and
+/// self-deadlock.
+static ASIDS: crate::sync::IrqSpinLock<AsidTable> = crate::sync::IrqSpinLock::new(AsidTable::new());
+
+/// Number of ASID generations started (diagnostics).
+static ASID_ROLLOVERS: AtomicU64 = AtomicU64::new(0);
+
+/// Diagnostic cost counters for the aarch64 TLB path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TlbCostCounters {
+    /// Root switches installed by [`switch_ttbr0`].
+    pub switches: u64,
+    /// `tlbi aside1is` instructions executed by the root switch.
+    pub asid_invalidations: u64,
+    /// `tlbi vaae1is` instructions executed by page and range invalidations.
+    pub all_asid_pages: u64,
+    /// `tlbi vae1is` instructions executed by one-ASID range invalidations.
+    pub asid_pages: u64,
+    /// `tlbi aside1is` bulk one-ASID invalidations.
+    pub asid_flushes: u64,
+    /// `tlbi vmalle1is` full invalidations.
+    pub all_flushes: u64,
+}
+
+static SWITCHES: AtomicU64 = AtomicU64::new(0);
+static ASID_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+static ALL_ASID_PAGES: AtomicU64 = AtomicU64::new(0);
+static ASID_PAGES: AtomicU64 = AtomicU64::new(0);
+static ASID_FLUSHES: AtomicU64 = AtomicU64::new(0);
+static ALL_FLUSHES: AtomicU64 = AtomicU64::new(0);
+
+/// Snapshot the diagnostic TLB cost counters.
+pub fn tlb_cost_counters() -> TlbCostCounters {
+    TlbCostCounters {
+        switches: SWITCHES.load(Ordering::Relaxed),
+        asid_invalidations: ASID_INVALIDATIONS.load(Ordering::Relaxed),
+        all_asid_pages: ALL_ASID_PAGES.load(Ordering::Relaxed),
+        asid_pages: ASID_PAGES.load(Ordering::Relaxed),
+        asid_flushes: ASID_FLUSHES.load(Ordering::Relaxed),
+        all_flushes: ALL_FLUSHES.load(Ordering::Relaxed),
+    }
+}
+
+/// Page count above which one ASID-scoped or full invalidation replaces the per-page walk
+/// (DragonFly `sys/platform/pc64/x86_64/pmap_inval.c` `MAX_INVAL_PAGES`).
+const MAX_INVAL_PAGES: u64 = 128;
+
+/// The TTBR0 root currently installed on `cpu`, or 0 when unknown.
+pub fn current_user_root(cpu: usize) -> u64 {
+    CURRENT_ROOT
+        .get(cpu)
+        .map(|slot| slot.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// The TTBR0 root currently installed on this CPU, or 0 when unknown.
+pub fn local_user_root() -> u64 {
+    current_user_root(crate::arch::percpu::this_cpu())
+}
+
+/// The ASID currently installed on `cpu`.
+pub fn current_asid(cpu: usize) -> u8 {
+    CURRENT_ASID
+        .get(cpu)
+        .map(|slot| slot.load(Ordering::Acquire) as u8)
+        .unwrap_or(0)
+}
+
+/// Number of ASID generations started, including the initial generation.
+pub fn asid_rollovers() -> u64 {
+    ASID_ROLLOVERS.load(Ordering::Relaxed)
+}
+
+fn publish_user_root(root: u64) {
+    let cpu = crate::arch::percpu::this_cpu();
+    if let Some(slot) = CURRENT_ROOT.get(cpu) {
+        slot.store(root & 0x0000_FFFF_FFFF_F000, Ordering::Release);
+    }
+}
+
+fn publish_user_asid(asid: u8) {
+    let cpu = crate::arch::percpu::this_cpu();
+    if let Some(slot) = CURRENT_ASID.get(cpu) {
+        slot.store(u64::from(asid), Ordering::Release);
+    }
+}
+
+/// Snapshot the ASIDs currently installed on the online CPUs.
+///
+/// The caller holds [`ASIDS`], so every CPU is either before or after its own switch's
+/// assignment and publication: there is no window in which a CPU has been assigned an ASID but
+/// the rollover cannot see it.
+fn active_asids() -> [u8; MAX_CPUS] {
+    let online = crate::sched::smp::online_cpus().min(MAX_CPUS);
+    let mut active = [0u8; MAX_CPUS];
+    let mut cpu = 0usize;
+    while cpu < online {
+        if let Some(slot) = active.get_mut(cpu) {
+            *slot = current_asid(cpu);
+        }
+        cpu = cpu.saturating_add(1);
+    }
+    active
+}
+
+/// Resolve the ASID for `root` and publish it while [`ASIDS`] is held.
+///
+/// The kernel's empty user root keeps ASID 0. Every other root gets one ASID for the whole
+/// generation: a CPU migrating to the root finds the existing assignment, and a root that was
+/// not running at a rollover keeps its identity until the rollover invalidation reclaims it.
+///
+/// The active snapshot, the allocation, the rollover invalidation and the publication of the
+/// assignment happen under one interlock. A rollover on another CPU therefore either sees this
+/// CPU's previous installed ASID or the new assignment, never the gap between `assign` and
+/// `install`, so it cannot reclaim an ASID that this CPU is about to install. A CPU that is still
+/// waiting for the lock has not installed anything and its old ASID is still the published one.
+fn assign_and_publish(root: u64) -> u8 {
+    let empty = crate::memory::paging::empty_user_root().map(|phys| phys.0 & 0x0000_FFFF_FFFF_F000);
+    if root == 0 || Some(root) == empty {
+        publish_user_root(root);
+        publish_user_asid(0);
+        return 0;
+    }
+    let mut table = ASIDS.lock();
+    let active = active_asids();
+    let assignment = table.assign(root, &active);
+    if assignment.rolled {
+        // Reclaiming an inactive ASID is safe only after every CPU dropped the old entries: the
+        // broadcast runs before the lock is released, so no CPU can install the reclaimed value
+        // while a stale translation still exists.
+        tlb_flush_all();
+        let rollover = ASID_ROLLOVERS
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        // Keep the boot log bounded; the counter carries the full rollover count.
+        if rollover <= 8 || rollover.is_multiple_of(256) {
+            crate::kprintln!(
+                "aarch64-mmu: asid rollover generation={} asid={} rollovers={}",
+                assignment.lease.generation,
+                assignment.lease.asid,
+                rollover
+            );
+        }
+    }
+    publish_user_root(root);
+    publish_user_asid(assignment.lease.asid);
+    assignment.lease.asid
+}
+
+/// Diagnostic: true when `root` still owns `asid` in the current generation.
+///
+/// The ASID rollover proof calls this after installing a root and before switching away. Asking
+/// the allocator is the same operation [`switch_ttbr0`] performs: a correctly retained root gets
+/// its installed ASID back, while a root whose lease was reclaimed is handed a different one.
+pub fn asid_ownership_intact(root: u64, asid: u8) -> bool {
+    let root = root & 0x0000_FFFF_FFFF_F000;
+    let mut table = ASIDS.lock();
+    let active = active_asids();
+    table.assign(root, &active).lease.asid == asid
+}
 
 /// Physical address width from `ID_AA64MMFR0_EL1.PARange`, capped at the 48-bit descriptor layout.
 pub fn physical_bits() -> u32 {
@@ -71,6 +250,7 @@ pub fn init_mair_tcr() {
 /// `ttbr0` must be a zeroed table (the kernel has no user half yet). After this call the loader's
 /// table frames may be reclaimed.
 pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
+    publish_user_root(ttbr0);
     // SAFETY: the caller guarantees the roots; the barrier sequence is the ARMv8-A
     // break-before-make order also used by the S12 loader on this hardware: make the new tables
     // and register writes visible, switch, then invalidate every cached translation before any
@@ -91,26 +271,36 @@ pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
     }
 }
 
-/// Switch the TTBR0 root and ASID.
+/// Switch the TTBR0 root and its generation-owned ASID.
 ///
-/// The user half is the only part a process changes; TTBR1 keeps the kernel root. `tlbi
-/// aside1is` drops stale translations for the incoming ASID (the user pages carry `nG`), and the
-/// architectural `dsb`/`isb` sequence orders the register write before the next translation.
-pub fn switch_ttbr0(root: u64, asid: u16) {
-    let ttbr0 = (u64::from(asid & 0xff) << 48) | (root & 0x0000_FFFF_FFFF_F000);
-    let operand = u64::from(asid & 0xff) << 48;
-    // SAFETY: TTBR0_EL1 and TLBI are EL1 operations; the caller passes a root built by the
-    // kernel's mapper. The barriers are the ARMv8-A table-switch sequence.
+/// The user half is the only part a process changes; TTBR1 keeps the kernel root. The ASID is
+/// resolved from the root, not taken from the caller: a previous PID-derived value or a saved
+/// `TTBR0_EL1` may name a generation that has already been reclaimed, and installing it could
+/// resurrect another address space's translation.
+///
+/// Generation ownership removes the per-switch invalidation: a root keeps the same ASID for the
+/// whole generation, and a rollover broadcasts `tlbi vmalle1is` before it reclaims an ASID
+/// (OpenBSD `sys/arch/arm64/arm64/pmap.c` `pmap_rollover_asid`/`pmap_setttb`). A translation
+/// tagged with this ASID therefore always belongs to this root, so installing the root again
+/// needs only the architectural `dsb`/`isb` ordering.
+///
+/// `_requested_asid` is retained for the existing callers that still carry a saved ASID; it is
+/// ignored because ownership belongs to the root's generation.
+pub fn switch_ttbr0(root: u64, _requested_asid: u16) {
+    let root = root & 0x0000_FFFF_FFFF_F000;
+    // The assignment and its publication are one critical section; the hardware install follows
+    // with the ASID already visible to any rollover on another CPU.
+    let asid = assign_and_publish(root);
+    let ttbr0 = (u64::from(asid) << 48) | root;
+    SWITCHES.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: TTBR0_EL1 is an EL1 register and the caller passes a root built by the kernel's
+    // mapper. The barriers order the published lease before the next translation.
     unsafe {
         asm!(
             "dsb ish",
             "msr ttbr0_el1, {}",
             "isb",
-            "tlbi aside1is, {}",
-            "dsb ish",
-            "isb",
             in(reg) ttbr0,
-            in(reg) operand,
             options(nostack, preserves_flags),
         );
     }
@@ -118,6 +308,7 @@ pub fn switch_ttbr0(root: u64, asid: u16) {
 
 /// Invalidate one virtual page (`tlbi vaae1is`).
 pub fn tlb_flush_page(virtual_address: u64) {
+    ALL_ASID_PAGES.fetch_add(1, Ordering::Relaxed);
     // SAFETY: `tlbi vaae1is` invalidates the TLB entry for one address at all ASIDs; the ARMv8-A
     // required sequence around it is the dsb/isb pair.
     unsafe {
@@ -136,16 +327,15 @@ pub fn tlb_flush_page(virtual_address: u64) {
 ///
 /// The remote TLB shootdown handler and the local fast path both call this. One `dsb ishst`
 /// precedes the walk and one `dsb ish`/`isb` pair follows it, so the whole range is visible to
-/// the page-table walker before the caller reuses the frames. A range longer than the local
-/// 1M-page cap falls back to a full flush: the walk is linear, and a nonsense length must not
-/// stall the kernel.
+/// the page-table walker before the caller reuses the frames. A range above the donor's
+/// `MAX_INVAL_PAGES` uses one full invalidate instead of a linear walk; the walk itself is
+/// bounded by that same limit.
 pub fn tlb_flush_range(start: u64, len: u64) {
-    const MAX_RANGE_PAGES: u64 = 1 << 20;
     if len == 0 {
         return;
     }
     let pages = len.div_ceil(PAGE_SIZE);
-    if pages > MAX_RANGE_PAGES {
+    if pages > MAX_INVAL_PAGES {
         tlb_flush_all();
         return;
     }
@@ -156,6 +346,7 @@ pub fn tlb_flush_range(start: u64, len: u64) {
     unsafe {
         asm!("dsb ishst", options(nostack, preserves_flags));
         while address < end {
+            ALL_ASID_PAGES.fetch_add(1, Ordering::Relaxed);
             asm!(
                 "tlbi vaae1is, {}",
                 in(reg) address >> 12,
@@ -167,8 +358,69 @@ pub fn tlb_flush_range(start: u64, len: u64) {
     }
 }
 
+/// Invalidate every TLB entry for one ASID (`tlbi aside1is`).
+///
+/// Used when a range is large enough that the per-page walk costs more than the extra refills
+/// from a single ASID-wide invalidation.
+fn tlb_flush_asid(asid: u8) {
+    ASID_FLUSHES.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: `tlbi aside1is` invalidates all EL1 translations for one ASID at every CPU in the
+    // inner-shareable domain; the operand only carries that ASID.
+    unsafe {
+        asm!(
+            "dsb ishst",
+            "tlbi aside1is, {}",
+            "dsb ish",
+            "isb",
+            in(reg) u64::from(asid) << 48,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// Invalidate a page-aligned virtual range for one ASID (`tlbi vae1is` per page).
+///
+/// A known user root changes only its own tagged translations, so the range does not need the
+/// all-ASID walk. `asid == 0` means the caller has no ASID (kernel or unknown root) and falls
+/// back to [`tlb_flush_range`]. A range above the donor's `MAX_INVAL_PAGES` invalidates every
+/// entry for that ASID once (`tlbi aside1is`), which is the ASID-scoped form of the DragonFly
+/// `pmap_inval_smp` bulk path.
+pub fn tlb_flush_range_asid(start: u64, len: u64, asid: u8) {
+    if len == 0 {
+        return;
+    }
+    if asid == 0 {
+        tlb_flush_range(start, len);
+        return;
+    }
+    let pages = len.div_ceil(PAGE_SIZE);
+    if pages > MAX_INVAL_PAGES {
+        tlb_flush_asid(asid);
+        return;
+    }
+    let asid_bits = u64::from(asid) << 48;
+    let mut address = start & !(PAGE_SIZE - 1);
+    let end = start.saturating_add(len);
+    // SAFETY: each `tlbi vae1is` invalidates one VA for the named ASID; the barriers are the
+    // ARMv8-A required sequence. `address` only feeds the register and never dereferences memory.
+    unsafe {
+        asm!("dsb ishst", options(nostack, preserves_flags));
+        while address < end {
+            ASID_PAGES.fetch_add(1, Ordering::Relaxed);
+            asm!(
+                "tlbi vae1is, {}",
+                in(reg) asid_bits | ((address >> 12) & 0x0000_0FFF_FFFF_FFFF),
+                options(nostack, preserves_flags),
+            );
+            address = address.saturating_add(PAGE_SIZE);
+        }
+        asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
+}
+
 /// Invalidate every TLB entry for the current EL (`tlbi vmalle1is`).
 pub fn tlb_flush_all() {
+    ALL_FLUSHES.fetch_add(1, Ordering::Relaxed);
     // SAFETY: `tlbi vmalle1is` invalidates all EL1 translations at all ASIDs.
     unsafe {
         asm!(

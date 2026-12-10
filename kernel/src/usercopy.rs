@@ -10,9 +10,19 @@
 //!
 //! * x86-64 uses `rep movsb`; a missing user page raises a page fault that the trap handler fixes
 //!   up.
-//! * aarch64 uses the unprivileged `ldtrb`/`sttrb` accesses. They are subject to the EL0
+//! * aarch64 uses the unprivileged `ldtr`/`sttr` accesses. They are subject to the EL0
 //!   permission checks regardless of `PAN`/`SCTLR_EL1.SPAN`, so usercopy needs neither `stac`/
 //!   `clac` nor a PAN toggle: a bad user page raises a same-EL data abort that is fixed up.
+//!
+//! The aarch64 loops follow the FreeBSD `sys/arm64/arm64/copyinout.S` `copycommon` shape: an
+//! unaligned lead-in path, an 8-byte bulk loop and the exact tail. Every faulting load/store of
+//! one direction lies inside that direction's single fixup range, so a fault anywhere in the
+//! lead-in, bulk or tail reaches `copy_from_user_fault`/`copy_to_user_fault`.
+//!
+//! `s895-usercopy-hist` on the command line enables a bounded length histogram and the
+//! bulk/tail shape counters; without it each copy pays one cached atomic load and nothing else.
+
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_usercopy::{UserSlice, is_user_address};
@@ -20,18 +30,165 @@ use raven_usercopy::{UserSlice, is_user_address};
 /// Length of one fixup table entry: `(start_ip, end_ip, fixup_ip)`.
 const FIXUP_ENTRY_BYTES: u64 = 24;
 
-#[cfg(target_arch = "aarch64")]
-use crate::arch::aarch64::vectors::TrapFrame;
-#[cfg(target_arch = "x86_64")]
-use crate::arch::x86_64::trapframe::TrapFrame;
+/// Copy length bucket upper bounds, in bytes. The final bucket is everything above the last
+/// bound.
+const HIST_BOUNDS: [usize; 10] = [8, 16, 32, 64, 128, 256, 512, 1024, 4096, 65536];
+/// Number of length buckets (`HIST_BOUNDS` plus the overflow bucket).
+const HIST_BUCKETS: usize = 11;
+/// Report the histogram every this many usercopy requests.
+const HIST_REPORT_INTERVAL: u64 = 1024;
+
+/// Shape of one successful aarch64 copy, written by the assembly.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct CopyShape {
+    /// Number of 8-byte bulk transfers.
+    bulk_words: usize,
+    /// Number of bytes moved by the exact tail loop.
+    tail_bytes: usize,
+    /// Number of bytes moved by the unaligned byte path.
+    unaligned_bytes: usize,
+}
+
+/// Bounded usercopy counters, enabled only by `s895-usercopy-hist`.
+struct Histogram {
+    /// 0 = not parsed yet, 1 = disabled, 2 = enabled.
+    state: AtomicU8,
+    /// Number of copy requests.
+    calls: AtomicU64,
+    /// Requests per length bucket.
+    buckets: [AtomicU64; HIST_BUCKETS],
+    /// Total 8-byte bulk transfers.
+    bulk_words: AtomicU64,
+    /// Total exact-tail bytes.
+    tail_bytes: AtomicU64,
+    /// Total unaligned-path bytes.
+    unaligned_bytes: AtomicU64,
+}
+
+impl Histogram {
+    const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(0),
+            calls: AtomicU64::new(0),
+            buckets: [const { AtomicU64::new(0) }; HIST_BUCKETS],
+            bulk_words: AtomicU64::new(0),
+            tail_bytes: AtomicU64::new(0),
+            unaligned_bytes: AtomicU64::new(0),
+        }
+    }
+}
+
+static HISTOGRAM: Histogram = Histogram::new();
+
+/// True when the diagnostic histogram is enabled on the kernel command line.
+fn histogram_enabled() -> bool {
+    match HISTOGRAM.state.load(Ordering::Relaxed) {
+        2 => true,
+        1 => false,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s895-usercopy-hist");
+            HISTOGRAM
+                .state
+                .store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// Bucket index for one copy length.
+fn histogram_bucket(length: usize) -> usize {
+    HIST_BOUNDS
+        .iter()
+        .position(|bound| length <= *bound)
+        .unwrap_or(HIST_BUCKETS.saturating_sub(1))
+}
+
+/// Record one request and, on the interval, print the histogram.
+fn record_copy(length: usize, shape: Option<&CopyShape>) {
+    if !histogram_enabled() {
+        return;
+    }
+    let calls = HISTOGRAM
+        .calls
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if let Some(slot) = HISTOGRAM.buckets.get(histogram_bucket(length)) {
+        slot.fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some(shape) = shape {
+        HISTOGRAM.bulk_words.fetch_add(
+            u64::try_from(shape.bulk_words).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        HISTOGRAM.tail_bytes.fetch_add(
+            u64::try_from(shape.tail_bytes).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        HISTOGRAM.unaligned_bytes.fetch_add(
+            u64::try_from(shape.unaligned_bytes).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+    if calls.is_multiple_of(HIST_REPORT_INTERVAL) {
+        report_histogram(calls);
+    }
+}
+
+/// Print one histogram line.
+fn report_histogram(calls: u64) {
+    let bucket = |index: usize| {
+        HISTOGRAM
+            .buckets
+            .get(index)
+            .map_or(0, |slot| slot.load(Ordering::Relaxed))
+    };
+    let counter = |value: &AtomicU64| value.load(Ordering::Relaxed);
+    crate::kprintln!(
+        "s895: usercopy-hist calls={} b8={} b16={} b32={} b64={} b128={} b256={} b512={} \
+         b1024={} b4096={} b65536={} binf={} bulk_words={} tail_bytes={} unaligned_bytes={}",
+        calls,
+        bucket(0),
+        bucket(1),
+        bucket(2),
+        bucket(3),
+        bucket(4),
+        bucket(5),
+        bucket(6),
+        bucket(7),
+        bucket(8),
+        bucket(9),
+        bucket(10),
+        counter(&HISTOGRAM.bulk_words),
+        counter(&HISTOGRAM.tail_bytes),
+        counter(&HISTOGRAM.unaligned_bytes),
+    );
+}
 
 unsafe extern "C" {
-    fn copy_from_user_asm(destination: *mut u8, source: *const u8, length: usize) -> isize;
-    fn copy_to_user_asm(destination: *mut u8, source: *const u8, length: usize) -> isize;
+    fn copy_from_user_asm(
+        destination: *mut u8,
+        source: *const u8,
+        length: usize,
+        shape: *mut CopyShape,
+    ) -> isize;
+    fn copy_to_user_asm(
+        destination: *mut u8,
+        source: *const u8,
+        length: usize,
+        shape: *mut CopyShape,
+    ) -> isize;
 
     static __usercopy_fixup_start: u8;
     static __usercopy_fixup_end: u8;
 }
+
+#[cfg(target_arch = "aarch64")]
+use crate::arch::aarch64::vectors::TrapFrame;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86_64::trapframe::TrapFrame;
 
 #[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
@@ -86,22 +243,61 @@ core::arch::global_asm!(
     r#"
     .section .text
 
-    /* x0 = kernel destination, x1 = user source, x2 = length. Only the `ldtrb` can fault. */
+    /* x0 = kernel destination, x1 = user source, x2 = length, x3 = optional shape counters.
+     * The aligned path is the FreeBSD `copycommon` shape: 8-byte bulk then the exact tail. The
+     * unaligned path stays byte-by-byte. Every faulting `ldtr`/`ldtrb` lies between the start and
+     * end labels, so one fixup range covers the lead-in, bulk and tail. */
     .global copy_from_user_asm
     .type copy_from_user_asm, %function
 copy_from_user_asm:
     mov x9, #0
+    mov x8, #0
+    mov x7, #0
+    mov x10, #0
+    orr x4, x0, x1
+    ands x4, x4, #7
+    b.eq 2f
+    mov x10, x2
 1:
-    cmp x9, x2
-    b.hs 3f
     add x11, x1, x9
 copy_from_user_start:
-    ldtrb w10, [x11]
-copy_from_user_end:
-    strb w10, [x0, x9]
+    ldtrb w6, [x11]
+    strb w6, [x0, x9]
     add x9, x9, #1
-    b 1b
+    cmp x9, x2
+    b.ne 1b
+    b 9f
+2:
+    mov x7, x2
+    cmp x2, #8
+    b.lo 4f
+    lsr x8, x2, #3
+    and x7, x2, #7
+    mov x5, x8
 3:
+    add x11, x1, x9
+    ldtr x6, [x11]
+    str x6, [x0, x9]
+    add x9, x9, #8
+    subs x5, x5, #1
+    b.ne 3b
+4:
+    mov x2, x7
+    cbz x2, 9f
+5:
+    add x11, x1, x9
+    ldtrb w6, [x11]
+    strb w6, [x0, x9]
+    add x9, x9, #1
+    subs x2, x2, #1
+    b.ne 5b
+9:
+copy_from_user_end:
+    cbz x3, 10f
+    str x8, [x3]
+    str x7, [x3, #8]
+    str x10, [x3, #16]
+10:
     mov x0, #0
     ret
 copy_from_user_fault:
@@ -110,22 +306,60 @@ copy_from_user_fault:
     ret
     .size copy_from_user_asm, . - copy_from_user_asm
 
-    /* x0 = user destination, x1 = kernel source, x2 = length. Only the `sttrb` can fault. */
+    /* x0 = user destination, x1 = kernel source, x2 = length, x3 = optional shape counters.
+     * Only the `sttr`/`sttrb` stores can fault on the user side; the kernel loads share the
+     * range and a kernel-address fault is rejected by the handler before fixup. */
     .global copy_to_user_asm
     .type copy_to_user_asm, %function
 copy_to_user_asm:
     mov x9, #0
+    mov x8, #0
+    mov x7, #0
+    mov x10, #0
+    orr x4, x0, x1
+    ands x4, x4, #7
+    b.eq 2f
+    mov x10, x2
 1:
-    cmp x9, x2
-    b.hs 3f
-    ldrb w10, [x1, x9]
     add x11, x0, x9
 copy_to_user_start:
-    sttrb w10, [x11]
-copy_to_user_end:
+    ldrb w6, [x1, x9]
+    sttrb w6, [x11]
     add x9, x9, #1
-    b 1b
+    cmp x9, x2
+    b.ne 1b
+    b 9f
+2:
+    mov x7, x2
+    cmp x2, #8
+    b.lo 4f
+    lsr x8, x2, #3
+    and x7, x2, #7
+    mov x5, x8
 3:
+    ldr x6, [x1, x9]
+    add x11, x0, x9
+    sttr x6, [x11]
+    add x9, x9, #8
+    subs x5, x5, #1
+    b.ne 3b
+4:
+    mov x2, x7
+    cbz x2, 9f
+5:
+    ldrb w6, [x1, x9]
+    add x11, x0, x9
+    sttrb w6, [x11]
+    add x9, x9, #1
+    subs x2, x2, #1
+    b.ne 5b
+9:
+copy_to_user_end:
+    cbz x3, 10f
+    str x8, [x3]
+    str x7, [x3, #8]
+    str x10, [x3, #16]
+10:
     mov x0, #0
     ret
 copy_to_user_fault:
@@ -170,6 +404,7 @@ pub fn copy_from_user(destination: &mut [u8], source: UserSlice) -> Result<(), E
             return Err(Errno::EFAULT);
         }
     }
+    let mut shape = CopyShape::default();
     // SAFETY: the range was validated by `UserSlice` and the x86-64 leaf check above; the
     // assembly routine can still fault on a missing user page, in which case the fixup table
     // redirects it to `copy_from_user_fault`.
@@ -178,8 +413,10 @@ pub fn copy_from_user(destination: &mut [u8], source: UserSlice) -> Result<(), E
             destination.as_mut_ptr(),
             source.address() as *const u8,
             length,
+            &mut shape,
         )
     };
+    record_copy(length, (result >= 0).then_some(&shape));
     if result < 0 {
         Err(Errno::EFAULT)
     } else {
@@ -195,6 +432,7 @@ pub fn copy_to_user(destination: UserSlice, source: &[u8]) -> Result<(), Errno> 
     if source.is_empty() {
         return Ok(());
     }
+    let mut shape = CopyShape::default();
     // SAFETY: the destination range was validated by `UserSlice`; the write can fault and is
     // redirected by the fixup table to `copy_to_user_fault`.
     let result = unsafe {
@@ -202,8 +440,10 @@ pub fn copy_to_user(destination: UserSlice, source: &[u8]) -> Result<(), Errno> 
             destination.address() as *mut u8,
             source.as_ptr(),
             source.len(),
+            &mut shape,
         )
     };
+    record_copy(source.len(), (result >= 0).then_some(&shape));
     if result < 0 {
         Err(Errno::EFAULT)
     } else {

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S918 fixture. One image holds the controller and every role; the controller spawns
+# them by argument so the target server can stop receiving while close notices accumulate.
+[workspace]
+
+[package]
+name = "raven-s918-deferred-close"
+version = "0.1.0"
+description = "S918 deferred-close fixture: per-server drain bound, final-close reliability and retention."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "s918-deferred-close"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-ipc = { path = "../../../../crates/raven-ipc" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

@@ -13,8 +13,8 @@ use raven_abi::types::{Handle, Timespec, clock};
 use raven_abi::uname::Uname;
 use raven_usercopy::UserSlice;
 
-use crate::arch::serial;
 use crate::cmdline::CmdLine;
+use crate::log::SpinMutex;
 use crate::process;
 use crate::syscall::SyscallFrame;
 use crate::time;
@@ -27,10 +27,26 @@ use crate::usercopy::{copy_from_user, copy_to_user};
 pub const GETRANDOM: usize = 0x08;
 /// `clock_set(clock_id: u32, ts: *const Timespec) -> 0` syscall number (reviewer-assigned, S72).
 pub const CLOCK_SET: usize = 0x09;
-/// `getrandom` flag: the kernel never blocks on entropy, so this is accepted and ignored.
+/// `getrandom` flag: do not wait for a qualified seed, return `EAGAIN` when the pool is unqualified.
 pub const GRND_NONBLOCK: u32 = 1;
-/// `getrandom` flag: the single pool serves both requests, so this is accepted and ignored.
+/// `getrandom` flag: accepted because the single qualified pool serves both requests.
 pub const GRND_RANDOM: u32 = 2;
+
+/// Bytes staged per pool acquisition.
+///
+/// OpenBSD `lib/libc/crypt/arc4random.c` keeps a 1,024-byte ChaCha keystream
+/// buffer (`_rs_buf`) and refills it per block. GETRANDOM uses the same staging
+/// size, so a bulk request takes the pool lock once per KiB instead of once per
+/// 256-byte chunk; the bounce buffer is still copied to user space after the lock
+/// is released.
+const GETRANDOM_CHUNK: usize = 1024;
+
+/// The immutable boot identification record, built once on the first call.
+///
+/// FreeBSD `sys/kern/kern_mib.c` exposes `ostype` and `version` as immutable
+/// boot strings (`SYSCTL_CONST_STRING`); `uname` reads them back instead of
+/// re-parsing the boot metadata and reformatting them on every call.
+static UNAME: SpinMutex<Option<Uname>> = SpinMutex::new(None);
 
 /// Dispatch one decoded syscall.
 pub fn dispatch(call: Syscall, frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -71,7 +87,7 @@ fn debug_write(pointer: u64, length: u64) -> Result<usize, Errno> {
     let destination = buffer.get_mut(..length).ok_or(Errno::EINVAL)?;
     copy_from_user(destination, source)?;
     let written = buffer.get(..length).ok_or(Errno::EINVAL)?;
-    serial::write_bytes(written);
+    crate::log::write_bytes(written);
     Ok(length)
 }
 
@@ -148,13 +164,15 @@ pub fn clock_set(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(0)
 }
 
-/// `GETRANDOM`: fill a user buffer from the boot-seeded ChaCha20 pool.
+/// `GETRANDOM`: fill a user buffer from the qualified ChaCha20 pool.
 ///
-/// The pool is seeded once at boot from RDRAND/RNDR; timer jitter is never cryptographic input.
-/// If the platform has no hardware source (or `entropy=none` disabled it) the pool stays unseeded
-/// and the call returns `EAGAIN`; it never serves a predictable fallback. `flags` is accepted and
-/// ignored (the kernel does not block on entropy, so `GRND_NONBLOCK` is a no-op). The length is
-/// capped at `0x1FFF_FFFF` like Linux.
+/// Contract S790-R03 follows FreeBSD `kern_getrandom`: flags are validated first (`EINVAL`), then
+/// the `0x1FFF_FFFF` length cap (`EINVAL`), then a zero-length request returns `Ok(0)`. A
+/// weak-only or absent pool is never served. `GRND_NONBLOCK` makes no qualification attempt and
+/// returns `EAGAIN` when the pool is not qualified; a blocking call makes one bounded hardware
+/// qualification attempt and returns `EAGAIN` if the platform has no qualified source. Jitter is
+/// never promoted to cryptographic output. `GRND_RANDOM` is accepted because the single pool
+/// serves both requests.
 pub fn getrandom(frame: &SyscallFrame) -> Result<usize, Errno> {
     let len = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
     let flags = frame.rdx as u32;
@@ -167,27 +185,26 @@ pub fn getrandom(frame: &SyscallFrame) -> Result<usize, Errno> {
     if len == 0 {
         return Ok(0);
     }
-    let mut buffer = [0u8; 256];
+    let nonblock = flags & GRND_NONBLOCK != 0;
+    let mut buffer = [0u8; GETRANDOM_CHUNK];
     let mut copied = 0usize;
     while copied < len {
         let take = len.saturating_sub(copied).min(buffer.len());
         let Some(out) = buffer.get_mut(..take) else {
             return Err(Errno::EINVAL);
         };
-        match time::entropy_fill(out) {
-            Ok(n) => {
-                let destination =
-                    UserSlice::new(frame.rdi.saturating_add(copied as u64), n as u64)?;
-                copy_to_user(destination, out)?;
-                copied = copied.saturating_add(n);
-            }
-            Err(_) => return Err(Errno::EAGAIN),
-        }
+        let n = time::entropy_read(out, nonblock)?;
+        let destination = UserSlice::new(frame.rdi.saturating_add(copied as u64), n as u64)?;
+        copy_to_user(destination, out)?;
+        copied = copied.saturating_add(n);
     }
     Ok(copied)
 }
 
-fn uname(pointer: u64) -> Result<usize, Errno> {
+/// Build the fixed boot identification record from the command line.
+///
+/// This runs once; the result is cached in [`UNAME`] and copied on later calls.
+fn build_uname() -> Uname {
     let cmdline = CmdLine::parse(crate::memory::paging::cmdline());
     let profile = cmdline.get("profile").unwrap_or("base");
     let profile: String = profile.chars().map(|ch| ch.to_ascii_uppercase()).collect();
@@ -199,15 +216,33 @@ fn uname(pointer: u64) -> Result<usize, Errno> {
     Uname::set_field(&mut uname.release, raven_abi::uname::RELEASE);
     Uname::set_field(&mut uname.version, &version);
     Uname::set_field(&mut uname.machine, crate::arch::ARCH_NAME);
+    uname
+}
+
+fn uname(pointer: u64) -> Result<usize, Errno> {
+    let cached = { *UNAME.lock() };
+    let record = match cached {
+        Some(record) => record,
+        None => {
+            // Build outside the cache lock; a concurrent first caller may store an
+            // identical record first, which only costs one extra boot-time parse.
+            let record = build_uname();
+            let mut cache = UNAME.lock();
+            if cache.is_none() {
+                *cache = Some(record);
+            }
+            record
+        }
+    };
 
     let destination = UserSlice::new(
         pointer,
         u64::try_from(core::mem::size_of::<Uname>()).map_err(|_| Errno::EFAULT)?,
     )?;
-    // SAFETY: `uname` is a live stack value and the slice covers exactly its bytes.
+    // SAFETY: `record` is a live stack value and the slice covers exactly its bytes.
     let bytes = unsafe {
         core::slice::from_raw_parts(
-            core::ptr::addr_of!(uname).cast::<u8>(),
+            core::ptr::addr_of!(record).cast::<u8>(),
             core::mem::size_of::<Uname>(),
         )
     };

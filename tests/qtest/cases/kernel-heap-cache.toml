@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S929 separates warmed object-cache hits and frame batches from the central heap locks.
+#
+# R01/R03: the boot probe warms a 64-byte object cache on CPU 0, frees those objects on CPU 1 and
+# reallocates them there. The fixed tree serves all sixteen warm hits from CPU 1's magazine with no
+# central fallback; the old tree serves none of them locally.
+# R02/R03: the overflow path drains the bounded object magazine; the frame batch takes its frames
+# from the local magazine; the contiguous allocation drains the stranded magazine pages and every
+# returned frame is zeroed. The final rows require the explicit drain to leave zero stranded
+# objects and pages, and the probe releases every frame it took.
+# R04: the object-hit mutation forces the central path and the cached row fails; the frame-drain
+# mutation removes the contiguous drain and the pressure row fails.
+
+name = "kernel-heap-cache"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+boot_cmdline = "console=ttyS0 test-exit=1 selftest=heap s929-heapcache"
+# aarch64 defaults to one vCPU; x86-64 already defaults to four and QEMU accepts the repeated
+# pair. The cross-CPU rows need at least two online CPUs.
+qemu_extra = ["-smp", "4"]
+expect_exit = "success"
+
+# A warmed object cache is served across CPUs without a central heap acquisition.
+[[expect]]
+regex = '^s929: object warm=16 cross-free=16 realloc-hits=16 realloc-misses=0$'
+unordered = true
+
+# The bounded magazine overflow drains instead of growing without bound.
+[[expect]]
+regex = '^s929: object pressure drains=[1-9][0-9]* stranded=([0-9]|1[0-6])$'
+unordered = true
+
+# The explicit pressure drain returns the remaining stranded objects.
+[[expect]]
+regex = '^s929: object drain drained=[1-9][0-9]* stranded=0$'
+unordered = true
+
+# The bounded frame batch consults the local magazine and keeps the zeroing contract.
+[[expect]]
+regex = '^s929: frame batch frames=8 local=[1-9][0-9]* global=[0-9]+ zeroed=1$'
+unordered = true
+
+# The contiguous allocation drains stranded magazine pages and releases every probe frame.
+[[expect]]
+regex = '^s929: frame contiguous ok=1 stranded-before=[1-9][0-9]* drained=[1-9][0-9]* stranded-after=0 freed=[1-9][0-9]*$'
+unordered = true
+
+[[expect]]
+regex = '^s929: cache ok$'
+unordered = true
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s929: cache failed'

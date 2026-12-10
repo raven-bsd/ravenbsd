@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S962: cross-fd/socket poll matrix. The polling conformance probe runs every S173 row plus the
+# mixed regular-file/pipe row and the hup-not-reported controlled mutation; the host peer is not
+# involved. -cpu max qualifies the TCG entropy pool on hosts without RDRAND.
+
+name = "fd-socket-poll"
+arch = "x86_64"
+profile = "network-config-test"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/fd-socket/poll/build.sh"]
+initfs = "build/fixtures/fd-socket-poll/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "max",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = 'CONFORM polling row=pipe-readable status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=mixed-ready status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=pipe-hup status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=select-readable status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=timeout status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=eventfd status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=timerfd status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=socket-error status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling row=eintr status=PASS'
+
+[[expect]]
+regex = 'CONFORM polling summary passed=9 total=9 failures=0'
+
+[[expect]]
+regex = 'CONFORM polling done failures=0'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=polling begin=hup-not-reported'
+
+[[expect]]
+regex = 'CONFORM polling row=pipe-hup status=FAIL'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=polling end=hup-not-reported failures=1'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

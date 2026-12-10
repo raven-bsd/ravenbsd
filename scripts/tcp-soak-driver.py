@@ -16,6 +16,8 @@ the line handler. It never boots QEMU and never claims a 24 h pass.
 """
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import pty
@@ -147,9 +149,43 @@ MARKERS = (
 )
 
 
+def kvm_usable():
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def resolve_accel(requested):
+    """Explicit kvm/tcg wins; auto prefers KVM when the host exposes it."""
+    if requested == "auto":
+        return "kvm" if kvm_usable() else "tcg"
+    return requested
+
+
+def percentile(values, pct):
+    """Nearest-rank percentile of a non-empty sample (None when empty)."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, (len(ordered) * pct + 99) // 100)
+    return ordered[min(rank, len(ordered)) - 1]
+
+
+def latency_stats(values):
+    """p50/p90/max in milliseconds for the observed cycle or echo latency."""
+    if not values:
+        return {"p50_ms": None, "p90_ms": None, "max_ms": None}
+    return {
+        "p50_ms": round(percentile(values, 50) * 1000.0, 3),
+        "p90_ms": round(percentile(values, 90) * 1000.0, 3),
+        "max_ms": round(max(values) * 1000.0, 3),
+    }
+
+
 class Driver:
     def __init__(self, args):
         self.args = args
+        self.arch = args.arch
+        self.smp = args.smp
+        self.accel = resolve_accel(args.accel)
         self.out = Path(args.out)
         self.out.mkdir(parents=True, exist_ok=True)
         self.events_path = self.out / "tcp-soak.jsonl"
@@ -167,6 +203,10 @@ class Driver:
         self.wait_rc = ""
         self.result = "running"
         self.error = ""
+        self.errors = 0
+        self.cycle_started = None
+        self.cycle_latencies = []
+        self.echo_latencies = []
         self.proc = None
         self.serial = None
         self.vars_copy = self.out / "OVMF_VARS.fd"
@@ -184,22 +224,28 @@ class Driver:
     def fail(self, result, error):
         if self.result != "running":
             return
+        if result == "workload":
+            self.errors += 1
         self.result = result
         self.error = error
         self.event("failure", result=result, error=error)
 
     def qemu_command(self):
-        command = [
-            self.args.qemu,
-            "-machine",
-            "q35",
-            "-m",
-            "512M",
-            "-smp",
-            "4",
-        ]
-        if os.access("/dev/kvm", os.R_OK | os.W_OK):
-            command += ["-enable-kvm", "-cpu", "host"]
+        command = [self.args.qemu]
+        if self.arch == "aarch64":
+            command += ["-M", "virt", "-cpu", "cortex-a72"]
+        else:
+            command += ["-machine", "q35"]
+        command += ["-m", "512M", "-smp", str(self.smp)]
+        if self.accel == "kvm":
+            command += ["-enable-kvm"]
+            if self.arch == "x86_64":
+                command += ["-cpu", "host"]
+        elif self.arch == "x86_64":
+            # QEMU's qemu64 baseline lacks features the session shell needs; with it the
+            # guest prints the login welcome and never reaches the shell prompt under TCG.
+            # -cpu max exposes the TCG-supported x86_64 model instead.
+            command += ["-cpu", "max"]
         command += [
             "-serial",
             "stdio",
@@ -223,6 +269,17 @@ class Driver:
         ]
         return command
 
+    def boot_timeout(self):
+        """Guest boot dialogs: TCG emulation needs the qtest TCG budget."""
+        if self.args.boot_timeout > 0:
+            return self.args.boot_timeout
+        return 120 if self.accel == "kvm" else 600
+
+    def dialog_timeouts(self):
+        if self.accel == "kvm":
+            return 30, 60, 60
+        return 120, 240, 120
+
     def handle(self, now, line):
         if line.startswith("tcp-cycle: "):
             try:
@@ -233,10 +290,13 @@ class Driver:
             self.echo_ok = False
             self.echo_rc = ""
             self.wait_rc = ""
+            self.cycle_started = now
             self.event("cycle", cycle=self.cycle)
         elif line.startswith("tcp-echo: "):
             self.echo_rc = line.split(":", 1)[1].strip()
             self.echo_ok = self.echo_rc == "0"
+            if self.cycle_started is not None:
+                self.echo_latencies.append(now - self.cycle_started)
             self.event("echo", cycle=self.cycle, rc=self.echo_rc)
             if not self.echo_ok:
                 self.fail(
@@ -262,6 +322,9 @@ class Driver:
                 return
             self.cycles = number
             self.monitor.progress(now)
+            if self.cycle_started is not None:
+                self.cycle_latencies.append(now - self.cycle_started)
+                self.cycle_started = None
             self.event("cycle_done", cycle=number, cycles=self.cycles)
         elif line.startswith("tcp-ready"):
             self.event("ready_seen", expected_cycles=self.expected)
@@ -286,7 +349,11 @@ class Driver:
             expected_cycles=self.expected,
             stall_s=self.args.stall,
             qemu=self.args.qemu,
-            kvm=os.access("/dev/kvm", os.R_OK | os.W_OK),
+            arch=self.arch,
+            smp=self.smp,
+            accel=self.accel,
+            requested_accel=self.args.accel,
+            boot_timeout_s=self.boot_timeout(),
         )
         self.proc = subprocess.Popen(
             self.qemu_command(),
@@ -300,15 +367,20 @@ class Driver:
         self.serial = Serial(master, self.out / "serial.log", self.out / "serial.stamped.log")
         self.serial.start_reader()
 
-        if not self.serial.wait_text("login:", 120, self.proc):
-            self.fail("boot", "guest did not reach the login prompt within 120 s")
+        boot_timeout = self.boot_timeout()
+        password_timeout, prompt_timeout, ready_timeout = self.dialog_timeouts()
+        if not self.serial.wait_text("login:", boot_timeout, self.proc):
+            self.fail(
+                "boot",
+                f"guest did not reach the login prompt within {boot_timeout} s",
+            )
             return self.finish()
         self.serial.send("root\n")
-        if not self.serial.wait_text("Password:", 30, self.proc):
+        if not self.serial.wait_text("Password:", password_timeout, self.proc):
             self.fail("boot", "guest did not reach the password prompt")
             return self.finish()
         self.serial.send("raven\n")
-        if not self.serial.wait_text("raven# ", 60, self.proc):
+        if not self.serial.wait_text("raven# ", prompt_timeout, self.proc):
             self.fail("boot", "guest did not reach the root prompt")
             return self.finish()
         self.event("login")
@@ -317,14 +389,25 @@ class Driver:
             f"/bin/brush /etc/tcp-soak-workload.sh "
             f"{self.expected} {self.args.interval} {self.args.port}\n"
         )
+        # getty is started before the net services, so the shell prompt is not the end of
+        # boot. The workload opens loopback TCP sockets; wait for netd's declared readiness
+        # before the first listener, or cycle 1 races the net: scheme and fails.
+        if not self.serial.wait_text("netd: ready", ready_timeout, self.proc):
+            self.fail("boot", "guest netd did not reach ready before the workload")
+            return self.finish()
         self.serial.send(command)
-        if not self.serial.wait_line("tcp-ready", 60, self.proc):
+        if not self.serial.wait_line("tcp-ready", ready_timeout, self.proc):
             self.fail("workload", "guest did not print tcp-ready")
             return self.finish()
         self.monitor.progress()
         self.event("ready", expected_cycles=self.expected)
 
-        deadline = time.monotonic() + float(self.args.duration) + 120.0
+        # The workload sleeps 1 s before each echo and snapshots netstat after it, so a
+        # cycle costs interval + per-cycle overhead. The host deadline is that expected
+        # work plus a fixed margin; the stall monitor still catches a missing heartbeat.
+        cycle_overhead = 3.0 if self.accel == "kvm" else 10.0
+        budget = self.expected * (float(self.args.interval) + cycle_overhead) + 120.0
+        deadline = time.monotonic() + budget
         while self.cycles < self.expected:
             try:
                 now, line = self.serial.lines.get(timeout=0.25)
@@ -372,6 +455,8 @@ class Driver:
         path = self.out / "stall-evidence.txt"
         lines = [
             f"tcp-soak evidence dump ({self.result}: {self.error or '-'})",
+            f"cell arch={self.arch} smp={self.smp} accel={self.accel} "
+            f"errors={self.errors}",
             f"start_utc={self.start_utc} last_cycle={self.cycles}/"
             f"{self.expected} stall_seconds={self.args.stall}",
             f"gap_s={round(self.monitor.gap(), 3)}",
@@ -423,17 +508,30 @@ class Driver:
     def write_summary(self):
         end_utc = utc_now()
         elapsed = round(time.monotonic() - self.start_mono, 3)
+        cycle_latency = latency_stats(self.cycle_latencies)
+        echo_latency = latency_stats(self.echo_latencies)
         summary = {
             "result": self.result,
             "error": self.error,
+            "errors": self.errors,
             "start_utc": self.start_utc,
             "end_utc": end_utc,
             "elapsed_s": elapsed,
             "requested_duration_s": self.args.duration,
             "interval_s": self.args.interval,
             "port": self.args.port,
+            "arch": self.arch,
+            "smp": self.smp,
+            "accel": self.accel,
+            "requested_accel": self.args.accel,
             "expected_cycles": self.expected,
             "cycles": self.cycles,
+            "cycle_latency_p50_ms": cycle_latency["p50_ms"],
+            "cycle_latency_p90_ms": cycle_latency["p90_ms"],
+            "cycle_latency_max_ms": cycle_latency["max_ms"],
+            "echo_latency_p50_ms": echo_latency["p50_ms"],
+            "echo_latency_p90_ms": echo_latency["p90_ms"],
+            "echo_latency_max_ms": echo_latency["max_ms"],
             "stall_seconds": self.args.stall,
             "stall_gap_s": round(self.monitor.gap(), 3),
             "image": self.args.image,
@@ -457,7 +555,12 @@ class Driver:
                 [
                     f"tcp-soak: {self.result}",
                     f"error: {self.error or '-'}",
-                    f"cycles: {self.cycles}/{self.expected}",
+                    f"arch: {self.arch} smp: {self.smp} accel: {self.accel}",
+                    f"cycles: {self.cycles}/{self.expected} errors: {self.errors}",
+                    f"cycle_latency_ms: p50={cycle_latency['p50_ms']} "
+                    f"p90={cycle_latency['p90_ms']} max={cycle_latency['max_ms']}",
+                    f"echo_latency_ms: p50={echo_latency['p50_ms']} "
+                    f"p90={echo_latency['p90_ms']} max={echo_latency['max_ms']}",
                     f"elapsed_s: {elapsed}",
                     f"stall_seconds: {self.args.stall}",
                     f"serial: {self.out / 'serial.log'}",
@@ -469,6 +572,99 @@ class Driver:
             + "\n",
             encoding="utf-8",
         )
+
+
+ARCH_QEMU = {"x86_64": "qemu-system-x86_64", "aarch64": "qemu-system-aarch64"}
+
+
+def pair_after(command, option):
+    """Return the value immediately after the last occurrence of option."""
+    for index in range(len(command) - 1, 0, -1):
+        if command[index - 1] == option:
+            return command[index]
+    return None
+
+
+def selector_selftest():
+    """Prove --smp/--accel/--arch change the QEMU command; a bad cell is rejected."""
+    failures = []
+    out = tempfile.mkdtemp(prefix="tcp-soak-selector-")
+    cases = (
+        (
+            "kvm-x86_64-smp1",
+            ["--smp", "1", "--accel", "kvm", "--arch", "x86_64"],
+            "qemu-system-x86_64",
+            "1",
+            True,
+        ),
+        (
+            "tcg-x86_64-smp2",
+            ["--smp", "2", "--accel", "tcg", "--arch", "x86_64"],
+            "qemu-system-x86_64",
+            "2",
+            False,
+        ),
+        (
+            "tcg-aarch64-smp4",
+            ["--smp", "4", "--accel", "tcg", "--arch", "aarch64"],
+            "qemu-system-aarch64",
+            "4",
+            False,
+        ),
+    )
+    for name, extra, qemu, smp, want_kvm in cases:
+        args = parse(
+            [
+                "--selftest",
+                "--image",
+                "selftest",
+                "--out",
+                out,
+                "--qemu",
+                qemu,
+            ]
+            + extra
+        )
+        driver = Driver(args)
+        command = driver.qemu_command()
+        driver.events.close()
+        driver.socket_state.close()
+        if command[0] != qemu:
+            failures.append(f"{name}: qemu {command[0]} != {qemu}")
+        if pair_after(command, "-smp") != smp:
+            failures.append(f"{name}: -smp {pair_after(command, '-smp')} != {smp}")
+        if ("-enable-kvm" in command) != want_kvm:
+            failures.append(f"{name}: kvm flag mismatch")
+        if want_kvm and pair_after(command, "-cpu") != "host":
+            failures.append(f"{name}: kvm cpu is not host")
+        if qemu.endswith("aarch64"):
+            if pair_after(command, "-M") != "virt":
+                failures.append(f"{name}: aarch64 machine is not virt")
+            if pair_after(command, "-cpu") != "cortex-a72":
+                failures.append(f"{name}: aarch64 cpu is not cortex-a72")
+        elif pair_after(command, "-machine") != "q35":
+            failures.append(f"{name}: x86_64 machine is not q35")
+        elif not want_kvm and pair_after(command, "-cpu") != "max":
+            failures.append(f"{name}: tcg cpu is not max")
+
+    for bad in ("0", "3", "8"):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                parse(["--selftest", "--smp", bad])
+        except SystemExit:
+            continue
+        failures.append(f"--smp {bad} was accepted")
+
+    if percentile([1.0, 2.0, 3.0, 4.0], 50) != 2.0:
+        failures.append("p50 of [1,2,3,4] is not 2")
+    if percentile([1.0, 2.0, 3.0, 4.0], 90) != 4.0:
+        failures.append("p90 of [1,2,3,4] is not 4")
+    if percentile([], 50) is not None:
+        failures.append("empty latency sample did not return None")
+    stats = latency_stats([0.001, 0.002, 0.003])
+    if stats["p50_ms"] != 2.0 or stats["max_ms"] != 3.0:
+        failures.append(f"latency stats wrong: {stats}")
+    return failures
 
 
 def selftest():
@@ -489,6 +685,12 @@ def selftest():
             "tcp-soak-selftest: FAIL injected 6 s gap was not detected",
             file=sys.stderr,
         )
+        return 1
+
+    selector_failures = selector_selftest()
+    if selector_failures:
+        for failure in selector_failures:
+            print(f"tcp-soak-selftest: FAIL {failure}", file=sys.stderr)
         return 1
 
     args = parse_selftest_args()
@@ -580,16 +782,24 @@ def parse_selftest_args():
     parser.add_argument("--image", default="selftest")
     parser.add_argument("--profile", default="selftest")
     parser.add_argument("--commit", default="selftest")
+    parser.add_argument("--arch", default="x86_64")
+    parser.add_argument("--smp", type=int, default=4)
+    parser.add_argument("--accel", default="auto")
+    parser.add_argument("--boot-timeout", type=int, default=0)
     return parser.parse_known_args()[0]
 
 
-def parse():
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--image")
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--code", default="/usr/share/OVMF/OVMF_CODE_4M.fd")
     parser.add_argument("--vars", default="/usr/share/OVMF/OVMF_VARS_4M.fd")
+    parser.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64")
+    parser.add_argument("--smp", type=int, choices=(1, 2, 4), default=4)
+    parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
+    parser.add_argument("--boot-timeout", type=int, default=0)
     parser.add_argument("--duration", type=int, default=600)
     parser.add_argument("--interval", type=int, default=10)
     parser.add_argument("--stall", type=float, default=40.0)
@@ -597,7 +807,12 @@ def parse():
     parser.add_argument("--out", default="build/tcp-soak/run")
     parser.add_argument("--profile", default="tcp-soak")
     parser.add_argument("--commit", default="unknown")
-    args = parser.parse_args()
+    return parser
+
+
+def parse(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.selftest:
         return args
     for name in ("image", "qemu", "code", "vars", "out"):
@@ -610,6 +825,12 @@ def main():
     args = parse()
     if args.selftest:
         return selftest()
+    if args.accel == "kvm" and not kvm_usable():
+        print(
+            "tcp-soak-driver: --accel kvm requested but /dev/kvm is not readable/writable",
+            file=sys.stderr,
+        )
+        return 2
     return Driver(args).run()
 
 

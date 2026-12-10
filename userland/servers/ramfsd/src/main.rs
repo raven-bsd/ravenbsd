@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod fifo;
 mod handler;
 
 #[cfg(target_os = "none")]
@@ -80,7 +81,14 @@ mod program {
         };
         log_started("ramfsd");
         let trace = args.env_get("RAMFSD_TRACE").is_some();
-        let mut handler = RamfsHandler::with_trace_root_mode(now_seconds, trace, config.root_mode);
+        let fifo = match crate::fifo::RealFifo::new() {
+            Ok(fifo) => fifo,
+            Err(error) => {
+                raven_rt::eprintln!("ramfsd: fifo: {}", error.description());
+                return 1;
+            }
+        };
+        let mut handler = RamfsHandler::with_backend(now_seconds, trace, config.root_mode, fifo);
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;
@@ -91,6 +99,7 @@ mod program {
                 handler.expect_open(packet.packet.file_id, path);
             }
             let _ = server.dispatch(packet, &mut handler);
+            handler.close_pending();
         }
     }
 

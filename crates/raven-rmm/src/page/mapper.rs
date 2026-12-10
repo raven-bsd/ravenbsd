@@ -15,9 +15,82 @@
 //! only safe for tables owned by this mapper: a user address-space mapper must only unmap user
 //! addresses, because its kernel-half root entries are shared with the kernel root.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use crate::page::encoding::{Encoding, X86_64Encoding};
 use crate::page::{Entry, PageFlags, PageSize, PageTable};
 use crate::{FrameAllocator, MapError, PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_up};
+
+/// TLB publications issued by one mapper transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Publications {
+    /// Single-page invalidations.
+    pub pages: u64,
+    /// Range invalidations.
+    pub ranges: u64,
+}
+
+/// Result of one fresh-map transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreshMap {
+    /// Leaves installed.
+    pub leaves: u64,
+    /// TLB publications issued by this transaction.
+    pub publications: Publications,
+}
+
+/// Result of one range-removal transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnmapRange {
+    /// Leaves removed.
+    pub leaves: u64,
+    /// TLB publications issued by this transaction.
+    pub publications: Publications,
+}
+
+/// Mapping-operation counters collected since boot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MappingStats {
+    /// Leaves installed through a fresh-map transaction.
+    pub fresh_leaves: u64,
+    /// Leaves installed through the single-leaf [`Mapper::map`] path.
+    pub single_leaves: u64,
+    /// Live leaves whose protection was changed.
+    pub protected_leaves: u64,
+    /// Live leaves removed by [`Mapper::unmap`].
+    pub removed_leaves: u64,
+    /// Single-page invalidations issued by the mapper.
+    pub page_invalidations: u64,
+    /// Range invalidations issued by fresh-map transactions.
+    pub range_invalidations: u64,
+}
+
+static FRESH_LEAVES: AtomicU64 = AtomicU64::new(0);
+static SINGLE_LEAVES: AtomicU64 = AtomicU64::new(0);
+static PROTECTED_LEAVES: AtomicU64 = AtomicU64::new(0);
+static REMOVED_LEAVES: AtomicU64 = AtomicU64::new(0);
+static PAGE_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+static RANGE_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Snapshot the mapping counters.
+pub fn mapping_stats() -> MappingStats {
+    MappingStats {
+        fresh_leaves: FRESH_LEAVES.load(Ordering::Relaxed),
+        single_leaves: SINGLE_LEAVES.load(Ordering::Relaxed),
+        protected_leaves: PROTECTED_LEAVES.load(Ordering::Relaxed),
+        removed_leaves: REMOVED_LEAVES.load(Ordering::Relaxed),
+        page_invalidations: PAGE_INVALIDATIONS.load(Ordering::Relaxed),
+        range_invalidations: RANGE_INVALIDATIONS.load(Ordering::Relaxed),
+    }
+}
+
+fn count(counter: &AtomicU64) {
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+fn count_add(counter: &AtomicU64, value: u64) {
+    counter.fetch_add(value, Ordering::Relaxed);
+}
 
 /// A page-table mapper over a caller-provided root table.
 pub struct Mapper<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding = X86_64Encoding>
@@ -85,7 +158,29 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
     }
 
     /// Map one page.
+    ///
+    /// The translation is published with one invalidation sequence for this page. A fresh range
+    /// should use [`Mapper::map_fresh_range`] or [`Mapper::map_fresh_pages`] instead, so a batch
+    /// pays one range invalidation rather than one per leaf.
     pub fn map(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+    ) -> Result<(), MapError> {
+        self.map_unflushed(virt, phys, flags, size)?;
+        count(&SINGLE_LEAVES);
+        count(&PAGE_INVALIDATIONS);
+        self.tlb.flush(virt);
+        Ok(())
+    }
+
+    /// Install one leaf without publishing it.
+    ///
+    /// The caller must publish the translation before it can be observed, or remove the installed
+    /// leaves before returning.
+    fn map_unflushed(
         &mut self,
         virt: VirtAddr,
         phys: PhysAddr,
@@ -205,12 +300,20 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                 return Err(MapError::OutOfFrames);
             }
         }
-        self.tlb.flush(virt);
         Ok(())
     }
 
     /// Unmap the page at `virt` and return its physical base.
     pub fn unmap(&mut self, virt: VirtAddr) -> Result<PhysAddr, MapError> {
+        let phys = self.unmap_unflushed(virt)?;
+        count(&REMOVED_LEAVES);
+        count(&PAGE_INVALIDATIONS);
+        self.tlb.flush(virt);
+        Ok(phys)
+    }
+
+    /// Remove one leaf and prune empty tables without publishing the removal.
+    fn unmap_unflushed(&mut self, virt: VirtAddr) -> Result<PhysAddr, MapError> {
         let (table, index, entry, _size) = self.locate(virt).ok_or(MapError::NotMapped)?;
         if !E::is_present(entry.raw()) {
             return Err(MapError::NotMapped);
@@ -219,9 +322,58 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !table.set_entry(self.memory, index, Entry::from_raw(0)) {
             return Err(MapError::NotMapped);
         }
-        self.tlb.flush(virt);
-        self.prune(PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8), virt);
+        self.prune_unflushed(PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8), virt);
         Ok(phys)
+    }
+
+    /// Remove `len` bytes of 4 KiB leaves and publish the removal once.
+    ///
+    /// `virt` must be page aligned and every page in the range must be mapped. The leaves are
+    /// removed first and the removed prefix is published with one [`TlbFlusher::flush_range`]
+    /// call, matching DragonFly `pmap_inval_bulk_flush` accumulating a range before one targeted
+    /// invalidation. A missing leaf still publishes the prefix removed before the error, so a
+    /// caller that keeps the frames never leaves a stale translation behind.
+    /// Returns the number of leaves removed.
+    pub fn unmap_range(&mut self, virt: VirtAddr, len: u64) -> Result<UnmapRange, MapError> {
+        if len == 0 {
+            return Ok(UnmapRange::default());
+        }
+        if !virt.data().is_multiple_of(crate::PAGE_SIZE) {
+            return Err(MapError::Misaligned);
+        }
+        let len = page_align_up(len).ok_or(MapError::NotCanonical)?;
+        let end = virt.data().checked_add(len).ok_or(MapError::NotCanonical)?;
+        if !E::is_canonical(virt.data()) || !E::is_canonical(end - 1) {
+            return Err(MapError::NotCanonical);
+        }
+
+        let mut removed = 0u64;
+        let mut result = Ok(());
+        let mut address = virt.data();
+        while address < end {
+            let Some(page) = VirtAddr::new_raw(address) else {
+                result = Err(MapError::NotCanonical);
+                break;
+            };
+            if let Err(error) = self.unmap_unflushed(page) {
+                result = Err(error);
+                break;
+            }
+            removed = removed.saturating_add(crate::PAGE_SIZE);
+            address = address.saturating_add(crate::PAGE_SIZE);
+        }
+        if removed > 0 {
+            count_add(&REMOVED_LEAVES, removed / crate::PAGE_SIZE);
+            count(&RANGE_INVALIDATIONS);
+            self.tlb.flush_range(virt, removed);
+        }
+        result.map(|()| UnmapRange {
+            leaves: removed / crate::PAGE_SIZE,
+            publications: Publications {
+                pages: 0,
+                ranges: 1,
+            },
+        })
     }
 
     /// Translate `virt` to its physical page base, flags and page size.
@@ -253,6 +405,8 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !table.set_entry(self.memory, index, updated) {
             return Err(MapError::NotMapped);
         }
+        count(&PROTECTED_LEAVES);
+        count(&PAGE_INVALIDATIONS);
         self.tlb.flush(virt);
         Ok(())
     }
@@ -310,6 +464,185 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             remaining -= step;
         }
         Ok(())
+    }
+
+    /// Map `len` bytes of fresh, previously unmapped leaves and publish them once.
+    ///
+    /// Prefers 2 MiB leaves exactly as [`Mapper::map_range`] does. The batch is for a range that
+    /// is known to be unmapped: a live mapping at any leaf fails with [`MapError::AlreadyMapped`],
+    /// and every leaf installed so far is removed again before the error is returned. The leaf
+    /// writes are published with one [`TlbFlusher::flush_range`] call, matching FreeBSD
+    /// `pmap_enter` (store the fresh entry, then one `dsb(ishst)`) rather than one invalidation
+    /// sequence per leaf. Returns the number of leaves installed.
+    pub fn map_fresh_range(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        len: u64,
+        flags: PageFlags,
+    ) -> Result<u64, MapError> {
+        if flags.is_write_execute() {
+            return Err(MapError::WriteExecute);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        let len = page_align_up(len).ok_or(MapError::NotCanonical)?;
+        let end = virt.data().checked_add(len).ok_or(MapError::NotCanonical)?;
+        if !E::is_canonical(virt.data()) || !E::is_canonical(end - 1) {
+            return Err(MapError::NotCanonical);
+        }
+        let phys_end = phys.0.checked_add(len).ok_or(MapError::NotCanonical)?;
+        if phys_end > E::PHYS_ADDR_MASK.saturating_add(1) {
+            return Err(MapError::NotCanonical);
+        }
+
+        let mut current_virt = virt.data();
+        let mut current_phys = phys.0;
+        let mut remaining = len;
+        let mut installed = 0u64;
+        let mut leaves = 0u64;
+        while remaining > 0 {
+            let size = if remaining >= PageSize::Size2M.bytes()
+                && current_virt.is_multiple_of(PageSize::Size2M.bytes())
+                && current_phys.is_multiple_of(PageSize::Size2M.bytes())
+            {
+                PageSize::Size2M
+            } else {
+                PageSize::Size4K
+            };
+            let step = size.bytes().min(remaining);
+            if step < size.bytes() {
+                self.rollback_fresh(virt, installed);
+                return Err(MapError::Misaligned);
+            }
+            let Some(page) = VirtAddr::new_raw(current_virt) else {
+                self.rollback_fresh(virt, installed);
+                return Err(MapError::NotCanonical);
+            };
+            if let Err(error) = self.map_unflushed(page, PhysAddr(current_phys), flags, size) {
+                self.rollback_fresh(virt, installed);
+                return Err(error);
+            }
+            installed = installed.saturating_add(step);
+            leaves = leaves.saturating_add(1);
+            let Some(next_virt) = current_virt.checked_add(step) else {
+                self.rollback_fresh(virt, installed);
+                return Err(MapError::NotCanonical);
+            };
+            let Some(next_phys) = current_phys.checked_add(step) else {
+                self.rollback_fresh(virt, installed);
+                return Err(MapError::NotCanonical);
+            };
+            current_virt = next_virt;
+            current_phys = next_phys;
+            remaining -= step;
+        }
+        count_add(&FRESH_LEAVES, leaves);
+        count(&RANGE_INVALIDATIONS);
+        self.tlb.flush_range(virt, installed);
+        Ok(leaves)
+    }
+
+    /// Map a list of non-contiguous 4 KiB frames at consecutive virtual pages and publish once.
+    ///
+    /// This is the heap form of [`Mapper::map_fresh_range`]: the frame allocator hands out
+    /// arbitrary frames, so the physical addresses cannot be expressed as one linear range.
+    /// Every page must be unmapped before the call; on any failure the leaves installed by this
+    /// call are removed and the error is returned. Returns the number of leaves installed.
+    pub fn map_fresh_pages(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+    ) -> Result<u64, MapError> {
+        self.map_fresh_pages_counted(virt, frames, flags)
+            .map(|mapped| mapped.leaves)
+    }
+
+    /// Map a list of non-contiguous 4 KiB frames and report the TLB publications it issued.
+    ///
+    /// This is the observable form of [`Mapper::map_fresh_pages`]: a caller that measures a
+    /// single transaction gets its own leaf and publication counts, not a process-wide delta
+    /// that other CPUs can change at the same time.
+    pub fn map_fresh_pages_counted(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+    ) -> Result<FreshMap, MapError> {
+        if flags.is_write_execute() {
+            return Err(MapError::WriteExecute);
+        }
+        if frames.is_empty() {
+            return Ok(FreshMap {
+                leaves: 0,
+                publications: Publications::default(),
+            });
+        }
+        if flags.is_user() && !E::is_user_half(virt.data()) {
+            return Err(MapError::UserKernelSplit);
+        }
+        let len = (frames.len() as u64)
+            .checked_mul(crate::PAGE_SIZE)
+            .ok_or(MapError::NotCanonical)?;
+        let end = virt.data().checked_add(len).ok_or(MapError::NotCanonical)?;
+        if !E::is_canonical(virt.data()) || !E::is_canonical(end - 1) {
+            return Err(MapError::NotCanonical);
+        }
+        if !virt.data().is_multiple_of(crate::PAGE_SIZE) {
+            return Err(MapError::Misaligned);
+        }
+        for frame in frames {
+            if frame.0 > E::PHYS_ADDR_MASK || !frame.0.is_multiple_of(crate::PAGE_SIZE) {
+                return Err(MapError::NotCanonical);
+            }
+        }
+
+        let mut installed = 0u64;
+        for frame in frames {
+            let Some(address) = virt.data().checked_add(installed) else {
+                self.rollback_fresh(virt, installed);
+                return Err(MapError::NotCanonical);
+            };
+            let Some(page) = VirtAddr::new_raw(address) else {
+                self.rollback_fresh(virt, installed);
+                return Err(MapError::NotCanonical);
+            };
+            if let Err(error) = self.map_unflushed(page, *frame, flags, PageSize::Size4K) {
+                self.rollback_fresh(virt, installed);
+                return Err(error);
+            }
+            installed = installed.saturating_add(crate::PAGE_SIZE);
+        }
+        let leaves = frames.len() as u64;
+        count_add(&FRESH_LEAVES, leaves);
+        count(&RANGE_INVALIDATIONS);
+        self.tlb.flush_range(virt, installed);
+        Ok(FreshMap {
+            leaves,
+            publications: Publications {
+                pages: 0,
+                ranges: 1,
+            },
+        })
+    }
+
+    /// Remove the leaves installed by a fresh transaction and publish the rollback.
+    fn rollback_fresh(&mut self, start: VirtAddr, len: u64) {
+        if len == 0 {
+            return;
+        }
+        let end = start.data().saturating_add(len);
+        let mut address = start.data();
+        while address < end {
+            if let Some(virt) = VirtAddr::new_raw(address) {
+                let _ = self.unmap_unflushed(virt);
+            }
+            address = address.saturating_add(crate::PAGE_SIZE);
+        }
+        count(&RANGE_INVALIDATIONS);
+        self.tlb.flush_range(start, len);
     }
 
     /// Create a new address space whose upper root half is copied from `copy_kernel_half_from`.
@@ -378,7 +711,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
     }
 
-    fn prune(&mut self, table: PageTable, virt: VirtAddr) {
+    fn prune_unflushed(&mut self, table: PageTable, virt: VirtAddr) {
         if table.level() == 0 {
             return;
         }
@@ -390,10 +723,9 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             return;
         }
         let child = PageTable::new(entry.address(), table.level() - 1);
-        self.prune(child, virt);
+        self.prune_unflushed(child, virt);
         if child.is_empty(self.memory) && table.set_entry(self.memory, index, Entry::from_raw(0)) {
             self.allocator.free(child.phys());
-            self.tlb.flush(virt);
         }
     }
 
@@ -432,6 +764,10 @@ fn page_size_for_level(level: u8) -> PageSize {
         _ => PageSize::Size1G,
     }
 }
+
+#[cfg(test)]
+#[path = "mapper_ut.rs"]
+mod tests;
 
 const _: () = {
     assert!(crate::arch::x86_64::PAGE_SHIFT == 12);

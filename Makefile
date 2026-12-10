@@ -21,6 +21,10 @@ TCP_SOAK_INTERVAL ?= 10
 BASE ?= origin/master
 HELP_SCRIPT ?= scripts/make-help.sh
 HELP_MANIFEST ?= scripts/help.txt
+SPACE_MIN_GB ?= 20
+PRUNE_APPLY ?= 0
+PRUNE_DAYS ?= 14
+PRUNE_DEPS ?= 0
 
 export VERBOSE
 
@@ -32,8 +36,8 @@ XTASK = cargo run -q -p xtask --
 
 .DEFAULT_GOAL := help
 .PHONY: help help-xtask setup doctor check check-full check-full-if-needed guard kernel loader brush dev release image run test world provenance \
-	posix-gaps posix-check toolchain clean distclean check-fast check-build ufs-selftest qemu-ufs soak-smoke soak-24h \
-	tcp-soak-smoke tcp-soak-24h info
+	posix-gaps posix-check toolchain toolchain-dist toolchain-dist-test clean distclean check-fast check-build ufs-selftest qemu-ufs soak-smoke soak-24h \
+	tcp-soak-smoke tcp-soak-24h info space prune rc1-image
 
 help:
 	@sh $(HELP_SCRIPT) "RavenBSD" "$(HELP_MANIFEST)"
@@ -83,6 +87,10 @@ release-gate:
 soak-24h:
 	@sh scripts/soak.sh --duration 86400 --interval 30 --profile $(SOAK_PROFILE)
 
+# K600-132: build the RC1 extended UFS image from the green guest smoke rows.
+rc1-image:
+	@sh scripts/rc1-image.sh --stage
+
 check-full-if-needed:
 	@changed=$$(git diff --name-only $(BASE)...HEAD -- \
 		libc/ravenlibc/crates/raven-libc-malloc); \
@@ -111,7 +119,12 @@ dev:
 release:
 	@sh scripts/build.sh release $(ARCH)
 
+# Release, image and CI-style builds do not use incremental state; leaving it on only grows
+# target/ by tens of gigabytes. Developer builds keep incremental enabled.
+image release world release-gate check-build: export CARGO_INCREMENTAL=0
+
 image:
+	@sh scripts/space-guard.sh $(SPACE_MIN_GB)
 	@$(XTASK) image --arch $(ARCH) --platform $(PLATFORM) --profile $(PROFILE)
 
 # K176: QEMU UFS-root preflight (ESP bootstrap + a real UFS2 root disk).
@@ -147,6 +160,13 @@ provenance:
 info:
 	@sh scripts/info.sh
 
+# Disk use and safe build-cache pruning. `prune` is dry-run until PRUNE_APPLY=1.
+space:
+	@sh scripts/space.sh
+
+prune:
+	@sh scripts/prune.sh $(if $(filter 1,$(PRUNE_APPLY)),--apply,) --days $(PRUNE_DAYS) $(if $(filter 1,$(PRUNE_DEPS)),--deps,)
+
 posix-gaps:
 	@$(XTASK) posix-gaps
 
@@ -157,6 +177,12 @@ TOOLCHAIN_STAGE ?= 1
 
 toolchain:
 	@TOOLCHAIN_STAGE=$(TOOLCHAIN_STAGE) sh toolchain/build.sh
+
+toolchain-dist:
+	sh toolchain/dist.sh
+
+toolchain-dist-test:
+	sh toolchain/test-dist.sh
 
 clean:
 	@echo "removing build output"

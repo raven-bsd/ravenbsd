@@ -27,6 +27,14 @@
 #ifndef	_SYS_TYPES_H
 #define	_SYS_TYPES_H
 #include <sys/cdefs.h>
+
+/* RavenBSD: FreeBSD sys/_types.h defines the internal integer the
+ * <sys/cdefs.h> __DEQUALIFY/__containerof macros cast through (K600-56). */
+#ifndef _SYS_TYPES___UINTPTR_T_DEFINED
+#define _SYS_TYPES___UINTPTR_T_DEFINED
+typedef __UINTPTR_TYPE__ __uintptr_t;
+#endif
+
 __BEGIN_DECLS
 
 #define __NEED_ino_t
@@ -36,6 +44,7 @@ __BEGIN_DECLS
 #define __NEED_mode_t
 #define __NEED_nlink_t
 #define __NEED_off_t
+#define __NEED_off64_t
 #define __NEED_pid_t
 #define __NEED_size_t
 #define __NEED_ssize_t
@@ -64,8 +73,6 @@ __BEGIN_DECLS
 #define __NEED_pthread_cond_t
 #define __NEED_pthread_rwlock_t
 #define __NEED_pthread_barrier_t
-#define __NEED_pthread_spinlock_t
-#define __NEED_pthread_key_t
 #define __NEED_pthread_once_t
 #define __NEED_useconds_t
 
@@ -80,8 +87,19 @@ __BEGIN_DECLS
 #endif
 
 #include <bits/alltypes.h>
+#include <bits/pthread_types.h>
 
 #if __BSD_VISIBLE
+/*
+ * NetBSD sys/sys/syslimits.h (BSD-3-Clause): the maximum uid/gid values the
+ * BSD packages (opendoas) use. Raven uid_t/gid_t are the 32-bit BSD types.
+ */
+#ifndef UID_MAX
+#define UID_MAX 2147483647U
+#endif
+#ifndef GID_MAX
+#define GID_MAX 2147483647U
+#endif
 typedef unsigned char u_int8_t;
 typedef unsigned short u_int16_t;
 typedef unsigned u_int32_t;
@@ -89,6 +107,11 @@ typedef char *caddr_t;
 typedef unsigned char u_char;
 typedef unsigned short u_short, ushort;
 typedef unsigned u_int, uint;
+/*
+ * RavenBSD: the Solaris/illumos base type (sys/types.h) the libev port
+ * backend uses; the environment maps __SOLARIS_VISIBLE to __BSD_VISIBLE.
+ */
+typedef unsigned int uint_t;
 typedef unsigned long u_long, ulong;
 typedef long long quad_t;
 typedef unsigned long long u_quad_t;

@@ -1,0 +1,7 @@
+# RavLocale 1 LC_CTYPE en_US.UTF-8
+# SPDX-License-Identifier: BSD-3-Clause
+# Derived from the NetBSD share/locale/ctype/en_US.UTF-8.src codeset and multibyte width
+# (Unicode data file terms); see ../README.md.
+UTF-8
+4
+# EOF

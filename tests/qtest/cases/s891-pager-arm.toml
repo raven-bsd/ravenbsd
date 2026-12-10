@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S891 pager completion contract on aarch64: MEMOBJ_CREATE(PAGER) admission, an absent-page
+# fault supplied by the pager and retried, a store after a completed PageOut seen by the next
+# sync, a failed PageOut terminal and retryable, a sync joining an in-flight writeback with a
+# store during it staying dirty, a terminal PageIn failure that never enqueues again, a pager
+# death during PageOut reporting EIO, and teardown without a pager object or waiter leak.
+#
+# `-cpu max` supplies RNDR: the entropy policy refuses blocking GETRANDOM on the weak-jitter
+# default, and spawn needs the qualified AT_RANDOM seed for the server and fault clients.
+
+name = "s891-pager-arm"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/s891-pager-arm/build.sh"]
+initfs = "build/fixtures/s891-pager-arm/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1 s17-pagecheck"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s891: server ready$'
+
+[[expect]]
+regex = '^s891: admission ok page=4096$'
+
+[[expect]]
+regex = '^s891: clean map$'
+
+[[expect]]
+regex = '^s891: clean stored$'
+
+[[expect]]
+regex = '^s891: clean first sync$'
+
+[[expect]]
+regex = '^s891: clean restored$'
+
+[[expect]]
+regex = '^s891: clean second sync$'
+
+[[expect]]
+regex = '^s891: clean store observed pageout=2 word=0x5555666677778888 ok$'
+
+[[expect]]
+regex = '^s891: writeback retry pageout=2 ok=1 ok$'
+
+[[expect]]
+regex = '^s891: joined writeback pageout=2 first=0x9999aaaabbbbcccc last=0xabcdef0100000002 ok$'
+
+[[expect]]
+regex = '^s891: fault-client fault pager:fault$'
+
+[[expect]]
+regex = '^.*process: child command=.* pid=[0-9]+ ppid=[0-9]+ killed by page fault at 0x[0-9a-f]+ rip=0x[0-9a-f]+ sig_entry=0x[0-9a-f]+.*$'
+
+[[expect]]
+regex = '^s891: fault-client fault pager:fault$'
+
+[[expect]]
+regex = '^.*process: child command=.* pid=[0-9]+ ppid=[0-9]+ killed by page fault at 0x[0-9a-f]+ rip=0x[0-9a-f]+ sig_entry=0x[0-9a-f]+.*$'
+
+[[expect]]
+regex = '^s891: terminal pagein count=1 ok$'
+
+[[expect]]
+regex = '^s891: fault-client fault pager:dieout$'
+
+[[expect]]
+regex = '^s891: server pageout death$'
+
+[[expect]]
+regex = '^s891: fault-client first eio$'
+
+[[expect]]
+regex = '^s891: transport error eio$'
+
+[[expect]]
+regex = '^s891: transport error observed ok$'
+
+[[expect]]
+regex = '^s891: ok$'
+
+[[expect]]
+regex = '^s17: exit /init pager_objects=0$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s891: failed|unexpected value|false success'

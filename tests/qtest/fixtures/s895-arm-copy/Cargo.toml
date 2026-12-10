@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-s895-arm-copy"
+version = "0.1.0"
+description = "S895 aarch64 usercopy shape, fault and cost fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+# Standalone package: the qtest fixture is built directly, not as a root-workspace member.
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "raven-s895-arm-copy"
+path = "src/main.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-rt = { path = "../../../../userland/rt" }

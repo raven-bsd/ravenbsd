@@ -18,7 +18,7 @@ pub fn run() -> ! {
     loop {
         if super::need_resched() {
             let _guard = crate::sync::critical();
-            super::schedule_locked();
+            super::schedule_locked(super::SwitchReason::Involuntary);
         }
         #[cfg(target_arch = "x86_64")]
         crate::sched::smp::percpu::note_idle();

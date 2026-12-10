@@ -36,6 +36,10 @@ __BEGIN_DECLS
 
 #define __NEED_size_t
 #define __NEED_wchar_t
+#define __NEED_int32_t
+#define __NEED_uint32_t
+#define __NEED_dev_t
+#define __NEED_mode_t
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 #define __NEED_locale_t
 #endif
@@ -80,18 +84,39 @@ long strtol (const char *__restrict, char **__restrict, int);
 unsigned long strtoul (const char *__restrict, char **__restrict, int);
 long long strtoll (const char *__restrict, char **__restrict, int);
 unsigned long long strtoull (const char *__restrict, char **__restrict, int);
+/*
+ * libc++'s __bsd_locale_fallbacks.h includes <stdlib.h> (not <stdio.h>) and
+ * calls vasprintf; the declaration lives in <stdio.h>, so expose it here for
+ * C++ translation units that only see the fallback header.
+ */
+#if defined(__cplusplus)
+int vasprintf(char **, const char *, __builtin_va_list);
+#endif
+
+long long strtoq (const char *, char **, int);
+unsigned long long strtouq (const char *, char **, int);
+
+/* POSIX.1-2008 locale-specific conversions. They use locale_t, which the visibility
+ * block above requests only when the POSIX/XSI/BSD namespace is visible. */
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+float strtof_l (const char *__restrict, char **__restrict, locale_t);
+double strtod_l (const char *__restrict, char **__restrict, locale_t);
+long double strtold_l (const char *__restrict, char **__restrict, locale_t);
+long long strtoll_l (const char *__restrict, char **__restrict, int, locale_t);
+unsigned long long strtoull_l (const char *__restrict, char **__restrict, int, locale_t);
+#endif
 
 int rand (void);
 void srand (unsigned);
 
-void *malloc (size_t);
-void *calloc (size_t, size_t);
-void *realloc (void *, size_t);
-void *reallocarray (void *, size_t, size_t);
-void free (void *);
-void free_sized (void *, size_t);
-void free_aligned_sized (void *, size_t, size_t);
-void *aligned_alloc (size_t, size_t);
+void *malloc (size_t) __noexcept;
+void *calloc (size_t, size_t) __noexcept;
+void *realloc (void *, size_t) __noexcept;
+void *reallocarray (void *, size_t, size_t) __noexcept;
+void free (void *) __noexcept;
+void free_sized (void *, size_t) __noexcept;
+void free_aligned_sized (void *, size_t, size_t) __noexcept;
+void *aligned_alloc (size_t, size_t) __noexcept;
 
 _Noreturn void abort (void);
 int atexit (void (*) (void));
@@ -123,23 +148,47 @@ size_t mbstowcs (wchar_t *__restrict, const char *__restrict, size_t);
 size_t wcstombs (char *__restrict, const wchar_t *__restrict, size_t);
 
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
-int posix_memalign (void **, size_t, size_t);
+int posix_memalign (void **, size_t, size_t) __noexcept;
 int rand_r (unsigned *);
 char *realpath (const char *__restrict, char *__restrict);
+#if defined(_GNU_SOURCE) || __BSD_VISIBLE
+/* glibc spelling of realpath(path, NULL); exported by Raven libc and used by
+ * GNU packages that test for the function at configure time. */
+char *canonicalize_file_name (const char *);
+#endif
 int setenv (const char *, const char *, int);
 int unsetenv (const char *);
 int putenv (char *);
 int mkstemp (char *);
+int mkstemp64 (char *);
 char *mkdtemp (char *);
 int getsubopt (char **, char *const *, char **);
 #endif
 
 #if __XSI_VISIBLE || __BSD_VISIBLE
 extern char *suboptarg;
+/* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause) expose the legacy XSI name
+ * generator; binutils' libiberty builds against it. */
+char *mktemp (char *);
+int mkostemp (char *, int);
+int mkstemps (char *, int);
 void srandom (unsigned);
 char *initstate (unsigned, char *, size_t);
 char *setstate (char *);
 long random (void);
+struct random_data {
+	int32_t *fptr;
+	int32_t *rptr;
+	int32_t *state;
+	int rand_type;
+	int rand_deg;
+	int rand_sep;
+	int32_t *end_ptr;
+};
+int random_r (struct random_data *, int32_t *);
+int srandom_r (unsigned, struct random_data *);
+int initstate_r (unsigned, char *, size_t, struct random_data *);
+int setstate_r (char *, struct random_data *);
 long a64l (const char *);
 char *l64a (long);
 double drand48 (void);
@@ -160,12 +209,59 @@ void qsort_r (void *, size_t, size_t,
 #endif
 
 #if __BSD_VISIBLE
+/* The GNU/Clang builtin keeps alloca usable in a C99 build without a declaration. */
+#if defined(__GNUC__) && __GNUC__ >= 2
+#undef alloca
+#define alloca(sz) __builtin_alloca(sz)
+#endif
+#endif
+
+#if __BSD_VISIBLE || defined(_GNU_SOURCE)
+int getloadavg (double [], int);
+#endif
+
+#if __BSD_VISIBLE
 int heapsort (void *, size_t, size_t,
 	int (*)(const void *, const void *));
 int mergesort (void *, size_t, size_t,
 	int (*)(const void *, const void *));
 int getenv_r (const char *, char *, size_t);
 int clearenv (void);
+/* FreeBSD/NetBSD <stdlib.h> (BSD-3-Clause): `getprogname` reads the
+ * program-name store; the runtime symbol is already in libc.a. */
+const char *getprogname (void);
+/* FreeBSD <stdlib.h>: `rpmatch` matches the reply against the active
+ * LC_MESSAGES YESEXPR/NOEXPR and returns 1, 0 or -1. */
+int rpmatch (const char *);
+/* FreeBSD <stdlib.h>: the historical name of `mktemp`. */
+char *_mktemp (char *);
+/* OpenBSD <stdlib.h>: make rand() reproducible from the seed. */
+void srand_deterministic (unsigned);
+void setprogname (const char *);
+/* FreeBSD <stdlib.h> (BSD-3-Clause): the device-name lookups sudo's tty
+ * helper uses; the symbols are already in libc.a. */
+char *devname (dev_t, mode_t);
+char *devname_r (dev_t, mode_t, char *, int);
+char *fdevname (int);
+char *fdevname_r (int, char *, int);
+/* FreeBSD/OpenBSD <stdlib.h> (BSD-3-Clause): reallocate and zero the new
+ * part; the symbol is already in libc.a (K621). */
+void *recallocarray (void *, size_t, size_t, size_t);
+/* FreeBSD/OpenBSD <stdlib.h> (BSD-3-Clause): reallocate and zero the new
+ * part; the symbol is already in libc.a (K621). */
+/* The exported `arc4random_buf` entry point (libressl uses it directly). */
+void arc4random_buf (void *, size_t);
+uint32_t arc4random (void);
+void arc4random_stir (void);
+/* OpenBSD/FreeBSD <stdlib.h> (BSD-3-Clause): the modulo-bias-free uniform
+ * helper and the guaranteed wipe used by openssh, openntpd and opensmtpd.
+ * OpenBSD's `__bounded__` annotation is dropped here because clang deletes
+ * that cdefs macro. */
+uint32_t arc4random_uniform (uint32_t);
+void freezero (void *, size_t);
+/* OpenBSD <stdlib.h> (ISC): allocate outside the cached/normal pool. The
+ * backend without a concealed pool maps this to the same allocation path. */
+void *malloc_conceal (size_t);
 #endif
 
 /*
@@ -185,10 +281,31 @@ int ecvt_r (double, int, int *, int *, char *, size_t);
 int fcvt_r (double, int, int *, int *, char *, size_t);
 #endif
 
-/* Itanium C++ ABI (Z02); the function pointers are opaque words in the shell. */
-int __cxa_atexit (void (*) (void *), void *, void *);
+/*
+ * Itanium C++ ABI (Z02); the function pointers are opaque words in the shell.
+ *
+ * GCC 14.2 libstdc++-v3/libsupc++/cxxabi.h:129/131 declares __cxa_atexit with
+ * _GLIBCXX_NOTHROW, which is noexcept since C++11 and throw() before it. A C++ translation
+ * unit that includes both headers must compile, and a redeclaration with a different
+ * exception specification is ill-formed, so this declaration carries the same specification
+ * in both languages. __cxa_finalize keeps the C++ ABI header's plain declaration
+ * (cxxabi.h:135); clang++ rejects noexcept here once cxxabi.h follows.
+ */
+#if defined(__cplusplus)
+#  if __cplusplus >= 201103L
+#    define __RAVEN_CXA_NOTHROW noexcept
+#  else
+#    define __RAVEN_CXA_NOTHROW throw()
+#  endif
+#else
+#  define __RAVEN_CXA_NOTHROW __attribute__((__nothrow__))
+#endif
+
+int __cxa_atexit (void (*) (void *), void *, void *) __RAVEN_CXA_NOTHROW;
 void __cxa_finalize (void *);
-int __cxa_thread_atexit_impl (void (*) (void *), void *, void *);
+int __cxa_thread_atexit_impl (void (*) (void *), void *, void *) __RAVEN_CXA_NOTHROW;
+
+#undef __RAVEN_CXA_NOTHROW
 
 #if __XSI_VISIBLE
 int grantpt (int);

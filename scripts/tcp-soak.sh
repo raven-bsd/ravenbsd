@@ -10,9 +10,19 @@
 # and the summary are preserved under build/tcp-soak/run-<stamp>/.
 #
 # `--check` is the fast script-level proof: it validates the host tools/firmware and
-# runs the driver's injected-stall selftest. It never boots QEMU and never claims a
-# 24 h pass. The owner's 24 h command is `timeout 90000 make tcp-soak-24h`
-# (86400 s workload + 3600 s margin).
+# runs the driver's injected-stall and selector selftests. It never boots QEMU and
+# never claims a 24 h pass.
+#
+# B800 release smoke matrix (x86_64, 600 s workload each):
+#   timeout 1200 sh scripts/tcp-soak.sh --accel kvm --smp 1 --duration 600 --interval 5
+#   timeout 1200 sh scripts/tcp-soak.sh --accel kvm --smp 2 --duration 600 --interval 5
+#   timeout 1200 sh scripts/tcp-soak.sh --accel kvm --smp 4 --duration 600 --interval 5
+#   timeout 1800 sh scripts/tcp-soak.sh --accel tcg --smp 4 --duration 600 --interval 5
+#
+# The owner's 24 h command is `timeout 90000 make tcp-soak-24h` (86400 s workload +
+# 3600 s margin). The per-cell equivalent with a hashed evidence manifest is:
+#   timeout 90000 sh scripts/tcp-soak-evidence.sh --run --accel kvm --smp 4 \
+#       --duration 86400 --interval 30 --stall 300
 
 set -eu
 
@@ -24,13 +34,16 @@ interval=10
 stall=
 port=7000
 profile=tcp-soak
-image=build/tcp-soak/image.img
+arch=x86_64
+smp=4
+accel=auto
+image=
 out_root=build/tcp-soak
 build=0
 check=0
-qemu=${TCP_SOAK_QEMU:-qemu-system-x86_64}
-code=${RAVEN_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
-vars=${RAVEN_OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+qemu=${TCP_SOAK_QEMU:-}
+code=
+vars=
 
 usage() {
     cat <<'EOF'
@@ -41,14 +54,20 @@ usage: sh scripts/tcp-soak.sh [options]
   --stall S        missing-cycle-done stall threshold (default max(30, interval*4))
   --port P         guest echo port (default 7000)
   --profile NAME   image profile (default tcp-soak)
-  --image PATH     case-specific image (default build/tcp-soak/image.img)
+  --arch A         x86_64 or aarch64 (default x86_64)
+  --smp N          guest CPUs: 1, 2 or 4 (default 4)
+  --accel A        kvm, tcg or auto (default auto: KVM when /dev/kvm is usable)
+  --image PATH     case-specific image (default build/tcp-soak/image-<arch>.img)
   --build          rebuild the tcp-soak image
   --out DIR        log root (default build/tcp-soak)
-  --check          validate tools/firmware and run the injected-stall selftest; no QEMU
+  --check          validate tools/firmware and run the driver selftests; no QEMU
   -h, --help       show this help
 
 The --check path is the only one used by script-level selftests. A real run builds the
-image unless it already exists; the image is built from the clean checkout at HEAD.
+matching <arch> image unless it already exists; the image is built from the clean
+checkout at HEAD. Each cell runs a real guest echo workload and fails on a workload
+error, boot timeout, QEMU exit or missing cycle-done heartbeat; a stall is a failure,
+never a retry.
 EOF
 }
 
@@ -64,6 +83,9 @@ while [ "$#" -gt 0 ]; do
         --stall) [ "$#" -ge 2 ] || die "--stall needs a value"; stall=$2; shift 2 ;;
         --port) [ "$#" -ge 2 ] || die "--port needs a value"; port=$2; shift 2 ;;
         --profile) [ "$#" -ge 2 ] || die "--profile needs a value"; profile=$2; shift 2 ;;
+        --arch) [ "$#" -ge 2 ] || die "--arch needs a value"; arch=$2; shift 2 ;;
+        --smp) [ "$#" -ge 2 ] || die "--smp needs a value"; smp=$2; shift 2 ;;
+        --accel) [ "$#" -ge 2 ] || die "--accel needs a value"; accel=$2; shift 2 ;;
         --image) [ "$#" -ge 2 ] || die "--image needs a value"; image=$2; shift 2 ;;
         --build) build=1; shift ;;
         --out) [ "$#" -ge 2 ] || die "--out needs a value"; out_root=$2; shift 2 ;;
@@ -86,20 +108,55 @@ fi
 case $stall in ''|*[!0-9]*) die "stall must be a positive integer: $stall" ;; esac
 [ "$stall" -gt 0 ] || die "stall must be positive"
 
+case $arch in
+    x86_64|aarch64) ;;
+    *) die "arch must be x86_64 or aarch64: $arch" ;;
+esac
+case $smp in
+    1|2|4) ;;
+    *) die "smp must be 1, 2 or 4: $smp" ;;
+esac
+case $accel in
+    auto|kvm|tcg) ;;
+    *) die "accel must be kvm, tcg or auto: $accel" ;;
+esac
+
+[ -n "$qemu" ] || qemu=qemu-system-$arch
+if [ "$arch" = aarch64 ]; then
+    [ -n "$code" ] || code=${RAVEN_AAVMF_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}
+    [ -n "$vars" ] || vars=${RAVEN_AAVMF_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}
+else
+    [ -n "$code" ] || code=${RAVEN_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
+    [ -n "$vars" ] || vars=${RAVEN_OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+fi
+[ -n "$image" ] || image=build/tcp-soak/image-$arch.img
+
+resolved_accel=$accel
+if [ "$accel" = auto ]; then
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+        resolved_accel=kvm
+    else
+        resolved_accel=tcg
+    fi
+fi
+if [ "$resolved_accel" = kvm ] && { [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; }; then
+    die "accel kvm requested but /dev/kvm is not readable/writable"
+fi
+
 driver=$root/scripts/tcp-soak-driver.py
 
 check_tools() {
     command -v python3 >/dev/null 2>&1 || die "python3 not found"
     command -v "$qemu" >/dev/null 2>&1 || die "$qemu not found"
     command -v timeout >/dev/null 2>&1 || die "timeout not found"
-    [ -f "$code" ] || die "OVMF code not found: $code"
-    [ -f "$vars" ] || die "OVMF vars not found: $vars"
-    python3 "$driver" --selftest || die "injected-stall selftest failed"
+    [ -f "$code" ] || die "$arch firmware code not found: $code"
+    [ -f "$vars" ] || die "$arch firmware vars not found: $vars"
+    python3 "$driver" --selftest || die "driver selftest failed"
 }
 
 if [ "$check" -eq 1 ]; then
     check_tools
-    echo "tcp-soak: check PASS (tools, firmware, injected stall detected)"
+    echo "tcp-soak: check PASS (tools, firmware, stall and selector selftests, $arch $resolved_accel -smp $smp)"
     exit 0
 fi
 
@@ -110,21 +167,24 @@ if [ "$build" -eq 1 ] || [ ! -f "$image" ]; then
         die "worktree is dirty; commit the tcp-soak harness before building the image"
     fi
     mkdir -p "$out_root"
-    echo "tcp-soak: building the $profile image (this is the first-run cost)"
-    RAVEN_USER_RELEASE=1 cargo xtask image --arch x86_64 --profile "$profile" --output "$image"
+    echo "tcp-soak: building the $profile $arch image (this is the first-run cost)"
+    RAVEN_USER_RELEASE=1 cargo xtask image --arch "$arch" --profile "$profile" --output "$image"
 fi
 
 [ -f "$image" ] || die "image not found: $image"
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-run=$out_root/run-$stamp
+run=$out_root/run-$stamp-$arch-$resolved_accel-smp$smp
 mkdir -p "$run"
 commit=$(git rev-parse HEAD)
-echo "tcp-soak: run=$run image=$image profile=$profile duration=${duration}s interval=${interval}s stall=${stall}s port=${port} commit=$commit"
+echo "tcp-soak: run=$run image=$image profile=$profile arch=$arch smp=$smp accel=$resolved_accel duration=${duration}s interval=${interval}s stall=${stall}s port=${port} commit=$commit"
 
 if python3 "$driver" \
     --image "$image" \
     --qemu "$qemu" \
+    --arch "$arch" \
+    --smp "$smp" \
+    --accel "$accel" \
     --code "$code" \
     --vars "$vars" \
     --duration "$duration" \

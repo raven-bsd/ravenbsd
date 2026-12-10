@@ -39,6 +39,13 @@ pub(crate) struct Initfs {
     /// service; additive across `extends`/fragments like `release`.
     #[serde(default)]
     pub(crate) dynamic: bool,
+    /// Explicitly override the inherited [`Self::dynamic`] flag.
+    ///
+    /// [`Self::dynamic`] is additive (`|=`) so a parent or sibling fragment cannot be disabled
+    /// from a child by setting `dynamic = false`. A profile that must force the static userland
+    /// sets this field; the last explicit value wins over the additive flag.
+    #[serde(default)]
+    pub(crate) dynamic_override: Option<bool>,
 }
 
 /// Image build options for the kernel and loader.
@@ -60,6 +67,15 @@ pub(crate) struct Image {
 pub(crate) struct Program {
     pub(crate) package: String,
     pub(crate) path: String,
+    /// Installed file mode, permission and set-id bits included (`0o4755` for `su`).
+    ///
+    /// Defaults to `0o755`, so every existing program entry keeps its installed mode.
+    #[serde(default = "default_program_mode")]
+    pub(crate) mode: u32,
+}
+
+const fn default_program_mode() -> u32 {
+    0o755
 }
 
 /// One repository file copied into the initial filesystem.
@@ -194,7 +210,10 @@ struct EntrySet {
 impl EntrySet {
     fn from_profile(profile: Profile, source: String) -> Self {
         let release = profile.initfs.release;
-        let dynamic = profile.initfs.dynamic;
+        let dynamic = profile
+            .initfs
+            .dynamic_override
+            .unwrap_or(profile.initfs.dynamic);
         let image_release = profile.image.release;
         let mut entries = Self {
             release,
@@ -216,6 +235,9 @@ impl EntrySet {
     fn add(&mut self, initfs: Initfs, source: String) -> Result<()> {
         self.release |= initfs.release;
         self.dynamic |= initfs.dynamic;
+        if let Some(dynamic) = initfs.dynamic_override {
+            self.dynamic = dynamic;
+        }
         for program in initfs.programs {
             if program.package.is_empty() {
                 bail!("{source}: initfs program has an empty package");
@@ -280,6 +302,7 @@ impl EntrySet {
             files: self.files,
             release: self.release,
             dynamic: self.dynamic,
+            dynamic_override: None,
         }
     }
 }

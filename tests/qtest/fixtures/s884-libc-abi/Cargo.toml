@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Standalone S884 ABI probe. It links the vendored target `libc` so the assertions
+# run against the same declarations the Rust userland is built with.
+
+[workspace]
+
+[package]
+name = "raven-s884-libc-abi"
+version = "0.1.0"
+description = "S884 C/Rust ABI probe for the RavenBSD target libc."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "raven-s884-libc-abi"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+libc = { path = "../../../../toolchain/vendor/libc" }

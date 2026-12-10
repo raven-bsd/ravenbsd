@@ -843,6 +843,14 @@ impl raven_libc_personality_bsd::seams::SrcOps for RealSrc {
     ) -> Result<(), raven_libc_personality_bsd::seams::Errno> {
         raven_libc_sys::sys::event_signal(handle, value).map_err(sys_error)
     }
+
+    fn close_source(
+        &mut self,
+        handle: raven_libc_personality_bsd::seams::Handle,
+    ) -> Result<(), raven_libc_personality_bsd::seams::Errno> {
+        use raven_libc_platform::SysBackend;
+        platform().backend().handle_close(handle).map_err(sys_error)
+    }
 }
 
 /// The BSD system-information source.
@@ -972,7 +980,8 @@ pub(crate) static TITLE_CACHE: Global<raven_libc_personality_bsd::setproctitle::
 
 /// The retained auxv values this branch can answer (`AT_PHDR`, `AT_PHENT`, `AT_PHNUM`,
 /// `AT_PAGESZ`, `AT_CLKTCK`, `AT_RANDOM`, `AT_SECURE`). The loader publishes the program-header
-/// values (`PG-50`); C61's start retains them for `getauxval`.
+/// values (`PG-50`); C61's start retains them for `getauxval`. `AT_SECURE` is the secure state
+/// the start path captured from the same vector (S882 L-02), not a second read.
 pub(crate) fn aux_lookup(key: u64) -> Option<u64> {
     match key {
         3 => Some(u64::try_from(crate::start::phdr()).unwrap_or(0)),
@@ -982,7 +991,7 @@ pub(crate) fn aux_lookup(key: u64) -> Option<u64> {
         7 => Some(u64::try_from(crate::start::base()).unwrap_or(0)),
         9 => Some(u64::try_from(crate::start::entry()).unwrap_or(0)),
         17 => Some(u64::try_from(crate::start::clk_tck()).unwrap_or(0)),
-        23 => Some(0),
+        23 => Some(u64::from(raven_libc_stdlib::env::at_secure())),
         25 => Some(u64::try_from(crate::start::random_pointer()).unwrap_or(0)),
         _ => None,
     }

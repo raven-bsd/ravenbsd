@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# K600-132: bootstrap initfs for the RC1 extended image. `xtask/src/image.rs`
+# selects the persistent-UFS path from a rootfs spec plus this sibling
+# `<profile>-boot` profile, so the extended payload needs this profile to match.
+#
+# `xtask/src/profiles.rs` allows one `extends` level, and the qualified
+# `0.1.0-ufs-boot` already extends `base`, so this profile cannot extend it. It
+# takes the same parent and repeats the qualified bootstrap entries; the gate
+# unit test `boot_profile_matches_the_qualified_release_boot` compares both entry
+# lists and fails on any drift, so this file can never silently diverge from the
+# release initfs. Nothing here is a product behaviour change.
+
+name = "0.1.0-ufs-extended-boot"
+extends = "base"
+
+[initfs]
+release = true
+# The bootstrap initfs is the runtime root: it carries the dynamic loader and libc so an
+# `execve` of a shared application resolves `/libexec/ld-elf.so.1` before the UFS pivot.
+dynamic = true
+
+[boot]
+cmdline = "console=ttyS0 loglevel=info"
+log_level = "info"
+
+[[initfs.programs]]
+package = "raven-logd"
+path = "/sbin/logd"
+
+[[initfs.programs]]
+package = "raven-sysd"
+path = "/sbin/sysd"
+
+[[initfs.programs]]
+package = "raven-randd"
+path = "/sbin/randd"
+
+[[initfs.programs]]
+package = "raven-zerod"
+path = "/sbin/zerod"
+
+[[initfs.programs]]
+package = "raven-nulld"
+path = "/sbin/nulld"
+
+[[initfs.programs]]
+package = "raven-consd"
+path = "/sbin/consd"
+
+[[initfs.programs]]
+package = "raven-initfsd"
+path = "/sbin/initfsd"
+
+[[initfs.programs]]
+package = "raven-ramfsd"
+path = "/sbin/ramfsd"
+
+[[initfs.programs]]
+package = "procfsd"
+path = "/sbin/procfsd"
+
+[[initfs.programs]]
+package = "raven-vfsd"
+path = "/sbin/vfsd"
+
+[[initfs.programs]]
+package = "raven-pcid"
+path = "/sbin/pcid"
+
+[[initfs.programs]]
+package = "raven-devd"
+path = "/sbin/devd"
+
+[[initfs.programs]]
+package = "virtio-blk"
+path = "/sbin/virtio-blk"
+
+[[initfs.programs]]
+package = "virtio-net"
+path = "/sbin/virtio-net"
+
+[[initfs.programs]]
+package = "raven-blockd"
+path = "/sbin/blockd"
+
+[[initfs.programs]]
+package = "fsd-ufs"
+path = "/sbin/fsd-ufs"
+
+[[initfs.files]]
+src = "etc/services.d/logd.toml"
+path = "/etc/services.d/logd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/sysd.toml"
+path = "/etc/services.d/sysd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/randd.toml"
+path = "/etc/services.d/randd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/zerod.toml"
+path = "/etc/services.d/zerod.toml"
+
+[[initfs.files]]
+src = "etc/services.d/nulld.toml"
+path = "/etc/services.d/nulld.toml"
+
+[[initfs.files]]
+src = "etc/services.d/consd.toml"
+path = "/etc/services.d/consd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/initfsd.toml"
+path = "/etc/services.d/initfsd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/ramfsd.toml"
+path = "/etc/services.d/ramfsd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/pcid.toml"
+path = "/etc/services.d/pcid.toml"
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/vfsd-boot.manifest"
+path = "/etc/services.d/vfsd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/procfsd.toml"
+path = "/etc/services.d/procfsd.toml"
+
+[[initfs.files]]
+src = "profiles/ufs-demo.d/devd.manifest"
+path = "/etc/services.d/devd.toml"
+
+[[initfs.files]]
+src = "profiles/ufs-demo.d/blockd.manifest"
+path = "/etc/services.d/blockd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/fsd-ufs.toml"
+path = "/etc/services.d/fsd-ufs.toml"
+
+[[initfs.files]]
+src = "profiles/ufs-demo.d/drivers.conf"
+path = "/etc/drivers.toml"
+
+[[initfs.files]]
+src = "profiles/qemu-ufs.d/root-mode"
+path = "/etc/raven/root-mode"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/qemu-ufs-boot.d/rc.conf"
+path = "/etc/rc.conf"
+
+[[initfs.files]]
+src = "profiles/qemu-ufs.d/svcd.conf"
+path = "/etc/svcd.conf"
+mode = 0o644
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/procfs-mounts"
+path = "/etc/mounts"
+
+# S786: the login shell is spawned from the bootstrap initfs so the first
+# boot does not read the multi-megabyte shell through the synchronous block
+# server before the prompt. The UFS root keeps the SSH binaries, config, host
+# key and the session helpers.
+[[initfs.files]]
+src = "build/brush"
+path = "/bin/brush"
+mode = 0o755
+generated = true

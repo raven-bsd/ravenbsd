@@ -144,6 +144,7 @@ int setgid(gid_t);
 int setegid(gid_t);
 
 char *getlogin(void);
+int setlogin(const char *);
 int getlogin_r(char *, size_t);
 int gethostname(char *, size_t);
 char *ctermid(char *);
@@ -191,7 +192,12 @@ void *sbrk(intptr_t);
 pid_t vfork(void);
 int vhangup(void);
 int chroot(const char *);
+int pledge(const char *, const char *);
 int getpagesize(void);
+/* RavenBSD: `getdtablecount` is the OpenBSD BSD-3-Clause declaration
+ * (include/unistd.h, donors.lock 4ce71f28); the pinned FreeBSD checkout
+ * 133344405 does not carry it. */
+int getdtablecount(void);
 int getdtablesize(void);
 int sethostname(const char *, size_t);
 int getdomainname(char *, size_t);
@@ -206,6 +212,7 @@ long syscall(long, ...);
 int execvpe(const char *, char *const [], char *const []);
 int issetugid(void);
 extern int optreset;
+int close_range(unsigned int, unsigned int, int);
 #endif
 
 #if __BSD_VISIBLE
@@ -219,7 +226,18 @@ int syncfs(int);
 int euidaccess(const char *, int);
 int eaccess(const char *, int);
 ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
+int sync_file_range(int, off_t, off_t, unsigned);
 pid_t gettid(void);
+/* FreeBSD/NetBSD <unistd.h> (BSD-3-Clause): the obsolete getpass entry point
+ * dropbear's CLI auth uses; the symbol is already in libc.a. */
+char *getpass(const char *);
+char *getpassphrase(const char *);
+/* FreeBSD <unistd.h> (BSD-3-Clause): the crypt(3) entry point sudo's
+ * password auth calls; the symbol is already in libc.a. */
+char *crypt(const char *, const char *);
+/* OpenBSD <unistd.h> (BSD-3-Clause): opensmtpd's lka.c password check.
+ * The symbol is already in libc.a. */
+int crypt_checkpass(const char *, const char *);
 #endif
 
 #define POSIX_CLOSE_RESTART     0
@@ -243,40 +261,58 @@ ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
 ssize_t pread64(int, void *, size_t, off_t);
 ssize_t pwrite64(int, const void *, size_t, off_t);
 off_t lseek64(int, off_t, int);
+int truncate64(const char *, off_t);
+int ftruncate64(int, off_t);
 
+/*
+ * RavenBSD: the option constants below are the header half of one standards/profile matrix; the
+ * `sysconf` answers in raven-libc-platform/src/conf/sysconf.rs come from the same table and the
+ * `sysconf_ut.rs` matrix test fails if the two disagree. An option is positive only when its
+ * target path exists. `_XOPEN_ENH_I18N` is -1: collation and per-locale wide classification are
+ * not implemented yet (locale audit L-01).
+ */
 #define _XOPEN_VERSION          700
 #define _XOPEN_UNIX             1
-#define _XOPEN_ENH_I18N         1
+#define _XOPEN_ENH_I18N         -1
 
 #define _POSIX_VERSION          202405L
 #define _POSIX2_VERSION         _POSIX_VERSION
 
 #define _POSIX_ADVISORY_INFO    _POSIX_VERSION
 #define _POSIX_CHOWN_RESTRICTED 1
-#define _POSIX_IPV6             _POSIX_VERSION
+/* -1: no IPv6 endpoint; socket(AF_INET6, ...) reports EAFNOSUPPORT. */
+#define _POSIX_IPV6             -1
 #define _POSIX_JOB_CONTROL      1
 #define _POSIX_MAPPED_FILES     _POSIX_VERSION
 #define _POSIX_MEMLOCK          _POSIX_VERSION
 #define _POSIX_MEMLOCK_RANGE    _POSIX_VERSION
 #define _POSIX_MEMORY_PROTECTION _POSIX_VERSION
-#define _POSIX_MESSAGE_PASSING  _POSIX_VERSION
+/* -1: no message-queue server; mq_open reports ENOSYS. */
+#define _POSIX_MESSAGE_PASSING  -1
 #define _POSIX_FSYNC            _POSIX_VERSION
 #define _POSIX_NO_TRUNC         1
-#define _POSIX_RAW_SOCKETS      _POSIX_VERSION
-#define _POSIX_REALTIME_SIGNALS _POSIX_VERSION
+/* -1: socket(SOCK_RAW, ...) has no backend and reports ESOCKTNOSUPPORT. */
+#define _POSIX_RAW_SOCKETS      -1
+/* -1: no working realtime-signal set; a queued signal is not held for sigtimedwait. */
+#define _POSIX_REALTIME_SIGNALS -1
 #define _POSIX_REGEXP           1
 #define _POSIX_SAVED_IDS        1
 #define _POSIX_SHELL            1
 #define _POSIX_SPAWN            _POSIX_VERSION
-#define _POSIX_VDISABLE         0
+#ifndef _POSIX_VDISABLE
+#define _POSIX_VDISABLE         0xff
+#endif
 
 #define _POSIX_THREADS          _POSIX_VERSION
-#define _POSIX_THREAD_PROCESS_SHARED _POSIX_VERSION
+/* -1: the live kernel has no shared futex keys; *_setpshared(PTHREAD_PROCESS_SHARED) is ENOTSUP. */
+#define _POSIX_THREAD_PROCESS_SHARED -1
 #define _POSIX_THREAD_SAFE_FUNCTIONS _POSIX_VERSION
 #define _POSIX_THREAD_ATTR_STACKADDR _POSIX_VERSION
 #define _POSIX_THREAD_ATTR_STACKSIZE _POSIX_VERSION
-#define _POSIX_THREAD_PRIORITY_SCHEDULING _POSIX_VERSION
-#define _POSIX_THREAD_CPUTIME   _POSIX_VERSION
+/* -1: only SCHED_OTHER priority 0 is accepted; another policy/priority is ENOTSUP. */
+#define _POSIX_THREAD_PRIORITY_SCHEDULING -1
+/* -1: no per-thread CPU counter and no pthread_getcpuclockid target path. */
+#define _POSIX_THREAD_CPUTIME   -1
 #define _POSIX_TIMERS           _POSIX_VERSION
 #define _POSIX_TIMEOUTS         _POSIX_VERSION
 #define _POSIX_MONOTONIC_CLOCK  _POSIX_VERSION
@@ -285,8 +321,10 @@ off_t lseek64(int, off_t, int);
 #define _POSIX_BARRIERS         _POSIX_VERSION
 #define _POSIX_SPIN_LOCKS       _POSIX_VERSION
 #define _POSIX_READER_WRITER_LOCKS _POSIX_VERSION
-#define _POSIX_ASYNCHRONOUS_IO  _POSIX_VERSION
-#define _POSIX_SEMAPHORES       _POSIX_VERSION
+/* -1: no kernel asynchronous-I/O primitive; aio_read reports ENOSYS. */
+#define _POSIX_ASYNCHRONOUS_IO  -1
+/* -1: unnamed semaphores work, but sem_open/sem_close/sem_unlink report ENOSYS. */
+#define _POSIX_SEMAPHORES       -1
 #define _POSIX_SHARED_MEMORY_OBJECTS _POSIX_VERSION
 
 #define _POSIX2_C_BIND          _POSIX_VERSION

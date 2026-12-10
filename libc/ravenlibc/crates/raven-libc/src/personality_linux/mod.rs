@@ -38,8 +38,10 @@ pub(crate) mod inotify_rm_watch;
 pub(crate) mod personality;
 #[path = "raven_va_prctl.rs"]
 pub(crate) mod prctl;
+pub(crate) mod readahead;
 pub(crate) mod sendfile;
 pub(crate) mod signalfd;
+pub(crate) mod splice;
 pub(crate) mod sysinfo;
 pub(crate) mod timerfd_create;
 pub(crate) mod timerfd_gettime;

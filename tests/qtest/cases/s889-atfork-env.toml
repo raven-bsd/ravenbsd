@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S889: eight threads register distinct atfork triplets behind one gate. Every prepare, parent and
+# child callback runs exactly once after a fork, proving each registration published one complete
+# slot. The child also sets, reads and unsets a variable before it exits; the parent keeps its own
+# environment and never sees the child's variable.
+
+name = "s889-atfork-env"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 60
+pre = ["sh tests/qtest/fixtures/s889-atfork-env/build.sh"]
+initfs = "build/fixtures/s889-atfork-env/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The hardened libc start path refuses an unqualified AT_RANDOM; `-cpu max` supplies RDRAND
+# (x86_64) or RNDR (aarch64), as the qualified entropy cases do.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s889-atfork-env: start$'
+
+[[expect]]
+regex = '^s889-atfork-env: registrations ok$'
+
+[[expect]]
+regex = '^s889-atfork-env: fork handlers ok$'
+
+[[expect]]
+regex = '^s889-atfork-env: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s889-atfork-env: fail'

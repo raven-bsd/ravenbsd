@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S912 native pipes: one byte per write with four blocked readers must wake exactly one reader
+# per chunk and the ring counter line must show it. The same fixture covers the read progress
+# chain, the PIPE_BUF atomic write, a writer larger than the ring, EOF to the remaining reader,
+# and two concurrent atomic writers. `s912-pipecheck` enables the kernel counter line.
+
+name = "s912-native-pipes"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/s912-native-pipes/build.sh"]
+initfs = "build/fixtures/s912-native-pipes/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s912-pipecheck"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s912: fanout start$'
+
+[[expect]]
+regex = '^s912: pipe id=\d+ reads=4 writes=4 data_wakes=4 space_wakes=0 eof_wakes=0 epipe_wakes=0 hold_total_ns=\d+ hold_max_ns=\d+$'
+
+[[expect]]
+regex = '^s912: fanout got=4 eof=0 fail=0$'
+
+[[expect]]
+regex = '^s912: chain written=1 got=2 fail=0$'
+
+[[expect]]
+regex = '^s912: pipe_buf writable=1 zeros=1 block=4096 atomic=1 fail=0$'
+
+[[expect]]
+regex = '^s912: bulk bytes=73728 pattern=1 done=1 fail=0$'
+
+[[expect]]
+regex = '^s912: eof data=1 eof=1 fail=0$'
+
+[[expect]]
+regex = '^s912: writers blocks=1 fail=0$'
+
+[[expect]]
+regex = '^s912: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s912: fail|s912: error'

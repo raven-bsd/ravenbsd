@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K600-PTHREAD-TIMER-WAKE: the Ruby timer-thread wakeup. An eventfd is added to
+# an epoll instance with EPOLLIN; a worker thread blocks in epoll_wait and the
+# main thread rings the eventfd doorbell exactly as `rb_thread_stop_timer_thread`
+# does. The kernel user-event readiness bit is SIGNALED (8), so the epoll path
+# must register and report it like poll(2) (S173). On the defect the control poll
+# row is readable and the epoll row times out; the probe prints both rows, then
+# fails, so the guest exits nonzero and the case is red (no unbounded hang).
+
+name = "event-timer-wake"
+arch = "x86_64"
+profile = "server"
+timeout_secs = 300
+pre = ["timeout 900 sh tests/fixtures/event-timer-wake/build.sh"]
+initfs = "build/fixtures/event-timer-wake/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^event-timer-wake: poll=1 revents=0x1$'
+
+[[expect]]
+regex = '^event-timer-wake: epoll_wait=1 events=0x1$'
+
+[[expect]]
+regex = '^event-timer-wake: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|event-timer-wake: FAIL|failed errno'

@@ -969,6 +969,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "procfsd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-proto-procfs",
+ "raven-rt",
+ "raven-scheme",
+]
+
+[[package]]
 name = "ptr_meta"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1557,6 +1568,7 @@ name = "raven-devd"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-driver",
  "raven-fdt-lite",
  "raven-initfs",
  "raven-proto-dev",
@@ -1604,6 +1616,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-dma-isolation"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
+name = "raven-dma-sync"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-dmesg"
 version = "0.1.0"
 dependencies = [
@@ -1625,6 +1653,7 @@ name = "raven-dtrace"
 version = "0.1.0"
 dependencies = [
  "raven-dtrace-user",
+ "raven-proto-fs",
  "raven-rt",
 ]
 
@@ -1637,6 +1666,7 @@ name = "raven-dtrace-user"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-dtrace-core",
  "raven-rt",
 ]
 
@@ -1708,6 +1738,16 @@ name = "raven-fb"
 version = "0.1.0"
 
 [[package]]
+name = "raven-fbconsd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-rt",
+ "raven-scheme",
+]
+
+[[package]]
 name = "raven-fdt-lite"
 version = "0.1.0"
 
@@ -1727,6 +1767,13 @@ dependencies = [
  "raven-proto-fs",
  "raven-rt",
  "raven-tool-core",
+]
+
+[[package]]
+name = "raven-fmd"
+version = "0.1.0"
+dependencies = [
+ "raven-proto-fm",
 ]
 
 [[package]]
@@ -1816,6 +1863,7 @@ dependencies = [
  "login",
  "raven-abi",
  "raven-initfs",
+ "raven-proto-fs",
  "raven-rt",
 ]
 
@@ -1947,6 +1995,10 @@ dependencies = [
  "raven-ipc",
  "raven-rt",
 ]
+
+[[package]]
+name = "raven-ipiq"
+version = "0.1.0"
 
 [[package]]
 name = "raven-irq-dist"
@@ -2101,6 +2153,7 @@ dependencies = [
  "raven-handles",
  "raven-initfs",
  "raven-iommu",
+ "raven-ipiq",
  "raven-kmem",
  "raven-mem",
  "raven-pager",
@@ -2116,7 +2169,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-kernel-conformance"
+version = "0.1.0"
+
+[[package]]
 name = "raven-kill"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
+name = "raven-klog-probe"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
@@ -2156,6 +2221,7 @@ dependencies = [
  "raven-libc-compat",
  "raven-libc-ctype",
  "raven-libc-dtoa",
+ "raven-libc-elf",
  "raven-libc-fmt",
  "raven-libc-fts",
  "raven-libc-glob",
@@ -2177,6 +2243,7 @@ dependencies = [
  "raven-libc-regex",
  "raven-libc-resolv",
  "raven-libc-signal",
+ "raven-libc-ssp",
  "raven-libc-stdio",
  "raven-libc-stdlib",
  "raven-libc-str",
@@ -2529,6 +2596,7 @@ dependencies = [
 name = "raven-libc-signal"
 version = "0.1.0"
 dependencies = [
+ "raven-abi",
  "raven-libc-abi",
  "raven-libc-sys",
  "raven-libc-tls",
@@ -2916,6 +2984,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-pi4-pcie"
+version = "0.1.0"
+dependencies = [
+ "raven-pci",
+ "raven-rmm",
+]
+
+[[package]]
 name = "raven-pi4-platd"
 version = "0.1.0"
 dependencies = [
@@ -2956,6 +3032,14 @@ dependencies = [
  "raven-proto-net",
  "raven-rt",
  "raven-scheme",
+]
+
+[[package]]
+name = "raven-pipe-restart-tests"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
 ]
 
 [[package]]
@@ -3056,6 +3140,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-proc-ifetch"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-initfs",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-proc-orphan"
 version = "0.1.0"
 dependencies = [
@@ -3108,6 +3201,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-proc-rss"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-proc-spawn-attrs"
 version = "0.1.0"
 dependencies = [
@@ -3121,6 +3222,15 @@ name = "raven-proc-times"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
+name = "raven-proc-wait"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-initfs",
  "raven-rt",
 ]
 
@@ -3140,6 +3250,10 @@ name = "raven-proto-dev"
 version = "0.1.0"
 
 [[package]]
+name = "raven-proto-fm"
+version = "0.1.0"
+
+[[package]]
 name = "raven-proto-fs"
 version = "0.1.0"
 dependencies = [
@@ -3155,6 +3269,13 @@ name = "raven-proto-net"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+]
+
+[[package]]
+name = "raven-proto-procfs"
+version = "0.1.0"
+dependencies = [
+ "raven-proto-fs",
 ]
 
 [[package]]
@@ -3439,6 +3560,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-s166-mask"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-s17-pager"
 version = "0.1.0"
 dependencies = [
@@ -3456,6 +3585,13 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-rt",
+]
+
+[[package]]
+name = "raven-s203-futex-requeue"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
 ]
 
 [[package]]
@@ -3587,7 +3723,9 @@ dependencies = [
  "raven-abi",
  "raven-elf",
  "raven-initfs",
+ "raven-proto-fs",
  "raven-rt",
+ "raven-scheme",
 ]
 
 [[package]]
@@ -3658,6 +3796,14 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-initfs",
+ "raven-rt",
+]
+
+[[package]]
+name = "raven-s44-action"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
  "raven-rt",
 ]
 
@@ -4523,6 +4669,7 @@ dependencies = [
  "raven-abi",
  "raven-auth",
  "raven-initfs",
+ "raven-proto-fs",
  "raven-rt",
  "raven-userdb",
 ]
@@ -4970,6 +5117,7 @@ dependencies = [
  "raven-abi",
  "raven-driver",
  "raven-rt",
+ "raven-scheme",
  "raven-usb-core",
  "raven-usb-hid",
  "raven-xhci",
@@ -4986,6 +5134,7 @@ dependencies = [
  "raven-initfs",
  "serde",
  "toml",
+ "ufs-inject",
  "ufs-mkfs",
 ]
 

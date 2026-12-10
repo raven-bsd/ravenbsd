@@ -4,6 +4,7 @@
 //! aarch64 architecture support.
 
 pub mod ap_start;
+pub mod boottime;
 #[allow(dead_code)] // `feed_byte`/diagnostic accessors are ready for the USB/kbd path.
 pub mod console;
 #[cfg(raven_pi4)]
@@ -26,6 +27,9 @@ pub mod pi4;
 pub mod psci;
 pub mod selftest;
 pub mod serial;
+/// The C19 aarch64 signal-frame layout; the vectors call into it when the S44 model merges.
+#[allow(dead_code)]
+pub mod signal;
 pub mod start;
 pub mod syscall;
 pub mod timer;

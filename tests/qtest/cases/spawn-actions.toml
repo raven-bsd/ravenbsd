@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S940: posix_spawn file actions and attributes on the native launch boundary. The parent
+# opens through addopen, replays addopen/adddup2/addclose in order, carries the signal mask and
+# ignored set into the child's initial auxiliary vector, inherits a descriptor above the old
+# 1,024-slot probe window, rolls back a failed action list and rejects SETPGROUP explicitly.
+
+name = "spawn-actions"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/spawn-actions/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^spawn-actions: start$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: addopen ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions-child: addopen ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: ordered ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions-child: ordered ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: attributes ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions-child: attrs ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: inherited ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions-child: inherit ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: many fds ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions-child: many ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: rollback ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: unsupported ok$'
+unordered = true
+
+[[expect]]
+regex = '^spawn-actions: done$'
+unordered = true
+
+[[expect]]
+regex = '^svcd: settled$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|page fault|spawn-actions: FAIL|spawn-actions-child: FAIL'

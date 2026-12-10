@@ -1,0 +1,13 @@
+Reason: toolchain: the gate HOME hides the host user-site sphinx module that the configured sphinx-build imports; keep the manpage feature by pointing the host documentation tool at its installed module tree
+Class: toolchain
+--- a/doc/man/Makefile.in
++++ b/doc/man/Makefile.in
+@@ -1011,7 +1011,7 @@
+ @HAVE_SPHINX_BUILD_TRUE@	@rm -f manpages.tmp
+ @HAVE_SPHINX_BUILD_TRUE@	@touch manpages.tmp
+ @HAVE_SPHINX_BUILD_TRUE@	echo "${man_RST_EPILOG}"
+-@HAVE_SPHINX_BUILD_TRUE@	$(AM_V_SPHINX)$(SPHINX_BUILD) -b man -d $(SPHINXBUILDDIR)/.doctrees/man $(man_SPHINXOPTS) $(SPHINXBUILDDIR)/man
++@HAVE_SPHINX_BUILD_TRUE@	$(AM_V_SPHINX)PYTHONPATH=/home/bo/.local/lib/python3.10/site-packages $(SPHINX_BUILD) -b man -d $(SPHINXBUILDDIR)/.doctrees/man $(man_SPHINXOPTS) $(SPHINXBUILDDIR)/man
+ @HAVE_SPHINX_BUILD_TRUE@	for f in $(SPHINXBUILDDIR)/man/*; do \
+ @HAVE_SPHINX_BUILD_TRUE@	  cp -a "$$f" "$(srcdir)/$$(basename $$f)in"; \
+ @HAVE_SPHINX_BUILD_TRUE@	done

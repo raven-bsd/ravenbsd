@@ -36,8 +36,17 @@ class HarnessError(Exception):
     """A configuration, image or host problem that stops the run."""
 
 
+class Interrupted(Exception):
+    """SIGTERM/SIGINT while sampling; the completed samples are still written."""
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def on_interrupt(signum, frame) -> None:
+    """Turn SIGTERM/SIGINT into a flush of the samples that already completed."""
+    raise Interrupted()
 
 
 def sha256_file(path: Path) -> str:
@@ -224,6 +233,8 @@ def run_sample(
         except Exception:
             # The measured sample is still valid; the final exit is only housekeeping.
             pass
+    except Interrupted:
+        raise
     except Exception as error:
         record["error"] = str(error).splitlines()[0][:300]
     finally:
@@ -403,27 +414,33 @@ def main(argv: list[str]) -> int:
     )
 
     samples = []
-    for accel, smp in configs:
-        print(f"config: accel={accel} smp={smp} samples={args.samples}", flush=True)
-        for sample in range(1, args.samples + 1):
-            record = run_sample(
-                accel,
-                smp,
-                sample,
-                image,
-                run_dir,
-                commit,
-                args.boot_timeout,
-                args.step_timeout,
-            )
-            samples.append(record)
-            state = "ok" if record["error"] is None else "fail: " + record["error"]
-            print(
-                f"sample {sample}/{args.samples} {accel}-smp{smp}: "
-                f"login_ms={record['login_ms']} password_ms={record['password_ms']} "
-                f"load1={record['load1']} {state}",
-                flush=True,
-            )
+    interrupted_run = False
+    signal.signal(signal.SIGTERM, on_interrupt)
+    signal.signal(signal.SIGINT, on_interrupt)
+    try:
+        for accel, smp in configs:
+            print(f"config: accel={accel} smp={smp} samples={args.samples}", flush=True)
+            for sample in range(1, args.samples + 1):
+                record = run_sample(
+                    accel,
+                    smp,
+                    sample,
+                    image,
+                    run_dir,
+                    commit,
+                    args.boot_timeout,
+                    args.step_timeout,
+                )
+                samples.append(record)
+                state = "ok" if record["error"] is None else "fail: " + record["error"]
+                print(
+                    f"sample {sample}/{args.samples} {accel}-smp{smp}: "
+                    f"login_ms={record['login_ms']} password_ms={record['password_ms']} "
+                    f"load1={record['load1']} {state}",
+                    flush=True,
+                )
+    except Interrupted:
+        interrupted_run = True
 
     summaries = summarize_samples(samples)
     print_table(samples)
@@ -448,6 +465,10 @@ def main(argv: list[str]) -> int:
         baseline.parent.mkdir(parents=True, exist_ok=True)
         baseline.write_text(json.dumps(result, indent=2) + "\n")
         print(f"baseline: wrote {baseline}", flush=True)
+
+    if interrupted_run:
+        print("interrupted: wrote the partial table and baseline", flush=True)
+        return 124
 
     failures = check_failures(summaries, args.samples)
     if failures:

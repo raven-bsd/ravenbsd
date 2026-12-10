@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S894: a futex completion unlinks exactly its waiter and touches only the current
+# bucket; process/range teardown finds exactly its own waiters; quiesce uses the
+# terminal handoff. The fixture exercises a normal wake, ping-pong, kick, timeout,
+# requeue racing wake/timeout, a private and a shared unmap with a blocked waiter,
+# and a final process exit with one blocked futex waiter. `s194-trace=1` selects
+# the kernel `s894:` membership counters; the ordinary completion must report one
+# bucket, never the old 257-queue scan.
+
+name = "s894-wait-membership"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/s894-wait-membership/build.sh"]
+initfs = "build/fixtures/s894-wait-membership/s894-wait-membership.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s194-trace=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s894: start cpus=[0-9]+ conf=[0-9]+$'
+
+[[expect]]
+regex = '^s894: complete tid=[0-9]+ queues=1 found=[01]$'
+unordered = true
+
+[[expect]]
+regex = '^s894: wake ok count=1 result=0$'
+
+[[expect]]
+regex = '^s894: pingpong ok rounds=200 p50_us=[0-9]+ p95_us=[0-9]+ p99_us=[0-9]+$'
+
+[[expect]]
+regex = '^s894: signal ok result=4$'
+
+[[expect]]
+regex = '^s894: timeout ok result=60$'
+
+[[expect]]
+regex = '^s894: requeue ok waiters=4 woke=[0-9]+ timedout=[0-9]+ done=4$'
+
+[[expect]]
+regex = '^s894: teardown kind=private pid=[0-9]+ waiters=1 queues=1 woken=1$'
+unordered = true
+
+[[expect]]
+regex = '^s894: private-range ok result=14$'
+
+[[expect]]
+regex = '^s894: teardown kind=shared pid=[0-9]+ waiters=1 queues=1 woken=1$'
+unordered = true
+
+[[expect]]
+regex = '^s894: shared-range ok result=14$'
+
+[[expect]]
+regex = '^s894: process-exit waiter blocked$'
+
+[[expect]]
+regex = '^s894: teardown kind=process pid=[0-9]+ waiters=1 queues=1 woken=1$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = 's894: (complete|teardown).*queues=257'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s894: fail'

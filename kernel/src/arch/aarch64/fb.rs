@@ -52,8 +52,6 @@ const STATUS_FULL: u32 = 0x8000_0000;
 const STATUS_EMPTY: u32 = 0x4000_0000;
 /// Property-buffer channel.
 const CHANNEL_PROPERTY: u32 = 8;
-/// VideoCore uncached SDRAM alias base for the Pi 4.
-const VCBUS_SDRAM_UNCACHED: u32 = 0xC000_0000;
 /// First address outside the HHDM RAM window mapped by the Pi 4 entry stub.
 const HHDM_RAM_END: u64 = 0x8000_0000;
 /// AArch64 cache-line size used for maintenance (Cortex-A72 is 64 bytes).
@@ -129,12 +127,22 @@ pub fn init() {
         crate::kprintln!("fb: property buffer has no physical address");
         return;
     };
-    if buffer_phys == 0 || buffer_phys >= HHDM_RAM_END {
+    let Ok(buffer_phys) = u32::try_from(buffer_phys) else {
         crate::kprintln!("fb: property buffer outside SDRAM");
         return;
+    };
+    if buffer_phys == 0 {
+        crate::kprintln!("fb: property buffer has no physical address");
+        return;
     }
+    // The firmware reads the property buffer through the VideoCore legacy master view, so the
+    // address written on channel 8 is the bus alias, not the ARM physical address.
+    let Some(buffer_bus) = mailbox::armc_to_vcbus(buffer_phys) else {
+        crate::kprintln!("fb: property buffer outside SDRAM");
+        return;
+    };
     clean_dcache(buffer.as_ptr() as usize, length);
-    if !mailbox_call(buffer_phys as u32) {
+    if !mailbox_call(buffer_bus) {
         crate::kprintln!("fb: mailbox timeout; UART only");
         return;
     }
@@ -155,11 +163,7 @@ pub fn init() {
         crate::kprintln!("fb: depth {} unsupported; UART only", info.depth);
         return;
     };
-    let physical = if info.address >= VCBUS_SDRAM_UNCACHED {
-        info.address.saturating_sub(VCBUS_SDRAM_UNCACHED)
-    } else {
-        info.address
-    };
+    let physical = mailbox::vcbus_to_armc(info.address);
     let Some(required) = u64::from(info.pitch).checked_mul(u64::from(info.height)) else {
         crate::kprintln!("fb: display size overflow; UART only");
         return;

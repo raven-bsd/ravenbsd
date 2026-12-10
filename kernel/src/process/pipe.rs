@@ -45,8 +45,72 @@ const WAIT_READ: u64 = 1;
 /// Wait-queue key for writers of one pipe.
 const WAIT_WRITE: u64 = 2;
 
+/// POSIX `PIPE_BUF`: writes of at most this many bytes are atomic.
+///
+/// Mirrors the user-visible `PIPE_BUF` in `libc/ravenlibc/include/limits.h` and the
+/// `libc-ravenbsd` constant; the ring is larger than this value, so an atomic write always fits.
+const PIPE_BUF: usize = 4096;
+
 /// Next pipe id (the wait-queue key space).
 static NEXT_PIPE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// S912 evidence switch: 0 unknown, 1 enabled, 2 disabled.
+static PIPE_METRICS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// True when the S912 pipe evidence print is enabled (`s912-pipecheck` on the command line).
+///
+/// The first call parses the boot command line once; later calls are one relaxed load.  With the
+/// key absent, the hot paths do no timing and no counter work.
+fn pipe_metrics() -> bool {
+    match PIPE_METRICS.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s912-pipecheck" || token.starts_with("s912-pipecheck="));
+            PIPE_METRICS.store(if enabled { 1 } else { 2 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+/// Evidence counters for one pipe, sampled while `s912-pipecheck` is on the command line.
+///
+/// `reads`/`writes` count transferred chunks, `data_wakes` counts reader waiters woken by data
+/// or by a read that leaves data behind, `space_wakes` counts writer waiters woken by a read,
+/// and `eof_wakes`/`epipe_wakes` count the terminal wakeups.  Hold time covers the ring state
+/// lock from the transfer decision to the release; it does not include a wait.
+struct PipeMetrics {
+    reads: AtomicU64,
+    writes: AtomicU64,
+    data_wakes: AtomicU64,
+    space_wakes: AtomicU64,
+    eof_wakes: AtomicU64,
+    epipe_wakes: AtomicU64,
+    hold_total_ns: AtomicU64,
+    hold_max_ns: AtomicU64,
+}
+
+impl PipeMetrics {
+    const fn new() -> Self {
+        Self {
+            reads: AtomicU64::new(0),
+            writes: AtomicU64::new(0),
+            data_wakes: AtomicU64::new(0),
+            space_wakes: AtomicU64::new(0),
+            eof_wakes: AtomicU64::new(0),
+            epipe_wakes: AtomicU64::new(0),
+            hold_total_ns: AtomicU64::new(0),
+            hold_max_ns: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Start a hold-time sample, or `None` when the evidence switch is off.
+fn metrics_now() -> Option<u64> {
+    pipe_metrics().then(crate::time::now_ns)
+}
 
 /// One end of a pipe.
 ///
@@ -150,12 +214,36 @@ impl Drop for PipeEnd {
             (state.read_ends == 0, state.write_ends == 0)
         };
         if wake_writers {
-            self.pipe.writers.wake_all();
+            let woken = self.pipe.writers.wake_all();
+            self.pipe.count_wakes(&self.pipe.metrics.epipe_wakes, woken);
         }
         if wake_readers {
-            self.pipe.readers.wake_all();
+            let woken = self.pipe.readers.wake_all();
+            self.pipe.count_wakes(&self.pipe.metrics.eof_wakes, woken);
         }
         crate::event::notify_source(self.event_key());
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        if !pipe_metrics() {
+            return;
+        }
+        let metrics = &self.metrics;
+        crate::kprintln!(
+            "s912: pipe id={} reads={} writes={} data_wakes={} space_wakes={} eof_wakes={} \
+             epipe_wakes={} hold_total_ns={} hold_max_ns={}",
+            self.id,
+            metrics.reads.load(Ordering::Relaxed),
+            metrics.writes.load(Ordering::Relaxed),
+            metrics.data_wakes.load(Ordering::Relaxed),
+            metrics.space_wakes.load(Ordering::Relaxed),
+            metrics.eof_wakes.load(Ordering::Relaxed),
+            metrics.epipe_wakes.load(Ordering::Relaxed),
+            metrics.hold_total_ns.load(Ordering::Relaxed),
+            metrics.hold_max_ns.load(Ordering::Relaxed),
+        );
     }
 }
 
@@ -165,6 +253,28 @@ struct Pipe {
     state: Mutex<PipeState>,
     readers: WaitQueue,
     writers: WaitQueue,
+    metrics: PipeMetrics,
+}
+
+impl Pipe {
+    /// Record how long the ring state lock was held for one transfer.
+    fn record_hold(&self, start: Option<u64>) {
+        let Some(start) = start else {
+            return;
+        };
+        let held = crate::time::now_ns().saturating_sub(start);
+        self.metrics
+            .hold_total_ns
+            .fetch_add(held, Ordering::Relaxed);
+        self.metrics.hold_max_ns.fetch_max(held, Ordering::Relaxed);
+    }
+
+    /// Add woken waiters to one evidence counter.
+    fn count_wakes(&self, counter: &AtomicU64, woken: usize) {
+        if pipe_metrics() {
+            counter.fetch_add(u64::try_from(woken).unwrap_or(u64::MAX), Ordering::Relaxed);
+        }
+    }
 }
 
 struct PipeState {
@@ -192,6 +302,7 @@ pub fn create(flags: u32) -> Result<(Arc<PipeEnd>, Arc<PipeEnd>), Errno> {
         }),
         readers: WaitQueue::new(),
         writers: WaitQueue::new(),
+        metrics: PipeMetrics::new(),
     });
     let nonblock = flags & O_NONBLOCK != 0;
     let cloexec = flags & O_CLOEXEC != 0;
@@ -242,6 +353,7 @@ pub fn read(end: &Arc<PipeEnd>, destination: UserSlice) -> Result<usize, Errno> 
             continue;
         }
         let want = state.ring.len().min(limit);
+        let hold_start = metrics_now();
         let (first, second) = state.ring.read_parts();
         let first_take = want.min(first.len());
         if let Some(bytes) = first.get(..first_take) {
@@ -258,8 +370,24 @@ pub fn read(end: &Arc<PipeEnd>, destination: UserSlice) -> Result<usize, Errno> 
         }
         let copied = first_take.saturating_add(second_take);
         state.ring.consume(copied);
+        let remaining = !state.ring.is_empty();
+        end.pipe.record_hold(hold_start);
         drop(state);
-        end.pipe.writers.wake_all();
+        // Every blocked writer can accept at least one byte after a read, so the donor's
+        // all-waiter wake on the write side is kept: a PIPE_BUF writer may need more than this
+        // read freed and must see every later drain.
+        let woken = end.pipe.writers.wake_all();
+        end.pipe.count_wakes(&end.pipe.metrics.space_wakes, woken);
+        // One reader is enough to make progress. If more data is still buffered, pass the wake
+        // to the next reader before returning so a small read cannot leave a reader blocked with
+        // data in the ring.
+        if remaining {
+            let woken = end.pipe.readers.wake(end.pipe.id, WAIT_READ, 1);
+            end.pipe.count_wakes(&end.pipe.metrics.data_wakes, woken);
+        }
+        if pipe_metrics() {
+            end.pipe.metrics.reads.fetch_add(1, Ordering::Relaxed);
+        }
         crate::event::notify_source(end.event_key());
         return Ok(copied);
     }
@@ -286,8 +414,16 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
             raise_sigpipe();
             return Err(Errno::EPIPE);
         }
+        // FreeBSD `pipe_write` and NetBSD `pipe_write`: a write of at most `PIPE_BUF` bytes waits
+        // for the whole block, so another writer cannot interleave inside it. A larger write may
+        // make partial progress with whatever space is available.
+        let needed = if total <= PIPE_BUF {
+            total.saturating_sub(done).max(1)
+        } else {
+            1
+        };
         let free = state.ring.free();
-        if free == 0 {
+        if free < needed {
             if end.nonblock {
                 return if done == 0 {
                     Err(Errno::EAGAIN)
@@ -296,12 +432,11 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
                 };
             }
             drop(state);
-            // Same predicate direction as the read side: wait while the ring is full and a
-            // reader may still drain it. A kick after a partial write reports the bytes already
-            // accepted rather than discarding them.
+            // A kick after a partial write reports the bytes already accepted rather than
+            // discarding them.
             if let Err(error) = wait(&end.pipe.writers, end.pipe.id, WAIT_WRITE, || {
                 let state = end.pipe.state.lock();
-                Ok(state.ring.free() == 0 && state.read_ends != 0)
+                Ok(state.ring.free() < needed && state.read_ends != 0)
             }) {
                 return if error == Errno::EINTR && done != 0 {
                     Ok(done)
@@ -312,6 +447,7 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
             continue;
         }
         let chunk = total.saturating_sub(done).min(free);
+        let hold_start = metrics_now();
         let (first, second) = state.ring.write_parts();
         let first_take = chunk.min(first.len());
         if let Some(bytes) = first.get_mut(..first_take) {
@@ -330,8 +466,16 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
         }
         let copied = first_take.saturating_add(second_take);
         state.ring.produce(copied);
+        end.pipe.record_hold(hold_start);
         drop(state);
-        end.pipe.readers.wake_all();
+        // One reader can consume this chunk; if its buffer is smaller than the chunk, the read
+        // path passes the wake on while data remains. Waking every reader here would wake the
+        // ones that immediately block again.
+        let woken = end.pipe.readers.wake(end.pipe.id, WAIT_READ, 1);
+        end.pipe.count_wakes(&end.pipe.metrics.data_wakes, woken);
+        if pipe_metrics() {
+            end.pipe.metrics.writes.fetch_add(1, Ordering::Relaxed);
+        }
         crate::event::notify_source(end.event_key());
         done = done.saturating_add(copied);
         if done >= total {

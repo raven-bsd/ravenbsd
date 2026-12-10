@@ -705,7 +705,7 @@ pub struct DmaInfo {
     pub bus_addr: u64,
     /// Buffer length in bytes.
     pub len: u64,
-    /// DMA flags (bit 0: unprotected).
+    /// DMA flags: one isolation class plus [`DMA_INFO_SYNC_REQUIRED`] for a cached buffer.
     pub flags: u32,
     /// Reserved padding.
     pub pad: u32,
@@ -725,8 +725,46 @@ pub fn dma_info(buffer: Handle) -> Result<DmaInfo, Errno> {
     Ok(info)
 }
 
-/// The DMA buffer is not cache-coherent.
-pub const DMA_FLAG_NON_CACHEABLE: u32 = 1;
+/// Validate a `DMA_SYNC` operation before entering the kernel.
+fn dma_sync_operation(op: u32) -> Result<(), Errno> {
+    match op {
+        raven_abi::syscall::DMA_SYNC_TO_DEVICE
+        | raven_abi::syscall::DMA_SYNC_FROM_DEVICE
+        | raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL => Ok(()),
+        _ => Err(Errno::EOPNOTSUPP),
+    }
+}
+
+/// Synchronise a cached DMA buffer at an explicit boundary (contract C22, raw `0x77`).
+///
+/// `offset` and `len` are a byte range inside the buffer. `op` is one of
+/// [`raven_abi::syscall::DMA_SYNC_TO_DEVICE`], [`raven_abi::syscall::DMA_SYNC_FROM_DEVICE`] or
+/// [`raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL`]; any other value is `EOPNOTSUPP`.
+pub fn dma_sync(buffer: Handle, offset: u64, len: u64, op: u32) -> Result<(), Errno> {
+    dma_sync_operation(op)?;
+    // SAFETY: DMA_SYNC takes scalar arguments; the kernel validates the handle and range.
+    checked(unsafe {
+        syscall4(
+            raven_abi::syscall::DMA_SYNC,
+            buffer.0 as usize,
+            offset as usize,
+            len as usize,
+            op as usize,
+        )
+    })?;
+    Ok(())
+}
+
+/// `DMA_ALLOC` flag: map the buffer uncached instead of the cached default.
+pub const DMA_FLAG_NON_CACHEABLE: u32 = raven_abi::syscall::DMA_FLAG_NON_CACHEABLE;
+/// `DMA_ALLOC` flag: fail with `ENOTSUP` unless the device's DMA domain is protected.
+pub const DMA_FLAG_REQUIRE_ISOLATED: u32 = raven_abi::syscall::DMA_FLAG_REQUIRE_ISOLATED;
+/// `DmaInfo.flags`: the device DMA domain is not isolated.
+pub const DMA_INFO_UNPROTECTED: u32 = raven_abi::syscall::DMA_INFO_UNPROTECTED;
+/// `DmaInfo.flags`: the hardware enforces the device DMA domain with an IOMMU.
+pub const DMA_INFO_ISOLATED: u32 = raven_abi::syscall::DMA_INFO_ISOLATED;
+/// `DmaInfo.flags`: the cached buffer must be bracketed by [`dma_sync`].
+pub const DMA_INFO_SYNC_REQUIRED: u32 = raven_abi::syscall::DMA_INFO_SYNC_REQUIRED;
 /// Legacy IOAPIC interrupt source.
 pub const IRQ_LEGACY: u32 = 1;
 /// MSI interrupt source.
@@ -813,15 +851,23 @@ pub fn scheme_register(name: &str) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// The creation mode a mode-less caller supplies for a create.
+///
+/// This entry has no mode argument, so a create through it is the documented legacy `0666`
+/// request. The kernel forwards the mode it is given; never substitutes one, so an explicit
+/// `0000` from a caller that has a mode argument stays zero.
+const CREATE_MODE_DEFAULT: u32 = 0o666;
+
 /// Open a scheme path with S11 open flags.
 pub fn open(path: &str, flags: u32) -> Result<Handle, Errno> {
-    // SAFETY: OPEN reads `path.len()` bytes and takes scalar flags.
+    // SAFETY: OPEN reads `path.len()` bytes and takes scalar flags and mode.
     handle_from_ret(unsafe {
-        syscall3(
+        syscall4(
             Syscall::OPEN as usize,
             path.as_ptr() as usize,
             path.len(),
             flags as usize,
+            CREATE_MODE_DEFAULT as usize,
         )
     })
 }
@@ -1142,13 +1188,17 @@ const _: () = {
 
 /// Cached `(address, length)` of the initfs mapping; `None` before the first call.
 static INITFS_IMAGE: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+/// Cached `(address, length)` of the verified metadata-only initfs mapping.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+static INITFS_METADATA: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
 /// Map the boot initfs (`Handle::INITFS`) read-only into the calling process.
 ///
 /// The archive is mapped at the fixed [`INITFS_WINDOW`] address for the process lifetime; repeated
 /// calls return the same slice. The first page is checked for the C7 magic and a page-aligned
 /// `total_size` that fits the user window. The slice is not a validated archive: pass it to
-/// `raven_initfs::Initfs::parse` before reading entries.
+/// `raven_initfs::Initfs::parse` before reading entries, or use [`map_initfs_verified`] for a
+/// typed strictly validated view.
 pub fn map_initfs() -> Result<&'static [u8], Errno> {
     let mut cached = INITFS_IMAGE.lock();
     if let Some((address, length)) = *cached {
@@ -1175,6 +1225,100 @@ pub fn map_initfs() -> Result<&'static [u8], Errno> {
     // SAFETY: `image` is the fixed initfs window mapped read-only for `total` bytes; the mapping
     // is never unmapped and stays valid for the process lifetime.
     Ok(unsafe { core::slice::from_raw_parts(image as *const u8, total) })
+}
+
+/// Map and strictly validate the boot initfs, returning the verified view.
+///
+/// A malformed image or a failed loader handoff returns `EINVAL`; untrusted bytes never become
+/// a verified archive. The mapping is the same process-lifetime window as [`map_initfs`], and
+/// lookups on the returned witness do not rescan payloads.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+pub fn map_initfs_verified() -> Result<raven_initfs::VerifiedInitfs<'static>, Errno> {
+    let image = map_initfs()?;
+    raven_initfs::VerifiedInitfs::parse(image).map_err(|_| Errno::EINVAL)
+}
+
+/// Map only the verified initfs metadata and return its view.
+///
+/// The kernel strictly validates the complete boot image before `/init`, so the metadata prefix
+/// is trusted without a userland CRC pass. This view exposes paths and payload ranges; a consumer
+/// reads file bytes through [`with_initfs_subrange`], which the kernel accepts only inside the
+/// validated archive. The mapping is process-lifetime and distinct from the full-archive
+/// [`map_initfs`] window, so both APIs can coexist.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+pub fn map_initfs_metadata() -> Result<raven_initfs::Initfs<'static>, Errno> {
+    let mut cached = INITFS_METADATA.lock();
+    if let Some((address, length)) = *cached {
+        // SAFETY: `address` is the fixed metadata mapping created by a previous successful call;
+        // that mapping is never unmapped and outlives this view.
+        let image = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+        return raven_initfs::Initfs::parse_metadata(image).map_err(|_| Errno::EINVAL);
+    }
+
+    let probe = map_initfs_subrange(0, PAGE_SIZE, prot::READ)?;
+    let metadata_len = {
+        // SAFETY: `probe` is a one-page read-only initfs mapping created immediately above.
+        let header = unsafe { core::slice::from_raw_parts(probe as *const u8, PAGE_SIZE) };
+        match raven_initfs::Initfs::metadata_len(header) {
+            Ok(length) => length,
+            Err(_) => {
+                let _ = unmap(Handle::SELF_PROC, probe, PAGE_SIZE);
+                return Err(Errno::EINVAL);
+            }
+        }
+    };
+    unmap(Handle::SELF_PROC, probe, PAGE_SIZE)?;
+    let length = metadata_len
+        .checked_add(PAGE_SIZE - 1)
+        .ok_or(Errno::ENOMEM)?
+        & !(PAGE_SIZE - 1);
+    let address = map_initfs_subrange(0, length, prot::READ)?;
+    *cached = Some((address, length));
+    // SAFETY: `address` is a fresh read-only initfs mapping of `length` bytes installed above;
+    // it is never unmapped and stays valid for the process lifetime.
+    let image = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+    raven_initfs::Initfs::parse_metadata(image).map_err(|_| Errno::EINVAL)
+}
+
+/// Map `[offset, offset + len)` of the verified initfs, run `read`, then unmap it.
+///
+/// The kernel refuses a range outside the boot witness. The closure sees exactly `len` bytes and
+/// the mapping is removed before this function returns, so a consumer never keeps a payload
+/// mapping alive. A zero-length range yields an empty slice without a syscall.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+pub fn with_initfs_subrange<T>(
+    offset: usize,
+    len: usize,
+    protection: usize,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Result<T, Errno> {
+    if len == 0 {
+        return Ok(read(&[]));
+    }
+    if !offset.is_multiple_of(PAGE_SIZE) {
+        return Err(Errno::EINVAL);
+    }
+    let length = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
+    let address = map_initfs_subrange(offset, length, protection)?;
+    // SAFETY: `address` is a fresh mapping of `length >= len` readable bytes created above; the
+    // closure may only borrow the slice for its own call and the mapping is unmapped afterwards.
+    let bytes = unsafe { core::slice::from_raw_parts(address as *const u8, length) };
+    let value = read(bytes.get(..len).ok_or(Errno::EINVAL)?);
+    unmap(Handle::SELF_PROC, address, length)?;
+    Ok(value)
+}
+
+/// Map `len` bytes of the boot initfs at `offset` and return the address.
+///
+/// The kernel validates the requested range against the verified boot witness and installs a
+/// fresh range with the batch transaction; a request outside the validated payload fails with
+/// `EINVAL`. A consumer that needs one entry maps only that entry's pages; [`map_initfs`] stays
+/// the full-archive mapping. The returned mapping belongs to the caller and is not cached.
+pub fn map_initfs_subrange(offset: usize, len: usize, protection: usize) -> Result<usize, Errno> {
+    if len == 0 || !len.is_multiple_of(PAGE_SIZE) || !offset.is_multiple_of(PAGE_SIZE) {
+        return Err(Errno::EINVAL);
+    }
+    map_object(Handle::INITFS, offset, len, protection, false)
 }
 
 /// Map `len` bytes of the initfs at [`INITFS_WINDOW`] and return the base address.

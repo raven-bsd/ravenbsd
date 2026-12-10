@@ -149,6 +149,7 @@ pub unsafe fn copy_tls(
         (*tcb).dtv.store(plan.dtv as *mut Dtv, Ordering::Release);
     }
     copy_images(&plan, mods);
+    crate::errno::note_thread_control_block();
     Ok(plan)
 }
 

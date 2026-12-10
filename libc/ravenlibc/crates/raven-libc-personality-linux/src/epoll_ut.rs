@@ -6,6 +6,7 @@
 use super::*;
 use crate::seams::Handle;
 use crate::testutil::{FakeEvq, FakeFdTable, header_define};
+use raven_libc_platform::poll::LiveReadiness;
 
 const EPOLL_H: &str = include_str!("../../../include/sys/epoll.h");
 
@@ -134,7 +135,24 @@ out_row!(
     EPOLLIN | EPOLLET,
     EPOLLIN
 );
-out_row!(out_signal_not_reported, EV_SIGNALED, EPOLLIN, 0);
+out_row!(
+    out_signal_reports_read_direction,
+    EV_SIGNALED,
+    EPOLLIN,
+    EPOLLIN
+);
+out_row!(
+    out_signal_reports_write_direction,
+    EV_SIGNALED,
+    EPOLLOUT,
+    EPOLLOUT
+);
+out_row!(
+    out_signal_without_a_requested_direction,
+    EV_SIGNALED,
+    EPOLLET,
+    0
+);
 
 #[test]
 fn cookie_roundtrip() {
@@ -338,6 +356,118 @@ fn add_uses_epoch_cookie_and_hup_mask() {
 }
 
 #[test]
+fn add_eventfd_registers_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(10, Handle(710), FdKind::EventFd);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let (op, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(op, EvqCtl::Add);
+    assert_eq!(
+        mask & EV_SIGNALED,
+        EV_SIGNALED,
+        "an eventfd reports the kernel SIGNALED bit, as poll already registers it"
+    );
+}
+
+#[test]
+fn add_timerfd_registers_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(10, Handle(710), FdKind::TimerFd);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let (_, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(
+        mask & EV_SIGNALED,
+        EV_SIGNALED,
+        "a timerfd reports the kernel SIGNALED bit, as poll already registers it"
+    );
+}
+
+#[test]
+fn add_pipe_does_not_register_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    add_pipe(&mut table, 10);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let (_, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(mask & EV_SIGNALED, 0, "a pipe has no notification bit");
+}
+
+#[test]
+fn mod_eventfd_registers_the_signaled_bit() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(10, Handle(710), FdKind::EventFd);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    let changed = EpollEvent {
+        events: EPOLLIN | EPOLLOUT,
+        data: 1,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_MOD,
+        10,
+        Some(&changed),
+    )
+    .unwrap();
+    let (op, _, mask, _) = *evq.ops.last().unwrap();
+    assert_eq!(op, EvqCtl::Mod);
+    assert_eq!(mask & EV_SIGNALED, EV_SIGNALED);
+}
+
+#[test]
 fn mod_unknown_fd_is_enoent() {
     let (mut evq, mut table, mut ep, epfd) = setup();
     add_pipe(&mut table, 10);
@@ -463,6 +593,33 @@ fn del_removes_the_registration() {
     ctl(&mut evq, &mut table, &mut ep, epfd, EPOLL_CTL_DEL, 10, None).unwrap();
     assert!(ep.is_empty(epfd));
     assert_eq!(evq.ops.last().unwrap().0, EvqCtl::Del);
+}
+
+#[test]
+fn del_sends_a_zero_cookie_to_the_kernel_del_arm() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    add_pipe(&mut table, 10);
+    let event = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        10,
+        Some(&event),
+    )
+    .unwrap();
+    ctl(&mut evq, &mut table, &mut ep, epfd, EPOLL_CTL_DEL, 10, None).unwrap();
+    let (op, _, mask, cookie_value) = *evq.ops.last().unwrap();
+    assert_eq!(op, EvqCtl::Del);
+    assert_eq!(mask, 0);
+    // The kernel ctl DEL arm accepts only `events == 0 && cookie == 0`
+    // (`kernel/src/syscall/event.rs`, `ctl`); a nonzero cookie is EINVAL.
+    assert_eq!(cookie_value, 0, "DEL must send a zero cookie");
 }
 
 #[test]
@@ -831,4 +988,265 @@ fn all_three_write_bits_are_writable() {
     for bit in [EPOLLOUT, EPOLLWRNORM, EPOLLWRBAND] {
         assert_eq!(translate_in(bit) & EV_WRITABLE, EV_WRITABLE);
     }
+}
+
+struct FakeLive {
+    readable: bool,
+    bell: Option<Handle>,
+    now: u64,
+}
+
+impl LiveSource for FakeLive {
+    fn level(&self, _fd: i32) -> Option<LiveReadiness> {
+        self.readable.then_some(LiveReadiness {
+            readable: true,
+            writable: false,
+            hup: false,
+        })
+    }
+
+    fn doorbell(&self, _fd: i32) -> Option<Handle> {
+        self.bell
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.now
+    }
+}
+
+#[test]
+fn a_pending_scheme_connection_reports_epollin_without_waiting() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(5, Handle(705), FdKind::Socket);
+    let interest = EpollEvent {
+        events: EPOLLIN,
+        data: 0x1234,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        5,
+        Some(&interest),
+    )
+    .expect("add");
+    let live = FakeLive {
+        readable: true,
+        bell: Some(Handle(900)),
+        now: 0,
+    };
+    let mut out = [EpollEvent { events: 0, data: 0 }; 4];
+    let count = wait_live(&mut evq, &table, &live, &mut ep, epfd, &mut out, 2000).expect("wait");
+    assert_eq!(count, 1);
+    let delivered_events = out[0].events;
+    let delivered_data = out[0].data;
+    assert_eq!(delivered_events, EPOLLIN);
+    assert_eq!(delivered_data, 0x1234);
+    assert_eq!(
+        evq.last_timeout_ns, None,
+        "a live-ready source must not wait"
+    );
+}
+
+struct BellLive {
+    calls: core::cell::Cell<usize>,
+}
+
+impl LiveSource for BellLive {
+    fn level(&self, _fd: i32) -> Option<LiveReadiness> {
+        if self.calls.get() == 0 {
+            self.calls.set(1);
+            None
+        } else {
+            Some(LiveReadiness {
+                readable: true,
+                writable: false,
+                hup: false,
+            })
+        }
+    }
+
+    fn doorbell(&self, _fd: i32) -> Option<Handle> {
+        Some(Handle(900))
+    }
+
+    fn now_ns(&self) -> u64 {
+        0
+    }
+}
+
+#[test]
+fn a_doorbell_wake_is_only_the_hint_and_the_live_level_is_the_verdict() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(5, Handle(705), FdKind::Socket);
+    let interest = EpollEvent {
+        events: EPOLLIN,
+        data: 0x77,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        5,
+        Some(&interest),
+    )
+    .expect("add");
+    let epoch = table.epoch(5);
+    evq.push(cookie(5, epoch), EV_SIGNALED);
+    let live = BellLive {
+        calls: core::cell::Cell::new(0),
+    };
+    let mut out = [EpollEvent { events: 0, data: 0 }; 4];
+    let count = wait_live(&mut evq, &table, &live, &mut ep, epfd, &mut out, 2000).expect("wait");
+    assert_eq!(count, 1);
+    let delivered_events = out[0].events;
+    assert_eq!(delivered_events, EPOLLIN);
+    assert_eq!(evq.last_timeout_ns, Some(2_000_000_000));
+    let wake_ops: alloc::vec::Vec<_> = evq
+        .ops
+        .iter()
+        .filter(|(_, handle, _, _)| *handle == Handle(900))
+        .collect();
+    assert_eq!(wake_ops.len(), 2, "the doorbell is added and removed");
+    assert_eq!(wake_ops[0].0, EvqCtl::Add);
+    assert_eq!(wake_ops[1].0, EvqCtl::Del);
+}
+
+#[test]
+fn a_zero_timeout_live_probe_returns_zero_after_one_wait() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(5, Handle(705), FdKind::Socket);
+    let interest = EpollEvent {
+        events: EPOLLIN,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        5,
+        Some(&interest),
+    )
+    .expect("add");
+    let live = FakeLive {
+        readable: false,
+        bell: None,
+        now: 0,
+    };
+    let mut out = [EpollEvent { events: 0, data: 0 }; 4];
+    assert_eq!(
+        wait_live(&mut evq, &table, &live, &mut ep, epfd, &mut out, 0),
+        Ok(0)
+    );
+    assert_eq!(evq.last_timeout_ns, Some(1));
+}
+
+#[test]
+fn a_kernel_source_still_reports_through_the_event_queue() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(5, Handle(705), FdKind::Pipe);
+    let interest = EpollEvent {
+        events: EPOLLIN,
+        data: 0x55,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        5,
+        Some(&interest),
+    )
+    .expect("add");
+    let epoch = table.epoch(5);
+    evq.push(cookie(5, epoch), EV_READABLE);
+    let live = FakeLive {
+        readable: false,
+        bell: None,
+        now: 0,
+    };
+    let mut out = [EpollEvent { events: 0, data: 0 }; 4];
+    let count = wait_live(&mut evq, &table, &live, &mut ep, epfd, &mut out, 1000).expect("wait");
+    assert_eq!(count, 1);
+    let delivered_events = out[0].events;
+    assert_eq!(delivered_events, EPOLLIN);
+}
+
+#[test]
+fn a_signaled_eventfd_wakes_epoll_wait_with_epollin() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(5, Handle(705), FdKind::EventFd);
+    let interest = EpollEvent {
+        events: EPOLLIN,
+        data: 0x99,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        5,
+        Some(&interest),
+    )
+    .expect("add");
+    let epoch = table.epoch(5);
+    evq.push(cookie(5, epoch), EV_SIGNALED);
+    let live = FakeLive {
+        readable: false,
+        bell: None,
+        now: 0,
+    };
+    let mut out = [EpollEvent { events: 0, data: 0 }; 4];
+    let count = wait_live(&mut evq, &table, &live, &mut ep, epfd, &mut out, 2000).expect("wait");
+    assert_eq!(count, 1, "the Ruby timer-thread shape must wake");
+    let delivered_events = out[0].events;
+    let delivered_data = out[0].data;
+    assert_eq!(
+        delivered_events, EPOLLIN,
+        "SIGNALED reports the requested bit"
+    );
+    assert_eq!(delivered_data, 0x99);
+}
+
+#[test]
+fn a_live_oneshot_registration_is_disabled_after_delivery() {
+    let (mut evq, mut table, mut ep, epfd) = setup();
+    table.insert(5, Handle(705), FdKind::Socket);
+    let interest = EpollEvent {
+        events: EPOLLIN | EPOLLONESHOT,
+        data: 0,
+    };
+    ctl(
+        &mut evq,
+        &mut table,
+        &mut ep,
+        epfd,
+        EPOLL_CTL_ADD,
+        5,
+        Some(&interest),
+    )
+    .expect("add");
+    let live = FakeLive {
+        readable: true,
+        bell: None,
+        now: 0,
+    };
+    let mut out = [EpollEvent { events: 0, data: 0 }; 4];
+    assert_eq!(
+        wait_live(&mut evq, &table, &live, &mut ep, epfd, &mut out, 1000),
+        Ok(1)
+    );
+    assert!(
+        ep.registrations(epfd)
+            .and_then(|regs| regs.get(&5))
+            .is_some_and(|reg| reg.disabled)
+    );
 }

@@ -32,6 +32,13 @@ pub const ABI_NETINET: &str =
 /// The C `termios` header; it is the source of the terminal constants that are
 /// not in the generated ABI group files.
 pub const TERMIOS_HEADER: &str = include_str!("../../../../libc/ravenlibc/include/bits/termios.h");
+/// The C `sys/epoll.h` header; the authority for the `struct epoll_event` record.
+pub const EPOLL_HEADER: &str = include_str!("../../../../libc/ravenlibc/include/sys/epoll.h");
+/// The generated ravenlibc ABI records; the byte-budget authority.
+pub const ABI_STRUCTS: &str =
+    include_str!("../../../../libc/ravenlibc/crates/raven-libc-abi/src/generated/structs.rs");
+
+pub mod s884;
 
 /// Remove Rust/C comments before parsing declarations.
 #[must_use]
@@ -127,6 +134,30 @@ pub fn parse_types(text: &str) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// Return the `pub struct <name>` block together with the attribute lines directly above it.
+#[must_use]
+pub fn struct_declaration(text: &str, name: &str) -> Option<String> {
+    let needle = format!("pub struct {name} {{");
+    let start = text.find(&needle)?;
+    let lines: Vec<&str> = text[..start].lines().collect();
+    let mut first = lines.len();
+    // `start` points at `pub`; the prefix ends with the indentation line before it.
+    if first > 0 && lines[first - 1].trim().is_empty() {
+        first -= 1;
+    }
+    while first > 0 && lines[first - 1].trim_start().starts_with("#[") {
+        first -= 1;
+    }
+    let body = &text[start..];
+    let end = body.find("\n    }")? + "\n    }".len();
+    let mut declaration = lines[first..].join("\n");
+    if !declaration.is_empty() {
+        declaration.push('\n');
+    }
+    declaration.push_str(&body[..end]);
+    Some(declaration)
 }
 
 /// Parse the named field list of `pub struct <name> { ... }`.
@@ -518,6 +549,14 @@ fn normalized_type(name: &str) -> Option<String> {
             u32::try_from(*constants.get(count)?).ok()?
         };
         return Some(format!("[{element}; {count}]"));
+    }
+    // The vendored module marks donor padding slots with the zero-sized `Padding<T>`
+    // shim; the budgeted ABI record names the same slot with its scalar type.
+    if let Some(inner) = name
+        .strip_prefix("Padding<")
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
+        return normalized_type(inner.trim());
     }
     let (width, signed) = scalar_shape(name)?;
     Some(match (width, signed) {

@@ -98,9 +98,16 @@ __BEGIN_DECLS
 #define SIOCGIFMTU         0x8921
 #define SIOCSIFMTU         0x8922
 #define SIOCSIFNAME        0x8923
-#define SIOCSIFHWADDR      0x8924
 #define SIOCGIFENCAP       0x8925
 #define SIOCSIFENCAP       0x8926
+/*
+ * The Linux link-address requests.  The BSD record carries a link address as
+ * a `sockaddr_dl` in SIOCGIFCONF (`<net/if_dl.h>`, AF_LINK); `ifr_hwaddr` is
+ * provided as the Linux union member so Linux-personality tools compile, and
+ * the kernel answers the request itself (a target without the operation
+ * returns ENOTTY).
+ */
+#define SIOCSIFHWADDR      0x8924
 #define SIOCGIFHWADDR      0x8927
 #define SIOCGIFSLAVE       0x8929
 #define SIOCSIFSLAVE       0x8930

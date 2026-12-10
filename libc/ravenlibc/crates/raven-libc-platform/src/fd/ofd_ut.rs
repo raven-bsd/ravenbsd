@@ -6,7 +6,10 @@
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 
-use crate::fd::ofd::{Ofd, OfdArena, OfdKind};
+use crate::backend::FakeSys;
+use crate::fd::ofd::{Ofd, OfdArena, OfdKind, SocketMeta};
+use crate::platform::Platform;
+use raven_libc_abi::fcntl;
 
 #[test]
 fn zero_is_reserved() {
@@ -115,4 +118,48 @@ fn totals_and_entries() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].0, a);
     assert_eq!(entries[1].0, b);
+}
+
+/// S946 R03: the fd/OFD accessor matrix reads one coherent view and never clones the OFD.
+#[test]
+fn fd_poll_accessor_matrix_takes_no_ofd_snapshot() {
+    let fake = FakeSys::new();
+    fake.tty(b"/dev/tty");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/dev/tty", fcntl::O_RDWR as u32, 0)
+        .expect("open");
+    let (handle, index) = {
+        let reference = platform.get(fd).expect("ref");
+        reference.set_status(2);
+        reference.set_kind(OfdKind::Socket);
+        reference.set_socket_meta(SocketMeta {
+            domain: 2,
+            ty: 1,
+            proto: 0,
+            state: 1,
+            local: None,
+            peer: None,
+        });
+        reference.set_poll_rearm(crate::poll::EV_READABLE);
+        (reference.handle(), reference.index())
+    };
+    platform.reset_measure();
+    let reference = platform.get(fd).expect("ref");
+    assert_eq!(reference.handle(), handle);
+    assert_eq!(reference.kind(), OfdKind::Socket);
+    assert_eq!(reference.status(), 2);
+    assert!(!reference.poll_signaled());
+    assert_eq!(reference.poll_handle(), handle);
+    assert!(!reference.is_eof());
+    assert!(!reference.is_pty_master());
+    assert_eq!(reference.index(), index);
+    assert_eq!(reference.socket_meta().map(|meta| meta.domain), Some(2));
+    assert_eq!(reference.take_poll_rearm(), crate::poll::EV_READABLE);
+    assert_eq!(reference.path().as_deref(), Some(&b"/dev/tty"[..]));
+    assert_eq!(
+        platform.ofd_snapshots(),
+        0,
+        "accessors must use the acquired view, not clone the OFD"
+    );
 }

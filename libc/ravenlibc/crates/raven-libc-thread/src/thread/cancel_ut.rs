@@ -67,7 +67,7 @@ fn setcanceltype_round_trip() {
         setcanceltype(&kernel, PTHREAD_CANCEL_DEFERRED),
         Ok(PTHREAD_CANCEL_ASYNCHRONOUS)
     );
-    assert_eq!(setcanceltype(&kernel, 2), Err(EINVAL));
+    assert_eq!(setcanceltype(&kernel, 1), Err(EINVAL));
 }
 
 #[test]
@@ -248,4 +248,51 @@ fn the_cancel_window_is_readable() {
 #[test]
 fn the_sigcancel_bit_is_signal_33() {
     assert_eq!(SIGCANCEL_BIT, 1 << 32);
+}
+
+#[test]
+fn cancellation_runs_cleanup_and_exits_with_pthread_canceled() {
+    let _serial = crate::test_support::serial();
+    CLEANUPS.store(0, Ordering::Release);
+    let kernel = kernel();
+    let mut node = Cleanup {
+        next: 0,
+        function: cleanup_fn,
+        arg: 0,
+    };
+    push_cleanup(&kernel, &mut node);
+    let pthread = crate::thread::current_pthread(&kernel);
+    pthread.cancel.store(
+        crate::limits::CANCEL_ENABLE | crate::limits::CANCEL_REQUESTED,
+        Ordering::Release,
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| testcancel(&kernel)));
+    assert!(result.is_err());
+    assert_eq!(CLEANUPS.load(Ordering::Acquire), 1, "cleanup handler ran");
+    assert_eq!(
+        pthread.result, PTHREAD_CANCELED,
+        "exit result is PTHREAD_CANCELED"
+    );
+    pthread
+        .cancel
+        .store(crate::limits::CANCEL_ENABLE, Ordering::Release);
+}
+
+#[test]
+fn asynchronous_cancellation_acts_at_the_state_change() {
+    let _serial = crate::test_support::serial();
+    let kernel = kernel();
+    let pthread = crate::thread::current_pthread(&kernel);
+    pthread.cancel.store(
+        crate::limits::CANCEL_ENABLE | crate::limits::CANCEL_REQUESTED,
+        Ordering::Release,
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        setcanceltype(&kernel, PTHREAD_CANCEL_ASYNCHRONOUS)
+    }));
+    assert!(result.is_err());
+    assert_eq!(pthread.result, PTHREAD_CANCELED);
+    pthread
+        .cancel
+        .store(crate::limits::CANCEL_ENABLE, Ordering::Release);
 }

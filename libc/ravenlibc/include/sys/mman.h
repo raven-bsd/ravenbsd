@@ -27,6 +27,9 @@
 #ifndef	_SYS_MMAN_H
 #define	_SYS_MMAN_H
 #include <sys/cdefs.h>
+/* The architecture overlay carries only the arch-selected default; the generated ABI table
+ * owns the final value and must be included after it. */
+#include <bits/mman.h>
 #include <bits/abi_mman.h>
 __BEGIN_DECLS
 
@@ -51,9 +54,9 @@ __BEGIN_DECLS
 
 #endif
 
-#include <bits/mman.h>
-
-#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
+#if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE || defined(__STRICT_ANSI__)
+/* RavenBSD: FreeBSD <sys/mman.h> declares these unconditionally; keep the base
+ * POSIX calls visible in a strict C build. */
 void *mmap (void *, size_t, int, int, int, off_t);
 int munmap (void *, size_t);
 
@@ -69,7 +72,6 @@ int munlockall (void);
 
 #if __BSD_VISIBLE
 void *mremap (void *, size_t, size_t, int, ...);
-int memfd_create (const char *, unsigned);
 int mlock2 (const void *, size_t, unsigned);
 #endif
 

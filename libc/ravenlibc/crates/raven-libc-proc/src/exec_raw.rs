@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use raven_abi::types::Handle;
 
 use crate::errors::{E2BIG, EFBIG, EINVAL, ENAMETOOLONG, ENOENT, ENOEXEC, Errno};
+use crate::exec_request::{KernelRequest, encode_request};
 use crate::request::ExecRequest;
 
 /// Raw `proc_exec(request) -> 0` number (the ABI crate is reviewer-owned).
@@ -23,17 +24,6 @@ const MAX_ARG_COUNT: usize = 4096;
 const MAX_ARG_BYTES: usize = 128 * 1024;
 /// Maximum path bytes, matching the kernel.
 const MAX_PATH: usize = 4096;
-
-/// The 88-byte flat request consumed by `PROC_EXEC`, in field order.
-const REQUEST_WORDS: usize = 11;
-type KernelRequest = [u8; REQUEST_WORDS * 8];
-
-fn put_word(request: &mut KernelRequest, index: usize, value: u64) {
-    let offset = index.saturating_mul(8);
-    if let Some(slot) = request.get_mut(offset..offset.saturating_add(8)) {
-        slot.copy_from_slice(&value.to_le_bytes());
-    }
-}
 
 /// Execute one backend [`ExecRequest`] through `PROC_EXEC`.
 ///
@@ -79,18 +69,21 @@ pub fn exec(request: &ExecRequest) -> Errno {
         .iter()
         .map(|handle| u64::from(*handle))
         .collect();
-    let mut kernel: KernelRequest = [0u8; REQUEST_WORDS * 8];
-    put_word(&mut kernel, 0, image.as_ptr() as u64);
-    put_word(&mut kernel, 1, image.len() as u64);
-    put_word(&mut kernel, 2, request.path.as_ptr() as u64);
-    put_word(&mut kernel, 3, request.path.len() as u64);
-    put_word(&mut kernel, 4, argv.as_ptr() as u64);
-    put_word(&mut kernel, 5, argv.len() as u64);
-    put_word(&mut kernel, 6, envp.as_ptr() as u64);
-    put_word(&mut kernel, 7, envp.len() as u64);
-    put_word(&mut kernel, 8, close.as_ptr() as u64);
-    put_word(&mut kernel, 9, close.len() as u64);
-    put_word(&mut kernel, 10, 0);
+    let kernel: KernelRequest = encode_request(
+        [
+            image.as_ptr() as u64,
+            image.len() as u64,
+            request.path.as_ptr() as u64,
+            request.path.len() as u64,
+            argv.as_ptr() as u64,
+            argv.len() as u64,
+            envp.as_ptr() as u64,
+            envp.len() as u64,
+            close.as_ptr() as u64,
+            close.len() as u64,
+        ],
+        &request.cwd,
+    );
     match raven_libc_sys::sys::proc_exec(&kernel) {
         Ok(_) => 0,
         Err(error) => i32::from(error.0),
@@ -99,7 +92,9 @@ pub fn exec(request: &ExecRequest) -> Errno {
 
 fn read_image(request: &ExecRequest) -> Result<Vec<u8>, Errno> {
     if request.fd_handle != u32::MAX {
-        return raven_spawn::read_file_handle(Handle(request.fd_handle)).map_err(spawn_errno);
+        // The descriptor's cursor is not the image start: FreeBSD executes the file, not the
+        // current offset. Read positionally from zero and leave the caller's cursor alone.
+        return raven_spawn::read_file_handle_at(Handle(request.fd_handle)).map_err(spawn_errno);
     }
     let path = core::str::from_utf8(&request.path).map_err(|_| EINVAL)?;
     if path.is_empty() {

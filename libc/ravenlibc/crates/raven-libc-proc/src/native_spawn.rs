@@ -11,22 +11,30 @@
 //! The kernel primitives are behind [`Loader`] and [`HandleInfo`] so host tests exercise the
 //! policy without executing a syscall. On the target [`NATIVE_SPAWNER`] wires the real loader.
 
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::backend::{EarlySpawn, WaitResult};
+use crate::consts::{
+    POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSCHEDPARAM,
+    POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID,
+};
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use crate::errors::{E2BIG, ENOENT, ENOEXEC};
-use crate::errors::{EAGAIN, EINVAL, ENAMETOOLONG, Errno};
+use crate::errors::{EAGAIN, EINVAL, ENAMETOOLONG, EOPNOTSUPP, Errno};
 use crate::request::SpawnRequest;
 use crate::wait_status::kernel_wait_options;
 
-#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
 use raven_abi::errno::Errno as AbiErrno;
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-use raven_abi::types::Handle;
+use raven_abi::types::{Handle, map, prot};
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+use raven_spawn::Sys as _;
 
 /// Maximum command bytes accepted by the kernel `PROC_SET_COMMAND`.
 #[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
@@ -47,21 +55,55 @@ const RESERVED: u64 = u64::MAX;
 /// heap allocation.
 type Slot = AtomicU64;
 
+/// The signal state a `posix_spawn` request asks the child to start with.
+///
+/// The kernel creates every thread with default dispositions and an empty mask; libc owns the
+/// child-side state. The launch carries these sets in the child's initial auxiliary vector so
+/// the start path can install them before `main`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnSignals {
+    /// Signals blocked in the child.
+    pub sigmask: [u8; 128],
+    /// Signals reset to their default action in the child.
+    pub sigdefault: [u8; 128],
+    /// Signals ignored by the parent and inherited by the child.
+    pub ignored: [u8; 128],
+}
+
+impl Default for SpawnSignals {
+    fn default() -> Self {
+        Self {
+            sigmask: [0; 128],
+            sigdefault: [0; 128],
+            ignored: [0; 128],
+        }
+    }
+}
+
+impl SpawnSignals {
+    /// Whether any set carries a signal.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.sigmask.iter().any(|byte| *byte != 0)
+            && !self.sigdefault.iter().any(|byte| *byte != 0)
+            && !self.ignored.iter().any(|byte| *byte != 0)
+    }
+}
+
 /// Read an image and start its first thread.
 ///
 /// The real implementation lives in `raven-spawn`; host tests supply a fake.
 pub trait Loader {
-    /// Read one executable image into a bounded buffer.
-    fn read_image(&self, path: &str) -> Result<Vec<u8>, Errno>;
-    /// Load `image` and start the first thread; return the child process handle.
+    /// Open `path`, read it and start the first thread, using the same open file description as
+    /// the exec credential source; return the child process handle.
     fn load(
         &self,
-        image: &[u8],
         path: &str,
         argv: &[&str],
         env: &[&str],
         cwd: &[u8],
-        fdmap: &[(i32, u32)],
+        fdmap: &[raven_spawn::SpawnFd],
+        signals: &SpawnSignals,
     ) -> Result<u32, Errno>;
     /// Wait for a child; a `WNOHANG` miss returns pid 0.
     fn wait_ex(&self, idtype: u32, id: i32, options: u32) -> Result<(i32, i32), Errno>;
@@ -132,8 +174,30 @@ impl<L, H> NativeSpawner<L, H> {
     }
 }
 
+/// Reject spawn attributes the native launch boundary cannot apply.
+///
+/// The kernel creates the child process before its first thread without an attribute-bearing
+/// spawn call, and libc has no cross-process setter for the remaining controls. Dropping them
+/// silently would claim a POSIX contract the child does not receive, so an explicit request
+/// fails with `EOPNOTSUPP` instead. The two signal sets have a carrier in the child's initial
+/// auxiliary vector and are applied before `main`.
+fn validate_attributes(request: &SpawnRequest) -> Result<(), Errno> {
+    let unsupported = u32::from(
+        (POSIX_SPAWN_SETPGROUP
+            | POSIX_SPAWN_SETSCHEDPARAM
+            | POSIX_SPAWN_SETSCHEDULER
+            | POSIX_SPAWN_RESETIDS
+            | POSIX_SPAWN_SETSID) as u16,
+    );
+    if request.spawn_flags & unsupported != 0 {
+        return Err(EOPNOTSUPP);
+    }
+    Ok(())
+}
+
 impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
     fn spawn(&self, request: &SpawnRequest) -> Result<i32, Errno> {
+        validate_attributes(request)?;
         let path = core::str::from_utf8(&request.path).map_err(|_| EINVAL)?;
         if request.cwd.is_empty() || !request.cwd.starts_with(b"/") {
             return Err(EINVAL);
@@ -146,15 +210,25 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
         let envp = strings(&request.envp)?;
         let slot = self.reserve()?;
         let result = (|| {
-            let image = self.loader.read_image(&resolved)?;
-            let fds: Vec<(i32, u32)> = request
+            let fds: Vec<raven_spawn::SpawnFd> = request
                 .fdmap
                 .iter()
-                .map(|entry| (entry.fd, entry.handle))
+                .map(|entry| raven_spawn::SpawnFd {
+                    fd: entry.fd,
+                    handle: entry.handle,
+                    kind: entry.kind,
+                    status: entry.status,
+                    event: entry.event,
+                })
                 .collect();
+            let signals = SpawnSignals {
+                sigmask: request.sigmask,
+                sigdefault: request.sigdefault,
+                ignored: request.ignored,
+            };
             let handle = self
                 .loader
-                .load(&image, &resolved, &argv, &envp, &request.cwd, &fds)?;
+                .load(&resolved, &argv, &envp, &request.cwd, &fds, &signals)?;
             let pid = match self.info.pid_for_handle(handle) {
                 Ok(pid) => pid,
                 Err(error) => {
@@ -255,20 +329,232 @@ fn command_name<'a>(argv: &[&'a str], path: &'a str) -> &'a str {
     &text[..end]
 }
 
-/// A syscall sink that names the child before its first thread starts.
+/// Auxiliary-vector key for the child signal mask.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+const AT_RAVEN_SIGMASK: usize = 0x7008;
+/// Auxiliary-vector key for the child default-disposition set.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+const AT_RAVEN_SIGDEFAULT: usize = 0x7009;
+/// Auxiliary-vector key for the child ignored-signal set.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+const AT_RAVEN_SIGIGNORE: usize = 0x700A;
+/// Auxiliary-vector key for the ABI version when an attribute page is present.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+const AT_RAVEN_ABI: usize = 0x7006;
+
+/// One page of initial signal state written below the child stack.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+struct SignalPage {
+    bytes: Vec<u8>,
+    sigmask: usize,
+    sigdefault: usize,
+    ignored: usize,
+}
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+impl SignalPage {
+    fn build(signals: &SpawnSignals) -> Option<Self> {
+        if signals.is_empty() {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(384);
+        let sigmask = push_signal(&mut bytes, &signals.sigmask);
+        let sigdefault = push_signal(&mut bytes, &signals.sigdefault);
+        let ignored = push_signal(&mut bytes, &signals.ignored);
+        Some(Self {
+            bytes,
+            sigmask,
+            sigdefault,
+            ignored,
+        })
+    }
+
+    fn auxv(&self, address: usize) -> Vec<(usize, usize)> {
+        alloc::vec![
+            (AT_RAVEN_SIGMASK, address.saturating_add(self.sigmask)),
+            (AT_RAVEN_SIGDEFAULT, address.saturating_add(self.sigdefault)),
+            (AT_RAVEN_SIGIGNORE, address.saturating_add(self.ignored)),
+            (AT_RAVEN_ABI, raven_abi::ABI_VERSION as usize),
+        ]
+    }
+}
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+fn push_signal(bytes: &mut Vec<u8>, set: &[u8; 128]) -> usize {
+    while !bytes.len().is_multiple_of(8) {
+        bytes.push(0);
+    }
+    let offset = bytes.len();
+    bytes.extend_from_slice(set);
+    offset
+}
+
+/// Insert `pairs` before the `AT_NULL` terminator and return the rewritten image and the
+/// number of bytes the caller must subtract from `sp0`. Only the count/pointer/auxv array
+/// moves; every string keeps its address.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+fn augment_stack(image: &[u8], pairs: &[(usize, usize)]) -> Result<(Vec<u8>, usize), AbiErrno> {
+    let word = core::mem::size_of::<usize>();
+    let argc = read_word(image, 0).ok_or(AbiErrno::E2BIG)?;
+    if argc > 4096 {
+        return Err(AbiErrno::E2BIG);
+    }
+    let argv_end = word
+        .checked_add(
+            argc.checked_add(1)
+                .and_then(|count| count.checked_mul(word))
+                .ok_or(AbiErrno::E2BIG)?,
+        )
+        .ok_or(AbiErrno::E2BIG)?;
+    let mut cursor = argv_end;
+    let mut env_count = 0usize;
+    loop {
+        let value = read_word(image, cursor).ok_or(AbiErrno::E2BIG)?;
+        cursor = cursor.checked_add(word).ok_or(AbiErrno::E2BIG)?;
+        if value == 0 {
+            break;
+        }
+        env_count = env_count.checked_add(1).ok_or(AbiErrno::E2BIG)?;
+        if env_count > 4096 {
+            return Err(AbiErrno::E2BIG);
+        }
+    }
+    let mut at_null = cursor;
+    let mut auxv_count = 0usize;
+    loop {
+        let key = read_word(image, at_null).ok_or(AbiErrno::E2BIG)?;
+        let value = read_word(image, at_null.checked_add(word).ok_or(AbiErrno::E2BIG)?)
+            .ok_or(AbiErrno::E2BIG)?;
+        if key == 0 && value == 0 {
+            break;
+        }
+        at_null = at_null
+            .checked_add(word.checked_mul(2).ok_or(AbiErrno::E2BIG)?)
+            .ok_or(AbiErrno::E2BIG)?;
+        auxv_count = auxv_count.checked_add(1).ok_or(AbiErrno::E2BIG)?;
+        if auxv_count > 64 {
+            return Err(AbiErrno::E2BIG);
+        }
+    }
+    let extra = pairs
+        .len()
+        .checked_mul(word.checked_mul(2).ok_or(AbiErrno::E2BIG)?)
+        .ok_or(AbiErrno::E2BIG)?;
+    let mut rewritten = Vec::with_capacity(
+        at_null
+            .checked_add(extra)
+            .and_then(|length| length.checked_add(word * 2))
+            .ok_or(AbiErrno::E2BIG)?,
+    );
+    rewritten.extend_from_slice(image.get(..at_null).ok_or(AbiErrno::E2BIG)?);
+    for (key, value) in pairs {
+        rewritten.extend_from_slice(&key.to_le_bytes());
+        rewritten.extend_from_slice(&value.to_le_bytes());
+    }
+    rewritten.extend_from_slice(&[0u8; 16]);
+    Ok((rewritten, extra))
+}
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+fn read_word(image: &[u8], offset: usize) -> Option<usize> {
+    let word = core::mem::size_of::<usize>();
+    let bytes = image.get(offset..offset.checked_add(word)?)?;
+    let mut value = [0u8; core::mem::size_of::<usize>()];
+    value.copy_from_slice(bytes);
+    Some(usize::from_le_bytes(value))
+}
+
+/// A syscall sink that names the child and installs its signal sets before the first thread.
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 struct CommandSys<'a> {
     inner: raven_spawn::RtSys,
     command: &'a str,
+    signals: SpawnSignals,
+    child: Option<Handle>,
+    last_write: Option<(usize, Vec<u8>)>,
+    stack_map: Option<(usize, usize)>,
+    stack_shift: Option<usize>,
+    attribute_base: usize,
+    child_maps: Vec<(usize, usize)>,
+    deferred_unmap: Option<(usize, usize)>,
+    transferred: BTreeMap<u32, u32>,
+}
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+impl CommandSys<'_> {
+    fn install_attributes(
+        &mut self,
+        child: Handle,
+        image: &[u8],
+        write_address: usize,
+    ) -> Result<usize, AbiErrno> {
+        let page = SignalPage::build(&self.signals).ok_or(AbiErrno::EINVAL)?;
+        let len = page
+            .bytes
+            .len()
+            .checked_add(4095)
+            .map(|value| value / 4096 * 4096)
+            .ok_or(AbiErrno::E2BIG)?;
+        let object = self.inner.memobj_create(len)?;
+        let scratch_flags = map::pack(prot::READ | prot::WRITE, map::SHARED);
+        let scratch = match self
+            .inner
+            .map(Handle::SELF_PROC, object, 0, 0, len, scratch_flags)
+        {
+            Ok(address) => address,
+            Err(error) => {
+                let _ = self.inner.handle_close(object);
+                return Err(error);
+            }
+        };
+        self.inner.write_parent_mem(scratch, &page.bytes);
+        if let Err(error) = self.inner.unmap(Handle::SELF_PROC, scratch, len) {
+            let _ = self.inner.handle_close(object);
+            return Err(error);
+        }
+        let address = self
+            .attribute_base
+            .checked_sub(len)
+            .ok_or(AbiErrno::E2BIG)?;
+        let child_flags = map::pack(prot::READ, map::SHARED | map::FIXED);
+        if let Err(error) = self.inner.map(child, object, 0, address, len, child_flags) {
+            let _ = self.inner.handle_close(object);
+            return Err(error);
+        }
+        let _ = self.inner.handle_close(object);
+        let pairs = page.auxv(address);
+        let (block, shift) = augment_stack(image, &pairs)?;
+        let start = write_address.checked_sub(shift).ok_or(AbiErrno::E2BIG)?;
+        self.inner.write_parent_mem(start, &block);
+        Ok(shift)
+    }
+
+    fn unmap_deferred(&mut self) -> Result<(), AbiErrno> {
+        if let Some((address, len)) = self.deferred_unmap.take() {
+            self.inner.unmap(Handle::SELF_PROC, address, len)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+impl Drop for CommandSys<'_> {
+    fn drop(&mut self) {
+        let _ = self.unmap_deferred();
+    }
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 impl raven_spawn::Sys for CommandSys<'_> {
     fn proc_create(&mut self) -> Result<Handle, AbiErrno> {
-        self.inner.proc_create()
+        self.last_write = None;
+        let child = self.inner.proc_create()?;
+        self.child = Some(child);
+        Ok(child)
     }
 
     fn memobj_create(&mut self, len: usize) -> Result<Handle, AbiErrno> {
+        self.last_write = None;
         self.inner.memobj_create(len)
     }
 
@@ -281,10 +567,44 @@ impl raven_spawn::Sys for CommandSys<'_> {
         len: usize,
         flags: usize,
     ) -> Result<usize, AbiErrno> {
-        self.inner.map(proc, memobj, offset, addr, len, flags)
+        let stack_flags = map::pack(prot::READ | prot::WRITE, map::FIXED);
+        if self.child == Some(proc)
+            && flags == stack_flags
+            && let Some((write_address, image)) = self.last_write.take()
+        {
+            // The loader writes the stack image into the parent scratch mapping immediately
+            // before this child mapping. Install the signal page and augment that image now:
+            // the child stack is private, so it must be mapped from the final image rather than
+            // patched after the mapping already exists.
+            //
+            // The loader may already have mapped the descriptor block immediately below the
+            // stack. The attribute page goes below that block, never over it.
+            self.attribute_base = self
+                .child_maps
+                .iter()
+                .filter(|(base, size)| *base != addr && base.checked_add(*size) == Some(addr))
+                .map(|(base, _)| *base)
+                .min()
+                .unwrap_or(addr);
+            let shift = self.install_attributes(proc, &image, write_address)?;
+            self.stack_map = Some((addr, len));
+            self.stack_shift = Some(shift);
+        }
+        let address = self.inner.map(proc, memobj, offset, addr, len, flags)?;
+        if self.child == Some(proc) {
+            self.child_maps.push((address, len));
+        }
+        // A parent write is only the stack image when the very next child mapping consumes it.
+        self.last_write = None;
+        Ok(address)
     }
 
     fn unmap(&mut self, proc: Handle, addr: usize, len: usize) -> Result<(), AbiErrno> {
+        self.last_write = None;
+        if proc == Handle::SELF_PROC && self.deferred_unmap.is_none() && self.stack_map.is_some() {
+            self.deferred_unmap = Some((addr, len));
+            return Ok(());
+        }
         self.inner.unmap(proc, addr, len)
     }
 
@@ -295,6 +615,7 @@ impl raven_spawn::Sys for CommandSys<'_> {
         len: usize,
         protection: u8,
     ) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.protect(proc, addr, len, protection)
     }
 
@@ -306,26 +627,67 @@ impl raven_spawn::Sys for CommandSys<'_> {
         arg: usize,
     ) -> Result<Handle, AbiErrno> {
         raven_libc_sys::sys::proc_set_command(proc, self.command.as_bytes())?;
-        self.inner.thread_create(proc, entry, stack_top, arg)
+        if self.signals.is_empty() || self.child != Some(proc) {
+            return self.inner.thread_create(proc, entry, stack_top, arg);
+        }
+        let Some(shift) = self.stack_shift.take() else {
+            return Err(AbiErrno::EIO);
+        };
+        if self.stack_map.is_none() {
+            return Err(AbiErrno::EIO);
+        }
+        let unmap = self.unmap_deferred();
+        let new_stack = stack_top.checked_sub(shift).ok_or(AbiErrno::EINVAL)?;
+        match unmap {
+            Ok(()) => self.inner.thread_create(proc, entry, new_stack, new_stack),
+            Err(error) => Err(error),
+        }
     }
 
     fn handle_transfer(&mut self, dest: Handle, source: Handle) -> Result<Handle, AbiErrno> {
-        self.inner.handle_transfer(dest, source)
+        // FreeBSD `fdcopy` copies every descriptor into one shared open-file description; the
+        // loader calls `HANDLE_TRANSFER` once per child descriptor, so a parent table with
+        // `dup2`-shared descriptors would move the same source handle more than once. Transfer
+        // it once and reuse the child handle for the other descriptors of that OFD.
+        self.last_write = None;
+        if let Some(child) = self.transferred.get(&source.0).copied() {
+            return Ok(Handle(child));
+        }
+        let child = self.inner.handle_transfer(dest, source)?;
+        self.transferred.insert(source.0, child.0);
+        Ok(child)
     }
 
-    fn exec_cred(&mut self, proc: Handle, file: Handle, nosuid: bool) -> Result<(), AbiErrno> {
-        self.inner.exec_cred(proc, file, nosuid)
+    fn exec_cred(
+        &mut self,
+        proc: Handle,
+        file: Handle,
+        nosuid: bool,
+        image: Handle,
+        interp: Handle,
+    ) -> Result<(), AbiErrno> {
+        self.last_write = None;
+        self.inner.exec_cred(proc, file, nosuid, image, interp)
     }
 
     fn handle_close(&mut self, handle: Handle) -> Result<(), AbiErrno> {
+        self.last_write = None;
         self.inner.handle_close(handle)
     }
 
     fn write_parent_mem(&mut self, addr: usize, bytes: &[u8]) {
+        // Keep the most recent parent write. The loader stages a file image and the descriptor
+        // block through this seam too; only the write immediately before the fixed writable
+        // child stack map is the stack image, and it is at most one stack buffer.
+        const MAX_STACK_WRITE: usize = 512 * 1024;
+        if self.child.is_some() && !self.signals.is_empty() && bytes.len() <= MAX_STACK_WRITE {
+            self.last_write = Some((addr, bytes.to_vec()));
+        }
         self.inner.write_parent_mem(addr, bytes);
     }
 
     fn copy_mapping(&mut self, destination: usize, source: usize, len: usize) {
+        self.last_write = None;
         self.inner.copy_mapping(destination, source, len);
     }
 }
@@ -337,25 +699,33 @@ pub struct RtLoader;
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 impl Loader for RtLoader {
-    fn read_image(&self, path: &str) -> Result<Vec<u8>, Errno> {
-        raven_spawn::read_file_image(path).map_err(map_spawn_error)
-    }
-
     fn load(
         &self,
-        image: &[u8],
         path: &str,
         argv: &[&str],
         env: &[&str],
         cwd: &[u8],
-        fdmap: &[(i32, u32)],
+        fdmap: &[raven_spawn::SpawnFd],
+        signals: &SpawnSignals,
     ) -> Result<u32, Errno> {
         let options = raven_spawn::SpawnOptions { args: argv, env };
         let mut sys = CommandSys {
             inner: raven_spawn::RtSys,
             command: command_name(argv, path),
+            signals: *signals,
+            child: None,
+            last_write: None,
+            stack_map: None,
+            stack_shift: None,
+            attribute_base: 0,
+            child_maps: Vec::new(),
+            deferred_unmap: None,
+            transferred: BTreeMap::new(),
         };
-        raven_spawn::spawn_image_with_fdmap_cwd(image, path, &options, cwd, fdmap, &mut sys)
+        // The release root is not mounted `nosuid` and the file servers publish no mount flags;
+        // the product `spawn_file` callers pass `false` too. The opened image is the credential
+        // source, so the kernel's `proc_exec_cred` applies its setuid/setgid bits.
+        raven_spawn::spawn_file_image_with_fdmap_cwd(path, &options, cwd, fdmap, false, &mut sys)
             .map(|handle| handle.0)
             .map_err(map_spawn_error)
     }

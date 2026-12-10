@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S882 (audit L-01): the target loader must read AT_SECURE and set trust before any
+# environment-controlled search path is appended. The libc-test profile stages the real
+# interpreter and libc; the fixture writes a setuid PIE and an ordinary copy of the same PIE to
+# /tmp, both needing `libs882probe.so`, and starts them with LD_LIBRARY_PATH naming an attacker
+# directory that holds a second copy of that soname.
+#
+# Secure child (setuid, AT_SECURE=1): the dependency must resolve from the image's
+# DT_RUNPATH (/tmp/s882-trusted); the attacker constructor must never run.
+# Ordinary child (no setuid, AT_SECURE=0): the same dependency must resolve from
+# LD_LIBRARY_PATH, which proves the environment path is still honoured when trusted.
+
+name = "s882-loader-trust"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s882-loader-trust/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882: ctor=1 probe=1 trusted$'
+
+[[expect]]
+regex = '^s882: ctor=2 probe=2 env$'
+
+[[expect]]
+regex = '^s882: secure exit=0$'
+
+[[expect]]
+regex = '^s882: ordinary exit=0$'
+
+[[expect]]
+regex = '^s882: ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882: .*fail|relative path refused|shared object not found'

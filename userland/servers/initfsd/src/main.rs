@@ -16,7 +16,7 @@ mod program {
     use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
-    use raven_initfs::Initfs;
+    use raven_abi::types::prot;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
     use raven_proto_fs::{
         Call, CallRequest, CallResponse, OpenFlags, S_IFDIR, S_IFMT, Stat, StatFs,
@@ -36,7 +36,7 @@ mod program {
     }
 
     struct InitfsHandler {
-        model: Model<'static>,
+        model: Model,
         opens: OpenTable<OpenState>,
         pending: Option<(u64, String)>,
     }
@@ -81,10 +81,7 @@ mod program {
                 return Err(Errno::EBADF.into());
             };
             let cursor = open.cursor();
-            let read = match open.file.node {
-                NodeRef::File(index) => self.model.read_file(index, cursor, buffer)?,
-                NodeRef::Dir(index) => self.model.readdir(index, cursor, buffer)?,
-            };
+            let read = read_node(&self.model, open.file.node, cursor, buffer)?;
             open.advance(read)?;
             Ok(read)
         }
@@ -95,11 +92,7 @@ mod program {
 
         fn pread(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
             let node = self.opens.get(file).ok_or(Errno::EBADF)?.file.node;
-            let read = match node {
-                NodeRef::File(index) => self.model.read_file(index, offset, buffer)?,
-                NodeRef::Dir(index) => self.model.readdir(index, offset, buffer)?,
-            };
-            Ok(read)
+            Ok(read_node(&self.model, node, offset, buffer)?)
         }
 
         fn pwrite(&mut self, _file: u64, _offset: u64, _buffer: &[u8]) -> HandlerResult<usize> {
@@ -169,6 +162,34 @@ mod program {
         }
     }
 
+    /// Read one node, mapping a file's verified subrange for the copy.
+    ///
+    /// The metadata mapping never covers payload bytes, so a file read maps exactly the entry's
+    /// pages (the kernel refuses anything outside the boot witness), copies the requested range
+    /// and unmaps them before returning.
+    fn read_node(
+        model: &Model,
+        node: NodeRef,
+        offset: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize, Errno> {
+        match node {
+            NodeRef::Dir(index) => model.readdir(index, offset, buffer),
+            NodeRef::File(index) => {
+                let (data_offset, data_len) = model.file_range(index)?;
+                if data_len == 0 {
+                    return Ok(0);
+                }
+                let start = usize::try_from(data_offset).map_err(|_| Errno::EINVAL)?;
+                let length = usize::try_from(data_len).map_err(|_| Errno::EINVAL)?;
+                raven_rt::sys::with_initfs_subrange(start, length, prot::READ, |data| {
+                    model.read_file(index, offset, buffer, data)
+                })
+                .map_err(|_| Errno::EIO)?
+            }
+        }
+    }
+
     fn seek_target(base: u64, offset: i64) -> Option<u64> {
         let target = i128::from(base).checked_add(i128::from(offset))?;
         if target < 0 || target > u64::MAX as i128 {
@@ -190,27 +211,21 @@ mod program {
             raven_rt::eprintln!("initfsd: INITFS_HANDLE must be 1, got {value}");
             return 1;
         }
-        let image = match raven_rt::map_initfs() {
-            Ok(image) => image,
-            Err(error) => {
-                raven_rt::eprintln!("initfsd: initfs map: {}", error.description());
-                return 1;
-            }
-        };
-        let initfs = match Initfs::parse(image) {
+        let initfs = match raven_rt::sys::map_initfs_metadata() {
             Ok(initfs) => initfs,
-            Err(_) => {
-                raven_rt::eprintln!("initfsd: invalid initfs");
+            Err(error) => {
+                raven_rt::eprintln!("initfsd: initfs metadata map: {}", error.description());
                 return 1;
             }
         };
         let entries: Vec<FileEntry<'static>> = initfs
-            .entries()
+            .entries_metadata()
             .map(|entry| FileEntry {
                 path: entry.path,
                 mode: entry.mode,
                 mtime: entry.mtime,
-                data: entry.data,
+                data_offset: entry.data_offset,
+                data_len: entry.data_len,
             })
             .collect();
         let model = match Model::new(&entries) {

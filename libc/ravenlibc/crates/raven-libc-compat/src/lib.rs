@@ -7,7 +7,7 @@
 //! `stringlist`, `humanize_number`/`expand_number`/`fmt_scaled`/`scan_scaled`, `fparseln`,
 //! `getbsize`, `getcap`, `getttyent`, `getusershell`, `setmode`/`getmode`, `pidfile`,
 //! `readpassphrase`, the BSD `uuid` API, `crypt()` (`$1$`, `$2a$`, `$2b$`, `$5$`, `$6$`),
-//! the `openpty`/`login_tty`/`forkpty` logic, `mntent`, `utmpx` stubs, `backtrace` and the
+//! the `openpty`/`login_tty`/`forkpty` logic, `mntent`, `utmpx`, `backtrace` and the
 //! `devname` stub. The C-ABI shell (`raven-libc/src/compat/**`) owns the exported symbols and
 //! the C structs; this crate is pure logic over slices and the seams in [`seams`].
 //!
@@ -45,6 +45,7 @@ pub mod fparseln;
 pub mod getbsize;
 pub mod getcap;
 pub mod humanize;
+pub mod login_cap;
 pub mod mntent;
 pub mod pidfile;
 pub mod pty;

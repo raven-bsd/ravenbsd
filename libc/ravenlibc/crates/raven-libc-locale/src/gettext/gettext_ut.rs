@@ -11,7 +11,14 @@
 //! gettext tests.
 
 use super::*;
-use crate::locale::{EnvSource, LC_MESSAGES, LocaleState};
+use crate::locale::{EnvSource, LC_MESSAGES, LocaleState, LocaleValidator};
+
+struct Installed;
+impl LocaleValidator for Installed {
+    fn available(&self, _category: usize, name: &[u8]) -> bool {
+        name == b"en_US.UTF-8"
+    }
+}
 
 use alloc::collections::BTreeMap;
 
@@ -64,7 +71,7 @@ fn mo(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
 
 fn locale() -> (LocaleState, Env) {
     let mut state = LocaleState::new();
-    let _ = state.setlocale(LC_MESSAGES, Some(b"en_US.UTF-8"), &Env(&[]));
+    let _ = state.setlocale_checked(LC_MESSAGES, Some(b"en_US.UTF-8"), &Env(&[]), &Installed);
     (state, Env(&[]))
 }
 

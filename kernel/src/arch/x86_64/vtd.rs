@@ -13,7 +13,7 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 
 use raven_iommu::{
     DmarTable, Drhd, IovaAllocator, PAGE_SIZE, TABLE_ENTRIES, context_entry, decode_fault,
@@ -25,6 +25,10 @@ use crate::arch::acpi;
 use crate::kprintln;
 use crate::memory::frame;
 use crate::memory::mmio;
+
+mod vtd_revocation;
+
+use vtd_revocation::{Invalidation, Revocations, Revoked};
 
 /// VT-d register offsets.
 const REG_VERSION: usize = 0x000;
@@ -97,6 +101,7 @@ pub struct Domain {
     root: u64,
     iova: Mutex<IovaAllocator>,
     tables: Mutex<Vec<u64>>,
+    revocations: Mutex<Revocations>,
 }
 
 impl Domain {
@@ -138,15 +143,120 @@ impl Domain {
             let _ = self.iova.lock().release(iova, len);
             return Err(error);
         }
-        unit.invalidate_iotlb_global()?;
-        Ok(iova)
+        match unit.invalidate_iotlb_global() {
+            Ok(()) => {
+                self.confirm_retained();
+                Ok(iova)
+            }
+            Err(error) => Err(error.text()),
+        }
     }
 
-    /// Remove a mapping and release its IOVA range.
-    pub fn unmap(&self, unit: &Unit, iova: u64, len: u64) {
-        let _ = self.unmap_pages(iova, len);
-        let _ = self.iova.lock().release(iova, len);
-        let _ = unit.invalidate_iotlb_global();
+    /// Remove a mapping and release its IOVA range only after the invalidation
+    /// completed.
+    ///
+    /// On a delayed or failed invalidation the mapping's frames are retained and
+    /// the IOVA stays allocated, so neither can be reused while the device may
+    /// still reach them.
+    pub fn unmap(
+        &self,
+        unit: &Unit,
+        iova: u64,
+        len: u64,
+        frames: Vec<u64>,
+        quota: Option<Arc<AtomicU64>>,
+    ) -> Result<(), &'static str> {
+        if let Err(reason) = self.unmap_pages(iova, len) {
+            let retained = {
+                let mut revocations = self.revocations.lock();
+                revocations.retain(iova, len, frames, quota);
+                revocations.retained()
+            };
+            kprintln!(
+                "vtd: revoke iova={:#x} len={} domain={} retained={} ({reason})",
+                iova,
+                len,
+                self.id,
+                retained
+            );
+            return Err(reason);
+        }
+        let outcome = match unit.invalidate_iotlb_global() {
+            Ok(()) => Invalidation::Complete,
+            Err(error) => error,
+        };
+        self.revoke(iova, len, frames, quota, outcome)
+    }
+
+    /// Apply one invalidation outcome and free what is confirmed dead.
+    fn revoke(
+        &self,
+        iova: u64,
+        len: u64,
+        frames: Vec<u64>,
+        quota: Option<Arc<AtomicU64>>,
+        outcome: Invalidation,
+    ) -> Result<(), &'static str> {
+        let revoked = {
+            let mut allocator = self.iova.lock();
+            self.revocations
+                .lock()
+                .revoke(&mut allocator, iova, len, frames, quota, outcome)
+        };
+        match revoked {
+            Revoked::Confirmed(released) => {
+                kprintln!(
+                    "vtd: revoke iova={:#x} len={} domain={} confirmed",
+                    iova,
+                    len,
+                    self.id
+                );
+                self.free_released(released);
+                Ok(())
+            }
+            Revoked::Retained => {
+                kprintln!(
+                    "vtd: revoke iova={:#x} len={} domain={} retained={} ({})",
+                    iova,
+                    len,
+                    self.id,
+                    self.revocations.lock().retained(),
+                    outcome.text()
+                );
+                Err(outcome.text())
+            }
+        }
+    }
+
+    /// A completed global invalidation also confirms every earlier revocation.
+    fn confirm_retained(&self) {
+        let released = {
+            let mut allocator = self.iova.lock();
+            self.revocations.lock().confirm(&mut allocator)
+        };
+        self.free_released(released);
+    }
+
+    fn free_released(&self, released: Vec<vtd_revocation::Retained>) {
+        let mut frames = 0usize;
+        let mut batches = 0usize;
+        for entry in released {
+            let (freed, operations) = free_frames(&entry.frames);
+            frames = frames.saturating_add(freed);
+            batches = batches.saturating_add(operations);
+            super::GLOBAL_USED.fetch_sub(entry.len, Ordering::AcqRel);
+            if let Some(quota) = entry.quota {
+                quota.fetch_sub(entry.len, Ordering::AcqRel);
+            }
+        }
+        if frames != 0 {
+            kprintln!(
+                "vtd: reclaim domain={} frames={} batches={}",
+                self.id,
+                frames,
+                batches
+            );
+        }
     }
 
     fn map_pages(
@@ -481,6 +591,7 @@ pub fn domain_for_bdf(bdf: Bdf) -> Result<Arc<Domain>, &'static str> {
         root: root.0,
         iova: Mutex::new(allocator),
         tables: Mutex::new(alloc::vec![root.0]),
+        revocations: Mutex::new(Revocations::new()),
     });
     unit.install_context(&domain)?;
     unit.domains.lock().insert(id, Arc::clone(&domain));
@@ -508,10 +619,49 @@ pub fn map_buffer(
 }
 
 /// Remove a buffer's IOVA mapping.
-pub fn unmap_buffer(domain: &Domain, iova: u64, len: u64) {
-    if let Some(unit) = unit() {
-        domain.unmap(&unit, iova, len);
+///
+/// Frames and IOVA are returned to their allocators only after the global
+/// invalidation completed; otherwise they stay retained in the domain.
+pub fn unmap_buffer(
+    domain: &Domain,
+    iova: u64,
+    len: u64,
+    frames: Vec<u64>,
+    quota: Option<Arc<AtomicU64>>,
+) -> Result<(), &'static str> {
+    match unit() {
+        Some(unit) => domain.unmap(&unit, iova, len, frames, quota),
+        // Translation is not enabled, so no stale device translation can exist.
+        None => domain.revoke(iova, len, frames, quota, Invalidation::Complete),
     }
+}
+
+/// Return a revoked buffer's frames to the frame allocator.
+///
+/// A DMA buffer's frames come from `frame::alloc_contiguous`, so they form one
+/// contiguous run. FreeBSD `sys/x86/iommu/iommu_utils.c::iommu_qi_drain_tlb_flush`
+/// frees the completed mapping as one region (`iommu_gas_free_space`), not page by
+/// page; the same shape here is one `free_range` call per contiguous run. A
+/// non-contiguous list (never produced by the DMA path, kept for safety) falls
+/// back to one free per frame. Returns the frames released and the number of
+/// allocator operations used.
+fn free_frames(frames: &[u64]) -> (usize, usize) {
+    let Some(&base) = frames.first() else {
+        return (0, 0);
+    };
+    let contiguous = frames.iter().enumerate().all(|(index, &address)| {
+        address == base.saturating_add((index as u64).saturating_mul(PAGE_SIZE))
+    });
+    if contiguous {
+        let len = (frames.len() as u64).saturating_mul(PAGE_SIZE);
+        // One allocator lock and one buddy walk for the whole run.
+        let freed = usize::try_from(frame::free_range(base, len)).unwrap_or(usize::MAX);
+        return (freed, 1);
+    }
+    for &address in frames {
+        let _ = frame::free_frame(frame::PhysAddr(address));
+    }
+    (frames.len(), frames.len())
 }
 
 /// Find the PCI function whose BAR or configuration page contains `phys`.
@@ -652,7 +802,9 @@ impl Unit {
         invalidate_context_global_raw(self.base)
     }
 
-    fn invalidate_iotlb_global(&self) -> Result<(), &'static str> {
+    fn invalidate_iotlb_global(&self) -> Result<(), Invalidation> {
+        // A previous command must retire before a new one is written.
+        self.wait_iotlb_idle()?;
         write64(
             self.iotlb,
             IOTLB_REG_OFF,
@@ -665,12 +817,24 @@ impl Unit {
                 if value & IOTLB_IAIG_GLOBAL == IOTLB_IAIG_GLOBAL {
                     return Ok(());
                 }
-                return Err("IOTLB invalidation failed");
+                return Err(Invalidation::Failed);
             }
             core::hint::spin_loop();
             attempts = attempts.saturating_add(1);
         }
-        Err("IOTLB invalidation timed out")
+        Err(Invalidation::TimedOut)
+    }
+
+    fn wait_iotlb_idle(&self) -> Result<(), Invalidation> {
+        let mut attempts = 0usize;
+        while attempts < WAIT_LOOPS {
+            if read64(self.iotlb, IOTLB_REG_OFF) & IOTLB_IVT == 0 {
+                return Ok(());
+            }
+            core::hint::spin_loop();
+            attempts = attempts.saturating_add(1);
+        }
+        Err(Invalidation::TimedOut)
     }
 }
 

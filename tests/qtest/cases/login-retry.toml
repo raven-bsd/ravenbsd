@@ -4,6 +4,10 @@
 # SESSION1: a wrong root password is rejected with `Login incorrect`, getty prompts again, and the
 # next attempt reaches a full brush session. The session proves the profile environment, the
 # colored prompt text, completion and that `--help` is plain when stdout is a pipe.
+#
+# K159/K156: the banner rows are the K374 styled release screen that `release-login` asserts.
+# S805 made the release profile prompt the single-line `\[\e[38;5;183m\]raven# \[\e[0m\]`, so the
+# PS1 row and prompt wait assert that plain prompt; the bobtheshell `segments` PS1 is gone.
 
 name = "login-retry"
 arch = "x86_64"
@@ -11,11 +15,19 @@ profile = "release"
 timeout_secs = 420
 pre = ["cargo xtask build brush --arch x86_64"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+# S805/K156: the static release brush needs a qualified entropy source under TCG, the same
+# arm as login-latency. Without RDRAND qemu64 never reaches the shell prompt.
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^RavenBSD 0\.1 \(x86_64\) \(tty:console\)$'
+regex = '^R A V E N   B S D$'
+
+[[expect]]
+regex = '^-{10,}$'
+
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 x86_64$'
 
 [[expect]]
 regex = '^Login incorrect$'
@@ -45,7 +57,10 @@ regex = '^logname=root$'
 regex = '^profile=loaded$'
 
 [[expect]]
-regex = '^ps1=.*38;5;183.*raven#.*$'
+regex = '^ps1=\\\[\\e\[38;5;183m\\\]raven# \\\[\\e\[0m\\\]$'
+
+[[expect]]
+regex = 'raven# '
 
 [[expect]]
 regex = "^complete -W 'help exit' raven-test$"
@@ -101,8 +116,10 @@ timeout_secs = 30
 send = "raven\n"
 delay_ms = 100
 
+# S805/K156: the prompt shares its line with the late service logs on the fast static
+# release image, so match the marker without anchors (the same fix as login-latency).
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 300
 
 [[step]]
@@ -174,7 +191,7 @@ send = "printf 'ps1=%s\\n' \"$PS1\"\n"
 delay_ms = 100
 
 [[step]]
-wait = '^ps1=.*38;5;183.*raven#.*$'
+wait = '^ps1=\\\[\\e\[38;5;183m\\\]raven# \\\[\\e\[0m\\\]$'
 timeout_secs = 30
 
 [[step]]
@@ -210,7 +227,7 @@ wait = '^Usage: brush'
 timeout_secs = 30
 
 [[step]]
-wait = '^raven# $'
+wait = 'raven# '
 timeout_secs = 30
 
 [[step]]

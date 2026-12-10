@@ -10,13 +10,13 @@ fn args(values: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn the_selected_set_is_the_thirty_first_slice() {
-    assert_eq!(SELECTED.len(), 30);
+fn the_selected_set_is_the_current_slice() {
+    assert_eq!(SELECTED.len(), 31);
     let names: Vec<&str> = SELECTED.iter().map(|(name, _)| *name).collect();
     for name in [
         "ls", "cat", "cp", "mv", "rm", "ln", "mkdir", "rmdir", "touch", "stat", "df", "du", "echo",
         "pwd", "basename", "dirname", "true", "false", "sleep", "date", "head", "tail", "wc",
-        "sort", "cut", "tr", "env", "id", "chmod", "chown",
+        "sort", "cut", "tr", "env", "id", "chmod", "chown", "tty",
     ] {
         assert!(names.contains(&name), "{name}");
     }
@@ -127,4 +127,43 @@ fn the_install_path_is_the_image_staging_directory() {
         install_path(Path::new("/r"), &options, "stat"),
         Path::new("/r/build/x86_64/uutils/stat")
     );
+}
+
+#[test]
+fn the_link_plan_is_dynamic_for_every_supported_arch() {
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        let name = arch.as_str();
+        let plan = link_plan(Path::new("/repo"), arch);
+        assert!(plan.contains("-C relocation-model=pic"), "{name}: {plan}");
+        assert!(plan.contains("link-arg=-pie"), "{name}: {plan}");
+        assert!(plan.contains("link-arg=-Bdynamic"), "{name}: {plan}");
+        assert!(
+            plan.contains("link-arg=/libexec/ld-elf.so.1"),
+            "{name}: {plan}"
+        );
+        assert!(plan.contains("rust-lld-dynamic.sh"), "{name}: {plan}");
+        assert!(plan.contains("link-arg=-lc"), "{name}: {plan}");
+        assert!(
+            plan.contains(&format!("build/{name}/sysroot/lib")),
+            "{name}: {plan}"
+        );
+        assert!(
+            plan.contains(&format!("link-arg=/repo/build/{name}/Scrt1.o")),
+            "{name}: {plan}"
+        );
+        assert!(!plan.contains("relocation-model=static"), "{name}: {plan}");
+        for static_input in [
+            "/crt1.o",
+            "/crti.o",
+            "/crtn.o",
+            "/libc.a",
+            "x86_64.ld",
+            "aarch64.ld",
+        ] {
+            assert!(
+                !plan.contains(static_input),
+                "{name} must not link {static_input}: {plan}"
+            );
+        }
+    }
 }

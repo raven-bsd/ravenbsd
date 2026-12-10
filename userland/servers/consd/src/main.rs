@@ -19,10 +19,13 @@ extern crate alloc;
 mod program {
     use alloc::boxed::Box;
     use alloc::collections::BTreeMap;
-    use core::sync::atomic::{AtomicU32, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use raven_abi::errno::Errno;
-    use raven_consd::{ConsoleInput, ConsoleOutput, InputError, Multiplexer, OutputError};
+    use raven_consd::{
+        ConsoleInput, ConsoleOutput, InputError, Multiplexer, OutputError, attach_uart_fallback,
+        initial_output_plan,
+    };
     use raven_proto_fs::{O_RDONLY, O_WRONLY, S_IFCHR, Stat};
     use raven_proto_tty::{
         CALL_LEN, OP_GET_WRITE, OP_SET_WRITE, Request, Response, WriteRequest, decode_request,
@@ -43,8 +46,16 @@ mod program {
     const IO_RETRY_LIMIT: u32 = 50;
     /// Backoff between UART backend I/O retries.
     const IO_RETRY_DELAY_NS: u64 = 10_000_000;
+    /// Poll interval for the keyboard scheme, whose empty queue is `EAGAIN`.
+    const KBD_POLL_DELAY_NS: u64 = 10_000_000;
     /// Reader thread stack.
     const READER_STACK: usize = 32 * 1024;
+    /// Bytes the asynchronous flusher writes to the sinks per lock hold. A scheme `WRITE`
+    /// drains its own burst under the console lock; this bounds leftovers a full sink rejected
+    /// or a burst above the kernel `DEBUG_WRITE` cap.
+    const FLUSH_BUDGET: usize = 64;
+    /// Flusher idle sleep when no output is queued.
+    const FLUSH_IDLE_NS: u64 = 1_000_000;
 
     const OPEN_READ: u32 = 1;
     const OPEN_WRITE: u32 = 2;
@@ -53,6 +64,9 @@ mod program {
     static SEQ: AtomicU32 = AtomicU32::new(0);
 
     static CONSOLE: Mutex<Multiplexer> = Mutex::new(Multiplexer::new());
+
+    /// Set once the direct UART sink is attached.
+    static UART_OUTPUT: AtomicBool = AtomicBool::new(false);
 
     /// Publish a state change: bump the sequence word and wake blocked readers.
     fn publish() {
@@ -111,7 +125,7 @@ mod program {
             match self.file.read(out) {
                 Ok(0) => Err(InputError::EndOfFile),
                 Ok(count) => Ok(count),
-                Err(Errno::EINTR) => Err(InputError::WouldBlock),
+                Err(Errno::EINTR | Errno::EAGAIN) => Err(InputError::WouldBlock),
                 Err(_) => Err(InputError::Io),
             }
         }
@@ -177,8 +191,36 @@ mod program {
                         publish();
                     }
                 }
-                Err(InputError::WouldBlock) => continue,
+                Err(InputError::WouldBlock) => {
+                    let _ = raven_rt::nanosleep(KBD_POLL_DELAY_NS);
+                }
                 Err(InputError::EndOfFile | InputError::Closed | InputError::Io) => break,
+            }
+        }
+    }
+
+    /// Output flusher thread: drain any bytes a scheme `WRITE` left in the per-sink queues
+    /// (a full sink, a burst above the kernel `DEBUG_WRITE` cap, or echo backlog), independent
+    /// of the scheme `WRITE` round trip.
+    ///
+    /// The userspace `fb:console` provider is the normal sink. If it dies, the next pass sees no
+    /// live output and attaches the UART sink, so recovery output continues without a reboot.
+    fn output_flusher(_argument: usize) {
+        loop {
+            let (more, ok) = {
+                let mut console = CONSOLE.lock();
+                if attach_uart_fallback(console.output_count(), UART_OUTPUT.load(Ordering::Acquire))
+                {
+                    console.add_output(Box::new(UartOutput));
+                    UART_OUTPUT.store(true, Ordering::Release);
+                }
+                match console.flush_outputs_budget(FLUSH_BUDGET) {
+                    Ok(more) => (more, true),
+                    Err(_) => (true, false),
+                }
+            };
+            if !ok || !more {
+                let _ = raven_rt::nanosleep(FLUSH_IDLE_NS);
             }
         }
     }
@@ -237,22 +279,23 @@ mod program {
             if buffer.is_empty() {
                 return Ok(0);
             }
-            loop {
-                let sequence = SEQ.load(Ordering::Acquire);
-                {
-                    let mut console = CONSOLE.lock();
-                    if console.take_interrupt() {
-                        return Err(Errno::EINTR.into());
-                    }
-                    if console.has_ready() {
-                        return Ok(console.take(buffer));
-                    }
-                    if console.eof() {
-                        return Ok(0);
-                    }
+            // Never sleep inside the single-threaded scheme server: a blocked `read` keeps the
+            // server from dispatching queued `write` requests (the console submit queue fills and
+            // the session output stalls). A caller that wants blocking semantics retries on
+            // `EAGAIN`; the input thread publishes every state change.
+            {
+                let mut console = CONSOLE.lock();
+                if console.take_interrupt() {
+                    return Err(Errno::EINTR.into());
                 }
-                let _ = raven_rt::futex_wait(&SEQ, sequence, None);
+                if console.has_ready() {
+                    return Ok(console.take(buffer));
+                }
+                if console.eof() {
+                    return Ok(0);
+                }
             }
+            Err(Errno::EAGAIN.into())
         }
 
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
@@ -383,12 +426,24 @@ mod program {
             }
         };
         {
+            // HDMI1/UI1 may publish a text framebuffer sink; absence keeps UART-only behaviour.
+            // One sink is live at a time: the provider re-emits through DEBUG_WRITE, so adding
+            // UART beside it would duplicate every console byte on the UART.
+            let framebuffer = fs::open("fb:console", O_WRONLY).ok();
+            let plan = initial_output_plan(framebuffer.is_some());
             let mut console = CONSOLE.lock();
-            console.add_output(Box::new(UartOutput));
+            if let Some(file) = framebuffer {
+                if plan.framebuffer {
+                    console.add_output(Box::new(SchemeOutput { file }));
+                }
+            } else if plan.uart {
+                console.add_output(Box::new(UartOutput));
+                UART_OUTPUT.store(true, Ordering::Release);
+            }
         }
-        // HDMI1/UI1 may publish a text framebuffer sink; absence keeps UART-only behaviour.
-        if let Ok(file) = fs::open("fb:console", O_WRONLY) {
-            CONSOLE.lock().add_output(Box::new(SchemeOutput { file }));
+        if let Err(error) = raven_rt::thread::spawn(output_flusher, 0, READER_STACK) {
+            raven_rt::eprintln!("consd: output flusher thread: {}", error.description());
+            return 1;
         }
         if let Err(error) = raven_rt::thread::spawn(uart_reader, 0, READER_STACK) {
             raven_rt::eprintln!("consd: uart reader thread: {}", error.description());

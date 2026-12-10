@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
+use raven_libc_abi::generated::resource::RLIMIT_NOFILE;
 
 use crate::backend::SysBackend;
 use crate::fd::ofd::OfdKind;
@@ -116,7 +117,7 @@ pub fn truncate64<B: SysBackend, L: Lock>(
     platform.truncate(path, size)
 }
 
-/// `pread64`: `ENOSYS` until PG-22.
+/// `pread64`: the 64-bit `off_t` spelling of [`crate::platform::Platform::pread`].
 pub fn pread64<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
@@ -126,7 +127,7 @@ pub fn pread64<B: SysBackend, L: Lock>(
     platform.pread(fd, buf, offset)
 }
 
-/// `pwrite64`: `ENOSYS` until PG-22.
+/// `pwrite64`: the 64-bit `off_t` spelling of [`crate::platform::Platform::pwrite`].
 pub fn pwrite64<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
@@ -366,10 +367,7 @@ pub fn renameat<B: SysBackend, L: Lock>(
     newdir: i32,
     to: &[u8],
 ) -> Result<(), Errno> {
-    if olddir != fcntl::AT_FDCWD || newdir != fcntl::AT_FDCWD {
-        return Err(Errno::ENOSYS);
-    }
-    platform.rename(from, to)
+    platform.renameat(olddir, from, newdir, to)
 }
 
 /// `mkdirat`.
@@ -459,19 +457,66 @@ pub fn epoll_create<B: SysBackend, L: Lock>(
     crate::poll::epoll_create1(platform, 0)
 }
 
+/// The live pty pair behind `fd`, and whether it is the master endpoint.
+///
+/// A descriptor inherited across exec has no `ofd.path` (the kernel keeps no name for it). The
+/// pty service still knows the live pair: FreeBSD `ttyname_r` names the device from the file
+/// identity (`fdevname_r` -> `fstat` + `devname`), and Raven's wire `Stat` has no `st_rdev`, so
+/// ptyd reports the endpoint in `st_ino` (slave `2N+2`, master `2N+1`; `docs/pty.md`,
+/// `pairs.rs`). A console answers `GET_TERMIOS` with `ENOSYS`, so it is never named as a pty.
+pub fn pty_pair<B: SysBackend, L: Lock>(platform: &Platform<B, L>, fd: i32) -> Option<(u64, bool)> {
+    let (kind, handle) = {
+        let reference = platform.get(fd).ok()?;
+        (reference.kind(), reference.handle())
+    };
+    // A v1 spawn entry has no kind; the endpoint itself still answers the termios request. A
+    // regular file, pipe or console fails it, so this cannot name a non-pty descriptor.
+    if kind == OfdKind::Unknown {
+        let mut request = [0u8; raven_proto_tty::TERMIOS_LEN];
+        raven_proto_tty::encode_get_termios_request(&mut request);
+        let mut response = [0u8; raven_proto_tty::TERMIOS_LEN];
+        if platform
+            .backend()
+            .call(handle, &request, &mut response)
+            .is_err()
+        {
+            return None;
+        }
+    } else if kind != OfdKind::Tty || !crate::ioctl::tty::is_pty_endpoint(platform, fd) {
+        return None;
+    }
+    let stat = platform.fstat(fd).ok()?;
+    if u32::from(stat.st_mode) & raven_libc_abi::stat::S_IFMT != raven_libc_abi::stat::S_IFCHR {
+        return None;
+    }
+    let ino = stat.st_ino;
+    if ino >= 2 && ino % 2 == 0 {
+        Some(((ino - 2) / 2, false))
+    } else if ino >= 1 {
+        Some(((ino - 1) / 2, true))
+    } else {
+        None
+    }
+}
+
 /// `ttyname`; the shell copies the returned bytes into its per-thread buffer.
 pub fn ttyname<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
 ) -> Result<Vec<u8>, Errno> {
     let reference = platform.get(fd)?;
-    if reference.kind() != OfdKind::Tty {
+    let kind = reference.kind();
+    if kind != OfdKind::Tty && kind != OfdKind::Unknown {
         return Err(Errno::ENOTTY);
     }
-    reference
-        .path()
-        .map(|path| path.to_vec())
-        .ok_or(Errno::ENOTTY)
+    if let Some(path) = reference.path() {
+        return Ok(path.to_vec());
+    }
+    drop(reference);
+    match pty_pair(platform, fd) {
+        Some((pair, false)) => Ok(alloc::format!("/dev/pts/{pair}").into_bytes()),
+        _ => Err(Errno::ENOTTY),
+    }
 }
 
 /// `ttyname_r`.
@@ -538,7 +583,7 @@ pub fn getrlimit<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     resource: i32,
 ) -> Result<(u64, u64), Errno> {
-    if resource != 7 {
+    if resource != RLIMIT_NOFILE {
         return Err(Errno::EINVAL);
     }
     let limits = platform.rlimits();
@@ -552,7 +597,7 @@ pub fn setrlimit<B: SysBackend, L: Lock>(
     soft: u64,
     hard: u64,
 ) -> Result<(), Errno> {
-    if resource != 7 || soft > hard || hard > u64::from(u32::MAX) {
+    if resource != RLIMIT_NOFILE || soft > hard || hard > u64::from(u32::MAX) {
         return Err(Errno::EINVAL);
     }
     platform.set_nofile_limits(soft as u32, hard as u32);
@@ -628,45 +673,18 @@ pub fn getdents<B: SysBackend, L: Lock>(
     fd: i32,
     buf: &mut [u8],
 ) -> Result<usize, Errno> {
-    // The file servers return the packed K60 entry format. `readdir` expects the Linux
-    // `struct dirent` records (20-byte header, NUL-terminated name, 8-byte reclen), so decode the
-    // server page and re-encode it into the caller's buffer. Read only what the caller buffer can
-    // represent: a K60 record is 16+name (8-aligned) and a Linux record is 20+name (8-aligned),
-    // so the worst expansion is 4/3 (names 7-8 bytes). Reading 3/4 of the caller buffer keeps the
-    // converted records inside it; the old 4 KiB read advanced the server cursor past records
-    // that did not fit and silently dropped them.
-    if buf.len() < 280 {
+    // The file servers return the packed K60 entry format; `getdents` returns the public FreeBSD
+    // `struct dirent` records of `include/dirent.h`. A K60 record (16+name, 8-aligned) expands to
+    // the donor 24-byte header plus name and NUL, at most 5/3 (272 -> 280), so reading 3/5 of the
+    // caller buffer keeps every encoded record inside it and never advances the server cursor
+    // past an entry that was not returned.
+    if buf.len() < crate::dir::DIRENT_MIN_BUFFER {
         return Err(Errno::EINVAL);
     }
-    let raw_len = (buf.len().saturating_mul(3) / 4).clamp(272, 4096);
+    let raw_len = (buf.len().saturating_mul(3) / 5).min(4096);
     let mut raw = [0u8; 4096];
     let length = platform.read(fd, &mut raw[..raw_len])?;
-    let mut written = 0usize;
-    for item in raven_proto_fs::DirEntryIter::new(&raw[..length]) {
-        let entry = item.map_err(|_| Errno::EPROTO)?;
-        let name = entry.name;
-        let record_len = (19usize
-            .saturating_add(name.len())
-            .saturating_add(1)
-            .saturating_add(7))
-            & !7;
-        let Some(end) = written.checked_add(record_len) else {
-            return Err(Errno::EIO);
-        };
-        if end > buf.len() {
-            break;
-        }
-        let record = &mut buf[written..end];
-        record.fill(0);
-        record[0..8].copy_from_slice(&entry.header.ino.to_le_bytes());
-        // The K60 stream has no seek cookie; sequential `readdir` does not need one.
-        record[8..16].copy_from_slice(&0i64.to_le_bytes());
-        record[16..18].copy_from_slice(&(record_len as u16).to_le_bytes());
-        record[18] = entry.header.kind;
-        record[19..19 + name.len()].copy_from_slice(name);
-        written = end;
-    }
-    Ok(written)
+    crate::dir::encode_dirents(&raw[..length], buf)
 }
 
 /// `getdirentries` (BSD spelling of `getdents`).

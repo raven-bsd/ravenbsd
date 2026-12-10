@@ -119,6 +119,7 @@ pub fn timedjoin<K: ThreadKernel>(
     sched_point!(kernel, "join_before_unmap");
     list::sync(kernel);
     stack::reap(kernel);
+    crate::thread::exit::release_dynamic_tls(kernel, pthread);
     let result = pthread.result;
     if pthread.map_base != 0 && pthread.map_size != 0 {
         let allocation = stack::StackAlloc {

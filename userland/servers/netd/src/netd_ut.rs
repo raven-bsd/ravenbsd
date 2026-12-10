@@ -158,6 +158,137 @@ fn tcp_loopback_echo_and_orderly_close() {
 }
 
 #[test]
+fn tcp_loopback_connect_completes_before_the_call_returns() {
+    let mut netd = new_netd();
+    let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let client = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(SERVER)),
+        Response::Ok
+    );
+    // The loopback device delivers the SYN inside connect on FreeBSD/NetBSD: the completed
+    // connection must be accept-able before netd runs another poll turn.
+    let id = match call_socket(&mut netd, listener, Call::Accept) {
+        Response::Socket { id } => id,
+        other => panic!("accept immediately after connect: {other:?}"),
+    };
+    let accepted = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+    netd.close(accepted).unwrap();
+    netd.close(client).unwrap();
+    netd.close(listener).unwrap();
+}
+
+#[test]
+fn tcp_loopback_connect_to_an_unbound_port_reports_econnrefused() {
+    let mut netd = new_netd();
+    let client = netd.open("net:tcp/127.0.0.1:7099").unwrap();
+    let target = Endpoint {
+        ip: [127, 0, 0, 1],
+        port: 7099,
+    };
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(target)),
+        Response::Err(Errno::ECONNREFUSED)
+    );
+    netd.close(client).unwrap();
+}
+
+fn read_to_eof(netd: &mut Netd<Loopback>, file: u64, now: &mut i64) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut buffer = [0u8; 2048];
+    for _ in 0..400 {
+        match netd.read(file, 0, &mut buffer) {
+            Ok(0) => return output,
+            Ok(count) => output.extend_from_slice(&buffer[..count]),
+            Err(Errno::EAGAIN) => poll(netd, now),
+            Err(error) => panic!("read before EOF failed: {error:?}"),
+        }
+    }
+    panic!("EOF timed out after {} bytes", output.len());
+}
+
+fn server_output_connection() -> (Netd<Loopback>, u64, u64, u64, i64) {
+    let mut netd = new_netd();
+    let mut now = 0i64;
+    let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let client = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(SERVER)),
+        Response::Ok
+    );
+    let id = accept(&mut netd, listener, &mut now);
+    let accepted = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+
+    // The SSH client sends its request and half-closes before the server writes the
+    // command output. That puts the accepted socket in CLOSE_WAIT when it closes.
+    assert_eq!(netd.write(client, 0, b"r").unwrap(), 1);
+    assert_eq!(
+        call_socket(
+            &mut netd,
+            client,
+            Call::Shutdown {
+                how: Shutdown::Write
+            }
+        ),
+        Response::Ok
+    );
+    let mut request = [0u8; 4];
+    let read = read_retry(&mut netd, accepted, &mut request, &mut now);
+    assert_eq!(&request[..read], b"r");
+    assert_eq!(read_retry(&mut netd, accepted, &mut request, &mut now), 0);
+    (netd, listener, client, accepted, now)
+}
+
+#[test]
+fn tcp_server_write_then_shutdown_delivers_all_output_before_eof() {
+    let (mut netd, listener, client, accepted, mut now) = server_output_connection();
+    let payload: Vec<u8> = (0..300u16).map(|value| value as u8).collect();
+    assert_eq!(netd.write(accepted, 0, &payload).unwrap(), payload.len());
+    assert_eq!(
+        call_socket(
+            &mut netd,
+            accepted,
+            Call::Shutdown {
+                how: Shutdown::Write
+            }
+        ),
+        Response::Ok
+    );
+
+    let received = read_to_eof(&mut netd, client, &mut now);
+    assert_eq!(received, payload, "server output must precede the EOF");
+
+    netd.close(accepted).unwrap();
+    netd.close(client).unwrap();
+    netd.close(listener).unwrap();
+}
+
+#[test]
+fn tcp_server_close_after_output_delivers_all_output_before_eof() {
+    let (mut netd, listener, client, accepted, mut now) = server_output_connection();
+    let payload: Vec<u8> = (0..300u16).map(|value| (value % 251) as u8).collect();
+    assert_eq!(netd.write(accepted, 0, &payload).unwrap(), payload.len());
+    netd.close(accepted).unwrap();
+
+    let received = read_to_eof(&mut netd, client, &mut now);
+    assert_eq!(
+        received, payload,
+        "server output must precede the close/EOF"
+    );
+
+    netd.close(client).unwrap();
+    netd.close(listener).unwrap();
+}
+
+#[test]
 fn nic_core_serves_non_loopback_paths_and_lists_eth0() {
     let mut netd = new_netd_with_nic();
     let endpoint = Endpoint {
@@ -214,6 +345,56 @@ fn nic_core_serves_non_loopback_paths_and_lists_eth0() {
     assert_eq!(eth.mtu, 1500);
 
     netd.close(accepted).unwrap();
+    netd.close(client).unwrap();
+    netd.close(listener).unwrap();
+}
+
+#[test]
+fn wildcard_listener_created_before_the_nic_reaches_the_late_nic_core() {
+    let mut netd = new_netd();
+    let listener = netd.open("net:tcp/0.0.0.0:7010").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let File::Socket(socket) = netd.files.get(&listener).unwrap() else {
+        panic!("missing listener file");
+    };
+    assert!(
+        !socket
+            .listeners
+            .iter()
+            .any(|(interface, _)| *interface == Interface::Nic),
+        "no NIC core exists yet"
+    );
+
+    netd.attach_nic(Loopback::new(NIC_MAC), NicConfig::qemu(NIC_MAC, 1500), 0);
+
+    let File::Socket(socket) = netd.files.get(&listener).unwrap() else {
+        panic!("missing listener file");
+    };
+    assert!(
+        socket
+            .listeners
+            .iter()
+            .any(|(interface, _)| *interface == Interface::Nic),
+        "late NIC must receive the wildcard listener"
+    );
+    assert_eq!(netd.socket_interface(listener), Some(Interface::Loopback));
+
+    let endpoint = Endpoint {
+        ip: [10, 0, 2, 15],
+        port: 7010,
+    };
+    let client = netd.open("net:tcp/10.0.2.15:7010").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(endpoint)),
+        Response::Ok
+    );
+    let mut now = 0;
+    let accepted = accept(&mut netd, listener, &mut now);
+    assert!(accepted > 0);
+
     netd.close(client).unwrap();
     netd.close(listener).unwrap();
 }
@@ -506,6 +687,118 @@ fn a_fresh_server_can_rebind_after_drop() {
     );
 }
 
+/// S174: a server that closed first leaves 127.0.0.1:7000 in TIME_WAIT. The port must not be
+/// reusable by a plain socket, and must be reusable with `SO_REUSEADDR`, in that order.
+#[test]
+fn a_time_wait_port_rebinds_only_with_so_reuseaddr() {
+    let mut netd = new_netd();
+    let mut now = 0i64;
+    let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let client = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(SERVER)),
+        Response::Ok
+    );
+    let id = accept(&mut netd, listener, &mut now);
+    let accepted = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+
+    // The server closes first, so its local port 7000 enters TIME_WAIT.
+    netd.close(accepted).unwrap();
+    netd.close(client).unwrap();
+    for _ in 0..20 {
+        poll(&mut netd, &mut now);
+    }
+    netd.close(listener).unwrap();
+
+    let plain = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, plain, Call::Bind(SERVER)),
+        Response::Ok
+    );
+    assert_eq!(
+        call_socket(&mut netd, plain, Call::Listen { backlog: 4 }),
+        Response::Err(Errno::EADDRINUSE)
+    );
+    netd.close(plain).unwrap();
+
+    let reuse = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(
+            &mut netd,
+            reuse,
+            Call::SetSockOpt {
+                opt: SockOpt::ReuseAddr,
+                value: 1
+            }
+        ),
+        Response::Ok
+    );
+    assert_eq!(
+        call_socket(&mut netd, reuse, Call::Bind(SERVER)),
+        Response::Ok
+    );
+    assert_eq!(
+        call_socket(&mut netd, reuse, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    netd.close(reuse).unwrap();
+}
+
+/// S174: `SO_ERROR` reports a pending reset once, then 0. K600-140 made a loopback connect to
+/// an unbound port refuse inside connect, so the asynchronous path is exercised by a listener
+/// that closes before it accepts the completed connection.
+#[test]
+fn so_error_reports_connection_reset_once_then_zero() {
+    let mut netd = new_netd();
+    let mut now = 0i64;
+    let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let client = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(SERVER)),
+        Response::Ok
+    );
+    netd.close(listener).unwrap();
+    let reset = i32::try_from(-Errno::ECONNRESET.to_ret()).unwrap_or(0);
+    let refused = i32::try_from(-Errno::ECONNREFUSED.to_ret()).unwrap_or(0);
+    let mut first = Response::Value(0);
+    for _ in 0..100 {
+        poll(&mut netd, &mut now);
+        first = call_socket(
+            &mut netd,
+            client,
+            Call::GetSockOpt {
+                opt: SockOpt::Error,
+            },
+        );
+        if first != Response::Value(0) {
+            break;
+        }
+    }
+    assert!(
+        first == Response::Value(refused) || first == Response::Value(reset),
+        "expected a pending reset, got {first:?}"
+    );
+    assert_eq!(
+        call_socket(
+            &mut netd,
+            client,
+            Call::GetSockOpt {
+                opt: SockOpt::Error,
+            },
+        ),
+        Response::Value(0)
+    );
+    netd.close(client).unwrap();
+}
+
 fn test_lease(address: Ipv4Addr, prefix: u8, router: Option<Ipv4Addr>, dns: Ipv4Addr) -> DhcpLease {
     DhcpLease {
         address,
@@ -707,6 +1000,23 @@ fn a_static_nic_is_published_without_dhcp() {
     assert_eq!(config.prefix, 24);
     assert_eq!(config.gateway, Some([10, 0, 2, 2]));
     let lease = netd.dhcp_lease().unwrap();
+    assert_eq!(lease.address.octets(), [10, 0, 2, 15]);
+    assert_eq!(lease.prefix_len, 24);
+    assert_eq!(lease.router.unwrap().octets(), [10, 0, 2, 2]);
+    assert_eq!(lease.dns[0].octets(), [10, 0, 2, 3]);
+    assert!(lease.renew_at_ms.is_none());
+}
+
+#[test]
+fn a_qemu_fixed_nic_publishes_a_lease_for_resolvd() {
+    // QEMU user-mode configures 10.0.2.15/24 immediately but is not NicAddressing::Static.
+    // resolvd asks netd for a DHCP lease; this configuration must still answer with the
+    // synthetic lease and the slirp DNS, not ENOENT.
+    let mut netd = new_netd();
+    netd.attach_nic(Loopback::new(NIC_MAC), NicConfig::qemu(NIC_MAC, 1500), 0);
+    let lease = netd
+        .dhcp_lease()
+        .expect("QEMU fixed-address mode must publish a synthetic lease");
     assert_eq!(lease.address.octets(), [10, 0, 2, 15]);
     assert_eq!(lease.prefix_len, 24);
     assert_eq!(lease.router.unwrap().octets(), [10, 0, 2, 2]);
@@ -931,6 +1241,12 @@ fn wildcard_listener_serves_loopback_and_nic() {
     assert_eq!(bits & READY_WRITABLE, 0);
     let id = accept(&mut netd, listener, &mut now);
     let loop_accepted = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+    let loop_client_local = call_socket(&mut netd, loop_client, Call::GetSockName);
+    assert_eq!(
+        call_socket(&mut netd, loop_accepted, Call::GetPeerName),
+        loop_client_local,
+        "the wildcard loopback accepted peer must be the client address"
+    );
     assert_eq!(netd.write(loop_client, 0, b"loop").unwrap(), 4);
     let mut buffer = [0u8; 8];
     let read = read_retry(&mut netd, loop_accepted, &mut buffer, &mut now);
@@ -948,6 +1264,12 @@ fn wildcard_listener_serves_loopback_and_nic() {
     );
     let id = accept(&mut netd, listener, &mut now);
     let nic_accepted = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+    let nic_client_local = call_socket(&mut netd, nic_client, Call::GetSockName);
+    assert_eq!(
+        call_socket(&mut netd, nic_accepted, Call::GetPeerName),
+        nic_client_local,
+        "the accepted NIC socket must report the client's address and port"
+    );
     assert_eq!(netd.write(nic_client, 0, b"nic").unwrap(), 3);
     let read = read_retry(&mut netd, nic_accepted, &mut buffer, &mut now);
     assert_eq!(&buffer[..read], b"nic");

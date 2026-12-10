@@ -4,6 +4,7 @@
 __raven_init_main_thread
 __raven_libc_init
 __raven_libc_start
+__raven_tls_set_get_addr
 __raven_va_error
 __raven_va_error_at_line
 __raven_va_execl
@@ -16,10 +17,12 @@ __raven_va_mq_open
 __raven_va_open
 __raven_va_openat
 __raven_va_prctl
+__raven_va_ptrace
 __raven_va_sem_open
 __raven_va_semctl
 __raven_va_setproctitle
 __raven_va_setproctitle_fast
+__raven_va_ulimit
 __rl_dl_install
 __rl_fini_array
 __rl_fmt_float_impl

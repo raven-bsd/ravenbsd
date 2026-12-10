@@ -24,6 +24,40 @@
  * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
+
+/*
+ * Portions derived from netbsd:sys/sys/syslog.h @
+ * 36eddebcc36cb0775aa2962005b9c05419a6ff01 (SPDX-License-Identifier:
+ * BSD-3-Clause): `struct syslog_data` and `SYSLOG_DATA_INIT`. The reentrant
+ * runtime entry point `vsyslog_r` is K604.
+ *
+ * Copyright (c) 1982, 1986, 1988, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 #ifndef _SYSLOG_H
 #define _SYSLOG_H
 #include <sys/cdefs.h>
@@ -79,9 +113,37 @@ __BEGIN_DECLS
 #define LOG_NOWAIT 0x10
 #define LOG_PERROR 0x20
 
+/* Reentrant syslog state; the layout is the NetBSD/FreeBSD BSD-3-Clause
+ * definition (see the notice at the top of this file). */
+struct syslog_data {
+	int log_version;
+	int log_file;
+	int log_connected;
+	int log_opened;
+	int log_stat;
+	const char *log_tag;
+	char log_hostname[256];
+	int log_fac;
+	int log_mask;
+};
+
+#define SYSLOG_DATA_INIT { \
+	.log_version = 1, \
+	.log_file = -1, \
+	.log_connected = 0, \
+	.log_opened = 0, \
+	.log_stat = 0, \
+	.log_tag = 0, \
+	.log_hostname = { '\0' }, \
+	.log_fac = LOG_USER, \
+	.log_mask = 0xff, \
+}
+
 #if __POSIX_VISIBLE || __XSI_VISIBLE || __BSD_VISIBLE
 void closelog (void);
 void openlog (const char *, int, int);
+void openlog_r (const char *, int, int, struct syslog_data *);
+void closelog_r (struct syslog_data *);
 int setlogmask (int);
 void syslog (int, const char *, ...);
 
@@ -90,6 +152,8 @@ void syslog (int, const char *, ...);
 #define __NEED_va_list
 #include <bits/alltypes.h>
 void vsyslog (int, const char *, va_list);
+void vsyslog_r (int, struct syslog_data *, const char *, va_list);
+void syslog_r (int, struct syslog_data *, const char *, ...);
 #if defined(SYSLOG_NAMES)
 #define	INTERNAL_NOPRI 0x10
 #define	INTERNAL_MARK (LOG_NFACILITIES<<3)

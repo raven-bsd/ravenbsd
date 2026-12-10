@@ -12,7 +12,9 @@
 
 use alloc::collections::BTreeMap;
 
-use crate::seams::{Errno, EvqCtl, EvqEvent, EvqOps, FdKind, FdTable, SigSet};
+use raven_libc_platform::poll::LiveReadiness;
+
+use crate::seams::{Errno, EvqCtl, EvqEvent, EvqOps, FdKind, FdTable, Handle, SigSet};
 
 /// `EPOLLIN`.
 pub const EPOLLIN: u32 = 0x001;
@@ -155,13 +157,33 @@ pub const fn translate_in(epoll_events: u32) -> u32 {
     mask
 }
 
+/// `translate_in` for a known descriptor kind.
+///
+/// An eventfd or timerfd reports through the kernel `SIGNALED` readiness bit, exactly as
+/// `poll` registers it (`raven-libc-platform/src/poll/poll.rs`, `EV_SIGNALED` for
+/// `OfdKind::EventFd | OfdKind::Timer`). Without the bit the queue filters the readiness out
+/// (`raven-evq-core`, `readiness & entry.events`) and the wait never completes.
+#[must_use]
+pub const fn translate_in_kind(epoll_events: u32, kind: FdKind) -> u32 {
+    let mask = translate_in(epoll_events);
+    if matches!(kind, FdKind::EventFd | FdKind::TimerFd) {
+        mask | EV_SIGNALED
+    } else {
+        mask
+    }
+}
+
 /// `translate_out`: delivered `EVQ` bits to reported `EPOLL*` bits (`5.G`).
 ///
 /// `EPOLLERR` is never invented: `EVQ` has no error bit (documented gap).
 #[must_use]
 pub const fn translate_out(evq_events: u32, registered: u32) -> u32 {
     let mut out = 0u32;
-    if evq_events & EV_READABLE != 0 {
+    // A user event, eventfd or timerfd reports the notification bit, not a data direction:
+    // report the directions the caller registered, exactly as `poll` maps `EV_SIGNALED` to
+    // `POLLIN`/`POLLOUT` (`raven-libc-platform/src/poll/poll.rs`, `delivered_revents`).
+    let signaled = evq_events & EV_SIGNALED != 0;
+    if evq_events & EV_READABLE != 0 || signaled {
         if registered & (EPOLLIN | EPOLLPRI | EPOLLRDNORM | EPOLLRDBAND) != 0 {
             out |= EPOLLIN;
         }
@@ -169,7 +191,7 @@ pub const fn translate_out(evq_events: u32, registered: u32) -> u32 {
             out |= EPOLLRDNORM;
         }
     }
-    if evq_events & EV_WRITABLE != 0 {
+    if evq_events & EV_WRITABLE != 0 || signaled {
         if registered & (EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND) != 0 {
             out |= EPOLLOUT;
         }
@@ -259,7 +281,7 @@ pub fn ctl<E: EvqOps, T: FdTable>(
             let event = ev.ok_or(Errno::EFAULT)?;
             let epoch = t.epoch(fd);
             let handle = t.handle_of(fd)?;
-            let mask = translate_in(event.events);
+            let mask = translate_in_kind(event.events, target_kind);
             e.ctl(queue, EvqCtl::Add, handle, mask, cookie(fd, epoch))?;
             ep.instances.entry(epfd).or_default().insert(
                 fd,
@@ -286,7 +308,7 @@ pub fn ctl<E: EvqOps, T: FdTable>(
                 return Err(Errno::EINVAL);
             }
             let handle = t.handle_of(fd)?;
-            let mask = translate_in(event.events);
+            let mask = translate_in_kind(event.events, target_kind);
             e.ctl(queue, EvqCtl::Mod, handle, mask, cookie(fd, reg.epoch))?;
             if let Some(regs) = ep.instances.get_mut(&epfd)
                 && let Some(slot) = regs.get_mut(&fd)
@@ -298,16 +320,17 @@ pub fn ctl<E: EvqOps, T: FdTable>(
             Ok(())
         }
         EPOLL_CTL_DEL => {
-            let Some(reg) = ep
+            if !ep
                 .instances
                 .get(&epfd)
-                .and_then(|regs| regs.get(&fd))
-                .copied()
-            else {
+                .is_some_and(|regs| regs.contains_key(&fd))
+            {
                 return Err(Errno::ENOENT);
-            };
+            }
             let handle = t.handle_of(fd)?;
-            e.ctl(queue, EvqCtl::Del, handle, 0, cookie(fd, reg.epoch))?;
+            // The kernel DEL arm accepts only `events == 0 && cookie == 0` and removes the
+            // registration by handle, so no cookie is sent (`kernel/src/syscall/event.rs`, `ctl`).
+            e.ctl(queue, EvqCtl::Del, handle, 0, 0)?;
             if let Some(regs) = ep.instances.get_mut(&epfd) {
                 regs.remove(&fd);
             }
@@ -419,6 +442,226 @@ pub fn wait<E: EvqOps, T: FdTable>(
         }
     }
     Ok(written)
+}
+
+/// The live level of a registered source and its wake hint (the attached doorbell).
+///
+/// The kernel reports level 0 for a scheme file (`kernel/src/event/mod.rs`, `readiness`), so
+/// the event queue is only the wake hint. `level` asks the owning server, exactly as `poll`
+/// does; `doorbell` names the notification event to watch while waiting.
+pub trait LiveSource {
+    /// The current level of `fd`, or `None` when the kernel event queue carries the level.
+    fn level(&self, fd: i32) -> Option<LiveReadiness>;
+    /// The notification event that wakes a wait for `fd`, if the source has one.
+    fn doorbell(&self, fd: i32) -> Option<Handle>;
+    /// Monotonic nanoseconds for the wait deadline.
+    fn now_ns(&self) -> u64;
+}
+
+/// `EVQ` bits for a live scheme answer.
+const fn live_mask(live: LiveReadiness) -> u32 {
+    let mut mask = 0u32;
+    if live.readable {
+        mask |= EV_READABLE;
+    }
+    if live.writable {
+        mask |= EV_WRITABLE;
+    }
+    if live.hup {
+        mask |= EV_HUP;
+    }
+    mask
+}
+
+/// `epoll_wait` with the live scheme-socket level and the attached doorbell.
+///
+/// Before sleeping, every registration is asked for its live level (a scheme socket answers
+/// `Call::Poll`); the attached notification event is then registered as the wake hint, exactly
+/// as `poll` does. After a wake every scheme source is re-queried, because a delivered event is
+/// only a hint and may be stale. `poll` behaviour is unchanged: [`wait`] keeps its kernel-only
+/// path.
+pub fn wait_live<E: EvqOps, T: FdTable, S: LiveSource>(
+    e: &mut E,
+    t: &T,
+    source: &S,
+    ep: &mut EpollTable,
+    epfd: i32,
+    out: &mut [EpollEvent],
+    timeout_ms: i32,
+) -> Result<usize, Errno> {
+    if out.is_empty() {
+        return Err(Errno::EINVAL);
+    }
+    let epoll_kind = t.kind_of(epfd)?;
+    if epoll_kind != FdKind::Epoll {
+        return Err(Errno::EINVAL);
+    }
+    let queue = t.handle_of(epfd)?;
+    let deadline = if timeout_ms < 0 {
+        None
+    } else {
+        let span = u64::try_from(timeout_ms)
+            .unwrap_or(0)
+            .saturating_mul(1_000_000);
+        Some(source.now_ns().saturating_add(span))
+    };
+    let mut window = [EvqEvent::default(); 64];
+    // POSIX: a zero timeout is a non-blocking level query. Allow the first wait to run with a
+    // near-zero timeout so the kernel collects already-ready non-scheme sources.
+    let mut first_wait = true;
+    loop {
+        let registrations: alloc::vec::Vec<(i32, Reg)> = ep
+            .instances
+            .get(&epfd)
+            .map(|regs| regs.iter().map(|(&fd, &reg)| (fd, reg)).collect())
+            .unwrap_or_default();
+        // The live level is the verdict for a scheme socket; a stale registration is dropped.
+        let mut written = 0usize;
+        for &(fd, reg) in &registrations {
+            if reg.disabled || t.epoch(fd) != reg.epoch {
+                continue;
+            }
+            let Some(live) = source.level(fd) else {
+                continue;
+            };
+            let events = translate_out(live_mask(live), reg.events);
+            if events == 0 {
+                continue;
+            }
+            let Some(slot) = out.get_mut(written) else {
+                break;
+            };
+            *slot = EpollEvent {
+                events,
+                data: reg.data,
+            };
+            written = written.saturating_add(1);
+            if reg.events & EPOLLONESHOT != 0 {
+                disable(e, t, ep, epfd, queue, fd, reg.epoch);
+            }
+            if written == out.len() {
+                return Ok(written);
+            }
+        }
+        if written > 0 {
+            return Ok(written);
+        }
+        let wait_ns = match deadline {
+            None => 0,
+            Some(deadline) => {
+                let now = source.now_ns();
+                if now >= deadline {
+                    if first_wait {
+                        // A zero-timeout probe still runs one wait; the kernel collects ready
+                        // non-scheme sources before it sleeps.
+                        1
+                    } else {
+                        return Ok(0);
+                    }
+                } else {
+                    deadline.saturating_sub(now)
+                }
+            }
+        };
+        // The attached notification event is only the wake hint. Register it for the duration
+        // of the wait with EV_SIGNALED, exactly as `poll` registers its doorbell.
+        let mut wakes: alloc::vec::Vec<Handle> = alloc::vec::Vec::new();
+        for &(fd, reg) in &registrations {
+            if reg.disabled || t.epoch(fd) != reg.epoch {
+                continue;
+            }
+            let Some(bell) = source.doorbell(fd) else {
+                continue;
+            };
+            let mask = translate_in(reg.events) | EV_SIGNALED;
+            match e.ctl(queue, EvqCtl::Add, bell, mask, cookie(fd, reg.epoch)) {
+                Ok(()) => wakes.push(bell),
+                Err(error) => {
+                    for added in &wakes {
+                        let _ = e.ctl(queue, EvqCtl::Del, *added, 0, 0);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let waited = e.wait(queue, &mut window, wait_ns);
+        for bell in &wakes {
+            let _ = e.ctl(queue, EvqCtl::Del, *bell, 0, 0);
+        }
+        let count = waited?;
+        first_wait = false;
+        if count == 0 {
+            return Ok(0);
+        }
+        let count = count.min(window.len());
+        let mut index = 0usize;
+        while index < count {
+            let Some(event) = window.get(index) else {
+                break;
+            };
+            index = index.saturating_add(1);
+            let fd = cookie_fd(event.cookie);
+            let epoch = cookie_epoch(event.cookie);
+            let Some(reg) = ep
+                .instances
+                .get(&epfd)
+                .and_then(|regs| regs.get(&fd))
+                .copied()
+            else {
+                continue;
+            };
+            if reg.disabled || t.epoch(fd) != epoch {
+                continue;
+            }
+            // A delivered event is a wake hint; a scheme source reports its current level.
+            let events = match source.level(fd) {
+                Some(live) => translate_out(live_mask(live), reg.events),
+                None => translate_out(event.events, reg.events),
+            };
+            if events == 0 {
+                continue;
+            }
+            let Some(slot) = out.get_mut(written) else {
+                break;
+            };
+            *slot = EpollEvent {
+                events,
+                data: reg.data,
+            };
+            written = written.saturating_add(1);
+            if reg.events & EPOLLONESHOT != 0 {
+                disable(e, t, ep, epfd, queue, fd, epoch);
+            }
+            if written == out.len() {
+                return Ok(written);
+            }
+        }
+        if written > 0 {
+            return Ok(written);
+        }
+    }
+}
+
+/// Disable a fired `EPOLLONESHOT` registration after its event was delivered.
+fn disable<E: EvqOps, T: FdTable>(
+    e: &mut E,
+    t: &T,
+    ep: &mut EpollTable,
+    epfd: i32,
+    queue: Handle,
+    fd: i32,
+    epoch: u32,
+) {
+    if let Some(regs) = ep.instances.get_mut(&epfd)
+        && let Some(stored) = regs.get_mut(&fd)
+    {
+        stored.disabled = true;
+    }
+    if let Ok(handle) = t.handle_of(fd) {
+        // The event was already delivered; a failing disarm leaves the registration armed,
+        // which is the safe direction.
+        let _ = e.ctl(queue, EvqCtl::Mod, handle, 0, cookie(fd, epoch));
+    }
 }
 
 /// `epoll_pwait`: `sigmask == NULL` behaves as [`wait`]; a non-NULL mask is `ENOSYS` until

@@ -125,12 +125,18 @@ pub fn set_robust_head(current: &Pthread, head: usize) {
     }
 }
 
-/// Store the robust-list pending field of `current`.
-pub fn set_robust_pending(current: &Pthread, pending: usize) {
+/// Store the kernel robust-list futex offset in the word the user-space code calls `pending`.
+///
+/// Linux `struct robust_list_head` is `{ next, futex_offset, list_op_pending }`. Raven's TCB
+/// places `robust_head` (next) immediately before `robust_pending`, so `robust_pending` is the
+/// `futex_offset` word; the user-space list walk never reads it. The donor's offset is
+/// `&m_lock - &m_next` (musl `src/thread/pthread_mutex_trylock.c:29`), so every store writes that
+/// constant instead of the caller's transient node address.
+pub fn set_robust_pending(current: &Pthread, _pending: usize) {
     // SAFETY: as [`set_robust_head`].
     unsafe {
         let pointer = current as *const Pthread as *mut Pthread;
-        (*pointer).robust_pending = pending;
+        (*pointer).robust_pending = ROBUST_FUTEX_OFFSET as usize;
     }
 }
 
@@ -167,6 +173,27 @@ pub fn run_exit_hook(code: i32) -> ! {
     }
 }
 
+/// Queue `signo` on the thread named by `handle` (`u32::MAX` = the calling thread).
+///
+/// This is the C19 `THREAD_SIGQUEUE` provider, not the generic kick word: the kernel applies the
+/// target thread's mask, disposition and lifetime check.
+///
+/// # Errors
+///
+/// The kernel's `EINVAL`/`EBADF`/`EPERM`/`ESRCH`; `ENOSYS` on the host fake.
+pub fn thread_sigqueue(handle: u32, signo: i32, value: u64) -> Result<(), Errno> {
+    #[cfg(target_os = "none")]
+    {
+        raven_libc_sys::signal::thread_sigqueue(handle, signo, value)
+            .map_err(|error| Errno(error.0))
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = (handle, signo, value);
+        Err(ENOSYS)
+    }
+}
+
 /// A safe wrapper around the static TLS descriptor entry, for tests.
 #[must_use]
 pub fn tlsdesc_static(descriptor: &mut [usize; 2]) -> usize {
@@ -191,6 +218,14 @@ pub struct SysKernel;
 const THREAD_CREATE: usize = 0x20;
 /// `THREAD_CREATE` flag selecting the [`ThreadCreateEx`] payload.
 const THREAD_CREATE_EX: usize = 1;
+/// Linux `struct robust_list_head` size (`next`, `futex_offset`, `list_op_pending`).
+const ROBUST_LIST_HEAD_SIZE: usize = 24;
+/// Futex offset stored in a robust list head: `&m_lock - &m_next` in a 40-byte mutex.
+///
+/// musl `src/thread/pthread_mutex_trylock.c:29`: `(char *)&m->_m_lock-(char *)&m->_m_next`.
+/// FreeBSD `lib/libthr/thread/thr_mutex.c` keeps the same owner-death contract; the file is
+/// BSD-4-Clause and is used for behaviour only.
+pub(crate) const ROBUST_FUTEX_OFFSET: isize = 4 - 32;
 /// Raw `Handle::SELF_PROC`.
 const SELF_PROC: usize = 0;
 
@@ -280,13 +315,17 @@ impl SysKernel {
     }
 
     /// What the current kernel actually provides: PG-1 (`THREAD_SET_TLS`) is
-    /// present on x86-64; AArch64/RISC-V write the user register directly.
-    /// The extended `THREAD_CREATE_EX` create path is present; `THREAD_SELF`
-    /// kernel tids are still absent.
+    /// present on x86-64; AArch64/RISC-V write the user register directly. The
+    /// extended `THREAD_CREATE_EX` create path is present. PG-4 shared futex
+    /// keys (S48) and the PG-5 per-thread robust list (S194) are present in
+    /// `kernel/src/syscall/futex.rs` and `kernel/src/process/robust.rs`;
+    /// `THREAD_SELF` kernel tids are still absent.
     #[must_use]
     pub const fn caps_const() -> KernelCaps {
         let mut caps = KernelCaps::minimal();
         caps.tls = true;
+        caps.shared_futex = true;
+        caps.robust = true;
         caps
     }
 }
@@ -393,8 +432,12 @@ impl ThreadKernel for SysKernel {
         }
     }
 
-    fn set_robust_list(&self, _head: usize) -> Result<(), Errno> {
-        Err(ENOSYS)
+    fn set_robust_list(&self, head: usize) -> Result<(), Errno> {
+        if !self.caps().robust {
+            return Err(ENOSYS);
+        }
+        raven_libc_sys::sys::robust_list_set(head, ROBUST_LIST_HEAD_SIZE)
+            .map_err(|error| Errno(error.0))
     }
 
     fn thread_is_dead(&self, tcb_address: usize) -> bool {
@@ -417,6 +460,15 @@ fn production_trampoline(args: usize) -> ! {
 }
 
 const _: () = assert!(core::mem::size_of::<Pthread>() == 512);
+const _: () = {
+    // Linux `struct robust_list_head { next, futex_offset, list_op_pending }`: the kernel reads
+    // the offset at `&next + 8`, so the TCB words must be adjacent and the head 8-byte aligned.
+    assert!(core::mem::offset_of!(Pthread, robust_head) % 8 == 0);
+    assert!(
+        core::mem::offset_of!(Pthread, robust_pending)
+            == core::mem::offset_of!(Pthread, robust_head) + 8
+    );
+};
 
 #[cfg(test)]
 #[path = "raw_ut.rs"]
@@ -469,12 +521,16 @@ pub fn robust_head_addr(current: &Pthread) -> usize {
     current as *const Pthread as usize + core::mem::offset_of!(Pthread, robust_head)
 }
 
-/// Store the robust-list offset of `current`.
+/// Store the robust-list offset of `current` and the kernel head's futex-offset word.
 pub fn set_robust_off(current: &Pthread, offset: i32) {
     // SAFETY: the owner thread writes its own robust offset before publishing a node.
     unsafe {
         let pointer = current as *const Pthread as *mut Pthread;
         (*pointer).robust_off = offset;
+        // The kernel reads the 8-byte `futex_offset` at `&robust_head + 8`, which is the
+        // `robust_pending` word in this TCB. Keep it equal to the donor offset so the
+        // registered list resolves every node back to `m_lock`.
+        (*pointer).robust_pending = (offset as isize) as usize;
     }
 }
 

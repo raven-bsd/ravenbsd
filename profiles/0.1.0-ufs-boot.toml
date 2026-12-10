@@ -10,6 +10,9 @@ extends = "base"
 
 [initfs]
 release = true
+# The bootstrap initfs is the runtime root: it carries the dynamic loader and libc so an
+# `execve` of a shared application resolves `/libexec/ld-elf.so.1` before the UFS pivot.
+dynamic = true
 
 [boot]
 cmdline = "console=ttyS0 loglevel=info"
@@ -46,6 +49,10 @@ path = "/sbin/initfsd"
 [[initfs.programs]]
 package = "raven-ramfsd"
 path = "/sbin/ramfsd"
+
+[[initfs.programs]]
+package = "procfsd"
+path = "/sbin/procfsd"
 
 [[initfs.programs]]
 package = "raven-vfsd"
@@ -112,8 +119,12 @@ src = "etc/services.d/pcid.toml"
 path = "/etc/services.d/pcid.toml"
 
 [[initfs.files]]
-src = "profiles/qemu-ufs-boot.d/vfsd.manifest"
+src = "profiles/0.1.0-ufs.d/vfsd-boot.manifest"
 path = "/etc/services.d/vfsd.toml"
+
+[[initfs.files]]
+src = "etc/services.d/procfsd.toml"
+path = "/etc/services.d/procfsd.toml"
 
 [[initfs.files]]
 src = "profiles/ufs-demo.d/devd.manifest"
@@ -146,5 +157,16 @@ path = "/etc/svcd.conf"
 mode = 0o644
 
 [[initfs.files]]
-src = "etc/mounts"
+src = "profiles/0.1.0-ufs.d/procfs-mounts"
 path = "/etc/mounts"
+
+# S786: the login shell is spawned from the bootstrap initfs so the first
+# boot does not read the multi-megabyte shell through the synchronous block
+# server before the prompt. The UFS root keeps the SSH binaries, config, host
+# key and the session helpers.
+[[initfs.files]]
+src = "build/brush"
+path = "/bin/brush"
+mode = 0o755
+generated = true
+

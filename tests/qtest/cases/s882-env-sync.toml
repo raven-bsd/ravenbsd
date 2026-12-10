@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S882 (audit L-05): process environment access is sound under concurrency.
+# R01: a program-assigned `environ` is read by eight simultaneous first-use readers on every
+# round; the old lazy reload path races on each reassignment.
+# R02: one writer flips a variable while four readers scan; every value is the old or the new
+# complete string and an unchanged variable is always visible. POSIX overwrite/no-overwrite,
+# unset, clear and caller-owned putenv follow.
+# R03 is the mutation run: remove the environment lock/atomic publication and R01/R02 fail.
+
+name = "s882-env-sync"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s882-env-sync/build.sh"]
+initfs = "build/fixtures/s882-env-sync/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The probe calls setenv/putenv, so the hardened allocator must initialise. `-cpu max` supplies
+# RDRAND/RNDR the way the entropy and secure-getenv cases do.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s882-env: start$'
+
+[[expect]]
+regex = '^s882-env: r01 rounds=16 readers=8$'
+
+[[expect]]
+regex = '^s882-env: r02 readers=4 flips=5000$'
+
+[[expect]]
+regex = '^s882-env: r02 posix$'
+
+[[expect]]
+regex = '^s882-env: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s882-env: fail'

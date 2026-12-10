@@ -94,11 +94,13 @@ fn echo_off_and_flush_drop_the_expected_bytes() {
 }
 
 #[test]
-fn hangup_makes_empty_reads_return_eof() {
+fn hangup_makes_master_reads_eio_and_slave_reads_eof() {
+    // FreeBSD sys/kern/tty_pts.c:223 returns EIO for the master once the slave side is
+    // finished; the slave keeps the EOF (0) contract.
     let mut pty = pty();
     pty.hangup();
     assert!(pty.is_eof());
-    assert_eq!(pty.read_master(&mut [0u8; 4]), Ok(0));
+    assert_eq!(pty.read_master(&mut [0u8; 4]), Err(Errno::EIO));
     assert_eq!(pty.read_slave(&mut [0u8; 4]), Ok(0));
 }
 
@@ -182,6 +184,57 @@ fn the_window_size_is_shared_by_master_and_slave() {
 }
 
 #[test]
+fn a_winsize_change_signals_the_foreground_group_once() {
+    let mut pty = pty();
+    pty.set_fg(42);
+    let first = raven_tty_core::Winsize {
+        row: 43,
+        col: 120,
+        xpixel: 0,
+        ypixel: 0,
+    };
+    pty.set_winsize(first);
+    assert_eq!(pty.sys().signals, vec![(-42, SIGWINCH)]);
+    pty.set_winsize(first);
+    assert_eq!(pty.sys().signals, vec![(-42, SIGWINCH)]);
+    let second = raven_tty_core::Winsize {
+        row: 24,
+        col: 80,
+        xpixel: 640,
+        ypixel: 480,
+    };
+    pty.set_winsize(second);
+    assert_eq!(pty.sys().signals, vec![(-42, SIGWINCH), (-42, SIGWINCH)]);
+}
+
+#[test]
+fn a_winsize_change_without_a_foreground_group_signals_nothing() {
+    let mut pty = pty();
+    pty.set_winsize(raven_tty_core::Winsize {
+        row: 43,
+        col: 120,
+        xpixel: 0,
+        ypixel: 0,
+    });
+    assert!(pty.sys().signals.is_empty());
+}
+
+#[test]
+fn a_winsize_change_after_hangup_signals_nothing() {
+    let mut pty = pty();
+    pty.set_fg(42);
+    pty.hangup();
+    assert_eq!(pty.sys().signals, vec![(-42, SIGHUP)]);
+    pty.set_winsize(raven_tty_core::Winsize {
+        row: 43,
+        col: 120,
+        xpixel: 0,
+        ypixel: 0,
+    });
+    assert_eq!(pty.sys().signals, vec![(-42, SIGHUP)]);
+}
+
+#[test]
 fn a_custom_verase_byte_edits_the_line() {
     let mut pty = pty();
     let mut want = raven_tty_core::Termios::sane();
@@ -190,4 +243,50 @@ fn a_custom_verase_byte_edits_the_line() {
     pty.set_termios(want);
     pty.write_master(b"ab\x18c\n");
     assert_eq!(read_slave(&mut pty), b"ac\n");
+}
+
+#[test]
+fn master_read_drains_then_returns_eio_after_hangup() {
+    // FreeBSD sys/kern/tty_pts.c:110 ptsdev_read returns EIO at :223 once the slave side is
+    // finished; queued master data drains first. The slave reader keeps the EOF (0) contract.
+    let mut pty = pty();
+    pty.write_slave(b"last");
+    pty.hangup();
+    assert_eq!(read_master(&mut pty), b"last");
+    assert_eq!(pty.read_master(&mut [0u8; 4]), Err(Errno::EIO));
+    assert_eq!(pty.read_slave(&mut [0u8; 4]), Ok(0));
+}
+
+#[test]
+fn readiness_reports_readable_only_when_data_is_queued() {
+    let mut pty = pty();
+    let writable = raven_proto_tty::READY_WRITABLE;
+    assert_eq!(
+        pty.readiness(false),
+        writable,
+        "empty master is not readable"
+    );
+    assert_eq!(pty.readiness(true), writable, "empty slave is not readable");
+    pty.write_master(b"x\n");
+    assert_eq!(
+        pty.readiness(false),
+        writable | raven_proto_tty::READY_READABLE,
+        "the master echo is readable"
+    );
+    assert_eq!(
+        pty.readiness(true),
+        writable | raven_proto_tty::READY_READABLE,
+        "the slave input is readable"
+    );
+}
+
+#[test]
+fn readiness_reports_hangup_to_both_ends() {
+    let mut pty = pty();
+    pty.hangup();
+    let hung = raven_proto_tty::READY_WRITABLE
+        | raven_proto_tty::READY_READABLE
+        | raven_proto_tty::READY_HUP;
+    assert_eq!(pty.readiness(false), hung);
+    assert_eq!(pty.readiness(true), hung);
 }

@@ -89,6 +89,17 @@ fn one_symbol_rejects_five_aliases() {
 }
 
 #[test]
+fn one_symbol_skips_module_root_name_match() {
+    let fixture = Fixture::new("lint-one-modroot");
+    let path = "libc/ravenlibc/crates/raven-libc/src/compat/mod.rs";
+    fixture.write(
+        path,
+        "#[unsafe(no_mangle)]\npub extern \"C\" fn obstack_free() {}\n",
+    );
+    assert!(fixture.check(path).is_empty());
+}
+
+#[test]
 fn one_symbol_accepts_a_leading_underscore_file() {
     let fixture = Fixture::new("lint-one-underscore");
     let path = "libc/ravenlibc/crates/raven-libc/src/unistd/_exit.rs";

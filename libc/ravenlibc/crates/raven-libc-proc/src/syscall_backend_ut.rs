@@ -3,7 +3,7 @@
 
 //! Host tests for the syscall-backed process identity and credentials.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use crate::backend::ProcBackend;
 use crate::errors::{EINVAL, ESRCH};
@@ -19,6 +19,7 @@ struct Fake {
     setpgid: Cell<Option<(i32, i32)>>,
     cred: Cell<Option<u32>>,
     sid: i32,
+    login: RefCell<alloc::vec::Vec<u8>>,
 }
 
 impl Fake {
@@ -57,6 +58,7 @@ impl Fake {
             setpgid: Cell::new(None),
             cred: Cell::new(None),
             sid: 42,
+            login: RefCell::new(alloc::vec::Vec::new()),
         }
     }
 }
@@ -105,6 +107,21 @@ impl Syscall for Fake {
     fn setsid(&self) -> Result<i32, i32> {
         Ok(self.sid)
     }
+
+    fn set_login(&self, name: &[u8]) -> Result<(), i32> {
+        if name.len() >= raven_abi::syscall::MAXLOGNAME {
+            return Err(EINVAL);
+        }
+        *self.login.borrow_mut() = name.to_vec();
+        Ok(())
+    }
+
+    fn get_login(&self, out: &mut [u8]) -> Result<usize, i32> {
+        let name = self.login.borrow();
+        let count = core::cmp::min(out.len(), name.len());
+        out[..count].copy_from_slice(&name[..count]);
+        Ok(count)
+    }
 }
 
 #[test]
@@ -137,6 +154,20 @@ fn saved_ids_come_from_the_credential_query() {
     let backend = SyscallBackend::new(Fake::new());
     assert_eq!(backend.getresuid(), Ok((0, 0, 5)));
     assert_eq!(backend.getresgid(), Ok((0, 0, 6)));
+}
+
+#[test]
+fn login_round_trips_through_the_setlogin_and_getlogin_seam() {
+    let backend = SyscallBackend::new(Fake::new());
+    assert_eq!(backend.login(None), Ok(alloc::vec::Vec::new()));
+    assert_eq!(backend.login(Some(b"alice")), Ok(alloc::vec::Vec::new()));
+    assert_eq!(backend.login(None), Ok(b"alice".to_vec()));
+    assert_eq!(
+        backend.login(Some(b"0123456789abcdef")),
+        Ok(alloc::vec::Vec::new())
+    );
+    assert_eq!(backend.login(None), Ok(b"0123456789abcdef".to_vec()));
+    assert_eq!(backend.login(Some(b"0123456789abcdefg")), Err(EINVAL));
 }
 
 #[test]

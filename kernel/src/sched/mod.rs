@@ -53,7 +53,7 @@ pub mod smp;
 pub mod smp;
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use alloc::format;
 use alloc::string::String;
@@ -65,6 +65,7 @@ use spin::{Mutex as SpinMutex, MutexGuard as SpinMutexGuard};
 
 use crate::kprintln;
 use crate::process::Process;
+use crate::process::status;
 use crate::sync;
 use crate::time;
 
@@ -87,6 +88,14 @@ pub struct CpuSched {
     need_resched: bool,
     switches: u64,
     next_token: u64,
+    /// Raw `Arc<Thread>` of a dying thread whose stack is still in use until this CPU switches
+    /// to the incoming thread. The incoming context publishes it to `REAP`; freeing it here
+    /// would release the stack the dying thread is still executing on.
+    reap_handoff: Option<usize>,
+    /// Raw `Arc<Thread>` values filtered out of the run queue before the switch. The filtered
+    /// thread can be the outgoing thread itself, still executing on its stack until the switch
+    /// completes, so the incoming context publishes them to `REAP` after the switch.
+    retire_pending: Vec<usize>,
 }
 
 impl CpuSched {
@@ -99,6 +108,8 @@ impl CpuSched {
             need_resched: false,
             switches: 0,
             next_token: 1,
+            reap_handoff: None,
+            retire_pending: Vec::new(),
         }
     }
 }
@@ -118,13 +129,91 @@ unsafe impl Sync for GlobalCell {}
 static GLOBAL: GlobalCell = GlobalCell(UnsafeCell::new(None));
 static CPUS: [SpinMutex<Option<CpuSched>>; MAX_CPUS] = [const { SpinMutex::new(None) }; MAX_CPUS];
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
-/// `smp_user=on`: schedule user threads on application processors.  Off is the default until the
-/// soak gate passes, and the off mode is exercised by `smp-user-off`.
-static USER_SMP: AtomicBool = AtomicBool::new(false);
+/// User threads are scheduled on application processors by default. `smp_user=off` is the
+/// emergency disable (bringing a machine up while a default-on failure is being fixed);
+/// `smp_user=on` remains accepted as an explicit default.
+static USER_SMP: AtomicBool = AtomicBool::new(true);
 /// `smp-user-trace`: print the first user thread on each CPU and cross-CPU wakeups.
 static USER_TRACE: AtomicBool = AtomicBool::new(false);
+/// `smp-user-first`: print only the per-CPU first-user marker (quiet soak evidence).
+///
+/// The cross-CPU wake line is high-volume; on a shared 115200-baud console it can starve the
+/// login prompt. The soak uses this flag to observe user threads on every CPU without the flood.
+static USER_FIRST: AtomicBool = AtomicBool::new(false);
 /// One-shot per-CPU marker for the first user thread (trace evidence only).
 static USER_RAN: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+/// `s920-trace=1`: count current-thread resolutions on the native syscall fast path.
+///
+/// The counters separate the per-CPU published-pointer resolution (the donor `curthread`
+/// shape) from the old slot-lock fallback and the owning `Arc` clones. They are inert unless
+/// the boot command line asks for them, so a normal boot pays one relaxed load per lookup.
+static S920_TRACE: AtomicU8 = AtomicU8::new(2);
+static S920_SYSCALLS: AtomicU64 = AtomicU64::new(0);
+static S920_FAST: AtomicU64 = AtomicU64::new(0);
+static S920_SLOW: AtomicU64 = AtomicU64::new(0);
+static S920_ARCS: AtomicU64 = AtomicU64::new(0);
+
+/// One process-teardown handoff slot per CPU: the sibling that CPU was running when the
+/// terminal process published `exiting`. The slot is cleared exactly once when that thread
+/// leaves the CPU (switch-out) or is reaped before running again.
+struct TerminalSlot {
+    thread_id: AtomicU64,
+    owner: AtomicUsize,
+}
+
+impl TerminalSlot {
+    const fn new() -> Self {
+        Self {
+            thread_id: AtomicU64::new(0),
+            owner: AtomicUsize::new(0),
+        }
+    }
+}
+
+static TERMINAL: [TerminalSlot; MAX_CPUS] = [const { TerminalSlot::new() }; MAX_CPUS];
+/// Outstanding captured siblings per quiescing CPU; zero means the process is quiescent.
+static TERMINAL_PENDING: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
+/// Monotonic nanosecond stamp of the last `RLIMIT_CPU` scan (one scan per second).
+static LAST_CPU_SCAN_NS: AtomicU64 = AtomicU64::new(0);
+/// Set when any process installs a finite `RLIMIT_CPU` soft limit.
+///
+/// FreeBSD `kern_proc_setrlimit` arms `p_limco` only for a finite `p_cpulimit`; this is the
+/// machine-wide arm for Raven's scheduler path. It is deliberately sticky: a forked child
+/// inherits its parent's finite limit without another `setrlimit`, so clearing the flag on the
+/// parent's later unlimited transition could miss a live child. Before the first finite limit
+/// is installed (the common boot and the unlimited-syscall path) neither the timer nor the
+/// syscall-return fallback reads the clock or visits the process table for this feature.
+static CPU_LIMIT_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Publish that a captured terminal thread has left its CPU.
+fn terminal_switch_out(thread: &Thread, cpu: usize) {
+    let Some(slot) = TERMINAL.get(cpu) else {
+        return;
+    };
+    if slot.thread_id.load(Ordering::Acquire) == thread.id
+        && slot.thread_id.swap(0, Ordering::AcqRel) == thread.id
+    {
+        let owner = slot.owner.load(Ordering::Acquire);
+        if let Some(counter) = TERMINAL_PENDING.get(owner) {
+            counter.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Publish that a captured terminal thread was reaped before it ran again.
+fn terminal_retire(thread_id: u64) {
+    for slot in TERMINAL.iter() {
+        if slot.thread_id.load(Ordering::Acquire) == thread_id
+            && slot.thread_id.swap(0, Ordering::AcqRel) == thread_id
+        {
+            let owner = slot.owner.load(Ordering::Acquire);
+            if let Some(counter) = TERMINAL_PENDING.get(owner) {
+                counter.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+}
 
 /// Read the `smp_user` and `smp-user-trace` boot flags once.
 fn read_user_smp_flags() {
@@ -132,8 +221,12 @@ fn read_user_smp_flags() {
     for token in cmdline.split_ascii_whitespace() {
         if token == "smp_user=on" {
             USER_SMP.store(true, Ordering::Release);
+        } else if token == "smp_user=off" {
+            USER_SMP.store(false, Ordering::Release);
         } else if token == "smp-user-trace" {
             USER_TRACE.store(true, Ordering::Release);
+        } else if token == "smp-user-first" {
+            USER_FIRST.store(true, Ordering::Release);
         }
     }
 }
@@ -143,9 +236,174 @@ pub fn user_smp_enabled() -> bool {
     USER_SMP.load(Ordering::Acquire)
 }
 
-/// True when the S75 evidence trace is enabled.
-fn user_trace() -> bool {
+/// True when the per-CPU first-user marker is enabled (`smp-user-trace` or `smp-user-first`).
+fn user_first_trace() -> bool {
+    USER_TRACE.load(Ordering::Acquire) || USER_FIRST.load(Ordering::Acquire)
+}
+
+/// True when the cross-CPU wake trace is enabled (`smp-user-trace` only).
+fn user_wake_trace() -> bool {
     USER_TRACE.load(Ordering::Acquire)
+}
+
+/// Wait until every thread of `process` except the calling thread is off-CPU.
+///
+/// FreeBSD `exit1` calls `thread_single(p, SINGLE_EXIT)` and waits for `p_exitthreads == 0`
+/// (`sys/kern/kern_exit.c:331`, `sys/kern/kern_thread.c:1223`); NetBSD `exit_lwps` waits for
+/// `p_nlwps == 1` before `uvm_proc_exit` (`sys/kern/kern_exit.c:231`, `:619`); Illumos
+/// `proc_exit` calls `exitlwps(0)` first (`usr/src/uts/common/os/exit.c:491`). Raven retires a
+/// terminal-process thread in `schedule_locked`: the thread is current until it takes the
+/// reschedule IPI or timer tick, then the terminal filter marks it `Dead`.
+///
+/// The caller must have published `process.exiting` before calling this. The per-CPU slot lock
+/// serialises the terminal check and the `current` publish, so once this loop sees no sibling
+/// current, no CPU can switch one in. The loop holds no scheduler lock while spinning and does
+/// not yield: yielding would enqueue the exiting thread for the terminal filter to reap before
+/// `teardown` runs.
+///
+/// On aarch64 the shootdown acknowledgement is a maskable SGI: exception entry masks `DAIF` and
+/// the caller (teardown) holds a critical section, so a wait that never unmasks can never
+/// acknowledge a sibling's address-space release. Each wait iteration therefore opens a bounded
+/// IRQ window after the scan has dropped every scheduler slot lock. FreeBSD `kern_exit.c`
+/// (`exit1`) and NetBSD `kern_exit.c` (`exit_lwps`) wait for the last LWP with interrupts
+/// enabled; the window is the aarch64 equivalent, and the per-CPU slot lock keeps the terminal
+/// check and the `current` publish atomic.
+pub fn quiesce_process(process: &Arc<Process>) {
+    let caller = current_thread().filter(|thread| Arc::ptr_eq(&thread.process, process));
+    let online = smp::online_cpus();
+    let owner = this_cpu();
+    if crate::process::s194_trace() {
+        kprintln!("s194: quiesce enter pid={} cpu={owner}", process.id);
+    }
+    let Some(counter) = TERMINAL_PENDING.get(owner) else {
+        return;
+    };
+    counter.store(0, Ordering::Release);
+    // Capture every sibling that is current on a CPU exactly once. The per-CPU slot lock makes
+    // the `current` read and the handoff publication atomic against a switch-out; once a CPU has
+    // been inspected no terminal sibling can be switched in there (the terminal filter reaps it),
+    // so this scan is not repeated while waiting.
+    loop {
+        let mut complete = true;
+        for cpu in 0..online {
+            let Some(slot) = try_lock_cpu(cpu) else {
+                complete = false;
+                continue;
+            };
+            let Some(state) = slot.as_ref() else {
+                continue;
+            };
+            let Some(current) = state.current.as_ref() else {
+                continue;
+            };
+            if !Arc::ptr_eq(&current.process, process) {
+                continue;
+            }
+            if caller
+                .as_ref()
+                .is_some_and(|caller| Arc::ptr_eq(caller, current))
+            {
+                continue;
+            }
+            let Some(terminal) = TERMINAL.get(cpu) else {
+                continue;
+            };
+            if terminal.thread_id.load(Ordering::Acquire) == current.id {
+                continue;
+            }
+            if terminal
+                .thread_id
+                .compare_exchange(0, current.id, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                terminal.owner.store(owner, Ordering::Release);
+                counter.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        if complete {
+            break;
+        }
+    }
+    let mut waited = false;
+    #[cfg(target_arch = "aarch64")]
+    let mut windows = 0u64;
+    #[cfg(target_arch = "aarch64")]
+    let mut irqs = 0u64;
+    // Each captured thread clears its slot exactly once when it leaves the CPU (switch-out) or is
+    // reaped before running again. Waiting on this process-owned count is the terminal handoff;
+    // there is no repeat scan of online CPU slots.
+    while counter.load(Ordering::Acquire) != 0 {
+        waited = true;
+        // No slot lock is held here. An IRQ handler may take the per-CPU slot lock itself, so the
+        // window must never overlap the capture scan.
+        #[cfg(target_arch = "aarch64")]
+        {
+            let window = IrqWindow::open();
+            for _ in 0..IRQ_WINDOW_SPINS {
+                core::hint::spin_loop();
+            }
+            irqs = irqs.saturating_add(window.close());
+            windows = windows.saturating_add(1);
+        }
+        core::hint::spin_loop();
+    }
+    if waited && crate::process::s194_trace() {
+        kprintln!("s194: quiesce waited pid={}", process.id);
+        #[cfg(target_arch = "aarch64")]
+        kprintln!(
+            "s194: quiesce irq window pid={} windows={windows} irqs={irqs}",
+            process.id
+        );
+    }
+    if crate::process::s194_trace() {
+        kprintln!("s194: quiesce clear pid={} waited={waited}", process.id);
+    }
+}
+
+/// Bounded IRQ window for the aarch64 quiesce wait.
+///
+/// `open` saves `DAIF`, clears `PSTATE.I` and snapshots the IRQ counter; `close` restores the
+/// exact caller mask and returns the number of interrupts taken. The spin loop in between ends
+/// at translation-block boundaries, where the pending TLB SGI is delivered.
+#[cfg(target_arch = "aarch64")]
+struct IrqWindow {
+    flags: u64,
+    before: u64,
+}
+
+/// Spin iterations inside one window. Small enough to keep a wait iteration short, long enough
+/// to cross a translation block with `PSTATE.I` clear.
+#[cfg(target_arch = "aarch64")]
+const IRQ_WINDOW_SPINS: u32 = 64;
+
+#[cfg(target_arch = "aarch64")]
+impl IrqWindow {
+    fn open() -> Self {
+        let before = crate::arch::aarch64::irq::count();
+        let flags: u64;
+        // SAFETY: DAIF is an EL1 system register; `close` restores the captured value.
+        unsafe {
+            core::arch::asm!(
+                "mrs {flags}, daif",
+                "msr daifclr, #2",
+                flags = out(reg) flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        Self { flags, before }
+    }
+
+    fn close(self) -> u64 {
+        // SAFETY: the value was captured by `open` on this CPU.
+        unsafe {
+            core::arch::asm!(
+                "msr daif, {flags}",
+                flags = in(reg) self.flags,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        crate::arch::aarch64::irq::count().saturating_sub(self.before)
+    }
 }
 
 /// Ask every online CPU except `excluding` to reschedule.
@@ -172,6 +430,10 @@ pub fn init() -> Result<(), Errno> {
         return Ok(());
     }
     read_user_smp_flags();
+    kprintln!(
+        "sched: user SMP {} (smp_user=off disables)",
+        if user_smp_enabled() { "on" } else { "off" }
+    );
     if !context::init_fpu() {
         return Err(Errno::EINVAL);
     }
@@ -185,7 +447,11 @@ pub fn init() -> Result<(), Errno> {
             kernel_cr3,
         }));
     }
+    let idle_pointer = Arc::as_ptr(&idle) as u64;
     *lock_cpu(0) = Some(CpuSched::new(idle));
+    // Publish the boot context the same way `context::switch` publishes every later thread, so
+    // the per-CPU shortcut resolves CPU 0 before its first switch.
+    smp::percpu::set_current_thread(idle_pointer);
     smp::set_online(1);
     INITIALIZED.store(true, Ordering::Release);
     Ok(())
@@ -213,6 +479,12 @@ fn this_cpu() -> usize {
 fn lock_cpu(cpu: usize) -> SpinMutexGuard<'static, Option<CpuSched>> {
     let index = cpu.min(MAX_CPUS.saturating_sub(1));
     CPUS.get(index).unwrap_or(&CPUS[0]).lock()
+}
+
+/// Non-blocking per-CPU scheduler lock for the metrics-thread census.
+fn try_lock_cpu(cpu: usize) -> Option<SpinMutexGuard<'static, Option<CpuSched>>> {
+    let index = cpu.min(MAX_CPUS.saturating_sub(1));
+    CPUS.get(index).unwrap_or(&CPUS[0]).try_lock()
 }
 
 /// Initialise the per-CPU scheduler slot for an application processor.
@@ -260,19 +532,144 @@ pub fn ap_main(cpu: usize) -> ! {
     idle::run()
 }
 
-/// The current thread on this CPU, if the scheduler has started.
-pub fn current_thread() -> Option<Arc<Thread>> {
-    if !INITIALIZED.load(Ordering::Acquire) {
-        return None;
+/// True when the S920 fast-path counter trace is enabled (`s920-trace=1`).
+fn s920_trace() -> bool {
+    match S920_TRACE.load(Ordering::Relaxed) {
+        2 => {
+            let enabled = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s920-trace=1");
+            S920_TRACE.store(u8::from(enabled), Ordering::Release);
+            enabled
+        }
+        value => value == 1,
     }
-    let _guard = sync::critical();
+}
+
+/// Count one native syscall dispatch for the S920 microbenchmark.
+pub(crate) fn s920_note_syscall() {
+    if s920_trace() {
+        S920_SYSCALLS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn s920_note_fast() {
+    if s920_trace() {
+        S920_FAST.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn s920_note_slow() {
+    if s920_trace() {
+        S920_SLOW.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn s920_note_arc() {
+    if s920_trace() {
+        S920_ARCS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Print the S920 fast-path counters for `pid` at its final thread exit.
+///
+/// The fixed path resolves the published per-CPU pointer and never takes the CPU slot lock.
+/// `arcs` counts owning clones anywhere in the syscall path; the signal-delivery return path
+/// under `arch/` still owns its references and is outside this ticket's Owns. The bound is the
+/// slot-lock count and a bounded number of per-CPU reads per syscall, so a restored lock-based
+/// lookup fails it.
+pub(crate) fn s920_trace_report(pid: u64) {
+    if !s920_trace() {
+        return;
+    }
+    let syscalls = S920_SYSCALLS.load(Ordering::Relaxed);
+    let fast = S920_FAST.load(Ordering::Relaxed);
+    let slow = S920_SLOW.load(Ordering::Relaxed);
+    let arcs = S920_ARCS.load(Ordering::Relaxed);
+    let bound = slow == 0 && fast <= syscalls.saturating_mul(16);
+    kprintln!(
+        "s920: trace pid={pid} syscalls={syscalls} fast_lookups={fast} slow_lookups={slow} arcs={arcs} bound={}",
+        if bound { "pass" } else { "fail" }
+    );
+}
+
+/// The thread pointer this CPU published in its per-CPU block at the last switch.
+///
+/// The scheduler stores the owning `Arc<Thread>` in [`CpuSched::current`] and the same pointer
+/// in the architecture block on every switch (FreeBSD `curthread = PCPU_GET(curthread)`,
+/// NetBSD `curlwp = curcpu()->ci_curlwp`). A zero value means the CPU has not switched yet.
+#[inline]
+fn published_current_thread(cpu: usize) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    let pointer = crate::arch::x86_64::ap_start::block(cpu)
+        .current_thread
+        .load(Ordering::Acquire);
+    #[cfg(target_arch = "aarch64")]
+    let pointer = crate::arch::aarch64::percpu::block(cpu)
+        .current_thread
+        .load(Ordering::Acquire);
+    pointer
+}
+
+/// Slow fallback: resolve the current thread through the CPU slot lock.
+///
+/// Only reached when the CPU has not published a thread pointer yet (before the first switch).
+fn lookup_current_thread_slow() -> Option<Arc<Thread>> {
+    s920_note_slow();
     let slot = lock_cpu(this_cpu());
     slot.as_ref().and_then(|state| state.current.clone())
 }
 
+/// Run `f` against the current thread without taking the CPU slot lock or cloning its `Arc`.
+///
+/// The borrow is scoped to the call: the scheduler critical section prevents this CPU from
+/// switching away while `f` runs, and the per-CPU slot's `current` field keeps the same thread
+/// alive until that switch. Callers that need an owning reference use [`current_thread`].
+pub fn with_current_thread<R>(f: impl FnOnce(&Thread) -> R) -> Option<R> {
+    if !INITIALIZED.load(Ordering::Acquire) {
+        return None;
+    }
+    let _guard = sync::critical();
+    let pointer = published_current_thread(this_cpu());
+    if pointer == 0 {
+        return lookup_current_thread_slow().map(|thread| f(&thread));
+    }
+    s920_note_fast();
+    // SAFETY: while this CPU holds the scheduler critical section it cannot switch away, and
+    // the per-CPU slot keeps the same `Arc<Thread>` in `current` until the next switch. The
+    // pointer is published by `context::switch` with `Release` and read with `Acquire`.
+    let thread = unsafe { &*(pointer as *const Thread) };
+    Some(f(thread))
+}
+
+/// The current thread on this CPU, if the scheduler has started.
+pub fn current_thread() -> Option<Arc<Thread>> {
+    with_current_thread(|thread| {
+        s920_note_arc();
+        let pointer = thread as *const Thread;
+        // SAFETY: `with_current_thread` keeps the per-CPU owning reference alive for the
+        // duration of the closure; the incremented count becomes a normal owning `Arc`.
+        unsafe {
+            Arc::increment_strong_count(pointer);
+            Arc::from_raw(pointer)
+        }
+    })
+}
+
 /// The process owning the current thread.
 pub fn current_process() -> Option<Arc<Process>> {
-    current_thread().map(|thread| Arc::clone(&thread.process))
+    with_current_thread(|thread| {
+        s920_note_arc();
+        Arc::clone(&thread.process)
+    })
+}
+
+/// True when the calling thread belongs to a terminal process.
+///
+/// The syscall-return boundary uses this to exit the thread after a blocking syscall of a
+/// terminal process has unwound; no owning reference escapes.
+pub fn current_process_exiting() -> bool {
+    with_current_thread(|thread| thread.process.exiting.load(Ordering::Acquire)).unwrap_or(false)
 }
 
 /// True once [`init`] published the scheduler.
@@ -286,9 +683,10 @@ pub fn enqueue(thread: Arc<Thread>) -> bool {
     if !INITIALIZED.load(Ordering::Acquire) {
         return false;
     }
-    // User threads spread across the online CPUs when `smp_user=on`; otherwise they stay on the
-    // boot processor. Both architectures now have a per-CPU EL0/syscall path and per-thread
-    // FP/SIMD state, so aarch64 user threads follow the same policy. Kernel threads stay local.
+    // User threads spread across the online CPUs by default; `smp_user=off` is the emergency
+    // disable that keeps them on the boot processor. Both architectures now have a per-CPU
+    // EL0/syscall path and per-thread FP/SIMD state, so aarch64 user threads follow the same
+    // policy. Kernel threads stay local.
     let cpu = if thread.user {
         if user_smp_enabled() {
             pick_user_cpu()
@@ -432,9 +830,101 @@ pub fn start() -> ! {
     );
     {
         let _guard = sync::critical();
-        schedule_locked();
+        schedule_locked(SwitchReason::Involuntary);
     }
     idle::run()
+}
+
+/// True when a terminal user thread is parked inside a system call.
+///
+/// Such a thread must resume only to unwind its syscall handler frames; a thread preempted in
+/// user mode (or blocked outside a syscall) is reaped instead, so it can never run user code
+/// again.
+fn parked_in_syscall(thread: &Thread) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Set by `sched_syscall_enter` and cleared by `sched_syscall_exit`.
+        thread.user && thread.fpu_saved.load(Ordering::Acquire)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // aarch64 has no user-mode pager wait; a user thread is off-CPU in a syscall only while
+        // it holds a block token.
+        thread.user && thread.block_token.load(Ordering::SeqCst) != 0
+    }
+}
+
+/// Reap a runnable thread of a terminal process before it is switched in.
+///
+/// Called under the per-CPU slot lock from both `schedule_locked` and `exit_thread`. It performs
+/// the parts of `exit_thread` that the abandoned sibling would otherwise never run: state, process
+/// thread accounting, timeout/futex/donation registration and the deferred stack reap. Returns the
+/// next runnable thread (possibly the idle thread).
+fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> Arc<Thread> {
+    loop {
+        if next.idle || !next.process.exiting.load(Ordering::Acquire) {
+            return next;
+        }
+        // A terminal user thread that is parked in a syscall still owns the handler frames
+        // above `block_current`/`sleep_until`, including their `Arc<Process>` caller. Reaping
+        // it frees that stack without running its destructors and leaks one process reference
+        // (S170: `refs=2` per killed `sshd-session`). Return it so it resumes, unwinds through
+        // the handler and exits at the syscall-return boundary; `begin_block` refuses a new
+        // block meanwhile. A thread preempted in user mode has no syscall frame and is still
+        // reaped here, so it can never run user code again.
+        if parked_in_syscall(&next) {
+            // The unwinding thread has only kernel frames left, and the exiting process's user
+            // frames may be released by the concurrent teardown. Run it on the kernel page
+            // tables: a user access then fails closed through the usercopy fixup instead of
+            // touching released frames.
+            if let Some(root) = kernel_cr3() {
+                // SAFETY: the thread is not current and is queued to this CPU only; the slot
+                // lock above serialises the switch, the sole reader of `cr3`. The write mirrors
+                // the raw install in `process::exec` when it adopts a new address space.
+                unsafe {
+                    (*(Arc::as_ptr(&next) as *mut Thread)).cr3 = root;
+                }
+            }
+            return next;
+        }
+        terminal_retire(next.id);
+        next.set_state(ThreadState::Dead);
+        // The woken terminal-process thread never runs its own exit path, so remove its timeout
+        // sleeper entry here as well as in `exit_thread`; otherwise the entry keeps an
+        // `Arc<Thread>` until its deadline. The current CPU's list is under this slot; the other
+        // CPUs are scanned without reacquiring it. The global futex queues are also not
+        // process-owned: a wait entry enqueued after the process-exit sweep would otherwise keep
+        // the dead Thread.
+        let _ = state
+            .sleepers
+            .remove_where(|(thread, _, _)| thread.id == next.id);
+        cancel_thread_sleepers_except(next.id, cpu);
+        crate::syscall::futex::remove_thread(next.id);
+        // The donation graph and the thread-exit decrement are the parts of `exit_thread` a
+        // filtered sibling would otherwise never run. Do not touch `Process::threads_live` here:
+        // the signal path (`Process::kick_threads`) holds that lock across `sched::wake`, which
+        // takes this slot lock, so slot -> threads_live would invert the order and deadlock.
+        // The weak live-list entry is dropped with the Process on reap and skipped by
+        // `kick_threads` once the Thread is gone.
+        crate::sync::unregister_thread(next.tid);
+        let _ = next.process.thread_exited();
+        state.retire_pending.push(Arc::into_raw(next) as usize);
+        next = match state.runqueue.pop_front() {
+            Some(next) => next,
+            None => Arc::clone(&state.idle),
+        };
+    }
+}
+
+/// Why the outgoing thread left the CPU.
+///
+/// Mirrors FreeBSD `mi_switch`'s `SW_VOL`/`SW_INVOL` choice: a thread that blocks or yields is
+/// voluntary, a thread the timer/IPI preempts is involuntary. The counters are per process, the
+/// same accounting NetBSD keeps in `l_ru.ru_nvcsw`/`l_ru.ru_nivcsw` and rolls up on read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchReason {
+    Voluntary,
+    Involuntary,
 }
 
 /// Pick the next thread on this CPU and switch to it.
@@ -442,7 +932,7 @@ pub fn start() -> ! {
 /// Must be called inside a critical section. The per-CPU slot lock is released before the switch;
 /// the caller's critical guard stays live on the outgoing stack (and its depth is transferred to
 /// the incoming thread by `context::switch`).
-fn schedule_locked() {
+fn schedule_locked(reason: SwitchReason) {
     let cpu = this_cpu();
     let mut first_user: Option<(usize, u64, u32)> = None;
     let (from, to) = {
@@ -471,31 +961,28 @@ fn schedule_locked() {
         state.need_resched = false;
         // A terminal process must never run user code again: drop every runnable thread that
         // belongs to one before picking the next thread.
-        let mut next = match state.runqueue.pop_front() {
+        let next = match state.runqueue.pop_front() {
             Some(next) => next,
             None => Arc::clone(&state.idle),
         };
-        loop {
-            if next.idle || !next.process.exiting.load(Ordering::Acquire) {
-                break;
-            }
-            next.set_state(ThreadState::Dead);
-            push_reap(Arc::into_raw(next) as usize);
-            next = match state.runqueue.pop_front() {
-                Some(next) => next,
-                None => Arc::clone(&state.idle),
-            };
-        }
+        let next = retire_terminal(next, state, cpu);
         if Arc::ptr_eq(&next, &current) {
             current.set_state(ThreadState::Running);
             return;
+        }
+        if !current.idle {
+            let counter = match reason {
+                SwitchReason::Voluntary => &current.process.usage.nvcsw,
+                SwitchReason::Involuntary => &current.process.usage.nivcsw,
+            };
+            counter.fetch_add(1, Ordering::AcqRel);
         }
         next.set_state(ThreadState::Running);
         next.slice_ticks.store(SLICE_TICKS, Ordering::Relaxed);
         next.last_cpu
             .store(u32::try_from(cpu).unwrap_or(u32::MAX), Ordering::Release);
         let first_run = next.user
-            && user_trace()
+            && user_first_trace()
             && USER_RAN
                 .get(cpu)
                 .is_some_and(|flag| !flag.swap(true, Ordering::AcqRel));
@@ -503,19 +990,45 @@ fn schedule_locked() {
             first_user = Some((cpu, next.process.id, next.tid));
         }
         state.switches = state.switches.saturating_add(1);
-        state.current = Some(Arc::clone(&next));
-        (current, next)
+        let to = Arc::as_ptr(&next);
+        state.current = Some(next);
+        terminal_switch_out(&current, cpu);
+        (current, to)
     };
 
     if let Some((cpu, pid, tid)) = first_user {
         kprintln!("smp-user: cpu {cpu} first user thread pid={pid} tid={tid}");
     }
-    // SAFETY: the critical section is live; both `Arc`s keep the threads alive across the switch.
+    // Park the outgoing self-reference in the Thread itself. A terminal-process filter can remove
+    // this thread from the run queue and free its stack without ever resuming this frame; an
+    // owning `Arc` local here would then be abandoned and keep the dead Thread alive forever. The
+    // parked reference is taken back on resume, or dropped by `reap_dead` for a reaped thread.
+    let from_raw = Arc::into_raw(from);
+    let from_ptr = from_raw as *const Thread;
+    // SAFETY: `from_raw` owns the Thread; while this frame is switched out no other context clears
+    // this thread's `parked` field (the terminal filter hands the thread to the reaper, which is
+    // the only other reader/writer).
     unsafe {
-        context::switch(&from, &to);
+        (*from_ptr)
+            .parked
+            .store(from_raw as usize, Ordering::Release);
     }
-    // Resumed on the incoming thread's stack: the outgoing stack is not this one, so deferred
-    // dead stacks can be freed here.
+    // SAFETY: the critical section is live. `from_ptr` is kept alive by its parked self-reference;
+    // `to` is kept alive by `state.current` (the incoming thread is running and cannot be freed).
+    unsafe {
+        context::switch(&*from_ptr, &*to);
+    }
+    // Resumed: reclaim the self-reference parked above. A filter-reaped thread never reaches this
+    // point; `reap_dead` takes the parked reference instead.
+    // SAFETY: `from_ptr` is kept alive by the self-reference stored above, and no other context
+    // clears the field while this frame is switched out.
+    let parked = unsafe { (*from_ptr).parked.swap(0, Ordering::AcqRel) };
+    debug_assert_eq!(parked, from_raw as usize);
+    // SAFETY: `parked` is the owning reference stored by this frame before the switch.
+    drop(unsafe { Arc::from_raw(parked as *const Thread) });
+    // Resumed on the incoming thread's stack: the outgoing stack is not this one, so the handoff
+    // and any deferred dead stacks can be published and freed here.
+    publish_reap_handoff();
     reap_dead();
 }
 
@@ -590,10 +1103,145 @@ pub fn timer_return(from_user: bool) {
 /// restores the EL0 frame. A switch here is safe on both: the trap frame lives on the current
 /// thread's kernel stack, which the context switch preserves.
 pub fn syscall_return() {
+    // A terminal process must never reach `sysret`/`eret`: close the window between the
+    // dispatch-boundary check and this return, so the thread exits on the syscall frame that
+    // still owns its handler references.
+    if current_process_exiting() {
+        exit_thread(0);
+    }
+    cpu_limit_scan();
     if !sync::preemption_enabled() {
         return;
     }
     preempt_if_needed();
+}
+
+/// Arm the timer-based `RLIMIT_CPU` enforcement after a finite soft limit is installed.
+pub fn arm_cpu_limit() {
+    CPU_LIMIT_ARMED.store(true, Ordering::Release);
+}
+
+/// Take the wall time the current thread spent blocked during the current syscall.
+///
+/// The blocking primitives add each interval to `user_enter_ns` (zero in kernel mode); the
+/// syscall wrapper subtracts the total so blocked time is not charged as CPU time.
+pub fn take_blocked_ns() -> u64 {
+    with_current_thread(|thread| thread.user_enter_ns.swap(0, Ordering::AcqRel)).unwrap_or(0)
+}
+
+/// Classify the current user process's `RLIMIT_CPU` use against its limits.
+///
+/// The timer return path calls this from the current process's user-return boundary. Only the
+/// running process is examined: CPU time accrues only while a process runs, so an armed child
+/// is checked on whichever CPU it occupies without a per-process timer wheel. `live` is the
+/// user interval that has not yet been folded into `user_ns` (x86 accounts it at the next
+/// switch; aarch64 accounts it at exception entry, so its `user_enter_ns` is zero here).
+pub fn cpu_limit_due(now: u64) -> status::CpuLimitAction {
+    if !CPU_LIMIT_ARMED.load(Ordering::Acquire) {
+        return status::CpuLimitAction::None;
+    }
+    with_current_thread(|thread| {
+        if !thread.user {
+            return status::CpuLimitAction::None;
+        }
+        let process = &thread.process;
+        let (soft, hard) = {
+            let limits = process.limits.lock();
+            match limits.get(status::RLIMIT_CPU) {
+                Some(limit) => (limit.cur, limit.max),
+                None => return status::CpuLimitAction::None,
+            }
+        };
+        if soft == status::RLIM_INFINITY && hard == status::RLIM_INFINITY {
+            return status::CpuLimitAction::None;
+        }
+        let start = thread.user_enter_ns.load(Ordering::Acquire);
+        let live = if start == 0 {
+            0
+        } else {
+            now.saturating_sub(start)
+        };
+        let used = process
+            .user_ns
+            .load(Ordering::Acquire)
+            .saturating_add(process.system_ns.load(Ordering::Acquire))
+            .saturating_add(live);
+        let action = status::cpu_limit_action(used, soft, hard);
+        if action == status::CpuLimitAction::Signal
+            && let Some(limit) = process.limits.lock().get_mut(status::RLIMIT_CPU)
+            && limit.cur < limit.max
+        {
+            // NetBSD raises the soft limit by five seconds after the signal; keep the hard limit
+            // untouched so the next hard crossing still kills.
+            limit.cur = limit.cur.saturating_add(5);
+        }
+        action
+    })
+    .unwrap_or(status::CpuLimitAction::None)
+}
+
+/// Enforce finite `RLIMIT_CPU` values once per second at the syscall user-return boundary.
+///
+/// NetBSD `sys/kern/kern_synch.c::schedcpu` checks every process once a second: over the soft
+/// limit it queues `SIGXCPU` and moves the soft limit forward, and at the hard limit it kills the
+/// process. The scan runs in process context (it allocates and may terminate another process),
+/// never from the timer ISR. Any process's syscall return drives the clock, so a CPU-bound
+/// process is still reaped even when it never makes a syscall itself.
+fn cpu_limit_scan() {
+    if !INITIALIZED.load(Ordering::Acquire) || !CPU_LIMIT_ARMED.load(Ordering::Acquire) {
+        return;
+    }
+    let now = time::now_ns();
+    let last = LAST_CPU_SCAN_NS.load(Ordering::Acquire);
+    if now.saturating_sub(last) < 1_000_000_000 {
+        return;
+    }
+    if LAST_CPU_SCAN_NS
+        .compare_exchange(last, now, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let current = current_thread();
+    for process in crate::process::processes() {
+        let (soft, hard) = {
+            let limits = process.limits.lock();
+            match limits.get(status::RLIMIT_CPU) {
+                Some(limit) => (limit.cur, limit.max),
+                None => continue,
+            }
+        };
+        if soft == status::RLIM_INFINITY && hard == status::RLIM_INFINITY {
+            continue;
+        }
+        let used = process
+            .user_ns
+            .load(Ordering::Acquire)
+            .saturating_add(process.system_ns.load(Ordering::Acquire));
+        match status::cpu_limit_action(used, soft, hard) {
+            status::CpuLimitAction::None => {}
+            status::CpuLimitAction::Signal => {
+                // NetBSD raises the soft limit by five seconds after the signal; keep the
+                // hard limit untouched so the next hard crossing still kills.
+                if let Some(limit) = process.limits.lock().get_mut(status::RLIMIT_CPU)
+                    && limit.cur < limit.max
+                {
+                    limit.cur = limit.cur.saturating_add(5);
+                }
+                process.queue_signal(status::SIGXCPU, 0);
+            }
+            status::CpuLimitAction::Kill => {
+                let code = (status::SIGKILL as i32).wrapping_neg();
+                if current
+                    .as_ref()
+                    .is_some_and(|thread| Arc::ptr_eq(&thread.process, &process))
+                {
+                    crate::process::exit_process(code);
+                }
+                let _ = crate::process::terminate(&process, code);
+            }
+        }
+    }
 }
 
 /// Return from a reschedule IPI.
@@ -607,7 +1255,7 @@ fn preempt_if_needed() {
         return;
     }
     let _guard = sync::critical();
-    schedule_locked();
+    schedule_locked(SwitchReason::Involuntary);
 }
 
 /// True when a reschedule was requested on this CPU.
@@ -633,7 +1281,7 @@ pub fn yield_now() {
         return;
     }
     let _guard = sync::critical();
-    schedule_locked();
+    schedule_locked(SwitchReason::Voluntary);
 }
 
 /// Sleep until the monotonic `deadline`; returns 0 or `-ETIMEDOUT`.
@@ -731,11 +1379,33 @@ pub fn sleep_until(deadline: u64) -> isize {
         return Errno::EINTR.to_ret();
     }
     drop(block);
-    schedule_locked();
-    // A woken thread of a terminal process must not return to user mode: exit at the next
-    // scheduling point instead (its stack is reaped by the next schedule on another thread).
+    // The blocked frame must not own an `Arc<Thread>` across the switch. A terminal-process
+    // filter can reap this thread without resuming it, and every Arc local left on the abandoned
+    // stack can never be dropped. The scheduler keeps the thread alive through the parked
+    // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
+    drop(current);
+    let block_start = time::now_ns();
+    schedule_locked(SwitchReason::Voluntary);
+    let Some(current) = current_thread() else {
+        return 0;
+    };
+    // Wall time spent blocked is not CPU time: accumulate it for `dispatch` to subtract from the
+    // syscall interval. `user_enter_ns` is zero while the thread is in kernel mode, so it is free
+    // for this use until the syscall-return path starts the next user interval.
+    let blocked = time::now_ns().saturating_sub(block_start);
+    if blocked != 0 {
+        current.user_enter_ns.fetch_add(blocked, Ordering::AcqRel);
+    }
+    // A woken thread of a terminal process must not return to user mode and must not exit on
+    // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
+    // caller, and a dead stack is freed without running destructors (S170: one surviving
+    // `caller` per terminated blocked thread, `refs=2`). Return an interruption so the handler
+    // unwinds to the syscall-return boundary, which drops those references and exits the thread
+    // there (FreeBSD `exit1`/`thread_single(SINGLE_EXIT)` stops siblings through their syscall
+    // return, never by abandoning the frame).
     if current.process.exiting.load(Ordering::Acquire) {
-        exit_thread(0);
+        drop(current);
+        return Errno::EINTR.to_ret();
     }
     note_unblock(&current);
     current.interruptible.store(false, Ordering::SeqCst);
@@ -754,6 +1424,78 @@ fn cancel_sleep(token: u64) {
         let _ = state
             .sleepers
             .remove_where(|(_, entry_token, _)| *entry_token == token);
+    }
+}
+
+/// Wake every sleeper owned by `process_id` on every CPU (process teardown).
+///
+/// `NANOSLEEP` and futex timeouts keep an `Arc<Thread>` in the per-CPU sleep list. A process
+/// terminated while one of its threads sleeps would otherwise retain the thread and its process
+/// until the deadline. FreeBSD `kern_sleepq.c`/`kern_timeout.c` abort a process's sleepers at
+/// exit; NetBSD `kern_sleepq.c` does the same.
+pub fn cancel_process_sleepers(process_id: u64) {
+    if !INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    for cpu in 0..smp::online_cpus() {
+        for _ in 0..raven_sched_core::MAX_THREADS {
+            let victim = {
+                let mut slot = lock_cpu(cpu);
+                slot.as_mut().and_then(|state| {
+                    state
+                        .sleepers
+                        .remove_where(|(thread, _, _)| thread.process.id == process_id)
+                })
+            };
+            let Some((thread, token, _)) = victim else {
+                break;
+            };
+            let _ = wake(thread, Some(token), Errno::EIO.to_ret());
+        }
+    }
+}
+
+/// Remove an exiting thread from every per-CPU timeout sleeper list.
+///
+/// The donor removes a woken sleeper before the thread runs (NetBSD `sleepq_remove`,
+/// FreeBSD `sleepq_abort`/`thread_unlink`). Raven removes the entry in the blocked caller's
+/// `end_block`; a terminal process leaves through the syscall boundary instead, so a woken
+/// handler that never reaches `end_block` would keep the entry (and its `Arc<Thread>`) until
+/// its deadline and keep the dead Thread and its Process alive. Exit removes it explicitly; the
+/// scan is bounded by the online CPU count and the queued sleeper count.
+fn cancel_thread_sleepers(thread_id: u64) {
+    let _guard = sync::critical();
+    for cpu in 0..smp::online_cpus() {
+        let mut slot = lock_cpu(cpu);
+        if let Some(state) = slot.as_mut() {
+            let _ = state
+                .sleepers
+                .remove_where(|(thread, _, _)| thread.id == thread_id);
+        }
+    }
+}
+
+/// Remove `thread_id` from every CPU's sleeper list except `skip`.
+///
+/// The caller holds `skip`'s slot lock (the scheduler terminal filter removes that list directly
+/// before calling here). It must never wait for another CPU's slot: two terminal filters holding
+/// their own slots and waiting for each other form a cross-CPU cycle (the S194 K445 hang), and the
+/// exiting process's own `cancel_process_sleepers` sweep is waiting on one of those slots. A busy
+/// CPU is skipped; its terminal filter removes the entry when it schedules, and the process sweep
+/// retries with the caller holding no slot.
+fn cancel_thread_sleepers_except(thread_id: u64, skip: usize) {
+    for cpu in 0..smp::online_cpus() {
+        if cpu == skip {
+            continue;
+        }
+        let Some(mut slot) = try_lock_cpu(cpu) else {
+            continue;
+        };
+        if let Some(state) = slot.as_mut() {
+            let _ = state
+                .sleepers
+                .remove_where(|(thread, _, _)| thread.id == thread_id);
+        }
     }
 }
 
@@ -781,6 +1523,13 @@ fn begin_block_inner(interruptible: bool) -> Result<u64, Errno> {
         return Err(Errno::ESRCH);
     };
     let current = state.current.clone().ok_or(Errno::ESRCH)?;
+    // A terminal process must not start another blocking operation. A woken handler is
+    // unwinding to the syscall boundary so its frame references are dropped and the address
+    // space is released only after this thread leaves the CPU; re-blocking would strand it
+    // off-CPU on freed state. Report the block as interrupted so the handler returns.
+    if current.process.exiting.load(Ordering::Acquire) {
+        return Err(Errno::EINTR);
+    }
     let token = state.next_token;
     state.next_token = token.wrapping_add(1);
     if token == 0 {
@@ -795,22 +1544,30 @@ fn begin_block_inner(interruptible: bool) -> Result<u64, Errno> {
 
 /// True when the calling thread has a sticky kick pending.
 ///
-/// Without a `SIG_SETUP` registration the word is consumed here, preserving S43's `-EINTR`
-/// discipline. With a registration the bits stay in the word so the return-to-user path can
-/// deliver them to the user entry point and pass the bits as the first argument.
+/// A kick without a `SIG_SETUP` registration is consumed here and is not an interrupt: it must
+/// not turn a child-exit wait (or any other unrelated wait) into `EINTR`. With a registration the
+/// bits stay in the word so the return-to-user path can deliver them to the user entry point.
 pub fn take_kick() -> bool {
     current_thread().is_some_and(|thread| kick_pending(&thread))
 }
 
-/// Test (and, without `SIG_SETUP`, clear) one thread's kick word.
+/// Test (and, without a signal reason, consume) one thread's kick word.
+///
+/// Only a queued catchable signal makes a kick an `EINTR`: the retired `SIG_SETUP` entry, or the
+/// C19 kernel `sigaction` path, which marks the reason on the thread before waking it. A bare
+/// kick without either stays a plain wake. NetBSD `sleepq_block` has the same shape:
+/// `LW_CATCHINTR` plus a catchable pending signal (`sigispending`/`issignal`), never a bare wake.
 fn kick_pending(thread: &Thread) -> bool {
     if thread.kick_bits.load(Ordering::Acquire) == 0 {
         return false;
     }
-    if thread.signal_entry.load(Ordering::Acquire) == 0 {
-        thread.kick_bits.swap(0, Ordering::AcqRel);
+    if thread.signal_entry.load(Ordering::Acquire) != 0
+        || thread.signal_wake.load(Ordering::Acquire)
+    {
+        return true;
     }
-    true
+    thread.kick_bits.swap(0, Ordering::AcqRel);
+    false
 }
 
 /// Register a timeout for the current blocking operation with its wake status.
@@ -881,11 +1638,33 @@ pub fn block_current() -> isize {
         return Errno::EINTR.to_ret();
     }
     drop(block);
-    schedule_locked();
-    // A woken thread of a terminal process must not return to user mode: exit at the next
-    // scheduling point instead (its stack is reaped by the next schedule on another thread).
+    // The blocked frame must not own an `Arc<Thread>` across the switch. A terminal-process
+    // filter can reap this thread without resuming it, and every Arc local left on the abandoned
+    // stack can never be dropped. The scheduler keeps the thread alive through the parked
+    // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
+    drop(current);
+    let block_start = time::now_ns();
+    schedule_locked(SwitchReason::Voluntary);
+    let Some(current) = current_thread() else {
+        return 0;
+    };
+    // Wall time spent blocked is not CPU time: accumulate it for `dispatch` to subtract from the
+    // syscall interval. `user_enter_ns` is zero while the thread is in kernel mode, so it is free
+    // for this use until the syscall-return path starts the next user interval.
+    let blocked = time::now_ns().saturating_sub(block_start);
+    if blocked != 0 {
+        current.user_enter_ns.fetch_add(blocked, Ordering::AcqRel);
+    }
+    // A woken thread of a terminal process must not return to user mode and must not exit on
+    // this abandoned frame either: the syscall handler above still owns its `Arc<Process>`
+    // caller, and a dead stack is freed without running destructors (S170: one surviving
+    // `caller` per terminated blocked thread, `refs=2`). Return an interruption so the handler
+    // unwinds to the syscall-return boundary, which drops those references and exits the thread
+    // there (FreeBSD `exit1`/`thread_single(SINGLE_EXIT)` stops siblings through their syscall
+    // return, never by abandoning the frame).
     if current.process.exiting.load(Ordering::Acquire) {
-        exit_thread(0);
+        drop(current);
+        return Errno::EINTR.to_ret();
     }
     note_unblock(&current);
     current.interruptible.store(false, Ordering::SeqCst);
@@ -939,6 +1718,17 @@ pub fn wake(thread: Arc<Thread>, token: Option<u64>, status: isize) -> bool {
     // and `schedule_locked`. Holding the thread's block lock makes "read state" and "publish
     // the wake" atomic with the waiter's "set Blocked, re-check pending" sequence.
     let _block = lock_block(&thread);
+    // A kick with no signal reason cannot run user code, so it is a plain wake, not an EINTR.
+    // Keep the interrupt for a thread with a legacy SIG_SETUP entry or a queued kernel-path
+    // signal; otherwise every successful timer or event wake would turn into EINTR.
+    let status = if status == Errno::EINTR.to_ret()
+        && thread.signal_entry.load(Ordering::Acquire) == 0
+        && !thread.signal_wake.load(Ordering::Acquire)
+    {
+        0
+    } else {
+        status
+    };
     if let Some(token) = token
         && thread.block_token.load(Ordering::SeqCst) != token
     {
@@ -993,7 +1783,7 @@ pub fn wake(thread: Arc<Thread>, token: Option<u64>, status: isize) -> bool {
             state.need_resched = true;
             drop(slot);
             if cpu != this_cpu() {
-                if thread.user && user_trace() {
+                if thread.user && user_wake_trace() {
                     kprintln!("smp-user: wake tid {} -> cpu {}", thread.tid, cpu);
                 }
                 smp::bringup::send_reschedule(cpu);
@@ -1010,6 +1800,47 @@ pub fn cpu_status(cpu: usize) -> (bool, usize) {
     slot.as_ref().map_or((false, 0), |state| {
         (state.need_resched, state.runqueue.len())
     })
+}
+
+/// Total queued timeout sleepers across the online CPUs (S36 diagnostic).
+pub fn sleepers_len() -> usize {
+    let mut total = 0usize;
+    for cpu in 0..smp::online_cpus() {
+        let slot = lock_cpu(cpu);
+        if let Some(state) = slot.as_ref() {
+            total = total.saturating_add(state.sleepers.len());
+        }
+    }
+    total
+}
+
+/// Total runnable threads across the online CPUs (S36 diagnostic).
+pub fn runqueue_len() -> usize {
+    let mut total = 0usize;
+    for cpu in 0..smp::online_cpus() {
+        let slot = lock_cpu(cpu);
+        if let Some(state) = slot.as_ref() {
+            total = total.saturating_add(state.runqueue.len());
+        }
+    }
+    total
+}
+
+/// Current threads whose process is terminal (S36 diagnostic).
+pub fn exiting_current() -> usize {
+    let mut total = 0usize;
+    for cpu in 0..smp::online_cpus() {
+        let slot = lock_cpu(cpu);
+        if let Some(state) = slot.as_ref()
+            && state
+                .current
+                .as_ref()
+                .is_some_and(|thread| thread.process.exiting.load(Ordering::Acquire))
+        {
+            total = total.saturating_add(1);
+        }
+    }
+    total
 }
 
 /// CPU a blocked thread should resume on.
@@ -1103,48 +1934,80 @@ pub fn exit_thread(code: i32) -> ! {
         None => crate::arch::halt(),
     };
     thread.exit_code.store(code, Ordering::SeqCst);
+    // FreeBSD `thread_unlink`/NetBSD `lwp_free` remove the thread from the process linkage at
+    // exit. The live list is weak, but an unremoved entry is a permanent 16-byte leak.
+    thread.process.unregister_thread(&thread);
     crate::syscall::futex::remove_thread(thread.id);
+    crate::sched::wait::WaitQueue::purge_thread(thread.id);
+    thread.process.unregister_thread(&thread);
+    // FreeBSD `thread_fini`/NetBSD `lwp_dtor`: a thread's turnstile registration does not outlive
+    // the thread. The graph node holds base/effective map entries and donation edges; dropping it
+    // here also restores any server or lock owner this thread was boosting.
+    crate::sync::unregister_thread(thread.tid);
+    // `block_current`/`sleep_until` exit a terminal-process thread before the caller runs
+    // `end_block`, so the timeout entry (which holds an `Arc<Thread>`) must be removed here.
+    cancel_thread_sleepers(thread.id);
     if thread.process.thread_exited() {
+        s920_trace_report(thread.process.id);
         crate::process::notify_exit(code);
     }
     // The frame that switches away is abandoned on the dead stack, so its `Arc` local can never
-    // be dropped.  Move the owning reference into the deferred-reap queue; the reference is
-    // turned back into an `Arc` and dropped by the next schedule on another thread.
+    // be dropped. Hand the owning reference to the incoming context; publishing it to `REAP`
+    // before the switch would let another CPU free this stack while it is still executing.
     let raw = Arc::into_raw(thread);
-    push_reap(raw as usize);
     let _guard = sync::critical();
+    // This thread has been running since the previous switch on this CPU, so the previous
+    // handoff and every filtered thread of that switch are off-CPU. Publish and reap them here
+    // too: a chain of newly entered threads never resumes `schedule_locked`, and the dead stacks
+    // must not accumulate until some later switch.
+    publish_reap_handoff();
+    reap_dead();
     let cpu = this_cpu();
+    // SAFETY: the raw reference is owned by the handoff until the incoming context publishes it;
+    // this thread keeps its own stack alive until the switch below.
+    let dead = unsafe { &*raw };
     let to = {
         let mut slot = lock_cpu(cpu);
         let Some(state) = slot.as_mut() else {
             crate::arch::halt();
         };
-        // SAFETY: the raw reference is owned by the reap queue until a later scheduling point;
-        // this switch is the only reader and happens before the queue is drained.
-        let dead = unsafe { &*raw };
         dead.set_state(ThreadState::Dead);
+        terminal_switch_out(dead, cpu);
         let next = match state.runqueue.pop_front() {
             Some(next) => next,
             None => Arc::clone(&state.idle),
         };
+        // The dying thread must not switch into a runnable sibling of its own terminal process:
+        // the address space is gone and the sibling would resume user code on freed page tables.
+        let next = retire_terminal(next, state, cpu);
         next.set_state(ThreadState::Running);
         next.slice_ticks.store(SLICE_TICKS, Ordering::Relaxed);
         next.last_cpu
             .store(u32::try_from(cpu).unwrap_or(u32::MAX), Ordering::Release);
         state.switches = state.switches.saturating_add(1);
-        state.current = Some(Arc::clone(&next));
-        next
+        let to = Arc::as_ptr(&next);
+        state.current = Some(next);
+        // A thread that ran on this CPU after the previous handoff has already switched away,
+        // so a still-pending handoff is safe to publish. Then park this dying thread's reference
+        // for the incoming context.
+        if let Some(previous) = state.reap_handoff.take() {
+            push_reap(previous);
+        }
+        state.reap_handoff = Some(raw as usize);
+        to
     };
-    // `state.current` now owns the incoming thread. This frame never resumes, so a local Arc
-    // carried across the switch would keep the thread and, through `Thread::process`, its
-    // process alive forever.
-    let to_ptr = Arc::as_ptr(&to);
-    drop(to);
+    if crate::process::s194_trace() && dead.process.threads.load(Ordering::Acquire) == 0 {
+        kprintln!(
+            "s194: last-exit pid={} code={}",
+            dead.process.id,
+            dead.exit_code.load(Ordering::Acquire)
+        );
+    }
     // SAFETY: the critical section stays live on the dead thread's stack forever; the stack is
-    // freed later by `reap_dead` from another thread's context. `state.current` keeps the
-    // incoming thread alive across the switch.
+    // freed later by `reap_dead` from another thread's context. `to` is kept alive by
+    // `state.current`; the dead stack owns no Arc to it.
     unsafe {
-        context::switch(&*raw, &*to_ptr);
+        context::switch(&*raw, &*to);
     }
     loop {
         core::hint::spin_loop();
@@ -1190,6 +2053,91 @@ fn push_reap(raw: usize) {
     REAP.lock().push(raw);
 }
 
+/// Publish the dying thread's stack handoff after this CPU has switched onto the incoming thread.
+///
+/// The outgoing thread may still be executing on its own stack until `context::switch` completes;
+/// only the resumed thread may queue that stack for the reaper.
+fn publish_reap_handoff() {
+    let (handoff, retired) = {
+        let mut slot = lock_cpu(this_cpu());
+        match slot.as_mut() {
+            Some(state) => (
+                state.reap_handoff.take(),
+                core::mem::take(&mut state.retire_pending),
+            ),
+            None => (None, Vec::new()),
+        }
+    };
+    if let Some(raw) = handoff {
+        push_reap(raw);
+    }
+    for raw in retired {
+        push_reap(raw);
+    }
+}
+
+/// Number of dead threads waiting for the next scheduling point (S36b diagnostic).
+pub fn reap_pending() -> usize {
+    REAP.lock().len()
+}
+
+/// Scheduler holders of `thread_id`: `[current, runqueue, sleepers, reap]` (S36 diagnostic).
+///
+/// Each count is per-CPU; a thread can appear in more than one category (for example a woken
+/// thread whose sleep entry has not expired yet). The caller must not hold a CPU slot lock.
+pub fn holder_state(thread_id: u64) -> [u64; 4] {
+    let mut stats = [0u64; 4];
+    if !INITIALIZED.load(Ordering::Acquire) {
+        return stats;
+    }
+    // The per-CPU slot locks are normally taken with interrupts masked (the timer tick uses the
+    // same lock). The census must do the same, or the timer ISR on this CPU spins on the lock the
+    // census holds.
+    let _guard = sync::critical();
+    for cpu in 0..smp::online_cpus() {
+        let Some(slot) = try_lock_cpu(cpu) else {
+            continue;
+        };
+        let Some(state) = slot.as_ref() else {
+            continue;
+        };
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|thread| thread.id == thread_id)
+        {
+            stats[0] = stats[0].saturating_add(1);
+        }
+        if state.runqueue.iter().any(|thread| thread.id == thread_id) {
+            stats[1] = stats[1].saturating_add(1);
+        }
+        if state
+            .sleepers
+            .iter()
+            .any(|(thread, _, _)| thread.id == thread_id)
+        {
+            stats[2] = stats[2].saturating_add(1);
+        }
+    }
+    let Some(reap) = REAP.try_lock() else {
+        return stats;
+    };
+    for raw in reap.iter() {
+        // SAFETY: every entry is an `Arc::into_raw` owned by REAP; the lock keeps it live and the
+        // reaper only takes the whole vector under the same lock.
+        let thread = unsafe { &*(*raw as *const Thread) };
+        if thread.id == thread_id {
+            stats[3] = stats[3].saturating_add(1);
+        }
+    }
+    stats
+}
+
+/// Threads waiting for the deferred stack reaper (S36 timeout diagnostic).
+pub fn reap_len() -> usize {
+    REAP.lock().len()
+}
+
 /// Queue a thread whose stack must be freed by the next scheduling point.
 ///
 /// Used for creation rollback (a thread that was never enqueued) as well as for dead threads.
@@ -1213,6 +2161,15 @@ fn reap_dead() {
         // SAFETY: each pointer was produced by `Arc::into_raw` exactly once and is owned by the
         // queue; the thread is neither current nor runnable.
         let thread = unsafe { Arc::from_raw(raw as *const Thread) };
+        // A terminal-process filter reaps a runnable thread without resuming the frame that
+        // switched it out; the self-reference parked by `schedule_locked` is released here with
+        // the reaper's own reference. Without this, the abandoned stack owns an Arc forever.
+        let parked = thread.parked.swap(0, Ordering::AcqRel);
+        if parked != 0 {
+            // SAFETY: `schedule_locked` parked exactly one owning reference before switching out,
+            // and this thread never resumed to reclaim it.
+            drop(unsafe { Arc::from_raw(parked as *const Thread) });
+        }
         self::thread::free_kernel_stack(thread.kernel_stack_base, thread.kernel_stack_top);
         drop(thread);
     }

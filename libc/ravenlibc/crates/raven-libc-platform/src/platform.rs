@@ -12,17 +12,19 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+#[cfg(test)]
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_libc_abi::fcntl;
 use raven_libc_abi::structs::Stat;
-use raven_proto_fs::{Call, CallRequest, CallResponse, SetTime, Stat as WireStat};
+use raven_proto_fs::{Call, CallRequest, CallResponse, S_IFIFO, S_IFMT, SetTime, Stat as WireStat};
 
 use crate::backend::SysBackend;
 use crate::fd::fdsan::{Action, FdsanState, Mismatch};
 use crate::fd::inherit::{ENV_NAME, FdMap, FdMapEntry, InheritedSocket, transferable};
-use crate::fd::ofd::{OfdArena, OfdKind, OfdRef, SocketMeta};
+use crate::fd::ofd::{OfdArena, OfdKind, OfdRef, OfdView, SocketMeta};
 use crate::fd::table::{FD_CLOEXEC, FdTable};
 use crate::fd::{DEFAULT_HARD_NOFILE, DEFAULT_SOFT_NOFILE};
 use crate::lock::{Lock, NoLock, guard};
@@ -31,6 +33,48 @@ use crate::path::resolve::{DEFAULT_LIMITS, Limits, file_path, resolve};
 use crate::path::special::{special_fd, target_fd};
 use crate::stat::StatSource;
 use crate::xlat;
+
+/// One `utimensat` timestamp update.
+///
+/// The filesystem protocol carries whole seconds (`SetTime::Set`) or the server clock
+/// (`SetTime::Now`); a caller's nanosecond field is accepted and truncated to the wire's
+/// second precision, exactly as `Platform::utime` already does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeUpdate {
+    /// Set the timestamp to this many seconds since the Unix epoch.
+    Set(i64),
+    /// Set the timestamp to the server's current clock value.
+    Now,
+    /// Leave the timestamp unchanged.
+    Omit,
+}
+
+impl TimeUpdate {
+    const fn wire(self) -> SetTime {
+        match self {
+            Self::Set(seconds) => SetTime::Set(seconds),
+            Self::Now => SetTime::Now,
+            Self::Omit => SetTime::Omit,
+        }
+    }
+}
+
+/// Decode one POSIX timespec into a [`TimeUpdate`].
+///
+/// `UTIME_NOW`/`UTIME_OMIT` are the FreeBSD `-1`/`-2` sentinels; any other nanosecond
+/// field outside `0..1_000_000_000` is `EINVAL`.
+pub fn decode_time(sec: i64, nsec: i64) -> Result<TimeUpdate, Errno> {
+    if nsec == raven_libc_abi::stat::UTIME_NOW as i64 {
+        return Ok(TimeUpdate::Now);
+    }
+    if nsec == raven_libc_abi::stat::UTIME_OMIT as i64 {
+        return Ok(TimeUpdate::Omit);
+    }
+    if !(0..1_000_000_000).contains(&nsec) {
+        return Err(Errno(raven_libc_abi::errno::EINVAL as u16));
+    }
+    Ok(TimeUpdate::Set(sec))
+}
 
 /// Process resource limits kept in libc (`RLIMIT_NOFILE` for the fd table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +97,17 @@ impl Default for Rlimits {
 /// The epoll registration table: key `(epfd, cookie)`, value `(event flags, data)`.
 pub(crate) type EpollState = alloc::collections::BTreeMap<(i32, u64), (u32, u64)>;
 
+/// Host-test counters for the fd/OFD and `poll` fast path (S946 R01/R03).
+///
+/// The counters are compiled only into unit-test builds; production builds carry neither the
+/// fields nor the increments.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Measure {
+    ofd_snapshots: AtomicUsize,
+    poll_comparisons: AtomicUsize,
+}
+
 /// The platform object.
 pub struct Platform<B: SysBackend, L: Lock = NoLock> {
     backend: B,
@@ -68,6 +123,8 @@ pub struct Platform<B: SysBackend, L: Lock = NoLock> {
     umask: Cell<u32>,
     rlimits: Cell<Rlimits>,
     limits: Limits,
+    #[cfg(test)]
+    measure: Measure,
 }
 
 impl<B: SysBackend> Platform<B, NoLock> {
@@ -95,6 +152,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             umask: Cell::new(0o022),
             rlimits: Cell::new(rlimits),
             limits: DEFAULT_LIMITS,
+            #[cfg(test)]
+            measure: Measure::default(),
         }
     }
 
@@ -165,14 +224,27 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         crate::dir::getcwd(&cwd, buf, size)
     }
 
-    /// The process umask.
+    /// The process file-creation mask.
+    ///
+    /// The kernel is authoritative (`PROC_UMASK`); this accessor mirrors the last value set in
+    /// this image for the lexical `umask` consumers that do not create inodes. It is never used
+    /// to mask a create: the kernel stamps the mask onto the request and the filesystem applies
+    /// it at inode creation.
     pub fn umask(&self) -> u32 {
         self.umask.get()
     }
 
-    /// Set the umask and return the previous value.
+    /// Swap the kernel file-creation mask and return the previous value.
+    ///
+    /// The returned value comes from the kernel, so a mask inherited across fork/exec is
+    /// respected. The cell mirror is updated for [`Self::umask`] only.
     pub fn set_umask(&self, mask: u32) -> u32 {
-        self.umask.replace(mask & 0o777)
+        let previous = self
+            .backend
+            .umask(mask)
+            .unwrap_or_else(|_| self.umask.get());
+        self.umask.set(mask & 0o777);
+        previous
     }
 
     /// The rlimit cell.
@@ -194,6 +266,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     // ----------------------------------------------------------------- fd table
 
     /// A counted reference to an OFD.
+    ///
+    /// FreeBSD `kern_descrip.c::fget_unlocked` takes the reference and revalidates the slot under
+    /// the descriptor lock; this does the same with the fd-table lock held, then captures the
+    /// one coherent OFD view the operation uses.
     pub fn get(&self, fd: i32) -> Result<OfdRef<'_, B, L>, Errno> {
         let _guard = guard(&self.lock);
         let index = {
@@ -204,52 +280,97 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             }
             entry.ofd
         };
-        let mut arena = self.ofd.borrow_mut();
-        arena.add_ref(index)?;
-        drop(arena);
+        let view = {
+            let mut arena = self.ofd.borrow_mut();
+            arena.add_ref(index)?;
+            let Some(ofd) = arena.get(index) else {
+                arena.drop_ref(index);
+                return Err(Errno::EBADF);
+            };
+            OfdView::capture(ofd)
+        };
         drop(_guard);
-        Ok(OfdRef::new(self, index))
+        Ok(OfdRef::new(self, index, view))
     }
 
-    /// A snapshot of an OFD (used by [`OfdRef`]).
-    pub(crate) fn ofd_snapshot(&self, index: u32) -> Option<crate::fd::ofd::Ofd> {
-        self.ofd.borrow().get(index).cloned()
+    /// The remembered absolute path of an OFD (the only accessor that returns owned bytes).
+    pub(crate) fn ofd_path(&self, index: u32) -> Option<Box<[u8]>> {
+        self.ofd
+            .borrow()
+            .get(index)
+            .and_then(|ofd| ofd.path.clone())
+    }
+
+    /// Reset the host-test fast-path counters.
+    #[cfg(test)]
+    pub(crate) fn reset_measure(&self) {
+        self.measure.ofd_snapshots.store(0, Ordering::Relaxed);
+        self.measure.poll_comparisons.store(0, Ordering::Relaxed);
+    }
+
+    /// Full OFD clones taken since the last reset.
+    #[cfg(test)]
+    pub(crate) fn ofd_snapshots(&self) -> usize {
+        self.measure.ofd_snapshots.load(Ordering::Relaxed)
+    }
+
+    /// Registration comparisons taken since the last reset.
+    #[cfg(test)]
+    pub(crate) fn poll_comparisons(&self) -> usize {
+        self.measure.poll_comparisons.load(Ordering::Relaxed)
     }
 
     pub(crate) fn release_ofd_ref(&self, index: u32) {
-        let close = {
+        let (close, pipe) = {
             let _guard = guard(&self.lock);
             self.take_close_handles(index)
         };
-        let _ = self.close_handles(close);
+        let _ = self.close_handles(close, pipe);
     }
 
     /// Drop one reference and, at zero, take the data and event handles out of the arena. The
     /// caller must close the returned handles **after** releasing the lock.
-    fn take_close_handles(&self, index: u32) -> [Handle; 2] {
+    fn take_close_handles(&self, index: u32) -> ([Handle; 2], bool) {
         let mut arena = self.ofd.borrow_mut();
         if arena.drop_ref(index) {
-            arena
+            let pipe = arena
+                .get(index)
+                .is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
+            let handles = arena
                 .release(index)
-                .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()])
+                .map_or([Handle::NONE; 2], |ofd| [ofd.handle.get(), ofd.event.get()]);
+            (handles, pipe)
         } else {
-            [Handle::NONE; 2]
+            ([Handle::NONE; 2], false)
         }
     }
 
-    fn close_handle(&self, handle: Handle) -> Result<(), Errno> {
+    fn close_handle(&self, handle: Handle, pipe: bool) -> Result<(), Errno> {
         if handle == Handle::NONE {
             return Ok(());
         }
-        match self.backend.close(handle) {
+        let result = if pipe {
+            // A pipe end is a kernel object, not a scheme file: `CLOSE` answers `EBADF` and
+            // would leak the end; `HANDLE_CLOSE` is the single close primitive for it.
+            self.backend.handle_close(handle)
+        } else {
+            match self.backend.close(handle) {
+                Ok(()) => Ok(()),
+                // A handle-backed source whose OFD kind was not classified (or whose server is
+                // gone) still owns a kernel handle: `CLOSE` cannot release it. The fd is gone
+                // either way, so release the kernel handle and report that result.
+                Err(_) => self.backend.handle_close(handle),
+            }
+        };
+        match result {
             Err(Errno::EINTR) => Ok(()),
             other => other,
         }
     }
 
-    fn close_handles(&self, handles: [Handle; 2]) -> Result<(), Errno> {
+    fn close_handles(&self, handles: [Handle; 2], pipe: bool) -> Result<(), Errno> {
         let [data, event] = handles;
-        let mut first = self.close_handle(data);
+        let mut first = self.close_handle(data, pipe);
         // The second handle is a socket's readiness doorbell (a `UserEvent`). `CLOSE` answers
         // `EBADF` for it and leaves it open; only `HANDLE_CLOSE` releases it.
         if event != Handle::NONE {
@@ -279,6 +400,28 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if let Some(ofd) = self.ofd.borrow().get(index) {
             ofd.set_socket_meta(meta);
         }
+    }
+
+    /// Mark a tty master that reached EOF.
+    pub(crate) fn set_ofd_eof(&self, index: u32) {
+        if let Some(ofd) = self.ofd.borrow().get(index) {
+            ofd.set_eof();
+        }
+    }
+
+    /// Add readiness to the one-shot `poll` replay mask.
+    pub(crate) fn set_ofd_rearm(&self, index: u32, events: u32) {
+        if let Some(ofd) = self.ofd.borrow().get(index) {
+            ofd.rearm
+                .fetch_or(events, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Take the one-shot `poll` replay mask.
+    pub(crate) fn take_ofd_rearm(&self, index: u32) -> u32 {
+        self.ofd.borrow().get(index).map_or(0, |ofd| {
+            ofd.rearm.swap(0, core::sync::atomic::Ordering::Relaxed)
+        })
     }
 
     /// Every live socket OFD with the identity needed to rebuild the libc socket table.
@@ -320,6 +463,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     pub(crate) fn set_ofd_dir_cursor(&self, index: u32, ok: bool) {
         if let Some(ofd) = self.ofd.borrow_mut().get_mut(index) {
             ofd.dir_cursor_ok = ok;
+        }
+    }
+
+    pub(crate) fn set_ofd_pty_master(&self, index: u32) {
+        if let Some(ofd) = self.ofd.borrow_mut().get_mut(index) {
+            ofd.set_pty_master();
         }
     }
 
@@ -432,16 +581,20 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             }
             let close = displaced.and_then(|entry| {
                 if arena.drop_ref(entry.ofd) {
+                    let pipe = arena
+                        .get(entry.ofd)
+                        .is_some_and(|ofd| ofd.kind == OfdKind::Pipe);
                     arena
                         .release(entry.ofd)
-                        .map(|ofd| [ofd.handle.get(), ofd.event.get()])
+                        .map(|ofd| ([ofd.handle.get(), ofd.event.get()], pipe))
                 } else {
                     None
                 }
             });
             (installed, close)
         };
-        self.close_handles(close.unwrap_or([Handle::NONE; 2]))?;
+        let (handles, pipe) = close.unwrap_or(([Handle::NONE; 2], false));
+        self.close_handles(handles, pipe)?;
         Ok(installed as i32)
     }
 
@@ -500,13 +653,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             (displaced, close)
         };
         let _ = displaced;
-        self.close_handles(close.unwrap_or([Handle::NONE; 2]))?;
+        let (handles, pipe) = close.unwrap_or(([Handle::NONE; 2], false));
+        self.close_handles(handles, pipe)?;
         Ok(new)
     }
 
     /// `close`; `EINTR` from the last `CLOSE` is success (A-sys-11).
     pub fn close(&self, fd: i32) -> Result<(), Errno> {
-        let close = {
+        let (close, pipe) = {
             let _guard = guard(&self.lock);
             let entry = {
                 let mut table = self.fd.borrow_mut();
@@ -514,7 +668,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             };
             self.take_close_handles(entry.ofd)
         };
-        self.close_handles(close)
+        self.close_handles(close, pipe)
     }
 
     /// `close` with an expected fdsan tag.
@@ -578,11 +732,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let removed = self.fd.borrow_mut().close_from(first);
             removed
                 .iter()
-                .flat_map(|(_, entry)| self.take_close_handles(entry.ofd))
+                .map(|(_, entry)| self.take_close_handles(entry.ofd))
                 .collect::<Vec<_>>()
         };
-        for handle in handles {
-            self.close_handle(handle)?;
+        for (handles, pipe) in handles {
+            self.close_handles(handles, pipe)?;
         }
         Ok(())
     }
@@ -594,11 +748,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let removed = self.fd.borrow_mut().close_range(first, last);
             removed
                 .iter()
-                .flat_map(|(_, entry)| self.take_close_handles(entry.ofd))
+                .map(|(_, entry)| self.take_close_handles(entry.ofd))
                 .collect::<Vec<_>>()
         };
-        for handle in handles {
-            self.close_handle(handle)?;
+        for (handles, pipe) in handles {
+            self.close_handles(handles, pipe)?;
         }
         Ok(())
     }
@@ -731,6 +885,31 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let resolved =
             resolve(&base, path, false, &self.limits).map_err(crate::path::path_errno)?;
         let spec = xlat::open_flags(flags)?;
+        // `/dev/tty` names the process's controlling terminal, not a VFS node. FreeBSD `cttyopen`
+        // resolves it from the session's controlling vnode; Raven asks the kernel for the live
+        // terminal handle. With no controlling terminal the kernel answers `ENXIO` (POSIX).
+        if resolved.abs == b"/dev/tty" {
+            match self.backend.ctty_handle() {
+                Ok(handle) => {
+                    let path_box: Box<[u8]> = resolved.abs.clone().into_boxed_slice();
+                    return match self.install(
+                        handle,
+                        OfdKind::Tty,
+                        spec.status,
+                        Some(path_box),
+                        spec.cloexec,
+                    ) {
+                        Ok(fd) => Ok(fd),
+                        Err(error) => {
+                            let _ = self.backend.close(handle);
+                            Err(error)
+                        }
+                    };
+                }
+                Err(Errno::ENOSYS) => {}
+                Err(error) => return Err(error),
+            }
+        }
         let mut wire = spec.wire;
         if resolved.must_be_dir {
             if flags & fcntl::O_CREAT as u32 != 0 {
@@ -738,9 +917,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             }
             wire |= raven_proto_fs::WIRE_OPEN_DIRECTORY;
         }
-        // `/dev/pts/<N>` is the public pty slave name; the pty server is the `pty:` scheme. Keep
-        // the public path on the OFD (ttyname) and send the scheme path to the backend.
-        let pty_wire = pty_slave_wire(&resolved.abs);
+        // `/dev/pts/<N>` is the public pty slave name and `/dev/ptmx` the clone device; the pty
+        // server is the `pty:` scheme. Keep the public path on the OFD (ttyname) and send the
+        // scheme path to the backend.
+        let pty_wire = pty_wire(&resolved.abs);
         let wire_path = match &pty_wire {
             Some(wire) => wire.clone(),
             None => file_path(&resolved.abs),
@@ -749,16 +929,25 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             crate::intr::run(
                 crate::intr::CallClass::Restartable,
                 crate::intr::restart_wanted(),
-                || self.backend.open(&wire_path, u32::from(wire)),
+                || self.backend.open_mode(&wire_path, u32::from(wire), mode),
             )
         })?;
-        let kind = if pty_wire.is_some() || is_tty_path(&resolved.abs) {
+        let mut kind = if pty_wire.is_some() || is_tty_path(&resolved.abs) {
             OfdKind::Tty
         } else if wire & raven_proto_fs::WIRE_OPEN_DIRECTORY != 0 {
             OfdKind::Dir
         } else {
             OfdKind::File
         };
+        // A FIFO is a pipe end, not a regular file: the blocking read/write emulation below is
+        // keyed on `OfdKind::Pipe` (the kernel pipe end itself stays non-blocking). The path
+        // stat is the one-call `Lstat` on the root; it does not recurse through `openat`.
+        if kind == OfdKind::File
+            && let Ok(stat) = self.root_stat(&resolved.abs)
+            && u32::from(stat.st_mode) & S_IFMT == S_IFIFO
+        {
+            kind = OfdKind::Pipe;
+        }
         let path_box: Box<[u8]> = resolved.abs.clone().into_boxed_slice();
         let fd = match self.install(handle, kind, spec.status, Some(path_box), spec.cloexec) {
             Ok(fd) => fd,
@@ -767,13 +956,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 return Err(error);
             }
         };
-        if flags & fcntl::O_CREAT as u32 != 0 {
-            // PG-24: protocol v1 has no mode on the wire; apply `mode & ~umask` after the create.
-            let wanted = (mode & 0o777) & !self.umask.get();
-            let _ = self.root_call(Call::Chmod {
-                mode: wanted,
-                path: &resolved.abs,
-            });
+        // The public clone/master path carries the `pty:ptmx` wire name, so the OFD records the
+        // terminal role even though it remembers the public path for `ttyname`.
+        if pty_wire.as_deref().is_some_and(is_pty_master_wire)
+            && let Ok(reference) = self.get(fd)
+        {
+            reference.set_pty_master();
         }
         Ok(fd)
     }
@@ -817,11 +1005,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         }
         let handle = reference.handle();
         let blocking = reference.status() & fcntl::O_NONBLOCK as u32 == 0;
-        // Any OFD with an attached scheme event is a waitable scheme socket. The kind is not a
-        // sufficient test: `scheme::probe_kind` reports `Unknown` for a net socket adopted from
-        // `SCM_RIGHTS`, even after its readiness event is attached (K438).
-        let doorbell = reference.poll_signaled();
-        let pipe = reference.kind() == OfdKind::Pipe;
+        // The kind is not a sufficient test for a waitable scheme handle: `scheme::probe_kind`
+        // reports `Unknown` for a net socket adopted from `SCM_RIGHTS` (K438), and a file handle
+        // opened by a parent and inherited through `posix_spawn` may not carry a doorbell. A
+        // blocking descriptor must wait on any scheme handle that answers `EAGAIN`; poll's live
+        // readiness query is the authority, not the kind byte.
         loop {
             let result = crate::intr::cancellable(|| {
                 crate::intr::run(
@@ -830,12 +1018,32 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     || self.backend.read(handle, buf),
                 )
             });
+            // A terminal master read of zero past a real buffer is the pty hangup (EOF). Keep it
+            // sticky so the next `poll` reports `POLLHUP` even though the scheme-file readiness
+            // fallback still reports the master as readable (PG-25 is the server-side fix). The
+            // OFD role is recorded at open time, so both `posix_openpt` and the `/dev/ptmx`
+            // SchemeFile master qualify; the slave and the console must not inherit a master
+            // hangup from a slave-side VEOF/^D read.
+            if matches!(&result, Ok(0))
+                && reference.kind() == OfdKind::Tty
+                && reference.is_pty_master()
+                && !buf.is_empty()
+            {
+                reference.set_eof();
+            }
             match result {
-                Err(Errno::EAGAIN) if blocking && (doorbell || pipe) => {
-                    // The kernel pipe end is created non-blocking (there is no runtime setter);
-                    // POSIX blocking is emulated from the OFD status here. The socket doorbell is
-                    // also a hint: netd may have drained the queue before this read.
-                    let ready = crate::poll::wait_readable(self, fd, -1)?;
+                Err(Errno::EAGAIN) if blocking => {
+                    // The kernel pipe end is created non-blocking (there is no runtime setter),
+                    // so POSIX blocking is emulated from the OFD status here. The same wait is
+                    // what makes a transferred scheme file or socket block instead of leaking
+                    // the server's transient EAGAIN to the caller. The wait is class R too: a
+                    // restartable handler must not surface as `EINTR` from a read that has not
+                    // accepted bytes (FreeBSD `dofileread`).
+                    let ready = crate::intr::run(
+                        crate::intr::CallClass::Restartable,
+                        crate::intr::restart_wanted(),
+                        || crate::poll::wait_readable(self, fd, -1),
+                    )?;
                     if ready == 0 {
                         continue;
                     }
@@ -897,12 +1105,15 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             match result {
                 Ok(0) => break,
                 Ok(count) => done = done.saturating_add(count.min(remaining.len())),
-                Err(Errno::EAGAIN) => {
-                    let ready = crate::poll::wait_writable(self, fd, -1)?;
-                    if ready == 0 {
-                        continue;
-                    }
-                }
+                Err(Errno::EAGAIN) => match crate::poll::wait_writable(self, fd, -1) {
+                    Ok(_) => {}
+                    // A signal interrupted the wait. Never discard bytes the kernel already
+                    // accepted: return them (FreeBSD `dofilewrite`); restart with no bytes only
+                    // when every handler allows it (class R and `SA_RESTART`).
+                    Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
+                    Err(Errno::EINTR) if done != 0 => break,
+                    Err(error) => return Err(error),
+                },
                 Err(Errno::EINTR) if done == 0 && crate::intr::restart_wanted() => continue,
                 Err(error) => {
                     if done == 0 {
@@ -915,116 +1126,163 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(done)
     }
 
-    /// `readv`: one request up to 64 KiB, then a loop for the rest.
+    /// `readv`: one typed read per vector chunk, scattered into the caller's iovecs.
+    ///
+    /// The vector is validated once and handed to the typed read path as one request up to
+    /// [`crate::io::BOUNCE_LIMIT`]; a larger vector continues in whole chunks. A short read, EOF
+    /// or an error after some bytes returns the bytes already read (FreeBSD `dofileread`).
     pub fn readv(&self, fd: i32, bufs: &mut [&mut [u8]]) -> Result<usize, Errno> {
-        if bufs.is_empty() {
+        let total = bufs
+            .iter()
+            .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+            .ok_or(Errno::EOVERFLOW)?;
+        // POSIX finishes a zero-length vector with 0 and no other result.
+        if total == 0 {
             return Ok(0);
         }
         let reference = self.get(fd)?;
         if !reference.snapshot_readable() {
             return Err(Errno::EBADF);
         }
-        let handle = reference.handle();
-        let total: usize = bufs.iter().map(|buf| buf.len()).sum();
-        if total <= crate::io::BOUNCE_LIMIT {
-            let mut bounce = alloc::vec![0u8; total];
-            let count = crate::intr::cancellable(|| {
-                crate::intr::run(
-                    crate::intr::CallClass::Restartable,
-                    crate::intr::restart_wanted(),
-                    || self.backend.read(handle, &mut bounce),
-                )
-            })?;
-            let mut offset = 0usize;
+        drop(reference);
+        let mut done = 0usize;
+        while done < total {
+            let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+            let mut bounce = alloc::vec![0u8; want];
+            let count = match self.read(fd, &mut bounce) {
+                Ok(count) => count.min(want),
+                Err(_) if done != 0 => break,
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                break;
+            }
+            let end = done.saturating_add(count);
+            let mut base = 0usize;
             for buf in bufs.iter_mut() {
-                if offset >= count {
-                    break;
+                let limit = base.saturating_add(buf.len());
+                let from = done.max(base);
+                let to = end.min(limit);
+                if from < to {
+                    let source = from.saturating_sub(done);
+                    let target = from.saturating_sub(base);
+                    let length = to.saturating_sub(from);
+                    if let (Some(src), Some(dst)) = (
+                        bounce.get(source..source.saturating_add(length)),
+                        buf.get_mut(target..target.saturating_add(length)),
+                    ) {
+                        dst.copy_from_slice(src);
+                    }
                 }
-                let available = count.saturating_sub(offset);
-                let copied = available.min(buf.len());
-                if let (Some(source), Some(target)) = (
-                    bounce.get(offset..offset.saturating_add(copied)),
-                    buf.get_mut(..copied),
-                ) {
-                    target.copy_from_slice(source);
-                }
-                offset = offset.saturating_add(copied);
+                base = limit;
             }
-            return Ok(count);
-        }
-        let mut total_read = 0usize;
-        for buf in bufs.iter_mut() {
-            if buf.is_empty() {
-                continue;
-            }
-            let count = self.read(fd, buf)?;
-            total_read = total_read.saturating_add(count);
-            if count < buf.len() {
+            done = end;
+            if count < want {
                 break;
             }
         }
-        Ok(total_read)
+        Ok(done)
     }
 
-    /// `writev`: one request up to 64 KiB, then a loop for the rest.
+    /// `writev`: one typed write per vector chunk, gathered from the caller's iovecs.
+    ///
+    /// A blocking pipe descriptor keeps the single-buffer blocking emulation, so a
+    /// `PIPE_BUF`-eligible vector reaches the kernel as one write and stays atomic. A short
+    /// write, or an error after some bytes, returns the bytes already written (FreeBSD
+    /// `dofilewrite`).
     pub fn writev(&self, fd: i32, bufs: &[&[u8]]) -> Result<usize, Errno> {
-        if bufs.is_empty() {
+        let total = bufs
+            .iter()
+            .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+            .ok_or(Errno::EOVERFLOW)?;
+        // POSIX finishes a zero-length vector with 0 and no other result.
+        if total == 0 {
             return Ok(0);
         }
         let reference = self.get(fd)?;
         if !reference.snapshot_writable() {
             return Err(Errno::EBADF);
         }
-        let handle = reference.handle();
-        let total: usize = bufs.iter().map(|buf| buf.len()).sum();
-        if total <= crate::io::BOUNCE_LIMIT {
-            let mut bounce = alloc::vec![0u8; total];
-            let mut offset = 0usize;
+        drop(reference);
+        let mut done = 0usize;
+        while done < total {
+            let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+            let mut bounce = alloc::vec![0u8; want];
+            let end = done.saturating_add(want);
+            let mut base = 0usize;
             for buf in bufs {
-                let end = offset.saturating_add(buf.len());
-                if let Some(target) = bounce.get_mut(offset..end) {
-                    target.copy_from_slice(buf);
+                let limit = base.saturating_add(buf.len());
+                let from = done.max(base);
+                let to = end.min(limit);
+                if from < to {
+                    let source = from.saturating_sub(base);
+                    let target = from.saturating_sub(done);
+                    let length = to.saturating_sub(from);
+                    if let (Some(src), Some(dst)) = (
+                        buf.get(source..source.saturating_add(length)),
+                        bounce.get_mut(target..target.saturating_add(length)),
+                    ) {
+                        dst.copy_from_slice(src);
+                    }
                 }
-                offset = end;
+                base = limit;
             }
-            return crate::intr::cancellable(|| {
-                crate::intr::run(
-                    crate::intr::CallClass::Restartable,
-                    crate::intr::restart_wanted(),
-                    || self.backend.write(handle, &bounce),
-                )
-            });
-        }
-        let mut total_written = 0usize;
-        for buf in bufs {
-            if buf.is_empty() {
-                continue;
+            let count = match self.write(fd, &bounce) {
+                Ok(count) => count.min(want),
+                Err(_) if done != 0 => break,
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                break;
             }
-            let count = self.write(fd, buf)?;
-            total_written = total_written.saturating_add(count);
-            if count < buf.len() {
+            done = done.saturating_add(count);
+            if count < want {
                 break;
             }
         }
-        Ok(total_written)
+        Ok(done)
     }
 
-    /// `pread`: `ENOSYS` until PG-22; `ESPIPE` on pipes.
-    pub fn pread(&self, fd: i32, _buf: &mut [u8], _offset: i64) -> Result<usize, Errno> {
+    /// `pread`: positional read at `offset`; the shared file cursor does not move.
+    pub fn pread(&self, fd: i32, buf: &mut [u8], offset: i64) -> Result<usize, Errno> {
         let reference = self.get(fd)?;
         if reference.kind() == OfdKind::Pipe {
             return Err(Errno::ESPIPE);
         }
-        Err(Errno::ENOSYS)
+        if !reference.snapshot_readable() {
+            return Err(Errno::EBADF);
+        }
+        let handle = reference.handle();
+        drop(reference);
+        let offset = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        crate::intr::cancellable(|| {
+            crate::intr::run(
+                crate::intr::CallClass::Restartable,
+                crate::intr::restart_wanted(),
+                || self.backend.pread(handle, buf, offset),
+            )
+        })
     }
 
-    /// `pwrite`: `ENOSYS` until PG-22; `ESPIPE` on pipes.
-    pub fn pwrite(&self, fd: i32, _buf: &[u8], _offset: i64) -> Result<usize, Errno> {
+    /// `pwrite`: positional write at `offset`; the shared file cursor does not move.
+    pub fn pwrite(&self, fd: i32, buf: &[u8], offset: i64) -> Result<usize, Errno> {
         let reference = self.get(fd)?;
         if reference.kind() == OfdKind::Pipe {
             return Err(Errno::ESPIPE);
         }
-        Err(Errno::ENOSYS)
+        if !reference.snapshot_writable() {
+            return Err(Errno::EBADF);
+        }
+        let handle = reference.handle();
+        drop(reference);
+        let offset = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        crate::intr::cancellable(|| {
+            crate::intr::run(
+                crate::intr::CallClass::Restartable,
+                crate::intr::restart_wanted(),
+                || self.backend.pwrite(handle, buf, offset),
+            )
+        })
     }
 
     /// `lseek`: move the server cursor and return the new offset.
@@ -1051,10 +1309,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let mut record = [0u8; raven_proto_fs::STAT_LEN];
         self.backend.fstat(reference.handle(), &mut record)?;
         let wire = WireStat::decode(&record).map_err(|error| error.errno())?;
-        Ok(crate::stat::from_wire(
-            &wire,
-            StatSource::from_kind(reference.kind()),
-        ))
+        crate::stat::from_wire(&wire, StatSource::from_kind(reference.kind()))
     }
 
     /// `stat`: interim `open + FSTAT + close` (3.14 sequence 7); one `OP_STAT` after PG-31.
@@ -1092,7 +1347,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             .map_err(|error| error.errno())?
         {
             CallResponse::Stat { status: 0, stat } => {
-                Ok(crate::stat::from_wire(&stat, StatSource::Unknown))
+                crate::stat::from_wire(&stat, StatSource::Unknown)
             }
             CallResponse::Stat { status, .. } => match xlat::call_status(status) {
                 Err(error) => Err(error),
@@ -1133,7 +1388,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             let execute = raven_libc_abi::stat::S_IXUSR
                 | raven_libc_abi::stat::S_IXGRP
                 | raven_libc_abi::stat::S_IXOTH;
-            if stat.st_mode & execute == 0 {
+            if u32::from(stat.st_mode) & execute == 0 {
                 return Err(Errno::EACCES);
             }
         }
@@ -1146,6 +1401,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             .cwd
             .resolve(path, false, &self.limits)
             .map_err(crate::path::path_errno)?;
+        // The public pty slave name is a scheme endpoint, not a VFS node: the pty server owns
+        // the node metadata (`fstat` reports a root-owned 0600 chr device). FreeBSD devfs allows
+        // `chmod` on the pts node; Raven models that node as read-only, and OpenSSH
+        // `sshpty.c` `pty_setowner` explicitly tolerates `EROFS` for a root-owned tty whose mode
+        // has no group/other bits.
+        if pty_slave_wire(&resolved.abs).is_some() {
+            return Err(Errno::EROFS);
+        }
         self.root_call(Call::Chmod {
             mode: mode & 0o7777,
             path: &resolved.abs,
@@ -1175,6 +1438,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             .cwd
             .resolve(path, false, &self.limits)
             .map_err(crate::path::path_errno)?;
+        // See `chmod`: the pty slave node metadata is server-owned and read-only. OpenSSH's
+        // `pty_setowner` treats `EROFS` on a root-owned tty as "warn and continue".
+        if pty_slave_wire(&resolved.abs).is_some() {
+            return Err(Errno::EROFS);
+        }
         self.root_call(Call::Chown {
             uid,
             gid,
@@ -1236,6 +1504,37 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             path: &resolved.abs,
             atime: atime.map_or(SetTime::Omit, SetTime::Set),
             mtime: mtime.map_or(SetTime::Omit, SetTime::Set),
+            follow: true,
+        })
+    }
+
+    /// `utimensat` through `OP_UTIMENS` relative to `dirfd`.
+    pub fn utimensat(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        atime: TimeUpdate,
+        mtime: TimeUpdate,
+        follow: bool,
+    ) -> Result<(), Errno> {
+        let resolved = self.absolute_at(dirfd, path)?;
+        self.root_call(Call::Utimens {
+            path: &resolved,
+            atime: atime.wire(),
+            mtime: mtime.wire(),
+            follow,
+        })
+    }
+
+    /// `futimens` through `OP_UTIMENS` on the descriptor's remembered path.
+    pub fn futimens(&self, fd: i32, atime: TimeUpdate, mtime: TimeUpdate) -> Result<(), Errno> {
+        let reference = self.get(fd)?;
+        let path = reference.path().ok_or(Errno::EOPNOTSUPP)?;
+        drop(reference);
+        self.root_call(Call::Utimens {
+            path: &path,
+            atime: atime.wire(),
+            mtime: mtime.wire(),
             follow: true,
         })
     }
@@ -1370,11 +1669,43 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(())
     }
 
-    /// `posix_fallocate`: `EOPNOTSUPP` until PG-21; never emulate by writing zeros.
-    pub fn posix_fallocate(&self, fd: i32, _offset: i64, _len: i64) -> Result<(), Errno> {
+    /// `posix_fallocate`: extend the file to `offset + len` through the file server.
+    ///
+    /// FreeBSD `kern_posix_fallocate` order: a negative `offset` or non-positive `len` is
+    /// `EINVAL`, an overflowing `offset + len` is `EFBIG`, then the descriptor lookup and the
+    /// write-mode check. The range is allocated by the serving filesystem through `OP_TRUNCATE`
+    /// when it ends past EOF; libc never writes zeros. A range already inside the file is a
+    /// no-op, so the file is never shrunk.
+    pub fn posix_fallocate(&self, fd: i32, offset: i64, len: i64) -> Result<(), Errno> {
+        if offset < 0 || len <= 0 {
+            return Err(Errno::EINVAL);
+        }
+        let end = offset.checked_add(len).ok_or(Errno::EFBIG)?;
         let reference = self.get(fd)?;
-        let _ = reference;
-        Err(Errno::EOPNOTSUPP)
+        if reference.kind() == OfdKind::Pipe {
+            return Err(Errno::ESPIPE);
+        }
+        if !reference.snapshot_writable() {
+            return Err(Errno::EBADF);
+        }
+        let mut record = [0u8; raven_proto_fs::STAT_LEN];
+        self.backend.fstat(reference.handle(), &mut record)?;
+        let wire = WireStat::decode(&record).map_err(|error| error.errno())?;
+        let size = i64::try_from(wire.size).map_err(|_| Errno::EOVERFLOW)?;
+        if end <= size {
+            return Ok(());
+        }
+        let mut request = [0u8; 64];
+        let encoded = CallRequest::new(Call::Truncate { size: end as u64 })
+            .encode(&mut request)
+            .map_err(|error| error.errno())?;
+        let mut response = [0u8; 8];
+        let count = self
+            .backend
+            .call(reference.handle(), &request[..encoded], &mut response)?;
+        let call_response = CallResponse::decode(raven_proto_fs::OP_TRUNCATE, &response[..count])
+            .map_err(|error| error.errno())?;
+        xlat::call_status(call_response.status())
     }
 
     // ----------------------------------------------------------------- directories
@@ -1385,7 +1716,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             .cwd
             .resolve(path, false, &self.limits)
             .map_err(crate::path::path_errno)?;
-        let mode = (mode & 0o7777) & !self.umask.get();
+        // The server applies the kernel-recorded mask at directory creation.
+        let mode = mode & 0o7777;
         self.root_call(Call::Mkdir {
             mode,
             path: &resolved.abs,
@@ -1441,23 +1773,57 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `rename`: both paths resolve against the cwd; a trailing slash requires a directory.
     pub fn rename(&self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
-        let source = self
-            .cwd
-            .resolve(from, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
-        let target = self
-            .cwd
-            .resolve(to, false, &self.limits)
-            .map_err(crate::path::path_errno)?;
+        self.renameat(fcntl::AT_FDCWD, from, fcntl::AT_FDCWD, to)
+    }
+
+    /// `renameat`: each path resolves against its own directory descriptor.
+    ///
+    /// `AT_FDCWD` selects the current directory; any other descriptor must name an open
+    /// directory with a remembered path. A trailing slash on `from` requires a directory,
+    /// exactly as [`Self::rename`].
+    pub fn renameat(
+        &self,
+        olddirfd: i32,
+        from: &[u8],
+        newdirfd: i32,
+        to: &[u8],
+    ) -> Result<(), Errno> {
+        let source_base = self.base_for(olddirfd)?;
+        let target_base = self.base_for(newdirfd)?;
+        let source =
+            resolve(&source_base, from, false, &self.limits).map_err(crate::path::path_errno)?;
+        let target =
+            resolve(&target_base, to, false, &self.limits).map_err(crate::path::path_errno)?;
         if source.must_be_dir {
             let stat = self.stat(&source.abs)?;
-            if stat.st_mode & raven_libc_abi::stat::S_IFMT != raven_libc_abi::stat::S_IFDIR {
+            if u32::from(stat.st_mode) & raven_libc_abi::stat::S_IFMT
+                != raven_libc_abi::stat::S_IFDIR
+            {
                 return Err(Errno::ENOTDIR);
             }
         }
         self.root_call(Call::Rename {
             from: &source.abs,
             to: &target.abs,
+        })
+    }
+
+    /// `link`: create `new` as a second name for `old`.
+    ///
+    /// Both names resolve against the cwd; the server decides whether the final component of
+    /// `old` is followed (FreeBSD `kern_linkat` passes `AT_SYMLINK_FOLLOW` for `link`).
+    pub fn link(&self, old: &[u8], new: &[u8]) -> Result<(), Errno> {
+        let old = self
+            .cwd
+            .resolve(old, false, &self.limits)
+            .map_err(crate::path::path_errno)?;
+        let new = self
+            .cwd
+            .resolve(new, false, &self.limits)
+            .map_err(crate::path::path_errno)?;
+        self.root_call(Call::Link {
+            path: &new.abs,
+            target: &old.abs,
         })
     }
 
@@ -1559,7 +1925,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         }
         if reference.kind() == OfdKind::File || reference.kind() == OfdKind::Unknown {
             let stat = self.fstat(fd)?;
-            return Ok(stat.st_mode & raven_libc_abi::stat::S_IFMT == raven_libc_abi::stat::S_IFDIR);
+            return Ok(u32::from(stat.st_mode) & raven_libc_abi::stat::S_IFMT
+                == raven_libc_abi::stat::S_IFDIR);
         }
         Ok(false)
     }
@@ -1763,6 +2130,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             inherited.event = event_number(ofd.event.get());
             inherited.readiness = ofd.rearm.load(core::sync::atomic::Ordering::Relaxed);
             inherited.socket = ofd.socket_meta();
+            inherited.pty_master = ofd.is_pty_master();
             out.push(inherited);
         }
         Ok(FdMap { entries: out })
@@ -1788,7 +2156,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 ofd.handle.get().0,
                 ofd.kind,
                 entry.fd_flags,
-                ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                crate::fd::inherit::exec_status(
+                    fd,
+                    ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                ),
             );
             inherited.path = ofd.path.as_ref().map(|path| path.to_vec());
             // The parent may close its accepted fd and event immediately after fork, before the
@@ -1804,6 +2175,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             };
             inherited.readiness = ofd.rearm.load(core::sync::atomic::Ordering::Relaxed);
             inherited.socket = ofd.socket_meta();
+            inherited.pty_master = ofd.is_pty_master();
             block.entries.push(inherited);
         }
         if block.entries.is_empty() {
@@ -1896,6 +2268,9 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     if let Some(socket) = entry.socket {
                         inherited.set_socket_meta(socket);
                     }
+                    if entry.pty_master {
+                        inherited.set_pty_master();
+                    }
                 }
                 by_handle.insert(entry.handle, index);
                 index
@@ -1934,7 +2309,13 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if flags & !known != 0 {
             return Err(Errno::EINVAL);
         }
-        let kernel_flags = flags | fcntl::O_NONBLOCK as u32;
+        // The kernel pipe flags are a private wire encoding, not the public open flags.
+        const KERNEL_PIPE_CLOEXEC: u32 = 0o2000000;
+        const KERNEL_PIPE_NONBLOCK: u32 = 0o4000;
+        let mut kernel_flags = KERNEL_PIPE_NONBLOCK;
+        if flags & fcntl::O_CLOEXEC as u32 != 0 {
+            kernel_flags |= KERNEL_PIPE_CLOEXEC;
+        }
         let (read_handle, write_handle) = raven_libc_sys::sys::pipe2(kernel_flags)?;
         let cloexec = flags & fcntl::O_CLOEXEC as u32 != 0;
         let status = if flags & fcntl::O_NONBLOCK as u32 != 0 {
@@ -2015,13 +2396,17 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     /// Write one `sys:` file, appending a newline for the decimal text protocol.
+    ///
+    /// The `sys:` provider refuses an open without `OPEN_READ` (`sysd` returns `EACCES`), so the
+    /// write handle is opened read-write even though only the write side is used.
     pub(crate) fn write_sys(&self, path: &[u8], value: &[u8]) -> Result<(), Errno> {
         let mut full = Vec::with_capacity(path.len() + 4);
         full.extend_from_slice(b"sys:");
         full.extend_from_slice(path);
-        let handle = self
-            .backend
-            .open(&full, u32::from(raven_proto_fs::WIRE_OPEN_WRITE))?;
+        let handle = self.backend.open(
+            &full,
+            u32::from(raven_proto_fs::WIRE_OPEN_READ | raven_proto_fs::WIRE_OPEN_WRITE),
+        )?;
         let mut payload = value.to_vec();
         if !payload.ends_with(b"\n") {
             payload.push(b'\n');
@@ -2167,12 +2552,15 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         }
     }
 
-    /// Take a fresh scheme reference for every inherited socket in the fork child.
+    /// Take a fresh scheme reference for every inherited scheme descriptor in the fork child.
     ///
     /// The kernel copies the handle table on fork, but the scheme server counts references per
     /// open file. A parent `close` must therefore not be the last reference while the child still
     /// holds the descriptor. `DUP` both gives the child its own handle and sends the server the
     /// duplicate notification; `closef`-style last-reference release then works on both sides.
+    /// Sockets, tty/pty masters and pipes are scheme-backed: an sshd session forks after opening
+    /// the accepted socket, the pty master and the privsep/channel pipes, and the parent's close
+    /// must not release the server-side object while the session child still owns it.
     pub fn fork_child_inherit(&self) {
         let mut seen = alloc::collections::BTreeSet::new();
         let indices: Vec<u32> = self
@@ -2193,7 +2581,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 };
                 (ofd.kind, ofd.handle.get())
             };
-            if kind != OfdKind::Socket || handle == Handle::NONE {
+            // A pty master/slave keeps the kernel's single server reference across fork. Dupping
+            // it gave the child a second server reference that only its process exit released,
+            // so the server saw the master CLOSE after the foreground process was gone. The
+            // kernel `SchemeFile` Arc already tracks both handles and sends the CLOSE at the
+            // last one; FreeBSD `tty_pty.c` `ptyclose` hangs up on that last master close.
+            if !matches!(kind, OfdKind::Socket | OfdKind::Pipe) || handle == Handle::NONE {
                 continue;
             }
             if let Ok(duplicate) = self
@@ -2233,6 +2626,22 @@ fn is_tty_path(path: &[u8]) -> bool {
     matches!(path, b"/dev/tty" | b"/dev/console" | b"/dev/ptmx")
 }
 
+/// Map a public pty path to the pty server's scheme path.
+///
+/// `/dev/ptmx` is the clone device (FreeBSD `sys/kern/tty_pty.c` `ptmxopen`, NetBSD `ptyattach`)
+/// and `/dev/pts/<N>` is the slave, exactly as the NetBSD/FreeBSD `pty:` node names.
+fn pty_wire(path: &[u8]) -> Option<Vec<u8>> {
+    if path == b"/dev/ptmx" {
+        return Some(Vec::from(b"pty:ptmx" as &[u8]));
+    }
+    pty_slave_wire(path)
+}
+
+/// The `pty:` wire paths that name the master endpoint.
+fn is_pty_master_wire(wire: &[u8]) -> bool {
+    wire == b"pty:ptmx" || wire.starts_with(b"pty:master")
+}
+
 /// Map the public `/dev/pts/<N>` slave path to the pty server's `pty:slave/<N>` scheme path.
 fn pty_slave_wire(path: &[u8]) -> Option<Vec<u8>> {
     let id = path.strip_prefix(b"/dev/pts/")?;
@@ -2258,3 +2667,7 @@ impl<B: SysBackend, L: Lock> OfdRef<'_, B, L> {
 #[cfg(test)]
 #[path = "p1c_ut.rs"]
 mod p1c_tests;
+
+#[cfg(test)]
+#[path = "platform_ut.rs"]
+mod platform_tests;

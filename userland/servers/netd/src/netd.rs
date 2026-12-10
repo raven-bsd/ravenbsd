@@ -37,6 +37,8 @@ pub const SOCKET_FILE: u32 = S_IFSOCK | 0o666;
 const LOOPBACK_NAME: &str = "lo";
 const LOOPBACK_MTU: u16 = 65_535;
 const NIC_NAME: &str = "eth0";
+/// QEMU user-mode (slirp) DNS server; the fixed address is `10.0.2.15/24`, gateway `10.0.2.2`.
+const QEMU_USER_DNS: [u8; 4] = [10, 0, 2, 3];
 /// NIC frame rings are drained at least this often even when no stack timer is armed.
 const NIC_POLL_MS: u64 = 10;
 const MAX_OPEN_FILES: usize = 256;
@@ -182,7 +184,12 @@ trait SocketCore {
     fn icmp_recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno>;
     fn poll(&mut self, now_ms: i64) -> Vec<Event>;
     fn next_poll_delay_ms(&mut self, now_ms: i64) -> Option<u64>;
-    fn tcp_listen(&mut self, port: u16, backlog: usize) -> Result<SocketId, Errno>;
+    fn tcp_listen_reuse(
+        &mut self,
+        port: u16,
+        backlog: usize,
+        reuse_addr: bool,
+    ) -> Result<SocketId, Errno>;
     fn tcp_accept(&mut self, listener: SocketId) -> Result<Option<SocketId>, Errno>;
     fn tcp_connect(
         &mut self,
@@ -209,6 +216,7 @@ trait SocketCore {
     fn peer_endpoint(&self, s: SocketId) -> Option<(Ipv4Addr, u16)>;
     fn set_socket_option(&mut self, s: SocketId, option: u32, value: i32) -> Result<(), Errno>;
     fn get_socket_option(&self, s: SocketId, option: u32) -> Result<i32, Errno>;
+    fn take_socket_error(&mut self, s: SocketId) -> Result<i32, Errno>;
 }
 
 impl<D: Device> SocketCore for NetCore<D> {
@@ -271,8 +279,13 @@ impl<D: Device> SocketCore for NetCore<D> {
         NetCore::next_poll_delay_ms(self, now_ms)
     }
 
-    fn tcp_listen(&mut self, port: u16, backlog: usize) -> Result<SocketId, Errno> {
-        NetCore::tcp_listen(self, port, backlog)
+    fn tcp_listen_reuse(
+        &mut self,
+        port: u16,
+        backlog: usize,
+        reuse_addr: bool,
+    ) -> Result<SocketId, Errno> {
+        NetCore::tcp_listen_reuse(self, port, backlog, reuse_addr)
     }
 
     fn tcp_accept(&mut self, listener: SocketId) -> Result<Option<SocketId>, Errno> {
@@ -339,6 +352,10 @@ impl<D: Device> SocketCore for NetCore<D> {
     fn get_socket_option(&self, s: SocketId, option: u32) -> Result<i32, Errno> {
         NetCore::get_socket_option(self, s, option)
     }
+
+    fn take_socket_error(&mut self, s: SocketId) -> Result<i32, Errno> {
+        NetCore::take_socket_error(self, s)
+    }
 }
 
 /// One accepted connection waiting for its client-side file open.
@@ -376,6 +393,8 @@ struct SocketFile {
     /// available core; every other socket keeps this empty and uses `interface`/`socket`.
     listeners: Vec<(Interface, SocketId)>,
     listener: bool,
+    /// Backlog requested by `listen`; reused when a wildcard listener reaches a late NIC.
+    listen_backlog: u16,
     path_endpoint: Endpoint,
     local: Endpoint,
     remote: Option<Endpoint>,
@@ -399,6 +418,7 @@ impl SocketFile {
             socket: None,
             listeners: Vec::new(),
             listener: false,
+            listen_backlog: 0,
             path_endpoint,
             local: if icmp {
                 Endpoint::default()
@@ -428,6 +448,7 @@ impl SocketFile {
             socket: Some(accepted.socket),
             listeners: Vec::new(),
             listener: false,
+            listen_backlog: 0,
             path_endpoint: accepted.local,
             local: accepted.local,
             remote: accepted.remote,
@@ -541,6 +562,53 @@ impl<D: Device> Netd<D> {
         self.attach_nic_with_filter(device, config, now_ms, None);
     }
 
+    /// Register every wildcard listener that predates the NIC core.
+    ///
+    /// FreeBSD demultiplexes one wildcard PCB across all interfaces. Raven keeps one core per
+    /// interface, so a listener created before eth0 exists would otherwise stay loopback-only.
+    /// The original `listen` already returned success to the caller, so a late attach has no
+    /// error channel; the same port and `SO_REUSEADDR` flag make the NIC registration identical
+    /// to the one `listen` would have made had the core been present.
+    fn register_late_wildcard_listeners(&mut self) {
+        let pending: Vec<(u64, u16, u16, bool)> = self
+            .files
+            .iter()
+            .filter_map(|(file, state)| match state {
+                File::Socket(socket)
+                    if socket.listener
+                        && socket.local.ip == [0, 0, 0, 0]
+                        && !socket
+                            .listeners
+                            .iter()
+                            .any(|(interface, _)| *interface == Interface::Nic) =>
+                {
+                    Some((
+                        *file,
+                        socket.local.port,
+                        socket.listen_backlog,
+                        socket.reuse_addr,
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        for (file, port, backlog, reuse_addr) in pending {
+            if port == 0 {
+                continue;
+            }
+            let created = self.core_mut(Interface::Nic).tcp_listen_reuse(
+                port,
+                usize::from(backlog),
+                reuse_addr,
+            );
+            if let Ok(id) = created
+                && let Some(File::Socket(socket)) = self.files.get_mut(&file)
+            {
+                socket.listeners.push((Interface::Nic, id));
+            }
+        }
+    }
+
     /// Attach the NIC with a packet-filter policy on `eth0`.
     pub fn attach_nic_with_filter<N: Device + 'static>(
         &mut self,
@@ -565,6 +633,7 @@ impl<D: Device> Netd<D> {
             let _ = core.try_enable_dhcp();
         }
         self.nic = Some(Box::new(core));
+        self.register_late_wildcard_listeners();
         self.nic_config = Some(config);
         self.nic_lease = None;
         self.nic_dns.clear();
@@ -574,9 +643,16 @@ impl<D: Device> Netd<D> {
             gateway: config.gateway,
             up: true,
         });
+        if config.is_qemu_user() {
+            // QEMU user-mode has an immediate fixed address but is not `Static`; resolvd still
+            // asks for `net:`'s DHCP lease. Publish the synthetic lease with slirp's DNS so the
+            // resolver starts instead of reporting ENOENT for a configured interface.
+            self.set_nic_dns(vec![QEMU_USER_DNS]);
+        }
     }
 
-    /// Keep the configured DNS list for resolvd and publish a synthetic lease in static mode.
+    /// Keep the configured DNS list for resolvd and publish a synthetic lease in static or
+    /// QEMU fixed-address mode.
     pub fn set_nic_dns(&mut self, dns: Vec<[u8; 4]>) {
         self.nic_dns = dns;
         self.nic_lease = self.static_lease();
@@ -647,7 +723,10 @@ impl<D: Device> Netd<D> {
 
     fn static_lease(&self) -> Option<DhcpLease> {
         let config = self.nic_config?;
-        if !matches!(config.addressing, NicAddressing::Static) {
+        if !matches!(
+            config.addressing,
+            NicAddressing::Static | NicAddressing::QemuUser
+        ) {
             return None;
         }
         let control = self.nic_control.as_ref()?;
@@ -1321,7 +1400,7 @@ impl<D: Device> Netd<D> {
     }
 
     fn listen(&mut self, file: u64, backlog: u16) -> Result<Response, Errno> {
-        let (interface, transport, port, has_socket, wildcard) =
+        let (interface, transport, port, has_socket, wildcard, reuse_addr) =
             match self.files.get(&file).ok_or(Errno::EBADF)? {
                 File::Control => return Err(Errno::EINVAL),
                 File::Socket(socket) => (
@@ -1330,6 +1409,7 @@ impl<D: Device> Netd<D> {
                     socket.port_for_listen(),
                     socket.socket.is_some(),
                     socket.local.ip == [0, 0, 0, 0],
+                    socket.reuse_addr,
                 ),
             };
         if has_socket {
@@ -1355,7 +1435,7 @@ impl<D: Device> Netd<D> {
         for core_interface in interfaces {
             match self
                 .core_mut(core_interface)
-                .tcp_listen(port, backlog as usize)
+                .tcp_listen_reuse(port, backlog as usize, reuse_addr)
             {
                 Ok(id) => created.push((core_interface, id)),
                 Err(error) => {
@@ -1381,6 +1461,7 @@ impl<D: Device> Netd<D> {
         socket.interface = primary_interface;
         socket.listeners = created;
         socket.listener = true;
+        socket.listen_backlog = backlog;
         socket.local.port = port;
         socket.bound = true;
         self.apply_options(file);
@@ -1466,6 +1547,23 @@ impl<D: Device> Netd<D> {
                     (Ipv4Addr::from_octets(endpoint.ip), endpoint.port),
                     local_port,
                 )?;
+                // A loopback destination is delivered inside the stack before the call returns
+                // (FreeBSD `if_loop`/`ip_input` run in the sender's context). A SYN to a port with
+                // no listener therefore completes as a refusal here, not on a later poll; report
+                // it from connect instead of handing the caller a socket that only fails on the
+                // next read.
+                if interface == Interface::Loopback {
+                    let state = self
+                        .core_ref(interface)
+                        .socket_table()
+                        .into_iter()
+                        .find(|socket| socket.id == id)
+                        .map(|socket| socket.state);
+                    if state.is_none_or(|state| state == SocketState::Closed) {
+                        let _ = self.core_mut(interface).close(id);
+                        return Err(Errno::ECONNREFUSED);
+                    }
+                }
                 let socket = match self.files.get_mut(&file).ok_or(Errno::EBADF)? {
                     File::Socket(socket) => socket,
                     File::Control => return Err(Errno::EINVAL),
@@ -1621,18 +1719,31 @@ impl<D: Device> Netd<D> {
     }
 
     fn get_option(&mut self, file: u64, opt: SockOpt) -> Result<Response, Errno> {
+        let (interface, id) = match self.files.get(&file).ok_or(Errno::EBADF)? {
+            File::Control => return Err(Errno::EINVAL),
+            File::Socket(socket) => (socket.interface, socket.socket),
+        };
+        // `SO_ERROR` is read-once and cleared (FreeBSD `sogetopt`). The core owns the pending
+        // error; netd must not answer from a zero default.
+        if opt == SockOpt::Error {
+            return match id {
+                Some(id) => self
+                    .core_mut(interface)
+                    .take_socket_error(id)
+                    .map(Response::Value),
+                None => Ok(Response::Value(0)),
+            };
+        }
+        if let Some(id) = id {
+            return self
+                .core_ref(interface)
+                .get_socket_option(id, u32::from(opt.code()))
+                .map(Response::Value);
+        }
         let socket = match self.files.get(&file).ok_or(Errno::EBADF)? {
             File::Control => return Err(Errno::EINVAL),
             File::Socket(socket) => socket,
         };
-        if let Some(id) = socket.socket
-            && opt != SockOpt::Error
-        {
-            return self
-                .core_ref(socket.interface)
-                .get_socket_option(id, u32::from(opt.code()))
-                .map(Response::Value);
-        }
         let value = match opt {
             SockOpt::ReuseAddr => i32::from(socket.reuse_addr),
             SockOpt::RcvBuf => socket.rcvbuf,

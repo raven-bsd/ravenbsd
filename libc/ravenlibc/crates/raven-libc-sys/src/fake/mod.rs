@@ -16,6 +16,7 @@
 )]
 
 pub mod clock;
+pub mod dma;
 pub mod event;
 pub mod futex;
 pub mod handle;
@@ -26,6 +27,10 @@ pub mod syscall;
 
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
+use raven_abi::syscall::{
+    DMA_FLAG_NON_CACHEABLE, DMA_FLAG_REQUIRE_ISOLATED, DMA_FLAGS_MASK, DMA_INFO_SYNC_REQUIRED,
+    DMA_INFO_UNPROTECTED,
+};
 use raven_abi::types::{Handle, Rights, clock as clock_ids, map, namespace, prot};
 use raven_abi::uname::Uname;
 
@@ -65,6 +70,8 @@ pub struct Kernel {
     pub events: EventWorld,
     /// Scheme world.
     pub schemes: SchemeWorld,
+    /// DMA buffers and recorded DMA calls.
+    pub dma: dma::World,
     /// Debug console output.
     pub debug_output: Vec<u8>,
     /// Exit code recorded by `EXIT`.
@@ -73,6 +80,8 @@ pub struct Kernel {
     pub threads: usize,
     /// Deterministic `(syscall, result)` trace.
     pub trace: Vec<u64>,
+    /// Deterministic bytes served by `GETRANDOM`; empty means the pool is unseeded.
+    pub entropy: Vec<u8>,
 }
 
 impl Default for Kernel {
@@ -94,10 +103,12 @@ impl Kernel {
             clock: Clock::new(),
             events: EventWorld::default(),
             schemes: SchemeWorld::default(),
+            dma: dma::World::default(),
             debug_output: Vec::new(),
             exit_code: 0,
             threads: 1,
             trace: Vec::new(),
+            entropy: Vec::new(),
         }
     }
 
@@ -234,6 +245,14 @@ impl Kernel {
         // Raw PIPE2 (`kernel/src/syscall/pipe.rs:21`) is not a raven-abi `Syscall` variant.
         if number == 0x6f {
             return self.sys_pipe2(args);
+        }
+        // Raw GETRANDOM (`kernel/src/syscall/basic.rs:157`) is not a raven-abi `Syscall` variant.
+        if number == crate::sys::GETRANDOM {
+            return self.sys_getrandom(args);
+        }
+        // Raw DMA_SYNC (`kernel/src/driver/mod.rs:794`) is not a raven-abi `Syscall` variant.
+        if number == raven_abi::syscall::DMA_SYNC {
+            return self.sys_dma_sync(args);
         }
         let call = Syscall::from_usize(number).ok_or(Errno::ENOSYS)?;
         match call {
@@ -509,10 +528,11 @@ impl Kernel {
             Syscall::FSTAT => self.sys_fstat(args),
             Syscall::CALL => self.sys_call(args),
             Syscall::RECV | Syscall::SEND => Err(Errno::ENOSYS),
+            // kernel/src/driver/mod.rs:571-772
+            Syscall::DMA_ALLOC => self.sys_dma_alloc(args),
+            Syscall::DMA_INFO => self.sys_dma_info(args),
             Syscall::MMIO_CREATE
             | Syscall::BOOT_BLOB
-            | Syscall::DMA_ALLOC
-            | Syscall::DMA_INFO
             | Syscall::IRQ_CREATE
             | Syscall::IRQ_WAIT
             | Syscall::IRQ_ACK => Err(Errno::ENOSYS),
@@ -569,6 +589,109 @@ impl Kernel {
         self.handles.get(Handle(args[0] as u32), Rights::MAP)?;
         let protection = u8::try_from(args[3]).map_err(|_| Errno::EINVAL)?;
         self.memory.protect(args[1], args[2], protection)?;
+        Ok(0)
+    }
+
+    /// The kernel's `require_root` (`kernel/src/driver/mod.rs:487-495`).
+    fn require_root(&self, handle: Handle) -> Result<(), Errno> {
+        match self.handles.get(handle, Rights::ADMIN) {
+            Ok(entry) if matches!(entry.object, Object::RootDevice) => Ok(()),
+            Ok(_) => Err(Errno::EPERM),
+            Err(Errno::EACCES) => Err(Errno::EPERM),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `dma_alloc(root_dev, len, align, mask_bits, flags) -> Handle` (`kernel/src/driver/mod.rs:571`).
+    fn sys_dma_alloc(&mut self, args: [usize; 6]) -> Result<usize, Errno> {
+        self.require_root(Handle(args[0] as u32))?;
+        let len = args[1];
+        let align = args[2];
+        let mask_bits = u32::try_from(args[3]).map_err(|_| Errno::EINVAL)?;
+        let flags = u32::try_from(args[4]).map_err(|_| Errno::EINVAL)?;
+        if len == 0 || !len.is_multiple_of(PAGE) {
+            return Err(Errno::EINVAL);
+        }
+        let align = if align == 0 { PAGE } else { align };
+        if !align.is_multiple_of(PAGE) || !align.is_power_of_two() {
+            return Err(Errno::EINVAL);
+        }
+        let mask_bits = if mask_bits == 0 { 32 } else { mask_bits };
+        if !(20..=64).contains(&mask_bits) {
+            return Err(Errno::EINVAL);
+        }
+        if flags & !DMA_FLAGS_MASK != 0 {
+            return Err(Errno::EINVAL);
+        }
+        // The fake domain is the unprotected identity domain; isolation never falls back.
+        if flags & DMA_FLAG_REQUIRE_ISOLATED != 0 {
+            return Err(Errno::ENOTSUP);
+        }
+        let index = self.dma.buffers.len();
+        let len = u64::try_from(len).map_err(|_| Errno::EINVAL)?;
+        let buffer = dma::Buffer {
+            bus_addr: dma::BASE
+                .saturating_add(u64::try_from(index).unwrap_or(u64::MAX).saturating_mul(len)),
+            len,
+            flags,
+        };
+        let rights = Rights::READ
+            .union(Rights::WRITE)
+            .union(Rights::MAP)
+            .union(Rights::DUP)
+            .union(Rights::TRANSFER);
+        let handle = self.insert(Object::Dma(index), rights)?;
+        self.dma.buffers.push(buffer);
+        self.dma.calls.push(dma::Call::Alloc {
+            len,
+            align,
+            mask_bits,
+            flags,
+        });
+        Ok(handle.0 as usize)
+    }
+
+    /// `dma_info(h, out) -> 0` (`kernel/src/driver/mod.rs:740`).
+    fn sys_dma_info(&mut self, args: [usize; 6]) -> Result<usize, Errno> {
+        let handle = Handle(args[0] as u32);
+        let entry = self.handles.get(handle, Rights::READ)?.clone();
+        let Object::Dma(index) = entry.object else {
+            return Err(Errno::EBADF);
+        };
+        let buffer = *self.dma.buffers.get(index).ok_or(Errno::EBADF)?;
+        let mut flags = DMA_INFO_UNPROTECTED;
+        if buffer.flags & DMA_FLAG_NON_CACHEABLE == 0 {
+            flags |= DMA_INFO_SYNC_REQUIRED;
+        }
+        let info = crate::sys::DmaInfo {
+            bus_addr: buffer.bus_addr,
+            len: buffer.len,
+            flags,
+            pad: 0,
+        };
+        self.write_user_value(args[1], &info)?;
+        self.dma.calls.push(dma::Call::Info { handle });
+        Ok(0)
+    }
+
+    /// `dma_sync(h, offset, len, op) -> 0` (`kernel/src/driver/mod.rs:794`).
+    fn sys_dma_sync(&mut self, args: [usize; 6]) -> Result<usize, Errno> {
+        let handle = Handle(args[0] as u32);
+        let offset = args[1] as u64;
+        let len = args[2] as u64;
+        let op = u32::try_from(args[3]).map_err(|_| Errno::EINVAL)?;
+        let entry = self.handles.get(handle, Rights::READ)?.clone();
+        let Object::Dma(index) = entry.object else {
+            return Err(Errno::EBADF);
+        };
+        let buffer = *self.dma.buffers.get(index).ok_or(Errno::EBADF)?;
+        dma::validate_sync(buffer.len, offset, len, op)?;
+        self.dma.calls.push(dma::Call::Sync(dma::Sync {
+            handle,
+            offset,
+            len,
+            op,
+        }));
         Ok(0)
     }
 
@@ -722,6 +845,28 @@ impl Kernel {
         }
     }
 
+    fn sys_getrandom(&mut self, args: [usize; 6]) -> Result<usize, Errno> {
+        // `kernel/src/syscall/basic.rs:157-193`: accept GRND_NONBLOCK/GRND_RANDOM, reject
+        // unknown flag bits and an over-large length, return EAGAIN while unseeded.
+        let len = args[1];
+        let flags = u32::try_from(args[2]).map_err(|_| Errno::EINVAL)?;
+        if flags & !0x3 != 0 {
+            return Err(Errno::EINVAL);
+        }
+        if len > 0x1fff_ffff {
+            return Err(Errno::EINVAL);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        if self.entropy.len() < len {
+            return Err(Errno::EAGAIN);
+        }
+        let bytes: Vec<u8> = self.entropy.drain(..len).collect();
+        self.write_user(args[0], &bytes)?;
+        Ok(len)
+    }
+
     fn sys_pipe2(&mut self, args: [usize; 6]) -> Result<usize, Errno> {
         // `kernel/src/process/pipe.rs:35-38` and `:149`.
         const O_NONBLOCK: u32 = 0o4000;
@@ -856,6 +1001,11 @@ pub fn reset() {
     *guard = Some(Kernel::new());
 }
 
+/// Seed the deterministic fake `GETRANDOM` pool; the bytes are served in order.
+pub fn seed_entropy(bytes: &[u8]) {
+    with_kernel(|kernel| kernel.entropy = bytes.to_vec());
+}
+
 fn lock() -> MutexGuard<'static, Option<Kernel>> {
     KERNEL.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -947,6 +1097,11 @@ pub fn register_scheme(name: &[u8], handler: Arc<dyn SchemeHandler>) {
 /// Character-device output written by `DEBUG_WRITE`.
 pub fn debug_output() -> Vec<u8> {
     with_kernel(|kernel| kernel.debug_output.clone())
+}
+
+/// DMA calls recorded by the fake kernel, in issue order.
+pub fn dma_calls() -> Vec<dma::Call> {
+    with_kernel(|kernel| kernel.dma.calls.clone())
 }
 
 /// Deterministic `FUTEX` waiters on `addr`.

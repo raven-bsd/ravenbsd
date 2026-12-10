@@ -48,6 +48,31 @@ pub enum SeamError {
     Alignment,
     /// The underlying device access failed.
     Io,
+    /// The DMA window is not cached, so `DMA_SYNC` cannot maintain it.
+    Uncached,
+}
+
+/// The direction of one DMA ownership hand-off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaSyncOp {
+    /// The CPU wrote the range and the device reads it next.
+    ToDevice,
+    /// The device wrote the range and the CPU reads it next.
+    FromDevice,
+    /// Both directions of one range must be maintained.
+    Bidirectional,
+}
+
+impl DmaSyncOp {
+    /// The C22 `DMA_SYNC` operation value.
+    #[must_use]
+    pub const fn abi(self) -> u32 {
+        match self {
+            Self::ToDevice => raven_abi::syscall::DMA_SYNC_TO_DEVICE,
+            Self::FromDevice => raven_abi::syscall::DMA_SYNC_FROM_DEVICE,
+            Self::Bidirectional => raven_abi::syscall::DMA_SYNC_BIDIRECTIONAL,
+        }
+    }
 }
 
 /// One DMA buffer visible to the device.
@@ -72,6 +97,14 @@ pub trait Seam {
     fn rx_buffer(&mut self, index: usize) -> Option<Buffer>;
     /// Return the TX packet buffer for `index`.
     fn tx_buffer(&mut self, index: usize) -> Option<Buffer>;
+
+    /// Hand one DMA range to the device or back to the CPU.
+    ///
+    /// The board seam runs the C22 `DMA_SYNC` maintenance; a coherent host model needs none and
+    /// keeps the default no-op. `bus_addr` must name bytes inside the DMA window.
+    fn dma_sync(&mut self, _bus_addr: u64, _len: usize, _op: DmaSyncOp) -> Result<(), SeamError> {
+        Ok(())
+    }
 
     /// Read `INTRL2_CPU_STAT` for the interrupt loop.
     fn interrupt_status(&mut self) -> Result<u32, SeamError> {

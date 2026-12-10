@@ -191,6 +191,11 @@ pub trait Platform: Mapper {
     ) -> bool {
         false
     }
+    /// Call `__raven_tls_set_get_addr(resolver)` at `address`; the target/host supplies the
+    /// unsafe call.
+    fn install_tls_resolver(&mut self, _address: usize, _resolver: usize) -> bool {
+        false
+    }
     /// Call a no-argument destructor at `address`; the target/host supplies the unsafe call.
     fn call_function(&mut self, _address: usize) -> bool {
         false
@@ -214,6 +219,19 @@ pub struct Mapped {
 
 /// The maximum number of mapping retries on `Exists`/`NoMem`.
 pub const MAP_RETRIES: usize = 8;
+
+/// The file scheme's per-request capture cap (`kernel/src/ipc/protocol.rs::MAX_TRANSFER`).
+///
+/// The copy-load path reads a segment through `PREAD`, and the kernel scheme capture window
+/// refuses a request larger than this with `E2BIG`. An ELF segment can be larger, so the read
+/// loop splits the segment at this boundary.
+pub const MAX_TRANSFER: usize = 4 * 1024 * 1024;
+
+/// One file-scheme read request never exceeds the capture cap.
+#[must_use]
+pub fn request_len(remaining: usize) -> usize {
+    remaining.min(MAX_TRANSFER)
+}
 
 /// Map one object from `plan`; the file is already open.
 ///

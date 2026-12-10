@@ -8,7 +8,8 @@
 use alloc::vec::Vec;
 
 use raven_libc_abi::errno::ENOENT;
-use raven_libc_pwd::{FilesSource, Group, GroupSource, Passwd, PasswdSource};
+use raven_libc_nss::{Database, FileSource, SourceList};
+use raven_libc_pwd::{Group, GroupSource, Passwd, PasswdSource, PolicySource};
 
 use super::source::ShellFiles;
 
@@ -17,40 +18,101 @@ fn text(value: &[u8]) -> Result<&str, i32> {
     core::str::from_utf8(value).map_err(|_| ENOENT)
 }
 
+/// The monotonic clock in milliseconds for the retained NSS snapshot.
+fn monotonic_ms() -> u64 {
+    match crate::time::sys::monotonic_now() {
+        Some(time) => {
+            let secs = u64::try_from(time.tv_sec).unwrap_or(0);
+            let nanos = u64::try_from(time.tv_nsec).unwrap_or(0);
+            secs.saturating_mul(1_000).saturating_add(nanos / 1_000_000)
+        }
+        None => 0,
+    }
+}
+
+/// The effective source list for `db` from the retained `nsswitch.conf` snapshot.
+fn policy(db: Database) -> SourceList {
+    raven_libc_nss::load_cached(&ShellFiles, monotonic_ms()).policy(db)
+}
+
 /// `getpwnam`'s lookup.
 pub(crate) fn passwd_by_name(name: &[u8]) -> Result<Option<Passwd>, i32> {
     let name = text(name)?;
-    let source = FilesSource::new(&ShellFiles);
+    passwd_by_name_in(&ShellFiles, &policy(Database::Passwd), name)
+}
+
+fn passwd_by_name_in(
+    fs: &dyn FileSource,
+    order: &SourceList,
+    name: &str,
+) -> Result<Option<Passwd>, i32> {
+    let source = PolicySource::new(fs, *order);
     PasswdSource::by_name(&source, name)
 }
 
 /// `getpwuid`'s lookup.
 pub(crate) fn passwd_by_uid(uid: u32) -> Result<Option<Passwd>, i32> {
-    let source = FilesSource::new(&ShellFiles);
+    passwd_by_uid_in(&ShellFiles, &policy(Database::Passwd), uid)
+}
+
+fn passwd_by_uid_in(
+    fs: &dyn FileSource,
+    order: &SourceList,
+    uid: u32,
+) -> Result<Option<Passwd>, i32> {
+    let source = PolicySource::new(fs, *order);
     PasswdSource::by_uid(&source, uid)
 }
 
 /// `getpwent`'s list.
 pub(crate) fn passwd_entries() -> Result<Vec<Passwd>, i32> {
-    let source = FilesSource::new(&ShellFiles);
+    passwd_entries_in(&ShellFiles, &policy(Database::Passwd))
+}
+
+fn passwd_entries_in(fs: &dyn FileSource, order: &SourceList) -> Result<Vec<Passwd>, i32> {
+    let source = PolicySource::new(fs, *order);
     PasswdSource::entries(&source)
 }
 
 /// `getgrnam`'s lookup.
 pub(crate) fn group_by_name(name: &[u8]) -> Result<Option<Group>, i32> {
     let name = text(name)?;
-    let source = FilesSource::new(&ShellFiles);
+    group_by_name_in(&ShellFiles, &policy(Database::Group), name)
+}
+
+fn group_by_name_in(
+    fs: &dyn FileSource,
+    order: &SourceList,
+    name: &str,
+) -> Result<Option<Group>, i32> {
+    let source = PolicySource::new(fs, *order);
     GroupSource::by_name(&source, name)
 }
 
 /// `getgrgid`'s lookup.
 pub(crate) fn group_by_gid(gid: u32) -> Result<Option<Group>, i32> {
-    let source = FilesSource::new(&ShellFiles);
+    group_by_gid_in(&ShellFiles, &policy(Database::Group), gid)
+}
+
+fn group_by_gid_in(
+    fs: &dyn FileSource,
+    order: &SourceList,
+    gid: u32,
+) -> Result<Option<Group>, i32> {
+    let source = PolicySource::new(fs, *order);
     GroupSource::by_gid(&source, gid)
 }
 
 /// `getgrent`'s list.
 pub(crate) fn group_entries() -> Result<Vec<Group>, i32> {
-    let source = FilesSource::new(&ShellFiles);
+    group_entries_in(&ShellFiles, &policy(Database::Group))
+}
+
+fn group_entries_in(fs: &dyn FileSource, order: &SourceList) -> Result<Vec<Group>, i32> {
+    let source = PolicySource::new(fs, *order);
     GroupSource::entries(&source)
 }
+
+#[cfg(test)]
+#[path = "lookup_ut.rs"]
+mod tests;

@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S886 (audit RL-05): the public dlfcn contracts. The dynamic main calls dlopen(NULL) and
+# dlsym on the main handle, a DSO calls dlsym(RTLD_NEXT) with the real public caller address,
+# dlinfo(RTLD_DI_LINKMAP) returns the live link_map and two threads keep independent dlerror
+# messages. The fixture stages the dynamic image and its DSOs into /tmp/s886.
+
+name = "s886-dlfcn-contracts"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/s886-dlfcn-contracts/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# S886 needs a qualified hardware entropy source: the kernel refuses to build a child stack
+# without one and every service spawn would fail EAGAIN. `-cpu max` exposes RDRAND on x86-64
+# and RNDR on the aarch64 `virt` machine, so the same case file works on both architectures.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^s886: start$'
+
+[[expect]]
+regex = '^s886: null-open 1$'
+
+[[expect]]
+regex = '^s886: null-sym 1$'
+
+[[expect]]
+regex = '^s886: noload 1$'
+
+[[expect]]
+regex = '^s886: next 1$'
+
+[[expect]]
+regex = '^s886: linkmap 1$'
+
+[[expect]]
+regex = '^s886: linkmap-invalid 1$'
+
+[[expect]]
+regex = '^s886: thread-local 1$'
+
+[[expect]]
+regex = '^s886: ok$'
+
+[[expect]]
+regex = '^s886: child exit=0$'
+
+[[expect]]
+regex = '^s886: runner ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|s886: .* 0|s886: fail|shared object not found'

@@ -41,6 +41,103 @@ use crate::fs::{FFS_MAXNAMLEN, UFS_DIRBLKSIZ};
 use crate::types::{DirEntry, FileType, Ino};
 use crate::ufs::Ufs;
 
+/// Walk one directory a 512-byte sector at a time.
+///
+/// The iterator reads each sector once, then decodes records in place; a record may not cross the
+/// sector boundary. `start` is a byte-offset cookie produced by a previous walk.
+struct DirectorySectorIter<'a, D: BlockIo> {
+    ufs: &'a mut Ufs<D>,
+    ip: &'a Inode,
+    next_sector: u64,
+    sector: [u8; UFS_DIRBLKSIZ],
+    sector_base: u64,
+    sector_len: usize,
+    pos: usize,
+    started: bool,
+    done: bool,
+}
+
+impl<'a, D: BlockIo> DirectorySectorIter<'a, D> {
+    fn new(ufs: &'a mut Ufs<D>, ip: &'a Inode, start: u64) -> Self {
+        let base = start - (start % UFS_DIRBLKSIZ as u64);
+        Self {
+            ufs,
+            ip,
+            next_sector: base,
+            sector: [0u8; UFS_DIRBLKSIZ],
+            sector_base: base,
+            sector_len: 0,
+            pos: (start - base) as usize,
+            started: false,
+            done: start >= ip.size,
+        }
+    }
+
+    fn next(&mut self) -> Result<Option<(u64, RawEntry)>, UfsError> {
+        loop {
+            if self.done {
+                return Ok(None);
+            }
+            if self.pos >= self.sector_len {
+                if self.next_sector >= self.ip.size {
+                    self.done = true;
+                    return Ok(None);
+                }
+                let remaining =
+                    usize::try_from(self.ip.size - self.next_sector).unwrap_or(usize::MAX);
+                let want = remaining.min(UFS_DIRBLKSIZ);
+                if want < 8 {
+                    return Err(UfsError::Corrupt("truncated directory"));
+                }
+                let got = self.ufs.read_inode_data(
+                    self.ip,
+                    self.next_sector,
+                    &mut self.sector[..want],
+                )?;
+                if got == 0 {
+                    self.done = true;
+                    return Ok(None);
+                }
+                if got != want {
+                    return Err(UfsError::Corrupt("short directory sector"));
+                }
+                self.ufs.count_directory_sector();
+                self.sector_base = self.next_sector;
+                self.sector_len = got;
+                self.next_sector = self.sector_base + UFS_DIRBLKSIZ as u64;
+                if self.started {
+                    self.pos = 0;
+                } else {
+                    self.started = true;
+                }
+                if self.pos >= self.sector_len {
+                    continue;
+                }
+            }
+            let remaining = self.sector_len - self.pos;
+            let Some(entry) = dir::parse(&self.sector[self.pos..self.sector_len], remaining)?
+            else {
+                self.done = true;
+                return Ok(None);
+            };
+            let offset = self
+                .sector_base
+                .checked_add(self.pos as u64)
+                .ok_or(UfsError::Corrupt("directory offset overflow"))?;
+            let next = self
+                .pos
+                .checked_add(entry.next)
+                .ok_or(UfsError::Corrupt("directory offset overflow"))?;
+            if next <= self.pos || next > self.sector_len {
+                return Err(UfsError::Corrupt("directory record crosses sector"));
+            }
+            self.pos = next;
+            self.ufs.count_directory_record();
+            return Ok(Some((offset, entry)));
+        }
+    }
+}
+
 impl<D: BlockIo> Ufs<D> {
     /// Read the record at byte offset `offset` in a directory.
     pub(crate) fn read_dir_entry(
@@ -79,14 +176,8 @@ impl<D: BlockIo> Ufs<D> {
         if ip.file_type()? != FileType::Directory {
             return Err(UfsError::NotDir);
         }
-        let mut offset = 0u64;
-        while let Some(entry) = self.read_dir_entry(&ip, offset)? {
-            let next = offset
-                .checked_add(entry.next as u64)
-                .ok_or(UfsError::Corrupt("directory offset overflow"))?;
-            if next <= offset {
-                return Err(UfsError::Corrupt("directory loop"));
-            }
+        let mut entries = DirectorySectorIter::new(self, &ip, 0);
+        while let Some((_, entry)) = entries.next()? {
             if entry.ino != 0
                 && entry.ino != 1
                 && entry.dtype != DT_WHT
@@ -94,7 +185,6 @@ impl<D: BlockIo> Ufs<D> {
             {
                 return Ok(entry.ino);
             }
-            offset = next;
         }
         Err(UfsError::NotFound)
     }
@@ -113,18 +203,15 @@ impl<D: BlockIo> Ufs<D> {
         if cookie > ip.size {
             return Err(UfsError::Invalid);
         }
-        let mut offset = cookie;
-        while let Some(entry) = self.read_dir_entry(&ip, offset)? {
+        let mut entries = DirectorySectorIter::new(self, &ip, cookie);
+        while let Some((offset, entry)) = entries.next()? {
             let next = offset
                 .checked_add(entry.next as u64)
                 .ok_or(UfsError::Corrupt("directory offset overflow"))?;
-            if next <= offset {
-                return Err(UfsError::Corrupt("directory loop"));
-            }
             if entry.ino != 0 && entry.ino != 1 && entry.dtype != DT_WHT {
                 let kind = match dir::file_type_from_dtype(entry.dtype) {
                     Some(kind) => kind,
-                    None => self.load_inode(entry.ino)?.file_type()?,
+                    None => entries.ufs.load_inode(entry.ino)?.file_type()?,
                 };
                 let item = DirEntry {
                     ino: entry.ino,
@@ -135,7 +222,6 @@ impl<D: BlockIo> Ufs<D> {
                     return Ok(());
                 }
             }
-            offset = next;
         }
         Ok(())
     }

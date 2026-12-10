@@ -9,34 +9,92 @@
 # The build output must exist before the image build (sh addons/ssh/build.sh).
 # The split server binaries are staged at the paths the listener embeds from
 # K212: /usr/libexec/sshd-session and /usr/libexec/sshd-auth.
+#
+# `{arch}` is the image target, not the host: the add-on is built per arch, and
+# staging a foreign-arch ELF is refused by the initfs builder (the target loader
+# would reject it as `bad ELF: BadMachine`).
+#
+# B801 (DR-74): the add-on is dynamic PIE. The release initfs is the static S805
+# rescue image, so the dynamic loader pair, libc and the OpenSSL shared objects
+# have to be staged explicitly; without them the guest fails at load
+# (`rsh: /sbin/sshd: NotFound`) instead of falling back to a static binary.
+#
+# The release image path purges build/{arch}/libc.so.1 and
+# build/{arch}/ld-elf.so.1 (xtask/src/initfs.rs `release_userspace_paths`) and
+# relinks them from the current sources, because the initfs stages this loader
+# even with the static rescue userland. Staging the relinked pair here is what
+# makes the release loader reproducible and keeps the packed initfs byte-identical
+# to the fresh build.
 
 [[initfs.files]]
-src = "build/ssh/x86_64/bin/sshd"
+src = "build/{arch}/ld-elf.so.1"
+path = "/libexec/ld-elf.so.1"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/libc.so.1"
+path = "/lib/libc.so.1"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libcrypto.so.3"
+path = "/lib/libcrypto.so.3"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/tls/{arch}/lib/libssl.so.3"
+path = "/lib/libssl.so.3"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sshd"
 path = "/sbin/sshd"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/ssh/x86_64/bin/ssh"
+src = "build/ssh/{arch}/bin/ssh"
 path = "/bin/ssh"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/ssh/x86_64/bin/ssh-keygen"
+src = "build/ssh/{arch}/bin/ssh-keygen"
 path = "/bin/ssh-keygen"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/ssh/x86_64/libexec/sshd-session"
+src = "build/ssh/{arch}/bin/scp"
+path = "/bin/scp"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/bin/sftp"
+path = "/bin/sftp"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sshd-session"
 path = "/usr/libexec/sshd-session"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/ssh/x86_64/libexec/sshd-auth"
+src = "build/ssh/{arch}/libexec/sshd-auth"
 path = "/usr/libexec/sshd-auth"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/ssh/{arch}/libexec/sftp-server"
+path = "/usr/libexec/sftp-server"
 mode = 0o755
 generated = true
 

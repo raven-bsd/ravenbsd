@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "s897-initfs-subrange-conformance"
+version = "0.1.0"
+description = "Host conformance test for the verified initfs subrange mapping authority."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+publish = false
+
+# Standalone package: built directly, not as a root-workspace member.
+[workspace]
+
+[lib]
+name = "s897_initfs_subrange"
+path = "src/lib.rs"
+
+[[bin]]
+name = "s897-initfs-init"
+path = "src/bin/init.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-bootinfo = { path = "../../../../crates/raven-bootinfo" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
+
+[dev-dependencies]
+raven-initfs = { path = "../../../../crates/raven-initfs", features = ["std"] }

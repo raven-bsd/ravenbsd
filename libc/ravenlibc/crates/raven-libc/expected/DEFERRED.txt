@@ -360,9 +360,7 @@ res_mkquery DEFERRED(C63): the raven-libc-net Env/DnsIo/IfNames seam is not merg
 res_send DEFERRED(C63): the raven-libc-net Env/DnsIo/IfNames seam is not merged
 __rl_resolv_hosts DEFERRED(C63): the raven-libc-net Env/DnsIo/IfNames seam is not merged
 __rl_nss_dispatch DEFERRED(C64): C51 FilesSource has no dispatch consumer and no plugin loading
-fgetpwent DEFERRED(C60b): the stdio FILE layer is not merged
 putpwent DEFERRED(C60b): the stdio FILE layer is not merged
-fgetgrent DEFERRED(C60b): the stdio FILE layer is not merged
 putgrent DEFERRED(C60b): the stdio FILE layer is not merged
 popen DEFERRED(C60b): the stdio FILE layer is not merged
 pclose DEFERRED(C60b): the stdio FILE layer is not merged
