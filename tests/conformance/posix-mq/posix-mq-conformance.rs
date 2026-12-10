@@ -316,12 +316,12 @@ fn row_defaults(state: &mut State, pointer: &[u8]) {
 fn row_open_excl(state: &mut State, pointer: &[u8]) {
     reset(pointer);
     let first = open_create(pointer, 2, 32);
+    // `O_CREAT` without `O_EXCL` opens the existing queue, as the donor does.
     let second = if first >= 0 {
         open_create(pointer, 2, 32)
     } else {
         -1
     };
-    let exclusive_errno = if first >= 0 { errno() } else { 0 };
     let existing = if first >= 0 {
         open_flags(pointer, O_RDWR)
     } else {
@@ -336,14 +336,14 @@ fn row_open_excl(state: &mut State, pointer: &[u8]) {
     let excl_errno = if third < 0 { errno() } else { 0 };
     state.check(
         "open-excl",
-        first >= 0 && second < 0 && exclusive_errno == EEXIST && existing >= 0 && third < 0
-            && excl_errno == EEXIST,
+        first >= 0 && second >= 0 && existing >= 0 && third < 0 && excl_errno == EEXIST,
         format_args!(
-            "first={} second={} errno={} existing={} third={} excl_errno={}",
-            first, second, exclusive_errno, existing, third, excl_errno
+            "first={} second={} existing={} third={} excl_errno={}",
+            first, second, existing, third, excl_errno
         ),
     );
     close(first);
+    close(second);
     close(existing);
     let _ = unlink_name(pointer);
 }
