@@ -416,12 +416,18 @@ impl<F: FileSystem> Handler for FsHandler<F> {
         if self.fs.is_read_only() {
             return Err(Errno::EROFS.into());
         }
-        let written = self.fs.write(ino, cursor, buffer)?;
+        // FreeBSD `vn_write` reads the vnode size under the vnode lock for `IO_APPEND`
+        // (`vfs_vnops.c`); the per-open cursor is never the append position. The handler
+        // dispatches one request at a time, so this stat and the following write are one
+        // provider-serialized append.
+        let start = if flags.append() {
+            self.fs.stat(ino)?.size
+        } else {
+            cursor
+        };
+        let written = self.fs.write(ino, start, buffer)?;
         let open = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
-        let cursor = open
-            .cursor()
-            .checked_add(written as u64)
-            .ok_or(Errno::EFBIG)?;
+        let cursor = start.checked_add(written as u64).ok_or(Errno::EFBIG)?;
         open.set_cursor(cursor);
         Ok(written)
     }

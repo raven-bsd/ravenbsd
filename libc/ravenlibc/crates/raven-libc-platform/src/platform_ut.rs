@@ -325,3 +325,41 @@ fn posix_fallocate_still_reports_a_server_call_fault() {
     assert_eq!(platform.posix_fallocate(fd, 0, 32), Err(Errno::EIO));
     assert_eq!(platform.close(fd), Ok(()));
 }
+
+#[test]
+fn setfl_append_is_shared_and_writes_at_eof() {
+    let platform = platform_with_file(b"data");
+    let fd = platform
+        .open(b"/f", fcntl::O_WRONLY as u32, 0)
+        .expect("open");
+    let dup = platform.dup(fd, 0, false).expect("dup");
+
+    assert_eq!(
+        platform.fcntl(fd, fcntl::F_SETFL, i64::from(fcntl::O_APPEND)),
+        Ok(0)
+    );
+    let flags = platform.fcntl(dup, fcntl::F_GETFL, 0).expect("getfl");
+    assert_eq!(
+        flags as u32 & fcntl::O_APPEND as u32,
+        fcntl::O_APPEND as u32
+    );
+
+    // The shared description writes at the provider's current EOF.
+    assert_eq!(platform.write(fd, b"x"), Ok(1));
+    let reader = platform
+        .open(b"/f", fcntl::O_RDONLY as u32, 0)
+        .expect("read open");
+    let mut buffer = [0u8; 8];
+    let read = platform.read(reader, &mut buffer).expect("read");
+    assert_eq!(&buffer[..read], b"datax");
+
+    // A positioned write still uses its explicit offset.
+    assert_eq!(platform.pwrite(fd, b"Z", 0), Ok(1));
+    let mut positioned = [0u8; 8];
+    let read = platform.pread(reader, &mut positioned, 0).expect("pread");
+    assert_eq!(&positioned[..read], b"Zatax");
+
+    assert_eq!(platform.close(reader), Ok(()));
+    assert_eq!(platform.close(dup), Ok(()));
+    assert_eq!(platform.close(fd), Ok(()));
+}
