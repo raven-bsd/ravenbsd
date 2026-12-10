@@ -274,7 +274,7 @@ int ftruncate64(int, off_t);
  * `include/unistd.h` makes the same claim (audit LC-21).
  */
 #define _XOPEN_VERSION          700
-#define _XOPEN_UNIX             1
+#define _XOPEN_UNIX             -1
 #define _XOPEN_ENH_I18N         -1
 
 #define _POSIX_VERSION          202405L
