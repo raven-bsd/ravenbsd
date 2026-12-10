@@ -43,7 +43,7 @@ use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 use raven_abi::types::{map, prot};
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[cfg(any(feature = "alloc", test))]
 use raven_elf::ElfError;
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 use raven_elf::{Elf, LoadMode, Machine, MapStep, StepKind};
@@ -78,6 +78,120 @@ pub const MAX_FILE_IMAGE: usize = 16 * 1024 * 1024;
     test
 ))]
 const IMAGE_READ_CHUNK: usize = 1024 * 1024;
+
+/// Bytes of an ELF file read before the loadable extent is known.
+///
+/// The kernel's `PROC_EXEC` reader accepts at most 64 program headers (3.5 KiB), so one 64 KiB
+/// header window covers the ELF header, the complete program-header table and any `PT_INTERP`
+/// string without staging the whole file.
+#[cfg(any(feature = "alloc", test))]
+const STAGE_HEADER: usize = 64 * 1024;
+
+/// Bytes of a `#!` script read before its interpreter is resolved.
+///
+/// FreeBSD `imgact_shell.c` reads at most `MAXSHELLCMDLEN` (one page) of the first line. Raven
+/// keeps the same page-sized window so a script with trailing data does not stage the file.
+pub const SHEBANG_STAGE: usize = 4096;
+
+/// The staged length of one exec image.
+///
+/// A shebang script is staged only to its first line. An ELF image is staged to the end of its
+/// last `PT_LOAD`/`PT_INTERP` file range, not to the file size: `PROC_EXEC` copies program header
+/// bytes and segment pages from the caller's buffer, so trailing debug sections need not be read
+/// and a file larger than [`MAX_FILE_IMAGE`] still commits when its loadable extent is smaller.
+///
+/// # Errors
+/// [`SpawnError::BadElf`] when the ELF header or program-header table is malformed,
+/// [`SpawnError::TooLarge`] when the loadable extent exceeds [`MAX_FILE_IMAGE`].
+#[cfg(any(feature = "alloc", test))]
+pub fn staged_image_len(header: &[u8], file_size: u64) -> Result<usize, SpawnError> {
+    if header.starts_with(b"#!") {
+        return usize::try_from(file_size.min(SHEBANG_STAGE as u64))
+            .map_err(|_| SpawnError::TooLarge);
+    }
+    if header.len() < 64 || !header.starts_with(b"\x7fELF") {
+        return usize::try_from(file_size.min(STAGE_HEADER as u64))
+            .map_err(|_| SpawnError::TooLarge);
+    }
+    if header.get(4) != Some(&2) || header.get(5) != Some(&1) {
+        return Err(SpawnError::BadElf(ElfError::NotElf64));
+    }
+    let phoff = read_word(header, 32).ok_or(SpawnError::BadElf(ElfError::TooShort))?;
+    let phentsize = read_half(header, 54).ok_or(SpawnError::BadElf(ElfError::TooShort))?;
+    let phnum = read_half(header, 56).ok_or(SpawnError::BadElf(ElfError::TooShort))?;
+    if usize::from(phentsize) != 56 || phnum == 0 || usize::from(phnum) > 64 {
+        return Err(SpawnError::BadElf(ElfError::BadPhdr));
+    }
+    let table = u64::from(phnum)
+        .checked_mul(56)
+        .and_then(|length| phoff.checked_add(length))
+        .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?;
+    if table > header.len() as u64 {
+        return Err(SpawnError::BadElf(ElfError::TooShort));
+    }
+    let mut end = table.max(64);
+    for index in 0..u64::from(phnum) {
+        let base = phoff
+            .checked_add(
+                index
+                    .checked_mul(56)
+                    .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?,
+            )
+            .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?;
+        let kind = read_u32(header, base).ok_or(SpawnError::BadElf(ElfError::BadPhdr))?;
+        if kind != 1 && kind != 3 {
+            continue;
+        }
+        let offset = read_word(
+            header,
+            base.checked_add(8)
+                .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?,
+        )
+        .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?;
+        let filesz = read_word(
+            header,
+            base.checked_add(32)
+                .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?,
+        )
+        .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?;
+        let segment_end = offset
+            .checked_add(filesz)
+            .ok_or(SpawnError::BadElf(ElfError::BadPhdr))?;
+        if segment_end > file_size {
+            return Err(SpawnError::BadElf(ElfError::SegmentOutOfBounds));
+        }
+        end = end.max(segment_end);
+    }
+    if end > file_size {
+        return Err(SpawnError::BadElf(ElfError::SegmentOutOfBounds));
+    }
+    let end = usize::try_from(end).map_err(|_| SpawnError::TooLarge)?;
+    if end > MAX_FILE_IMAGE {
+        return Err(SpawnError::TooLarge);
+    }
+    Ok(end)
+}
+
+#[cfg(any(feature = "alloc", test))]
+fn read_half(bytes: &[u8], offset: u64) -> Option<u16> {
+    let offset = usize::try_from(offset).ok()?;
+    let end = offset.checked_add(2)?;
+    Some(u16::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+#[cfg(any(feature = "alloc", test))]
+fn read_u32(bytes: &[u8], offset: u64) -> Option<u32> {
+    let offset = usize::try_from(offset).ok()?;
+    let end = offset.checked_add(4)?;
+    Some(u32::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+#[cfg(any(feature = "alloc", test))]
+fn read_word(bytes: &[u8], offset: u64) -> Option<u64> {
+    let offset = usize::try_from(offset).ok()?;
+    let end = offset.checked_add(8)?;
+    Some(u64::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
 
 /// Raw `PROC_EXEC_CRED`: apply the setuid/setgid policy before the first thread starts.
 ///
@@ -779,6 +893,56 @@ pub fn read_file_handle_at(file: Handle) -> Result<Vec<u8>, SpawnError> {
         offset = offset.saturating_add(read as u64);
         Ok(read)
     })
+}
+
+/// Read an open exec handle from offset zero with bounded staging.
+///
+/// The handle is stat'ed, a 64 KiB header window is read, and only the loadable extent is staged.
+/// A `#!` script stages its first line; an ELF stages through its last `PT_LOAD`/`PT_INTERP` byte.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn read_file_handle_at_staged(file: Handle) -> Result<Vec<u8>, SpawnError> {
+    read_image_staged(&Client::new(), file)
+}
+
+/// Read one file image with bounded staging.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn read_file_image_staged(path: &str) -> Result<Vec<u8>, SpawnError> {
+    let client = Client::new();
+    let handle = open_image_file(&client, path)?;
+    let result = read_image_staged(&client, handle);
+    let _ = client.close(handle);
+    result
+}
+
+/// Stage one open file to the loadable extent reported by [`staged_image_len`].
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+fn read_image_staged(client: &Client, handle: Handle) -> Result<Vec<u8>, SpawnError> {
+    let stat = client.fstat(handle).map_err(SpawnError::Sys)?;
+    if stat.size == 0 {
+        return Err(SpawnError::BadElf(ElfError::TooShort));
+    }
+    let size = usize::try_from(stat.size).map_err(|_| SpawnError::TooLarge)?;
+    let header_len = size.min(STAGE_HEADER);
+    let mut image = alloc_crate::vec![0u8; header_len];
+    let mut offset = 0u64;
+    read_exact_into(&mut image, |buffer| {
+        let read = client.pread(handle, offset, buffer)?;
+        offset = offset.saturating_add(read as u64);
+        Ok(read)
+    })?;
+    let staged = staged_image_len(&image, stat.size)?;
+    if staged <= header_len {
+        image.truncate(staged);
+        return Ok(image);
+    }
+    image.resize(staged, 0);
+    let mut position = header_len;
+    read_exact_into(&mut image[header_len..], |buffer| {
+        let read = client.pread(handle, position as u64, buffer)?;
+        position = position.saturating_add(read);
+        Ok(read)
+    })?;
+    Ok(image)
 }
 
 /// Spawn the persistent-root executable at `path` straight into its final memory object.

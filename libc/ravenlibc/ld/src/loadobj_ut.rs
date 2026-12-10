@@ -487,3 +487,88 @@ fn a_truncated_elf_header_is_an_error() {
         Err(LoadError::Elf(_))
     ));
 }
+
+#[test]
+fn a_running_constructor_is_not_published_to_another_thread() {
+    let (mut loader, id) = loader_with_object(SEARCH_TEXT, b"/present/ref.so", None);
+    assert_eq!(loader.init_action(id, 0x1000), InitAction::Run);
+    assert_eq!(
+        loader.init_action(id, 0x1000),
+        InitAction::Reentered,
+        "the owning thread's recursive dlopen must return the handle without waiting"
+    );
+    assert_eq!(
+        loader.init_action(id, 0x2000),
+        InitAction::Wait,
+        "another thread must wait for the constructor to finish"
+    );
+    loader.finish_init(id);
+    assert_eq!(loader.init_action(id, 0x2000), InitAction::Done);
+}
+
+#[test]
+fn a_completed_constructor_is_not_run_again() {
+    let (mut loader, id) = loader_with_object(SEARCH_TEXT, b"/present/ref.so", None);
+    assert_eq!(loader.init_action(id, 0x1000), InitAction::Run);
+    loader.finish_init(id);
+    assert_eq!(loader.init_action(id, 0x2000), InitAction::Done);
+    assert_eq!(loader.init_action(id, 0x1000), InitAction::Done);
+}
+
+#[test]
+fn startup_constructor_runs_with_tls_and_child_state_ready() {
+    // The target proof is the `ctor-ready` qtest: the dependency constructor observes the
+    // installed TLS, the inherited descriptor and the spawn signal mask. The host-visible
+    // contract is the list libc start receives: dependencies first, the main program excluded
+    // (its arrays run after the loader pass), and only the loader's real objects.
+    let (mut loader, main) = loader_with_object(SEARCH_TEXT, b"/present/main", None);
+    let dependency = loader
+        .insert(reference_object(
+            b"/present/libdep.so",
+            None,
+            None,
+            SEARCH_TEXT.len(),
+        ))
+        .expect("dependency");
+    let dependent = loader
+        .insert(reference_object(
+            b"/present/libdependent.so",
+            None,
+            None,
+            SEARCH_TEXT.len(),
+        ))
+        .expect("dependent");
+    if let Some(object) = loader.object_mut(dependent) {
+        object.deps[0] = dependency;
+        object.dep_count = 1;
+    }
+    if let Some(object) = loader.object_mut(main) {
+        object.deps[0] = dependent;
+        object.dep_count = 1;
+        object.main = true;
+    }
+    loader.scope.main = main;
+    let order = loader
+        .initial_order()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let dependency_at = order.iter().position(|id| *id == dependency);
+    let dependent_at = order.iter().position(|id| *id == dependent);
+    let main_at = order.iter().position(|id| *id == main);
+    assert!(
+        dependency_at < dependent_at && dependent_at < main_at,
+        "the startup pass must list dependencies before dependents and the main object last"
+    );
+    assert_eq!(
+        order.last(),
+        Some(&main),
+        "the main object is the last entry; the loader pass skips it for libc start"
+    );
+}
+
+#[test]
+fn an_unloaded_slot_has_no_initialiser() {
+    let (mut loader, _) = loader_with_object(SEARCH_TEXT, b"/present/ref.so", None);
+    assert_eq!(loader.init_action(ObjId(60), 0x1000), InitAction::NotLoaded);
+}

@@ -215,9 +215,15 @@ fn fake_backend_forks() {
 fn exec_reports_the_backend_error() {
     let backend = FakeBackend::new();
     backend.fail_next_exec(ENOENT);
-    assert_eq!(exec(&backend, b"/", b"/missing", &[], &[], None), ENOENT);
+    assert_eq!(
+        exec(&backend, b"/", b"/missing", &[], &[], None, &[]),
+        ENOENT
+    );
     backend.fail_next_exec(EACCES);
-    assert_eq!(exec(&backend, b"/", b"/noexec", &[], &[], None), EACCES);
+    assert_eq!(
+        exec(&backend, b"/", b"/noexec", &[], &[], None, &[]),
+        EACCES
+    );
 }
 
 #[test]
@@ -225,7 +231,7 @@ fn exec_carries_the_resolved_native_handle() {
     let backend = FakeBackend::new();
     backend.fail_next_exec(ENOENT);
     assert_eq!(
-        exec(&backend, b"/", b"", &[], &[], Some(0x4000_0001)),
+        exec(&backend, b"/", b"", &[], &[], Some(0x4000_0001), &[]),
         ENOENT
     );
     let requests = backend.exec_requests.borrow();
@@ -236,9 +242,32 @@ fn exec_carries_the_resolved_native_handle() {
 fn exec_without_a_descriptor_uses_the_sentinel() {
     let backend = FakeBackend::new();
     backend.fail_next_exec(ENOENT);
-    assert_eq!(exec(&backend, b"/", b"/image", &[], &[], None), ENOENT);
+    assert_eq!(exec(&backend, b"/", b"/image", &[], &[], None, &[]), ENOENT);
     let requests = backend.exec_requests.borrow();
     assert_eq!(requests.last().unwrap().fd_handle, u32::MAX);
+}
+
+#[test]
+fn exec_carries_the_close_on_exec_handles_at_commit() {
+    let backend = FakeBackend::new();
+    backend.fail_next_exec(ENOENT);
+    assert_eq!(
+        exec(
+            &backend,
+            b"/",
+            b"/image",
+            &[],
+            &[],
+            None,
+            &[0x4000_0002, 0x4000_0003],
+        ),
+        ENOENT
+    );
+    let requests = backend.exec_requests.borrow();
+    assert_eq!(
+        requests.last().unwrap().close_list,
+        vec![0x4000_0002, 0x4000_0003]
+    );
 }
 
 #[test]
