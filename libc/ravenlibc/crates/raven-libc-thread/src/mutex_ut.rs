@@ -233,6 +233,36 @@ fn recursive_trylock_counts_too() {
 }
 
 #[test]
+fn shared_recursive_mutex_rejects_a_foreign_owner() {
+    let _serial = crate::test_support::serial();
+    let first = kernel();
+    let second = kernel();
+    let mut attr = recursive_attr();
+    assert_eq!(
+        attr_setpshared(&first, &mut attr, crate::limits::PTHREAD_PROCESS_SHARED),
+        Ok(())
+    );
+    let mut mutex = Mutex::new();
+    init(&mut mutex, Some(&attr));
+
+    assert_eq!(
+        trylock(&first, &mutex),
+        Ok(()),
+        "the first participant owns the mutex"
+    );
+    assert_eq!(
+        trylock(&first, &mutex),
+        Ok(()),
+        "recursion stays inside the owning thread"
+    );
+    assert_eq!(
+        trylock(&second, &mutex),
+        Err(EBUSY),
+        "an equal process-local thread number from another participant is not the owner"
+    );
+}
+
+#[test]
 fn recursive_at_int_max_returns_eagain() {
     let kernel = kernel();
     let mut mutex = Mutex::new();
