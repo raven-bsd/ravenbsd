@@ -161,6 +161,10 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
     /// Relocate every loaded object: non-PLT, RELR, PLT, then the deferred IFUNC pass.
     pub fn relocate_all(&mut self) -> Result<(), LoadError> {
         self.verify_versions()?;
+        // An object that left the table without a `dlclose` (a released callback hold, a direct
+        // unload) returns its descriptor slots before new relocations consume the bounded table.
+        // Live objects, including retained TLS/NODELETE ones, keep theirs.
+        crate::dlfcn::release_tls_desc_not_in(self.live_mask());
         for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;

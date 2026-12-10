@@ -78,9 +78,9 @@ pub(crate) fn resolve_tls_address(
 /// Descriptor ownership, indexed by the `TLSDESC` slot.
 ///
 /// The loader fills the descriptor words in `raw::memview`; this ledger records which object the
-/// slot belongs to so a failed load or a `dlclose` returns it. FreeBSD `free_tls_offset`
-/// releases the object's static TLS allocation when the object is unloaded; the descriptor table
-/// needs the same explicit ownership because it is not part of the static TLS layout.
+/// slot belongs to so a failed load or an unload returns it. FreeBSD `reloc_tlsdesc_alloc`
+/// couples the descriptor to the relocated object's mapping lifetime, so a retained object (TLS
+/// or `RTLD_NODELETE`) keeps its slots until it actually leaves the object table.
 ///
 /// This is a value type, not a static: the loader self-relocates before the modules listed in
 /// `main_flow_ut` may own pointer statics. The target instance lives in `raw::memview`.
@@ -151,25 +151,39 @@ impl Default for TlsDescLedger {
     }
 }
 
+/// The ledger that owns this build's descriptor slots.
+///
+/// The target ledger lives in `raw::memview` because this module is reachable before the loader
+/// self-relocates. A host test has no live descriptor table, so the test module owns one to
+/// observe the lifetime decisions made here.
+fn tls_desc_ledger() -> Option<&'static TlsDescLedger> {
+    #[cfg(target_os = "none")]
+    {
+        Some(crate::raw::memview::tls_desc_ledger())
+    }
+    #[cfg(all(test, not(target_os = "none")))]
+    {
+        Some(tests::test_tls_desc_ledger())
+    }
+    #[cfg(all(not(test), not(target_os = "none")))]
+    {
+        None
+    }
+}
+
 /// Return every descriptor slot owned by `id` in the live loader.
-#[cfg(target_os = "none")]
 pub fn release_tls_desc(id: ObjId) {
-    crate::raw::memview::release_tls_desc(id);
+    if let Some(ledger) = tls_desc_ledger() {
+        ledger.release(id);
+    }
 }
 
-/// Return every descriptor slot owned by `id` in the live loader.
-#[cfg(not(target_os = "none"))]
-pub fn release_tls_desc(_id: ObjId) {}
-
 /// Return every descriptor slot whose owner is not in the live-object mask.
-#[cfg(target_os = "none")]
 pub fn release_tls_desc_not_in(live: u64) {
-    crate::raw::memview::release_tls_desc_not_in(live);
+    if let Some(ledger) = tls_desc_ledger() {
+        ledger.release_not_in(live);
+    }
 }
-
-/// Return every descriptor slot whose owner is not in the live-object mask.
-#[cfg(not(target_os = "none"))]
-pub fn release_tls_desc_not_in(_live: u64) {}
 
 /// The result of a runtime `dlopen`: the handle and the newly loaded objects whose
 /// initialisers must run, dependency first, after the loader lock is released.
@@ -494,6 +508,12 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
             return None;
         }
         let is_main = self.object(id).is_some_and(|object| object.main);
+        // A TLS or `RTLD_NODELETE` object stays mapped after its last direct handle closes, so
+        // its relocated descriptors must keep pointing at its own slot (FreeBSD couples the
+        // `TLSDESC` data to the object mapping lifetime).
+        let retained = self
+            .object(id)
+            .is_some_and(|object| object.nodelete || object.has_tls());
         self.drop_dl_ref(id);
         let closed = self.dl_refcount(id) == 0;
         let reference_count = self.object(id)?.refcount;
@@ -501,7 +521,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         // only drops the reference, as FreeBSD never unloads `obj_main`. A raw-loaded object
         // that never took a reference (test/entry glue) is still released on its close.
         let doomed = closed && !is_main && reference_count <= 1;
-        let retire_tls = closed && !is_main;
+        let retire_tls = closed && !is_main && !retained;
         let mut fini = [None; MAX_OBJECTS];
         if doomed {
             let mut order = self.dag_order(id);
@@ -528,13 +548,18 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
     }
 
     /// Complete a `dlclose` after its finalisers returned.
+    ///
+    /// Descriptor slots are returned only after the objects have left the table. A close that a
+    /// hold, a live dependent, `RTLD_NODELETE` or static TLS keeps mapped therefore leaves the
+    /// relocated descriptors intact; the dependent-first unload returns the slots of every
+    /// object this close actually removed.
     pub fn dlclose_finish(&mut self, plan: DlclosePlan) {
-        if plan.retire_tls {
-            release_tls_desc(plan.id);
-        }
         self.unref_dag(plan.id);
         if plan.unload {
             let _ = self.unload_dag(plan.id);
+        }
+        if plan.retire_tls {
+            release_tls_desc_not_in(self.live_mask());
         }
     }
 
