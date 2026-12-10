@@ -331,3 +331,7 @@ impl FdTable {
             .sum()
     }
 }
+
+#[cfg(test)]
+#[path = "table_ut.rs"]
+mod tests;

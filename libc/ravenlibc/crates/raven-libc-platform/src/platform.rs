@@ -298,6 +298,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         limits.nofile_hard = hard.max(crate::fd::table::INLINE_ENTRIES as u32);
         limits.nofile_soft = soft.min(limits.nofile_hard);
         self.rlimits.set(limits);
+        let _guard = guard(&self.lock);
         let mut table = self.fd.borrow_mut();
         table.set_hard_limit(limits.nofile_hard);
         table.set_soft_limit(limits.nofile_soft);
@@ -470,6 +471,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// closed by `close_cloexec_fds` are already absent from the fd table.
     #[must_use]
     pub fn inherited_sockets(&self) -> Vec<InheritedSocket> {
+        let _guard = guard(&self.lock);
         let entries = self.fd.borrow().open_entries();
         let arena = self.ofd.borrow();
         let mut out = Vec::new();
@@ -664,19 +666,19 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if new < 0 {
             return Err(Errno::EBADF);
         }
-        let (index, tag) = {
-            let table = self.fd.borrow();
-            let entry = table.entry(old).ok_or(Errno::EBADF)?;
-            if entry.is_free() {
-                return Err(Errno::EBADF);
-            }
-            (entry.ofd, entry.tag)
-        };
-        if old == new {
-            return Ok(new);
-        }
         let (displaced, close) = {
             let _guard = guard(&self.lock);
+            let (index, tag) = {
+                let table = self.fd.borrow();
+                let entry = table.entry(old).ok_or(Errno::EBADF)?;
+                if entry.is_free() {
+                    return Err(Errno::EBADF);
+                }
+                (entry.ofd, entry.tag)
+            };
+            if old == new {
+                return Ok(new);
+            }
             if u32::try_from(new).map_or(true, |fd| fd >= self.fd.borrow().hard_limit()) {
                 return Err(Errno::EBADF);
             }
@@ -713,7 +715,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `close` with an expected fdsan tag.
     pub fn close_with_tag(&self, fd: i32, expected: u64) -> Result<(), Errno> {
-        let actual = self.fd.borrow().tag(fd);
+        let actual = {
+            let _guard = guard(&self.lock);
+            self.fd.borrow().tag(fd)
+        };
         if expected != actual {
             let mismatch = if expected != 0 && actual != 0 {
                 Mismatch::WrongOwner { expected, actual }
@@ -805,6 +810,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// Whether `FD_CLOEXEC` is set.
     pub fn cloexec(&self, fd: i32) -> Result<bool, Errno> {
+        let _guard = guard(&self.lock);
         let table = self.fd.borrow();
         let entry = table.entry(fd).ok_or(Errno::EBADF)?;
         if entry.is_free() {
@@ -821,11 +827,13 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// The fdsan owner tag.
     pub fn tag(&self, fd: i32) -> u64 {
+        let _guard = guard(&self.lock);
         self.fd.borrow().tag(fd)
     }
 
     /// Number of open fds.
     pub fn open_count(&self) -> usize {
+        let _guard = guard(&self.lock);
         self.fd.borrow().open_count()
     }
 
@@ -855,6 +863,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 Ok(i64::from(self.dup(fd, min, cloexec)?))
             }
             FcntlAction::GetFd => {
+                let _guard = guard(&self.lock);
                 let table = self.fd.borrow();
                 let entry = table.entry(fd).ok_or(Errno::EBADF)?;
                 if entry.is_free() {
@@ -1096,6 +1105,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// The net adapter receives a kernel `Sock` (handle), while `poll` is fd-based. This lookup
     /// closes that gap for `accept`/`recv` waits without exposing the whole table.
     pub fn fd_for_socket_handle(&self, handle: Handle) -> Option<i32> {
+        let _guard = guard(&self.lock);
         let entries = self.fd.borrow().open_entries();
         let arena = self.ofd.borrow();
         entries.into_iter().find_map(|(fd, entry)| {
@@ -1983,6 +1993,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// Rewrite every held path at or below `from` to the `to` prefix after a successful rename.
     fn rename_held_paths(&self, from: &[u8], to: &[u8]) {
+        let _guard = guard(&self.lock);
         let mut updates: Vec<(u32, Box<[u8]>)> = Vec::new();
         {
             let arena = self.ofd.borrow();
@@ -2347,6 +2358,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// The caller transfers each distinct `(handle, rights)` first and passes the mapping from
     /// parent handle to child handle; this method records the child handle and the path string.
     pub fn build_fdmap(&self, mapping: &[(Handle, Handle)]) -> Result<FdMap, Errno> {
+        let _guard = guard(&self.lock);
         let entries = self.fd.borrow().open_entries();
         let arena = self.ofd.borrow();
         let mut out = Vec::new();
@@ -2384,29 +2396,39 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// (`fd -> handle`) that the new image restores before its first fd use. Non-transferable
     /// kinds and pending socket OFDs without a handle are skipped.
     pub fn exec_fdmap_env(&self) -> Result<Option<Vec<u8>>, Errno> {
-        let entries = self.fd.borrow().open_entries();
-        let arena = self.ofd.borrow();
-        let mut block = FdMap::empty();
-        for (fd, entry) in entries {
-            let ofd = arena.get(entry.ofd).ok_or(Errno::EBADF)?;
-            if !transferable(ofd.kind) || ofd.handle.get() == Handle::NONE {
-                continue;
-            }
-            let mut inherited = FdMapEntry::new(
-                fd,
-                ofd.handle.get().0,
-                ofd.kind,
-                entry.fd_flags,
-                crate::fd::inherit::exec_status(
+        let pending = {
+            let _guard = guard(&self.lock);
+            let entries = self.fd.borrow().open_entries();
+            let arena = self.ofd.borrow();
+            let mut pending = Vec::new();
+            for (fd, entry) in entries {
+                let ofd = arena.get(entry.ofd).ok_or(Errno::EBADF)?;
+                if !transferable(ofd.kind) || ofd.handle.get() == Handle::NONE {
+                    continue;
+                }
+                let mut inherited = FdMapEntry::new(
                     fd,
-                    ofd.status.load(core::sync::atomic::Ordering::Relaxed),
-                ),
-            );
-            inherited.path = ofd.path.as_ref().map(|path| path.to_vec());
+                    ofd.handle.get().0,
+                    ofd.kind,
+                    entry.fd_flags,
+                    crate::fd::inherit::exec_status(
+                        fd,
+                        ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                    ),
+                );
+                inherited.path = ofd.path.as_ref().map(|path| path.to_vec());
+                inherited.readiness = ofd.rearm.load(core::sync::atomic::Ordering::Relaxed);
+                inherited.socket = ofd.socket_meta();
+                inherited.pty_master = ofd.is_pty_master();
+                pending.push((inherited, ofd.event.get()));
+            }
+            pending
+        };
+        let mut block = FdMap::empty();
+        for (mut inherited, event) in pending {
             // The parent may close its accepted fd and event immediately after fork, before the
             // child restores the FdMap. Give the child its own handle to the same UserEvent so
             // the parent's final close cannot invalidate it.
-            let event = ofd.event.get();
             inherited.event = if event == Handle::NONE {
                 0
             } else {
@@ -2414,9 +2436,6 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     .dup(event, raven_abi::types::Rights::ALL.bits())
                     .map_or(event.0, |duplicate| duplicate.0)
             };
-            inherited.readiness = ofd.rearm.load(core::sync::atomic::Ordering::Relaxed);
-            inherited.socket = ofd.socket_meta();
-            inherited.pty_master = ofd.is_pty_master();
             block.entries.push(inherited);
         }
         if block.entries.is_empty() {
@@ -2437,6 +2456,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// host that execs it directly (OpenSSH's command child) has only fd numbers, so publish the
     /// current fd 0/1/2 handles. The caller's existing `RSH_FD*` values win.
     pub fn stdio_env(&self) -> Vec<Vec<u8>> {
+        let _guard = guard(&self.lock);
         let entries = self.fd.borrow().open_entries();
         let arena = self.ofd.borrow();
         let mut out = Vec::new();
@@ -2471,7 +2491,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// The kernel keeps handles across exec; only the new libc knows which descriptors carried
     /// the flag. This runs once during startup, after [`Self::restore_fdmap`].
     pub fn close_cloexec_fds(&self) -> Result<(), Errno> {
-        let open = self.fd.borrow().open_entries();
+        let open = {
+            let _guard = guard(&self.lock);
+            self.fd.borrow().open_entries()
+        };
         for (fd, entry) in open {
             if entry.cloexec() {
                 let _ = self.close(fd);
@@ -2489,39 +2512,44 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             if !transferable(entry.kind) {
                 return Err(Errno::EINVAL);
             }
-            // A handle has exactly one OFD: fds that were dup'd from each other must share the
-            // status flags and the close-at-last-reference lifetime.
-            let ofd = if let Some(index) = by_handle.get(&entry.handle).copied() {
-                self.ofd.borrow_mut().add_ref(index)?;
-                index
-            } else {
-                let index = self.ofd.borrow_mut().insert(
-                    Handle(entry.handle),
-                    entry.kind,
-                    entry.status,
-                    entry.path.clone().map(Vec::into_boxed_slice),
+            let (ofd, installed) = {
+                let _guard = guard(&self.lock);
+                // A handle has exactly one OFD: fds that were dup'd from each other must share
+                // the status flags and the close-at-last-reference lifetime.
+                let ofd = if let Some(index) = by_handle.get(&entry.handle).copied() {
+                    self.ofd.borrow_mut().add_ref(index)?;
+                    index
+                } else {
+                    let index = self.ofd.borrow_mut().insert(
+                        Handle(entry.handle),
+                        entry.kind,
+                        entry.status,
+                        entry.path.clone().map(Vec::into_boxed_slice),
+                    );
+                    if let Some(inherited) = self.ofd.borrow_mut().get_mut(index) {
+                        if entry.event != 0 {
+                            let _ = inherited.set_event(Handle(entry.event));
+                        }
+                        inherited.set_poll_rearm(entry.readiness);
+                        if let Some(socket) = entry.socket {
+                            inherited.set_socket_meta(socket);
+                        }
+                        if entry.pty_master {
+                            inherited.set_pty_master();
+                        }
+                    }
+                    by_handle.insert(entry.handle, index);
+                    index
+                };
+                let installed = self.fd.borrow_mut().install_at(
+                    entry.fd as u32,
+                    ofd,
+                    entry.fd_flags & FD_CLOEXEC != 0,
+                    0,
                 );
-                if let Some(inherited) = self.ofd.borrow_mut().get_mut(index) {
-                    if entry.event != 0 {
-                        let _ = inherited.set_event(Handle(entry.event));
-                    }
-                    inherited.set_poll_rearm(entry.readiness);
-                    if let Some(socket) = entry.socket {
-                        inherited.set_socket_meta(socket);
-                    }
-                    if entry.pty_master {
-                        inherited.set_pty_master();
-                    }
-                }
-                by_handle.insert(entry.handle, index);
-                index
+                (ofd, installed)
             };
-            if let Err(error) = self.fd.borrow_mut().install_at(
-                entry.fd as u32,
-                ofd,
-                entry.fd_flags & FD_CLOEXEC != 0,
-                0,
-            ) {
+            if let Err(error) = installed {
                 self.release_ofd_ref(ofd);
                 return Err(error);
             }
@@ -2842,6 +2870,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// The OFD table epoch for `fd`, used in epoll cookies.
     pub(crate) fn ofd_epoch(&self, fd: i32) -> Option<u32> {
+        let _guard = guard(&self.lock);
         let index = {
             let table = self.fd.borrow();
             let entry = table.entry(fd)?;

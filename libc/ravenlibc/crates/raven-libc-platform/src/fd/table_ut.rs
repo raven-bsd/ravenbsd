@@ -3,12 +3,38 @@
 
 //! fd table tests.
 
-use raven_abi::errno::Errno;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::fd::table::{FdTable, FD_CLOEXEC};
+use raven_abi::errno::Errno;
+use raven_libc_abi::fcntl;
+
+use crate::backend::FakeSys;
+use crate::fd::table::{FD_CLOEXEC, FdTable};
+use crate::lock::Lock;
+use crate::platform::Platform;
 
 fn table() -> FdTable {
     FdTable::new(64, 256)
+}
+
+/// A real test lock that counts acquisitions, so the test can prove which operations use it.
+#[derive(Default)]
+struct CountingLock {
+    held: AtomicBool,
+    acquisitions: AtomicUsize,
+}
+
+impl Lock for CountingLock {
+    fn acquire(&self) {
+        while self.held.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        self.acquisitions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn release(&self) {
+        self.held.store(false, Ordering::Release);
+    }
 }
 
 #[test]
@@ -67,9 +93,10 @@ fn full_table_is_emfile() {
 fn remove_frees_the_slot() {
     let mut table = table();
     let fd = table.alloc(0).expect("alloc");
+    table.install_at(fd, 7, false, 0).expect("install");
     assert_eq!(table.alloc(0), Ok(1));
     let entry = table.remove(fd as i32).expect("removed");
-    assert_eq!(entry.ofd, 0);
+    assert_eq!(entry.ofd, 7);
     assert_eq!(table.alloc(0), Ok(0));
 }
 
@@ -84,7 +111,8 @@ fn remove_unknown_is_none() {
 fn growth_beyond_inline_entries() {
     let mut table = FdTable::new(300, 300);
     for _ in 0..130 {
-        table.alloc(0).expect("alloc");
+        let fd = table.alloc(0).expect("alloc");
+        table.install_at(fd, fd + 1, false, 0).expect("install");
     }
     assert_eq!(table.open_count(), 130);
     assert!(table.is_open(129));
@@ -94,15 +122,17 @@ fn growth_beyond_inline_entries() {
 #[test]
 fn outside_hard_limit_is_ebadf() {
     let mut table = FdTable::new(8, 8);
-    assert_eq!(table.install_at(8, 1, false, 0), Err(Errno::EBADF));
-    assert!(table.entry(8).is_none());
+    let limit = table.hard_limit();
+    assert_eq!(table.install_at(limit, 1, false, 0), Err(Errno::EBADF));
+    assert!(table.entry(limit as i32).is_none());
 }
 
 #[test]
 fn close_from_removes_upper_descriptors() {
     let mut table = table();
     for _ in 0..6 {
-        table.alloc(0).expect("alloc");
+        let fd = table.alloc(0).expect("alloc");
+        table.install_at(fd, fd + 1, false, 0).expect("install");
     }
     let removed = table.close_from(3);
     assert_eq!(removed.len(), 3);
@@ -115,7 +145,8 @@ fn close_from_removes_upper_descriptors() {
 fn close_range_is_half_open() {
     let mut table = table();
     for _ in 0..6 {
-        table.alloc(0).expect("alloc");
+        let fd = table.alloc(0).expect("alloc");
+        table.install_at(fd, fd + 1, false, 0).expect("install");
     }
     let removed = table.close_range(2, 4);
     assert_eq!(removed.len(), 2);
@@ -129,6 +160,7 @@ fn close_range_is_half_open() {
 fn cloexec_round_trip() {
     let mut table = table();
     let fd = table.alloc(0).expect("alloc");
+    table.install_at(fd, 1, false, 0).expect("install");
     table.set_cloexec(fd as i32, true).expect("set");
     assert!(table.entry(fd as i32).expect("entry").cloexec());
     table.set_cloexec(fd as i32, false).expect("clear");
@@ -168,13 +200,13 @@ fn open_entries_is_ordered() {
 
 #[test]
 fn limits_can_grow_and_shrink() {
-    let mut table = FdTable::new(8, 16);
-    table.set_hard_limit(32);
-    assert_eq!(table.hard_limit(), 32);
+    let mut table = FdTable::new(64, 128);
+    table.set_hard_limit(256);
+    assert_eq!(table.hard_limit(), 256);
     table.set_soft_limit(4);
     assert_eq!(table.soft_limit(), 4);
-    table.set_soft_limit(64);
-    assert_eq!(table.soft_limit(), 32);
+    table.set_soft_limit(512);
+    assert_eq!(table.soft_limit(), 256);
 }
 
 #[test]
@@ -182,4 +214,23 @@ fn negative_fd_never_exists() {
     let table = table();
     assert!(table.entry(-1).is_none());
     assert!(table.entry(i32::MIN).is_none());
+}
+
+#[test]
+fn fcntl_getfd_uses_the_table_lock() {
+    let fake = FakeSys::new();
+    fake.file(b"/f", b"data");
+    let platform = Platform::with_lock(fake, CountingLock::default());
+    let fd = platform
+        .open(b"/f", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    let before = platform.lock().acquisitions.load(Ordering::Relaxed);
+    assert_eq!(platform.fcntl(fd, fcntl::F_GETFD, 0), Ok(0));
+    let after = platform.lock().acquisitions.load(Ordering::Relaxed);
+    assert_eq!(
+        after,
+        before + 1,
+        "F_GETFD must take the shared fd-table lock exactly once"
+    );
+    assert_eq!(platform.close(fd), Ok(()));
 }
