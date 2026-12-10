@@ -137,26 +137,126 @@ pub fn pwrite64<B: SysBackend, L: Lock>(
     platform.pwrite(fd, buf, offset)
 }
 
-/// `preadv`: mutation control for the regression test.
+/// `preadv`: one positioned read per vector chunk at an advancing offset.
+///
+/// The shared file cursor is untouched; a short read, EOF or an error after some bytes
+/// returns the bytes already read (FreeBSD `kern_preadv`).
 pub fn preadv<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
-    _bufs: &mut [&mut [u8]],
-    _offset: i64,
+    bufs: &mut [&mut [u8]],
+    offset: i64,
 ) -> Result<usize, Errno> {
-    let _ = platform.get(fd)?;
-    Err(Errno::ENOSYS)
+    let total = bufs
+        .iter()
+        .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+        .ok_or(Errno::EOVERFLOW)?;
+    // POSIX finishes a zero-length vector with 0 and no other result.
+    if total == 0 {
+        return Ok(0);
+    }
+    let mut done = 0usize;
+    let mut at = offset;
+    while done < total {
+        let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+        let mut bounce = alloc::vec![0u8; want];
+        let count = match platform.pread(fd, &mut bounce, at) {
+            Ok(count) => count.min(want),
+            Err(_) if done != 0 => break,
+            Err(error) => return Err(error),
+        };
+        if count == 0 {
+            break;
+        }
+        let end = done.saturating_add(count);
+        let mut base = 0usize;
+        for buf in bufs.iter_mut() {
+            let limit = base.saturating_add(buf.len());
+            let from = done.max(base);
+            let to = end.min(limit);
+            if from < to {
+                let source = from.saturating_sub(done);
+                let target = from.saturating_sub(base);
+                let length = to.saturating_sub(from);
+                if let (Some(src), Some(dst)) = (
+                    bounce.get(source..source.saturating_add(length)),
+                    buf.get_mut(target..target.saturating_add(length)),
+                ) {
+                    dst.copy_from_slice(src);
+                }
+            }
+            base = limit;
+        }
+        at = at
+            .checked_add(i64::try_from(count).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        done = end;
+        if count < want {
+            break;
+        }
+    }
+    Ok(done)
 }
 
-/// `pwritev`: mutation control for the regression test.
+/// `pwritev`: one positioned write per vector chunk at an advancing offset.
+///
+/// The shared file cursor is untouched; a short write or an error after some bytes returns
+/// the bytes already written (FreeBSD `kern_pwritev`).
 pub fn pwritev<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
-    _bufs: &[&[u8]],
-    _offset: i64,
+    bufs: &[&[u8]],
+    offset: i64,
 ) -> Result<usize, Errno> {
-    let _ = platform.get(fd)?;
-    Err(Errno::ENOSYS)
+    let total = bufs
+        .iter()
+        .try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+        .ok_or(Errno::EOVERFLOW)?;
+    // POSIX finishes a zero-length vector with 0 and no other result.
+    if total == 0 {
+        return Ok(0);
+    }
+    let mut done = 0usize;
+    let mut at = offset;
+    while done < total {
+        let want = (total - done).min(crate::io::BOUNCE_LIMIT);
+        let mut bounce = alloc::vec![0u8; want];
+        let end = done.saturating_add(want);
+        let mut base = 0usize;
+        for buf in bufs {
+            let limit = base.saturating_add(buf.len());
+            let from = done.max(base);
+            let to = end.min(limit);
+            if from < to {
+                let source = from.saturating_sub(base);
+                let target = from.saturating_sub(done);
+                let length = to.saturating_sub(from);
+                if let (Some(src), Some(dst)) = (
+                    buf.get(source..source.saturating_add(length)),
+                    bounce.get_mut(target..target.saturating_add(length)),
+                ) {
+                    dst.copy_from_slice(src);
+                }
+            }
+            base = limit;
+        }
+        let count = match platform.pwrite(fd, &bounce, at) {
+            Ok(count) => count.min(want),
+            Err(_) if done != 0 => break,
+            Err(error) => return Err(error),
+        };
+        if count == 0 {
+            break;
+        }
+        at = at
+            .checked_add(i64::try_from(count).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        done = done.saturating_add(count);
+        if count < want {
+            break;
+        }
+    }
+    Ok(done)
 }
 
 /// `preadv2`: the positioned vectored read with the supported flag set.
