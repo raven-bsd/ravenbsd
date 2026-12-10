@@ -840,23 +840,22 @@ pub(crate) unsafe extern "C" fn dcngettext_impl(
 
 unsafe fn translate(domain: Option<&[u8]>, msgid1: &[u8], msgid2: &[u8], n: u64) -> *mut c_char {
     let loc = current_locale();
-    // The locale crate returns either the caller's msgid (already NUL terminated) or a slice of
-    // the catalog data it retains. Both keep their bytes after the lock is released, matching the
-    // NetBSD dcngettext result-ownership contract.
-    let pointer = gettext_state()
-        .dcngettext(
-            &ShellFiles,
-            &EmptyEnv,
-            domain,
-            msgid1,
-            msgid2,
-            n,
-            LC_MESSAGES as usize,
-            &loc,
-            current_table(),
-        )
-        .as_ptr();
-    pointer.cast_mut().cast::<c_char>()
+    // Mutation: restore the old shared return buffer so the regression row must fail.
+    let mut gettext = gettext_state();
+    let result = gettext.dcngettext(
+        &ShellFiles,
+        &EmptyEnv,
+        domain,
+        msgid1,
+        msgid2,
+        n,
+        LC_MESSAGES as usize,
+        &loc,
+        current_table(),
+    );
+    let pointer = c_string(result);
+    drop(gettext);
+    pointer
 }
 
 unsafe fn translate_pair(
