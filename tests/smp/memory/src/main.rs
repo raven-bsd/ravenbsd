@@ -49,6 +49,10 @@ const PIPE: usize = 0x6e;
 const CHURN_CYCLES: usize = 10_000;
 /// Each of the two controller processes runs half the cycles.
 const CHURN_PER_CONTROLLER: usize = CHURN_CYCLES / 2;
+/// Per-controller cycle counts that both controllers reach together. The parent releases them
+/// only after both arrive, so the 1k and 5k frame samples are taken with no churn child in flight.
+const CHURN_CONTROLLER_CHECKPOINTS: [usize; 2] =
+    [CHURN_PER_CONTROLLER / 10, CHURN_PER_CONTROLLER / 2];
 /// Pages the map/unmap child touches before exiting.
 const CHURN_MAP_PAGES: usize = 16;
 /// The four interleaved child variants: plain exit, page fault, map/unmap, exec failure.
@@ -1383,6 +1387,7 @@ fn churn_controller_process(id: &str, ready: &str, go: &str) -> i32 {
     }
     println!("churn: controller start id={id_number}");
     let mut cycle = 0usize;
+    let mut checkpoint = 0usize;
     while cycle < CHURN_PER_CONTROLLER {
         let mode = cycle % CHURN_VARIANTS;
         if let Err(error) = churn_cycle(mode) {
@@ -1393,6 +1398,25 @@ fn churn_controller_process(id: &str, ready: &str, go: &str) -> i32 {
             return 1;
         }
         cycle = cycle.saturating_add(1);
+        if checkpoint < CHURN_CONTROLLER_CHECKPOINTS.len()
+            && cycle == CHURN_CONTROLLER_CHECKPOINTS[checkpoint]
+        {
+            checkpoint = checkpoint.saturating_add(1);
+            if let Err(error) = sys::write(ready, &[1]) {
+                println!(
+                    "churn: FAIL controller checkpoint id={id_number} errno={}",
+                    error.0
+                );
+                return 1;
+            }
+            if let Err(error) = sys::read(go, &mut byte) {
+                println!(
+                    "churn: FAIL controller checkpoint go id={id_number} errno={}",
+                    error.0
+                );
+                return 1;
+            }
+        }
     }
     println!("churn: controller done id={id_number} cycles={CHURN_PER_CONTROLLER}");
     // Park after the last cycle until both controllers have finished: the 10,000th child-exit
@@ -1495,6 +1519,20 @@ fn churn_parent() -> i32 {
     if let Err(error) = sys::write(go_w, &[1, 1]) {
         println!("churn: FAIL controller go write errno={}", error.0);
         return 1;
+    }
+    for local in CHURN_CONTROLLER_CHECKPOINTS {
+        if let Err(error) = read_exact(ready_r, 2) {
+            println!("churn: FAIL controller checkpoint read errno={}", error.0);
+            return 1;
+        }
+        println!("churn: checkpoint cycles={}", local.saturating_mul(2));
+        if let Err(error) = sys::write(go_w, &[1, 1]) {
+            println!(
+                "churn: FAIL controller checkpoint go write errno={}",
+                error.0
+            );
+            return 1;
+        }
     }
     if let Err(error) = read_exact(ready_r, 2) {
         println!("churn: FAIL controller finish read errno={}", error.0);

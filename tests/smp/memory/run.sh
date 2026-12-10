@@ -218,9 +218,12 @@ if [ -z "$churn_baseline" ] || [ "$churn_count" -lt 10000 ]; then
     } | tee "$out/failure.txt" >&2
     exit 1
 fi
-churn_c1000=$(sed -n '1000p' "$churn_dir/frames.txt")
-churn_c5000=$(sed -n '5000p' "$churn_dir/frames.txt")
-churn_c10000=$(sed -n '10000p' "$churn_dir/frames.txt")
+# The controllers park together at the 1k/5k checkpoints and at the 10k finish barrier, so the
+# last frame line before each marker is taken with no churn child in flight (the same quiescent
+# state as the cycle-0 baseline).
+churn_c1000=$(awk -F= '/^s24: frames free=/ { value=$2 } /^churn: checkpoint cycles=1000$/ { print value; exit }' "$churn_log")
+churn_c5000=$(awk -F= '/^s24: frames free=/ { value=$2 } /^churn: checkpoint cycles=5000$/ { print value; exit }' "$churn_log")
+churn_c10000=$(awk -F= '/^s24: frames free=/ { value=$2 } /^churn: done cycles=10000$/ { print value; exit }' "$churn_log")
 churn_allowed=$((1052672 + 32768))
 for pair in "1000:$churn_c1000" "5000:$churn_c5000" "10000:$churn_c10000"; do
     checkpoint=${pair%%:*}
