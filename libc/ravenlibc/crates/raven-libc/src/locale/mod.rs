@@ -973,3 +973,7 @@ mod umaxabs;
 #[cfg(test)]
 #[path = "locale_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gettext_ut.rs"]
+mod gettext_stable;
