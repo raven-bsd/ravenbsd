@@ -15,9 +15,7 @@ use super::*;
 use crate::ffi::TestLock;
 use alloc::collections::BTreeMap;
 use raven_libc_locale::gettext::FileSource;
-use raven_libc_locale::locale::{
-    EnvSource, LC_MESSAGES, LocaleState, LocaleValidator,
-};
+use raven_libc_locale::locale::{EnvSource, LC_MESSAGES, LocaleState, LocaleValidator};
 use std::sync::{Arc, Barrier};
 
 struct Installed;
@@ -73,12 +71,7 @@ fn mo(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
 
 fn locale() -> LocaleState {
     let mut state = LocaleState::new();
-    let _ = state.setlocale_checked(
-        LC_MESSAGES,
-        Some(b"en_US.UTF-8"),
-        &Empty,
-        &Installed,
-    );
+    let _ = state.setlocale_checked(LC_MESSAGES, Some(b"en_US.UTF-8"), &Empty, &Installed);
     state
 }
 
@@ -114,7 +107,8 @@ fn concurrent_gettext_results_are_stable() {
         let state = locale();
         let files = catalog(b"/usr/share/locale", b"catalog-a", FIRST);
         let (pointer, length) = {
-            let result = gettext_state().dcngettext(
+            let mut gettext = gettext_state();
+            let result = gettext.dcngettext(
                 &files,
                 &Empty,
                 Some(b"catalog-a"),
@@ -143,7 +137,8 @@ fn concurrent_gettext_results_are_stable() {
         let state = locale();
         let files = catalog(b"/usr/share/locale", b"catalog-b", SECOND);
         second_translated.wait();
-        let result = gettext_state().dcngettext(
+        let mut gettext = gettext_state();
+        let result = gettext.dcngettext(
             &files,
             &Empty,
             Some(b"catalog-b"),
