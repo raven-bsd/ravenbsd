@@ -16,6 +16,9 @@ expect_exit = "any"
 regex = 'CONFORM named-sem begin'
 
 [[expect]]
+regex = 'CONFORM named-sem row=shared-wake status=PASS'
+
+[[expect]]
 regex = 'CONFORM named-sem done failures=0'
 
 [[expect]]
