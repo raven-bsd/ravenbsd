@@ -14,7 +14,7 @@ use crate::NetEnv;
 /// `EINVAL`, so this adapter read zero and a deadline never counted down across a
 /// readiness retry. A failed read still returns zero; the caller waits on readiness.
 pub fn monotonic_ms<B: SysBackend>(backend: &B) -> u64 {
-    match backend.clock_get(raven_libc_sys::sys::WIRE_CLOCK_MONOTONIC) {
+    match backend.clock_get(raven_libc_abi::time::CLOCK_MONOTONIC as u32) {
         Ok(time) => u64::try_from(time.tv_sec)
             .unwrap_or(0)
             .saturating_mul(1000)
