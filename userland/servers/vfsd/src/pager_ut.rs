@@ -3,6 +3,8 @@
 
 //! Host tests for the vfsd file-backed pager identity.
 
+use raven_abi::types::Rights;
+
 use super::*;
 
 fn key(ino: u64, offset: u64) -> PagerKey {
@@ -19,6 +21,21 @@ fn region(object: u32, target: u32, key: PagerKey) -> PagerRegion {
         target,
         key,
     }
+}
+
+#[test]
+fn read_only_open_never_grants_write_on_the_mapping_object() {
+    let read_only = mmap_object_rights(false);
+    assert!(read_only.contains(Rights::READ));
+    assert!(read_only.contains(Rights::MAP));
+    assert!(
+        !read_only.contains(Rights::WRITE),
+        "a read-only backing open must not grant WRITE on the mapping object"
+    );
+    assert!(
+        mmap_object_rights(true).contains(Rights::WRITE),
+        "a writable backing open grants WRITE so a shared view can be admitted"
+    );
 }
 
 #[test]

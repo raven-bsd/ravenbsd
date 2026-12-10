@@ -98,6 +98,35 @@ fn file_mapping_attaches_a_pager_object() {
 }
 
 #[test]
+fn shared_writable_mapping_of_read_only_open_is_denied() {
+    let fake = FakeSys::new();
+    fake.file(b"/a", b"x");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/a", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open read-only");
+    // FreeBSD `vn_mmap`: a shared mapping cannot promise write access the backing open never
+    // asked for; the mapping fails at admission instead of at the later writeback.
+    assert_eq!(
+        mmap(&platform, 0, PAGE, 3, mman::MAP_SHARED, fd, 0),
+        Err(Errno::EACCES)
+    );
+    // A private writable view is copy-on-write and needs no write access on the backing open.
+    assert!(
+        mmap(&platform, 0, PAGE, 3, mman::MAP_PRIVATE, fd, 0).is_ok(),
+        "private copy-on-write stays allowed on a read-only open"
+    );
+    // The same shared writable mapping is admitted when the backing open carries write access.
+    let writable = platform
+        .open(b"/a", raven_libc_abi::fcntl::O_RDWR as u32, 0)
+        .expect("open read-write");
+    assert!(
+        mmap(&platform, 0, PAGE, 3, mman::MAP_SHARED, writable, 0).is_ok(),
+        "shared writable mapping follows a writable open"
+    );
+}
+
+#[test]
 fn zero_length_is_einval() {
     let platform = Platform::new(FakeSys::new());
     assert_eq!(
