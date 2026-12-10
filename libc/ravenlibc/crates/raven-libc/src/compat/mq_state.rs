@@ -7,15 +7,18 @@
 //! implementation-defined, so a queue is one file in the ramfs `/tmp` mount (`/tmp/mq-<name>`)
 //! with a fixed header and `mq_maxmsg` fixed slots. The header carries the geometry, the current
 //! message count and the next insertion sequence; a slot carries `(sequence, priority, length)`
-//! and the payload. A whole-file advisory record lock serialises processes, and a process-local
-//! lock serialises threads (record locks are per process). Blocking is a bounded re-check of the
-//! same record-lock protocol, because the kernel has no sleep/wake object shared by name.
+//! and the payload. One whole-file lock, owned by the open file description, serialises every
+//! description of the queue in this process and across processes. A blocked send or receive
+//! releases that lock and parks in the kernel's open-file-description lock wait, so a queue
+//! transition wakes it without a re-check timer; `mq_timed*` uses the timed form of the same
+//! lock. The shared header also carries the single `mq_notify` registration and the count of
+//! parked receivers.
 //!
 //! Donor: FreeBSD `sys/kern/uipc_mqueue.c` (`kern_kmq_open`, `mqueue_send`/`_mqueue_send`,
-//! `mqueue_receive`/`_mqueue_recv`, `kern_kmq_setattr`, `sys_kmq_unlink`), BSD-2-Clause. The
-//! donor's list insertion order (higher priority first, FIFO within a priority) and its error
-//! set are preserved; the storage and wake mechanism are Raven's file and record-lock
-//! primitives.
+//! `mqueue_receive`/`_mqueue_recv`, `kern_kmq_setattr`, `kern_kmq_notify`, `sys_kmq_unlink`),
+//! BSD-2-Clause. The donor's list insertion order (higher priority first, FIFO within a
+//! priority), its error set and its one-shot notification are preserved; the storage and wait
+//! mechanism are Raven's file and open-file-description lock primitives.
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
@@ -25,14 +28,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_abi::types::clock;
+use raven_abi::types::fcntl::{RecordLock, UNLCK, WRLCK};
 use raven_libc_abi::errno::Errno as LibcErrno;
 use raven_libc_abi::fcntl::{
-    F_SETLK, F_SETLKW, F_UNLCK, F_WRLCK, O_ACCMODE, O_CLOEXEC, O_CREAT, O_EXCL, O_NONBLOCK,
-    O_RDONLY, O_RDWR, O_WRONLY,
+    O_ACCMODE, O_CLOEXEC, O_CREAT, O_EXCL, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY,
 };
-use raven_libc_abi::structs::{Flock, Timespec};
+use raven_libc_abi::structs::Timespec;
 use raven_libc_ipc::mqueue;
-use raven_libc_platform::fcntl::record_lock;
 use raven_libc_platform::{Lock, Platform, SysBackend};
 
 /// The directory prefix of a queue path.
@@ -50,17 +52,26 @@ const MAGIC: u32 = u32::from_le_bytes(*b"MQ01");
 /// On-disk format version.
 const VERSION: u16 = 1;
 
-/// The re-check interval for a blocking send/receive.
-const WAIT_NS: u64 = 1_000_000;
-
 /// The decoded queue header.
 #[derive(Clone, Copy)]
 struct Header {
     maxmsg: u32,
     msgsize: u32,
     curmsgs: u32,
+    /// Processes currently blocked in a receive on this queue.
+    receivers: u32,
     next_seq: u64,
     total_bytes: u64,
+    /// Registering process, or zero when no notification is registered.
+    notifier_pid: i32,
+    /// `sigev_notify` of the registration.
+    notifier_notify: i32,
+    /// `sigev_signo` of the registration.
+    notifier_signo: i32,
+    /// First `sigev_value` word of the registration.
+    notifier_value: u64,
+    /// Public descriptor that registered the notification.
+    notifier_mqd: i32,
 }
 
 /// A `struct mq_attr` in the C `long` fields the shell reads and writes.
@@ -98,35 +109,28 @@ impl Attr {
     }
 }
 
-/// A process-local spin lock for one queue.
-struct ProcessLock {
-    held: AtomicBool,
+/// One registered `mq_notify` request, decoded from the caller's `struct sigevent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Event {
+    /// `sigev_notify`: `SIGEV_NONE` or `SIGEV_SIGNAL`.
+    pub(crate) notify: i32,
+    /// `sigev_signo` for `SIGEV_SIGNAL`.
+    pub(crate) signo: i32,
+    /// `sigev_value.sival_int`/`sival_ptr` (the first word).
+    pub(crate) value: u64,
 }
 
-impl ProcessLock {
-    const fn new() -> Self {
-        Self {
-            held: AtomicBool::new(false),
-        }
-    }
-
-    fn acquire(&self) -> ProcessGuard<'_> {
-        while self.held.swap(true, Ordering::Acquire) {
-            core::hint::spin_loop();
-        }
-        ProcessGuard { lock: self }
-    }
-}
-
-/// Releases the process-local queue lock on every return path.
-struct ProcessGuard<'a> {
-    lock: &'a ProcessLock,
-}
-
-impl Drop for ProcessGuard<'_> {
-    fn drop(&mut self) {
-        self.lock.held.store(false, Ordering::Release);
-    }
+/// The notification to deliver after a queue operation, if the transition fired it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Notification {
+    /// Process that registered the notification.
+    pub(crate) pid: i32,
+    /// `sigev_notify`: `SIGEV_NONE` or `SIGEV_SIGNAL`.
+    pub(crate) notify: i32,
+    /// `sigev_signo` for `SIGEV_SIGNAL`.
+    pub(crate) signo: i32,
+    /// `sigev_value` first word.
+    pub(crate) value: u64,
 }
 
 /// One open message-queue description.
@@ -137,7 +141,6 @@ pub(crate) struct Queue {
     nonblock: AtomicBool,
     maxmsg: u32,
     msgsize: u32,
-    lock: ProcessLock,
 }
 
 impl Queue {
@@ -192,36 +195,90 @@ impl Registry {
     }
 }
 
-/// Holds the whole-file write lock and unlocks it on every return path.
+/// `RECORD_LOCK` wire command: whole-file lock owned by the open file description.
+const FLOCK: u32 = 8;
+/// `RECORD_LOCK` wire command: blocking whole-file lock on the open file description.
+const FLOCKW: u32 = 9;
+/// `RECORD_LOCK` wire command: blocking whole-file lock with `l_start` nanoseconds.
+const FLOCKWT: u32 = 10;
+
+/// One whole-file lock on the queue file, owned by this open file description.
+///
+/// The lock name is the file identity inside the kernel, so every `mq_open` of the same queue
+/// conflicts with every other one, in this process and across processes. The guard releases it
+/// on every return path, which broadcasts the queue transition to waiters.
 struct FileGuard<'a, B: SysBackend, L: Lock> {
     platform: &'a Platform<B, L>,
-    fd: i32,
+    handle: Handle,
 }
 
 impl<'a, B: SysBackend, L: Lock> FileGuard<'a, B, L> {
-    fn acquire(platform: &'a Platform<B, L>, fd: i32) -> Result<Self, Errno> {
-        let mut lock = Flock {
-            l_type: i16::try_from(F_WRLCK).unwrap_or(0),
+    /// Try the lock once; `None` means another description holds it.
+    fn try_acquire(platform: &'a Platform<B, L>, fd: i32) -> Result<Option<Self>, Errno> {
+        let reference = platform.get(fd)?;
+        let handle = reference.handle();
+        drop(reference);
+        let mut lock = RecordLock {
+            l_type: WRLCK,
             l_whence: 0,
             l_start: 0,
             l_len: 0,
             l_pid: 0,
         };
-        record_lock(platform, fd, F_SETLKW, &mut lock)?;
-        Ok(Self { platform, fd })
+        match platform.backend().record_lock(handle, FLOCK, &mut lock) {
+            Ok(()) => Ok(Some(Self { platform, handle })),
+            Err(Errno::EWOULDBLOCK) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Block until the lock is free, or until the absolute realtime `timeout` expires.
+    fn acquire_blocking(
+        platform: &'a Platform<B, L>,
+        fd: i32,
+        timeout: Option<&Timespec>,
+    ) -> Result<Self, Errno> {
+        let (command, nanos) = match timeout {
+            None => (FLOCKW, 0),
+            Some(timeout) => {
+                deadline_valid(timeout)?;
+                match remaining_ns(platform, timeout)? {
+                    None => return Err(Errno::ETIMEDOUT),
+                    Some(remaining) => (
+                        FLOCKWT,
+                        i64::try_from(remaining).map_err(|_| Errno::EINVAL)?,
+                    ),
+                }
+            }
+        };
+        let reference = platform.get(fd)?;
+        let handle = reference.handle();
+        drop(reference);
+        let mut lock = RecordLock {
+            l_type: WRLCK,
+            l_whence: 0,
+            l_start: nanos,
+            l_len: 0,
+            l_pid: 0,
+        };
+        platform.backend().record_lock(handle, command, &mut lock)?;
+        Ok(Self { platform, handle })
     }
 }
 
 impl<B: SysBackend, L: Lock> Drop for FileGuard<'_, B, L> {
     fn drop(&mut self) {
-        let mut lock = Flock {
-            l_type: i16::try_from(F_UNLCK).unwrap_or(0),
+        let mut lock = RecordLock {
+            l_type: UNLCK,
             l_whence: 0,
             l_start: 0,
             l_len: 0,
             l_pid: 0,
         };
-        let _ = record_lock(self.platform, self.fd, F_SETLK, &mut lock);
+        let _ = self
+            .platform
+            .backend()
+            .record_lock(self.handle, FLOCK, &mut lock);
     }
 }
 
@@ -298,8 +355,14 @@ impl Header {
         put_u32(&mut raw, 8, self.maxmsg);
         put_u32(&mut raw, 12, self.msgsize);
         put_u32(&mut raw, 16, self.curmsgs);
+        put_u32(&mut raw, 20, self.receivers);
         put_u64(&mut raw, 24, self.next_seq);
         put_u64(&mut raw, 32, self.total_bytes);
+        put_u32(&mut raw, 40, self.notifier_pid as u32);
+        put_u32(&mut raw, 44, self.notifier_notify as u32);
+        put_u32(&mut raw, 48, self.notifier_signo as u32);
+        put_u32(&mut raw, 52, self.notifier_mqd as u32);
+        put_u64(&mut raw, 56, self.notifier_value);
         raw
     }
 
@@ -322,9 +385,39 @@ impl Header {
             maxmsg,
             msgsize,
             curmsgs,
+            receivers: get_u32(raw, 20)?,
             next_seq: get_u64(raw, 24)?,
             total_bytes: get_u64(raw, 32)?,
+            notifier_pid: get_u32(raw, 40)? as i32,
+            notifier_notify: get_u32(raw, 44)? as i32,
+            notifier_signo: get_u32(raw, 48)? as i32,
+            notifier_mqd: get_u32(raw, 52)? as i32,
+            notifier_value: get_u64(raw, 56)?,
         })
+    }
+
+    /// Clear the registration and return it when the queue transition fires it.
+    fn take_notification(&mut self) -> Option<Notification> {
+        if self.notifier_pid == 0 {
+            return None;
+        }
+        let notification = Notification {
+            pid: self.notifier_pid,
+            notify: self.notifier_notify,
+            signo: self.notifier_signo,
+            value: self.notifier_value,
+        };
+        self.notifier_pid = 0;
+        self.notifier_notify = 0;
+        self.notifier_signo = 0;
+        self.notifier_value = 0;
+        self.notifier_mqd = 0;
+        Some(notification)
+    }
+
+    /// A notification is due only when a process registered one and no receiver is parked.
+    fn notification_due(&self) -> bool {
+        self.notifier_pid != 0 && self.receivers == 0
     }
 }
 
@@ -450,7 +543,7 @@ pub(crate) fn open<B: SysBackend, L: Lock>(
     };
 
     let header_result = (|| {
-        let _file = FileGuard::acquire(platform, fd)?;
+        let _file = FileGuard::acquire_blocking(platform, fd, None)?;
         if created {
             let maxmsg = attr.map_or(mqueue::DEFAULT_MAXMSG, |attr| attr.maxmsg);
             let msgsize = attr.map_or(mqueue::DEFAULT_MSGSIZE, |attr| attr.msgsize);
@@ -458,8 +551,14 @@ pub(crate) fn open<B: SysBackend, L: Lock>(
                 maxmsg: u32::try_from(maxmsg).map_err(|_| Errno::EINVAL)?,
                 msgsize: u32::try_from(msgsize).map_err(|_| Errno::EINVAL)?,
                 curmsgs: 0,
+                receivers: 0,
                 next_seq: 1,
                 total_bytes: 0,
+                notifier_pid: 0,
+                notifier_notify: 0,
+                notifier_signo: 0,
+                notifier_value: 0,
+                notifier_mqd: 0,
             };
             write_header(platform, fd, header)?;
             Ok(header)
@@ -494,18 +593,32 @@ pub(crate) fn open<B: SysBackend, L: Lock>(
         nonblock: AtomicBool::new(flags & O_NONBLOCK != 0),
         maxmsg: header.maxmsg,
         msgsize: header.msgsize,
-        lock: ProcessLock::new(),
     });
     Ok((fd, queue))
 }
 
-/// `mq_close`: close one public descriptor after the registry has dropped it.
+/// `mq_close`: drop this process's registration, then close the public descriptor.
 pub(crate) fn close<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     queue: &Queue,
+    pid: i32,
 ) -> Result<(), Errno> {
-    let _process = queue.lock.acquire();
-    platform.close(queue.fd)
+    let cleared = (|| {
+        let _file = FileGuard::acquire_blocking(platform, queue.fd, None)?;
+        let mut header = read_header(platform, queue.fd)?;
+        if header.notifier_pid == pid && header.notifier_mqd == queue.fd {
+            header.notifier_pid = 0;
+            header.notifier_notify = 0;
+            header.notifier_signo = 0;
+            header.notifier_value = 0;
+            header.notifier_mqd = 0;
+            write_header(platform, queue.fd, header)?;
+        }
+        Ok::<(), Errno>(())
+    })();
+    let closed = platform.close(queue.fd);
+    cleared?;
+    closed
 }
 
 /// `mq_unlink`: remove the name. Open descriptors keep their file and state.
@@ -543,54 +656,59 @@ fn remaining_ns<B: SysBackend, L: Lock>(
     Ok(Some(u64::try_from(total).unwrap_or(u64::MAX)))
 }
 
-fn wait_step<B: SysBackend, L: Lock>(
+/// Take the queue lock without waiting, or wait for it when another description holds it.
+fn acquire_any<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
-    timeout: Option<&Timespec>,
-) -> Result<(), Errno> {
-    let sleep = match timeout {
-        None => WAIT_NS,
-        Some(timeout) => match remaining_ns(platform, timeout)? {
-            None => return Err(Errno::ETIMEDOUT),
-            Some(remaining) => remaining.min(WAIT_NS),
-        },
-    };
-    platform.backend().nanosleep(sleep)
+    fd: i32,
+) -> Result<FileGuard<'_, B, L>, Errno> {
+    match FileGuard::try_acquire(platform, fd)? {
+        Some(guard) => Ok(guard),
+        None => FileGuard::acquire_blocking(platform, fd, None),
+    }
 }
 
-/// `mq_send`/`mq_timedsend`.
+/// `mq_send`/`mq_timedsend`; returns the notification the enqueue fired, if any.
 pub(crate) fn send<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     queue: &Queue,
     message: &[u8],
     priority: u32,
     timeout: Option<&Timespec>,
-) -> Result<(), Errno> {
+) -> Result<Option<Notification>, Errno> {
     if queue.access & O_ACCMODE == O_RDONLY {
         return Err(Errno::EBADF);
     }
     mqueue::validate_send(priority, message.len(), queue.msgsize()).map_err(abi)?;
-    let mut checked = false;
+    let mut blocking = false;
     loop {
-        {
-            let _process = queue.lock.acquire();
-            let _file = FileGuard::acquire(platform, queue.fd)?;
-            let mut header = read_header(platform, queue.fd)?;
-            if header.curmsgs < header.maxmsg {
-                insert(platform, queue.fd, &mut header, message, priority)?;
-                write_header(platform, queue.fd, header)?;
-                return Ok(());
+        let guard = if blocking {
+            FileGuard::acquire_blocking(platform, queue.fd, timeout)?
+        } else {
+            match FileGuard::try_acquire(platform, queue.fd)? {
+                Some(guard) => guard,
+                // The lock is held only for the duration of another queue transaction, never
+                // across a wait, so taking it is not a queue-full condition even for
+                // `O_NONBLOCK`.
+                None => FileGuard::acquire_blocking(platform, queue.fd, None)?,
             }
+        };
+        let mut header = read_header(platform, queue.fd)?;
+        if header.curmsgs < header.maxmsg {
+            insert(platform, queue.fd, &mut header, message, priority)?;
+            let notification = if header.notification_due() {
+                header.take_notification()
+            } else {
+                None
+            };
+            write_header(platform, queue.fd, header)?;
+            drop(guard);
+            return Ok(notification);
         }
+        drop(guard);
         if queue.nonblock() {
             return Err(Errno::EAGAIN);
         }
-        if let Some(timeout) = timeout
-            && !checked
-        {
-            deadline_valid(timeout)?;
-            checked = true;
-        }
-        wait_step(platform, timeout)?;
+        blocking = true;
     }
 }
 
@@ -632,38 +750,77 @@ fn insert<B: SysBackend, L: Lock>(
     write_at(platform, fd, &raw, offset)
 }
 
-/// `mq_receive`/`mq_timedreceive`; returns `(length, priority)`.
+/// Drop one parked-receiver count after a timeout or interruption.
+fn release_receiver<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    fd: i32,
+) -> Result<(), Errno> {
+    let _guard = FileGuard::acquire_blocking(platform, fd, None)?;
+    let mut header = read_header(platform, fd)?;
+    header.receivers = header.receivers.saturating_sub(1);
+    write_header(platform, fd, header)
+}
+
+/// `mq_receive`/`mq_timedreceive`; returns `(length, priority, notification)`.
 pub(crate) fn receive<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     queue: &Queue,
     buffer: &mut [u8],
     timeout: Option<&Timespec>,
-) -> Result<(usize, u32), Errno> {
+) -> Result<(usize, u32, Option<Notification>), Errno> {
     if queue.access & O_ACCMODE == O_WRONLY {
         return Err(Errno::EBADF);
     }
     mqueue::validate_receive_length(buffer.len(), queue.msgsize()).map_err(abi)?;
-    let mut checked = false;
+    let mut blocking = false;
+    let mut counted = false;
     loop {
-        {
-            let _process = queue.lock.acquire();
-            let _file = FileGuard::acquire(platform, queue.fd)?;
-            let mut header = read_header(platform, queue.fd)?;
-            if let Some(result) = take(platform, queue.fd, &mut header, buffer)? {
-                write_header(platform, queue.fd, header)?;
-                return Ok(result);
+        let guard = if blocking {
+            match FileGuard::acquire_blocking(platform, queue.fd, timeout) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    if counted {
+                        let _ = release_receiver(platform, queue.fd);
+                    }
+                    return Err(error);
+                }
             }
+        } else {
+            match FileGuard::try_acquire(platform, queue.fd)? {
+                Some(guard) => guard,
+                // The lock is held only for the duration of another queue transaction, never
+                // across a wait, so taking it is not an empty-queue condition even for
+                // `O_NONBLOCK`.
+                None => FileGuard::acquire_blocking(platform, queue.fd, None)?,
+            }
+        };
+        let mut header = read_header(platform, queue.fd)?;
+        if counted {
+            header.receivers = header.receivers.saturating_sub(1);
+            counted = false;
+        }
+        if let Some((length, priority)) = take(platform, queue.fd, &mut header, buffer)? {
+            let notification = if header.notification_due() && header.curmsgs > 0 {
+                header.take_notification()
+            } else {
+                None
+            };
+            write_header(platform, queue.fd, header)?;
+            drop(guard);
+            return Ok((length, priority, notification));
         }
         if queue.nonblock() {
+            write_header(platform, queue.fd, header)?;
+            drop(guard);
             return Err(Errno::EAGAIN);
         }
-        if let Some(timeout) = timeout
-            && !checked
-        {
-            deadline_valid(timeout)?;
-            checked = true;
+        if !counted {
+            header.receivers = header.receivers.saturating_add(1);
+            counted = true;
         }
-        wait_step(platform, timeout)?;
+        write_header(platform, queue.fd, header)?;
+        drop(guard);
+        blocking = true;
     }
 }
 
@@ -721,8 +878,7 @@ pub(crate) fn getattr<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     queue: &Queue,
 ) -> Result<Attr, Errno> {
-    let _process = queue.lock.acquire();
-    let _file = FileGuard::acquire(platform, queue.fd)?;
+    let _file = acquire_any(platform, queue.fd)?;
     let header = read_header(platform, queue.fd)?;
     Ok(Attr {
         flags: if queue.nonblock() {
@@ -745,8 +901,7 @@ pub(crate) fn setattr<B: SysBackend, L: Lock>(
     if let Some(attr) = attr {
         mqueue::validate_flags(attr.flags).map_err(abi)?;
     }
-    let _process = queue.lock.acquire();
-    let _file = FileGuard::acquire(platform, queue.fd)?;
+    let _file = acquire_any(platform, queue.fd)?;
     let header = read_header(platform, queue.fd)?;
     let old = Attr {
         flags: if queue.nonblock() {
@@ -764,6 +919,49 @@ pub(crate) fn setattr<B: SysBackend, L: Lock>(
             .store(attr.flags & i64::from(O_NONBLOCK) != 0, Ordering::Release);
     }
     Ok(old)
+}
+
+/// `mq_notify`: register (`Some`) or drop (`None`) this process's notification.
+pub(crate) fn notify<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    queue: &Queue,
+    pid: i32,
+    event: Option<Event>,
+) -> Result<Option<Notification>, Errno> {
+    if let Some(event) = event {
+        mqueue::validate_notify(event.notify, event.signo).map_err(abi)?;
+    }
+    let _file = acquire_any(platform, queue.fd)?;
+    let mut header = read_header(platform, queue.fd)?;
+    let notification = match event {
+        Some(event) => {
+            if header.notifier_pid != 0 {
+                return Err(Errno::EBUSY);
+            }
+            header.notifier_pid = pid;
+            header.notifier_notify = event.notify;
+            header.notifier_signo = event.signo;
+            header.notifier_value = event.value;
+            header.notifier_mqd = queue.fd;
+            if header.curmsgs > 0 && header.receivers == 0 {
+                header.take_notification()
+            } else {
+                None
+            }
+        }
+        None => {
+            if header.notifier_pid == pid && header.notifier_mqd == queue.fd {
+                header.notifier_pid = 0;
+                header.notifier_notify = 0;
+                header.notifier_signo = 0;
+                header.notifier_value = 0;
+                header.notifier_mqd = 0;
+            }
+            None
+        }
+    };
+    write_header(platform, queue.fd, header)?;
+    Ok(notification)
 }
 
 #[cfg(test)]

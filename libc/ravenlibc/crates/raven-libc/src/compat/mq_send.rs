@@ -12,6 +12,7 @@ use raven_libc_ipc::mqueue;
 use super::__raven_va_mq_open::state;
 use super::__raven_va_mq_open::{checked_queue, platform_fail};
 use super::fail;
+use super::mq_notify::deliver;
 
 /// `mq_send`.
 ///
@@ -50,7 +51,12 @@ pub unsafe extern "C" fn mq_send(
         priority,
         None,
     ) {
-        Ok(()) => 0,
+        Ok(notification) => {
+            if let Some(notification) = notification {
+                deliver(&notification);
+            }
+            0
+        }
         Err(error) => platform_fail(error),
     }
 }
