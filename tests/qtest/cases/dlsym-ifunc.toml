@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1009 (audit LC-39): the public dlsym contract for definitions that are not plain function
+# addresses. The dynamic main dlopens a DSO, calls an STT_GNU_IFUNC through dlsym (the resolver
+# must have run) and compares dlsym's STT_TLS address with the DSO's own initial-exec address
+# for the calling thread. The fixture stages the dynamic image and its DSO into
+# /tmp/dlsym-ifunc.
+
+name = "dlsym-ifunc"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/dlsym-ifunc/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The profile needs a qualified hardware entropy source; `-cpu max` exposes RDRAND on x86-64
+# and RNDR on the aarch64 `virt` machine.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^dlsym-ifunc: start$'
+
+[[expect]]
+regex = '^dlsym-ifunc: ifunc 1$'
+
+[[expect]]
+regex = '^dlsym-ifunc: tls 1$'
+
+[[expect]]
+regex = '^dlsym-ifunc: tls-value 1$'
+
+[[expect]]
+regex = '^dlsym-ifunc: ok$'
+
+[[expect]]
+regex = '^dlsym-ifunc: child exit=0$'
+
+[[expect]]
+regex = '^dlsym-ifunc: runner ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dlsym-ifunc: .* 0|dlsym-ifunc: fail|shared object not found'

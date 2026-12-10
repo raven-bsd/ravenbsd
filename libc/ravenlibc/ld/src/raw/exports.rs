@@ -746,7 +746,8 @@ fn ensure_dtv(thread_pointer: usize) -> usize {
     new
 }
 
-fn thread_pointer() -> usize {
+/// The current thread's TLS base (`%fs:0`, `TPIDR_EL0` or `tp`).
+pub(crate) fn thread_pointer() -> usize {
     #[cfg(target_arch = "x86_64")]
     {
         let value: usize;
