@@ -58,6 +58,44 @@ fn bytes_at(buffer: &[u8], address: usize) -> Vec<u8> {
     buffer[offset..end].to_vec()
 }
 
+fn elf_with_load(offset: u64, file_size: u64, trailing: u64) -> Vec<u8> {
+    let mut header = vec![0u8; 64 + 56];
+    header[0..4].copy_from_slice(b"\x7fELF");
+    header[4] = 2;
+    header[5] = 1;
+    header[16..18].copy_from_slice(&2u16.to_le_bytes());
+    header[18..20].copy_from_slice(&62u16.to_le_bytes());
+    header[32..40].copy_from_slice(&64u64.to_le_bytes());
+    header[54..56].copy_from_slice(&56u16.to_le_bytes());
+    header[56..58].copy_from_slice(&1u16.to_le_bytes());
+    header[64..68].copy_from_slice(&1u32.to_le_bytes());
+    header[72..80].copy_from_slice(&offset.to_le_bytes());
+    header[96..104].copy_from_slice(&file_size.to_le_bytes());
+    header[104..112].copy_from_slice(&trailing.to_le_bytes());
+    header
+}
+
+#[test]
+fn staged_image_len_covers_the_loadable_extent_not_the_file_size() {
+    let header = elf_with_load(0x1000, 0x2000, 0);
+    assert_eq!(staged_image_len(&header, 0x100_0000), Ok(0x3000));
+}
+
+#[test]
+fn staged_image_len_keeps_a_script_to_its_first_line() {
+    let header = b"#!/bin/sh -e\n";
+    assert_eq!(staged_image_len(header, 0x100_0000), Ok(SHEBANG_STAGE));
+}
+
+#[test]
+fn staged_image_len_rejects_an_extent_above_the_bound() {
+    let header = elf_with_load(0, MAX_FILE_IMAGE as u64 + 1, 0);
+    assert_eq!(
+        staged_image_len(&header, MAX_FILE_IMAGE as u64 + 1),
+        Err(SpawnError::TooLarge)
+    );
+}
+
 #[test]
 fn empty_args_use_the_path_as_argv_zero() {
     let (buffer, _, sp0) = build("/child", &[], &[], &[]);

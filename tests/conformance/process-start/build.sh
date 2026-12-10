@@ -37,6 +37,7 @@ cat > "$out/process_start.c" <<'PROCESS_START_C'
 // uvm_map.c uvm_mapent_forkcopy write-protects the parent). No donor code is copied.
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -251,8 +252,9 @@ static int row_parent_exit(void) {
     return ok ? 0 : 1;
 }
 
-// R04: same-PID exec after fork. The exec image receives the expected pid and verifies it.
+// R04: same-PID exec after fork. The exec image receives the expected pid and parent pid.
 static int row_fork_exec(void) {
+    pid_t parent = getpid();
     pid_t pid = fork();
     if (pid < 0) {
         printf("S714-R04 fork-exec fork=%d ok=0\n", errno);
@@ -260,8 +262,10 @@ static int row_fork_exec(void) {
     }
     if (pid == 0) {
         char expected[32];
+        char expected_parent[32];
         (void)snprintf(expected, sizeof(expected), "%d", (int)getpid());
-        char *argv[] = {(char *)SELF, (char *)"--exec-child", expected, NULL};
+        (void)snprintf(expected_parent, sizeof(expected_parent), "%d", (int)parent);
+        char *argv[] = {(char *)SELF, (char *)"--exec-child", expected, expected_parent, NULL};
         execv(SELF, argv);
         printf("S714 exec-child exec-failed errno=%d\n", errno);
         _exit(127);
@@ -270,8 +274,83 @@ static int row_fork_exec(void) {
     pid_t reaped = waitpid(pid, &status, 0);
     int child_exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     int ok = reaped == pid && child_exit == 0;
-    printf("S714-R04 fork-exec parent=%d child=%d status=%d ok=%d\n", (int)getpid(), (int)pid,
+    printf("S714-R04 fork-exec parent=%d child=%d status=%d ok=%d\n", (int)parent, (int)pid,
            child_exit, ok);
+    return ok ? 0 : 1;
+}
+
+// R08: execve of a `#!` script runs the interpreter with the script path and original argument.
+static int row_script_exec(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        printf("S714-R08 script-exec fork=%d ok=0\n", errno);
+        return 1;
+    }
+    if (pid == 0) {
+        char *argv[] = {(char *)"/bin/s714-script", (char *)"tail", NULL};
+        execv("/bin/s714-script", argv);
+        printf("S714 script-child exec-failed errno=%d\n", errno);
+        _exit(127);
+    }
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, 0);
+    int child_exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    int ok = reaped == pid && child_exit == 0;
+    printf("S714-R08 script-exec pid=%d status=%d ok=%d\n", (int)pid, child_exit, ok);
+    return ok ? 0 : 1;
+}
+
+// R09: an FD_CLOEXEC descriptor is gone at image replacement, before any new start code runs.
+static int row_cloexec(void) {
+    int fd = open(SELF, O_RDONLY);
+    if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+        printf("S714-R09 cloexec setup=%d ok=0\n", errno);
+        return 1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        printf("S714-R09 cloexec fork=%d ok=0\n", errno);
+        return 1;
+    }
+    if (pid == 0) {
+        char expected[32];
+        (void)snprintf(expected, sizeof(expected), "%d", fd);
+        char *argv[] = {(char *)SELF, (char *)"--cloexec-child", expected, NULL};
+        execv(SELF, argv);
+        _exit(127);
+    }
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, 0);
+    int child_exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    int ok = reaped == pid && child_exit == 0;
+    close(fd);
+    printf("S714-R09 cloexec pid=%d status=%d ok=%d\n", (int)pid, child_exit, ok);
+    return ok ? 0 : 1;
+}
+
+// R10: a signal blocked and pending before exec survives the image replacement.
+static int row_pending_signal(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        printf("S714-R10 pending-signal fork=%d ok=0\n", errno);
+        return 1;
+    }
+    if (pid == 0) {
+        sigset_t set;
+        if (signal(SIGUSR1, SIG_DFL) == SIG_ERR || sigemptyset(&set) != 0 ||
+            sigaddset(&set, SIGUSR1) != 0 || sigprocmask(SIG_BLOCK, &set, NULL) != 0 ||
+            raise(SIGUSR1) != 0) {
+            _exit(11);
+        }
+        char *argv[] = {(char *)SELF, (char *)"--pending-child", NULL};
+        execv(SELF, argv);
+        _exit(127);
+    }
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, 0);
+    int child_exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    int ok = reaped == pid && child_exit == 0;
+    printf("S714-R10 pending-signal pid=%d status=%d ok=%d\n", (int)pid, child_exit, ok);
     return ok ? 0 : 1;
 }
 
@@ -338,8 +417,10 @@ static int row_repeat(void) {
         }
         if (pid == 0) {
             char expected[32];
+            char expected_parent[32];
             (void)snprintf(expected, sizeof(expected), "%d", (int)getpid());
-            char *argv[] = {(char *)SELF, (char *)"--exec-child", expected, NULL};
+            (void)snprintf(expected_parent, sizeof(expected_parent), "%d", (int)getppid());
+            char *argv[] = {(char *)SELF, (char *)"--exec-child", expected, expected_parent, NULL};
             execv(SELF, argv);
             _exit(127);
         }
@@ -377,8 +458,43 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && strcmp(argv[1], "--exec-child") == 0) {
         int expected = argc > 2 ? atoi(argv[2]) : -1;
-        int ok = expected == (int)getpid();
-        printf("S714 exec-child pid=%d expect=%d ok=%d\n", (int)getpid(), expected, ok);
+        int expected_parent = argc > 3 ? atoi(argv[3]) : -1;
+        int ok = expected == (int)getpid() && expected_parent == (int)getppid();
+        printf("S714 exec-child pid=%d expect=%d ppid=%d parent=%d ok=%d\n", (int)getpid(),
+               expected, (int)getppid(), expected_parent, ok);
+        return ok ? 0 : 1;
+    }
+    if (argc > 1 && strcmp(argv[1], "--script-child") == 0) {
+        int path_ok = argc > 2 && strcmp(argv[2], "/bin/s714-script") == 0;
+        int arg_ok = argc > 3 && strcmp(argv[3], "tail") == 0;
+        int ok = path_ok && arg_ok;
+        printf("S714 script-child path=%s arg=%s ok=%d\n", argc > 2 ? argv[2] : "",
+               argc > 3 ? argv[3] : "", ok);
+        return ok ? 0 : 1;
+    }
+    if (argc > 1 && strcmp(argv[1], "--cloexec-child") == 0) {
+        int fd = argc > 2 ? atoi(argv[2]) : -1;
+        int present = fd >= 0 && fcntl(fd, F_GETFD) != -1;
+        int ok = fd >= 0 && !present && errno == EBADF;
+        printf("S714 cloexec-child fd=%d present=%d ok=%d\n", fd, present, ok);
+        return ok ? 0 : 1;
+    }
+    if (argc > 1 && strcmp(argv[1], "--pending-child") == 0) {
+        struct sigaction action;
+        memset(&action, 0, sizeof(action));
+        action.sa_handler = on_usr1;
+        sigset_t set;
+        usr1_seen = 0;
+        if (sigemptyset(&set) != 0 || sigaddset(&set, SIGUSR1) != 0 ||
+            sigaction(SIGUSR1, &action, NULL) != 0 ||
+            sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) {
+            return 12;
+        }
+        for (volatile long spin = 0; !usr1_seen && spin < 100000000; spin++) {
+            __asm__ volatile("" ::: "memory");
+        }
+        int ok = usr1_seen != 0;
+        printf("S714 pending-child seen=%d ok=%d\n", ok, ok);
         return ok ? 0 : 1;
     }
     int failures = 0;
@@ -389,6 +505,9 @@ int main(int argc, char **argv) {
     failures += row_fork_signal();
     failures += row_repeat();
     failures += row_failed_spawn();
+    failures += row_script_exec();
+    failures += row_cloexec();
+    failures += row_pending_signal();
     if (failures == 0) {
         printf("S714-PROCESS-START ok\n");
         return 0;
@@ -441,10 +560,13 @@ fi
     "$sysroot/usr/lib/crtn.o" -o "$out/process-start"
 
 cp "$out/process-start" "$stage/libc-test"
+cat > "$out/s714-script" <<'S714_SCRIPT'
+#!/bin/libc-test --script-child
+S714_SCRIPT
 : > "$stage/libc-child"
 : > "$stage/libplug.so"
-: > "$stage/libc.so.1"
-: > "$stage/ld-elf.so.1"
+cp "$root/build/$arch/libc.so.1" "$stage/libc.so.1"
+cp "$root/build/$arch/ld-elf.so.1" "$stage/ld-elf.so.1"
 sh "$root/tests/libc/target/shape-check.sh" "$stage/libc-test"
 
 cargo xtask initfs --arch "$arch" --profile libc-test >/dev/null
@@ -452,6 +574,7 @@ base=$root/build/$arch/initfs.img
 cargo build -q -p raven-b70-overlay
 "$root/target/debug/raven-b70-overlay" "$base" "$out/initfs.img" \
     "/bin/libc-test=$stage/libc-test:0755" \
+    "/bin/s714-script=$out/s714-script:0755" \
     "/etc/svcd.conf=$root/tests/conformance/process-start/svcd.conf:0644" \
     "/etc/services.d/libc-test.toml=$root/tests/conformance/process-start/libc-test.service.toml:0644"
 
