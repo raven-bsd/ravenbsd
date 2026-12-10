@@ -350,7 +350,12 @@ fn append_writes_use_the_vnode_eof() {
     // A status update delivered to the provider is honoured on the next write.
     open(&mut handler, 9, "/file", OpenFlags::WRITE);
     handler.opens.get_mut(9).expect("open 9").flags = append;
-    assert_eq!(handler.write(9, 0, b"d").expect("append after status update"), 1);
+    assert_eq!(
+        handler
+            .write(9, 0, b"d")
+            .expect("append after status update"),
+        1
+    );
     assert_eq!(handler.fs.data, b"hello\nabcd");
 
     // A positioned write keeps its explicit offset and never appends.

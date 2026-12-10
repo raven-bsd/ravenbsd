@@ -427,9 +427,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
         };
         let written = self.fs.write(ino, start, buffer)?;
         let open = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
-        let cursor = start
-            .checked_add(written as u64)
-            .ok_or(Errno::EFBIG)?;
+        let cursor = start.checked_add(written as u64).ok_or(Errno::EFBIG)?;
         open.set_cursor(cursor);
         Ok(written)
     }

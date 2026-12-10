@@ -1080,8 +1080,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         // current EOF before the write (FreeBSD `vn_write` reads the vnode size at write
         // time for `IO_APPEND`). A descriptor opened with `O_APPEND` already carries the
         // flag in the provider and ignores the cursor there; the seek is harmless for it.
-        let append = reference.status() & fcntl::O_APPEND as u32 != 0
-            && reference.kind() == OfdKind::File;
+        let append =
+            reference.status() & fcntl::O_APPEND as u32 != 0 && reference.kind() == OfdKind::File;
         if pipe && blocking && !buf.is_empty() {
             // The kernel pipe end is always non-blocking (see `pipe2`); a blocking descriptor
             // waits here for ring space and loops until every byte is accepted.
