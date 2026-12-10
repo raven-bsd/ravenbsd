@@ -116,39 +116,39 @@ struct NoPrioritySeam;
 
 impl Syscall for NoPrioritySeam {
     fn self_info(&self) -> Result<SelfInfo, i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn pid_info(&self, _pid: i32) -> Result<SelfInfo, i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn cred_info(&self) -> Result<CredInfo, i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn groups(&self, _out: &mut [u32]) -> Result<usize, i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn setcred_ex(&self, _request: &crate::ids::SetCred) -> Result<(), i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn setpgid(&self, _pid: i32, _pgid: i32) -> Result<(), i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn setsid(&self) -> Result<i32, i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn set_login(&self, _name: &[u8]) -> Result<(), i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 
     fn get_login(&self, _out: &mut [u8]) -> Result<usize, i32> {
-        Err(i32::from(ENOSYS))
+        Err(ENOSYS)
     }
 }
 

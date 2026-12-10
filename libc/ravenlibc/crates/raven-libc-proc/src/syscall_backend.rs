@@ -101,14 +101,14 @@ pub trait Syscall {
     /// A platform without a priority syscall returns `ENOSYS`; it must never report a value
     /// for a target it did not read.
     fn getpriority(&self, _which: u32, _who: i32) -> Result<i32, i32> {
-        Err(i32::from(crate::errors::ENOSYS))
+        Err(crate::errors::ENOSYS)
     }
     /// Write one target priority (`setpriority(which, who, nice)`).
     ///
     /// A platform without a priority syscall returns `ENOSYS`; it must never claim that a
     /// priority changed when the kernel was not asked.
     fn setpriority(&self, _which: u32, _who: i32, _nice: i32) -> Result<(), i32> {
-        Err(i32::from(crate::errors::ENOSYS))
+        Err(crate::errors::ENOSYS)
     }
 }
 
