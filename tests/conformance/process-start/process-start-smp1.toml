@@ -60,6 +60,9 @@ regex = '^S714 pending-child seen=1 ok=1$'
 regex = '^S714-R10 pending-signal pid=[0-9]+ status=0 ok=1$'
 
 [[expect]]
+regex = '^S714-R11 thread-exec parent=[0-9]+ child=[0-9]+ status=0 ok=1$'
+
+[[expect]]
 regex = '^S714-PROCESS-START ok$'
 
 [[expect]]

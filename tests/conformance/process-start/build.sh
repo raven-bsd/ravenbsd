@@ -38,6 +38,8 @@ cat > "$out/process_start.c" <<'PROCESS_START_C'
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -354,6 +356,69 @@ static int row_pending_signal(void) {
     return ok ? 0 : 1;
 }
 
+// R11: exec from a process with a live sibling thread. The sibling blocks on a pipe read; the
+// caller must replace the image instead of refusing with EBUSY, and the sibling must not survive
+// into the new image.
+static int sibling_pipe[2];
+static int sibling_started[2];
+
+static void *sibling_blocks_on_pipe(void *arg) {
+    (void)arg;
+    char token = 's';
+    if (write_full(sibling_started[1], &token, 1) != 0) {
+        return NULL;
+    }
+    char byte = 0;
+    (void)read_full(sibling_pipe[0], &byte, 1);
+    return NULL;
+}
+
+static int row_thread_exec(void) {
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid < 0) {
+        printf("S714-R11 thread-exec fork=%d ok=0\n", errno);
+        return 1;
+    }
+    if (pid == 0) {
+        if (pipe(sibling_pipe) != 0 || pipe(sibling_started) != 0) {
+            _exit(21);
+        }
+        if (fcntl(sibling_pipe[0], F_SETFD, FD_CLOEXEC) != 0 ||
+            fcntl(sibling_pipe[1], F_SETFD, FD_CLOEXEC) != 0 ||
+            fcntl(sibling_started[0], F_SETFD, FD_CLOEXEC) != 0 ||
+            fcntl(sibling_started[1], F_SETFD, FD_CLOEXEC) != 0) {
+            _exit(22);
+        }
+        pthread_t sibling;
+        int rc = pthread_create(&sibling, NULL, sibling_blocks_on_pipe, NULL);
+        if (rc != 0) {
+            printf("S714 thread-exec pthread=%d\n", rc);
+            _exit(23);
+        }
+        char token = 0;
+        if (read_full(sibling_started[0], &token, 1) != 0) {
+            _exit(24);
+        }
+        (void)sched_yield();
+        char expected[32];
+        char expected_parent[32];
+        (void)snprintf(expected, sizeof(expected), "%d", (int)getpid());
+        (void)snprintf(expected_parent, sizeof(expected_parent), "%d", (int)parent);
+        char *argv[] = {(char *)SELF, (char *)"--exec-child", expected, expected_parent, NULL};
+        execv(SELF, argv);
+        printf("S714 thread-exec exec-failed errno=%d\n", errno);
+        _exit(127);
+    }
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, 0);
+    int child_exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    int ok = reaped == pid && child_exit == 0;
+    printf("S714-R11 thread-exec parent=%d child=%d status=%d ok=%d\n", (int)parent, (int)pid,
+           child_exit, ok);
+    return ok ? 0 : 1;
+}
+
 // R05: a caught signal delivered to the fork child resumes through the kernel sigcode page, then
 // the child still sees its own saved frame.
 static int row_fork_signal(void) {
@@ -508,6 +573,7 @@ int main(int argc, char **argv) {
     failures += row_script_exec();
     failures += row_cloexec();
     failures += row_pending_signal();
+    failures += row_thread_exec();
     if (failures == 0) {
         printf("S714-PROCESS-START ok\n");
         return 0;
