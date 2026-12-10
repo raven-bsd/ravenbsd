@@ -487,3 +487,36 @@ fn a_truncated_elf_header_is_an_error() {
         Err(LoadError::Elf(_))
     ));
 }
+
+#[test]
+fn a_running_initialiser_is_not_published_to_another_thread() {
+    let (mut loader, id) = loader_with_object(SEARCH_TEXT, b"/present/ref.so", None);
+    assert_eq!(loader.init_action(id, 0x1000), InitAction::Run);
+    assert_eq!(
+        loader.init_action(id, 0x1000),
+        InitAction::Reentered,
+        "the owning thread's recursive dlopen must return the handle without waiting"
+    );
+    assert_eq!(
+        loader.init_action(id, 0x2000),
+        InitAction::Wait,
+        "another thread must wait for the constructor to finish"
+    );
+    loader.finish_init(id);
+    assert_eq!(loader.init_action(id, 0x2000), InitAction::Done);
+}
+
+#[test]
+fn a_completed_initialiser_is_not_run_again() {
+    let (mut loader, id) = loader_with_object(SEARCH_TEXT, b"/present/ref.so", None);
+    assert_eq!(loader.init_action(id, 0x1000), InitAction::Run);
+    loader.finish_init(id);
+    assert_eq!(loader.init_action(id, 0x2000), InitAction::Done);
+    assert_eq!(loader.init_action(id, 0x1000), InitAction::Done);
+}
+
+#[test]
+fn an_unloaded_slot_has_no_initialiser() {
+    let (mut loader, _) = loader_with_object(SEARCH_TEXT, b"/present/ref.so", None);
+    assert_eq!(loader.init_action(ObjId(60), 0x1000), InitAction::NotLoaded);
+}

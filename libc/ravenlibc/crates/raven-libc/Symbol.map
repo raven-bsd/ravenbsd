@@ -2094,4 +2094,5 @@ RAVENprivate_1.0 {
 		__raven_va_ulimit;
 		# --- K600-TLS-DSO loader resolver hook ---
 		__raven_tls_set_get_addr;
+		__rl_ld_set_startup_init;
 };

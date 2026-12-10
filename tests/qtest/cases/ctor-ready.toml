@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S988/LC-18: a startup dependency constructor runs after the main thread, inherited fd map and
+# spawn signal state are installed, and a dlopen of an object whose constructor is still running
+# in another thread never publishes the half-initialised handle. The fixture stages a dynamic
+# parent, a dynamic child with a dependency DSO, and a slow-constructor DSO, then checks both
+# the startup state and the two-thread publication race.
+
+name = "ctor-ready"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/cases/ctor-ready/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^ctor-runner: staged$'
+unordered = true
+
+[[expect]]
+regex = '^ctor-main: start$'
+unordered = true
+
+[[expect]]
+regex = '^ctor: startup state=15$'
+unordered = true
+
+[[expect]]
+regex = '^ctor-child: state=15$'
+unordered = true
+
+[[expect]]
+regex = '^ctor-main: child exit=0$'
+unordered = true
+
+[[expect]]
+regex = '^ctor-main: race ready=1$'
+unordered = true
+
+[[expect]]
+regex = '^ctor-main: done$'
+unordered = true
+
+[[expect]]
+regex = '^ctor-runner: child exit=0$'
+unordered = true
+
+[[expect]]
+regex = '^ctor-runner: ok$'
+unordered = true
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|page fault|ctor: .*fail|ctor-main: .*fail'
