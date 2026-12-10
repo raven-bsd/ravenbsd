@@ -561,6 +561,14 @@ impl UserAddressSpace {
         self.vmas
             .insert(vaddr, len, prot, Backing::Anonymous)
             .map_err(vma_errno)?;
+        if prot == 0 {
+            // A `PROT_NONE` anonymous range is a reservation: no frame is committed until a
+            // `PROTECT` makes it accessible and the first access takes the zero-fill fault
+            // (NetBSD `uvm_fault.c::uvmfault_anonget`). The pthread stack reservation and its
+            // guard use this shape.
+            self.bump_generation();
+            return Ok(());
+        }
         let pages = pages_in(len)?;
         let flags = leaf_flags(prot, prot & (prot::WRITE as u8) != 0);
         let trace = trace_s915();
@@ -580,31 +588,6 @@ impl UserAddressSpace {
                     failure = Some(Errno::EINVAL);
                     break;
                 };
-                if prot == 0 {
-                    // A `PROT_NONE` reservation seeds a user-owned leaf and is narrowed to a
-                    // supervisor leaf afterwards, which is two publishes per page and cannot use
-                    // the fresh batch. The stack-guard reservations keep this path.
-                    let Some(physical) = frame::alloc_zeroed_frame() else {
-                        failure = Some(Errno::ENOMEM);
-                        break;
-                    };
-                    allocated = allocated.saturating_add(1);
-                    alloc_batches = alloc_batches.saturating_add(1);
-                    match map_user_page(&mut mapper, virt, PhysAddr(physical.0), prot, flags) {
-                        Ok(()) => {
-                            mapped = mapped.saturating_add(1);
-                            leaf_batches = leaf_batches.saturating_add(1);
-                        }
-                        Err(error) => {
-                            if frame::free_frame(physical).is_ok() {
-                                freed = freed.saturating_add(1);
-                            }
-                            failure = Some(map_errno(error));
-                            break;
-                        }
-                    }
-                    continue;
-                }
                 let Ok(count) = usize::try_from(remaining.min(ANON_BATCH_PAGES as u64)) else {
                     failure = Some(Errno::ENOMEM);
                     break;
@@ -1170,10 +1153,14 @@ impl UserAddressSpace {
                 }
                 let Some((physical, pte_flags, _)) = parent_mapper.translate(virt) else {
                     // A pager-backed page that was never faulted has no PTE. Its object mapping
-                    // is copied below, so the child faults it in through the pager path.
-                    if objects
-                        .iter()
-                        .any(|mapping| mapping.contains(address) && mapping.object.is_paged())
+                    // is copied below, so the child faults it in through the pager path. An
+                    // unbacked anonymous page stays absent in the child and zero-fills on its
+                    // own first fault (`uvmfault_anonget`), so untouched stack pages are never
+                    // shared or committed by fork.
+                    if vma.backing() == Backing::Anonymous
+                        || objects
+                            .iter()
+                            .any(|mapping| mapping.contains(address) && mapping.object.is_paged())
                     {
                         page = page.saturating_add(1);
                         continue;
@@ -1492,19 +1479,25 @@ impl UserAddressSpace {
                 };
                 if mapper.translate(virt).is_none() {
                     // A pager-backed page that was never faulted has no PTE yet; it is still
-                    // part of the VMA and must be dropped with the range (C18).
+                    // part of the VMA and must be dropped with the range (C18). An unbacked
+                    // anonymous reservation is likewise part of the VMA with no page to free.
                     let pager_page = self
                         .objects
                         .iter()
                         .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    if !pager_page {
+                    let reservation = self
+                        .vmas
+                        .find(virt.data())
+                        .is_some_and(|vma| vma.backing() == Backing::Anonymous);
+                    if !pager_page && !reservation {
                         return Err(Errno::EINVAL);
                     }
                 }
                 page = page.saturating_add(1);
             }
             // Second pass: recompute the ownership of each present page and unmap it. Absent
-            // pages were proved pager-backed above, so they are skipped.
+            // pages were proved pager-backed or anonymous reservations above, so they are
+            // skipped.
             page = 0;
             while page < pages {
                 let Some(virt) =
@@ -1644,14 +1637,15 @@ impl UserAddressSpace {
                         .objects
                         .iter()
                         .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    if !pager_page {
+                    if !pager_page && vma.backing() != Backing::Anonymous {
                         return Err(Errno::ENOMEM);
                     }
                 }
                 page = page.saturating_add(1);
             }
-            // Second pass: apply one page at a time. Absent pager pages were proved above and are
-            // skipped; the VMA tree is changed after the page-table walk succeeds.
+            // Second pass: apply one page at a time. Absent pager pages and anonymous
+            // reservations were proved above and are skipped; the VMA tree is changed after the
+            // page-table walk succeeds.
             let mut page = 0u64;
             while page < pages {
                 let Some(virt) =
@@ -1802,18 +1796,41 @@ impl UserAddressSpace {
                 }
             }
         }
+        let page = cr2 & !(PAGE_SIZE - 1);
+        let virt = VirtAddr::new(page).ok_or(FaultError::Errno(Errno::EFAULT))?;
+        let leaf = {
+            let mut probe = self.aspace.mapper().map_err(map_errno)?;
+            probe.translate(virt)
+        };
+        let Some((physical, leaf, _)) = leaf else {
+            // A non-resident page of an unbacked anonymous VMA takes the zero-fill fault:
+            // NetBSD `sys/uvm/uvm_fault.c::uvmfault_anonget`. A read needs READ, a write needs
+            // WRITE, and a zero-protection guard stays inaccessible.
+            if vma.backing() != Backing::Anonymous
+                || self.objects.iter().any(|mapping| mapping.contains(cr2))
+            {
+                return Err(FaultError::Errno(Errno::EFAULT));
+            }
+            if (write && !writable_vma) || (!write && vma.prot() & (prot::READ as u8) == 0) {
+                return Err(FaultError::Errno(Errno::EFAULT));
+            }
+            let Some(new_frame) = frame::alloc_zeroed_frame() else {
+                return Err(FaultError::Errno(Errno::ENOMEM));
+            };
+            let flags = leaf_flags(vma.prot(), writable_vma);
+            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+            if let Err(error) =
+                map_user_page(&mut mapper, virt, PhysAddr(new_frame.0), vma.prot(), flags)
+            {
+                let _ = frame::free_frame(new_frame);
+                return Err(FaultError::Errno(map_errno(error)));
+            }
+            self.bump_generation();
+            return Ok((Some((page, PAGE_SIZE)), true));
+        };
         if !writable_vma {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
-        let page = cr2 & !(PAGE_SIZE - 1);
-        let virt = VirtAddr::new(page).ok_or(FaultError::Errno(Errno::EFAULT))?;
-        let (physical, leaf) = {
-            let mut probe = self.aspace.mapper().map_err(map_errno)?;
-            let Some((physical, flags, _)) = probe.translate(virt) else {
-                return Err(FaultError::Errno(Errno::EFAULT));
-            };
-            (physical, flags)
-        };
         if leaf.is_writable() {
             // The leaf already grants this access, so the fault cannot be a permission
             // violation: this CPU holds a translation the page table no longer describes.
