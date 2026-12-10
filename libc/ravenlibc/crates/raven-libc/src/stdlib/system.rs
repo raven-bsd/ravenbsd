@@ -3,10 +3,11 @@
 //!
 //! `system(3)`: the C41/C53 spawn-first protocol (A-stdlib-11) over the shell's process backend.
 //!
-//! `None` returns 1 without touching anything. The signal steps of the protocol are inert
-//! because the C58 signal crate is not on this branch (there is no handler to block, ignore or
-//! restore); the spawn and wait halves are real. Until `procd` exists the backend reports
-//! `ENOSYS`, which the function returns as `-1` with `errno = ENOSYS` (RD-20).
+//! `None` returns 1 without touching anything. The caller's descriptor table and signal state
+//! are the launch state: the protocol blocks `SIGCHLD|SIGINT|SIGQUIT`, spawns the shell with the
+//! caller's pre-block mask and ignored set, ignores `SIGINT`/`SIGQUIT` while waiting, and
+//! restores the mask and dispositions on every return. A backend failure is returned as `-1`
+//! with its real `errno`.
 
 use alloc::vec::Vec;
 
