@@ -121,6 +121,39 @@ fn resolver_table_has_at_least_eighty_cases() {
 }
 
 #[test]
+fn dotdot_is_not_collapsed_before_filesystem_resolution() {
+    use raven_abi::errno::Errno;
+    use raven_libc_abi::fcntl;
+
+    use crate::Platform;
+    use crate::backend::FakeSys;
+
+    // `missing/../present/file` must reach the filesystem with `missing` still pending, so the
+    // lookup fails on the missing component. Collapsing `..` first erases it and opens
+    // `/work/present/file`.
+    let fake = FakeSys::new();
+    fake.dir(b"/work");
+    fake.dir(b"/work/present");
+    fake.file(b"/work/present/file", b"x");
+    let platform = Platform::new(fake);
+    platform.set_cwd(b"/work");
+    assert_eq!(
+        platform.open(b"missing/../present/file", fcntl::O_RDONLY as u32, 0),
+        Err(Errno::ENOENT),
+        "the resolver erased `missing` before the filesystem could check it"
+    );
+    assert_eq!(
+        platform.openat(
+            fcntl::AT_FDCWD,
+            b"missing/../present/file",
+            fcntl::O_RDONLY as u32,
+            0
+        ),
+        Err(Errno::ENOENT)
+    );
+}
+
+#[test]
 fn empty_path_is_enoent() {
     assert_eq!(
         resolve(b"/tmp", b"", false, &DEFAULT_LIMITS).unwrap_err(),
