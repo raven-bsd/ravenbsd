@@ -25,3 +25,7 @@ pub unsafe extern "C" fn msgsnd(
     }
     fail(sysv::unsupported())
 }
+
+#[cfg(test)]
+#[path = "msgsnd_ut.rs"]
+mod tests;

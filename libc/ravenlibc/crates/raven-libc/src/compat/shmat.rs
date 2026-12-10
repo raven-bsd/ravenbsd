@@ -22,3 +22,7 @@ pub unsafe extern "C" fn shmat(
     let _ = fail(sysv::unsupported());
     usize::MAX as *mut c_void
 }
+
+#[cfg(test)]
+#[path = "shmat_ut.rs"]
+mod tests;
