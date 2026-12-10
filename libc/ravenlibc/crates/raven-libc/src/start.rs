@@ -469,6 +469,35 @@ pub unsafe extern "C" fn __raven_libc_start(
     unsafe { stage2(stack.argc, stack.argv, stack.envp, rtld_fini, entry) }
 }
 
+/// The loader-installed dependency initialiser (0 for a static executable).
+static RTLD_STARTUP_INIT: AtomicUsize = AtomicUsize::new(0);
+
+/// Install the loader's dependency-first initialiser callback.
+///
+/// The loader calls this before the program entry. `__raven_libc_start` runs the callback
+/// after the main thread, the inherited descriptor map and the spawn signal state are
+/// installed, so a dependency constructor sees the runtime it was linked against. FreeBSD
+/// `objlist_call_init` runs from rtld because rtld owns the initial TCB there; Raven's libc
+/// owns those child facts, so the pass is deferred to this point.
+#[unsafe(no_mangle)]
+pub extern "C" fn __rl_ld_set_startup_init(run: extern "C" fn()) {
+    RTLD_STARTUP_INIT.store(run as usize, Ordering::Release);
+}
+
+/// Run the loader's dependency-first initialiser pass once the child state is ready.
+fn run_loader_startup_inits() {
+    // The loader resolves this hook by name; keep the definition in the shared image even
+    // though libc itself never calls it directly.
+    core::hint::black_box(__rl_ld_set_startup_init as *const ());
+    let entry = RTLD_STARTUP_INIT.load(Ordering::Acquire);
+    if entry == 0 {
+        return;
+    }
+    // SAFETY: the loader stored a no-argument C function it owns for the process lifetime.
+    let run: extern "C" fn() = unsafe { core::mem::transmute(entry) };
+    run();
+}
+
 /// Install every strong hook of the shell, then the optional float plug-in.
 ///
 /// `__raven_libc_start` calls this once before the constructors. Programs that bring their own
@@ -935,6 +964,9 @@ unsafe fn run_constructor_arrays(argc: usize, argv: *const *const u8, envp: *con
     unsafe {
         run_array(preinit_start, preinit_end, argc, argv, envp);
     }
+    // FreeBSD `preinit_main` runs before `objlist_call_init`; the loader's dependency-first
+    // pass follows the executable's pre-initialisers and precedes `_init`/`.init_array`.
+    run_loader_startup_inits();
     // SAFETY: the assembly helper reads the weak `_init` address without the optimiser's
     // non-null assumption; a zero result means the toolchain emitted no legacy constructor.
     if unsafe { __rl_init_hook() } != 0 {

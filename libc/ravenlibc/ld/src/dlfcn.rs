@@ -279,11 +279,16 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
                 self.scope.global.push(id);
             }
             self.add_dl_open_dag(id);
+            // FreeBSD `dlopen_object`: an already loaded object that never ran its initialisers
+            // (for example one loaded as a dependency while startup initialisation was deferred)
+            // gets the dependency-first init list on this open.
+            let init = if self.object(id).is_some_and(|object| !object.init_done) {
+                self.dlopen_init_order(id)
+            } else {
+                [None; MAX_OBJECTS]
+            };
             self.error.clear();
-            return Ok(DlopenOutcome {
-                id,
-                init: [None; MAX_OBJECTS],
-            });
+            return Ok(DlopenOutcome { id, init });
         }
         if flags & RTLD_NOLOAD != 0 {
             self.error.set(format_args!("dlopen: object not loaded"));

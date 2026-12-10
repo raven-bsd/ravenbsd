@@ -38,6 +38,8 @@ unsafe impl Sync for LoaderCell {}
 static CELL: LoaderCell = LoaderCell(UnsafeCell::new(MaybeUninit::uninit()));
 static READY: AtomicBool = AtomicBool::new(false);
 static LOADER_LOCK: AtomicBool = AtomicBool::new(false);
+/// Guards the one-time startup initialiser pass owned by libc's start path.
+static STARTUP_INIT_STARTED: AtomicBool = AtomicBool::new(false);
 /// The libc `malloc` entry resolved after relocation; the per-thread `dlerror` slot uses it.
 static DLERROR_MALLOC: AtomicUsize = AtomicUsize::new(0);
 /// The libc `free` entry used by the thread-exit slot destructor.
@@ -257,37 +259,51 @@ fn call_app(address: u64) {
     function();
 }
 
-/// Run an object's initialisers outside the loader lock, holding the object meanwhile.
+/// Run one object's initialisers unless another thread already owns the run, and never return
+/// while a concurrent initialiser is still in progress.
 ///
-/// The lock is held on entry and on exit; [`call_without_lock`] is the FreeBSD
-/// `lock_release`/`wlock_acquire` pair around each application call.
-fn run_init_callback(id: ObjId) {
+/// The loader lock is dropped around every application call (FreeBSD
+/// `objlist_call_init`/`lock_release`). The per-object state distinguishes a recursive
+/// `dlopen` from a concurrent one: the owner re-enters without waiting, another thread waits
+/// because the handle would otherwise expose a half-initialised object.
+fn ensure_init(id: ObjId, thread: usize) {
     if !READY.load(Ordering::Acquire) {
         return;
     }
-    LOADER_SPIN.acquire();
-    let prepared = {
-        let loader = loader();
-        if loader.object(id).is_none() {
-            None
-        } else {
-            let calls = loader.init_calls(id);
-            // FreeBSD `objlist_call_init` marks `init_done` before the call so a recursive
-            // `dlopen` cannot run the initialisers twice.
-            loader.mark_init_done(id);
-            loader.hold_object(id);
-            Some(calls)
+    loop {
+        let Some((action, calls)) = with_loader(|loader| {
+            let action = loader.init_action(id, thread);
+            let calls = if action == crate::loadobj::InitAction::Run {
+                let calls = loader.init_calls(id);
+                // FreeBSD `objlist_call_init` marks `init_done` before the call so a recursive
+                // `dlopen` cannot run the initialisers twice.
+                loader.mark_init_done(id);
+                loader.hold_object(id);
+                Some(calls)
+            } else {
+                None
+            };
+            (action, calls)
+        }) else {
+            return;
+        };
+        match action {
+            crate::loadobj::InitAction::Run => {
+                for address in calls.into_iter().flatten() {
+                    call_app(address);
+                }
+                with_loader(|loader| {
+                    loader.finish_init(id);
+                    loader.unhold_object(id);
+                });
+                return;
+            }
+            crate::loadobj::InitAction::Wait => core::hint::spin_loop(),
+            crate::loadobj::InitAction::Reentered
+            | crate::loadobj::InitAction::Done
+            | crate::loadobj::InitAction::NotLoaded => return,
         }
-    };
-    let Some(calls) = prepared else {
-        LOADER_SPIN.release();
-        return;
-    };
-    for address in calls {
-        call_without_lock(&LOADER_SPIN, || call_app(address));
     }
-    loader().unhold_object(id);
-    LOADER_SPIN.release();
 }
 
 #[inline(never)]
@@ -501,20 +517,60 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
         seen: dlerror_seen,
     });
     record_tls_modules(loader);
-    // Dependency-first constructors run before the program entry; the main program's own
-    // constructors are the libc start path's job.
-    let order = loader.initial_order();
-    for id in order.into_iter().flatten() {
-        if Some(id) == loader.scope.rtld || id == loader.scope.main {
-            continue;
-        }
-        let _ = loader.run_init(id);
-    }
-    // A bare TCB so `%fs:0` is valid before libc's start path runs; the libc initialiser
-    // overwrites it with the real TCB when it succeeds.
+    // A bare TCB so `%fs:0` is valid before the loader queries libc for the startup hook and
+    // before libc's start path runs; the libc initialiser overwrites it with the real TCB.
     init_bootstrap_tls();
+    // FreeBSD `objlist_call_init` runs the dependency-first list from rtld because rtld owns
+    // the initial TCB there. Raven's libc start owns the main thread, the inherited fd map and
+    // the spawn signal state, so the loader installs the pass into that path instead; libc
+    // calls `__rl_ld_run_startup_init` once those are ready.
+    if !install_startup_init(loader) {
+        fail(b"ld-elf.so.1: cannot install the startup initialiser hook\n");
+    }
     // SAFETY: `sp` is the untouched C8 stack and `entry` is `AT_ENTRY` from the kernel.
     unsafe { crate::raw::arch::entry::enter(sp, aux.entry, 0) }
+}
+
+/// Install the dependency-first initialiser callback into libc's start path.
+fn install_startup_init(loader: &mut TargetLoader) -> bool {
+    let Some(address) = loader.dlsym(None, b"__rl_ld_set_startup_init", 0) else {
+        return false;
+    };
+    if address == 0 {
+        return false;
+    }
+    // SAFETY: libc exports `void __rl_ld_set_startup_init(void (*)(void))`; the address came
+    // from the relocated libc symbol table and the callback is a loader-owned C function.
+    let install: extern "C" fn(extern "C" fn()) = unsafe { core::mem::transmute(address) };
+    install(__rl_ld_run_startup_init);
+    true
+}
+
+/// Run the initial objects' dependency-first constructors from libc's start path.
+///
+/// The loader calls this once, after `__raven_libc_start` installed the main thread, recorded
+/// the inherited fd map and applied the spawn signal state. The main program's own arrays stay
+/// with libc start; only dependencies and preloaded objects are run here.
+#[unsafe(no_mangle)]
+pub extern "C" fn __rl_ld_run_startup_init() {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    if STARTUP_INIT_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let thread = thread_pointer();
+    let Some(order) = with_loader(|loader| loader.initial_order()) else {
+        return;
+    };
+    for id in order.into_iter().flatten() {
+        let skip = with_loader(|loader| Some(id) == loader.scope.rtld || id == loader.scope.main)
+            .unwrap_or(true);
+        if skip {
+            continue;
+        }
+        ensure_init(id, thread);
+    }
 }
 
 /// One dynamic TLS module template (`dlopen`ed objects are allocated lazily).
@@ -1002,10 +1058,19 @@ pub extern "C" fn dlopen(name: *const u8, flags: i32) -> *mut u8 {
     match outcome {
         Some(Ok(outcome)) => {
             with_loader(|loader| record_tls_modules(loader));
+            let thread = thread_pointer();
             // FreeBSD `dlopen_object` builds the init list under the lock and
             // `objlist_call_init` runs it with the lock released.
             for id in outcome.init.into_iter().flatten() {
-                run_init_callback(id);
+                ensure_init(id, thread);
+            }
+            // An already-loaded object can be inside another thread's initialiser. Its handle
+            // must not be published before that initialiser completes; the owning thread's
+            // recursive open returns without waiting (`Reentered`). The main object's arrays
+            // belong to libc start, so `dlopen(NULL)` never runs them here.
+            let main = with_loader(|loader| loader.scope.main == outcome.id).unwrap_or(false);
+            if !main {
+                ensure_init(outcome.id, thread);
             }
             encode_handle(outcome.id)
         }

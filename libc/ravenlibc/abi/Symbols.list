@@ -1998,3 +1998,4 @@ __rl_stdio_exit_impl
 __rl_tz_load_impl
 errno_location
 __raven_tls_set_get_addr
+__rl_ld_set_startup_init
