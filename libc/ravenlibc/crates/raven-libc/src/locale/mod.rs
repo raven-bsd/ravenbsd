@@ -14,6 +14,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_void};
+use core::ops::{Deref, DerefMut};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -239,13 +240,14 @@ struct SyncCell<T>(UnsafeCell<T>);
 // per-thread locale selection itself lives in the thread control block, not here.
 unsafe impl<T> Sync for SyncCell<T> {}
 
-/// Copy `bytes` into the shell's one-C-string return buffer and return its pointer.
+/// Copy `bytes` into the shell's C-string return buffer for the domain setters.
 ///
-/// `gettext` and the domain setters return strings the caller must not free; C allows the next
-/// call to overwrite them. A single process buffer is therefore the exact lifetime model. The
-/// locale crate returns slices without a terminator, so the copy adds it.
+/// `textdomain` and the domain setters return strings the caller must not free; C allows the
+/// next domain call to overwrite them. Translation results do not use this buffer: they point
+/// into the catalog data that owns them, as NetBSD `dcngettext` does. The locale crate returns
+/// slices without a terminator, so the copy adds it.
 fn c_string(bytes: &[u8]) -> *mut c_char {
-    // SAFETY: the shell is single-threaded until C57; the buffer is only written here.
+    // SAFETY: callers hold the gettext lock for the duration of the copy.
     let buffer = unsafe { &mut *RETURN_BUF.0.get() };
     buffer.clear();
     buffer.extend_from_slice(bytes);
@@ -677,25 +679,64 @@ impl raven_libc_locale::gettext::FileSource for ShellFiles {
     }
 }
 
-struct GettextCell(UnsafeCell<Option<Gettext>>);
-
-// SAFETY: the shell is single-threaded until C57; the cell is only borrowed for one call.
-unsafe impl Sync for GettextCell {}
-
-static GETTEXT: GettextCell = GettextCell(UnsafeCell::new(None));
-
-fn gettext_state() -> &'static mut Gettext {
-    // SAFETY: single-threaded access as above; the Option is initialised once.
-    let slot = unsafe { &mut *GETTEXT.0.get() };
-    if slot.is_none() {
-        *slot = Some(Gettext::new());
-    }
-    slot.as_mut().unwrap_or_else(|| unreachable_gettext())
+/// The synchronized process gettext state.
+struct GettextCell {
+    lock: AtomicBool,
+    state: UnsafeCell<Option<Gettext>>,
 }
 
-fn unreachable_gettext() -> &'static mut Gettext {
-    // SAFETY: `gettext_state` just wrote Some; this branch is unreachable.
-    unsafe { core::hint::unreachable_unchecked() }
+// SAFETY: the spin word serialises every access to the state.
+unsafe impl Sync for GettextCell {}
+
+impl GettextCell {
+    const fn new() -> Self {
+        Self {
+            lock: AtomicBool::new(false),
+            state: UnsafeCell::new(None),
+        }
+    }
+
+    fn acquire(&self) -> GettextGuard<'_> {
+        while self.lock.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        // SAFETY: the spin word gives exclusive access for the guard's lifetime.
+        let slot = unsafe { &mut *self.state.get() };
+        let state = slot.get_or_insert_with(Gettext::new);
+        GettextGuard { owner: self, state }
+    }
+}
+
+/// Exclusive access to the process gettext state.
+struct GettextGuard<'a> {
+    owner: &'a GettextCell,
+    state: &'a mut Gettext,
+}
+
+impl Deref for GettextGuard<'_> {
+    type Target = Gettext;
+
+    fn deref(&self) -> &Self::Target {
+        self.state
+    }
+}
+
+impl DerefMut for GettextGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.state
+    }
+}
+
+impl Drop for GettextGuard<'_> {
+    fn drop(&mut self) {
+        self.owner.lock.store(false, Ordering::Release);
+    }
+}
+
+static GETTEXT: GettextCell = GettextCell::new();
+
+fn gettext_state() -> GettextGuard<'static> {
+    GETTEXT.acquire()
 }
 
 #[cfg(target_os = "none")]
@@ -799,18 +840,23 @@ pub(crate) unsafe extern "C" fn dcngettext_impl(
 
 unsafe fn translate(domain: Option<&[u8]>, msgid1: &[u8], msgid2: &[u8], n: u64) -> *mut c_char {
     let loc = current_locale();
-    let result = gettext_state().dcngettext(
-        &ShellFiles,
-        &EmptyEnv,
-        domain,
-        msgid1,
-        msgid2,
-        n,
-        LC_MESSAGES as usize,
-        &loc,
-        current_table(),
-    );
-    c_string(result)
+    // The locale crate returns either the caller's msgid (already NUL terminated) or a slice of
+    // the catalog data it retains. Both keep their bytes after the lock is released, matching the
+    // NetBSD dcngettext result-ownership contract.
+    let pointer = gettext_state()
+        .dcngettext(
+            &ShellFiles,
+            &EmptyEnv,
+            domain,
+            msgid1,
+            msgid2,
+            n,
+            LC_MESSAGES as usize,
+            &loc,
+            current_table(),
+        )
+        .as_ptr();
+    pointer.cast_mut().cast::<c_char>()
 }
 
 unsafe fn translate_pair(
@@ -841,9 +887,11 @@ pub(crate) unsafe extern "C" fn textdomain_impl(domain: *const c_char) -> *mut c
         // SAFETY: the string is NUL terminated.
         Some(unsafe { crate::ffi::cstr::slice(domain) })
     };
-    gettext_state()
-        .textdomain(value)
-        .map_or(ptr::null_mut(), c_string)
+    let mut state = gettext_state();
+    let value = state.textdomain(value).map(<[u8]>::to_vec);
+    let result = value.as_deref().map_or(ptr::null_mut(), c_string);
+    drop(state);
+    result
 }
 
 /// `bindtextdomain`.
@@ -865,9 +913,11 @@ pub(crate) unsafe extern "C" fn bindtextdomain_impl(
         // SAFETY: the directory is NUL terminated.
         Some(unsafe { crate::ffi::cstr::slice(dir) })
     };
-    gettext_state()
-        .bindtextdomain(domain, dir)
-        .map_or(ptr::null_mut(), c_string)
+    let mut state = gettext_state();
+    let value = state.bindtextdomain(domain, dir).map(<[u8]>::to_vec);
+    let result = value.as_deref().map_or(ptr::null_mut(), c_string);
+    drop(state);
+    result
 }
 
 /// `bind_textdomain_codeset`.
@@ -885,9 +935,13 @@ pub(crate) unsafe extern "C" fn bind_textdomain_codeset_impl(
     let domain = unsafe { crate::ffi::cstr::slice(domain) };
     // SAFETY: as above.
     let codeset = unsafe { crate::ffi::cstr::slice(codeset) };
-    gettext_state()
+    let mut state = gettext_state();
+    let value = state
         .bind_textdomain_codeset(domain, Some(codeset))
-        .map_or(ptr::null_mut(), c_string)
+        .map(<[u8]>::to_vec);
+    let result = value.as_deref().map_or(ptr::null_mut(), c_string);
+    drop(state);
+    result
 }
 
 /// Keep the locale name helper reachable for the `catopen` binding.
@@ -973,3 +1027,7 @@ mod umaxabs;
 #[cfg(test)]
 #[path = "locale_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gettext_ut.rs"]
+mod gettext_stable;
