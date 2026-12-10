@@ -68,13 +68,23 @@ fn posix_fallocate_on_a_pipe_is_espipe() {
     assert_eq!(platform.posix_fallocate(reader, 0, 4), Err(Errno::ESPIPE));
 }
 
+/// One write or control call observed on the recording backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    Write(Handle),
+    Pwrite(Handle),
+    Call(Handle, u16),
+}
+
 /// A backend that records every server request and answers the reserve/truncate operations
 /// from a controllable status. `fstat` can report a stale, smaller size to model a concurrent
 /// extension between libc's old stat and truncate calls.
 struct Recorded {
     inner: FakeSys,
     calls: RefCell<Vec<Vec<u8>>>,
+    events: RefCell<Vec<Event>>,
     reserve_status: i32,
+    sync_status: i32,
     reported_size: Option<u64>,
 }
 
@@ -86,7 +96,9 @@ impl Recorded {
         Self {
             inner,
             calls: RefCell::new(Vec::new()),
+            events: RefCell::new(Vec::new()),
             reserve_status: 0,
+            sync_status: 0,
             reported_size: None,
         }
     }
@@ -103,6 +115,10 @@ impl Recorded {
             .rev()
             .find(|request| wire_op(request) == OP_FALLOCATE)
             .map(|request| wire_range(request))
+    }
+
+    fn events(&self) -> Vec<Event> {
+        self.events.borrow().clone()
     }
 }
 
@@ -152,8 +168,14 @@ impl SysBackend for Recorded {
         Err(Errno::ENOSYS)
     }
 
-    fn write(&self, _handle: Handle, _buf: &[u8]) -> Result<usize, Errno> {
-        Err(Errno::ENOSYS)
+    fn write(&self, handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
+        self.events.borrow_mut().push(Event::Write(handle));
+        self.inner.write(handle, buf)
+    }
+
+    fn pwrite(&self, handle: Handle, buf: &[u8], offset: u64) -> Result<usize, Errno> {
+        self.events.borrow_mut().push(Event::Pwrite(handle));
+        self.inner.pwrite(handle, buf, offset)
     }
 
     fn close(&self, handle: Handle) -> Result<(), Errno> {
@@ -176,12 +198,14 @@ impl SysBackend for Recorded {
         }
     }
 
-    fn call(&self, _handle: Handle, req: &[u8], resp: &mut [u8]) -> Result<usize, Errno> {
+    fn call(&self, handle: Handle, req: &[u8], resp: &mut [u8]) -> Result<usize, Errno> {
         self.calls.borrow_mut().push(req.to_vec());
         let op = wire_op(req);
+        self.events.borrow_mut().push(Event::Call(handle, op));
         let status = match op {
             OP_FALLOCATE => self.reserve_status,
             raven_proto_fs::OP_TRUNCATE => self.reserve_status,
+            raven_proto_fs::OP_SYNC => self.sync_status,
             _ => -i32::from(Errno::ENOENT.0),
         };
         CallResponse::Status(status)
@@ -480,4 +504,98 @@ fn setfl_append_is_shared_and_writes_at_eof() {
     assert_eq!(platform.close(reader), Ok(()));
     assert_eq!(platform.close(dup), Ok(()));
     assert_eq!(platform.close(fd), Ok(()));
+}
+
+#[test]
+fn sync_write_requests_provider_flush() {
+    use raven_libc_abi::fcntl::{O_DSYNC, O_SYNC, O_WRONLY};
+
+    // FreeBSD `get_write_ioflag`: O_SYNC makes the write request file-integrity
+    // completion, and the provider's completion error is the write result.
+    let platform = Platform::new(Recorded::new(b""));
+    let fd = platform
+        .open(b"/f", (O_WRONLY | O_SYNC) as u32, 0)
+        .expect("open O_SYNC");
+    let handle = platform.get(fd).expect("fd").handle();
+    let base = platform.backend().events().len();
+    assert_eq!(platform.write(fd, b"abc"), Ok(3));
+    assert_eq!(
+        platform.backend().events()[base..],
+        [
+            Event::Write(handle),
+            Event::Call(handle, raven_proto_fs::OP_SYNC)
+        ]
+    );
+    assert_eq!(
+        platform.backend().inner.contents(b"/f"),
+        Some(b"abc".to_vec())
+    );
+    assert_eq!(platform.close(fd), Ok(()));
+
+    // O_DSYNC requests the data-integrity completion as a subset of the same guarantee.
+    let platform = Platform::new(Recorded::new(b""));
+    let fd = platform
+        .open(b"/f", (O_WRONLY | O_DSYNC) as u32, 0)
+        .expect("open O_DSYNC");
+    let handle = platform.get(fd).expect("fd").handle();
+    let base = platform.backend().events().len();
+    assert_eq!(platform.write(fd, b"def"), Ok(3));
+    assert_eq!(
+        platform.backend().events()[base..],
+        [
+            Event::Write(handle),
+            Event::Call(handle, raven_proto_fs::OP_SYNC)
+        ]
+    );
+    assert_eq!(
+        platform.backend().inner.contents(b"/f"),
+        Some(b"def".to_vec())
+    );
+    assert_eq!(platform.close(fd), Ok(()));
+
+    // An unflagged write must not claim a synchronized completion.
+    let platform = Platform::new(Recorded::new(b""));
+    let fd = platform
+        .open(b"/f", O_WRONLY as u32, 0)
+        .expect("open plain");
+    let handle = platform.get(fd).expect("fd").handle();
+    let base = platform.backend().events().len();
+    assert_eq!(platform.write(fd, b"ghi"), Ok(3));
+    assert_eq!(platform.backend().events()[base..], [Event::Write(handle)]);
+    assert_eq!(platform.close(fd), Ok(()));
+
+    // A completion failure is returned, never hidden as a successful write.
+    let mut failing = Recorded::new(b"");
+    failing.sync_status = -i32::from(Errno::EIO.0);
+    let platform = Platform::new(failing);
+    let fd = platform
+        .open(b"/f", (O_WRONLY | O_SYNC) as u32, 0)
+        .expect("open O_SYNC");
+    assert_eq!(platform.write(fd, b"xyz"), Err(Errno::EIO));
+    assert_eq!(platform.close(fd), Ok(()));
+
+    // pwrite uses the same donor write path with an explicit offset.
+    let platform = Platform::new(Recorded::new(b""));
+    let fd = platform
+        .open(b"/f", (O_WRONLY | O_SYNC) as u32, 0)
+        .expect("open O_SYNC");
+    let handle = platform.get(fd).expect("fd").handle();
+    let base = platform.backend().events().len();
+    assert_eq!(platform.pwrite(fd, b"j", 0), Ok(1));
+    assert_eq!(
+        platform.backend().events()[base..],
+        [
+            Event::Pwrite(handle),
+            Event::Call(handle, raven_proto_fs::OP_SYNC)
+        ]
+    );
+    assert_eq!(platform.close(fd), Ok(()));
+
+    // `_SC_SYNCHRONIZED_IO` is advertised only because the completion is implemented.
+    let advertised = crate::conf::sysconf(
+        raven_libc_abi::sysconf::_SC_SYNCHRONIZED_IO,
+        &crate::conf::SysconfInputs::default(),
+    )
+    .expect("_SC_SYNCHRONIZED_IO");
+    assert!(advertised > 0);
 }

@@ -1064,6 +1064,26 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         })
     }
 
+    /// Request the provider's synchronized completion for a flagged write.
+    ///
+    /// FreeBSD `vn_write` applies `get_write_ioflag` to every write and `ffs_write` returns
+    /// the `ffs_syncvnode`/`ffs_update` error. Raven sends the provider's `OP_SYNC` on the
+    /// same file handle, so a completion failure is the write's error and never a hidden
+    /// success.
+    fn provider_sync(&self, handle: Handle) -> Result<(), Errno> {
+        let mut request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+        let encoded = CallRequest::new(Call::Sync)
+            .encode(&mut request)
+            .map_err(|error| error.errno())?;
+        let mut response = [0u8; 8];
+        let count = self
+            .backend
+            .call(handle, &request[..encoded], &mut response)?;
+        let call_response = CallResponse::decode(raven_proto_fs::OP_SYNC, &response[..count])
+            .map_err(|error| error.errno())?;
+        xlat::call_status(call_response.status())
+    }
+
     /// `write`.
     pub fn write(&self, fd: i32, buf: &[u8]) -> Result<usize, Errno> {
         let reference = self.get(fd)?;
@@ -1073,6 +1093,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let handle = reference.handle();
         let pipe = reference.kind() == OfdKind::Pipe;
         let blocking = reference.status() & fcntl::O_NONBLOCK as u32 == 0;
+        let synchronize = reference.kind() == OfdKind::File
+            && reference.status() & (fcntl::O_SYNC | fcntl::O_DSYNC) as u32 != 0;
         // The provider owns the file cursor. `F_SETFL(O_APPEND)` changes the shared
         // description here only, so an append write must move that provider cursor to the
         // current EOF before the write (FreeBSD `vn_write` reads the vnode size at write
@@ -1080,10 +1102,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         // flag in the provider and ignores the cursor there; the seek is harmless for it.
         let append =
             reference.status() & fcntl::O_APPEND as u32 != 0 && reference.kind() == OfdKind::File;
-        if pipe && blocking && !buf.is_empty() {
+        let written = if pipe && blocking && !buf.is_empty() {
             // The kernel pipe end is always non-blocking (see `pipe2`); a blocking descriptor
             // waits here for ring space and loops until every byte is accepted.
-            self.write_pipe_blocking(fd, handle, buf)
+            self.write_pipe_blocking(fd, handle, buf)?
         } else {
             if append {
                 self.backend.seek(handle, 0, fcntl::SEEK_END as u32)?;
@@ -1094,8 +1116,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     crate::intr::restart_wanted(),
                     || self.backend.write(handle, buf),
                 )
-            })
+            })?
+        };
+        if synchronize && written != 0 {
+            self.provider_sync(handle)?;
         }
+        Ok(written)
     }
 
     /// Emulate a blocking pipe write over the non-blocking kernel endpoint.
@@ -1282,15 +1308,21 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             return Err(Errno::EBADF);
         }
         let handle = reference.handle();
+        let synchronize = reference.kind() == OfdKind::File
+            && reference.status() & (fcntl::O_SYNC | fcntl::O_DSYNC) as u32 != 0;
         drop(reference);
         let offset = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
-        crate::intr::cancellable(|| {
+        let written = crate::intr::cancellable(|| {
             crate::intr::run(
                 crate::intr::CallClass::Restartable,
                 crate::intr::restart_wanted(),
                 || self.backend.pwrite(handle, buf, offset),
             )
-        })
+        })?;
+        if synchronize && written != 0 {
+            self.provider_sync(handle)?;
+        }
+        Ok(written)
     }
 
     /// `lseek`: move the server cursor and return the new offset.
