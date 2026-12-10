@@ -2894,7 +2894,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 .filter_map(|(_, entry)| arena.get(entry.ofd).map(|ofd| ofd.handle.get().0))
                 .collect()
         };
-        for _ in duplicates.values() {}
+        for (original, _) in duplicates.values() {
+            if !live.contains(&original.0) {
+                let _ = self.backend.handle_close(*original);
+            }
+        }
     }
 
     /// The OFD table epoch for `fd`, used in epoll cookies.
