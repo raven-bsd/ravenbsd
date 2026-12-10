@@ -315,24 +315,29 @@ fn row_defaults(state: &mut State, pointer: &[u8]) {
 
 fn row_open_excl(state: &mut State, pointer: &[u8]) {
     reset(pointer);
+    conformance::note(state, format_args!("open-excl step=create"));
     let first = open_create(pointer, 2, 32);
     // `O_CREAT` without `O_EXCL` opens the existing queue, as the donor does.
+    conformance::note(state, format_args!("open-excl step=recreate first={}", first));
     let second = if first >= 0 {
         open_create(pointer, 2, 32)
     } else {
         -1
     };
+    conformance::note(state, format_args!("open-excl step=existing first={} second={}", first, second));
     let existing = if first >= 0 {
         open_flags(pointer, O_RDWR)
     } else {
         -1
     };
+    conformance::note(state, format_args!("open-excl step=exclusive existing={}", existing));
     let third = if first >= 0 {
         // SAFETY: `pointer` is a NUL-terminated name.
         unsafe { mq_open(name(pointer), O_CREAT | O_EXCL | O_RDWR, 0o600, core::ptr::null()) }
     } else {
         -1
     };
+    conformance::note(state, format_args!("open-excl step=check third={}", third));
     let excl_errno = if third < 0 { errno() } else { 0 };
     state.check(
         "open-excl",
