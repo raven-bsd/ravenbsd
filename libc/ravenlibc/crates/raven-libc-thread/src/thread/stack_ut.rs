@@ -125,6 +125,180 @@ fn abort_unmaps_a_mapping() {
     );
 }
 
+/// A host model of the target anonymous-map contract: `map` reserves virtual space, and only a
+/// simulated page touch commits a physical page. The model is the contract the production
+/// `SysKernel::map` now requests (an unbacked `PROT_NONE` reservation turned read/write), so the
+/// test catches an allocator that commits pages up front or touches the stack body.
+struct DemandKernel {
+    base: usize,
+    map_calls: std::sync::atomic::AtomicUsize,
+    requested: std::sync::atomic::AtomicUsize,
+    committed: std::sync::Mutex<std::collections::BTreeSet<usize>>,
+    guard: std::sync::atomic::AtomicUsize,
+}
+
+impl DemandKernel {
+    fn new(base: usize) -> Self {
+        Self {
+            base,
+            map_calls: std::sync::atomic::AtomicUsize::new(0),
+            requested: std::sync::atomic::AtomicUsize::new(0),
+            committed: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            guard: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn map_calls(&self) -> usize {
+        self.map_calls.load(Ordering::Acquire)
+    }
+
+    fn requested(&self) -> usize {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    fn committed_pages(&self) -> usize {
+        self.committed.lock().map_or(0, |pages| pages.len())
+    }
+
+    /// Simulate one user access at `address`; a guard-protected page never commits.
+    fn touch(&self, address: usize) {
+        let guard = self.guard.load(Ordering::Acquire);
+        let protected = guard != 0 && address >= self.base && address < self.base + guard;
+        if protected {
+            return;
+        }
+        if let Ok(mut pages) = self.committed.lock() {
+            pages.insert(address & !(PAGE - 1));
+        }
+    }
+
+    fn protected_len(&self) -> usize {
+        self.guard.load(Ordering::Acquire)
+    }
+}
+
+impl crate::kernel::ThreadKernel for DemandKernel {
+    fn caps(&self) -> crate::kernel::KernelCaps {
+        crate::kernel::KernelCaps::full()
+    }
+
+    fn thread_pointer(&self) -> usize {
+        0
+    }
+
+    fn set_thread_pointer(&self, _tp: usize) -> Result<(), crate::limits::Errno> {
+        Ok(())
+    }
+
+    fn tid_self(&self) -> Result<i32, crate::limits::Errno> {
+        Ok(1)
+    }
+
+    fn create(&self, _args: &crate::kernel::CreateArgs) -> Result<u32, crate::limits::Errno> {
+        Err(crate::limits::ENOMEM)
+    }
+
+    fn exit(&self, _code: i32) -> ! {
+        panic!("demand kernel exit")
+    }
+
+    fn futex_wait(
+        &self,
+        _word: &core::sync::atomic::AtomicU32,
+        _expected: u32,
+        _rel_ns: Option<u64>,
+    ) -> Result<(), crate::limits::Errno> {
+        Ok(())
+    }
+
+    fn futex_wake(&self, _word: &core::sync::atomic::AtomicU32, _n: u32) -> u32 {
+        0
+    }
+
+    fn futex_requeue(
+        &self,
+        _word: &core::sync::atomic::AtomicU32,
+        _wake: u32,
+        _to: &core::sync::atomic::AtomicU32,
+        _max: u32,
+    ) -> Result<u32, crate::limits::Errno> {
+        Ok(0)
+    }
+
+    fn map(&self, len: usize) -> Result<usize, crate::limits::Errno> {
+        self.map_calls.fetch_add(1, Ordering::AcqRel);
+        self.requested.store(len, Ordering::Release);
+        Ok(self.base)
+    }
+
+    fn unmap(&self, _addr: usize, _len: usize) -> Result<(), crate::limits::Errno> {
+        Ok(())
+    }
+
+    fn protect_none(&self, _addr: usize, len: usize) -> Result<(), crate::limits::Errno> {
+        self.guard.store(len, Ordering::Release);
+        Ok(())
+    }
+
+    fn kick(&self, _handle: u32, _bits: u64) -> Result<(), crate::limits::Errno> {
+        Err(crate::limits::ENOSYS)
+    }
+
+    fn yield_now(&self) {}
+
+    fn now_ns(&self, _clock: u32) -> u64 {
+        0
+    }
+
+    fn set_robust_list(&self, _head: usize) -> Result<(), crate::limits::Errno> {
+        Ok(())
+    }
+
+    fn start_trampoline(&self) -> fn(usize) -> ! {
+        |_| panic!("demand kernel trampoline")
+    }
+}
+
+#[test]
+fn default_stack_does_not_commit_untouched_pages() {
+    let _serial = crate::test_support::serial();
+    reset();
+    let base = 0x4000_0000;
+    let kernel = DemandKernel::new(base);
+    let allocation = allocate(
+        &kernel,
+        crate::limits::DEFAULT_STACK_SIZE,
+        crate::limits::DEFAULT_GUARD_SIZE,
+        None,
+        512,
+        1024,
+    )
+    .unwrap();
+    let body = round_up(crate::limits::DEFAULT_STACK_SIZE + 512 + 1024, PAGE).unwrap();
+    let expected = crate::limits::DEFAULT_GUARD_SIZE + body;
+    assert_eq!(kernel.map_calls(), 1);
+    assert_eq!(kernel.requested(), expected);
+    // Virtual size and guard are unchanged, but the reservation commits no physical page.
+    assert_eq!(allocation.map_size, expected);
+    assert_eq!(allocation.guard, crate::limits::DEFAULT_GUARD_SIZE);
+    assert_eq!(
+        allocation.stack_limit,
+        base + crate::limits::DEFAULT_GUARD_SIZE
+    );
+    assert_eq!(kernel.protected_len(), crate::limits::DEFAULT_GUARD_SIZE);
+    assert!(allocation.tls_base % 16 == 0);
+    assert!(allocation.tsd_base <= allocation.map_base + allocation.map_size);
+    assert!(allocation.tls_base <= allocation.tsd_base);
+    assert_eq!(kernel.committed_pages(), 0);
+    // One touched stack page commits exactly one page; the guard cannot be touched.
+    kernel.touch(allocation.stack_top - PAGE);
+    assert_eq!(kernel.committed_pages(), 1);
+    kernel.touch(allocation.stack_top - 2 * PAGE);
+    assert_eq!(kernel.committed_pages(), 2);
+    kernel.touch(allocation.map_base);
+    assert_eq!(kernel.committed_pages(), 2);
+}
+
 #[test]
 fn reaping_a_dead_detached_stack_returns_it_to_the_cache() {
     let _serial = crate::test_support::serial();
