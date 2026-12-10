@@ -9,7 +9,7 @@ name = "fd-socket-poll"
 arch = "x86_64"
 profile = "network-config-test"
 timeout_secs = 180
-pre = ["sh tests/qtest/fixtures/fd-socket-poll/build.sh"]
+pre = ["sh tests/qtest/fixtures/fd-socket/poll/build.sh"]
 initfs = "build/fixtures/fd-socket-poll/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [

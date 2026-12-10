@@ -9,7 +9,7 @@ name = "fd-socket-descriptors"
 arch = "x86_64"
 profile = "libc-test"
 timeout_secs = 180
-pre = ["sh tests/qtest/fixtures/fd-socket-descriptors/build.sh"]
+pre = ["sh tests/qtest/fixtures/fd-socket/descriptors/build.sh"]
 initfs = "build/fixtures/fd-socket-descriptors/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = ["-cpu", "max"]

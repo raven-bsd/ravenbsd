@@ -7,7 +7,7 @@
 
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)
+root=$(CDPATH= cd -- "$(dirname "$0")/../../../../.." && pwd)
 cd "$root"
 
 arch=x86_64
@@ -28,6 +28,6 @@ cp build/"$arch"/initfs.img "$out/base.img"
 target/debug/raven-b70-overlay "$out/base.img" "$out/initfs.img" \
     "/bin/conformance-probe=$root/build/conformance/polling/conformance-probe:0755" \
     "/etc/services.d/polling-conformance.toml=$root/tests/conformance/polling/polling-conformance.service.toml:0644" \
-    "/etc/svcd.conf=$root/tests/qtest/fixtures/fd-socket-poll/svcd.conf:0644"
+    "/etc/svcd.conf=$root/tests/qtest/fixtures/fd-socket/poll/svcd.conf:0644"
 
 echo "fd-socket-poll fixture: $out/initfs.img"
