@@ -86,7 +86,7 @@ fn start_services() -> Result<(), String> {
                 env: &[],
             },
         )
-        .map_err(|_| format!("spawn {path}"))?;
+        .map_err(|error| format!("spawn {path}: {error:?}"))?;
         wait_scheme(scheme)?;
     }
     println!("access-rights: services ok");
@@ -120,8 +120,8 @@ fn setup() -> Result<(), String> {
 }
 
 fn create(path: &str, mode: u32) -> Result<(), String> {
-    let mut file =
-        fs::open(path, O_CREAT | O_RDWR).map_err(|error| format!("create {path}: {}", error.description()))?;
+    let mut file = fs::open(path, O_CREAT | O_RDWR)
+        .map_err(|error| format!("create {path}: {}", error.description()))?;
     file.write(b"x")
         .map_err(|error| format!("write {path}: {}", error.description()))?;
     file.close()
