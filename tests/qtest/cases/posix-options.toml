@@ -9,7 +9,8 @@
 # R02: a positive claim has a working target path; a negative claim returns its documented error
 # (ENOSYS, ENOTSUP, EAFNOSUPPORT, ESOCKTNOSUPPORT). `_POSIX_ASYNCHRONOUS_IO`,
 # `_POSIX_MESSAGE_PASSING`, `_POSIX_SEMAPHORES`, `_POSIX_THREAD_PROCESS_SHARED`,
-# `_POSIX_THREAD_PRIORITY_SCHEDULING` and `_POSIX_THREAD_CPUTIME` are negative here.
+# `_POSIX_THREAD_PRIORITY_SCHEDULING`, `_POSIX_THREAD_CPUTIME`, `_POSIX_MEMLOCK` and
+# `_POSIX_MEMLOCK_RANGE` are negative here.
 # R03: the fixture queries macros, sysconf and the actual API on the live runtime. It is `/init`,
 # so namespace-free interfaces only; the file-backed rows (fsync/fadvise, shm, posix_spawn) are
 # covered by the platform host tests and the system image's `/tmp` ramfs.
@@ -181,6 +182,14 @@ regex = '^posix-options: mapped-files ok$'
 unordered = true
 
 [[expect]]
+regex = '^posix-options: memlock: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
+regex = '^posix-options: memlock-range: macro=-1 sysconf=-1$'
+unordered = true
+
+[[expect]]
 regex = '^posix-options: memlock ok$'
 unordered = true
 
@@ -345,7 +354,7 @@ regex = '^posix-options: mapped-files-use ok$'
 unordered = true
 
 [[expect]]
-regex = '^posix-options: memlock-use ok$'
+regex = '^posix-options: memlock-use-unsupported ok$'
 unordered = true
 
 [[expect]]

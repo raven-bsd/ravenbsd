@@ -7,7 +7,7 @@
 //! these tests call the wrappers themselves rather than a copy of their argument checks. Every
 //! case here either validates a pointer/scalar argument before the platform is reached or uses a
 //! platform path that returns without a Raven system call (`select`/`pselect` with no descriptors,
-//! `ppoll`/`brk` returning `ENOSYS`, the documented `mlock` family no-ops and `sleep(0)`).
+//! `ppoll`/`brk` returning `ENOSYS`, the unsupported `mlock` family and `sleep(0)`).
 
 #![allow(
     clippy::indexing_slicing,
@@ -22,7 +22,7 @@ use core::ffi::{c_char, c_void};
 use raven_abi::layout::aarch64::USER_END;
 #[cfg(target_arch = "x86_64")]
 use raven_abi::layout::x86_64::USER_END;
-use raven_libc_abi::errno::{EBADF, EFAULT, EINVAL, ENOSYS};
+use raven_libc_abi::errno::{EBADF, EFAULT, EINVAL, ENOSYS, ENOTSUP};
 use raven_libc_abi::mman::MADV_NORMAL;
 use raven_libc_abi::structs::{Pollfd, SigsetT, Timespec};
 
@@ -283,14 +283,25 @@ fn pselect_empty_request_returns_after_the_timeout() {
 }
 
 #[test]
-fn the_documented_lock_family_is_a_no_op() {
+fn the_lock_family_reports_the_unsupported_operation() {
+    let _guard = TestLock::acquire();
     // SAFETY: the address/length pair is page aligned and never dereferenced.
     unsafe {
-        assert_eq!(mlockall(0), 0);
-        assert_eq!(munlockall(), 0);
-        assert_eq!(mlock(0x1000 as *const c_void, 4096), 0);
-        assert_eq!(munlock(0x1000 as *const c_void, 4096), 0);
-        assert_eq!(mlock2(0x1000 as *const c_void, 4096, 0), 0);
+        errno::set_raw(0);
+        assert_eq!(mlockall(0), -1);
+        assert_eq!(errno::get(), ENOTSUP);
+        errno::set_raw(0);
+        assert_eq!(munlockall(), -1);
+        assert_eq!(errno::get(), ENOTSUP);
+        errno::set_raw(0);
+        assert_eq!(mlock(0x1000 as *const c_void, 4096), -1);
+        assert_eq!(errno::get(), ENOTSUP);
+        errno::set_raw(0);
+        assert_eq!(munlock(0x1000 as *const c_void, 4096), -1);
+        assert_eq!(errno::get(), ENOTSUP);
+        errno::set_raw(0);
+        assert_eq!(mlock2(0x1000 as *const c_void, 4096, 0), -1);
+        assert_eq!(errno::get(), ENOTSUP);
     }
 }
 
