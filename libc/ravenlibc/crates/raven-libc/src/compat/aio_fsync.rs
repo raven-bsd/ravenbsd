@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `aio_fsync` and its LFS spelling; both report `ENOSYS`.
+//! `aio_fsync` and its LFS spelling.
 
 use core::ffi::{c_int, c_void};
 
-use raven_libc_ipc::aio;
+use super::aio_read::engine;
 
-use super::fail;
-
-/// `aio_fsync`.
+/// `aio_fsync`: queue an `O_SYNC` or `O_DSYNC` flush of the block's descriptor.
 ///
 /// # Safety
-/// `aiocbp` is NULL or points to a caller-owned `struct aiocb`.
+/// `aiocbp` is NULL or points to a live caller-owned `struct aiocb`; the block stays valid until
+/// the caller observes completion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn aio_fsync(_operation: c_int, _aiocbp: *mut c_void) -> c_int {
-    fail(aio::unsupported())
+pub unsafe extern "C" fn aio_fsync(operation: c_int, aiocbp: *mut c_void) -> c_int {
+    // SAFETY: the caller's pointer contract is the function's `# Safety` contract.
+    unsafe { engine::submit_fsync(aiocbp, operation) }
 }
 
-/// `aio_fsync64` (same bounded answer as `aio_fsync`).
+/// `aio_fsync64` (off_t is 64-bit on every supported architecture, so it shares the record).
 ///
 /// # Safety
-/// `aiocbp` is NULL or points to a caller-owned `struct aiocb`.
+/// `aiocbp` is NULL or points to a live caller-owned `struct aiocb`; the block stays valid until
+/// the caller observes completion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn aio_fsync64(_operation: c_int, _aiocbp: *mut c_void) -> c_int {
-    fail(aio::unsupported())
+pub unsafe extern "C" fn aio_fsync64(operation: c_int, aiocbp: *mut c_void) -> c_int {
+    // SAFETY: the caller's pointer contract is the function's `# Safety` contract.
+    unsafe { engine::submit_fsync(aiocbp, operation) }
 }

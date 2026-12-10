@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S966 test-only getty overlay: the conformance probe joins getty's boot closure so it runs
+# before the login path. Producing the rows must not depend on the optional-service wave or on
+# the console login. The probe itself needs the same services getty needs.
+name = "getty"
+exec = "/bin/getty"
+needs = ["posix-aio-conformance", "consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
+namespace = ["net"]
+restart = "on-failure"
+grants = ["initfs"]
+
+[env]
+BRUSH_STARTUP_TRACE = "1"

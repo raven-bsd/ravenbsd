@@ -69,11 +69,13 @@ fn cond_pshared_private_and_shared() {
         Ok(())
     );
     assert_eq!(attr_getpshared(&attr), 0);
+    // The musl waiter nodes are private-stack objects, so a shared condition variable is the
+    // exact POSIX ENOTSUP at the attribute instead of an init claim with no working path.
     assert_eq!(
         attr_setpshared(&kernel, &mut attr, crate::limits::PTHREAD_PROCESS_SHARED),
-        Ok(())
+        Err(ENOTSUP)
     );
-    assert_eq!(attr_getpshared(&attr), 1);
+    assert_eq!(attr_getpshared(&attr), 0);
     assert_eq!(attr_setpshared(&kernel, &mut attr, 2), Err(EINVAL));
 }
 

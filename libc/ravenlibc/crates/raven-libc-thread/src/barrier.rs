@@ -33,7 +33,7 @@ use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use crate::kernel::ThreadKernel;
 use crate::limits::{
-    EINVAL, ENOTSUP, Errno, PTHREAD_BARRIER_SERIAL_THREAD, PTHREAD_PROCESS_PRIVATE,
+    EBUSY, EINVAL, ENOTSUP, Errno, PTHREAD_BARRIER_SERIAL_THREAD, PTHREAD_PROCESS_PRIVATE,
     PTHREAD_PROCESS_SHARED,
 };
 use crate::raw;
@@ -102,6 +102,26 @@ impl Barrier {
 
     fn limit(&self) -> i32 {
         self.words[2].load(Ordering::Acquire) as i32
+    }
+
+    /// Shared `b_waiters`: arrivals in the current round.
+    fn shared_arrived(&self) -> &AtomicI32 {
+        raw::as_i32(&self.words[3])
+    }
+
+    /// Shared `b_cycle`: the generation broadcast by the last arriver.
+    fn shared_cycle(&self) -> &AtomicI32 {
+        raw::as_i32(&self.words[4])
+    }
+
+    /// Shared `b_refcount`: threads that have not yet left the round.
+    fn shared_refcount(&self) -> &AtomicI32 {
+        raw::as_i32(&self.words[5])
+    }
+
+    /// Shared `b_destroying`.
+    fn shared_destroying(&self) -> &AtomicI32 {
+        raw::as_i32(&self.words[6])
     }
 
     fn instance(&self) -> usize {
@@ -184,17 +204,16 @@ pub fn init(barrier: &mut Barrier, attr: Option<&BarrierAttr>, count: u32) -> Re
 /// `pthread_barrier_destroy`.
 pub fn destroy<K: ThreadKernel>(kernel: &K, barrier: &Barrier) -> Result<(), Errno> {
     if barrier.limit() < 0 {
-        if barrier.lock_word().load(Ordering::Acquire) != 0 {
-            barrier.lock_word().fetch_or(i32::MIN, Ordering::AcqRel);
-            loop {
-                let value = barrier.lock_word().load(Ordering::Acquire);
-                if value & i32::MAX == 0 {
-                    break;
-                }
-                wait(kernel, barrier.lock_word(), None, value, false);
-            }
+        // FreeBSD `thr_barrier.c::_pthread_barrier_destroy`: EBUSY while a round is in flight.
+        shared_lock(kernel, barrier);
+        if barrier.shared_arrived().load(Ordering::Acquire) != 0
+            || barrier.shared_refcount().load(Ordering::Acquire) != 0
+        {
+            shared_unlock(kernel, barrier);
+            return Err(EBUSY);
         }
-        crate::sync::ptc::vm_wait(kernel);
+        barrier.shared_destroying().store(1, Ordering::Release);
+        shared_unlock(kernel, barrier);
     }
     Ok(())
 }
@@ -217,18 +236,77 @@ fn recursive_unlock<K: ThreadKernel>(kernel: &K, barrier: &Barrier) {
     }
 }
 
+/// Take the shared barrier's user-space lock (0 free, 1 held) with a futex park.
+fn shared_lock<K: ThreadKernel>(kernel: &K, barrier: &Barrier) {
+    while barrier.lock_word().swap(1, Ordering::AcqRel) != 0 {
+        wait(
+            kernel,
+            barrier.lock_word(),
+            Some(barrier.waiters_word()),
+            1,
+            false,
+        );
+    }
+}
+
+/// Release the shared barrier's user-space lock.
+fn shared_unlock<K: ThreadKernel>(kernel: &K, barrier: &Barrier) {
+    barrier.lock_word().store(0, Ordering::Release);
+    if barrier.waiters_word().load(Ordering::Acquire) != 0 {
+        kernel.futex_wake(raw::as_u32(barrier.lock_word()), 1);
+    }
+}
+
+/// FreeBSD `_pthread_barrier_wait` for a process-shared object: the round state lives in the
+/// caller-provided shared object, so it survives across processes. The condition-variable
+/// broadcast is a futex wake on the generation word.
+fn shared_wait<K: ThreadKernel>(kernel: &K, barrier: &Barrier) -> Result<i32, Errno> {
+    let count = ((barrier.limit() & i32::MAX) as u32).wrapping_add(1);
+    if count <= 1 {
+        return Ok(PTHREAD_BARRIER_SERIAL_THREAD);
+    }
+    shared_lock(kernel, barrier);
+    let arrived = barrier
+        .shared_arrived()
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    if arrived == count as i32 {
+        barrier.shared_arrived().store(0, Ordering::Release);
+        barrier.shared_cycle().fetch_add(1, Ordering::AcqRel);
+        shared_unlock(kernel, barrier);
+        kernel.futex_wake(raw::as_u32(barrier.shared_cycle()), u32::MAX);
+        return Ok(PTHREAD_BARRIER_SERIAL_THREAD);
+    }
+    let cycle = barrier.shared_cycle().load(Ordering::Acquire);
+    barrier.shared_refcount().fetch_add(1, Ordering::AcqRel);
+    shared_unlock(kernel, barrier);
+    while barrier.shared_cycle().load(Ordering::Acquire) == cycle {
+        // A spurious wake re-tests the generation, exactly as `_thr_ucond_wait` does.
+        let _ = kernel.futex_wait(raw::as_u32(barrier.shared_cycle()), cycle as u32, None);
+    }
+    shared_lock(kernel, barrier);
+    let last = barrier.shared_refcount().fetch_sub(1, Ordering::AcqRel) == 1;
+    let destroying = barrier.shared_destroying().load(Ordering::Acquire) != 0;
+    shared_unlock(kernel, barrier);
+    if last && destroying {
+        kernel.futex_wake(raw::as_u32(barrier.shared_refcount()), u32::MAX);
+    }
+    Ok(0)
+}
+
 /// `pthread_barrier_wait`.
 ///
 /// # Errors
 ///
-/// `ENOTSUP` for a process-shared barrier.
+/// `ENOTSUP` when the object's shared bit is set but the `pthread_barrierattr_setpshared`
+/// contract was bypassed; the live shared path returns 0 or `PTHREAD_BARRIER_SERIAL_THREAD`.
 pub fn wait_barrier<K: ThreadKernel>(kernel: &K, barrier: &Barrier) -> Result<i32, Errno> {
     let limit = barrier.limit();
     if limit == 0 {
         return Ok(PTHREAD_BARRIER_SERIAL_THREAD);
     }
     if limit < 0 {
-        return Err(ENOTSUP);
+        return shared_wait(kernel, barrier);
     }
     while barrier.lock_word().swap(1, Ordering::AcqRel) != 0 {
         wait(

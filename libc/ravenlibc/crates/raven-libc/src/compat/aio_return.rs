@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `aio_return` and its LFS spelling; both report `ENOSYS`.
+//! `aio_return` and its LFS spelling.
 
 use core::ffi::c_void;
 
-use raven_libc_ipc::aio;
+use super::aio_read::engine;
 
-use super::fail;
-
-/// `aio_return`.
+/// `aio_return`: the completion value (`-1` after a failure or cancellation).
 ///
 /// # Safety
-/// `aiocbp` is NULL or points to a caller-owned `struct aiocb`.
+/// `aiocbp` is NULL or points to a live caller-owned `struct aiocb`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn aio_return(_aiocbp: *mut c_void) -> isize {
-    let _ = fail(aio::unsupported());
-    -1
+pub unsafe extern "C" fn aio_return(aiocbp: *mut c_void) -> isize {
+    // SAFETY: the caller's pointer contract is the function's `# Safety` contract.
+    unsafe { engine::value(aiocbp) }
 }
 
-/// `aio_return64` (same bounded answer as `aio_return`).
+/// `aio_return64` (off_t is 64-bit on every supported architecture, so it shares the record).
 ///
 /// # Safety
-/// `aiocbp` is NULL or points to a caller-owned `struct aiocb`.
+/// `aiocbp` is NULL or points to a live caller-owned `struct aiocb`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn aio_return64(_aiocbp: *mut c_void) -> isize {
-    let _ = fail(aio::unsupported());
-    -1
+pub unsafe extern "C" fn aio_return64(aiocbp: *mut c_void) -> isize {
+    // SAFETY: the caller's pointer contract is the function's `# Safety` contract.
+    unsafe { engine::value(aiocbp) }
 }
