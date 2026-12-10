@@ -56,3 +56,7 @@ impl<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier> L
         }
     }
 }
+
+#[cfg(test)]
+#[path = "unload_ut.rs"]
+mod tests;
