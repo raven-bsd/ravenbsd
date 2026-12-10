@@ -327,6 +327,79 @@ fn posix_fallocate_still_reports_a_server_call_fault() {
 }
 
 #[test]
+fn at_calls_follow_the_held_directory_across_rename() {
+    // FreeBSD `kern_openat`/`kern_mkdirat`/... namei from the vnode held by the descriptor.
+    // Raven keeps the directory name in the OFD; a successful rename must update that held
+    // base so every `*at` call still acts inside the directory, not at the saved old name.
+    let fake = FakeSys::new();
+    fake.dir(b"/");
+    fake.dir(b"/work");
+    let platform = Platform::new(fake);
+    let dir = platform
+        .open(
+            b"/work",
+            (fcntl::O_RDONLY | fcntl::O_DIRECTORY) as u32,
+            0,
+        )
+        .expect("open directory");
+    assert_eq!(platform.rename(b"/work", b"/renamed"), Ok(()));
+
+    // The child exists only under the renamed directory. fchmodat must reach it through the
+    // held descriptor; the old saved base `/work` no longer names the directory.
+    let child = platform
+        .open(b"/renamed/child", (fcntl::O_CREAT | fcntl::O_RDWR) as u32, 0o644)
+        .expect("create child");
+    assert_eq!(platform.close(child), Ok(()));
+    assert_eq!(
+        crate::compat::fchmodat(&platform, dir, b"child", 0o600, 0),
+        Ok(())
+    );
+    let stat = platform.stat_at(dir, b"child", 0).expect("stat child");
+    assert_eq!(stat.st_mode & 0o7777, 0o600);
+
+    // openat must create through the held directory.
+    let via_openat = platform
+        .openat(
+            dir,
+            b"via-openat",
+            (fcntl::O_CREAT | fcntl::O_RDWR) as u32,
+            0o644,
+        )
+        .expect("openat child");
+    assert_eq!(platform.close(via_openat), Ok(()));
+    assert!(
+        platform.backend().exists(b"/renamed/via-openat"),
+        "openat resolved the saved path, not the held directory"
+    );
+    assert!(!platform.backend().exists(b"/work/via-openat"));
+
+    // mkdirat and symlinkat use the same held-directory base.
+    assert_eq!(
+        crate::compat::mkdirat(&platform, dir, b"sub", 0o755),
+        Ok(())
+    );
+    assert!(platform.backend().exists(b"/renamed/sub"));
+    assert_eq!(
+        crate::compat::symlinkat(&platform, b"child", dir, b"link"),
+        Ok(())
+    );
+    assert!(platform.backend().exists(b"/renamed/link"));
+
+    // An absolute path ignores the descriptor, including an unusable one.
+    let absolute = platform
+        .openat(-1, b"/renamed/child", fcntl::O_RDONLY as u32, 0)
+        .expect("absolute openat ignores dirfd");
+    assert_eq!(platform.close(absolute), Ok(()));
+    assert_eq!(
+        crate::compat::mkdirat(&platform, -1, b"/absolute", 0o755),
+        Ok(())
+    );
+    assert!(platform.backend().exists(b"/absolute"));
+
+    assert_eq!(platform.close(dir), Ok(()));
+}
+
+#[test]
 fn setfl_append_is_shared_and_writes_at_eof() {
     let platform = platform_with_file(b"data");
     let fd = platform
