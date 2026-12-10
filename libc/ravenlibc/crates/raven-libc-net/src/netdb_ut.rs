@@ -10,10 +10,12 @@ use core::cell::{Cell, RefCell};
 
 use raven_libc_abi::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use raven_libc_nss::FileSource;
+use raven_libc_platform::backend::{FakeSys, SysBackend};
 use raven_libc_resolv::{AddrInfoRec, Eai, Hints};
 
 use super::*;
 use crate::FakeNetd;
+use crate::block::Deadline;
 
 /// OpenBSD `asr.c` `RELOAD_DELAY` in milliseconds.
 const DONOR_RELOAD_DELAY_MS: u64 = 15_000;
@@ -192,4 +194,81 @@ fn the_resolver_ipv6_value_is_not_a_public_family() {
     // The resolver's IPv6 value (10) is not a public socket family in this profile, so it
     // must not be accepted as one by the public-to-resolver direction.
     assert_eq!(resolver_family(raven_libc_resolv::AF_INET6), None);
+}
+
+/// The shell's network clock adapter over the deterministic kernel model.
+///
+/// `FakeSys` mirrors `kernel/src/syscall/basic.rs::clock_get`: it accepts the wire ids
+/// `REALTIME = 0` and `MONOTONIC = 1` and returns `EINVAL` for every other id.
+struct NetworkClock<'a> {
+    kernel: &'a FakeSys,
+}
+
+impl NetEnv for NetworkClock<'_> {
+    fn monotonic_ms(&self) -> u64 {
+        match self
+            .kernel
+            .clock_get(raven_libc_abi::time::CLOCK_MONOTONIC as u32)
+        {
+            Ok(time) => u64::try_from(time.tv_sec)
+                .unwrap_or(0)
+                .saturating_mul(1000)
+                .saturating_add(u64::try_from(time.tv_nsec).unwrap_or(0) / 1_000_000),
+            Err(_) => 0,
+        }
+    }
+
+    fn entropy(&self, _buf: &mut [u8]) -> bool {
+        true
+    }
+
+    fn now_secs(&self) -> i64 {
+        0
+    }
+}
+
+#[test]
+fn network_clock_advances_across_wait_retries() {
+    let fake = FakeNetd::new();
+    fake.add_dns_answer(b"reload.example", 1, &[192, 0, 2, 51]);
+    let kernel = FakeSys::new();
+
+    // The adapter must request the kernel wire monotonic clock; the public value is not one.
+    let before = NetworkClock { kernel: &kernel }.monotonic_ms();
+    kernel.advance_ns(20_000_000);
+    let env = NetworkClock { kernel: &kernel };
+    assert_eq!(env.monotonic_ms() - before, 20);
+
+    // One deadline is reused across readiness retries and counts down as time advances.
+    let deadline = Deadline::new(&env, Some(50));
+    kernel.advance_ns(10_000_000);
+    assert_eq!(deadline.remaining(&env), Some(40));
+
+    // The resolver's retained snapshot must see the advancing stamp and reload after the
+    // OpenBSD `asr_check_reload` interval.
+    let net = Net::new(fake.clone(), fake.clone(), NetworkClock { kernel: &kernel });
+    let files = Files::new();
+    let first =
+        getaddrinfo(&net, &files, Some("reload.example"), Some("80"), &hints()).expect("first");
+    assert_eq!(first[0].addr.ip.as_bytes(), &[192, 0, 2, 51]);
+    assert_eq!(files.reads(), (1, 1, 1));
+
+    kernel.advance_ns((DONOR_RELOAD_DELAY_MS - 1) * 1_000_000);
+    files.put(
+        "/etc/nsswitch.conf",
+        b"hosts: files [NOTFOUND=return] dns\n",
+    );
+    files.put("/etc/resolv.conf", b"nameserver 192.0.2.8\n");
+    let _ = getaddrinfo(&net, &files, Some("reload.example"), Some("80"), &hints());
+    assert_eq!(files.reads(), (1, 1, 1));
+
+    kernel.advance_ns(1_000_000);
+    fake.clear_log();
+    let missing = getaddrinfo(&net, &files, Some("missing.example"), Some("80"), &hints());
+    assert_eq!(missing, Err(Eai::NoName));
+    assert_eq!(files.reads(), (2, 2, 1));
+    assert!(!fake.log().iter().any(|entry| matches!(
+        entry,
+        crate::fake::WireLog::Open(path) if path.starts_with(b"net:udp")
+    )));
 }
