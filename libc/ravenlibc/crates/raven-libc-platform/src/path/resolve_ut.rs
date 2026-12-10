@@ -6,7 +6,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::path::resolve::{DEFAULT_LIMITS, Limits, PathReason, file_path, resolve};
+use crate::path::resolve::{
+    DEFAULT_LIMITS, Limits, PathReason, file_path, resolve, resolve_components,
+};
 use crate::path::special::{SpecialName, special_fd, target_fd};
 
 const OK: &[(&str, &str, bool, &str, bool)] = &[
@@ -118,6 +120,52 @@ fn resolver_table_has_at_least_eighty_cases() {
         total = total.saturating_add(1);
     }
     assert!(total >= 80);
+}
+
+#[test]
+fn dotdot_is_not_collapsed_before_filesystem_resolution() {
+    use raven_abi::errno::Errno;
+    use raven_libc_abi::fcntl;
+
+    use crate::Platform;
+    use crate::backend::FakeSys;
+
+    // `missing/../present/file` must reach the filesystem with `missing` still pending, so the
+    // lookup fails on the missing component. Collapsing `..` first erases it and opens
+    // `/work/present/file`.
+    let fake = FakeSys::new();
+    fake.dir(b"/work");
+    fake.dir(b"/work/present");
+    fake.file(b"/work/present/file", b"x");
+    let platform = Platform::new(fake);
+    platform.set_cwd(b"/work");
+    assert_eq!(
+        platform.open(b"missing/../present/file", fcntl::O_RDONLY as u32, 0),
+        Err(Errno::ENOENT),
+        "the resolver erased `missing` before the filesystem could check it"
+    );
+    assert_eq!(
+        platform.openat(
+            fcntl::AT_FDCWD,
+            b"missing/../present/file",
+            fcntl::O_RDONLY as u32,
+            0
+        ),
+        Err(Errno::ENOENT)
+    );
+
+    // The filesystem receives the components in order. `link/..` keeps the symlink name so the
+    // server can follow it before taking its parent; `..` at the root is already the root.
+    let resolved = resolve_components(b"/work", b"missing/../present", false, &DEFAULT_LIMITS)
+        .expect("relative path");
+    assert_eq!(resolved.abs, b"/work/missing/../present");
+    assert!(!resolved.must_be_dir);
+    let resolved =
+        resolve_components(b"/work", b"link/..", false, &DEFAULT_LIMITS).expect("parent step");
+    assert_eq!(resolved.abs, b"/work/link/..");
+    assert!(resolved.must_be_dir);
+    let resolved = resolve_components(b"/", b"/../x", false, &DEFAULT_LIMITS).expect("root parent");
+    assert_eq!(resolved.abs, b"/x");
 }
 
 #[test]

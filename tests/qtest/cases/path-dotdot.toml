@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1004 libc path resolution: `..` is resolved by the filesystem, not erased by libc.
+# R01/R02 - a missing component before `..` is reported as ENOENT, and `..` after a symlink
+#           steps to the link target's parent instead of the lexical parent.
+# R03 - the same checks run through open, openat and a relative path from the cwd.
+
+name = "path-dotdot"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/path-dotdot/build.sh"]
+initfs = "build/fixtures/path-dotdot/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^path-dotdot: services ok$'
+
+[[expect]]
+regex = '^path-dotdot: setup ok$'
+
+[[expect]]
+regex = '^path-dotdot: missing-before-parent ok$'
+
+[[expect]]
+regex = '^path-dotdot: symlink-parent ok$'
+
+[[expect]]
+regex = '^path-dotdot: relative-cwd ok$'
+
+[[expect]]
+regex = '^path-dotdot: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|path-dotdot: fail'
