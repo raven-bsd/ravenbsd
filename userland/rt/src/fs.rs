@@ -145,6 +145,22 @@ pub fn resolve(path: &str) -> String {
     resolve_with_pwd(path, &cwd())
 }
 
+/// The scheme path for a resolved local path.
+///
+/// The kernel `OPEN` splits `scheme:suffix`; a bare absolute path has no scheme and would be
+/// rejected with `EINVAL`. Local file operations use the `file:` scheme, exactly as libc does.
+fn file_scheme_path(resolved: String) -> String {
+    if has_scheme(&resolved) {
+        resolved
+    } else {
+        alloc_crate::format!("file:{resolved}")
+    }
+}
+
+#[cfg(test)]
+#[path = "fs_ut.rs"]
+mod fs_scheme_ut;
+
 /// Normalise an absolute path.
 pub fn normalize(path: &str) -> Result<String, Errno> {
     let mut buffer = [0u8; MAX_PATH];
@@ -160,7 +176,7 @@ pub fn normalize(path: &str) -> Result<String, Errno> {
 /// then a flag outside the legacy READ/WRITE/CREATE bits is rejected with
 /// `EINVAL` by the kernel.
 pub fn open(path: &str, flags: u32) -> Result<File, Errno> {
-    let resolved = resolve(path);
+    let resolved = file_scheme_path(resolve(path));
     let wire = OpenFlags::from_linux(flags).map_err(|error| error.errno())?;
     let handle = raven_scheme::Client::new().open(&resolved, u32::from(wire.to_wire()))?;
     Ok(File {

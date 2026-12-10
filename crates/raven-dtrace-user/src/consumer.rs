@@ -282,6 +282,52 @@ impl<K: TraceKernel> Consumer<K> {
         }
         Ok(tally)
     }
+
+    /// Read and print syscalls live at strace level.
+    ///
+    /// Every matching entry is printed immediately with `<unfinished>`, so a syscall that blocks
+    /// remains visible. Its return completes a second line with the result and errno. `count`
+    /// bounds the number of entry lines; the caller can still stop on a read of zero.
+    pub fn trace_strace_live<W: Write>(
+        &self,
+        count: usize,
+        target: Target,
+        writer: &mut W,
+    ) -> Result<TraceTally, Errno> {
+        let mut buffer = [Record::default(); RECORD_BATCH];
+        let mut pending = [PendingCall::EMPTY; PENDING];
+        let mut tally = TraceTally::default();
+        while tally.shown < count {
+            let read = self.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            let Some(records) = buffer.get(..read) else {
+                return Err(Errno::EIO);
+            };
+            tally.read = tally.read.saturating_add(read);
+            for record in records {
+                if !target.matches_record(record.pid, record.tid, record.ppid) {
+                    continue;
+                }
+                if record.probe == crate::abi::SYSCALL_ENTRY_ID as u16 {
+                    let call = strace_entry(record);
+                    format_strace_entry(&call, writer).map_err(|_| Errno::EIO)?;
+                    pending[pending_slot(record.tid)] = PendingCall::remember(record);
+                    tally.shown = tally.shown.saturating_add(1);
+                    if tally.shown >= count {
+                        break;
+                    }
+                } else if record.probe == crate::abi::SYSCALL_RETURN_ID as u16 {
+                    let entry = take_pending(&mut pending, record.pid, record.tid, record.syscall);
+                    let call = strace_call(record, entry.as_ref());
+                    format_strace(&call, writer).map_err(|_| Errno::EIO)?;
+                    writer.write_char('\n').map_err(|_| Errno::EIO)?;
+                }
+            }
+        }
+        Ok(tally)
+    }
 }
 
 /// The pending slot a thread starts its probe in.
@@ -334,8 +380,8 @@ fn strace_call<'a>(record: &'a Record, entry: Option<&'a PendingCall>) -> Strace
     }
 }
 
-/// Format one completed call the way strace/truss print it.
-pub fn format_strace<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fmt::Result {
+/// Format the common prefix of a strace line: pid/tid, name and decoded path/arguments.
+fn format_strace_prefix<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fmt::Result {
     write!(
         writer,
         "[pid={} ppid={} tid={}] {}",
@@ -366,12 +412,50 @@ pub fn format_strace<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fm
             write!(writer, "{argument:#x}")?;
         }
     }
+    Ok(())
+}
+
+/// Build the printable call from an entry record, before its return exists.
+fn strace_entry(record: &Record) -> StraceCall<'_> {
+    let path_len = usize::from(record.path_len).min(PATH_BYTES);
+    StraceCall {
+        pid: record.pid,
+        ppid: record.ppid,
+        tid: record.tid,
+        name: crate::abi::syscall_name(record.syscall),
+        path: core::str::from_utf8(record.path.get(..path_len).unwrap_or(&[])).unwrap_or(""),
+        path_flags: record.path_flags,
+        args: [record.arg0, record.arg1, record.arg2, record.arg3],
+        has_path: matches!(
+            crate::abi::path_source(record.syscall),
+            crate::abi::PathSource::Arg(_) | crate::abi::PathSource::ExecRequest
+        ),
+        exec_request: matches!(
+            crate::abi::path_source(record.syscall),
+            crate::abi::PathSource::ExecRequest
+        ),
+        ret: 0,
+        errno: 0,
+    }
+}
+
+/// Format one completed call the way strace/truss print it.
+pub fn format_strace<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fmt::Result {
+    format_strace_prefix(call, writer)?;
     write!(writer, ") = {}", call.ret)?;
     if call.errno != 0 {
         let errno = Errno(call.errno);
         write!(writer, " errno={} ({})", call.errno, errno.description())?;
     }
     Ok(())
+}
+
+/// Format one entry record immediately, before its return is known.
+///
+/// A blocked syscall has no return record; this line is what makes it visible at strace level.
+pub fn format_strace_entry<W: fmt::Write>(call: &StraceCall<'_>, writer: &mut W) -> fmt::Result {
+    format_strace_prefix(call, writer)?;
+    write!(writer, ") <unfinished>\n")
 }
 
 /// Format one record as a single line.

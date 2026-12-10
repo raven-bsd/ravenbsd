@@ -75,10 +75,12 @@ pub fn split_output<'a>(args: &[&'a str]) -> Result<(Output<'a>, Vec<&'a str>), 
 mod program {
     use core::fmt::{self, Write};
 
-    use raven_dtrace_user::abi::{name, provider};
+    use raven_dtrace_user::abi::{
+        SYSCALL_ENTRY_ID, SYSCALL_RETURN_ID, name, provider,
+    };
     use raven_dtrace_user::sys::SyscallKernel;
     use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, Target, parse_args};
-    use raven_proto_fs::{O_CREAT, O_WRONLY};
+    use raven_proto_fs::{O_CREAT, O_RDWR};
     use raven_rt::entry;
 
     use crate::{Output, split_output};
@@ -159,9 +161,9 @@ mod program {
                 // file-scheme create path is the one the release tooling uses (`touch`
                 // creates the file first), so request CREATE only when it is missing.
                 let flags = if raven_rt::fs::stat(path).is_ok() {
-                    O_WRONLY
+                    O_RDWR
                 } else {
-                    O_WRONLY | O_CREAT
+                    O_RDWR | O_CREAT
                 };
                 match raven_rt::fs::open(path, flags) {
                     Ok(file) => Sink::File(file),
@@ -277,7 +279,12 @@ mod program {
         sink: &mut Sink,
     ) -> i32 {
         let tally = if strace {
-            consumer.trace_strace(count, target, sink)
+            // A strace session needs both directions. Enabling here means `-p`/`-t`/`-f` do not
+            // require the operator to chain `-e 1; -e 2`; an explicitly enabled probe stays
+            // enabled (the kernel mask is idempotent).
+            let _ = consumer.enable(SYSCALL_ENTRY_ID);
+            let _ = consumer.enable(SYSCALL_RETURN_ID);
+            consumer.trace_strace_live(count, target, sink)
         } else {
             consumer.trace(count, None, sink)
         };

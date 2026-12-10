@@ -318,6 +318,49 @@ fn trace_strace_prints_a_completed_path_call() {
 }
 
 #[test]
+fn trace_strace_live_prints_the_entry_before_the_return() {
+    let fake = Fake::default();
+    fake.records.borrow_mut().extend([
+        pathed_entry(7, 41, "/live"),
+        pathed_return(7, 41, -2, 2),
+    ]);
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace_live(10, Target::new(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(tally.read, 2);
+    assert_eq!(tally.shown, 1);
+    assert!(
+        text.contains("[pid=41 ppid=0 tid=7] open(\"/live\", 0x2, 0x1b6) <unfinished>\n"),
+        "entry line missing: {text}"
+    );
+    assert!(
+        text.contains("[pid=41 ppid=0 tid=7] open(\"/live\", 0x2, 0x1b6) = -2 errno=2"),
+        "return line missing: {text}"
+    );
+}
+
+#[test]
+fn trace_strace_live_keeps_a_blocked_entry_visible() {
+    let fake = Fake::default();
+    fake.records
+        .borrow_mut()
+        .push(pathed_entry(7, 41, "/blocked"));
+    let consumer = Consumer::new(fake);
+    let mut text = String::new();
+    let tally = consumer
+        .trace_strace_live(10, Target::new(41, 0), &mut text)
+        .expect("trace");
+    assert_eq!(tally.read, 1);
+    assert_eq!(tally.shown, 1);
+    assert_eq!(
+        text,
+        "[pid=41 ppid=0 tid=7] open(\"/blocked\", 0x2, 0x1b6) <unfinished>\n"
+    );
+}
+
+#[test]
 fn trace_strace_never_prints_a_foreign_process() {
     let fake = Fake::default();
     fake.records.borrow_mut().extend([
