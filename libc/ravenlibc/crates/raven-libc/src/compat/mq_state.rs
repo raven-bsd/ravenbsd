@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_abi::types::clock;
-use raven_abi::types::fcntl::{RecordLock, UNLCK, WRLCK};
+use raven_abi::types::fcntl::{RecordLock, SETLKW, UNLCK, WRLCK};
 use raven_libc_abi::errno::Errno as LibcErrno;
 use raven_libc_abi::fcntl::{
     O_ACCMODE, O_CLOEXEC, O_CREAT, O_EXCL, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY,
@@ -225,7 +225,7 @@ impl<'a, B: SysBackend, L: Lock> FileGuard<'a, B, L> {
             l_len: 0,
             l_pid: 0,
         };
-        match platform.backend().record_lock(handle, FLOCK, &mut lock) {
+        match platform.backend().record_lock(handle, SETLKW, &mut lock) {
             Ok(()) => Ok(Some(Self { platform, handle })),
             Err(Errno::EWOULDBLOCK) => Ok(None),
             Err(error) => Err(error),
