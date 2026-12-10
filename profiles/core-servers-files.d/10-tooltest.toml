@@ -19,62 +19,64 @@ path = "/etc/svcd.conf"
 src = "profiles/core-servers-files.d/rc.conf"
 path = "/etc/rc.conf"
 
+# The one-shot tooltest spawns these through its granted initfs handle, which does not carry the
+# dynamic loader/libc handles a uutils PIE needs. Stage the first-party static tools instead.
 [[initfs.files]]
-src = "build/x86_64/uutils/mkdir"
+src = "build/fixtures/file-tools/mkdir"
 path = "/bin/mkdir"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/touch"
+src = "build/fixtures/file-tools/touch"
 path = "/bin/touch"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/cp"
+src = "build/fixtures/file-tools/cp"
 path = "/bin/cp"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/cat"
+src = "build/fixtures/file-tools/cat"
 path = "/bin/cat"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/ls"
+src = "build/fixtures/file-tools/ls"
 path = "/bin/ls"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/stat"
+src = "build/fixtures/file-tools/stat"
 path = "/bin/stat"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/df"
+src = "build/fixtures/file-tools/df"
 path = "/bin/df"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/mv"
+src = "build/fixtures/file-tools/mv"
 path = "/bin/mv"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/rm"
+src = "build/fixtures/file-tools/rm"
 path = "/bin/rm"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "build/x86_64/uutils/rmdir"
+src = "build/fixtures/file-tools/rmdir"
 path = "/bin/rmdir"
 mode = 0o755
 generated = true

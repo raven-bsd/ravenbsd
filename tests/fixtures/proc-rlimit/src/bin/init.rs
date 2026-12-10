@@ -41,10 +41,11 @@ const INHERITED_CPU_SOFT: u64 = 8;
 const INHERITED_CPU_HARD: u64 = 16;
 /// Independent multiply-add batches the no-syscall spinner burns before it gives up.
 ///
-/// This bounds the red and mutation runs while the 1 s limit fires far earlier when enforced.
-/// A fixed count, not a cycle counter: the QEMU TSC is not invariant across CPUs, and a migrated
-/// spinner could otherwise read a backwards stamp and leave before the limit is due.
-const CPU_SPIN_BATCHES: u64 = 20_000;
+/// This bounds the red and mutation runs while the 1 s limit fires far earlier when enforced. A
+/// lean profile can finish 20k batches before the 1 s soft limit on a fast host, so keep a wide
+/// margin. A fixed count, not a cycle counter: the QEMU TSC is not invariant across CPUs, and a
+/// migrated spinner could otherwise read a backwards stamp and leave before the limit is due.
+const CPU_SPIN_BATCHES: u64 = 200_000;
 /// Inner multiply-adds per batch.
 const CPU_SPIN_INNER: u64 = 100_000;
 
