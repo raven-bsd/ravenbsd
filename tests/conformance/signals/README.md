@@ -16,10 +16,10 @@ caught. The serial log carries one `CONFORM signals row=<name>` line per cell.
 | `fork-pending` | pending signals are not inherited by the child; the parent keeps its pending signal |
 | `fork-altstack` | a forked child inherits the registered alternate stack |
 | `exec-dispositions` | exec resets caught handlers to `SIG_DFL`, keeps `SIG_IGN`, keeps the mask and disables the alternate stack |
-| `spawn-mask` | EXTERNAL — `posix_spawn` child mask is carried but the child start path does not apply it; child S960-LIBC-SPAWN-SIGNAL |
-| `spawn-ignore` | EXTERNAL — `posix_spawn` ignored disposition is carried but not applied; child S960-LIBC-SPAWN-SIGNAL |
-| `spawn-setsigmask` | EXTERNAL — `POSIX_SPAWN_SETSIGMASK` reaches the auxiliary carrier but not the child state; child S960-LIBC-SPAWN-SIGNAL |
-| `spawn-setsigdef` | EXTERNAL — `POSIX_SPAWN_SETSIGDEF` reaches the auxiliary carrier but not the child state; child S960-LIBC-SPAWN-SIGNAL |
+| `spawn-mask` | the `posix_spawn` child inherits the caller/attribute mask (S970) |
+| `spawn-ignore` | the child inherits the parent's ignored dispositions (S970) |
+| `spawn-setsigmask` | `POSIX_SPAWN_SETSIGMASK` replaces the child mask (S970) |
+| `spawn-setsigdef` | `POSIX_SPAWN_SETSIGDEF` resets its signals to `SIG_DFL` (S970) |
 | `disposition-caught` | `raise` runs the installed handler |
 | `disposition-ignore` | an ignored signal is discarded and stays out of the pending set |
 | `disposition-default` | the default action terminates with the exact signal status |
@@ -31,12 +31,14 @@ caught. The serial log carries one `CONFORM signals row=<name>` line per cell.
 | `sigchld-handler` | the `SIGCHLD` handler runs when a child is reaped |
 | `sigchld-blocked` | a blocked `SIGCHLD` stays pending across `wait` and runs on unblock |
 
-The four `spawn-*` cells are recorded by the probe under `CONFORM signals external` and reported
-as `FAIL` with the named child `S960-LIBC-SPAWN-SIGNAL`. The S940 launch boundary publishes the
-`AT_RAVEN_SIGMASK`/`AT_RAVEN_SIGDEFAULT`/`AT_RAVEN_SIGIGNORE` auxiliary pairs, but the child
-start path in `libc/ravenlibc/crates/raven-libc/src/start.rs` does not consume them, so the
-live child state is the default. That file is outside this ticket's Owns; the external section
-is the non-silent record R02 requires, not a pass.
+The four `spawn-*` cells are still printed by the S959 probe under `CONFORM signals external`.
+Before S970 they were the named child `S960-LIBC-SPAWN-SIGNAL` and reported `FAIL`: the S940
+launch boundary published the `AT_RAVEN_SIGMASK`/`AT_RAVEN_SIGDEFAULT`/`AT_RAVEN_SIGIGNORE`
+auxiliary pairs, but the child start path did not consume them. S970 applies the page after the
+startup fdmap in `libc/ravenlibc/crates/raven-libc/src/start.rs`, so the same probe cells now
+report `PASS`. `signal-matrix-live.toml` is the S970 gate that requires those four PASS rows;
+the older `tests/qtest/cases/signal-matrix.toml` is the S959 record and still encodes the
+pre-fix `FAIL` expectations.
 
 ## Donor map
 
