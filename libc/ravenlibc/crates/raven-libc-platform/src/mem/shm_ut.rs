@@ -7,6 +7,7 @@ use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
 
 use crate::backend::FakeSys;
+use crate::mem::mmap::getpagesize;
 use crate::mem::shm::{
     SEM_PREFIX, path, sem_close, sem_open, sem_path, sem_unlink, shm_open, shm_unlink,
 };
@@ -153,6 +154,38 @@ fn sem_create_map_close_and_unlink_round_trip() {
         sem_open(&platform, b"/demo", 0, 0, &image),
         Err(Errno::ENOENT)
     );
+}
+
+#[test]
+fn shared_mapping_survives_fd_close_and_shares_one_object() {
+    let fake = FakeSys::new();
+    fake.dir(b"/").dir(b"/tmp");
+    let platform = Platform::new(fake);
+    let image = header(7, 0x7365_6d32);
+    let create = fcntl::O_CREAT as u32;
+    let addr = sem_open(&platform, b"/s974", create, 0o600, &image).expect("create");
+
+    // FreeBSD `_sem_open` maps the object and then closes the source descriptor; the mapping,
+    // not the descriptor, owns the view. Observed today: the backing fd is still open.
+    assert_eq!(
+        platform.backend().open_handles(),
+        1,
+        "the source fd must close after the mapping is installed"
+    );
+    let mapped = platform
+        .backend()
+        .mapped(addr)
+        .expect("the mapping survives the source fd close");
+    assert_eq!(mapped.len(), getpagesize() as usize);
+
+    // Independent opens of one name share the backing object instead of a per-open pager.
+    let again = sem_open(&platform, b"/s974", 0, 0, &image).expect("reopen");
+    assert_eq!(
+        again, addr,
+        "independent opens of one name produce one object key"
+    );
+    assert_eq!(sem_close(&platform, again), Ok(()));
+    assert_eq!(sem_close(&platform, addr), Ok(()));
 }
 
 #[test]
