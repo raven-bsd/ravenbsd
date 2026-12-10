@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! S963 end-to-end `posix_fallocate`.
+//! S972 end-to-end `posix_fallocate`.
 //!
 //! Starts `initfsd`, `ramfsd` and `vfsd`, then drives the real `Platform` against a ramfs
-//! file: the invalid-range and descriptor precedence, a successful extension past EOF with
-//! the existing prefix and zero-filled new range, the no-shrink rule, and the read-only
-//! descriptor error. Every printed row states the observed file size or error.
+//! file: the invalid-range and descriptor precedence, a successful range reservation past EOF
+//! with the existing prefix and zero-filled new range, the no-shrink rule, a refused
+//! reservation that leaves the size unchanged, and the read-only descriptor error. Every
+//! printed row states the observed file size or error.
 
 #![no_std]
 #![no_main]
@@ -108,7 +109,7 @@ fn run() -> Result<(), String> {
     if buffer[5..].iter().any(|byte| *byte != 0) {
         return Err(String::from("new range is not zero-filled"));
     }
-    println!("posix-fallocate: extend size={SIZE} content ok");
+    println!("posix-fallocate: reserve size={SIZE} content ok");
 
     platform
         .posix_fallocate(fd, 0, 10)
@@ -120,6 +121,23 @@ fn run() -> Result<(), String> {
         return Err(format!("inside range shrank to {}", stat.st_size));
     }
     println!("posix-fallocate: inside size={SIZE}");
+
+    // A refused reservation reports ENOSPC and leaves the file size unchanged.
+    expect_error(
+        &platform,
+        fd,
+        0,
+        1 << 40,
+        Errno::ENOSPC,
+        "refused reservation",
+    )?;
+    let stat = platform
+        .fstat(fd)
+        .map_err(|error| format!("fstat refused: {}", error.description()))?;
+    if stat.st_size != SIZE as i64 {
+        return Err(format!("refused reservation changed size to {}", stat.st_size));
+    }
+    println!("posix-fallocate: refused size={SIZE}");
 
     let _ = platform.close(fd);
     let _ = platform.unlink(PATH);

@@ -149,11 +149,11 @@ impl SysBackend for Recorded {
     }
 
     fn read(&self, _handle: Handle, _buf: &mut [u8]) -> Result<usize, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn write(&self, _handle: Handle, _buf: &[u8]) -> Result<usize, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn close(&self, handle: Handle) -> Result<(), Errno> {
@@ -161,7 +161,7 @@ impl SysBackend for Recorded {
     }
 
     fn dup(&self, _handle: Handle, _rights: u32) -> Result<Handle, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn fstat(&self, handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno> {
@@ -195,11 +195,11 @@ impl SysBackend for Recorded {
         _src: Handle,
         _rights: Rights,
     ) -> Result<Handle, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn evq_create(&self) -> Result<Handle, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn evq_ctl(
@@ -210,7 +210,7 @@ impl SysBackend for Recorded {
         _events: u32,
         _cookie: u64,
     ) -> Result<(), Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn evq_wait(
@@ -219,7 +219,7 @@ impl SysBackend for Recorded {
         _out: &mut [EvqEvent],
         _timeout_ns: u64,
     ) -> Result<usize, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn map(
@@ -231,31 +231,31 @@ impl SysBackend for Recorded {
         _prot: u32,
         _flags: u32,
     ) -> Result<usize, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn unmap(&self, _addr: usize, _len: usize) -> Result<(), Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn protect(&self, _addr: usize, _len: usize, _prot: u32) -> Result<(), Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn msync(&self, _addr: usize, _len: usize, _flags: u32) -> Result<(), Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn memobj_create(&self, _len: usize, _flags: u32) -> Result<Handle, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn clock_get(&self, _id: u32) -> Result<Timespec, Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 
     fn nanosleep(&self, _ns: u64) -> Result<(), Errno> {
-        unimplemented!()
+        Err(Errno::ENOSYS)
     }
 }
 

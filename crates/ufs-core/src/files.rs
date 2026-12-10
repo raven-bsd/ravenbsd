@@ -234,6 +234,56 @@ impl<D: BlockIo> Ufs<D> {
         Ok(())
     }
 
+    /// Reserve every block in `[offset, offset + len)` and grow the file to its end.
+    ///
+    /// FreeBSD `vn_fallocate` iterates `VOP_ALLOCATE` under the vnode lock; the Raven server
+    /// handles one request at a time, so this method loads the inode once and allocates the
+    /// whole range without a stat/truncate pair that could shrink a concurrent extension. Blocks
+    /// before the old EOF are preserved, bytes in the new range read as zeros, and an allocation
+    /// failure returns before the size is changed.
+    pub fn fallocate(&mut self, ino: Ino, offset: u64, len: u64) -> Result<(), UfsError> {
+        self.ensure_writable()?;
+        if len == 0 {
+            return Err(UfsError::Invalid);
+        }
+        let end = offset.checked_add(len).ok_or(UfsError::Invalid)?;
+        let mut inode = self.load_inode(ino)?;
+        match inode.file_type()? {
+            FileType::Regular => {}
+            FileType::Directory => return Err(UfsError::IsDir),
+            _ => return Err(UfsError::Invalid),
+        }
+        let bsize = u64::from(self.fs.bsize);
+        let old_size = inode.size;
+        let mut changed = false;
+        let mut lbn = offset / bsize;
+        let last = (end - 1) / bsize;
+        while lbn <= last {
+            let block_start = lbn.checked_mul(bsize).ok_or(UfsError::Invalid)?;
+            let block_end = block_start.saturating_add(bsize).min(end);
+            let desired = fragroundup(self.fs.fsize, (block_end - block_start) as u32);
+            if self.allocated_size(&inode, lbn)? < desired {
+                // Preserve every byte before the old EOF; the rest of the block stays zero.
+                let zero_from = old_size.max(block_start);
+                self.ensure_block(ino, &mut inode, lbn, desired, zero_from)?;
+                changed = true;
+            }
+            lbn = lbn.checked_add(1).ok_or(UfsError::Invalid)?;
+        }
+        if end > inode.size {
+            inode.size = end;
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+        let now = self.next_time();
+        inode.mtime = Timespec { sec: now, nsec: 0 };
+        inode.ctime = inode.mtime;
+        inode.blocks = self.count_file_blocks(&inode, inode.size)?;
+        self.store_inode(ino, &inode)
+    }
+
     /// Change inode attributes; a `size` change is performed through `truncate`.
     pub fn setattr(&mut self, ino: Ino, attr: SetAttr) -> Result<(), UfsError> {
         self.ensure_writable()?;
@@ -700,3 +750,7 @@ fn set_ptr(block: &mut [u8], index: usize, value: u64, width: usize) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "files_ut.rs"]
+mod tests;

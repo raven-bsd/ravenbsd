@@ -65,6 +65,8 @@ pub const OP_STATVFS: u16 = 21;
 pub const OP_LSTAT: u16 = 22;
 /// `MMAP` on the open file; the reply attaches a pager-backed `MemObject`.
 pub const OP_MMAP: u16 = 23;
+/// `FALLOCATE(offset, len)` on the open file; reserve the whole range without truncating.
+pub const OP_FALLOCATE: u16 = 24;
 
 /// `MMAP` flag: the mapping is shared with the file.
 pub const MMAP_SHARED: u32 = 1 << 0;
@@ -147,6 +149,16 @@ pub enum Call<'a> {
     Truncate {
         /// New file length.
         size: u64,
+    },
+    /// Reserve the whole `[offset, offset + len)` range on the open file.
+    ///
+    /// The serving filesystem allocates every block in the range in one request; it never
+    /// shrinks a concurrent extension and returns an error rather than false success.
+    Fallocate {
+        /// Start of the range.
+        offset: u64,
+        /// Length of the range; nonzero.
+        len: u64,
     },
     /// Create a symbolic link at `path` pointing to `target`.
     Symlink {
@@ -276,6 +288,7 @@ impl Call<'_> {
             Self::Rmdir { .. } => OP_RMDIR,
             Self::Rename { .. } => OP_RENAME,
             Self::Truncate { .. } => OP_TRUNCATE,
+            Self::Fallocate { .. } => OP_FALLOCATE,
             Self::Symlink { .. } => OP_SYMLINK,
             Self::Readlink { .. } => OP_READLINK,
             Self::Chmod { .. } => OP_CHMOD,
@@ -303,6 +316,7 @@ impl Call<'_> {
             Self::Mkdir { mode, .. } | Self::Chmod { mode, .. } => (*mode, 0),
             Self::Access { mode, .. } => (*mode, 0),
             Self::Truncate { size } => (*size as u32, (*size >> 32) as u32),
+            Self::Fallocate { offset, .. } => (*offset as u32, (*offset >> 32) as u32),
             Self::Mmap { offset, .. } => (*offset as u32, (*offset >> 32) as u32),
             Self::Chown { uid, gid, .. }
             | Self::Lchown { uid, gid, .. }
@@ -354,6 +368,7 @@ impl Call<'_> {
             Self::Symlink { path, target } => (Some(path), Some(target)),
             Self::Mount { path, scheme } => (Some(path), Some(scheme)),
             Self::Truncate { .. }
+            | Self::Fallocate { .. }
             | Self::Sync
             | Self::Statfs
             | Self::Fchown { .. }
@@ -397,6 +412,9 @@ impl<'a> CallRequest<'a> {
             writer.put_u64(*len)?;
             writer.put_u32(if *shared { MMAP_SHARED } else { 0 })?;
         }
+        if let Call::Fallocate { len, .. } = &self.call {
+            writer.put_u64(*len)?;
+        }
         let (first, second) = self.call.paths();
         if let Some(path) = first {
             write_path(&mut writer, path)?;
@@ -422,6 +440,11 @@ impl<'a> CallRequest<'a> {
             (reader.get_u64()?, reader.get_u32()?)
         } else {
             (0, 0)
+        };
+        let fallocate_len = if op == OP_FALLOCATE {
+            reader.get_u64()?
+        } else {
+            0
         };
         let path_count = path_count(op).ok_or(ProtoError::UnknownOp(op))?;
         let first = if path_count >= 1 {
@@ -454,6 +477,10 @@ impl<'a> CallRequest<'a> {
             },
             OP_TRUNCATE => Call::Truncate {
                 size: u64::from(arg0) | (u64::from(arg1) << 32),
+            },
+            OP_FALLOCATE => Call::Fallocate {
+                offset: u64::from(arg0) | (u64::from(arg1) << 32),
+                len: fallocate_len,
             },
             OP_SYMLINK => Call::Symlink {
                 path: first.ok_or(ProtoError::Truncated)?,
@@ -830,7 +857,7 @@ impl<'a> CallResponse<'a> {
             }
             OP_MKDIR | OP_UNLINK | OP_RMDIR | OP_RENAME | OP_TRUNCATE | OP_SYMLINK | OP_CHMOD
             | OP_SYNC | OP_MOUNT | OP_UMOUNT | OP_ACCESS | OP_LINK | OP_CHOWN | OP_LCHOWN
-            | OP_FCHOWN | OP_MKFIFO | OP_MKNOD | OP_UTIMENS => {
+            | OP_FCHOWN | OP_MKFIFO | OP_MKNOD | OP_UTIMENS | OP_FALLOCATE => {
                 if !reader.is_empty() {
                     return Err(ProtoError::TrailingBytes);
                 }
@@ -846,7 +873,9 @@ const fn path_count(op: u16) -> Option<usize> {
         OP_MKDIR | OP_UNLINK | OP_RMDIR | OP_READLINK | OP_CHMOD | OP_UMOUNT | OP_ACCESS
         | OP_CHOWN | OP_LCHOWN | OP_MKFIFO | OP_MKNOD | OP_UTIMENS | OP_LSTAT => Some(1),
         OP_RENAME | OP_SYMLINK | OP_MOUNT | OP_LINK => Some(2),
-        OP_TRUNCATE | OP_SYNC | OP_STATFS | OP_FCHOWN | OP_STATVFS | OP_MMAP => Some(0),
+        OP_TRUNCATE | OP_SYNC | OP_STATFS | OP_FCHOWN | OP_STATVFS | OP_MMAP | OP_FALLOCATE => {
+            Some(0)
+        }
         _ => None,
     }
 }

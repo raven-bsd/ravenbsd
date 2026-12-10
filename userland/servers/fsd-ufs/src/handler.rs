@@ -148,6 +148,15 @@ pub trait FileSystem {
         Err(Errno::EROFS)
     }
 
+    /// Reserve the whole `[offset, offset + len)` range of the open file.
+    ///
+    /// The default reports the operation as unsupported; a filesystem that can reserve blocks
+    /// overrides it. It must never shrink a concurrent extension.
+    fn fallocate(&mut self, ino: u32, offset: u64, len: u64) -> Result<(), Errno> {
+        let _ = (ino, offset, len);
+        Err(Errno::EOPNOTSUPP)
+    }
+
     /// Write file data.
     fn write(&mut self, ino: u32, offset: u64, data: &[u8]) -> Result<usize, Errno> {
         let _ = (ino, offset, data);
@@ -582,6 +591,17 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 {
                     open.set_cursor(size);
                 }
+                self.result(response, result)
+            }
+            Call::Fallocate { offset, len } => {
+                let (ino, flags) = {
+                    let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+                    (open.file.ino, open.flags)
+                };
+                if !flags.writable() {
+                    return self.status(response, -i32::from(Errno::EBADF.0));
+                }
+                let result = self.fs.fallocate(ino, offset, len);
                 self.result(response, result)
             }
             Call::Symlink { path, target } => {
