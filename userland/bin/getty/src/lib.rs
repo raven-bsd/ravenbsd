@@ -49,6 +49,15 @@ pub const LOGIN_ERROR: &[u8] = b"login: unable to start login\n";
 /// The session shell could not be started.
 pub const SHELL_ERROR: &[u8] = b"login: unable to start the session shell\n";
 
+/// Runtime marker for the console-session milestone.
+///
+/// `getty` creates it once the authenticated session shell has drawn its prompt. `svcd` starts
+/// the optional services after it appears instead of after a fixed delay, so the shell startup
+/// cannot race their root reads on a single vCPU. This is the Raven form of the NetBSD rc.d
+/// `LOGIN` pseudo-service: services that run after the console is up are background work. The
+/// init constant must match this path.
+pub const CONSOLE_READY_PATH: &str = "/tmp/console-session-ready";
+
 /// A console or spawn operation failed; getty only needs success/failure, not a reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionError;
@@ -88,7 +97,7 @@ pub trait Session {
 /// getty derives it from the account that authenticated.
 #[must_use]
 pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Vec<String> {
-    let mut env = Vec::with_capacity(7);
+    let mut env = Vec::with_capacity(8);
     env.push(format!("PATH={}", profile.path));
     env.push(format!("HOME={home}"));
     env.push(format!("TERM={}", profile.term));
@@ -96,6 +105,10 @@ pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Ve
     env.push(format!("LOGNAME={user}"));
     env.push(format!("SHELL={shell}"));
     env.push(String::from("PWD=/"));
+    // The release console keeps the stable plain `raven# ` prompt. `plain` is the documented
+    // transcript-safe mode (docs/bobtheshell-prompt.md); the compact 0.1.0-ufs profile does
+    // not evaluate the interactive theme, so the session environment carries the choice too.
+    env.push(String::from("RAVEN_PROMPT=plain"));
     env
 }
 
