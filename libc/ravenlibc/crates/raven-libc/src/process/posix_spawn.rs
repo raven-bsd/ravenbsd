@@ -3,9 +3,54 @@
 //! `posix_spawn(3)`.
 use core::ffi::{c_char, c_int};
 
-use raven_libc_abi::errno::{EINVAL, ENOENT};
+use raven_libc_abi::errno::{EINVAL, ENOENT, EOPNOTSUPP};
 use raven_libc_abi::structs::{PosixSpawnFileActionsT, PosixSpawnattrT};
-use raven_libc_proc::spawn_model::SpawnCtx;
+use raven_libc_proc::backend::ProcBackend;
+use raven_libc_proc::consts::{P_PID, POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETPGROUP};
+use raven_libc_proc::spawn_model::{SpawnAttr, SpawnCtx};
+
+/// `POSIX_SPAWN_RESETIDS` is satisfied by the inherited child ids only when the caller is not
+/// running with a different effective id. The kernel has no cross-process credential setter, so a
+/// privileged caller fails closed before a child is created instead of claiming a reset it did
+/// not make.
+pub(crate) fn check_spawn_reset_ids(backend: &dyn ProcBackend, attr: Option<&SpawnAttr>) -> c_int {
+    let Some(attr) = attr else {
+        return 0;
+    };
+    if attr.flags() & POSIX_SPAWN_RESETIDS == 0 {
+        return 0;
+    }
+    if backend.geteuid() == backend.getuid() && backend.getegid() == backend.getgid() {
+        0
+    } else {
+        EOPNOTSUPP
+    }
+}
+
+/// Apply the valid spawn attributes that act on the child after creation.
+///
+/// `POSIX_SPAWN_SETPGROUP` targets the direct child through `PROC_SETPGID`; a zero group is the
+/// child's own pid. The native boundary rejects a negative group before the child exists. If the
+/// group join fails, the just-started child is terminated and reaped so the caller receives the
+/// error with no live process and no pid.
+pub(crate) fn apply_spawn_attributes(
+    backend: &dyn ProcBackend,
+    child: c_int,
+    attr: Option<&SpawnAttr>,
+) -> c_int {
+    let Some(attr) = attr else {
+        return 0;
+    };
+    if attr.flags() & POSIX_SPAWN_SETPGROUP == 0 {
+        return 0;
+    }
+    let Err(error) = backend.setpgid(child, attr.pgroup()) else {
+        return 0;
+    };
+    let _ = raven_libc_sys::signal::proc_signal(child, raven_libc_abi::generated::signal::SIGKILL);
+    let _ = backend.wait(P_PID, i64::from(child), 0);
+    error
+}
 
 /// Spawn `path` with the caller's attributes, file actions and arrays.
 ///
@@ -67,8 +112,13 @@ pub unsafe extern "C" fn posix_spawn(
         umask: crate::ffi::platform::global().umask(),
     };
     let mut env = crate::process::spawn_env::ParentSpawnEnv::new(&table);
+    let backend = crate::ffi::procbackend::backend();
+    let reset = check_spawn_reset_ids(&backend, model.as_ref());
+    if reset != 0 {
+        return reset;
+    }
     match crate::ffi::map_proc::spawn(
-        &crate::ffi::procbackend::backend(),
+        &backend,
         &mut env,
         &ctx,
         program,
@@ -80,6 +130,10 @@ pub unsafe extern "C" fn posix_spawn(
         &environment,
     ) {
         Ok(child) => {
+            let attribute_error = apply_spawn_attributes(&backend, child, model.as_ref());
+            if attribute_error != 0 {
+                return attribute_error;
+            }
             // SAFETY: the caller's non-NULL pid slot.
             unsafe { pid.write(child) };
             0
