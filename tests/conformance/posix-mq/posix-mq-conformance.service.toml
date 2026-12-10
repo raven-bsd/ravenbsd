@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S965: one one-shot POSIX message-queue conformance probe. It runs the normal rows and both
+# controlled mutations; the host runner parses the row contract and owns the exit mapping.
+
+name = "posix-mq-conformance"
+exec = "/bin/conformance-probe"
+args = ["posix-mq-conformance", "--all"]
+needs = ["scheme:file", "ramfsd"]
+readiness = "exit"
+restart = "never"
+max_restarts = 0
+required = false
