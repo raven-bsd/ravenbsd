@@ -16,6 +16,7 @@ changed here, and a red row is a fix ticket for the owning lane (S168/S169).
 | `external-status` | `/bin/brush -c 'exit 134'` reports the exact status 134 the SSH gate quotes |
 | `signal-status` | a `SIGKILL` child reports `WIFSIGNALED`/`WTERMSIG`, never a normal exit |
 | `wait-nohang` | `WNOHANG` returns 0 while a live child has no event; the blocking wait then returns 42 |
+| `waitid-event` | `waitid` reports the real `si_pid`/`CLD_EXITED`/`si_status`, `WNOWAIT` leaves the child reapable, and `wait4` then reaps the status |
 | `zombie-until-waited` | the status is retained until the parent waits, then a second wait is `ECHILD` and `kill(pid, 0)` is `ESRCH` |
 | `fork-signal-inheritance` | a forked child inherits the caught handler and the blocked mask |
 | `exec-sigreset` | `exec` resets caught handlers to `SIG_DFL` and preserves the blocked mask |

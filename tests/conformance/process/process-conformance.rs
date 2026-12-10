@@ -50,6 +50,13 @@ const SEEK_SET: c_int = 0;
 const F_GETFD: c_int = 1;
 
 const WNOHANG: c_int = 1;
+const WNOWAIT: c_int = 8;
+const WEXITED: c_int = 16;
+const P_PID: c_int = 0;
+
+/// `CLD_EXITED` and `SIGCHLD` from the generated FreeBSD-shaped headers.
+const CLD_EXITED: c_int = 1;
+const SIGCHLD: c_int = 20;
 
 const EINTR: c_int = 4;
 const EBADF: c_int = 9;
@@ -96,6 +103,27 @@ const _: () = assert!(core::mem::size_of::<Sigset>() == 128);
 struct Timespec {
     tv_sec: i64,
     tv_nsec: i64,
+}
+
+/// The public 128-byte `siginfo_t`; the product offsets are signo 0, code 8, pid 16,
+/// uid 20 and status 24.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Siginfo {
+    bytes: [u8; 128],
+}
+
+impl Siginfo {
+    const ZERO: Self = Self { bytes: [0; 128] };
+}
+
+const _: () = assert!(core::mem::size_of::<Siginfo>() == 128);
+
+/// Read one little-endian `i32` from a `siginfo_t` record.
+fn siginfo_i32(info: &Siginfo, offset: usize) -> c_int {
+    let mut bytes = [0u8; 4];
+    bytes.copy_from_slice(&info.bytes[offset..offset + 4]);
+    c_int::from_le_bytes(bytes)
 }
 
 /// The child-side record written to the parent pipe before `exec`, and the fields the
@@ -169,6 +197,8 @@ unsafe extern "C" {
     fn execve(path: *const c_char, argv: *const *const c_char, envp: *const *const c_char)
     -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn waitid(idtype: c_int, id: u32, info: *mut Siginfo, options: c_int) -> c_int;
+    fn wait4(pid: c_int, status: *mut c_int, options: c_int, rusage: *mut c_void) -> c_int;
     fn getpid() -> c_int;
     fn getppid() -> c_int;
     fn kill(pid: c_int, signal: c_int) -> c_int;
@@ -652,6 +682,59 @@ fn row_wait_nohang(state: &mut State) {
         format_args!(
             "nohang={first} errno={first_errno} child={second} status=0x{second_status:x} code={}",
             wexit_status(second_status)
+        ),
+    );
+}
+
+/// `waitid` reports the real child event, `WNOWAIT` leaves it reapable, and `wait4` reaps it.
+fn row_waitid_event(state: &mut State) {
+    // SAFETY: fork has no preconditions.
+    let child = unsafe { fork() };
+    if child == 0 {
+        // SAFETY: `_exit` terminates this child only.
+        unsafe { _exit(23) };
+    }
+    let mut info = Siginfo::ZERO;
+    let mut waited = -2;
+    let mut signo = 0;
+    let mut code = 0;
+    let mut event_pid = 0;
+    let mut event_status = 0;
+    let mut reaped = -2;
+    let mut reaped_status = 0;
+    let mut second = -2;
+    let mut second_errno = 0;
+    if child > 0 {
+        set_errno(0);
+        // SAFETY: `info` is a writable 128-byte record.
+        waited = unsafe { waitid(P_PID, child as u32, &mut info, WEXITED | WNOWAIT) };
+        signo = siginfo_i32(&info, 0);
+        code = siginfo_i32(&info, 8);
+        event_pid = siginfo_i32(&info, 16);
+        event_status = siginfo_i32(&info, 24);
+        // SAFETY: the status destination is writable; no usage record is requested.
+        reaped = unsafe { wait4(child, &mut reaped_status, 0, null_mut()) };
+        set_errno(0);
+        // SAFETY: the status destination is writable.
+        second = unsafe { wait4(child, &mut reaped_status, 0, null_mut()) };
+        second_errno = errno();
+    }
+    let ok = child > 0
+        && waited == 0
+        && signo == SIGCHLD
+        && code == CLD_EXITED
+        && event_pid == child
+        && event_status == 23
+        && reaped == child
+        && wif_exited(reaped_status)
+        && wexit_status(reaped_status) == 23
+        && second == -1
+        && second_errno == ECHILD;
+    state.check(
+        "waitid-event",
+        ok,
+        format_args!(
+            "child={child} waited={waited} signo={signo} code={code} pid={event_pid} event=0x{event_status:x} reaped={reaped} status=0x{reaped_status:x} second={second} errno={second_errno}"
         ),
     );
 }
@@ -1412,6 +1495,7 @@ fn run_normal() -> i32 {
     row_external_status(&mut state);
     row_signal_status(&mut state, false);
     row_wait_nohang(&mut state);
+    row_waitid_event(&mut state);
     row_zombie_until_waited(&mut state);
     row_fork_signal_inheritance(&mut state);
     row_exec_image(&mut state);

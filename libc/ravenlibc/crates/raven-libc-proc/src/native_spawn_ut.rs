@@ -59,13 +59,17 @@ impl Loader for FakeLoader {
         Ok(self.handle)
     }
 
-    fn wait_ex(&self, _idtype: u32, id: i32, options: u32) -> Result<(i32, i32), Errno> {
+    fn wait(&self, _idtype: u32, id: i32, options: u32) -> Result<ChildWait, Errno> {
         self.last_options.set(options);
         if id != 42 && id != 0 {
             return Err(ECHILD);
         }
         if options & WNOHANG != 0 {
-            return Ok((0, 0));
+            return Ok(ChildWait {
+                pid: 0,
+                status: 0,
+                rusage: [0; 144],
+            });
         }
         if self.waited.get() && options & crate::consts::WNOWAIT == 0 {
             return Err(ECHILD);
@@ -73,7 +77,13 @@ impl Loader for FakeLoader {
         if options & crate::consts::WNOWAIT == 0 {
             self.waited.set(true);
         }
-        Ok((42, self.code << 8))
+        let mut rusage = [0u8; 144];
+        rusage[0] = 1;
+        Ok(ChildWait {
+            pid: 42,
+            status: self.code << 8,
+            rusage,
+        })
     }
 
     fn close(&self, _handle: u32) -> Result<(), Errno> {
@@ -255,7 +265,9 @@ fn waitid_reports_the_real_child_event() {
     assert_eq!(miss.pid, 0);
     assert!(miss.siginfo.iter().all(|byte| *byte == 0));
 
-    let event = spawner.wait(P_PID, 42, crate::consts::WNOWAIT).expect("waitid");
+    let event = spawner
+        .wait(P_PID, 42, crate::consts::WNOWAIT)
+        .expect("waitid");
     assert_eq!(event.pid, 42);
     assert_eq!(siginfo_word(&event.siginfo, 0), SIGCHLD);
     assert_eq!(siginfo_word(&event.siginfo, 8), CLD_EXITED);

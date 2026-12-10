@@ -26,12 +26,15 @@ use crate::consts::{
 use crate::errors::{E2BIG, ENOENT, ENOEXEC};
 use crate::errors::{EAGAIN, EINVAL, ENAMETOOLONG, EOPNOTSUPP, Errno};
 use crate::request::SpawnRequest;
-use crate::wait_status::kernel_wait_options;
+use crate::wait_status::{WaitStatus, decode, kernel_wait_options};
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
 use raven_abi::errno::Errno as AbiErrno;
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use raven_abi::types::{Handle, map, prot};
+use raven_libc_abi::generated::signal::{
+    CLD_CONTINUED, CLD_DUMPED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, SIGCHLD, SIGCONT,
+};
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use raven_spawn::Sys as _;
 
@@ -104,10 +107,24 @@ pub trait Loader {
         fdmap: &[raven_spawn::SpawnFd],
         signals: &SpawnSignals,
     ) -> Result<u32, Errno>;
-    /// Wait for a child; a `WNOHANG` miss returns pid 0.
-    fn wait_ex(&self, idtype: u32, id: i32, options: u32) -> Result<(i32, i32), Errno>;
+    /// Wait for a child; a `WNOHANG` miss returns pid 0 with a zero event.
+    fn wait(&self, idtype: u32, id: i32, options: u32) -> Result<ChildWait, Errno>;
     /// Close one process handle.
     fn close(&self, handle: u32) -> Result<(), Errno>;
+}
+
+/// One completed child event from the loader.
+///
+/// The wait status is the POSIX word; `rusage` is the 144-byte FreeBSD `struct rusage` record
+/// the kernel keeps for the child (`__wrusage::wru_self`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildWait {
+    /// Child pid, zero for a `WNOHANG` miss.
+    pub pid: i32,
+    /// Raw wait status.
+    pub status: i32,
+    /// Child usage record, zero when the provider has none.
+    pub rusage: [u8; 144],
 }
 
 /// Turn a process handle into a pid (`PROC_HANDLE_INFO`, supplied by P9b).
@@ -170,6 +187,54 @@ impl<L, H> NativeSpawner<L, H> {
             }
         }
         None
+    }
+}
+
+impl<L: Loader, H> NativeSpawner<L, H> {
+    /// Close the handle recorded for a child reaped through the kernel wait6 path.
+    ///
+    /// `waitid`/`wait4` wait on the kernel's child tree directly: it is the only interface that
+    /// carries `WNOWAIT` and the per-child usage record. Releasing the spawner's process handle
+    /// here keeps the pid -> handle table from retaining a child that wait6 already reported.
+    pub fn release(&self, pid: i32) {
+        if let Some(handle) = self.take(pid) {
+            let _ = self.loader.close(handle);
+        }
+    }
+}
+
+/// Build the product `siginfo_t` bytes for one completed wait.
+///
+/// Transpiled from FreeBSD `sys/kern/kern_exit.c::wait_fill_siginfo` (BSD-3-Clause, pin
+/// `133344405f532bd54ff3629a77d4c4e062f01fdb`): SIGCHLD, the `CLD_*` reason, the child pid and
+/// the raw status. The record uses the product offsets: signo 0, errno 4, code 8, pid 16,
+/// uid 20 and status 24. The native loader seam carries no child credential, so `si_uid` stays
+/// zero here; the kernel `PROC_WAIT6` path reports the real uid.
+fn siginfo_for(pid: i32, status: i32) -> [u8; 128] {
+    let (code, child_status) = match decode(status) {
+        Some(WaitStatus::Exited(exit)) => (CLD_EXITED, i32::from(exit)),
+        Some(WaitStatus::Signaled { sig, core }) => {
+            (if core { CLD_DUMPED } else { CLD_KILLED }, i32::from(sig))
+        }
+        Some(WaitStatus::Stopped(sig)) => (CLD_STOPPED, i32::from(sig)),
+        Some(WaitStatus::Continued) => (CLD_CONTINUED, SIGCONT),
+        None => (CLD_EXITED, 0),
+    };
+    let mut info = [0u8; 128];
+    put_i32(&mut info, 0, SIGCHLD);
+    put_i32(&mut info, 8, code);
+    put_i32(&mut info, 16, pid);
+    put_i32(&mut info, 24, child_status);
+    info
+}
+
+/// Store one little-endian `i32` at a fixed record offset.
+fn put_i32(record: &mut [u8; 128], offset: usize, value: i32) {
+    if let Some(slot) = offset
+        .checked_add(4)
+        .and_then(|end| record.get_mut(offset..end))
+    {
+        slot.copy_from_slice(&value.to_le_bytes());
     }
 }
 
@@ -253,19 +318,21 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
 
     fn wait(&self, idtype: u32, id: i64, options: u32) -> Result<WaitResult, Errno> {
         let id = i32::try_from(id).map_err(|_| EINVAL)?;
-        let (pid, status) = self
-            .loader
-            .wait_ex(idtype, id, kernel_wait_options(options))?;
-        if pid != 0
-            && let Some(handle) = self.take(pid)
+        let waited = self.loader.wait(idtype, id, kernel_wait_options(options))?;
+        if waited.pid != 0
+            && let Some(handle) = self.take(waited.pid)
         {
             let _ = self.loader.close(handle);
         }
         Ok(WaitResult {
-            pid,
-            status,
-            siginfo: [0; 128],
-            rusage: [0; 144],
+            pid: waited.pid,
+            status: waited.status,
+            siginfo: if waited.pid == 0 {
+                [0; 128]
+            } else {
+                siginfo_for(waited.pid, waited.status)
+            },
+            rusage: waited.rusage,
         })
     }
 }
@@ -695,8 +762,14 @@ impl Loader for RtLoader {
             .map_err(map_spawn_error)
     }
 
-    fn wait_ex(&self, idtype: u32, id: i32, options: u32) -> Result<(i32, i32), Errno> {
-        raven_spawn::wait_ex(idtype, id, options).map_err(|error| i32::from(error.0))
+    fn wait(&self, idtype: u32, id: i32, options: u32) -> Result<ChildWait, Errno> {
+        let (pid, status) =
+            raven_spawn::wait_ex(idtype, id, options).map_err(|error| i32::from(error.0))?;
+        Ok(ChildWait {
+            pid,
+            status,
+            rusage: [0; 144],
+        })
     }
 
     fn close(&self, handle: u32) -> Result<(), Errno> {
