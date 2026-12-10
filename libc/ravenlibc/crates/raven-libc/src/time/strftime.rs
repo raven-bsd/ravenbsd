@@ -33,9 +33,6 @@ unsafe fn time_text(item: u32, locale: *mut c_void) -> Option<&'static str> {
 /// # Safety
 /// `locale` is NULL, `LC_GLOBAL_LOCALE` or a live locale object from `newlocale`/`duplocale`.
 pub(super) unsafe fn loaded(locale: *mut c_void) -> Option<LoadedTimeLocale<'static>> {
-    // Mutation: the pre-fix shell always used the C table.
-    let _ = locale;
-    return None;
     // SAFETY: forwarded `locale_t` contract.
     unsafe {
         Some(LoadedTimeLocale {
