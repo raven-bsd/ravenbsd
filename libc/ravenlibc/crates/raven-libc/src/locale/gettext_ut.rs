@@ -129,6 +129,21 @@ fn concurrent_gettext_results_are_stable() {
             FIRST,
             "an ordinary lookup in another thread changed catalog A's result"
         );
+        for _ in 0..100 {
+            let mut gettext = gettext_state();
+            let result = gettext.dcngettext(
+                &files,
+                &Empty,
+                Some(b"catalog-a"),
+                b"key",
+                b"key",
+                1,
+                LC_MESSAGES,
+                &state.global(),
+                state.table(),
+            );
+            assert_eq!(result, FIRST, "concurrent catalog A lookup lost its text");
+        }
     });
 
     let second_translated = translated.clone();
@@ -137,20 +152,37 @@ fn concurrent_gettext_results_are_stable() {
         let state = locale();
         let files = catalog(b"/usr/share/locale", b"catalog-b", SECOND);
         second_translated.wait();
-        let mut gettext = gettext_state();
-        let result = gettext.dcngettext(
-            &files,
-            &Empty,
-            Some(b"catalog-b"),
-            b"key",
-            b"key",
-            1,
-            LC_MESSAGES,
-            &state.global(),
-            state.table(),
-        );
-        assert_eq!(result, SECOND, "catalog B did not translate");
+        {
+            let mut gettext = gettext_state();
+            let result = gettext.dcngettext(
+                &files,
+                &Empty,
+                Some(b"catalog-b"),
+                b"key",
+                b"key",
+                1,
+                LC_MESSAGES,
+                &state.global(),
+                state.table(),
+            );
+            assert_eq!(result, SECOND, "catalog B did not translate");
+        }
         second_reused.wait();
+        for _ in 0..100 {
+            let mut gettext = gettext_state();
+            let result = gettext.dcngettext(
+                &files,
+                &Empty,
+                Some(b"catalog-b"),
+                b"key",
+                b"key",
+                1,
+                LC_MESSAGES,
+                &state.global(),
+                state.table(),
+            );
+            assert_eq!(result, SECOND, "concurrent catalog B lookup lost its text");
+        }
     });
 
     first.join().expect("catalog A thread");
