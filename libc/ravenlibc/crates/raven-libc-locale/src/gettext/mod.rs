@@ -39,7 +39,12 @@ pub struct Gettext {
     domains: Vec<Domain>,
     current: Vec<u8>,
     codeset: Vec<u8>,
-    cache: Vec<u8>,
+    /// Loaded `.mo` images keyed by locale path.
+    ///
+    /// The catalog data owns every translation result, as NetBSD `dcngettext` returns a pointer
+    /// into the mapped catalog. Entries are never removed, so a result stays valid across other
+    /// ordinary lookups even when the domain is rebound to a new directory.
+    catalogs: BTreeMap<Vec<u8>, Box<[u8]>>,
 }
 
 impl Default for Gettext {
@@ -56,7 +61,7 @@ impl Gettext {
             domains: Vec::new(),
             current: b"messages".to_vec(),
             codeset: Vec::new(),
-            cache: Vec::new(),
+            catalogs: BTreeMap::new(),
         }
     }
 
@@ -175,6 +180,7 @@ impl Gettext {
         {
             candidates.push(lang.to_vec());
         }
+        let mut paths = Vec::new();
         for candidate in candidates {
             let mut path = Vec::new();
             path.extend_from_slice(dir);
@@ -183,21 +189,32 @@ impl Gettext {
             path.extend_from_slice(b"/LC_MESSAGES/");
             path.extend_from_slice(domain);
             path.extend_from_slice(b".mo");
-            let Some(mo) = fs.read_all(&path, MAX_MO_BYTES) else {
+            paths.push(path);
+        }
+        for path in &paths {
+            if self.catalogs.contains_key(path) {
+                continue;
+            }
+            let Some(mo) = fs.read_all(path, MAX_MO_BYTES) else {
                 continue;
             };
-            let Some(raw) = mo_lookup(&mo, msgid1) else {
+            self.catalogs.insert(path.clone(), mo.into_boxed_slice());
+        }
+        for path in &paths {
+            let Some(cached) = self.catalogs.get(path) else {
+                continue;
+            };
+            let cached = cached.as_ref();
+            let Some(raw) = mo_lookup(cached, msgid1) else {
                 continue;
             };
             let forms: Vec<&[u8]> = raw.split(|byte| *byte == 0).collect();
-            let index = plural_index(&mo, n, forms.len());
+            let index = plural_index(cached, n, forms.len());
             let Some(translation) = forms.get(index).copied().or_else(|| forms.first().copied())
             else {
                 continue;
             };
-            self.cache.clear();
-            self.cache.extend_from_slice(translation);
-            return self.cache.as_slice();
+            return translation;
         }
         fallback
     }
