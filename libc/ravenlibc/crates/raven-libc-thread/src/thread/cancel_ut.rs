@@ -246,8 +246,8 @@ fn the_cancel_window_is_readable() {
 }
 
 #[test]
-fn the_sigcancel_bit_is_signal_33() {
-    assert_eq!(SIGCANCEL_BIT, 1 << 32);
+fn the_cancel_kick_is_thread_kick_bit_1() {
+    assert_eq!(SIGCANCEL_BIT, KICK_CANCEL);
 }
 
 #[test]

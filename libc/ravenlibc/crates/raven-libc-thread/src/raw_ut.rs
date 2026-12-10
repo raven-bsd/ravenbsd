@@ -120,3 +120,10 @@ fn small_word_read_write_round_trips() {
     write_u32(address, 0xdead_beef);
     assert_eq!(read_u32(address), 0xdead_beef);
 }
+
+#[test]
+fn the_kick_word_rejects_the_old_64_bit_signal_bit() {
+    assert_eq!(kick_word(crate::thread::cancel::SIGCANCEL_BIT), Ok(1 << 1));
+    assert_eq!(kick_word(1 << 32), Err(EINVAL));
+    assert_eq!(kick_word(0), Ok(0));
+}

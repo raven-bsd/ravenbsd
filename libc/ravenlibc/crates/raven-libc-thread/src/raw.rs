@@ -236,6 +236,9 @@ pub struct SysKernel;
 
 /// `THREAD_CREATE` syscall number (`raven_abi::syscall::Syscall::THREAD_CREATE`).
 const THREAD_CREATE: usize = 0x20;
+/// `THREAD_KICK` syscall number (`raven_abi::syscall::THREAD_KICK`).
+#[cfg(target_os = "none")]
+const THREAD_KICK: usize = 0x81;
 /// `THREAD_CREATE` flag selecting the [`ThreadCreateEx`] payload.
 const THREAD_CREATE_EX: usize = 1;
 /// Linux `struct robust_list_head` size (`next`, `futex_offset`, `list_op_pending`).
@@ -325,6 +328,26 @@ fn invoke_create(call: &CreateCall) -> Result<u32, Errno> {
     raven_libc_sys::errno::ret(raw)
         .map_err(|error| Errno(error.0))
         .and_then(|value| u32::try_from(value).map_err(|_| EOVERFLOW))
+}
+
+/// The kernel's 32-bit kick word; the trait carries a signal-bit value for historical callers.
+#[cfg(any(target_os = "none", test))]
+fn kick_word(bits: u64) -> Result<u32, Errno> {
+    u32::try_from(bits).map_err(|_| EINVAL)
+}
+
+/// Invoke `THREAD_KICK` for `handle` with a validated kick word.
+#[cfg(target_os = "none")]
+fn invoke_kick(handle: u32, bits: u64) -> Result<(), Errno> {
+    let bits = kick_word(bits)?;
+    // `pthread_t` uses 0 for the main thread; the kernel names that `Handle::NONE`.
+    let handle = if handle == 0 { u32::MAX } else { handle };
+    // SAFETY: THREAD_KICK takes two scalar words; the kernel validates the handle and bits.
+    let raw =
+        unsafe { raven_libc_sys::arch::syscall2(THREAD_KICK, handle as usize, bits as usize) };
+    raven_libc_sys::errno::ret(raw)
+        .map(|_| ())
+        .map_err(|error| Errno(error.0))
 }
 
 impl SysKernel {
@@ -442,8 +465,16 @@ impl ThreadKernel for SysKernel {
         }
     }
 
-    fn kick(&self, _handle: u32, _bits: u64) -> Result<(), Errno> {
-        Err(ENOSYS)
+    fn kick(&self, handle: u32, bits: u64) -> Result<(), Errno> {
+        #[cfg(target_os = "none")]
+        {
+            invoke_kick(handle, bits)
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            let _ = (handle, bits);
+            Err(ENOSYS)
+        }
     }
 
     fn yield_now(&self) {
