@@ -5,12 +5,9 @@
 //!
 //! Anonymous private mappings pass `Handle::NONE`; anonymous shared mappings create a memory
 //! object first; a file mapping asks the owning VFS server for a pager-backed `MemObject` and
-//! maps the attached handle. The backing is admitted before `MAP_FIXED` touches the target
-//! range, and the temporary handle is closed after the mapping commits. Public lengths are
-//! rounded to whole pages. The kernel's `REPLACE` flag is the anonymous `PROT_NONE` reservation
-//! contract (CR-24), so a general fixed replacement is the validated unmap followed by the one
-//! `FIXED` map commit rather than a second atomic flag. `mlock*` has no page-wiring backend and
-//! reports `ENOTSUP` instead of a false success.
+//! maps the attached handle. `MAP_FIXED` uses `map::REPLACE` when PG-13 exists; today it unmaps
+//! the target range and maps again, which is not atomic (documented deviation). `mlock*` has no
+//! page-wiring backend and reports `ENOTSUP` instead of a false success.
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, map, prot};
@@ -53,13 +50,6 @@ fn validate(len: usize, offset: i64, protection: i32, flags: i32) -> Result<(), 
     Ok(())
 }
 
-/// Round a public byte length up to the page range the kernel commits.
-fn page_len(len: usize) -> Result<usize, Errno> {
-    len.checked_add(PAGE_SIZE - 1)
-        .map(|value| value & !(PAGE_SIZE - 1))
-        .ok_or(Errno::ENOMEM)
-}
-
 /// `mmap`.
 pub fn mmap<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
@@ -85,60 +75,53 @@ pub fn mmap<B: SysBackend, L: Lock>(
     let prot_bits = protection as u32;
     let shared = flags & mman::MAP_SHARED != 0;
     let map_bits = if shared { map::SHARED as u32 } else { 0 };
-    let len = page_len(len)?;
+    let len = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
+    if flags & mman::MAP_FIXED != 0 && addr != 0 {
+        // PG-13 adds map::REPLACE; until then unmap-then-map is observable and non-atomic.
+        let _ = platform.backend().unmap(addr, len);
+    }
     let fixed = if flags & mman::MAP_FIXED != 0 {
         map::FIXED as u32
     } else {
         0
     };
-
-    // Admit the backing before a fixed replacement touches the old range. A bad descriptor,
-    // a refused pager request or an exhausted memory object must leave the previous mapping
-    // readable; only `None` means the kernel's `Handle::NONE` anonymous backing.
-    let temporary = if anonymous {
+    if anonymous {
         if shared {
-            Some(platform.backend().memobj_create(len, 0)?)
-        } else {
-            None
+            let object = platform.backend().memobj_create(len, 0)?;
+            return platform
+                .backend()
+                .map(object, 0, addr, len, prot_bits, map_bits | fixed);
         }
-    } else {
-        let reference = platform.get(fd)?;
-        let request = CallRequest::new(Call::Mmap {
-            offset: offset as u64,
-            len: len as u64,
-            shared,
-        });
-        let mut encoded = [0u8; 64];
-        let encoded_len = request
-            .encode(&mut encoded)
-            .map_err(|error| error.errno())?;
-        let mut response = [0u8; 16];
-        let count = platform.backend().call(
-            reference.handle(),
-            encoded.get(..encoded_len).ok_or(Errno::EPROTO)?,
-            &mut response,
-        )?;
-        if count < 8 {
-            return Err(Errno::EPROTO);
-        }
-        Some(Handle(u32::from_le_bytes(
-            response[..4].try_into().map_err(|_| Errno::EPROTO)?,
-        )))
-    };
-    let object = temporary.unwrap_or(Handle::NONE);
+        return platform
+            .backend()
+            .map(Handle::NONE, 0, addr, len, prot_bits, map_bits | fixed);
+    }
 
-    if fixed != 0 && addr != 0 {
-        // CR-24 keeps `map::REPLACE` for anonymous PROT_NONE reservations. A general
-        // MAP_FIXED replacement is this unmap followed by the single FIXED map commit.
-        let _ = platform.backend().unmap(addr, len);
+    let reference = platform.get(fd)?;
+    let request = CallRequest::new(Call::Mmap {
+        offset: offset as u64,
+        len: len as u64,
+        shared,
+    });
+    let mut encoded = [0u8; 64];
+    let encoded_len = request
+        .encode(&mut encoded)
+        .map_err(|error| error.errno())?;
+    let mut response = [0u8; 16];
+    let count = platform.backend().call(
+        reference.handle(),
+        encoded.get(..encoded_len).ok_or(Errno::EPROTO)?,
+        &mut response,
+    )?;
+    if count < 8 {
+        return Err(Errno::EPROTO);
     }
-    let mapped = platform
+    let object = Handle(u32::from_le_bytes(
+        response[..4].try_into().map_err(|_| Errno::EPROTO)?,
+    ));
+    platform
         .backend()
-        .map(object, 0, addr, len, prot_bits, map_bits | fixed);
-    if let Some(handle) = temporary {
-        let _ = platform.backend().handle_close(handle);
-    }
-    mapped
+        .map(object, 0, addr, len, prot_bits, map_bits | fixed)
 }
 
 /// `munmap`.
@@ -150,7 +133,7 @@ pub fn munmap<B: SysBackend, L: Lock>(
     if len == 0 {
         return Err(Errno::EINVAL);
     }
-    platform.backend().unmap(addr, page_len(len)?)
+    platform.backend().unmap(addr, len)
 }
 
 /// `mprotect`.
@@ -169,9 +152,7 @@ pub fn mprotect<B: SysBackend, L: Lock>(
     if protection & prot::WRITE as i32 != 0 && protection & prot::EXEC as i32 != 0 {
         return Err(Errno::EACCES);
     }
-    platform
-        .backend()
-        .protect(addr, page_len(len)?, protection as u32)
+    platform.backend().protect(addr, len, protection as u32)
 }
 
 /// `msync`.
