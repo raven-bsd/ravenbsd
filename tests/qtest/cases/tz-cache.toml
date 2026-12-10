@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1011 (audit LC-41): the process time-zone cache is synchronized for reentrant conversion.
+# R01: eight threads make the first `localtime_r` calls together and each sees the one complete
+# UTC snapshot; the old unlocked `static mut` cache could initialise and reload concurrently.
+# R02: one writer flips `TZ` while three readers convert one fixed instant; every result is the
+# complete snapshot of one zone, never a mixture left by an unlocked reload.
+
+name = "tz-cache"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/tz-cache/build.sh"]
+initfs = "build/fixtures/tz-cache/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The probe calls setenv/putenv, so the hardened allocator must initialise. `-cpu max` supplies
+# RDRAND/RNDR the way the entropy and secure-getenv cases do.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^tz-cache: start$'
+
+[[expect]]
+regex = '^tz-cache: r01 threads=8$'
+
+[[expect]]
+regex = '^tz-cache: r02 readers=3 flips=5000$'
+
+[[expect]]
+regex = '^tz-cache: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|tz-cache: fail'

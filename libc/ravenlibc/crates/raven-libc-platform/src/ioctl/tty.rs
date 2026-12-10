@@ -6,8 +6,10 @@
 //! The pty server carries the complete terminal attribute record in `GET_TERMIOS`/`SET_TERMIOS`
 //! (K444); `tcgetattr`/`tcsetattr` round-trip every field. Older tty servers that only answer
 //! `GET_MODE`/`SET_MODE` (the console scheme) fall back to the canonical/raw plus echo view and
-//! the documented defaults. `tcdrain`, flow control, break and window size still return
-//! `ENOSYS` until the protocol grows those operations.
+//! the documented defaults. Output leaves this terminal synchronously when `write` returns, so
+//! `tcdrain` needs no queued-output wait and `tcdrain`/`tcflush`/`tcflow`/`tcsendbreak` follow
+//! the FreeBSD `lib/libc/gen/termios.c` action and selector rules over the primitives the tty
+//! protocol actually carries.
 
 use raven_abi::errno::Errno;
 use raven_libc_abi::structs::Termios;
@@ -39,6 +41,32 @@ pub const VINTR: usize = 8;
 pub const VEOF: usize = 0;
 /// `B38400`, the speed the current console reports.
 pub const B38400: u32 = 38_400;
+/// `TCSANOW`: apply the attributes immediately.
+pub const TCSANOW: i32 = 0;
+/// `TCSADRAIN`: apply the attributes after pending output has drained.
+pub const TCSADRAIN: i32 = 1;
+/// `TCSAFLUSH`: apply the attributes after draining output and discarding pending input.
+pub const TCSAFLUSH: i32 = 2;
+/// `TCSASOFT`: do not change hardware state (`CIGNORE`).
+pub const TCSASOFT: i32 = 0x10;
+/// `TCIFLUSH`: discard pending input.
+pub const TCIFLUSH: i32 = 1;
+/// `TCOFLUSH`: discard pending output.
+pub const TCOFLUSH: i32 = 2;
+/// `TCIOFLUSH`: discard both queues.
+pub const TCIOFLUSH: i32 = 3;
+/// `TCOOFF`: suspend output.
+pub const TCOOFF: i32 = 1;
+/// `TCOON`: resume output.
+pub const TCOON: i32 = 2;
+/// `TCIOFF`: transmit a STOP character.
+pub const TCIOFF: i32 = 3;
+/// `TCION`: transmit a START character.
+pub const TCION: i32 = 4;
+/// Index of `VSTART` in the public `c_cc`.
+pub const VSTART: usize = 12;
+/// Index of `VSTOP` in the public `c_cc`.
+pub const VSTOP: usize = 13;
 
 /// `pty` server custom `SET_FG` op: store the foreground process group
 /// (`userland/servers/ptyd/src/main.rs:35`).
@@ -79,6 +107,17 @@ fn tty_call<B: SysBackend, L: Lock>(
     let decoded = raven_proto_tty::decode_response(response.get(..count).unwrap_or(&[]))
         .map_err(|_| Errno::EPROTO)?;
     Ok(decoded)
+}
+
+/// Require `fd` to name a terminal endpoint without issuing a server call.
+fn tty_endpoint<B: SysBackend, L: Lock>(platform: &Platform<B, L>, fd: i32) -> Result<(), Errno> {
+    let reference = platform.get(fd)?;
+    // A v1 spawn entry has no kind; the tty server answers the request for a terminal and a
+    // non-tty handle fails it, so an Unknown-kind descriptor is probed instead of rejected.
+    if !matches!(reference.kind(), OfdKind::Tty | OfdKind::Unknown) {
+        return Err(Errno::ENOTTY);
+    }
+    Ok(())
 }
 
 fn tty_get_termios<B: SysBackend, L: Lock>(
@@ -159,7 +198,33 @@ pub fn tcgetattr<B: SysBackend, L: Lock>(
     }
 }
 
-/// `tcsetattr`.
+/// `tcsetattr` with the FreeBSD `TCSANOW`/`TCSADRAIN`/`TCSAFLUSH` action switch.
+///
+/// `TCSADRAIN` drains before installing the record and `TCSAFLUSH` additionally discards the
+/// pending input, exactly as FreeBSD `lib/libc/gen/termios.c::tcsetattr` maps the three ioctls.
+/// `TCSASOFT` is removed from the selector; the pty has no separate hardware control field.
+pub fn tcsetattr_action<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    fd: i32,
+    optional_actions: i32,
+    termios: &Termios,
+) -> Result<(), Errno> {
+    match optional_actions & !TCSASOFT {
+        TCSANOW => tcsetattr(platform, fd, termios),
+        TCSADRAIN => {
+            tcdrain(platform, fd)?;
+            tcsetattr(platform, fd, termios)
+        }
+        TCSAFLUSH => {
+            tcdrain(platform, fd)?;
+            tcflush(platform, fd, TCIFLUSH)?;
+            tcsetattr(platform, fd, termios)
+        }
+        _ => Err(Errno::EINVAL),
+    }
+}
+
+/// `tcsetattr` with `TCSANOW` semantics.
 pub fn tcsetattr<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
@@ -179,42 +244,71 @@ pub fn tcsetattr<B: SysBackend, L: Lock>(
     }
 }
 
-/// `tcflush`: the tty protocol discards input and reports the byte count.
+/// `tcflush`: select the queue requested by the FreeBSD `tcflush` switch.
+///
+/// The tty protocol's only flush primitive discards the input queue. A pty write completes
+/// synchronously, so `TCOFLUSH` has no queued output left to discard and must not turn into an
+/// input flush; `TCIFLUSH` and `TCIOFLUSH` issue the protocol flush.
 pub fn tcflush<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
-    _queue: i32,
+    queue: i32,
 ) -> Result<(), Errno> {
-    match tty_call(platform, fd, Request::Flush)? {
-        Response::Flushed { .. } => Ok(()),
-        _ => Err(Errno::EPROTO),
+    match queue {
+        TCIFLUSH | TCIOFLUSH => match tty_call(platform, fd, Request::Flush)? {
+            Response::Flushed { .. } => Ok(()),
+            _ => Err(Errno::EPROTO),
+        },
+        TCOFLUSH => tty_endpoint(platform, fd),
+        _ => Err(Errno::EINVAL),
     }
 }
 
-/// `tcdrain`: `ENOSYS` until PG-54.
+/// `tcdrain`: wait for pending output, which a pty has already queued when `write` returns.
 pub fn tcdrain<B: SysBackend, L: Lock>(platform: &Platform<B, L>, fd: i32) -> Result<(), Errno> {
-    let _ = platform.get(fd)?;
-    Err(Errno::ENOSYS)
+    tty_endpoint(platform, fd)
 }
 
-/// `tcflow`: `ENOSYS` until PG-54.
+/// `tcflow`: the FreeBSD data-flow switch.
+///
+/// `TCIOFF`/`TCION` write the terminal's `VSTOP`/`VSTART` character, as the donor does. The
+/// tty protocol has no output-suspend/resume primitive, so `TCOOFF`/`TCOON` answer the honest
+/// unsupported-operation error instead of `ENOSYS`.
 pub fn tcflow<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
-    _action: i32,
+    action: i32,
 ) -> Result<(), Errno> {
-    let _ = platform.get(fd)?;
-    Err(Errno::ENOSYS)
+    match action {
+        TCOOFF | TCOON => {
+            tty_endpoint(platform, fd)?;
+            Err(Errno::EOPNOTSUPP)
+        }
+        TCIOFF | TCION => {
+            tty_endpoint(platform, fd)?;
+            let termios = tcgetattr(platform, fd)?;
+            let index = if action == TCIOFF { VSTOP } else { VSTART };
+            let byte = termios.c_cc[index];
+            if byte == 0xff {
+                return Ok(());
+            }
+            match platform.write(fd, &[byte])? {
+                1 => Ok(()),
+                _ => Err(Errno::EIO),
+            }
+        }
+        _ => Err(Errno::EINVAL),
+    }
 }
 
-/// `tcsendbreak`: `ENOSYS` until PG-54.
+/// `tcsendbreak`: the tty protocol has no break primitive, so the facility is unsupported.
 pub fn tcsendbreak<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
     _duration: i32,
 ) -> Result<(), Errno> {
-    let _ = platform.get(fd)?;
-    Err(Errno::ENOSYS)
+    tty_endpoint(platform, fd)?;
+    Err(Errno::EOPNOTSUPP)
 }
 
 /// `cfmakeraw`.
@@ -598,5 +692,5 @@ fn wire_from_termios(termios: &Termios) -> WireTermios {
 }
 
 #[cfg(test)]
-#[path = "termios_ut.rs"]
+#[path = "tty_ut.rs"]
 mod tests;
