@@ -328,9 +328,13 @@ mod program {
             len: u64,
             shared: bool,
         ) -> HandlerResult<CallReply> {
-            let (target, root) = {
+            let (target, root, writable) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
-                (entry.file.target, entry.file.root_listing)
+                (
+                    entry.file.target,
+                    entry.file.root_listing,
+                    entry.flags.writable(),
+                )
             };
             if root {
                 return Err(Errno::EISDIR.into());
@@ -348,11 +352,33 @@ mod program {
                 len,
             };
             if shared && let Some(object) = self.pagers.shared(&key) {
+                // A pager first created from a read-only open has a read-only backing. A later
+                // writable open authorizes writeback, so its target replaces that duplicate
+                // before the shared writable view is admitted.
+                let previous = if writable
+                    && self
+                        .pagers
+                        .get(object)
+                        .is_some_and(|region| !region.writable)
+                {
+                    let rights = Rights::READ
+                        .union(Rights::WRITE)
+                        .union(Rights::DUP)
+                        .union(Rights::MAP)
+                        .union(Rights::TRANSFER);
+                    let backing = Client::new().dup(target, rights.bits())?;
+                    self.pagers.upgrade_shared(object, backing.0)
+                } else {
+                    None
+                };
                 let mut reply = CallReply::new(0);
                 reply.attach(
                     Handle(object),
-                    Rights::READ.union(Rights::WRITE).union(Rights::MAP).bits(),
+                    crate::pager::mmap_object_rights(writable).bits(),
                 )?;
+                if let Some(previous) = previous {
+                    let _ = raven_rt::sys::handle_close(Handle(previous));
+                }
                 return Ok(reply);
             }
             let object = raven_rt::sys::memobj_create_pager(
@@ -375,14 +401,12 @@ mod program {
                     object: object.0,
                     target: backing.0,
                     key,
+                    writable,
                 },
                 shared,
             );
             let mut reply = CallReply::new(0);
-            reply.attach(
-                object,
-                Rights::READ.union(Rights::WRITE).union(Rights::MAP).bits(),
-            )?;
+            reply.attach(object, crate::pager::mmap_object_rights(writable).bits())?;
             Ok(reply)
         }
 

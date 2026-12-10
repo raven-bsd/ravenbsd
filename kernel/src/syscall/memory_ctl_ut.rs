@@ -51,6 +51,28 @@ fn mapping_permission_uses_the_backing_open_rights() {
         memory_mapping_rights(read | prot::EXEC as u8, false).contains(Rights::EXEC),
         "EXEC stays a capability of the mapped object"
     );
+    // Later protection follows the same split: a shared read-only view of a writable open may
+    // gain WRITE, a read-only open may not, and a private view is always copy-on-write writable.
+    assert_eq!(
+        mapping_ceiling(read, true, false) & write,
+        write,
+        "shared mapping of a writable open can later gain WRITE"
+    );
+    assert_eq!(
+        mapping_ceiling(read, false, false) & write,
+        0,
+        "shared mapping of a read-only open can never gain WRITE"
+    );
+    assert_eq!(
+        mapping_ceiling(read, true, false) & write,
+        write,
+        "private copy-on-write can always gain WRITE"
+    );
+    assert_eq!(
+        mapping_ceiling(read, false, true) & (prot::EXEC as u8),
+        prot::EXEC as u8,
+        "EXEC stays a capability of the mapped object"
+    );
 }
 
 #[test]

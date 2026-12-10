@@ -20,6 +20,7 @@ fn region(object: u32, target: u32, key: PagerKey) -> PagerRegion {
         object,
         target,
         key,
+        writable: false,
     }
 }
 
@@ -36,6 +37,28 @@ fn read_only_open_never_grants_write_on_the_mapping_object() {
         mmap_object_rights(true).contains(Rights::WRITE),
         "a writable backing open grants WRITE so a shared view can be admitted"
     );
+}
+
+#[test]
+fn a_writable_open_upgrades_a_read_only_pager_backing() {
+    let mut pagers = PagerTable::new();
+    let shared = key(42, 0);
+    pagers.insert(region(7, 100, shared), true);
+
+    assert_eq!(
+        pagers.upgrade_shared(7, 101),
+        Some(100),
+        "the read-only duplicate is released when a writable open replaces it"
+    );
+    let upgraded = pagers.get(7).expect("region");
+    assert_eq!(upgraded.target, 101);
+    assert!(upgraded.writable);
+    assert_eq!(
+        pagers.upgrade_shared(7, 102),
+        None,
+        "an already writable pager keeps its backing"
+    );
+    assert_eq!(pagers.get(7).expect("region").target, 101);
 }
 
 #[test]
