@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S957: x86 TLB shootdown cost on a four-CPU guest. Three user readers keep the shared root
+# live on other CPUs while the controller invalidates a one-page and an eight-page range. The
+# `s957-tlb-cost` boot flag makes the kernel emit the selected peer count, the fixed-IPI and
+# NMI delivery counts and the completion wait for every shootdown.
+#
+# The row requires the targeted user-root path to complete with the maskable IPI alone and no
+# NMI on the common path; the pre-fix dual NMI+IPI delivery has nmi>0 and fails the expectation.
+name = "tlb-cost-x86"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/tlb-cost-x86/build.sh"]
+initfs = "build/fixtures/tlb-cost-x86/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 smp_user=on s957-tlb-cost=1"
+qemu_extra = ["-enable-kvm", "-cpu", "host", "-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^smp: 4 cpus online$'
+
+[[expect]]
+regex = '^s957-tlb-cost: root=known pages=1 peers=[1-9][0-9]* ipi=[1-9][0-9]* nmi=0 completion=ok wait_ns=[0-9]+$'
+
+[[expect]]
+regex = '^s957-tlb-cost: root=known pages=8 peers=[1-9][0-9]* ipi=[1-9][0-9]* nmi=0 completion=ok wait_ns=[0-9]+$'
+
+[[expect]]
+regex = '^tlb-cost-x86: rounds one=64 multi=64 pages=8 ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|tlb shootdown (timeout|release|failed)|tlb-cost-x86: fail'

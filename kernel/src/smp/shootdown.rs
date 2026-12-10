@@ -10,6 +10,15 @@
 //!
 //! Every index is bounded by `online_cpus() <= MAX_CPUS`, so the fixed per-CPU arrays are safe.
 //!
+//! # Delivery
+//!
+//! The fixed TLB IPI is the primary delivery, matching DragonFly `pmap_inval_smp`'s one
+//! invalidation IPI to the pmap's active CPUs. A targeted CPU that was in a user context gets
+//! that IPI alone. The NMI is Raven's non-maskable fallback: it is sent immediately to a CPU in
+//! kernel or page-fault context (which may hold an IF=0 section), and to a user CPU that has not
+//! acknowledged inside [`NMI_FALLBACK_NS`]. Both deliveries stay pending/idempotent and every
+//! target still has to acknowledge, so the completion proof is unchanged.
+//!
 //! # Locking and interrupt contract
 //!
 //! * The caller may hold any address-space lock, but must not hold the scheduler's per-CPU slot
@@ -23,9 +32,9 @@
 //!   `sys/amd64/amd64/mp_machdep.c::smp_targeted_tlb_shootdown_native` copies the pmap's active
 //!   CPU mask before it signals. The local CPU is always flushed; a CPU that later switches to
 //!   another root drops its old non-global entries in the `mov cr3` itself.
-//! * Every target must acknowledge before the shooter proceeds. The NMI is the fast path for a
-//!   target in an IF=0 section; a fixed TLB IPI is sent with it and stays pending in the target's
-//!   local APIC if the NMI is blocked or lost, so a lost NMI cannot lose the invalidation. The
+//! * Every target must acknowledge before the shooter proceeds. A fixed TLB IPI that cannot be
+//!   taken is covered by the NMI fallback, and the IPI stays pending in the target's local APIC
+//!   if the NMI is blocked or lost, so neither delivery can lose the invalidation. The
 //!   100 ms deadline is diagnostic: a late acknowledgement inside the hold bound is still
 //!   accepted. After the hold bound the request fails terminally and returns `false`; the target
 //!   sequence stays published so a late IPI still invalidates. A timeout is never permission to
@@ -71,6 +80,16 @@ const STALL_REPORT_NS: u64 = 100_000_000;
 /// acknowledgement in the recorded runs while a target that cannot take the delivery never
 /// answers at all; the caller then keeps the frames instead of reusing them.
 const ACK_HOLD_NS: u64 = 1_000_000_000;
+/// Grace after which a targeted user CPU that has not acknowledged gets the NMI fallback.
+///
+/// The fixed IPI is the primary delivery, matching DragonFly `pmap_inval_smp`'s single
+/// invalidation IPI to the pmap's active CPUs. A CPU that was in user context when the request
+/// was published can still enter an IF=0 section before it takes the IPI; the NMI keeps Raven's
+/// non-maskable guarantee without paying an NMI on every normal shootdown. The value is above the
+/// measured guest acknowledgement p99 (see the S957 cost row) and still below the 100 ms
+/// diagnostic and the 1 s hold bound, so a genuinely stuck target fails terminally instead of
+/// being hidden.
+const NMI_FALLBACK_NS: u64 = 50_000_000;
 /// Remote CPUs targeted by every shootdown (self-test and accounting).
 static TARGETS: AtomicU64 = AtomicU64::new(0);
 
@@ -124,6 +143,8 @@ static DROP_NMI: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX
 static ACK_DELAY_NS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 /// One-shot ack-order injection (`s209-tlb-ack-order`): stall the shooter across the deadline.
 static INJECT_ACK_ORDER: AtomicBool = AtomicBool::new(false);
+/// `s957-tlb-cost` boot flag: emit one delivery/completion row per shootdown.
+static COST_REPORT: AtomicBool = AtomicBool::new(false);
 /// Target acknowledgement delay used by the ack-order injection; well inside the deadline.
 const ACK_ORDER_DELAY_NS: u64 = 20_000_000;
 /// Shooter stall used by the ack-order injection; past the 100 ms diagnostic deadline.
@@ -135,6 +156,7 @@ pub fn set_failure_injection(enabled: bool) {
     INJECT_FAILURE.store(usize::from(enabled), Ordering::Release);
     let cmdline = crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline());
     INJECT_ACK_ORDER.store(cmdline.flag("s209-tlb-ack-order"), Ordering::Release);
+    COST_REPORT.store(cmdline.flag("s957-tlb-cost"), Ordering::Release);
 }
 
 /// Selftest hook: drop the NMI delivery to `cpu` once, so only the fixed IPI can complete it.
@@ -224,24 +246,38 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     let mut skipped = false;
     let mut ack_order_armed = false;
     let mut targeted_count = 0u64;
+    let mut fixed_ipis = 0u64;
+    let mut nmis = 0u64;
+    let mut nmi_sent = [false; MAX_CPUS];
     cpu = 0;
     while cpu < online {
         if targeted.get(cpu).copied().unwrap_or(false) {
             targeted_count = targeted_count.saturating_add(1);
             if inject && !skipped {
                 skipped = true;
+                // Fault injection only: this target gets no delivery and no fallback, so the
+                // historical lost-ack timeout path stays deterministic.
+                if let Some(slot) = nmi_sent.get_mut(cpu) {
+                    *slot = true;
+                }
             } else {
                 if ack_order && !ack_order_armed {
                     // One target acks well inside the deadline; the shooter is stalled below.
                     arm_ack_delay(cpu, ACK_ORDER_DELAY_NS);
                     ack_order_armed = true;
                 }
-                if !DROP_NMI[cpu].swap(false, Ordering::AcqRel) {
-                    ipi::send_tlb(cpu);
-                }
                 // The fixed IPI stays pending in the target's local APIC while NMI is blocked
-                // or the target is not running, so a lost NMI cannot lose the invalidation.
+                // or the target is not running. It is the primary delivery; the NMI is sent
+                // immediately only when the published context cannot take a maskable IPI.
                 ipi::send_tlb_ipi(cpu);
+                fixed_ipis = fixed_ipis.saturating_add(1);
+                if !takes_fixed_ipi(cpu) {
+                    send_nmi(cpu);
+                    nmis = nmis.saturating_add(1);
+                    if let Some(slot) = nmi_sent.get_mut(cpu) {
+                        *slot = true;
+                    }
+                }
             }
         }
         cpu = cpu.saturating_add(1);
@@ -276,6 +312,17 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
                     }
                 }
                 let now = time::now_ns();
+                if !nmi_sent.get(cpu).copied().unwrap_or(true)
+                    && now.saturating_sub(start) >= NMI_FALLBACK_NS
+                {
+                    // The target was in user context at publish time but has not taken the
+                    // maskable IPI inside the grace; pay the non-maskable fallback now.
+                    send_nmi(cpu);
+                    nmis = nmis.saturating_add(1);
+                    if let Some(slot) = nmi_sent.get_mut(cpu) {
+                        *slot = true;
+                    }
+                }
                 if wait.past_diagnostic(now) {
                     // The target may have acknowledged between the loop condition and this
                     // clock read; re-read before reporting a delay or a timeout.
@@ -318,7 +365,57 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
         cpu = cpu.saturating_add(1);
     }
     ap_start::disable_local_interrupts();
+    if COST_REPORT.load(Ordering::Acquire) {
+        report_cost(
+            known_root,
+            len,
+            targeted_count,
+            fixed_ipis,
+            nmis,
+            all_acked,
+            time::now_ns().saturating_sub(start),
+        );
+    }
     all_acked
+}
+
+/// Send the non-maskable TLB fallback to `cpu` unless the one-shot self-test hook drops it.
+fn send_nmi(cpu: usize) {
+    if !DROP_NMI[cpu].swap(false, Ordering::AcqRel) {
+        ipi::send_tlb(cpu);
+    }
+}
+
+/// Whether `cpu` is a user thread that can take the maskable TLB IPI without an immediate NMI.
+///
+/// The published state and syscall/page-fault flags are the same per-CPU snapshot the stall
+/// diagnostic reads. A stale snapshot only costs an early NMI (safe) or the bounded fallback
+/// above; it never skips the completion wait.
+fn takes_fixed_ipi(cpu: usize) -> bool {
+    let (state, _, _) = percpu::snapshot(cpu);
+    state == 1 && percpu::syscall_state(cpu).0 == 0 && percpu::page_fault_active(cpu) == 0
+}
+
+/// Emit one guest receipt for the `s957-tlb-cost` measurement row.
+fn report_cost(
+    known_root: bool,
+    len: u64,
+    peers: u64,
+    ipis: u64,
+    nmis: u64,
+    completed: bool,
+    waited_ns: u64,
+) {
+    kprintln!(
+        "s957-tlb-cost: root={} pages={} peers={} ipi={} nmi={} completion={} wait_ns={}",
+        if known_root { "known" } else { "all" },
+        len.div_ceil(4096),
+        peers,
+        ipis,
+        nmis,
+        if completed { "ok" } else { "failed" },
+        waited_ns
+    );
 }
 
 /// Print the bounded diagnostic for a target that has not acknowledged within 100 ms.

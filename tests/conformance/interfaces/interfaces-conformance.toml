@@ -13,6 +13,10 @@ pre = ["sh tests/conformance/interfaces/build.sh"]
 initfs = "build/fixtures/interfaces-conformance/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [
+    # S790/S882: the kernel refuses service spawns from the weak-jitter pool, so the guest
+    # needs a qualified boot entropy source. `max` carries RDRAND on x86-64 TCG (and RNDR on
+    # the aarch64 virt model), the same model the other server cases use.
+    "-cpu", "max",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
