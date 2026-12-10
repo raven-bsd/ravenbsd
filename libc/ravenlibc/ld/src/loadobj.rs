@@ -260,6 +260,8 @@ pub struct Loader<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> {
     pub applier: A,
     /// The loaded objects.
     pub objects: [Option<LoadedObject>; MAX_OBJECTS],
+    /// The number of open `dlopen` handles per object (FreeBSD `Obj_Entry::dl_refcount`).
+    pub dl_refs: [u32; MAX_OBJECTS],
     /// The global lookup scope.
     pub scope: Scope,
     /// Number of valid object slots.
@@ -308,6 +310,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             mem,
             applier,
             objects: [const { None }; MAX_OBJECTS],
+            dl_refs: [0; MAX_OBJECTS],
             scope: Scope::new(ObjId(0)),
             count: 0,
             arch: arch::target_arch(),
@@ -362,6 +365,9 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
                 if let Some(slot) = self.objects.get_mut(index) {
                     *slot = Some(object);
                 }
+                if let Some(references) = self.dl_refs.get_mut(index) {
+                    *references = 0;
+                }
                 self.count = self.count.saturating_add(1);
                 self.adds = self.adds.saturating_add(1);
                 return Some(ObjId(u32::try_from(index).ok()?));
@@ -405,6 +411,9 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             if let Some(slot) = self.objects.get_mut(index) {
                 *slot = None;
             }
+            if let Some(references) = self.dl_refs.get_mut(index) {
+                *references = 0;
+            }
             self.count = self.count.saturating_sub(1);
             self.adds = self.adds.saturating_sub(1);
             self.forget_object(id);
@@ -426,6 +435,9 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         let span = object.mapped.span;
         if let Some(slot) = self.objects.get_mut(index) {
             *slot = None;
+        }
+        if let Some(references) = self.dl_refs.get_mut(index) {
+            *references = 0;
         }
         self.count = self.count.saturating_sub(1);
         self.adds = self.adds.saturating_sub(1);
@@ -487,7 +499,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             None => false,
         };
         if unload {
-            let _ = self.unload_object(id);
+            let _ = self.unload_dag(id);
         }
     }
 
@@ -824,6 +836,10 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
                 }
             }
         }
+        // A loaded root owns its dependency closure until the matching `dlclose`/process exit.
+        // FreeBSD takes the same reference in `_rtld`'s startup loop and in `dlopen_object`
+        // (`ref_dag`); taking it here keeps the closure load and its lifetime one operation.
+        self.ref_dag(root);
         Ok(())
     }
 
