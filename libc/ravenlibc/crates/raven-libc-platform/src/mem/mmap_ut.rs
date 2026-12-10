@@ -6,7 +6,7 @@
 use raven_abi::errno::Errno;
 use raven_libc_abi::mman;
 
-use crate::backend::FakeSys;
+use crate::backend::{FakeSys, Fault};
 use crate::mem::{
     brk, getpagesize, madvise, mlock, mlockall, mmap, mprotect, msync, munlock, munlockall, munmap,
 };
@@ -174,6 +174,175 @@ fn fixed_mapping_replaces_the_range() {
     )
     .expect("second");
     assert_eq!(second, 0x5000_0000);
+}
+
+#[test]
+fn map_fixed_failure_keeps_the_previous_mapping() {
+    let fake = FakeSys::new();
+    fake.file(b"/old", b"old");
+    let platform = Platform::new(fake);
+    let address = 0x5000_0000;
+    let old_fd = platform
+        .open(b"/old", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open old");
+    let first = mmap(
+        &platform,
+        address,
+        PAGE,
+        1,
+        mman::MAP_PRIVATE | mman::MAP_FIXED,
+        old_fd,
+        0,
+    )
+    .expect("old mapping");
+    assert_eq!(first, address);
+    assert!(platform.backend().poke(address, 0, b"old"));
+    let before = platform.backend().mapped(address).expect("old mapping");
+    assert_eq!(&before[..3], b"old");
+
+    // A bad descriptor must be rejected before the replacement removes the old mapping.
+    assert_eq!(
+        mmap(
+            &platform,
+            address,
+            PAGE,
+            1,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            i32::MAX,
+            0
+        ),
+        Err(Errno::EBADF)
+    );
+    assert_eq!(
+        platform
+            .backend()
+            .mapped(address)
+            .expect("old mapping kept"),
+        before
+    );
+
+    // A failing pager request must likewise leave the previous mapping readable.
+    let fd = platform
+        .open(b"/old", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    platform.backend().fail_next(Fault::Call, Errno::EIO);
+    assert_eq!(
+        mmap(
+            &platform,
+            address,
+            PAGE,
+            3,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            fd,
+            0
+        ),
+        Err(Errno::EIO)
+    );
+    assert_eq!(
+        platform
+            .backend()
+            .mapped(address)
+            .expect("old mapping kept"),
+        before
+    );
+}
+
+#[test]
+fn munmap_rounds_the_public_length_to_pages() {
+    let platform = Platform::new(FakeSys::new());
+    let address = mmap(
+        &platform,
+        0,
+        PAGE,
+        1,
+        mman::MAP_PRIVATE | mman::MAP_ANONYMOUS,
+        -1,
+        0,
+    )
+    .expect("mmap");
+    munmap(&platform, address, PAGE - 1).expect("munmap partial page");
+    assert!(platform.backend().mapped(address).is_none());
+}
+
+#[test]
+fn mprotect_rounds_the_public_length_to_pages() {
+    let platform = Platform::new(FakeSys::new());
+    let address = mmap(
+        &platform,
+        0,
+        PAGE,
+        1,
+        mman::MAP_PRIVATE | mman::MAP_ANONYMOUS,
+        -1,
+        0,
+    )
+    .expect("mmap");
+    mprotect(&platform, address, PAGE - 1, 3).expect("mprotect partial page");
+    assert!(platform.backend().mapped(address).is_some());
+}
+
+#[test]
+fn map_handles_return_to_baseline_on_success_and_failure() {
+    let fake = FakeSys::new();
+    fake.file(b"/a", b"x");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/a", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    let baseline = platform.backend().handle_close_calls();
+
+    mmap(&platform, 0, PAGE, 1, mman::MAP_PRIVATE, fd, 0).expect("file map");
+    assert_eq!(
+        platform.backend().handle_close_calls(),
+        baseline + 1,
+        "the temporary pager handle is closed after a successful file map"
+    );
+
+    platform.backend().fail_next(Fault::Map, Errno::ENOMEM);
+    assert_eq!(
+        mmap(&platform, 0, PAGE, 3, mman::MAP_PRIVATE, fd, 0),
+        Err(Errno::ENOMEM)
+    );
+    assert_eq!(
+        platform.backend().handle_close_calls(),
+        baseline + 2,
+        "the temporary pager handle is closed when the file map fails"
+    );
+
+    mmap(
+        &platform,
+        0,
+        PAGE,
+        3,
+        mman::MAP_SHARED | mman::MAP_ANONYMOUS,
+        -1,
+        0,
+    )
+    .expect("shared anonymous map");
+    assert_eq!(
+        platform.backend().handle_close_calls(),
+        baseline + 3,
+        "the temporary memory-object handle is closed after a successful map"
+    );
+
+    platform.backend().fail_next(Fault::Map, Errno::ENOMEM);
+    assert_eq!(
+        mmap(
+            &platform,
+            0,
+            PAGE,
+            3,
+            mman::MAP_SHARED | mman::MAP_ANONYMOUS,
+            -1,
+            0
+        ),
+        Err(Errno::ENOMEM)
+    );
+    assert_eq!(
+        platform.backend().handle_close_calls(),
+        baseline + 4,
+        "the temporary memory-object handle is closed when the map fails"
+    );
 }
 
 #[test]
