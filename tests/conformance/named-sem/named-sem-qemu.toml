@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S964: named-semaphore conformance probe. `-cpu max` and virtio-rng give the child exec a
+# qualified AT_RANDOM source; the probe itself is the one-shot service.
+name = "named-sem-conformance"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 180
+initfs = "build/conformance/named-sem/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-smp", "4", "-cpu", "max", "-device", "virtio-rng-pci"]
+expect_exit = "any"
+
+[[expect]]
+regex = 'CONFORM named-sem begin'
+
+[[expect]]
+regex = 'CONFORM named-sem done failures=0'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=named-sem begin=excl-not-enforced'
+
+[[expect]]
+regex = 'CONFORM-MUTATION topic=named-sem end=excl-not-enforced failures=1'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

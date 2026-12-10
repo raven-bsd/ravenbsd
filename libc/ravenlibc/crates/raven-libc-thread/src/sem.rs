@@ -24,15 +24,17 @@
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 //! Semaphores: `val[0]` count (bit 31 is the waiter flag), `val[1]` waiters, `val[2]` private
-//! flag. `sem_post` takes no lock and allocates nothing (async-signal-safe). `sem_open`,
-//! `sem_close` and `sem_unlink` are `ENOSYS`: there is no shared object and no PG-4.
+//! flag, `val[3]` the named-semaphore magic and `val[4]` the named flag. `sem_post` takes no
+//! lock and allocates nothing (async-signal-safe). The named lifecycle lives in the platform
+//! file-backed shared-memory seam; this module owns the on-page `sem_t` image and the value
+//! operations.
 
 use core::sync::atomic::Ordering;
 
 use crate::kernel::ThreadKernel;
 use crate::limits::{
-    EAGAIN, EINVAL, ENOSYS, ENOTSUP, EOVERFLOW, Errno, PTHREAD_PROCESS_PRIVATE,
-    PTHREAD_PROCESS_SHARED, SEM_VALUE_MAX, Timespec,
+    EAGAIN, EINVAL, ENOTSUP, EOVERFLOW, Errno, PTHREAD_PROCESS_PRIVATE, PTHREAD_PROCESS_SHARED,
+    SEM_VALUE_MAX, Timespec,
 };
 use crate::raw;
 use crate::sync::timedwait::timedwait_cp;
@@ -43,6 +45,15 @@ pub struct Sem {
     /// The eight words of the C object.
     pub val: [core::sync::atomic::AtomicU32; 8],
 }
+
+/// The FreeBSD named-semaphore magic (`lib/libc/gen/sem_new.c::SEM_MAGIC`).
+pub const SEM_MAGIC: u32 = 0x7365_6d32;
+/// `val[4]`: the handle came from `sem_open` and is file-backed.
+pub const SEM_NAMED: u32 = 1;
+/// Word holding the named-semaphore marker.
+const MAGIC_WORD: usize = 3;
+/// Word holding the named-semaphore flag.
+const NAMED_WORD: usize = 4;
 
 const _: () = assert!(core::mem::size_of::<Sem>() == 32);
 const _: () = assert!(core::mem::align_of::<Sem>() == 4);
@@ -111,8 +122,53 @@ pub fn init<K: ThreadKernel>(
     Ok(())
 }
 
+/// The initial 32-byte `sem_t` image written to a new named-semaphore backing file.
+///
+/// The image is the FreeBSD `sem_new.c` create path: the initial count, the `SEM_MAGIC`
+/// marker and the named flag. `val[2]` stays zero, which selects the process-shared futex.
+///
+/// # Errors
+///
+/// `EINVAL` above `SEM_VALUE_MAX`.
+pub fn named_header(value: u32) -> Result<[u8; 32], Errno> {
+    if value > SEM_VALUE_MAX as u32 {
+        return Err(EINVAL);
+    }
+    let mut bytes = [0u8; 32];
+    let count = core::mem::size_of::<u32>();
+    let magic = MAGIC_WORD * count;
+    let named = NAMED_WORD * count;
+    bytes
+        .get_mut(..count)
+        .ok_or(EINVAL)?
+        .copy_from_slice(&value.to_ne_bytes());
+    bytes
+        .get_mut(magic..magic + count)
+        .ok_or(EINVAL)?
+        .copy_from_slice(&SEM_MAGIC.to_ne_bytes());
+    bytes
+        .get_mut(named..named + count)
+        .ok_or(EINVAL)?
+        .copy_from_slice(&SEM_NAMED.to_ne_bytes());
+    Ok(bytes)
+}
+
+/// Whether the handle carries the `sem_open` marker.
+#[must_use]
+pub fn is_named(sem: &Sem) -> bool {
+    sem.val[MAGIC_WORD].load(Ordering::Acquire) == SEM_MAGIC
+        && sem.val[NAMED_WORD].load(Ordering::Acquire) == SEM_NAMED
+}
+
 /// `sem_destroy`.
-pub fn destroy(_sem: &Sem) -> Result<(), Errno> {
+///
+/// # Errors
+///
+/// `EINVAL` for a named handle; `sem_close` owns its lifetime.
+pub fn destroy(sem: &Sem) -> Result<(), Errno> {
+    if is_named(sem) {
+        return Err(EINVAL);
+    }
     Ok(())
 }
 
@@ -238,33 +294,6 @@ pub fn clockwait<K: ThreadKernel>(
 #[must_use]
 pub fn getvalue(sem: &Sem) -> i32 {
     sem.value()
-}
-
-/// `sem_open` returns `ENOSYS` (no shm filesystem, no PG-4).
-///
-/// # Errors
-///
-/// Always `ENOSYS`.
-pub fn open(_name: &[u8], _flags: i32) -> Result<usize, Errno> {
-    Err(ENOSYS)
-}
-
-/// `sem_close` returns `ENOSYS`.
-///
-/// # Errors
-///
-/// Always `ENOSYS`.
-pub fn close(_sem: &Sem) -> Result<(), Errno> {
-    Err(ENOSYS)
-}
-
-/// `sem_unlink` returns `ENOSYS`.
-///
-/// # Errors
-///
-/// Always `ENOSYS`.
-pub fn unlink(_name: &[u8]) -> Result<(), Errno> {
-    Err(ENOSYS)
 }
 
 #[cfg(test)]

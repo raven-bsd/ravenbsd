@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# S964 controlled mutation: a broken exclusive open reports success.
+excl-not-enforced	excl	S964-R02
