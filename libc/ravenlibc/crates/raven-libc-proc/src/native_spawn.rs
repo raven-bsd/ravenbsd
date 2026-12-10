@@ -20,8 +20,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::backend::{EarlySpawn, WaitResult};
 use crate::consts::{
-    POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSCHEDPARAM,
-    POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID,
+    POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSCHEDPARAM, POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID,
 };
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use crate::errors::{E2BIG, ENOENT, ENOEXEC};
@@ -176,21 +175,23 @@ impl<L, H> NativeSpawner<L, H> {
 
 /// Reject spawn attributes the native launch boundary cannot apply.
 ///
-/// The kernel creates the child process before its first thread without an attribute-bearing
-/// spawn call, and libc has no cross-process setter for the remaining controls. Dropping them
-/// silently would claim a POSIX contract the child does not receive, so an explicit request
-/// fails with `EOPNOTSUPP` instead. The two signal sets have a carrier in the child's initial
-/// auxiliary vector and are applied before `main`.
+/// `POSIX_SPAWN_SETPGROUP` and `POSIX_SPAWN_RESETIDS` are valid requests: the C entry applies the
+/// group on the direct child and verifies the inherited real ids, failing closed when the caller's
+/// effective ids differ. A negative process group is the POSIX `EINVAL` case. The remaining
+/// controls have no native setter on this boundary: the kernel's scheduler and session calls act
+/// only on the caller, so an explicit request fails with `EOPNOTSUPP` rather than being silently
+/// dropped. The two signal sets have a carrier in the child's initial auxiliary vector and are
+/// applied before `main`.
 fn validate_attributes(request: &SpawnRequest) -> Result<(), Errno> {
     let unsupported = u32::from(
-        (POSIX_SPAWN_SETPGROUP
-            | POSIX_SPAWN_SETSCHEDPARAM
-            | POSIX_SPAWN_SETSCHEDULER
-            | POSIX_SPAWN_RESETIDS
-            | POSIX_SPAWN_SETSID) as u16,
+        (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSID) as u16,
     );
     if request.spawn_flags & unsupported != 0 {
         return Err(EOPNOTSUPP);
+    }
+    let setpgroup = request.spawn_flags & u32::from(POSIX_SPAWN_SETPGROUP as u16) != 0;
+    if setpgroup && request.pgroup < 0 {
+        return Err(EINVAL);
     }
     Ok(())
 }

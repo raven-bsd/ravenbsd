@@ -6,7 +6,7 @@
 use super::*;
 use crate::consts::{
     KERNEL_WCONTINUED, P_ALL, P_PID, POSIX_SPAWN_RESETIDS, POSIX_SPAWN_SETPGROUP,
-    POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID, WCONTINUED, WNOHANG,
+    POSIX_SPAWN_SETSCHEDPARAM, POSIX_SPAWN_SETSCHEDULER, POSIX_SPAWN_SETSID, WCONTINUED, WNOHANG,
 };
 use crate::errors::{EBADF, ECHILD, EOPNOTSUPP};
 
@@ -303,10 +303,9 @@ fn unsupported_spawn_attributes_are_rejected_explicitly() {
         },
     );
     for flag in [
-        POSIX_SPAWN_RESETIDS,
-        POSIX_SPAWN_SETPGROUP,
         POSIX_SPAWN_SETSID,
         POSIX_SPAWN_SETSCHEDULER,
+        POSIX_SPAWN_SETSCHEDPARAM,
     ] {
         let mut spawn = request(b"/bin/ls", b"/", &[]);
         spawn.spawn_flags = u32::from(flag as u16);
