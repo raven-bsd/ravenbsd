@@ -13,7 +13,10 @@ use raven_abi::types::clock;
 use raven_abi::types::{Handle, Rights};
 use raven_initfs::Initfs;
 use raven_proto_svc::State;
-use raven_rt::spawn::{RtSys, SpawnError, SpawnOptions, Sys};
+use raven_proto_fs::{O_RDWR, OpenFlags};
+use raven_rt::spawn::{
+    HandleTransfer, RtSys, SpawnAttributes, SpawnError, SpawnOptions, Sys,
+};
 use raven_rt::sync::Mutex;
 use raven_scheme::Server;
 use raven_svc_manifest::{
@@ -1161,7 +1164,41 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
     }
 
     let mut sys = GrantSys { grants, prefixes };
-    raven_rt::spawn::spawn_with(&initfs, &manifest.exec, &options, &mut sys).map_err(describe_spawn)
+    // A service has no controlling terminal. Give its shell and children `/dev/null` on fds
+    // 0..2; an empty fd map leaves them with no standard descriptors, which breaks utilities
+    // that read or write them (ssh-keygen, sshd). The null handle is transferred to the child.
+    let null = raven_scheme::Client::new()
+        .open(
+            "file:/dev/null",
+            u32::from(
+                OpenFlags::from_linux(O_RDWR)
+                    .map_err(|_| "invalid null open flags".to_string())?
+                    .to_wire(),
+            ),
+        )
+        .ok();
+    let fdmap: alloc::vec::Vec<(i32, u32)> = null
+        .map(|handle| alloc::vec![(0, handle.0), (1, handle.0), (2, handle.0)])
+        .unwrap_or_default();
+    let zero = [0u8; 128];
+    let attributes = SpawnAttributes {
+        fdmap: &fdmap,
+        sigmask: &zero,
+        sigdefault: &zero,
+        ignored: &zero,
+    };
+    let spawned = raven_rt::spawn::spawn_with_attributes_with(
+        &initfs,
+        &manifest.exec,
+        &options,
+        &attributes,
+        &mut sys,
+    )
+    .map_err(describe_spawn);
+    if let Some(handle) = null {
+        let _ = raven_scheme::Client::new().close(handle);
+    }
+    spawned
 }
 
 /// Scheme prefixes to grant to the next child.
@@ -1272,6 +1309,12 @@ impl Sys for GrantSys {
 
     fn write_parent_mem(&mut self, addr: usize, bytes: &[u8]) {
         RtSys.write_parent_mem(addr, bytes);
+    }
+}
+
+impl HandleTransfer for GrantSys {
+    fn transfer_to(&mut self, destination: Handle, source: Handle) -> Result<Handle, Errno> {
+        raven_rt::handle_transfer(destination, source, Rights::ALL)
     }
 }
 
