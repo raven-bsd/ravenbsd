@@ -30,30 +30,10 @@
 
 __BEGIN_DECLS
 
-#include <sys/uio.h>
 #include <unistd.h>
 
-/*
- * Portions derived from freebsd:sys/sys/socket.h
- * @ 133344405f532bd54ff3629a77d4c4e062f01fdb (SPDX-License-Identifier:
- * BSD-3-Clause): the sendfile(2) header/trailer record and flag set. Only the
- * ABI declaration is taken; the transfer itself is the native libc loop.
- */
 #if __BSD_VISIBLE
-struct sf_hdtr {
-	struct iovec *headers;
-	int hdr_cnt;
-	struct iovec *trailers;
-	int trl_cnt;
-};
-
-#define	SF_NODISKIO	0x00000001
-#define	SF_MNOWAIT	0x00000002
-#define	SF_USER_READAHEAD	0x00000008
-#define	SF_NOCACHE	0x00000010
-#define	SF_FLAGS(rh, flags)	(((rh) << 16) | (flags))
-
-int sendfile(int, int, off_t, size_t, struct sf_hdtr *, off_t *, int);
+ssize_t sendfile(int, int, off_t *, size_t);
 #endif
 
 __END_DECLS
