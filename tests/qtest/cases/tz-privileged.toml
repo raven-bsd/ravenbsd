@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1016 (audit LC-46): the native time-zone adapter must report the secure-execution state that
+# the start path captured from AT_SECURE. The fixture writes one static C probe twice - with and
+# without the setuid bit - and starts both through the product spawner with the same untrusted
+# `TZ` path. The secure child (AT_SECURE=1) must refuse the path through `tzalloc` and fall back
+# to UTC through `tzset`; the ordinary child (AT_SECURE=0) must load the zone. Before the fix the
+# adapter always reported false, so the secure child loaded the attacker zone.
+
+name = "tz-privileged"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/tz-privileged/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The probe allocates (`setenv`/`tzalloc`), so the hardened allocator must initialise. `-cpu max`
+# supplies RDRAND/RNDR the way the entropy and secure-getenv cases do.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^tz-privileged: secure at_secure=1 tzalloc=null offset=-1 abbr=null$'
+
+[[expect]]
+regex = '^tz-privileged: secure env offset=0 abbr=UTC tzname=UTC$'
+
+[[expect]]
+regex = '^tz-privileged: ordinary at_secure=0 tzalloc=ok offset=7200 abbr=EVL$'
+
+[[expect]]
+regex = '^tz-privileged: ordinary env offset=7200 abbr=EVL tzname=EVL$'
+
+[[expect]]
+regex = '^tz-privileged: secure exit=0$'
+
+[[expect]]
+regex = '^tz-privileged: ordinary exit=0$'
+
+[[expect]]
+regex = '^tz-privileged: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|tz-privileged: fail'
