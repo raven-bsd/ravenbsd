@@ -25,6 +25,11 @@ use core::ffi::{c_int, c_void};
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use raven_libc_abi::generated::signal::{SIG_SETMASK, SIGCHLD};
+use raven_libc_signal::SigSet;
+use raven_libc_signal::dispositions::Disposition;
+use raven_libc_signal::sigaction_abi::KernelSigAction;
+
 /// Maximum accepted `argc`; a larger word is a malformed C8 stack.
 const MAX_ARGC: usize = 4096;
 /// Maximum accepted environment entries; a larger array is malformed.
@@ -72,6 +77,12 @@ const AT_RAVEN_FDMAP_N: usize = 0x7004;
 const AT_RAVEN_CWD: usize = 0x7005;
 /// `AT_RAVEN_ABI`: the ABI revision the spawner wrote (`PG-50`).
 const AT_RAVEN_ABI: usize = 0x7006;
+/// `AT_RAVEN_SIGMASK`: the mapped child signal mask (S940/S970).
+const AT_RAVEN_SIGMASK: usize = 0x7008;
+/// `AT_RAVEN_SIGDEFAULT`: the mapped signals reset to `SIG_DFL` (`POSIX_SPAWN_SETSIGDEF`).
+const AT_RAVEN_SIGDEFAULT: usize = 0x7009;
+/// `AT_RAVEN_SIGIGNORE`: the mapped set of signals the parent ignored.
+const AT_RAVEN_SIGIGNORE: usize = 0x700A;
 /// First Raven-private key; the eight slots live at `key - 0x7000 + 56`.
 const AT_RAVEN_FIRST: usize = 0x7001;
 /// Last Raven-private key of the first block.
@@ -100,6 +111,13 @@ struct StartStack {
     argv: *const *const u8,
     envp: *const *const u8,
     auxv: *const usize,
+}
+
+/// The three mapped signal sets of the spawn attribute page; zero means the key is absent.
+struct SpawnSignalPage {
+    sigmask: usize,
+    sigdefault: usize,
+    ignored: usize,
 }
 
 /// The start-stack words the secure-execution decision needs; `None` means the key is absent.
@@ -330,8 +348,13 @@ pub unsafe extern "C" fn __raven_libc_start(
         gid: None,
         egid: None,
     };
+    let mut spawn_signals = SpawnSignalPage {
+        sigmask: 0,
+        sigdefault: 0,
+        ignored: 0,
+    };
     // SAFETY: the parser found the `(key, value)` pairs and their `(0, 0)` terminator.
-    let aux_present = unsafe { fill_auxv(stack.auxv, &mut aux, &mut security) };
+    let aux_present = unsafe { fill_auxv(stack.auxv, &mut aux, &mut security, &mut spawn_signals) };
 
     // STEP 4: the five program-name aliases point into `argv`; no string is copied.
     // SAFETY: `argv[0]` is a NUL-terminated C8 string when `argc > 0`, and `AT_EXECFN` is one
@@ -422,6 +445,17 @@ pub unsafe extern "C" fn __raven_libc_start(
         aux_value(&aux, raven_slot(AT_RAVEN_FDMAP)),
         aux_value(&aux, raven_slot(AT_RAVEN_FDMAP_N)),
     );
+
+    // STEP 9c: apply the spawn attribute page after the startup fdmap and before the
+    // constructors run. FreeBSD `lib/libc/gen/posix_spawn.c::process_spawnattr` sets the
+    // caller/attribute mask and resets the `POSIX_SPAWN_SETSIGDEF` signals; the ignored set is
+    // the parent's dispositions carried across the spawn. `execsigs` resets an inherited
+    // `SIGCHLD` ignore to the default action.
+    if apply_spawn_signals(&spawn_signals).is_err() {
+        // SAFETY: DEBUG_WRITE is the kernel's diagnostic sink and the message is static.
+        let _ = raven_libc_sys::sys::debug_write(b"libc: bad spawn signals\n");
+        raven_libc_sys::sys::exit(127)
+    }
 
     // STEP 10: the console adoption is part of the same lazy platform startup.
 
@@ -612,6 +646,7 @@ unsafe fn fill_auxv(
     auxv: *const usize,
     table: &mut [usize; 64],
     security: &mut SecurityAux,
+    signals: &mut SpawnSignalPage,
 ) -> usize {
     let mut index = 0usize;
     let mut present = 0usize;
@@ -632,6 +667,9 @@ unsafe fn fill_auxv(
             AT_EUID => security.euid = Some(value),
             AT_GID => security.gid = Some(value),
             AT_EGID => security.egid = Some(value),
+            AT_RAVEN_SIGMASK => signals.sigmask = value,
+            AT_RAVEN_SIGDEFAULT => signals.sigdefault = value,
+            AT_RAVEN_SIGIGNORE => signals.ignored = value,
             _ => {}
         }
         if key < table.len() {
@@ -660,6 +698,108 @@ fn aux_value(table: &[usize; 64], key: usize) -> usize {
 /// The table slot of a Raven key (`0x7001..=0x7007` -> 57..=63).
 fn raven_slot(key: usize) -> usize {
     key.wrapping_sub(0x7000).wrapping_add(RAVEN_SLOT_BASE)
+}
+
+/// The largest signal number the kernel signal model supports (`SIGRTMAX`).
+const SPAWN_SIGNAL_LIMIT: i32 = raven_libc_signal::SIGRTMAX;
+
+const _: () = assert!(core::mem::size_of::<SigSet>() == 128);
+
+/// Apply the spawn attribute page to the child before its constructors and `main`.
+///
+/// The order follows the carrier and the donor: the parent's ignored dispositions are inherited
+/// first, then the caller/attribute mask replaces the child mask, then `POSIX_SPAWN_SETSIGDEF`
+/// resets its signals to `SIG_DFL`. The default reset must run after the inherited ignore so an
+/// explicit reset wins. FreeBSD `sys/kern/kern_exec.c::execsigs` resets an inherited `SIGCHLD`
+/// ignore to the default action, so that signal is not installed from the ignored set.
+fn apply_spawn_signals(page: &SpawnSignalPage) -> Result<(), ()> {
+    if page.sigmask == 0 && page.sigdefault == 0 && page.ignored == 0 {
+        return Ok(());
+    }
+    if page.ignored != 0 {
+        let ignored = read_signal_set(page.ignored)?;
+        for signo in 1..=SPAWN_SIGNAL_LIMIT {
+            if signo == SIGCHLD {
+                continue;
+            }
+            if ignored.is_member(signo).unwrap_or(false)
+                && !install_disposition(signo, &Disposition::IGNORE)
+            {
+                return Err(());
+            }
+        }
+    }
+    if page.sigmask != 0 {
+        let sigmask = read_signal_set(page.sigmask)?;
+        let word = sigmask.app_word();
+        // FreeBSD `process_spawnattr` uses the unwrapped `__sys_sigprocmask` because the thread
+        // library is in an undefined state after the spawn. Keep the TCB word in step with the
+        // kernel's authoritative mask without taking the wrapper's kick path.
+        if raven_libc_sys::signal::sigprocmask(SIG_SETMASK, Some(word), None).is_err() {
+            return Err(());
+        }
+        raven_libc_signal::mask::set_mask(&raven_libc_signal::SysKernel, word);
+    }
+    if page.sigdefault != 0 {
+        let defaults = read_signal_set(page.sigdefault)?;
+        for signo in 1..=SPAWN_SIGNAL_LIMIT {
+            if defaults.is_member(signo).unwrap_or(false)
+                && !install_disposition(signo, &Disposition::DEFAULT)
+            {
+                return Err(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copy one mapped 128-byte signal set into the libc `sigset_t` layout.
+fn read_signal_set(pointer: usize) -> Result<SigSet, ()> {
+    if pointer == 0 {
+        return Err(());
+    }
+    let mut raw = [0u8; 128];
+    // SAFETY: the spawner mapped one 128-byte set at `pointer` in this process before the
+    // first thread started; the copy reads exactly those bytes and retains no pointer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(pointer as *const u8, raw.as_mut_ptr(), raw.len());
+    }
+    let mut words = [0u64; 16];
+    for (word, chunk) in words.iter_mut().zip(raw.chunks_exact(8)) {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(chunk);
+        *word = u64::from_le_bytes(bytes);
+    }
+    Ok(SigSet(words))
+}
+
+/// Install one `SIG_DFL`/`SIG_IGN` disposition through the raw `SIGACTION` request.
+///
+/// The kernel is the delivery authority; the libc table mirror is updated only after the kernel
+/// accepted the same action, matching the public `sigaction` path.
+fn install_disposition(signo: i32, disposition: &Disposition) -> bool {
+    let action = KernelSigAction {
+        handler: disposition.handler,
+        mask: [0; 2],
+        flags: 0,
+        restorer: 0,
+    };
+    // SAFETY: SIGACTION copies the 40-byte request from the live `action`; `signo` is in the
+    // supported range and the old-action pointer is NULL.
+    let raw = unsafe {
+        raven_libc_sys::arch::syscall3(
+            raven_abi::syscall::SIGACTION,
+            signo as usize,
+            &action as *const KernelSigAction as usize,
+            0,
+        )
+    };
+    if raw < 0 {
+        return false;
+    }
+    let _ =
+        raven_libc_signal::action::sigaction(&crate::signal::DISP, signo, Some(disposition), None);
+    true
 }
 
 /// Set the five program-name aliases from `argv[0]`, else `AT_EXECFN`, else `""`.
