@@ -99,6 +99,26 @@ pub fn prev_thread(current: &Pthread) -> &'static Pthread {
     unsafe { &*current.prev }
 }
 
+/// The next record in the detached-stack list rooted at the stack module's zombie head.
+///
+/// The owner has already left the active thread list, so its `next` word is free for the
+/// stack module's GC list. The stack module holds `ZOMBIE_LOCK` around every read and write.
+#[must_use]
+pub fn zombie_link(owner: usize) -> usize {
+    // SAFETY: `owner` is an unlinked TCB whose mapping is still live; the stack module
+    // serialises the link with its zombie lock and reads it before releasing the mapping.
+    unsafe { (*(owner as *const Pthread)).next as usize }
+}
+
+/// Store the next record in the detached-stack list; see [`zombie_link`].
+pub fn set_zombie_link(owner: usize, next: usize) {
+    // SAFETY: as `zombie_link`; `next` is another unlinked TCB or null, never an active-list
+    // neighbour, because the owner has been unlinked before its stack is pushed.
+    unsafe {
+        (*(owner as *mut Pthread)).next = next as *mut Pthread;
+    }
+}
+
 /// Store the list links of `current`.
 pub fn set_links(current: &Pthread, prev: usize, next: usize) {
     // SAFETY: the list lock is held, so no other thread reads or writes these two words.

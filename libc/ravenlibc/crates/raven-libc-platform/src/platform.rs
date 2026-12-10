@@ -1075,11 +1075,21 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let handle = reference.handle();
         let pipe = reference.kind() == OfdKind::Pipe;
         let blocking = reference.status() & fcntl::O_NONBLOCK as u32 == 0;
+        // The provider owns the file cursor. `F_SETFL(O_APPEND)` changes the shared
+        // description here only, so an append write must move that provider cursor to the
+        // current EOF before the write (FreeBSD `vn_write` reads the vnode size at write
+        // time for `IO_APPEND`). A descriptor opened with `O_APPEND` already carries the
+        // flag in the provider and ignores the cursor there; the seek is harmless for it.
+        let append =
+            reference.status() & fcntl::O_APPEND as u32 != 0 && reference.kind() == OfdKind::File;
         if pipe && blocking && !buf.is_empty() {
             // The kernel pipe end is always non-blocking (see `pipe2`); a blocking descriptor
             // waits here for ring space and loops until every byte is accepted.
             self.write_pipe_blocking(fd, handle, buf)
         } else {
+            if append {
+                self.backend.seek(handle, 0, fcntl::SEEK_END as u32)?;
+            }
             crate::intr::cancellable(|| {
                 crate::intr::run(
                     crate::intr::CallClass::Restartable,
