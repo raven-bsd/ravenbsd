@@ -141,7 +141,7 @@ fn detached_exit_does_not_lose_the_stack_record() {
         let owner_kernel = crate::test_support::MockKernel::new();
         let owner = owner_kernel.tcb();
         raw::tcb(owner).exit_word.store(0, Ordering::Release);
-        let _ = crate::thread::stack::push_zombie(
+        crate::thread::stack::push_zombie(
             0x6000_0000 + index * 0x200000,
             crate::limits::DEFAULT_STACK_SIZE + 4096,
             owner,

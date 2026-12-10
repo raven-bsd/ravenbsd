@@ -99,14 +99,14 @@ fn zombie_records_are_not_capped() {
     let _serial = crate::test_support::serial();
     reset();
     let mut owners = std::vec::Vec::new();
-    for index in 0..(ZOMBIE_MAX + 16) {
+    for index in 0..(crate::limits::ZOMBIE_MAX + 16) {
         let kernel = crate::test_support::MockKernel::new();
         let owner = kernel.tcb();
         raw::tcb(owner).exit_word.store(0, Ordering::Release);
-        let _ = push_zombie(0x5000_0000 + index * 0x1000, 4096, owner);
+        push_zombie(0x5000_0000 + index * 0x1000, 4096, owner);
         owners.push(owner);
     }
-    assert_eq!(zombies(), ZOMBIE_MAX + 16);
+    assert_eq!(zombies(), crate::limits::ZOMBIE_MAX + 16);
     // A full cache is not a full record list: every pushed record stays owned until
     // its thread is confirmed dead, and every one of them is reclaimable.
     for owner in owners {
@@ -240,8 +240,8 @@ fn concurrent_reapers_do_not_lose_or_double_reap() {
     let size = crate::limits::DEFAULT_STACK_SIZE + 4096;
     // Live record first, dead record at the head so the nested reap runs on the
     // record the outer reap is still inspecting.
-    let _ = push_zombie(0x4200_0000, size, live_owner);
-    let _ = push_zombie(0x4100_0000, size, dead_owner);
+    push_zombie(0x4200_0000, size, live_owner);
+    push_zombie(0x4100_0000, size, dead_owner);
     let kernel = NestedReapKernel::new();
     reap(&kernel);
     // The dead record is reaped exactly once and the live record is never lost.
@@ -455,7 +455,7 @@ fn reaping_a_dead_detached_stack_returns_it_to_the_cache() {
     let kernel = crate::test_support::MockKernel::new();
     let owner = kernel.tcb();
     raw::tcb(owner).exit_word.store(1, Ordering::Release);
-    let _ = push_zombie(0x4000_0000, crate::limits::DEFAULT_STACK_SIZE + 4096, owner);
+    push_zombie(0x4000_0000, crate::limits::DEFAULT_STACK_SIZE + 4096, owner);
     reap(&kernel);
     assert_eq!(zombies(), 0);
     assert_eq!(cached(), 1);
