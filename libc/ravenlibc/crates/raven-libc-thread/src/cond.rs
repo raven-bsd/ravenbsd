@@ -202,22 +202,22 @@ pub fn attr_getclock(attr: &CondAttr) -> i32 {
 ///
 /// # Errors
 ///
-/// `EINVAL` outside the two values and `ENOTSUP` for shared without PG-4.
+/// `EINVAL` outside the two values and `ENOTSUP` for a process-shared condition variable. The
+/// waiter nodes of the musl design live on each waiter's private stack and the signal hand-over
+/// follows a private pointer, so the object cannot be shared across processes; refusing at the
+/// attribute is the exact POSIX `ENOTSUP` and avoids a positive init claim with no working path.
 pub fn attr_setpshared<K: ThreadKernel>(
-    kernel: &K,
+    _kernel: &K,
     attr: &mut CondAttr,
     pshared: i32,
 ) -> Result<(), Errno> {
     if pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED {
         return Err(EINVAL);
     }
-    if pshared == PTHREAD_PROCESS_SHARED && !kernel.caps().shared_futex {
+    if pshared == PTHREAD_PROCESS_SHARED {
         return Err(ENOTSUP);
     }
     attr.attr &= 0x7fff_ffff;
-    if pshared == PTHREAD_PROCESS_SHARED {
-        attr.attr |= 0x8000_0000;
-    }
     Ok(())
 }
 

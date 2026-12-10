@@ -109,3 +109,35 @@ fn cancellation_points_include_the_posix_set() {
 fn restart_wanted_is_false_without_hooks() {
     assert!(!crate::intr::restart_wanted());
 }
+
+#[test]
+fn shared_target_cancellation_matrix() {
+    // The shared mutex/rwlock/spinlock/barrier waiters are not cancellation points; a cancelled
+    // waiter would leave the shared object in an unspecified state (POSIX pthread clauses).
+    for name in [
+        "pthread_mutex_lock",
+        "pthread_mutex_timedlock",
+        "pthread_rwlock_rdlock",
+        "pthread_rwlock_wrlock",
+        "pthread_spin_lock",
+        "pthread_barrier_wait",
+        "pthread_once",
+    ] {
+        assert!(
+            !is_cancellation_point(name),
+            "{name} must not be a cancellation point"
+        );
+    }
+    // The condition/semaphore/join waits are cancellation points and are never auto-restarted.
+    for name in [
+        "pthread_cond_wait",
+        "pthread_cond_timedwait",
+        "pthread_cond_clockwait",
+        "pthread_join",
+        "sem_wait",
+        "sem_timedwait",
+        "sem_clockwait",
+    ] {
+        assert!(is_cancellation_point(name), "{name}");
+    }
+}

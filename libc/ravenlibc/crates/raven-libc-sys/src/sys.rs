@@ -516,6 +516,13 @@ pub fn thread_exit(code: i32) -> ! {
     }
 }
 
+/// Register the calling thread's Linux `robust_list_head` (`ROBUST_LIST_SET`).
+pub fn robust_list_set(head: usize, len: usize) -> Result<(), Errno> {
+    // SAFETY: the call takes two scalar arguments; `head` names the caller's robust list head.
+    crate::errno::ret(unsafe { arch::syscall2(raven_abi::syscall::ROBUST_LIST_SET, head, len) })
+        .map(|_| ())
+}
+
 /// Wait on a futex word while it equals `expected`.
 pub fn futex_wait(addr: &AtomicU32, expected: u32, timeout_ns: u64) -> Result<(), Errno> {
     // SAFETY: FUTEX with WAIT reads the `AtomicU32` behind the valid reference.
