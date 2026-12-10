@@ -148,7 +148,13 @@ impl<'a, B: ProcBackend, P: SystemProcess> ShellSystem<'a, B, P> {
 }
 
 impl<B: ProcBackend, P: SystemProcess> SystemBackend for ShellSystem<'_, B, P> {
-    fn block(&mut self, _signals: &[Sig]) {}
+    fn block(&mut self, signals: &[Sig]) {
+        let set = signal_set(signals);
+        match self.process.sigprocmask(SIG_BLOCK, &set) {
+            Ok(old) => self.saved_mask = Some(old),
+            Err(error) => self.error = Some(error),
+        }
+    }
 
     fn spawn_sh(&mut self, command: &[u8]) -> Result<i32, Errno> {
         let table = match self.process.fd_table() {
@@ -159,12 +165,15 @@ impl<B: ProcBackend, P: SystemProcess> SystemBackend for ShellSystem<'_, B, P> {
             }
         };
         let cwd = self.process.cwd();
-        let (_current_mask, _ignored) = self.process.signal_state();
+        let (current_mask, ignored) = self.process.signal_state();
+        // The child restores the caller's pre-block mask; the temporary SIGCHLD block is only
+        // for the parent's wait. Signals ignored before the call are inherited across the exec.
+        let sigmask = self.saved_mask.as_ref().map_or(current_mask, sigset_bytes);
         let ctx = SpawnCtx {
-            table: &[],
+            table: &table,
             cwd: &cwd,
-            sigmask: [0; 128],
-            ignored: [0; 128],
+            sigmask,
+            ignored,
             umask: self.process.umask(),
         };
         let argv = alloc::vec![b"sh".to_vec(), b"-c".to_vec(), command.to_vec()];
@@ -195,9 +204,32 @@ impl<B: ProcBackend, P: SystemProcess> SystemBackend for ShellSystem<'_, B, P> {
         result
     }
 
-    fn ignore(&mut self, _signals: &[Sig]) {}
+    fn ignore(&mut self, signals: &[Sig]) {
+        for signal in signals {
+            let signo = signal_number(*signal);
+            match self.process.sigaction(signo, Some(&IGNORE)) {
+                Ok(old) => match signal {
+                    Sig::Int => self.saved_int = Some(old),
+                    Sig::Quit => self.saved_quit = Some(old),
+                    Sig::Chld => {}
+                },
+                Err(error) => self.error = Some(error),
+            }
+        }
+        self.ignoring = true;
+    }
 
-    fn unblock_and_restore(&mut self) {}
+    fn unblock_and_restore(&mut self) {
+        if !self.ignoring || self.unblocked {
+            self.restore();
+            return;
+        }
+        let set = signal_set(&[Sig::Int, Sig::Quit]);
+        if let Err(error) = self.process.sigprocmask(SIG_UNBLOCK, &set) {
+            self.error = Some(error);
+        }
+        self.unblocked = true;
+    }
 
     fn wait(&mut self, pid: i32) -> Result<i32, Errno> {
         match self.backend.wait(P_PID, i64::from(pid), 0) {
