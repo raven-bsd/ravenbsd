@@ -16,7 +16,7 @@ use raven_libc_abi::generated::resource::RLIMIT_NOFILE;
 use crate::backend::SysBackend;
 use crate::fd::ofd::OfdKind;
 use crate::lock::Lock;
-use crate::platform::Platform;
+use crate::platform::{AccessCredentials, Platform};
 
 /// `posix_close`.
 pub fn posix_close<B: SysBackend, L: Lock>(
@@ -356,22 +356,37 @@ pub fn fstatat64<B: SysBackend, L: Lock>(
     platform.stat_at(dirfd, path, flags)
 }
 
-/// `faccessat`.
+/// `faccessat`: `AT_EACCESS` selects the effective ids and `AT_SYMLINK_NOFOLLOW` the link.
 pub fn faccessat<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     dirfd: i32,
     path: &[u8],
     mode: i32,
     flags: i32,
+    real: AccessCredentials,
+    effective: AccessCredentials,
 ) -> Result<(), Errno> {
     if flags & !(fcntl::AT_EACCESS | fcntl::AT_SYMLINK_NOFOLLOW) != 0 {
         return Err(Errno::EINVAL);
     }
     let absolute = platform.absolute_at(dirfd, path)?;
-    platform.access(&absolute, mode)
+    let credentials = if flags & fcntl::AT_EACCESS != 0 {
+        effective
+    } else {
+        real
+    };
+    platform.access_with_credentials(
+        &absolute,
+        mode,
+        credentials,
+        flags & fcntl::AT_SYMLINK_NOFOLLOW != 0,
+    )
 }
 
-/// `eaccess`.
+/// `eaccess`: the effective-credential alias.
+///
+/// The shell supplies the effective snapshot only for `faccessat(AT_EACCESS)`; this alias
+/// keeps the device-root identity until its own export passes the backend snapshot.
 pub fn eaccess<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     path: &[u8],
@@ -380,7 +395,7 @@ pub fn eaccess<B: SysBackend, L: Lock>(
     platform.access(path, mode)
 }
 
-/// `euidaccess`.
+/// `euidaccess`: the effective-credential alias, same snapshot rule as `eaccess`.
 pub fn euidaccess<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     path: &[u8],

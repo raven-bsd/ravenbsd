@@ -3,15 +3,17 @@
 
 //! `compat` alias tests.
 
+use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
 use raven_libc_abi::generated::resource::RLIMIT_NOFILE;
 
 use crate::backend::FakeSys;
 use crate::compat::{
-    close_range, closefrom, getrlimit, getrlimit64, open64, posix_close, prlimit, setrlimit,
-    setrlimit64, umask,
+    close_range, closefrom, faccessat, getrlimit, getrlimit64, open64, posix_close, prlimit,
+    setrlimit, setrlimit64, umask,
 };
-use crate::platform::Platform;
+use crate::fd::ofd::OfdKind;
+use crate::platform::{AccessCredentials, Platform};
 
 fn platform() -> Platform<FakeSys> {
     let fake = FakeSys::new();
@@ -220,5 +222,71 @@ fn ttyname_does_not_name_a_legacy_console_as_a_pty() {
     assert_eq!(
         crate::compat::ttyname(&platform, fd),
         Err(crate::Errno::ENOTTY)
+    );
+}
+
+#[test]
+fn faccessat_selects_the_requested_credential_set() {
+    let fake = FakeSys::new();
+    fake.node(b"/owner100", b"", 0o100_100, OfdKind::File);
+    fake.node(b"/world644", b"", 0o100_644, OfdKind::File);
+    let platform = Platform::new(fake);
+    // FakeSys nodes are owned by uid/gid 1000; the real set is in the other class.
+    let real = AccessCredentials::from_slice(2000, 2000, &[]);
+    let effective = AccessCredentials::from_slice(0, 0, &[]);
+
+    // 0644: the other class may read and may not write.
+    assert_eq!(
+        faccessat(&platform, -1, b"/world644", fcntl::R_OK, 0, real, effective),
+        Ok(())
+    );
+    assert_eq!(
+        faccessat(&platform, -1, b"/world644", fcntl::W_OK, 0, real, effective),
+        Err(Errno::EACCES)
+    );
+    // AT_EACCESS selects the effective root set, which bypasses write.
+    assert_eq!(
+        faccessat(
+            &platform,
+            -1,
+            b"/world644",
+            fcntl::W_OK,
+            fcntl::AT_EACCESS,
+            real,
+            effective,
+        ),
+        Ok(())
+    );
+
+    // 0100: the owner execute bit does not grant the other class.
+    assert_eq!(
+        faccessat(&platform, -1, b"/owner100", fcntl::X_OK, 0, real, effective),
+        Err(Errno::EACCES)
+    );
+    assert_eq!(
+        faccessat(
+            &platform,
+            -1,
+            b"/owner100",
+            fcntl::X_OK,
+            fcntl::AT_EACCESS,
+            real,
+            effective,
+        ),
+        Ok(())
+    );
+
+    // Unsupported flags stay EINVAL.
+    assert_eq!(
+        faccessat(
+            &platform,
+            -1,
+            b"/world644",
+            fcntl::R_OK,
+            0x4000,
+            real,
+            effective
+        ),
+        Err(Errno::EINVAL)
     );
 }

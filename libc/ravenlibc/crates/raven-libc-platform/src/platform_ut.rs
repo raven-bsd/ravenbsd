@@ -600,43 +600,6 @@ fn sync_write_requests_provider_flush() {
     assert!(advertised > 0);
 }
 
-/// Test-only credential input until the production access seam lands with the fix. The red row
-/// below drives the existing `Platform::access` through this shim; commit two replaces it with
-/// the production `AccessCredentials`/`Platform::access_with_credentials`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AccessCredentials {
-    uid: u32,
-    gid: u32,
-    groups: [u32; 16],
-    group_count: u32,
-}
-
-impl AccessCredentials {
-    fn new(uid: u32, gid: u32, groups: &[u32]) -> Self {
-        let count = groups.len().min(16);
-        let mut list = [0u32; 16];
-        list[..count].copy_from_slice(&groups[..count]);
-        Self {
-            uid,
-            gid,
-            groups: list,
-            group_count: count as u32,
-        }
-    }
-}
-
-impl<B: SysBackend, L: Lock> Platform<B, L> {
-    fn access_with_credentials(
-        &self,
-        path: &[u8],
-        mode: i32,
-        _credentials: AccessCredentials,
-        _nofollow: bool,
-    ) -> Result<(), Errno> {
-        self.access(path, mode)
-    }
-}
-
 #[test]
 fn access_checks_requested_rights() {
     // FreeBSD `kern_accessat`/`vn_access`/`vaccess`: select the owner, group or other class for
@@ -649,28 +612,38 @@ fn access_checks_requested_rights() {
     fake.node(b"/f000", b"", 0o100_000, OfdKind::File);
     let platform = Platform::new(fake);
 
-    // Real uid 1000 is in the other class; effective uid 0 is the owner.
-    let real = AccessCredentials::new(1000, 1000, &[]);
-    let effective = AccessCredentials::new(0, 0, &[]);
+    // FakeSys nodes are owned by uid/gid 1000. The other class and the effective root set
+    // therefore select different bits for the same file.
+    let owner = AccessCredentials::from_slice(1000, 1000, &[]);
+    let other = AccessCredentials::from_slice(2000, 2000, &[]);
+    let root = AccessCredentials::from_slice(0, 0, &[]);
     assert_eq!(
-        platform.access_with_credentials(b"/f640", fcntl::R_OK, real, false),
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, other, false),
         Err(Errno::EACCES)
     );
     assert_eq!(
-        platform.access_with_credentials(b"/f640", fcntl::W_OK, real, false),
+        platform.access_with_credentials(b"/f640", fcntl::W_OK, other, false),
         Err(Errno::EACCES)
     );
     assert_eq!(
-        platform.access_with_credentials(b"/f640", fcntl::R_OK, effective, false),
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, owner, false),
         Ok(())
     );
     assert_eq!(
-        platform.access_with_credentials(b"/f640", fcntl::W_OK, effective, false),
+        platform.access_with_credentials(b"/f640", fcntl::W_OK, owner, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::R_OK, root, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f640", fcntl::W_OK, root, false),
         Ok(())
     );
 
     // The group class is selected by the file gid, including supplementary membership.
-    let group = AccessCredentials::new(1000, 0, &[]);
+    let group = AccessCredentials::from_slice(2000, 1000, &[]);
     assert_eq!(
         platform.access_with_credentials(b"/f640", fcntl::R_OK, group, false),
         Ok(())
@@ -679,7 +652,7 @@ fn access_checks_requested_rights() {
         platform.access_with_credentials(b"/f640", fcntl::W_OK, group, false),
         Err(Errno::EACCES)
     );
-    let supplementary = AccessCredentials::new(1000, 1000, &[0]);
+    let supplementary = AccessCredentials::from_slice(2000, 2000, &[1000]);
     assert_eq!(
         platform.access_with_credentials(b"/f640", fcntl::R_OK, supplementary, false),
         Ok(())
@@ -687,35 +660,43 @@ fn access_checks_requested_rights() {
 
     // X_OK is not "any execute bit": the owner bit on f100 does not grant the other class.
     assert_eq!(
-        platform.access_with_credentials(b"/f100", fcntl::X_OK, real, false),
+        platform.access_with_credentials(b"/f100", fcntl::X_OK, other, false),
         Err(Errno::EACCES)
     );
     assert_eq!(
-        platform.access_with_credentials(b"/f100", fcntl::X_OK, effective, false),
+        platform.access_with_credentials(b"/f100", fcntl::X_OK, owner, false),
         Ok(())
     );
     assert_eq!(
-        platform.access_with_credentials(b"/f755", fcntl::X_OK, real, false),
+        platform.access_with_credentials(b"/f100", fcntl::X_OK, root, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/f755", fcntl::X_OK, other, false),
         Ok(())
     );
 
     // Every requested bit must be present; F_OK only requires the path to exist.
     assert_eq!(
-        platform.access_with_credentials(b"/f640", fcntl::R_OK | fcntl::W_OK, effective, false),
+        platform.access_with_credentials(b"/f640", fcntl::R_OK | fcntl::W_OK, other, false),
         Err(Errno::EACCES)
     );
     assert_eq!(
-        platform.access_with_credentials(b"/f640", 0, real, false),
+        platform.access_with_credentials(b"/f640", fcntl::R_OK | fcntl::W_OK, owner, false),
         Ok(())
     );
     assert_eq!(
-        platform.access_with_credentials(b"/missing", 0, real, false),
+        platform.access_with_credentials(b"/f640", 0, other, false),
+        Ok(())
+    );
+    assert_eq!(
+        platform.access_with_credentials(b"/missing", 0, other, false),
         Err(Errno::ENOENT)
     );
 
     // Unsupported request bits are rejected before the path is consulted.
     assert_eq!(
-        platform.access_with_credentials(b"/f000", 0o10, real, false),
+        platform.access_with_credentials(b"/f000", 0o10, other, false),
         Err(Errno::EINVAL)
     );
 }
