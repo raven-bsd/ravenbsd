@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use raven_libc_abi::generated::signal::{
-    SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK, SIGCHLD, SIGINT, SIGQUIT, SIGTERM, SIGUSR1,
+    SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK, SIGINT, SIGQUIT, SIGTERM, SIGUSR1,
 };
 use raven_libc_proc::backend::WaitResult;
 use raven_libc_proc::errors::Errno as ProcErrno;
