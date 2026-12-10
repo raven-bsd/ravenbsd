@@ -392,9 +392,18 @@ impl ThreadKernel for SysKernel {
     }
 
     fn map(&self, len: usize) -> Result<usize, Errno> {
-        raven_libc_sys::pages::SysPageProvider::new()
-            .map_pages(len, 16, 3)
-            .ok_or(ENOMEM)
+        // NetBSD `lib/libpthread/pthread.c::pthread__getstack` maps the stack read/write and then
+        // protects the guard; the anonymous pages are zero-filled on first fault, not at map
+        // time. Raven expresses the same contract with an unbacked `PROT_NONE` reservation that
+        // `PROTECT` turns read/write: no page is committed until the thread touches it. The
+        // guard is narrowed back to `PROT_NONE` by the caller.
+        let provider = raven_libc_sys::pages::SysPageProvider::new();
+        let base = provider.map_pages(len, 16, 0).ok_or(ENOMEM)?;
+        if !provider.protect(base, len, 3) {
+            let _ = provider.unmap(base, len);
+            return Err(ENOMEM);
+        }
+        Ok(base)
     }
 
     fn unmap(&self, addr: usize, len: usize) -> Result<(), Errno> {
