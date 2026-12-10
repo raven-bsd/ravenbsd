@@ -140,10 +140,12 @@ impl MaskOps for KernelMasks {
 
 /// `pselect`: install the temporary mask, wait, and restore the caller mask on every return.
 ///
-/// This is the non-atomic timeout path the S750 `t_select.c` row requires. A signal that arrives
-/// between the install and the `EVQ_WAIT` still sees the temporary mask; the atomic masked wait
-/// remains PG-26/S173b and is not claimed here. A restore failure after a successful wait is
-/// returned to the caller; after a failed wait the wait error wins.
+/// The kernel owns one mask for the whole call. A signal that is already pending when the mask is
+/// installed runs its handler on the install return; the kernel keeps that interruption owed to
+/// the following wait, so the wait reports `EINTR` instead of sleeping (LC-14, FreeBSD
+/// `kern_pselect`). A signal that arrives during the wait interrupts the wait. The previous mask
+/// is restored on the success, error and timeout paths. A restore failure after a successful wait
+/// is returned to the caller; after a failed wait the wait error wins.
 #[allow(clippy::too_many_arguments)] // mirrors the pselect C ABI and the select signature
 pub fn pselect<B: SysBackend, L: Lock, M: MaskOps>(
     platform: &Platform<B, L>,
