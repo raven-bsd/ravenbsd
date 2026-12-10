@@ -188,6 +188,9 @@ pub(crate) mod readahead_host;
 #[path = "stdlib/realpath.rs"]
 pub(crate) mod realpath;
 #[cfg(test)]
+#[path = "personality_bsd/sendfile.rs"]
+pub(crate) mod sendfile_host;
+#[cfg(test)]
 #[path = "stdlib/recallocarray.rs"]
 pub(crate) mod recallocarray_host;
 #[cfg(target_os = "none")]
