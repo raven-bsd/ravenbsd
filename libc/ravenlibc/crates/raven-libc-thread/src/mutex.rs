@@ -357,21 +357,8 @@ pub fn trylock<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> Result<(), crate::
 /// condition variable validates its owner with `current_tid`. Only a process-shared mutex on a
 /// build without PG-2 needs the TCB address folded in, so two processes whose counters both
 /// reached the same number cannot alias one owner.
-fn owner_identity<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> u32 {
-    let pthread = current_pthread(kernel);
-    let tid = pthread.tid.load(Ordering::Acquire) as u32 & OWNER_MASK;
-    if !mutex.is_shared() || crate::libc_state::LIBC.global_tids() {
-        return tid;
-    }
-    let address = pthread as *const raven_libc_tls::Pthread as usize as u64;
-    let mixed = address
-        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        .wrapping_add(u64::from(tid));
-    let mut owner = ((mixed >> 32) ^ mixed) as u32 & OWNER_MASK;
-    if owner == 0 || owner == MUTEX_UNRECOVERABLE & OWNER_MASK {
-        owner = 1;
-    }
-    owner
+fn owner_identity<K: ThreadKernel>(kernel: &K, _mutex: &Mutex) -> u32 {
+    current_pthread(kernel).tid.load(Ordering::Acquire) as u32 & OWNER_MASK
 }
 
 fn trylock_owner<K: ThreadKernel>(kernel: &K, mutex: &Mutex) -> Result<(), crate::limits::Errno> {
