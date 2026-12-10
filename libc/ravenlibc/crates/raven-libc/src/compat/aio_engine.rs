@@ -90,8 +90,56 @@ static PROGRESS: AtomicU32 = AtomicU32::new(0);
 static WORK_SEQ: AtomicU32 = AtomicU32::new(0);
 /// Number of live worker threads.
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
+/// Process id that owns the worker pool and the job lists.
+static WORKER_PID: AtomicI32 = AtomicI32::new(0);
 /// Job sequence, used to order a flush after the transfers submitted before it.
 static JOB_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_os = "none")]
+fn process_id() -> i32 {
+    crate::process::getpid::getpid()
+}
+
+#[cfg(not(target_os = "none"))]
+fn process_id() -> i32 {
+    std::process::id() as i32
+}
+
+/// Drop the parent's engine state in a forked child.
+///
+/// POSIX `fork` does not inherit asynchronous I/O operations, and the parent's worker threads
+/// do not survive the fork. The child therefore starts with empty lists and a fresh worker
+/// pool. The reset runs without the list lock: a fork can copy a lock held by another thread,
+/// and the child has only the calling thread. The parent's caller blocks are not touched.
+fn reset_engine_for_child(pid: i32) {
+    if WORKER_PID.swap(pid, Ordering::AcqRel) == pid {
+        return;
+    }
+    let mut current = ALL_HEAD.swap(0, Ordering::AcqRel) as *mut Job;
+    READY_HEAD.store(0, Ordering::Release);
+    READY_TAIL.store(0, Ordering::Release);
+    READY_COUNT.store(0, Ordering::Release);
+    WORKERS.store(0, Ordering::Release);
+    while !current.is_null() {
+        // SAFETY: this is the child's private copy of the list; no worker thread survived.
+        unsafe {
+            let next = (*current).all_next;
+            let fd = (*current).fd;
+            drop(Box::from_raw(current));
+            if fd >= 0 {
+                let _ = crate::ffi::platform::global().close(fd);
+            }
+            current = next;
+        }
+    }
+}
+
+fn prepare_process() {
+    let pid = process_id();
+    if WORKER_PID.load(Ordering::Acquire) != pid {
+        reset_engine_for_child(pid);
+    }
+}
 
 /// An accepted open-file description.
 ///
@@ -794,6 +842,7 @@ fn lio_wait(lio: *mut LioJob) {
 
 /// Queue one validated request; the caller owns the synchronous rejection.
 fn enqueue(block: *mut ControlBlock, op: c_int, lio: *mut LioJob) -> Result<(), Errno> {
+    prepare_process();
     let file = validate_request(block, op)?;
     let encoded = match op {
         LIO_READ => OP_READ,
@@ -1023,6 +1072,7 @@ pub(crate) unsafe fn value(pointer: *mut c_void) -> isize {
 /// # Safety
 /// `pointer` is NULL or a live caller-owned `struct aiocb`.
 pub(crate) unsafe fn cancel(fd: c_int, pointer: *mut c_void) -> c_int {
+    prepare_process();
     if fd < 0 {
         return fail(EBADF_ERR);
     }
@@ -1080,6 +1130,7 @@ pub(crate) unsafe fn suspend(
     count: c_int,
     timeout: *const Timespec,
 ) -> c_int {
+    prepare_process();
     if count < 0 {
         return fail(EINVAL_ERR);
     }

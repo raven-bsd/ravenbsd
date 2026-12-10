@@ -863,6 +863,7 @@ fn row_listio(state: &mut State) {
         &mut first_block as *mut Aiocb as *mut c_void,
         &mut second_block as *mut Aiocb as *mut c_void,
     ];
+    set_errno(0);
     // SAFETY: both blocks and buffers stay live through the wait.
     let listed = unsafe { lio_listio(LIO_WAIT, list.as_ptr(), 2, core::ptr::null_mut()) };
     let listed_errno = errno();
