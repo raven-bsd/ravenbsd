@@ -32,13 +32,29 @@ fn strtod_l_returns_in_d0_abi() {
     );
     let object = aarch64_fp_abi::compile(&source, "strtod-l-abi", &[]);
     let text = aarch64_fp_abi::disassemble(&object);
-    let flat = aarch64_fp_abi::flat(&text);
-    assert!(
-        text.contains("<strtod_l>"),
-        "public export missing:\n{text}"
-    );
+    let start = text
+        .find("<strtod_l>:")
+        .unwrap_or_else(|| panic!("public export missing:\n{text}"));
+    let shim = &text[start..];
+    let shim = &shim[..shim.find("\n\n").unwrap_or(shim.len())];
+    let flat = aarch64_fp_abi::flat(shim);
     assert!(
         flat.contains("fmov d0, x0"),
         "strtod_l must return f64 in d0, not the soft-float x0:\n{text}"
+    );
+    // The shim calls the body, so it must preserve the caller's link register across that call
+    // and return to the C caller instead of looping on its own `bl` target.
+    let bl = flat
+        .find("bl ")
+        .unwrap_or_else(|| panic!("body call missing:\n{text}"));
+    let save = flat
+        .find("str x30, [sp,")
+        .unwrap_or_else(|| panic!("link register not saved:\n{text}"));
+    let restore = flat
+        .find("ldr x30, [sp,")
+        .unwrap_or_else(|| panic!("link register not restored:\n{text}"));
+    assert!(
+        save < bl && bl < restore && flat[restore..].contains("ret"),
+        "the shim must save and restore x30 around the body call:\n{text}"
     );
 }

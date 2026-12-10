@@ -13,6 +13,12 @@ timeout_secs = 180
 pre = ["sh tests/qtest/fixtures/aarch64-fp-abi/build.sh"]
 initfs = "build/qtest/fixtures/aarch64-fp-abi/initfs.img"
 boot_cmdline = "console=ttyAMA0 test-exit=1"
+# The aarch64 `virt` machine has no RNDR, and the C start path requires a qualified AT_RANDOM.
+# Attach the same virtio-rng device the other aarch64 C/service cells use.
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
 expect_exit = "success"
 
 [[expect]]
