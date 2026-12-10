@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S1007: the AArch64 setjmp/longjmp and swapcontext entry points must preserve the caller's
+# application-required registers for the hard-float C ABI. The static C caller links the packed
+# libc.a and checks d8-d15 across setjmp/longjmp, then checks the caller's live x19-x21 survive
+# a swapcontext round trip.
+
+name = "aarch64-context"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/aarch64-context/build.sh"]
+initfs = "build/qtest/fixtures/aarch64-context/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+# The aarch64 `virt` machine has no RNDR, and the C start path requires a qualified AT_RANDOM.
+# Attach the same virtio-rng device the other aarch64 C/service cells use.
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^aarch64-context: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|aarch64-context: fail|killed by page fault'
