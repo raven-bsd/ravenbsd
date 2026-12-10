@@ -24,8 +24,10 @@ core::arch::global_asm!(r#"
 .type sigsetjmp,%function
 sigsetjmp:
     stp x0, x1, [sp, #-16]!
+    stp x29, x30, [sp, #-16]!
     bl {mask}
     mov x2, x0
+    ldp x29, x30, [sp], #16
     ldp x0, x1, [sp], #16
     b __rl_sigsetjmp
 .globl __sigsetjmp

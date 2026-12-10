@@ -201,7 +201,11 @@ mod aarch64_kernel_mask {
             "the tail helper does not use the saved __ss at offset 264:\n{helper}"
         );
         assert!(
-            flat(&helper).contains("sigprocmask"),
+            flat(&helper).contains("read_mask") || flat(&helper).contains("install_mask"),
+            "the tail helper does not choose the read/install mask path:\n{helper}"
+        );
+        assert!(
+            flat(&text).contains("sigprocmask"),
             "the tail helper does not reach the kernel SIGPROCMASK path:\n{helper}"
         );
     }

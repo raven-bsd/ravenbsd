@@ -4,6 +4,13 @@
 //! across the `sigmask_ptr` helper call. The host cannot execute AArch64 assembly, so this row
 //! cross-compiles the real wrapper for the packed target and inspects the emitted instructions,
 //! the same mechanism as `va/trampoline_ut.rs`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 #[cfg(not(target_os = "none"))]
 mod aarch64_return {
