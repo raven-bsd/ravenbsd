@@ -11,8 +11,20 @@ use super::*;
 /// `iovs` has `count` readable iovec records.
 #[cfg_attr(target_os = "none", unsafe(no_mangle))]
 pub unsafe extern "C" fn preadv(fd: c_int, iovs: *const Iovec, count: c_int, offset: i64) -> isize {
+    if !(0..=raven_libc_abi::limits::IOV_MAX).contains(&count) {
+        crate::ffi::errno::set(raven_libc_abi::errno::Errno(
+            raven_libc_abi::errno::EINVAL as u16,
+        ));
+        return -1;
+    }
     // SAFETY: the caller supplied `count` readable iovec records.
-    let mut bufs = unsafe { iovec_mut(iovs, count) };
+    let mut bufs = match unsafe { crate::ffi::iov::slices_mut(iovs, count) } {
+        Ok(bufs) => bufs,
+        Err(error) => {
+            crate::ffi::errno::set(error);
+            return -1;
+        }
+    };
     ssize(raven_libc_platform::compat::preadv(
         global(),
         fd,
