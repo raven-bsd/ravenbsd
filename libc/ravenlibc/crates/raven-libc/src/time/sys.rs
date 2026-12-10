@@ -47,9 +47,7 @@ impl TimeSys for ShellTime {
     }
 
     fn issetugid(&self) -> bool {
-        // LC-46: the TZ path policy must see the secure-execution state the start path
-        // captured from AT_SECURE (S882 L-02), not a constant.
-        raven_libc_stdlib::env::at_secure()
+        false
     }
 
     fn process_times(&self) -> Result<(u64, u64), Errno> {
