@@ -14,8 +14,14 @@ use core::ffi::c_int;
 
 use raven_libc_abi::errno::{EINVAL, Errno};
 use raven_libc_abi::structs::{PosixSpawnFileActionsT, PosixSpawnattrT, Rlimit, Rusage, SiginfoT};
-use raven_libc_proc::backend::{ProcBackend, WaitResult};
+use raven_libc_proc::backend::ProcBackend;
 use raven_libc_proc::consts::{P_ALL, SCHED_BATCH, SCHED_FIFO, SCHED_IDLE, SCHED_OTHER, SCHED_RR};
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+use raven_libc_proc::consts::{__WALL, P_PID, WAIT_OPTION_MASK, WEXITED};
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+use raven_abi::syscall::PROC_WAIT6;
 use raven_libc_proc::request::{ExecRequest, ForkRequest};
 use raven_libc_proc::spawn_model::apply::SpawnEnv;
 use raven_libc_proc::spawn_model::{FileActions, SpawnAttr, SpawnCtx};
@@ -90,7 +96,111 @@ pub(crate) fn spawn<B: ProcBackend, E: SpawnEnv>(
     )
 }
 
-/// The `wait`/`waitpid` common body: status and zeroed usage records.
+/// Size of the kernel `struct __wrusage` (`wru_self` + `wru_children`).
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+const WAIT6_WRUSAGE_SIZE: usize = 288;
+
+/// Size of one FreeBSD `struct rusage`, the `wru_self` member the public `wait4` returns.
+const WAIT6_RUSAGE_SIZE: usize = 144;
+
+const _: () = assert!(core::mem::size_of::<Rusage>() >= WAIT6_RUSAGE_SIZE);
+
+/// Call `PROC_WAIT6`; every non-null output is a caller-owned writable range of its contract size.
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+fn wait6_call(
+    idtype: u32,
+    id: i64,
+    options: u32,
+    status: *mut c_int,
+    wrusage: *mut u8,
+    info: *mut u8,
+) -> Result<i32, ProcErrno> {
+    let raw = unsafe {
+        // SAFETY: selectors are scalars; each non-null output pointer is a caller-owned
+        // writable range of 4/288/128 bytes as `PROC_WAIT6` documents.
+        raven_libc_sys::arch::syscall6(
+            PROC_WAIT6,
+            idtype as usize,
+            id as isize as usize,
+            options as usize,
+            status as usize,
+            wrusage as usize,
+            info as usize,
+        )
+    };
+    raven_libc_sys::errno::ret_i32(raw).map_err(|error| i32::from(error.0))
+}
+
+/// Translate the public wait arguments to the `wait6` selector and option word.
+///
+/// `wait4`/`waitpid` pass `P_PID` with `-1`, `0` or a negative group; `wait6` selects the same
+/// children through `P_ALL`/`P_PGID` (FreeBSD `kern_wait6`, `wait4` -> `wait6` mapping). Every
+/// wait implies `WEXITED`, and `__WALL` is accepted and removed.
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+fn wait6_selector<B: ProcBackend>(
+    backend: &B,
+    idtype: u32,
+    id: i64,
+    options: u32,
+) -> Result<(u32, i64, u32), ProcErrno> {
+    if options & !WAIT_OPTION_MASK != 0 {
+        return Err(EINVAL);
+    }
+    if idtype == P_PID && id <= 0 {
+        let pid = i32::try_from(id).map_err(|_| EINVAL)?;
+        let own_pgid = if pid == 0 { backend.getpgid(0)? } else { 0 };
+        let (idtype, id, options) =
+            raven_libc_proc::wait_status::wait4_to_wait6(pid, own_pgid, options)?;
+        return Ok((idtype as u32, id, options));
+    }
+    Ok((idtype, id, (options | WEXITED) & !__WALL))
+}
+
+/// Copy the kernel's 144-byte FreeBSD `struct rusage` into the public record and zero the tail.
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+fn write_rusage(destination: *mut Rusage, usage: &[u8; WAIT6_WRUSAGE_SIZE]) {
+    let mut value = Rusage::ZERO;
+    let base = core::ptr::addr_of_mut!(value).cast::<u8>();
+    // SAFETY: `usage` is 288 bytes and `Rusage` is larger than the 144-byte first record, so
+    // the copy fits and the reserved tail remains the `Rusage::ZERO` value.
+    unsafe { core::ptr::copy_nonoverlapping(usage.as_ptr(), base, WAIT6_RUSAGE_SIZE) };
+    // SAFETY: the caller's optional writable `struct rusage`.
+    unsafe { destination.write(value) };
+}
+
+/// The `wait`/`waitpid` common body: status and the child's usage record.
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+pub(crate) fn wait_status<B: ProcBackend>(
+    backend: &B,
+    idtype: u32,
+    id: i64,
+    options: c_int,
+    status: *mut c_int,
+    rusage: *mut Rusage,
+) -> Result<i32, ProcErrno> {
+    let options = u32::try_from(options).map_err(|_| EINVAL)?;
+    let (idtype, id, options) = wait6_selector(backend, idtype, id, options)?;
+    let mut usage = [0u8; WAIT6_WRUSAGE_SIZE];
+    let wrusage = if rusage.is_null() {
+        core::ptr::null_mut()
+    } else {
+        usage.as_mut_ptr()
+    };
+    let pid = wait6_call(idtype, id, options, status, wrusage, core::ptr::null_mut())?;
+    if pid != 0 {
+        raven_libc_proc::native_spawn::NATIVE_SPAWNER.release(pid);
+        if !rusage.is_null() {
+            write_rusage(rusage, &usage);
+        }
+    } else if !rusage.is_null() {
+        // SAFETY: the caller's optional writable `struct rusage`.
+        unsafe { rusage.write(Rusage::ZERO) };
+    }
+    Ok(pid)
+}
+
+/// The host model of the same body: the backend returns the child's status and usage.
+#[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
 pub(crate) fn wait_status<B: ProcBackend>(
     backend: &B,
     idtype: u32,
@@ -105,8 +215,13 @@ pub(crate) fn wait_status<B: ProcBackend>(
         unsafe { status.write(result.status) };
     }
     if !rusage.is_null() {
-        // SAFETY: the caller's optional `struct rusage`; accounting is zero until O-8.
-        unsafe { rusage.write(Rusage::ZERO) };
+        let mut value = Rusage::ZERO;
+        let base = core::ptr::addr_of_mut!(value).cast::<u8>();
+        // SAFETY: the backend record is the 144-byte FreeBSD `struct rusage`; `Rusage` is
+        // larger, so the copy fits and the reserved tail stays zero.
+        unsafe { core::ptr::copy_nonoverlapping(result.rusage.as_ptr(), base, WAIT6_RUSAGE_SIZE) };
+        // SAFETY: the caller's optional writable `struct rusage`.
+        unsafe { rusage.write(value) };
     }
     Ok(result.pid)
 }
@@ -121,6 +236,35 @@ pub(crate) fn wait<B: ProcBackend>(
 }
 
 /// `waitid`: fill the caller's `siginfo_t` or zero it for a `WNOHANG` miss.
+///
+/// The target uses the kernel `PROC_WAIT6` seam (FreeBSD `lib/libc/sys/waitid.c` `__waitid`):
+/// the kernel writes the full record, zeroes it on a miss and honours `WNOWAIT`. The spawner's
+/// process handle is released after a reported event.
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+pub(crate) fn waitid<B: ProcBackend>(
+    _backend: &B,
+    idtype: u32,
+    id: i64,
+    info: *mut SiginfoT,
+    options: c_int,
+) -> Result<(), ProcErrno> {
+    let options = u32::try_from(options).map_err(|_| EINVAL)?;
+    let pid = wait6_call(
+        idtype,
+        id,
+        options,
+        core::ptr::null_mut(),
+        core::ptr::null_mut(),
+        info.cast::<u8>(),
+    )?;
+    if pid != 0 {
+        raven_libc_proc::native_spawn::NATIVE_SPAWNER.release(pid);
+    }
+    Ok(())
+}
+
+/// The host model of `waitid`: the backend returns the child's event record.
+#[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
 pub(crate) fn waitid<B: ProcBackend>(
     backend: &B,
     idtype: u32,
@@ -458,16 +602,6 @@ pub(crate) unsafe fn actions_view<'a>(
 ) -> &'a mut FileActionsView {
     // SAFETY: C36 asserts the blob is 80 bytes, align 8; the view is the same size.
     unsafe { &mut *pointer.cast::<FileActionsView>() }
-}
-
-/// One completed wait, for the host tests.
-pub(crate) fn wait_result(pid: i32, status: i32) -> WaitResult {
-    WaitResult {
-        pid,
-        status,
-        siginfo: [0; 128],
-        rusage: [0; 144],
-    }
 }
 
 #[cfg(test)]

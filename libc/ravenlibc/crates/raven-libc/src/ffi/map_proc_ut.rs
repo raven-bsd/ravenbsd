@@ -6,8 +6,9 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 
 use raven_libc_abi::structs::Rusage;
-use raven_libc_abi::structs::{PosixSpawnFileActionsT, PosixSpawnattrT};
+use raven_libc_abi::structs::{PosixSpawnFileActionsT, PosixSpawnattrT, SiginfoT};
 use raven_libc_proc::backend::{ProcBackend, WaitResult};
+use raven_libc_proc::consts::{P_PID, WEXITED, WNOHANG};
 use raven_libc_proc::errors::{EACCES, ECHILD, ENOENT, ENOSYS};
 use raven_libc_proc::ids::SetCred;
 use raven_libc_proc::local_backend::LocalBackend;
@@ -280,9 +281,17 @@ fn wait_without_children_is_echild() {
 }
 
 #[test]
-fn wait_copies_the_status_and_zeroes_usage() {
+fn wait_copies_the_status_and_the_child_usage() {
     let backend = FakeBackend::new();
-    backend.push_wait_result(Ok(wait_result(7, 0x100)));
+    let mut rusage = [0u8; 144];
+    rusage[0..8].copy_from_slice(&3i64.to_le_bytes());
+    rusage[32..40].copy_from_slice(&4096i64.to_le_bytes());
+    backend.push_wait_result(Ok(WaitResult {
+        pid: 7,
+        status: 0x100,
+        siginfo: [0; 128],
+        rusage,
+    }));
     let mut status = 0 as c_int;
     let mut usage = Rusage::ZERO;
     assert_eq!(
@@ -290,7 +299,53 @@ fn wait_copies_the_status_and_zeroes_usage() {
         Ok(7)
     );
     assert_eq!(status, 0x100);
-    assert_eq!(usage, Rusage::ZERO);
+    assert_eq!(usage.ru_utime.tv_sec, 3);
+    assert_eq!(usage.ru_maxrss, 4096);
+    assert_eq!(usage.__reserved, [0; 16]);
+}
+
+/// `waitid` must hand the backend's child event record to the caller, not a zero record.
+#[test]
+fn waitid_copies_the_child_event() {
+    let backend = FakeBackend::new();
+    let mut siginfo = [0u8; 128];
+    siginfo[0..4].copy_from_slice(&20i32.to_le_bytes());
+    siginfo[8..12].copy_from_slice(&1i32.to_le_bytes());
+    siginfo[16..20].copy_from_slice(&7i32.to_le_bytes());
+    siginfo[24..28].copy_from_slice(&23i32.to_le_bytes());
+    backend.push_wait_result(Ok(WaitResult {
+        pid: 7,
+        status: 0x1700,
+        siginfo,
+        rusage: [0; 144],
+    }));
+    let mut info = SiginfoT::ZERO;
+    assert_eq!(
+        waitid(&backend, P_PID, 7, &mut info, WEXITED as c_int),
+        Ok(())
+    );
+    assert_eq!(info.si_signo, 20);
+    assert_eq!(info.si_code, 1);
+    assert_eq!(info.__si_fields[0] as u32, 7);
+    assert_eq!(info.__si_fields[1] as u32, 23);
+}
+
+/// A `WNOHANG` miss must zero the record even if the backend left stale bytes.
+#[test]
+fn waitid_zeroes_a_wnohang_miss() {
+    let backend = FakeBackend::new();
+    backend.push_wait_result(Ok(WaitResult {
+        pid: 0,
+        status: 0,
+        siginfo: [0xaa; 128],
+        rusage: [0; 144],
+    }));
+    let mut info = SiginfoT::ZERO;
+    assert_eq!(
+        waitid(&backend, P_ALL, 0, &mut info, WNOHANG as c_int),
+        Ok(())
+    );
+    assert_eq!(info, SiginfoT::ZERO);
 }
 
 #[test]

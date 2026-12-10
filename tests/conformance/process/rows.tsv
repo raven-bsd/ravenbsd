@@ -10,6 +10,7 @@ exit-status	S181-R01	1
 external-status	S181-R01	1
 signal-status	S181-R01	1
 wait-nohang	S181-R01	1
+waitid-event	LC-11-R02	1
 zombie-until-waited	S181-R01	1
 fork-signal-inheritance	S181-R02	1
 exec-sigreset	S181-R02	1
