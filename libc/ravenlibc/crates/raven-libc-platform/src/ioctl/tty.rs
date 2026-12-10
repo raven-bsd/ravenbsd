@@ -598,5 +598,5 @@ fn wire_from_termios(termios: &Termios) -> WireTermios {
 }
 
 #[cfg(test)]
-#[path = "termios_ut.rs"]
+#[path = "tty_ut.rs"]
 mod tests;

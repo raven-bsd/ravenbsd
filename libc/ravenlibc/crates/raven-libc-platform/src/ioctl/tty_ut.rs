@@ -7,13 +7,23 @@ use raven_abi::errno::Errno;
 use raven_libc_abi::fcntl;
 
 use super::{CC_MAP, SPEED_MAP, cc_from_wire, cc_to_wire, termios_from_wire, wire_from_termios};
-use crate::backend::FakeSys;
+use crate::backend::{FakeSys, Fault};
 use crate::ioctl::tty::{
     B38400, ECHO, ICANON, OP_GET_FG, OP_SET_FG, VEOF, VINTR, VMIN, VTIME, Winsize, cfgetispeed,
     cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, custom_arg0, custom_body, default_termios,
-    tcdrain, tcflush, tcgetattr, tcgetwinsize, tcsetattr, tcsetwinsize,
+    tcdrain, tcflow, tcflush, tcgetattr, tcgetwinsize, tcsendbreak, tcsetattr, tcsetwinsize,
 };
 use crate::platform::Platform;
+
+const TCIFLUSH: i32 = 1;
+const TCOFLUSH: i32 = 2;
+const TCIOFLUSH: i32 = 3;
+const TCOOFF: i32 = 1;
+const TCOON: i32 = 2;
+const TCIOFF: i32 = 3;
+const TCION: i32 = 4;
+const VSTART: usize = 12;
+const VSTOP: usize = 13;
 
 fn tty_platform() -> (Platform<FakeSys>, i32) {
     let fake = FakeSys::new();
@@ -172,13 +182,111 @@ fn a_legacy_console_winsize_is_enotty_not_enosys() {
 #[test]
 fn tcflush_succeeds_on_a_tty() {
     let (platform, fd) = tty_platform();
-    assert_eq!(tcflush(&platform, fd, 0), Ok(()));
+    assert_eq!(tcflush(&platform, fd, TCIFLUSH), Ok(()));
 }
 
 #[test]
-fn tcdrain_is_enosys_until_pg_54() {
+fn tcdrain_completes_on_a_synchronous_terminal() {
     let (platform, fd) = tty_platform();
-    assert_eq!(tcdrain(&platform, fd), Err(Errno::ENOSYS));
+    assert_eq!(tcdrain(&platform, fd), Ok(()));
+}
+
+/// LC-40: the selected action, queue, flow and break behaviour must be observable, and an
+/// unsupported facility must answer its own error instead of the generic `ENOSYS` stub.
+#[test]
+fn tcsetattr_actions_order_and_flush_semantics() {
+    // A pty queues output synchronously, so drain has nothing left to wait for and must not
+    // issue a protocol call just to report success.
+    let (platform, fd) = tty_platform();
+    platform.backend().fail_next(Fault::Call, Errno::EIO);
+    assert_eq!(
+        tcdrain(&platform, fd),
+        Ok(()),
+        "tcdrain must complete on a synchronous terminal"
+    );
+
+    // Output flush is already complete when write returns; it must not turn into an input
+    // flush. The input selectors must issue the protocol Flush.
+    let (platform, fd) = tty_platform();
+    platform.backend().fail_next(Fault::Call, Errno::EIO);
+    assert_eq!(
+        tcflush(&platform, fd, TCOFLUSH),
+        Ok(()),
+        "TCOFLUSH must not discard pending input"
+    );
+    for queue in [TCIFLUSH, TCIOFLUSH] {
+        let (platform, fd) = tty_platform();
+        platform.backend().fail_next(Fault::Call, Errno::EIO);
+        assert_eq!(
+            tcflush(&platform, fd, queue),
+            Err(Errno::EIO),
+            "queue {queue} must issue the tty Flush request"
+        );
+    }
+    let (platform, fd) = tty_platform();
+    assert_eq!(
+        tcflush(&platform, fd, 0),
+        Err(Errno::EINVAL),
+        "an unknown queue selector is invalid"
+    );
+
+    // tcflow either performs the donor operation or reports the missing facility honestly.
+    let (platform, fd) = tty_platform();
+    assert_eq!(
+        tcflow(&platform, fd, TCOOFF),
+        Err(Errno::EOPNOTSUPP),
+        "output suspension has no protocol primitive"
+    );
+    assert_eq!(
+        tcflow(&platform, fd, TCOON),
+        Err(Errno::EOPNOTSUPP),
+        "output resumption has no protocol primitive"
+    );
+    let termios = default_termios();
+    assert_eq!(
+        tcflow(&platform, fd, TCIOFF),
+        Ok(()),
+        "TCIOFF transmits VSTOP"
+    );
+    assert_eq!(
+        platform.backend().contents(b"/dev/tty"),
+        Some(vec![termios.c_cc[VSTOP]]),
+        "the STOP character must reach the terminal"
+    );
+    assert_eq!(
+        tcflow(&platform, fd, TCION),
+        Ok(()),
+        "TCION transmits VSTART"
+    );
+    assert_eq!(
+        platform.backend().contents(b"/dev/tty"),
+        Some(vec![termios.c_cc[VSTOP], termios.c_cc[VSTART]]),
+        "the START character must follow the STOP character"
+    );
+    assert_eq!(
+        tcflow(&platform, fd, 0),
+        Err(Errno::EINVAL),
+        "an unknown flow action is invalid"
+    );
+
+    // The protocol has no break primitive; the answer is the unsupported-operation error.
+    assert_eq!(
+        tcsendbreak(&platform, fd, 0),
+        Err(Errno::EOPNOTSUPP),
+        "a break must not report a missing syscall"
+    );
+
+    // Non-terminals reject every one of these operations with ENOTTY.
+    let fake = FakeSys::new();
+    fake.file(b"/plain", b"x");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/plain", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    assert_eq!(tcdrain(&platform, fd), Err(Errno::ENOTTY));
+    assert_eq!(tcflush(&platform, fd, TCIFLUSH), Err(Errno::ENOTTY));
+    assert_eq!(tcflow(&platform, fd, TCIOFF), Err(Errno::ENOTTY));
+    assert_eq!(tcsendbreak(&platform, fd, 0), Err(Errno::ENOTTY));
 }
 
 #[test]
