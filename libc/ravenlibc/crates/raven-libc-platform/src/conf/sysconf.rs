@@ -198,16 +198,14 @@ pub const POSIX_OPTIONS: &[PosixOption] = &[
         value: POSIX_VERSION,
     },
     PosixOption {
-        // No page-wiring backend: mlock/mlockall report ENOTSUP.
         header: "_POSIX_MEMLOCK",
         sc: Some(sysconf::_SC_MEMLOCK),
-        value: -1,
+        value: POSIX_VERSION,
     },
     PosixOption {
-        // No page-wiring backend: the range lock reports ENOTSUP.
         header: "_POSIX_MEMLOCK_RANGE",
         sc: Some(sysconf::_SC_MEMLOCK_RANGE),
-        value: -1,
+        value: POSIX_VERSION,
     },
     PosixOption {
         header: "_POSIX_MEMORY_PROTECTION",
