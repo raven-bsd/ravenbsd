@@ -1143,12 +1143,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// descriptor without walking the rest of the table.
     pub fn fd_for_socket_handle(&self, handle: Handle) -> Option<i32> {
         let _guard = guard(&self.lock);
-        let entries = self.fd.borrow().open_entries();
-        let arena = self.ofd.borrow();
-        entries.into_iter().find_map(|(fd, entry)| {
-            let ofd = arena.get(entry.ofd)?;
-            (ofd.kind == OfdKind::Socket && ofd.handle.get() == handle).then_some(fd)
-        })
+        let ofd = *self.socket_ofd.borrow().get(&handle.0)?;
+        self.fd.borrow().fd_for_ofd(ofd)
     }
 
     /// Request the provider's synchronized completion for a flagged write.
