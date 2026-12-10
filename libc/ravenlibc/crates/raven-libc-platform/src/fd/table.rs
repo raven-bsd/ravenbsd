@@ -6,6 +6,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use raven_abi::errno::Errno;
 
@@ -55,6 +56,11 @@ pub struct FdTable {
     first_free: u32,
     soft_limit: u32,
     hard_limit: u32,
+    /// Diagnostic count of slots examined by a linear table walk (`open_entries`).
+    ///
+    /// A socket wait must resolve its endpoint through the indexed reverse lookup and leave
+    /// this unchanged; the host test asserts that no `fd < hard_limit` walk happens.
+    slot_visits: Cell<u64>,
 }
 
 impl Default for FdTable {
@@ -78,7 +84,13 @@ impl FdTable {
             first_free: 0,
             soft_limit: soft_limit.min(hard),
             hard_limit: hard,
+            slot_visits: Cell::new(0),
         }
+    }
+
+    /// Slots examined by a linear walk since the table was created.
+    pub fn slot_visits(&self) -> u64 {
+        self.slot_visits.get()
     }
 
     /// The current soft limit.
@@ -279,6 +291,8 @@ impl FdTable {
         let mut out = Vec::new();
         let mut fd = 0u32;
         while fd < self.hard_limit {
+            self.slot_visits
+                .set(self.slot_visits.get().saturating_add(1));
             if self.is_used(fd)
                 && let Ok(index) = i32::try_from(fd)
                 && let Some(entry) = self.entry(index)

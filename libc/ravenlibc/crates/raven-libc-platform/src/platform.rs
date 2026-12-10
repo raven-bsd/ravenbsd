@@ -837,6 +837,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         self.fd.borrow().open_count()
     }
 
+    /// Slots examined by a linear fd-table walk (`open_entries`) since the table was created.
+    ///
+    /// A constant-time descriptor lookup must not move this counter. The host test uses it to
+    /// prove that a socket wait resolves its endpoint without walking the whole table.
+    pub fn fd_table_slot_visits(&self) -> u64 {
+        self.fd.borrow().slot_visits()
+    }
+
     /// Number of live OFDs.
     pub fn ofd_count(&self) -> usize {
         self.ofd.borrow().live()
