@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-mmap-atomic"
+version = "0.1.0"
+description = "S973 MAP_FIXED replacement, page-length and handle-lifecycle qtest fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+# Standalone package: the qtest fixture is built directly, not as a root-workspace member.
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "raven-mmap-atomic-init"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-libc-abi = { path = "../../../../libc/ravenlibc/crates/raven-libc-abi" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }

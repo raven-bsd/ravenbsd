@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# S973: MAP_FIXED replacement, public page lengths and replacement validation.
+# R01/R02 - a failed fixed replacement keeps the previous mapping readable; munmap and mprotect
+#           round the public byte length to the page range the kernel commits.
+# R03     - the same rows fail on the pre-fix tree and pass on the Candidate.
+# R04     - the kernel keeps the CR-24 REPLACE reservation contract: a real mapping is refused
+#           with EEXIST and is not changed.
+# R05     - run through the normal qtest gate on the Candidate.
+
+name = "mmap-atomic"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/mmap-atomic/build.sh"]
+initfs = "build/fixtures/mmap-atomic/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+
+[[expect]]
+regex = '^mmap-atomic: replace-failure-keeps-mapping ok$'
+unordered = true
+
+[[expect]]
+regex = '^mmap-atomic: munmap-length ok$'
+unordered = true
+
+[[expect]]
+regex = '^mmap-atomic: mprotect-length ok$'
+unordered = true
+
+[[expect]]
+regex = '^mmap-atomic: replace-validates-before-commit ok$'
+unordered = true
+
+[[expect]]
+regex = '^mmap-atomic: ok$'
+unordered = true
+
+[[expect]]
+regex = '^init exited \(0\)$'
+unordered = true
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|mmap-atomic: fail'
