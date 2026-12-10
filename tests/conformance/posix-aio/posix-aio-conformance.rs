@@ -149,6 +149,10 @@ const AIO_CANCELED: c_int = 0;
 const AIO_NOTCANCELED: c_int = 1;
 const AIO_ALLDONE: c_int = 2;
 
+const LIO_WAIT: c_int = 0;
+const LIO_READ: c_int = 0;
+const LIO_WRITE: c_int = 1;
+
 const O_RDWR: c_int = 2;
 const O_CREAT: c_int = 0o100;
 const O_TRUNC: c_int = 0o1000;
@@ -238,6 +242,12 @@ unsafe extern "C" {
     fn aio_cancel(fd: c_int, block: *mut c_void) -> c_int;
     fn aio_suspend(list: *const *const c_void, count: c_int, timeout: *const Timespec) -> c_int;
     fn aio_fsync(operation: c_int, block: *mut c_void) -> c_int;
+    fn lio_listio(
+        mode: c_int,
+        list: *const *mut c_void,
+        count: c_int,
+        event: *mut c_void,
+    ) -> c_int;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
@@ -760,6 +770,138 @@ fn row_fsync(state: &mut State) {
     close_and_unlink(fd, &path);
 }
 
+fn row_accepted_file(state: &mut State) {
+    let (fd, path) = create_file("accepted");
+    let mut pipe_fds: [c_int; 2] = [0; 2];
+    // SAFETY: the two-element array is writable.
+    if fd < 0 || unsafe { pipe(pipe_fds.as_mut_ptr()) } != 0 {
+        state.check(
+            "accepted-file",
+            false,
+            format_args!("open_errno={}", errno()),
+        );
+        return;
+    }
+    let mut buffer = [0u8; 8];
+    let mut block = Aiocb::zeroed();
+    block.fildes = pipe_fds[0];
+    block.buf = buffer.as_mut_ptr().cast::<c_void>();
+    block.nbytes = buffer.len();
+    block.offset = 0;
+    // SAFETY: the block and buffer stay live through the completion wait.
+    let submitted = unsafe { aio_read((&mut block as *mut Aiocb).cast::<c_void>()) };
+
+    // Close the submitted read end and reuse its number for a different file. The accepted file
+    // must survive in the job; the worker must not reopen the integer number.
+    // SAFETY: the descriptor is ours and the path is readable.
+    let closed = unsafe { close(pipe_fds[0]) };
+    let reused = unsafe { open(path.as_ptr(), O_RDWR, 0o600 as c_int) };
+    let reused_number = reused == pipe_fds[0];
+
+    let byte = [b'q'];
+    // SAFETY: the write end is open and the one-byte buffer is readable.
+    let wrote = unsafe { write(pipe_fds[1], byte.as_ptr().cast::<c_void>(), 1) };
+    let (error, value) = if submitted == 0 {
+        wait(&block)
+    } else {
+        (errno(), -1)
+    };
+
+    state.check(
+        "accepted-file",
+        submitted == 0
+            && closed == 0
+            && reused_number
+            && wrote == 1
+            && error == 0
+            && value == 1
+            && buffer[0] == b'q',
+        format_args!(
+            "submit={} closed={} reused={} wrote={} wait={}/{} byte={}",
+            submitted, closed, reused_number, wrote, error, value, buffer[0]
+        ),
+    );
+    // SAFETY: every descriptor and the path are owned by this row.
+    unsafe {
+        close(fd);
+        if reused >= 0 {
+            close(reused);
+        }
+        close(pipe_fds[1]);
+        unlink(path.as_ptr());
+    }
+}
+
+fn row_listio(state: &mut State) {
+    let (fd, path) = create_file("listio");
+    if fd < 0 {
+        state.check(
+            "listio",
+            false,
+            format_args!("open_errno={}", errno()),
+        );
+        return;
+    }
+    let mut first = [0u8; 2048];
+    let mut second = [0u8; 2048];
+    fill(&mut first, 0x31);
+    fill(&mut second, 0x42);
+
+    let mut first_block = Aiocb::zeroed();
+    first_block.fildes = fd;
+    first_block.buf = first.as_mut_ptr().cast::<c_void>();
+    first_block.nbytes = first.len();
+    first_block.offset = 0;
+    first_block.lio_opcode = LIO_WRITE;
+    let mut second_block = Aiocb::zeroed();
+    second_block.fildes = fd;
+    second_block.buf = second.as_mut_ptr().cast::<c_void>();
+    second_block.nbytes = second.len();
+    second_block.offset = 4096;
+    second_block.lio_opcode = LIO_WRITE;
+
+    let list = [
+        &mut first_block as *mut Aiocb as *mut c_void,
+        &mut second_block as *mut Aiocb as *mut c_void,
+    ];
+    // SAFETY: both blocks and buffers stay live through the wait.
+    let listed = unsafe { lio_listio(LIO_WAIT, list.as_ptr(), 2, core::ptr::null_mut()) };
+    let listed_errno = errno();
+    let (first_error, first_return) = wait(&first_block);
+    let (second_error, second_return) = wait(&second_block);
+
+    let mut first_read = [0u8; 2048];
+    let mut second_read = [0u8; 2048];
+    let first_count = read_back(fd, &mut first_read, 0);
+    let second_count = read_back(fd, &mut second_read, 4096);
+
+    state.check(
+        "listio",
+        listed == 0
+            && listed_errno == 0
+            && first_error == 0
+            && first_return == first.len() as isize
+            && second_error == 0
+            && second_return == second.len() as isize
+            && first_count == first.len() as isize
+            && second_count == second.len() as isize
+            && first_read == first
+            && second_read == second,
+        format_args!(
+            "list={}/{} first={}/{} second={}/{} read={}/{}",
+            listed,
+            listed_errno,
+            first_error,
+            first_return,
+            second_error,
+            second_return,
+            first_count,
+            second_count
+        ),
+    );
+    close_and_unlink(fd, &path);
+}
+
 fn child_cycle(seed: u8, suffix: &str) -> c_int {
     let (fd, path) = create_file(suffix);
     if fd < 0 {
@@ -906,6 +1048,8 @@ fn run_normal() -> c_int {
     row_suspend_timeout(&mut state);
     row_submit_errors(&mut state);
     row_fsync(&mut state);
+    row_accepted_file(&mut state);
+    row_listio(&mut state);
     row_two_processes(&mut state);
     row_submit_result(&mut state, false);
     state.finish()
