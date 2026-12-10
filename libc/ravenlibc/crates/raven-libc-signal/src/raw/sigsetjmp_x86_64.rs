@@ -70,3 +70,9 @@ __rl_sigsetjmp_tail:
 "#,
     options(att_syntax)
 );
+
+// The AArch64 mask row is a host cross-compile inspection. Host it next to the raw assembly
+// module the host build compiles; the AArch64 module only exists on the AArch64 target.
+#[cfg(test)]
+#[path = "sigsetjmp_aarch64_ut.rs"]
+mod aarch64_tests;
