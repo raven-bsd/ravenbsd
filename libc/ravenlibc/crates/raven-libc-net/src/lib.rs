@@ -40,10 +40,12 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use raven_libc_abi::errno::Errno;
 use raven_libc_platform::Handle;
 use raven_libc_platform::fd::{InheritedSocket, SocketEndpoint, SocketMeta};
+use raven_libc_platform::lock::{Lock, guard};
 use raven_proto_net::{Call, Endpoint, IfaceRequest, IfaceResponse};
 
 pub mod addr;
@@ -83,6 +85,39 @@ pub use unix::{NoUnix, UnixBackend};
 /// A kernel handle token for one `net:` socket.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Sock(pub u32);
+
+/// The process socket-table lock.
+///
+/// The shell publishes one `Net` and every method takes `&self`; this lock serialises the
+/// `SocketTable` cell only. It is never held across a backend call, a wait or an fd call:
+/// `FreeBSD uipc_socket.c::soreceive_generic` keeps the endpoint's own receive lock while it
+/// blocks, and unrelated endpoints continue. Here the endpoint lives in netd, so the local
+/// identity/metadata table needs only the short critical section.
+#[derive(Default)]
+pub(crate) struct NetLock {
+    held: AtomicBool,
+}
+
+impl NetLock {
+    /// An unlocked table lock.
+    pub(crate) const fn new() -> Self {
+        Self {
+            held: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Lock for NetLock {
+    fn acquire(&self) {
+        while self.held.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+    }
+
+    fn release(&self) {
+        self.held.store(false, Ordering::Release);
+    }
+}
 
 /// A completed `READ`: length, optional datagram source, truncation bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +273,7 @@ pub struct Net<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend = NoUnix> 
     pub(crate) env: E,
     pub(crate) unix: Option<U>,
     pub(crate) table: RefCell<SocketTable>,
+    pub(crate) lock: NetLock,
     pub(crate) dns: RefCell<dnsio::DnsState>,
 }
 
@@ -256,14 +292,23 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
     /// it keeps the parent's handle, those calls can hit the server file after its parent handle
     /// was released (EBADF). The fd's OFD is the authority.
     pub fn refresh_handles(&self) {
-        let fds = &self.fds;
-        for (_, rec) in self.table.borrow_mut().iter_mut() {
-            if let Ok(info) = fds.resolve(rec.fd)
-                && info.sock.is_some()
+        let entries: Vec<(u32, i32)> =
+            self.table_read(|table| table.iter().map(|(ofd, rec)| (*ofd, rec.fd)).collect());
+        let mut updates: Vec<(u32, Sock)> = Vec::new();
+        for (ofd, fd) in entries {
+            if let Ok(info) = self.fds.resolve(fd)
+                && let Some(sock) = info.sock
             {
-                rec.sock = info.sock;
+                updates.push((ofd, sock));
             }
         }
+        self.table_write(|table| {
+            for (ofd, sock) in updates {
+                if let Some(rec) = table.get_mut(ofd) {
+                    rec.sock = Some(sock);
+                }
+            }
+        });
     }
     /// Build a net layer with an optional `AF_UNIX` backend.
     pub fn with_unix(backend: B, fds: F, env: E, unix: Option<U>) -> Self {
@@ -273,10 +318,23 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             env,
             unix,
             table: RefCell::new(SocketTable::new()),
+            lock: NetLock::new(),
             dns: RefCell::new(dnsio::DnsState::default()),
         };
         net.rehydrate_inherited();
         net
+    }
+
+    /// Run `f` with the socket table under the table lock.
+    pub(crate) fn table_read<R>(&self, f: impl FnOnce(&SocketTable) -> R) -> R {
+        let _guard = guard(&self.lock);
+        f(&self.table.borrow())
+    }
+
+    /// Run `f` with the socket table under the table lock.
+    pub(crate) fn table_write<R>(&self, f: impl FnOnce(&mut SocketTable) -> R) -> R {
+        let _guard = guard(&self.lock);
+        f(&mut self.table.borrow_mut())
     }
 
     /// Rebuild the socket records for sockets inherited across `execve`.
@@ -304,7 +362,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                 ip: endpoint.ip,
                 port: endpoint.port,
             });
-            let _ = self.table.borrow_mut().insert(inherited.ofd, rec);
+            let _ = self.table_write(|table| table.insert(inherited.ofd, rec));
         }
     }
 
@@ -315,24 +373,32 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
     /// stdio (the OpenSSH re-exec shape): the OFD still lives on the duplicated fd, but the
     /// original number is gone.
     pub fn sync_meta(&self) {
-        for (ofd, rec) in self.table.borrow().iter() {
-            self.fds.set_meta(
-                *ofd,
-                SocketMeta {
-                    domain: rec.domain,
-                    ty: rec.ty,
-                    proto: rec.proto,
-                    state: rec.state.code(),
-                    local: rec.local.map(|endpoint| SocketEndpoint {
-                        ip: endpoint.ip,
-                        port: endpoint.port,
-                    }),
-                    peer: rec.peer.map(|endpoint| SocketEndpoint {
-                        ip: endpoint.ip,
-                        port: endpoint.port,
-                    }),
-                },
-            );
+        let entries: Vec<(u32, SocketMeta)> = self.table_read(|table| {
+            table
+                .iter()
+                .map(|(ofd, rec)| {
+                    (
+                        *ofd,
+                        SocketMeta {
+                            domain: rec.domain,
+                            ty: rec.ty,
+                            proto: rec.proto,
+                            state: rec.state.code(),
+                            local: rec.local.map(|endpoint| SocketEndpoint {
+                                ip: endpoint.ip,
+                                port: endpoint.port,
+                            }),
+                            peer: rec.peer.map(|endpoint| SocketEndpoint {
+                                ip: endpoint.ip,
+                                port: endpoint.port,
+                            }),
+                        },
+                    )
+                })
+                .collect()
+        });
+        for (ofd, meta) in entries {
+            self.fds.set_meta(ofd, meta);
         }
     }
 

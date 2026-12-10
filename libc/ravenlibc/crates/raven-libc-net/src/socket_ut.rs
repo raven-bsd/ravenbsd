@@ -3,22 +3,24 @@
 
 //! Socket translation tests over the fake netd.
 
+use alloc::rc::{Rc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use super::*;
 use crate::ErrnoExt;
+use crate::ReadDone;
 use crate::fake::{FakeNetd, WireLog};
 use crate::unix::{UnixBackend, UnixRecv};
 use raven_libc_abi::socket::{
     AF_INET, AF_INET6, AF_ROUTE, AF_UNIX, MSG_CTRUNC, MSG_NOSIGNAL, MSG_OOB, MSG_TRUNC, PF_ROUTE,
-    SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE, SOCK_DGRAM,
-    SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
+    SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_TYPE,
+    SOCK_DGRAM, SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
 };
 use raven_libc_platform::Handle;
 use raven_libc_platform::fd::{InheritedSocket, SocketEndpoint, SocketMeta};
-use raven_proto_net::{Call, Endpoint, SockOpt};
+use raven_proto_net::{Call, Endpoint, IfaceRequest, IfaceResponse, SockOpt};
 
 fn net(caps: Caps) -> Net<FakeNetd, FakeNetd, FakeNetd, FakeNetd> {
     let fake = FakeNetd::with_caps(caps);
@@ -1330,4 +1332,147 @@ fn unix_receive_propagates_control_truncation() {
     assert_eq!(reply.len, 1);
     assert_eq!(reply.flags, MSG_CTRUNC);
     assert_eq!(reply.flags & MSG_TRUNC, 0);
+}
+
+/// A second `Net` call made from inside the backend, on another socket.
+trait Reenter {
+    fn reenter(&self, fd: i32) -> Result<(), Errno>;
+}
+
+impl Reenter for Net<ReentrantBackend, FakeNetd, FakeNetd> {
+    fn reenter(&self, fd: i32) -> Result<(), Errno> {
+        self.setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &1i32.to_ne_bytes())
+    }
+}
+
+/// A fake backend that re-enters `Net` after one `CALL` or `WAIT`.
+///
+/// The re-entry happens after the inner fake released its own state borrow, so a failure is
+/// the socket table borrow and not a test-double borrow.
+#[derive(Clone)]
+struct ReentrantBackend {
+    inner: FakeNetd,
+    net: Rc<RefCell<Option<Weak<dyn Reenter>>>>,
+    call_target: Rc<Cell<i32>>,
+    call_armed: Rc<Cell<bool>>,
+    wait_target: Rc<Cell<i32>>,
+    wait_armed: Rc<Cell<bool>>,
+    last_reentry: Rc<RefCell<Option<Result<(), Errno>>>>,
+}
+
+impl ReentrantBackend {
+    fn new(inner: FakeNetd) -> Self {
+        Self {
+            inner,
+            net: Rc::new(RefCell::new(None)),
+            call_target: Rc::new(Cell::new(0)),
+            call_armed: Rc::new(Cell::new(false)),
+            wait_target: Rc::new(Cell::new(0)),
+            wait_armed: Rc::new(Cell::new(false)),
+            last_reentry: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    fn reenter(&self, target: &Cell<i32>, armed: &Cell<bool>) {
+        if !armed.replace(false) {
+            return;
+        }
+        let weak = self.net.borrow().clone();
+        if let Some(net) = weak.and_then(|net| net.upgrade()) {
+            *self.last_reentry.borrow_mut() = Some(net.reenter(target.get()));
+        }
+    }
+}
+
+impl NetBackend for ReentrantBackend {
+    fn caps(&self) -> Caps {
+        self.inner.caps()
+    }
+
+    fn open(&self, path: &str) -> Result<Sock, Errno> {
+        self.inner.open(path)
+    }
+
+    fn read(&self, s: Sock, buf: &mut [u8]) -> Result<ReadDone, Errno> {
+        self.inner.read(s, buf)
+    }
+
+    fn write(&self, s: Sock, data: &[u8], to: Option<Endpoint>) -> Result<usize, Errno> {
+        self.inner.write(s, data, to)
+    }
+
+    fn call(&self, s: Sock, c: Call) -> Result<CallReply, Errno> {
+        let result = self.inner.call(s, c);
+        self.reenter(&self.call_target, &self.call_armed);
+        result
+    }
+
+    fn close(&self, s: Sock) {
+        self.inner.close(s);
+    }
+
+    fn wait(&self, items: &mut [WaitItem], timeout_ms: Option<u64>) -> Result<usize, Errno> {
+        let result = self.inner.wait(items, timeout_ms);
+        self.reenter(&self.wait_target, &self.wait_armed);
+        result
+    }
+
+    fn iface(&self, req: IfaceRequest) -> Result<IfaceResponse, Errno> {
+        self.inner.iface(req)
+    }
+
+    fn mptcp_control(&self, s: Sock, request: &[u8], reply: &mut [u8]) -> Result<usize, Errno> {
+        self.inner.mptcp_control(s, request, reply)
+    }
+}
+
+#[test]
+fn independent_socket_calls_do_not_race() {
+    let inner = FakeNetd::with_caps(Caps::default());
+    let backend = ReentrantBackend::new(inner.clone());
+    let net = Rc::new(Net::new(backend.clone(), inner.clone(), inner.clone()));
+    let as_reenter: Rc<dyn Reenter> = net.clone();
+    let weak: Weak<dyn Reenter> = Rc::downgrade(&as_reenter);
+    *backend.net.borrow_mut() = Some(weak);
+
+    let listener = net.socket(AF_INET, SOCK_STREAM, 0).expect("listener");
+    net.bind(listener, &addr([0, 0, 0, 0], 9200)).expect("bind");
+    net.listen(listener, 1).expect("listen");
+    let client = net.socket(AF_INET, SOCK_STREAM, 0).expect("client");
+    net.connect(client, &addr([127, 0, 0, 1], 9200))
+        .expect("connect");
+    let mut name = [0u8; 16];
+    let (server, _) = net.accept(listener, &mut name, 0).expect("accept");
+
+    // One socket is inside a backend CALL; the other socket sets an option. The shared table
+    // borrow must not be held here. On the unfixed tree this panics with BorrowMutError.
+    backend.call_target.set(server);
+    backend.call_armed.set(true);
+    let mut error = [0u8; 4];
+    let written = net
+        .getsockopt(client, SOL_SOCKET, SO_ERROR, &mut error)
+        .expect("getsockopt");
+    assert_eq!(written, 4);
+    assert_eq!(i32::from_ne_bytes(error), 0);
+    assert_eq!(&*backend.last_reentry.borrow(), &Some(Ok(())));
+    let mut keepalive = [0u8; 4];
+    net.getsockopt(server, SOL_SOCKET, SO_KEEPALIVE, &mut keepalive)
+        .expect("keepalive");
+    assert_eq!(i32::from_ne_bytes(keepalive), 1);
+
+    // One socket is inside a blocking wait; the other socket still proceeds.
+    let mut timeout = [0u8; 16];
+    timeout[8..].copy_from_slice(&5_000i64.to_le_bytes());
+    net.setsockopt(server, SOL_SOCKET, SO_RCVTIMEO, &timeout)
+        .expect("timeout");
+    *backend.last_reentry.borrow_mut() = None;
+    backend.wait_target.set(client);
+    backend.wait_armed.set(true);
+    let mut buffer = [0u8; 8];
+    let mut iov = [&mut buffer[..]];
+    assert_eq!(
+        net.recvmsg(server, &mut [], &mut iov, &mut [], 0),
+        Err(Errno::EAGAIN)
+    );
+    assert_eq!(&*backend.last_reentry.borrow(), &Some(Ok(())));
 }
