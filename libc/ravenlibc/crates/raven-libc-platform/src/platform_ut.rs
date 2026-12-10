@@ -336,18 +336,18 @@ fn at_calls_follow_the_held_directory_across_rename() {
     fake.dir(b"/work");
     let platform = Platform::new(fake);
     let dir = platform
-        .open(
-            b"/work",
-            (fcntl::O_RDONLY | fcntl::O_DIRECTORY) as u32,
-            0,
-        )
+        .open(b"/work", (fcntl::O_RDONLY | fcntl::O_DIRECTORY) as u32, 0)
         .expect("open directory");
     assert_eq!(platform.rename(b"/work", b"/renamed"), Ok(()));
 
     // The child exists only under the renamed directory. fchmodat must reach it through the
     // held descriptor; the old saved base `/work` no longer names the directory.
     let child = platform
-        .open(b"/renamed/child", (fcntl::O_CREAT | fcntl::O_RDWR) as u32, 0o644)
+        .open(
+            b"/renamed/child",
+            (fcntl::O_CREAT | fcntl::O_RDWR) as u32,
+            0o644,
+        )
         .expect("create child");
     assert_eq!(platform.close(child), Ok(()));
     assert_eq!(
@@ -384,6 +384,14 @@ fn at_calls_follow_the_held_directory_across_rename() {
         Ok(())
     );
     assert!(platform.backend().exists(b"/renamed/link"));
+    assert_eq!(
+        crate::compat::fchownat(&platform, dir, b"child", 1000, 1000, 0),
+        Ok(())
+    );
+    assert_eq!(
+        crate::compat::linkat(&platform, dir, b"child", dir, b"hard", 0),
+        Ok(())
+    );
 
     // An absolute path ignores the descriptor, including an unusable one.
     let absolute = platform
@@ -395,6 +403,43 @@ fn at_calls_follow_the_held_directory_across_rename() {
         Ok(())
     );
     assert!(platform.backend().exists(b"/absolute"));
+    assert_eq!(
+        crate::compat::fchownat(&platform, -1, b"/renamed/child", 0, 0, 0),
+        Ok(())
+    );
+    assert_eq!(
+        crate::compat::linkat(
+            &platform,
+            -1,
+            b"/renamed/child",
+            -1,
+            b"/renamed/hard-absolute",
+            0
+        ),
+        Ok(())
+    );
+
+    // FreeBSD `kern_fchmodat` accepts only AT_SYMLINK_NOFOLLOW, and Raven has no lchmod.
+    assert_eq!(
+        crate::compat::fchmodat(&platform, dir, b"child", 0o644, fcntl::AT_SYMLINK_NOFOLLOW,),
+        Err(Errno::EOPNOTSUPP)
+    );
+    assert_eq!(
+        crate::compat::fchmodat(&platform, dir, b"child", 0o644, 0x4000),
+        Err(Errno::EINVAL)
+    );
+    // AT_SYMLINK_FOLLOW is the only linkat flag; NOFOLLOW is not a valid form.
+    assert_eq!(
+        crate::compat::linkat(
+            &platform,
+            dir,
+            b"child",
+            dir,
+            b"hard-bad",
+            fcntl::AT_SYMLINK_NOFOLLOW,
+        ),
+        Err(Errno::EINVAL)
+    );
 
     assert_eq!(platform.close(dir), Ok(()));
 }

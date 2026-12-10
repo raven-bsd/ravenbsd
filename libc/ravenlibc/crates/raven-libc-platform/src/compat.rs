@@ -367,13 +367,8 @@ pub fn faccessat<B: SysBackend, L: Lock>(
     if flags & !(fcntl::AT_EACCESS | fcntl::AT_SYMLINK_NOFOLLOW) != 0 {
         return Err(Errno::EINVAL);
     }
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.access(path, mode);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, path, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.access(&resolved.abs, mode)
+    let absolute = platform.absolute_at(dirfd, path)?;
+    platform.access(&absolute, mode)
 }
 
 /// `eaccess`.
@@ -394,7 +389,7 @@ pub fn euidaccess<B: SysBackend, L: Lock>(
     platform.access(path, mode)
 }
 
-/// `fchmodat`: `AT_SYMLINK_NOFOLLOW` is `EOPNOTSUPP`; the cwd form works.
+/// `fchmodat`: `AT_SYMLINK_NOFOLLOW` is `EOPNOTSUPP`; the descriptor-relative form works.
 pub fn fchmodat<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     dirfd: i32,
@@ -402,16 +397,20 @@ pub fn fchmodat<B: SysBackend, L: Lock>(
     mode: u32,
     flags: i32,
 ) -> Result<(), Errno> {
-    if flags & fcntl::AT_SYMLINK_NOFOLLOW != 0 {
-        return Err(Errno::EOPNOTSUPP);
-    }
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.chmod(path, mode);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, path, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.chmod(&resolved.abs, mode)
+    platform.fchmodat(dirfd, path, mode, flags)
+}
+
+/// `fchownat`: the descriptor-relative ownership change; `AT_SYMLINK_NOFOLLOW` selects
+/// `OP_LCHOWN`.
+pub fn fchownat<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    dirfd: i32,
+    path: &[u8],
+    uid: u32,
+    gid: u32,
+    flags: i32,
+) -> Result<(), Errno> {
+    platform.fchownat(dirfd, path, uid, gid, flags)
 }
 
 /// `lchmod`: `EOPNOTSUPP` (Linux behaviour).
@@ -431,16 +430,7 @@ pub fn symlinkat<B: SysBackend, L: Lock>(
     dirfd: i32,
     link: &[u8],
 ) -> Result<(), Errno> {
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.symlink(target, link);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, link, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.root_call(raven_proto_fs::Call::Symlink {
-        path: &resolved.abs,
-        target,
-    })
+    platform.symlinkat(target, dirfd, link)
 }
 
 /// `readlinkat`.
@@ -450,13 +440,20 @@ pub fn readlinkat<B: SysBackend, L: Lock>(
     path: &[u8],
     buf: &mut [u8],
 ) -> Result<usize, Errno> {
-    if dirfd == fcntl::AT_FDCWD {
-        return platform.readlink(path, buf);
-    }
-    let base = platform.base_for(dirfd)?;
-    let resolved = crate::path::resolve(&base, path, false, &crate::path::DEFAULT_LIMITS)
-        .map_err(crate::path::path_errno)?;
-    platform.readlink(&resolved.abs, buf)
+    let absolute = platform.absolute_at(dirfd, path)?;
+    platform.readlink(&absolute, buf)
+}
+
+/// `linkat`: each path resolves against its own directory descriptor.
+pub fn linkat<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    olddirfd: i32,
+    oldpath: &[u8],
+    newdirfd: i32,
+    newpath: &[u8],
+    flags: i32,
+) -> Result<(), Errno> {
+    platform.linkat(olddirfd, oldpath, newdirfd, newpath, flags)
 }
 
 /// `renameat`.
@@ -477,10 +474,7 @@ pub fn mkdirat<B: SysBackend, L: Lock>(
     path: &[u8],
     mode: u32,
 ) -> Result<(), Errno> {
-    if dirfd != fcntl::AT_FDCWD {
-        return Err(Errno::ENOSYS);
-    }
-    platform.mkdir(path, mode)
+    platform.mkdirat(dirfd, path, mode)
 }
 
 /// `umask`.

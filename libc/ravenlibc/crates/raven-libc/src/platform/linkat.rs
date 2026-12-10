@@ -3,19 +3,32 @@
 //! `linkat(2)`.
 use core::ffi::{c_char, c_int};
 
-/// Create a hard link relative to `dirfd`; not exposed by the filesystem call set yet.
+/// Create a hard link relative to two directory descriptors.
 ///
 /// # Safety
 /// Both path pointers are NULL or NUL-terminated strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn linkat(
-    _olddirfd: c_int,
-    _oldpath: *const c_char,
-    _newdirfd: c_int,
-    _newpath: *const c_char,
-    _flags: c_int,
+    olddirfd: c_int,
+    oldpath: *const c_char,
+    newdirfd: c_int,
+    newpath: *const c_char,
+    flags: c_int,
 ) -> c_int {
-    crate::ffi::ret::int(Err(raven_libc_abi::errno::Errno(
-        raven_libc_abi::errno::ENOSYS as u16,
-    )))
+    // SAFETY: the caller's C string contract.
+    let oldpath = unsafe { crate::ffi::cstr::slice(oldpath) };
+    // SAFETY: the caller's C string contract.
+    let newpath = unsafe { crate::ffi::cstr::slice(newpath) };
+    crate::ffi::ret::int(
+        raven_libc_platform::compat::linkat(
+            crate::ffi::platform::global(),
+            olddirfd,
+            oldpath,
+            newdirfd,
+            newpath,
+            flags,
+        )
+        .map(|()| 0)
+        .map_err(crate::platform::map_error),
+    )
 }

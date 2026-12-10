@@ -3,19 +3,30 @@
 //! `fchownat(2)`.
 use core::ffi::{c_char, c_int, c_uint};
 
-/// Change ownership relative to `dirfd`; the ownership call is not exposed yet (PG-31 stub).
+/// Change ownership relative to `dirfd`; `AT_SYMLINK_NOFOLLOW` selects the no-follow form.
 ///
 /// # Safety
-/// `path` is not dereferenced.
+/// `path` is NULL or a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fchownat(
-    _dirfd: c_int,
-    _path: *const c_char,
-    _owner: c_uint,
-    _group: c_uint,
-    _flags: c_int,
+    dirfd: c_int,
+    path: *const c_char,
+    owner: c_uint,
+    group: c_uint,
+    flags: c_int,
 ) -> c_int {
-    crate::ffi::ret::int(Err(raven_libc_abi::errno::Errno(
-        raven_libc_abi::errno::ENOSYS as u16,
-    )))
+    // SAFETY: the caller's C string contract.
+    let path = unsafe { crate::ffi::cstr::slice(path) };
+    crate::ffi::ret::int(
+        raven_libc_platform::compat::fchownat(
+            crate::ffi::platform::global(),
+            dirfd,
+            path,
+            owner,
+            group,
+            flags,
+        )
+        .map(|()| 0)
+        .map_err(crate::platform::map_error),
+    )
 }
