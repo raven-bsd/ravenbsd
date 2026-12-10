@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# The core-servers-files profile stages the one-shot file-tools client for its own case. The
+# rlimit fixture does not use it; the client's initfs work would race the fixture's own exec
+# phase and it would compete for CPU during the CPU-time row. Keep the manifest disabled.
+name = "tooltest"
+exec = "/bin/raven-tooltest"
+enable = false
