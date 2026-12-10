@@ -2,8 +2,11 @@
 # Diagnostic syscall tracer: enable entry/return and record all processes.
 name = "dtrace"
 exec = "/bin/rsh"
-args = ["/bin/rsh", "-c", "/bin/dtrace -p 0 -r 200000 -o /tmp/dtrace.log"]
+args = ["/bin/rsh", "-c", "/bin/dtrace -e 1; /bin/dtrace -e 2; echo ready > /tmp/trace.ready; /bin/dtrace -p 0 -r 200000 -o /tmp/dtrace.log"]
 needs = ["vfsd", "tmpfs"]
-readiness = "none"
+readiness = "file"
+ready_file = "/tmp/trace.ready"
+ready_match = "ready"
+ready_timeout_ms = 30_000
 restart = "never"
 required = false
