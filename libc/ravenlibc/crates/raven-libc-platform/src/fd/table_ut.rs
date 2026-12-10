@@ -3,12 +3,38 @@
 
 //! fd table tests.
 
-use raven_abi::errno::Errno;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::fd::table::{FdTable, FD_CLOEXEC};
+use raven_abi::errno::Errno;
+use raven_libc_abi::fcntl;
+
+use crate::backend::FakeSys;
+use crate::fd::table::{FD_CLOEXEC, FdTable};
+use crate::lock::Lock;
+use crate::platform::Platform;
 
 fn table() -> FdTable {
     FdTable::new(64, 256)
+}
+
+/// A real test lock that counts acquisitions, so the test can prove which operations use it.
+#[derive(Default)]
+struct CountingLock {
+    held: AtomicBool,
+    acquisitions: AtomicUsize,
+}
+
+impl Lock for CountingLock {
+    fn acquire(&self) {
+        while self.held.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        self.acquisitions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn release(&self) {
+        self.held.store(false, Ordering::Release);
+    }
 }
 
 #[test]
@@ -182,4 +208,23 @@ fn negative_fd_never_exists() {
     let table = table();
     assert!(table.entry(-1).is_none());
     assert!(table.entry(i32::MIN).is_none());
+}
+
+#[test]
+fn fcntl_getfd_uses_the_table_lock() {
+    let fake = FakeSys::new();
+    fake.file(b"/f", b"data");
+    let platform = Platform::with_lock(fake, CountingLock::default());
+    let fd = platform
+        .open(b"/f", fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    let before = platform.lock().acquisitions.load(Ordering::Relaxed);
+    assert_eq!(platform.fcntl(fd, fcntl::F_GETFD, 0), Ok(0));
+    let after = platform.lock().acquisitions.load(Ordering::Relaxed);
+    assert_eq!(
+        after,
+        before + 1,
+        "F_GETFD must take the shared fd-table lock exactly once"
+    );
+    assert_eq!(platform.close(fd), Ok(()));
 }
