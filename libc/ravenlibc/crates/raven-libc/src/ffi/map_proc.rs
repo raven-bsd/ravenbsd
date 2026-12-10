@@ -148,7 +148,7 @@ fn wait6_selector<B: ProcBackend>(
     }
     if idtype == P_PID && id <= 0 {
         let pid = i32::try_from(id).map_err(|_| EINVAL)?;
-        let own_pgid = backend.getpgid(0)?;
+        let own_pgid = if pid == 0 { backend.getpgid(0)? } else { 0 };
         let (idtype, id, options) =
             raven_libc_proc::wait_status::wait4_to_wait6(pid, own_pgid, options)?;
         return Ok((idtype as u32, id, options));
