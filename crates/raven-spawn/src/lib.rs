@@ -2566,6 +2566,12 @@ fn build_stack(
             .and_then(|value| value.checked_add(1))
             .ok_or(SpawnError::TooLarge)?;
     }
+    // `AT_EXECFN` is the resolved image path, not `argv[0]`: a shell passes the command word
+    // (`ssh-keygen`) while the dynamic loader must open the resolved path (`/bin/ssh-keygen`).
+    strings_len = strings_len
+        .checked_add(path.len())
+        .and_then(|value| value.checked_add(1))
+        .ok_or(SpawnError::TooLarge)?;
     strings_len = strings_len
         .checked_add(platform.len())
         .and_then(|value| value.checked_add(1))
@@ -2628,7 +2634,6 @@ fn build_stack(
 
     let mut cursor =
         usize::try_from(strings_start - stack_base).map_err(|_| SpawnError::TooLarge)?;
-    let mut argv_zero = 0usize;
     for index in 0..argc {
         let text = if args.is_empty() {
             path
@@ -2636,9 +2641,6 @@ fn build_stack(
             args.get(index).copied().ok_or(SpawnError::TooLarge)?
         };
         let pointer = write_string(buffer, &mut cursor, text, stack_base)?;
-        if index == 0 {
-            argv_zero = pointer;
-        }
         write_word(
             buffer,
             argv_offset
@@ -2673,6 +2675,14 @@ fn build_stack(
         0,
     )?;
 
+    let execfn_address = {
+        let start = stack_base
+            .checked_add(u64::try_from(cursor).map_err(|_| SpawnError::TooLarge)?)
+            .ok_or(SpawnError::TooLarge)?;
+        let _ = write_string(buffer, &mut cursor, path, stack_base)?;
+        start
+    };
+
     let platform_address = {
         let start = stack_base
             .checked_add(u64::try_from(cursor).map_err(|_| SpawnError::TooLarge)?)
@@ -2704,7 +2714,7 @@ fn build_stack(
         } else if *key == AT_PLATFORM {
             usize::try_from(platform_address).map_err(|_| SpawnError::TooLarge)?
         } else if *key == AT_EXECFN {
-            argv_zero
+            usize::try_from(execfn_address).map_err(|_| SpawnError::TooLarge)?
         } else if *key == AT_RAVEN_CWD {
             usize::try_from(cwd_address).map_err(|_| SpawnError::TooLarge)?
         } else {

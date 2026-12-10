@@ -1136,6 +1136,22 @@ fn platform_and_execfn_point_into_the_stack() {
 }
 
 #[test]
+fn execfn_uses_the_resolved_path_not_argv_zero() {
+    let (buffer, _, sp0) = build(
+        "/bin/tool",
+        &["tool"],
+        &[],
+        &[(AT_PLATFORM, 0), (AT_EXECFN, 0)],
+    );
+    let argc = word(&buffer, sp0) as u64;
+    let argv_null = sp0 + WORD as u64 * (1 + argc);
+    let auxv0 = argv_null + 2 * WORD as u64;
+    assert_eq!(word(&buffer, auxv0 + 2 * WORD as u64), AT_EXECFN);
+    let execfn = word(&buffer, auxv0 + 3 * WORD as u64);
+    assert_eq!(bytes_at(&buffer, execfn), b"/bin/tool");
+}
+
+#[test]
 fn a_dynamic_partial_page_uses_copy_tail() {
     let mut main = child_elf(true, true);
     put_u16(&mut main, 16, 3);
