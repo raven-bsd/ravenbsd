@@ -218,3 +218,7 @@ pub(crate) unsafe fn timer_getoverrun_impl(timer: *mut c_void) -> c_int {
         Err(error) => fail(error),
     }
 }
+
+#[cfg(test)]
+#[path = "timer_create_ut.rs"]
+mod tests;
