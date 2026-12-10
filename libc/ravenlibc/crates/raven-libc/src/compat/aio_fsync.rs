@@ -15,7 +15,7 @@ use super::aio_read::engine;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aio_fsync(operation: c_int, aiocbp: *mut c_void) -> c_int {
     // SAFETY: the caller's pointer contract is the function's `# Safety` contract.
-    unsafe { engine::submit(aiocbp, operation) }
+    unsafe { engine::submit_fsync(aiocbp, operation) }
 }
 
 /// `aio_fsync64` (off_t is 64-bit on every supported architecture, so it shares the record).
@@ -26,5 +26,5 @@ pub unsafe extern "C" fn aio_fsync(operation: c_int, aiocbp: *mut c_void) -> c_i
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aio_fsync64(operation: c_int, aiocbp: *mut c_void) -> c_int {
     // SAFETY: the caller's pointer contract is the function's `# Safety` contract.
-    unsafe { engine::submit(aiocbp, operation) }
+    unsafe { engine::submit_fsync(aiocbp, operation) }
 }

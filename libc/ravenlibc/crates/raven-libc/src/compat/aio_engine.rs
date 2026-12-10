@@ -259,8 +259,15 @@ fn validate_request(block: *mut ControlBlock, op: c_int) -> Result<(c_int, c_int
         _ => {}
     }
 
+    let encoded = match op {
+        LIO_READ => OP_READ,
+        LIO_WRITE => OP_WRITE,
+        O_SYNC => OP_SYNC,
+        O_DSYNC => OP_DSYNC,
+        _ => return Err(EINVAL_ERR),
+    };
     let stream = kind != OfdKind::File;
-    Ok((op, if stream { STREAM_FLAG } else { 0 }))
+    Ok((encoded, if stream { STREAM_FLAG } else { 0 }))
 }
 
 /// Perform one encoded operation. The caller owns a valid buffer for `nbytes`.
@@ -365,7 +372,7 @@ unsafe extern "C" {
     fn pthread_detach(thread: usize) -> c_int;
 }
 
-/// Submit one asynchronous request (`aio_read`, `aio_write` or `aio_fsync`).
+/// Submit one asynchronous read or write (`aio_read` or `aio_write`).
 ///
 /// # Safety
 /// `pointer` is NULL or a live caller-owned `struct aiocb`; the block and the buffer stay valid
@@ -375,15 +382,26 @@ pub(crate) unsafe fn submit(pointer: *mut c_void, op: c_int) -> c_int {
         return fail(EINVAL_ERR);
     }
     let block = cb_of(pointer);
-    if op == O_SYNC || op == O_DSYNC {
-        aio::validate_fsync_op(op).map_or_else(
-            |error| reject(block, error),
-            |()| submit_validated(block, op),
-        )
-    } else if op == LIO_READ || op == LIO_WRITE {
+    if op == LIO_READ || op == LIO_WRITE {
         submit_validated(block, op)
     } else {
         reject(block, EINVAL_ERR)
+    }
+}
+
+/// Submit one asynchronous flush (`aio_fsync`).
+///
+/// # Safety
+/// `pointer` is NULL or a live caller-owned `struct aiocb`; the block stays valid until the
+/// caller observes completion.
+pub(crate) unsafe fn submit_fsync(pointer: *mut c_void, op: c_int) -> c_int {
+    if pointer.is_null() {
+        return fail(EINVAL_ERR);
+    }
+    let block = cb_of(pointer);
+    match aio::validate_fsync_op(op) {
+        Ok(()) => submit_validated(block, op),
+        Err(error) => reject(block, error),
     }
 }
 
