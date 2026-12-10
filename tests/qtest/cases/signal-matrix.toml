@@ -7,6 +7,10 @@
 #
 # `-cpu max` supplies the architectural RDRAND entropy source the kernel requires before it will
 # build a qualified AT_RANDOM for exec/spawn; without it the environment is fail-closed at exec.
+# `-enable-kvm` runs the four-cell spawn matrix on the project's reference SMP configuration:
+# under TCG4 the pre-existing scheme-IPC request loss (a submitted read that is never completed)
+# makes any heavy spawn read nondeterministic, which is a kernel timing property, not the signal
+# start path.
 
 name = "signal-matrix"
 arch = "x86_64"
@@ -15,7 +19,7 @@ timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/signal-matrix/build.sh"]
 initfs = "build/qtest/signal-matrix/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = ["-cpu", "max"]
+qemu_extra = ["-enable-kvm", "-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
@@ -70,19 +74,19 @@ regex = '^CONFORM signals row=sigchld-blocked status=PASS '
 regex = '^CONFORM signals external begin$'
 
 [[expect]]
-regex = '^CONFORM signals external row=spawn-mask status=FAIL detail=cell=spawn-mask child=S960-LIBC-SPAWN-SIGNAL$'
+regex = '^CONFORM signals external row=spawn-mask status=PASS detail=cell=spawn-mask child=S960-LIBC-SPAWN-SIGNAL$'
 
 [[expect]]
-regex = '^CONFORM signals external row=spawn-ignore status=FAIL detail=cell=spawn-ignore child=S960-LIBC-SPAWN-SIGNAL$'
+regex = '^CONFORM signals external row=spawn-ignore status=PASS detail=cell=spawn-ignore child=S960-LIBC-SPAWN-SIGNAL$'
 
 [[expect]]
-regex = '^CONFORM signals external row=spawn-setsigmask status=FAIL detail=cell=spawn-setsigmask child=S960-LIBC-SPAWN-SIGNAL$'
+regex = '^CONFORM signals external row=spawn-setsigmask status=PASS detail=cell=spawn-setsigmask child=S960-LIBC-SPAWN-SIGNAL$'
 
 [[expect]]
-regex = '^CONFORM signals external row=spawn-setsigdef status=FAIL detail=cell=spawn-setsigdef child=S960-LIBC-SPAWN-SIGNAL$'
+regex = '^CONFORM signals external row=spawn-setsigdef status=PASS detail=cell=spawn-setsigdef child=S960-LIBC-SPAWN-SIGNAL$'
 
 [[expect]]
-regex = '^CONFORM signals external failures=4$'
+regex = '^CONFORM signals external failures=0$'
 
 [[expect]]
 regex = '^CONFORM signals summary passed=15 total=19 failures=0 external=4$'

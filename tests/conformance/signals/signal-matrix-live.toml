@@ -13,7 +13,7 @@ timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/signal-matrix/build.sh"]
 initfs = "build/qtest/signal-matrix/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = ["-cpu", "max"]
+qemu_extra = ["-enable-kvm", "-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
