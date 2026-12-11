@@ -46,6 +46,9 @@ regex = '^fsd-ufs-rw: probe create/write ok$'
 regex = '^fsd-ufs-rw: probe truncate/append ok$'
 
 [[expect]]
+regex = '^fsd-ufs-rw: probe invalid-name ok$'
+
+[[expect]]
 regex = '^fsd-ufs-rw: probe mkdir/rename/symlink/chmod ok$'
 
 [[expect]]

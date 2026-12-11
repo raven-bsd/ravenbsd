@@ -58,6 +58,7 @@ mod program {
         raven_rt::println!("fsd-ufs-rw: probe mount ok");
 
         create_write_truncate()?;
+        invalid_name()?;
         namespace()?;
         posix_operations()?;
         sparse_file()?;
@@ -65,6 +66,49 @@ mod program {
         persistence()?;
         refusal()?;
         journal()?;
+        Ok(())
+    }
+
+    /// R05: an invalid UTF-8 UFS name through the vfsd provider byte-open fallback.
+    fn invalid_name() -> Result<(), String> {
+        const PATH: &[u8] = b"file:/ufs/\xff";
+        let client = Client::new();
+        let file = client
+            .open_at(Handle::NONE, 3 | 4, 0o644, PATH)
+            .map_err(|error| format!("invalid open: {}", error.description()))?;
+        client
+            .write(file, 0, b"invalid")
+            .map_err(|error| format!("invalid write: {}", error.description()))?;
+        let _ = client.close(file);
+        let file = client
+            .open_at(Handle::NONE, 1, 0, PATH)
+            .map_err(|error| format!("invalid reopen: {}", error.description()))?;
+        let mut data = [0u8; 7];
+        let length = client
+            .read(file, 0, &mut data)
+            .map_err(|error| format!("invalid read: {}", error.description()))?;
+        let _ = client.close(file);
+        if &data[..length] != b"invalid" {
+            return Err("invalid name read bytes".to_string());
+        }
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("invalid root: {}", error.description()))?;
+        let request = CallRequest::new(Call::Unlink {
+            path: b"/ufs/\xff",
+        });
+        let mut response = [0u8; 64];
+        let length = client
+            .call_typed(root, &request, &mut response)
+            .map_err(|error| format!("invalid unlink: {}", error.description()))?;
+        let _ = client.close(root);
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "invalid unlink decode".to_string())?
+        {
+            CallResponse::Status(0) => {}
+            other => return Err(format!("invalid unlink status: {other:?}")),
+        }
+        raven_rt::println!("fsd-ufs-rw: probe invalid-name ok");
         Ok(())
     }
 

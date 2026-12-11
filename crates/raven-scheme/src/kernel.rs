@@ -148,6 +148,18 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Open one captured provider byte path from a provider root handle.
+    fn open_bytes(
+        &self,
+        target: Handle,
+        path: &[u8],
+        flags: u32,
+        mode: u32,
+    ) -> Result<Handle, Errno> {
+        let _ = (target, path, flags, mode);
+        Err(Errno::ENOSYS)
+    }
+
     /// Mint the exact client-visible OFD for a node this provider opened (`OPEN_NODE`).
     fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
         let _ = (cookie, flags);
@@ -305,6 +317,16 @@ impl Kernel for RtKernel {
 
     fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
         sys::open_node(cookie, flags)
+    }
+
+    fn open_bytes(
+        &self,
+        target: Handle,
+        path: &[u8],
+        flags: u32,
+        mode: u32,
+    ) -> Result<Handle, Errno> {
+        sys::open_bytes(target, path, flags, mode)
     }
 
     fn forward_call(

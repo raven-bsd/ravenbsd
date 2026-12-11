@@ -141,6 +141,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == ipc::OPEN_NODE {
         return ipc::open_node_syscall(frame);
     }
+    if number == ipc::OPEN_BYTES {
+        return ipc::open_bytes_syscall(frame);
+    }
     if number == raven_abi::syscall::MSYNC {
         return memory_ctl::msync(frame);
     }

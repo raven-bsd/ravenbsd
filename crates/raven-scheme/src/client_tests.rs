@@ -125,6 +125,21 @@ fn fsnode_forwards_the_parent_target_and_request_bytes() {
 }
 
 #[test]
+fn open_bytes_passes_the_provider_target_and_exact_path() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    let path = b"/\xff";
+    assert_eq!(
+        client.open_bytes(Handle(9), path, 6, 0o644).unwrap(),
+        Handle(402)
+    );
+    assert_eq!(
+        kernel.open_bytes_calls(),
+        vec![(Handle(9), path.to_vec(), 6, 0o644)]
+    );
+}
+
+#[test]
 fn open_node_records_the_exact_cookie_and_flags() {
     let kernel = FakeKernel::new();
     let client = Client::with_kernel(kernel.clone());

@@ -30,6 +30,7 @@ struct State {
     fsnode_calls: Vec<(Handle, Handle, Vec<u8>)>,
     forward_calls: Vec<(Handle, Handle, Vec<u8>)>,
     open_node_calls: Vec<(u64, u32)>,
+    open_bytes_calls: Vec<(Handle, Vec<u8>, u32, u32)>,
     fsnode_response: Vec<u8>,
     set_cwd_calls: Vec<Handle>,
     open_at_calls: Vec<(Handle, u32, u32, Vec<u8>)>,
@@ -57,6 +58,7 @@ impl Default for State {
             fsnode_calls: Vec::new(),
             forward_calls: Vec::new(),
             open_node_calls: Vec::new(),
+            open_bytes_calls: Vec::new(),
             fsnode_response: Vec::new(),
             set_cwd_calls: Vec::new(),
             open_at_calls: Vec::new(),
@@ -187,6 +189,11 @@ impl FakeKernel {
         self.state.lock().mount_detached.clone()
     }
 
+    /// `(target, path, flags, mode)` records from `OPEN_BYTES`.
+    pub fn open_bytes_calls(&self) -> Vec<(Handle, Vec<u8>, u32, u32)> {
+        self.state.lock().open_bytes_calls.clone()
+    }
+
     /// `(cookie, flags)` records from `OPEN_NODE`.
     pub fn open_node_calls(&self) -> Vec<(u64, u32)> {
         self.state.lock().open_node_calls.clone()
@@ -261,6 +268,20 @@ impl Kernel for FakeKernel {
         let length = state.call_response.len().min(response.len());
         response[..length].copy_from_slice(&state.call_response[..length]);
         Ok(length)
+    }
+
+    fn open_bytes(
+        &self,
+        target: Handle,
+        path: &[u8],
+        flags: u32,
+        mode: u32,
+    ) -> Result<Handle, Errno> {
+        self.state
+            .lock()
+            .open_bytes_calls
+            .push((target, path.to_vec(), flags, mode));
+        Ok(Handle(400 + u32::try_from(path.len()).unwrap_or(0)))
     }
 
     fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {

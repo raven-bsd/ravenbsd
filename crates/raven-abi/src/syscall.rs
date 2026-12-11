@@ -566,6 +566,13 @@ pub const VFS_PATH_CTL: usize = 0x102;
 /// ordinary client.
 pub const OPEN_NODE: usize = 0x6e;
 
+/// Native selector for opening one provider byte path from a provider root handle.
+///
+/// `open_bytes(target: Handle, path_ptr: *const u8, path_len: usize, flags: u32, mode: u32)`
+/// sends one captured `OPEN` to `target`'s server. It is used by the broker for a path that is
+/// not valid UTF-8; the provider's `open_bytes` receives the exact bytes.
+pub const OPEN_BYTES: usize = 0x6f;
+
 /// `thread_exit_ex(code: i32, clear_addr: usize, unmap_addr: usize, unmap_len: usize) -> !`.
 ///
 /// Stores zero to `clear_addr`, unmaps `[unmap_addr, unmap_addr + unmap_len)`,

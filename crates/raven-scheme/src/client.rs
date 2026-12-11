@@ -99,6 +99,17 @@ impl<K: Kernel> Client<K> {
         self.kernel.call(file, request, response)
     }
 
+    /// Open one captured provider byte path from a provider root handle.
+    pub fn open_bytes(
+        &self,
+        target: Handle,
+        path: &[u8],
+        flags: u32,
+        mode: u32,
+    ) -> Result<Handle, Errno> {
+        self.kernel.open_bytes(target, path, flags, mode)
+    }
+
     /// Mint the exact client-visible OFD for a node this provider opened (`OPEN_NODE`).
     pub fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
         self.kernel.open_node(cookie, flags)

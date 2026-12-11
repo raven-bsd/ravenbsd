@@ -458,6 +458,25 @@ pub(crate) fn open_node(cookie: u64, flags: u32) -> Result<Handle, Errno> {
     u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
 }
 
+/// Open one captured provider byte path from a provider root handle.
+pub(crate) fn open_bytes(
+    target: Handle,
+    path: &[u8],
+    flags: u32,
+    mode: u32,
+) -> Result<Handle, Errno> {
+    let value = checked(syscall6(
+        raven_abi::syscall::OPEN_BYTES,
+        target.0 as usize,
+        path.as_ptr() as usize,
+        path.len(),
+        flags as usize,
+        mode as usize,
+        0,
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
+}
+
 pub(crate) fn recv(packet: &mut [u8]) -> Result<Handle, Errno> {
     let value = checked(syscall6(
         Syscall::RECV as usize,

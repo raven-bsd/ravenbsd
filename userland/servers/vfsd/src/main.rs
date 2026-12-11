@@ -175,6 +175,59 @@ mod program {
             }
         }
 
+        /// Provider byte-open fallback for a broker whose provider has no FsNode surface.
+        fn open_byte_provider(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+        ) -> HandlerResult<Opened> {
+            let (mount, suffix) = mount_suffix(&self.table, path)?;
+            let scheme = self
+                .table
+                .get(mount)
+                .ok_or(Errno::ENOENT)?
+                .scheme
+                .clone();
+            let client = Client::new();
+            let root = client.open(&scheme, READ)?;
+            let target = match client.open_bytes(
+                root,
+                &suffix,
+                u32::from(flags.to_wire()),
+                mode,
+            ) {
+                Ok(target) => target,
+                Err(error) => {
+                    let _ = client.close(root);
+                    return Err(error.into());
+                }
+            };
+            let _ = client.close(root);
+            if self.opens.len() >= MAX_OPEN_FILES {
+                let _ = client.close(target);
+                return Err(Errno::EMFILE.into());
+            }
+            let text = String::from_utf8_lossy(path).to_string();
+            let id = self.opens.insert(
+                Proxy {
+                    target,
+                    mount,
+                    path: text,
+                    path_bytes: path.to_vec(),
+                    root_listing: false,
+                    root: String::from("/"),
+                    merged: None,
+                    snapshot_len: 0,
+                    mounts: Vec::new(),
+                },
+                flags,
+            )?;
+            self.table.acquire_lease(mount);
+            println!("vfsd: byte-open path_len={} scheme={scheme}", path.len());
+            Ok(Opened::File(id))
+        }
+
         fn open_byte_path(
             &mut self,
             path: &[u8],
@@ -201,7 +254,7 @@ mod program {
                 requires_dir,
             )?
             else {
-                return Err(Errno::EINVAL.into());
+                return self.open_byte_provider(trimmed, flags, mode);
             };
             if self.opens.len() >= MAX_OPEN_FILES {
                 let _ = Client::new().close(open.target);

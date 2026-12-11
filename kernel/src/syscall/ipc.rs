@@ -30,6 +30,8 @@ pub const PWRITE: usize = 0x6c;
 pub const SEEK: usize = 0x6d;
 /// Raw `open_node(server_cookie, flags) -> handle` number (reviewer decision 2026-12-11).
 pub const OPEN_NODE: usize = raven_abi::syscall::OPEN_NODE;
+/// Raw `open_bytes(target, path, len, flags, mode) -> handle` number.
+pub const OPEN_BYTES: usize = raven_abi::syscall::OPEN_BYTES;
 
 /// Dispatch one scheme IPC syscall.
 pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -304,6 +306,32 @@ fn open_node(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno
         .handles
         .lock()
         .insert(Object::SchemeFile(file), rights)?;
+    Ok(handle.0 as usize)
+}
+
+/// `open_bytes(target, path, len, flags, mode) -> Handle`.
+///
+/// Open one captured byte path on the provider behind `target`'s server. Used by the broker for
+/// names that cannot be represented as UTF-8; the provider's `open_bytes` sees the exact bytes.
+pub fn open_bytes_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let target = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let file = crate::ipc::file_from_handle(&caller, target, Rights::NONE)?;
+    let length = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if length == 0 || length > 4095 {
+        return Err(Errno::EINVAL);
+    }
+    let flags = u32::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    let mode = u32::try_from(frame.r8).map_err(|_| Errno::EINVAL)?;
+    let handle = router::open_bytes(
+        &caller,
+        Arc::clone(&file.server),
+        frame.rsi,
+        u64::try_from(length).map_err(|_| Errno::EINVAL)?,
+        flags,
+        mode,
+        0,
+    )?;
     Ok(handle.0 as usize)
 }
 
