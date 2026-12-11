@@ -612,6 +612,11 @@ impl FakeSys {
         self.world.borrow().debug_output.clone()
     }
 
+    /// The syscall trace recorded by the fake backend.
+    pub fn trace(&self) -> Vec<u64> {
+        self.world.borrow().trace.clone()
+    }
+
     /// The record-lock replies to return from `GETLK`.
     pub fn set_record_lock_reply(&self, reply: RecordLock) -> &Self {
         self.world.borrow_mut().record_lock_reply = reply;

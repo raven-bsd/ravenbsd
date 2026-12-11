@@ -507,3 +507,52 @@ fn msync_validates_flags_and_flushes() {
     assert_eq!(msync(&platform, address, PAGE, mman::MS_SYNC), Ok(()));
     assert_eq!(brk(&platform, 0x1000), Err(Errno::ENOSYS));
 }
+
+#[test]
+fn a_fixed_file_replacement_is_one_map_without_a_prior_unmap() {
+    const MAP_TRACE: u64 = 0x4D41_5020;
+    const UNMAP_TRACE: u64 = 0x4D55_4E4D;
+    let fake = FakeSys::new();
+    fake.file(b"/old", b"old").file(b"/new", b"new");
+    let platform = Platform::new(fake);
+    let address = 0x5000_0000;
+    let old_fd = platform
+        .open(b"/old", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open old");
+    let new_fd = platform
+        .open(b"/new", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open new");
+    mmap(
+        &platform,
+        address,
+        PAGE,
+        1,
+        mman::MAP_PRIVATE | mman::MAP_FIXED,
+        old_fd,
+        0,
+    )
+    .expect("old mapping");
+    let before = platform.backend().trace().len();
+    mmap(
+        &platform,
+        address,
+        PAGE,
+        1,
+        mman::MAP_PRIVATE | mman::MAP_FIXED,
+        new_fd,
+        0,
+    )
+    .expect("replacement mapping");
+    let trace = platform.backend().trace();
+    let replacement = trace.get(before..).expect("replacement trace");
+    assert!(
+        !replacement.contains(&UNMAP_TRACE),
+        "a fixed file replacement must be one atomic map, not unmap-then-map"
+    );
+    assert!(
+        replacement.contains(&MAP_TRACE),
+        "the replacement must issue the map"
+    );
+    let mapped = platform.backend().mapped(address).expect("new mapping");
+    assert_eq!(&mapped[..3], b"new");
+}
