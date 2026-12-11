@@ -1,7 +1,0 @@
-# SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-#
-# Diagnostic image: the release service set plus a one-shot loopback SSH client.
-
-name = "ssh-client-diag"
-extends = "release"

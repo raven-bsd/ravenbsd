@@ -18,7 +18,7 @@
 
 name = "sshd"
 exec = "/sbin/sshd"
-args = ["/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config", "-o", "LogLevel=DEBUG3"]
+args = ["/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
 # K566: do not mark the service ready at spawn. sshd logs this exact line only after
 # listen() succeeded, so svcd's first connection cannot race the listener bind. This is

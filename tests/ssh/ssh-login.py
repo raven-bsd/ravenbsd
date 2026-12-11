@@ -93,9 +93,12 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     shutil.copyfile(OVMF_VARS, vars_path)
     serial = RUN / f"serial-{index}.log"
     serial.write_bytes(b"")
+    kvm = os.environ.get("RAVEN_SSH_KVM") == "1"
+    accel = ["-enable-kvm"] if kvm else []
+    cpu = ["-cpu", "host"] if kvm else ["-cpu", "qemu64,+rdrand"]
     argv = [
         "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-smp", "4",
-        "-cpu", "qemu64,+rdrand",
+        *accel, *cpu,
         "-serial", f"file:{serial}", "-display", "none", "-monitor", "none",
         "-no-reboot",
         "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
