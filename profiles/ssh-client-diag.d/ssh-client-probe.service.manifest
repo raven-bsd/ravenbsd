@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Diagnostic client: connect to the release sshd once it is ready, then exit.
+# The console remains free to read the sshd DEBUG3 rexec log.
+
+name = "ssh-client-probe"
+exec = "/bin/ssh"
+args = ["/bin/ssh", "-v", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1", "root@127.0.0.1", "true"]
+needs = ["sshd"]
+readiness = "none"
+restart = "never"
+max_restarts = 0
+required = false
