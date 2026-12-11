@@ -18,7 +18,7 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, DirEntryIter,
+        Call, CallRequest, CallResponse, DirEntryIter, SetTime,
     };
     use raven_rt::entry;
     use raven_scheme::Client;
@@ -321,6 +321,48 @@ mod program {
         )
         .map_err(|error| alloc::format!("user fchown: {}", error.description()))?;
         let _ = client.close(user_file);
+
+        // Path metadata uses the same delegation: explicit utimens/chmod on a root-owned file is
+        // denied to the non-root client, while the owned file accepts a NOW update.
+        let root_file = open(&client, "file:/tmp/cred-root", READ)?;
+        let denied_time = call_status(
+            &client,
+            root_file,
+            Call::Utimens {
+                path: b"/tmp/cred-root",
+                atime: SetTime::Now,
+                mtime: SetTime::Now,
+                follow: true,
+            },
+        );
+        if !matches!(denied_time, Err(Errno::EPERM) | Err(Errno::EACCES)) {
+            return Err(alloc::format!("non-root utimens result: {denied_time:?}"));
+        }
+        let denied_chmod = call_status(
+            &client,
+            root_file,
+            Call::Chmod {
+                mode: 0o600,
+                path: b"/tmp/cred-root",
+            },
+        );
+        if !matches!(denied_chmod, Err(Errno::EPERM) | Err(Errno::EACCES)) {
+            return Err(alloc::format!("non-root chmod result: {denied_chmod:?}"));
+        }
+        let _ = client.close(root_file);
+        let owner_file = open(&client, "file:/tmp/cred-user", READ | WRITE)?;
+        call_status(
+            &client,
+            owner_file,
+            Call::Utimens {
+                path: b"/tmp/cred-user",
+                atime: SetTime::Now,
+                mtime: SetTime::Now,
+                follow: true,
+            },
+        )
+        .map_err(|error| alloc::format!("owner utimens: {}", error.description()))?;
+        let _ = client.close(owner_file);
         raven_rt::println!("vfsd: names/credentials ok");
         Ok(())
     }

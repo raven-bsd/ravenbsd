@@ -724,8 +724,16 @@ mod program {
                 .clone();
             let client = Client::new();
             let root = client.open(&scheme, READ)?;
-            if creating && let Some(handle) = request_handle {
-                // Immediately before the forwarded create, so its packet carries the client.
+            let metadata = matches!(
+                &call,
+                Call::Chown { .. }
+                    | Call::Lchown { .. }
+                    | Call::Utimens { .. }
+                    | Call::Chmod { .. }
+            );
+            if (creating || metadata) && let Some(handle) = request_handle {
+                // Immediately before the forwarded create/metadata call, so its packet carries
+                // the authenticated client rather than vfsd.
                 raven_scheme::server::delegate(handle)?;
             }
             let request = CallRequest::new(rebuild_single(&call, &suffix)?);
