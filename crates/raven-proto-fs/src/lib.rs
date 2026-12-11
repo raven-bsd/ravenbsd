@@ -37,6 +37,7 @@ pub mod dirent;
 pub mod flags;
 pub mod open;
 pub mod path;
+pub mod path_ctl;
 pub mod stat;
 pub mod wire;
 
@@ -63,6 +64,10 @@ pub use open::{
     CREATE_FILE_MODE, DEFAULT_UMASK, OpenFlags, WIRE_OPEN_APPEND, WIRE_OPEN_CREATE,
     WIRE_OPEN_DIRECTORY, WIRE_OPEN_EXCL, WIRE_OPEN_MASK, WIRE_OPEN_NOFOLLOW, WIRE_OPEN_NONBLOCK,
     WIRE_OPEN_READ, WIRE_OPEN_TRUNC, WIRE_OPEN_WRITE,
+};
+pub use path_ctl::{
+    PATH_CTL_HEADER_LEN, PATH_CTL_VERSION, PathCtl, VFS_PATH_CTL, OP_BIND_OFD, OP_FORWARD,
+    OP_GET_CWD, OP_MOUNT_CTL, OP_OPEN_AT, OP_REQUEST_ANCHORS, OP_SET_CWD,
 };
 pub use path::{
     MAX_COMPONENT, MAX_PATH, NormalizedPath, PATH_MAX, PathError, normalize_absolute,

@@ -549,6 +549,13 @@ pub const HANDLE_COPY: usize = 0x54;
 /// with `rights_mask`. Raw constant; not a `Syscall` variant.
 pub const HANDLE_TRANSFER_FILE: usize = 0x55;
 
+/// Native selector for the typed root/byte-path control records (`VFS_PATH_CTL`).
+///
+/// The records are versioned (`raven-proto-fs::path_ctl`); the dispatcher is staged by R03 and
+/// the producer switch by R05. No process may use this selector until the R05 cut publishes the
+/// kernel handler and the reviewer-owned codec.
+pub const VFS_PATH_CTL: usize = 0x102;
+
 /// `thread_exit_ex(code: i32, clear_addr: usize, unmap_addr: usize, unmap_len: usize) -> !`.
 ///
 /// Stores zero to `clear_addr`, unmaps `[unmap_addr, unmap_addr + unmap_len)`,
