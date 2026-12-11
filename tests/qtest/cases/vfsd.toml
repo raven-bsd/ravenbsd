@@ -22,6 +22,9 @@ regex = '^vfsd: mounted /tmp on tmpfs:$'
 regex = '^(raven# )?vfsd: cwd-busy ok$'
 
 [[expect]]
+regex = '^(raven# )?vfsd: open-node-denied ok$'
+
+[[expect]]
 regex = '^(raven# )?vfsd: umount-busy ok$'
 
 [[expect]]

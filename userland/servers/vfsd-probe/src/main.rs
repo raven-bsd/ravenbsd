@@ -137,6 +137,12 @@ mod program {
             .map_err(|error| alloc::format!("anchor umount: {}", error.description()))?;
         raven_rt::println!("vfsd: cwd-busy ok");
 
+        // OPEN_NODE is server-only: an ordinary client cannot mint a provider OFD.
+        if Client::new().open_node(1, READ) != Err(Errno::EPERM) {
+            return Err("unregistered OPEN_NODE accepted".to_string());
+        }
+        raven_rt::println!("vfsd: open-node-denied ok");
+
         // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
         // last close.
         let leaser = open(&client, "file:/tmp/lease", WRITE | CREATE)?;

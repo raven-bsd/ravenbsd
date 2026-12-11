@@ -204,6 +204,12 @@ impl Handler for NodeForwarder {
         if path != "/openfinal" {
             return Ok(Opened::File(0));
         }
+        if self.client.open_node(0, 1) != Err(Errno::EINVAL) {
+            return Err(Errno::EPROTO.into());
+        }
+        if self.client.open_node(1, 4) != Err(Errno::EINVAL) {
+            return Err(Errno::EPROTO.into());
+        }
         if self.target.is_none() {
             self.target = Some(self.client.open("initfs:/", READ_ONLY)?);
         }
