@@ -1132,3 +1132,110 @@ fn seek_error_is_reported_as_status() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].status, i32::from(Errno::EINVAL.0));
 }
+
+#[test]
+fn cancelled_open_send_closes_the_provisional_description() {
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = TestHandler::default();
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(9),
+            packet: open_packet("/cancelled"),
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert!(
+        handler.calls.iter().any(|call| call == "close 4660"),
+        "provisional description was not closed: {:?}",
+        handler.calls
+    );
+}
+
+#[test]
+fn cancelled_attached_open_consumes_the_source_handle() {
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = TestHandler {
+        attach: Some(Handle(0x55)),
+        ..TestHandler::default()
+    };
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(9),
+            packet: open_packet("/cancelled"),
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert_eq!(kernel.closed(), vec![Handle(0x55)]);
+}
+
+#[test]
+fn cancelled_fsnode_attachment_is_consumed() {
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "node").unwrap();
+    let mut handler = TestHandler {
+        fsnode_attach: Some(Handle(0x77)),
+        ..TestHandler::default()
+    };
+    let mut reply = [0u8; 64];
+    let mut packet = request(Opcode::FsNode);
+    packet.data[0] = 1;
+    packet.data_len = 1;
+    packet.response_addr = reply.as_mut_ptr() as u64;
+    packet.response_len = u64::try_from(reply.len()).unwrap();
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(11),
+            packet,
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert_eq!(kernel.closed(), vec![Handle(0x77)]);
+}
+
+#[test]
+fn cancelled_call_attachments_are_consumed() {
+    struct AttachCallHandler;
+
+    impl Handler for AttachCallHandler {
+        fn call_attach(
+            &mut self,
+            _file: u64,
+            _request: &[u8],
+            _response: &mut [u8],
+        ) -> HandlerResult<CallReply> {
+            let mut reply = CallReply::with_data(b"ok")?;
+            reply.attach(Handle(0x51), 0)?;
+            reply.attach(Handle(0x52), 0)?;
+            Ok(reply)
+        }
+    }
+
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = AttachCallHandler;
+    let request_bytes = b"attach";
+    let mut response_bytes = [0u8; 128];
+    let mut packet = request(Opcode::Call);
+    packet.buffer_addr = request_bytes.as_ptr() as u64;
+    packet.buffer_len = request_bytes.len() as u64;
+    packet.response_addr = response_bytes.as_mut_ptr() as u64;
+    packet.response_len = response_bytes.len() as u64;
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(9),
+            packet,
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert_eq!(kernel.closed(), vec![Handle(0x51), Handle(0x52)]);
+}

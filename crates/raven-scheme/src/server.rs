@@ -605,16 +605,31 @@ impl<K: Kernel> Server<K> {
                     request.path_bytes()
                 };
                 match handler.open_bytes(path_bytes, flags, mode, ctx)? {
-                    Opened::File(id) => self
-                        .send_response(ctx.request, request, Reply::ok().cookie(id))
-                        .map_err(HandlerError::from),
+                    Opened::File(id) => {
+                        match self.send_response(ctx.request, request, Reply::ok().cookie(id)) {
+                            Ok(()) => Ok(()),
+                            Err(error) => {
+                                // The client died or the delivery was cancelled. Release the
+                                // provisional description; no client can close it.
+                                let _ = handler.close(id);
+                                Err(HandlerError::from(error))
+                            }
+                        }
+                    }
                     Opened::Attach(handle) => {
                         let attachments = [Attachment {
                             handle: handle.0,
                             rights_mask: 0,
                         }];
-                        self.send_response(ctx.request, request, Reply::ok().attach(&attachments))
-                            .map_err(HandlerError::from)
+                        let result = self.send_response(
+                            ctx.request,
+                            request,
+                            Reply::ok().attach(&attachments),
+                        );
+                        // SEND consumes the server's source handle whether it is delivered or
+                        // cancelled; a failed send must not leak the provider OFD.
+                        let _ = self.kernel.close(handle);
+                        result.map_err(HandlerError::from)
                     }
                 }
             }
@@ -702,16 +717,15 @@ impl<K: Kernel> Server<K> {
                         handle: handle.0,
                         rights_mask: 0,
                     }];
-                    self.send_response(
+                    let result = self.send_response(
                         ctx.request,
                         request,
                         Reply::ok().len(out.written).attach(&attachments),
-                    )
-                    .map_err(HandlerError::from)?;
+                    );
                     // SEND clones the attachment into the caller; the server's source handle
-                    // must be consumed here or its OpenState is never retired.
-                    let _ = crate::sys::close(handle);
-                    Ok(())
+                    // must be consumed whether the reply is delivered or cancelled.
+                    let _ = self.kernel.close(handle);
+                    result.map_err(HandlerError::from)
                 } else {
                     self.send_response(ctx.request, request, Reply::ok().len(out.written))
                         .map_err(HandlerError::from)
@@ -747,12 +761,11 @@ impl<K: Kernel> Server<K> {
                     self.send_response(ctx.request, request, Reply::ok().len(reply.written))
                         .map_err(HandlerError::from)
                 } else {
-                    self.send_attached_call(ctx.request, request, &reply)
-                        .map_err(HandlerError::from)?;
+                    let result = self.send_attached_call(ctx.request, request, &reply);
                     for attachment in reply.attachments.iter().take(attach_count) {
-                        let _ = crate::sys::close(Handle(attachment.handle));
+                        let _ = self.kernel.close(Handle(attachment.handle));
                     }
-                    Ok(())
+                    result.map_err(HandlerError::from)
                 }
             }
         }

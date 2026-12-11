@@ -43,6 +43,7 @@ struct State {
     sent_attachments: Vec<(Handle, Vec<u8>, Vec<Attachment>)>,
     transfers: Vec<(Handle, Handle, u32)>,
     closed: Vec<Handle>,
+    fail_send: bool,
 }
 
 impl Default for State {
@@ -72,6 +73,7 @@ impl Default for State {
             sent_attachments: Vec::new(),
             transfers: Vec::new(),
             closed: Vec::new(),
+            fail_send: false,
         }
     }
 }
@@ -149,6 +151,11 @@ impl FakeKernel {
     /// Attachments recorded by `SEND_ATTACH`: request, encoded packet and pairs.
     pub fn sent_attachments(&self) -> Vec<(Handle, Vec<u8>, Vec<Attachment>)> {
         self.state.lock().sent_attachments.clone()
+    }
+
+    /// Make `SEND`/`SEND_ATTACH` fail with `EIO`, as a request cancelled by client death does.
+    pub fn set_send_failure(&self, fail: bool) {
+        self.state.lock().fail_send = fail;
     }
 
     /// Script the data returned by `READ`.
@@ -408,7 +415,11 @@ impl Kernel for FakeKernel {
     }
 
     fn send(&self, request: Handle, packet: &[u8]) -> Result<(), Errno> {
-        self.state.lock().sent.push((request, packet.to_vec()));
+        let mut state = self.state.lock();
+        if state.fail_send {
+            return Err(Errno::EIO);
+        }
+        state.sent.push((request, packet.to_vec()));
         Ok(())
     }
 
@@ -419,8 +430,11 @@ impl Kernel for FakeKernel {
         attachments: &[Attachment],
     ) -> Result<(), Errno> {
         let encoded = crate::kernel::apply_attachments(packet, attachments)?;
-        self.state
-            .lock()
+        let mut state = self.state.lock();
+        if state.fail_send {
+            return Err(Errno::EIO);
+        }
+        state
             .sent_attachments
             .push((request, encoded.to_vec(), attachments.to_vec()));
         Ok(())
