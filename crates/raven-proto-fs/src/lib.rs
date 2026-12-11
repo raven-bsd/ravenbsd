@@ -35,6 +35,7 @@ pub mod call;
 pub mod cred;
 pub mod dirent;
 pub mod flags;
+pub mod fsnode;
 pub mod open;
 pub mod path;
 pub mod path_ctl;
@@ -54,6 +55,11 @@ pub use call::{
 pub use cred::{ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Credentials, MAX_GROUPS};
 pub use dirent::{
     DIRENT_ALIGN, DIRENT_HEADER_LEN, DirCookie, DirEntry, DirEntryHeader, DirEntryIter, MAX_NAME,
+};
+pub use fsnode::{
+    EXPECT_MISSING, FSNODE_CHILD, FSNODE_DIR_READ, FSNODE_HEADER_LEN, FSNODE_OPEN_FINAL,
+    FSNODE_PARENT, FSNODE_PATH_FINAL, FSNODE_ROOT, FSNODE_VERSION, FsNode, MAX_FSNODE_INPUT,
+    OP_FSNODE, valid_component,
 };
 pub use flags::{
     DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, DT_UNKNOWN, O_ACCMODE, O_APPEND,
