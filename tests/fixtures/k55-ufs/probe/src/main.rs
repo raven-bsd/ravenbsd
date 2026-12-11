@@ -136,6 +136,7 @@ mod program {
     /// must not expose the old page data.
     fn eof_transition() -> Result<(), String> {
         let path = "file:/ufs/eof.txt";
+        let vfs_path = "/ufs/eof.txt";
         let payload = alloc::vec![b'A'; 3 * 4096];
         let mut file = fs::open(path, O_RDWR | O_CREAT)
             .map_err(|error| format!("eof create: {}", error.description()))?;
@@ -168,7 +169,7 @@ mod program {
         if data[keep as usize..].iter().any(|byte| *byte != 0) {
             return Err("eof grow exposed stale bytes".to_string());
         }
-        fs::unlink(path).map_err(|error| format!("eof unlink: {}", error.description()))?;
+        fs::unlink(vfs_path).map_err(|error| format!("eof unlink: {}", error.description()))?;
         raven_rt::println!("fsd-ufs-rw: probe eof-transition ok");
         Ok(())
     }
@@ -178,6 +179,7 @@ mod program {
     /// second file while the description is held.
     fn pinned_unlink() -> Result<(), String> {
         let path = "file:/ufs/pinned.txt";
+        let vfs_path = "/ufs/pinned.txt";
         let mut writer = fs::open(path, O_RDWR | O_CREAT)
             .map_err(|error| format!("pinned create: {}", error.description()))?;
         writer
@@ -190,7 +192,7 @@ mod program {
             .map_err(|error| format!("pinned stat: {}", error.description()))?
             .ino;
 
-        fs::unlink(path).map_err(|error| format!("pinned unlink: {}", error.description()))?;
+        fs::unlink(vfs_path).map_err(|error| format!("pinned unlink: {}", error.description()))?;
         match fs::open(path, O_RDONLY) {
             Err(Errno::ENOENT) => {}
             Err(error) => return Err(format!("pinned reopen: {}", error.description())),
@@ -215,7 +217,7 @@ mod program {
         reused
             .close()
             .map_err(|error| format!("pinned reuse close: {}", error.description()))?;
-        fs::unlink("file:/ufs/after-unlink")
+        fs::unlink("/ufs/after-unlink")
             .map_err(|error| format!("pinned reuse unlink: {}", error.description()))?;
 
         writer

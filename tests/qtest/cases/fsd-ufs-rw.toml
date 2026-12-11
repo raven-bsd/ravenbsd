@@ -19,7 +19,7 @@ regex = '^blockd: gpt ok partitions=1$'
 unordered = true
 
 [[expect]]
-regex = '^blockd: part 1 ufs-root 34\.\.16417$'
+regex = '^blockd: part 1 ufs-root 34\.\.12321$'
 unordered = true
 
 [[expect]]
@@ -27,7 +27,7 @@ regex = '^svcd: fsd-ufs up$'
 unordered = true
 
 [[expect]]
-regex = '^fsd-ufs: mounted block:0 partition 1 as ufs: \(8388608 bytes\)$'
+regex = '^fsd-ufs: mounted block:0 partition 1 as ufs: \(6291456 bytes\)$'
 unordered = true
 
 [[expect]]
