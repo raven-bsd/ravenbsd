@@ -306,6 +306,64 @@ fn get_bytes<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8], ProtoError> {
     Ok(reader.get_bytes(length)?)
 }
 
+/// One provider FsNode reply carried in the 64-byte inline response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FsNodeReply {
+    /// Directory-entry type (`DT_*`), or zero when the node is missing.
+    pub kind: u16,
+    /// Provider flags (for example `1` for a present link payload).
+    pub flags: u16,
+    /// Provider-local node reference.
+    pub reference: u64,
+    /// Next directory cookie (`DIR_READ`), otherwise zero.
+    pub cookie: u64,
+    /// Captured link or directory-record length, otherwise zero.
+    pub length: u32,
+}
+
+impl FsNodeReply {
+    /// Encode into the inline reply buffer; returns the exact length.
+    pub fn encode(&self, out: &mut [u8; 64]) -> Result<usize, ProtoError> {
+        let mut writer = Writer::new(out);
+        writer.put_u16(FSNODE_VERSION)?;
+        writer.put_u16(0)?;
+        writer.put_u32(0)?;
+        writer.put_u16(self.kind)?;
+        writer.put_u16(self.flags)?;
+        writer.put_u64(self.reference)?;
+        writer.put_u64(self.cookie)?;
+        writer.put_u32(self.length)?;
+        writer.put_u32(0)?;
+        Ok(writer.position())
+    }
+
+    /// Decode one reply; `input` must contain exactly the record.
+    pub fn decode(input: &[u8]) -> Result<Self, ProtoError> {
+        let mut reader = Reader::new(input);
+        if reader.get_u16()? != FSNODE_VERSION {
+            return Err(ProtoError::UnsupportedVersion);
+        }
+        if reader.get_u16()? != 0 || reader.get_u32()? != 0 {
+            return Err(ProtoError::Malformed);
+        }
+        let kind = reader.get_u16()?;
+        let flags = reader.get_u16()?;
+        let reference = reader.get_u64()?;
+        let cookie = reader.get_u64()?;
+        let length = reader.get_u32()?;
+        if reader.get_u32()? != 0 || !reader.is_empty() {
+            return Err(ProtoError::Malformed);
+        }
+        Ok(Self {
+            kind,
+            flags,
+            reference,
+            cookie,
+            length,
+        })
+    }
+}
+
 /// Validate a single component name for a node record.
 pub fn valid_component(name: &[u8]) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME && name.iter().all(|byte| *byte != b'/' && *byte != 0)

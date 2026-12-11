@@ -12,7 +12,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_proto_fs::{
-    DT_DIR, DT_REG, DirEntry, DirEntryHeader, Errno, S_IFDIR, S_IFREG, Stat, StatFs,
+    DT_DIR, DT_REG, DirEntry, DirEntryHeader, Errno, FsNodeReply, S_IFDIR, S_IFREG, Stat, StatFs,
 };
 
 /// One read-only initfs file record.
@@ -238,6 +238,101 @@ impl Model {
         let target = out.get_mut(..length).ok_or(Errno::EINVAL)?;
         target.copy_from_slice(available.get(..length).unwrap_or(&[]));
         Ok(length)
+    }
+
+    /// Provider node reference for one model node.
+    fn node_reference(node: NodeRef) -> u64 {
+        match node {
+            NodeRef::File(index) => (index as u64) << 1,
+            NodeRef::Dir(index) => ((index as u64) << 1) | 1,
+        }
+    }
+
+    fn node_from_reference(reference: u64) -> Result<NodeRef, Errno> {
+        let index = usize::try_from(reference >> 1).map_err(|_| Errno::EBADF)?;
+        if reference & 1 == 0 {
+            Ok(NodeRef::File(index))
+        } else {
+            Ok(NodeRef::Dir(index))
+        }
+    }
+
+    fn reply_for(&self, node: NodeRef) -> Result<FsNodeReply, Errno> {
+        let kind = match node {
+            NodeRef::File(index) => {
+                self.files.get(index).ok_or(Errno::EBADF)?;
+                DT_REG
+            }
+            NodeRef::Dir(index) => {
+                self.dirs.get(index).ok_or(Errno::EBADF)?;
+                DT_DIR
+            }
+        };
+        Ok(FsNodeReply {
+            kind: u16::from(kind),
+            flags: 0,
+            reference: Self::node_reference(node),
+            cookie: 0,
+            length: 0,
+        })
+    }
+
+    /// The mount root as an FsNode reply.
+    pub fn fsnode_root(&self) -> FsNodeReply {
+        FsNodeReply {
+            kind: u16::from(DT_DIR),
+            flags: 0,
+            reference: Self::node_reference(NodeRef::Dir(0)),
+            cookie: 0,
+            length: 0,
+        }
+    }
+
+    /// Resolve one child of a pinned directory without following a final link.
+    pub fn fsnode_child(&self, dir_ref: u64, name: &[u8]) -> Result<FsNodeReply, Errno> {
+        let NodeRef::Dir(dir) = Self::node_from_reference(dir_ref)? else {
+            return Err(Errno::ENOTDIR);
+        };
+        let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
+        let child = *self
+            .dirs
+            .get(dir)
+            .ok_or(Errno::EBADF)?
+            .entries
+            .get(name)
+            .ok_or(Errno::ENOENT)?;
+        self.reply_for(child)
+    }
+
+    /// The parent directory of a pinned node; the mount root is its own parent.
+    pub fn fsnode_parent(&self, node_ref: u64) -> Result<FsNodeReply, Errno> {
+        let node = Self::node_from_reference(node_ref)?;
+        if matches!(node, NodeRef::Dir(0)) {
+            return Ok(self.fsnode_root());
+        }
+        for (index, dir) in self.dirs.iter().enumerate() {
+            if dir.entries.values().any(|child| *child == node) {
+                return self.reply_for(NodeRef::Dir(index));
+            }
+        }
+        Err(Errno::ENOENT)
+    }
+
+    /// Read directory records from a provider cookie; returns the bytes and the next cookie.
+    pub fn fsnode_dir_read(
+        &self,
+        dir_ref: u64,
+        cookie: u64,
+        out: &mut [u8],
+    ) -> Result<(usize, u64), Errno> {
+        let NodeRef::Dir(dir) = Self::node_from_reference(dir_ref)? else {
+            return Err(Errno::ENOTDIR);
+        };
+        let written = self.readdir(dir, cookie, out)?;
+        let next = cookie
+            .checked_add(u64::try_from(written).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        Ok((written, next))
     }
 
     /// Pack directory entries from byte `cookie`, as K60 `READ` expects.

@@ -499,3 +499,43 @@ fn a_window_whose_archive_extent_overflows_is_rejected() {
     .unwrap();
     assert_eq!(model.read_window(0, 9, 1), Err(Errno::EOVERFLOW));
 }
+
+#[test]
+fn fsnode_root_child_parent_and_dir_read_follow_the_model_tree() {
+    let model = model();
+    let root = model.fsnode_root();
+    assert_eq!(root.kind, u16::from(DT_DIR));
+    assert_eq!(root.reference & 1, 1, "root is a directory reference");
+
+    let a = model.fsnode_child(root.reference, b"a").expect("file a");
+    assert_eq!(a.kind, u16::from(DT_REG));
+    let dir = model.fsnode_child(root.reference, b"dir").expect("dir");
+    assert_eq!(dir.kind, u16::from(DT_DIR));
+
+    let parent = model.fsnode_parent(a.reference).expect("parent of a");
+    assert_eq!(parent.reference, root.reference);
+    assert_eq!(
+        model.fsnode_parent(dir.reference).expect("parent of dir").reference,
+        root.reference
+    );
+    assert_eq!(
+        model.fsnode_parent(root.reference).expect("root parent").reference,
+        root.reference
+    );
+
+    assert_eq!(model.fsnode_child(root.reference, b"missing"), Err(Errno::ENOENT));
+    assert_eq!(model.fsnode_child(a.reference, b"x"), Err(Errno::ENOTDIR));
+    assert_eq!(model.fsnode_parent(0xfffe), Err(Errno::ENOENT));
+
+    let mut buffer = [0u8; 1024];
+    let (written, next) = model
+        .fsnode_dir_read(root.reference, 0, &mut buffer)
+        .expect("dir read");
+    assert!(written > 0);
+    assert!(next >= written as u64);
+    let (empty, end) = model
+        .fsnode_dir_read(root.reference, next, &mut buffer)
+        .expect("dir read at end");
+    assert_eq!(empty, 0);
+    assert_eq!(end, next);
+}

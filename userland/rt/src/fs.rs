@@ -232,6 +232,7 @@ fn stat_opens_path(path: &str) -> bool {
     suffix == "/" || !suffix.starts_with('/') || suffix.ends_with('/')
 }
 
+/// Stat a path without opening a FIFO or device; symlinks are followed.
 pub fn stat(path: &str) -> Result<Stat, Errno> {
     // A path stat must not open the target: opening a FIFO attaches a pipe endpoint whose
     // `fstat` is not the filesystem metadata. The root OFD itself has no name for `Lstat`, so

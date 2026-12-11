@@ -98,3 +98,28 @@ fn names_are_bounded_to_one_valid_component() {
     assert!(valid_component(&[b'a'; MAX_NAME]));
     assert!(!valid_component(&[b'a'; MAX_NAME + 1]));
 }
+
+#[test]
+fn the_reply_round_trips_and_rejects_bad_framing() {
+    let reply = FsNodeReply {
+        kind: 4,
+        flags: 1,
+        reference: 42,
+        cookie: 9,
+        length: 17,
+    };
+    let mut buffer = [0u8; 64];
+    let length = reply.encode(&mut buffer).expect("encode");
+    assert_eq!(length, 36);
+    assert_eq!(FsNodeReply::decode(&buffer[..length]), Ok(reply));
+    buffer[0..2].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(
+        FsNodeReply::decode(&buffer[..length]),
+        Err(ProtoError::UnsupportedVersion)
+    );
+    buffer[0..2].copy_from_slice(&1u16.to_le_bytes());
+    assert_eq!(
+        FsNodeReply::decode(&buffer[..length - 1]),
+        Err(ProtoError::Truncated)
+    );
+}

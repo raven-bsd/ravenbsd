@@ -19,7 +19,7 @@ mod program {
     use raven_abi::types::prot;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, OpenFlags, S_IFDIR, S_IFMT, Stat, StatFs,
+        Call, CallRequest, CallResponse, FsNode, OpenFlags, S_IFDIR, S_IFMT, Stat, StatFs,
     };
     use raven_rt::entry;
     use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened, Server};
@@ -42,6 +42,21 @@ mod program {
     }
 
     impl Handler for InitfsHandler {
+        fn fsnode(&mut self, request: &[u8], _ctx: &Ctx) -> HandlerResult<[u8; 64]> {
+            let node = FsNode::decode(request).map_err(|_| Errno::EPROTO)?;
+            let reply = match node {
+                FsNode::Root { .. } => self.model.fsnode_root(),
+                FsNode::Child { dir_ref, name, .. } => self.model.fsnode_child(dir_ref, name)?,
+                FsNode::Parent { dir_ref } => self.model.fsnode_parent(dir_ref)?,
+                FsNode::DirRead { .. }
+                | FsNode::OpenFinal { .. }
+                | FsNode::PathFinal { .. } => return Err(Errno::ENOSYS.into()),
+            };
+            let mut out = [0u8; 64];
+            reply.encode(&mut out).map_err(|_| Errno::EPROTO)?;
+            Ok(out)
+        }
+
         fn open_with(
             &mut self,
             path: &str,
