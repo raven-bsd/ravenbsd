@@ -18,6 +18,7 @@ use raven_abi::types::{Handle, Rights};
 use raven_proto_fs::fsnode::{
     FSNODE_FLAG_OFD, FsNodeReply, MAX_FSNODE_INPUT, OP_FSNODE,
 };
+use raven_proto_fs::{Call, CallRequest};
 use raven_proto_fs::path_ctl::PathCtl;
 use raven_usercopy::UserSlice;
 
@@ -138,7 +139,7 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             len,
             path,
         } => open_at(&caller, dir, flags, mode, len, path),
-        PathCtl::GetCwd { .. } => Err(Errno::ENOSYS),
+        PathCtl::GetCwd { cap, dst } => get_cwd(&caller, cap, dst),
     }
 }
 
@@ -239,6 +240,29 @@ fn open_at(
         base_proxy,
     )?;
     Ok(handle.0 as usize)
+}
+
+/// `GET_CWD`: return the pinned cwd's absolute byte path into `dst`.
+///
+/// The path comes from the `file:` broker, which reverse-walks the pinned directory through its
+/// provider parent links. A process with a restricted root anchor is refused until restricted
+/// roots are pinned end to end; there is no safe global path to return for it.
+fn get_cwd(caller: &Arc<Process>, cap: u32, dst: u64) -> Result<usize, Errno> {
+    if cap == 0 {
+        return Err(Errno::EINVAL);
+    }
+    let state = anchors::get(caller.id);
+    if state.root.is_some() {
+        return Err(Errno::ENOSYS);
+    }
+    let Some(cwd) = state.cwd else {
+        return Err(Errno::ENOENT);
+    };
+    let file = file_from_handle(caller, cwd, Rights::NONE)?;
+    let request = CallRequest::new(Call::GetCwd);
+    let mut bytes = [0u8; 64];
+    let length = request.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    router::call_inline(caller, &file, &bytes[..length], dst, u64::from(cap))
 }
 
 /// Validate a live, writable parent request served by `caller`.

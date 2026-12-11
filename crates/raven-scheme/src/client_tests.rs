@@ -6,6 +6,7 @@
 use super::*;
 use crate::testing::FakeKernel;
 use alloc::vec;
+use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_proto_fs::{Call, CallRequest, FSNODE_FLAG_OFD, FsNodeReply, Stat};
 
@@ -187,6 +188,17 @@ fn forward_call_carries_the_parent_and_request() {
         kernel.forward_calls(),
         vec![(Handle(7), Handle(9), b"fchown".to_vec())]
     );
+}
+
+#[test]
+fn get_cwd_returns_the_scripted_path_and_reports_erange() {
+    let kernel = FakeKernel::new();
+    kernel.set_cwd_path(b"/tmp/fs");
+    let client = Client::with_kernel(kernel);
+    let mut buffer = [0u8; 16];
+    assert_eq!(client.get_cwd(&mut buffer).unwrap(), 7);
+    assert_eq!(&buffer[..7], b"/tmp/fs");
+    assert_eq!(client.get_cwd(&mut [0u8; 4]), Err(Errno::ERANGE));
 }
 
 #[test]

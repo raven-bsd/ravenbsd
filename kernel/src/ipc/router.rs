@@ -685,6 +685,32 @@ pub fn call(
         response_address,
         response_len,
         None,
+        None,
+    )
+}
+
+/// Submit one `CALL` whose request bytes are built in the kernel.
+///
+/// The request travels in the scheme packet's inline data (bounded by `MAX_DATA`), so the caller
+/// does not have to reserve or clobber a user buffer for it. The response is still captured from
+/// the caller's user range. The kernel `GET_CWD` uses this to ask the broker for the cwd path.
+pub fn call_inline(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    data: &[u8],
+    response_address: u64,
+    response_len: u64,
+) -> Result<usize, Errno> {
+    typed_call(
+        caller,
+        file,
+        Opcode::Call,
+        0,
+        0,
+        response_address,
+        response_len,
+        None,
+        Some(data),
     )
 }
 
@@ -712,6 +738,7 @@ pub fn fsnode(
         response_address,
         response_len,
         Some(stamp),
+        None,
     )
 }
 
@@ -739,6 +766,7 @@ pub fn forward_call(
         response_address,
         response_len,
         Some(stamp),
+        None,
     )
 }
 
@@ -751,11 +779,12 @@ fn typed_call(
     response_address: u64,
     response_len: u64,
     stamp: Option<super::CreationStamp>,
+    inline_request: Option<&[u8]>,
 ) -> Result<usize, Errno> {
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
-    let request_capture = if request_len > 0 {
+    let request_capture = if inline_request.is_none() && request_len > 0 {
         Some(capture::create(
             caller,
             &file.server,
@@ -780,8 +809,23 @@ fn typed_call(
     let trace_capture = if trace { crate::time::now_ns() } else { 0 };
     let mut packet = SchemePacket::request(opcode, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
-    packet.buffer_len = request_len;
+    packet.buffer_len = if inline_request.is_some() {
+        0
+    } else {
+        request_len
+    };
     packet.response_len = response_len;
+    if let Some(data) = inline_request {
+        if data.len() > protocol::MAX_DATA {
+            return Err(Errno::E2BIG);
+        }
+        packet
+            .data
+            .get_mut(..data.len())
+            .ok_or(Errno::E2BIG)?
+            .copy_from_slice(data);
+        packet.data_len = u32::try_from(data.len()).map_err(|_| Errno::E2BIG)?;
+    }
     packet.server_cookie = file.server_cookie.load(Ordering::Acquire);
     let request_slot = request_capture.as_ref().and_then(|item| item.slot_index());
     let reply_slot = response_capture.as_ref().and_then(|item| item.slot_index());

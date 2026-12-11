@@ -1224,7 +1224,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                     creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, mode as u16);
                 Self::status(response, if allowed { Ok(()) } else { Err(Errno::EACCES) })
             }
-            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } => {
+            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } | Call::GetCwd => {
                 Self::status(response, Err(Errno::ENOSYS))
             }
             Call::Statfs => {

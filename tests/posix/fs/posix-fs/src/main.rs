@@ -59,6 +59,7 @@ fn run() -> Result<(), String> {
     path_ctl()?;
     open_at_byte_path()?;
     dirfd_cwd()?;
+    get_cwd_round_trip()?;
     fsnode_forward()?;
     open_final()?;
     mkdir_rmdir()?;
@@ -175,6 +176,75 @@ fn dirfd_cwd() -> Result<(), String> {
     let _ = client.close(regular);
     let _ = client.close(dir);
     println!("posix-fs: dirfd-cwd ok");
+    Ok(())
+}
+
+/// R05 GET_CWD: the cwd path is reverse-walked from the pinned directory, so a rename of an
+/// ancestor is reflected and an unlinked cwd is ENOENT.
+fn get_cwd_round_trip() -> Result<(), String> {
+    for path in ["/tmp/cwd-a", "/tmp/cwd-a/b"] {
+        match fs::mkdir(path, 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("getcwd mkdir {path}: {}", error.description())),
+        }
+    }
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp/cwd-a/b", READ_ONLY)
+        .map_err(|error| format!("getcwd open: {}", error.description()))?;
+    client
+        .set_cwd(dir)
+        .map_err(|error| format!("getcwd set: {}", error.description()))?;
+    let mut buffer = [0u8; 256];
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("getcwd: {}", error.description()))?;
+    if &buffer[..length] != b"/tmp/cwd-a/b" {
+        return Err(format!("getcwd path {:?}", &buffer[..length]));
+    }
+    fs::rename("/tmp/cwd-a", "/tmp/cwd-b")
+        .map_err(|error| format!("getcwd rename: {}", error.description()))?;
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("getcwd renamed: {}", error.description()))?;
+    if &buffer[..length] != b"/tmp/cwd-b/b" {
+        return Err(format!("getcwd renamed {:?}", &buffer[..length]));
+    }
+    if client.get_cwd(&mut [0u8; 2]) != Err(Errno::ERANGE) {
+        return Err("getcwd small buffer was not ERANGE".to_string());
+    }
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("getcwd root open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("getcwd root set: {}", error.description()))?;
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("getcwd root: {}", error.description()))?;
+    if &buffer[..length] != b"/" {
+        return Err(format!("getcwd root {:?}", &buffer[..length]));
+    }
+    fs::mkdir("/tmp/cwd-gone", 0o755)
+        .map_err(|error| format!("getcwd gone mkdir: {}", error.description()))?;
+    let gone = client
+        .open("file:/tmp/cwd-gone", READ_ONLY)
+        .map_err(|error| format!("getcwd gone open: {}", error.description()))?;
+    client
+        .set_cwd(gone)
+        .map_err(|error| format!("getcwd gone set: {}", error.description()))?;
+    fs::rmdir("/tmp/cwd-gone")
+        .map_err(|error| format!("getcwd gone rmdir: {}", error.description()))?;
+    if client.get_cwd(&mut buffer) != Err(Errno::ENOENT) {
+        return Err("getcwd unlinked directory was not ENOENT".to_string());
+    }
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("getcwd reset open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("getcwd reset: {}", error.description()))?;
+    println!("posix-fs: get-cwd ok");
     Ok(())
 }
 

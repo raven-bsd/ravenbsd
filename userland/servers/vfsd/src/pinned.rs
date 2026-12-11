@@ -40,6 +40,8 @@ pub(crate) struct PinnedOpen {
     pub kind: u16,
     /// Number of intermediate `CHILD` legs (the final probe is not counted).
     pub children: usize,
+    /// Provider reference of the final node (for the cwd reverse walk).
+    pub reference: u64,
 }
 
 /// Open `path` through the pinned provider operations, or return `None` for the legacy walker.
@@ -390,6 +392,7 @@ fn open_final(
             mount,
             kind: reply.kind,
             children,
+            reference: reply.reference,
         }));
     }
     client.bind_ofd(parent, control, attach, u32::from(kind))?;
@@ -398,6 +401,7 @@ fn open_final(
         mount,
         kind,
         children,
+        reference: expected,
     }))
 }
 
@@ -640,6 +644,165 @@ fn reply(
         .unwrap_or(&[])
         .to_vec();
     Ok((reply, link))
+}
+
+/// Reverse-walk a pinned directory reference to its absolute byte path.
+///
+/// `Ok(None)` means the provider cannot expose parent links (the caller should keep the stored
+/// path). An entry that is no longer reachable from the mount root is `ENOENT`, which is what
+/// POSIX `getcwd` reports for an unlinked directory.
+pub(crate) fn reverse_path(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    mount: u32,
+    dir_ref: u64,
+) -> Result<Option<Vec<u8>>, Errno> {
+    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let client = Client::new();
+    let (root, control) = match roots.get(&mount) {
+        Some(entry) => (entry.root, entry.control),
+        None => {
+            let root = client.open(&scheme, READ)?;
+            let (control, _) = match client.mount_ctl_create(root) {
+                Ok(control) => control,
+                Err(error) => {
+                    let _ = client.close(root);
+                    return Err(error);
+                }
+            };
+            roots.insert(mount, ProviderRoot { root, control });
+            (root, control)
+        }
+    };
+    client.bind_ofd(parent, control, root, 0)?;
+    let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+        Ok(reply) => reply,
+        Err(Errno::ENOSYS) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let root_ref = root_reply.reference;
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let mut current = dir_ref;
+    let mut guard = 0usize;
+    while current != root_ref {
+        guard += 1;
+        if guard > 4096 {
+            return Err(Errno::ELOOP);
+        }
+        let (parent_reply, _) = match reply(
+            &client,
+            parent,
+            root,
+            &FsNode::Parent { dir_ref: current },
+        ) {
+            Ok(reply) => reply,
+            Err(Errno::ENOSYS) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if parent_reply.reference == current {
+            // A provider-reported root that is not the mount root: do not invent a path.
+            return Ok(None);
+        }
+        let Some(name) =
+            child_name(&client, parent, root, parent_reply.reference, current)?
+        else {
+            return Err(Errno::ENOENT);
+        };
+        names.push(name);
+        current = parent_reply.reference;
+    }
+    let mount_path = table.get(mount).ok_or(Errno::ENOENT)?.path.clone();
+    let mut path = mount_path.into_bytes();
+    for name in names.iter().rev() {
+        if !path.ends_with(b"/") {
+            path.push(b'/');
+        }
+        path.extend_from_slice(name);
+    }
+    if path.len() > 4095 {
+        return Err(Errno::ENAMETOOLONG);
+    }
+    Ok(Some(path))
+}
+
+/// Find the entry name in `dir_ref` whose resolved provider reference is `target_ref`.
+fn child_name(
+    client: &Client,
+    parent: Handle,
+    root: Handle,
+    dir_ref: u64,
+    target_ref: u64,
+) -> Result<Option<Vec<u8>>, Errno> {
+    let mut cookie = 0u64;
+    let mut pages = 0usize;
+    loop {
+        pages += 1;
+        if pages > 64 {
+            return Err(Errno::ELOOP);
+        }
+        let record = FsNode::DirRead {
+            dir_ref,
+            cookie,
+            cap: 2048,
+        };
+        let mut encoded = [0u8; 64];
+        let length = record.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+        let mut response = [0u8; 36 + 2048];
+        let written = match client.fsnode(parent, root, &encoded[..length], &mut response) {
+            Ok(written) => written,
+            Err(Errno::ENOSYS) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if written < 36 {
+            return Err(Errno::EPROTO);
+        }
+        let header = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
+        let bytes = usize::try_from(header.length).map_err(|_| Errno::EPROTO)?;
+        if 36 + bytes > written {
+            return Err(Errno::EPROTO);
+        }
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let mut offset = 0usize;
+        while offset < bytes {
+            let (entry, consumed) =
+                raven_proto_fs::DirEntry::decode(&response[36 + offset..36 + bytes])
+                    .map_err(|_| Errno::EPROTO)?;
+            if entry.name != b"." && entry.name != b".." {
+                let child = FsNode::Child {
+                    dir_ref,
+                    need_link: false,
+                    name: entry.name,
+                };
+                let mut child_request = [0u8; 512];
+                let child_length = child
+                    .encode(&mut child_request)
+                    .map_err(|_| Errno::EINVAL)?;
+                let mut child_response = [0u8; 64];
+                let written = client.fsnode(
+                    parent,
+                    root,
+                    &child_request[..child_length],
+                    &mut child_response,
+                )?;
+                if written < 36 {
+                    return Err(Errno::EPROTO);
+                }
+                let child_reply =
+                    FsNodeReply::decode(&child_response[..36]).map_err(|_| Errno::EPROTO)?;
+                if child_reply.reference == target_ref {
+                    return Ok(Some(entry.name.to_vec()));
+                }
+            }
+            offset = offset.checked_add(consumed).ok_or(Errno::EPROTO)?;
+        }
+        if header.cookie <= cookie {
+            return Ok(None);
+        }
+        cookie = header.cookie;
+    }
 }
 
 /// Split a mount-relative suffix into one valid component per element.

@@ -34,6 +34,9 @@ regex = '^posix-fs: open-at ok$'
 regex = '^posix-fs: dirfd-cwd ok$'
 
 [[expect]]
+regex = '^posix-fs: get-cwd ok$'
+
+[[expect]]
 regex = '^posix-fs: forward-call ok$'
 
 [[expect]]

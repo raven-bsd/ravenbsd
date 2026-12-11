@@ -175,6 +175,11 @@ impl<K: Kernel> Client<K> {
         self.kernel.forward_call(parent, target, request, response)
     }
 
+    /// Read the pinned cwd's absolute byte path into `buffer`; returns its length.
+    pub fn get_cwd(&self, buffer: &mut [u8]) -> Result<usize, Errno> {
+        self.kernel.get_cwd(buffer)
+    }
+
     /// Open a byte path through `VFS_PATH_CTL/OPEN_AT`.
     ///
     /// `dir` is `Handle::NONE` for an absolute path in this cut. The path bytes may contain

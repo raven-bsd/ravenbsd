@@ -33,6 +33,7 @@ struct State {
     open_bytes_calls: Vec<(Handle, Vec<u8>, u32, u32)>,
     fsnode_response: Vec<u8>,
     set_cwd_calls: Vec<Handle>,
+    cwd_path: Vec<u8>,
     open_at_calls: Vec<(Handle, u32, u32, Vec<u8>)>,
     mount_controls: Vec<(Handle, u64)>,
     bind_calls: Vec<(Handle, Handle, Handle, u32)>,
@@ -61,6 +62,7 @@ impl Default for State {
             open_bytes_calls: Vec::new(),
             fsnode_response: Vec::new(),
             set_cwd_calls: Vec::new(),
+            cwd_path: Vec::new(),
             open_at_calls: Vec::new(),
             mount_controls: Vec::new(),
             bind_calls: Vec::new(),
@@ -202,6 +204,11 @@ impl FakeKernel {
     /// `(parent, target, request)` triples recorded by `FORWARD_CALL`.
     pub fn forward_calls(&self) -> Vec<(Handle, Handle, Vec<u8>)> {
         self.state.lock().forward_calls.clone()
+    }
+
+    /// Script the byte path returned by `GET_CWD`.
+    pub fn set_cwd_path(&self, path: &[u8]) {
+        self.state.lock().cwd_path = path.to_vec();
     }
 
     /// Handles recorded by `SET_CWD`.
@@ -352,6 +359,15 @@ impl Kernel for FakeKernel {
     fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
         self.state.lock().set_cwd_calls.push(dir);
         Ok(())
+    }
+
+    fn get_cwd(&self, buffer: &mut [u8]) -> Result<usize, Errno> {
+        let state = self.state.lock();
+        if state.cwd_path.len() > buffer.len() {
+            return Err(Errno::ERANGE);
+        }
+        buffer[..state.cwd_path.len()].copy_from_slice(&state.cwd_path);
+        Ok(state.cwd_path.len())
     }
 
     fn fsnode(

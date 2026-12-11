@@ -103,6 +103,12 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Read the pinned cwd's absolute byte path into `buffer`; returns its length.
+    fn get_cwd(&self, buffer: &mut [u8]) -> Result<usize, Errno> {
+        let _ = buffer;
+        Err(Errno::ENOSYS)
+    }
+
     /// Open a byte path with `VFS_PATH_CTL/OPEN_AT`.
     ///
     /// `dir` is `Handle::NONE` for an absolute path in this cut; the directory-relative walk is
@@ -313,6 +319,10 @@ impl Kernel for RtKernel {
         path: &[u8],
     ) -> Result<Handle, Errno> {
         sys::open_at(dir, flags, mode, path)
+    }
+
+    fn get_cwd(&self, buffer: &mut [u8]) -> Result<usize, Errno> {
+        sys::get_cwd(buffer)
     }
 
     fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {

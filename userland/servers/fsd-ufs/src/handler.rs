@@ -1298,7 +1298,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     .encode(response)
                     .map_err(|_| Errno::EPROTO.into())
             }
-            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } => {
+            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } | Call::GetCwd => {
                 self.status(response, -i32::from(Errno::EINVAL.0))
             }
             Call::Access { mode, path } => {

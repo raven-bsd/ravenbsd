@@ -10,7 +10,9 @@
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
-use raven_proto_fs::path_ctl::{OP_BIND_OFD, OP_FORWARD, OP_MOUNT_CTL, OP_OPEN_AT, PathCtl};
+use raven_proto_fs::path_ctl::{
+    OP_BIND_OFD, OP_FORWARD, OP_GET_CWD, OP_MOUNT_CTL, OP_OPEN_AT, PathCtl,
+};
 
 /// Raw `pread(handle, buffer, len, offset)` number (PG-22; the ABI crate owns the enum value).
 const PREAD: usize = 0x6b;
@@ -475,6 +477,26 @@ pub(crate) fn open_bytes(
         0,
     ))?;
     u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
+}
+
+/// Read the pinned cwd's absolute byte path into `buffer`; returns its length.
+pub(crate) fn get_cwd(buffer: &mut [u8]) -> Result<usize, Errno> {
+    let cap = u32::try_from(buffer.len()).map_err(|_| Errno::EINVAL)?;
+    let record = PathCtl::GetCwd {
+        cap,
+        dst: buffer.as_mut_ptr() as u64,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_GET_CWD as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))
 }
 
 pub(crate) fn recv(packet: &mut [u8]) -> Result<Handle, Errno> {

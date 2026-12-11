@@ -111,6 +111,8 @@ mod program {
         path: String,
         /// Exact opened path bytes; the base for a relative byte CALL and `OPEN_AT`.
         path_bytes: Vec<u8>,
+        /// Provider reference of the opened directory when the pinned walker produced it.
+        node_ref: Option<u64>,
         /// The caller's process root captured at open time; path CALLs must stay under it.
         root: String,
         root_listing: bool,
@@ -215,6 +217,7 @@ mod program {
                     mount,
                     path: text,
                     path_bytes: path.to_vec(),
+                    node_ref: None,
                     root_listing: false,
                     root: String::from("/"),
                     merged: None,
@@ -267,6 +270,7 @@ mod program {
                     mount: open.mount,
                     path: text,
                     path_bytes: trimmed.to_vec(),
+                    node_ref: Some(open.reference),
                     root_listing: false,
                     root: String::from("/"),
                     merged: None,
@@ -1312,6 +1316,7 @@ fn copy_read(
                         root_listing: false,
                         path: path.to_string(),
                         path_bytes: path.as_bytes().to_vec(),
+                        node_ref: Some(open.reference),
                         root: String::from("/"),
                         merged: None,
                         snapshot_len: 0,
@@ -1428,6 +1433,7 @@ fn copy_read(
                     mount: mount_id,
                     root_listing,
                     path_bytes: path.as_bytes().to_vec(),
+                    node_ref: None,
                     path,
                     root,
                     merged: None,
@@ -2021,6 +2027,41 @@ fn copy_read(
                     creds,
                     request_handle,
                 )?),
+                Call::GetCwd => {
+                    let (mount, node_ref, stored) = {
+                        let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                        (
+                            entry.file.mount,
+                            entry.file.node_ref,
+                            entry.file.path_bytes.clone(),
+                        )
+                    };
+                    let mut path = stored;
+                    if let (Some(dir_ref), Some(handle)) = (node_ref, request_handle) {
+                        match crate::pinned::reverse_path(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            mount,
+                            dir_ref,
+                        ) {
+                            Ok(Some(recomputed)) => {
+                                println!("vfsd: getcwd reverse len={}", recomputed.len());
+                                path = recomputed;
+                            }
+                            Ok(None) => {}
+                            Err(Errno::ENOENT) => {
+                                return Err(HandlerError::Errno(Errno::ENOENT));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if path.len() > response.len() {
+                        return Err(HandlerError::Errno(Errno::ERANGE));
+                    }
+                    response[..path.len()].copy_from_slice(&path);
+                    Ok(path.len())
+                }
                 Call::Mmap { .. } => status(response, Err(Errno::EINVAL)),
             }
         }
