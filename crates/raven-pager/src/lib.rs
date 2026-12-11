@@ -678,6 +678,112 @@ impl PagerPacket {
     }
 }
 
+/// What a completed PageIn may do to the faulting virtual page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionAction {
+    /// Install the supplied frame, or protect the PTE that already maps it.
+    Install,
+    /// A newer private frame owns the page; leave it untouched and let the fault retry.
+    KeepPrivate,
+    /// The mapping at the virtual page is no longer the one that faulted; reclassify.
+    Stale,
+    /// The live VMA no longer permits the access the original fault requested.
+    PermissionDenied,
+}
+
+/// Fault access requested by the original exception.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultAccess {
+    /// Load.
+    Read,
+    /// Store.
+    Write,
+    /// Instruction fetch.
+    Execute,
+}
+
+/// The identity captured when a pager fault was prepared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultToken {
+    /// Address-space identity.
+    pub space: u64,
+    /// Mapping identity inside that address space.
+    pub mapping: u64,
+    /// Page index inside the mapped object.
+    pub page: u64,
+    /// Access the faulting instruction requested.
+    pub access: FaultAccess,
+}
+
+/// The live mapping state sampled when a completion tries to install a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MappingView {
+    /// Address-space identity now covering the address.
+    pub space: u64,
+    /// Mapping identity now covering the address.
+    pub mapping: u64,
+    /// Page index the live mapping would use for the address.
+    pub page: u64,
+    /// The live VMA still allows read.
+    pub readable: bool,
+    /// The live VMA still allows write.
+    pub writable: bool,
+    /// The live VMA still allows execute.
+    pub executable: bool,
+}
+
+/// Decide the PTE action for a completed PageIn against the original fault token.
+///
+/// A completion whose space, mapping or page no longer matches is stale and must not edit the
+/// current view. If the live VMA no longer permits the access the original fault requested,
+/// the completion is a permission failure; it must not install a leaf with wider rights.
+pub fn token_action(
+    token: FaultToken,
+    view: MappingView,
+    shared: bool,
+    previous_frame: Option<u64>,
+    source_frame: u64,
+) -> CompletionAction {
+    if token.space != view.space || token.mapping != view.mapping || token.page != view.page {
+        return CompletionAction::Stale;
+    }
+    let permitted = match token.access {
+        FaultAccess::Read => view.readable,
+        FaultAccess::Write => view.writable,
+        FaultAccess::Execute => view.executable,
+    };
+    if !permitted {
+        return CompletionAction::PermissionDenied;
+    }
+    match previous_frame {
+        Some(frame) if frame != source_frame && !shared => CompletionAction::KeepPrivate,
+        _ => CompletionAction::Install,
+    }
+}
+
+/// Decide the PTE action for a completed PageIn (VF-13).
+///
+/// The completion may only edit the mapping that issued the fault. A private mapping that has
+/// since received a different frame keeps that frame: it is the newer COW copy, and replacing it
+/// would discard a store that completed while the pager request was in flight.
+pub fn completion_action(
+    shared: bool,
+    expected_object: u64,
+    current_object: u64,
+    expected_page: u64,
+    current_page: u64,
+    previous_frame: Option<u64>,
+    source_frame: u64,
+) -> CompletionAction {
+    if expected_object != current_object || expected_page != current_page {
+        return CompletionAction::Stale;
+    }
+    match previous_frame {
+        Some(frame) if frame != source_frame && !shared => CompletionAction::KeepPrivate,
+        _ => CompletionAction::Install,
+    }
+}
+
 #[cfg(test)]
 #[path = "lib_ut.rs"]
 mod tests;

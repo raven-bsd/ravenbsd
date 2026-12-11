@@ -485,3 +485,145 @@ fn counts_track_states() {
     };
     assert_eq!(object.in_flight(), 1);
 }
+
+#[test]
+fn a_private_completion_never_replaces_a_newer_cow_frame() {
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 3, Some(0x3000), 0x2000),
+        CompletionAction::KeepPrivate
+    );
+}
+
+#[test]
+fn a_shared_completion_replaces_the_same_page_frame() {
+    assert_eq!(
+        completion_action(true, 7, 7, 3, 3, Some(0x3000), 0x2000),
+        CompletionAction::Install
+    );
+}
+
+#[test]
+fn a_completion_for_a_replaced_mapping_is_stale() {
+    assert_eq!(
+        completion_action(false, 7, 8, 3, 3, None, 0x2000),
+        CompletionAction::Stale
+    );
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 4, None, 0x2000),
+        CompletionAction::Stale
+    );
+}
+
+#[test]
+fn an_absent_or_same_frame_completion_installs_or_protects() {
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 3, None, 0x2000),
+        CompletionAction::Install
+    );
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 3, Some(0x2000), 0x2000),
+        CompletionAction::Install
+    );
+}
+
+#[test]
+fn token_mismatch_is_stale_before_any_leaf_edit() {
+    let token = FaultToken {
+        space: 1,
+        mapping: 7,
+        page: 3,
+        access: FaultAccess::Read,
+    };
+    let view = MappingView {
+        space: 1,
+        mapping: 7,
+        page: 3,
+        readable: true,
+        writable: false,
+        executable: false,
+    };
+    assert_eq!(
+        token_action(token, view, false, None, 0x2000),
+        CompletionAction::Install
+    );
+    for changed in [
+        MappingView {
+            space: 2,
+            ..view
+        },
+        MappingView {
+            mapping: 8,
+            ..view
+        },
+        MappingView { page: 4, ..view },
+    ] {
+        assert_eq!(
+            token_action(token, changed, false, None, 0x2000),
+            CompletionAction::Stale
+        );
+    }
+}
+
+#[test]
+fn token_access_must_still_be_permitted_by_the_live_vma() {
+    let token = |access| FaultToken {
+        space: 1,
+        mapping: 7,
+        page: 3,
+        access,
+    };
+    let view = MappingView {
+        space: 1,
+        mapping: 7,
+        page: 3,
+        readable: false,
+        writable: false,
+        executable: false,
+    };
+    assert_eq!(
+        token_action(token(FaultAccess::Read), view, false, None, 0x2000),
+        CompletionAction::PermissionDenied
+    );
+    assert_eq!(
+        token_action(token(FaultAccess::Write), view, false, None, 0x2000),
+        CompletionAction::PermissionDenied
+    );
+    assert_eq!(
+        token_action(token(FaultAccess::Execute), view, false, None, 0x2000),
+        CompletionAction::PermissionDenied
+    );
+    let writable = MappingView {
+        writable: true,
+        ..view
+    };
+    assert_eq!(
+        token_action(token(FaultAccess::Write), writable, false, None, 0x2000),
+        CompletionAction::Install
+    );
+}
+
+#[test]
+fn token_keeps_a_newer_private_cow_frame() {
+    let token = FaultToken {
+        space: 1,
+        mapping: 7,
+        page: 3,
+        access: FaultAccess::Write,
+    };
+    let view = MappingView {
+        space: 1,
+        mapping: 7,
+        page: 3,
+        readable: true,
+        writable: true,
+        executable: false,
+    };
+    assert_eq!(
+        token_action(token, view, false, Some(0x3000), 0x2000),
+        CompletionAction::KeepPrivate
+    );
+    assert_eq!(
+        token_action(token, view, true, Some(0x3000), 0x2000),
+        CompletionAction::Install
+    );
+}

@@ -11,7 +11,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
@@ -39,6 +39,8 @@ use spin::Mutex;
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
 #[derive(Clone)]
 pub struct ObjectMapping {
+    /// Mapping identity inside this address space; survives splits, replaced on a new map.
+    pub id: u64,
     /// First virtual address.
     pub start: u64,
     /// Length in bytes.
@@ -164,6 +166,14 @@ pub struct PagerFault {
     pub page: u64,
     /// Faulting user address.
     pub cr2: u64,
+    /// The faulting access was a write (`ESR_EL1.ISS.WnR`/x86 W bit).
+    pub write: bool,
+    /// Address-space identity captured at fault preparation.
+    pub space: u64,
+    /// Mapping identity captured at fault preparation.
+    pub mapping: u64,
+    /// Access captured at fault preparation.
+    pub access: raven_pager::FaultAccess,
 }
 
 /// One device-window mapping: the physical pages belong to hardware and are never freed.
@@ -218,6 +228,8 @@ pub mod capture_window {
 /// A user address space: page tables, VMAs and memory-object ownership.
 pub struct UserAddressSpace {
     aspace: AddressSpace,
+    /// Identity of this address space (never reused while any token may exist).
+    space_id: u32,
     vmas: Vmas,
     objects: Vec<ObjectMapping>,
     mmio: Vec<MmioMapping>,
@@ -226,7 +238,7 @@ pub struct UserAddressSpace {
     inherit: Vec<InheritRange>,
     /// Bumped on every mapping change. A capture records it at create and only copies back when
     /// the client's mapping has not been replaced meanwhile.
-    mapping_generation: u64,
+    mapping_generation: u32,
     /// Randomized first anonymous mmap hint for this process image.
     mmap_base: u64,
     /// Randomized initial stack VMA base for this process image.
@@ -252,6 +264,18 @@ pub struct UnmapDeferred {
 /// are exposed through [`quarantined_frames`] and [`quarantined_ranges`]; this is a deliberate
 /// fail-stop for the affected frames, not a retry counter. No policy can prove the stale entry
 /// is gone without a successful invalidation of the same range.
+/// Monotonic address-space identity.
+static NEXT_SPACE_ID: AtomicU32 = AtomicU32::new(1);
+static NEXT_MAPPING_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_space_id() -> u32 {
+    NEXT_SPACE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn next_mapping_id() -> u64 {
+    NEXT_MAPPING_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 static QUARANTINE: spin::Mutex<Vec<u64>> = spin::Mutex::new(Vec::new());
 static QUARANTINED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_RANGES: AtomicU64 = AtomicU64::new(0);
@@ -380,6 +404,7 @@ impl UserAddressSpace {
         );
         Self {
             aspace,
+            space_id: next_space_id(),
             vmas,
             objects: Vec::new(),
             mmio: Vec::new(),
@@ -405,7 +430,7 @@ impl UserAddressSpace {
 
     /// Monotonic mapping generation, bumped by every map/unmap/protect.
     pub fn generation(&self) -> u64 {
-        self.mapping_generation
+        u64::from(self.mapping_generation)
     }
 
     fn bump_generation(&mut self) {
@@ -899,6 +924,7 @@ impl UserAddressSpace {
             return Err(error);
         }
         self.objects.push(ObjectMapping {
+            id: next_mapping_id(),
             start: vaddr,
             len,
             offset,
@@ -959,6 +985,7 @@ impl UserAddressSpace {
         }
         self.remove_object_range(start, len);
         self.objects.push(ObjectMapping {
+            id: next_mapping_id(),
             start,
             len,
             offset: 0,
@@ -1766,7 +1793,19 @@ impl UserAddressSpace {
                     // writable.
                     if !write || mapping.shared {
                         return self
-                            .map_pager_page(cr2)
+                            .map_pager_page(
+                                cr2,
+                                write,
+                                mapping.object.id(),
+                                object_page,
+                                u64::from(self.space_id),
+                                mapping.id,
+                                if write {
+                                    raven_pager::FaultAccess::Write
+                                } else {
+                                    raven_pager::FaultAccess::Read
+                                },
+                            )
                             .map(|range| (range, true))
                             .map_err(FaultError::Errno);
                     }
@@ -1792,6 +1831,14 @@ impl UserAddressSpace {
                         object: Arc::clone(&mapping.object),
                         page: object_page,
                         cr2,
+                        write,
+                        space: u64::from(self.space_id),
+                        mapping: mapping.id,
+                        access: if write {
+                            raven_pager::FaultAccess::Write
+                        } else {
+                            raven_pager::FaultAccess::Read
+                        },
                     }));
                 }
             }
@@ -1890,7 +1937,17 @@ impl UserAddressSpace {
     ///
     /// Returns the range whose remote shootdown must be issued after the address-space lock is
     /// released.
-    pub fn map_pager_page(&mut self, cr2: u64) -> Result<Option<(u64, u64)>, Errno> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn map_pager_page(
+        &mut self,
+        cr2: u64,
+        _write: bool,
+        expected_object: u64,
+        expected_page: u64,
+        expected_space: u64,
+        expected_mapping: u64,
+        access: raven_pager::FaultAccess,
+    ) -> Result<Option<(u64, u64)>, Errno> {
         let mapping = self
             .objects
             .iter()
@@ -1908,6 +1965,43 @@ impl UserAddressSpace {
         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1)).ok_or(Errno::EFAULT)?;
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         let previous = mapper.translate(virt);
+        // VF-13/vm-fault-token: a delayed completion may only edit the exact address-space
+        // mapping that issued the fault, and only with the access that fault requested. A newer
+        // private frame at the VA is the COW copy of a store that completed while the pager
+        // request was in flight; replacing it would discard that store. A different mapping at
+        // the VA makes the completion stale, so the next fault classifies the current view.
+        // A protection downgrade is a permission failure, never a wider leaf.
+        // The object identity is part of the stale check even when the mapping id survived a
+        // range edit.
+        if mapping.object.id() != expected_object {
+            return Ok(None);
+        }
+        let view = raven_pager::MappingView {
+            space: u64::from(self.space_id),
+            mapping: mapping.id,
+            page: object_page,
+            readable: vma.prot() & (prot::READ as u8) != 0,
+            writable: vma.prot() & (prot::WRITE as u8) != 0,
+            executable: vma.prot() & (prot::EXEC as u8) != 0,
+        };
+        let token = raven_pager::FaultToken {
+            space: expected_space,
+            mapping: expected_mapping,
+            page: expected_page,
+            access,
+        };
+        match raven_pager::token_action(
+            token,
+            view,
+            mapping.shared,
+            previous.map(|(frame, _, _)| frame.0),
+            physical,
+        ) {
+            raven_pager::CompletionAction::Install => {}
+            raven_pager::CompletionAction::KeepPrivate
+            | raven_pager::CompletionAction::Stale => return Ok(None),
+            raven_pager::CompletionAction::PermissionDenied => return Err(Errno::EFAULT),
+        }
         let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());
         match previous {
             Some((current, _, _)) if current.0 == physical => {
