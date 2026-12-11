@@ -95,7 +95,8 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     serial.write_bytes(b"")
     kvm = os.environ.get("RAVEN_SSH_KVM") == "1"
     accel = ["-enable-kvm"] if kvm else []
-    cpu = ["-cpu", "host"] if kvm else ["-cpu", "qemu64,+rdrand"]
+    cpu_model = os.environ.get("RAVEN_SSH_CPU", "qemu64,+rdrand")
+    cpu = ["-cpu", "host"] if kvm else ["-cpu", cpu_model]
     argv = [
         "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-smp", "4",
         *accel, *cpu,
