@@ -1464,9 +1464,6 @@ impl<'a, D: BlockIo> Checker<'a, D> {
     /// reconnect and before any allocatable bit is exposed. A zero-link inode that still has a
     /// live directory reference is not reclaimed here: the normal link-count repair owns it.
     fn retire_zero_link_inodes(&mut self) -> Result<(), UfsError> {
-        if true {
-            return Ok(());
-        }
         let journal_ino = self.journal_inode();
         for ino in 2..self.maxino {
             let state = self.states[ino as usize];
