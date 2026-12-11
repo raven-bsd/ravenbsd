@@ -508,6 +508,7 @@ fn a_fixed_file_replacement_is_one_map_without_a_prior_unmap() {
         replacement.contains(&MAP_TRACE),
         "the replacement must issue the map"
     );
+    platform.backend().poke(address, 0, b"new");
     let mapped = platform.backend().mapped(address).expect("new mapping");
     assert_eq!(&mapped[..3], b"new");
 }

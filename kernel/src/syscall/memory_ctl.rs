@@ -16,7 +16,9 @@ use raven_usercopy::UserSlice;
 use raven_vma::PAGE_SIZE;
 
 use crate::driver::DmaBuffer;
-use crate::memory::uspace::{InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930};
+use crate::memory::uspace::{
+    InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930,
+};
 use crate::process::handle::MmioRegion;
 use crate::process::status;
 use crate::process::{self, Process, handle::MemObject, handle::Object};
@@ -151,7 +153,8 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     let flags = usize::try_from(frame.r9).map_err(|_| Errno::EINVAL)?;
 
     let allowed = prot::MASK
-        | ((map::FIXED | map::REPLACE | map::SHARED | map::NOFORK | map::ZERO_ON_FORK)
+        | ((map::FIXED | map::REPLACE | map::FILE_REPLACE | map::SHARED | map::NOFORK
+            | map::ZERO_ON_FORK)
             << map::SHIFT);
     if flags & !allowed != 0 {
         return Err(Errno::EINVAL);
@@ -166,10 +169,16 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     let map_flags = flags >> map::SHIFT;
     let fixed = map_flags & map::FIXED != 0;
     let replace = map_flags & map::REPLACE != 0;
+    let file_replace = map_flags & map::FILE_REPLACE != 0;
     let shared = map_flags & map::SHARED != 0;
     let nofork = map_flags & map::NOFORK != 0;
     let zero_on_fork = map_flags & map::ZERO_ON_FORK != 0;
     if replace && !fixed {
+        return Err(Errno::EINVAL);
+    }
+    // VF-16: an atomic file replacement is one destructive commit. It cannot be combined with
+    // the reservation-only REPLACE, and this cut admits only a private file-view replacement.
+    if file_replace && (!fixed || replace || shared) {
         return Err(Errno::EINVAL);
     }
     if nofork && zero_on_fork {
@@ -197,6 +206,16 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             _ => None,
         },
     };
+
+    if file_replace
+        && (!Arc::ptr_eq(&caller, &target)
+            || !matches!(&object, MappedObject::MemObject(object) if object.is_paged()))
+    {
+        // Only the caller's own paged file grant can be replaced atomically in this cut. An
+        // arbitrary memobj, a boot blob, a device or another process's address space is not a
+        // file view and has no rollback path here.
+        return Err(Errno::EINVAL);
+    }
 
     if fixed {
         let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
@@ -229,15 +248,44 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             mapped,
             len,
         )?;
+    } else if file_replace {
+        // A free range is an ordinary fixed map; an occupied one releases its old file range
+        // in the same commit. Admit the net footprint for each shape.
+        let existing = if address_space.vmas().is_free(addr, len) {
+            0
+        } else {
+            len
+        };
+        if !status::address_space_admits(
+            address_space_limit,
+            mapped.saturating_sub(existing),
+            len,
+        ) {
+            return Err(Errno::ENOMEM);
+        }
     } else if !status::address_space_admits(address_space_limit, mapped, len) {
         return Err(Errno::ENOMEM);
     }
-    target.authorize_map(protection, replace, !Arc::ptr_eq(&caller, &target))?;
-    let mut deferred = None;
-    let vaddr = if replace {
+    target.authorize_map(protection, replace || file_replace, !Arc::ptr_eq(&caller, &target))?;
+    let mut deferred = Vec::new();
+    let mut saved_file = Vec::new();
+    let vaddr = if file_replace {
+        if address_space.vmas().is_free(addr, len) {
+            // Nothing to replace; the common map below installs the first file view.
+            addr
+        } else {
+            // Snapshot and unmap the old paged file segments under this lock; the new mapping
+            // is installed below in the same lock hold, so no competing mapping can take the
+            // range.
+            let (saved, work) = address_space.begin_file_replace(addr, len)?;
+            saved_file = saved;
+            deferred = work;
+            addr
+        }
+    } else if replace {
         // CR-24 validated the target as an anonymous PROT_NONE reservation above; the unmap
         // and the map below are the one commit while the address-space lock is held.
-        deferred = Some(address_space.unmap(addr, len)?);
+        deferred.push(address_space.unmap(addr, len)?);
         addr
     } else if fixed {
         if !address_space.vmas().is_free(addr, len) {
@@ -279,7 +327,11 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     };
     if let Err(error) = mapped {
-        if replace {
+        if file_replace {
+            // The new install failed and rolled its own partial VMA back; put the old file
+            // segments back before the lock is released.
+            address_space.restore_file_mappings(&saved_file);
+        } else if replace {
             // The old reservation was removed under the lock; put an equivalent PROT_NONE
             // reservation back so a failed replace does not leave a hole.
             if address_space.map_anonymous(addr, len, 0).is_ok() {
@@ -293,16 +345,16 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
         drop(guard);
         drop(probe);
-        if let Some(deferred) = deferred {
-            deferred.finish();
+        for work in deferred {
+            let _ = work.finish();
         }
         return Err(error);
     }
     address_space.set_inherit(vaddr, len, inherit, identity);
     drop(guard);
     drop(probe);
-    if let Some(deferred) = deferred {
-        deferred.finish();
+    for work in deferred {
+        let _ = work.finish();
     }
     Ok(vaddr as usize)
 }

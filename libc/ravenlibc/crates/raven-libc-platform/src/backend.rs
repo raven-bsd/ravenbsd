@@ -1386,6 +1386,10 @@ impl SysBackend for FakeSys {
         } else {
             world.next_map
         };
+        if flags & raven_abi::types::map::FILE_REPLACE as u32 != 0 {
+            // The real kernel replaces the range in one commit; the fake mirrors that.
+            world.maps.remove(&address);
+        }
         if world.maps.contains_key(&address) {
             return Err(Errno::ENOMEM);
         }

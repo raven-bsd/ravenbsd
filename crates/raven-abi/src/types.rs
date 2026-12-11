@@ -144,6 +144,13 @@ pub mod map {
     pub const ZERO_ON_FORK: usize = 16;
     /// Replace an existing anonymous `PROT_NONE` reservation atomically (PG-13, CR-24).
     pub const REPLACE: usize = 4;
+    /// Replace the caller's own private file mapping atomically with `FIXED` (VF-16).
+    ///
+    /// The kernel validates the whole replacement before touching the old range, keeps the old
+    /// mapping and its bytes when the commit fails, and replaces exactly the requested
+    /// intersection. The flag requires `FIXED`, excludes `REPLACE`, and is only admitted for a
+    /// private mapping whose pages come from a paged memory-object grant.
+    pub const FILE_REPLACE: usize = 32;
     /// Shift of `map_flags` inside the `MAP` flags argument.
     pub const SHIFT: usize = 8;
 
