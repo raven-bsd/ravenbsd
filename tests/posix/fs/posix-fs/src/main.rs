@@ -224,6 +224,51 @@ fn rename_stable_dirfd() -> Result<(), String> {
         return Err("ren cwd bytes".to_string());
     }
 
+    // Path CALLs through the opened (renamed) directory use its provider reference.
+    let stat = handle_lstat(&client, dir, b"child/file")?;
+    if stat.mode & S_IFMT != S_IFREG {
+        return Err(format!("ren lstat mode={:o}", stat.mode));
+    }
+    let chmod = handle_status_code(
+        &client,
+        dir,
+        Call::Chmod {
+            mode: 0o640,
+            path: b"child/file",
+        },
+    )?;
+    if chmod != 0 {
+        return Err(format!("ren chmod status {chmod}"));
+    }
+    let stat = handle_lstat(&client, dir, b"child/file")?;
+    if stat.mode & 0o777 != 0o640 {
+        return Err(format!("ren chmod mode={:o}", stat.mode & 0o777));
+    }
+    let access = handle_status_code(
+        &client,
+        dir,
+        Call::Access {
+            mode: 4,
+            path: b"child/file",
+        },
+    )?;
+    if access != 0 {
+        return Err(format!("ren access status {access}"));
+    }
+    let unlink = handle_status_code(
+        &client,
+        dir,
+        Call::Unlink {
+            path: b"child/file",
+        },
+    )?;
+    if unlink != 0 {
+        return Err(format!("ren unlink status {unlink}"));
+    }
+    if client.open_at(dir, READ_ONLY, 0, b"child/file") != Err(Errno::ENOENT) {
+        return Err("ren unlinked child still opens".to_string());
+    }
+
     let mut buffer = [0u8; 64];
     let length = client
         .get_cwd(&mut buffer)
@@ -1417,6 +1462,42 @@ fn call_status_code(request: Call<'_>) -> Result<i32, String> {
     match CallResponse::decode(op, &bytes).map_err(|_| "response decode".to_string())? {
         CallResponse::Status(status) => Ok(status),
         _ => Err("unexpected response".to_string()),
+    }
+}
+
+fn handle_status_code(
+    client: &Client,
+    handle: raven_abi::types::Handle,
+    request: Call<'_>,
+) -> Result<i32, String> {
+    let request = CallRequest::new(request);
+    let mut response = [0u8; 512];
+    let length = client
+        .call_typed(handle, &request, &mut response)
+        .map_err(|error| format!("handle call: {}", error.description()))?;
+    match CallResponse::decode(request.op(), &response[..length])
+        .map_err(|_| "handle response decode".to_string())?
+    {
+        CallResponse::Status(status) => Ok(status),
+        other => Err(format!("unexpected handle response {other:?}")),
+    }
+}
+
+fn handle_lstat(
+    client: &Client,
+    handle: raven_abi::types::Handle,
+    path: &[u8],
+) -> Result<Stat, String> {
+    let request = CallRequest::new(Call::Lstat { path });
+    let mut response = [0u8; 512];
+    let length = client
+        .call_typed(handle, &request, &mut response)
+        .map_err(|error| format!("lstat call: {}", error.description()))?;
+    match CallResponse::decode(request.op(), &response[..length])
+        .map_err(|_| "lstat response decode".to_string())?
+    {
+        CallResponse::Stat { status: 0, stat } => Ok(stat),
+        other => Err(format!("unexpected lstat response {other:?}")),
     }
 }
 

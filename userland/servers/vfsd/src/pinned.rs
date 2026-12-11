@@ -593,6 +593,171 @@ pub(crate) fn open_under(
     }
 }
 
+/// Resolve a relative path from a pinned directory reference and send one `PATH_FINAL`.
+///
+/// This is the path-CALL counterpart of [`open_under`]: the walk starts at the opened
+/// directory's provider reference, so renaming that directory after it was opened does not make
+/// the call path stale. `root_ref` is the restricted root reference (zero when unrooted); an
+/// unrooted `..` that reaches the mount root returns `None` and the caller uses the legacy
+/// resolver for cross-mount traversal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn path_final_from_base(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    mount: u32,
+    base_ref: u64,
+    path: &[u8],
+    request: &[u8],
+    response: &mut [u8],
+    root_ref: u64,
+    allow_missing: bool,
+    follow: bool,
+) -> Result<Option<usize>, Errno> {
+    let suffix = path.strip_prefix(b"/").unwrap_or(path);
+    let Some(components) = components(suffix, false) else {
+        return Ok(None);
+    };
+    if components.is_empty() {
+        return Ok(None);
+    }
+    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let client = Client::new();
+    let (root, control, mount_root) = match roots.get(&mount) {
+        Some(entry) => (entry.root, entry.control, entry.root_ref),
+        None => return Ok(None),
+    };
+    if mount_root == 0 {
+        return Ok(None);
+    }
+    client.bind_ofd(parent, control, root, 0)?;
+    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+        Ok(_) => {}
+        Err(Errno::ENOSYS) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let clamp = if root_ref != 0 { root_ref } else { mount_root };
+    let mut dir = base_ref;
+    let mut expansions = 0usize;
+    let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
+    loop {
+        let Some(name) = queue.first().cloned() else {
+            return Ok(None);
+        };
+        let final_leg = queue.len() == 1;
+        if name == b"." {
+            queue.remove(0);
+            continue;
+        }
+        if name == b".." {
+            if dir == clamp {
+                if root_ref != 0 {
+                    // A chroot clamps `..` at its root.
+                    queue.remove(0);
+                    continue;
+                }
+                // Cross-mount traversal belongs to the legacy resolver.
+                return Ok(None);
+            }
+            let (parent_reply, _) = match reply(
+                &client,
+                parent,
+                root,
+                &FsNode::Parent { dir_ref: dir },
+            ) {
+                Ok(reply) => reply,
+                Err(Errno::ENOSYS) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            dir = parent_reply.reference;
+            queue.remove(0);
+            continue;
+        }
+        let (child, link) = match reply(
+            &client,
+            parent,
+            root,
+            &FsNode::Child {
+                dir_ref: dir,
+                need_link: true,
+                name: &name,
+            },
+        ) {
+            Ok(reply) => reply,
+            Err(Errno::ENOSYS) => return Ok(None),
+            Err(Errno::ENOENT) if final_leg && allow_missing => {
+                let record = FsNode::PathFinal {
+                    parent: dir,
+                    expected: EXPECT_MISSING,
+                    second: EXPECT_MISSING,
+                    second_parent: 0,
+                    root: root_ref,
+                    name: &name,
+                    second_name: b"",
+                    request,
+                };
+                return send_path_final(&client, parent, root, &record, response);
+            }
+            Err(error) => return Err(error),
+        };
+        if child.kind == u16::from(DT_LNK) {
+            let terminal = final_leg && !follow;
+            if terminal {
+                let record = FsNode::PathFinal {
+                    parent: dir,
+                    expected: child.reference,
+                    second: EXPECT_MISSING,
+                    second_parent: 0,
+                    root: root_ref,
+                    name: &name,
+                    second_name: b"",
+                    request,
+                };
+                return send_path_final(&client, parent, root, &record, response);
+            }
+            expansions += 1;
+            if expansions > 32 || link.is_empty() {
+                return Err(Errno::ELOOP);
+            }
+            let mut next: Vec<Vec<u8>> = Vec::new();
+            for component in link.split(|byte| *byte == b'/') {
+                if component.is_empty() || component == b"." {
+                    continue;
+                }
+                next.push(component.to_vec());
+            }
+            next.extend(queue.into_iter().skip(1));
+            if link.starts_with(b"/") {
+                if root_ref == 0 {
+                    // An absolute link restarts at the process root, which may cross mounts.
+                    return Ok(None);
+                }
+                dir = root_ref;
+            }
+            queue = next;
+            continue;
+        }
+        if final_leg {
+            let record = FsNode::PathFinal {
+                parent: dir,
+                expected: child.reference,
+                second: EXPECT_MISSING,
+                second_parent: 0,
+                root: root_ref,
+                name: &name,
+                second_name: b"",
+                request,
+            };
+            return send_path_final(&client, parent, root, &record, response);
+        }
+        if child.kind != u16::from(DT_DIR) {
+            return Err(Errno::ENOTDIR);
+        }
+        dir = child.reference;
+        queue.remove(0);
+    }
+}
+
 /// Reverse-walk a directory reference to a path relative to `root_ref`.
 ///
 /// `None` means the provider cannot expose parent links; a walk that reaches the provider root

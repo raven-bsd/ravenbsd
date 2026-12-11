@@ -1939,6 +1939,60 @@ fn copy_read(
             }
         }
 
+        /// Try a path CALL from the opened directory's provider reference.
+        ///
+        /// `base_proxy` is the directory description the CALL was sent to; a relative path is
+        /// resolved from its provider reference, so a rename after it was opened does not make
+        /// the call path stale. `Ok(None)` falls back to the legacy path resolution.
+        #[allow(clippy::too_many_arguments)]
+        fn try_base_pinned(
+            &mut self,
+            base_proxy: u64,
+            path: &[u8],
+            root_proxy: u64,
+            request_handle: Option<Handle>,
+            request: &[u8],
+            response: &mut [u8],
+            allow_missing: bool,
+            follow: bool,
+        ) -> HandlerResult<Option<usize>> {
+            if base_proxy == 0 || path.starts_with(b"/") {
+                return Ok(None);
+            }
+            let (mount, base_ref) = {
+                let entry = self.opens.get(base_proxy).ok_or(Errno::EBADF)?;
+                (entry.file.mount, entry.file.node_ref)
+            };
+            let Some(base_ref) = base_ref else {
+                return Ok(None);
+            };
+            let Some(handle) = request_handle else {
+                return Ok(None);
+            };
+            let path_root = self.path_root(root_proxy)?;
+            match crate::pinned::path_final_from_base(
+                &self.table,
+                &mut self.pinned_roots,
+                handle,
+                mount,
+                base_ref,
+                path,
+                request,
+                response,
+                path_root,
+                allow_missing,
+                follow,
+            ) {
+                Ok(Some(written)) => {
+                    println!("vfsd: path-final-base path_len={}", path.len());
+                    Ok(Some(written))
+                }
+                Ok(None) => Ok(None),
+                Err(Errno::ENOSYS) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+
         /// Provider reference of the restricted root, or `0` for an unrooted process.
         fn path_root(&self, root_proxy: u64) -> Result<u64, Errno> {
             if root_proxy == 0 {
@@ -2088,6 +2142,18 @@ fn copy_read(
                 }
                 Call::Statvfs => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
                 Call::Lstat { path } => {
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
                     let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
@@ -2180,6 +2246,18 @@ fn copy_read(
                     Ok(self.forward_rename(&from, &to, response, creds)?)
                 }
                 Call::Access { mode, path } => {
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        true,
+                    )? {
+                        return Ok(written);
+                    }
                     let path = self.call_path(root.as_bytes(), &base, path, true, creds)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
@@ -2216,6 +2294,18 @@ fn copy_read(
                     status(response, if allowed { Ok(()) } else { Err(Errno::EACCES) })
                 }
                 Call::Unlink { path } | Call::Rmdir { path } => {
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
                     let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
@@ -2258,6 +2348,18 @@ fn copy_read(
                         Call::Utimens { follow, .. } => follow,
                         _ => true,
                     };
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        follow,
+                    )? {
+                        return Ok(written);
+                    }
                     let resolved = self.call_path(root.as_bytes(), &base, path, follow, creds)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
@@ -2296,6 +2398,24 @@ fn copy_read(
                 | Call::Readlink { path }
                 | Call::Mkfifo { path, .. }
                 | Call::Mknod { path, .. } => {
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        matches!(
+                            decoded.call,
+                            Call::Mkdir { .. }
+                                | Call::Symlink { .. }
+                                | Call::Mkfifo { .. }
+                                | Call::Mknod { .. }
+                        ),
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
                     let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
