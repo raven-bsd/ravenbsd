@@ -19,8 +19,8 @@ mod program {
     use raven_abi::types::prot;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, FSNODE_FLAG_OFD, FsNode, FsNodeReply, OpenFlags, S_IFDIR,
-        S_IFMT, Stat, StatFs,
+        Call, CallRequest, CallResponse, DT_LNK, FSNODE_FLAG_LINK, FSNODE_FLAG_OFD, FsNode,
+        FsNodeReply, OpenFlags, S_IFDIR, S_IFMT, Stat, StatFs,
     };
     use raven_rt::entry;
     use raven_scheme::{Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened, Server};
@@ -51,6 +51,33 @@ mod program {
         ) -> HandlerResult<FsNodeOut> {
             const HEADER: usize = 36;
             let node = FsNode::decode(request).map_err(|_| Errno::EPROTO)?;
+            if let FsNode::Child {
+                dir_ref,
+                need_link: true,
+                name,
+            } = node
+            {
+                let reply = self.model.fsnode_child(dir_ref, name)?;
+                if reply.kind != u16::from(DT_LNK) {
+                    let written = self.fsnode(request, response, ctx)?;
+                    return Ok(FsNodeOut::plain(written));
+                }
+                let target = Model::node_from_reference(reply.reference)?;
+                let capacity = response.len().saturating_sub(HEADER);
+                let length = read_node(
+                    &self.model,
+                    target,
+                    0,
+                    &mut response[HEADER..HEADER + capacity],
+                )?;
+                let mut reply = reply;
+                reply.flags |= FSNODE_FLAG_LINK;
+                reply.length = u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?;
+                let mut header = [0u8; 64];
+                let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
+                response[..length].copy_from_slice(&header[..length]);
+                return Ok(FsNodeOut::plain(length + reply.length as usize));
+            }
             let FsNode::OpenFinal {
                 parent,
                 expected,

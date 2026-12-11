@@ -93,22 +93,29 @@ pub(crate) fn open(
         Err(Errno::ENOSYS) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let mut dir = root_reply.reference;
+    let mut dir = root_reply.0.reference;
     let mut children = 0usize;
-    for (index, name) in components.iter().enumerate() {
-        let child = match reply(
+    let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
+    let mut resolved: Vec<Vec<u8>> = Vec::new();
+    let mut expansions = 0usize;
+    loop {
+        let Some(name) = queue.first().cloned() else {
+            return Ok(None);
+        };
+        let final_leg = queue.len() == 1;
+        let (child, link) = match reply(
             &client,
             parent,
             root,
             &FsNode::Child {
                 dir_ref: dir,
-                need_link: false,
-                name,
+                need_link: true,
+                name: &name,
             },
         ) {
             Ok(reply) => reply,
             Err(Errno::ENOSYS) => return Ok(None),
-            Err(Errno::ENOENT) if flags.create() && index + 1 == components.len() => {
+            Err(Errno::ENOENT) if final_leg && flags.create() => {
                 return open_final(
                     &client,
                     parent,
@@ -118,7 +125,7 @@ pub(crate) fn open(
                     dir,
                     EXPECT_MISSING,
                     0,
-                    name,
+                    &name,
                     flags,
                     mode,
                     requires_dir,
@@ -127,12 +134,38 @@ pub(crate) fn open(
             }
             Err(error) => return Err(error),
         };
+        children += 1;
         if child.kind == u16::from(DT_LNK) {
-            // Symlink expansion belongs to the full pinned walker; keep the legacy resolver for
-            // this path instead of resolving the link a second time here.
-            return Ok(None);
+            expansions += 1;
+            if expansions > 32 || link.is_empty() {
+                return Err(Errno::ELOOP);
+            }
+            if link.starts_with(b"/") {
+                // Absolute targets can cross mounts; keep the legacy resolver for them.
+                return Ok(None);
+            }
+            let mut target = Vec::new();
+            for component in link.split(|byte| *byte == b'/') {
+                if component.is_empty() || component == b"." {
+                    continue;
+                }
+                if component == b".." {
+                    if resolved.pop().is_none() {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                target.push(component.to_vec());
+            }
+            let mut next = resolved.clone();
+            next.extend(target);
+            next.extend(queue.into_iter().skip(1));
+            queue = next;
+            resolved.clear();
+            dir = root_reply.0.reference;
+            continue;
         }
-        if index + 1 == components.len() {
+        if final_leg {
             return open_final(
                 &client,
                 parent,
@@ -142,20 +175,20 @@ pub(crate) fn open(
                 dir,
                 child.reference,
                 child.kind,
-                name,
+                &name,
                 flags,
                 mode,
                 requires_dir,
-                children + 1,
+                children,
             );
         }
         if child.kind != u16::from(DT_DIR) {
             return Err(Errno::ENOTDIR);
         }
+        resolved.push(name);
         dir = child.reference;
-        children += 1;
+        queue.remove(0);
     }
-    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)] // the final leg carries the resolved parent and flags
@@ -216,12 +249,18 @@ fn reply(
     parent: Handle,
     target: Handle,
     node: &FsNode<'_>,
-) -> Result<FsNodeReply, Errno> {
+) -> Result<(FsNodeReply, Vec<u8>), Errno> {
     let mut request = [0u8; 128];
     let length = node.encode(&mut request).map_err(|_| Errno::EINVAL)?;
-    let mut response = [0u8; 64];
+    let mut response = [0u8; 256];
     let (_, _) = client.fsnode_out(parent, target, &request[..length], &mut response)?;
-    FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)
+    let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
+    let length = usize::try_from(reply.length).unwrap_or(0);
+    let link = response
+        .get(36..36usize.saturating_add(length))
+        .unwrap_or(&[])
+        .to_vec();
+    Ok((reply, link))
 }
 
 /// Split a mount-relative suffix into one valid component per element.

@@ -40,6 +40,8 @@ pub const EXPECT_MISSING: u64 = u64::MAX;
 
 /// `FsNodeReply.flags` bit: the reply carries one OFD attachment after the typed header.
 pub const FSNODE_FLAG_OFD: u16 = 1;
+/// `FsNodeReply.flags` bit: the reply carries a symlink target after the typed header.
+pub const FSNODE_FLAG_LINK: u16 = 2;
 
 /// One provider node request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

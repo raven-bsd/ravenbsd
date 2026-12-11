@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R05 symlink fixture: a relative initfs link resolved by the pinned CHILD walker.
+
+[[initfs.files]]
+src = "profiles/vfsd-test.d/pinned-link.txt"
+path = "/pinned-link"
+mode = 0o120777

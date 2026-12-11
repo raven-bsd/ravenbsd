@@ -12,7 +12,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_proto_fs::{
-    DT_DIR, DT_REG, DirEntry, DirEntryHeader, Errno, EXPECT_MISSING, FsNodeReply, OpenFlags,
+    DT_DIR, DT_LNK, DT_REG, DirEntry, DirEntryHeader, Errno, EXPECT_MISSING, FsNodeReply, OpenFlags,
     S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
 };
 
@@ -140,7 +140,7 @@ impl Model {
             files.push(FileNode {
                 name: (*name).to_string(),
                 ino,
-                mode: entry.mode & 0o7777,
+                mode: entry.mode & (S_IFMT | 0o7777),
                 mtime: entry.mtime,
                 data_offset: entry.data_offset,
                 data_len: entry.data_len,
@@ -249,7 +249,7 @@ impl Model {
         }
     }
 
-    fn node_from_reference(reference: u64) -> Result<NodeRef, Errno> {
+    pub fn node_from_reference(reference: u64) -> Result<NodeRef, Errno> {
         let index = usize::try_from(reference >> 1).map_err(|_| Errno::EBADF)?;
         if reference & 1 == 0 {
             Ok(NodeRef::File(index))
@@ -261,8 +261,12 @@ impl Model {
     fn reply_for(&self, node: NodeRef) -> Result<FsNodeReply, Errno> {
         let kind = match node {
             NodeRef::File(index) => {
-                self.files.get(index).ok_or(Errno::EBADF)?;
-                DT_REG
+                let file = self.files.get(index).ok_or(Errno::EBADF)?;
+                match file.mode & S_IFMT {
+                    S_IFLNK => DT_LNK,
+                    S_IFDIR => DT_DIR,
+                    _ => DT_REG,
+                }
             }
             NodeRef::Dir(index) => {
                 self.dirs.get(index).ok_or(Errno::EBADF)?;
@@ -443,11 +447,12 @@ impl Model {
                 let file = self.files.get(index).ok_or(Errno::EBADF)?;
                 let size = file.data_len;
                 let mtime = i64::try_from(file.mtime).unwrap_or(0);
+                let link = file.mode & S_IFMT == S_IFLNK;
                 Ok(Stat {
                     ino: file.ino,
                     size,
-                    blocks: size.div_ceil(512),
-                    mode: S_IFREG | (file.mode & 0o7777),
+                    blocks: if link { 0 } else { size.div_ceil(512) },
+                    mode: (if link { S_IFLNK } else { S_IFREG }) | (file.mode & 0o7777),
                     nlink: 1,
                     mtime,
                     ctime: mtime,

@@ -156,6 +156,18 @@ mod program {
         }
         raven_rt::println!("vfsd: pinned-open ok");
 
+        // R05 symlink: the pinned CHILD reports the relative target and the walker restarts.
+        let linked = open(&client, "file:/pinned-link", READ)?;
+        let mut link_magic = [0u8; 4];
+        let link_len = client
+            .read(linked, 0, &mut link_magic)
+            .map_err(|error| alloc::format!("pinned link read: {}", error.description()))?;
+        let _ = client.close(linked);
+        if &link_magic[..link_len] != b"\x7fELF" {
+            return Err("pinned symlink did not resolve the ELF".to_string());
+        }
+        raven_rt::println!("vfsd: pinned-link ok");
+
         // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
         // last close.
         let leaser = open(&client, "file:/tmp/lease", WRITE | CREATE)?;
