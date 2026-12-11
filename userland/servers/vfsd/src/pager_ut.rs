@@ -115,3 +115,17 @@ fn truncating_the_backing_object_retires_only_that_identity() {
         "an unrelated backing object keeps its pager"
     );
 }
+
+
+#[test]
+fn read_only_ranges_are_shared_by_key_and_retired_by_inode() {
+    let mut cache = PageCache::new();
+    assert_eq!(cache.get(&key(43, 0)), None);
+    assert_eq!(cache.insert(key(43, 0), 7), None);
+    assert_eq!(cache.get(&key(43, 0)), Some(7));
+    assert_eq!(cache.get(&key(43, 4096)), None);
+    assert_eq!(cache.insert(key(44, 0), 8), None);
+    assert_eq!(cache.retire_ino(43), [7]);
+    assert_eq!(cache.get(&key(43, 0)), None);
+    assert_eq!(cache.get(&key(44, 0)), Some(8));
+}

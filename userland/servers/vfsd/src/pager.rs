@@ -56,6 +56,47 @@ pub(crate) struct PagerRegion {
     pub writable: bool,
 }
 
+/// Prefetched read-only mapping ranges.
+///
+/// A read-only file view is immutable for the lifetime of its mapping: a write to the file
+/// retires the cache entry, and a client write to a `MAP_PRIVATE` view is a kernel COW page,
+/// never a write to this object. Sharing the prefetched object removes the per-page pager round
+/// trip for every process that maps the same release library.
+#[derive(Default)]
+pub(crate) struct PageCache {
+    objects: BTreeMap<PagerKey, u32>,
+}
+
+impl PageCache {
+    /// An empty cache.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// The prefetched object for one range, if present.
+    pub(crate) fn get(&self, key: &PagerKey) -> Option<u32> {
+        self.objects.get(key).copied()
+    }
+
+    /// Install one prefetched object, returning any previous object for the same range.
+    pub(crate) fn insert(&mut self, key: PagerKey, object: u32) -> Option<u32> {
+        self.objects.insert(key, object)
+    }
+
+    /// Drop every range of one backing inode, returning the objects to close.
+    pub(crate) fn retire_ino(&mut self, ino: u64) -> Vec<u32> {
+        let keys: Vec<PagerKey> = self
+            .objects
+            .keys()
+            .filter(|key| key.ino == ino)
+            .copied()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| self.objects.remove(&key))
+            .collect()
+    }
+}
+
 /// Live pager regions, indexed by object handle and, for shared views, by backing identity.
 #[derive(Default)]
 pub(crate) struct PagerTable {

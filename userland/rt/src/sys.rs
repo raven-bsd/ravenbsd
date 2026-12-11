@@ -1041,6 +1041,12 @@ pub fn thread_exit(code: i32) -> ! {
     }
 }
 
+/// Create an anonymous memory object.
+pub fn memobj_create(len: usize) -> Result<Handle, Errno> {
+    // SAFETY: MEMOBJ_CREATE takes scalar arguments only; zero flags request a plain object.
+    handle_from_ret(unsafe { syscall2(Syscall::MEMOBJ_CREATE as usize, len, 0) })
+}
+
 /// Create a pager-backed memory object; the caller becomes its pager.
 pub fn memobj_create_pager(len: usize) -> Result<Handle, Errno> {
     // SAFETY: MEMOBJ_CREATE takes scalar arguments only.
