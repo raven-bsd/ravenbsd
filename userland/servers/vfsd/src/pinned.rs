@@ -401,6 +401,104 @@ fn open_final(
     }))
 }
 
+/// Resolve a simple absolute path to its pinned parent and send one typed `PATH_FINAL`.
+///
+/// The nested request is the original `CallRequest` bytes; the provider must execute it against
+/// the resolved parent/name, never by resolving the nested path again. Returns the nested
+/// response bytes in `response`; `None` means the provider has no `PATH_FINAL`/the path needs the
+/// legacy resolver.
+pub(crate) fn path_final(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    path: &[u8],
+    request: &[u8],
+    response: &mut [u8],
+) -> Result<Option<usize>, Errno> {
+    let (mount, suffix) = mount_suffix(table, path)?;
+    if suffix.is_empty() {
+        return Ok(None);
+    }
+    let Some(components) = components(&suffix, false) else {
+        return Ok(None);
+    };
+    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let client = Client::new();
+    let (root, control) = match roots.get(&mount) {
+        Some(entry) => (entry.root, entry.control),
+        None => {
+            let root = client.open(&scheme, READ)?;
+            let (control, _) = match client.mount_ctl_create(root) {
+                Ok(control) => control,
+                Err(error) => {
+                    let _ = client.close(root);
+                    return Err(error);
+                }
+            };
+            roots.insert(mount, ProviderRoot { root, control });
+            (root, control)
+        }
+    };
+    client.bind_ofd(parent, control, root, 0)?;
+    let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+        Ok(reply) => reply,
+        Err(Errno::ENOSYS) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut dir = root_reply.reference;
+    for (index, name) in components.iter().enumerate() {
+        let (child, _) = match reply(
+            &client,
+            parent,
+            root,
+            &FsNode::Child {
+                dir_ref: dir,
+                need_link: false,
+                name,
+            },
+        ) {
+            Ok(reply) => reply,
+            Err(Errno::ENOSYS) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if child.kind == u16::from(DT_LNK) {
+            return Ok(None);
+        }
+        if index + 1 == components.len() {
+            let record = FsNode::PathFinal {
+                parent: dir,
+                expected: child.reference,
+                second: EXPECT_MISSING,
+                name,
+                request,
+            };
+            let mut encoded = [0u8; 4096];
+            let length = record.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+            let mut node_response = [0u8; 512];
+            let total = match client.fsnode(parent, root, &encoded[..length], &mut node_response) {
+                Ok(total) => total,
+                Err(Errno::ENOSYS) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if total < 36 {
+                return Err(Errno::EPROTO);
+            }
+            let header = FsNodeReply::decode(&node_response[..36]).map_err(|_| Errno::EPROTO)?;
+            let nested = usize::try_from(header.length).map_err(|_| Errno::EPROTO)?;
+            if 36 + nested > total || nested > response.len() {
+                return Err(Errno::E2BIG);
+            }
+            response[..nested].copy_from_slice(&node_response[36..36 + nested]);
+            return Ok(Some(nested));
+        }
+        if child.kind != u16::from(DT_DIR) {
+            return Err(Errno::ENOTDIR);
+        }
+        dir = child.reference;
+    }
+    Ok(None)
+}
+
 fn reply(
     client: &Client,
     parent: Handle,

@@ -1860,6 +1860,30 @@ fn copy_read(
                     Ok(proxy_call(&Client::new(), target, &decoded, response)?)
                 }
                 Call::Statvfs => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
+                Call::Lstat { path } => {
+                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    if let Some(handle) = request_handle
+                        && let Some(written) = crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                        )?
+                    {
+                        println!("vfsd: path-final path_len={}", resolved.len());
+                        return Ok(written);
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
                 Call::Link { path, target } => {
                     let path = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
@@ -1894,8 +1918,7 @@ fn copy_read(
                 | Call::Lchown { .. }
                 | Call::Mkfifo { .. }
                 | Call::Mknod { .. }
-                | Call::Utimens { .. }
-                | Call::Lstat { .. } => Ok(self.forward_one(
+                | Call::Utimens { .. } => Ok(self.forward_one(
                     decoded.call,
                     &base,
                     root.as_bytes(),
