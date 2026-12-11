@@ -23,7 +23,7 @@ use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
 use raven_proto_fs::{
     Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, FsNode, FsNodeReply, O_CREAT,
-    O_RDONLY, O_WRONLY, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO,
+    O_RDONLY, O_WRONLY, OP_FORWARD, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO,
     S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
 };
 use raven_rt::entry;
@@ -158,6 +158,11 @@ impl Handler for NodeForwarder {
             self.target = Some(self.client.open("initfs:/", READ_ONLY)?);
         }
         let target = self.target.expect("target opened above");
+        // Negative check: a provider file handle is not a live parent request.
+        let mut probe = [0u8; 64];
+        if self.client.fsnode(target, target, request, &mut probe) != Err(Errno::EINVAL) {
+            return Err(Errno::EPROTO.into());
+        }
         let written = self.client.fsnode(ctx.request, target, request, response)?;
         Ok(CallReply::new(written))
     }
@@ -200,6 +205,34 @@ fn fsnode_forward() -> Result<(), String> {
     let node = client
         .open("fsnode:/", READ_ONLY)
         .map_err(|error| format!("fsnode open: {}", error.description()))?;
+
+    // Negative check: only an `FsNode` child operation is admitted.
+    let mut probe = [0u8; 8];
+    let bogus = PathCtl::Forward {
+        parent_request: node.0,
+        target: node.0,
+        operation: 99,
+        flags: 0,
+        len: 1,
+        input: probe.as_ptr() as u64,
+        out_len: 8,
+        output: probe.as_mut_ptr() as u64,
+    };
+    let mut record = [0u8; 64];
+    let length = bogus
+        .encode(&mut record)
+        .map_err(|_| "fsnode opcode encode".to_string())?;
+    let result = unsafe {
+        raven_rt::sys::syscall3(
+            VFS_PATH_CTL,
+            OP_FORWARD as usize,
+            record.as_ptr() as usize,
+            length,
+        )
+    };
+    if result != -(Errno::ENOSYS.0 as isize) {
+        return Err(format!("fsnode opcode accepted: {result}"));
+    }
 
     let root = send_node(&client, node, &FsNode::Root { flags: 0 })?;
     if root.kind != u16::from(DT_DIR) {
