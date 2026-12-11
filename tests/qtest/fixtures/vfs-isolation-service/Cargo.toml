@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-vfs-isolation-service"
+version = "0.1.0"
+description = "VF08 provider-lane isolation fixture: a controlled blocking provider beside initfs and ramfs."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[lib]
+name = "raven_vfs_isolation_service"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raven-vfs-iso-init"
+path = "src/bin/init.rs"
+
+[[bin]]
+name = "raven-vfs-iso-slow"
+path = "src/bin/slow.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc"] }
+raven-scheme = { path = "../../../../crates/raven-scheme" }
+raven-spawn = { path = "../../../../crates/raven-spawn", default-features = false }
