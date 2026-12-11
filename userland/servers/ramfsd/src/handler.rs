@@ -626,7 +626,6 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                     }
                     (ino, self.fs.stat(ino)?)
                 };
-                let _ = (second, second_parent, second_name);
                 let now = self.clock();
                 let mut kind = dt(stat.mode);
                 let mut reference = ino;
@@ -798,6 +797,132 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         } else {
                             CallResponse::Status(-i32::from(Errno::EACCES.0))
                         }
+                    }
+                    Call::Chmod { mode, .. } => {
+                        if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {
+                            return Err(Errno::EPERM.into());
+                        }
+                        self.fs.chmod_at(
+                            parent,
+                            name,
+                            u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?,
+                            now,
+                        )?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Chown { uid, gid, .. } | Call::Lchown { uid, gid, .. } => {
+                        check_chown(&ctx.credentials, &stat, uid, gid)?;
+                        let follow = matches!(decoded.call, Call::Chown { .. });
+                        self.fs
+                            .chown_at(parent, name, uid, gid, follow, now)?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Utimens {
+                        atime,
+                        mtime,
+                        follow,
+                        ..
+                    } => {
+                        let explicit =
+                            matches!(atime, SetTime::Set(_)) || matches!(mtime, SetTime::Set(_));
+                        check_utimens(&ctx.credentials, &stat, explicit)?;
+                        let atime = match atime {
+                            SetTime::Set(seconds) => Some(seconds),
+                            SetTime::Now => Some(now),
+                            SetTime::Omit => None,
+                        };
+                        let mtime = match mtime {
+                            SetTime::Set(seconds) => Some(seconds),
+                            SetTime::Now => Some(now),
+                            SetTime::Omit => None,
+                        };
+                        self.fs
+                            .utimens_at(parent, name, atime, mtime, follow, now)?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Rename { .. } => {
+                        if second_parent == 0 || second_name.is_empty() {
+                            return Err(Errno::ENOSYS.into());
+                        }
+                        if root != 0 && !self.under_root(root, second_parent)? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let to_name =
+                            core::str::from_utf8(second_name).map_err(|_| Errno::EINVAL)?;
+                        let dest = self.fs.lookup_no_follow_at_checked(
+                            second_parent,
+                            to_name,
+                            &ctx.credentials,
+                        );
+                        let dest_ino = match dest {
+                            Ok(dest_ino) => {
+                                if second == EXPECT_MISSING || second != dest_ino {
+                                    return Err(Errno::ESTALE.into());
+                                }
+                                Some(dest_ino)
+                            }
+                            Err(Errno::ENOENT) if second == EXPECT_MISSING => None,
+                            Err(Errno::ENOENT) => return Err(Errno::ESTALE.into()),
+                            Err(error) => return Err(error.into()),
+                        };
+                        let source_parent_stat = self.fs.stat(parent)?;
+                        let dest_parent_stat = self.fs.stat(second_parent)?;
+                        for parent_stat in [&source_parent_stat, &dest_parent_stat] {
+                            if !ctx.credentials.permitted(
+                                (parent_stat.mode & 0o7777) as u16,
+                                parent_stat.uid,
+                                parent_stat.gid,
+                                ACCESS_WRITE | ACCESS_EXEC,
+                            ) {
+                                return Err(Errno::EACCES.into());
+                            }
+                        }
+                        if !ctx.credentials.sticky_delete_allowed(
+                            (source_parent_stat.mode & 0o7777) as u16,
+                            stat.uid,
+                        ) {
+                            return Err(Errno::EPERM.into());
+                        }
+                        if let Some(dest_ino) = dest_ino {
+                            let dest_stat = self.fs.stat(dest_ino)?;
+                            if !ctx.credentials.sticky_delete_allowed(
+                                (dest_parent_stat.mode & 0o7777) as u16,
+                                dest_stat.uid,
+                            ) {
+                                return Err(Errno::EPERM.into());
+                            }
+                        }
+                        self.fs.rename_between(parent, name, second_parent, to_name, now)?;
+                        self.bump_dir(parent);
+                        self.bump_dir(second_parent);
+                        CallResponse::Status(0)
+                    }
+                    Call::Link { .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if second == EXPECT_MISSING {
+                            return Err(Errno::EINVAL.into());
+                        }
+                        if root != 0 && !self.under_root(root, second)? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let target_stat = self.fs.stat(second)?;
+                        if target_stat.mode & S_IFMT == S_IFDIR {
+                            return Err(Errno::EPERM.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        self.fs.link_ino(parent, name, second, now)?;
+                        self.bump_dir(parent);
+                        kind = dt(target_stat.mode);
+                        reference = second;
+                        CallResponse::Status(0)
                     }
                     _ => return Err(Errno::ENOSYS.into()),
                 };

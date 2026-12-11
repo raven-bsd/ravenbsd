@@ -78,10 +78,26 @@ fn register(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno>
 }
 
 fn open(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
-    let path = router::user_string(frame.rdi, frame.rsi, PATH_MAX)?;
-    let (scheme, suffix) = model::split_path(&path).map_err(|_| Errno::EINVAL)?;
     let flags = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
     let mode = u32::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    // A restricted process opens through the pinned root anchor so the broker resolves the
+    // byte suffix against the chroot directory, not a stored root string.
+    if crate::process::anchors::get(caller.id).root.is_some() {
+        let length = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+        if length == 0 || length > PATH_MAX {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        return crate::syscall::path_ctl::open_at(
+            caller,
+            Handle::NONE.0,
+            flags,
+            mode,
+            u32::try_from(length).map_err(|_| Errno::EINVAL)?,
+            frame.rdi,
+        );
+    }
+    let path = router::user_string(frame.rdi, frame.rsi, PATH_MAX)?;
+    let (scheme, suffix) = model::split_path(&path).map_err(|_| Errno::EINVAL)?;
     // A per-process root only affects the file namespace. Lexical `.`/`..` resolution clamps at
     // the root before the request leaves the process boundary; symlink resolution remains a
     // vfsd responsibility (K224).

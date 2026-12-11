@@ -678,6 +678,19 @@ mod program {
             mode: 0o755,
             path: b"/new",
         })?;
+        call_root(Call::Rename {
+            from: b"/new",
+            to: b"/renamed",
+        })?;
+        call_root(Call::Link {
+            path: b"/hard",
+            target: b"/inside",
+        })?;
+        let hard = fs::stat("file:/hard")
+            .map_err(|error| format!("jail hard stat: {}", error.description()))?;
+        if hard.nlink != 2 {
+            return Err(format!("jail hard nlink {}", hard.nlink));
+        }
         call_root(Call::Symlink {
             path: b"/link",
             target: b"inside",

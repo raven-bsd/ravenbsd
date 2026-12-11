@@ -266,19 +266,69 @@ fn restricted_root() -> Result<(), String> {
     }
     // A provider without PATH_FINAL cannot serve a restricted-root path CALL; the broker must
     // refuse instead of falling back to the string-confined legacy call.
-    // ramfs has no pinned metadata form yet, so a path chmod stays refused.
-    let chmod = call_status_code(Call::Chmod {
+    // Raw OPEN under the chroot goes through the pinned root too.
+    let raw = client
+        .open("file:/in/file", READ_ONLY)
+        .map_err(|error| format!("jail raw open: {}", error.description()))?;
+    let mut raw_data = [0u8; 16];
+    let raw_read = client
+        .read(raw, 0, &mut raw_data)
+        .map_err(|error| format!("jail raw read: {}", error.description()))?;
+    let _ = client.close(raw);
+    if &raw_data[..raw_read] != b"inside" {
+        return Err("jail raw read bytes".to_string());
+    }
+    if client.open("file:/outside", READ_ONLY) != Err(Errno::ENOENT) {
+        return Err("jail raw absolute escape was not ENOENT".to_string());
+    }
+    if client.open("file:/../outside", READ_ONLY) != Err(Errno::ENOENT) {
+        return Err("jail raw dotdot escape was not ENOENT".to_string());
+    }
+
+    // The pinned metadata form is provider-checked.
+    call_status(Call::Chmod {
         mode: 0o600,
         path: b"/in/file",
     })?;
-    if chmod != -i32::from(Errno::EACCES.0) {
-        return Err(format!("jail chmod status {chmod}"));
+    call_status(Call::Chown {
+        uid: 0,
+        gid: 0,
+        path: b"/in/file",
+    })?;
+    call_status(Call::Utimens {
+        path: b"/in/file",
+        atime: SetTime::Set(123),
+        mtime: SetTime::Set(456),
+        follow: true,
+    })?;
+    let stat = fs::stat("file:/in/file")
+        .map_err(|error| format!("jail metadata stat: {}", error.description()))?;
+    if stat.mode & 0o777 != 0o600 || (stat.atime, stat.mtime) != (123, 456) {
+        return Err(format!(
+            "jail metadata mode={:o} atime={} mtime={}",
+            stat.mode & 0o777,
+            stat.atime,
+            stat.mtime
+        ));
     }
     // The pinned forms of mkdir/symlink/readlink/access are provider-checked.
     call_status(Call::Mkdir {
         mode: 0o755,
         path: b"/new",
     })?;
+    call_status(Call::Rename {
+        from: b"/new",
+        to: b"/renamed",
+    })?;
+    call_status(Call::Link {
+        path: b"/hard",
+        target: b"/in/file",
+    })?;
+    let hard = fs::stat("file:/hard")
+        .map_err(|error| format!("jail hard stat: {}", error.description()))?;
+    if hard.nlink != 2 {
+        return Err(format!("jail hard nlink {}", hard.nlink));
+    }
     call_status(Call::Symlink {
         path: b"/link",
         target: b"in/file",
@@ -289,7 +339,7 @@ fn restricted_root() -> Result<(), String> {
     }
     call_status(Call::Access {
         mode: 4,
-        path: b"/new",
+        path: b"/renamed",
     })?;
     let access = call_status_code(Call::Access {
         mode: 1,
@@ -299,7 +349,7 @@ fn restricted_root() -> Result<(), String> {
         return Err(format!("jail access status {access}"));
     }
     let new_dir = client
-        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/new")
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/renamed")
         .map_err(|error| format!("jail new open: {}", error.description()))?;
     let stat = client
         .fstat(new_dir)

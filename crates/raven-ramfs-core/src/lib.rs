@@ -677,12 +677,24 @@ impl Ramfs {
     ) -> Result<Option<u64>, Errno> {
         let (source_parent, source_name) = self.parent_and_name(base, from)?;
         let (dest_parent, dest_name) = self.parent_and_name(base, to)?;
+        self.rename_between(source_parent, &source_name, dest_parent, &dest_name, now)
+    }
+
+    /// Rename one entry between two pinned parents.
+    pub fn rename_between(
+        &mut self,
+        source_parent: u64,
+        source_name: &str,
+        dest_parent: u64,
+        dest_name: &str,
+        now: i64,
+    ) -> Result<Option<u64>, Errno> {
         let source_ino = {
             let node = self.nodes.get(&source_parent).ok_or(Errno::EBADF)?;
             let NodeKind::Dir(entries) = &node.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            *entries.get(&source_name).ok_or(Errno::ENOENT)?
+            *entries.get(source_name).ok_or(Errno::ENOENT)?
         };
         if source_ino == ROOT_INO {
             return Err(Errno::EINVAL);
@@ -702,7 +714,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &node.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            entries.get(&dest_name).copied()
+            entries.get(dest_name).copied()
         };
         if dest_ino == Some(source_ino) {
             return Ok(None);
@@ -739,7 +751,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &mut node.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            entries.remove(&source_name);
+            entries.remove(source_name);
             node.mtime = now;
             node.ctime = now;
             if source_is_dir {
@@ -751,7 +763,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &mut node.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            entries.insert(dest_name, source_ino);
+            entries.insert(dest_name.to_string(), source_ino);
             node.mtime = now;
             node.ctime = now;
             if source_is_dir {
@@ -862,6 +874,17 @@ impl Ramfs {
     pub fn link_at(&mut self, base: u64, path: &str, target: &str, now: i64) -> Result<(), Errno> {
         let (parent_ino, name) = self.parent_and_name(base, path)?;
         let target_ino = self.resolve(base, target, false, None)?;
+        self.link_ino(parent_ino, &name, target_ino, now)
+    }
+
+    /// Create a hard link to the pinned `target_ino` under `parent_ino`.
+    pub fn link_ino(
+        &mut self,
+        parent_ino: u64,
+        name: &str,
+        target_ino: u64,
+        now: i64,
+    ) -> Result<(), Errno> {
         if matches!(
             self.nodes.get(&target_ino).ok_or(Errno::EBADF)?.kind,
             NodeKind::Dir(_)
@@ -873,7 +896,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &parent.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            if entries.contains_key(&name) {
+            if entries.contains_key(name) {
                 return Err(Errno::EEXIST);
             }
         }
@@ -892,7 +915,7 @@ impl Ramfs {
             }
             return Err(Errno::ENOTDIR);
         };
-        entries.insert(name, target_ino);
+        entries.insert(name.to_string(), target_ino);
         parent.mtime = now;
         parent.ctime = now;
         Ok(())
