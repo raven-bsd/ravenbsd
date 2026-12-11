@@ -215,6 +215,7 @@ pub fn errno(error: UfsError) -> Errno {
         UfsError::NoSpace => Errno::ENOSPC,
         UfsError::Invalid => Errno::EINVAL,
         UfsError::Io
+        | UfsError::PostCommit
         | UfsError::BadSuperblock(_)
         | UfsError::Unsupported(_)
         | UfsError::Corrupt(_) => Errno::EIO,
