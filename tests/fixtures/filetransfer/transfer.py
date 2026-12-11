@@ -205,6 +205,13 @@ def wait_shell(serial, timeout=240):
 
 def prove(serial, port, known_hosts, env, work, out):
     results = {}
+    shell_check = ssh_command(
+        port, known_hosts,
+        "/bin/sh -c 'echo S870-SH-OK'; echo S870-SH-EXIT-$?",
+        out / "sh-check.log", env,
+    )
+    if "S870-SH-OK" not in shell_check or "S870-SH-EXIT-0" not in shell_check:
+        raise ProofFailure(f"/bin/sh -c failed: {shell_check[-200:]}")
     fixture = work / "s870-fixture.txt"
     write_text(fixture, FIXTURE_TEXT)
     fixture_sha = sha256(fixture)
