@@ -868,6 +868,7 @@ fn path_final_lstat_uses_the_pinned_parent_and_expected_binding() {
             expected: u64::from(FILE),
             second: EXPECT_MISSING,
             second_parent: 0,
+            root: 0,
             name: b"file",
             second_name: b"",
             request: &encoded[..request_len],
@@ -899,6 +900,7 @@ fn path_final_unlink_and_rmdir_use_the_pinned_binding() {
             expected: u64::from(FILE),
             second: EXPECT_MISSING,
             second_parent: 0,
+            root: 0,
             name: b"file",
             second_name: b"",
             request: &encoded[..length],
@@ -921,6 +923,7 @@ fn path_final_unlink_and_rmdir_use_the_pinned_binding() {
             expected: u64::from(DIR),
             second: EXPECT_MISSING,
             second_parent: 0,
+            root: 0,
             name: b"dir",
             second_name: b"",
             request: &encoded[..length],
@@ -939,6 +942,7 @@ fn path_final_status(
     call: Call<'_>,
     expected: u64,
     name: &[u8],
+    root: u64,
     ctx: Ctx,
 ) -> Result<i32, Errno> {
     let request = CallRequest::new(call);
@@ -950,6 +954,7 @@ fn path_final_status(
         expected,
         second: EXPECT_MISSING,
         second_parent: 0,
+        root,
         name,
         second_name: b"",
         request: &encoded[..length],
@@ -981,6 +986,7 @@ fn path_final_metadata_checks_owner_authority() {
             },
             u64::from(FILE),
             b"file",
+            0,
             owner,
         ),
         Ok(0)
@@ -997,6 +1003,7 @@ fn path_final_metadata_checks_owner_authority() {
             },
             u64::from(FILE),
             b"file",
+            0,
             owner,
         ),
         Ok(0)
@@ -1014,6 +1021,7 @@ fn path_final_metadata_checks_owner_authority() {
             },
             u64::from(FILE),
             b"file",
+            0,
             owner,
         ),
         Ok(0)
@@ -1033,6 +1041,7 @@ fn path_final_metadata_checks_owner_authority() {
             },
             u64::from(FILE),
             b"file",
+            0,
             other,
         ),
         Err(Errno::EPERM)
@@ -1088,6 +1097,7 @@ fn path_final_pair_status(
         expected,
         second,
         second_parent,
+        root: 0,
         name,
         second_name,
         request: &encoded[..length],
@@ -1186,4 +1196,27 @@ fn path_final_rename_and_link_use_pinned_operands() {
         Err(Errno::ESTALE)
     );
     assert_eq!(handler.fs.renames.len(), 1);
+}
+
+#[test]
+fn path_final_refuses_a_node_outside_the_restricted_root() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.mint = fake_mint;
+    // DIR is a sibling of FILE (both have ROOT as parent); claiming DIR is the root must refuse
+    // a chmod of FILE before any mutation.
+    assert_eq!(
+        path_final_status(
+            &mut handler,
+            Call::Chmod {
+                mode: 0o600,
+                path: b"file",
+            },
+            u64::from(FILE),
+            b"file",
+            u64::from(DIR),
+            ctx(),
+        ),
+        Err(Errno::EACCES)
+    );
+    assert!(handler.fs.chmods.is_empty());
 }

@@ -66,6 +66,7 @@ mod program {
         persistence()?;
         refusal()?;
         journal()?;
+        restricted_root()?;
         Ok(())
     }
 
@@ -637,6 +638,45 @@ mod program {
         }
         raven_rt::println!("fsd-ufs-rw: probe journal mount ok");
         fs::umount("/ufs").map_err(|error| format!("journal umount: {}", error.description()))?;
+        Ok(())
+    }
+
+    /// R05 restricted root: a pinned path CALL (chmod) is confined by provider ancestry, an
+    /// outside path is ENOENT, and an operation without a pinned provider form is refused.
+    fn restricted_root() -> Result<(), String> {
+        fs::mount("/ufs", "ufs:")
+            .map_err(|error| format!("jail mount: {}", error.description()))?;
+        match fs::mkdir("/ufs/jail", 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("jail mkdir: {}", error.description())),
+        }
+        let mut file = fs::open("file:/ufs/jail/inside", O_RDWR | O_CREAT)
+            .map_err(|error| format!("jail create: {}", error.description()))?;
+        file.write(b"jail-data")
+            .map_err(|error| format!("jail write: {}", error.description()))?;
+        file.close()
+            .map_err(|error| format!("jail close: {}", error.description()))?;
+
+        raven_rt::proc::chroot("/ufs/jail")
+            .map_err(|error| format!("jail chroot: {}", error.description()))?;
+        call_root(Call::Chmod {
+            mode: 0o600,
+            path: b"/inside",
+        })?;
+        let stat = fs::stat("file:/inside")
+            .map_err(|error| format!("jail stat: {}", error.description()))?;
+        if stat.mode & 0o777 != 0o600 {
+            return Err(format!("jail chmod mode={:o}", stat.mode & 0o777));
+        }
+        match fs::stat("file:/outside") {
+            Err(Errno::ENOENT) => {}
+            other => return Err(format!("jail escape was not ENOENT: {other:?}")),
+        }
+        match fs::mkdir("/new", 0o755) {
+            Err(Errno::EACCES) => {}
+            other => return Err(format!("jail mkdir was not EACCES: {other:?}")),
+        }
+        raven_rt::println!("fsd-ufs-rw: probe restricted-root ok");
         Ok(())
     }
 

@@ -91,6 +91,8 @@ pub enum FsNode<'a> {
         second: u64,
         /// Rename destination parent reference, or `0` when there is no second name.
         second_parent: u64,
+        /// Provider reference of the restricted root, or `0` when unrooted.
+        root: u64,
         /// Final component name of the first operand.
         name: &'a [u8],
         /// Final component name of the rename destination; empty otherwise.
@@ -167,6 +169,7 @@ impl<'a> FsNode<'a> {
                 expected,
                 second,
                 second_parent,
+                root,
                 name,
                 second_name,
                 request,
@@ -175,6 +178,7 @@ impl<'a> FsNode<'a> {
                 body.put_u64(*expected)?;
                 body.put_u64(*second)?;
                 body.put_u64(*second_parent)?;
+                body.put_u64(*root)?;
                 put_name(&mut body, name)?;
                 if *second_parent != 0 {
                     put_name(&mut body, second_name)?;
@@ -271,6 +275,7 @@ impl<'a> FsNode<'a> {
                 let expected = reader.get_u64()?;
                 let second = reader.get_u64()?;
                 let second_parent = reader.get_u64()?;
+                let root = reader.get_u64()?;
                 let name = get_name(&mut reader)?;
                 let second_name = if second_parent != 0 {
                     get_name(&mut reader)?
@@ -282,6 +287,7 @@ impl<'a> FsNode<'a> {
                     expected,
                     second,
                     second_parent,
+                    root,
                     name,
                     second_name,
                     request: get_bytes(&mut reader)?,

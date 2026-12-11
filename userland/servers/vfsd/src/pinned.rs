@@ -659,6 +659,7 @@ pub(crate) fn path_final(
     path: &[u8],
     request: &[u8],
     response: &mut [u8],
+    root_ref: u64,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
     let Some(first) = resolve_target(&client, parent, table, roots, path, false)? else {
@@ -669,6 +670,7 @@ pub(crate) fn path_final(
         expected: first.reference,
         second: EXPECT_MISSING,
         second_parent: 0,
+        root: root_ref,
         name: &first.name,
         second_name: b"",
         request,
@@ -692,6 +694,7 @@ pub(crate) fn path_final_pair(
     request: &[u8],
     response: &mut [u8],
     second_is_target: bool,
+    root_ref: u64,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
     let Some(first) = resolve_target(
@@ -725,6 +728,7 @@ pub(crate) fn path_final_pair(
             expected: first.reference,
             second: second.reference,
             second_parent: 0,
+            root: root_ref,
             name: &first.name,
             second_name: b"",
             request,
@@ -735,6 +739,7 @@ pub(crate) fn path_final_pair(
             expected: first.reference,
             second: second.reference,
             second_parent: second.parent,
+            root: root_ref,
             name: &first.name,
             second_name: &second.name,
             request,

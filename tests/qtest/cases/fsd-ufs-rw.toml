@@ -109,6 +109,9 @@ regex = '^fsd-ufs: mode=rw journal=active$'
 regex = '^fsd-ufs-rw: probe journal mount ok$'
 
 [[expect]]
+regex = '^fsd-ufs-rw: probe restricted-root ok$'
+
+[[expect]]
 regex = '^fsd-ufs-rw: probe ok$'
 
 [[expect]]

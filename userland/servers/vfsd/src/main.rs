@@ -206,6 +206,40 @@ mod program {
             if base_mount != root_mount {
                 return Err(Errno::EXDEV.into());
             }
+            let relative = path.strip_prefix(b"/").unwrap_or(path);
+            if relative.is_empty() || relative == b"." || relative == b"./" {
+                // Opening the restricted root itself: duplicate the already-open provider OFD
+                // into a fresh description instead of walking to a parent/name pair.
+                if self.opens.len() >= MAX_OPEN_FILES {
+                    return Err(Errno::EMFILE.into());
+                }
+                let target = self
+                    .opens
+                    .get(ctx.root_proxy)
+                    .ok_or(Errno::EBADF)?
+                    .file
+                    .target;
+                let dup = raven_rt::handle_dup(target, Rights::READ)?;
+                let text = String::from_utf8_lossy(&root_path).to_string();
+                let id = self.opens.insert(
+                    Proxy {
+                        target: dup,
+                        mount: root_mount,
+                        path: text.clone(),
+                        path_bytes: root_path.clone(),
+                        node_ref: Some(root_ref),
+                        root_listing: false,
+                        root: text,
+                        merged: None,
+                        snapshot_len: 0,
+                        mounts: Vec::new(),
+                    },
+                    flags,
+                )?;
+                self.table.acquire_lease(root_mount);
+                println!("vfsd: pinned-root-open path_len={}", root_path.len());
+                return Ok(Opened::File(id));
+            }
             let requires_dir = path.ends_with(b"/") || flags.directory();
             let Some(open) = crate::pinned::open_under(
                 &self.table,
@@ -1830,6 +1864,17 @@ fn copy_read(
             }
         }
 
+        /// Provider reference of the restricted root, or `0` for an unrooted process.
+        fn path_root(&self, root_proxy: u64) -> Result<u64, Errno> {
+            if root_proxy == 0 {
+                return Ok(0);
+            }
+            self.opens
+                .get(root_proxy)
+                .and_then(|entry| entry.file.node_ref)
+                .ok_or(Errno::EACCES)
+        }
+
         fn call_checked(
             &mut self,
             file: u64,
@@ -1848,6 +1893,22 @@ fn copy_read(
                 )
             };
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+            if root_proxy != 0
+                && matches!(
+                    decoded.call,
+                    Call::Mkdir { .. }
+                        | Call::Symlink { .. }
+                        | Call::Readlink { .. }
+                        | Call::Mkfifo { .. }
+                        | Call::Mknod { .. }
+                        | Call::Access { .. }
+                )
+            {
+                // These path operations still use the legacy provider call, which would be
+                // confined only by the opener's stored root string. Refuse them while rooted
+                // instead of allowing an unpinned mutation or lookup.
+                return status(response, Err(Errno::EACCES));
+            }
             match decoded.call {
                 Call::Mount { path, scheme } => {
                     if !creds.is_root() {
@@ -1969,18 +2030,26 @@ fn copy_read(
                 Call::Statvfs => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
                 Call::Lstat { path } => {
                     let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
-                    if let Some(handle) = request_handle
-                        && let Some(written) = crate::pinned::path_final(
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
                             &self.table,
                             &mut self.pinned_roots,
                             handle,
                             &resolved,
                             request,
                             response,
-                        )?
-                    {
-                        println!("vfsd: path-final path_len={}", resolved.len());
-                        return Ok(written);
+                            path_root,
+                        )? {
+                            Some(written) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            None if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            None => {}
+                        }
                     }
                     Ok(self.forward_one(
                         decoded.call,
@@ -1995,6 +2064,7 @@ fn copy_read(
                     let path = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
                     let target = self.call_path(root.as_bytes(), &base, target, true, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final_pair(
                             &self.table,
@@ -2005,10 +2075,14 @@ fn copy_read(
                             request,
                             response,
                             true,
+                            path_root,
                         ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", path.len());
                                 return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
                             }
                             Ok(None) => {}
                             Err(error) => return Err(error.into()),
@@ -2019,6 +2093,7 @@ fn copy_read(
                 Call::Rename { from, to } => {
                     let from = self.call_path(root.as_bytes(), &base, from, false, creds)?;
                     let to = self.call_path(root.as_bytes(), &base, to, false, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final_pair(
                             &self.table,
@@ -2029,10 +2104,14 @@ fn copy_read(
                             request,
                             response,
                             false,
+                            path_root,
                         ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", from.len());
                                 return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
                             }
                             Ok(None) => {}
                             Err(error) => return Err(error.into()),
@@ -2055,6 +2134,7 @@ fn copy_read(
                 }
                 Call::Unlink { path } | Call::Rmdir { path } => {
                     let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final(
                             &self.table,
@@ -2063,10 +2143,14 @@ fn copy_read(
                             &resolved,
                             request,
                             response,
+                            path_root,
                         ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
                             }
                             Ok(None) => {}
                             Err(error) => return Err(error.into()),
@@ -2091,6 +2175,7 @@ fn copy_read(
                         _ => true,
                     };
                     let resolved = self.call_path(root.as_bytes(), &base, path, follow, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final(
                             &self.table,
@@ -2099,10 +2184,14 @@ fn copy_read(
                             &resolved,
                             request,
                             response,
+                            path_root,
                         ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
                             }
                             Ok(None) => {}
                             Err(error) => return Err(error.into()),

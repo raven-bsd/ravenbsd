@@ -49,6 +49,22 @@ pub trait FileSystem {
         Err(Errno::ENOSYS)
     }
 
+    /// Whether `node` descends from `root` in the provider's parent chain.
+    fn under_root(&mut self, root: u32, node: u32) -> Result<bool, Errno> {
+        let mut current = node;
+        for _ in 0..4096 {
+            if current == root {
+                return Ok(true);
+            }
+            let parent = self.parent_of(current)?;
+            if parent == current {
+                return Ok(false);
+            }
+            current = parent;
+        }
+        Err(Errno::ELOOP)
+    }
+
     /// Set the mode of an already-resolved inode.
     fn chmod_ino(&mut self, ino: u32, mode: u16) -> Result<(), Errno> {
         let _ = (ino, mode);
@@ -712,11 +728,16 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 expected,
                 second,
                 second_parent,
+                root,
                 name,
                 second_name,
                 request,
             } => {
                 let parent = u32::try_from(parent).map_err(|_| Errno::EBADF)?;
+                let root_ref = u32::try_from(root).map_err(|_| Errno::EBADF)?;
+                if root != 0 && !self.fs.under_root(root_ref, parent)? {
+                    return Err(Errno::EACCES.into());
+                }
                 let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
                 // A link's first operand is the new name and is expected to be absent; every
                 // other PATH_FINAL operation pins an existing final entry.
@@ -741,6 +762,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         }
                         let to_parent =
                             u32::try_from(second_parent).map_err(|_| Errno::EBADF)?;
+                        if root != 0 && !self.fs.under_root(root_ref, to_parent)? {
+                            return Err(Errno::EACCES.into());
+                        }
                         let dest = self.fs.lookup_child(to_parent, second_name);
                         let dest_ino = match dest {
                             Ok(dest_ino) => {
@@ -793,6 +817,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                             return Err(Errno::EINVAL.into());
                         }
                         let target = u32::try_from(second).map_err(|_| Errno::EBADF)?;
+                        if root != 0 && !self.fs.under_root(root_ref, target)? {
+                            return Err(Errno::EACCES.into());
+                        }
                         let target_stat = self.fs.stat(target)?;
                         if target_stat.mode & S_IFMT == S_IFDIR {
                             return Err(Errno::EPERM.into());

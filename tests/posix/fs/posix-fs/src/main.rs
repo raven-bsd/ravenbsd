@@ -252,6 +252,34 @@ fn restricted_root() -> Result<(), String> {
         return Err("jail dirfd escape was not ENOENT".to_string());
     }
     let _ = client.close(dir);
+
+    // OPEN_AT of the root itself returns a fresh directory description.
+    let root = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/")
+        .map_err(|error| format!("jail root open: {}", error.description()))?;
+    let stat = client
+        .fstat(root)
+        .map_err(|error| format!("jail root stat: {}", error.description()))?;
+    let _ = client.close(root);
+    if stat.mode & S_IFMT != S_IFDIR {
+        return Err("jail root is not a directory".to_string());
+    }
+    // A provider without PATH_FINAL cannot serve a restricted-root path CALL; the broker must
+    // refuse instead of falling back to the string-confined legacy call.
+    let chmod = call_status_code(Call::Chmod {
+        mode: 0o600,
+        path: b"/in/file",
+    })?;
+    if chmod != -i32::from(Errno::EACCES.0) {
+        return Err(format!("jail chmod status {chmod}"));
+    }
+    let mkdir = call_status_code(Call::Mkdir {
+        mode: 0o755,
+        path: b"/new",
+    })?;
+    if mkdir != -i32::from(Errno::EACCES.0) {
+        return Err(format!("jail mkdir status {mkdir}"));
+    }
     println!("posix-fs: restricted-root ok");
     Ok(())
 }
@@ -1242,6 +1270,14 @@ fn call(call: Call<'_>) -> Result<(u16, Vec<u8>), String> {
 fn call_status(request: Call<'_>) -> Result<(), String> {
     let (op, bytes) = call(request)?;
     status_response(op, &bytes)
+}
+
+fn call_status_code(request: Call<'_>) -> Result<i32, String> {
+    let (op, bytes) = call(request)?;
+    match CallResponse::decode(op, &bytes).map_err(|_| "response decode".to_string())? {
+        CallResponse::Status(status) => Ok(status),
+        _ => Err("unexpected response".to_string()),
+    }
 }
 
 fn status_response(op: u16, bytes: &[u8]) -> Result<(), String> {

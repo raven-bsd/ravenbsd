@@ -679,6 +679,18 @@ pub fn call(
     response_address: u64,
     response_len: u64,
 ) -> Result<usize, Errno> {
+    // A path CALL from a restricted process carries its pinned root proxy; the broker uses it
+    // to confine the provider final operation. OFD-scoped calls ignore it.
+    let root_proxy = {
+        let state = crate::process::anchors::get(caller.id);
+        match state.root {
+            Some(root) => match caller.handles.lock().get(root, Rights::NONE) {
+                Ok(Object::SchemeFile(file)) => file.server_id(),
+                _ => 0,
+            },
+            None => 0,
+        }
+    };
     typed_call(
         caller,
         file,
@@ -689,7 +701,7 @@ pub fn call(
         response_len,
         None,
         None,
-        0,
+        root_proxy,
     )
 }
 
