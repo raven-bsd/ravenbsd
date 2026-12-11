@@ -411,12 +411,6 @@ mod program {
         }
 
         fn pager_call(&mut self, packet: PagerPacket) -> HandlerResult<CallReply> {
-            if self.trace {
-                println!(
-                    "vfsd-trace: pager kind={} object={} offset={} len={}",
-                    packet.kind, packet.object, packet.offset, packet.len
-                );
-            }
             let Some(region) = self.pagers.get(packet.object) else {
                 return Err(Errno::EIO.into());
             };
@@ -444,12 +438,6 @@ mod program {
                         return Err(Errno::EIO.into());
                     }
                     raven_rt::sys::pager_supply(Handle(packet.object), page_offset, &page[..want])?;
-                    if self.trace {
-                        println!(
-                            "vfsd-trace: pager-in object={} offset={} done",
-                            packet.object, packet.offset
-                        );
-                    }
                     Ok(CallReply::new(0))
                 }
                 PAGE_OUT => {

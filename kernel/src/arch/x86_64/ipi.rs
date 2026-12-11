@@ -7,15 +7,8 @@
 //! the Rust handler receives the interrupted stack pointer, and `swapgs` is paired for ring-3
 //! entries. Each handler sends its own LAPIC end-of-interrupt.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use crate::arch::x86_64::{ap_start, apic, idt};
 use crate::sched::smp;
-use crate::sched::smp::MAX_CPUS;
-use crate::sched::smp::shootdown::pending_sequence;
-
-static TLB_IPI_SEEN: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
-static TLB_NMI_SEEN: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
 /// Reschedule IPI vector.
 pub const RESCHEDULE_VECTOR: u8 = 0x30;
@@ -209,16 +202,6 @@ extern "C" fn reschedule_interrupt(rsp: u64) {
 
 #[unsafe(no_mangle)]
 extern "C" fn tlb_interrupt(_rsp: u64) {
-    let cpu = crate::sched::smp::percpu::this_cpu();
-    if let Some(seen) = TLB_IPI_SEEN.get(cpu)
-        && !seen.swap(true, Ordering::AcqRel)
-    {
-        crate::kprintln_emergency!(
-            "tlb-ipi cpu={} pending={}",
-            cpu,
-            pending_sequence(cpu)
-        );
-    }
     let _ = smp::shootdown::handle_ipi();
     apic::eoi();
 }
@@ -233,11 +216,6 @@ extern "C" fn tlb_interrupt(_rsp: u64) {
 extern "C" fn nmi_tlb_interrupt(_rsp: u64) {
     let cpu = crate::sched::smp::percpu::this_cpu();
     let pending = smp::shootdown::pending_sequence(cpu);
-    if let Some(seen) = TLB_NMI_SEEN.get(cpu)
-        && !seen.swap(true, Ordering::AcqRel)
-    {
-        crate::kprintln_emergency!("tlb-nmi cpu={} pending={}", cpu, pending);
-    }
     if !smp::shootdown::handle_ipi() && pending == 0 {
         crate::kprintln_emergency!("EXCEPTION: nmi with no pending shootdown");
     }
