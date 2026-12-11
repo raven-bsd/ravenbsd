@@ -480,7 +480,7 @@ fn fstat_and_dup_keep_the_inode() {
 fn readlink_call_returns_the_target() {
     let mut handler = opened();
     let request = CallRequest::new(Call::Readlink { path: b"/link" });
-    let mut encoded = [0u8; 64];
+    let mut encoded = [0u8; 640];
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; MAX_PATH + 8];
     let length = handler
@@ -497,7 +497,7 @@ fn readlink_does_not_follow_the_final_symlink() {
     let mut handler = opened();
     for path in [b"dangling".as_slice(), b"/dangling"] {
         let request = CallRequest::new(Call::Readlink { path });
-        let mut encoded = [0u8; 64];
+        let mut encoded = [0u8; 640];
         let length = request.encode(&mut encoded).expect("encode");
         let mut response = [0u8; MAX_PATH + 8];
         let length = handler
@@ -513,7 +513,7 @@ fn readlink_does_not_follow_the_final_symlink() {
 #[test]
 fn write_calls_return_erofs_and_sync_is_a_noop() {
     let mut handler = opened();
-    let mut encoded = [0u8; 64];
+    let mut encoded = [0u8; 640];
     let mut response = [0u8; 64];
 
     for call in [
@@ -574,7 +574,7 @@ fn write_calls_return_erofs_and_sync_is_a_noop() {
 fn statfs_call_returns_the_record() {
     let mut handler = opened();
     let request = CallRequest::new(Call::Statfs);
-    let mut encoded = [0u8; 64];
+    let mut encoded = [0u8; 640];
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
@@ -599,7 +599,7 @@ fn a_non_utf8_name_reaches_the_filesystem_unchanged() {
     }
     let path = b"\xff\xfe";
     let request = CallRequest::new(Call::Mkdir { mode: 0o755, path });
-    let mut encoded = [0u8; 64];
+    let mut encoded = [0u8; 640];
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
@@ -638,7 +638,7 @@ fn fallocate_reserves_the_whole_range_on_a_writable_file() {
         offset: 4096,
         len: 8192,
     });
-    let mut encoded = [0u8; 64];
+    let mut encoded = [0u8; 640];
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
@@ -658,7 +658,7 @@ fn fallocate_requires_a_writable_descriptor() {
         offset: 0,
         len: 4096,
     });
-    let mut encoded = [0u8; 64];
+    let mut encoded = [0u8; 640];
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
@@ -768,5 +768,34 @@ fn handler_error(error: HandlerError) -> Errno {
     match error {
         HandlerError::Errno(error) => error,
         HandlerError::Defer(_) => Errno::EAGAIN,
+    }
+}
+
+#[test]
+fn path_final_lstat_uses_the_pinned_parent_and_expected_binding() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.mint = fake_mint;
+    let request = CallRequest::new(Call::Lstat { path: b"file" });
+    let mut encoded = [0u8; 640];
+    let request_len = request.encode(&mut encoded).expect("encode");
+    let (reply, body, _) = fsnode(
+        &mut handler,
+        FsNode::PathFinal {
+            parent: u64::from(ROOT),
+            expected: u64::from(FILE),
+            second: EXPECT_MISSING,
+            name: b"file",
+            request: &encoded[..request_len],
+        },
+    )
+    .expect("path final");
+    assert_eq!(reply.reference, u64::from(FILE));
+    assert_eq!(body.len(), usize::try_from(reply.length).unwrap());
+    match CallResponse::decode(request.op(), &body).expect("response") {
+        CallResponse::Stat { status: 0, stat } => {
+            assert_eq!(stat.ino, u64::from(FILE));
+            assert_eq!(stat.mode & S_IFMT, S_IFREG);
+        }
+        other => panic!("unexpected response: {other:?}"),
     }
 }

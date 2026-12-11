@@ -652,7 +652,42 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 let written = Self::node_header(response, reply)?;
                 Ok(FsNodeOut { written, attach: Some(attach) })
             }
-            FsNode::PathFinal { .. } => Err(Errno::ENOSYS.into()),
+            FsNode::PathFinal {
+                parent,
+                expected,
+                second,
+                name,
+                request,
+            } => {
+                if second != EXPECT_MISSING {
+                    return Err(Errno::ENOSYS.into());
+                }
+                let parent = u32::try_from(parent).map_err(|_| Errno::EBADF)?;
+                let ino = self.fs.lookup_child(parent, name)?;
+                if expected != EXPECT_MISSING && expected != u64::from(ino) {
+                    return Err(Errno::ESTALE.into());
+                }
+                let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+                let reply = match decoded.call {
+                    Call::Lstat { .. } => {
+                        let stat = self.fs.stat(ino)?;
+                        CallResponse::Stat { status: 0, stat }
+                    }
+                    _ => return Err(Errno::ENOSYS.into()),
+                };
+                let length = reply
+                    .encode(&mut response[HEADER..])
+                    .map_err(|_| Errno::EPROTO)?;
+                let header = FsNodeReply {
+                    kind: dt(self.fs.stat(ino)?.mode),
+                    flags: 0,
+                    reference: u64::from(ino),
+                    cookie: 0,
+                    length: u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?,
+                };
+                let written = Self::node_header(response, header)?;
+                Ok(FsNodeOut::plain(written + length))
+            }
         }
     }
 
