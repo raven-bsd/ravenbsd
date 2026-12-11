@@ -208,6 +208,12 @@ impl<D: BlockIo> Ufs<D> {
             .ok_or(UfsError::Corrupt("link count"))?;
         self.touch_ctime(&mut inode);
         self.store_inode(target, &inode)?;
+        if inode.nlink == 0 {
+            if matches!(kind, FileType::Regular | FileType::Symlink) {
+                self.truncate(target, 0)?;
+            }
+            self.free_inode(target, inode.mode)?;
+        }
         Ok(())
     }
 
@@ -239,7 +245,8 @@ impl<D: BlockIo> Ufs<D> {
         self.store_inode(dir, &dp)?;
         inode.nlink = 0;
         self.store_inode(target, &inode)?;
-        Ok(())
+        self.truncate_inode(target, &mut inode, 0)?;
+        self.free_inode(target, inode.mode)
     }
 
     /// Add a hard link named `name` in `dir` pointing at `target`.
