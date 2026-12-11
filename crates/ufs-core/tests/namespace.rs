@@ -1547,3 +1547,16 @@ fn crash_simulation_records_each_write_cut() {
     }
     assert!(lines.iter().any(|line| line.contains("\tverify-ok\t")));
 }
+
+#[test]
+fn parent_of_names_the_containing_directory() {
+    let mut ufs = mount_rw("ufs2-b4096");
+    let root = ufs.root();
+    let parent = ufs.mkdir(root, b"pdir", 0o755, 0, 0).expect("mkdir pdir");
+    let child = ufs.mkdir(parent, b"child", 0o755, 0, 0).expect("mkdir child");
+    let file = ufs.create(parent, b"file", 0o644, 0, 0).expect("create file");
+    assert_eq!(ufs.parent_of(root).expect("root parent"), root);
+    assert_eq!(ufs.parent_of(parent).expect("pdir parent"), root);
+    assert_eq!(ufs.parent_of(child).expect("child parent"), parent);
+    assert_eq!(ufs.parent_of(file).expect("file parent"), parent);
+}

@@ -41,6 +41,12 @@ pub trait FileSystem {
         Err(Errno::ENOSYS)
     }
 
+    /// Parent directory of `ino`; the root is its own parent.
+    fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
+        let _ = ino;
+        Err(Errno::ENOSYS)
+    }
+
     /// Create a regular file under `parent` with the exact byte name.
     fn create_file_at(
         &mut self,
@@ -595,7 +601,18 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 }
                 Ok(FsNodeOut::plain(written + reply.length as usize))
             }
-            FsNode::Parent { .. } => Err(Errno::ENOSYS.into()),
+            FsNode::Parent { dir_ref } => {
+                let ino = self.fs.parent_of(u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?)?;
+                let stat = self.fs.stat(ino)?;
+                let reply = FsNodeReply {
+                    kind: dt(stat.mode),
+                    flags: 0,
+                    reference: u64::from(ino),
+                    cookie: 0,
+                    length: 0,
+                };
+                Ok(FsNodeOut::plain(Self::node_header(response, reply)?))
+            }
             FsNode::DirRead { dir_ref, cookie, cap } => {
                 let dir = u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?;
                 let capacity = usize::try_from(cap)

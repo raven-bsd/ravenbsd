@@ -65,6 +65,14 @@ impl FakeFs {
         }
     }
 
+    fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
+        if ino == ROOT {
+            Ok(ROOT)
+        } else {
+            Ok(ROOT)
+        }
+    }
+
     fn create_file_at(
         &mut self,
         parent: u32,
@@ -119,6 +127,11 @@ impl FakeFs {
 }
 
 impl FileSystem for FakeFs {
+    fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
+        let _ = ino;
+        Ok(ROOT)
+    }
+
     fn root(&self) -> u32 {
         ROOT
     }
@@ -707,6 +720,15 @@ fn fsnode_root_child_open_final_and_invalid_name() {
     .unwrap();
     assert_eq!(child.reference, u64::from(FILE));
     assert_eq!(child.kind, u16::from(DT_REG));
+
+    let (parent, _, _) = fsnode(
+        &mut handler,
+        FsNode::Parent {
+            dir_ref: u64::from(DIR),
+        },
+    )
+    .unwrap();
+    assert_eq!(parent.reference, u64::from(ROOT));
 
     let (_, _, attach) = fsnode(
         &mut handler,

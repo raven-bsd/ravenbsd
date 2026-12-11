@@ -204,6 +204,12 @@ mod program {
         if stat.mode & 0o777 != 0o600 || stat.mode & S_IFMT != S_IFREG {
             return Err(format!("renamed mode is {:o}", stat.mode));
         }
+        let data = fs::read_to_vec("file:/ufs/rwdir/../rwdir/moved.txt")
+            .map_err(|error| format!("parent dotdot: {}", error.description()))?;
+        if data.as_slice() != b"first\n" {
+            return Err(format!("parent dotdot has {} bytes", data.len()));
+        }
+        raven_rt::println!("fsd-ufs-rw: probe parent ok");
         raven_rt::println!("fsd-ufs-rw: probe mkdir/rename/symlink/chmod ok");
         Ok(())
     }

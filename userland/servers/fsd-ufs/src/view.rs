@@ -277,6 +277,10 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         self.ufs.lookup(dir, name).map_err(errno)
     }
 
+    fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
+        self.ufs.parent_of(ino).map_err(errno)
+    }
+
     fn create_file_at(
         &mut self,
         parent: u32,
