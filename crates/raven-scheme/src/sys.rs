@@ -444,6 +444,20 @@ pub(crate) fn open_at(dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result
     u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
 }
 
+/// Mint the exact client-visible OFD for a node this provider opened.
+pub(crate) fn open_node(cookie: u64, flags: u32) -> Result<Handle, Errno> {
+    let value = checked(syscall6(
+        raven_abi::syscall::OPEN_NODE,
+        usize::try_from(cookie).map_err(|_| Errno::EINVAL)?,
+        flags as usize,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
+}
+
 pub(crate) fn recv(packet: &mut [u8]) -> Result<Handle, Errno> {
     let value = checked(syscall6(
         Syscall::RECV as usize,

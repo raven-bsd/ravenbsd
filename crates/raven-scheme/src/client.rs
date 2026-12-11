@@ -5,7 +5,7 @@
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
-use raven_proto_fs::{CallRequest, OpenFlags, Stat};
+use raven_proto_fs::{CallRequest, FSNODE_FLAG_OFD, FsNodeReply, OpenFlags, Stat};
 
 use crate::kernel::{Kernel, RtKernel};
 
@@ -97,6 +97,38 @@ impl<K: Kernel> Client<K> {
     /// Send a typed `CALL` request.
     pub fn call(&self, file: Handle, request: &[u8], response: &mut [u8]) -> Result<usize, Errno> {
         self.kernel.call(file, request, response)
+    }
+
+    /// Mint the exact client-visible OFD for a node this provider opened (`OPEN_NODE`).
+    pub fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
+        self.kernel.open_node(cookie, flags)
+    }
+
+    /// Send an `FsNode` request and return the typed reply length plus any attached OFD.
+    ///
+    /// The kernel writes the installed `[handle, rights]` pair immediately after the typed
+    /// header when the provider sets `FSNODE_FLAG_OFD`; the handle is already in this process's
+    /// table and can be passed to `BIND_OFD`.
+    pub fn fsnode_out(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<(usize, Option<Handle>), Errno> {
+        let total = self.fsnode(parent, target, request, response)?;
+        const HEADER: usize = 36;
+        if total < HEADER || total > response.len() {
+            return Err(Errno::EPROTO);
+        }
+        let reply = FsNodeReply::decode(&response[..HEADER]).map_err(|_| Errno::EPROTO)?;
+        if reply.flags & FSNODE_FLAG_OFD == 0 {
+            return Ok((HEADER, None));
+        }
+        let start = total.checked_sub(8).ok_or(Errno::EPROTO)?;
+        let pair = response.get(start..total).ok_or(Errno::EPROTO)?;
+        let handle = u32::from_le_bytes(pair[..4].try_into().map_err(|_| Errno::EPROTO)?);
+        Ok((HEADER, Some(Handle(handle))))
     }
 
     /// Send one provider-facing `FsNode` request under the live parent request's stamp.

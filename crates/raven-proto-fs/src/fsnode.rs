@@ -38,6 +38,9 @@ pub const FSNODE_DIR_READ: u16 = 6;
 /// Sentinel for `expected_ref` when the final entry is expected to be missing.
 pub const EXPECT_MISSING: u64 = u64::MAX;
 
+/// `FsNodeReply.flags` bit: the reply carries one OFD attachment after the typed header.
+pub const FSNODE_FLAG_OFD: u16 = 1;
+
 /// One provider node request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FsNode<'a> {

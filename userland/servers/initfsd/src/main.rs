@@ -19,11 +19,11 @@ mod program {
     use raven_abi::types::prot;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, FsNode, FsNodeReply, OpenFlags, S_IFDIR, S_IFMT, Stat,
-        StatFs,
+        Call, CallRequest, CallResponse, FSNODE_FLAG_OFD, FsNode, FsNodeReply, OpenFlags, S_IFDIR,
+        S_IFMT, Stat, StatFs,
     };
     use raven_rt::entry;
-    use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened, Server};
+    use raven_scheme::{Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened, Server};
 
     entry!(main);
 
@@ -43,6 +43,65 @@ mod program {
     }
 
     impl Handler for InitfsHandler {
+        fn fsnode_out(
+            &mut self,
+            request: &[u8],
+            response: &mut [u8],
+            ctx: &Ctx,
+        ) -> HandlerResult<FsNodeOut> {
+            const HEADER: usize = 36;
+            let node = FsNode::decode(request).map_err(|_| Errno::EPROTO)?;
+            let FsNode::OpenFinal {
+                parent,
+                expected,
+                wire_flags,
+                mode: _,
+                requires_dir,
+                name,
+            } = node
+            else {
+                let written = self.fsnode(request, response, ctx)?;
+                return Ok(FsNodeOut::plain(written));
+            };
+            if response.len() < HEADER {
+                return Err(Errno::EINVAL.into());
+            }
+            let flags = OpenFlags::from_wire(wire_flags).map_err(|_| Errno::EINVAL)?;
+            let (child, mut reply) = self.model.fsnode_open_final(
+                parent,
+                expected,
+                flags,
+                requires_dir,
+                name,
+            )?;
+            if self.opens.len() >= MAX_OPEN_FILES {
+                return Err(Errno::EMFILE.into());
+            }
+            let file_id = self.opens.insert(OpenState { node: child }, flags)?;
+            let attach = match raven_scheme::Client::new()
+                .open_node(file_id, u32::from(wire_flags) & 3)
+            {
+                Ok(handle) => handle,
+                Err(error) => {
+                    let _ = self.opens.close(file_id);
+                    return Err(error.into());
+                }
+            };
+            reply.flags = FSNODE_FLAG_OFD;
+            let mut header = [0u8; 64];
+            let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
+            if response.len() < length {
+                let _ = self.opens.close(file_id);
+                let _ = raven_scheme::Client::new().close(attach);
+                return Err(Errno::EINVAL.into());
+            }
+            response[..length].copy_from_slice(&header[..length]);
+            Ok(FsNodeOut {
+                written: length,
+                attach: Some(attach),
+            })
+        }
+
         fn fsnode(
             &mut self,
             request: &[u8],

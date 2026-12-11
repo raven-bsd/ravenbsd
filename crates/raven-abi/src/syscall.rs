@@ -556,6 +556,16 @@ pub const HANDLE_TRANSFER_FILE: usize = 0x55;
 /// kernel handler and the reviewer-owned codec.
 pub const VFS_PATH_CTL: usize = 0x102;
 
+/// Native selector for a provider to mint the exact client-visible OFD for a node it opened.
+///
+/// `open_node(server_cookie: u64, flags: u32) -> Handle` is server-only: the caller must own a
+/// live scheme registration. It creates a `SchemeFile` for the caller's own
+/// `(server, server_cookie)` pair with one server reference and installs it in the caller's
+/// table. The provider attaches it through `SEND`; the broker relays it; the final `CLOSE`
+/// retires the provider's `OpenState`. It sends no OPEN/DUP packet and cannot be used by an
+/// ordinary client.
+pub const OPEN_NODE: usize = 0x6e;
+
 /// `thread_exit_ex(code: i32, clear_addr: usize, unmap_addr: usize, unmap_len: usize) -> !`.
 ///
 /// Stores zero to `clear_addr`, unmaps `[unmap_addr, unmap_addr + unmap_len)`,

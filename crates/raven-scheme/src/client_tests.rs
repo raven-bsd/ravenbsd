@@ -7,7 +7,7 @@ use super::*;
 use crate::testing::FakeKernel;
 use alloc::vec;
 use raven_abi::types::Handle;
-use raven_proto_fs::{Call, CallRequest, Stat};
+use raven_proto_fs::{Call, CallRequest, FSNODE_FLAG_OFD, FsNodeReply, Stat};
 
 #[test]
 fn open_records_path_and_flags() {
@@ -122,6 +122,37 @@ fn fsnode_forwards_the_parent_target_and_request_bytes() {
         kernel.fsnode_calls(),
         vec![(Handle(7), Handle(9), b"node-request".to_vec())]
     );
+}
+
+#[test]
+fn open_node_records_the_exact_cookie_and_flags() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    assert_eq!(client.open_node(42, 1).unwrap(), Handle(342));
+    assert_eq!(kernel.open_node_calls(), vec![(42, 1)]);
+}
+
+#[test]
+fn fsnode_out_reads_the_installed_attachment_pair() {
+    let kernel = FakeKernel::new();
+    let reply = FsNodeReply {
+        kind: 8,
+        flags: FSNODE_FLAG_OFD,
+        reference: 5,
+        cookie: 0,
+        length: 0,
+    };
+    let mut packet = [0u8; 64];
+    let length = reply.encode(&mut packet).unwrap();
+    packet[length..length + 4].copy_from_slice(&Handle(0x55).0.to_le_bytes());
+    kernel.set_fsnode_response(&packet[..length + 8]);
+    let client = Client::with_kernel(kernel);
+    let mut response = [0u8; 64];
+    let (written, attach) = client
+        .fsnode_out(Handle(7), Handle(9), b"node", &mut response)
+        .unwrap();
+    assert_eq!(written, length);
+    assert_eq!(attach, Some(Handle(0x55)));
 }
 
 #[test]

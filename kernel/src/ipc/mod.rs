@@ -51,7 +51,7 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 
 use raven_abi::errno::Errno;
-use raven_abi::types::Rights;
+use raven_abi::types::{Handle, Rights};
 use spin::Mutex;
 
 use crate::process::Process;
@@ -98,6 +98,8 @@ pub struct SchemeFile {
     pub server_refs: AtomicU32,
     /// Set once this description takes a BSD `flock`; the last drop releases the OFD locks.
     pub has_flock: AtomicBool,
+    /// Final `DT_*` node type committed with this OFD (zero until an `OPEN_FINAL` commit).
+    pub node_type: AtomicU32,
 }
 
 impl SchemeFile {
@@ -202,6 +204,8 @@ pub struct RequestBinding {
     pub file: Arc<SchemeFile>,
     /// Final node type reported by the broker.
     pub node_type: u32,
+    /// Exact provider OFD committed by the final `BIND_OFD`, once the walk reaches the entry.
+    pub final_ofd: Option<Arc<SchemeFile>>,
 }
 
 /// One in-flight request.
@@ -233,6 +237,8 @@ pub struct PendingRequest {
     pub cancelled: AtomicBool,
     /// Provider authority recorded by `BIND_OFD` for a nested `FORWARD`.
     pub binding: Mutex<Option<RequestBinding>>,
+    /// Exact OFD installed by the last `OPEN_FINAL` reply for this request.
+    pub fsnode_attach: Mutex<Option<Handle>>,
     /// Response status (0 or positive errno).
     pub status: AtomicI32,
     /// Result length reported by the server.
@@ -312,6 +318,7 @@ impl PendingRequest {
             completion: Mutex::new(()),
             cancelled: AtomicBool::new(false),
             binding: Mutex::new(None),
+            fsnode_attach: Mutex::new(None),
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
             client_tid,

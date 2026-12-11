@@ -11,7 +11,7 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_ipc::protocol::{
     self, Attachment, MAX_ATTACHMENTS, MAX_DATA, MAX_TRANSFER, OFFSET_EXPLICIT, Opcode,
-    PACKET_SIZE, SchemePacket,
+    PACKET_SIZE, REPLY_HANDLE, SchemePacket,
 };
 use raven_proto_fs::{Credentials, OpenFlags, Stat};
 
@@ -19,6 +19,25 @@ use crate::kernel::{Kernel, RtKernel};
 use crate::sync::SpinLock;
 
 const _: () = assert!(raven_proto_fs::MAX_GROUPS == protocol::MAX_GROUPS);
+
+/// One provider `FsNode` reply: the typed bytes plus an optional OFD attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FsNodeOut {
+    /// Bytes written into the captured response (the typed header plus any directory records).
+    pub written: usize,
+    /// An OFD to attach to the client; exactly one for a successful `OPEN_FINAL`.
+    pub attach: Option<Handle>,
+}
+
+impl FsNodeOut {
+    /// A reply with no attachment.
+    pub const fn plain(written: usize) -> Self {
+        Self {
+            written,
+            attach: None,
+        }
+    }
+}
 
 /// A handler failure or a deferred reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +206,19 @@ pub trait Handler {
     ) -> HandlerResult<usize> {
         let _ = (request, response, ctx);
         Err(Errno::ENOSYS.into())
+    }
+
+    /// Provider `FsNode` reply with an optional OFD attachment.
+    ///
+    /// The default forwards to [`Handler::fsnode`] and attaches nothing. A provider implements
+    /// this for `OPEN_FINAL` when it has minted the exact OFD with `OPEN_NODE`.
+    fn fsnode_out(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<FsNodeOut> {
+        self.fsnode(request, response, ctx).map(FsNodeOut::plain)
     }
 
     /// Open `path` (relative to the server root) with raw S11 wire flags.
@@ -655,12 +687,25 @@ impl<K: Kernel> Server<K> {
                 } else {
                     response_buffer_mut(&request)?
                 };
-                let written = handler.fsnode(request_bytes, response_bytes, ctx)?;
-                if written > response_bytes.len() {
+                let out = handler.fsnode_out(request_bytes, response_bytes, ctx)?;
+                if out.written > response_bytes.len() {
                     return Err(Errno::EPROTO.into());
                 }
-                self.send_response(ctx.request, request, Reply::ok().len(written))
+                if let Some(handle) = out.attach {
+                    let attachments = [Attachment {
+                        handle: handle.0,
+                        rights_mask: 0,
+                    }];
+                    self.send_response(
+                        ctx.request,
+                        request,
+                        Reply::ok().len(out.written).attach(&attachments),
+                    )
                     .map_err(HandlerError::from)
+                } else {
+                    self.send_response(ctx.request, request, Reply::ok().len(out.written))
+                        .map_err(HandlerError::from)
+                }
             }
             Opcode::Call => {
                 // A kernel pager request carries its bounded `PagerPacket` in the inline data
@@ -736,6 +781,11 @@ impl<K: Kernel> Server<K> {
             Err(error) => {
                 response.status = i32::from(error.0);
             }
+        }
+        if !reply.attachments.is_empty() && response.opcode == Opcode::Open.as_u16() {
+            // S25: an OPEN that carries an attached OFD marks the reply so the kernel replaces
+            // the provisional description with the installed handle.
+            response.flags |= REPLY_HANDLE;
         }
         let mut bytes = [0u8; PACKET_SIZE];
         protocol::encode(&response, &mut bytes).map_err(|_| Errno::EPROTO)?;

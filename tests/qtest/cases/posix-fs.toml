@@ -40,6 +40,9 @@ regex = '^posix-fs: fsnode-mount ok$'
 regex = '^posix-fs: fsnode ok$'
 
 [[expect]]
+regex = '^posix-fs: open-final ok$'
+
+[[expect]]
 regex = '^posix-fs: mkdir-rmdir ok$'
 
 [[expect]]

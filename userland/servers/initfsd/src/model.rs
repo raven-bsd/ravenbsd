@@ -12,7 +12,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_proto_fs::{
-    DT_DIR, DT_REG, DirEntry, DirEntryHeader, Errno, FsNodeReply, S_IFDIR, S_IFREG, Stat, StatFs,
+    DT_DIR, DT_REG, DirEntry, DirEntryHeader, Errno, EXPECT_MISSING, FsNodeReply, OpenFlags,
+    S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
 };
 
 /// One read-only initfs file record.
@@ -302,6 +303,63 @@ impl Model {
             .get(name)
             .ok_or(Errno::ENOENT)?;
         self.reply_for(child)
+    }
+
+    /// Resolve the final entry of `OPEN_FINAL` under a pinned parent, with the exact checks the
+    /// read-only provider can make before any state is created.
+    pub fn fsnode_open_final(
+        &self,
+        parent_ref: u64,
+        expected: u64,
+        flags: OpenFlags,
+        requires_dir: bool,
+        name: &[u8],
+    ) -> Result<(NodeRef, FsNodeReply), Errno> {
+        let NodeRef::Dir(dir) = Self::node_from_reference(parent_ref)? else {
+            return Err(Errno::ENOTDIR);
+        };
+        let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
+        let Some(child) = self
+            .dirs
+            .get(dir)
+            .ok_or(Errno::EBADF)?
+            .entries
+            .get(name)
+            .copied()
+        else {
+            return Err(if flags.create() { Errno::EROFS } else { Errno::ENOENT });
+        };
+        let reference = Self::node_reference(child);
+        if expected != EXPECT_MISSING && expected != reference {
+            return Err(Errno::ESTALE);
+        }
+        let stat = self.stat(child)?;
+        let file_type = stat.mode & S_IFMT;
+        if flags.writable() || flags.create() {
+            return Err(Errno::EROFS);
+        }
+        if !flags.readable() {
+            return Err(Errno::EBADF);
+        }
+        if file_type == S_IFLNK {
+            // The walker expands links; a final link is only legal with O_NOFOLLOW, which this
+            // read-only provider does not implement in the OPEN_FINAL cut.
+            return Err(Errno::ELOOP);
+        }
+        if requires_dir && file_type != S_IFDIR {
+            return Err(Errno::ENOTDIR);
+        }
+        let kind = if file_type == S_IFDIR { DT_DIR } else { DT_REG };
+        Ok((
+            child,
+            FsNodeReply {
+                kind: u16::from(kind),
+                flags: 0,
+                reference,
+                cookie: 0,
+                length: 0,
+            },
+        ))
     }
 
     /// The parent directory of a pinned node; the mount root is its own parent.

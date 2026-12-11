@@ -23,10 +23,24 @@ struct TestHandler {
     defer: bool,
     error: Option<Errno>,
     attach: Option<Handle>,
+    fsnode_attach: Option<Handle>,
     token: Option<u64>,
 }
 
 impl Handler for TestHandler {
+    fn fsnode_out(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<crate::FsNodeOut> {
+        let written = self.fsnode(request, response, ctx)?;
+        Ok(crate::FsNodeOut {
+            written,
+            attach: self.fsnode_attach,
+        })
+    }
+
     fn fsnode(
         &mut self,
         request: &[u8],
@@ -207,6 +221,36 @@ fn captured_open_path_is_used_instead_of_the_inline_field() {
         .unwrap();
     assert_eq!(decode_sent(&kernel)[0].status, 0);
     assert_eq!(handler.calls, vec!["open /tmp/bytes 1"]);
+}
+
+#[test]
+fn fsnode_attachment_is_sent_with_the_typed_reply() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "node").unwrap();
+    let mut handler = TestHandler::default();
+    handler.fsnode_attach = Some(Handle(0x77));
+    let mut reply = [0u8; 64];
+    let mut packet = request(Opcode::FsNode);
+    packet.data[0] = 1;
+    packet.data_len = 1;
+    packet.response_addr = reply.as_mut_ptr() as u64;
+    packet.response_len = u64::try_from(reply.len()).unwrap();
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(12),
+                packet,
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let sent = kernel.sent_attachments();
+    assert_eq!(sent.len(), 1);
+    let packet = protocol::decode(&sent[0].1).unwrap();
+    assert_eq!(packet.status, 0);
+    assert_eq!(packet.buffer_len, 12);
+    assert_eq!(packet.attach_count, 1);
+    assert_eq!(packet.attach[0].handle, 0x77);
 }
 
 #[test]

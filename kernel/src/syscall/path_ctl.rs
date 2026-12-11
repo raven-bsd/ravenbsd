@@ -15,7 +15,9 @@ use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
-use raven_proto_fs::fsnode::{MAX_FSNODE_INPUT, OP_FSNODE};
+use raven_proto_fs::fsnode::{
+    FSNODE_FLAG_OFD, FsNodeReply, MAX_FSNODE_INPUT, OP_FSNODE,
+};
 use raven_proto_fs::path_ctl::PathCtl;
 use raven_usercopy::UserSlice;
 
@@ -352,16 +354,40 @@ fn bind_ofd(
     if control.detached() {
         return Err(Errno::EPERM);
     }
-    let file = file_from_handle(caller, Handle(target_file), Rights::READ)?;
-    if !Arc::ptr_eq(&file, &control.target) {
+    let target = Handle(target_file);
+    let file = file_from_handle(caller, target, Rights::READ)?;
+    if node_type == 0 {
+        if !Arc::ptr_eq(&file, &control.target) {
+            return Err(Errno::EPERM);
+        }
+        *parent.binding.lock() = Some(RequestBinding {
+            mount: control.id,
+            control,
+            file,
+            node_type: 0,
+            final_ofd: None,
+        });
+        return Ok(0);
+    }
+    if parent.opcode != Opcode::Open {
+        return Err(Errno::EINVAL);
+    }
+    if parent.fsnode_attach.lock().as_ref() != Some(&target) {
         return Err(Errno::EPERM);
     }
-    *parent.binding.lock() = Some(RequestBinding {
-        mount: control.id,
-        control,
-        file,
-        node_type,
-    });
+    if file.server.id != control.target.server.id {
+        return Err(Errno::EPERM);
+    }
+    let mut binding = parent.binding.lock();
+    let Some(existing) = binding.as_mut() else {
+        return Err(Errno::EPERM);
+    };
+    if existing.final_ofd.is_some() || existing.mount != control.id {
+        return Err(Errno::EINVAL);
+    }
+    file.node_type.store(node_type, Ordering::Release);
+    existing.node_type = node_type;
+    existing.final_ofd = Some(file);
     Ok(0)
 }
 
@@ -410,12 +436,15 @@ fn forward(
         let Some(binding) = binding.as_ref() else {
             return Err(Errno::EPERM);
         };
-        if binding.control.detached() || !Arc::ptr_eq(&binding.file, &file) {
+        if binding.control.detached()
+            || binding.final_ofd.is_some()
+            || !Arc::ptr_eq(&binding.file, &file)
+        {
             return Err(Errno::EPERM);
         }
     }
     if operation == OP_FSNODE {
-        router::fsnode(
+        let written = router::fsnode(
             caller,
             &file,
             &parent,
@@ -423,7 +452,26 @@ fn forward(
             u64::from(len),
             output,
             u64::from(out_len),
-        )
+        )?;
+        if written >= 44 && written <= usize::try_from(out_len).unwrap_or(0) {
+            let mut header = [0u8; 36];
+            copy_from_user(&mut header, UserSlice::new(output, 36)?)?;
+            if let Ok(reply) = FsNodeReply::decode(&header)
+                && reply.flags & FSNODE_FLAG_OFD != 0
+            {
+                let mut pair = [0u8; 8];
+                let offset = u64::try_from(written - 8).map_err(|_| Errno::EINVAL)?;
+                copy_from_user(
+                    &mut pair,
+                    UserSlice::new(output + offset, 8)?,
+                )?;
+                let handle = u32::from_le_bytes(
+                    pair[..4].try_into().map_err(|_| Errno::EINVAL)?,
+                );
+                *parent.fsnode_attach.lock() = Some(Handle(handle));
+            }
+        }
+        Ok(written)
     } else {
         router::forward_call(
             caller,

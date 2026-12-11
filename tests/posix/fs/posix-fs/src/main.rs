@@ -23,8 +23,8 @@ use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
 use raven_proto_fs::{
     Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, FsNode, FsNodeReply, O_CREAT,
-    O_RDONLY, O_WRONLY, OP_FORWARD, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO,
-    S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
+    O_RDONLY, O_WRONLY, OP_FORWARD, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl, DT_REG,
+    EXPECT_MISSING, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
 };
 use raven_rt::entry;
 use raven_rt::fs;
@@ -59,6 +59,7 @@ fn run() -> Result<(), String> {
     path_ctl()?;
     open_at_byte_path()?;
     fsnode_forward()?;
+    open_final()?;
     mkdir_rmdir()?;
     directory()?;
     path_resolution()?;
@@ -159,6 +160,25 @@ fn open_at_byte_path() -> Result<(), String> {
     Ok(())
 }
 
+/// R05 `OPEN_FINAL`: walk Root -> Child -> final under pinned refs, bind the attached provider
+/// OFD, and read `/sbin/initfsd` directly from the provider.
+fn open_final() -> Result<(), String> {
+    let client = Client::new();
+    let handle = client
+        .open("fsnode:/openfinal", READ_ONLY)
+        .map_err(|error| format!("open-final: {}", error.description()))?;
+    let mut magic = [0u8; 4];
+    let length = client
+        .read(handle, 0, &mut magic)
+        .map_err(|error| format!("open-final read: {}", error.description()))?;
+    if &magic[..length] != b"\x7fELF" {
+        return Err("open-final is not the provider ELF".to_string());
+    }
+    let _ = client.close(handle);
+    println!("posix-fs: open-final ok");
+    Ok(())
+}
+
 /// Fixture-side scheme server: forwards a live request's `FsNode` record to initfsd.
 ///
 /// This is a real broker hop: the request handle is the kernel-installed server-side request,
@@ -173,15 +193,66 @@ struct NodeForwarder {
 impl Handler for NodeForwarder {
     fn open_with(
         &mut self,
-        _path: &str,
+        path: &str,
         flags: raven_proto_fs::OpenFlags,
         _mode: u32,
-        _ctx: &Ctx,
+        ctx: &Ctx,
     ) -> HandlerResult<Opened> {
         if flags.writable() {
             return Err(Errno::EROFS.into());
         }
-        Ok(Opened::File(0))
+        if path != "/openfinal" {
+            return Ok(Opened::File(0));
+        }
+        if self.target.is_none() {
+            self.target = Some(self.client.open("initfs:/", READ_ONLY)?);
+        }
+        let target = self.target.expect("target opened above");
+        let (mount, _) = match self.mount {
+            Some(control) => control,
+            None => {
+                let control = self.client.mount_ctl_create(target)?;
+                self.mount = Some(control);
+                control
+            }
+        };
+        self.client.bind_ofd(ctx.request, mount, target, 0)?;
+        let root = node_reply(
+            &self.client,
+            ctx.request,
+            target,
+            &FsNode::Root { flags: 0 },
+        )?;
+        let dir = node_reply(
+            &self.client,
+            ctx.request,
+            target,
+            &FsNode::Child {
+                dir_ref: root.reference,
+                need_link: false,
+                name: b"sbin",
+            },
+        )?;
+        let open = FsNode::OpenFinal {
+            parent: dir.reference,
+            expected: EXPECT_MISSING,
+            wire_flags: 1,
+            mode: 0,
+            requires_dir: false,
+            name: b"initfsd",
+        };
+        let mut request = [0u8; 64];
+        let length = open
+            .encode(&mut request)
+            .map_err(|_| Errno::EINVAL)?;
+        let mut response = [0u8; 64];
+        let (_, attach) =
+            self.client
+                .fsnode_out(ctx.request, target, &request[..length], &mut response)?;
+        let attach = attach.ok_or(Errno::EPROTO)?;
+        self.client
+            .bind_ofd(ctx.request, mount, attach, u32::from(DT_REG))?;
+        Ok(Opened::Attach(attach))
     }
 
     fn call_with(
@@ -259,6 +330,19 @@ impl Handler for NodeForwarder {
         }
         Ok(CallReply::new(written))
     }
+}
+
+fn node_reply(
+    client: &Client,
+    parent: Handle,
+    target: Handle,
+    node: &FsNode<'_>,
+) -> HandlerResult<FsNodeReply> {
+    let mut request = [0u8; 64];
+    let length = node.encode(&mut request).map_err(|_| Errno::EINVAL)?;
+    let mut response = [0u8; 64];
+    let (written, _) = client.fsnode_out(parent, target, &request[..length], &mut response)?;
+    FsNodeReply::decode(&response[..written]).map_err(|_| Errno::EPROTO.into())
 }
 
 fn node_server(_arg: usize) {

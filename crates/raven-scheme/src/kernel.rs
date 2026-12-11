@@ -148,6 +148,12 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Mint the exact client-visible OFD for a node this provider opened (`OPEN_NODE`).
+    fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
+        let _ = (cookie, flags);
+        Err(Errno::ENOSYS)
+    }
+
     /// Send one provider-facing `FsNode` request under the live parent request's stamp.
     ///
     /// The kernel validates that the parent is a writable request this process serves and that
@@ -297,6 +303,10 @@ impl Kernel for RtKernel {
         sys::open_at(dir, flags, mode, path)
     }
 
+    fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
+        sys::open_node(cookie, flags)
+    }
+
     fn forward_call(
         &self,
         parent: Handle,
@@ -387,6 +397,20 @@ pub(crate) fn apply_attachments(
             .checked_mul(8)
             .ok_or(Errno::E2BIG)?;
         decoded.buffer_len = u64::from(decoded.data_len)
+            .checked_add(pairs)
+            .ok_or(Errno::E2BIG)?;
+    } else if opcode == Opcode::FsNode {
+        // The reported length covers the typed header and the installed pair, so copy-back
+        // carries both; the kernel still places the pair after the header.
+        if attachments.len() != 1 {
+            return Err(Errno::E2BIG);
+        }
+        let pairs = u64::try_from(attachments.len())
+            .map_err(|_| Errno::E2BIG)?
+            .checked_mul(8)
+            .ok_or(Errno::E2BIG)?;
+        decoded.buffer_len = decoded
+            .buffer_len
             .checked_add(pairs)
             .ok_or(Errno::E2BIG)?;
     } else {

@@ -185,6 +185,7 @@ pub fn open(
         server_cookie: AtomicU64::new(0),
         server_refs: AtomicU32::new(1),
         has_flock: AtomicBool::new(false),
+        node_type: AtomicU32::new(0),
     });
     let handle = caller
         .handles
@@ -280,6 +281,7 @@ pub fn open_bytes(
         server_cookie: AtomicU64::new(0),
         server_refs: AtomicU32::new(1),
         has_flock: AtomicBool::new(false),
+        node_type: AtomicU32::new(0),
     });
     let handle = caller
         .handles
@@ -1197,12 +1199,19 @@ fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> R
                 request_packet.response_len,
                 true,
             ),
-            Opcode::FsNode => (
-                buffers.response.as_ref().map(capture::Capture::address),
-                0,
-                request_packet.response_len,
-                false,
-            ),
+            Opcode::FsNode => {
+                // `buffer_len` covers the typed header plus the installed pairs; the pair bytes
+                // begin immediately after the header.
+                let pairs = u64::try_from(count)
+                    .unwrap_or(0)
+                    .saturating_mul(8);
+                (
+                    buffers.response.as_ref().map(capture::Capture::address),
+                    u64::from(packet.buffer_len).saturating_sub(pairs),
+                    request_packet.response_len,
+                    false,
+                )
+            }
             Opcode::Write | Opcode::Close | Opcode::Dup | Opcode::Seek => {
                 if count == 0 {
                     return Ok(());

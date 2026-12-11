@@ -539,3 +539,37 @@ fn fsnode_root_child_parent_and_dir_read_follow_the_model_tree() {
     assert_eq!(empty, 0);
     assert_eq!(end, next);
 }
+
+#[test]
+fn fsnode_open_final_requires_the_exact_binding_and_read_only_flags() {
+    let model = model();
+    let root = model.fsnode_root();
+    let dir = model.fsnode_child(root.reference, b"dir").expect("dir");
+    let file = model.fsnode_child(dir.reference, b"b").expect("file b");
+    let read = OpenFlags::from_wire(1).expect("read flags");
+
+    let (node, reply) = model
+        .fsnode_open_final(dir.reference, file.reference, read, false, b"b")
+        .expect("open final");
+    assert_eq!(reply.reference, file.reference);
+    assert_eq!(reply.kind, u16::from(DT_REG));
+    assert_eq!(node, model.lookup("/dir/b").unwrap());
+
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, file.reference ^ 1, read, false, b"b"),
+        Err(Errno::ESTALE)
+    );
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, EXPECT_MISSING, read, true, b"b"),
+        Err(Errno::ENOTDIR)
+    );
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, EXPECT_MISSING, read, false, b"missing"),
+        Err(Errno::ENOENT)
+    );
+    let write = OpenFlags::from_wire(2).expect("write flags");
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, EXPECT_MISSING, write, false, b"b"),
+        Err(Errno::EROFS)
+    );
+}
