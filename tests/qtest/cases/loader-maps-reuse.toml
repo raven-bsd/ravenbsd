@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF01 maps-reuse: a private file mapping is demand-paged, not read at MAP time. The target maps
+# a constant-pattern file, closes the OFD, creates two overlapping private views at different
+# offsets, changes provider pages 2 and 5 after the MAPs and only then touches them. The private
+# write stays local and a forked child inherits the same bytes.
+
+name = "loader-maps-reuse"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/loader-reuse/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+# The kernel refuses to build a child stack without a qualified entropy source.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^reuse: start$'
+
+[[expect]]
+regex = '^reuse: page2=34$'
+
+[[expect]]
+regex = '^reuse: page5=51$'
+
+[[expect]]
+regex = '^reuse: provider=34$'
+
+[[expect]]
+regex = '^reuse: child=1$'
+
+[[expect]]
+regex = '^reuse: ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|reuse: fail'

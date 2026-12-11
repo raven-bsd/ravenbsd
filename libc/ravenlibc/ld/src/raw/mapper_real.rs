@@ -49,6 +49,86 @@ const PAGE: usize = 4096;
 /// The real platform.
 pub struct RealPlatform;
 
+/// The file-backed and anonymous pieces of one private segment.
+///
+/// FreeBSD `map_object.c` overlays the file part with `mmap(MAP_PRIVATE)` and then maps the
+/// remaining BSS with an anonymous mapping. The file part ends at `round_up(p_filesz)`, not at
+/// the whole segment length: a page after the last file byte is anonymous.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FilePieces {
+    /// Bytes of the mapping backed by the file pager.
+    file_len: usize,
+    /// Zero bytes inside the last file page, after the exact `p_filesz` file content.
+    tail: usize,
+    /// Anonymous BSS bytes after the file-backed pages.
+    bss: usize,
+}
+
+/// Round a byte count up to a page boundary.
+fn page_round_up(value: usize) -> Result<usize, MapErrKind> {
+    value
+        .checked_add(PAGE - 1)
+        .map(|rounded| rounded & !(PAGE - 1))
+        .ok_or(MapErrKind::Inval)
+}
+
+/// Split a segment into the pager-backed pages, the `p_filesz` tail and the BSS pages.
+fn file_pieces(len: usize, copy: u64) -> Result<FilePieces, MapErrKind> {
+    if !len.is_multiple_of(PAGE) {
+        return Err(MapErrKind::Inval);
+    }
+    let copy = usize::try_from(copy).map_err(|_| MapErrKind::Inval)?;
+    if copy > len {
+        return Err(MapErrKind::Inval);
+    }
+    let file_len = page_round_up(copy)?.min(len);
+    let tail = file_len.checked_sub(copy).ok_or(MapErrKind::Inval)?;
+    let bss = len.checked_sub(file_len).ok_or(MapErrKind::Inval)?;
+    Ok(FilePieces {
+        file_len,
+        tail,
+        bss,
+    })
+}
+
+/// Close the file server's pager object on every return path.
+struct ObjectGuard(u32);
+
+impl Drop for ObjectGuard {
+    fn drop(&mut self) {
+        close_handle(self.0);
+    }
+}
+
+/// Remove a partially installed fixed mapping unless the caller commits it.
+struct MappingGuard {
+    addr: usize,
+    len: usize,
+    armed: bool,
+}
+
+impl MappingGuard {
+    fn new(addr: usize, len: usize) -> Self {
+        Self {
+            addr,
+            len,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for MappingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = unmap_self(self.addr, self.len);
+        }
+    }
+}
+
 fn map_err(errno: isize) -> MapErrKind {
     match -errno {
         2 => MapErrKind::NoEnt,
@@ -343,11 +423,11 @@ impl RealPlatform {
     ///
     /// This is FreeBSD `map_object.c`'s `mmap(MAP_PRIVATE)` segment overlay: the file page is
     /// shared until a write needs a private copy. The file server's attached object carries no
-    /// `EXEC` right, so executable segments never take this path. The page tail past `copy`
-    /// (the donor's `memset` from `p_filesz`) is cleared through the private copy-on-write page.
-    /// Every file page is faulted before return because `load_object` closes the scheme file
-    /// after mapping, and the server retires its pager key on that close (FreeBSD
-    /// `MAP_PREFAULT_READ`).
+    /// `EXEC` right, so executable segments never take this path. Only `round_up(copy)` bytes are
+    /// backed by the file; the tail past the exact `p_filesz` is cleared through the private
+    /// copy-on-write page (the donor's `memset`), and the remaining BSS is anonymous. The pages
+    /// are not prefaulted: the mapping is demand-paged and a later fault after the loader closes
+    /// its scheme file still reads the provider (FreeBSD `vn_mmap` keeps the vnode reference).
     fn map_file(
         &mut self,
         file: u32,
@@ -357,42 +437,52 @@ impl RealPlatform {
         copy: u64,
         prot: Prot,
     ) -> Result<(), MapErrKind> {
-        let copy = usize::try_from(copy).map_err(|_| MapErrKind::Inval)?;
-        if copy > len {
+        let pieces = file_pieces(len, copy)?;
+        if addr.checked_add(len).is_none() {
             return Err(MapErrKind::Inval);
         }
-        let object = file_object(file, offset, len)?;
+        if pieces.file_len == 0 {
+            return self.map_copy(file, offset, addr, len, copy, prot);
+        }
         let writable = (prot_bits(prot) & !PROT_EXEC) | PROT_WRITE;
-        let result = map_self(object as usize, 0, addr, len, writable | MAP_FIXED);
+        let object = ObjectGuard(file_object(file, offset, pieces.file_len)?);
+        let result = map_self(
+            object.0 as usize,
+            0,
+            addr,
+            pieces.file_len,
+            writable | MAP_FIXED,
+        );
         if result < 0 {
-            close_handle(object);
             return Err(map_err(result));
         }
-        if copy < len {
-            let start = addr.checked_add(copy).ok_or(MapErrKind::Inval)?;
+        let mut mapping = MappingGuard::new(addr, pieces.file_len);
+        if pieces.tail != 0 {
+            let start = addr
+                .checked_add(pieces.file_len)
+                .and_then(|end| end.checked_sub(pieces.tail))
+                .ok_or(MapErrKind::Inval)?;
             // SAFETY: the range is the writable part of the just-mapped private object; the
             // kernel gives this process a private copy of the pager page on the first write.
             unsafe {
-                core::ptr::write_bytes(start as *mut u8, 0, len - copy);
+                core::ptr::write_bytes(start as *mut u8, 0, pieces.tail);
             }
         }
-        let mut page = 0usize;
-        while page < copy {
-            let address = addr.checked_add(page).ok_or(MapErrKind::Inval)?;
-            // SAFETY: the address is inside the just-mapped private object and page-aligned;
-            // the read faults the pager page in before the scheme file is closed.
-            let _ = unsafe { core::ptr::read_volatile(address as *const u8) };
-            page = page.saturating_add(PAGE);
+        if pieces.bss != 0 {
+            let start = addr.checked_add(pieces.file_len).ok_or(MapErrKind::Inval)?;
+            let result = map_self(NONE, 0, start, pieces.bss, prot_bits(prot) | MAP_FIXED);
+            if result < 0 {
+                return Err(map_err(result));
+            }
+            mapping.len = len;
         }
         if prot_bits(prot) != writable {
             let result = protect_self(addr, len, prot_bits(prot));
             if result < 0 {
-                let _ = unmap_self(addr, len);
-                close_handle(object);
                 return Err(map_err(result));
             }
         }
-        close_handle(object);
+        mapping.disarm();
         Ok(())
     }
 

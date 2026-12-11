@@ -38,6 +38,41 @@ fn the_mmap_request_has_the_file_protocol_shape() {
 }
 
 #[test]
+fn a_partial_file_page_keeps_only_its_file_bytes_and_the_tail_is_zeroed() {
+    // Four file pages with a 0x100-byte partial last page, then two anonymous BSS pages.
+    let pieces = file_pieces(6 * PAGE, (4 * PAGE - 0x100) as u64).expect("pieces");
+    assert_eq!(pieces.file_len, 4 * PAGE);
+    assert_eq!(pieces.tail, 0x100);
+    assert_eq!(pieces.bss, 2 * PAGE);
+}
+
+#[test]
+fn an_aligned_file_end_has_no_page_tail() {
+    let pieces = file_pieces(4 * PAGE, (4 * PAGE) as u64).expect("pieces");
+    assert_eq!(pieces.file_len, 4 * PAGE);
+    assert_eq!(pieces.tail, 0);
+    assert_eq!(pieces.bss, 0);
+}
+
+#[test]
+fn an_empty_file_is_all_anonymous_bss() {
+    let pieces = file_pieces(2 * PAGE, 0).expect("pieces");
+    assert_eq!(pieces.file_len, 0);
+    assert_eq!(pieces.tail, 0);
+    assert_eq!(pieces.bss, 2 * PAGE);
+}
+
+#[test]
+fn more_file_bytes_than_the_mapping_is_invalid() {
+    assert_eq!(file_pieces(PAGE, (PAGE + 1) as u64), Err(MapErrKind::Inval));
+}
+
+#[test]
+fn an_unaligned_mapping_length_is_invalid() {
+    assert_eq!(file_pieces(PAGE - 1, 0), Err(MapErrKind::Inval));
+}
+
+#[test]
 fn a_page_aligned_request_encodes_the_offset_in_one_word() {
     let request = encode_mmap_request(0x4000, PAGE).expect("request");
     assert_eq!(
