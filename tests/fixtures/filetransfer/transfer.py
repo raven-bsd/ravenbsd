@@ -303,6 +303,43 @@ def prove(serial, port, known_hosts, env, work, out):
     else:
         results["openrsync"] = {"exit": 0}
 
+    # Copy-id: install a host public key with the real util-linux/OpenSSH
+    # ssh-copy-id, then authenticate with that key only. The UFS image persists
+    # /root/.ssh/authorized_keys; the initfs demo deliberately keeps keys off.
+    copy_key = work / "s870-copy-id"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(copy_key)],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    copy_argv = [
+        "ssh-copy-id", "-f", "-i", f"{copy_key}.pub", "-p", str(port),
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", f"UserKnownHostsFile={known_hosts}",
+        "-o", "PreferredAuthentications=password",
+        "-o", "PubkeyAuthentication=no",
+        "root@127.0.0.1",
+    ]
+    result = run_host(copy_argv, out / "ssh-copy-id.log", env)
+    if result.returncode != 0:
+        raise ProofFailure(f"ssh-copy-id failed (exit {result.returncode})")
+    key_argv = [
+        "ssh", "-i", str(copy_key),
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", f"UserKnownHostsFile={known_hosts}",
+        "-o", "PreferredAuthentications=publickey",
+        "-o", "PubkeyAuthentication=yes",
+        "-o", "PasswordAuthentication=no",
+        "-o", "BatchMode=yes",
+        "-p", str(port), "root@127.0.0.1", "echo S870-KEY-LOGIN",
+    ]
+    result = run_host(key_argv, out / "ssh-key-login.log", env)
+    if result.returncode != 0 or "S870-KEY-LOGIN" not in result.stdout:
+        raise ProofFailure(f"key login after ssh-copy-id failed (exit {result.returncode})")
+    results["ssh_copy_id"] = {"exit": 0}
+    results["key_login"] = {"exit": 0}
+
     # The missing-library negative: remove the staged libc inside the guest and
     # every dynamic transfer tool must fail in the loader, not run statically.
     hidden = "/lib/libc.so.1.hidden"

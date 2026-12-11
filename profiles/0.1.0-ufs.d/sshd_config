@@ -17,7 +17,7 @@ AllowUsers root raven
 PasswordAuthentication yes
 PermitEmptyPasswords no
 KbdInteractiveAuthentication no
-AuthorizedKeysFile none
+AuthorizedKeysFile .ssh/authorized_keys
 StrictModes no
 PrintMotd no
 UseDNS no
