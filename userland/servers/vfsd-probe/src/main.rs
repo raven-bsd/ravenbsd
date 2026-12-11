@@ -372,6 +372,16 @@ mod program {
             .map_err(|error| alloc::format!("ren reset cwd: {}", error.description()))?;
         let _ = client.close(ren);
 
+        // Step count: a depth-d normal path uses d CHILD legs and one OPEN_FINAL.
+        for path in ["/tmp/deep", "/tmp/deep/a", "/tmp/deep/a/b", "/tmp/deep/a/b/c"] {
+            raven_rt::fs::mkdir(path, 0o755)
+                .map_err(|error| alloc::format!("mkdir {path}: {}", error.description()))?;
+        }
+        write_file(&client, "file:/tmp/deep/a/b/c/f", b"deep")?;
+        if read_file(&client, "file:/tmp/deep/a/b/c/f")? != b"deep" {
+            return Err("deep path bytes".to_string());
+        }
+
         raven_rt::println!("vfsd: names/resolve ok");
 
         // names/flags: exclusive create, nofollow, and requires-dir on a regular file.

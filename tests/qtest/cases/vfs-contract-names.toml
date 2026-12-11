@@ -16,6 +16,9 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
+regex = '^vfsd: pinned path=/tmp/deep/a/b/c/f children=5 final=1$'
+
+[[expect]]
 regex = '^vfsd: names/resolve ok$'
 
 [[expect]]
