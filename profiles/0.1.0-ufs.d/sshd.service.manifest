@@ -26,6 +26,3 @@ restart = "never"
 max_restarts = 0
 required = false
 
-[env]
-OPENSSL_CONF = "/dev/null"
-OPENSSL_MODULES = "/nonexistent"
