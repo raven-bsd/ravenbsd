@@ -266,6 +266,7 @@ pub fn open_bytes(
     flags: u32,
     mode: u32,
     base_proxy: u64,
+    root_proxy: u64,
 ) -> Result<Handle, Errno> {
     if flags & !WIRE_OPEN_MASK != 0 {
         return Err(Errno::EINVAL);
@@ -309,6 +310,8 @@ pub fn open_bytes(
     packet.buffer_len = path_len;
     // The broker's proxy id for a relative `OPEN_AT`; zero means absolute/cwd-less.
     packet.offset = base_proxy;
+    // The pinned root anchor for a restricted process; zero means unrooted.
+    packet.root_proxy = root_proxy;
     let request = PendingRequest::new(
         Arc::clone(caller),
         server,
@@ -686,6 +689,7 @@ pub fn call(
         response_len,
         None,
         None,
+        0,
     )
 }
 
@@ -700,6 +704,7 @@ pub fn call_inline(
     data: &[u8],
     response_address: u64,
     response_len: u64,
+    root_proxy: u64,
 ) -> Result<usize, Errno> {
     typed_call(
         caller,
@@ -711,6 +716,7 @@ pub fn call_inline(
         response_len,
         None,
         Some(data),
+        root_proxy,
     )
 }
 
@@ -739,6 +745,7 @@ pub fn fsnode(
         response_len,
         Some(stamp),
         None,
+        0,
     )
 }
 
@@ -767,6 +774,7 @@ pub fn forward_call(
         response_len,
         Some(stamp),
         None,
+        0,
     )
 }
 
@@ -780,6 +788,7 @@ fn typed_call(
     response_len: u64,
     stamp: Option<super::CreationStamp>,
     inline_request: Option<&[u8]>,
+    root_proxy: u64,
 ) -> Result<usize, Errno> {
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
@@ -809,6 +818,7 @@ fn typed_call(
     let trace_capture = if trace { crate::time::now_ns() } else { 0 };
     let mut packet = SchemePacket::request(opcode, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
+    packet.root_proxy = root_proxy;
     packet.buffer_len = if inline_request.is_some() {
         0
     } else {

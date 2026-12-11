@@ -149,7 +149,7 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
 /// is the R05 cut. The kernel copies and validates the bytes (scheme split, no NUL, no empty
 /// component, component <= 255, path <= 4095), then captures the caller's buffer for the server.
 /// A restricted chroot is refused until the walk can resolve against the pinned root.
-fn open_at(
+pub(crate) fn open_at(
     caller: &Arc<Process>,
     dir: u32,
     flags: u32,
@@ -197,13 +197,26 @@ fn open_at(
     }
     let suffix = &bytes[suffix_offset..];
     let absolute = suffix.starts_with(b"/");
-    let root = caller.root.lock().clone();
-    if root != "/" {
-        // A restricted root needs the pinned-root walk; do not resolve a byte path against a
-        // string prefix.
-        return Err(Errno::ENOSYS);
-    }
-    let base_proxy = if absolute {
+    let state = anchors::get(caller.id);
+    // A pinned root anchor makes `file:` paths resolve inside it. The root proxy travels in the
+    // OPEN sidecar; vfsd strips a leading `/` and starts its walk at the pinned directory.
+    let root_proxy = match state.root {
+        Some(root) => {
+            if !matches!(scheme, "file" | "vfs") {
+                return Err(Errno::ENOSYS);
+            }
+            let file = file_from_handle(caller, root, Rights::NONE)?;
+            let broker = registry::lookup(caller, "file")?;
+            if file.server.id != broker.id {
+                return Err(Errno::ENOSYS);
+            }
+            file.server_id()
+        }
+        None => 0,
+    };
+    let base_proxy = if root_proxy != 0 && absolute {
+        root_proxy
+    } else if absolute {
         0
     } else if matches!(scheme, "file" | "vfs") {
         let file = if dir != Handle::NONE.0 {
@@ -238,6 +251,7 @@ fn open_at(
         flags,
         mode,
         base_proxy,
+        root_proxy,
     )?;
     Ok(handle.0 as usize)
 }
@@ -252,17 +266,25 @@ fn get_cwd(caller: &Arc<Process>, cap: u32, dst: u64) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     let state = anchors::get(caller.id);
-    if state.root.is_some() {
-        return Err(Errno::ENOSYS);
-    }
     let Some(cwd) = state.cwd else {
         return Err(Errno::ENOENT);
+    };
+    let root_proxy = match state.root {
+        Some(root) => file_from_handle(caller, root, Rights::NONE)?.server_id(),
+        None => 0,
     };
     let file = file_from_handle(caller, cwd, Rights::NONE)?;
     let request = CallRequest::new(Call::GetCwd);
     let mut bytes = [0u8; 64];
     let length = request.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
-    router::call_inline(caller, &file, &bytes[..length], dst, u64::from(cap))
+    router::call_inline(
+        caller,
+        &file,
+        &bytes[..length],
+        dst,
+        u64::from(cap),
+        root_proxy,
+    )
 }
 
 /// Validate a live, writable parent request served by `caller`.

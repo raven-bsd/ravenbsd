@@ -28,6 +28,7 @@ fn ctx() -> Ctx {
         // The test disk has no per-process root prefix (K224): zero is unrooted.
         root_len: 0,
         base_proxy: 0,
+        root_proxy: 0,
         trace_id: 0,
     }
 }

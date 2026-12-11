@@ -271,6 +271,9 @@ pub struct SchemePacket {
     pub mode: u32,
     /// The request's authenticated file-creation mask at submit time (S731).
     pub umask: u32,
+    /// Broker proxy id of the pinned root anchor for a restricted `OPEN_AT`/`CALL`; zero means
+    /// unrooted.
+    pub root_proxy: u64,
 }
 
 impl Default for SchemePacket {
@@ -303,6 +306,7 @@ impl Default for SchemePacket {
             trace_id: 0,
             mode: 0,
             umask: 0,
+            root_proxy: 0,
         }
     }
 }
@@ -311,7 +315,7 @@ impl Default for SchemePacket {
 pub const PACKET_SIZE: usize = size_of::<SchemePacket>();
 
 const _: () = {
-    assert!(PACKET_SIZE == 544);
+    assert!(PACKET_SIZE == 552);
     assert!(offset_of!(SchemePacket, version) == 0);
     assert!(offset_of!(SchemePacket, opcode) == 4);
     assert!(offset_of!(SchemePacket, flags) == 6);
@@ -337,6 +341,7 @@ const _: () = {
     assert!(offset_of!(SchemePacket, groups) == 456);
     assert!(offset_of!(SchemePacket, root_len) == 520);
     assert!(offset_of!(SchemePacket, trace_id) == 528);
+    assert!(offset_of!(SchemePacket, root_proxy) == 544);
 };
 
 /// Why a reply's reported result length is not acceptable.
@@ -493,6 +498,7 @@ pub fn encode(packet: &SchemePacket, out: &mut [u8]) -> Result<(), PacketError> 
     put_u64(out, offset_of!(SchemePacket, trace_id), packet.trace_id);
     put_u32(out, offset_of!(SchemePacket, mode), packet.mode);
     put_u32(out, offset_of!(SchemePacket, umask), packet.umask);
+    put_u64(out, offset_of!(SchemePacket, root_proxy), packet.root_proxy);
     Ok(())
 }
 
@@ -559,6 +565,7 @@ pub fn decode(input: &[u8]) -> Result<SchemePacket, PacketError> {
         trace_id: get_u64(input, offset_of!(SchemePacket, trace_id))?,
         mode: get_u32(input, offset_of!(SchemePacket, mode))?,
         umask: get_u32(input, offset_of!(SchemePacket, umask))?,
+        root_proxy: get_u64(input, offset_of!(SchemePacket, root_proxy))?,
     })
 }
 

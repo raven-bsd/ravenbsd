@@ -405,6 +405,247 @@ fn open_final(
     }))
 }
 
+/// Open a restricted-root path from a pinned directory reference.
+///
+/// The walk starts at `base_ref` (the chroot root or a dirfd below it), resolves byte components
+/// with `CHILD`/`PARENT`, clamps `..` at `root_ref`, restarts absolute symlink targets at the
+/// root, and ends with one `OPEN_FINAL`. `None` means the provider has no FsNode surface or the
+/// request is the chroot root itself, which this cut cannot open as a new OFD.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_under(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    mount: u32,
+    root_ref: u64,
+    base_ref: u64,
+    path: &[u8],
+    flags: OpenFlags,
+    mode: u32,
+    requires_dir: bool,
+) -> Result<Option<PinnedOpen>, Errno> {
+    let suffix = path.strip_prefix(b"/").unwrap_or(path);
+    let Some(components) = components(suffix, flags.create()) else {
+        return Ok(None);
+    };
+    if components.is_empty() {
+        return Ok(None);
+    }
+    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let client = Client::new();
+    let (root, control) = match roots.get(&mount) {
+        Some(entry) => (entry.root, entry.control),
+        None => {
+            let root = client.open(&scheme, READ)?;
+            let (control, _) = match client.mount_ctl_create(root) {
+                Ok(control) => control,
+                Err(error) => {
+                    let _ = client.close(root);
+                    return Err(error);
+                }
+            };
+            roots.insert(mount, ProviderRoot { root, control });
+            (root, control)
+        }
+    };
+    client.bind_ofd(parent, control, root, 0)?;
+    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+        Ok(_) => {}
+        Err(Errno::ENOSYS) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut dir = base_ref;
+    let mut children = 0usize;
+    let mut expansions = 0usize;
+    let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
+    loop {
+        let Some(name) = queue.first().cloned() else {
+            return Ok(None);
+        };
+        let final_leg = queue.len() == 1;
+        if name == b"." {
+            queue.remove(0);
+            continue;
+        }
+        if name == b".." {
+            if dir != root_ref {
+                let (parent_reply, _) = match reply(
+                    &client,
+                    parent,
+                    root,
+                    &FsNode::Parent { dir_ref: dir },
+                ) {
+                    Ok(reply) => reply,
+                    Err(Errno::ENOSYS) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                children += 1;
+                if parent_reply.kind != u16::from(DT_DIR) {
+                    return Err(Errno::ENOTDIR);
+                }
+                dir = parent_reply.reference;
+            }
+            queue.remove(0);
+            continue;
+        }
+        let (child, link) = match reply(
+            &client,
+            parent,
+            root,
+            &FsNode::Child {
+                dir_ref: dir,
+                need_link: true,
+                name: &name,
+            },
+        ) {
+            Ok(reply) => reply,
+            Err(Errno::ENOSYS) => return Ok(None),
+            Err(Errno::ENOENT) if final_leg && flags.create() => {
+                return open_final(
+                    &client,
+                    parent,
+                    root,
+                    control,
+                    mount,
+                    dir,
+                    EXPECT_MISSING,
+                    0,
+                    &name,
+                    flags,
+                    mode,
+                    requires_dir,
+                    children + 1,
+                );
+            }
+            Err(error) => return Err(error),
+        };
+        children += 1;
+        if child.kind == u16::from(DT_LNK) {
+            if final_leg && flags.nofollow() {
+                return Err(Errno::ELOOP);
+            }
+            expansions += 1;
+            if expansions > 32 || link.is_empty() {
+                return Err(Errno::ELOOP);
+            }
+            let mut next: Vec<Vec<u8>> = Vec::new();
+            for component in link.split(|byte| *byte == b'/') {
+                if component.is_empty() || component == b"." {
+                    continue;
+                }
+                next.push(component.to_vec());
+            }
+            next.extend(queue.into_iter().skip(1));
+            if link.starts_with(b"/") {
+                dir = root_ref;
+            }
+            queue = next;
+            continue;
+        }
+        if final_leg {
+            return open_final(
+                &client,
+                parent,
+                root,
+                control,
+                mount,
+                dir,
+                child.reference,
+                child.kind,
+                &name,
+                flags,
+                mode,
+                requires_dir,
+                children,
+            );
+        }
+        if child.kind != u16::from(DT_DIR) {
+            return Err(Errno::ENOTDIR);
+        }
+        dir = child.reference;
+        queue.remove(0);
+    }
+}
+
+/// Reverse-walk a directory reference to a path relative to `root_ref`.
+///
+/// `None` means the provider cannot expose parent links; a walk that reaches the provider root
+/// before `root_ref` is `EACCES` (the cwd escaped the restricted root).
+pub(crate) fn reverse_path_under(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    mount: u32,
+    root_ref: u64,
+    dir_ref: u64,
+) -> Result<Option<Vec<u8>>, Errno> {
+    if dir_ref == root_ref {
+        return Ok(Some(Vec::from(b"/".as_slice())));
+    }
+    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let client = Client::new();
+    let (root, control) = match roots.get(&mount) {
+        Some(entry) => (entry.root, entry.control),
+        None => {
+            let root = client.open(&scheme, READ)?;
+            let (control, _) = match client.mount_ctl_create(root) {
+                Ok(control) => control,
+                Err(error) => {
+                    let _ = client.close(root);
+                    return Err(error);
+                }
+            };
+            roots.insert(mount, ProviderRoot { root, control });
+            (root, control)
+        }
+    };
+    client.bind_ofd(parent, control, root, 0)?;
+    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+        Ok(_) => {}
+        Err(Errno::ENOSYS) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let mut current = dir_ref;
+    let mut guard = 0usize;
+    while current != root_ref {
+        guard += 1;
+        if guard > 4096 {
+            return Err(Errno::ELOOP);
+        }
+        let (parent_reply, _) = match reply(
+            &client,
+            parent,
+            root,
+            &FsNode::Parent { dir_ref: current },
+        ) {
+            Ok(reply) => reply,
+            Err(Errno::ENOSYS) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if parent_reply.reference == current {
+            // Reached the provider root without the restricted root: the cwd is outside it.
+            return Err(Errno::EACCES);
+        }
+        let Some(name) = child_name(&client, parent, root, parent_reply.reference, current)? else {
+            return Err(Errno::ENOENT);
+        };
+        names.push(name);
+        current = parent_reply.reference;
+    }
+    let mut path = Vec::from(b"/".as_slice());
+    for (index, name) in names.iter().rev().enumerate() {
+        if index > 0 {
+            path.push(b'/');
+        }
+        path.extend_from_slice(name);
+    }
+    if path.len() > 4095 {
+        return Err(Errno::ENAMETOOLONG);
+    }
+    Ok(Some(path))
+}
+
 /// Resolve a simple absolute path to its pinned parent and send one typed `PATH_FINAL`.
 ///
 /// The nested request is the original `CallRequest` bytes; the provider must execute it against

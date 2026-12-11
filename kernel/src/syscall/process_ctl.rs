@@ -98,18 +98,51 @@ pub fn chroot(frame: &SyscallFrame) -> Result<usize, Errno> {
     let (scheme, suffix) = split_root_path(&path);
     let root = caller.root.lock().clone();
     let target = process::resolve_root_path(&root, suffix);
-    let server = registry::lookup(&caller, scheme)?;
-    let context = (root != "/").then_some(root.as_str());
-    let handle = router::open(
-        &caller,
-        server,
-        &target,
-        context,
-        WIRE_OPEN_READ | WIRE_OPEN_DIRECTORY,
-        0,
-    )?;
-    let previous = crate::process::anchors::set_root(caller.id, handle);
-    if let Some(previous) = previous
+    // A nested chroot is opened against the pinned root anchor, so the new anchor carries a
+    // provider reference. The first chroot uses the ordinary open, which vfsd serves with the
+    // pinned walker when the path is simple.
+    let state = crate::process::anchors::get(caller.id);
+    let handle = if let Some(root_handle) = state.root {
+        let length = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+        if length == 0 || length > PATH_MAX {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        let raw = crate::syscall::path_ctl::open_at(
+            &caller,
+            root_handle.0,
+            WIRE_OPEN_READ | WIRE_OPEN_DIRECTORY,
+            0,
+            u32::try_from(length).map_err(|_| Errno::EINVAL)?,
+            frame.rdi,
+        )?;
+        Handle(u32::try_from(raw).map_err(|_| Errno::EINVAL)?)
+    } else {
+        let server = registry::lookup(&caller, scheme)?;
+        let context = (root != "/").then_some(root.as_str());
+        router::open(
+            &caller,
+            server,
+            &target,
+            context,
+            WIRE_OPEN_READ | WIRE_OPEN_DIRECTORY,
+            0,
+        )?
+    };
+    // The cwd anchor is a separate duplicate: replacing either anchor must not close the other.
+    let cwd_handle = caller
+        .handles
+        .lock()
+        .dup(handle, Rights::READ.union(Rights::DUP))?;
+    let previous_root = crate::process::anchors::set_root(caller.id, handle);
+    if let Some(previous) = previous_root
+        && previous.0 != handle.0
+        && previous.0 != cwd_handle.0
+    {
+        let _ = router::close(&caller, previous);
+    }
+    let previous_cwd = crate::process::anchors::set_cwd(caller.id, cwd_handle);
+    if let Some(previous) = previous_cwd
+        && previous.0 != cwd_handle.0
         && previous.0 != handle.0
     {
         let _ = router::close(&caller, previous);

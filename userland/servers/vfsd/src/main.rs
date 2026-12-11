@@ -176,6 +176,87 @@ mod program {
                 let _ = raven_rt::handle_close(handle);
             }
         }
+        /// Open a path under the process's pinned root anchor.
+        fn open_under_root(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+            ctx: &Ctx,
+        ) -> HandlerResult<Opened> {
+            let (root_mount, root_ref, root_path) = {
+                let entry = self.opens.get(ctx.root_proxy).ok_or(Errno::EBADF)?;
+                (
+                    entry.file.mount,
+                    entry.file.node_ref.ok_or(Errno::ENOSYS)?,
+                    entry.file.path_bytes.clone(),
+                )
+            };
+            let (base_ref, base_mount) = if ctx.base_proxy != 0
+                && ctx.base_proxy != ctx.root_proxy
+            {
+                let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
+                (
+                    entry.file.node_ref.ok_or(Errno::ENOSYS)?,
+                    entry.file.mount,
+                )
+            } else {
+                (root_ref, root_mount)
+            };
+            if base_mount != root_mount {
+                return Err(Errno::EXDEV.into());
+            }
+            let requires_dir = path.ends_with(b"/") || flags.directory();
+            let Some(open) = crate::pinned::open_under(
+                &self.table,
+                &mut self.pinned_roots,
+                ctx.request,
+                root_mount,
+                root_ref,
+                base_ref,
+                path,
+                flags,
+                mode,
+                requires_dir,
+            )?
+            else {
+                return Err(Errno::EACCES.into());
+            };
+            if self.opens.len() >= MAX_OPEN_FILES {
+                let _ = Client::new().close(open.target);
+                return Err(Errno::EMFILE.into());
+            }
+            let relative = path.strip_prefix(b"/").unwrap_or(path);
+            let mut global = root_path.clone();
+            if !global.ends_with(b"/") {
+                global.push(b'/');
+            }
+            global.extend_from_slice(relative);
+            let text = String::from_utf8_lossy(&global).to_string();
+            let root_text = String::from_utf8_lossy(&root_path).to_string();
+            let id = self.opens.insert(
+                Proxy {
+                    target: open.target,
+                    mount: open.mount,
+                    path: text,
+                    path_bytes: global,
+                    node_ref: Some(open.reference),
+                    root_listing: false,
+                    root: root_text,
+                    merged: None,
+                    snapshot_len: 0,
+                    mounts: Vec::new(),
+                },
+                flags,
+            )?;
+            self.table.acquire_lease(open.mount);
+            println!(
+                "vfsd: pinned-root path_len={} children={} final=1",
+                relative.len(),
+                open.children
+            );
+            Ok(Opened::File(id))
+        }
 
         /// Provider byte-open fallback for a broker whose provider has no FsNode surface.
         fn open_byte_provider(
@@ -1251,6 +1332,19 @@ fn copy_read(
             mode: u32,
             ctx: &Ctx,
         ) -> HandlerResult<Opened> {
+            if ctx.root_proxy != 0 {
+                let (root_ref, root_path) = {
+                    let entry = self.opens.get(ctx.root_proxy).ok_or(Errno::EBADF)?;
+                    (entry.file.node_ref, entry.file.path_bytes.clone())
+                };
+                if root_ref.is_some() {
+                    return self.open_under_root(path, flags, mode, ctx);
+                }
+                if root_path != b"/" {
+                    return Err(Errno::ENOSYS.into());
+                }
+                // A chroot to the global root keeps the ordinary, already-confined path logic.
+            }
             let target = if ctx.base_proxy != 0 {
                 let (base_target, base_bytes) = {
                     let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
@@ -1681,7 +1775,7 @@ fn copy_read(
         }
 
         fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
-            self.call_checked(file, request, response, &Credentials::ROOT, None)
+            self.call_checked(file, request, response, &Credentials::ROOT, None, 0)
         }
 
         fn call_with(
@@ -1704,7 +1798,14 @@ fn copy_read(
                 return self.mmap_call(file, offset, len, shared);
             }
             let written =
-                self.call_checked(file, request, response, &ctx.credentials, Some(ctx.request))?;
+                self.call_checked(
+                    file,
+                    request,
+                    response,
+                    &ctx.credentials,
+                    Some(ctx.request),
+                    ctx.root_proxy,
+                )?;
             Ok(CallReply::new(written))
         }
     }
@@ -1736,6 +1837,7 @@ fn copy_read(
             response: &mut [u8],
             creds: &Credentials,
             request_handle: Option<Handle>,
+            root_proxy: u64,
         ) -> HandlerResult<usize> {
             let (target, base, root) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
@@ -2037,7 +2139,58 @@ fn copy_read(
                         )
                     };
                     let mut path = stored;
-                    if let (Some(dir_ref), Some(handle)) = (node_ref, request_handle) {
+                    let mut resolved_under_root = false;
+                    if root_proxy != 0 {
+                        let (root_mount, root_ref, root_path) = {
+                            let entry =
+                                self.opens.get(root_proxy).ok_or(Errno::EBADF)?;
+                            (
+                                entry.file.mount,
+                                entry.file.node_ref,
+                                entry.file.path_bytes.clone(),
+                            )
+                        };
+                        if let Some(root_ref) = root_ref {
+                            if mount != root_mount {
+                                return Err(HandlerError::Errno(Errno::EACCES));
+                            }
+                            let (Some(dir_ref), Some(handle)) = (node_ref, request_handle)
+                            else {
+                                return Err(HandlerError::Errno(Errno::EACCES));
+                            };
+                            match crate::pinned::reverse_path_under(
+                                &self.table,
+                                &mut self.pinned_roots,
+                                handle,
+                                mount,
+                                root_ref,
+                                dir_ref,
+                            ) {
+                                Ok(Some(relative)) => {
+                                    println!(
+                                        "vfsd: getcwd reverse-root len={}",
+                                        relative.len()
+                                    );
+                                    path = relative;
+                                    resolved_under_root = true;
+                                }
+                                Ok(None) => {
+                                    return Err(HandlerError::Errno(Errno::EACCES));
+                                }
+                                Err(Errno::ENOENT) => {
+                                    return Err(HandlerError::Errno(Errno::ENOENT));
+                                }
+                                Err(_) => {
+                                    return Err(HandlerError::Errno(Errno::EACCES));
+                                }
+                            }
+                        } else if root_path != b"/" {
+                            return Err(HandlerError::Errno(Errno::EACCES));
+                        }
+                    }
+                    if !resolved_under_root
+                        && let (Some(dir_ref), Some(handle)) = (node_ref, request_handle)
+                    {
                         match crate::pinned::reverse_path(
                             &self.table,
                             &mut self.pinned_roots,

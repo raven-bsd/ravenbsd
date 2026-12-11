@@ -331,6 +331,7 @@ pub fn open_bytes_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
         flags,
         mode,
         0,
+        0,
     )?;
     Ok(handle.0 as usize)
 }

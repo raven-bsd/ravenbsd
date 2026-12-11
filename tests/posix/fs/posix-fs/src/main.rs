@@ -75,6 +75,7 @@ fn run() -> Result<(), String> {
     special_file()?;
     statvfs()?;
     mmap_file()?;
+    restricted_root()?;
     Ok(())
 }
 
@@ -176,6 +177,82 @@ fn dirfd_cwd() -> Result<(), String> {
     let _ = client.close(regular);
     let _ = client.close(dir);
     println!("posix-fs: dirfd-cwd ok");
+    Ok(())
+}
+
+/// R05 restricted root: O(1) chroot confinement through the pinned root anchor.
+///
+/// After chroot the cwd is the new root, an absolute path is resolved inside it, `..` clamps at
+/// the root instead of escaping, and a dirfd above the root cannot be reached.
+fn restricted_root() -> Result<(), String> {
+    for path in ["/tmp/jail", "/tmp/jail/in"] {
+        match fs::mkdir(path, 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("jail mkdir {path}: {}", error.description())),
+        }
+    }
+    write_file("/tmp/jail/in/file", b"inside")?;
+    write_file("/tmp/outside", b"outside")?;
+    raven_rt::proc::chroot("/tmp/jail")
+        .map_err(|error| format!("chroot: {}", error.description()))?;
+
+    let client = Client::new();
+    let mut buffer = [0u8; 64];
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("jail getcwd: {}", error.description()))?;
+    if &buffer[..length] != b"/" {
+        return Err(format!("jail getcwd {:?}", &buffer[..length]));
+    }
+
+    let inside = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/in/file")
+        .map_err(|error| format!("jail open: {}", error.description()))?;
+    let mut data = [0u8; 16];
+    let read = client
+        .read(inside, 0, &mut data)
+        .map_err(|error| format!("jail read: {}", error.description()))?;
+    let _ = client.close(inside);
+    if &data[..read] != b"inside" {
+        return Err("jail read bytes".to_string());
+    }
+
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/outside") != Err(Errno::ENOENT) {
+        return Err("jail absolute escape was not ENOENT".to_string());
+    }
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/../outside") != Err(Errno::ENOENT) {
+        return Err("jail dotdot escape was not ENOENT".to_string());
+    }
+
+    let relative = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"in/file")
+        .map_err(|error| format!("jail relative open: {}", error.description()))?;
+    let read = client
+        .read(relative, 0, &mut data)
+        .map_err(|error| format!("jail relative read: {}", error.description()))?;
+    let _ = client.close(relative);
+    if &data[..read] != b"inside" {
+        return Err("jail relative read bytes".to_string());
+    }
+
+    let dir = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/in")
+        .map_err(|error| format!("jail dir open: {}", error.description()))?;
+    let via_dirfd = client
+        .open_at(dir, READ_ONLY, 0, b"../in/file")
+        .map_err(|error| format!("jail dirfd open: {}", error.description()))?;
+    let read = client
+        .read(via_dirfd, 0, &mut data)
+        .map_err(|error| format!("jail dirfd read: {}", error.description()))?;
+    let _ = client.close(via_dirfd);
+    if &data[..read] != b"inside" {
+        return Err("jail dirfd read bytes".to_string());
+    }
+    if client.open_at(dir, READ_ONLY, 0, b"../../outside") != Err(Errno::ENOENT) {
+        return Err("jail dirfd escape was not ENOENT".to_string());
+    }
+    let _ = client.close(dir);
+    println!("posix-fs: restricted-root ok");
     Ok(())
 }
 

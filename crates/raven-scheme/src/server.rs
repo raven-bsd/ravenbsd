@@ -157,6 +157,8 @@ pub struct Ctx {
     pub root_len: u32,
     /// Broker proxy id of the directory base for a relative `OPEN_AT` (`0` when none).
     pub base_proxy: u64,
+    /// Broker proxy id of the pinned root anchor (`0` when unrooted).
+    pub root_proxy: u64,
     /// Trace id stamped on the request by the kernel; zero means "not traced" (`R-OBS-6`).
     pub trace_id: u64,
 }
@@ -567,6 +569,7 @@ impl<K: Kernel> Server<K> {
             ),
             root_len: packet.packet.root_len,
             base_proxy: packet.packet.offset,
+            root_proxy: packet.packet.root_proxy,
             trace_id: packet.packet.trace_id,
         };
         match self.handle(packet.packet, handler, &ctx) {
