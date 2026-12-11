@@ -955,7 +955,7 @@ fn fill_cache_object(
     key: &PagerKey,
     len: usize,
 ) -> Result<(), Errno> {
-    let address = raven_rt::sys::map_object(object, 0, len, prot::READ | prot::WRITE, false)?;
+    let address = raven_rt::sys::map_object(object, 0, len, prot::READ | prot::WRITE, true)?;
     let result = (|| -> Result<(), Errno> {
         let mut chunk = vec![0u8; 64 * 1024];
         let mut filled = 0usize;
