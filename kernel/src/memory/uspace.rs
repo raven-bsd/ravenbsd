@@ -53,6 +53,24 @@ pub struct ObjectMapping {
     pub shared: bool,
 }
 
+/// A file mapping saved before an atomic `FILE_REPLACE` commit.
+///
+/// The snapshot is taken under the address-space lock, the segments are unmapped, and the new
+/// mapping is installed in the same lock hold. A failed install restores each saved segment from
+/// its object grant, so the old file bytes stay mapped.
+#[derive(Clone)]
+pub(crate) struct SavedFileMapping {
+    start: u64,
+    len: u64,
+    offset: u64,
+    prot: u8,
+    max_prot: u8,
+    object: Arc<MemObject>,
+    shared: bool,
+    inherit: MapInherit,
+    identity: InheritIdentity,
+}
+
 /// How a mapping is inherited by `PROC_FORK`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapInherit {
@@ -1475,6 +1493,132 @@ impl UserAddressSpace {
     }
 
     /// Remove a fully mapped range, splitting VMAs and releasing object references.
+    /// Snapshot and unmap the paged file mappings covering a replacement range.
+    ///
+    /// This is the destructive half of `map::FILE_REPLACE`, called with the address-space lock
+    /// held. Every byte of the range must be a paged file mapping; a hole, an anonymous page, an
+    /// initfs slice or an unbacked device segment is refused before anything is touched. The old
+    /// segments are returned so a failed install can restore them, and the TLB completions are
+    /// returned to be finished after the lock is released.
+    pub(crate) fn begin_file_replace(
+        &mut self,
+        start: u64,
+        len: u64,
+    ) -> Result<(Vec<SavedFileMapping>, Vec<UnmapDeferred>), Errno> {
+        let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
+        if len == 0
+            || !start.is_multiple_of(PAGE_SIZE)
+            || !len.is_multiple_of(PAGE_SIZE)
+            || !(USER_MIN..USER_END).contains(&start)
+            || end > USER_END
+        {
+            return Err(Errno::EINVAL);
+        }
+        let mut saved = Vec::new();
+        for vma in self.vmas.iter() {
+            if vma.end() <= start || vma.start() >= end {
+                continue;
+            }
+            let segment_start = vma.start().max(start);
+            let segment_end = vma.end().min(end);
+            if vma.backing() != Backing::Anonymous {
+                return Err(Errno::EINVAL);
+            }
+            let mapping = self
+                .objects
+                .iter()
+                .find(|mapping| {
+                    mapping.start <= segment_start
+                        && segment_start < mapping.start.saturating_add(mapping.len)
+                })
+                .ok_or(Errno::EINVAL)?;
+            if segment_end > mapping.start.saturating_add(mapping.len)
+                || !mapping.object.is_paged()
+            {
+                return Err(Errno::EINVAL);
+            }
+            let (inherit, identity) = self
+                .inherit
+                .iter()
+                .rev()
+                .find(|range| range.contains(segment_start))
+                .map_or(
+                    (MapInherit::Inherit, InheritIdentity::default()),
+                    |range| (range.mode, range.identity),
+                );
+            let offset = mapping
+                .offset
+                .checked_add(segment_start - mapping.start)
+                .ok_or(Errno::EOVERFLOW)?;
+            saved.push(SavedFileMapping {
+                start: segment_start,
+                len: segment_end - segment_start,
+                offset,
+                prot: vma.prot(),
+                max_prot: vma.max_prot(),
+                object: Arc::clone(&mapping.object),
+                shared: mapping.shared,
+                inherit,
+                identity,
+            });
+        }
+        if saved.is_empty() {
+            return Err(Errno::EINVAL);
+        }
+        let mut cursor = start;
+        for segment in &saved {
+            if segment.start != cursor {
+                return Err(Errno::EINVAL);
+            }
+            cursor = cursor.checked_add(segment.len).ok_or(Errno::EOVERFLOW)?;
+        }
+        if cursor != end {
+            return Err(Errno::EINVAL);
+        }
+        let mut deferred = Vec::new();
+        for (index, segment) in saved.iter().enumerate() {
+            match self.unmap(segment.start, segment.len) {
+                Ok(work) => deferred.push(work),
+                Err(error) => {
+                    self.restore_file_mappings(&saved[..index]);
+                    for work in deferred {
+                        let _ = work.finish();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok((saved, deferred))
+    }
+
+    /// Restore the file mappings saved by [`Self::begin_file_replace`].
+    ///
+    /// Called only after the new install failed and its own partial VMA was rolled back. A
+    /// restore that cannot allocate leaves an explicit kernel error; it is not reported as a
+    /// successful replacement.
+    pub(crate) fn restore_file_mappings(&mut self, saved: &[SavedFileMapping]) {
+        for segment in saved {
+            let restored = self.map_memobj(
+                segment.start,
+                segment.len,
+                segment.offset,
+                segment.prot,
+                segment.max_prot,
+                Arc::clone(&segment.object),
+                segment.shared,
+            );
+            if restored.is_ok() {
+                self.set_inherit(segment.start, segment.len, segment.inherit, segment.identity);
+            } else {
+                crate::kprintln!(
+                    "file-replace: restore failed start={:#x} len={:#x}",
+                    segment.start,
+                    segment.len
+                );
+            }
+        }
+    }
+
     pub fn unmap(&mut self, start: u64, len: u64) -> Result<UnmapDeferred, Errno> {
         if len == 0 || !start.is_multiple_of(PAGE_SIZE) || !len.is_multiple_of(PAGE_SIZE) {
             return Err(Errno::EINVAL);

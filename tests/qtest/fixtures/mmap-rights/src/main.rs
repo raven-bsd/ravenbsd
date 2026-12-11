@@ -131,6 +131,50 @@ fn run() -> Result<(), &'static str> {
     unmap(private, PAGE)?;
     println!("mmap-rights: private-write-readonly-allowed ok");
 
+    // VF-16: a private fixed file replacement is one kernel commit. The old private MARK must
+    // not survive; the new mapping is the file page (zero) and stays writable.
+    const FIXED_BASE: usize = 0x6200_0000;
+    let first = unsafe {
+        mmap(
+            FIXED_BASE as *mut c_void,
+            PAGE,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            read_only,
+            0,
+        )
+    };
+    if first != FIXED_BASE as *mut c_void {
+        return Err("fixed first mapping");
+    }
+    // SAFETY: the fixed private mapping is writable by the request above.
+    unsafe { core::ptr::write_volatile(FIXED_BASE as *mut u8, 0xAB) };
+    let second = unsafe {
+        mmap(
+            FIXED_BASE as *mut c_void,
+            PAGE,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            read_only,
+            0,
+        )
+    };
+    if second != FIXED_BASE as *mut c_void {
+        return Err("fixed file replacement");
+    }
+    // SAFETY: the replacement maps the file's zero page readable.
+    if unsafe { core::ptr::read_volatile(FIXED_BASE as *const u8) } != 0 {
+        return Err("replacement kept the old private byte");
+    }
+    // SAFETY: the replacement is private writable by the request above.
+    unsafe { core::ptr::write_volatile(FIXED_BASE as *mut u8, 0xCD) };
+    // SAFETY: the same replacement page is readable.
+    if unsafe { core::ptr::read_volatile(FIXED_BASE as *const u8) } != 0xCD {
+        return Err("replacement private write");
+    }
+    unmap(FIXED_BASE as *mut c_void, PAGE)?;
+    println!("mmap-rights: fixed-file-replace ok");
+
     let shared_read = map(PAGE, mman::PROT_READ, mman::MAP_SHARED, read_only)?;
     // SAFETY: the range was mapped shared read-only by this fixture.
     if unsafe { mprotect(shared_read, PAGE, mman::PROT_READ | mman::PROT_WRITE) } == 0 {

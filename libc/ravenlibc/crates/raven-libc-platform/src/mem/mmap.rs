@@ -137,14 +137,23 @@ pub fn mmap<B: SysBackend, L: Lock>(
     };
     let object = temporary.unwrap_or(Handle::NONE);
 
-    if fixed != 0 && addr != 0 {
-        // CR-24 keeps `map::REPLACE` for anonymous PROT_NONE reservations. A general
-        // MAP_FIXED replacement is this unmap followed by the single FIXED map commit.
+    if fixed != 0 && addr != 0 && (anonymous || shared) {
+        // CR-24 keeps `map::REPLACE` for anonymous PROT_NONE reservations. A general fixed
+        // replacement of a file mapping is one `FILE_REPLACE` map (VF-16); only the remaining
+        // anchored shapes use the legacy unmap-then-map sequence.
         let _ = platform.backend().unmap(addr, len);
     }
+    let file_replace = fixed != 0 && addr != 0 && !anonymous && !shared;
+    let commit = map_bits
+        | fixed
+        | if file_replace {
+            map::FILE_REPLACE as u32
+        } else {
+            0
+        };
     let mapped = platform
         .backend()
-        .map(object, 0, addr, len, prot_bits, map_bits | fixed);
+        .map(object, 0, addr, len, prot_bits, commit);
     if let Some(handle) = temporary {
         let _ = platform.backend().handle_close(handle);
     }

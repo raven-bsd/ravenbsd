@@ -27,6 +27,9 @@ regex = '^mmap-rights: shared-write-readonly-denied ok$'
 regex = '^mmap-rights: private-write-readonly-allowed ok$'
 
 [[expect]]
+regex = '^mmap-rights: fixed-file-replace ok$'
+
+[[expect]]
 regex = '^mmap-rights: shared-readonly-protect-denied ok$'
 
 [[expect]]
