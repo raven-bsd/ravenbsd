@@ -9,11 +9,14 @@
 
 use alloc::vec::Vec;
 use raven_abi::errno::Errno;
+use raven_abi::types::Handle;
 use raven_proto_fs::{
-    ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials, MAX_PATH,
-    OpenFlags, S_IFDIR, S_IFMT, SetTime, Stat, StatFs, StatVfs,
+    ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials, DT_BLK,
+    DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, EXPECT_MISSING, FSNODE_FLAG_LINK,
+    FSNODE_FLAG_OFD, FsNode, FsNodeReply, MAX_PATH, OpenFlags, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO,
+    S_IFLNK, S_IFMT, S_IFSOCK, SetTime, Stat, StatFs, StatVfs,
 };
-use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened};
+use raven_scheme::{Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened};
 
 /// Aggregate open-file-description budget.
 pub const MAX_OPEN_FILES: usize = 256;
@@ -27,7 +30,32 @@ pub trait FileSystem {
     fn resolve(&mut self, path: &[u8]) -> Result<u32, Errno>;
 
     /// Resolve a path without following a final symbolic link.
-    fn resolve_nofollow(&mut self, path: &[u8]) -> Result<u32, Errno>;
+    fn resolve_nofollow(&mut self, path: &[u8]) -> Result<u32, Errno>;    /// The provider's root inode.
+    fn root(&self) -> u32 {
+        2
+    }
+
+    /// Resolve one child of `dir` without following a final link.
+    fn lookup_child(&mut self, dir: u32, name: &[u8]) -> Result<u32, Errno> {
+        let _ = (dir, name);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Create a regular file under `parent` with the exact byte name.
+    fn create_file_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        exclusive: bool,
+    ) -> Result<u32, Errno> {
+        let _ = (parent, name, mode, uid, gid, exclusive);
+        Err(Errno::EROFS)
+    }
+
+
 
     /// Read inode attributes.
     fn stat(&mut self, ino: u32) -> Result<Stat, Errno>;
@@ -175,12 +203,21 @@ struct OpenState {
     credentials: Credentials,
 }
 
+/// Mint the exact client-visible OFD for a provider node (`OPEN_NODE`).
+pub type NodeMint = fn(u64, u32) -> Result<Handle, Errno>;
+
+fn sys_node_mint(cookie: u64, flags: u32) -> Result<Handle, Errno> {
+    raven_scheme::Client::new().open_node(cookie, flags)
+}
+
 /// A stateful read-only filesystem handler.
 pub struct FsHandler<F: FileSystem> {
     fs: F,
     opens: OpenTable<OpenState>,
     pending: Option<(u64, Vec<u8>)>,
     now: fn() -> i64,
+    /// `OPEN_NODE` binding; tests replace it with a fake.
+    mint: NodeMint,
 }
 
 impl<F: FileSystem> FsHandler<F> {
@@ -196,6 +233,7 @@ impl<F: FileSystem> FsHandler<F> {
             opens: OpenTable::new(),
             pending: None,
             now,
+            mint: sys_node_mint,
         }
     }
 
@@ -366,7 +404,241 @@ fn check_utimens(creds: &Credentials, stat: &Stat, explicit: bool) -> Result<(),
     }
 }
 
+fn dt(mode: u32) -> u16 {
+    match mode & S_IFMT {
+        S_IFDIR => u16::from(DT_DIR),
+        S_IFLNK => u16::from(DT_LNK),
+        S_IFIFO => u16::from(DT_FIFO),
+        S_IFCHR => u16::from(DT_CHR),
+        S_IFBLK => u16::from(DT_BLK),
+        S_IFSOCK => u16::from(DT_SOCK),
+        _ => u16::from(DT_REG),
+    }
+}
+
+impl<F: FileSystem> FsHandler<F> {
+    fn node_header(response: &mut [u8], reply: FsNodeReply) -> HandlerResult<usize> {
+        let mut header = [0u8; 64];
+        let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
+        if response.len() < length {
+            return Err(Errno::EINVAL.into());
+        }
+        response[..length].copy_from_slice(&header[..length]);
+        Ok(length)
+    }
+
+    fn open_final_node(
+        &mut self,
+        parent: u32,
+        expected: u64,
+        flags: OpenFlags,
+        mode: u32,
+        requires_dir: bool,
+        name: &[u8],
+        creds: &Credentials,
+    ) -> Result<(u64, u16, Handle), Errno> {
+        if self.opens.len() >= MAX_OPEN_FILES {
+            return Err(Errno::EMFILE);
+        }
+        let existing = self.fs.lookup_child(parent, name);
+        let (ino, created) = match existing {
+            Ok(ino) => {
+                if expected != EXPECT_MISSING && expected != u64::from(ino) {
+                    return Err(Errno::ESTALE);
+                }
+                if flags.create() && flags.exclusive() {
+                    return Err(Errno::EEXIST);
+                }
+                let stat = self.fs.stat(ino)?;
+                let file_type = stat.mode & S_IFMT;
+                if flags.nofollow() && file_type == S_IFLNK {
+                    return Err(Errno::ELOOP);
+                }
+                if requires_dir && file_type != S_IFDIR {
+                    return Err(Errno::ENOTDIR);
+                }
+                if file_type == S_IFDIR && flags.writable() {
+                    return Err(Errno::EISDIR);
+                }
+                if matches!(file_type, S_IFIFO | S_IFCHR | S_IFBLK | S_IFSOCK) {
+                    return Err(Errno::ENOSYS);
+                }
+                let mut want = 0;
+                if flags.readable() {
+                    want |= ACCESS_READ;
+                }
+                if flags.writable() || flags.truncate() {
+                    want |= ACCESS_WRITE;
+                }
+                if want != 0
+                    && !creds.permitted(
+                        (stat.mode & 0o7777) as u16,
+                        stat.uid,
+                        stat.gid,
+                        want,
+                    )
+                {
+                    return Err(Errno::EACCES);
+                }
+                if flags.truncate() {
+                    if file_type == S_IFDIR {
+                        return Err(Errno::EISDIR);
+                    }
+                    self.fs.truncate(ino, 0)?;
+                }
+                (u64::from(ino), false)
+            }
+            Err(Errno::ENOENT) if flags.create() => {
+                if expected != EXPECT_MISSING {
+                    return Err(Errno::ESTALE);
+                }
+                let parent_stat = self.fs.stat(parent)?;
+                if parent_stat.mode & S_IFMT != S_IFDIR {
+                    return Err(Errno::ENOTDIR);
+                }
+                if !creds.permitted(
+                    (parent_stat.mode & 0o7777) as u16,
+                    parent_stat.uid,
+                    parent_stat.gid,
+                    ACCESS_WRITE | ACCESS_EXEC,
+                ) {
+                    return Err(Errno::EACCES);
+                }
+                let mode = u16::try_from(
+                    raven_abi::types::umask::open_create_mode(mode, creds.umask) & 0o7777,
+                )
+                .map_err(|_| Errno::EINVAL)?;
+                let ino = self.fs.create_file_at(
+                    parent,
+                    name,
+                    mode,
+                    creds.euid,
+                    creds.egid,
+                    flags.exclusive(),
+                )?;
+                (u64::from(ino), true)
+            }
+            Err(error) => return Err(error),
+        };
+        let _ = created;
+        let ino32 = u32::try_from(ino).map_err(|_| Errno::EOVERFLOW)?;
+        let stat = self.fs.stat(ino32)?;
+        let kind = dt(stat.mode);
+        let file_id = self
+            .opens
+            .insert(OpenState { ino: ino32, dir_cookie: 0, credentials: *creds }, flags)?;
+        let access = (if flags.readable() { 1 } else { 0 })
+            | (if flags.writable() { 2 } else { 0 });
+        let attach = match (self.mint)(file_id, access) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = self.opens.close(file_id);
+                return Err(error);
+            }
+        };
+        Ok((ino, kind, attach))
+    }
+}
+
 impl<F: FileSystem> Handler for FsHandler<F> {
+    fn fsnode_out(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<FsNodeOut> {
+        const HEADER: usize = 36;
+        if response.len() < HEADER {
+            return Err(Errno::EINVAL.into());
+        }
+        let node = FsNode::decode(request).map_err(|_| Errno::EPROTO)?;
+        match node {
+            FsNode::Root { .. } => {
+                let ino = self.fs.root();
+                let stat = self.fs.stat(ino)?;
+                let reply = FsNodeReply {
+                    kind: dt(stat.mode),
+                    flags: 0,
+                    reference: u64::from(ino),
+                    cookie: 0,
+                    length: 0,
+                };
+                Ok(FsNodeOut::plain(Self::node_header(response, reply)?))
+            }
+            FsNode::Child { dir_ref, need_link, name } => {
+                let dir = u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?;
+                let dir_stat = self.fs.stat(dir)?;
+                if !ctx.credentials.permitted(
+                    (dir_stat.mode & 0o7777) as u16,
+                    dir_stat.uid,
+                    dir_stat.gid,
+                    ACCESS_EXEC,
+                ) {
+                    return Err(Errno::EACCES.into());
+                }
+                let ino = self.fs.lookup_child(dir, name)?;
+                let stat = self.fs.stat(ino)?;
+                let kind = dt(stat.mode);
+                let mut reply = FsNodeReply {
+                    kind,
+                    flags: 0,
+                    reference: u64::from(ino),
+                    cookie: 0,
+                    length: 0,
+                };
+                let mut written = Self::node_header(response, reply)?;
+                if need_link && kind == u16::from(DT_LNK) {
+                    let length = self.fs.readlink(ino, &mut response[HEADER..])?;
+                    reply.flags |= FSNODE_FLAG_LINK;
+                    reply.length = u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?;
+                    written = Self::node_header(response, reply)?;
+                }
+                Ok(FsNodeOut::plain(written + reply.length as usize))
+            }
+            FsNode::Parent { .. } => Err(Errno::ENOSYS.into()),
+            FsNode::DirRead { dir_ref, cookie, cap } => {
+                let dir = u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?;
+                let capacity = usize::try_from(cap)
+                    .map_err(|_| Errno::EINVAL)?
+                    .min(response.len().saturating_sub(HEADER));
+                let (written, next) =
+                    self.fs.readdir(dir, cookie, &mut response[HEADER..HEADER + capacity])?;
+                let reply = FsNodeReply {
+                    kind: u16::from(DT_DIR),
+                    flags: 0,
+                    reference: dir_ref,
+                    cookie: next,
+                    length: u32::try_from(written).map_err(|_| Errno::EOVERFLOW)?,
+                };
+                let header = Self::node_header(response, reply)?;
+                Ok(FsNodeOut::plain(header + written))
+            }
+            FsNode::OpenFinal { parent, expected, wire_flags, mode, requires_dir, name } => {
+                let parent = u32::try_from(parent).map_err(|_| Errno::EBADF)?;
+                let flags = OpenFlags::from_wire(wire_flags).map_err(|_| Errno::EINVAL)?;
+                let (ino, kind, attach) = self.open_final_node(
+                    parent,
+                    expected,
+                    flags,
+                    mode,
+                    requires_dir,
+                    name,
+                    &ctx.credentials,
+                )?;
+                let reply = FsNodeReply {
+                    kind,
+                    flags: FSNODE_FLAG_OFD,
+                    reference: ino,
+                    cookie: 0,
+                    length: 0,
+                };
+                let written = Self::node_header(response, reply)?;
+                Ok(FsNodeOut { written, attach: Some(attach) })
+            }
+            FsNode::PathFinal { .. } => Err(Errno::ENOSYS.into()),
+        }
+    }
+
     fn open_with(
         &mut self,
         path: &str,

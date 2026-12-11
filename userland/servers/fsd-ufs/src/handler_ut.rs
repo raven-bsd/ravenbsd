@@ -8,8 +8,9 @@ use alloc::vec::Vec;
 
 use raven_abi::types::Handle;
 use raven_proto_fs::{
-    Call, CallRequest, CallResponse, Credentials, DT_REG, DirEntry, DirEntryHeader, MAX_PATH,
-    O_CREAT, O_RDWR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
+    Call, CallRequest, CallResponse, Credentials, DT_DIR, DT_REG, DirEntry, DirEntryHeader,
+    EXPECT_MISSING, FsNode, FsNodeReply, MAX_PATH, O_CREAT, O_RDWR, S_IFDIR, S_IFLNK, S_IFMT,
+    S_IFREG, Stat, StatFs,
 };
 use raven_scheme::HandlerError;
 
@@ -46,6 +47,39 @@ impl FakeFs {
             writable: true,
             ..Self::new()
         }
+    }
+
+    fn root(&self) -> u32 {
+        ROOT
+    }
+
+    fn lookup_child(&mut self, dir: u32, name: &[u8]) -> Result<u32, Errno> {
+        if dir != ROOT {
+            return Err(Errno::ENOTDIR);
+        }
+        match name {
+            b"file" => Ok(FILE),
+            b"dir" => Ok(DIR),
+            b"link" => Ok(LINK),
+            _ => Err(Errno::ENOENT),
+        }
+    }
+
+    fn create_file_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        _exclusive: bool,
+    ) -> Result<u32, Errno> {
+        let _ = (parent, mode, uid, gid);
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.created_files.push(name.to_vec());
+        Ok(FILE)
     }
 
     fn stat_for(ino: u32) -> Stat {
@@ -85,6 +119,39 @@ impl FakeFs {
 }
 
 impl FileSystem for FakeFs {
+    fn root(&self) -> u32 {
+        ROOT
+    }
+
+    fn lookup_child(&mut self, dir: u32, name: &[u8]) -> Result<u32, Errno> {
+        if dir != ROOT {
+            return Err(Errno::ENOTDIR);
+        }
+        match name {
+            b"file" => Ok(FILE),
+            b"dir" => Ok(DIR),
+            b"link" => Ok(LINK),
+            _ => Err(Errno::ENOENT),
+        }
+    }
+
+    fn create_file_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        _exclusive: bool,
+    ) -> Result<u32, Errno> {
+        let _ = (parent, mode, uid, gid);
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.created_files.push(name.to_vec());
+        Ok(FILE)
+    }
+
     fn resolve(&mut self, path: &[u8]) -> Result<u32, Errno> {
         match path {
             b"" | b"/" => Ok(ROOT),
@@ -600,4 +667,84 @@ fn open_bytes_accepts_an_invalid_utf8_name() {
         .expect("byte open");
     assert!(matches!(opened, Opened::File(7)));
     assert_eq!(handler.fs.created_files, vec![b"/\xff".to_vec()]);
+}
+
+fn fake_mint(cookie: u64, _flags: u32) -> Result<Handle, Errno> {
+    Ok(Handle(100 + u32::try_from(cookie).unwrap_or(0)))
+}
+
+fn fsnode(
+    handler: &mut FsHandler<FakeFs>,
+    request: FsNode<'_>,
+) -> Result<(FsNodeReply, Vec<u8>, Option<Handle>), Errno> {
+    let mut encoded = [0u8; 256];
+    let length = request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+    let mut response = [0u8; 512];
+    let out = handler
+        .fsnode_out(&encoded[..length], &mut response, &ctx())
+        .map_err(handler_error)?;
+    let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
+    let link_len = usize::try_from(reply.length).unwrap_or(0);
+    Ok((reply, response[36..36 + link_len].to_vec(), out.attach))
+}
+
+#[test]
+fn fsnode_root_child_open_final_and_invalid_name() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.mint = fake_mint;
+    let (root, _, _) = fsnode(&mut handler, FsNode::Root { flags: 0 }).unwrap();
+    assert_eq!(root.reference, u64::from(ROOT));
+    assert_eq!(root.kind, u16::from(DT_DIR));
+
+    let (child, _, _) = fsnode(
+        &mut handler,
+        FsNode::Child {
+            dir_ref: u64::from(ROOT),
+            need_link: false,
+            name: b"file",
+        },
+    )
+    .unwrap();
+    assert_eq!(child.reference, u64::from(FILE));
+    assert_eq!(child.kind, u16::from(DT_REG));
+
+    let (_, _, attach) = fsnode(
+        &mut handler,
+        FsNode::OpenFinal {
+            parent: u64::from(ROOT),
+            expected: u64::from(FILE),
+            wire_flags: OpenFlags::READ.to_wire(),
+            mode: 0,
+            requires_dir: false,
+            name: b"file",
+        },
+    )
+    .unwrap();
+    let attach = attach.expect("ofd");
+    let cookie = u64::from(attach.0 - 100);
+    let mut data = [0u8; 6];
+    assert_eq!(handler.pread(cookie, 0, &mut data).unwrap(), 6);
+    assert_eq!(&data, b"hello\n");
+
+    let (_, _, attach) = fsnode(
+        &mut handler,
+        FsNode::OpenFinal {
+            parent: u64::from(ROOT),
+            expected: EXPECT_MISSING,
+            wire_flags: OpenFlags::from_linux(O_CREAT | O_RDWR).unwrap().to_wire(),
+            mode: 0o644,
+            requires_dir: false,
+            name: b"\xff",
+        },
+    )
+    .unwrap();
+    assert!(attach.is_some());
+    assert_eq!(handler.fs.created_files, vec![b"\xff".to_vec()]);
+}
+
+fn handler_error(error: HandlerError) -> Errno {
+    match error {
+        HandlerError::Errno(error) => error,
+        HandlerError::Defer(_) => Errno::EAGAIN,
+    }
 }

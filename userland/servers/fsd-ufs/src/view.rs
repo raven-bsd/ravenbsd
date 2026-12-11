@@ -269,6 +269,31 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
 
     fn resolve_nofollow(&mut self, path: &[u8]) -> Result<u32, Errno> {
         self.resolve_inner(path, false)
+    }    fn root(&self) -> u32 {
+        self.ufs.root()
+    }
+
+    fn lookup_child(&mut self, dir: u32, name: &[u8]) -> Result<u32, Errno> {
+        self.ufs.lookup(dir, name).map_err(errno)
+    }
+
+    fn create_file_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        exclusive: bool,
+    ) -> Result<u32, Errno> {
+        self.ensure_writable()?;
+        match self.ufs.create(parent, name, mode, uid, gid) {
+            Ok(ino) => Ok(ino),
+            Err(UfsError::Exists) if !exclusive => {
+                self.ufs.lookup(parent, name).map_err(|error| self.note_error(error))
+            }
+            Err(error) => Err(self.note_error(error)),
+        }
     }
 
     fn stat(&mut self, ino: u32) -> Result<Stat, Errno> {
