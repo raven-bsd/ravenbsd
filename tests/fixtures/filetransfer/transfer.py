@@ -207,7 +207,6 @@ def prove(serial, port, known_hosts, env, work, out):
     results = {}
     serial_send(
         serial,
-        "export BRUSH_DEBUG_ARGV=1; "
         "( /bin/brush -c \"exec sh -c 'echo BRUSH-EXEC-OK'\"; "
         "echo BRUSH-EXEC-RC-$? )",
     )
