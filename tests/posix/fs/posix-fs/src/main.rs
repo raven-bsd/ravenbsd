@@ -266,6 +266,7 @@ fn restricted_root() -> Result<(), String> {
     }
     // A provider without PATH_FINAL cannot serve a restricted-root path CALL; the broker must
     // refuse instead of falling back to the string-confined legacy call.
+    // ramfs has no pinned metadata form yet, so a path chmod stays refused.
     let chmod = call_status_code(Call::Chmod {
         mode: 0o600,
         path: b"/in/file",
@@ -273,12 +274,39 @@ fn restricted_root() -> Result<(), String> {
     if chmod != -i32::from(Errno::EACCES.0) {
         return Err(format!("jail chmod status {chmod}"));
     }
-    let mkdir = call_status_code(Call::Mkdir {
+    // The pinned forms of mkdir/symlink/readlink/access are provider-checked.
+    call_status(Call::Mkdir {
         mode: 0o755,
         path: b"/new",
     })?;
-    if mkdir != -i32::from(Errno::EACCES.0) {
-        return Err(format!("jail mkdir status {mkdir}"));
+    call_status(Call::Symlink {
+        path: b"/link",
+        target: b"in/file",
+    })?;
+    let target = call_readlink(Call::Readlink { path: b"/link" })?;
+    if target != b"in/file" {
+        return Err(format!("jail readlink {target:?}"));
+    }
+    call_status(Call::Access {
+        mode: 4,
+        path: b"/new",
+    })?;
+    let access = call_status_code(Call::Access {
+        mode: 1,
+        path: b"/in/file",
+    })?;
+    if access != -i32::from(Errno::EACCES.0) {
+        return Err(format!("jail access status {access}"));
+    }
+    let new_dir = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/new")
+        .map_err(|error| format!("jail new open: {}", error.description()))?;
+    let stat = client
+        .fstat(new_dir)
+        .map_err(|error| format!("jail new stat: {}", error.description()))?;
+    let _ = client.close(new_dir);
+    if stat.mode & S_IFMT != S_IFDIR {
+        return Err("jail new is not a directory".to_string());
     }
     println!("posix-fs: restricted-root ok");
     Ok(())
@@ -1277,6 +1305,15 @@ fn call_status_code(request: Call<'_>) -> Result<i32, String> {
     match CallResponse::decode(op, &bytes).map_err(|_| "response decode".to_string())? {
         CallResponse::Status(status) => Ok(status),
         _ => Err("unexpected response".to_string()),
+    }
+}
+
+fn call_readlink(request: Call<'_>) -> Result<Vec<u8>, String> {
+    let (op, bytes) = call(request)?;
+    match CallResponse::decode(op, &bytes).map_err(|_| "response decode".to_string())? {
+        CallResponse::Readlink { status: 0, target } => Ok(target.to_vec()),
+        CallResponse::Readlink { status, .. } => Err(format!("readlink status {status}")),
+        other => Err(format!("unexpected readlink response {other:?} op={op}")),
     }
 }
 

@@ -660,9 +660,19 @@ pub(crate) fn path_final(
     request: &[u8],
     response: &mut [u8],
     root_ref: u64,
+    allow_missing: bool,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
-    let Some(first) = resolve_target(&client, parent, table, roots, path, false)? else {
+    let Some(first) = resolve_target(
+        &client,
+        parent,
+        table,
+        roots,
+        path,
+        allow_missing,
+        true,
+    )?
+    else {
         return Ok(None);
     };
     let record = FsNode::PathFinal {
@@ -704,6 +714,7 @@ pub(crate) fn path_final_pair(
         roots,
         first_path,
         second_is_target,
+        true,
     )?
     else {
         return Ok(None);
@@ -715,6 +726,7 @@ pub(crate) fn path_final_pair(
         roots,
         second_path,
         !second_is_target,
+        true,
     )?
     else {
         return Ok(None);
@@ -769,6 +781,7 @@ fn resolve_target(
     roots: &mut BTreeMap<u32, ProviderRoot>,
     path: &[u8],
     allow_missing: bool,
+    allow_final_link: bool,
 ) -> Result<Option<PinnedTarget>, Errno> {
     let (mount, suffix) = mount_suffix(table, path)?;
     if suffix.is_empty() {
@@ -826,7 +839,16 @@ fn resolve_target(
             Err(error) => return Err(error),
         };
         if child.kind == u16::from(DT_LNK) {
-            // Symlink expansion belongs to the full pinned walker; use the legacy resolver.
+            if last && allow_final_link {
+                return Ok(Some(PinnedTarget {
+                    mount,
+                    root,
+                    parent: dir,
+                    name: name.to_vec(),
+                    reference: child.reference,
+                }));
+            }
+            // Intermediate/expanded symlinks belong to the full pinned walker.
             return Ok(None);
         }
         if last {

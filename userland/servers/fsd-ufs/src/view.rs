@@ -344,6 +344,69 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         self.ufs
             .link(parent, name, target)
             .map_err(|error| self.note_error(error))
+    }    fn mkdir_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .mkdir(parent, name, mode, uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn symlink_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        target: &[u8],
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .symlink(parent, name, target, uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn mkfifo_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .mknod(parent, name, 0o010000 | (mode & 0o7777), 0, uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn mknod_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        dev: u32,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        let kind = u32::from(mode) & 0o170000;
+        if !matches!(kind, 0o010000 | 0o020000 | 0o060000 | 0o140000) {
+            return Err(Errno::EINVAL);
+        }
+        self.ufs
+            .mknod(parent, name, mode, u64::from(dev), uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
     }
 
     fn create_file_at(

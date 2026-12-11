@@ -433,6 +433,35 @@ impl<B: FifoBackend> RamfsHandler<B> {
     }
 }
 
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Whether `node` descends from `root` in the provider parent chain.
+    fn under_root(&mut self, root: u64, node: u64) -> Result<bool, Errno> {
+        let mut current = node;
+        for _ in 0..4096 {
+            if current == root {
+                return Ok(true);
+            }
+            let parent = self.fs.parent_of(current)?;
+            if parent == current {
+                return Ok(false);
+            }
+            current = parent;
+        }
+        Err(Errno::ELOOP)
+    }
+
+    /// Whether the caller has `want` on the pinned parent directory.
+    fn parent_perm(&mut self, parent: u64, creds: &Credentials, want: u16) -> Result<bool, Errno> {
+        let stat = self.fs.stat(parent)?;
+        Ok(creds.permitted(
+            (stat.mode & 0o7777) as u16,
+            stat.uid,
+            stat.gid,
+            want,
+        ))
+    }
+}
+
 impl<B: FifoBackend> Handler for RamfsHandler<B> {
     fn fsnode_out(
         &mut self,
@@ -561,7 +590,230 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                     attach: Some(attach),
                 })
             }
-            FsNode::PathFinal { .. } => Err(Errno::ENOSYS.into()),
+            FsNode::PathFinal {
+                parent,
+                expected,
+                second,
+                second_parent,
+                root,
+                name,
+                second_name,
+                request,
+            } => {
+                if root != 0 && !self.under_root(root, parent)? {
+                    return Err(Errno::EACCES.into());
+                }
+                let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+                let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
+                let create = matches!(
+                    decoded.call,
+                    Call::Link { .. }
+                        | Call::Mkdir { .. }
+                        | Call::Symlink { .. }
+                        | Call::Mkfifo { .. }
+                        | Call::Mknod { .. }
+                );
+                let (ino, stat) = if create {
+                    (0u64, Stat::default())
+                } else {
+                    let ino = self.fs.lookup_no_follow_at_checked(
+                        parent,
+                        name,
+                        &ctx.credentials,
+                    )?;
+                    if expected != EXPECT_MISSING && expected != ino {
+                        return Err(Errno::ESTALE.into());
+                    }
+                    (ino, self.fs.stat(ino)?)
+                };
+                let _ = (second, second_parent, second_name);
+                let now = self.clock();
+                let mut kind = dt(stat.mode);
+                let mut reference = ino;
+                let nested = match decoded.call {
+                    Call::Lstat { .. } => CallResponse::Stat { status: 0, stat },
+                    Call::Unlink { .. } | Call::Rmdir { .. } => {
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        match decoded.call {
+                            Call::Unlink { .. } => {
+                                self.fs.unlink_at(parent, name, now)?;
+                            }
+                            Call::Rmdir { .. } => {
+                                self.fs.rmdir_at(parent, name, now)?;
+                            }
+                            _ => unreachable!(),
+                        }
+                        self.bump_dir(parent);
+                        CallResponse::Status(0)
+                    }
+                    Call::Mkdir { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let mode = u16::try_from(
+                            (mode & 0o7777) & !ctx.credentials.umask,
+                        )
+                        .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mkdir_at_owned(
+                            parent,
+                            name,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = u16::from(DT_DIR);
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Symlink { target, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        self.fs.symlink_at_owned(
+                            parent,
+                            name,
+                            target,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = u16::from(DT_LNK);
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Readlink { .. } => {
+                        let target = self.fs.readlink_at(parent, name)?;
+                        let length = CallResponse::Readlink {
+                            status: 0,
+                            target: &target,
+                        }
+                        .encode(&mut response[HEADER..])
+                        .map_err(|_| Errno::EPROTO)?;
+                        let header = FsNodeReply {
+                            kind,
+                            flags: 0,
+                            reference,
+                            cookie: 0,
+                            length: u32::try_from(length)
+                                .map_err(|_| Errno::EOVERFLOW)?,
+                        };
+                        let written = Self::node_header(response, header)?;
+                        return Ok(FsNodeOut::plain(written + length));
+                    }
+                    Call::Mkfifo { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let mode = u16::try_from(
+                            (mode & 0o7777) & !ctx.credentials.umask,
+                        )
+                        .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mkfifo_at_owned(
+                            parent,
+                            name,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = u16::from(DT_FIFO);
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Mknod { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let kind_value = mode & S_IFMT;
+                        let special = match kind_value {
+                            S_IFIFO => SpecialKind::Fifo,
+                            S_IFCHR => SpecialKind::CharDevice,
+                            S_IFBLK => SpecialKind::BlockDevice,
+                            S_IFSOCK => SpecialKind::Socket,
+                            _ => return Err(Errno::EINVAL.into()),
+                        };
+                        let mode = u16::try_from((mode & (S_IFMT | 0o7777)) & !ctx.credentials.umask)
+                            .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mknod_at_owned(
+                            parent,
+                            name,
+                            special,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = dt(u32::from(mode));
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Access { mode, .. } => {
+                        let allowed = ctx.credentials.permitted(
+                            (stat.mode & 0o7777) as u16,
+                            stat.uid,
+                            stat.gid,
+                            mode as u16,
+                        );
+                        if allowed {
+                            CallResponse::Status(0)
+                        } else {
+                            CallResponse::Status(-i32::from(Errno::EACCES.0))
+                        }
+                    }
+                    _ => return Err(Errno::ENOSYS.into()),
+                };
+                let length = nested
+                    .encode(&mut response[HEADER..])
+                    .map_err(|_| Errno::EPROTO)?;
+                let header = FsNodeReply {
+                    kind,
+                    flags: 0,
+                    reference,
+                    cookie: 0,
+                    length: u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?,
+                };
+                let written = Self::node_header(response, header)?;
+                Ok(FsNodeOut::plain(written + length))
+            }
         }
     }
 

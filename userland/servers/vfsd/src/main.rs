@@ -1893,22 +1893,6 @@ fn copy_read(
                 )
             };
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
-            if root_proxy != 0
-                && matches!(
-                    decoded.call,
-                    Call::Mkdir { .. }
-                        | Call::Symlink { .. }
-                        | Call::Readlink { .. }
-                        | Call::Mkfifo { .. }
-                        | Call::Mknod { .. }
-                        | Call::Access { .. }
-                )
-            {
-                // These path operations still use the legacy provider call, which would be
-                // confined only by the opener's stored root string. Refuse them while rooted
-                // instead of allowing an unpinned mutation or lookup.
-                return status(response, Err(Errno::EACCES));
-            }
             match decoded.call {
                 Call::Mount { path, scheme } => {
                     if !creds.is_root() {
@@ -2040,6 +2024,7 @@ fn copy_read(
                             request,
                             response,
                             path_root,
+                            false,
                         )? {
                             Some(written) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
@@ -2121,6 +2106,29 @@ fn copy_read(
                 }
                 Call::Access { mode, path } => {
                     let path = self.call_path(root.as_bytes(), &base, path, true, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &path,
+                            request,
+                            response,
+                            path_root,
+                            false,
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", path.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
                     let (mount_id, suffix) = mount_suffix(&self.table, &path)?;
                     self.check_traverse(mount_id, &suffix, creds)?;
                     let stat = stat_in(&self.table, mount_id, &suffix)?;
@@ -2144,6 +2152,7 @@ fn copy_read(
                             request,
                             response,
                             path_root,
+                            false,
                         ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
@@ -2185,6 +2194,7 @@ fn copy_read(
                             request,
                             response,
                             path_root,
+                            false,
                         ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
@@ -2206,18 +2216,50 @@ fn copy_read(
                         request_handle,
                     )?)
                 }
-                Call::Mkdir { .. }
-                | Call::Symlink { .. }
-                | Call::Readlink { .. }
-                | Call::Mkfifo { .. }
-                | Call::Mknod { .. } => Ok(self.forward_one(
-                    decoded.call,
-                    &base,
-                    root.as_bytes(),
-                    response,
-                    creds,
-                    request_handle,
-                )?),
+                Call::Mkdir { path, .. }
+                | Call::Symlink { path, .. }
+                | Call::Readlink { path }
+                | Call::Mkfifo { path, .. }
+                | Call::Mknod { path, .. } => {
+                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                            path_root,
+                            matches!(
+                                decoded.call,
+                                Call::Mkdir { .. }
+                                    | Call::Symlink { .. }
+                                    | Call::Mkfifo { .. }
+                                    | Call::Mknod { .. }
+                            ),
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
                 Call::GetCwd => {
                     let (mount, node_ref, stored) = {
                         let entry = self.opens.get(file).ok_or(Errno::EBADF)?;

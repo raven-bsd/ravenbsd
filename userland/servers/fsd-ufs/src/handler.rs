@@ -114,6 +114,57 @@ pub trait FileSystem {
     fn link_at(&mut self, parent: u32, name: &[u8], target: u32) -> Result<(), Errno> {
         let _ = (parent, name, target);
         Err(Errno::ENOSYS)
+    }    /// Create a directory `name` under `parent`.
+    fn mkdir_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        let _ = (parent, name, mode, uid, gid);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Create a symbolic link `name` under `parent` pointing to `target`.
+    fn symlink_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        target: &[u8],
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        let _ = (parent, name, target, uid, gid);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Create a FIFO `name` under `parent`.
+    fn mkfifo_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        let _ = (parent, name, mode, uid, gid);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Create a special node `name` under `parent`.
+    fn mknod_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        dev: u32,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        let _ = (parent, name, mode, dev, uid, gid);
+        Err(Errno::ENOSYS)
     }
 
 
@@ -739,10 +790,17 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     return Err(Errno::EACCES.into());
                 }
                 let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
-                // A link's first operand is the new name and is expected to be absent; every
-                // other PATH_FINAL operation pins an existing final entry.
-                let link = matches!(decoded.call, Call::Link { .. });
-                let (ino, stat) = if link {
+                // A link/create first operand is the new name and is expected to be absent;
+                // every other PATH_FINAL operation pins an existing final entry.
+                let create = matches!(
+                    decoded.call,
+                    Call::Link { .. }
+                        | Call::Mkdir { .. }
+                        | Call::Symlink { .. }
+                        | Call::Mkfifo { .. }
+                        | Call::Mknod { .. }
+                );
+                let (ino, stat) = if create {
                     (0u32, Stat::default())
                 } else {
                     let ino = self.fs.lookup_child(parent, name)?;
@@ -837,6 +895,145 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         }
                         self.fs.link_at(parent, name, target)?;
                         CallResponse::Status(0)
+                    }
+                    Call::Mkdir { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        let parent_stat = self.fs.stat(parent)?;
+                        if !ctx.credentials.permitted(
+                            (parent_stat.mode & 0o7777) as u16,
+                            parent_stat.uid,
+                            parent_stat.gid,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        ) {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let mode = u16::try_from(
+                            (mode & 0o7777) & !ctx.credentials.umask,
+                        )
+                        .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mkdir_at(
+                            parent,
+                            name,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                        )?;
+                        kind = u16::from(DT_DIR);
+                        CallResponse::Status(0)
+                    }
+                    Call::Symlink { target, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        let parent_stat = self.fs.stat(parent)?;
+                        if !ctx.credentials.permitted(
+                            (parent_stat.mode & 0o7777) as u16,
+                            parent_stat.uid,
+                            parent_stat.gid,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        ) {
+                            return Err(Errno::EACCES.into());
+                        }
+                        self.fs.symlink_at(
+                            parent,
+                            name,
+                            target,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                        )?;
+                        kind = u16::from(DT_LNK);
+                        CallResponse::Status(0)
+                    }
+                    Call::Readlink { .. } => {
+                        let mut target = [0u8; 4096];
+                        let length = self.fs.readlink(
+                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
+                            &mut target,
+                        )?;
+                        let nested = CallResponse::Readlink {
+                            status: 0,
+                            target: &target[..length],
+                        }
+                        .encode(&mut response[36..])
+                        .map_err(|_| Errno::EPROTO)?;
+                        let header = FsNodeReply {
+                            kind,
+                            flags: 0,
+                            reference,
+                            cookie: 0,
+                            length: u32::try_from(nested)
+                                .map_err(|_| Errno::EOVERFLOW)?,
+                        };
+                        let written = Self::node_header(response, header)?;
+                        return Ok(FsNodeOut::plain(written + nested));
+                    }
+                    Call::Mkfifo { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        let parent_stat = self.fs.stat(parent)?;
+                        if !ctx.credentials.permitted(
+                            (parent_stat.mode & 0o7777) as u16,
+                            parent_stat.uid,
+                            parent_stat.gid,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        ) {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let mode = u16::try_from(
+                            (mode & 0o7777) & !ctx.credentials.umask,
+                        )
+                        .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mkfifo_at(
+                            parent,
+                            name,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                        )?;
+                        kind = u16::from(DT_FIFO);
+                        CallResponse::Status(0)
+                    }
+                    Call::Mknod { mode, dev, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        let parent_stat = self.fs.stat(parent)?;
+                        if !ctx.credentials.permitted(
+                            (parent_stat.mode & 0o7777) as u16,
+                            parent_stat.uid,
+                            parent_stat.gid,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        ) {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let mode = u16::try_from(mode & (S_IFMT | 0o7777))
+                            .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mknod_at(
+                            parent,
+                            name,
+                            mode,
+                            dev,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                        )?;
+                        kind = dt(u32::from(mode));
+                        CallResponse::Status(0)
+                    }
+                    Call::Access { mode, .. } => {
+                        let allowed = ctx.credentials.permitted(
+                            (stat.mode & 0o7777) as u16,
+                            stat.uid,
+                            stat.gid,
+                            mode as u16,
+                        );
+                        if allowed {
+                            CallResponse::Status(0)
+                        } else {
+                            CallResponse::Status(-i32::from(Errno::EACCES.0))
+                        }
                     }
                     Call::Chmod { mode, .. } => {
                         if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {

@@ -18,6 +18,7 @@ extern crate alloc;
 mod program {
     use alloc::format;
     use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
 
     use fsd_ufs::block::open_partition;
     use raven_abi::errno::Errno;
@@ -672,12 +673,68 @@ mod program {
             Err(Errno::ENOENT) => {}
             other => return Err(format!("jail escape was not ENOENT: {other:?}")),
         }
-        match fs::mkdir("/new", 0o755) {
-            Err(Errno::EACCES) => {}
-            other => return Err(format!("jail mkdir was not EACCES: {other:?}")),
+        // The pinned create/lookup forms are provider-checked and confined.
+        call_root(Call::Mkdir {
+            mode: 0o755,
+            path: b"/new",
+        })?;
+        call_root(Call::Symlink {
+            path: b"/link",
+            target: b"inside",
+        })?;
+        let target = call_root_readlink(Call::Readlink { path: b"/link" })?;
+        if target != b"inside" {
+            return Err(format!("jail readlink {target:?}"));
+        }
+        call_root(Call::Access {
+            mode: 4,
+            path: b"/inside",
+        })?;
+        let denied = call_root_code(Call::Access {
+            mode: 1,
+            path: b"/inside",
+        })?;
+        if denied != -i32::from(Errno::EACCES.0) {
+            return Err(format!("jail access status {denied}"));
         }
         raven_rt::println!("fsd-ufs-rw: probe restricted-root ok");
         Ok(())
+    }
+
+    fn call_root_code(call: Call<'_>) -> Result<i32, String> {
+        let client = Client::new();
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("root open: {}", error.description()))?;
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 512];
+        let result = client.call_typed(root, &request, &mut response);
+        let _ = client.close(root);
+        let length = result.map_err(|error| format!("root call: {}", error.description()))?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "root response decode".to_string())?
+        {
+            CallResponse::Status(status) => Ok(status),
+            _ => Err("unexpected root response".to_string()),
+        }
+    }
+
+    fn call_root_readlink(call: Call<'_>) -> Result<Vec<u8>, String> {
+        let client = Client::new();
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("root open: {}", error.description()))?;
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 512];
+        let result = client.call_typed(root, &request, &mut response);
+        let _ = client.close(root);
+        let length = result.map_err(|error| format!("root call: {}", error.description()))?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "root response decode".to_string())?
+        {
+            CallResponse::Readlink { status: 0, target } => Ok(target.to_vec()),
+            other => Err(format!("unexpected root readlink: {other:?}")),
+        }
     }
 
     fn svc_control(client: &Client, name: &str, operation: Op) -> Result<(), String> {
