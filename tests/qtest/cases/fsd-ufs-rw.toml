@@ -115,6 +115,9 @@ regex = '^fsd-ufs-rw: probe restricted-root ok$'
 regex = '^fsd-ufs-rw: probe credentials ok$'
 
 [[expect]]
+regex = '^fsd-ufs-rw: probe ref-exhaustion ok \([0-9]+ held\)$'
+
+[[expect]]
 regex = '^fsd-ufs-rw: probe ok$'
 
 [[expect]]

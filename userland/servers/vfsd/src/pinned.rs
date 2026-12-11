@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 
 use raven_abi::types::Handle;
 use raven_proto_fs::fsnode::{EXPECT_MISSING, FsNode, FsNodeReply};
-use raven_proto_fs::{DT_DIR, DT_LNK, Errno, OpenFlags};
+use raven_proto_fs::{CallResponse, DT_DIR, DT_LNK, Errno, OpenFlags};
 use raven_rt::println;
 use raven_scheme::Client;
 use raven_vfs_core::MountTable;
@@ -1263,6 +1263,14 @@ fn send_path_final(
     let mut node_response = [0u8; 512];
     let total = match client.fsnode(parent, root, &encoded[..length], &mut node_response) {
         Ok(total) => total,
+        // A provider denial is a typed result of the final operation, not a transport
+        // failure. Encode it as the nested CallResponse so the broker can distinguish it from
+        // a dead channel for retry/accounting.
+        Err(error @ (Errno::EPERM | Errno::EACCES)) => {
+            let status = CallResponse::Status(-i32::from(error.0));
+            let nested = status.encode(response).map_err(|_| Errno::EPROTO)?;
+            return Ok(Some(nested));
+        }
         Err(Errno::ENOSYS) => return Ok(None),
         Err(error) => return Err(error),
     };

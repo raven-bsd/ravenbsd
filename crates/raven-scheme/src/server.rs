@@ -707,7 +707,11 @@ impl<K: Kernel> Server<K> {
                         request,
                         Reply::ok().len(out.written).attach(&attachments),
                     )
-                    .map_err(HandlerError::from)
+                    .map_err(HandlerError::from)?;
+                    // SEND clones the attachment into the caller; the server's source handle
+                    // must be consumed here or its OpenState is never retired.
+                    let _ = crate::sys::close(handle);
+                    Ok(())
                 } else {
                     self.send_response(ctx.request, request, Reply::ok().len(out.written))
                         .map_err(HandlerError::from)
@@ -744,7 +748,11 @@ impl<K: Kernel> Server<K> {
                         .map_err(HandlerError::from)
                 } else {
                     self.send_attached_call(ctx.request, request, &reply)
-                        .map_err(HandlerError::from)
+                        .map_err(HandlerError::from)?;
+                    for attachment in reply.attachments.iter().take(attach_count) {
+                        let _ = crate::sys::close(Handle(attachment.handle));
+                    }
+                    Ok(())
                 }
             }
         }

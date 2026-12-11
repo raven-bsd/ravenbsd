@@ -1220,3 +1220,39 @@ fn path_final_refuses_a_node_outside_the_restricted_root() {
     );
     assert!(handler.fs.chmods.is_empty());
 }
+
+#[test]
+fn path_final_stale_binding_is_estale_before_mutation() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.mint = fake_mint;
+    // The parent/name now resolves to FILE, but the broker's binding says DIR. The provider
+    // must reject before chmod/unlink touches anything; this is the forced-binding-replacement
+    // control at the provider dispatch boundary.
+    assert_eq!(
+        path_final_status(
+            &mut handler,
+            Call::Chmod {
+                mode: 0o600,
+                path: b"file",
+            },
+            u64::from(DIR),
+            b"file",
+            0,
+            ctx(),
+        ),
+        Err(Errno::ESTALE)
+    );
+    assert!(handler.fs.chmods.is_empty());
+    assert_eq!(
+        path_final_status(
+            &mut handler,
+            Call::Unlink { path: b"file" },
+            u64::from(DIR),
+            b"file",
+            0,
+            ctx(),
+        ),
+        Err(Errno::ESTALE)
+    );
+    assert!(handler.fs.unlinked.is_empty());
+}

@@ -69,6 +69,7 @@ mod program {
         journal()?;
         restricted_root()?;
         credentials()?;
+        open_exhaustion()?;
         Ok(())
     }
 
@@ -1065,6 +1066,39 @@ mod program {
         Ok(())
     }
 
+    /// R05 ref/open budget: exhaust the provider's open-description table, close everything,
+    /// and prove a fresh open works again (all pins returned to baseline).
+    fn open_exhaustion() -> Result<(), String> {
+        let mut handles = Vec::new();
+        let mut exhausted = false;
+        for _ in 0..400 {
+            match fs::open("file:/cred-own", O_RDONLY) {
+                Ok(file) => handles.push(file),
+                Err(Errno::EMFILE) => {
+                    exhausted = true;
+                    break;
+                }
+                Err(error) => {
+                    return Err(format!("ref open: {}", error.description()));
+                }
+            }
+        }
+        if !exhausted {
+            return Err("open budget was not exhausted".to_string());
+        }
+        let held = handles.len();
+        for file in handles {
+            file.close()
+                .map_err(|error| format!("ref close: {}", error.description()))?;
+        }
+        let file = fs::open("file:/cred-own", O_RDONLY)
+            .map_err(|error| format!("ref reopen: {}", error.description()))?;
+        file.close()
+            .map_err(|error| format!("ref reopen close: {}", error.description()))?;
+        raven_rt::println!("fsd-ufs-rw: probe ref-exhaustion ok ({held} held)");
+        Ok(())
+    }
+
     fn call_handle_code(
         client: &Client,
         handle: Handle,
@@ -1084,14 +1118,7 @@ mod program {
     }
 
     fn denied(result: Result<i32, String>) -> bool {
-        match result {
-            Ok(code) => {
-                code == -i32::from(Errno::EPERM.0) || code == -i32::from(Errno::EACCES.0)
-            }
-            Err(message) => {
-                message.contains("operation not permitted") || message.contains("permission denied")
-            }
-        }
+        matches!(result, Ok(code) if code == -i32::from(Errno::EPERM.0) || code == -i32::from(Errno::EACCES.0))
     }
 
     fn call_root_stat(call: Call<'_>) -> Result<raven_proto_fs::Stat, String> {
