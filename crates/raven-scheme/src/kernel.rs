@@ -91,6 +91,36 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Create an owner-only mount control for `target`; returns its handle and boot-unique id.
+    fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
+        let _ = target;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Close a mount control if no live request is bound through it.
+    fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
+        let _ = mount;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Detach a mount control from fresh binds.
+    fn mount_ctl_detach(&self, mount: Handle) -> Result<(), Errno> {
+        let _ = mount;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Record the exact provider OFD and node type for a live parent request.
+    fn bind_ofd(
+        &self,
+        active_request: Handle,
+        mount_ctl: Handle,
+        target_file: Handle,
+        node_type: u32,
+    ) -> Result<(), Errno> {
+        let _ = (active_request, mount_ctl, target_file, node_type);
+        Err(Errno::ENOSYS)
+    }
+
     /// Send one provider-facing `FsNode` request under the live parent request's stamp.
     ///
     /// The kernel validates that the parent is a writable request this process serves and that
@@ -228,6 +258,28 @@ impl Kernel for RtKernel {
 
     fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
         sys::set_cwd(dir)
+    }
+
+    fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
+        sys::mount_ctl_create(target)
+    }
+
+    fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
+        sys::mount_ctl_close(mount)
+    }
+
+    fn mount_ctl_detach(&self, mount: Handle) -> Result<(), Errno> {
+        sys::mount_ctl_detach(mount)
+    }
+
+    fn bind_ofd(
+        &self,
+        active_request: Handle,
+        mount_ctl: Handle,
+        target_file: Handle,
+        node_type: u32,
+    ) -> Result<(), Errno> {
+        sys::bind_ofd(active_request, mount_ctl, target_file, node_type)
     }
 
     fn transfer_to_server(

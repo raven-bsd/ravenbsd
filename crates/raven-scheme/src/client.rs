@@ -121,6 +121,33 @@ impl<K: Kernel> Client<K> {
         self.kernel.set_cwd(dir)
     }
 
+    /// Create an owner-only mount control for `target`; returns its handle and boot-unique id.
+    pub fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
+        self.kernel.mount_ctl_create(target)
+    }
+
+    /// Close a mount control if no live request is bound through it.
+    pub fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
+        self.kernel.mount_ctl_close(mount)
+    }
+
+    /// Detach a mount control from fresh binds.
+    pub fn mount_ctl_detach(&self, mount: Handle) -> Result<(), Errno> {
+        self.kernel.mount_ctl_detach(mount)
+    }
+
+    /// Record the exact provider OFD and node type for a live parent request.
+    pub fn bind_ofd(
+        &self,
+        active_request: Handle,
+        mount_ctl: Handle,
+        target_file: Handle,
+        node_type: u32,
+    ) -> Result<(), Errno> {
+        self.kernel
+            .bind_ofd(active_request, mount_ctl, target_file, node_type)
+    }
+
     /// Install a reduced duplicate of `source` in the scheme server behind `file`.
     ///
     /// The returned handle is valid in the server's table, not the caller's.

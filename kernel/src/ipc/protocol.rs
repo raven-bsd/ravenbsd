@@ -95,6 +95,8 @@ pub enum ObjectKind {
     SchemeServer,
     /// A server-side request handle.
     SchemeRequest,
+    /// An owner-only mount control.
+    MountControl,
     /// One end of an in-kernel pipe.
     Pipe,
     /// One end of a kernel duplex endpoint pair.
@@ -104,7 +106,7 @@ pub enum ObjectKind {
 impl ObjectKind {
     /// Every kind, for the conformance table.
     #[cfg(test)]
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Process,
         Self::MemObjectInitfs,
         Self::MemObject,
@@ -121,6 +123,7 @@ impl ObjectKind {
         Self::SchemeFile,
         Self::SchemeServer,
         Self::SchemeRequest,
+        Self::MountControl,
         Self::Pipe,
         Self::Duplex,
     ];

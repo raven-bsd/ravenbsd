@@ -28,6 +28,9 @@ regex = '^posix-fs: mount ok$'
 regex = '^posix-fs: path-ctl ok$'
 
 [[expect]]
+regex = '^posix-fs: fsnode-mount ok$'
+
+[[expect]]
 regex = '^posix-fs: fsnode ok$'
 
 [[expect]]

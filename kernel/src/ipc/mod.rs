@@ -14,6 +14,7 @@
 
 pub mod capture;
 pub mod model;
+pub mod mount;
 pub mod protocol;
 pub mod registry;
 pub mod router;
@@ -188,6 +189,21 @@ pub struct CreationStamp {
     pub mode: u32,
 }
 
+/// Provider authority bound to one live request by `BIND_OFD`.
+///
+/// `file` is the exact provider OFD a nested `FORWARD` may reach; the mount id and node type are
+/// recorded for the R05 walk and for diagnostics.
+pub struct RequestBinding {
+    /// Mount control id that authorized the operation.
+    pub mount: u64,
+    /// The live control, so a later detach is visible to the nested call.
+    pub control: Arc<crate::ipc::mount::MountControl>,
+    /// Exact provider root OFD.
+    pub file: Arc<SchemeFile>,
+    /// Final node type reported by the broker.
+    pub node_type: u32,
+}
+
 /// One in-flight request.
 pub struct PendingRequest {
     /// Kernel request id echoed by the server.
@@ -215,6 +231,8 @@ pub struct PendingRequest {
     completion: Mutex<()>,
     /// Set when the client exited while the request was in flight.
     pub cancelled: AtomicBool,
+    /// Provider authority recorded by `BIND_OFD` for a nested `FORWARD`.
+    pub binding: Mutex<Option<RequestBinding>>,
     /// Response status (0 or positive errno).
     pub status: AtomicI32,
     /// Result length reported by the server.
@@ -293,6 +311,7 @@ impl PendingRequest {
             done: AtomicBool::new(false),
             completion: Mutex::new(()),
             cancelled: AtomicBool::new(false),
+            binding: Mutex::new(None),
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
             client_tid,

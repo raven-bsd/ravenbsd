@@ -131,6 +131,7 @@ fn path_ctl() -> Result<(), String> {
 struct NodeForwarder {
     client: Client,
     target: Option<Handle>,
+    mount: Option<(Handle, u64)>,
 }
 
 impl Handler for NodeForwarder {
@@ -154,16 +155,55 @@ impl Handler for NodeForwarder {
         response: &mut [u8],
         ctx: &Ctx,
     ) -> HandlerResult<CallReply> {
+        if request == b"close" {
+            if let Some((mount, _)) = self.mount.take()
+                && self.client.mount_ctl_close(mount).is_err()
+            {
+                return Err(Errno::EPROTO.into());
+            }
+            response[0] = 0;
+            return Ok(CallReply::new(1));
+        }
         if self.target.is_none() {
             self.target = Some(self.client.open("initfs:/", READ_ONLY)?);
         }
         let target = self.target.expect("target opened above");
+        let (mount, _) = match self.mount {
+            Some(control) => control,
+            None => {
+                // Negative check: a request handle is not a provider OFD.
+                if self.client.mount_ctl_create(ctx.request) != Err(Errno::EINVAL) {
+                    raven_rt::println!("fsnode: negative mount-target");
+                    return Err(Errno::EPROTO.into());
+                }
+                let control = self.client.mount_ctl_create(target)?;
+                self.mount = Some(control);
+                control
+            }
+        };
         // Negative check: a provider file handle is not a live parent request.
         let mut probe = [0u8; 64];
         if self.client.fsnode(target, target, request, &mut probe) != Err(Errno::EINVAL) {
+            raven_rt::println!("fsnode: negative parent-object");
             return Err(Errno::EPROTO.into());
         }
+        // Negative check: an unbound live request may not forward to a provider OFD.
+        if self.client.fsnode(ctx.request, target, request, response) != Err(Errno::EPERM) {
+            raven_rt::println!("fsnode: negative unbound");
+            return Err(Errno::EPROTO.into());
+        }
+        // Negative check: a non-request handle cannot be bound.
+        if self.client.bind_ofd(target, mount, target, 0) != Err(Errno::EINVAL) {
+            raven_rt::println!("fsnode: negative bind-parent");
+            return Err(Errno::EPROTO.into());
+        }
+        self.client.bind_ofd(ctx.request, mount, target, 0)?;
         let written = self.client.fsnode(ctx.request, target, request, response)?;
+        // Negative check: the live binding keeps close-if-idle busy.
+        if self.client.mount_ctl_close(mount) != Err(Errno::EBUSY) {
+            raven_rt::println!("fsnode: negative close-busy");
+            return Err(Errno::EPROTO.into());
+        }
         Ok(CallReply::new(written))
     }
 }
@@ -172,6 +212,7 @@ fn node_server(_arg: usize) {
     let mut handler = NodeForwarder {
         client: Client::new(),
         target: None,
+        mount: None,
     };
     let Ok(mut server) = Server::register("fsnode") else {
         return;
@@ -286,6 +327,14 @@ fn fsnode_forward() -> Result<(), String> {
         ));
     }
 
+    let mut status = [0u8; 4];
+    let written = client
+        .call(node, b"close", &mut status)
+        .map_err(|error| format!("fsnode mount close: {}", error.description()))?;
+    if written != 1 || status[0] != 0 {
+        return Err("fsnode mount close status".to_string());
+    }
+    println!("posix-fs: fsnode-mount ok");
     let _ = client.close(node);
     println!("posix-fs: fsnode ok");
     Ok(())

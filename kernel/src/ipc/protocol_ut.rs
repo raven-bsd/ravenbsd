@@ -407,6 +407,7 @@ fn c14_kinds_are_exactly_the_declared_transferable_set() {
         ObjectKind::Namespace,
         ObjectKind::Thread,
         ObjectKind::EventQueue,
+        ObjectKind::MountControl,
     ] {
         assert!(!transferable(kind), "{kind:?} must not be transferable");
     }

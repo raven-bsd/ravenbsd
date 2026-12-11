@@ -125,6 +125,21 @@ fn fsnode_forwards_the_parent_target_and_request_bytes() {
 }
 
 #[test]
+fn mount_control_and_bind_round_trip_the_exact_handles() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    let (mount, id) = client.mount_ctl_create(Handle(5)).unwrap();
+    assert_eq!(mount, Handle(100));
+    assert_eq!(id, 1);
+    client
+        .bind_ofd(Handle(7), mount, Handle(5), 4)
+        .unwrap();
+    client.mount_ctl_detach(mount).unwrap();
+    assert_eq!(kernel.bind_calls(), vec![(Handle(7), mount, Handle(5), 4)]);
+    assert_eq!(kernel.mount_detached(), vec![mount]);
+}
+
+#[test]
 fn set_cwd_pins_the_exact_handle() {
     let kernel = FakeKernel::new();
     let client = Client::with_kernel(kernel.clone());

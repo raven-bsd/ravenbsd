@@ -170,6 +170,7 @@ const fn object_kind(object: &Object) -> ObjectKind {
         Object::SchemeFile(_) => ObjectKind::SchemeFile,
         Object::SchemeServer(_) => ObjectKind::SchemeServer,
         Object::SchemeRequest(_) => ObjectKind::SchemeRequest,
+        Object::MountControl(_) => ObjectKind::MountControl,
         Object::Pipe(_) => ObjectKind::Pipe,
         Object::Duplex(_) => ObjectKind::Duplex,
     }

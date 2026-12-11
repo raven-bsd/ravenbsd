@@ -30,6 +30,10 @@ struct State {
     fsnode_calls: Vec<(Handle, Handle, Vec<u8>)>,
     fsnode_response: Vec<u8>,
     set_cwd_calls: Vec<Handle>,
+    mount_controls: Vec<(Handle, u64)>,
+    bind_calls: Vec<(Handle, Handle, Handle, u32)>,
+    mount_closed: Vec<Handle>,
+    mount_detached: Vec<Handle>,
     fstat_data: [u8; 64],
     sent_attachments: Vec<(Handle, Vec<u8>, Vec<Attachment>)>,
     transfers: Vec<(Handle, Handle, u32)>,
@@ -50,6 +54,10 @@ impl Default for State {
             fsnode_calls: Vec::new(),
             fsnode_response: Vec::new(),
             set_cwd_calls: Vec::new(),
+            mount_controls: Vec::new(),
+            bind_calls: Vec::new(),
+            mount_closed: Vec::new(),
+            mount_detached: Vec::new(),
             fstat_data: [0u8; 64],
             sent_attachments: Vec::new(),
             transfers: Vec::new(),
@@ -148,6 +156,26 @@ impl FakeKernel {
         self.state.lock().fsnode_response = data.to_vec();
     }
 
+    /// `(handle, id)` pairs returned by `MOUNT_CTL` kind 1.
+    pub fn mount_controls(&self) -> Vec<(Handle, u64)> {
+        self.state.lock().mount_controls.clone()
+    }
+
+    /// `(parent, mount, target, node_type)` records from `BIND_OFD`.
+    pub fn bind_calls(&self) -> Vec<(Handle, Handle, Handle, u32)> {
+        self.state.lock().bind_calls.clone()
+    }
+
+    /// Handles closed by `MOUNT_CTL` kind 2.
+    pub fn mount_closed(&self) -> Vec<Handle> {
+        self.state.lock().mount_closed.clone()
+    }
+
+    /// Handles detached by `MOUNT_CTL` kind 3.
+    pub fn mount_detached(&self) -> Vec<Handle> {
+        self.state.lock().mount_detached.clone()
+    }
+
     /// Handles recorded by `SET_CWD`.
     pub fn set_cwd_calls(&self) -> Vec<Handle> {
         self.state.lock().set_cwd_calls.clone()
@@ -212,6 +240,38 @@ impl Kernel for FakeKernel {
         let length = state.call_response.len().min(response.len());
         response[..length].copy_from_slice(&state.call_response[..length]);
         Ok(length)
+    }
+
+    fn mount_ctl_create(&self, _target: Handle) -> Result<(Handle, u64), Errno> {
+        let mut state = self.state.lock();
+        let handle = Handle(100 + u32::try_from(state.mount_controls.len()).unwrap_or(0));
+        let id = u64::try_from(state.mount_controls.len()).unwrap_or(0) + 1;
+        state.mount_controls.push((handle, id));
+        Ok((handle, id))
+    }
+
+    fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
+        self.state.lock().mount_closed.push(mount);
+        Ok(())
+    }
+
+    fn mount_ctl_detach(&self, mount: Handle) -> Result<(), Errno> {
+        self.state.lock().mount_detached.push(mount);
+        Ok(())
+    }
+
+    fn bind_ofd(
+        &self,
+        active_request: Handle,
+        mount_ctl: Handle,
+        target_file: Handle,
+        node_type: u32,
+    ) -> Result<(), Errno> {
+        self.state
+            .lock()
+            .bind_calls
+            .push((active_request, mount_ctl, target_file, node_type));
+        Ok(())
     }
 
     fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {

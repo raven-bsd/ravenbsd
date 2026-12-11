@@ -831,6 +831,8 @@ pub enum Object {
     SchemeServer(Arc<SchemeServer>),
     /// A server-side request handle returned by `RECV`.
     SchemeRequest(Arc<PendingRequest>),
+    /// An owner-only mount control created by `MOUNT_CTL`.
+    MountControl(Arc<crate::ipc::mount::MountControl>),
     /// One end of an in-kernel pipe (`PIPE`/`PIPE2`).
     Pipe(Arc<crate::process::pipe::PipeEnd>),
     /// One end of a kernel duplex endpoint pair (`DUPLEX_PAIR`).

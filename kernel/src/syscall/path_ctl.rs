@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! `VFS_PATH_CTL` (0x102): typed root/cwd anchors and stamped nested forwarding.
+//! `VFS_PATH_CTL` (0x102): typed root/cwd anchors, mount controls and stamped forwarding.
 //!
-//! R03 wires the anchor half and the broker's `FORWARD`: `SET_CWD` pins a directory handle,
-//! `REQUEST_ANCHORS` returns the caller's own anchors, and `FORWARD` submits one provider-facing
-//! `FsNode` request carrying the live parent request's authenticated stamp. `OPEN_AT`,
-//! `GET_CWD`, `MOUNT_CTL` and `BIND_OFD` remain `ENOSYS` until the R05 cut; the legacy path
-//! producers are unchanged.
+//! `SET_CWD` pins a directory handle, `REQUEST_ANCHORS` returns the caller's own anchors,
+//! `MOUNT_CTL` allocates and retires owner-only mount controls, `BIND_OFD` records the exact
+//! provider OFD a live request may reach, and `FORWARD` submits one provider-facing `FsNode`
+//! request only to that bound OFD, carrying the parent's authenticated stamp. `OPEN_AT`,
+//! `GET_CWD` and the R05 byte-path walk remain; the legacy path producers are unchanged.
 
 use core::sync::atomic::Ordering;
 
@@ -19,7 +19,10 @@ use raven_proto_fs::fsnode::{MAX_FSNODE_INPUT, OP_FSNODE};
 use raven_proto_fs::path_ctl::PathCtl;
 use raven_usercopy::UserSlice;
 
-use crate::ipc::{file_from_handle, protocol::Opcode, router};
+use crate::ipc::mount::MountControl;
+use crate::ipc::{
+    file_from_handle, protocol::Opcode, router, PendingRequest, RequestBinding,
+};
 use crate::process::handle::Object;
 use crate::process::{self, anchors, Process};
 use crate::syscall::SyscallFrame;
@@ -31,6 +34,8 @@ const MAX_RECORD: usize = 64;
 const MAX_FSNODE_RESPONSE: usize = 4096;
 /// Smallest response that can hold one `FsNodeReply`.
 const MIN_FSNODE_RESPONSE: usize = 36;
+/// Highest valid `DT_*` node type in a `BIND_OFD` record.
+const MAX_NODE_TYPE: u32 = 15;
 
 /// Dispatch one `VFS_PATH_CTL(op, record_ptr, record_len)` call.
 pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -81,6 +86,29 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             )?;
             Ok(0)
         }
+        PathCtl::MountCtl {
+            kind,
+            target,
+            mount,
+            out,
+        } => match kind {
+            1 => mount_create(&caller, target, out),
+            2 => mount_close(&caller, mount),
+            3 => mount_detach(&caller, mount),
+            _ => Err(Errno::EINVAL),
+        },
+        PathCtl::BindOfd {
+            active_request,
+            mount_ctl,
+            target_file,
+            node_type,
+        } => bind_ofd(
+            &caller,
+            active_request,
+            mount_ctl,
+            target_file,
+            node_type,
+        ),
         PathCtl::Forward {
             parent_request,
             target,
@@ -100,17 +128,164 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             out_len,
             output,
         ),
-        PathCtl::GetCwd { .. }
-        | PathCtl::OpenAt { .. }
-        | PathCtl::MountCtl { .. }
-        | PathCtl::BindOfd { .. } => Err(Errno::ENOSYS),
+        PathCtl::GetCwd { .. } | PathCtl::OpenAt { .. } => Err(Errno::ENOSYS),
     }
 }
 
-/// Submit one provider-facing `FsNode` request authorized by a live parent request.
+/// Validate a live, writable parent request served by `caller`.
+fn live_parent(caller: &Arc<Process>, raw: u32) -> Result<Arc<PendingRequest>, Errno> {
+    let handle = Handle(raw);
+    let object = caller
+        .handles
+        .lock()
+        .get(handle, Rights::NONE)
+        .cloned()?;
+    let Object::SchemeRequest(parent) = object else {
+        return Err(Errno::EINVAL);
+    };
+    if caller.handles.lock().get(handle, Rights::WRITE).is_err() {
+        return Err(Errno::EPERM);
+    }
+    if parent.server.id != caller.id {
+        return Err(Errno::EPERM);
+    }
+    if (parent.opcode != Opcode::Open && parent.opcode != Opcode::Call)
+        || parent.done.load(Ordering::Acquire)
+        || parent.cancelled.load(Ordering::Acquire)
+    {
+        return Err(Errno::EINVAL);
+    }
+    Ok(parent)
+}
+
+/// Resolve one owner-only mount-control handle.
+fn mount_control(
+    caller: &Arc<Process>,
+    handle: Handle,
+) -> Result<Arc<MountControl>, Errno> {
+    let object = caller
+        .handles
+        .lock()
+        .get(handle, Rights::READ)
+        .cloned()?;
+    let Object::MountControl(control) = object else {
+        return Err(Errno::EINVAL);
+    };
+    if control.owner != caller.id {
+        return Err(Errno::EPERM);
+    }
+    Ok(control)
+}
+
+/// `MOUNT_CTL` kind 1: create an owner-only control for `target` and write its boot-unique id.
 ///
-/// The parent must be a writable request this broker is serving, still live, and admitted from
-/// `OPEN`/`CALL`; the child operation is `FsNode` only in this cut. The child admission copies
+/// The caller must own at least one live scheme registration: only a broker minted by
+/// `SCHEME_REGISTER` can create mount controls. The syscall returns the control handle; `out`
+/// receives the u64 mount id.
+fn mount_create(caller: &Arc<Process>, target: u32, out: u64) -> Result<usize, Errno> {
+    let handle = Handle(target);
+    let object = caller
+        .handles
+        .lock()
+        .get(handle, Rights::NONE)
+        .cloned()?;
+    let Object::SchemeFile(file) = object else {
+        return Err(Errno::EINVAL);
+    };
+    if caller.handles.lock().get(handle, Rights::READ).is_err() {
+        return Err(Errno::EACCES);
+    }
+    let owns_scheme = caller
+        .schemes
+        .lock()
+        .iter()
+        .any(|server| server.is_live());
+    if !owns_scheme {
+        return Err(Errno::EPERM);
+    }
+    let control = MountControl::allocate(caller.id, file)?;
+    let id = control.id;
+    let rights = Rights::READ.union(Rights::WRITE).union(Rights::DUP);
+    let handle = caller
+        .handles
+        .lock()
+        .insert(Object::MountControl(control), rights)?;
+    copy_to_user(
+        UserSlice::new(out, 8)?,
+        &id.to_le_bytes(),
+    )?;
+    Ok(handle.0 as usize)
+}
+
+/// `MOUNT_CTL` kind 2: close the control only when no live request is bound through it.
+fn mount_close(caller: &Arc<Process>, mount: u64) -> Result<usize, Errno> {
+    let handle = Handle(u32::try_from(mount).map_err(|_| Errno::EINVAL)?);
+    let control = mount_control(caller, handle)?;
+    let mut busy = false;
+    caller
+        .handles
+        .lock()
+        .for_each_live(|_, object, _, _| {
+            let Object::SchemeRequest(request) = object else {
+                return;
+            };
+            if request.done.load(Ordering::Acquire) || request.cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(binding) = request.binding.lock().as_ref()
+                && binding.mount == control.id
+            {
+                busy = true;
+            }
+        });
+    if busy {
+        return Err(Errno::EBUSY);
+    }
+    caller.handles.lock().close(handle)?;
+    Ok(0)
+}
+
+/// `MOUNT_CTL` kind 3: detach the control from fresh binds while held references continue.
+fn mount_detach(caller: &Arc<Process>, mount: u64) -> Result<usize, Errno> {
+    let handle = Handle(u32::try_from(mount).map_err(|_| Errno::EINVAL)?);
+    let control = mount_control(caller, handle)?;
+    control.detached.store(true, Ordering::Release);
+    Ok(0)
+}
+
+/// `BIND_OFD`: record the exact provider OFD and node type for a live request.
+fn bind_ofd(
+    caller: &Arc<Process>,
+    active_request: u32,
+    mount_ctl: u32,
+    target_file: u32,
+    node_type: u32,
+) -> Result<usize, Errno> {
+    if node_type > MAX_NODE_TYPE {
+        return Err(Errno::EINVAL);
+    }
+    let parent = live_parent(caller, active_request)?;
+    let control = mount_control(caller, Handle(mount_ctl))?;
+    if control.detached() {
+        return Err(Errno::EPERM);
+    }
+    let file = file_from_handle(caller, Handle(target_file), Rights::READ)?;
+    if !Arc::ptr_eq(&file, &control.target) {
+        return Err(Errno::EPERM);
+    }
+    *parent.binding.lock() = Some(RequestBinding {
+        mount: control.id,
+        control,
+        file,
+        node_type,
+    });
+    Ok(0)
+}
+
+/// Submit one provider-facing `FsNode` request authorized by a live bound parent request.
+///
+/// The parent must be live, writable, served by this broker, and carry a `BIND_OFD` binding to
+/// exactly this target OFD; the bound control must not be detached. The child admission copies
 /// the parent's authenticated `CreationStamp` directly in [`router::fsnode`], so no thread-local
 /// delegation slot is involved and a failed child cannot taint the next request.
 fn forward(
@@ -135,28 +310,17 @@ fn forward(
     {
         return Err(Errno::EINVAL);
     }
-    let parent_handle = Handle(parent_request);
-    let object = caller
-        .handles
-        .lock()
-        .get(parent_handle, Rights::NONE)
-        .cloned()?;
-    let Object::SchemeRequest(parent) = object else {
-        return Err(Errno::EINVAL);
-    };
-    if caller.handles.lock().get(parent_handle, Rights::WRITE).is_err() {
-        return Err(Errno::EPERM);
-    }
-    if parent.server.id != caller.id {
-        return Err(Errno::EPERM);
-    }
-    if (parent.opcode != Opcode::Open && parent.opcode != Opcode::Call)
-        || parent.done.load(Ordering::Acquire)
-        || parent.cancelled.load(Ordering::Acquire)
-    {
-        return Err(Errno::EINVAL);
-    }
+    let parent = live_parent(caller, parent_request)?;
     let file = file_from_handle(caller, Handle(target), Rights::NONE)?;
+    {
+        let binding = parent.binding.lock();
+        let Some(binding) = binding.as_ref() else {
+            return Err(Errno::EPERM);
+        };
+        if binding.control.detached() || !Arc::ptr_eq(&binding.file, &file) {
+            return Err(Errno::EPERM);
+        }
+    }
     router::fsnode(
         caller,
         &file,
