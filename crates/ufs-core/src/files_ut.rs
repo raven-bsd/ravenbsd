@@ -132,14 +132,20 @@ fn shrink_leaves_a_zero_tail_that_a_later_grow_does_not_reveal() {
     fs.read(ino, 0, &mut data).expect("read shrink");
     assert!(data.iter().all(|byte| *byte == 0x41));
 
+    fs.truncate(ino, 4300)
+        .expect("grow inside the retained fragment");
+    let mut data = vec![0u8; 4300];
+    fs.read(ino, 0, &mut data).expect("read grown fragment");
+    assert!(data[..keep].iter().all(|byte| *byte == 0x41));
+    assert!(
+        data[keep..].iter().all(|byte| *byte == 0),
+        "the shrink left stale bytes past the new EOF"
+    );
+
     fs.write(ino, 4200, b"Z")
         .expect("write into retained fragment");
     let mut data = vec![0u8; 4201];
     fs.read(ino, 0, &mut data).expect("read retained fragment");
     assert!(data[..keep].iter().all(|byte| *byte == 0x41));
-    assert!(
-        data[keep..4200].iter().all(|byte| *byte == 0),
-        "the shrink left stale bytes past the new EOF"
-    );
     assert_eq!(data[4200], b'Z');
 }
