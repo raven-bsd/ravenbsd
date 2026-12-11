@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF02: a short initfs read maps only the page-rounded window it needs. The fixture reads a
+# 6 MiB page-patterned entry through the production initfsd; each marker anchors the kernel's
+# next `initfs-map` line to that operation. The exact leaf bound is
+# ceil(((absolute mod 4096) + len) / 4096) for len > 0.
+name = "windows-read"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/windows-read/build.sh"]
+initfs = "build/fixtures/windows-read/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 loglevel=debug"
+# RDRAND: the entropy policy refuses spawn without a qualified seed.
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^windows: aligned-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=4096 len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^windows: aligned ok$'
+
+[[expect]]
+regex = '^windows: unaligned-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=4096 len=8192 leaves=2 batches=1$'
+
+[[expect]]
+regex = '^windows: unaligned ok$'
+
+[[expect]]
+regex = '^windows: tail-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=6291456 len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^windows: tail ok$'
+
+[[expect]]
+regex = '^windows: zero-eof-read$'
+
+[[expect]]
+regex = '^windows: zero-eof ok$'
+
+[[expect]]
+regex = '^windows: two-ofd-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=12288 len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^initfs-map: offset=4096 len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^initfs-map: offset=4096 len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^initfs-map: offset=8192 len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^windows: two-ofd ok$'
+
+[[expect]]
+regex = '^windows: map-failure$'
+
+[[expect]]
+regex = '^windows: map-failure ok$'
+
+[[expect]]
+regex = '^windows: unmap-failure$'
+
+[[expect]]
+regex = '^windows: unmap-failure ok$'
+
+[[expect]]
+regex = '^windows: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|windows: fail'

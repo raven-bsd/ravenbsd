@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-windows-read"
+version = "0.1.0"
+description = "VF02 initfs short-read window fixture."
+edition = "2024"
+license = "BSD-3-Clause"
+authors = ["Bo Maryniuk and RavenBSD contributors"]
+rust-version = "1.97.1"
+
+# The fixture is built by its own script; keep it out of the product workspace so the ticket
+# does not change the shared member list.
+[workspace]
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "windows-read-init"
+path = "src/bin/init.rs"
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
+raven-scheme = { path = "../../../../crates/raven-scheme" }

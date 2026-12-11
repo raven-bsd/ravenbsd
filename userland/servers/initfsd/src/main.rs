@@ -15,6 +15,7 @@ mod program {
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
 
+    use raven_abi::PAGE_SIZE;
     use raven_abi::errno::Errno;
     use raven_abi::types::prot;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
@@ -162,11 +163,12 @@ mod program {
         }
     }
 
-    /// Read one node, mapping a file's verified subrange for the copy.
+    /// Read one node, mapping only the verified window this read needs.
     ///
-    /// The metadata mapping never covers payload bytes, so a file read maps exactly the entry's
-    /// pages (the kernel refuses anything outside the boot witness), copies the requested range
-    /// and unmaps them before returning.
+    /// The metadata mapping never covers payload bytes. A file read maps the page-rounded outer
+    /// interval that contains the requested bytes (the kernel refuses anything outside the boot
+    /// witness), copies exactly the requested bytes at their displacement and unmaps the window
+    /// before returning. A zero-length request or an offset at/past EOF maps nothing.
     fn read_node(
         model: &Model,
         node: NodeRef,
@@ -176,14 +178,21 @@ mod program {
         match node {
             NodeRef::Dir(index) => model.readdir(index, offset, buffer),
             NodeRef::File(index) => {
-                let (data_offset, data_len) = model.file_range(index)?;
-                if data_len == 0 {
+                let requested = u64::try_from(buffer.len()).map_err(|_| Errno::EINVAL)?;
+                let Some((absolute, len)) = model.read_window(index, offset, requested)? else {
                     return Ok(0);
-                }
-                let start = usize::try_from(data_offset).map_err(|_| Errno::EINVAL)?;
-                let length = usize::try_from(data_len).map_err(|_| Errno::EINVAL)?;
-                raven_rt::sys::with_initfs_subrange(start, length, prot::READ, |data| {
-                    model.read_file(index, offset, buffer, data)
+                };
+                let absolute = usize::try_from(absolute).map_err(|_| Errno::EINVAL)?;
+                let len = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
+                let base = absolute & !(PAGE_SIZE - 1);
+                let displacement = absolute - base;
+                let mapped_len = displacement.checked_add(len).ok_or(Errno::EINVAL)?;
+                raven_rt::sys::with_initfs_subrange(base, mapped_len, prot::READ, |data| {
+                    let end = displacement.checked_add(len).ok_or(Errno::EINVAL)?;
+                    let source = data.get(displacement..end).ok_or(Errno::EIO)?;
+                    let target = buffer.get_mut(..len).ok_or(Errno::EINVAL)?;
+                    target.copy_from_slice(source);
+                    Ok(len)
                 })
                 .map_err(|_| Errno::EIO)?
             }
