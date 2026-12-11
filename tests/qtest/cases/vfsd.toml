@@ -31,10 +31,34 @@ regex = '^vfsd: pinned path=/sbin/initfsd children=2 final=1$'
 regex = '^(raven# )?vfsd: pinned-open ok$'
 
 [[expect]]
+regex = '^vfsd: pinned-link-rel target=sbin/initfsd$'
+
+[[expect]]
 regex = '^vfsd: pinned path=/pinned-link children=3 final=1$'
 
 [[expect]]
 regex = '^(raven# )?vfsd: pinned-link ok$'
+
+[[expect]]
+regex = '^vfsd: pinned-link-abs target=/sbin/initfsd$'
+
+[[expect]]
+regex = '^vfsd: pinned path=/pinned-abs-link children=2 final=1$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pinned-abs-link ok$'
+
+[[expect]]
+regex = '^vfsd: pinned-dotdot path=/tmp$'
+
+[[expect]]
+regex = '^vfsd: pinned-dotdot path=/$'
+
+[[expect]]
+regex = '^vfsd: pinned path=/tmp/pinned-mnt/../../sbin/initfsd children=2 final=1$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pinned-dotdot ok$'
 
 [[expect]]
 regex = '^(raven# )?vfsd: umount-busy ok$'

@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use raven_abi::types::Handle;
 use raven_proto_fs::fsnode::{EXPECT_MISSING, FsNode, FsNodeReply};
 use raven_proto_fs::{DT_DIR, DT_LNK, Errno, OpenFlags};
+use raven_rt::println;
 use raven_scheme::Client;
 use raven_vfs_core::MountTable;
 
@@ -53,6 +54,23 @@ pub(crate) fn open(
     mode: u32,
     requires_dir: bool,
 ) -> Result<Option<PinnedOpen>, Errno> {
+    open_inner(table, roots, parent, path, flags, mode, requires_dir, 0)
+}
+
+#[allow(clippy::too_many_arguments)] // recursion carries the same open context
+fn open_inner(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    path: &[u8],
+    flags: OpenFlags,
+    mode: u32,
+    requires_dir: bool,
+    depth: usize,
+) -> Result<Option<PinnedOpen>, Errno> {
+    if depth > 32 {
+        return Err(Errno::ELOOP);
+    }
     let (mount, suffix) = mount_suffix(table, path)?;
     if suffix.is_empty() {
         return Ok(None);
@@ -61,6 +79,53 @@ pub(crate) fn open(
         Some(components) => components,
         None => return Ok(None),
     };
+    let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
+    // Leading `..` at a mount root is pure mount-routing work; it must run before the provider
+    // root is opened because the covered provider may not implement FsNode (ramfs/UFS today).
+    loop {
+        match queue.first() {
+            Some(component) if component == b"." => {
+                queue.remove(0);
+            }
+            Some(component) if component == b".." => {
+                let mount_path = table.get(mount).ok_or(Errno::ENOENT)?.path.clone();
+                if mount_path == "/" {
+                    // `..` at `/` stays at `/`.
+                    queue.remove(0);
+                    continue;
+                }
+                let Some(parent_path) = parent_path(&mount_path) else {
+                    return Ok(None);
+                };
+                println!("vfsd: pinned-dotdot path={parent_path}");
+                let mut next_path = parent_path.as_bytes().to_vec();
+                for component in queue.iter().skip(1) {
+                    if !next_path.ends_with(b"/") {
+                        next_path.push(b'/');
+                    }
+                    next_path.extend_from_slice(component);
+                }
+                let next_path = trim_trailing_slashes(&next_path);
+                if next_path.is_empty() || next_path.len() > 4095 {
+                    return Ok(None);
+                }
+                return open_inner(
+                    table,
+                    roots,
+                    parent,
+                    next_path,
+                    flags,
+                    mode,
+                    requires_dir,
+                    depth + 1,
+                );
+            }
+            _ => break,
+        }
+    }
+    if queue.is_empty() {
+        return Ok(None);
+    }
     let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
     let client = Client::new();
     let (root, control) = match roots.get(&mount) {
@@ -95,13 +160,64 @@ pub(crate) fn open(
     };
     let mut dir = root_reply.0.reference;
     let mut children = 0usize;
-    let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
     let mut resolved: Vec<Vec<u8>> = Vec::new();
     let mut expansions = 0usize;
     loop {
         let Some(name) = queue.first().cloned() else {
             return Ok(None);
         };
+        if name == b"." {
+            queue.remove(0);
+            continue;
+        }
+        if name == b".." {
+            if let Some(parent_name) = resolved.pop() {
+                let _ = parent_name;
+                let (parent_reply, _) = match reply(
+                    &client,
+                    parent,
+                    root,
+                    &FsNode::Parent { dir_ref: dir },
+                ) {
+                    Ok(reply) => reply,
+                    Err(Errno::ENOSYS) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                children += 1;
+                if parent_reply.kind != u16::from(DT_DIR) {
+                    return Err(Errno::ENOTDIR);
+                }
+                dir = parent_reply.reference;
+                queue.remove(0);
+                continue;
+            }
+            let mount_path = table.get(mount).ok_or(Errno::ENOENT)?.path.clone();
+            let Some(parent_path) = parent_path(&mount_path) else {
+                return Ok(None);
+            };
+            println!("vfsd: pinned-dotdot path={parent_path}");
+            let mut next_path = parent_path.as_bytes().to_vec();
+            for component in queue.iter().skip(1) {
+                if !next_path.ends_with(b"/") {
+                    next_path.push(b'/');
+                }
+                next_path.extend_from_slice(component);
+            }
+            let next_path = trim_trailing_slashes(&next_path);
+            if next_path.is_empty() || next_path.len() > 4095 {
+                return Ok(None);
+            }
+            return open_inner(
+                table,
+                roots,
+                parent,
+                next_path,
+                flags,
+                mode,
+                requires_dir,
+                depth + 1,
+            );
+        }
         let final_leg = queue.len() == 1;
         let (child, link) = match reply(
             &client,
@@ -141,9 +257,35 @@ pub(crate) fn open(
                 return Err(Errno::ELOOP);
             }
             if link.starts_with(b"/") {
-                // Absolute targets can cross mounts; keep the legacy resolver for them.
-                return Ok(None);
+                println!(
+                    "vfsd: pinned-link-abs target={}",
+                    core::str::from_utf8(&link).unwrap_or("?")
+                );
+                let mut next_path = trim_trailing_slashes(&link).to_vec();
+                for component in queue.iter().skip(1) {
+                    if !next_path.is_empty() && !next_path.ends_with(b"/") {
+                        next_path.push(b'/');
+                    }
+                    next_path.extend_from_slice(component);
+                }
+                if next_path.is_empty() || next_path.len() > 4095 {
+                    return Ok(None);
+                }
+                return open_inner(
+                    table,
+                    roots,
+                    parent,
+                    &next_path,
+                    flags,
+                    mode,
+                    requires_dir,
+                    depth + 1,
+                );
             }
+            println!(
+                "vfsd: pinned-link-rel target={}",
+                core::str::from_utf8(&link).unwrap_or("?")
+            );
             let mut target = Vec::new();
             for component in link.split(|byte| *byte == b'/') {
                 if component.is_empty() || component == b"." {
@@ -273,7 +415,7 @@ fn components(suffix: &[u8], create: bool) -> Option<Vec<&[u8]>> {
     }
     let mut out = Vec::new();
     for component in suffix.split(|byte| *byte == b'/') {
-        if component.is_empty() || component == b"." || component == b".." {
+        if component.is_empty() {
             return None;
         }
         out.push(component);
@@ -283,4 +425,21 @@ fn components(suffix: &[u8], create: bool) -> Option<Vec<&[u8]>> {
     }
     let _ = create;
     Some(out)
+}
+
+/// Parent path of an absolute mount path, or `None` for the root.
+fn parent_path(path: &str) -> Option<&str> {
+    if path == "/" {
+        return None;
+    }
+    let index = path.rfind('/')?;
+    Some(if index == 0 { "/" } else { &path[..index] })
+}
+
+fn trim_trailing_slashes(path: &[u8]) -> &[u8] {
+    let mut end = path.len();
+    while end > 1 && path.get(end - 1) == Some(&b'/') {
+        end -= 1;
+    }
+    &path[..end]
 }

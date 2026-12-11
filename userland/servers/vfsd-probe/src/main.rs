@@ -168,6 +168,36 @@ mod program {
         }
         raven_rt::println!("vfsd: pinned-link ok");
 
+        // R05 absolute symlink: the target re-resolves from the root.
+        let absolute = open(&client, "file:/pinned-abs-link", READ)?;
+        let mut abs_magic = [0u8; 4];
+        let abs_len = client
+            .read(absolute, 0, &mut abs_magic)
+            .map_err(|error| alloc::format!("pinned abs read: {}", error.description()))?;
+        let _ = client.close(absolute);
+        if &abs_magic[..abs_len] != b"\x7fELF" {
+            return Err("pinned absolute symlink did not resolve the ELF".to_string());
+        }
+        raven_rt::println!("vfsd: pinned-abs-link ok");
+
+        // R05 mount-root `..`: cross from the ramfs mount back to `/` and walk `/sbin/initfsd`.
+        raven_rt::fs::mkdir("/tmp/pinned-mnt", 0o755)
+            .map_err(|error| alloc::format!("mkdir pinned-mnt: {}", error.description()))?;
+        raven_rt::fs::mount("/tmp/pinned-mnt", "ramfs:")
+            .map_err(|error| alloc::format!("mount pinned-mnt: {}", error.description()))?;
+        let dotdot = open(&client, "file:/tmp/pinned-mnt/../../sbin/initfsd", READ)?;
+        let mut dot_magic = [0u8; 4];
+        let dot_len = client
+            .read(dotdot, 0, &mut dot_magic)
+            .map_err(|error| alloc::format!("pinned dotdot read: {}", error.description()))?;
+        let _ = client.close(dotdot);
+        raven_rt::fs::umount("/tmp/pinned-mnt")
+            .map_err(|error| alloc::format!("umount pinned-mnt: {}", error.description()))?;
+        if &dot_magic[..dot_len] != b"\x7fELF" {
+            return Err("pinned mount-root .. did not resolve the ELF".to_string());
+        }
+        raven_rt::println!("vfsd: pinned-dotdot ok");
+
         // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
         // last close.
         let leaser = open(&client, "file:/tmp/lease", WRITE | CREATE)?;

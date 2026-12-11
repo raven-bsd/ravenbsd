@@ -7,3 +7,8 @@
 src = "profiles/vfsd-test.d/pinned-link.txt"
 path = "/pinned-link"
 mode = 0o120777
+
+[[initfs.files]]
+src = "profiles/vfsd-test.d/pinned-abs-link.txt"
+path = "/pinned-abs-link"
+mode = 0o120777
