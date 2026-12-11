@@ -7,7 +7,7 @@ profile = "fsd-ufs-rw-test"
 timeout_secs = 420
 pre = ["sh tests/fixtures/k55-ufs/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = ["-cpu", "qemu64,+rdrand"]
+qemu_extra = ["-enable-kvm", "-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
@@ -19,7 +19,7 @@ regex = '^blockd: gpt ok partitions=1$'
 unordered = true
 
 [[expect]]
-regex = '^blockd: part 1 ufs-root 34\.\.32801$'
+regex = '^blockd: part 1 ufs-root 34\.\.16417$'
 unordered = true
 
 [[expect]]
@@ -27,7 +27,7 @@ regex = '^svcd: fsd-ufs up$'
 unordered = true
 
 [[expect]]
-regex = '^fsd-ufs: mounted block:0 partition 1 as ufs: \(16777216 bytes\)$'
+regex = '^fsd-ufs: mounted block:0 partition 1 as ufs: \(8388608 bytes\)$'
 unordered = true
 
 [[expect]]

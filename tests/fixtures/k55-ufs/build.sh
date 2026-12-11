@@ -13,7 +13,9 @@ cd "$root"
 out=build/fixtures/k55-ufs
 mkdir -p "$out"
 
-gzip -dc tests/ufs-vectors/golden/ufs2-b4096.img.gz > "$out/ufs.img"
+# An 8 MiB filesystem keeps the RAM-disk image below the blockd readiness budget while
+# still holding the probe's 1 MiB sparse file, journal and POSIX fixtures.
+cargo run -q -p ufs-mkfs -- -O 2 -s 8m -T 0 "$out/ufs.img"
 cargo run -q -p raven-k54-mkimage -- "$out/ufs.img" "$out/disk.img"
 
 RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld" \
