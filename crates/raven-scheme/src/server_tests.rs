@@ -27,6 +27,13 @@ struct TestHandler {
 }
 
 impl Handler for TestHandler {
+    fn fsnode(&mut self, request: &[u8], _ctx: &Ctx) -> HandlerResult<[u8; 64]> {
+        self.calls.push(format!("fsnode {}", request.len()));
+        let mut reply = [0u8; 64];
+        reply[..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        Ok(reply)
+    }
+
     fn open(&mut self, path: &str, flags: u32, _mode: u32, ctx: &Ctx) -> HandlerResult<Opened> {
         self.calls.push(format!("open {path} {flags}"));
         if self.defer {
@@ -143,6 +150,30 @@ fn register_records_the_name() {
     let kernel = FakeKernel::new();
     let _server = Server::register_with(kernel.clone(), "echo").unwrap();
     assert_eq!(kernel.registered(), vec!["echo".to_string()]);
+}
+
+#[test]
+fn fsnode_dispatch_returns_the_typed_inline_reply() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "node").unwrap();
+    let mut handler = TestHandler::default();
+    let mut packet = request(Opcode::FsNode);
+    packet.data[0] = 1;
+    packet.data[1] = 0;
+    packet.data_len = 2;
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(11),
+                packet,
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let sent = decode_sent(&kernel);
+    assert_eq!(sent[0].status, 0);
+    assert_eq!(&sent[0].data_bytes()[..4], &0x1234_5678u32.to_le_bytes());
+    assert_eq!(handler.calls, vec!["fsnode 2"]);
 }
 
 #[test]

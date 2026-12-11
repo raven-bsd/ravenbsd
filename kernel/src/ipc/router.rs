@@ -1029,6 +1029,12 @@ fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> R
                 request_packet.response_len,
                 true,
             ),
+            Opcode::FsNode => (
+                buffers.response.as_ref().map(capture::Capture::address),
+                u64::from(packet.data_len),
+                request_packet.response_len,
+                true,
+            ),
             Opcode::Write | Opcode::Close | Opcode::Dup | Opcode::Seek => {
                 if count == 0 {
                     return Ok(());

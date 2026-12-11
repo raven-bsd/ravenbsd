@@ -175,6 +175,15 @@ pub fn delegate(request: Handle) -> Result<(), Errno> {
 /// keep the request open; the same token is later passed to [`Completer::complete`]. Tokens must
 /// be unique among the requests currently deferred by one server.
 pub trait Handler {
+    /// Provider-facing typed node operation (opcode 12).
+    ///
+    /// The request is the `raven-proto-fs::fsnode` record carried in the packet's inline data;
+    /// the reply is one 64-byte inline record. The default is `ENOSYS` until a provider opts in.
+    fn fsnode(&mut self, request: &[u8], ctx: &Ctx) -> HandlerResult<[u8; 64]> {
+        let _ = (request, ctx);
+        Err(Errno::ENOSYS.into())
+    }
+
     /// Open `path` (relative to the server root) with raw S11 wire flags.
     ///
     /// This is the pre-K66 entry point kept for servers that still interpret the
@@ -609,6 +618,11 @@ impl<K: Kernel> Server<K> {
                     ctx,
                 )?;
                 self.send_response(ctx.request, request, Reply::ok().new_offset(offset))
+                    .map_err(HandlerError::from)
+            }
+            Opcode::FsNode => {
+                let reply = handler.fsnode(request.data_bytes(), ctx)?;
+                self.send_response(ctx.request, request, Reply::ok().data(reply))
                     .map_err(HandlerError::from)
             }
             Opcode::Call => {

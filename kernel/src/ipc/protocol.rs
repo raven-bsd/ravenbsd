@@ -174,6 +174,8 @@ pub enum Opcode {
     Call = 7,
     /// Move the server-side file cursor (PG-22).
     Seek = 8,
+    /// Provider-facing typed node operation (R03/R05).
+    FsNode = 12,
 }
 
 /// `Read`/`Write` flag: `packet.offset` is an explicit positional offset.
@@ -199,6 +201,7 @@ impl Opcode {
             6 => Self::Fstat,
             7 => Self::Call,
             8 => Self::Seek,
+            12 => Self::FsNode,
             _ => return None,
         })
     }
@@ -386,6 +389,13 @@ pub fn reply_result(
                 return Ok(0);
             }
             request_response_len
+        }
+        Opcode::FsNode => {
+            // One 64-byte typed node record travels in the inline data.
+            if u64::from(packet.data_len) > 64 {
+                return Err(ReplyBoundError::ExceedsCapacity);
+            }
+            return Ok(0);
         }
         Opcode::Open | Opcode::Close | Opcode::Dup | Opcode::Seek => return Ok(result),
     };
