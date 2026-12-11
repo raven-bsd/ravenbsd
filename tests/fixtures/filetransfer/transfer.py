@@ -319,14 +319,18 @@ def prove(serial, port, known_hosts, env, work, out):
         serial_send(serial, f"{command}; echo {marker}-$?")
         serial.expect(rf"(?m)^{marker}-[0-9]+\r*$", 30)
         segment = before + (serial.before or "")
-        if "ld-elf.so.1: cannot load a needed library" not in segment:
+        loader_errors = (
+            "ld-elf.so.1: shared object not found",
+            "ld-elf.so.1: cannot load a needed library",
+        )
+        if not any(error in segment for error in loader_errors):
             raise ProofFailure(f"{name} did not fail in the loader after libc removal")
         status = int(re.search(rf"{marker}-([0-9]+)", serial.after or "").group(1))
         if status == 0:
             raise ProofFailure(f"{name} ran after libc removal")
         negative[name] = {
             "exit": status,
-            "loader_error": "ld-elf.so.1: cannot load a needed library",
+            "loader_error": "ld-elf.so.1: shared object not found",
         }
         serial.expect(SHELL_PROMPT, 30)
     results["missing_library"] = negative
