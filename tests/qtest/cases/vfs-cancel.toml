@@ -17,6 +17,9 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
+regex = '^vfsd: refs seq=1 opens=0 leases=0 roots=[0-9]+ held=0 acquired=[0-9]+ released=[0-9]+ lease_acquired=[0-9]+ lease_released=[0-9]+ live=0$'
+
+[[expect]]
 regex = '^vfsd: barrier ready path_len=18$'
 
 [[expect]]
@@ -24,6 +27,9 @@ regex = '^vfsd: held-open file=[0-9]+$'
 
 [[expect]]
 regex = '^vfsd: cancelled-open file=[0-9]+$'
+
+[[expect]]
+regex = '^vfsd: refs seq=2 opens=0 leases=0 roots=[0-9]+ held=0 acquired=[0-9]+ released=[0-9]+ lease_acquired=[0-9]+ lease_released=[0-9]+ live=0$'
 
 [[expect]]
 regex = '^vfs-cancel: baseline ok$'

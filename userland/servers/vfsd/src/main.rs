@@ -153,6 +153,12 @@ mod program {
         barrier: Option<crate::pinned::Barrier>,
         /// Proxy whose OPEN was released after a barrier hold; the client may already be gone.
         held_proxy: Option<u64>,
+        /// Completed OPEN proxies and mount leases, for the ref baseline.
+        refs_acquired: u64,
+        refs_released: u64,
+        lease_acquired: u64,
+        lease_released: u64,
+        refs_seq: u32,
     }
 
     impl VfsHandler {
@@ -172,6 +178,11 @@ mod program {
                 pinned_roots: alloc::collections::BTreeMap::new(),
                 barrier,
                 held_proxy: None,
+                refs_acquired: 0,
+                refs_released: 0,
+                lease_acquired: 0,
+                lease_released: 0,
+                refs_seq: 0,
             }
         }
 
@@ -181,6 +192,48 @@ mod program {
                 let _ = raven_rt::handle_close(handle);
             }
         }
+        /// Insert one proxy and count the OFD reference.
+        fn track_open(&mut self, proxy: Proxy, flags: OpenFlags) -> Result<u64, Errno> {
+            let id = self.opens.insert(proxy, flags)?;
+            self.refs_acquired = self.refs_acquired.saturating_add(1);
+            Ok(id)
+        }
+
+        /// Acquire one mount lease and count it.
+        fn track_lease(&mut self, mount: u32) {
+            self.table.acquire_lease(mount);
+            self.lease_acquired = self.lease_acquired.saturating_add(1);
+        }
+
+        /// Release one mount lease and count it.
+        fn track_unlease(&mut self, mount: u32) {
+            self.table.release_lease(mount);
+            self.lease_released = self.lease_released.saturating_add(1);
+        }
+
+        /// Print the live OFD/lease/pin baseline.
+        fn dump_refs(&mut self) {
+            let leases: u32 = self
+                .table
+                .mounts()
+                .map(|mount| self.table.lease_count(mount.id))
+                .sum();
+            self.refs_seq = self.refs_seq.wrapping_add(1);
+            println!(
+                "vfsd: refs seq={} opens={} leases={} roots={} held={} acquired={} released={} lease_acquired={} lease_released={} live={}",
+                self.refs_seq,
+                self.opens.len(),
+                leases,
+                self.pinned_roots.len(),
+                u8::from(self.held_proxy.is_some()),
+                self.refs_acquired,
+                self.refs_released,
+                self.lease_acquired,
+                self.lease_released,
+                self.refs_acquired.saturating_sub(self.refs_released)
+            );
+        }
+
         /// Open a path under the process's pinned root anchor.
         fn open_under_root(
             &mut self,
@@ -222,7 +275,7 @@ mod program {
                     .target;
                 let dup = raven_rt::handle_dup(target, Rights::READ)?;
                 let text = String::from_utf8_lossy(&root_path).to_string();
-                let id = self.opens.insert(
+                let id = self.track_open(
                     Proxy {
                         target: dup,
                         mount: root_mount,
@@ -237,7 +290,7 @@ mod program {
                     },
                     flags,
                 )?;
-                self.table.acquire_lease(root_mount);
+                self.track_lease(root_mount);
                 println!("vfsd: pinned-root-open path_len={}", root_path.len());
                 return Ok(Opened::File(id));
             }
@@ -270,7 +323,7 @@ mod program {
             global.extend_from_slice(relative);
             let text = String::from_utf8_lossy(&global).to_string();
             let root_text = String::from_utf8_lossy(&root_path).to_string();
-            let id = self.opens.insert(
+            let id = self.track_open(
                 Proxy {
                     target: open.target,
                     mount: open.mount,
@@ -285,7 +338,7 @@ mod program {
                 },
                 flags,
             )?;
-            self.table.acquire_lease(open.mount);
+            self.track_lease(open.mount);
             println!(
                 "vfsd: pinned-root path_len={} children={} final=1",
                 relative.len(),
@@ -318,7 +371,7 @@ mod program {
                 return Err(Errno::EMFILE.into());
             }
             let text = String::from_utf8_lossy(path).to_string();
-            let id = self.opens.insert(
+            let id = self.track_open(
                 Proxy {
                     target,
                     mount,
@@ -333,7 +386,7 @@ mod program {
                 },
                 flags,
             )?;
-            self.table.acquire_lease(mount);
+            self.track_lease(mount);
             println!("vfsd: byte-open path_len={} scheme={scheme}", path.len());
             Ok(Opened::File(id))
         }
@@ -371,7 +424,7 @@ mod program {
                 return Err(Errno::EMFILE.into());
             }
             let text = String::from_utf8_lossy(trimmed).to_string();
-            let id = self.opens.insert(
+            let id = self.track_open(
                 Proxy {
                     target: open.target,
                     mount: open.mount,
@@ -386,7 +439,7 @@ mod program {
                 },
                 flags,
             )?;
-            self.table.acquire_lease(open.mount);
+            self.track_lease(open.mount);
             println!(
                 "vfsd: pinned-bytes len={} children={} final=1",
                 trimmed.len(),
@@ -1421,7 +1474,7 @@ mod program {
                             }
                             global.extend_from_slice(path);
                             let text = String::from_utf8_lossy(&global).to_string();
-                            let id = self.opens.insert(
+                            let id = self.track_open(
                                 Proxy {
                                     target: open.target,
                                     mount: open.mount,
@@ -1436,7 +1489,7 @@ mod program {
                                 },
                                 flags,
                             )?;
-                            self.table.acquire_lease(open.mount);
+                            self.track_lease(open.mount);
                             println!(
                                 "vfsd: pinned-dirfd path_len={} children={} final=1",
                                 path.len(),
@@ -1486,6 +1539,10 @@ mod program {
                 self.dump_diag();
                 return Err(Errno::EINVAL.into());
             }
+            if path == "__refs__" || path == "/__refs__" {
+                self.dump_refs();
+                return Err(Errno::EINVAL.into());
+            }
             self.probe.record(ctx.trace_id, OPEN_OPCODE);
             let requires_dir = path.ends_with('/') || flags.directory();
             let pinned_path = if path.len() > 1 {
@@ -1523,7 +1580,7 @@ mod program {
                     crate::pinned::barrier_wait(barrier)?;
                     held = true;
                 }
-                let id = self.opens.insert(
+                let id = self.track_open(
                     Proxy {
                         target: open.target,
                         mount: open.mount,
@@ -1538,7 +1595,7 @@ mod program {
                     },
                     flags,
                 )?;
-                self.table.acquire_lease(open.mount);
+                self.track_lease(open.mount);
                 if held {
                     self.held_proxy = Some(id);
                     println!("vfsd: held-open file={id}");
@@ -1645,7 +1702,7 @@ mod program {
             } else {
                 Vec::new()
             };
-            let id = self.opens.insert(
+            let id = self.track_open(
                 Proxy {
                     target,
                     mount: mount_id,
@@ -1660,7 +1717,7 @@ mod program {
                 },
                 flags,
             )?;
-            self.table.acquire_lease(mount_id);
+            self.track_lease(mount_id);
             if self.trace {
                 println!(
                     "vfsd-trace: open id={id} path={} target={} trace={} req={}",
@@ -1874,11 +1931,12 @@ mod program {
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
             if let Some(proxy) = self.opens.close(file)? {
+                self.refs_released = self.refs_released.saturating_add(1);
                 if self.held_proxy == Some(file) {
                     self.held_proxy = None;
                     println!("vfsd: cancelled-open file={file}");
                 }
-                self.table.release_lease(proxy.mount);
+                self.track_unlease(proxy.mount);
                 self.snapshots.release(proxy.snapshot_len);
                 let target = proxy.target;
                 let _ = Client::new().close(target);

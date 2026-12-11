@@ -80,6 +80,7 @@ fn run() -> Result<(), String> {
     wait_file()?;
 
     let client = Client::new();
+    let _ = client.open("file:/__refs__", READ);
     let target = client
         .open("ramfs:/cancel-target", WRITE | CREATE | TRUNC)
         .map_err(|error| format!("create target: {}", error.description()))?;
@@ -134,6 +135,7 @@ fn run() -> Result<(), String> {
     if data != b"cancel" {
         return Err(format!("target bytes {:?}", data));
     }
+    let _ = client.open("file:/__refs__", READ);
     println!("vfs-cancel: baseline ok");
     Ok(())
 }
