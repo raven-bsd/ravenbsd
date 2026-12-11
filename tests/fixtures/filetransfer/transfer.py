@@ -221,6 +221,24 @@ def prove(serial, port, known_hosts, env, work, out):
     results["serial_copy_script"] = {
         "exit": int(serial_match.group(1)) if serial_match else -1,
     }
+    host_script = (
+        "exec sh -c 'cd; umask 077; mkdir -p .ssh && "
+        "{ [ -z `tail -1c .ssh/authorized_keys 2>/dev/null` ] || "
+        "echo >> .ssh/authorized_keys || exit 1; } && "
+        "cat >> .ssh/authorized_keys || exit 1; "
+        "if type restorecon >/dev/null 2>&1; then "
+        "restorecon -F .ssh .ssh/authorized_keys; fi; "
+        "echo S870-HOST-SH-$?'"
+    )
+    host_copy = run_host_stdin(
+        ["ssh", *ssh_options(known_hosts), "-p", str(port),
+         "root@127.0.0.1", host_script],
+        out / "host-sh-script.log", env,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY test\n",
+    )
+    if host_copy.returncode != 0 or "S870-HOST-SH-0" not in host_copy.stdout:
+        raise ProofFailure(f"host ssh remote script failed (exit {host_copy.returncode})")
+    results["host_sh_script"] = {"exit": 0}
     shell_check = ssh_command(
         port, known_hosts,
         "/bin/sh -c 'echo S870-SH-OK'; echo S870-SH-EXIT-$?",
