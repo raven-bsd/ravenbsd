@@ -2158,6 +2158,7 @@ dependencies = [
  "raven-mem",
  "raven-pager",
  "raven-pci",
+ "raven-proto-fs",
  "raven-proto-linux",
  "raven-rmm",
  "raven-sched-core",
