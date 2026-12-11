@@ -114,19 +114,27 @@ mod program {
             rows.push(words);
         }
         if diag {
-            raven_rt::println!("PID PPID PGID SID STATE SYS PC WAIT INSYS CMD");
+            raven_rt::println!(
+                "PID PPID PGID SID STATE RUN SYS PC WAIT INSYS SUB RECV SEND WN WKEY CMD"
+            );
             for words in &rows {
                 raven_rt::println!(
-                    "{} {} {} {} {} {:#x} {:#x} {:#x} {} {}",
+                    "{} {} {} {} {} {} {:#x} {:#x} {:#x} {} {} {} {} {} {:#x} {}",
                     words[0],
                     words[1],
                     words[2],
                     words[3],
                     words[41],
+                    words[42],
                     words[43],
                     words[44],
                     words[45],
                     words[46],
+                    words[47],
+                    words[48],
+                    words[49],
+                    words[53],
+                    words[54],
                     command_name(words)
                 );
             }
