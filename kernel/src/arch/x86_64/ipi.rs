@@ -11,8 +11,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::x86_64::{ap_start, apic, idt};
 use crate::sched::smp;
-use crate::smp::MAX_CPUS;
-use crate::smp::shootdown::pending_sequence;
+use crate::sched::smp::MAX_CPUS;
+use crate::sched::smp::shootdown::pending_sequence;
 
 static TLB_IPI_SEEN: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 static TLB_NMI_SEEN: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
