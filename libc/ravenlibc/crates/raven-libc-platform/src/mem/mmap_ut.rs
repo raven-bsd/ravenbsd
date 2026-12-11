@@ -98,6 +98,51 @@ fn file_mapping_attaches_a_pager_object() {
 }
 
 #[test]
+fn a_file_mapping_rounds_the_length_to_whole_pages() {
+    let fake = FakeSys::new();
+    fake.file(b"/a", b"x");
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/a", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    let address = mmap(&platform, 0, PAGE + 1, 1, mman::MAP_PRIVATE, fd, 0).expect("mmap");
+    assert_eq!(
+        platform.backend().mapped(address).expect("mapped").len(),
+        2 * PAGE
+    );
+}
+
+#[test]
+fn a_private_file_mapping_is_lazy_until_the_first_touch() {
+    // The libc seam only asks the file server for a pager object and maps it; it must not read
+    // the file into the mapping. `MAP_FIXED` over an existing anonymous range therefore keeps a
+    // single map call and no data copy in the fake.
+    let fake = FakeSys::new();
+    fake.file(b"/a", &alloc::vec![0x5a; PAGE]);
+    let platform = Platform::new(fake);
+    let fd = platform
+        .open(b"/a", raven_libc_abi::fcntl::O_RDONLY as u32, 0)
+        .expect("open");
+    let address = 0x6000_0000;
+    assert_eq!(
+        mmap(
+            &platform,
+            address,
+            PAGE,
+            1,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            fd,
+            0
+        ),
+        Ok(address)
+    );
+    assert_eq!(
+        platform.backend().mapped(address).expect("mapped").len(),
+        PAGE
+    );
+}
+
+#[test]
 fn shared_writable_mapping_of_read_only_open_is_denied() {
     let fake = FakeSys::new();
     fake.file(b"/a", b"x");
