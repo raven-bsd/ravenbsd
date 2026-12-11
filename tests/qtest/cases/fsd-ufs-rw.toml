@@ -7,7 +7,7 @@ profile = "fsd-ufs-rw-test"
 timeout_secs = 420
 pre = ["sh tests/fixtures/k55-ufs/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
@@ -42,6 +42,12 @@ regex = '^fsd-ufs-rw: probe create/write ok$'
 
 [[expect]]
 regex = '^fsd-ufs-rw: probe truncate/append ok$'
+
+[[expect]]
+regex = '^fsd-ufs-rw: probe eof-transition ok$'
+
+[[expect]]
+regex = '^fsd-ufs-rw: probe pinned-unlink ok$'
 
 [[expect]]
 regex = '^fsd-ufs-rw: probe mkdir/rename/symlink/chmod ok$'

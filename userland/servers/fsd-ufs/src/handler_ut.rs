@@ -26,6 +26,8 @@ struct FakeFs {
     created: Vec<Vec<u8>>,
     created_file: Option<(u16, u32, u32)>,
     reserved: Vec<(u32, u64, u64)>,
+    unlinked: Vec<u32>,
+    inactive: Vec<u32>,
 }
 
 impl FakeFs {
@@ -36,6 +38,8 @@ impl FakeFs {
             created: Vec::new(),
             created_file: None,
             reserved: Vec::new(),
+            unlinked: Vec::new(),
+            inactive: Vec::new(),
         }
     }
 
@@ -213,6 +217,40 @@ impl FileSystem for FakeFs {
         }
         self.created.push(path.to_vec());
         Ok(())
+    }
+
+    fn unlink(&mut self, _path: &[u8]) -> Result<u32, Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.unlinked.push(FILE);
+        Ok(FILE)
+    }
+
+    fn rmdir(&mut self, _path: &[u8]) -> Result<u32, Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.unlinked.push(DIR);
+        Ok(DIR)
+    }
+
+    fn rename(&mut self, _from: &[u8], _to: &[u8]) -> Result<Option<u32>, Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.unlinked.push(FILE);
+        Ok(Some(FILE))
+    }
+
+    fn inactive(&mut self, ino: u32) -> Result<(), Errno> {
+        self.unlinked.retain(|item| *item != ino);
+        self.inactive.push(ino);
+        Ok(())
+    }
+
+    fn is_unlinked(&mut self, ino: u32) -> Result<bool, Errno> {
+        Ok(self.unlinked.contains(&ino))
     }
 }
 
@@ -565,6 +603,98 @@ fn fallocate_reserves_the_whole_range_on_a_writable_file() {
         CallResponse::Status(0)
     );
     assert_eq!(handler.fs.reserved, vec![(FILE, 4096, 8192)]);
+}
+
+fn call_status(handler: &mut FsHandler<FakeFs>, file: u64, call: Call) -> i32 {
+    let request = CallRequest::new(call);
+    let mut encoded = [0u8; 64];
+    let length = request.encode(&mut encoded).expect("encode");
+    let mut response = [0u8; 64];
+    let length = handler
+        .call(file, &encoded[..length], &mut response)
+        .expect("call");
+    match CallResponse::decode(request.op(), &response[..length]).expect("response") {
+        CallResponse::Status(status) => status,
+        other => panic!("unexpected response: {other:?}"),
+    }
+}
+
+#[test]
+fn unlink_of_an_open_file_waits_for_the_last_close() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    open(&mut handler, 7, "/file", OpenFlags::READ);
+    assert_eq!(
+        call_status(&mut handler, 7, Call::Unlink { path: b"/file" }),
+        0
+    );
+    assert!(
+        handler.fs.inactive.is_empty(),
+        "a pinned unlink retired the inode early"
+    );
+    handler.close(7).expect("close");
+    assert_eq!(handler.fs.inactive, vec![FILE]);
+}
+
+#[test]
+fn unlink_without_an_open_reference_retires_immediately() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    open(&mut handler, 7, "/dir", OpenFlags::READ);
+    assert_eq!(
+        call_status(&mut handler, 7, Call::Unlink { path: b"/file" }),
+        0
+    );
+    assert_eq!(handler.fs.inactive, vec![FILE]);
+}
+
+#[test]
+fn dup_keeps_the_retired_inode_until_every_reference_closes() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    open(&mut handler, 7, "/file", OpenFlags::READ);
+    assert_eq!(handler.dup(7).expect("dup"), 7);
+    assert_eq!(
+        call_status(&mut handler, 7, Call::Unlink { path: b"/file" }),
+        0
+    );
+    handler.close(7).expect("close duplicate");
+    assert!(
+        handler.fs.inactive.is_empty(),
+        "the shared description is still open"
+    );
+    handler.close(7).expect("close last");
+    assert_eq!(handler.fs.inactive, vec![FILE]);
+}
+
+#[test]
+fn pinned_rmdir_waits_for_the_held_directory_to_close() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    open(&mut handler, 7, "/dir", OpenFlags::READ);
+    assert_eq!(
+        call_status(&mut handler, 7, Call::Rmdir { path: b"/dir" }),
+        0
+    );
+    assert!(handler.fs.inactive.is_empty());
+    handler.close(7).expect("close");
+    assert_eq!(handler.fs.inactive, vec![DIR]);
+}
+
+#[test]
+fn rename_replacement_retires_the_target_after_its_last_open() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    open(&mut handler, 7, "/file", OpenFlags::READ);
+    assert_eq!(
+        call_status(
+            &mut handler,
+            7,
+            Call::Rename {
+                from: b"/file",
+                to: b"/other",
+            }
+        ),
+        0
+    );
+    assert!(handler.fs.inactive.is_empty());
+    handler.close(7).expect("close");
+    assert_eq!(handler.fs.inactive, vec![FILE]);
 }
 
 #[test]

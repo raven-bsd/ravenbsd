@@ -236,10 +236,13 @@ fn a_write_cycle_remounts_clean() {
     ufs.write(file, 0, b"payload\n").expect("write");
     let dir = ufs.mkdir(root, b"dir", 0o755, 0, 0).expect("mkdir");
     ufs.rename(root, b"a.txt", dir, b"b.txt").expect("rename");
-    ufs.symlink(dir, b"link", b"b.txt", 0, 0).expect("symlink");
+    let link = ufs.symlink(dir, b"link", b"b.txt", 0, 0).expect("symlink");
     ufs.unlink(dir, b"b.txt").expect("unlink");
+    ufs.inactive(file).expect("inactive file");
     ufs.unlink(dir, b"link").expect("unlink link");
+    ufs.inactive(link).expect("inactive link");
     ufs.rmdir(root, b"dir").expect("rmdir");
+    ufs.inactive(dir).expect("inactive dir");
     let disk = ufs.unmount().expect("unmount");
     let mut disk = disk;
     let report = check(&mut disk, Mode::ReadOnly).expect("check");

@@ -112,6 +112,31 @@ impl<D: BlockIo> Ufs<D> {
         }
     }
 
+    /// Free a zero-link inode after its last live reference is dropped.
+    ///
+    /// NetBSD `ufs_inactive` truncates an unlinked inode and lets the reclaim pass clear it.
+    /// Raven frees the inode in one step after the provider reports that no open description
+    /// refers to it. A linked inode is left untouched, so callers may invoke this on every
+    /// last close without first checking the link count.
+    pub fn inactive(&mut self, ino: Ino) -> Result<(), UfsError> {
+        self.ensure_writable()?;
+        let mut inode = self.load_inode(ino)?;
+        if inode.mode == 0 || inode.nlink != 0 {
+            return Ok(());
+        }
+        match inode.file_type()? {
+            FileType::Directory => self.truncate_inode(ino, &mut inode, 0)?,
+            FileType::Regular | FileType::Symlink => self.truncate(ino, 0)?,
+            _ => {}
+        }
+        self.free_inode(ino, inode.mode)
+    }
+
+    /// Whether `ino` is an allocated inode with no directory links left.
+    pub fn is_unlinked(&mut self, ino: Ino) -> Result<bool, UfsError> {
+        Ok(self.load_inode(ino)?.nlink == 0)
+    }
+
     /// Truncate an already loaded inode; directories use this only with `size == 0`.
     pub(crate) fn truncate_inode(
         &mut self,
