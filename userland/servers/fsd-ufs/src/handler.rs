@@ -82,6 +82,22 @@ pub trait FileSystem {
     fn rmdir_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
         let _ = (parent, name);
         Err(Errno::EROFS)
+    }    /// Rename one entry between two pinned parents with exact byte names.
+    fn rename_at(
+        &mut self,
+        from_parent: u32,
+        from_name: &[u8],
+        to_parent: u32,
+        to_name: &[u8],
+    ) -> Result<(), Errno> {
+        let _ = (from_parent, from_name, to_parent, to_name);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Create a hard link `name` under `parent` to the pinned `target` inode.
+    fn link_at(&mut self, parent: u32, name: &[u8], target: u32) -> Result<(), Errno> {
+        let _ = (parent, name, target);
+        Err(Errno::ENOSYS)
     }
 
 
@@ -695,22 +711,106 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 parent,
                 expected,
                 second,
+                second_parent,
                 name,
+                second_name,
                 request,
             } => {
-                if second != EXPECT_MISSING {
-                    return Err(Errno::ENOSYS.into());
-                }
                 let parent = u32::try_from(parent).map_err(|_| Errno::EBADF)?;
-                let ino = self.fs.lookup_child(parent, name)?;
-                if expected != EXPECT_MISSING && expected != u64::from(ino) {
-                    return Err(Errno::ESTALE.into());
-                }
                 let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
-                let stat = self.fs.stat(ino)?;
-                let kind = dt(stat.mode);
+                // A link's first operand is the new name and is expected to be absent; every
+                // other PATH_FINAL operation pins an existing final entry.
+                let link = matches!(decoded.call, Call::Link { .. });
+                let (ino, stat) = if link {
+                    (0u32, Stat::default())
+                } else {
+                    let ino = self.fs.lookup_child(parent, name)?;
+                    if expected != EXPECT_MISSING && expected != u64::from(ino) {
+                        return Err(Errno::ESTALE.into());
+                    }
+                    let stat = self.fs.stat(ino)?;
+                    (ino, stat)
+                };
+                let mut kind = dt(stat.mode);
+                let mut reference = u64::from(ino);
                 let reply = match decoded.call {
                     Call::Lstat { .. } => CallResponse::Stat { status: 0, stat },
+                    Call::Rename { .. } => {
+                        if second_parent == 0 || second_name.is_empty() {
+                            return Err(Errno::ENOSYS.into());
+                        }
+                        let to_parent =
+                            u32::try_from(second_parent).map_err(|_| Errno::EBADF)?;
+                        let dest = self.fs.lookup_child(to_parent, second_name);
+                        let dest_ino = match dest {
+                            Ok(dest_ino) => {
+                                if second == EXPECT_MISSING
+                                    || second != u64::from(dest_ino)
+                                {
+                                    return Err(Errno::ESTALE.into());
+                                }
+                                Some(dest_ino)
+                            }
+                            Err(Errno::ENOENT) if second == EXPECT_MISSING => None,
+                            Err(Errno::ENOENT) => return Err(Errno::ESTALE.into()),
+                            Err(error) => return Err(error.into()),
+                        };
+                        let from_parent_stat = self.fs.stat(parent)?;
+                        let to_parent_stat = self.fs.stat(to_parent)?;
+                        for parent_stat in [&from_parent_stat, &to_parent_stat] {
+                            if !ctx.credentials.permitted(
+                                (parent_stat.mode & 0o7777) as u16,
+                                parent_stat.uid,
+                                parent_stat.gid,
+                                ACCESS_WRITE | ACCESS_EXEC,
+                            ) {
+                                return Err(Errno::EACCES.into());
+                            }
+                        }
+                        if !ctx.credentials.sticky_delete_allowed(
+                            (from_parent_stat.mode & 0o7777) as u16,
+                            stat.uid,
+                        ) {
+                            return Err(Errno::EPERM.into());
+                        }
+                        if let Some(dest_ino) = dest_ino {
+                            let dest_stat = self.fs.stat(dest_ino)?;
+                            if !ctx.credentials.sticky_delete_allowed(
+                                (to_parent_stat.mode & 0o7777) as u16,
+                                dest_stat.uid,
+                            ) {
+                                return Err(Errno::EPERM.into());
+                            }
+                        }
+                        self.fs.rename_at(parent, name, to_parent, second_name)?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Link { .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if second == EXPECT_MISSING {
+                            return Err(Errno::EINVAL.into());
+                        }
+                        let target = u32::try_from(second).map_err(|_| Errno::EBADF)?;
+                        let target_stat = self.fs.stat(target)?;
+                        if target_stat.mode & S_IFMT == S_IFDIR {
+                            return Err(Errno::EPERM.into());
+                        }
+                        kind = dt(target_stat.mode);
+                        reference = second;
+                        let parent_stat = self.fs.stat(parent)?;
+                        if !ctx.credentials.permitted(
+                            (parent_stat.mode & 0o7777) as u16,
+                            parent_stat.uid,
+                            parent_stat.gid,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        ) {
+                            return Err(Errno::EACCES.into());
+                        }
+                        self.fs.link_at(parent, name, target)?;
+                        CallResponse::Status(0)
+                    }
                     Call::Chmod { mode, .. } => {
                         if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {
                             return Err(Errno::EPERM.into());
@@ -784,7 +884,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 let header = FsNodeReply {
                     kind,
                     flags: 0,
-                    reference: u64::from(ino),
+                    reference,
                     cookie: 0,
                     length: u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?,
                 };

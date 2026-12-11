@@ -80,16 +80,21 @@ pub enum FsNode<'a> {
         /// Final component name.
         name: &'a [u8],
     },
-    /// `PATH_FINAL {parent, expected, second, name, request}`.
+    /// `PATH_FINAL {parent, expected, second, second_parent, name, second_name, request}`.
     PathFinal {
-        /// Resolved parent directory reference.
+        /// Resolved parent directory reference of the first operand.
         parent: u64,
-        /// Expected final reference, or [`EXPECT_MISSING`].
+        /// Expected final reference of the first operand, or [`EXPECT_MISSING`].
         expected: u64,
-        /// Second resolved operand for rename/link, or [`EXPECT_MISSING`].
+        /// Second resolved operand: the rename destination reference (or
+        /// [`EXPECT_MISSING`]), the link target inode, or [`EXPECT_MISSING`].
         second: u64,
-        /// Final component name.
+        /// Rename destination parent reference, or `0` when there is no second name.
+        second_parent: u64,
+        /// Final component name of the first operand.
         name: &'a [u8],
+        /// Final component name of the rename destination; empty otherwise.
+        second_name: &'a [u8],
         /// Encoded `CallRequest` for the final operation.
         request: &'a [u8],
     },
@@ -161,13 +166,21 @@ impl<'a> FsNode<'a> {
                 parent,
                 expected,
                 second,
+                second_parent,
                 name,
+                second_name,
                 request,
             } => {
                 body.put_u64(*parent)?;
                 body.put_u64(*expected)?;
                 body.put_u64(*second)?;
+                body.put_u64(*second_parent)?;
                 put_name(&mut body, name)?;
+                if *second_parent != 0 {
+                    put_name(&mut body, second_name)?;
+                } else if !second_name.is_empty() {
+                    return Err(ProtoError::Malformed);
+                }
                 put_bytes(&mut body, request)?;
             }
             Self::DirRead {
@@ -253,13 +266,27 @@ impl<'a> FsNode<'a> {
                     name: get_name(&mut reader)?,
                 }
             }
-            FSNODE_PATH_FINAL => Self::PathFinal {
-                parent: reader.get_u64()?,
-                expected: reader.get_u64()?,
-                second: reader.get_u64()?,
-                name: get_name(&mut reader)?,
-                request: get_bytes(&mut reader)?,
-            },
+            FSNODE_PATH_FINAL => {
+                let parent = reader.get_u64()?;
+                let expected = reader.get_u64()?;
+                let second = reader.get_u64()?;
+                let second_parent = reader.get_u64()?;
+                let name = get_name(&mut reader)?;
+                let second_name = if second_parent != 0 {
+                    get_name(&mut reader)?
+                } else {
+                    &[][..]
+                };
+                Self::PathFinal {
+                    parent,
+                    expected,
+                    second,
+                    second_parent,
+                    name,
+                    second_name,
+                    request: get_bytes(&mut reader)?,
+                }
+            }
             FSNODE_DIR_READ => {
                 let dir_ref = reader.get_u64()?;
                 let cookie = reader.get_u64()?;

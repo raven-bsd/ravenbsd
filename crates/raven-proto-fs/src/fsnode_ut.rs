@@ -40,10 +40,24 @@ fn every_node_record_round_trips_at_its_exact_length() {
             parent: 6,
             expected: 7,
             second: EXPECT_MISSING,
+            second_parent: 0,
             name: b"leaf",
+            second_name: b"",
             request: b"call",
         },
-        52,
+        60,
+    );
+    roundtrip(
+        FsNode::PathFinal {
+            parent: 6,
+            expected: 7,
+            second: EXPECT_MISSING,
+            second_parent: 9,
+            name: b"leaf",
+            second_name: b"dst",
+            request: b"call",
+        },
+        65,
     );
     roundtrip(
         FsNode::DirRead {

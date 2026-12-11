@@ -326,6 +326,24 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         self.ufs
             .rmdir(parent, name)
             .map_err(|error| self.note_error(error))
+    }    fn rename_at(
+        &mut self,
+        from_parent: u32,
+        from_name: &[u8],
+        to_parent: u32,
+        to_name: &[u8],
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .rename(from_parent, from_name, to_parent, to_name)
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn link_at(&mut self, parent: u32, name: &[u8], target: u32) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .link(parent, name, target)
+            .map_err(|error| self.note_error(error))
     }
 
     fn create_file_at(

@@ -28,6 +28,8 @@ struct FakeFs {
     created_files: Vec<Vec<u8>>,
     unlinked: Vec<Vec<u8>>,
     rmdirs: Vec<Vec<u8>>,
+    renames: Vec<(u32, Vec<u8>, u32, Vec<u8>)>,
+    links: Vec<(u32, Vec<u8>, u32)>,
     chmods: Vec<(u32, u16)>,
     chowns: Vec<(u32, u32, u32)>,
     utimens: Vec<(u32, Option<i64>, Option<i64>)>,
@@ -44,6 +46,8 @@ impl FakeFs {
             created_files: Vec::new(),
             unlinked: Vec::new(),
             rmdirs: Vec::new(),
+            renames: Vec::new(),
+            links: Vec::new(),
             chmods: Vec::new(),
             chowns: Vec::new(),
             utimens: Vec::new(),
@@ -173,6 +177,27 @@ impl FileSystem for FakeFs {
 
     fn unlink_at(&mut self, _parent: u32, name: &[u8]) -> Result<(), Errno> {
         self.unlinked.push(name.to_vec());
+        Ok(())
+    }
+
+    fn rename_at(
+        &mut self,
+        from_parent: u32,
+        from_name: &[u8],
+        to_parent: u32,
+        to_name: &[u8],
+    ) -> Result<(), Errno> {
+        self.renames.push((
+            from_parent,
+            from_name.to_vec(),
+            to_parent,
+            to_name.to_vec(),
+        ));
+        Ok(())
+    }
+
+    fn link_at(&mut self, parent: u32, name: &[u8], target: u32) -> Result<(), Errno> {
+        self.links.push((parent, name.to_vec(), target));
         Ok(())
     }
 
@@ -841,7 +866,9 @@ fn path_final_lstat_uses_the_pinned_parent_and_expected_binding() {
             parent: u64::from(ROOT),
             expected: u64::from(FILE),
             second: EXPECT_MISSING,
+            second_parent: 0,
             name: b"file",
+            second_name: b"",
             request: &encoded[..request_len],
         },
     )
@@ -870,7 +897,9 @@ fn path_final_unlink_and_rmdir_use_the_pinned_binding() {
             parent: u64::from(ROOT),
             expected: u64::from(FILE),
             second: EXPECT_MISSING,
+            second_parent: 0,
             name: b"file",
+            second_name: b"",
             request: &encoded[..length],
         },
     )
@@ -890,7 +919,9 @@ fn path_final_unlink_and_rmdir_use_the_pinned_binding() {
             parent: u64::from(ROOT),
             expected: u64::from(DIR),
             second: EXPECT_MISSING,
+            second_parent: 0,
             name: b"dir",
+            second_name: b"",
             request: &encoded[..length],
         },
     )
@@ -917,7 +948,9 @@ fn path_final_status(
         parent: u64::from(ROOT),
         expected,
         second: EXPECT_MISSING,
+        second_parent: 0,
         name,
+        second_name: b"",
         request: &encoded[..length],
     };
     let (_, body, _) = fsnode_with(handler, record, ctx)?;
@@ -1032,4 +1065,124 @@ fn legacy_chmod_checks_owner_authority() {
         other => panic!("unexpected chmod response: {other:?}"),
     }
     assert!(handler.fs.chmods.is_empty());
+}
+
+fn path_final_pair_status(
+    handler: &mut FsHandler<FakeFs>,
+    call: Call<'_>,
+    parent: u64,
+    expected: u64,
+    name: &[u8],
+    second: u64,
+    second_parent: u64,
+    second_name: &[u8],
+    ctx: Ctx,
+) -> Result<i32, Errno> {
+    let request = CallRequest::new(call);
+    let op = request.op();
+    let mut encoded = [0u8; 640];
+    let length = request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+    let record = FsNode::PathFinal {
+        parent,
+        expected,
+        second,
+        second_parent,
+        name,
+        second_name,
+        request: &encoded[..length],
+    };
+    let (_, body, _) = fsnode_with(handler, record, ctx)?;
+    match CallResponse::decode(op, &body).map_err(|_| Errno::EPROTO)? {
+        CallResponse::Status(status) => Ok(status),
+        _ => Err(Errno::EPROTO),
+    }
+}
+
+#[test]
+fn path_final_rename_and_link_use_pinned_operands() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.mint = fake_mint;
+
+    // Rename: source pinned to the observed inode, destination missing.
+    assert_eq!(
+        path_final_pair_status(
+            &mut handler,
+            Call::Rename {
+                from: b"file",
+                to: b"other",
+            },
+            u64::from(ROOT),
+            u64::from(FILE),
+            b"file",
+            EXPECT_MISSING,
+            u64::from(ROOT),
+            b"other",
+            ctx(),
+        ),
+        Ok(0)
+    );
+    assert_eq!(
+        handler.fs.renames,
+        vec![(ROOT, b"file".to_vec(), ROOT, b"other".to_vec())]
+    );
+
+    // Link: new name pinned missing, target pinned by ref.
+    assert_eq!(
+        path_final_pair_status(
+            &mut handler,
+            Call::Link {
+                path: b"hard",
+                target: b"file",
+            },
+            u64::from(ROOT),
+            EXPECT_MISSING,
+            b"hard",
+            u64::from(FILE),
+            0,
+            b"",
+            ctx(),
+        ),
+        Ok(0)
+    );
+    assert_eq!(handler.fs.links, vec![(ROOT, b"hard".to_vec(), FILE)]);
+
+    // An existing destination is EEXIST before any mutation.
+    assert_eq!(
+        path_final_pair_status(
+            &mut handler,
+            Call::Link {
+                path: b"file",
+                target: b"file",
+            },
+            u64::from(ROOT),
+            u64::from(FILE),
+            b"file",
+            u64::from(FILE),
+            0,
+            b"",
+            ctx(),
+        ),
+        Err(Errno::EEXIST)
+    );
+    assert_eq!(handler.fs.links.len(), 1);
+
+    // A stale source binding is ESTALE before any mutation.
+    assert_eq!(
+        path_final_pair_status(
+            &mut handler,
+            Call::Rename {
+                from: b"file",
+                to: b"other",
+            },
+            u64::from(ROOT),
+            u64::from(DIR),
+            b"file",
+            EXPECT_MISSING,
+            u64::from(ROOT),
+            b"other",
+            ctx(),
+        ),
+        Err(Errno::ESTALE)
+    );
+    assert_eq!(handler.fs.renames.len(), 1);
 }

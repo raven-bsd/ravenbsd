@@ -1887,11 +1887,49 @@ fn copy_read(
                     let path = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
                     let target = self.call_path(root.as_bytes(), &base, target, true, creds)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final_pair(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &path,
+                            &target,
+                            request,
+                            response,
+                            true,
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", path.len());
+                                return Ok(written);
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
                     Ok(self.forward_link(&path, &target, response, creds)?)
                 }
                 Call::Rename { from, to } => {
                     let from = self.call_path(root.as_bytes(), &base, from, false, creds)?;
                     let to = self.call_path(root.as_bytes(), &base, to, false, creds)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final_pair(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &from,
+                            &to,
+                            request,
+                            response,
+                            false,
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", from.len());
+                                return Ok(written);
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
                     Ok(self.forward_rename(&from, &to, response, creds)?)
                 }
                 Call::Access { mode, path } => {

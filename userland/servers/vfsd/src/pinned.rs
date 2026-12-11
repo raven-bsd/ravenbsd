@@ -415,6 +415,111 @@ pub(crate) fn path_final(
     request: &[u8],
     response: &mut [u8],
 ) -> Result<Option<usize>, Errno> {
+    let client = Client::new();
+    let Some(first) = resolve_target(&client, parent, table, roots, path, false)? else {
+        return Ok(None);
+    };
+    let record = FsNode::PathFinal {
+        parent: first.parent,
+        expected: first.reference,
+        second: EXPECT_MISSING,
+        second_parent: 0,
+        name: &first.name,
+        second_name: b"",
+        request,
+    };
+    send_path_final(&client, parent, first.root, &record, response)
+}
+
+/// Send one `PATH_FINAL` for a two-operand operation (rename/link).
+///
+/// `second_is_target` is true for `link`, where the second path is the existing target inode and
+/// the first path is the new link name that must be absent. For `rename`, both operands are
+/// resolved parent/name pairs and the destination may be missing. Both operands must resolve to
+/// the same mount; a cross-mount operation returns `EXDEV` before any provider mutation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn path_final_pair(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    first_path: &[u8],
+    second_path: &[u8],
+    request: &[u8],
+    response: &mut [u8],
+    second_is_target: bool,
+) -> Result<Option<usize>, Errno> {
+    let client = Client::new();
+    let Some(first) = resolve_target(
+        &client,
+        parent,
+        table,
+        roots,
+        first_path,
+        second_is_target,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some(second) = resolve_target(
+        &client,
+        parent,
+        table,
+        roots,
+        second_path,
+        !second_is_target,
+    )?
+    else {
+        return Ok(None);
+    };
+    if first.mount != second.mount {
+        return Err(Errno::EXDEV);
+    }
+    let record = if second_is_target {
+        FsNode::PathFinal {
+            parent: first.parent,
+            expected: first.reference,
+            second: second.reference,
+            second_parent: 0,
+            name: &first.name,
+            second_name: b"",
+            request,
+        }
+    } else {
+        FsNode::PathFinal {
+            parent: first.parent,
+            expected: first.reference,
+            second: second.reference,
+            second_parent: second.parent,
+            name: &first.name,
+            second_name: &second.name,
+            request,
+        }
+    };
+    send_path_final(&client, parent, first.root, &record, response)
+}
+
+/// One resolved `PATH_FINAL` operand.
+struct PinnedTarget {
+    mount: u32,
+    root: Handle,
+    parent: u64,
+    name: Vec<u8>,
+    reference: u64,
+}
+
+/// Resolve one absolute path to its pinned parent/name/final reference.
+///
+/// `None` means the legacy resolver must handle the path: a symlink component, `.`/`..`, an
+/// empty component or a provider without `FsNode`. A missing final component is only accepted
+/// when `allow_missing` is set, and is reported as [`EXPECT_MISSING`].
+fn resolve_target(
+    client: &Client,
+    parent: Handle,
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    path: &[u8],
+    allow_missing: bool,
+) -> Result<Option<PinnedTarget>, Errno> {
     let (mount, suffix) = mount_suffix(table, path)?;
     if suffix.is_empty() {
         return Ok(None);
@@ -423,7 +528,6 @@ pub(crate) fn path_final(
         return Ok(None);
     };
     let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
-    let client = Client::new();
     let (root, control) = match roots.get(&mount) {
         Some(entry) => (entry.root, entry.control),
         None => {
@@ -440,56 +544,49 @@ pub(crate) fn path_final(
         }
     };
     client.bind_ofd(parent, control, root, 0)?;
-    let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+    let (root_reply, _) = match reply(client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(reply) => reply,
         Err(Errno::ENOSYS) => return Ok(None),
         Err(error) => return Err(error),
     };
     let mut dir = root_reply.reference;
     for (index, name) in components.iter().enumerate() {
+        let last = index + 1 == components.len();
         let (child, _) = match reply(
-            &client,
+            client,
             parent,
             root,
             &FsNode::Child {
                 dir_ref: dir,
-                need_link: false,
+                need_link: true,
                 name,
             },
         ) {
             Ok(reply) => reply,
             Err(Errno::ENOSYS) => return Ok(None),
+            Err(Errno::ENOENT) if last && allow_missing => {
+                return Ok(Some(PinnedTarget {
+                    mount,
+                    root,
+                    parent: dir,
+                    name: name.to_vec(),
+                    reference: EXPECT_MISSING,
+                }));
+            }
             Err(error) => return Err(error),
         };
         if child.kind == u16::from(DT_LNK) {
+            // Symlink expansion belongs to the full pinned walker; use the legacy resolver.
             return Ok(None);
         }
-        if index + 1 == components.len() {
-            let record = FsNode::PathFinal {
+        if last {
+            return Ok(Some(PinnedTarget {
+                mount,
+                root,
                 parent: dir,
-                expected: child.reference,
-                second: EXPECT_MISSING,
-                name,
-                request,
-            };
-            let mut encoded = [0u8; 4096];
-            let length = record.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
-            let mut node_response = [0u8; 512];
-            let total = match client.fsnode(parent, root, &encoded[..length], &mut node_response) {
-                Ok(total) => total,
-                Err(Errno::ENOSYS) => return Ok(None),
-                Err(error) => return Err(error),
-            };
-            if total < 36 {
-                return Err(Errno::EPROTO);
-            }
-            let header = FsNodeReply::decode(&node_response[..36]).map_err(|_| Errno::EPROTO)?;
-            let nested = usize::try_from(header.length).map_err(|_| Errno::EPROTO)?;
-            if 36 + nested > total || nested > response.len() {
-                return Err(Errno::E2BIG);
-            }
-            response[..nested].copy_from_slice(&node_response[36..36 + nested]);
-            return Ok(Some(nested));
+                name: name.to_vec(),
+                reference: child.reference,
+            }));
         }
         if child.kind != u16::from(DT_DIR) {
             return Err(Errno::ENOTDIR);
@@ -497,6 +594,33 @@ pub(crate) fn path_final(
         dir = child.reference;
     }
     Ok(None)
+}
+
+fn send_path_final(
+    client: &Client,
+    parent: Handle,
+    root: Handle,
+    record: &FsNode<'_>,
+    response: &mut [u8],
+) -> Result<Option<usize>, Errno> {
+    let mut encoded = [0u8; 4096];
+    let length = record.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+    let mut node_response = [0u8; 512];
+    let total = match client.fsnode(parent, root, &encoded[..length], &mut node_response) {
+        Ok(total) => total,
+        Err(Errno::ENOSYS) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if total < 36 {
+        return Err(Errno::EPROTO);
+    }
+    let header = FsNodeReply::decode(&node_response[..36]).map_err(|_| Errno::EPROTO)?;
+    let nested = usize::try_from(header.length).map_err(|_| Errno::EPROTO)?;
+    if 36 + nested > total || nested > response.len() {
+        return Err(Errno::E2BIG);
+    }
+    response[..nested].copy_from_slice(&node_response[36..36 + nested]);
+    Ok(Some(nested))
 }
 
 fn reply(
