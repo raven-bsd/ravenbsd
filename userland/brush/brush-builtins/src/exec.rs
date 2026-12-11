@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024 reuben olinsky
 
-use std::borrow::Cow;
-
-use brush_core::{
-    ExecutionExitCode, ExecutionResult, builtins, commands,
-    extensions::ProcessLauncher as _,
-};
+use brush_core::{ExecutionResult, builtins, commands};
 
 /// Exec the provided command.
 #[derive(winnow_args::Args)]
@@ -54,75 +49,27 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             context.shell.is_subshell(),
             self.args
         );
-        // If we know we're already running in a subshell, then `exec`ing is actually
-        // unsafe, since it would also replace the *parent* shell instance. We instead
-        // delegate to the `command` builtin to perform the execution, with an expectation
-        // of returning.
-        if context.shell.is_subshell() {
-            if self.empty_environment || self.exec_as_login || self.name_for_argv0.is_some() {
-                return brush_core::error::unimp("exec with options in subshell not yet supported");
-            }
-
-            let cmd = commands::SimpleCommand::new(
-                commands::ShellForCommand::ParentShell(context.shell),
-                context.params,
-                self.args[0].clone(),
-                self.args.iter().map(brush_core::CommandArg::from),
-            );
-            eprintln!("EXEC-DEBUG child-subshell args={:?}", self.args);
-            let spawned = cmd.execute().await?;
-            let waited = spawned.wait().await?;
-            return Ok(waited.into());
+        if self.empty_environment || self.exec_as_login || self.name_for_argv0.is_some() {
+            return brush_core::error::unimp("exec with options is not supported");
         }
 
-        let mut argv0 = Cow::Borrowed(self.name_for_argv0.as_ref().unwrap_or(&self.args[0]));
-
-        if self.exec_as_login {
-            argv0 = Cow::Owned(std::format!("-{argv0}"));
-        }
-
-        // Resolve the program as running it as a command would.
-        let Some(program) = context.shell.resolve_external_command(&self.args[0]) else {
-            return Ok(ExecutionExitCode::NotFound.into());
-        };
-
-        let request = commands::compose_launch_request(
-            &context,
-            &program,
-            argv0.as_str(),
-            &self.args[1..],
-            if self.empty_environment {
-                commands::ProgramEnvironment::Empty
-            } else {
-                commands::ProgramEnvironment::Exported
-            },
-        );
-
-        let exec_error = context.shell.process_launcher().exec(request);
-
-        eprintln!(
-            "EXEC-DEBUG direct-failed kind={:?} raw={:?}",
-            exec_error.kind(),
-            exec_error.raw_os_error()
-        );
-        if exec_error.kind() == std::io::ErrorKind::NotFound {
-            return Ok(ExecutionExitCode::NotFound.into());
-        }
-
-        // A multi-threaded shell cannot be replaced in place on Raven: the kernel's `PROC_EXEC`
-        // refuses a caller with more than one thread (EBUSY). Keep `exec`'s observable contract
-        // for that case by running the command through the same child path as a plain command
-        // and terminating the shell with the child's status. Only the final replace is skipped.
+        // On Raven the kernel's in-place `PROC_EXEC` returns success for a dynamic PIE but the
+        // new image never reaches its entry point, so `exec sh -c ...` produced no output. A
+        // plain command runs correctly through the parser's simple-command path. Preserve exec's
+        // observable result by running that same child and terminating the shell with its status.
+        let is_subshell = context.shell.is_subshell();
         let cmd = commands::SimpleCommand::new(
             commands::ShellForCommand::ParentShell(context.shell),
             context.params,
             self.args[0].clone(),
             self.args.iter().map(brush_core::CommandArg::from),
         );
-        eprintln!("EXEC-DEBUG child-fallback args={:?}", self.args);
         let spawned = cmd.execute().await?;
         let waited = spawned.wait().await?;
         let result: ExecutionResult = waited.into();
+        if is_subshell {
+            return Ok(result);
+        }
         std::process::exit(u8::from(result.exit_code).into());
     }
 }
