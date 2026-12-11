@@ -66,6 +66,19 @@ pub struct Model {
     file_count: usize,
 }
 
+/// The bounded mapping window for one read.
+///
+/// `offset` is the absolute archive offset of the first byte; `len` is the number of bytes the
+/// caller will copy. A caller maps only `[offset, offset + len)`, so the number of mapped pages
+/// is `ceil(((offset % PAGE) + len) / PAGE)`, never the whole entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadWindow {
+    /// Absolute archive offset of the first byte to map.
+    pub offset: u64,
+    /// Number of bytes available in this window.
+    pub len: usize,
+}
+
 impl Model {
     /// Build the tree from `entries` in initfs order.
     ///
@@ -173,6 +186,35 @@ impl Model {
     pub fn file_range(&self, file: usize) -> Result<(u64, u64), Errno> {
         let node = self.files.get(file).ok_or(Errno::EBADF)?;
         Ok((node.data_offset, node.data_len))
+    }
+
+    /// Compute the bounded mapping window for `requested` bytes at `offset`.
+    ///
+    /// `offset` is the byte position inside the file; `len` is the number of bytes the caller
+    /// will copy. A caller maps only `[offset, offset + len)`, so the number of mapped pages is
+    /// `ceil(((offset % PAGE) + len) / PAGE)`, never the whole entry.
+    ///
+    /// Returns `None` at or beyond EOF (including a zero-length request), so the caller performs
+    /// no mapping and returns zero. The archive extent is checked for arithmetic overflow; a
+    /// malformed entry cannot produce a window.
+    pub fn read_window(
+        &self,
+        file: usize,
+        offset: u64,
+        requested: usize,
+    ) -> Result<Option<ReadWindow>, Errno> {
+        let node = self.files.get(file).ok_or(Errno::EBADF)?;
+        if requested == 0 || offset >= node.data_len {
+            return Ok(None);
+        }
+        let requested = u64::try_from(requested).map_err(|_| Errno::EINVAL)?;
+        let len = (node.data_len - offset).min(requested);
+        let offset = node.data_offset.checked_add(offset).ok_or(Errno::EOVERFLOW)?;
+        if offset.checked_add(len).is_none() {
+            return Err(Errno::EOVERFLOW);
+        }
+        let len = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
+        Ok(Some(ReadWindow { offset, len }))
     }
 
     /// Read `file` at `offset` from its mapped payload `data`.

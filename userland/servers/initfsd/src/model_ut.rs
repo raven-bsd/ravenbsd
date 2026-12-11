@@ -421,3 +421,81 @@ fn empty_directory_reads_zero() {
     let mut buffer = [0u8; 32];
     assert_eq!(model.readdir(0, 0, &mut buffer), Ok(0));
 }
+
+fn window_model() -> Model {
+    Model::new(&[FileEntry {
+        path: "/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: 4096,
+        data_len: 10_000,
+    }])
+    .unwrap()
+}
+
+#[test]
+fn a_window_at_the_start_maps_only_the_requested_page() {
+    let model = window_model();
+    assert_eq!(
+        model.read_window(0, 0, 4096),
+        Ok(Some(ReadWindow {
+            offset: 4096,
+            len: 4096
+        }))
+    );
+}
+
+#[test]
+fn an_unaligned_window_covers_only_its_two_boundary_pages() {
+    let model = Model::new(&[FileEntry {
+        path: "/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: 100,
+        data_len: 10_000,
+    }])
+    .unwrap();
+    let window = model.read_window(0, 10, 4096).unwrap().expect("window");
+    assert_eq!(window.offset, 110);
+    assert_eq!(window.len, 4096);
+    let delta = window.offset % 4096;
+    let pages = (delta + window.len as u64).div_ceil(4096);
+    assert_eq!(pages, 2, "the unaligned request straddles two pages");
+}
+
+#[test]
+fn a_short_final_window_stops_at_the_last_byte() {
+    let model = Model::new(&[FileEntry {
+        path: "/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: 0,
+        data_len: 5,
+    }])
+    .unwrap();
+    assert_eq!(
+        model.read_window(0, 4, 8),
+        Ok(Some(ReadWindow { offset: 4, len: 1 }))
+    );
+}
+
+#[test]
+fn eof_and_zero_length_requests_map_nothing() {
+    let model = window_model();
+    assert_eq!(model.read_window(0, 0, 0), Ok(None));
+    assert_eq!(model.read_window(0, 10_000, 4096), Ok(None));
+    assert_eq!(model.read_window(0, 10_001, 4096), Ok(None));
+}
+
+#[test]
+fn a_window_whose_archive_extent_overflows_is_rejected() {
+    let model = Model::new(&[FileEntry {
+        path: "/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: u64::MAX - 1,
+        data_len: 10,
+    }])
+    .unwrap();
+    assert_eq!(model.read_window(0, 9, 1), Err(Errno::EOVERFLOW));
+}

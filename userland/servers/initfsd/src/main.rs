@@ -176,14 +176,19 @@ mod program {
         match node {
             NodeRef::Dir(index) => model.readdir(index, offset, buffer),
             NodeRef::File(index) => {
-                let (data_offset, data_len) = model.file_range(index)?;
-                if data_len == 0 {
+                const PAGE: u64 = 4096;
+                let Some(window) = model.read_window(index, offset, buffer.len())? else {
                     return Ok(0);
-                }
-                let start = usize::try_from(data_offset).map_err(|_| Errno::EINVAL)?;
-                let length = usize::try_from(data_len).map_err(|_| Errno::EINVAL)?;
-                raven_rt::sys::with_initfs_subrange(start, length, prot::READ, |data| {
-                    model.read_file(index, offset, buffer, data)
+                };
+                let absolute = usize::try_from(window.offset).map_err(|_| Errno::EINVAL)?;
+                let page = absolute & !(PAGE as usize - 1);
+                let delta = absolute - page;
+                let length = delta.checked_add(window.len).ok_or(Errno::EIO)?;
+                raven_rt::sys::with_initfs_subrange(page, length, prot::READ, |data| {
+                    let source = data.get(delta..delta + window.len).ok_or(Errno::EIO)?;
+                    let target = buffer.get_mut(..window.len).ok_or(Errno::EINVAL)?;
+                    target.copy_from_slice(source);
+                    Ok(window.len)
                 })
                 .map_err(|_| Errno::EIO)?
             }
