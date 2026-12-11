@@ -19,8 +19,8 @@ mod program {
     use raven_abi::types::prot;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, DT_LNK, FSNODE_FLAG_LINK, FSNODE_FLAG_OFD, FsNode,
-        FsNodeReply, OpenFlags, S_IFDIR, S_IFMT, Stat, StatFs,
+        ACCESS_EXEC, Call, CallRequest, CallResponse, DT_LNK, EXPECT_MISSING, FSNODE_FLAG_LINK,
+        FSNODE_FLAG_OFD, FsNode, FsNodeReply, OpenFlags, S_IFDIR, S_IFLNK, S_IFMT, Stat, StatFs,
     };
     use raven_rt::entry;
     use raven_scheme::{Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened, Server};
@@ -40,6 +40,18 @@ mod program {
         model: Model,
         opens: OpenTable<OpenState>,
         pending: Option<(u64, String)>,
+    }
+
+    impl InitfsHandler {
+        fn node_header(response: &mut [u8], reply: FsNodeReply) -> HandlerResult<usize> {
+            let mut header = [0u8; 64];
+            let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
+            if response.len() < length {
+                return Err(Errno::EINVAL.into());
+            }
+            response[..length].copy_from_slice(&header[..length]);
+            Ok(length)
+        }
     }
 
     impl Handler for InitfsHandler {
@@ -77,6 +89,95 @@ mod program {
                 let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
                 response[..length].copy_from_slice(&header[..length]);
                 return Ok(FsNodeOut::plain(length + reply.length as usize));
+            }
+            if let FsNode::PathFinal {
+                parent,
+                expected,
+                second,
+                second_parent,
+                root,
+                name,
+                second_name,
+                request,
+            } = node
+            {
+                // Read-only provider: only the single-operand lookup forms are served.
+                if second != EXPECT_MISSING || second_parent != 0 || !second_name.is_empty() {
+                    return Err(Errno::ENOSYS.into());
+                }
+                if root != 0 && !self.model.under_root(root, parent)? {
+                    return Err(Errno::EACCES.into());
+                }
+                let parent_node = Model::node_from_reference(parent)?;
+                let parent_stat = self.model.stat(parent_node)?;
+                if !ctx.credentials.permitted(
+                    (parent_stat.mode & 0o7777) as u16,
+                    parent_stat.uid,
+                    parent_stat.gid,
+                    ACCESS_EXEC,
+                ) {
+                    return Err(Errno::EACCES.into());
+                }
+                let child = self.model.fsnode_child(parent, name)?;
+                if expected != EXPECT_MISSING && expected != child.reference {
+                    return Err(Errno::ESTALE.into());
+                }
+                let child_node = Model::node_from_reference(child.reference)?;
+                let stat = self.model.stat(child_node)?;
+                let decoded =
+                    CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+                let nested = match decoded.call {
+                    Call::Lstat { .. } => CallResponse::Stat { status: 0, stat },
+                    Call::Readlink { .. } => {
+                        if stat.mode & S_IFMT != S_IFLNK {
+                            return Err(Errno::EINVAL.into());
+                        }
+                        let mut target = [0u8; 4096];
+                        let length = read_node(&self.model, child_node, 0, &mut target)?;
+                        let nested = CallResponse::Readlink {
+                            status: 0,
+                            target: &target[..length],
+                        }
+                        .encode(&mut response[HEADER..])
+                        .map_err(|_| Errno::EPROTO)?;
+                        let header = FsNodeReply {
+                            kind: child.kind,
+                            flags: 0,
+                            reference: child.reference,
+                            cookie: 0,
+                            length: u32::try_from(nested)
+                                .map_err(|_| Errno::EOVERFLOW)?,
+                        };
+                        let written = Self::node_header(response, header)?;
+                        return Ok(FsNodeOut::plain(written + nested));
+                    }
+                    Call::Access { mode, .. } => {
+                        let allowed = ctx.credentials.permitted(
+                            (stat.mode & 0o7777) as u16,
+                            stat.uid,
+                            stat.gid,
+                            mode as u16,
+                        );
+                        if allowed {
+                            CallResponse::Status(0)
+                        } else {
+                            CallResponse::Status(-i32::from(Errno::EACCES.0))
+                        }
+                    }
+                    _ => return Err(Errno::ENOSYS.into()),
+                };
+                let length = nested
+                    .encode(&mut response[HEADER..])
+                    .map_err(|_| Errno::EPROTO)?;
+                let header = FsNodeReply {
+                    kind: child.kind,
+                    flags: 0,
+                    reference: child.reference,
+                    cookie: 0,
+                    length: u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?,
+                };
+                let written = Self::node_header(response, header)?;
+                return Ok(FsNodeOut::plain(written + length));
             }
             let FsNode::OpenFinal {
                 parent,

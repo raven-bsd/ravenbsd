@@ -573,3 +573,16 @@ fn fsnode_open_final_requires_the_exact_binding_and_read_only_flags() {
         Err(Errno::EROFS)
     );
 }
+
+#[test]
+fn under_root_walks_the_parent_chain() {
+    let model = model();
+    let root = model.fsnode_root();
+    let dir = model.fsnode_child(root.reference, b"dir").expect("dir");
+    let sub = model.fsnode_child(dir.reference, b"sub").expect("sub");
+    assert!(model.under_root(root.reference, dir.reference).unwrap());
+    assert!(model.under_root(dir.reference, sub.reference).unwrap());
+    assert!(!model.under_root(sub.reference, dir.reference).unwrap());
+    assert!(model.under_root(root.reference, root.reference).unwrap());
+    assert!(!model.under_root(dir.reference, root.reference).unwrap());
+}

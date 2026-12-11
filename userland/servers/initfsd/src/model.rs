@@ -367,6 +367,22 @@ impl Model {
     }
 
     /// The parent directory of a pinned node; the mount root is its own parent.
+    /// Whether `node` descends from `root` in the provider parent chain.
+    pub fn under_root(&self, root: u64, node: u64) -> Result<bool, Errno> {
+        let mut current = node;
+        for _ in 0..4096 {
+            if current == root {
+                return Ok(true);
+            }
+            let parent = self.fsnode_parent(current)?;
+            if parent.reference == current {
+                return Ok(false);
+            }
+            current = parent.reference;
+        }
+        Err(Errno::ELOOP)
+    }
+
     pub fn fsnode_parent(&self, node_ref: u64) -> Result<FsNodeReply, Errno> {
         let node = Self::node_from_reference(node_ref)?;
         if matches!(node, NodeRef::Dir(0)) {

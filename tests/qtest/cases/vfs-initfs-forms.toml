@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R05 read-only initfs PATH_FINAL: chroot to the image /sbin, then LSTAT, READLINK and ACCESS
+# through the pinned forms. An absolute or `..` path outside the new root is ENOENT.
+name = "vfs-initfs-forms"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/vfs-initfs-forms/build.sh"]
+initfs = "build/fixtures/vfs-initfs-forms/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfs-initfs: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfs-initfs: fail'

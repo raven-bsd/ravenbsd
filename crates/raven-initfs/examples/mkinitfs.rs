@@ -65,7 +65,7 @@ fn split_mode(rest: &str) -> (&str, Option<u32>) {
         && !mode_text.is_empty()
         && mode_text.chars().all(|character| character.is_digit(8))
         && let Ok(mode) = u32::from_str_radix(mode_text, 8)
-        && mode <= 0o7777
+        && mode <= 0o170777
     {
         return (host, Some(mode));
     }
